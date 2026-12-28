@@ -4,10 +4,11 @@ import {
   boxOf,
   centreOf,
   fixture,
+  isHitAtCentre,
   nextFrames,
   type Point,
 } from "./support/fixtures";
-import { settle } from "./support/chat-scroll-oracle";
+import { settle, STRICT_BOTTOM_PX } from "./support/chat-scroll-oracle";
 
 const SCROLL = '[data-testid="chat-messages-scroll"]';
 const FIELD = `${SCROLL} [contenteditable="true"]`;
@@ -19,22 +20,19 @@ interface FieldSample {
   readonly text: string;
 }
 
-interface SecretFieldSample {
-  readonly top: number | null;
-  readonly focused: boolean;
-}
-
 declare global {
   interface Window {
-    __answerFieldSamples: { stop: () => FieldSample[] };
+    __answerFieldSamples: {
+      baseline: () => number;
+      stop: () => FieldSample[];
+    };
     __secretInputRef: WeakRef<HTMLInputElement> | null;
-    __secretSamples: { stop: () => SecretFieldSample[] } | null;
   }
 }
 
 async function open(page: Page, options: string): Promise<void> {
   await page.goto(
-    `${fixture("chat-scroll-model")}?line=windowed&turns=30&${options}`,
+    `${fixture("chat-scroll-model")}?line=windowed&${options}&turns=30`,
   );
   await expect(page.locator(SCROLL)).toBeVisible();
   await nextFrames(page, 12);
@@ -69,41 +67,70 @@ async function focusAnswer(page: Page, choice: boolean): Promise<void> {
   await expect(page.locator(FIELD).last()).toBeFocused();
 }
 
-async function startSampling(
-  page: Page,
-): Promise<() => Promise<FieldSample[]>> {
-  await page.evaluate(() => {
-    const field = document.activeElement;
-    const node = document.querySelector<HTMLElement>(
-      '[data-testid="chat-messages-scroll"]',
-    );
-    if (!(field instanceof HTMLElement) || node === null) {
-      throw new Error("focused answer field is not in the chat");
-    }
+// Arm before the click. An immediate read after typing can land between a
+// list resize and its scroll correction. Keep the first focused paint and
+// every paint after it, including the one just before a reply arrives.
+async function watchField(page: Page): Promise<void> {
+  await installFrameReader(page);
+  await page.locator(SCROLL).evaluate((node) => {
     const samples: FieldSample[] = [];
-    let active = true;
-    const sample = (): void => {
-      if (!active) return;
-      const box = field.getBoundingClientRect();
+    let target: WeakRef<HTMLElement> | undefined;
+    const stop = window.__inEveryFrame((_frame, finalLayout) => {
+      if (!finalLayout) return;
+      const active = document.activeElement;
+      if (!target) {
+        if (!(active instanceof HTMLElement) || !node.contains(active)) return;
+        if (
+          !active.isContentEditable &&
+          !active.matches('input[type="password"]')
+        )
+          return;
+        target = new WeakRef(active);
+      }
+      const field = target.deref();
+      const box = field?.isConnected ? field.getBoundingClientRect() : null;
       const view = node.getBoundingClientRect();
       samples.push({
-        top: field.isConnected ? box.top : null,
-        visible:
-          field.isConnected && box.bottom > view.top && box.top < view.bottom,
-        focused: document.activeElement === field,
-        text: field.textContent,
+        top: box?.top ?? null,
+        visible: box !== null && box.bottom > view.top && box.top < view.bottom,
+        focused: active === field,
+        text: field?.isContentEditable ? field.textContent : "",
       });
-      requestAnimationFrame(sample);
-    };
-    sample();
+    });
     window.__answerFieldSamples = {
+      baseline: () => {
+        if (target?.deref() !== document.activeElement) {
+          throw new Error(
+            "No painted baseline for the focused field before the reply",
+          );
+        }
+        return samples.length;
+      },
       stop: () => {
-        active = false;
+        stop();
         return samples;
       },
     };
   });
-  return () => page.evaluate(() => window.__answerFieldSamples.stop());
+}
+
+async function checkBaseline(
+  page: Page,
+): Promise<() => Promise<FieldSample[]>> {
+  const before = await page.evaluate(() =>
+    window.__answerFieldSamples.baseline(),
+  );
+  return async () => {
+    const samples = await page.evaluate(() =>
+      window.__answerFieldSamples.stop(),
+    );
+    // Earlier typing frames must not satisfy the reply's frame count.
+    expect(
+      samples.length - before,
+      "painted frames after baseline",
+    ).toBeGreaterThanOrEqual(3);
+    return samples;
+  };
 }
 
 async function streamUntilGrowth(page: Page): Promise<void> {
@@ -229,41 +256,6 @@ async function focusSecret(page: Page): Promise<void> {
       throw new Error("secret field is not focused");
     }
     window.__secretInputRef = new WeakRef(field);
-    window.__secretSamples = null;
-  });
-}
-
-async function startSecretSampling(page: Page): Promise<void> {
-  await page.evaluate(() => {
-    const samples: SecretFieldSample[] = [];
-    let active = true;
-    const sample = (): void => {
-      if (!active) return;
-      const field = window.__secretInputRef?.deref();
-      samples.push({
-        top:
-          field?.isConnected === true
-            ? field.getBoundingClientRect().top
-            : null,
-        focused: field !== undefined && document.activeElement === field,
-      });
-      requestAnimationFrame(sample);
-    };
-    sample();
-    window.__secretSamples = {
-      stop: () => {
-        active = false;
-        return samples;
-      },
-    };
-  });
-}
-
-async function stopSecretSampling(page: Page): Promise<SecretFieldSample[]> {
-  return page.evaluate(() => {
-    const samples = window.__secretSamples?.stop() ?? [];
-    window.__secretSamples = null;
-    return samples;
   });
 }
 
@@ -301,7 +293,7 @@ async function expectSecretCollected(page: Page): Promise<void> {
     .toBe(true);
 }
 
-function expectSecretStayed(samples: SecretFieldSample[]): void {
+function expectSecretStayed(samples: FieldSample[]): void {
   const positions = samples.flatMap((sample) =>
     sample.top === null ? [] : [sample.top],
   );
@@ -392,8 +384,10 @@ async function prepareAnswer(
   page: Page,
   options: string,
   choice: boolean,
+  record: "from focus" | "off",
 ): Promise<void> {
   await open(page, options);
+  if (record === "from focus") await watchField(page);
   await ask(page, "q1");
   await focusAnswer(page, choice);
   await page.keyboard.type("Ship it Friday");
@@ -411,8 +405,9 @@ test.describe("answer field stays in view while the chat grows", () => {
           page,
           `view=detailed&question=${kind}`,
           kind === "choice",
+          "from focus",
         );
-        const stop = await startSampling(page);
+        const stop = await checkBaseline(page);
         await streamUntilGrowth(page);
         await page.keyboard.type(", shipped soon");
         await nextFrames(page, 8);
@@ -487,6 +482,99 @@ test.describe("answer field stays in view while the chat grows", () => {
     });
   }
 
+  for (const [arriving, mode] of [
+    ["older messages load", "following-end"],
+    ["older messages load with a short reply", "free-scrolling"],
+  ] as const) {
+    test(`bots view answer stays in place while ${arriving}`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 1280, height: 800 });
+      await open(page, "view=bots&botSends=12&botSendLines=2&question=text");
+      await page.evaluate(() => window.__chatScrollProbe.holdRanges());
+      await watchField(page);
+      await ask(page, "q1");
+      await focusAnswer(page, false);
+      await page.keyboard.type("Ship it Friday");
+      await nextFrames(page, 2);
+      const stop = await checkBaseline(page);
+      // The older messages come in shorter than the list expected, by more
+      // than the reply adds. Released within a frame, what the list puts off
+      // to the next one is painted before it runs.
+      await page.evaluate(
+        (withReply) =>
+          new Promise<void>((resolve) => {
+            requestAnimationFrame(() => {
+              window.__chatScrollProbe.releaseRangeBatch();
+              if (withReply) {
+                window.__chatScrollProbe.sendToPerson("The answer is here.");
+              }
+              resolve();
+            });
+          }),
+        mode === "free-scrolling",
+      );
+      await expect(page.locator(SCROLL)).toHaveAttribute(
+        "data-scroll-mode",
+        mode,
+      );
+      await settle(page, 12);
+      expectStayed(await stop(), `bots view answer while ${arriving}`);
+      // Only the reply, which comes in below the field, stops the chat
+      // following its end.
+      await expect(page.locator(SCROLL)).toHaveAttribute(
+        "data-scroll-mode",
+        mode,
+      );
+    });
+  }
+
+  for (const [change, run] of [
+    [
+      "the window gets taller than the chat and back",
+      async (page: Page) => {
+        await page.setViewportSize({ width: 1280, height: 867 });
+        await settle(page, 12);
+        await page.setViewportSize({ width: 1280, height: 540 });
+      },
+    ],
+    [
+      "a long answer is replaced with a short one",
+      async (page: Page) => {
+        await page.keyboard.insertText(
+          "a paragraph about shipping. ".repeat(10),
+        );
+        await settle(page, 12);
+        await page.keyboard.press("ControlOrMeta+a");
+        await page.keyboard.type("Ship it Friday");
+      },
+    ],
+  ] as const) {
+    test(`bots view keeps following its end while ${change}`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 1280, height: 540 });
+      await open(
+        page,
+        "turns=3&view=bots&botSends=2&botSendLines=2&question=text",
+      );
+      await ask(page, "q1");
+      await focusAnswer(page, false);
+      await page.keyboard.type("Ship it Friday");
+      await settle(page, 12);
+      const scroller = page.locator(SCROLL);
+      const before = await scroller.evaluate((node) => node.scrollTop);
+      expect(before).toBeGreaterThan(0);
+      await run(page);
+      await settle(page, 12);
+      await expect(scroller).toHaveAttribute(
+        "data-scroll-mode",
+        "following-end",
+      );
+      expect(await scroller.evaluate((node) => node.scrollTop)).toBe(before);
+    });
+  }
+
   test("bots view answer stays in place while bot messages arrive", async ({
     page,
   }) => {
@@ -495,8 +583,9 @@ test.describe("answer field stays in view while the chat grows", () => {
       page,
       "view=bots&botSends=12&botSendLines=2&question=text",
       false,
+      "from focus",
     );
-    const stop = await startSampling(page);
+    const stop = await checkBaseline(page);
     await page.evaluate<void>(() => {
       window.__chatScrollProbe.sendToPerson(
         Array.from(
@@ -515,8 +604,13 @@ test.describe("answer field stays in view while the chat grows", () => {
     page,
   }) => {
     await page.setViewportSize({ width: 390, height: 844 });
-    await prepareAnswer(page, "view=detailed&question=text", false);
-    const stop = await startSampling(page);
+    await prepareAnswer(
+      page,
+      "view=detailed&question=text",
+      false,
+      "from focus",
+    );
+    const stop = await checkBaseline(page);
     await ask(page, "q2");
     await nextFrames(page, 10);
     const samples = await stop();
@@ -528,12 +622,13 @@ test.describe("answer field stays in view while the chat grows", () => {
   }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
     await open(page, "view=detailed&edit=1&splitTurn=28&shortAfterSplit=1");
+    await watchField(page);
     const editor = page.locator(FIELD).last();
     const point = await centreOf(editor);
     await page.mouse.click(point.x, point.y);
     await expect(editor).toBeFocused();
     await page.keyboard.type(" Friday");
-    const stop = await startSampling(page);
+    const stop = await checkBaseline(page);
     await streamUntilGrowth(page);
     await page.keyboard.type(" shipped soon");
     await nextFrames(page, 8);
@@ -614,10 +709,15 @@ test.describe("answer field stays in view while the chat grows", () => {
     page,
   }) => {
     await page.setViewportSize({ width: 390, height: 844 });
-    await prepareAnswer(page, "view=detailed&question=text", false);
+    await prepareAnswer(
+      page,
+      "view=detailed&question=text",
+      false,
+      "from focus",
+    );
     const paragraph = await visibleParagraphAboveEditor(page);
     await withFingerDown(page, paragraph, async (move) => {
-      const stop = await startSampling(page);
+      const stop = await checkBaseline(page);
       await streamUntilGrowth(page);
       await nextFrames(page, 22);
       await stopStream(page);
@@ -637,7 +737,7 @@ test.describe("answer field stays in view while the chat grows", () => {
     page,
   }) => {
     await page.setViewportSize({ width: 390, height: 844 });
-    await prepareAnswer(page, "view=detailed&question=text", false);
+    await prepareAnswer(page, "view=detailed&question=text", false, "off");
     await streamUntilGrowth(page);
     await stopStream(page);
     await expectHeld(page, "initial held answer");
@@ -674,11 +774,12 @@ test.describe("answer field stays in view while the chat grows", () => {
       "free-scrolling",
     );
 
+    await watchField(page);
     await focusAnswer(page, false);
     await expectHeld(page, "answer caret returned");
     const touchParagraph = await visibleParagraphAboveEditor(page);
     await withFingerDown(page, touchParagraph, async () => {
-      const stop = await startSampling(page);
+      const stop = await checkBaseline(page);
       await streamUntilGrowth(page);
       await stopStream(page);
       expectStayed(await stop(), "caret returned during touch");
@@ -716,10 +817,12 @@ test.describe("answer field stays in view while the chat grows", () => {
         .locator(SCROLL)
         .evaluate((node) => node.scrollTop);
       expect(transcriptScrollAfter).toBe(transcriptScrollBefore);
+      // The intentional inner scroll is over. Record from here through the next reply.
+      await watchField(page);
     });
 
     await expectHeld(page, "long answer after inner scroll");
-    const stop = await startSampling(page);
+    const stop = await checkBaseline(page);
     await streamUntilGrowth(page);
     await stopStream(page);
     expectStayed(await stop(), "answer while its inner scroll reached top");
@@ -744,13 +847,14 @@ test.describe("answer field stays in view while the chat grows", () => {
       await page.setViewportSize({ width: 1280, height: 800 });
       await open(page, "view=detailed&question=secret");
       await ask(page, "q1");
+      if (streaming) await watchField(page);
       await focusSecret(page);
       await page.keyboard.type("abcdefgh");
       if (streaming) {
-        await startSecretSampling(page);
+        const stop = await checkBaseline(page);
         await streamUntilGrowth(page);
         await stopStream(page);
-        const samples = await stopSecretSampling(page);
+        const samples = await stop();
         expectSecretStayed(samples);
       }
       expect(
@@ -784,7 +888,7 @@ test.describe("answer field stays in view while the chat grows", () => {
     page,
   }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
-    await prepareAnswer(page, "view=detailed&question=text", false);
+    await prepareAnswer(page, "view=detailed&question=text", false, "off");
     await streamUntilGrowth(page);
     await expectHeld(page, "send answer");
     await page.evaluate(() => window.__chatScrollProbe.stopStream());
@@ -808,7 +912,7 @@ test.describe("answer field stays in view while the chat grows", () => {
     page,
   }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
-    await prepareAnswer(page, "view=detailed&question=text", false);
+    await prepareAnswer(page, "view=detailed&question=text", false, "off");
     await streamUntilGrowth(page);
     await expectHeld(page, "reader scroll then send");
     await page.evaluate(() => window.__chatScrollProbe.stopStream());
@@ -905,7 +1009,7 @@ test.describe("answer field stays in view while the chat grows", () => {
     page,
   }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
-    await prepareAnswer(page, "view=detailed&question=text", false);
+    await prepareAnswer(page, "view=detailed&question=text", false, "off");
     const field = page.locator(FIELD).last();
     const before = await field.boundingBox();
     if (before === null) throw new Error("answer field has no layout box");
@@ -941,9 +1045,10 @@ test.describe("answer field stays in view while the chat grows", () => {
     expect(view.scrollTop).toBeLessThan(initialTop);
     await expectFieldInView(page, `${SCROLL} [role="textbox"]`);
     await expect(node).toHaveAttribute("data-scroll-mode", "free-scrolling");
+    await watchField(page);
     await focusAnswer(page, false);
     await page.keyboard.type("Ship it Friday");
-    const stop = await startSampling(page);
+    const stop = await checkBaseline(page);
     await streamUntilGrowth(page);
     await nextFrames(page, 6);
     await stopStream(page);
@@ -1362,3 +1467,100 @@ test.describe("when a card leaves the transcript viewport", () => {
     ).toHaveAttribute("aria-pressed", "false");
   });
 });
+
+// Pane widths for the inline and stacked permission actions. An outside
+// request puts the open approval in the transcript in both views.
+for (const view of ["bots", "detailed"]) {
+  for (const width of [790, 460]) {
+    test(`Deny shows the whole form in ${view} at ${width}px`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width, height: width === 790 ? 820 : 680 });
+      await open(
+        page,
+        `view=${view}&botSends=2&unseenSends=1&foldFirstUnread=1&question=permission&questionSession`,
+      );
+      await ask(page, "q1");
+      const card = page.locator("[data-request-card]");
+      const start = await settle(page, 8);
+      expect(start.fromEnd).toBeLessThanOrEqual(STRICT_BOTTOM_PX);
+      await card.getByRole("button", { name: "Deny…", exact: true }).click();
+      const reason = card.getByLabel("Tell the agent why (optional)");
+      await expect(reason).toBeFocused();
+      const end = await settle(page, 8);
+      expect(end.scrollHeight).toBeGreaterThan(start.scrollHeight);
+      expect(end.fromEnd).toBeLessThanOrEqual(STRICT_BOTTOM_PX);
+      expect(end.pill).toBe(false);
+      const dockTop = await page
+        .locator(SCROLL)
+        .evaluate(
+          (node) =>
+            node.getBoundingClientRect().bottom -
+            Number.parseFloat(getComputedStyle(node).scrollPaddingBottom),
+        );
+      const deny = card.getByRole("button", { name: "Deny", exact: true });
+      const cancel = card.getByRole("button", { name: "Cancel", exact: true });
+      for (const control of [reason, deny, cancel]) {
+        const box = await boxOf(control);
+        expect(box.y + box.height).toBeLessThanOrEqual(dockTop);
+        expect(await isHitAtCentre(control)).toBe(true);
+      }
+      // A locator click could scroll the hidden button into view for us.
+      const point = await centreOf(deny);
+      await page.mouse.click(point.x, point.y);
+      await expect
+        .poll(() => page.evaluate(() => window.__chatScrollProbe.frameLog()))
+        .toContain("requestDecide q1 deny");
+    });
+  }
+  for (const width of [790, 390]) {
+    test(`Deny keeps the first of three fields visible near the top in ${view} at ${width}px`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width, height: 820 });
+      await open(
+        page,
+        `view=${view}&botSends=2&unseenSends=1&foldFirstUnread=1&question=permission&questionSession`,
+      );
+      const cards = page.locator("[data-request-card]");
+      for (const id of ["q1", "q2", "q3"]) {
+        await page.evaluate(
+          (key) => window.__chatScrollProbe.askQuestion(key),
+          id,
+        );
+      }
+      await expect(cards).toHaveCount(3);
+      await settle(page, 8);
+      // In the bots view each request has a row of its own, and the virtual
+      // list can mount those rows in any DOM order.
+      const first =
+        view === "bots"
+          ? page.locator('[data-row-key*="block-q1"] [data-request-card]')
+          : cards.first();
+      const openDeny = first.getByRole("button", {
+        name: "Deny…",
+        exact: true,
+      });
+      const initial = await boxOf(openDeny);
+      // Leave just enough room above the first action for a direct click.
+      await page.setViewportSize({
+        width,
+        height: Math.round(820 - initial.y + 4),
+      });
+      const start = await settle(page, 8);
+      expect(start.fromEnd).toBeLessThanOrEqual(STRICT_BOTTOM_PX);
+      await expect(openDeny).toBeInViewport({ ratio: 1 });
+      const point = await centreOf(openDeny);
+      await page.mouse.click(point.x, point.y);
+      const reason = cards.getByLabel("Tell the agent why (optional)");
+      await expect(reason).toBeFocused();
+      for (const text of ["", "Please wait"]) {
+        if (text) await page.keyboard.type(text);
+        await settle(page, 8);
+        await expect(reason).toHaveValue(text);
+        await expect(reason).toBeInViewport({ ratio: 1 });
+        expect(await isHitAtCentre(reason)).toBe(true);
+      }
+    });
+  }
+}

@@ -573,6 +573,40 @@ describe("the Artifacts header's Delete on the index lane", () => {
     fireEvent.click(screen.getByTestId("epic-sidebar-select-a-1"));
   }
 
+  it("counts a selected child as deleted with its parent when the index refreshes before the reply", async () => {
+    const parent = rig.questions.holdNext("deleteArtifact");
+    await selectParentAndChild();
+    const session =
+      getEpicSessionController().readArtifactIndexSession(EPIC_ID);
+    if (session === null) throw new Error("expected the open index");
+    await pressDelete();
+    expect((await parent.requested).artifactId).toBe("a-1");
+
+    act(() => rig.lane.remove([markerOf("a-1"), markerOf("a-0")]));
+    act(() => rig.lane.setIndexConfirmed(false));
+    await waitFor(() =>
+      expect(session.store.getState().indexConfirmed).toBe(false),
+    );
+    act(() => rig.lane.setIndexConfirmed(true));
+    await waitFor(() =>
+      expect(session.store.getState().indexConfirmed).toBe(true),
+    );
+    act(() => parent.release({ deleted: true }));
+    await waitFor(() => expect(rig.queryClient.isMutating()).toBe(0));
+    await waitFor(() =>
+      expect(
+        screen.queryByTestId("epic-sidebar-delete-selection-progress"),
+      ).toBeNull(),
+    );
+
+    expect(
+      rig.questions
+        .requests("deleteArtifact")
+        .map(({ artifactId }) => artifactId),
+    ).toEqual(["a-1"]);
+    expect(notices.messages).toEqual([]);
+  });
+
   it("waits for the selected parent's reply and counts its child as deleted with it", async () => {
     const parent = rig.questions.holdNext("deleteArtifact");
     await selectParentAndChild();
@@ -761,6 +795,204 @@ describe("the Artifacts header's Delete on the index lane", () => {
     } finally {
       press.mockRestore();
     }
+  });
+
+  it.each([
+    { standing: "refreshed", secondDeleted: true, expected: [] },
+    {
+      standing: "refreshed",
+      secondDeleted: false,
+      expected: [
+        "Couldn't confirm all 1 selected artifacts were deleted. Check them and delete any that weren't.",
+      ],
+    },
+    {
+      standing: "replaced",
+      secondDeleted: true,
+      expected: [
+        "Couldn't confirm all 2 selected artifacts were deleted. Check them and delete any that weren't.",
+      ],
+    },
+  ])(
+    "counts bulk Delete receipts with $standing standing and second deleted $secondDeleted",
+    async ({ standing, secondDeleted, expected }) => {
+      const first = rig.questions.holdNext("deleteArtifact");
+      const second = rig.questions.holdNext("deleteArtifact");
+      await openSelection(TAB_ID);
+      fireEvent.click(await screen.findByTestId("epic-sidebar-select-a-1"));
+      fireEvent.click(await screen.findByTestId("epic-sidebar-select-a-3"));
+      await pressDelete();
+      expect((await first.requested).artifactId).toBe("a-1");
+      expect((await second.requested).artifactId).toBe("a-3");
+      const session =
+        getEpicSessionController().readArtifactIndexSession(EPIC_ID);
+      if (session === null) throw new Error("expected the open index");
+      const before = session.store.getState();
+
+      act(() => rig.lane.remove([markerOf("a-1"), markerOf("a-3")]));
+      await waitFor(() => expect(screen.queryByText("Spec one")).toBeNull());
+      if (standing === "refreshed") {
+        act(() => rig.lane.setIndexConfirmed(false));
+        await waitFor(() =>
+          expect(session.store.getState().indexConfirmed).toBe(false),
+        );
+        act(() => rig.lane.setIndexConfirmed(true));
+        await waitFor(() => {
+          const state = session.store.getState();
+          expect(state.indexConfirmed).toBe(true);
+          expect(state.indexConfirmations).toBeGreaterThan(
+            before.indexConfirmations,
+          );
+        });
+      } else {
+        act(() => rig.lane.changeAuthorityEpoch("replacement"));
+        await waitFor(() =>
+          expect(session.store.getState().authorityEpoch).not.toBe(
+            before.authorityEpoch,
+          ),
+        );
+      }
+      expect(notices.messages).toEqual([]);
+      expect(rig.queryClient.isMutating()).toBeGreaterThan(0);
+
+      act(() => {
+        first.release({ deleted: true });
+        second.release({ deleted: secondDeleted });
+      });
+      await waitFor(() => expect(rig.queryClient.isMutating()).toBe(0));
+      expect(notices.messages).toEqual(expected);
+    },
+  );
+
+  it("keeps the selection when a bulk Delete receipt arrives on reconfirmation", async () => {
+    const receipt = rig.questions.holdNext("deleteArtifact");
+    await openSelection(TAB_ID);
+    fireEvent.click(await screen.findByTestId("epic-sidebar-select-a-1"));
+    await pressDelete();
+    expect((await receipt.requested).artifactId).toBe("a-1");
+    const session =
+      getEpicSessionController().readArtifactIndexSession(EPIC_ID);
+    if (session === null) throw new Error("expected the open index");
+
+    act(() => rig.lane.setIndexConfirmed(false));
+    await waitFor(() =>
+      expect(session.store.getState().indexConfirmed).toBe(false),
+    );
+    const settled = Promise.withResolvers<void>();
+    const unsubscribe = rig.queryClient.getMutationCache().subscribe(() => {
+      if (rig.queryClient.isMutating() === 0) settled.resolve();
+    });
+    try {
+      await act(async () => {
+        rig.lane.setIndexConfirmed(true);
+        expect(session.store.getState().indexConfirmed).toBe(true);
+        receipt.release({ deleted: true });
+        await settled.promise;
+      });
+    } finally {
+      unsubscribe();
+    }
+
+    expect(notices.messages).toEqual([]);
+    expect(
+      artifactCheckboxInView(screen.getByTestId("artifact-view-a")).checked,
+    ).toBe(true);
+  });
+
+  it("counts only the unanswered selection when a refusal and a late bulk Delete receipt have arrived", async () => {
+    const refusal = rig.questions.holdNext("deleteArtifact");
+    const receipt = rig.questions.holdNext("deleteArtifact");
+    const unanswered = rig.questions.holdNext("deleteArtifact");
+    await openSelection(TAB_ID);
+    for (const id of TOP_LEVEL_IDS)
+      fireEvent.click(await screen.findByTestId("epic-sidebar-select-" + id));
+    await pressDelete();
+    expect((await refusal.requested).artifactId).toBe("a-1");
+    expect((await receipt.requested).artifactId).toBe("a-2");
+    expect((await unanswered.requested).artifactId).toBe("a-3");
+
+    act(() => refusal.release({ deleted: false }));
+    await waitFor(() =>
+      expect(
+        rig.queryClient.isMutating({
+          mutationKey: epicMutationKeys.deleteArtifact(),
+          exact: true,
+        }),
+      ).toBe(2),
+    );
+    const session =
+      getEpicSessionController().readArtifactIndexSession(EPIC_ID);
+    if (session === null) throw new Error("expected the open index");
+    act(() => rig.lane.setIndexConfirmed(false));
+    await waitFor(() =>
+      expect(session.store.getState().indexConfirmed).toBe(false),
+    );
+    act(() => rig.lane.setIndexConfirmed(true));
+    await waitFor(() =>
+      expect(session.store.getState().indexConfirmed).toBe(true),
+    );
+    act(() => receipt.release({ deleted: true }));
+    await waitFor(() =>
+      expect(
+        rig.queryClient.isMutating({
+          mutationKey: epicMutationKeys.deleteArtifact(),
+          exact: true,
+        }),
+      ).toBe(1),
+    );
+    expect(notices.messages).toEqual([]);
+
+    act(() => unanswered.release({ deleted: false }));
+    await waitFor(() => expect(rig.queryClient.isMutating()).toBe(0));
+    expect(notices.messages).toEqual([
+      "Couldn't confirm all 1 selected artifacts were deleted. Check them and delete any that weren't.",
+    ]);
+  });
+
+  it("does not send a queued selection after a refreshed index accepts bulk Delete receipts", async () => {
+    rig.lane.upsert([entryOf("a-4", { kind: "spec", title: "Spec four" })]);
+    const held = [
+      rig.questions.holdNext("deleteArtifact"),
+      rig.questions.holdNext("deleteArtifact"),
+      rig.questions.holdNext("deleteArtifact"),
+    ];
+    rig.questions.answer("deleteArtifact", { deleted: true });
+    await openSelection(TAB_ID);
+    for (const id of [...TOP_LEVEL_IDS, "a-4"]) {
+      fireEvent.click(await screen.findByTestId(`epic-sidebar-select-${id}`));
+    }
+    await pressDelete();
+    const sent = await Promise.all(held.map(({ requested }) => requested));
+    expect(sent.map(({ artifactId }) => artifactId)).toEqual(TOP_LEVEL_IDS);
+    const session =
+      getEpicSessionController().readArtifactIndexSession(EPIC_ID);
+    if (session === null) throw new Error("expected the open index");
+    const before = session.store.getState();
+
+    act(() => rig.lane.setIndexConfirmed(false));
+    await waitFor(() =>
+      expect(session.store.getState().indexConfirmed).toBe(false),
+    );
+    act(() => rig.lane.setIndexConfirmed(true));
+    await waitFor(() => {
+      const state = session.store.getState();
+      expect(state.indexConfirmed).toBe(true);
+      expect(state.indexConfirmations).toBeGreaterThan(
+        before.indexConfirmations,
+      );
+    });
+    expect(notices.messages).toEqual([]);
+    act(() => held.forEach(({ release }) => release({ deleted: true })));
+    await waitFor(() => expect(rig.queryClient.isMutating()).toBe(0));
+
+    expect(
+      rig.questions
+        .requests("deleteArtifact")
+        .map(({ artifactId }) => artifactId),
+    ).toEqual(TOP_LEVEL_IDS);
+    expect(notices.messages).toEqual([
+      "Couldn't confirm all 1 selected artifacts were deleted. Check them and delete any that weren't.",
+    ]);
   });
 
   it("keeps a refused artifact selected and reports the existing failure", async () => {

@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   queryOptions,
+  useMutation,
   useQuery,
   useQueryClient,
   type QueryClient,
@@ -39,6 +40,7 @@ import {
   type BotConnectorSignIn,
 } from "@/hooks/bot-connectors/bot-connector-settings-client";
 import { useReadOnReturn } from "@/hooks/bot-connectors/use-read-on-return";
+import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import { useWriteSlot } from "@/hooks/use-write-slot";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
@@ -241,6 +243,24 @@ function useTelegramClaimMutation(
     mutationKey: botConnectorMutationKeys.claimTelegram(viewer, bot),
     mutationFn: sendTelegramClaim,
   });
+}
+
+/**
+ * A cancelled link still ends its setup, which one started meanwhile could
+ * join, so every view of the bot knows of it until that is over.
+ */
+function useEndingTelegramLink(bot: ConnectorBotKey): {
+  readonly ending: boolean;
+  readonly end: (link: Promise<string>) => void;
+} {
+  const viewer = useBotConnectorViewer();
+  const mutationKey = botConnectorMutationKeys.endTelegramLink(viewer, bot);
+  const { mutate } = useMutation({
+    mutationKey,
+    mutationFn: (link: Promise<string>) => link.catch(() => null),
+    networkMode: "always",
+  });
+  return { ending: useIsMutatingOf({ mutationKey }) > 0, end: mutate };
 }
 
 type TelegramWrite = Extract<
@@ -479,10 +499,10 @@ function removalRead(
 /** A claim still out, with nothing on screen for it, keeps the presses off. */
 function isTelegramBusy(
   holder: string | null,
-  claimsOut: number,
+  claimOut: boolean,
   idle: boolean,
 ): boolean {
-  return holder !== null || (claimsOut > 0 && idle);
+  return holder !== null || (claimOut && idle);
 }
 
 /** The unanswered read when it failed, and its Retry, which keeps its place. */
@@ -524,6 +544,23 @@ interface ClaimPress {
   code: Promise<TelegramCode | null> | null;
   /** Settles once the claim, and the cancel it ends with, are over. */
   done: Promise<unknown> | null;
+}
+
+/** Cancel was pressed while a link to copy was being made. */
+export class TelegramLinkCancelledError extends Error {
+  constructor() {
+    super("The Telegram setup was cancelled while its link was made.");
+  }
+}
+
+interface LinkPress {
+  readonly stamp: string;
+  cancelled: boolean;
+}
+
+/** A link to copy that is being made, for every press until it is here. */
+interface PendingLink extends LinkPress {
+  readonly link: Promise<string>;
 }
 
 export interface BotTelegram {
@@ -603,6 +640,7 @@ export function useBotTelegram(args: {
     read,
   });
   const claims = useTelegramClaimMutation(bot);
+  const { ending, end } = useEndingTelegramLink(bot);
   const writes = useTelegramWriteMutation(bot);
   const [held, setHeld] = useState<{
     readonly stamp: string;
@@ -610,6 +648,7 @@ export function useBotTelegram(args: {
   } | null>(null);
   const [claimsOut, setClaimsOut] = useState(0);
   const claiming = useRef<ClaimPress | null>(null);
+  const copying = useRef<PendingLink | null>(null);
   /** Settles once the write that is out has answered. */
   const out = useRef<Promise<void> | null>(null);
   const queuedRemove = useRef<{
@@ -688,6 +727,24 @@ export function useBotTelegram(args: {
     const next = heldCodeOf(made);
     settle({ kind: "code", code: next });
     return next;
+  };
+
+  const takeLink = async (press: LinkPress): Promise<string> => {
+    try {
+      const made = await claims.mutateAsync({
+        kind: "plain",
+        overLimit: false,
+        cancelled: () => press.cancelled,
+      });
+      if (made === null) throw new TelegramLinkCancelledError();
+      return made.url;
+    } catch (error) {
+      if (!press.cancelled) throw error;
+      if (error instanceof LateCancelError) toast.error(COULD_NOT_CANCEL);
+      throw new TelegramLinkCancelledError();
+    } finally {
+      if (copying.current === press) copying.current = null;
+    }
   };
 
   const claim = async (
@@ -849,7 +906,7 @@ export function useBotTelegram(args: {
     unreadSinceMount,
     code,
     claiming: waitsFor?.kind === "claiming",
-    busy: isTelegramBusy(slot.holder, claimsOut, step === null),
+    busy: isTelegramBusy(slot.holder, claimsOut > 0 || ending, step === null),
     finishing: slot.holder === "finish",
     removing: removingQueued === stamp,
     openCode: () =>
@@ -860,19 +917,22 @@ export function useBotTelegram(args: {
     renewCode: () => {
       void claim(false, null);
     },
-    plainLink: async () => {
-      const made = await claims.mutateAsync({
-        kind: "plain",
-        overLimit: false,
-        cancelled: () => false,
-      });
-      if (made === null)
-        throw new BotConnectorSettingsError({ kind: "unavailable" });
-      return made.url;
+    plainLink: () => {
+      const pending = copying.current;
+      if (pending?.stamp === stamp && !pending.cancelled) return pending.link;
+      const press = { stamp, cancelled: false };
+      const link = takeLink(press);
+      copying.current = Object.assign(press, { link });
+      return link;
     },
     needApp: () => hold({ kind: "no_app" }),
     cancel: () => {
       if (claiming.current?.stamp === stamp) claiming.current.cancelled = true;
+      const copy = copying.current;
+      if (copy?.stamp === stamp && !copy.cancelled) {
+        copy.cancelled = true;
+        end(copy.link);
+      }
       const state = answer?.state;
       const setupId =
         code?.setupId ?? (state?.kind === "waiting" ? state.setupId : null);

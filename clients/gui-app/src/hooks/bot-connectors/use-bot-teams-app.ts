@@ -101,7 +101,7 @@ interface PressedTeamsWrite {
   readonly bot: ConnectorBotKey;
 }
 
-function pressTeamsWrite(
+export function pressTeamsWrite(
   viewer: BotConnectorViewer,
   queryClient: QueryClient,
   bot: ConnectorBotKey,
@@ -181,7 +181,7 @@ async function sendTeamsWrite(
 }
 
 /** Keeps a write's answer, or reads everything again when it had none. */
-async function runTeamsWrite(
+export async function runTeamsWrite(
   write: TeamsAppWrite,
   pressed: PressedTeamsWrite,
   connectPicture: () => Promise<void>,
@@ -212,7 +212,7 @@ async function runTeamsWrite(
 }
 
 /** Whether what a write asked for is so, though its answer was lost. */
-function landed(write: TeamsAppWrite, app: TeamsAppState): boolean {
+export function landed(write: TeamsAppWrite, app: TeamsAppState): boolean {
   switch (write.op) {
     case "submit":
       return "installKey" in app;
@@ -257,6 +257,54 @@ export interface BotTeamsApp {
   readonly sending: () => boolean;
 }
 
+export function teamsAppQueryOptions(
+  viewer: BotConnectorViewer,
+  bot: ConnectorBotKey,
+) {
+  const queryKey = botConnectorQueryKeys.teamsApp(viewer, bot);
+  return queryOptions<TeamsAppResponse>({
+    queryKey,
+    meta: signInReadMeta(viewer.userId, null),
+    queryFn: async ({ client, queryKey: key }) => {
+      const answer = kept(
+        await sendBotConnectorRead(viewer, { op: "teams-app.get", bot }),
+      );
+      const before = client.getQueryData<TeamsAppResponse>(key)?.teamsApp;
+      const next = answer.teamsApp;
+      if (
+        before?.state === "connected" &&
+        next.state === "connected" &&
+        before.installKey === next.installKey
+      ) {
+        const queryKey = botConnectorQueryKeys.serviceName(
+          viewer,
+          bot,
+          "teams",
+          [next.installKey],
+        );
+        const choice = client.getQueryData<ServiceNames | null>(queryKey)?.[0];
+        // A request may be denied between polls without ever showing as
+        // pending. Also check the choice while the applied name lags.
+        if (
+          before.name !== next.name ||
+          (before.change !== null && before.change !== next.change) ||
+          (next.change === null &&
+            choice &&
+            !choice.refusal &&
+            choice.name !== next.name)
+        )
+          void refreshBotConnectorReads(client, { queryKey, exact: true });
+      }
+      return answer;
+    },
+    enabled: viewer.ready,
+    retry: retryBotConnectorRead,
+    refetchInterval: (read) => pollOf(read.state.data?.teamsApp),
+    refetchOnWindowFocus: (read) =>
+      pollOf(read.state.data?.teamsApp) === false ? false : "always",
+  });
+}
+
 /** `GET` and `POST /api/connector-bindings/channels/teams-app`. */
 export function useBotTeamsApp(args: {
   readonly bot: ConnectorBotKey;
@@ -268,51 +316,7 @@ export function useBotTeamsApp(args: {
   const viewer = useBotConnectorViewer();
   const queryClient = useQueryClient();
   const queryKey = botConnectorQueryKeys.teamsApp(viewer, bot);
-  const query = useQuery(
-    queryOptions<TeamsAppResponse>({
-      queryKey,
-      meta: signInReadMeta(viewer.userId, null),
-      queryFn: async ({ client, queryKey: key }) => {
-        const answer = kept(
-          await sendBotConnectorRead(viewer, { op: "teams-app.get", bot }),
-        );
-        const before = client.getQueryData<TeamsAppResponse>(key)?.teamsApp;
-        const next = answer.teamsApp;
-        if (
-          before?.state === "connected" &&
-          next.state === "connected" &&
-          before.installKey === next.installKey
-        ) {
-          const queryKey = botConnectorQueryKeys.serviceName(
-            viewer,
-            bot,
-            "teams",
-            [next.installKey],
-          );
-          const choice = client.getQueryData<ServiceNames | null>(
-            queryKey,
-          )?.[0];
-          // A request may be denied between polls without ever showing as
-          // pending. Also check the choice while the applied name lags.
-          if (
-            before.name !== next.name ||
-            (before.change !== null && before.change !== next.change) ||
-            (next.change === null &&
-              choice &&
-              !choice.refusal &&
-              choice.name !== next.name)
-          )
-            void refreshBotConnectorReads(client, { queryKey, exact: true });
-        }
-        return answer;
-      },
-      enabled: viewer.ready,
-      retry: retryBotConnectorRead,
-      refetchInterval: (read) => pollOf(read.state.data?.teamsApp),
-      refetchOnWindowFocus: (read) =>
-        pollOf(read.state.data?.teamsApp) === false ? false : "always",
-    }),
-  );
+  const query = useQuery(teamsAppQueryOptions(viewer, bot));
   // An administrator answers in a browser that can stand beside this window.
   useRefetchOnWindowFocus(async () => {
     if (pollOf(query.data?.teamsApp) !== false)

@@ -2,6 +2,8 @@ import type {
   ConnectorBindingDetails,
   ConnectorBotKey,
 } from "@traycer/protocol/environment/connector-bot-settings";
+import type { ConnectorTriggerDescriptors } from "@traycer/protocol/environment/connector-trigger-descriptors";
+import type { UseQueryResult } from "@tanstack/react-query";
 import { serviceUnread } from "@/hooks/bot-connectors/service-unread";
 import { useBotTriggerDescriptorsQuery } from "@/hooks/bot-connectors/use-bot-trigger-descriptors-query";
 import {
@@ -9,7 +11,10 @@ import {
   shownLabel,
   unnamedPlace,
 } from "@/hooks/bot-triggers/bot-trigger-model";
-import { useBotConnectorBindings } from "@/hooks/bot-triggers/use-bot-connector-bindings";
+import {
+  useBotConnectorBindings,
+  type BotBindingsList,
+} from "@/hooks/bot-triggers/use-bot-connector-bindings";
 import {
   ALL_PROJECTS,
   gitlabPlaceLabel,
@@ -39,8 +44,20 @@ export function useGitlabTriggers(
   bot: ConnectorBotKey,
   connection: GitlabConnection | null,
 ): GitlabTriggers {
-  const { data, isError, isFetching, refetch } = useBotConnectorBindings(bot);
-  const descriptors = useBotTriggerDescriptorsQuery(bot, true);
+  return gitlabTriggersOf(
+    useBotConnectorBindings(bot),
+    useBotTriggerDescriptorsQuery(bot, true),
+    connection,
+  );
+}
+
+/** {@link useGitlabTriggers} for a bot whose two lists were read elsewhere. */
+export function gitlabTriggersOf(
+  bindings: UseQueryResult<BotBindingsList>,
+  descriptors: UseQueryResult<ConnectorTriggerDescriptors>,
+  connection: GitlabConnection | null,
+): GitlabTriggers {
+  const { data, isError, isFetching, refetch } = bindings;
   if (serviceUnread(descriptors.data, "gitlab")) {
     return {
       rows: [],

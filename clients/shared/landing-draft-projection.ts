@@ -27,6 +27,9 @@ export type LandingDraftProjectionEdit<Draft> =
       readonly kind: "set";
       readonly draftId: string;
       readonly ownershipEpoch: string | null;
+      /** Full edit for the window's own successor if Send overtook this delta. */
+      readonly siblingSequence?: number;
+      readonly siblingDraft?: Draft;
       readonly fields: DraftFields<Draft>;
       readonly clearRevision: number;
     }

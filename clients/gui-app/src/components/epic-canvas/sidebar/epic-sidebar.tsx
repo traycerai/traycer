@@ -1,4 +1,7 @@
-import { useFirstArtifactPage } from "../first-artifacts";
+import {
+  type ArtifactPageAnswer,
+  useFirstArtifactPage,
+} from "../first-artifacts";
 import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
 import {
   canonicalIndexLevelKey,
@@ -266,6 +269,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import {
   Fragment,
+  type RefObject,
   use,
   useEffect,
   useLayoutEffect,
@@ -995,20 +999,26 @@ export function EpicLeftPanelLoneSection(props: {
   );
 }
 
-function PanelBodyDropRegion(props: {
+function PanelBodyDropRegion({
+  bodyRef,
+  covered,
+  children,
+}: {
   readonly children: ReactNode;
   readonly covered?: boolean;
+  readonly bodyRef?: RefObject<HTMLDivElement | null>;
 }) {
   return (
     <div
-      inert={props.covered}
+      ref={bodyRef}
+      inert={covered}
       className={cn(
         "flex min-h-0 flex-1 flex-col overflow-hidden",
-        props.covered && "invisible",
+        covered && "invisible",
       )}
     >
       <div className="flex min-h-0 flex-1 flex-col overflow-auto">
-        {props.children}
+        {children}
       </div>
     </div>
   );
@@ -1329,6 +1339,8 @@ interface SectionProps {
 function LeftPanelSectionContent(props: SectionProps) {
   if (props.panel.Body === ArtifactsPanelBody)
     return <ArtifactSection {...props} />;
+  if (props.panel.Body === ArtifactsLoadingPanelBody)
+    return <PanelSection {...props} page="waiting" />;
   return <PanelSection {...props} />;
 }
 
@@ -1340,14 +1352,17 @@ function useArtifactPagePending(
 ) {
   const active = useArtifactIndexSession();
   const acquiring = use(ArtifactIndexAcquiringContext);
+  const unavailable = useMaybeEpicStore(
+    (state) => state.accessLost || state.epicDeleted !== null,
+    false,
+  );
   const selecting = useMaybeEpicStore(
     (state) =>
       !state.snapshotLoaded &&
       !state.reloading &&
-      !state.accessLost &&
-      state.epicDeleted === null &&
-      state.artifactRecordMode === null &&
-      state.artifactRecordDisplayMode === null &&
+      (projected ||
+        (state.artifactRecordMode === null &&
+          state.artifactRecordDisplayMode === null)) &&
       canAnswer(state.hostTransportStatus) &&
       canAnswer(state.recordsTransportStatus) &&
       canAnswer(state.controlTransportStatus),
@@ -1373,8 +1388,9 @@ function useArtifactPagePending(
       );
     },
   );
+  if (unavailable) return false;
   if (index) return canRead;
-  return !projected && (acquiring || selecting);
+  return acquiring || selecting;
 }
 
 function noIndexSubscription() {
@@ -1382,31 +1398,6 @@ function noIndexSubscription() {
 }
 function canAnswer(connection: string) {
   return connection === "connecting" || connection === "open";
-}
-
-function useVisibleArtifactWait(
-  props: SectionProps,
-  index: SidebarIndexTree | null,
-  projected: boolean,
-  {
-    waitingForRows,
-    failed,
-  }: { readonly waitingForRows: boolean; readonly failed: boolean },
-) {
-  const pending = useArtifactPagePending(index, projected);
-  const visible = usePaneVisible();
-  const collapsed = useMainPanelCollapsed(props.tabId);
-  const hidden = useArtifactTreeHidden(props.epicId, props.tabId);
-  useFirstArtifactPage(
-    props.tabId,
-    visible &&
-      !collapsed &&
-      !props.collapsed &&
-      !hidden &&
-      !failed &&
-      pending &&
-      (index === null || waitingForRows),
-  );
 }
 
 function useFirstPageReport(index: SidebarIndexTree | null) {
@@ -1433,6 +1424,20 @@ function useFirstPageReport(index: SidebarIndexTree | null) {
   };
 }
 
+function pageAnswer(waiting: boolean, canWait: boolean) {
+  if (!waiting) return "ready";
+  return canWait ? "waiting" : "bypass";
+}
+
+function needsFirstRows(index: SidebarIndexTree, showEmptyOpening: boolean) {
+  return (
+    index.tree.rootTotal !== 0 &&
+    !(showEmptyOpening && index.tree.rootTotal === null) &&
+    index.pendingCreates.size === 0 &&
+    index.outstandingCreateCount === 0
+  );
+}
+
 function ArtifactSection(props: SectionProps) {
   const chatPending = useFirstChatPending(props.epicId, props.tabId);
   const index = useSidebarArtifactIndexTree();
@@ -1441,35 +1446,41 @@ function ArtifactSection(props: SectionProps) {
   const shown = useSnapshotShown();
   const { snapshotFetchError } = useSnapshotLoading();
   const { report, presented, unavailable } = useFirstPageReport(index);
-  const waitingForRows =
-    index !== null &&
-    !props.collapsed &&
-    index.tree.rootTotal !== 0 &&
-    !(showEmptyOpening && index.tree.rootTotal === null) &&
-    index.pendingCreates.size === 0 &&
-    index.outstandingCreateCount === 0 &&
-    !presented;
-  useVisibleArtifactWait(props, index, projected, {
-    waitingForRows,
-    failed: snapshotFetchError !== null || unavailable,
-  });
+  const canWait =
+    useArtifactPagePending(index, projected) &&
+    snapshotFetchError === null &&
+    !unavailable;
   if (index !== null) {
-    const waiting = waitingForRows;
+    const waitingForRows =
+      !props.collapsed && !presented && needsFirstRows(index, showEmptyOpening);
+    const waiting = waitingForRows && canWait;
     return (
       <FirstArtifactPageContext value={waiting ? report : null}>
-        <PanelSection {...props} waiting={chatPending || waiting} measure />
+        <PanelSection
+          {...props}
+          waiting={chatPending || waiting}
+          page={pageAnswer(waitingForRows, canWait)}
+          measure
+        />
       </FirstArtifactPageContext>
     );
   }
   const waiting =
     snapshotFetchError === null && (!projected || (!shown && !hasHandoff));
-  return <PanelSection {...props} waiting={chatPending || waiting} />;
+  return (
+    <PanelSection
+      {...props}
+      waiting={chatPending || waiting}
+      page={pageAnswer(waiting, canWait)}
+    />
+  );
 }
 
 function PanelSection(
   props: SectionProps & {
     readonly waiting?: boolean;
     readonly measure?: boolean;
+    readonly page?: ArtifactPageAnswer;
   },
 ) {
   const panel = props.waiting
@@ -1502,6 +1513,42 @@ function PanelSection(
   );
 }
 
+// Only the layout knows which sections it actually draws. A loading
+// section expects a reader too. A collapsed or absent section has no body.
+function ArtifactBody(
+  props: SectionProps & {
+    readonly page: ArtifactPageAnswer;
+    readonly covered: boolean;
+    readonly children: ReactNode;
+  },
+) {
+  const visible = usePaneVisible();
+  const collapsed = useMainPanelCollapsed(props.tabId);
+  const hidden = useArtifactTreeHidden(props.epicId, props.tabId);
+  const [empty, setEmpty] = useState(false);
+  const area = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const node = area.current;
+    if (!node || props.page !== "waiting") return;
+    const observer = new ResizeObserver(([entry]) => {
+      const { width, height } = entry.contentRect;
+      setEmpty(width === 0 || height === 0);
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [props.page]);
+  useFirstArtifactPage(
+    props.epicId,
+    props.tabId,
+    visible && !collapsed && !hidden && !empty ? props.page : "bypass",
+  );
+  return (
+    <PanelBodyDropRegion bodyRef={area} covered={props.covered}>
+      {props.children}
+    </PanelBodyDropRegion>
+  );
+}
+
 // Keep the index reader laid out while covered, so it requests the
 // visible page even when the root total arrives before the rows.
 function SectionBody(
@@ -1509,15 +1556,21 @@ function SectionBody(
     readonly Body: LeftPanelDefinition["Body"];
     readonly waiting?: boolean;
     readonly measure?: boolean;
+    readonly page?: ArtifactPageAnswer;
   },
 ) {
   const Body = props.Body;
-  const body = (
-    <PanelBodyDropRegion
+  const content = <Body epicId={props.epicId} tabId={props.tabId} />;
+  const body = props.page ? (
+    <ArtifactBody
+      {...props}
+      page={props.page}
       covered={props.measure === true && props.waiting === true}
     >
-      <Body epicId={props.epicId} tabId={props.tabId} />
-    </PanelBodyDropRegion>
+      {content}
+    </ArtifactBody>
+  ) : (
+    <PanelBodyDropRegion>{content}</PanelBodyDropRegion>
   );
   if (!props.measure) return body;
   return (

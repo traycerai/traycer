@@ -584,7 +584,7 @@ describe("the picture a bot's Telegram bot starts with", () => {
 
   async function codeDrawn(): Promise<void> {
     await screen.findByRole("img", {
-      name: "Scan to create your Telegram bot",
+      name: "Or scan with your phone",
     });
   }
 

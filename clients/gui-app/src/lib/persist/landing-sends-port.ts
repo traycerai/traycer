@@ -236,6 +236,12 @@ function callLandingRetirement(
   }
 }
 
+/** A missing reply cannot authorize dropping a live editor. */
+export function desktopLandingSibling(draftId: string) {
+  const reply = callLandingRetirement({ kind: "landing-sibling", draftId });
+  return reply.kind === "landing-sibling" ? reply.recovery : undefined;
+}
+
 export function desktopLandingDraftIsDelivered(draftId: string): boolean {
   return desktopLandingDraftAdmission(draftId) === "retired";
 }

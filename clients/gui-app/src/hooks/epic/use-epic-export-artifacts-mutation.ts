@@ -196,7 +196,8 @@ async function exportLatestFromHost({
         const latest = handle.store.getState();
         if (hasPendingExportStructureWrites(latest))
           throw new ArtifactExportReadDeferred();
-        const picks = input.artifacts.flatMap(({ id }) => {
+        const pickedIds = [...new Set(input.artifacts.map(({ id }) => id))];
+        const picks = pickedIds.flatMap((id) => {
           const row = Object.hasOwn(latest.artifacts.byId, id)
             ? latest.artifacts.byId[id]
             : null;
@@ -226,7 +227,7 @@ async function exportLatestFromHost({
               epicId: handle.epicId,
               authorityEpoch: mode.authorityEpoch,
               sources: plan,
-              planSkips: 0,
+              planSkips: pickedIds.length - picks.length,
               beforeBody: (id, bodySignal) =>
                 waitForArtifactExportEdits(handle, id, bodySignal),
               rememberProgress: input.archive

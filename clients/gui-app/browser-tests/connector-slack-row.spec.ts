@@ -97,12 +97,16 @@ for (const size of SIZES) {
         ["Reviewer", "Web app"],
         ["Support", "Web app"],
         ["Release notes", "Docs site"],
-      ])
+      ]) {
         await expect(
           slack(page).getByRole("button", {
-            name: new RegExp(`^${bot}.*${task}$`, "u"),
+            name: "Edit " + bot,
           }),
         ).toBeVisible();
+        await expect(
+          slack(page).getByRole("listitem").filter({ hasText: bot }),
+        ).toContainText(task);
+      }
       await expectFits(page);
       await picture(page, `conn-bots-${size.name}`);
       await bots(page, "slack").click();
@@ -282,3 +286,74 @@ for (const size of SIZES) {
     });
   });
 }
+
+test("activity stays put on focus and hover, and custom age is remembered", async ({
+  page,
+}) => {
+  await open(page, "bots&activity");
+  await bots(page, "slack").click();
+  const row = slack(page);
+  const edit = row.getByLabel("Edit Reviewer");
+  const tick = row.getByLabel("Select Reviewer");
+  const time = row.getByText("Active 5 weeks ago");
+  const menu = row.getByLabel("More for Reviewer");
+  await expect(time).toBeVisible();
+  await page.mouse.move(1, 1);
+  await expect(tick).toHaveCSS("opacity", "0");
+  const rest = await time.boundingBox();
+  await edit.focus();
+  await expect(tick).toHaveCSS("opacity", "1");
+  await edit.hover();
+  expect(await time.boundingBox()).toEqual(rest);
+  await menu.click();
+  await expect(item(page, "Open chat")).toBeVisible();
+  await expect(item(page, "Edit")).toBeVisible();
+  await expect(item(page, "Select")).toHaveCount(0);
+  await expect(item(page, "Remove from Slack")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await row.getByText("Filter", { exact: true }).click();
+  await item(page, "Custom…").click();
+  await expect(page.getByLabel("Number", { exact: true })).toHaveValue("10");
+  await page.getByLabel("Number", { exact: true }).fill("2");
+  await page.getByLabel("Unit", { exact: true }).selectOption("months");
+  await page.keyboard.press("Escape");
+  await expect(row.getByText("Last active over 2 months ago")).toBeVisible();
+  await expect(edit).toHaveCount(0);
+  await expect(row.getByText("Never active")).toBeVisible();
+  await row.getByLabel("Clear last active filter").click();
+  await expect(edit).toBeVisible();
+  await bots(page, "slack").click();
+  await bots(page, "slack").click();
+  await row.getByText("Filter", { exact: true }).click();
+  await item(page, "Custom…").click();
+  await expect(page.getByLabel("Number", { exact: true })).toHaveValue("2");
+  await expect(page.getByLabel("Unit", { exact: true })).toHaveValue("months");
+});
+
+test.describe("touch bot list", () => {
+  test.use({ viewport: { width: 320, height: 780 }, hasTouch: true });
+  test("Select in the menu starts selection and the question fits", async ({
+    page,
+  }) => {
+    await open(page, "bots&activity");
+    await bots(page, "slack").tap();
+    const row = slack(page);
+    const title = await row
+      .getByText("Reviewer", { exact: true })
+      .boundingBox();
+    const time = await row.getByText("Active 5 weeks ago").boundingBox();
+    const menu = await row.getByLabel("More for Reviewer").boundingBox();
+    if (!title || !time || !menu) throw new Error("Missing bot details");
+    expect(time.y).toBeGreaterThanOrEqual(title.y + title.height - 1);
+    expect(time.x + time.width).toBeLessThanOrEqual(menu.x);
+    await row.getByLabel("More for Reviewer").tap();
+    await page.getByText("Select", { exact: true }).tap();
+    await expect(row.getByLabel("Select Reviewer")).toBeChecked();
+    await row.getByTestId("select-visible-bots").tap();
+    await expect(row.getByText("3 selected")).toBeVisible();
+    await expectFits(page);
+    await row.getByTestId("service-bot-list-delete-selected").tap();
+    await expect(page.getByText("Remove 3 bots from Slack?")).toBeVisible();
+    await expectFits(page);
+  });
+});

@@ -57,17 +57,25 @@ export function useEpicIndexArtifactDelete(
   const queries = useQueryClient();
   const binding = useRef<{
     session: typeof session;
+    active: typeof active;
     client: typeof client;
+    handle: typeof handle;
     ended: AbortController;
   } | null>(null);
   useLayoutEffect(() => {
-    binding.current = { session: active, client, ended: new AbortController() };
+    binding.current = {
+      session,
+      active,
+      client,
+      handle,
+      ended: new AbortController(),
+    };
     const held = binding.current;
     return () => {
       binding.current = null;
       held.ended.abort();
     };
-  }, [active, client]);
+  }, [active, client, handle, session]);
 
   const mutation = useHostMutation<
     HostRpcRegistry,
@@ -93,19 +101,37 @@ export function useEpicIndexArtifactDelete(
       handle === null ||
       hostId === null ||
       held?.session !== session ||
-      held.client !== client
+      held.active !== session ||
+      held.client !== client ||
+      held.handle !== handle
     )
       return null;
     const before = session.store.getState();
     const press = takePress();
+    // The retained lane can confirm before the controls redraw it as active.
+    const acceptsReceipt = () => {
+      const bound = binding.current;
+      const state = session.store.getState();
+      return (
+        (bound === null ||
+          (bound.session === session &&
+            bound.client === client &&
+            bound.handle === handle)) &&
+        client.getActiveHostId() === hostId &&
+        state.authorityEpoch === before.authorityEpoch &&
+        state.indexConfirmed &&
+        readNegotiatedMethodVersion(hostId, METHOD) !== false &&
+        !writePressEnded(press)
+      );
+    };
+    // The delete can remove its row and refresh the index before the reply.
+    // Dispatch and row effects still belong to the confirmation at the press.
     const current = () =>
       binding.current === held &&
-      client.getActiveHostId() === hostId &&
-      session.store.getState().authorityEpoch === before.authorityEpoch &&
-      !writePressEnded(press);
+      acceptsReceipt() &&
+      session.store.getState().indexConfirmations === before.indexConfirmations;
     const canSend = () =>
       current() &&
-      readNegotiatedMethodVersion(hostId, METHOD) !== false &&
       isEditableRole(actingPermissionRole(handle.store.getState()));
     if (!canSend()) return null;
     const deleteRequester = client.createRequesterForHostId(hostId);
@@ -113,6 +139,7 @@ export function useEpicIndexArtifactDelete(
     const send = async (
       artifactId: string,
     ): Promise<IndexArtifactDeleteResult> => {
+      if (!current()) return { outcome: "unknown" };
       try {
         const { deleted } = await mutation.mutateAsync({
           epicId: session.epicId,
@@ -122,6 +149,11 @@ export function useEpicIndexArtifactDelete(
           signal,
           press,
         });
+        if (!current()) {
+          return {
+            outcome: deleted && acceptsReceipt() ? "deleted" : "unknown",
+          };
+        }
         if (!deleted) {
           return {
             outcome: "refused",
@@ -130,6 +162,7 @@ export function useEpicIndexArtifactDelete(
         }
         return { outcome: "deleted" };
       } catch (cause: unknown) {
+        if (!current()) return { outcome: "unknown" };
         const error = toHostRpcError(cause, METHOD);
         return hostWriteFailureOutcome(error, hostId) === "unknown"
           ? { outcome: "unknown" }

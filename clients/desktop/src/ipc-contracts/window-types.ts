@@ -86,6 +86,12 @@ export interface PerWindowStateUpdateAcknowledgement {
   readonly capabilities: PerWindowStateCapabilities;
   readonly revision: number;
   readonly landingRejected?: true;
+  readonly landingSiblingSaves?: readonly {
+    readonly draftId: string;
+    readonly successorId: string;
+    readonly sequence: number;
+    readonly editId: string;
+  }[];
 }
 
 /**
@@ -210,6 +216,8 @@ export interface PerWindowSnapshot {
    * and changes nothing else.
    */
   readonly landingDraftsRestored?: readonly string[];
+  /** The sole restored draft continues this editor. Only present on a live handoff. */
+  readonly landingSiblingSourceId?: string;
   readonly landingDraftsRestoredIfMissing?: boolean;
   /** Content the existing fallback must still have for a recovery upgrade. */
   readonly landingRecoveryUpgrades?: Readonly<

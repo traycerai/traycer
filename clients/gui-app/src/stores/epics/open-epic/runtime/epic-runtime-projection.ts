@@ -99,6 +99,7 @@ export interface SnapshotFetchError {
    * `describeVersionSkew` (`@/lib/host/version-skew-copy`).
    */
   readonly upgradeGuidance: FatalErrorDetails["upgradeGuidance"];
+  readonly clientCompatibilityRequirement?: FatalErrorDetails["clientCompatibilityRequirement"];
   /** The local-store repair copy is carried separately from the error text. */
   readonly localStoreRemedy?: string;
   /** The relay withdrew this host's access. This alone does not imply a destroyed sandbox. */

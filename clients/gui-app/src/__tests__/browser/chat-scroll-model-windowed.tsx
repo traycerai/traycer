@@ -52,10 +52,12 @@ import type {
   ChatRequestSettlement,
 } from "@traycer/protocol/persistence/epic/content-blocks";
 import { ChatAttachmentScopeContext } from "@/components/chat/chat-attachment-scope-context";
+import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   choiceField,
   inputRequest,
+  permissionRequest,
   questionInput,
   settlement,
   stampOf,
@@ -268,6 +270,7 @@ const SETTINGS: ChatRunSettings = {
  * open question card at the end of the last reply, with a typed answer, with
  * choices and "Something else…", two typed questions on two pages, or two choice pages. What streams
  * next lands below it, in its own block. The host accepts its answer at once.
+ * `?question=permission` asks to run a command and records the decision.
  */
 const QUESTION = params.get("question");
 // Question cards already register their session. Connect the list to it
@@ -899,6 +902,7 @@ class WindowedHostDouble {
   }
 
   private readonly questions: InputRequest[] = [];
+  private readonly permissions: ChatRequest[] = [];
   private readonly secrets: Extract<ChatRequest, { kind: "secret" }>[] = [];
 
   /** The last reply's agent asks a question: an open card at its end. */
@@ -909,6 +913,32 @@ class WindowedHostDouble {
     }
     const last = this.records.at(-1);
     if (last?.role !== "assistant") throw new Error("no reply to ask from");
+    if (QUESTION === "permission") {
+      const request = permissionRequest(requestId, {
+        allowScopes: ["once", "chat"],
+      });
+      this.records[this.records.length - 1] = {
+        ...last,
+        blocks: [
+          ...last.blocks,
+          {
+            type: "approval",
+            blockId: request.blockId,
+            status: "streaming",
+            timestamp: this.now(),
+            toolName: "bash",
+            description: null,
+            inputSummary: "psql -f 0042.sql",
+            inputDetail: null,
+            decision: null,
+            request: stampOf(requestId, null, null),
+          },
+        ],
+      };
+      this.permissions.push(request);
+      this.broadcastAppend();
+      return;
+    }
     const input = questionFor(requestId);
     const request = inputRequest(requestId, input, {});
     const asked = accumulateEvent(last.blocks, {
@@ -1158,7 +1188,11 @@ class WindowedHostDouble {
         activeTurn,
         pendingApprovals: [],
         pendingInterviews: [],
-        pendingRequests: [...this.questions, ...this.secrets],
+        pendingRequests: [
+          ...this.questions,
+          ...this.secrets,
+          ...this.permissions,
+        ],
         worktreeBinding: null,
         missingWorktreePaths: [],
         pendingFileEditApprovals: [],
@@ -2009,6 +2043,10 @@ const handle: ChatSessionStoreHandle = createChatSessionStore({
     host.attach(callbacks);
     return {
       sendAction: (frame) => {
+        if (frame.kind === "requestDecide") {
+          host.log.push(`requestDecide ${frame.requestId} ${frame.decision}`);
+          return;
+        }
         if (frame.kind === "requestAnswer") {
           host.answerQuestion(frame.requestId, frame.answers ?? []);
           return;
@@ -2636,7 +2674,13 @@ export function WindowedFixture(): ReactElement {
       ) : (
         <TooltipProvider>
           <ChatAttachmentScopeContext value={QUESTION_SCOPE}>
-            <WindowedFixtureBody />
+            {QUESTION === "permission" ? (
+              <TabHostContext value={HOST_ID}>
+                <WindowedFixtureBody />
+              </TabHostContext>
+            ) : (
+              <WindowedFixtureBody />
+            )}
           </ChatAttachmentScopeContext>
         </TooltipProvider>
       ),
@@ -2645,7 +2689,8 @@ export function WindowedFixture(): ReactElement {
   if (
     params.has("passiveFollow") ||
     params.has("proofSession") ||
-    QUESTION === "secret"
+    QUESTION === "secret" ||
+    QUESTION === "permission"
   )
     return (
       <QueryClientProvider client={passiveQueryClient}>
@@ -2866,6 +2911,7 @@ function WindowedFixtureBody(): ReactElement {
       liveAssistantMessage: state.liveAssistantMessage,
       activeTurn: state.activeTurn,
       pendingApprovals: state.pendingApprovals,
+      pendingRequests: state.pendingRequests,
       pendingFileEditApprovals: state.pendingFileEditApprovals,
       pendingInterviews: state.pendingInterviews,
       runStatus: workingRowStatus ?? "idle",

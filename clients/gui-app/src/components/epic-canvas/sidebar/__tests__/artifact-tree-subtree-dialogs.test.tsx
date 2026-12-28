@@ -1,3 +1,4 @@
+import { HOST_UNKNOWN_OUTCOME_NOTICE } from "@/lib/host/host-write-outcome";
 import { readArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
 import { ActiveTabBody } from "@/components/epic-canvas/canvas/tab-group-view";
 import {
@@ -449,6 +450,69 @@ describe("deleting an artifact row", () => {
     expect(tiles.keepsClosedPreview(otherTaskTabId, TARGET)).toBe(true);
     expect(tiles.stateOf(TARGET).globalDeleteMark).toBe(false);
   });
+
+  it.each([
+    { standing: "unchanged", warns: false },
+    { standing: "refreshed", warns: false },
+    { standing: "unconfirmed", warns: true },
+    { standing: "replaced", warns: true },
+  ])(
+    "settles a Delete reply after its row disappears with $standing standing",
+    async ({ standing, warns }) => {
+      const paged = openPagedRig("spec");
+      rig = paged;
+      const { lane, questions, queryClient } = paged;
+      const held = questions.holdNext("deleteArtifact");
+      renderOnLane();
+      await pressRowDelete(TARGET, `Spec ${TARGET}`);
+      expect((await held.requested).artifactId).toBe(TARGET);
+      expect(queryClient.isMutating()).toBeGreaterThan(0);
+      const { artifactIndexDisplaySession: session } =
+        getEpicSessionController().readTabSnapshot(EPIC_ID, TAB_ID);
+      if (session === null) throw new Error("expected the open index");
+      const before = session.store.getState();
+
+      act(() => lane.remove([markerOf(TARGET)]));
+      await waitFor(() =>
+        expect(
+          screen.queryByRole("button", {
+            name: `Artifact actions for Spec ${TARGET}`,
+          }),
+        ).toBeNull(),
+      );
+      if (standing === "unconfirmed" || standing === "refreshed") {
+        act(() => lane.setIndexConfirmed(false));
+        await waitFor(() =>
+          expect(session.store.getState().indexConfirmed).toBe(false),
+        );
+      }
+      if (standing === "refreshed") {
+        act(() => lane.setIndexConfirmed(true));
+        await waitFor(() => {
+          const state = session.store.getState();
+          expect(state.indexConfirmed).toBe(true);
+          expect(state.indexConfirmations).toBeGreaterThan(
+            before.indexConfirmations,
+          );
+        });
+      }
+      if (standing === "replaced") {
+        act(() => lane.changeAuthorityEpoch("replacement"));
+        await waitFor(() =>
+          expect(session.store.getState().authorityEpoch).not.toBe(
+            before.authorityEpoch,
+          ),
+        );
+      }
+      expect(toasts.messages).toEqual([]);
+
+      act(() => held.release({ deleted: true }));
+      await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+      expect(toasts.messages).toEqual(
+        warns ? [HOST_UNKNOWN_OUTCOME_NOTICE] : [],
+      );
+    },
+  );
 
   it("keeps the deletion card out of the open tile when the pin arrives before the Delete reply", async () => {
     rig = openPagedRig("spec");

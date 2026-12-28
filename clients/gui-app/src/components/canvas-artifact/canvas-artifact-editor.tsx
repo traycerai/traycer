@@ -1314,6 +1314,7 @@ function CanvasEditorSurface({
     // A fullscreen board owns the viewport; a move queued before it took
     // over must not land under it.
     suspended: activeFullscreen !== null,
+    viewport,
     onMove: setViewport,
     onSettle: setSettledViewport,
     onSeen: seenViewport.show,
@@ -1954,7 +1955,10 @@ function CanvasEditorSurface({
       canvasPageItems(snapshot, id, boardFiles).boards,
       viewportRef.current,
     );
-    setViewport(shown);
+    // A copy, as this can be an object React Flow was given or has reported
+    // before. It takes no move from the first, and can take the second for an
+    // old report of its own.
+    setViewport({ ...shown });
     setSettledViewport(shown);
   };
   // Arming a tool never stops play; only the stop icon, Escape with nothing

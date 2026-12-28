@@ -237,6 +237,13 @@ export class SelectionEvidenceKernel implements SelectionEvidenceTarget {
    * attempt may publish, and none may publish after dispose.
    */
   private attachAttempt = 0;
+  private attachmentToken: symbol | null = null;
+
+  /** Buffered events can precede the attach reply and still carry a slice
+   * from the previous attachment. Only share projections after installation. */
+  get settledAttachment(): symbol | null {
+    return this.attachmentToken;
+  }
   private started = false;
   private disposed = false;
   private readonly subscriptions: SelectionSubscription[] = [];
@@ -768,6 +775,7 @@ export class SelectionEvidenceKernel implements SelectionEvidenceTarget {
   }
 
   private attach(): Promise<SelectionAttachResult> {
+    this.attachmentToken = null;
     this.attachAttempt += 1;
     const attempt = this.attachAttempt;
     return this.options.client
@@ -794,6 +802,7 @@ export class SelectionEvidenceKernel implements SelectionEvidenceTarget {
           this.publish(DETACHED_SNAPSHOT);
           return result;
         }
+        this.attachmentToken = Symbol();
         this.installSnapshot(result.snapshot);
         // FIRST THING after the attach lands, before any post-attach evidence
         // can race it: a tombstone describes a host that is ALREADY going

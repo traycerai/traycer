@@ -1,4 +1,5 @@
 import { useEffect, useRef, type ReactNode } from "react";
+import { toast } from "sonner";
 import {
   composeRequestAbort,
   untilAborted,
@@ -192,6 +193,29 @@ async function readSelectedArtifacts(
   return { ids: [...picked], parents };
 }
 
+function reportBulkDelete(
+  definite: readonly OwnerHostBatchWriteOutcome[],
+  unknown: number,
+  originalConfirmation: boolean,
+): void {
+  if (unknown > 0 && definite.every(({ error }) => error === null)) {
+    if (definite.length === 0 && originalConfirmation)
+      toastIndeterminateHostWrite();
+    else toast.error(sidebarBulkDeleteCopy.unconfirmed(unknown));
+    return;
+  }
+  toastFromOwnerHostBatchWriteFailuresWithUnconfirmed(
+    definite,
+    { beforeDispatch: 0, afterDispatch: unknown },
+    unknown > 0
+      ? {
+          ...sidebarBulkDeleteCopy,
+          unconfirmed: () => sidebarBulkDeleteCopy.unconfirmed(unknown),
+        }
+      : sidebarBulkDeleteCopy,
+  );
+}
+
 export function IndexedBulkDeleteScope(props: {
   readonly tabId: string;
   readonly children: ReactNode;
@@ -281,19 +305,8 @@ export function IndexedBulkDeleteScope(props: {
               error: result.outcome === "refused" ? result.error : null,
             });
           });
-          if (
-            action.mayReport() &&
-            unknown > 0 &&
-            definite.every(({ error }) => error === null)
-          ) {
-            toastIndeterminateHostWrite();
-          } else if (action.mayReport()) {
-            toastFromOwnerHostBatchWriteFailuresWithUnconfirmed(
-              definite,
-              { beforeDispatch: 0, afterDispatch: unknown },
-              sidebarBulkDeleteCopy,
-            );
-          }
+          if (action.mayReport())
+            reportBulkDelete(definite, unknown, action.current());
           if (deleted.size > 0) action.invalidateDeletedArtifacts();
           if (!action.current()) return;
           applyDeleted(

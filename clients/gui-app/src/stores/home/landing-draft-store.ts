@@ -1,6 +1,8 @@
 import {
   allocateLandingDraftId,
   desktopLandingDraftIsDelivered,
+  desktopLandingSibling,
+  useLandingDraftRetirements,
   desktopLandingSends,
   landingDraftClearApplied,
   recordConfirmedLandingDraftDelivery,
@@ -9,6 +11,7 @@ import {
 import { loggableDesktopStateIpcError } from "@traycer-clients/shared/platform/desktop-state-fault";
 import {
   landingDraftContentFingerprint,
+  landingSiblingFingerprint,
   type ConfirmedLandingDraftSource,
   type DisplacedDraftRecovery,
 } from "@traycer-clients/shared/landing-send-operations";
@@ -49,6 +52,7 @@ import type { DraftComposerPortable } from "@traycer/protocol/persistence/draft/
 import {
   adoptDraftImageHandoff,
   draftImageHashes,
+  draftHasIngestingImages,
 } from "@/lib/composer/landing-image-move";
 import { appLogger, describeLogError } from "@/lib/logger";
 import { readHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-connection-registry";
@@ -77,6 +81,7 @@ import {
 import {
   accountPreferencesServedByMainProcess,
   accountWriteLifetimeCurrent,
+  type AccountWriteLifetime,
   boundAccountPreferences,
   captureAccountWriteLifetime,
   isPreferenceServed,
@@ -337,7 +342,7 @@ function closedOnThisDeviceField(
 export function isOpenLandingDraft(draft: LandingDraftTab): boolean {
   return (
     landingDraftOpenHere(draft) &&
-    landingDraftPresentation(draft.id, undefined) === "allowed" &&
+    landingEditorAvailable(draft.id) &&
     landingDraftShownNow(draft)
   );
 }
@@ -348,8 +353,10 @@ export function isOpenLandingDraft(draft: LandingDraftTab): boolean {
  * is back (`landingDraftIntroShown`).
  */
 export function landingDraftShownNow(draft: {
+  readonly id?: string;
   readonly intro?: LandingDraftIntro;
 }): boolean {
+  if (draft.id && pendingSiblingDestination(draft.id)) return false;
   return landingDraftIntroShown(
     draft.intro,
     useAuthStore.getState().profile?.userId ?? null,
@@ -1247,7 +1254,19 @@ function setLandingDraftLocalPersistenceEnabled(enabled: boolean): void {
 export function setLandingDraftDesktopProjectionBridge(
   bridge: DesktopPerWindowProjectionBridge | null,
 ): void {
-  if (desktopProjectionBridge !== bridge) appliedLandingRecoveries.clear();
+  if (desktopProjectionBridge !== bridge) {
+    appliedLandingRecoveries.clear();
+    forgetSiblingDeliveries();
+    stopRetirements?.();
+    stopRetirements =
+      bridge === null
+        ? null
+        : useLandingDraftRetirements.subscribe(({ retiredIds }) => {
+            if (!retiredIds) return;
+            for (const { id } of useLandingDraftStore.getState().drafts)
+              if (retiredIds.has(id)) holdDeliveredSibling(id);
+          });
+  }
   desktopProjectionBridge = bridge;
   if (bridge === null) {
     projectedLandingLineage = {};
@@ -1283,6 +1302,7 @@ function projectionClearRevision(snapshot: DesktopPerWindowSnapshot): number {
 }
 
 function resetLandingDraftsForAccountChange(): void {
+  forgetSiblingDeliveries();
   applyingDesktopProjection = true;
   try {
     projectedLandingLineage = {};
@@ -1318,6 +1338,7 @@ function applyLandingDraftProjectionDelta(
     // A delivery notice may be the only projection carrying another draft's upgrade.
     for (const draftId of removed ?? [])
       removeProjectedLandingDraftCopy(draftId);
+    noteSiblingHandoff(snapshot);
     const ids = new Set(restored);
     if (hasAppliedDesktopProjection && upgrades !== undefined) {
       for (const draftId of Object.keys(upgrades)) ids.add(draftId);
@@ -1558,6 +1579,17 @@ function deferClosedDraftRestore(
   );
 }
 
+function noteSiblingHandoff(snapshot: DesktopPerWindowSnapshot) {
+  const restored = snapshot.landingDraftsRestored;
+  // A saved copy may arrive while the synchronous lookup is unavailable.
+  // Associate it before publishing any rows to the picker.
+  const sourceId = snapshot.landingSiblingSourceId;
+  if (sourceId && restored?.length === 1 && holdDeliveredSibling(sourceId)) {
+    const pending = siblingDeliveries().get(sourceId);
+    if (pending) pending.successorId = restored[0];
+  }
+}
+
 function applyRestoredLandingDrafts(
   snapshot: DesktopPerWindowSnapshot,
   ids: ReadonlySet<string>,
@@ -1621,7 +1653,307 @@ function applyRestoredLandingDrafts(
   for (const id of acceptedEdits) notifyDraftLocalEdit(id);
 }
 
+let siblingSequence = 0;
+let stopRetirements: (() => void) | null = null;
+interface SiblingDelivery {
+  successorId: string | undefined;
+  readonly finished: PromiseWithResolvers<void>;
+  readonly epoch: string | undefined;
+  readonly bridge: DesktopPerWindowProjectionBridge;
+  readonly lifetime: AccountWriteLifetime;
+  version: { row: LandingDraftTab; sequence: number } | null;
+  writing: Promise<void> | null;
+  retry: number | null;
+}
+
+const useSiblingDeliveries = create<ReadonlyMap<string, SiblingDelivery>>(
+  () => new Map(),
+);
+const siblingDeliveries = useSiblingDeliveries.getState;
+
+export function useLandingSiblingPending(id: string | null): boolean {
+  return useSiblingDeliveries((pending) => id !== null && pending.has(id));
+}
+
+export function landingEditorAvailable(id: string): boolean {
+  return (
+    landingSiblingPending(id) ||
+    landingDraftPresentation(id, undefined) === "allowed"
+  );
+}
+
+export function landingSiblingPending(id: string | null): boolean {
+  return id !== null && siblingDeliveries().has(id);
+}
+
+// The durable copy must survive a reload. In this window only the original
+// editor may change it until the matching save has been acknowledged.
+function pendingSiblingDestination(id: string): boolean {
+  for (const delivery of siblingDeliveries().values())
+    if (delivery.successorId === id) return true;
+  return false;
+}
+
+function forgetSibling(id: string): void {
+  const delivery = siblingDeliveries().get(id);
+  if (delivery && delivery.retry !== null) window.clearTimeout(delivery.retry);
+  if (delivery) {
+    const remaining = new Map(siblingDeliveries());
+    remaining.delete(id);
+    useSiblingDeliveries.setState(remaining, true);
+  }
+  delivery?.finished.resolve();
+}
+
+function forgetSiblingDeliveries(): void {
+  for (const id of siblingDeliveries().keys()) forgetSibling(id);
+}
+
+function siblingRow(
+  id: string,
+  delivery: SiblingDelivery,
+): LandingDraftTab | undefined {
+  if (
+    siblingDeliveries().get(id) !== delivery ||
+    desktopProjectionBridge !== delivery.bridge ||
+    !accountWriteLifetimeCurrent(delivery.lifetime)
+  )
+    return undefined;
+  return useLandingDraftStore
+    .getState()
+    .drafts.find(
+      (row) => row.id === id && row.ownershipEpoch === delivery.epoch,
+    );
+}
+
+/** A held row remains the editor's source until main has persisted this exact edit. */
+function holdDeliveredSibling(id: string): boolean {
+  if (!desktopLandingSends() || desktopProjectionBridge === null) return false;
+  if (landingSiblingPending(id)) return true;
+  const row = useLandingDraftStore
+    .getState()
+    .drafts.find((draft) => draft.id === id);
+  if (!row || confirmingDrafts.has(id)) return false;
+  const decision = desktopLandingSibling(id);
+  if (decision === null) return false;
+  const delivery: SiblingDelivery = {
+    successorId: decision?.successorId,
+    finished: Promise.withResolvers<void>(),
+    bridge: desktopProjectionBridge,
+    lifetime: captureAccountWriteLifetime(),
+    epoch: row.ownershipEpoch,
+    version: null,
+    writing: null,
+    retry: null,
+  };
+  useSiblingDeliveries.setState(
+    new Map(siblingDeliveries()).set(id, delivery),
+    true,
+  );
+  // Leave the originating store notification before flushing the live editor.
+  queueMicrotask(() => settleSibling(id, delivery));
+  return true;
+}
+
+function settleSibling(id: string, delivery: SiblingDelivery): void {
+  if (siblingDeliveries().get(id) !== delivery || delivery.writing !== null)
+    return;
+  if (delivery.retry !== null) window.clearTimeout(delivery.retry);
+  delivery.retry = null;
+  const finish = () => {
+    delivery.writing = null;
+    if (siblingDeliveries().get(id) !== delivery) return;
+    if (!siblingRow(id, delivery)) {
+      forgetSibling(id);
+      return;
+    }
+    // Lost IPC replies and refused projections leave the editor and image roots intact.
+    delivery.retry = window.setTimeout(() => settleSibling(id, delivery), 300);
+  };
+  delivery.writing = Promise.resolve()
+    .then(() => saveSibling(id, delivery))
+    .then(finish, finish);
+}
+
+async function saveSibling(
+  id: string,
+  delivery: SiblingDelivery,
+): Promise<void> {
+  if (!siblingRow(id, delivery)) return;
+  draftRuntimeRegistry.flush(id);
+  const decision = desktopLandingSibling(id);
+  if (decision) delivery.successorId = decision.successorId;
+  if (decision === undefined || draftRuntimeRegistry.workInFlight(id)) return;
+  const row = siblingRow(id, delivery);
+  if (!row) return;
+  if (draftHasIngestingImages(row.content)) return;
+  // A host refresh can change the entire document before our projection reaches
+  // main. Only an edit made here has an edit ID after flushing the editor.
+  const editId = row.localContentEditId;
+  if (
+    decision === null ||
+    editId === undefined ||
+    (!decision.kept && decision.savedEditId === editId) ||
+    (decision.displaced &&
+      decision.savedFingerprint ===
+        landingSiblingFingerprint(projectLandingDraftForDesktop(row)))
+  ) {
+    forgetSibling(id);
+    discardProjectedDraft(id);
+    return;
+  }
+  await writeSiblingVersion(delivery, row, editId, decision.successorId);
+}
+
+async function writeSiblingVersion(
+  delivery: SiblingDelivery,
+  row: LandingDraftTab,
+  editId: string,
+  successorId: string,
+): Promise<void> {
+  const projected = projectLandingDraftForDesktop(row);
+  const { id, settings: _settings, ownershipEpoch, ...fields } = projected;
+  if (delivery.version?.row !== row)
+    delivery.version = { row, sequence: ++siblingSequence };
+  const { sequence } = delivery.version;
+  const siblingDraft = {
+    ...projected,
+    localContentEdit: true as const,
+    localContentEditId: editId,
+  };
+  const { bridge } = delivery;
+  if (!bridge.saveSibling) return;
+  await bridge.saveSibling(
+    {
+      landingDraftEdits: [
+        {
+          kind: "set",
+          draftId: id,
+          ownershipEpoch: ownershipEpoch ?? null,
+          clearRevision: landingClearFence,
+          siblingSequence: sequence,
+          siblingDraft,
+          fields: {
+            ...fields,
+            localContentEdit: true,
+            localContentEditId: editId,
+          },
+        },
+      ],
+    },
+    { draftId: id, successorId, editId, sequence },
+  );
+  if (!siblingRow(id, delivery)) return;
+  draftRuntimeRegistry.flush(id);
+  if (siblingRow(id, delivery) !== row || draftRuntimeRegistry.workInFlight(id))
+    return;
+  // The save reply can arrive after a move, deletion or another edit.
+  const current = desktopLandingSibling(id);
+  if (
+    !current ||
+    current.displaced ||
+    current.successorId !== successorId ||
+    current.savedEditId !== editId ||
+    !landingDraftMayRestore(successorId)
+  )
+    return;
+  reopenSibling(row, successorId, editId, bridge);
+}
+
+// Give the tab coordinator the exact replacement during source reconciliation.
+// This association is local to the restored row and never persisted.
+const replacedSiblingIds = new WeakMap<LandingDraftTab, string>();
+
+export function replacedSiblingId(row: LandingDraftTab): string | undefined {
+  return replacedSiblingIds.get(row);
+}
+
+function reopenSibling(
+  row: LandingDraftTab,
+  id: string,
+  editId: string,
+  bridge: DesktopPerWindowProjectionBridge,
+): void {
+  const { returnedSandbox } = row;
+  const open = landingDraftOpenHere(row);
+  const next: LandingDraftTab = {
+    id,
+    content: row.content,
+    selection: row.selection,
+    lastTouchedAt: row.lastTouchedAt,
+    settings: row.settings,
+    workspace: row.workspace,
+    ...(row.workspaceSeedPending === undefined
+      ? {}
+      : { workspaceSeedPending: row.workspaceSeedPending }),
+    ...freshLandingMirrorState(),
+    ...installedLandingContent(),
+    localContentEditId: editId,
+    ...closedOnThisDeviceField(!open),
+    runSettingsKey: row.runSettingsKey ?? row.id,
+    accountFollowsDefault: row.accountFollowsDefault,
+    namedHostId: row.namedHostId,
+    ...placementFieldsOf(row),
+    ...introFieldOf(row.intro),
+    ...sandboxSetupFieldsOf(row),
+    returnedSandbox:
+      returnedSandbox === null
+        ? null
+        : {
+            target: returnedSandbox.target,
+            userId: returnedSandbox.userId,
+            clientRequestId: null,
+          },
+  };
+  if (open) replacedSiblingIds.set(next, row.id);
+  forgetSibling(row.id);
+  pruneRecoveryDraft(row.id);
+  draftRuntimeRegistry.close(row.id);
+  const previous = applyingDesktopProjection;
+  applyingDesktopProjection = true;
+  try {
+    useLandingDraftStore.setState((state) => ({
+      drafts: state.drafts
+        .filter((d) => d.id !== id)
+        .map((d) => (d === row ? next : d)),
+      activeDraftId: state.activeDraftId === row.id ? id : state.activeDraftId,
+      resumeDraftId: state.resumeDraftId === row.id ? id : state.resumeDraftId,
+    }));
+  } finally {
+    applyingDesktopProjection = previous;
+  }
+  if (open)
+    void bridge.update({
+      landingDraftEdits: [
+        {
+          kind: "set",
+          draftId: id,
+          ownershipEpoch: null,
+          clearRevision: landingClearFence,
+          fields: { closedOnThisDevice: null, closed: false },
+        },
+      ],
+      activeLandingDraftId: useLandingDraftStore.getState().activeDraftId,
+    });
+  notifyDraftLocalEdit(id);
+  scheduleLandingImageReconcile();
+}
+
+export async function drainLandingSiblingSaves(): Promise<void> {
+  if (siblingDeliveries().size === 0) return;
+  // Teardown already has a deadline in main. A stale ACK must not end the drain.
+  for (const [id, delivery] of siblingDeliveries()) settleSibling(id, delivery);
+  await Promise.all(
+    [...siblingDeliveries().values()].map((item) => item.finished.promise),
+  );
+  await flushLandingDraftProjection();
+}
+
 function removeProjectedLandingDraftCopy(id: string): void {
+  if (!holdDeliveredSibling(id)) discardProjectedDraft(id);
+}
+
+function discardProjectedDraft(id: string): void {
   const { drafts, activeDraftId } = useLandingDraftStore.getState();
   if (!drafts.some((draft) => draft.id === id)) return;
   draftRuntimeRegistry.flush(id);
@@ -1762,7 +2094,7 @@ function applyLandingDraftOwnershipChange(
     }
     applyingDesktopProjection = true;
     try {
-      removeProjectedLandingDraftCopy(draftId);
+      discardProjectedDraft(draftId);
     } finally {
       applyingDesktopProjection = false;
     }
@@ -2860,11 +3192,13 @@ export const useLandingDraftStore = createKeepingOneOpenDraft(
       },
 
       applyHostDelete: (id) => {
+        if (holdDeliveredSibling(id)) return;
         destroyLandingDraft(get, set, id, "host-delete");
       },
 
       openDraft: (id) => {
-        if (!landingDraftMayRestore(id)) return;
+        if (pendingSiblingDestination(id) || !landingDraftMayRestore(id))
+          return;
         const draft = get().drafts.find((d) => d.id === id);
         if (draft === undefined) return;
         // A pending create keeps the runtime alive through close. Reopen
@@ -3453,6 +3787,8 @@ try {
 draftRuntimeRegistry.onWorkSettled(() => {
   queueMicrotask(() => {
     closeExtraOpenDrafts(true);
+    for (const [id, delivery] of siblingDeliveries())
+      settleSibling(id, delivery);
   });
 });
 
@@ -3460,6 +3796,7 @@ draftRuntimeRegistry.onWorkSettled(() => {
 // Wiring it after store construction keeps the renderer-local runtime free of
 // store module cycles and makes recovery hydrate only this window's drafts.
 draftRuntimeRegistry.configure({
+  sendHeld: landingSiblingPending,
   read: (draftId) => {
     const draft = useLandingDraftStore
       .getState()
@@ -3656,7 +3993,8 @@ function uniqueLandingDrafts(
   return drafts.flatMap((draft) => {
     if (
       seen.has(draft.id) ||
-      landingDraftPresentation(draft.id, undefined) === "retired"
+      (!landingSiblingPending(draft.id) &&
+        landingDraftPresentation(draft.id, undefined) === "retired")
     )
       return [];
     seen.add(draft.id);
@@ -3670,6 +4008,12 @@ function uniqueLandingDrafts(
 // overwritten. Safe to call directly during a guard trip: it does not touch the
 // `applyingDesktopProjection` flag, and main suppresses the echo of a window's
 // own update, so no inbound loop results.
+function siblingProjection(projected: DesktopPerWindowLandingDraft) {
+  return projected.localContentEditId === undefined
+    ? {}
+    : { siblingSequence: ++siblingSequence, siblingDraft: projected };
+}
+
 function projectLandingDraftsToDesktop(
   state: LandingDraftStoreState,
   previous: LandingDraftStoreState | null,
@@ -3701,6 +4045,7 @@ function projectLandingDraftsToDesktop(
         kind: "set",
         draftId: draft.id,
         ownershipEpoch: before.ownershipEpoch ?? null,
+        ...siblingProjection(projected),
         fields,
         clearRevision: landingClearFence,
       });
@@ -3856,6 +4201,7 @@ export function resetLandingDraftsForTests(): void {
 
 /** Retire the runtimes before they can project content from before the Clear. */
 function emptyForClear(revision: number): void {
+  forgetSiblingDeliveries();
   landingClearFence = revision;
   failedWriteOwner = null;
   unsavedByAccount.clear();
@@ -5939,6 +6285,7 @@ function rememberHostDocumentRunSettingsSuccessor(
 }
 
 export function applyLandingHostDelete(draftId: string): void {
+  if (holdDeliveredSibling(draftId)) return;
   const store = useLandingDraftStore.getState();
   const prior = store.drafts.find((draft) => draft.id === draftId);
   if (
@@ -6182,7 +6529,10 @@ export function dropRetiredLandingDrafts(
       ? landingDraftIsRetired(id)
       : landingDraftIsRetiredByList(id, mainRetiredIds));
   const state = useLandingDraftStore.getState();
-  const retired = state.drafts.filter((draft) => removable(draft.id));
+  const retired = state.drafts.filter(
+    (draft) => removable(draft.id) && !holdDeliveredSibling(draft.id),
+  );
+  const dropping = new Set(retired.map((row) => row.id));
   const omittedDrafts = filterOmittedDrafts(
     state.omittedDrafts,
     (row) => !removable(row.id),
@@ -6195,10 +6545,10 @@ export function dropRetiredLandingDrafts(
     draftRuntimeRegistry.close(draft.id);
   }
   useLandingDraftStore.setState((state) => ({
-    drafts: state.drafts.filter((draft) => !removable(draft.id)),
+    drafts: state.drafts.filter((draft) => !dropping.has(draft.id)),
     omittedDrafts,
     activeDraftId:
-      state.activeDraftId !== null && removable(state.activeDraftId)
+      state.activeDraftId !== null && dropping.has(state.activeDraftId)
         ? null
         : state.activeDraftId,
   }));

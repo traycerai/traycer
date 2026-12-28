@@ -1,6 +1,5 @@
 import { useState, type ReactNode } from "react";
 import { ArrowUpRight } from "lucide-react";
-import { toast } from "sonner";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import {
   DropdownMenu,
@@ -13,8 +12,7 @@ import type {
   TelegramSetupStanding,
 } from "@/hooks/bot-connectors/use-bot-telegram";
 import type { TelegramCodePress } from "@/hooks/bot-connectors/use-telegram-code-press";
-import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
-import { writeClipboardTextWhenReady } from "@/lib/native-clipboard";
+import { copyTelegramLink } from "./copy-telegram-link";
 import { leaveFocusInPanel } from "./leave-focus-in-panel";
 import { ServiceRowButton } from "./service-row";
 import { TelegramCodePanel } from "./telegram-code-panel";
@@ -150,10 +148,6 @@ function HelpingAction(props: {
   }
 }
 
-function toastCopied(): void {
-  toast.success("Copied");
-}
-
 function HavingTrouble(props: {
   readonly telegram: BotTelegram;
   readonly locked: boolean;
@@ -161,11 +155,6 @@ function HavingTrouble(props: {
   readonly setAnchor: (element: HTMLButtonElement | null) => void;
 }): ReactNode {
   const { locked, setAnchor, telegram } = props;
-  const clipboard = useClipboardCopy({
-    resetMs: 0,
-    onSuccess: toastCopied,
-    onError: () => toast.error("Couldn’t copy the link. Try again."),
-  });
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -175,13 +164,7 @@ function HavingTrouble(props: {
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" onCloseAutoFocus={leaveFocusInPanel}>
         <DropdownMenuItem onSelect={props.onOpen}>Open again</DropdownMenuItem>
-        <DropdownMenuItem
-          onSelect={() =>
-            clipboard.copyWith(() =>
-              writeClipboardTextWhenReady(telegram.plainLink()),
-            )
-          }
-        >
+        <DropdownMenuItem onSelect={() => copyTelegramLink(telegram)}>
           Copy link
         </DropdownMenuItem>
       </DropdownMenuContent>
