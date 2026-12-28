@@ -7,19 +7,21 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import type { ChatChoicePlace } from "@traycer/protocol/host/epic/chat-choices";
 import {
   choosingChats,
+  choose,
+  choosingLine,
+  keepsChoices,
   openChoosingTask,
 } from "@/components/chat-choices/test-support/choosing-rig";
 import { useWhatsNewStore } from "@/stores/onboarding/whats-new-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useChatChoicesStore } from "@/lib/chat-choices/chat-choices-store";
-import { choicesAnswer } from "@/lib/chat-choices/__tests__/chat-choices-rig";
 import type {
   MigrationChatChoicesRequest,
   MigrationChatChoicesResponse,
 } from "@/components/migration-lesson/test-support/lesson-task-rig";
+import { choicesAnswer } from "@/lib/chat-choices/__tests__/chat-choices-rig";
 
 const binding = vi.hoisted(() => ({
   transportKey: "choosing-press-binding",
@@ -49,51 +51,6 @@ vi.mock("@/components/chat-role-change/ask-what-can-change", () => ({
   AskWhatCanChange: () => null,
 }));
 
-function createComputer() {
-  let mark = 1;
-  let current: readonly {
-    readonly chatId: string;
-    readonly place: ChatChoicePlace;
-  }[] = [];
-  return (request: MigrationChatChoicesRequest) => {
-    if (request.kind === "save" && request.mark === `m${String(mark)}`) {
-      current = request.choices;
-      mark += 1;
-    }
-    return Promise.resolve(
-      choicesAnswer(
-        `m${String(mark)}`,
-        current.map(({ chatId, place }) => ({
-          chatId,
-          place,
-          parentChatId: place.kind === "bot" ? null : place.botChatId,
-          status: "waiting" as const,
-        })),
-        true,
-      ),
-    );
-  };
-}
-
-async function chooseWorkerOfCheckout(chatId: string) {
-  fireEvent.click(
-    await screen.findByRole("button", { name: `Change to… ${chatId}` }),
-  );
-  const list = await screen.findByRole("listbox", { name: "Change to" });
-  fireEvent.click(
-    within(list).getByRole("option", { name: "Checkout page redesign" }),
-  );
-}
-
-function choosingLine(): string {
-  return (
-    screen
-      .getAllByRole("status")
-      .map(({ textContent }) => textContent)
-      .find((text) => text.length > 0) ?? ""
-  );
-}
-
 function sideRows(side: "Before" | "After"): HTMLElement[] {
   return screen
     .queryAllByRole("group", { name: side })
@@ -112,9 +69,9 @@ it("sends the exact chosen place, draws it under After, keeps Before, and can un
   const beforeNames = chats.map(({ title }) => title);
   const task = await openChoosingTask({
     chats,
-    chatChoicesAnswer: createComputer(),
+    chatChoicesAnswer: keepsChoices({ initial: [] }),
   });
-  await chooseWorkerOfCheckout("Load test");
+  await choose("Load test", "Checkout page redesign", undefined);
   await waitFor(() =>
     expect(screen.getByRole("button", { name: "Undo" })).toBeTruthy(),
   );
@@ -165,11 +122,11 @@ it("sends the exact chosen place, draws it under After, keeps Before, and can un
 it("keeps earlier choice when a later choice is undone and counts the kept choices", async () => {
   const task = await openChoosingTask({
     chats: choosingChats(),
-    chatChoicesAnswer: createComputer(),
+    chatChoicesAnswer: keepsChoices({ initial: [] }),
   });
-  await chooseWorkerOfCheckout("Load test");
+  await choose("Load test", "Checkout page redesign", undefined);
   await screen.findByRole("button", { name: "Undo" });
-  await chooseWorkerOfCheckout("Refund edge cases");
+  await choose("Refund edge cases", "Checkout page redesign", undefined);
   await waitFor(() =>
     expect(choosingLine()).toContain("Refund edge cases will be a worker"),
   );
@@ -210,7 +167,7 @@ it("keeps the old row while a save is unanswered and disables other presses", as
     chats: choosingChats(),
     chatChoicesAnswer: computer,
   });
-  await chooseWorkerOfCheckout("Load test");
+  await choose("Load test", "Checkout page redesign", undefined);
   await waitFor(() => expect(screen.getByText("Changing")).toBeTruthy());
   expect(screen.getByText("Changing")).toBeTruthy();
   const otherChange = screen.getByRole("button", {

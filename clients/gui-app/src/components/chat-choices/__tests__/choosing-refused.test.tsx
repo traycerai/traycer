@@ -1,17 +1,12 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import {
-  cleanup,
-  fireEvent,
-  screen,
-  waitFor,
-  within,
-} from "@testing-library/react";
+import { cleanup, screen, waitFor } from "@testing-library/react";
 import type {
   MigrationChatChoicesRequest,
   MigrationChatChoicesResponse,
 } from "@/components/migration-lesson/test-support/lesson-task-rig";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import {
+  choose,
   choosingChats,
   openChoosingTask,
 } from "@/components/chat-choices/test-support/choosing-rig";
@@ -54,15 +49,6 @@ function emptyAnswer(
   return choicesAnswer(mark, [], open);
 }
 
-async function pressWorkerChoice(chatId: string, botName: string) {
-  fireEvent.click(
-    await screen.findByRole("button", { name: `Change to… ${chatId}` }),
-  );
-  const list = await screen.findByRole("listbox", { name: "Change to" });
-  fireEvent.click(within(list).getByRole("tab", { name: "A worker of" }));
-  fireEvent.click(await screen.findByRole("option", { name: botName }));
-}
-
 beforeEach(() => useWhatsNewStore.getState().close());
 afterEach(() => {
   cleanup();
@@ -86,7 +72,7 @@ it("keeps a refused chat in place and shows the computer's reason", async () => 
     return Promise.resolve(emptyAnswer(mark, true));
   };
   const task = await openChoosingTask({ chats, chatChoicesAnswer: answer });
-  await pressWorkerChoice("Load test", "Checkout page redesign");
+  await choose("Load test", "Checkout page redesign", "A worker of");
   await waitFor(() =>
     expect(
       screen.getByText("Couldn't change: that bot cannot take it"),
@@ -117,7 +103,7 @@ it("uses the short refusal copy for an unknown reason", async () => {
         : emptyAnswer("m1", true),
     );
   await openChoosingTask({ chats: choosingChats(), chatChoicesAnswer: answer });
-  await pressWorkerChoice("Load test", "Checkout page redesign");
+  await choose("Load test", "Checkout page redesign", "A worker of");
   await waitFor(() =>
     expect(screen.getByText("Couldn't change", { exact: true })).toBeTruthy(),
   );

@@ -211,7 +211,6 @@ export interface OpenedTask {
       request: MigrationChatChoicesRequest,
     ) => Promise<MigrationChatChoicesResponse>,
   ) => void;
-  readonly setChatChoicesSupport: () => void;
   readonly setComputerChatsAnswer: (
     answer: () => Promise<ComputerChatsResponse>,
   ) => void;
@@ -714,21 +713,6 @@ export async function openTask(
     chatChoiceRequests: () => choiceRequests,
     setChatChoicesAnswer: (answer) => {
       chatChoicesAnswer = answer;
-    },
-    setChatChoicesSupport: () => {
-      recordNegotiatedHostManifest(
-        HOST_ID,
-        manifestOf(
-          [
-            ...BRANCH_COMPUTER_METHODS,
-            "epic.listChatsDuringMigration",
-            "epic.chatChoices",
-          ],
-          {
-            "epic.listChatRecords": { major: 1, minor: 18 },
-          },
-        ),
-      );
     },
     setComputerChatsAnswer: (answer) => {
       computerChatsAnswer = answer;

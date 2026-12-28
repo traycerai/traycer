@@ -6,13 +6,13 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import type { ChatChoicePlace } from "@traycer/protocol/host/epic/chat-choices";
 import type {
   MigrationChatChoicesRequest,
   MigrationChatChoicesResponse,
 } from "@/components/migration-lesson/test-support/lesson-task-rig";
 import {
   choosingChats,
+  keepsChoices,
   openChoosingTask,
 } from "@/components/chat-choices/test-support/choosing-rig";
 import { useWhatsNewStore } from "@/stores/onboarding/whats-new-store";
@@ -76,32 +76,6 @@ vi.mock("@/components/chat-role-change/ask-what-can-change", () => ({
   AskWhatCanChange: () => null,
 }));
 
-function makeComputer() {
-  let mark = 1;
-  let current: readonly {
-    readonly chatId: string;
-    readonly place: ChatChoicePlace;
-  }[] = [];
-  return (request: MigrationChatChoicesRequest) => {
-    if (request.kind === "save" && request.mark === `m${String(mark)}`) {
-      current = request.choices;
-      mark += 1;
-    }
-    return Promise.resolve(
-      choicesAnswer(
-        `m${String(mark)}`,
-        current.map(({ chatId, place }) => ({
-          chatId,
-          place,
-          parentChatId: place.kind === "bot" ? null : place.botChatId,
-          status: "waiting" as const,
-        })),
-        true,
-      ),
-    );
-  };
-}
-
 function phone(): void {
   act(() => {
     viewport.phone = true;
@@ -110,7 +84,7 @@ function phone(): void {
   });
 }
 
-async function tapChat(name: string): Promise<void> {
+async function tapChat(name: string): Promise<HTMLElement> {
   const after = await screen.findByRole("tab", { name: /^After/ });
   fireEvent.mouseDown(after);
   await waitFor(() => expect(after.getAttribute("aria-selected")).toBe("true"));
@@ -120,6 +94,7 @@ async function tapChat(name: string): Promise<void> {
   const row = rows.at(-1);
   if (row === undefined) throw new Error(`After ${name} row was not found`);
   fireEvent.click(row);
+  return row;
 }
 
 beforeEach(() => useWhatsNewStore.getState().close());
@@ -179,9 +154,14 @@ it("lights a chat that cannot be chosen without opening its sheet", async () => 
   const chats = choosingChats().map((chat) =>
     chat.chatId === "load" ? { ...chat, canChoose: false } : chat,
   );
-  await openChoosingTask({ chats, chatChoicesAnswer: makeComputer() });
-  await tapChat("Load test");
+  await openChoosingTask({
+    chats,
+    chatChoicesAnswer: keepsChoices({ initial: [] }),
+  });
+  const tappedRow = await tapChat("Load test");
   expect(screen.queryByRole("listbox", { name: "Change to" })).toBeNull();
+  const row = tappedRow.closest<HTMLElement>("[data-lit]");
+  expect(row?.getAttribute("data-lit")).toBe("true");
 });
 
 it("shows the computer's refusal under the row that was refused", async () => {

@@ -1,5 +1,6 @@
-import { waitFor } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { expect } from "vitest";
+import type { ChatChoicePlace } from "@traycer/protocol/host/epic/chat-choices";
 import { listCloudChatsResponseV17Schema } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import type { CloudChatSummaryV17 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import type { ChatDuringMigration } from "@traycer/protocol/host/epic/chats-during-migration";
@@ -15,6 +16,62 @@ import {
 } from "@/components/migration-lesson/test-support/lesson-task-rig";
 import { cloudRowOwnedBy } from "@/lib/chats/__tests__/cloud-row-fixtures";
 import { BASE_COMPUTER_METHODS } from "@/lib/bots-in-tasks/test-support/negotiated-methods";
+import { choicesAnswer } from "@/lib/chat-choices/__tests__/chat-choices-rig";
+
+export function keepsChoices(input: {
+  readonly initial: readonly {
+    readonly chatId: string;
+    readonly place: ChatChoicePlace;
+  }[];
+}) {
+  let mark = 1;
+  let current = input.initial;
+  return (request: MigrationChatChoicesRequest) => {
+    if (request.kind === "save" && request.mark === `m${String(mark)}`) {
+      current = request.choices;
+      mark += 1;
+    }
+    return Promise.resolve(
+      choicesAnswer(
+        `m${String(mark)}`,
+        current.map(({ chatId, place }) => ({
+          chatId,
+          place,
+          parentChatId: place.kind === "bot" ? null : place.botChatId,
+          status: "waiting" as const,
+        })),
+        true,
+      ),
+    );
+  };
+}
+
+export async function openList(chatName: string): Promise<HTMLElement> {
+  fireEvent.click(
+    await screen.findByRole("button", { name: `Change to… ${chatName}` }),
+  );
+  return screen.findByRole("listbox", { name: "Change to" });
+}
+
+export async function choose(
+  chatName: string,
+  optionName: string,
+  tabName: "A worker of" | "A thread of" | undefined,
+): Promise<void> {
+  const list = await openList(chatName);
+  if (tabName !== undefined)
+    fireEvent.click(within(list).getByRole("tab", { name: tabName }));
+  fireEvent.click(within(list).getByRole("option", { name: optionName }));
+}
+
+export function choosingLine(): string {
+  return (
+    screen
+      .getAllByRole("status")
+      .map(({ textContent }) => textContent)
+      .find((text) => text.length > 0) ?? ""
+  );
+}
 
 export const CHOOSING_TASK_ID = "migration-wait-choosing-task";
 
