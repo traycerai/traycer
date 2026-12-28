@@ -1,3 +1,7 @@
+import {
+  holdChatNotificationPresence,
+  readFocusedHostNotificationPresence,
+} from "@/lib/notifications/notification-presence";
 import { MergedFallback, SavedPane } from "../first-canvas-fallback";
 import {
   group,
@@ -14,7 +18,7 @@ import {
   resetTabsStoreForTest,
   seedActiveEpicTabInTabsStore,
 } from "@/stores/tabs/test-support/tabs-store-fixtures";
-import { onTestFinished } from "vitest";
+import { onTestFinished, vi } from "vitest";
 import { cleanup, render, screen, fireEvent } from "@testing-library/react";
 import { afterEach, expect, it } from "vitest";
 import {
@@ -64,6 +68,27 @@ function ui(a: boolean, b: boolean, focused: boolean) {
     </>
   );
 }
+it("keeps the covered chat out of notification presence even when a history hold ends", () => {
+  const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  const store = useEpicCanvasStore;
+  const previous = store.getState();
+  onTestFinished(() => {
+    focus.mockRestore();
+    store.setState(previous, true);
+  });
+  const tab = store.getState().openEpicTab("task", "Task");
+  store.getState().openTileInTab(tab, chat);
+  const presence = () => readFocusedHostNotificationPresence()?.entity;
+  expect(presence()).toEqual({ epicId: "task", chatId: "chat" });
+  const view = render(ui(true, false, true));
+  expect.soft(presence()).toEqual({ epicId: "task" });
+  const releaseHistory = holdChatNotificationPresence(chat.instanceId);
+  releaseHistory();
+  expect.soft(presence()).toEqual({ epicId: "task" });
+  view.rerender(ui(false, false, true));
+  expect(presence()).toEqual({ epicId: "task", chatId: "chat" });
+});
+
 it("reveals each ready pane with the matching panel and never covers it again", () => {
   const { rerender } = render(ui(true, true, true));
   expect(screen.getByText("pending hidden")).toBeTruthy();

@@ -1,3 +1,4 @@
+import { holdChatNotificationPresence } from "@/lib/notifications/notification-presence";
 import type { MobileTileSlot } from "@/lib/canvas/tile-open/intent";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import {
@@ -37,6 +38,10 @@ export function useFirstChatPending(epicId: string, tabId: string): boolean {
   );
 }
 
+export function isFirstChatHidden(id: string): boolean {
+  return covers.isHeld(id);
+}
+
 export function useFirstChatHidden(id: string): boolean {
   const subscribe = useCallback(
     (f: () => void) => covers.subscribe(id, f),
@@ -44,7 +49,7 @@ export function useFirstChatHidden(id: string): boolean {
   );
   return useSyncExternalStore(
     subscribe,
-    () => covers.isHeld(id),
+    () => isFirstChatHidden(id),
     () => false,
   );
 }
@@ -61,7 +66,13 @@ export function usePanelWait(
 
 export function useFirstChatCover(id: string | null): void {
   useLayoutEffect(() => {
-    if (id !== null) return covers.hold(id);
+    if (id === null) return;
+    const release = covers.hold(id);
+    const resumePresence = holdChatNotificationPresence(id);
+    return () => {
+      release();
+      resumePresence();
+    };
   }, [id]);
 }
 
