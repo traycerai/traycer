@@ -1,3 +1,4 @@
+import { formatMessageTime } from "@/lib/relative-time";
 import {
   act,
   cleanup,
@@ -105,6 +106,40 @@ async function press(element: HTMLElement): Promise<void> {
 }
 
 describe("outside activity in the list", () => {
+  it.each([
+    { name: "same day", minutes: 1 },
+    { name: "previous day", minutes: 14 * 60 },
+    { name: "no service time", minutes: null },
+  ])(
+    "shows the same instant in Detailed and the Focused preview ($name)",
+    async ({ minutes }) => {
+      const arrived = new Date(2026, 11, 12, 13).getTime();
+      const occurredAt =
+        minutes === null ? undefined : arrived - minutes * 60_000;
+      const row = outsideMessage(0, QUESTION, arrived);
+      if (!row.externalMessage) throw new Error("Expected an outside message");
+      const message = {
+        ...row,
+        externalMessage: { ...row.externalMessage, occurredAt },
+      };
+      const mounted = mount({ ...scene(null, [message]), courierSkin: false });
+      await settle();
+      const expected = occurredAt ?? arrived;
+      const iso = new Date(expected).toISOString();
+      expect(
+        screen.getByTestId("chat-message-timestamp").getAttribute("datetime"),
+      ).toBe(iso);
+
+      mounted.update({ courierSkin: true });
+      await settle();
+      await press(divider());
+      const preview = screen.getByTestId("outside-activity-cards");
+      const time = within(preview).getByRole("time");
+      expect(time.getAttribute("datetime")).toBe(iso);
+      expect(time.textContent).toBe(formatMessageTime(expected, arrived));
+    },
+  );
+
   it("shows an activity line and expands its conversation into transcript rows", async () => {
     mount(scene(null, [outsideMessage(0, QUESTION, 100), answer()]));
     await settle();
