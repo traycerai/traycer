@@ -28,7 +28,10 @@ import { openBoundLandingWindow } from "./bound-landing-window.fixture";
 import { untilAborted } from "@traycer-clients/shared/auth/request-abort";
 import { act } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
-import { landingDocument } from "@/lib/drafts/__tests__/draft-listing-test-support";
+import {
+  landingDocument,
+  typed,
+} from "@/lib/drafts/__tests__/draft-listing-test-support";
 import {
   flushLandingDraftProjection,
   useLandingDraftStore,
@@ -39,6 +42,23 @@ vi.mock("../../../../../desktop/src/config", () => ({ config: {} }));
 vi.mock("../../../../../desktop/src/electron-main/app/logger", () => ({
   log: { warn: vi.fn(), error: vi.fn(), info: vi.fn() },
 }));
+
+function expectCompetingDrafts(
+  successor: string | undefined,
+  redirect: boolean,
+): void {
+  const { drafts } = useLandingDraftStore.getState();
+  expect(drafts).toHaveLength(2);
+  const edited = redirect
+    ? "original marked draft newer later"
+    : "original marked draft newer";
+  expect(drafts.find((row) => row.id === successor)?.content).toEqual(
+    typed(edited),
+  );
+  expect(drafts.find((row) => row.id !== successor)?.content).toEqual(
+    typed("another device"),
+  );
+}
 
 export function checkPublishedSibling(order: "ordinary" | "early"): void {
   setupLandingComposerActions();
@@ -259,7 +279,7 @@ export function checkPublishedSibling(order: "ordinary" | "early"): void {
       expect(successor).not.toBe(id);
       await host.session.refresh();
       if (competing) {
-        expect(state().drafts).toHaveLength(2);
+        expectCompetingDrafts(successor, redirect);
         expect(computer.rows.get(id)?.revision).toBe(4);
         expect(computer.deletes).toEqual([]);
         return;

@@ -54,6 +54,8 @@ import { resetDraftBlobTransportForTests } from "@/lib/drafts/draft-blob-transpo
 import * as draftBlobTransport from "@/lib/drafts/draft-blob-transport";
 import { captureSentLanding } from "@/lib/persist/confirmed-landing-source";
 import {
+  landingDraftIsRetired,
+  pendingLandingDraftDeleteHostId,
   sentLandingVersion,
   retirePhoneLandingSend,
   resetLandingDraftRetirementsForTests,
@@ -93,6 +95,7 @@ import {
 } from "@/stores/composer/interview-draft-store";
 import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
 import {
+  EMPTY_LANDING_DRAFT_CONTENT,
   adoptLandingDraft,
   applyLandingHostDocument,
   applyLandingDraftDesktopProjection,
@@ -177,7 +180,10 @@ class FakeComputer {
           tombstone: revision ? { draftId, revision } : null,
         });
       if (stored && stored.revision !== params.expectedRevision)
-        return Promise.resolve({ outcome: "conflict", draft: stored });
+        return this.answersAfter.then(() => ({
+          outcome: "conflict",
+          draft: stored,
+        }));
     }
     if (this.refusesUpserts) return Promise.reject(new Error("offline"));
     this.upserts.push(params.draft);
@@ -427,6 +433,256 @@ describe("two devices editing one Start draft", () => {
       "drafts.deleteChecked": { major: 1, minor },
     });
   }
+
+  it.each(
+    ["checked", "rc1", "cloud"].flatMap((route) =>
+      ["installed", "newer", "same words"].map((change) => ({ route, change })),
+    ),
+  )(
+    "discards only the installed $route version on empty close ($change)",
+    async ({ route, change }) => {
+      negotiate(route === "rc1" ? 0 : 1);
+      const initial = startDraft(id, 4, "before", 1);
+      const put = (document: DraftDocument) => {
+        if (route === "cloud") cloud.put(document);
+        else computer.rows = [document];
+      };
+      put(initial);
+      const session =
+        route === "cloud" ? await openInCloud() : await openOnComputer();
+      expect(row(id)?.hostRevision).toBe(4);
+      const newer = startDraft(
+        id,
+        5,
+        change === "newer" ? "other" : "before",
+        2,
+      );
+      if (change !== "installed") put(newer);
+      useLandingDraftStore
+        .getState()
+        .setDraftContent(id, EMPTY_LANDING_DRAFT_CONTENT, null);
+      useLandingDraftStore.getState().closeDraft(id);
+      await settle();
+      await session.refresh();
+      await settle();
+      expect(row(id)).toBeUndefined();
+      expect(computer.deletes).toEqual(
+        route === "rc1" && change === "installed" ? [id] : [],
+      );
+      expect(computer.checkedDeletes).toMatchObject(
+        route === "checked"
+          ? [{ draftId: id, expectedRevision: 4, storeId: computer.storeId }]
+          : [],
+      );
+      expect(cloud.deletes).toEqual(
+        route === "cloud" ? [{ draftId: id, expectedRevision: 4 }] : [],
+      );
+      const remote = route === "cloud" ? cloud.document(id) : computer.rows[0];
+      if (change === "installed") expect(remote ?? null).toBeNull();
+      else {
+        expect(remote).toMatchObject({ revision: 5 });
+        expect(useLandingDraftStore.getState().drafts).toMatchObject([
+          {
+            closedOnThisDevice: true,
+            content: typed(change === "newer" ? "other" : "before"),
+          },
+        ]);
+      }
+    },
+  );
+
+  async function closeOfflineAndRestart() {
+    negotiate(0);
+    const base = startDraft(id, 1, "base", 1);
+    computer.rows = [base];
+    await openOnComputer();
+    releaseDraftMirrorSession(COMPUTER);
+    resetNegotiatedManifests();
+    forgetLandingSave(id, COMPUTER);
+    await useLandingDraftStore.persist.rehydrate();
+    expect(row(id)?.mirrorBase?.revision).toBe(1);
+    useLandingDraftStore
+      .getState()
+      .setDraftContent(id, EMPTY_LANDING_DRAFT_CONTENT, null);
+    useLandingDraftStore.getState().closeDraft(id);
+    await settle();
+    expect(pendingLandingDraftDeleteHostId(id)).toBe(COMPUTER);
+    const receipt = sentLandingVersion(id)?.landing;
+    expect(receipt).toMatchObject({
+      expectedRevision: 1,
+      storeId: computer.storeId,
+    });
+    expect(computer.deletes).toEqual([]);
+    expect(computer.checkedDeletes).toEqual([]);
+
+    resetDraftMirrorCoordinatorForTests();
+    await useLandingDraftStore.persist.rehydrate();
+    return receipt;
+  }
+
+  it.each([
+    { minor: 0, newer: false },
+    { minor: 0, newer: true },
+    { minor: 1, newer: false },
+    { minor: 1, newer: true },
+  ])(
+    "settles an offline empty close after restart on 1.$minor (newer=$newer)",
+    async ({ minor, newer }) => {
+      const receipt = await closeOfflineAndRestart();
+      const other = startDraft(id, 2, "other", 2);
+      if (newer) computer.rows = [other];
+      negotiate(minor);
+      await openOnComputer();
+      expect(pendingLandingDraftDeleteHostId(id)).toBeNull();
+      expect(computer.rows).toEqual(newer ? [other] : []);
+      expect(computer.deletes).toEqual(minor === 0 && !newer ? [id] : []);
+      expect(computer.checkedDeletes).toMatchObject(
+        minor === 1
+          ? [
+              {
+                operationId: receipt?.operationId,
+                expectedRevision: 1,
+                storeId: computer.storeId,
+              },
+            ]
+          : [],
+      );
+      if (newer)
+        expect(useLandingDraftStore.getState().drafts).toMatchObject([
+          { closedOnThisDevice: true, content: typed("other") },
+        ]);
+    },
+  );
+
+  it("never downgrades an offline empty close after a checked dispatch", async () => {
+    await closeOfflineAndRestart();
+    negotiate(1);
+    computer.unavailable = true;
+    await openOnComputer();
+    expect(computer.checkedDeletes).toHaveLength(1);
+    expect(sentLandingVersion(id)?.landing.boundRevision).toBe(1);
+    releaseDraftMirrorSession(COMPUTER);
+    negotiate(0);
+    await openOnComputer();
+    expect(computer.deletes).toEqual([]);
+    expect(pendingLandingDraftDeleteHostId(id)).toBe(COMPUTER);
+    releaseDraftMirrorSession(COMPUTER);
+    negotiate(1);
+    computer.unavailable = false;
+    await openOnComputer();
+    expect(computer.checkedDeletes).toEqual([
+      computer.checkedDeletes[0],
+      computer.checkedDeletes[0],
+    ]);
+    expect(computer.rows).toEqual([]);
+    expect(pendingLandingDraftDeleteHostId(id)).toBeNull();
+  });
+
+  it("replays the installed version on empty close after a disconnected session", async () => {
+    negotiate(1);
+    computer.rows = [startDraft(id, 4, "before", 1)];
+    await openOnComputer();
+    computer.unavailable = true;
+    useLandingDraftStore
+      .getState()
+      .setDraftContent(id, EMPTY_LANDING_DRAFT_CONTENT, null);
+    useLandingDraftStore.getState().closeDraft(id);
+    await settle();
+    const [first] = computer.checkedDeletes;
+    expect(first).toMatchObject({ draftId: id, expectedRevision: 4 });
+    releaseDraftMirrorSession(COMPUTER);
+    computer.unavailable = false;
+    computer.rows = [startDraft(id, 5, "other", 2)];
+    await openOnComputer();
+    expect(computer.checkedDeletes).toEqual([first, first]);
+    expect(computer.deletes).toEqual([]);
+    expect(computer.rows[0]).toMatchObject({ revision: 5 });
+    expect(useLandingDraftStore.getState().drafts).toMatchObject([
+      { closedOnThisDevice: true, content: typed("other") },
+    ]);
+  });
+
+  it("still discards a folder-only draft when the legacy computer has the installed version", async () => {
+    negotiate(0);
+    const original = startDraft(id, 4, "before", 1);
+    if (original.kind !== "landing") throw new Error("expected landing");
+    computer.rows = [
+      {
+        ...original,
+        workspace: { folders: ["/a"], primaryPath: "/a", folderInfoByPath: {} },
+        portable: {
+          ...original.portable,
+          content: EMPTY_LANDING_DRAFT_CONTENT,
+        },
+      },
+    ];
+    await openOnComputer();
+    expect(row(id)?.workspace.folders).toEqual(["/a"]);
+    useLandingDraftStore.getState().closeDraft(id);
+    await settle();
+    expect(row(id)).toBeUndefined();
+    expect(computer.deletes).toEqual([id]);
+    expect(computer.rows).toEqual([]);
+  });
+
+  it.each(
+    ["checked", "rc1", "cloud"].flatMap((route) =>
+      ["late", "failed"].map((answer) => ({ route, answer })),
+    ),
+  )(
+    "finishes an empty close without an installed revision on $route ($answer first save)",
+    async ({ route, answer }) => {
+      negotiate(route === "rc1" ? 0 : 1);
+      const open = route === "cloud" ? openInCloud : openOnComputer;
+      const session = await open();
+      const reply = Promise.withResolvers<void>();
+      const started = Promise.withResolvers<void>();
+      cloud.handlers.save = async (request) => {
+        started.resolve();
+        if (answer === "failed") throw new Error("unavailable");
+        const stored = cloud.serve.save(request);
+        await reply.promise;
+        return stored;
+      };
+      computer.beforeSave = () => started.resolve();
+      computer.answersAfter = reply.promise;
+      computer.refusesUpserts = answer === "failed";
+      bindLandingAdoptionHost(COMPUTER);
+      const state = useLandingDraftStore.getState;
+      state().createDraftWithId(id, null);
+      state().setDraftContent(id, typed("clear this"), null);
+      const writing = session.flush([id]);
+      try {
+        await started.promise;
+        if (answer === "failed") await writing;
+        expect(row(id)?.adoption.state).toBe("adopted");
+        expect(row(id)?.mirrorBase).toBeUndefined();
+        state().setDraftContent(id, EMPTY_LANDING_DRAFT_CONTENT, null);
+        state().closeDraft(id);
+      } finally {
+        reply.resolve();
+        await writing;
+      }
+      await session.drainWrites([id]);
+      await settle();
+      releaseDraftMirrorSession(COMPUTER);
+      computer.refusesUpserts = false;
+      const next = await open();
+      await next.refresh();
+      await settle();
+      await next.drainWrites([id]);
+      expect(pendingLandingDraftDeleteHostId(id)).toBeNull();
+      expect(landingDraftIsRetired(id)).toBe(true);
+      expect(row(id)).toBeUndefined();
+      expect([
+        computer.deletes,
+        computer.checkedDeletes,
+        cloud.deletes,
+      ]).toEqual([[], [], []]);
+      const remote = route === "cloud" ? cloud.document(id) : computer.rows[0];
+      expect(remote?.revision).toBe(answer === "late" ? 1 : undefined);
+    },
+  );
 
   function captured() {
     const tab = row(id);
@@ -1674,6 +1930,340 @@ describe("an open composer while its draft is being listed", () => {
       } finally {
         setLandingDraftDesktopProjectionBridge(null);
       }
+    },
+  );
+
+  it.each(["folder", "setting"])(
+    "preserves a reverted %s when the earlier save is refused",
+    async (field) => {
+      negotiateComputerDraftMethods(1);
+      bindLandingAdoptionHost(COMPUTER);
+      const id = "revert-while-saving";
+      const settings = {
+        harnessId: "claude",
+        model: "claude-opus-4-7",
+        permissionMode: "supervised",
+        reasoningEffort: "high",
+        serviceTier: null,
+        agentMode: "regular",
+        profileId: null,
+        ultracode: false,
+      } as const;
+      const initial = startDraft(id, 1, "same words", 10);
+      const peer = startDraft(id, 2, "same words", 20);
+      if (initial.kind !== "landing" || peer.kind !== "landing")
+        throw new Error("expected landing drafts");
+      initial.portable.runSettings = settings;
+      peer.portable.runSettings = { ...settings, reasoningEffort: "low" };
+      computer.rows = [initial];
+      const { session } = await openOnStreamingComputer({
+        debounceMs: 100,
+        maxWaitMs: 500,
+      });
+      const state = useLandingDraftStore.getState;
+      state().openDraft(id);
+      if (field === "folder")
+        state().addDraftResolvedFolders(id, [
+          {
+            path: "/local",
+            name: "local",
+            repoIdentifier: { owner: "traycerai", repo: "local" },
+            hostId: null,
+          },
+        ]);
+      else
+        state().setDraftSettings(id, {
+          ...settings,
+          reasoningEffort: "medium",
+        });
+      const gate = Promise.withResolvers<void>();
+      computer.answersAfter = gate.promise;
+      computer.rows = [peer];
+      const first = session.flush([id]);
+      await settle();
+      expect(computer.upsertRequests).toHaveLength(1);
+      if (field === "folder") state().removeDraftFolder(id, "/local");
+      else state().setDraftSettings(id, settings);
+      gate.resolve();
+      await first;
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(computer.rows.find((doc) => doc.draftId === id)).toEqual(peer);
+      expect(computer.rows.find((doc) => doc.draftId !== id)).toMatchObject({
+        revision: 1,
+        portable: {
+          content: typed("same words"),
+          runSettings: { reasoningEffort: "high" },
+        },
+      });
+      const copy = state().drafts.find((d) => d.id !== id);
+      expect(copy).toMatchObject({ closed: false, workspace: { folders: [] } });
+      expect(copy?.syncedGeneration).toBe(copy?.generation);
+    },
+  );
+
+  it.each(["spent", "missing"])(
+    "settles a view-only %s refusal without a stream frame or a retry loop",
+    async (answer) => {
+      negotiateComputerDraftMethods(1);
+      bindLandingAdoptionHost(COMPUTER);
+      const id = "deleted-off-stream";
+      computer.rows = [startDraft(id, 1, "base", 10)];
+      const session = await openOnComputer();
+      const state = useLandingDraftStore.getState;
+      state().openDraft(id);
+      computer.rows = [];
+      if (answer === "spent") computer.tombstones.set(id, 2);
+      const listed = vi.fn();
+      computer.onList = listed;
+      state().closeDraft(id);
+      await session.flush([id]);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(computer.upsertRequests).toHaveLength(1);
+      expect(computer.upsertRequests[0]).toMatchObject({
+        expectedRevision: 1,
+        storeId: computer.storeId,
+        draft: { draftId: id, portable: { closed: true } },
+      });
+      expect(state().drafts).toEqual([]);
+      expect(computer.rows).toEqual([]);
+      expect(listed).toHaveBeenCalledOnce();
+      if (answer === "missing") {
+        // Without a tombstone the ID is still eligible to be listed.
+        computer.rows = [startDraft(id, 2, "returned", 20)];
+        const relisted = session.refresh();
+        await vi.advanceTimersByTimeAsync(1000);
+        await relisted;
+        expect(row(id)?.content).toEqual(typed("returned"));
+      }
+    },
+  );
+
+  it.each(["spent", "missing"])(
+    "keeps typing that overtakes a %s refusal of a close",
+    async (answer) => {
+      negotiateComputerDraftMethods(1);
+      bindLandingAdoptionHost(COMPUTER);
+      const id = "typed-during-close";
+      computer.rows = [startDraft(id, 1, "base", 10)];
+      const session = await openOnComputer();
+      const state = useLandingDraftStore.getState;
+      state().openDraft(id);
+      computer.rows = [];
+      if (answer === "spent") computer.tombstones.set(id, 2);
+      state().closeDraft(id);
+      computer.beforeSave = () => {
+        computer.beforeSave = null;
+        state().openDraft(id);
+        state().setDraftContent(id, typed("more typing"), null);
+      };
+      await session.flush([id]);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(row(id)).toBeUndefined();
+      expect(state().drafts).toMatchObject([
+        { closed: false, content: typed("more typing") },
+      ]);
+      expect(computer.rows).toMatchObject([
+        {
+          draftId: state().drafts[0].id,
+          revision: 1,
+          portable: { content: typed("more typing") },
+        },
+      ]);
+    },
+  );
+
+  it.each(["close", "text edit"])(
+    "honors a deletion during a conflict image read after a %s",
+    async (action) => {
+      negotiateComputerDraftMethods(1);
+      bindLandingAdoptionHost(COMPUTER);
+      const id = "deleted-during-image-read";
+      computer.rows = [startDraft(id, 1, "base", 10)];
+      const { session, emitFrame } = await openOnStreamingComputer({
+        debounceMs: 100,
+        maxWaitMs: 500,
+      });
+      const state = useLandingDraftStore.getState;
+      state().openDraft(id);
+      state().closeDraft(id);
+      const incoming = startDraft(id, 2, "peer", 20);
+      if (incoming.kind !== "landing") throw new Error("fixture kind");
+      computer.rows = [
+        {
+          ...incoming,
+          portable: { ...incoming.portable, blobHashes: ["a".repeat(64)] },
+        },
+      ];
+      const images = Promise.withResolvers<void>();
+      const prefetch = vi
+        .spyOn(draftBlobTransport, "readDraftBlobsIntoLocalStore")
+        .mockImplementationOnce(async () => {
+          await images.promise;
+          return new Map();
+        });
+      try {
+        const writing = session.flush([id]);
+        await settle();
+        expect(prefetch).toHaveBeenCalledOnce();
+        if (action === "text edit") {
+          state().openDraft(id);
+          state().setDraftContent(id, typed("new typing"), null);
+        }
+        computer.rows = [];
+        computer.tombstones.set(id, 3);
+        emitFrame({
+          kind: "delete",
+          draftId: id,
+          revision: 3,
+          storeSeq: 3,
+          hasBinaryPayload: false,
+        });
+        await settle();
+        images.resolve();
+        await writing;
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(row(id)).toBeUndefined();
+        if (action === "close") {
+          expect(state().drafts).toEqual([]);
+          expect(computer.rows).toEqual([]);
+        } else {
+          expect(state().drafts).toMatchObject([
+            { content: typed("new typing"), closed: false },
+          ]);
+          expect(computer.rows).toMatchObject([
+            { revision: 1, portable: { content: typed("new typing") } },
+          ]);
+          expect(computer.rows[0].draftId).not.toBe(id);
+        }
+      } finally {
+        images.resolve();
+        prefetch.mockRestore();
+      }
+    },
+  );
+
+  it.each(["listed deletion", "queued close", "deleted close"])(
+    "settles a conflict overtaken by a %s without another gesture",
+    async (order) => {
+      negotiateComputerDraftMethods(1);
+      bindLandingAdoptionHost(COMPUTER);
+      const id = "overtaken";
+      computer.rows = [startDraft(id, 1, "base", 10)];
+      const { session } = await openOnStreamingComputer({
+        debounceMs: 100,
+        maxWaitMs: 500,
+      });
+      const state = () => useLandingDraftStore.getState();
+      state().openDraft(id);
+      const deletion = order !== "queued close";
+      if (order === "listed deletion")
+        state().setDraftContent(id, typed("before delete"), null);
+      else state().closeDraft(id);
+      const conflict = Promise.withResolvers<void>();
+      computer.answersAfter = conflict.promise;
+      computer.rows = [startDraft(id, 2, "peer", 20)];
+      const first = session.flush([id]);
+      await settle();
+      expect(computer.upsertRequests).toHaveLength(1);
+      if (deletion) {
+        computer.rows = [];
+        computer.tombstones.set(id, 3);
+      } else {
+        state().openDraft(id);
+        state().closeDraft(id);
+      }
+      const pending = deletion ? session.refresh() : session.flush([id]);
+      await settle();
+      conflict.resolve();
+      await Promise.all([first, pending]);
+      await vi.advanceTimersByTimeAsync(1000);
+      if (order === "deleted close") {
+        expect(computer.rows).toEqual([]);
+        expect(state().drafts).toEqual([]);
+        return;
+      }
+      if (deletion) {
+        expect(computer.rows).toMatchObject([
+          { revision: 1, portable: { content: typed("before delete") } },
+        ]);
+        expect(computer.rows[0].draftId).not.toBe(id);
+      } else {
+        expect(computer.rows).toMatchObject([
+          {
+            draftId: id,
+            revision: 3,
+            portable: { content: typed("peer"), closed: true },
+          },
+        ]);
+      }
+      expect(state().drafts).toHaveLength(1);
+      const remaining = state().drafts[0];
+      expect(remaining.syncedGeneration).toBe(remaining.generation);
+    },
+  );
+
+  it.each(["folder", "settings", "target", "mode"])(
+    "does not treat a draft with a %s as an empty upgrade seed",
+    async (field) => {
+      negotiateComputerDraftMethods(1);
+      const id = "not-a-seed";
+      const blank = startDraft(id, 4, "", 10);
+      if (blank.kind !== "landing") throw new Error("expected landing");
+      if (field === "folder")
+        blank.workspace = {
+          folders: ["/peer"],
+          primaryPath: "/peer",
+          folderInfoByPath: {},
+        };
+      if (field === "settings")
+        blank.portable.runSettings = {
+          harnessId: "claude",
+          model: "sonnet-5.5",
+          permissionMode: "supervised",
+          reasoningEffort: "low",
+          serviceTier: null,
+          agentMode: "regular",
+          profileId: null,
+        };
+      if (field === "target") blank.target.epicId = "peer";
+      if (field === "mode") blank.portable.composerMode = "terminal";
+      computer.rows = [blank];
+      applyLandingDraftDesktopProjection({
+        epicTabs: [],
+        activeTabId: null,
+        canvasByTabId: {},
+        landingDrafts: [
+          {
+            id,
+            content: {
+              type: "doc",
+              content: [
+                {
+                  type: "paragraph",
+                  content: [{ type: "text", text: "laptop" }],
+                },
+              ],
+            },
+            selection: null,
+            settings: null,
+            workspace: null,
+            closed: false,
+            lastTouchedAt: 20,
+            localContentEdit: true,
+            mirrorHostId: COMPUTER,
+          },
+        ],
+        activeLandingDraftId: id,
+      });
+      bindLandingAdoptionHost(COMPUTER);
+      const session = await openOnComputer();
+      await session.flush(null);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(computer.upsertRequests[0]).toMatchObject({ expectedRevision: 0 });
+      expect(computer.rows).toMatchObject([
+        blank,
+        { portable: { content: typed("laptop") } },
+      ]);
     },
   );
 

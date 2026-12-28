@@ -295,6 +295,9 @@ describe("the landing draft store on a full origin", () => {
     for (const row of rows) {
       const finalRow = finalRows.find(({ id }) => id === row.id);
       expect(finalRow?.content).toEqual(row.content);
+      expect(finalRow).toMatchObject({
+        localContentGeneration: row.generation,
+      });
       expect(finalRow?.adoption).toEqual({
         state: "adopted",
         hostId: "placement-host",

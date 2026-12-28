@@ -1,3 +1,4 @@
+import { landingSaveScope } from "./landing-save-scope";
 import { CLOUD_DRAFT_STORE_ID } from "./draft-numbering";
 import { canonicalJsonSha256 } from "@traycer/protocol/environment/canonical-sha256";
 import type { DraftDocument, DraftWrite } from "@traycer/protocol/host";
@@ -6,6 +7,7 @@ import {
   type DraftOwnerLifetime,
 } from "@/lib/persist/draft-owner";
 import {
+  emptyLandingDraftWorkspaceSnapshot,
   useLandingDraftStore,
   type LandingDraftTab,
 } from "@/stores/home/landing-draft-store";
@@ -50,10 +52,20 @@ export function landingSaveDigest(row: LandingDocument | LandingWrite): string {
     kind,
     target,
     lastTouchedAt,
-    workspace,
+    // The store installs a missing workspace as the empty workspace.
+    workspace: workspace ?? emptyLandingDraftWorkspaceSnapshot(),
     portable,
     supersedes,
   });
+}
+
+// Browser generations persist. Desktop restores an edit ID and a dirty
+// bit, so use that ID there. The close bit belongs to the attempted write.
+function editToken(row: LandingDraftTab) {
+  return JSON.stringify([
+    row.localContentEditId ?? row.localContentGeneration ?? 0,
+    row.closed,
+  ]);
 }
 
 export function rememberLandingSave(
@@ -63,13 +75,15 @@ export function rememberLandingSave(
     storeId,
     owner,
     generation,
+    local,
   }: {
     hostId: string;
     storeId: string;
     owner: string | null;
     generation: number | null;
+    local?: LandingDraftTab | undefined;
   },
-): void {
+): LandingMirrorSave | undefined {
   const lifetime = readDraftOwnerLifetimeSnapshot();
   if (!lifetime || lifetime.owner !== owner) return;
   if (
@@ -82,7 +96,8 @@ export function rememberLandingSave(
   const proof: LandingMirrorSave = {
     storeId,
     revision,
-    scope: canonicalJsonSha256([draftId, hostId, storeId, revision, owner]),
+    scope: landingSaveScope(draftId, hostId, owner, { storeId, revision }),
+    ...(local && generation !== null ? { editToken: editToken(local) } : {}),
     digest: landingAuthoredDigest(row),
     ...(generation === null
       ? {}
@@ -108,6 +123,24 @@ export function rememberLandingSave(
           : draft,
       ),
     }));
+  return proof;
+}
+
+// A definitive refusal ends only the attempt that received it. A transport
+// failure instead leaves its evidence for reconciliation on the next read.
+export function rejectLandingSave(
+  draftId: string,
+  hostId: string,
+  proof: LandingMirrorSave,
+) {
+  if (landingSaveFor(draftId, hostId)?.proof === proof) saves.delete(draftId);
+  useLandingDraftStore.setState((state) => ({
+    drafts: state.drafts.map((row) =>
+      row.id === draftId && row.mirrorOutstanding === proof
+        ? { ...row, mirrorOutstanding: undefined }
+        : row,
+    ),
+  }));
 }
 
 function scoped(
@@ -117,10 +150,18 @@ function scoped(
   owner: string,
 ) {
   if (!proof) return;
-  return proof.scope ===
-    canonicalJsonSha256([row.id, hostId, proof.storeId, proof.revision, owner])
+  return proof.scope === landingSaveScope(row.id, hostId, owner, proof)
     ? proof
     : undefined;
+}
+
+// Closing a cleared editor can discard only what that editor installed.
+// An outstanding write has no acknowledgement and cannot extend this base.
+export function installedLandingBase(row: LandingDraftTab, hostId: string) {
+  const lifetime = readDraftOwnerLifetimeSnapshot();
+  if (!lifetime) return;
+  const base = scoped(row, row.mirrorBase, hostId, lifetime.owner);
+  return base?.storeId && !base.outstandingDigest ? base : undefined;
 }
 
 export function restoredLandingSave(
@@ -142,7 +183,10 @@ export function restoredLandingSave(
     ...saved,
     outstandingDigest,
     generation:
-      proof.digest === localLandingAuthoredDigest(row) ? row.generation : 0,
+      proof.editToken === editToken(row) &&
+      proof.digest === localLandingAuthoredDigest(row)
+        ? row.generation
+        : 0,
   };
 }
 
@@ -173,7 +217,7 @@ export function captureLandingSave(row: LandingDraftTab): LandingSave | null {
   const saved =
     landingSaveFor(row.id, hostId) ?? restoredLandingSave(row, hostId);
   if (
-    !saved ||
+    !saved?.storeId ||
     saved.storeId === CLOUD_DRAFT_STORE_ID ||
     saved.proof.digest !== localLandingAuthoredDigest(row)
   )
@@ -201,7 +245,7 @@ export function captureSupersededLandingSave(
   if (row.ownerHostId !== null && row.ownerHostId !== hostId) return null;
   const saved =
     landingSaveFor(row.id, hostId) ?? restoredLandingSave(row, hostId);
-  if (!saved) return null;
+  if (!saved?.storeId) return null;
   const { storeId, expectedRevision, outstandingDigest } = saved;
   const base = outstandingDigest
     ? scoped(row, row.mirrorBase, hostId, saved.lifetime.owner)

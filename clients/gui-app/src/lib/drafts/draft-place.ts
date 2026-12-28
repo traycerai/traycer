@@ -165,7 +165,7 @@ function hostDraftPlace(hostId: string, client: DraftPlaceClient): DraftPlace {
         result.outcome === "deleted" &&
         (!result.tombstone || result.tombstone.draftId === draft.draftId)
       )
-        throw new DraftSaveDeleted((result.tombstone?.revision ?? 0) > 0);
+        throw new DraftSaveDeleted(result.tombstone?.revision ?? 0);
       throw new DraftStoreUnavailable();
     },
     delete: (draftId, signal) =>
@@ -395,7 +395,7 @@ class DraftSaveConflict extends Error {
 }
 
 class DraftSaveDeleted extends Error {
-  constructor(readonly witnessed: boolean) {
+  constructor(readonly revision: number) {
     super();
   }
 }
@@ -406,7 +406,7 @@ export type DraftSaveRefusal =
   | { readonly kind: "unavailable" }
   | { readonly kind: "conflict"; readonly stored: DraftDocument }
   /** The id can take no save any more: the draft was deleted, above all. */
-  | { readonly kind: "spent" }
+  | { readonly kind: "spent"; readonly revision?: number }
   | { readonly kind: "missing" }
   /** The same content is refused again. */
   | { readonly kind: "invalid" }
@@ -419,7 +419,9 @@ export function draftSaveRefusal(
   if (error instanceof DraftSaveConflict)
     return { kind: "conflict", stored: error.stored };
   if (error instanceof DraftSaveDeleted)
-    return { kind: error.witnessed ? "spent" : "missing" };
+    return error.revision > 0
+      ? { kind: "spent", revision: error.revision }
+      : { kind: "missing" };
   if (error instanceof DraftStoreUnavailable) return { kind: "unavailable" };
   if (
     !cloud ||

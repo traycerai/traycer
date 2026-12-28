@@ -1266,7 +1266,7 @@ describe("mounted landing editor host body updates", () => {
     expect(collectDraftMirrorDirtyWrites("host-test")).toEqual([]);
   });
 
-  it("applies the final caret from a batched A-to-B-to-A host listing without changing Send validity", async () => {
+  it("holds the caret during Send and applies the final A-to-B-to-A caret on the next listing", async () => {
     resetDraftMirrorCoordinatorForTests();
     bindLandingAdoptionHost("host-test");
     const draftId = "landing-host-caret-only";
@@ -1314,25 +1314,38 @@ describe("mounted landing editor host body updates", () => {
       typed("intermediate host body"),
     );
     const finalA = landingDocument(draftId, 4, typed("stable host body"));
+    const listing = [
+      firstA,
+      intermediateB,
+      {
+        ...finalA,
+        lastTouchedAt: 20,
+        portable: { ...finalA.portable, selection: finalSelection },
+      },
+    ];
+    const caret = editorOf(editorElement).state.selection.from;
     act(() => {
-      expect(
-        applyLandingHostDocuments([
-          firstA,
-          intermediateB,
-          {
-            ...finalA,
-            lastTouchedAt: 20,
-            portable: { ...finalA.portable, selection: finalSelection },
-          },
-        ]),
-      ).toEqual([{ taken: true }, { taken: true }, { taken: true }]);
+      expect(applyLandingHostDocuments(listing)).toEqual([
+        { taken: false },
+        { taken: false },
+        { taken: false },
+      ]);
+    });
+    expect(editorOf(editorElement).state.selection.from).toBe(caret);
+    expect(runtime.canStartCreate(attempt)).toBe(true);
+    act(() => {
+      expect(runtime.finishSubmission(attempt)).toBe(true);
+      expect(applyLandingHostDocuments(listing)).toEqual([
+        { taken: true },
+        { taken: true },
+        { taken: true },
+      ]);
     });
 
     expect(editorOf(editorElement).state.selection.from).toBe(
       finalSelection.from,
     );
     expect(editorOf(editorElement).state.selection.to).toBe(finalSelection.to);
-    expect(runtime.canStartCreate(attempt)).toBe(true);
     expect(runtime.store.getState().contentRevision).toBe(contentRevision);
     expect(handle.draftGeneration()).toBe(editorGeneration);
     expect(
@@ -1341,7 +1354,6 @@ describe("mounted landing editor host body updates", () => {
         .drafts.find((draft) => draft.id === draftId),
     ).toMatchObject({ lastTouchedAt: 20, generation: 0, syncedGeneration: 0 });
     expect(collectDraftMirrorDirtyWrites("host-test")).toEqual([]);
-    expect(runtime.finishSubmission(attempt)).toBe(true);
   });
 
   it("matches the mounted legacy caret control after a forced host echo", async () => {
