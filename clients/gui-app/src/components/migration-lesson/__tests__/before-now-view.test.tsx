@@ -76,6 +76,19 @@ function chat(
   };
 }
 
+/** Steps from 0 to 6, each at most one further in than the row above it. */
+function generatedDepths(count: number): readonly number[] {
+  let seed = 2;
+  const depths = [0];
+  while (depths.length < count) {
+    seed = (seed * 1_664_525 + 1_013_904_223) % 2 ** 32;
+    const back = [0, 0, 0, 1, 2, 4][Math.floor((seed / 2 ** 32) * 6)];
+    const furthest = Math.min(depths[depths.length - 1] + 1, 6);
+    depths.push(Math.max(furthest - back, 0));
+  }
+  return depths;
+}
+
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
@@ -170,6 +183,53 @@ describe("<BeforeNowView />", () => {
       ).toEqual(lines);
     },
   );
+
+  it("draws a line for each step that a row below still hangs on, in a deep group", () => {
+    const depths = generatedDepths(50);
+    const above = ["bot"];
+    const threads = depths.map((depth, index) => {
+      const id = `thread-${String(index)}`;
+      above[depth + 1] = id;
+      return chat(id, "thread", above[depth]);
+    });
+    const worker = chat("worker", "worker", "bot");
+    render(
+      <View
+        pairs={beforeNowPairs([chat("bot", "bot", null), ...threads, worker])}
+        nowSlot={null}
+      />,
+    );
+    const now = screen.getByRole("group", { name: "Now" });
+    const lines = within(now)
+      .getAllByRole("button", { name: /^thread-/ })
+      .map((row) => [
+        ...(row.parentElement?.parentElement?.querySelectorAll<HTMLElement>(
+          ':scope > [aria-hidden="true"]',
+        ) ?? []),
+      ]);
+    // Only the line of a row's own step starts at its bend.
+    const stepAt = new Map(
+      lines.flatMap((beside, index) =>
+        beside
+          .filter((line) => line.classList.contains("top-2"))
+          .map((line) => [line.style.left, depths[index]] as const),
+      ),
+    );
+    expect(stepAt.size).toBe(7);
+
+    // The workers are the last row, on the first step.
+    const rows = [...depths, 0];
+    expect(
+      lines.map((beside) => beside.map((line) => stepAt.get(line.style.left))),
+    ).toEqual(
+      depths.map((_, index) => {
+        const below = rows.slice(index + 1);
+        return below.filter((step, at) =>
+          below.slice(0, at).every((each) => each > step),
+        );
+      }),
+    );
+  });
 
   it("keeps rows visible without chat counts or archived lines while numbers are hidden", () => {
     render(

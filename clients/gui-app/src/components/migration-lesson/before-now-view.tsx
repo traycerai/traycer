@@ -598,6 +598,7 @@ function GroupRows(props: {
   const hasWorkersRow = workers.length > 0 && !list.isSearched;
   const depths = threads.map(({ depth }) => depth);
   if (hasWorkersRow) depths.push(0);
+  const steps = stepsBelow(depths);
   return (
     <>
       <ChatRow
@@ -615,7 +616,7 @@ function GroupRows(props: {
       </ChatRow>
       {threads.map(({ chat, depth }, index) => (
         <div key={chat.id} className="relative">
-          <LinesBelow depth={depth} steps={stepsBelow(depths, index)} />
+          <LinesBelow depth={depth} steps={steps[index]} />
           <ChatRow
             chat={chat}
             side="now"
@@ -701,15 +702,16 @@ function Elbow(props: { readonly isFirst: boolean }): ReactNode {
   );
 }
 
-/** The steps whose line goes on below the row at `index`. */
-function stepsBelow(
-  depths: readonly number[],
-  index: number,
-): readonly number[] {
-  const below = depths.slice(index + 1);
-  return below.filter((depth, at) =>
-    below.slice(0, at).every((each) => each > depth),
-  );
+/** For each row, the steps whose line goes on below it. */
+function stepsBelow(depths: readonly number[]): readonly (readonly number[])[] {
+  const all: (readonly number[])[] = [];
+  let below: readonly number[] = [];
+  for (const depth of depths.toReversed()) {
+    all.push(below);
+    // The line of a step further in ends above this row.
+    below = [depth, ...below.filter((step) => step < depth)];
+  }
+  return all.reverse();
 }
 
 /** Lines to the rows below, however high this row at `depth` is. */
