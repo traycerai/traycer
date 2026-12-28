@@ -5634,25 +5634,49 @@ describe("useChatTimelineFollowLatch", () => {
       },
     );
 
-    it("keeps a focused answer where it was shown when its card settled a pixel taller before a reply", () => {
-      const { node, listRef, result, onFollowIntentChange } =
-        mountHeldFollowing();
-      const { content, place } = installContentLayout(node);
-      const field = content.appendChild(document.createElement("textarea"));
-      place(field, { offset: 1400, height: 40 });
-      listRef.setContentLength(1500);
-      field.focus();
-      fireAnnouncedListAdjust(node, { scrollTop: 1001, scrollHeight: 1501 });
+    // The card settles a pixel taller. Then rows above the field load with a
+    // reply, which puts the field at `grown`, and the list moves the view by
+    // about as much. `seen` is where the field stood in the view until then.
+    it.each([
+      {
+        name: "after its card settled a pixel taller",
+        seen: [399],
+        grown: 1599.375,
+      },
+      {
+        name: "both before and after its card settled a pixel taller",
+        seen: [400, 399],
+        grown: 1599.75,
+      },
+      {
+        name: "with the list's write ahead of the row it was for",
+        seen: [400],
+        grown: 1601.75,
+      },
+    ])(
+      "keeps a focused answer within a pixel of where it was seen $name",
+      ({ seen, grown }) => {
+        const { node, listRef, result, onFollowIntentChange } =
+          mountHeldFollowing();
+        const { content, place } = installContentLayout(node);
+        const field = content.appendChild(document.createElement("textarea"));
+        place(field, { offset: 1400, height: 40 });
+        listRef.setContentLength(1500);
+        field.focus();
+        fireAnnouncedListAdjust(node, { scrollTop: 1001, scrollHeight: 1501 });
 
-      // Older messages load above it with the reply. The list moves the view by
-      // their 199.75 px, which the browser rounds.
-      place(field, { offset: 1599.75, height: 40 });
-      fireAnnouncedListAdjust(node, { scrollTop: 1201, scrollHeight: 2447 });
-      result.current.followEndIfPermitted();
+        place(field, { offset: grown, height: 40 });
+        fireAnnouncedListAdjust(node, { scrollTop: 1201, scrollHeight: 2447 });
+        result.current.followEndIfPermitted();
 
-      expect(node.scrollTop).toBe(1201);
-      expect(onFollowIntentChange).toHaveBeenLastCalledWith(false);
-    });
+        // The browser puts the view on whole pixels.
+        const shown = grown - Math.round(node.scrollTop);
+        for (const top of seen) {
+          expect(Math.abs(shown - top)).toBeLessThanOrEqual(1);
+        }
+        expect(onFollowIntentChange).toHaveBeenLastCalledWith(false);
+      },
+    );
 
     /** A followed chat at its end, 500 px high of 1500, with the caret in the
      *  answer of its last row: 150 px of it, and nothing below. The list places

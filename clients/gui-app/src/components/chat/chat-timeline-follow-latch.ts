@@ -1373,9 +1373,8 @@ interface TypedField {
    *  started to follow (`contentBelowField`). Taking the caret in a held view,
    *  only what fits below it in the view. */
   readonly contentBelowPx: number;
-  /** The same where the view last showed the field at the end. Its card can
-   *  settle by a pixel after the field takes the caret, which is no reply:
-   *  the field is kept where it was seen, not where it stood before that. */
+  /** The same at the last write that left the view at the end. Its card can
+   *  settle by a pixel after the field takes the caret, which is no reply. */
   readonly shownBelowPx: number;
   /** What the list lays out below it, read at the same time. */
   readonly listedBelow: ListedBelow | null;
@@ -1505,8 +1504,8 @@ function focusedField(typed: TypedField | null): HTMLElement | null {
     : null;
 }
 
-/** `typed` with where the view shows its field now, if that is at the end and
- *  at most a pixel from where the field took the caret. */
+/** `typed` with where its field stands now, if the view is at the end and that
+ *  is at most a pixel from where the field took the caret. */
 function typedFieldShownAtEnd(
   typed: TypedField | null,
   list: LegendListRef | null,
@@ -4168,14 +4167,20 @@ export function useChatTimelineFollowLatch(
     [isReattachSuppressed, isTailOutsideList, listRef, readerTravelPending],
   );
 
-  // Puts a field the person types in back where it was shown with the view at
-  // the end and nothing yet come in below it.
+  // Puts a field the person types in back where it stood with the view at the
+  // end and nothing yet come in below it. Its card can have settled by a pixel
+  // there (`shownBelowPx`), and the person can have seen it before or after:
+  // halfway between is within a pixel of both, also once the browser rounds.
   const keepTypedFieldInPlace = useCallback(
     (typed: TypedField, field: HTMLElement, node: HTMLElement): void => {
-      const moved =
-        fieldFootFromEdge(field, node) + typed.shownBelowPx - node.clientHeight;
-      if (Math.abs(moved) <= CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX) return;
-      const top = node.scrollTop + moved;
+      const belowPx = node.clientHeight - fieldFootFromEdge(field, node);
+      const isInPlace = [typed.contentBelowPx, typed.shownBelowPx].every(
+        (seenPx) =>
+          Math.abs(belowPx - seenPx) <= CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX,
+      );
+      if (isInPlace) return;
+      const placePx = (typed.contentBelowPx + typed.shownBelowPx) / 2;
+      const top = node.scrollTop + placePx - belowPx;
       moveChatTimelineScroller(node, top, () => {
         node.scrollTop = top;
       });
