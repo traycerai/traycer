@@ -793,9 +793,13 @@ function useDeletedPages(props: {
       (page) =>
         page.projected === null || !sameDeletions(page.projected, projected),
     ) === true;
-  const { isFetching, isError } = deleted;
+  const { isFetching } = deleted;
+  const refreshFailed = useHeldDeletedRefreshFailure(
+    deleted,
+    hashKey([hostId, ...identity]),
+  );
   useEffect(() => {
-    if (!visible || !outdated || isFetching || isError) return;
+    if (!visible || !outdated || isFetching || refreshFailed) return;
     const entry = queryClient.getQueryCache().get(entryHash);
     if (entry === undefined) return;
     // A read that started before a projection change can finish with the
@@ -804,11 +808,7 @@ function useDeletedPages(props: {
       { queryKey: entry.queryKey, exact: true },
       { cancelRefetch: false },
     );
-  }, [queryClient, entryHash, visible, outdated, isFetching, isError]);
-  const refreshFailed = useHeldDeletedRefreshFailure(
-    deleted,
-    hashKey([hostId, ...identity]),
-  );
+  }, [queryClient, entryHash, visible, outdated, isFetching, refreshFailed]);
   return {
     deleted,
     scope,
@@ -832,7 +832,7 @@ function useHeldDeletedRefreshFailure(
   identity: string,
 ): boolean {
   const [failedIdentity, setFailedIdentity] = useState<string | null>(null);
-  const failed = read.isError && !read.isFetchNextPageError;
+  const failed = !read.isFetching && read.isError && !read.isFetchNextPageError;
   const retrying = read.isFetching && failedIdentity === identity;
   const next = failed || retrying ? identity : null;
   if (next !== failedIdentity) setFailedIdentity(next);

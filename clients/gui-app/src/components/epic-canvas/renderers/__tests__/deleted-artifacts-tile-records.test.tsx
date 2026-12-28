@@ -2457,6 +2457,151 @@ describe("the Deleted tile across a whole-list refresh", () => {
     await expectActionable(["Latest", "Newest"]);
     expect(screen.queryByText("Loading deleted artifacts…")).toBeNull();
   });
+
+  const loadMoreError = "Couldn't load more deleted artifacts.";
+
+  it.each(["has failed", "is still on its way, then fails"] as const)(
+    "reads the first page again and drops the old cursor's error when the projection changes after Load more %s",
+    async (when) => {
+      const moved = entry("Moved", 3, "spec");
+      state.pages.set(null, { entries: [newest, older], nextCursor: "c1" });
+      await renderTile([newest, older]);
+      await find("Older");
+      const held = Promise.withResolvers<void>();
+      if (when === "has failed") state.failingCursors.add("c1");
+      else state.holdPage = held.promise;
+      state.listCursors = [];
+      fireEvent.click(loadMoreButton());
+      if (when === "has failed") {
+        await screen.findByText(loadMoreError);
+        await settled();
+        state.listCursors = [];
+      } else {
+        await waitFor(() => expect(state.listCursors).toEqual(["c1"]));
+      }
+
+      state.pages.set(null, { entries: [newest], nextCursor: "d1" });
+      state.pages.set("d1", { entries: [moved], nextCursor: null });
+      await task.restored(older);
+      if (when !== "has failed") {
+        await idle();
+        expect(state.listCursors).toEqual(["c1"]);
+        state.failingCursors.add("c1");
+        state.holdPage = null;
+        await act(async () => {
+          held.reject(listFailure());
+          await held.promise.catch(() => undefined);
+        });
+      }
+
+      await waitFor(() => expect(listedTitles()).toEqual(["Newest"]));
+      await settled();
+      // The held read and the app's one retry of it come before the refresh.
+      expect(state.listCursors).toEqual(
+        when === "has failed" ? [null] : ["c1", "c1", null],
+      );
+      expect(screen.queryByText(loadMoreError)).toBeNull();
+      await expectActionable(["Newest"]);
+      expect(loadMoreButton().hasAttribute("disabled")).toBe(false);
+      fireEvent.click(loadMoreButton());
+      await find("Moved");
+      expect(state.listCursors.at(-1)).toBe("d1");
+    },
+  );
+
+  type TaskChange = "snapshot" | "deletion" | "restore" | "authority";
+
+  // A deletion or restore reaches the task only after its first snapshot; a
+  // new authority may arrive at any point.
+  const changeOrders: readonly (readonly TaskChange[])[] = (
+    [
+      ["snapshot", "deletion", "restore"],
+      ["snapshot", "restore", "deletion"],
+    ] as const
+  ).flatMap((order) =>
+    [0, 1, 2, 3].map((at): readonly TaskChange[] => [
+      ...order.slice(0, at),
+      "authority",
+      ...order.slice(at),
+    ]),
+  );
+  const failureCases = changeOrders.flatMap((changes) =>
+    changes.flatMap((_, at) =>
+      (["failed Load more", "failed refresh"] as const).map((failure) => ({
+        changes,
+        failure,
+        at,
+        order: changes.join(", "),
+      })),
+    ),
+  );
+
+  it.each(failureCases)(
+    "ends current through $order with a $failure at change $at",
+    async ({ changes, failure, at }) => {
+      const latest = entry("Latest", 0, "spec");
+      const behind = entry("Behind", 3, "spec");
+      let listed = [newest, older];
+      let cursor = "c0";
+      const answerWith = (next: string): void => {
+        cursor = next;
+        state.pages.set(null, { entries: listed, nextCursor: cursor });
+        state.pages.set(cursor, { entries: [behind], nextCursor: null });
+      };
+      answerWith(cursor);
+      deferSnapshot = true;
+      await renderTile(listed);
+      await find("Older");
+
+      for (const [step, change] of changes.entries()) {
+        if (step === at && failure === "failed Load more") {
+          state.failingCursors.add(cursor);
+          fireEvent.click(loadMoreButton());
+          await screen.findByText(loadMoreError);
+          await settled();
+          state.failingCursors.clear();
+        }
+        if (change === "deletion") listed = [latest, ...listed];
+        if (change === "restore")
+          listed = listed.filter((row) => row !== older);
+        answerWith(`c${String(step + 1)}`);
+        const failsHere = step === at && failure === "failed refresh";
+        if (failsHere) state.failingCursors.add(null);
+
+        if (change === "snapshot") await task.loadSnapshot();
+        else if (change === "deletion") await task.deleted(latest);
+        else if (change === "restore") await task.restored(older);
+        else {
+          const mode = { ...WHOLE_LIST_MODE, authorityEpoch: "epoch-2" };
+          act(() => {
+            task.handle.store.setState({
+              artifactRecordMode: mode,
+              artifactRecordDisplayMode: mode,
+            });
+          });
+        }
+
+        if (failsHere) {
+          const retry = await screen.findByRole("button", { name: "Retry" });
+          await settled();
+          state.failingCursors.clear();
+          fireEvent.click(retry);
+          await waitFor(() =>
+            expect(screen.queryByRole("button", { name: "Retry" })).toBeNull(),
+          );
+        }
+        await settled();
+        await expectActionable(listed.map((entry) => entry.title));
+      }
+
+      await expectActionable(["Latest", "Newest"]);
+      expect(screen.queryByText(loadMoreError)).toBeNull();
+      expect(loadMoreButton().hasAttribute("disabled")).toBe(false);
+      fireEvent.click(loadMoreButton());
+      await find("Behind");
+      expect(state.listCursors.at(-1)).toBe(cursor);
+    },
+  );
 });
 
 describe("the Deleted tile when a read of the first page fails with nothing to keep", () => {
