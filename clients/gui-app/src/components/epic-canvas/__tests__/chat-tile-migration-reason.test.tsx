@@ -79,18 +79,38 @@ describe("a chat with a reason while the task's chats are updated", () => {
     return retry;
   }
 
-  it.each(["unchecked-team", "unchecked-no-evidence"] as const)(
-    "offers Report only on a chat the host could not check for %s",
-    async (code) => {
+  it("offers Report only on unchecked-team", async () => {
+    const retry = await renderUncheckedWithRetry();
+
+    emitHostVerdict(
+      {
+        kind: "historical",
+        historical: {
+          state: "unchecked",
+          reason: "team",
+        },
+      },
+      { kind: "refused", code: "unchecked-team" },
+    );
+
+    expect(screen.getByText(UNCHECKED_NOTICE)).not.toBeNull();
+    expect(screen.getByRole("button", { name: "Report issue" })).not.toBeNull();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(retry).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["unchecked-unreachable", "unreachable"],
+    ["unchecked-no-evidence", "no-evidence"],
+  ] as const)(
+    "offers Try again and Report on %s, and Try again asks the task's host",
+    async (code, reason) => {
       const retry = await renderUncheckedWithRetry();
 
       emitHostVerdict(
         {
           kind: "historical",
-          historical: {
-            state: "unchecked",
-            reason: code === "unchecked-team" ? "team" : "no-evidence",
-          },
+          historical: { state: "unchecked", reason },
         },
         { kind: "refused", code },
       );
@@ -99,27 +119,10 @@ describe("a chat with a reason while the task's chats are updated", () => {
       expect(
         screen.getByRole("button", { name: "Report issue" }),
       ).not.toBeNull();
-      expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
-      expect(retry).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+      expect(retry).toHaveBeenCalledTimes(1);
     },
   );
-
-  it("offers Try again and Report on unchecked-unreachable, and Try again asks the task's host", async () => {
-    const retry = await renderUncheckedWithRetry();
-
-    emitHostVerdict(
-      {
-        kind: "historical",
-        historical: { state: "unchecked", reason: "unreachable" },
-      },
-      { kind: "refused", code: "unchecked-unreachable" },
-    );
-
-    expect(screen.getByText(UNCHECKED_NOTICE)).not.toBeNull();
-    expect(screen.getByRole("button", { name: "Report issue" })).not.toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
-    expect(retry).toHaveBeenCalledTimes(1);
-  });
 
   it("saves nothing from a dialog armed on a parked message in a bot's chat before the reason arrived, and says why", async () => {
     hostState.turnRunning = true;

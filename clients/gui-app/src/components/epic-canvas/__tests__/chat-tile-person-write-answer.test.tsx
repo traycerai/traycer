@@ -220,7 +220,46 @@ describe("host access verdicts on a live tile", () => {
     expect(screen.queryByText(UPDATING_NOTICE)).toBeNull();
   });
 
-  it("shows unchecked notice and Report issue without Try again on unchecked-no-evidence, and reports as the tile kind", async () => {
+  it("offers Try again for a kindless child and waits for the host to allow writing", async () => {
+    const retry = vi.fn();
+    await openChatWithVerdict();
+    const { store } = liveHandle();
+    act(() => {
+      recordNegotiatedHostMethods(CHAT_ARTIFACT.hostId, [
+        "epic.retryChatMigration",
+      ]);
+      store.setState({ retryChatMigration: retry });
+      store.getState().applyChatRecords(
+        [
+          listedChat({
+            chatId: "parent",
+            chatKind: "bot",
+            parentKind: "none",
+          }),
+          listedChat({ parentChatId: "parent", parentKind: "chat" }),
+        ],
+        null,
+      );
+    });
+    hostSays(
+      {
+        kind: "historical",
+        historical: { state: "unchecked", reason: "no-evidence" },
+      },
+      { kind: "refused", code: "unchecked-no-evidence" },
+    );
+    expect(taskPanelChatList(store.getState(), CHAT_ARTIFACT.id)).toBe(
+      "agents",
+    );
+    expect(sendBox()).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(retry).toHaveBeenCalledTimes(1);
+    expect(sendBox()).toBeNull();
+    hostSays({ kind: "bot" }, { kind: "allowed" });
+    expect(sendBox()).not.toBeNull();
+  });
+
+  it("keeps Report issue without Try again when the host lacks the retry method", async () => {
     const retry = vi.fn();
     await openChatWithVerdict();
     act(() => {
