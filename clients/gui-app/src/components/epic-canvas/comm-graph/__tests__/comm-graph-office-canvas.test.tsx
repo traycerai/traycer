@@ -3240,7 +3240,7 @@ describe("CommGraphOfficeCanvas", () => {
     view.rerender(inFeed(outside, scope));
     expect(
       screen.getByTestId("comm-graph-thread-panel-empty").textContent,
-    ).toContain("Their messages are earlier than the ones loaded here.");
+    ).toContain("No messages on this pair yet.");
 
     view.rerender(inFeed(outside, {}));
     expect(screen.queryByTestId("comm-graph-thread-panel")).toBeNull();

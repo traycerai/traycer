@@ -108,12 +108,17 @@ export class CommGraphComposer {
   private recovery: Recovery | null = null;
   private lastArrivalOrder = 0;
 
-  setSources(sources: CommGraphCompositionSources): void {
+  /** Returns what the arms it had have brought since, in no order. */
+  setSources(sources: CommGraphCompositionSources): ReadonlyArray<StretchRow> {
     this.sources = sources;
     const { histories } = sources.arm;
-    if (sameHistories(this.histories, histories)) return;
-    if (this.histories.some((arm) => !hasArmLifetime(histories, arm)))
-      this.selectionScope = {};
+    if (sameHistories(this.histories, histories)) return [];
+    const arrived = this.arrivedSince(histories);
+    // An arm without a lifetime has brought nothing that could be selected.
+    const isWithdrawn = this.histories.some(
+      (arm) => arm.lifetime !== null && !hasArmLifetime(histories, arm),
+    );
+    if (isWithdrawn) this.selectionScope = {};
     this.histories = histories;
     this.arms = histories.map(({ key, lifetime, events }) => ({
       key,
@@ -121,6 +126,26 @@ export class CommGraphComposer {
       rows: this.indexArm(events),
     }));
     this.windowedAt = undefined;
+    return arrived;
+  }
+
+  private arrivedSince(
+    histories: EnvironmentArmGraph["histories"],
+  ): ReadonlyArray<StretchRow> {
+    return histories.flatMap(({ key, lifetime, events }) => {
+      const before = this.histories.find((arm) => arm.key === key);
+      // An arm gets its lifetime with its first frame.
+      const isSame =
+        before !== undefined &&
+        (before.lifetime === null || before.lifetime === lifetime);
+      // An arm only ever adds to its events.
+      return isSame ? this.indexArm(events.slice(before.events.length)) : [];
+    });
+  }
+
+  /** Every message of each arm, oldest first. */
+  get armRows(): ReadonlyArray<ReadonlyArray<StretchRow>> {
+    return this.arms.map(({ rows }) => rows);
   }
 
   releaseSources(cloud: PublishedGraph): void {

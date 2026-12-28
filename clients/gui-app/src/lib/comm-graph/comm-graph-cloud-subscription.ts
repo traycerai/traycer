@@ -109,6 +109,7 @@ export interface PublishedGraph {
   readonly readScope: object | null;
   readonly supplied: boolean;
   readonly pendingEdges: HeldStretchReader["requestedEdges"] | null;
+  /** The person's feed has deleted every row of a lower version. */
   readonly deletedBelow: number;
   readonly relayHostId: string | null;
   readonly relayStatus: CommGraphHostStatus;
@@ -139,6 +140,11 @@ interface PagedHistory {
   toward: StretchSide | null;
 }
 
+/** Told of rows as they arrive, or `null` where some went by untold. */
+export type CommGraphRowWatcher = (
+  rows: ReadonlyArray<StretchRow> | null,
+) => void;
+
 export interface CommGraphCloudPorts {
   readonly open: CommGraphCloudSubscriptionOpener;
   readonly read: CommGraphCloudPageReader;
@@ -155,6 +161,7 @@ export class CommGraphCloudSubscriptionManager {
   private readonly ports: CommGraphCloudPorts;
   private readonly onRowsPruned: (rowKeys: ReadonlySet<string>) => void;
   private readonly listeners = new Set<() => void>();
+  private readonly rowWatchers = new Set<CommGraphRowWatcher>();
   private readonly relay: CommGraphCloudRelay;
   /** Every host whose agents this epic projects. The cloud feed is shared
    * across them, so its state must not be shown only on the transport relay. */
@@ -242,7 +249,8 @@ export class CommGraphCloudSubscriptionManager {
   ): void {
     if (this.disposed) return;
     this.graphClaims.add(claim);
-    this.composer.setSources(sources);
+    const arrived = this.composer.setSources(sources);
+    if (arrived.length > 0) this.tellRows(arrived);
     const previous = this.composer.snapshot;
     const recovery = this.composer.missingPlace;
     this.publishComposition();
@@ -256,6 +264,31 @@ export class CommGraphCloudSubscriptionManager {
 
   getReadScope(): object {
     return this.readScope;
+  }
+
+  /** `null` until the feed has a place to go on from. */
+  get appliedThrough(): HostCommunicationGraphCloudFeedCursor | null {
+    return this.paging.reader.appliedThrough;
+  }
+
+  /** Every message of the task's team arms, one list for each arm. */
+  get teamRows(): ReadonlyArray<ReadonlyArray<StretchRow>> {
+    return this.composer.armRows;
+  }
+
+  /**
+   * Follows every row the person's feed and the arms bring, whatever time it is
+   * from and whether the graph holds it.
+   */
+  watchRows(watcher: CommGraphRowWatcher): () => void {
+    this.rowWatchers.add(watcher);
+    return () => {
+      this.rowWatchers.delete(watcher);
+    };
+  }
+
+  private tellRows(rows: ReadonlyArray<StretchRow> | null): void {
+    for (const watcher of Array.from(this.rowWatchers)) watcher(rows);
   }
 
   retry(): void {
@@ -455,7 +488,10 @@ export class CommGraphCloudSubscriptionManager {
           turn.isCurrent() && generation === opened;
         stream?.close();
         stream = null;
+        const skips =
+          this.cursor !== null && isCursorAfter(cursor, this.cursor);
         this.cursor = cursor;
+        if (skips) this.tellRows(null);
         this.historyBoundary = null;
         this.historyBoundaryInitialized = false;
         this.historyCaughtUp = false;
@@ -503,6 +539,7 @@ export class CommGraphCloudSubscriptionManager {
     if (accepted.length > 0) {
       this.readThrough.set(turn.hostId, turn.feed);
       this.paging.reader.takeRows(accepted, this.cursor);
+      this.tellRows(accepted);
       const { stretch } = this.paging.reader;
       for (const row of accepted) {
         const index = stretchIndexAt(stretch, placeOfStretchRow(row));

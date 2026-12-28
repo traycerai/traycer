@@ -16,6 +16,7 @@ vi.mock("@/components/epic-canvas/comm-graph/use-comm-graph-held-feed", () => ({
     return {
       ...current,
       readDetails: null,
+      pairSource: null,
       selectionScope: null,
     };
   },

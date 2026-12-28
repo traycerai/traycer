@@ -12,7 +12,8 @@ import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
  * at most this many, its position's own row included.
  */
 const STRETCH_ROWS = 3_000;
-const PAGE_ROWS = 500;
+/** The most one page of the feed goes through. */
+export const STRETCH_PAGE_ROWS = 500;
 /** How far beyond its need the side the view moves toward is read. */
 const SPARE_ROWS = 250;
 
@@ -567,7 +568,7 @@ function sideRead(stretch: HeldStretch, side: StretchSide): StretchRead | null {
     direction: side === "older" ? "before" : "after",
     cursor: edge.from,
     includeCursor: side === "older" && stretch[inner].placeUnread,
-    maxRows: PAGE_ROWS,
+    maxRows: STRETCH_PAGE_ROWS,
   };
 }
 

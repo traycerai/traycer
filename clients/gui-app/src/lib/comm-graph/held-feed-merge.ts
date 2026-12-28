@@ -84,8 +84,9 @@ function coveredRows(
 ): ReadonlyArray<StretchRow> {
   const seen = new Set<string>();
   const covered = ranges.map(({ rows }) => {
-    const start = older === undefined ? 0 : indexAt(rows, older, false);
-    const stop = newer === undefined ? rows.length : indexAt(rows, newer, true);
+    const start = older === undefined ? 0 : countRowsTo(rows, older, false);
+    const stop =
+      newer === undefined ? rows.length : countRowsTo(rows, newer, true);
     return rows.slice(start, stop).filter((row) => {
       if (seen.has(row.eventId)) return false;
       seen.add(row.eventId);
@@ -112,18 +113,21 @@ function mergeOrdered(
   return merged.concat(left.slice(a), right.slice(b));
 }
 
-/** Finds the edge without walking the part of an arm outside the stretch. */
-function indexAt(
+/**
+ * How many of `rows` stand before `place`, and with `withEqual` at it too. It
+ * does not walk an arm, which can be as long as its task.
+ */
+export function countRowsTo(
   rows: ReadonlyArray<StretchRow>,
-  edge: StretchPlace,
-  afterEqual: boolean,
+  place: StretchPlace,
+  withEqual: boolean,
 ): number {
   let start = 0;
   let end = rows.length;
   while (start < end) {
     const middle = (start + end) >>> 1;
-    const order = compareStretchPlaces(placeOfStretchRow(rows[middle]), edge);
-    if (order < 0 || (order === 0 && afterEqual)) start = middle + 1;
+    const order = compareStretchPlaces(placeOfStretchRow(rows[middle]), place);
+    if (order < 0 || (order === 0 && withEqual)) start = middle + 1;
     else end = middle;
   }
   return start;

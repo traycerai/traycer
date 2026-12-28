@@ -13,7 +13,9 @@ import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 const NO_EVENTS: ReadonlyArray<CommGraphEvent> = [];
 
 export interface CommGraphTileFeed
-  extends CommGraphHeldFeed, Pick<CommGraphComposition, "readDetails"> {
+  extends
+    CommGraphHeldFeed,
+    Pick<CommGraphComposition, "pairSource" | "readDetails"> {
   readonly selectionScope: object | null;
 }
 
@@ -23,7 +25,7 @@ export function useCommGraphHeldFeed(
   hostIds: ReadonlyArray<string>,
   tabHostId: string | null,
 ): CommGraphTileFeed {
-  const { graph, retry, readDetails } = useCommGraphComposition(
+  const { graph, retry, readDetails, pairSource } = useCommGraphComposition(
     epicId,
     hostIds,
     tabHostId,
@@ -74,6 +76,7 @@ export function useCommGraphHeldFeed(
       hosts,
       retry,
       readDetails,
+      pairSource,
       selectionScope,
       ...attachments,
     }),
@@ -85,6 +88,7 @@ export function useCommGraphHeldFeed(
       picture,
       pendingEdges,
       selectionScope,
+      pairSource,
       range,
       readDetails,
       retry,

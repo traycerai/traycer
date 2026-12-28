@@ -19,6 +19,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { admittedHostKeyIdentity } from "@traycer-clients/shared/host-client/host-key-pin";
 import { useDurableStreamTransportFactory } from "@/lib/host/use-durable-stream-transport";
 import {
@@ -31,7 +32,11 @@ import {
   type CommGraphCloudPorts,
   type CommGraphCloudSubscriptionManager,
 } from "@/lib/comm-graph/comm-graph-cloud-subscription";
-import type { CommGraphDetailsSource } from "@/components/epic-canvas/comm-graph/comm-graph-details-context";
+import type {
+  CommGraphDetailsSource,
+  CommGraphPairSource,
+} from "@/components/epic-canvas/comm-graph/comm-graph-details-context";
+import { useCommGraphPairSource } from "@/components/epic-canvas/comm-graph/use-comm-graph-pair-source";
 import {
   EMPTY_COMPOSED_GRAPH,
   type ComposedGraph,
@@ -39,7 +44,6 @@ import {
 import { readCommGraphEventDetails } from "@/lib/comm-graph/comm-graph-event-details";
 import { readStretchPage } from "@/lib/comm-graph/held-stretch-page";
 import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
-import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
 import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import {
@@ -252,6 +256,7 @@ export interface CommGraphComposition {
   readonly graph: ComposedGraph;
   readonly retry: () => void;
   readonly readDetails: CommGraphDetailsSource | null;
+  readonly pairSource: CommGraphPairSource | null;
 }
 
 /** Claims the task's shared stretch. Environment arms retain their own history. */
@@ -405,33 +410,40 @@ export function useCommGraphComposition(
     () => EMPTY_COMPOSED_GRAPH,
   );
   const retry = useCallback(() => cloudManager.retry(), [cloudManager]);
+  const { picture, readScope, relayHostId } = graph;
+  const client = useMemo(
+    () =>
+      relayHostId !== null && binding !== null
+        ? resolveNamedHostClient(binding, relayHostId)
+        : null,
+    [binding, relayHostId],
+  );
   const readDetails = useGraphDetailsReader({
-    binding,
+    client,
     cloudAuthorized,
     cloudManager,
     epicId,
-    relayHostId: graph.relayHostId,
-    scope: graph.readScope,
+    scope: readScope,
   });
-  return { graph, retry, readDetails };
+  const pairSource = useCommGraphPairSource({
+    client,
+    cloudManager,
+    epicId,
+    picture,
+  });
+  return { graph, retry, readDetails, pairSource };
 }
 
 function useGraphDetailsReader(input: {
-  readonly binding: HostRuntimeBinding<HostRpcRegistry> | null;
+  readonly client: HostClient<HostRpcRegistry> | null;
   readonly cloudAuthorized: boolean;
   readonly cloudManager: CommGraphCloudSubscriptionManager;
   readonly epicId: string;
-  readonly relayHostId: string | null;
   readonly scope: object | null;
 }): CommGraphDetailsSource | null {
-  const { binding, cloudAuthorized, cloudManager, epicId, relayHostId, scope } =
-    input;
+  const { client, cloudAuthorized, cloudManager, epicId, scope } = input;
   return useMemo((): CommGraphDetailsSource | null => {
     if (!cloudAuthorized || scope === null) return null;
-    const client =
-      relayHostId !== null && binding !== null
-        ? resolveNamedHostClient(binding, relayHostId)
-        : null;
     const checkScope = (): void => {
       if (cloudManager.isDisposed() || cloudManager.getReadScope() !== scope) {
         throw new Error("The graph feed changed");
@@ -454,7 +466,7 @@ function useGraphDetailsReader(input: {
               return details;
             },
     };
-  }, [binding, cloudAuthorized, cloudManager, epicId, relayHostId, scope]);
+  }, [client, cloudAuthorized, cloudManager, epicId, scope]);
 }
 
 /**

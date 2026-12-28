@@ -23,6 +23,7 @@ import {
   type UIEvent,
 } from "react";
 import { XIcon } from "lucide-react";
+import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import {
   TooltipsOnVisibleFocusContext,
@@ -41,6 +42,10 @@ import {
 } from "@/lib/comm-graph/comm-graph-transport";
 import { CommGraphEventRow } from "@/components/epic-canvas/comm-graph/comm-graph-event-row";
 import { useCommGraphPanelDetails } from "@/components/epic-canvas/comm-graph/use-comm-graph-panel-details";
+import {
+  COMM_GRAPH_DRAWN_ROWS_STEP,
+  type CommGraphOlderPages,
+} from "@/components/epic-canvas/comm-graph/use-comm-graph-pair-history";
 import { CommGraphReaderPlace } from "@/components/epic-canvas/comm-graph/comm-graph-reader-place";
 import { useCommGraphCoverBar } from "@/components/epic-canvas/comm-graph/use-comm-graph-cover-bar";
 import { useCommGraphPanelFocus } from "@/components/epic-canvas/comm-graph/use-comm-graph-panel-focus";
@@ -85,6 +90,8 @@ export interface CommGraphDetailPanelProps {
    * where `events` begin at the first message.
    */
   readonly olderNote: string | null;
+  /** Older rows than `events` that can be read, `null` where none ever are. */
+  readonly olderPages: CommGraphOlderPages | null;
   readonly canJump: (event: CommGraphEvent) => boolean;
   readonly onJump: (event: CommGraphEvent) => void;
   /** Sender-side jump to the "Sent message" card - see `CommGraphJump`. */
@@ -97,9 +104,6 @@ export interface CommGraphDetailPanelProps {
   readonly openerOf: CommGraphAgentOpener;
   readonly onClose: () => void;
 }
-
-/** Rows drawn when the panel opens, and added as the reader nears either end. */
-const DRAWN_ROWS_STEP = 100;
 
 /**
  * Which rows the panel draws: `events` from `start` up to `end`.
@@ -195,7 +199,7 @@ function nextDrawnRows(
   }
   const newest = {
     events,
-    start: Math.max(0, events.length - DRAWN_ROWS_STEP),
+    start: Math.max(0, events.length - COMM_GRAPH_DRAWN_ROWS_STEP),
     end: events.length,
     settled,
     jumps,
@@ -209,7 +213,8 @@ function nextDrawnRows(
   if (
     jumps !== held.jumps &&
     newestKey(events) !== newestKey(held.events) &&
-    (left.start === left.end || events.length - left.end > DRAWN_ROWS_STEP)
+    (left.start === left.end ||
+      events.length - left.end > COMM_GRAPH_DRAWN_ROWS_STEP)
   ) {
     return opened;
   }
@@ -217,19 +222,24 @@ function nextDrawnRows(
   // list too short to scroll could never ask for more, so it is filled too.
   const end = Math.min(
     events.length,
-    held.end === held.events.length ? left.end + DRAWN_ROWS_STEP : left.end,
+    held.end === held.events.length
+      ? left.end + COMM_GRAPH_DRAWN_ROWS_STEP
+      : left.end,
   );
   const start = Math.max(
     0,
     Math.min(
-      held.start === 0 ? left.start - DRAWN_ROWS_STEP : left.start,
-      end - DRAWN_ROWS_STEP,
+      held.start === 0 ? left.start - COMM_GRAPH_DRAWN_ROWS_STEP : left.start,
+      end - COMM_GRAPH_DRAWN_ROWS_STEP,
     ),
   );
   return {
     ...newest,
     start,
-    end: Math.min(events.length, Math.max(end, start + DRAWN_ROWS_STEP)),
+    end: Math.min(
+      events.length,
+      Math.max(end, start + COMM_GRAPH_DRAWN_ROWS_STEP),
+    ),
   };
 }
 
@@ -248,6 +258,7 @@ export function CommGraphDetailPanel(props: CommGraphDetailPanelProps) {
     held,
     initialHistoryCaughtUp,
     olderNote,
+    olderPages,
     onClose,
     onJump,
     onJumpToCreated,
@@ -293,14 +304,18 @@ export function CommGraphDetailPanel(props: CommGraphDetailPanelProps) {
   const drawMore = (scroll: UIEvent<HTMLDivElement>) => {
     const { clientHeight, scrollHeight, scrollTop } = scroll.currentTarget;
     const below = scrollHeight - clientHeight - scrollTop;
+    olderPages?.onReaderMoved({
+      isAtNewest: below <= 1 && drawn.end === drawn.events.length,
+      isNearOldest: scrollTop <= clientHeight && drawn.start === 0,
+    });
     const start =
       scrollTop > clientHeight
         ? drawn.start
-        : Math.max(0, drawn.start - DRAWN_ROWS_STEP);
+        : Math.max(0, drawn.start - COMM_GRAPH_DRAWN_ROWS_STEP);
     const end =
       below > clientHeight
         ? drawn.end
-        : Math.min(drawn.events.length, drawn.end + DRAWN_ROWS_STEP);
+        : Math.min(drawn.events.length, drawn.end + COMM_GRAPH_DRAWN_ROWS_STEP);
     if (start === drawn.start && end === drawn.end) return;
     setLastDrawn({ ...drawn, start, end });
   };
@@ -376,13 +391,14 @@ export function CommGraphDetailPanel(props: CommGraphDetailPanelProps) {
         </div>
       </header>
       {events.length === 0 ? (
-        <p
+        <div
           data-testid={`${testId}-empty`}
           className="col-span-full min-h-0 overflow-y-auto px-3 py-4 text-ui-xs text-muted-foreground comm-graph-panel-short:col-span-1 comm-graph-panel-short:col-start-1 comm-graph-panel-short:row-span-full comm-graph-panel-short:row-start-1 comm-graph-panel-short:px-2.5 comm-graph-panel-short:py-1.5"
         >
           {listTitle}
-          {olderNote ?? emptyLabel}
-        </p>
+          <p>{olderNote ?? emptyLabel}</p>
+          <CommGraphOlderPagesControl pages={olderPages} closeRef={closeRef} />
+        </div>
       ) : (
         <CommGraphReaderPlace list={eventListRef}>
           <div
@@ -405,6 +421,12 @@ export function CommGraphDetailPanel(props: CommGraphDetailPanelProps) {
               >
                 {olderNote}
               </p>
+            )}
+            {drawn.start > 0 ? null : (
+              <CommGraphOlderPagesControl
+                pages={olderPages}
+                closeRef={closeRef}
+              />
             )}
             {details.retry === null ? null : (
               <div
@@ -445,6 +467,48 @@ export function CommGraphDetailPanel(props: CommGraphDetailPanelProps) {
         </CommGraphReaderPlace>
       )}
     </aside>
+  );
+}
+
+/**
+ * Asks for older rows. One control in every state, so that the focus stays on
+ * it while they are read.
+ */
+function CommGraphOlderPagesControl(props: {
+  readonly pages: CommGraphOlderPages | null;
+  readonly closeRef: RefObject<HTMLElement | null>;
+}) {
+  const passFocus = usePassFocusTo(props.closeRef);
+  const next = props.pages?.next ?? null;
+  if (next === null) return null;
+  const { hasFailed, isLoading, load } = next;
+  return (
+    <div
+      data-comm-graph-list-note=""
+      role="status"
+      className="flex items-center gap-2 px-2.5 py-2 text-ui-xs text-muted-foreground"
+    >
+      {hasFailed ? <span>Earlier messages couldn't be loaded.</span> : null}
+      <Button
+        ref={passFocus}
+        type="button"
+        size="xs"
+        variant="outline"
+        aria-busy={isLoading}
+        aria-disabled={isLoading || undefined}
+        className="aria-disabled:opacity-50"
+        onClick={isLoading ? undefined : load}
+      >
+        {isLoading ? (
+          <AgentSpinningDots
+            className={undefined}
+            testId={undefined}
+            variant={undefined}
+          />
+        ) : null}
+        {hasFailed ? "Try again" : "Earlier messages"}
+      </Button>
+    </div>
   );
 }
 

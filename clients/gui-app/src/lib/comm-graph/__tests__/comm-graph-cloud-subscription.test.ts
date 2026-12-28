@@ -346,6 +346,115 @@ describe("the held graph's card demand", () => {
   });
 });
 
+describe("watching the rows the feeds bring", () => {
+  it("tells of rows sent before all that is held, and when some went by untold", async () => {
+    const HEAD_ID = "ffffffff-ffff-7fff-bfff-ffffffffffff";
+    const newest = cloudEvent({ eventId: "newest", capturedAt: 50_000 });
+    const headPage = (ingestVersion: number): StretchPageAnswer => ({
+      page: {
+        taskId: "epic-1",
+        rows: [
+          {
+            ...normalizeCloudEvent(newest),
+            eventId: newest.eventId,
+            ingestVersion: newest.ingestVersion,
+            peerEnd: null,
+          },
+        ],
+        next: { capturedAt: newest.capturedAt, eventId: newest.eventId },
+        readAt: ingestVersion,
+        chats: [],
+      },
+      resumeCursor: { ingestVersion, eventId: HEAD_ID },
+    });
+    const { opener, requests } = recordedOpener();
+    const answers: Array<(answer: StretchPageAnswer) => void> = [];
+    const manager = new CommGraphCloudSubscriptionManager(
+      "epic-1",
+      {
+        ...cloudPagePorts(opener),
+        read: () => new Promise((resolve) => answers.push(resolve)),
+      },
+      () => undefined,
+      0,
+    );
+    manager.reconcileRelays(relaysThrough([personComputer("relay-a")]));
+    manager.attach();
+    const told: Array<number | null> = [];
+    manager.watchRows((rows) => told.push(rows === null ? null : rows.length));
+    answers[0](headPage(10));
+    await vi.waitFor(() => expect(requests).toHaveLength(1));
+    expect(manager.appliedThrough).toEqual({
+      ingestVersion: 10,
+      eventId: HEAD_ID,
+    });
+
+    // More than can wait for the older page that is on its way.
+    const early = Array.from({ length: 3_001 }, (_, index) =>
+      cloudEvent({ eventId: `early-${index}`, ingestVersion: 11 + index }),
+    );
+    requests[0].handlers.onSnapshot(early, 3_011, null);
+    expect(told).toEqual([3_001]);
+    requests[0].handlers.onEvent(early[3_000]);
+    expect(told).toEqual([3_001]);
+
+    answers[2](headPage(3_020));
+    await vi.waitFor(() => expect(requests).toHaveLength(2));
+
+    expect(told).toEqual([3_001, null]);
+    manager.dispose();
+  });
+
+  it("tells of what an arm it has brought, and not of one that starts anew", () => {
+    const manager = synchronousManager(
+      "epic-1",
+      recordedOpener().opener,
+      () => undefined,
+    );
+    const claim = {};
+    const bring = (
+      lifetime: object | null,
+      events: ReadonlyArray<HostCommunicationGraphCloudFeedEvent>,
+    ): void =>
+      manager.setCompositionSources(claim, {
+        arm: {
+          histories: [{ key: "team-1", lifetime, events }],
+          events,
+          historySettled: true,
+          pending: false,
+          failed: false,
+          arrivals: [],
+        },
+        unavailable: false,
+        authorized: true,
+      });
+    const told: Array<string | undefined> = [];
+    const stop = manager.watchRows((rows) =>
+      told.push(...(rows ?? []).map(({ eventId }) => eventId)),
+    );
+    const first = cloudEvent({ eventId: "first", capturedAt: 2_000 });
+    const late = cloudEvent({ eventId: "late", capturedAt: 1_000 });
+
+    bring(null, []);
+    bring(claim, [first]);
+    bring(claim, [first, late]);
+    expect(told).toEqual(["first", "late"]);
+    bring({}, [first, late]);
+    const again = {};
+    bring(again, [first, late]);
+    stop();
+    bring(again, [first, late, cloudEvent({ eventId: "unwatched" })]);
+
+    expect(told).toEqual(["first", "late"]);
+    expect(manager.teamRows[0].map(({ eventId }) => eventId)).toEqual([
+      "late",
+      "unwatched",
+      "first",
+    ]);
+    manager.dispose();
+  });
+});
+
 describe("CommGraphCloudSubscriptionManager", () => {
   it("normalizes cloud identity and uses one cursor-aware path for snapshots and events", async () => {
     const recorded = recordedOpener();

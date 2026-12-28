@@ -65,6 +65,7 @@ vi.mock(
                 },
         },
         readDetails: null,
+        pairSource: null,
         retry: () => undefined,
       };
     },

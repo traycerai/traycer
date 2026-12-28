@@ -122,6 +122,14 @@ export class HeldStretchReader {
     return this.first.size > 0 ? null : this.cursor;
   }
 
+  /**
+   * How far the feed has come: it brings nothing from before that any more.
+   * `null` until it is known where it goes on from.
+   */
+  get appliedThrough(): HostCommunicationGraphCloudFeedCursor | null {
+    return this.asOf;
+  }
+
   /** The stretch last settled on. */
   get stretch(): HeldStretch {
     return this.held.stretch;

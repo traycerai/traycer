@@ -28,6 +28,7 @@ import {
 import {
   publishEnvironmentArmScope,
   useEnvironmentArmGraphEvents,
+  type EnvironmentArmScope,
 } from "@/hooks/environment/use-environment-arms";
 import {
   personComputer,
@@ -211,6 +212,11 @@ class CloudFeed {
   bring(row: HostCommunicationGraphCloudFeedEvent): void {
     for (const { handlers } of this.open) handlers.onEvent(row);
   }
+
+  deleteBelow(version: number): void {
+    for (const { handlers } of this.open)
+      handlers.onSnapshot([], this.rows.length, version);
+  }
 }
 
 describe("the graph's feed over the person's feed and a team's", () => {
@@ -310,18 +316,24 @@ describe("the graph's feed over the person's feed and a team's", () => {
       return onHost(hostId).read(hostId, read);
     });
     publishEnvironmentArmScope(
-      {
-        poolHostId: POOL_HOST_ID,
-        client: pool,
-        viewerId: "user-1",
-        environmentIds: ["environment-1"],
-        environmentIdByTeamId: new Map([["team-1", "environment-1"]]),
-        supported: new Set(["environment.communicationGraph.subscribe"]),
-      },
+      armScope(new Map([["team-1", "environment-1"]])),
       "ready",
       false,
     );
   });
+
+  function armScope(
+    environmentIdByTeamId: ReadonlyMap<string, string>,
+  ): EnvironmentArmScope {
+    return {
+      poolHostId: POOL_HOST_ID,
+      client: pool,
+      viewerId: "user-1",
+      environmentIds: [...environmentIdByTeamId.values()],
+      environmentIdByTeamId,
+      supported: new Set(["environment.communicationGraph.subscribe"]),
+    };
+  }
 
   afterEach(() => {
     cleanup();
@@ -360,6 +372,51 @@ describe("the graph's feed over the person's feed and a team's", () => {
       expect(graph.latest().state).toBe("ready");
     },
   );
+
+  it("tells a pair's panel which feeds are drawn, and that only the person's has deletions", async () => {
+    const graph = renderGraph(OWN.hostId);
+    armBrings(team.rows);
+    await waitFor(() => expect(graph.latest().state).toBe("ready"));
+    const pairSource = () => {
+      const source = graph.latest().pairSource;
+      if (source === null) throw new Error("expected a drawn graph");
+      return source;
+    };
+    const { feeds, isDeleted, own: drawn } = pairSource();
+    expect(drawn.rows.filter(isDeleted)).toEqual([]);
+
+    act(() => own.deleteBelow(20));
+
+    // The team's first messages have the same versions.
+    expect(idsOf(drawn.rows.filter(pairSource().isDeleted))).toEqual(
+      idsOf(own.rows.slice(0, 19)),
+    );
+    expect(pairSource().feeds).toBe(feeds);
+
+    act(() => publishEnvironmentArmScope(null, "ready", false));
+    expect(pairSource().feeds).not.toBe(feeds);
+  });
+
+  it("keeps the selection when a team that was added brings its first messages", async () => {
+    publishEnvironmentArmScope(armScope(new Map()), "ready", false);
+    const graph = renderGraph(OWN.hostId);
+    await waitFor(() => expect(graph.shown()).toEqual(all(own.rows)));
+    const { selectionScope } = graph.latest();
+
+    act(() =>
+      publishEnvironmentArmScope(
+        armScope(new Map([["team-1", "environment-1"]])),
+        "ready",
+        false,
+      ),
+    );
+    armBrings(team.rows);
+    await waitFor(() =>
+      expect(graph.shown()).toEqual(all(own.rows, team.rows)),
+    );
+
+    expect(graph.latest().selectionScope).toBe(selectionScope);
+  });
 
   it("does not ask a team's computer, the task's own host and first in the list", async () => {
     app.listed = [TEAM, OWN];
