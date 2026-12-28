@@ -35,15 +35,13 @@ function botIn(place: ChatChoicePlace | null): string | null {
   return place === null || place.kind === "bot" ? null : place.botChatId;
 }
 
-/** Where each chat goes that has another place in `after`. */
-export function changesBetween(before: Choices, after: Choices): WantedPlaces {
-  const changes = new Map<string, ChatChoicePlace | null>();
-  for (const chatId of [...before.keys(), ...after.keys()]) {
-    const place = after.get(chatId) ?? null;
-    if (!samePlace(before.get(chatId) ?? null, place))
-      changes.set(chatId, place);
-  }
-  return changes;
+export function sameChoices(one: Choices, other: Choices): boolean {
+  return (
+    one.size === other.size &&
+    [...one].every(([chatId, place]) =>
+      samePlace(place, other.get(chatId) ?? null),
+    )
+  );
 }
 
 /**
@@ -137,12 +135,24 @@ export function botsToChoose(
   );
 }
 
+/** Whether the choice of a chat can be left out of the list. */
+export function canTakeBack(
+  chatId: string,
+  chats: WaitingChats,
+  choices: Choices,
+): boolean {
+  return (
+    choices.has(chatId) &&
+    !hasCircle(choicesWith(choices, new Map([[chatId, null]]), chats), chats)
+  );
+}
+
 /**
  * Whether a bot of the list would stand under a chat that goes to it, today or
  * in the end: its computer refuses both. A bot can still stand where it was
  * started. Chosen as one, it does not.
  */
-function hasCircle(choices: Choices, chats: WaitingChats): boolean {
+export function hasCircle(choices: Choices, chats: WaitingChats): boolean {
   const today = (chatId: string): string | null =>
     chats.get(chatId)?.parentChatId ?? null;
   const inTheEnd = (chatId: string): string | null => {
@@ -173,16 +183,6 @@ function standsUnder(
   return at === above;
 }
 
-/** The list `choices` with each chat of `wanted` where that has it. */
-export function putPlaces(
-  choices: Choices,
-  wanted: WantedPlaces,
-): Map<string, ChatChoicePlace> {
-  const next = new Map(choices);
-  for (const [chatId, place] of wanted) put(next, chatId, place);
-  return next;
-}
-
 /**
  * The list `choices` once the chats of `wanted` went where they are to go.
  *
@@ -196,7 +196,8 @@ export function choicesWith(
   wanted: WantedPlaces,
   chats: WaitingChats,
 ): Choices {
-  const next = putPlaces(choices, wanted);
+  const next = new Map(choices);
+  for (const [chatId, place] of wanted) put(next, chatId, place);
   const moved = [...wanted.keys()];
   for (const [chatId, place] of choices) {
     if (place.kind === "bot" || wanted.has(chatId)) continue;

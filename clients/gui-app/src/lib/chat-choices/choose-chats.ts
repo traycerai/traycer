@@ -13,18 +13,20 @@ import {
   changeTaskChoices,
   forgetTaskChoices,
   NO_ANSWER,
+  OTHER_REFUSED,
   pressToUndo,
   readTaskChoices,
   taskChoicesKey,
   type ChoicesList,
   type NotChosen,
+  type TaskChoices,
 } from "@/lib/chat-choices/chat-choices-store";
 import {
-  changesBetween,
   choicesOf,
   choicesWith,
+  hasCircle,
   placeOf,
-  putPlaces,
+  sameChoices,
   samePlace,
   type Choices,
   type WaitingChats,
@@ -60,34 +62,15 @@ export interface ChoicesWay {
 interface Press extends ChoicesWay {
   /** Of the person who pressed, for this task and computer. */
   readonly key: string;
-  /** `null` for an Undo, which puts back the very list that was there. */
-  readonly chats: WaitingChats | null;
-  /** The chats whose rows tell of it. */
-  readonly chatIds: readonly string[];
+  readonly chats: WaitingChats;
+  /** Where the chats go whose rows tell of it. */
   readonly wanted: WantedPlaces;
-  /**
-   * The list the person pressed on, or the one their own presses before this
-   * one have made of it. Once somebody else has changed that list, its mark
-   * fits no more, and the computer keeps nothing of the press.
-   */
-  start: ChoicesList;
-  /** Aborted when it is over, or has taken too long. */
-  readonly inTime: AbortSignal;
-}
-
-/** The presses that have no end yet. */
-const presses = new Set<Press>();
-
-/** How far a press came. */
-interface End {
-  /** The answer that says what became of it, `null` for none in time. */
-  readonly answer: ChoicesList | null;
-  /** The list it started from, without what the computer refused of it. */
-  readonly before: Choices;
-  /** The last list it sent, or would have sent. */
+  /** The list the person pressed on. It counts for no other. */
+  readonly start: ChoicesList;
+  /** What an Undo of it puts back, `null` for an Undo itself. */
+  readonly before: Choices | null;
+  /** The whole list as it shall be. */
   readonly after: Choices;
-  /** Every chat that was refused. */
-  readonly refused: ReadonlyMap<string, Pick<NotChosen, "cause" | "wanted">>;
 }
 
 function keyOf({ epicId, hostId }: ChoicesWay): string {
@@ -96,8 +79,8 @@ function keyOf({ epicId, hostId }: ChoicesWay): string {
 
 /**
  * Chooses `place` as the first role of the chats, `null` to take their choice
- * back. Does nothing for a chat that will be that already, or that another
- * press has.
+ * back. Does nothing for a chat that will be that already, or while another
+ * press has no end yet.
  */
 export async function chooseChats(
   way: ChoicesWay,
@@ -106,53 +89,94 @@ export async function chooseChats(
   place: ChatChoicePlace | null,
 ): Promise<void> {
   const key = keyOf(way);
-  const { newest, onTheWay } = readTaskChoices(key);
-  const choices = choicesOf(newest);
+  const task = readTaskChoices(key);
+  const start = task.newest;
+  if (start?.kind !== "choices" || task.onTheWay.size > 0) return;
+  const choices = choicesOf(start);
+  const before = withoutRefused(choices, task);
   const pressed = chatIds.filter(
-    (id) => !onTheWay.has(id) && !samePlace(placeOf(id, chats, choices), place),
+    (id) =>
+      before.has(id) !== choices.has(id) ||
+      !samePlace(placeOf(id, chats, choices), place),
   );
+  if (pressed.length === 0) return;
   const wanted = new Map(pressed.map((id) => [id, place]));
-  await press(way, { key, chats, chatIds: pressed, wanted });
+  const after = choicesWith(before, wanted, chats);
+  await press({ ...way, key, chats, wanted, start, before, after });
+}
+
+/**
+ * The list without what the computer refused where it stands, such as a worker
+ * of a bot that was archived since. With it every press would be refused.
+ */
+function withoutRefused(choices: Choices, { notChosen }: TaskChoices): Choices {
+  return new Map(
+    [...choices].filter(([chatId, place]) => {
+      const word = notChosen.get(chatId);
+      const isRefused = samePlace(word?.wanted ?? null, place);
+      return !isRefused || !samePlace(word?.stood ?? null, place);
+    }),
+  );
 }
 
 /** Puts back the list as it was before the last press, while that can be. */
-export async function undoLastPress(way: ChoicesWay): Promise<void> {
+export async function undoLastPress(
+  way: ChoicesWay,
+  chats: WaitingChats,
+): Promise<void> {
   const key = keyOf(way);
-  const last = pressToUndo(readTaskChoices(key));
+  const task = readTaskChoices(key);
+  const last = pressToUndo(task);
   if (last === null) return;
-  const { before, chatIds, made } = last;
-  const wanted = changesBetween(choicesOf(made), before);
-  await press(way, { key, chats: null, chatIds, wanted });
+  const { chatIds, made: start } = last;
+  const after = withoutRefused(last.before, task);
+  const wanted = new Map(chatIds.map((id) => [id, after.get(id) ?? null]));
+  await press({ ...way, key, chats, wanted, start, before: null, after });
 }
 
-async function press(
-  way: ChoicesWay,
-  what: Pick<Press, "key" | "chats" | "chatIds" | "wanted">,
-): Promise<void> {
-  const { newest } = readTaskChoices(what.key);
-  if (what.chatIds.length === 0 || newest?.kind !== "choices") return;
+async function press(made: Press): Promise<void> {
+  const { after, chats, key, start, wanted } = made;
+  const chatIds = [...wanted.keys()];
+  const against = reasonAgainst(after, chats);
+  if (against !== null) {
+    const refused = chatIds.map((id) => ({ chatId: id, ...causeOf(against) }));
+    sayEnd(made, { ...start, refused }, false);
+    return;
+  }
   const over = new AbortController();
   const tooLong = new AbortController();
   const timer = setTimeout(() => {
     tooLong.abort();
   }, ENDS_WITHIN_MS);
-  const letGo = holdUntilGone(way, over);
+  const letGo = holdUntilGone(made, over);
   const inTime = AbortSignal.any([over.signal, tooLong.signal]);
-  const made: Press = { ...way, ...what, start: newest, inTime };
-  presses.add(made);
-  putOnTheWay(made);
+  // The dots of its chats, in place of what was said of them before.
+  changeTaskChoices(key, ({ notChosen }) => ({
+    onTheWay: new Set(chatIds),
+    notChosen: new Map([...notChosen].filter(([id]) => !wanted.has(id))),
+  }));
   try {
-    await inTurn(made.key, inTime, async () => {
-      const end = await follow(made);
-      // Before the next one starts, which can go on with what this one made.
-      if (!over.signal.aborted) sayEnd(made, end);
+    await inTurn(key, inTime, async () => {
+      // A read that was under way can have brought another list.
+      const { newest } = readTaskChoices(key);
+      const isOver =
+        newest?.kind === "choices" &&
+        !(newest.open && newest.mark === start.mark);
+      const answer = isOver ? newest : await saved(made, inTime);
+      if (!over.signal.aborted) sayEnd(made, answer, !isOver);
     });
   } finally {
     clearTimeout(timer);
     letGo();
-    presses.delete(made);
-    if (!over.signal.aborted) takeOffTheWay(made);
+    if (!over.signal.aborted)
+      changeTaskChoices(key, () => ({ onTheWay: new Set() }));
   }
+}
+
+/** Why the list is not even sent: its computer would keep nothing of it. */
+function reasonAgainst(after: Choices, chats: WaitingChats): string | null {
+  if (after.size > CHAT_CHOICES_MAX) return "too-many";
+  return hasCircle(after, chats) ? "not-allowed" : null;
 }
 
 /**
@@ -182,54 +206,19 @@ function holdUntilGone(way: ChoicesWay, over: AbortController): () => void {
 }
 
 /**
- * Sends the list with what the press wants. What the computer refuses is put
- * back as it was, or left out where it stood in the list already, and the rest
- * goes out again: a refusal has changed nothing, so the mark still fits.
- */
-async function follow(made: Press): Promise<End> {
-  const { chats, start } = made;
-  const wanted = new Map(made.wanted);
-  const refused = new Map<string, Pick<NotChosen, "cause" | "wanted">>();
-  const before = new Map(choicesOf(start));
-  while (wanted.size > 0) {
-    const after =
-      chats === null
-        ? putPlaces(before, wanted)
-        : choicesWith(before, wanted, chats);
-    if (after.size > CHAT_CHOICES_MAX) {
-      for (const [chatId, place] of wanted)
-        refused.set(chatId, { cause: causeOf("too-many"), wanted: place });
-      break;
-    }
-    const answer = await saved(made, after);
-    if (answer === null || answer.refused.length === 0)
-      return { answer, before, after, refused };
-    const left = wanted.size + before.size;
-    for (const { chatId, ...cause } of answer.refused) {
-      refused.set(chatId, { cause, wanted: after.get(chatId) ?? null });
-      if (!wanted.delete(chatId)) before.delete(chatId);
-    }
-    // It names none that was sent: the same list would go out for ever.
-    if (wanted.size + before.size === left)
-      return { answer: null, before, after, refused };
-  }
-  return { answer: start, before, after: before, refused };
-}
-
-/**
  * Sends the very same save until an answer has the list. An answer that was
  * lost can have kept it: its mark fits no more then, and the list has it.
  */
 async function saved(
   made: Press,
-  choices: Choices,
+  inTime: AbortSignal,
 ): Promise<ChoicesList | null> {
-  const { epicId, hostId, inTime, key, start } = made;
+  const { after, epicId, hostId, key, start } = made;
   const request: ChatChoicesRequest = {
     kind: "save",
     epicId,
     mark: start.mark,
-    choices: [...choices].map(([chatId, place]) => ({ chatId, place })),
+    choices: [...after].map(([chatId, place]) => ({ chatId, place })),
   };
   while (!inTime.aborted) {
     const connection = connectionTo(hostId);
@@ -272,90 +261,73 @@ async function ask(
   }
 }
 
-/** Says what became of each chat, and what the press has changed. */
-function sayEnd(made: Press, end: End): void {
-  const { chatIds, chats, key, start, wanted } = made;
-  const { answer, before, after } = end;
-  const { newest } = readTaskChoices(key);
-  const words = wordsOf(made, end, newest?.kind === "choices" ? newest : start);
-  changeTaskChoices(key, ({ notChosen }) => ({
-    notChosen: new Map([...notChosen, ...words]),
-  }));
-  // Only a list that is all as it was sent is one that this press has made.
-  if (answer === null || changesBetween(after, choicesOf(answer)).size > 0)
-    return;
-  for (const next of presses)
-    if (next.key === key && next.start.mark === start.mark) next.start = answer;
-  const changes = changesBetween(before, after);
-  const done = chatIds.filter((chatId) => changes.has(chatId));
-  if (done.length === 0) return;
-  const takesBack = chats === null || [...wanted.values()].includes(null);
-  changeTaskChoices(key, () => ({
-    last:
-      takesBack || after.size === 0
-        ? null
-        : { chatIds: done, before, made: answer },
-  }));
-}
-
 /**
- * Why chats are not as the press wanted them. An Undo that was not kept is
- * there again or has ended, so only a refusal of the computer is said of it.
+ * Says what became of a press. It is kept when the answer to its save has the
+ * list as it was sent, all of it. Else nothing of it is, and its chats say why.
  */
-function wordsOf(
-  { chatIds, chats, wanted }: Press,
-  end: End,
-  newest: ChoicesList,
-): ReadonlyMap<string, NotChosen> {
-  const { answer, refused } = end;
-  const choices = choicesOf(newest);
-  const words = new Map<string, NotChosen>();
-  for (const [chatId, why] of refused) {
-    const wasLeftOut = answer !== null && !choices.has(chatId);
-    if (chatIds.includes(chatId) || wasLeftOut)
-      words.set(chatId, { ...why, stood: choices.get(chatId) ?? null });
+function sayEnd(
+  made: Press,
+  answer: ChoicesList | null,
+  wasSent: boolean,
+): void {
+  const { after, before, key, start, wanted } = made;
+  const refused = answer?.refused ?? [];
+  const choices = choicesOf(answer ?? start);
+  if (
+    wasSent &&
+    answer !== null &&
+    refused.length === 0 &&
+    sameChoices(after, choices)
+  ) {
+    const cannotBeUndone =
+      before === null ||
+      after.size === 0 ||
+      [...wanted.values()].includes(null);
+    const chatIds = [...wanted.keys()];
+    changeTaskChoices(key, () => ({
+      last: cannotBeUndone ? null : { chatIds, before, made: answer },
+    }));
+    return;
   }
-  for (const [chatId, place] of chats === null ? [] : wanted) {
-    const stood = choices.get(chatId) ?? null;
-    const reason = refused.has(chatId) ? null : whyNot(end, chatId, stood);
-    if (reason !== null)
-      words.set(chatId, { cause: causeOf(reason), wanted: place, stood });
+  const causes = new Map<string, RefusalCause>();
+  // An Undo that was not kept is there again or has ended: no word of it.
+  for (const chatId of before === null ? [] : wanted.keys()) {
+    const reason = whyNot(made, answer, chatId);
+    if (reason !== null) causes.set(chatId, causeOf(reason));
   }
-  return words;
+  for (const { chatId, ...cause } of refused) causes.set(chatId, cause);
+  changeTaskChoices(key, ({ notChosen }) => ({
+    notChosen: new Map([
+      ...notChosen,
+      ...[...causes].map(([chatId, cause]): [string, NotChosen] => [
+        chatId,
+        {
+          cause,
+          wanted: wanted.get(chatId) ?? after.get(chatId) ?? null,
+          stood: choices.get(chatId) ?? null,
+        },
+      ]),
+    ]),
+  }));
 }
 
-/** Why a chat stands where it does, `null` when nothing is said of it. */
+/** Why a chat is not as the press wanted it, `null` when nothing is said. */
 function whyNot(
-  { answer, after }: End,
+  { after, chats, wanted }: Press,
+  answer: ChoicesList | null,
   chatId: string,
-  stood: ChatChoicePlace | null,
 ): string | null {
   if (answer === null) return NO_ANSWER;
-  const place = after.get(chatId) ?? null;
-  if (samePlace(stood, place)) return null;
+  if (answer.refused.length > 0) return OTHER_REFUSED;
+  const stands = placeOf(chatId, chats, choicesOf(answer));
+  if (samePlace(stands, wanted.get(chatId) ?? null)) return null;
   if (answer.open) return "changed-since-asked";
   // Nothing is said of the way back once the choice is made.
-  return place === null ? null : CAME_LATE;
+  return after.has(chatId) ? CAME_LATE : null;
 }
 
 function causeOf(reason: string): RefusalCause {
   return { reason, connections: [] };
-}
-
-/** The dots of its chats, in place of what was said of them before. */
-function putOnTheWay({ chatIds, key }: Press): void {
-  changeTaskChoices(key, ({ onTheWay, notChosen }) => ({
-    onTheWay: new Set([...onTheWay, ...chatIds]),
-    notChosen: new Map(
-      [...notChosen].filter(([chatId]) => !chatIds.includes(chatId)),
-    ),
-  }));
-}
-
-function takeOffTheWay({ chatIds, key }: Press): void {
-  changeTaskChoices(key, ({ onTheWay }) => ({
-    onTheWay: new Set([...onTheWay].filter((id) => !chatIds.includes(id))),
-  }));
 }
 
 /**
@@ -383,7 +355,7 @@ function putNewest(key: string, newest: ChatChoicesResponse): void {
 function isStill(made: ChoicesList, newest: ChoicesList): boolean {
   return newest.open
     ? newest.mark === made.mark
-    : changesBetween(choicesOf(made), choicesOf(newest)).size === 0;
+    : sameChoices(choicesOf(made), choicesOf(newest));
 }
 
 /**

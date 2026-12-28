@@ -6,6 +6,7 @@ import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import {
   chatChoicesResponseSchema,
+  type ChatChoicesRequest,
   type ChatChoicePlace,
   type ChatChoicesResponse,
 } from "@traycer/protocol/host/epic/chat-choices";
@@ -121,6 +122,140 @@ export function choicesRefusalAnswer(
     choices,
     refused,
   });
+}
+
+export interface ChoiceComputer {
+  answer(rig: ChatChoicesRig, index: number): void;
+  serve(rig: ChatChoicesRig): void;
+  saveFromOtherDevice(
+    choices: readonly (readonly [string, ChatChoicePlace])[],
+  ): void;
+  close(): void;
+  loseAnswer(rig: ChatChoicesRig, index: number): void;
+  refuseNext(
+    refused: readonly { readonly chatId: string; readonly reason: string }[],
+  ): void;
+}
+
+function sameList(
+  one: ReadonlyMap<string, ChatChoicePlace>,
+  two: ReadonlyMap<string, ChatChoicePlace>,
+): boolean {
+  return (
+    one.size === two.size &&
+    [...one].every(([id, place]) => {
+      const other = two.get(id);
+      return (
+        other !== undefined &&
+        other.kind === place.kind &&
+        (place.kind === "bot" || other.botChatId === place.botChatId)
+      );
+    })
+  );
+}
+
+export function choiceComputer(initial: ChoicesListFixture): ChoiceComputer {
+  let mark = Number(initial.mark.slice(1)) || 0;
+  let open = initial.open;
+  let choices = [...initial.choices];
+  let refuse: readonly { readonly chatId: string; readonly reason: string }[] =
+    [];
+
+  const current = (
+    refused: readonly {
+      readonly chatId: string;
+      readonly reason: string;
+    }[],
+  ): ChatChoicesResponse =>
+    choicesRefusalAnswer(
+      `m${String(mark)}`,
+      choices,
+      open,
+      refused.map(({ chatId, reason }) => ({
+        chatId,
+        reason,
+        connections: [],
+      })),
+    );
+
+  const save = (request: ChatChoicesRequest): ChatChoicesResponse => {
+    if (request.kind === "read") return current([]);
+    const proposed = new Map(
+      request.choices.map(({ chatId, place }) => [chatId, place]),
+    );
+    if (
+      !open ||
+      request.mark !== `m${String(mark)}` ||
+      sameList(
+        proposed,
+        new Map(choices.map(({ chatId, place }) => [chatId, place])),
+      )
+    )
+      return current([]);
+    const refused = refuse;
+    refuse = [];
+    if (refused.length > 0) return current(refused);
+    choices = request.choices.map(({ chatId, place }) => ({
+      chatId,
+      place,
+      parentChatId: place.kind === "bot" ? null : place.botChatId,
+      status: "waiting" as const,
+    }));
+    mark += 1;
+    return current([]);
+  };
+
+  const answer = (rig: ChatChoicesRig, index: number): void => {
+    const pending = rig.pending.at(index);
+    if (pending === undefined) throw new Error(`no request ${String(index)}`);
+    rig.respond(index, save(pending.request));
+  };
+
+  return {
+    answer,
+    serve: (rig) => {
+      void (async () => {
+        for (;;) {
+          const pending = await rig.next();
+          const index = rig.pending.indexOf(pending);
+          if (index < 0) throw new Error("served request was not recorded");
+          answer(rig, index);
+        }
+      })();
+    },
+    saveFromOtherDevice: (next) => {
+      choices = next.map(([chatId, place]) => ({
+        chatId,
+        place,
+        parentChatId: place.kind === "bot" ? null : place.botChatId,
+        status: "waiting" as const,
+      }));
+      mark += 1;
+    },
+    close: () => {
+      open = false;
+      mark += 1;
+    },
+    loseAnswer: (rig, index) => {
+      const pending = rig.pending.at(index);
+      if (pending === undefined) throw new Error(`no request ${String(index)}`);
+      save(pending.request);
+    },
+    refuseNext: (refused) => {
+      refuse = refused;
+    },
+  };
+}
+
+interface ChoicesListFixture {
+  readonly mark: string;
+  readonly open: boolean;
+  readonly choices: readonly {
+    readonly chatId: string;
+    readonly place: ChatChoicePlace;
+    readonly parentChatId: string | null;
+    readonly status: "waiting" | "changed";
+  }[];
 }
 
 export type ChoicesRequest = RequestOfMethod<

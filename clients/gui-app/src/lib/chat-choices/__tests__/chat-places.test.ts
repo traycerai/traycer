@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { ChatChoicePlace } from "@traycer/protocol/host/epic/chat-choices";
 import {
   botsToChoose,
+  canTakeBack,
   chatsToChoose,
   choicesWith,
   placeOf,
@@ -33,6 +34,32 @@ const matrixChats = chatsOf([
 ]);
 
 describe("where chats will be during migration", () => {
+  it("offers taking back a plain grey bot but not a missing choice", () => {
+    const chats = chatsOf([chat("grey", { role: null })]);
+    const choices = new Map<string, ChatChoicePlace>([["grey", BOT]]);
+
+    expect(canTakeBack("grey", chats, choices)).toBe(true);
+    expect(canTakeBack("missing", chats, choices)).toBe(false);
+  });
+
+  it("does not offer taking back a bot when it would close a circle", () => {
+    const workerQ: ChatChoicePlace = { kind: "agent", botChatId: "q" };
+    const workerP: ChatChoicePlace = { kind: "agent", botChatId: "p" };
+    const chats = chatsOf([
+      chat("g", { parentChatId: "a", role: null }),
+      chat("a", { role: BOT }),
+      chat("p", { parentChatId: "g", role: BOT }),
+      chat("q", { parentChatId: "b", role: BOT }),
+      chat("b", { role: BOT }),
+    ]);
+    const choices = new Map<string, ChatChoicePlace>([
+      ["g", BOT],
+      ["a", workerQ],
+      ["b", workerP],
+    ]);
+
+    expect(canTakeBack("g", chats, choices)).toBe(false);
+  });
   it.each([
     ["x", BOT, []],
     ["x", WORKER_Z, [["x", WORKER_Z]]],

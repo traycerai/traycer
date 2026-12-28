@@ -15,6 +15,8 @@ import {
   answerFrom,
   chat,
   chatsOf,
+  choiceComputer,
+  choicesAnswer,
   choicesRefusalAnswer,
   type ChatChoicesRig,
   HOST_ID,
@@ -57,6 +59,73 @@ async function keepA(rig: ChatChoicesRig): Promise<void> {
 afterEach(() => vi.useRealTimers());
 
 describe("undoing a choice press", () => {
+  it("Undo brings back an earlier place that was refused later as a new wish", async () => {
+    const rig = makeRig("undo-refusal-stays-list");
+    const workerB: ChatChoicePlace = { kind: "agent", botChatId: "b" };
+    const chats = chatsOf([
+      chat("x", { role: BOT }),
+      chat("b", { role: BOT }),
+      chat("c", { role: null }),
+    ]);
+    const computer = choiceComputer({
+      mark: "m0",
+      open: true,
+      choices: [
+        { chatId: "x", place: workerB, parentChatId: "b", status: "waiting" },
+        { chatId: "c", place: BOT, parentChatId: null, status: "waiting" },
+      ],
+    });
+    changeTaskChoices(
+      taskChoicesKey(PERSON_ID, rig.way.epicId, HOST_ID),
+      () => ({
+        newest: answerFrom(
+          "m0",
+          [
+            ["x", workerB],
+            ["c", BOT],
+          ],
+          true,
+        ),
+      }),
+    );
+    rig.connect();
+    const makeBot = chooseChats(rig.way, chats, ["x"], BOT);
+    await rig.next();
+    computer.answer(rig, 0);
+    await makeBot;
+    computer.refuseNext([{ chatId: "x", reason: "computer-refused" }]);
+    const restoreWorker = chooseChats(rig.way, chats, ["x"], workerB);
+    await rig.next();
+    computer.answer(rig, 1);
+    await restoreWorker;
+    expect(task(rig).notChosen.get("x")?.cause.reason).toBe("computer-refused");
+    expect(task(rig).notChosen.get("x")?.wanted).toEqual(workerB);
+    expect(task(rig).notChosen.get("x")?.stood).toBeNull();
+    const undo = undoLastPress(rig.way, chats);
+    expect((await rig.next()).request).toEqual({
+      kind: "save",
+      epicId: rig.way.epicId,
+      mark: "m1",
+      choices: [
+        { chatId: "x", place: workerB },
+        { chatId: "c", place: BOT },
+      ],
+    });
+    computer.answer(rig, 2);
+    await undo;
+    expect(task(rig).newest).toEqual(
+      answerFrom(
+        "m2",
+        [
+          ["x", workerB],
+          ["c", BOT],
+        ],
+        true,
+      ),
+    );
+    expect(task(rig).last).toBeNull();
+  });
+
   it("keeps Undo over none and the same open list", async () => {
     const rig = makeRig("undo-over-none");
     await keepA(rig);
@@ -110,7 +179,7 @@ describe("undoing a choice press", () => {
       ),
     );
     expect(task(rig).last).toBeNull();
-    await undoLastPress(rig.way);
+    await undoLastPress(rig.way, CHATS);
     expect(rig.requests).toHaveLength(2);
     expect(task(rig).last).toBeNull();
   });
@@ -131,7 +200,7 @@ describe("undoing a choice press", () => {
     follow();
     expect(task(rig).last).toBeNull();
     expect(pressToUndo(task(rig))).toBeNull();
-    await undoLastPress(rig.way);
+    await undoLastPress(rig.way, CHATS);
     expect(rig.requests).toHaveLength(2);
   });
 
@@ -139,7 +208,7 @@ describe("undoing a choice press", () => {
     const rig = makeRig("undo-timeout");
     await keepA(rig);
     vi.useFakeTimers();
-    const undo = undoLastPress(rig.way);
+    const undo = undoLastPress(rig.way, CHATS);
     await rig.next();
     await vi.advanceTimersByTimeAsync(30_000);
     await undo;
@@ -161,7 +230,7 @@ describe("undoing a choice press", () => {
     await rig.next();
     rig.respond(0, answerFrom("m1", [["a", BOT]], true));
     await first;
-    const undo = undoLastPress(rig.way);
+    const undo = undoLastPress(rig.way, CHATS);
     expect((await rig.next()).request).toEqual({
       kind: "save",
       epicId: rig.way.epicId,
@@ -222,7 +291,7 @@ describe("undoing a choice press", () => {
     rig.respond(2, answerFrom("m3", [["c", BOT]], true));
     await takeBack;
     expect(task(rig).last).toBeNull();
-    await undoLastPress(rig.way);
+    await undoLastPress(rig.way, CHATS);
     expect(rig.requests).toHaveLength(3);
   });
 
@@ -244,7 +313,7 @@ describe("undoing a choice press", () => {
     await rig.next();
     rig.respond(0, answerFrom("m1", [["a", BOT]], true));
     await replace;
-    const undo = undoLastPress(rig.way);
+    const undo = undoLastPress(rig.way, CHATS);
     expect((await rig.next()).request).toEqual({
       kind: "save",
       epicId: rig.way.epicId,
@@ -258,7 +327,7 @@ describe("undoing a choice press", () => {
     await undo;
     expect(task(rig).last).toBeNull();
     expect(pressToUndo(task(rig))).toBeNull();
-    await undoLastPress(rig.way);
+    await undoLastPress(rig.way, CHATS);
     expect(rig.requests).toHaveLength(2);
   });
 
@@ -294,72 +363,57 @@ describe("undoing a choice press", () => {
       chat("w", { parentChatId: "x", role: { kind: "agent" } }),
       chat("c", { parentChatId: "w", role: { kind: "agent" } }),
     ]);
-    seed(rig);
-    rig.connect();
-
-    const makeWBot = chooseChats(rig.way, chats, ["w"], BOT);
-    expect((await rig.next()).request).toEqual({
-      kind: "save",
-      epicId: rig.way.epicId,
-      mark: "m0",
-      choices: [{ chatId: "w", place: BOT }],
-    });
-    rig.respond(0, answerFrom("m1", [["w", BOT]], true));
-    await makeWBot;
-
-    const putCUnderX = chooseChats(rig.way, chats, ["c"], WORKER_X);
-    expect((await rig.next()).request).toEqual({
-      kind: "save",
-      epicId: rig.way.epicId,
-      mark: "m1",
-      choices: [
-        ["w", BOT],
-        ["c", WORKER_X],
-      ].map(([chatId, place]) => ({ chatId, place })),
-    });
-    rig.respond(
-      1,
-      answerFrom(
-        "m2",
-        [
-          ["w", BOT],
-          ["c", WORKER_X],
-        ],
-        true,
-      ),
+    changeTaskChoices(
+      taskChoicesKey(PERSON_ID, rig.way.epicId, HOST_ID),
+      () => ({
+        newest: choicesAnswer(
+          "m0",
+          [
+            {
+              chatId: "c",
+              place: WORKER_X,
+              parentChatId: "w",
+              status: "waiting",
+            },
+          ],
+          true,
+        ),
+      }),
     );
-    await putCUnderX;
-
-    const returnW = chooseChats(rig.way, chats, ["w"], WORKER_X);
-    expect((await rig.next()).request).toEqual({
-      kind: "save",
-      epicId: rig.way.epicId,
-      mark: "m2",
-      choices: [{ chatId: "c", place: WORKER_X }],
-    });
-    rig.respond(2, answerFrom("m3", [["c", WORKER_X]], true));
-    await returnW;
+    rig.connect();
 
     const makeCBot = chooseChats(rig.way, chats, ["c"], BOT);
     expect((await rig.next()).request).toEqual({
       kind: "save",
       epicId: rig.way.epicId,
-      mark: "m3",
+      mark: "m0",
       choices: [{ chatId: "c", place: BOT }],
     });
-    rig.respond(3, answerFrom("m4", [["c", BOT]], true));
+    rig.respond(0, answerFrom("m1", [["c", BOT]], true));
     await makeCBot;
 
-    const undo = undoLastPress(rig.way);
+    const undo = undoLastPress(rig.way, chats);
     expect((await rig.next()).request).toEqual({
       kind: "save",
       epicId: rig.way.epicId,
-      mark: "m4",
+      mark: "m1",
       choices: [{ chatId: "c", place: WORKER_X }],
     });
-    rig.respond(4, answerFrom("m5", [["c", WORKER_X]], true));
+    const restored = choicesAnswer(
+      "m2",
+      [
+        {
+          chatId: "c",
+          place: WORKER_X,
+          parentChatId: "w",
+          status: "waiting",
+        },
+      ],
+      true,
+    );
+    rig.respond(1, restored);
     await undo;
-    expect(task(rig).newest).toEqual(answerFrom("m5", [["c", WORKER_X]], true));
+    expect(task(rig).newest).toEqual(restored);
   });
 
   it("does not restore a worker choice after another device changed the list", async () => {
@@ -406,7 +460,7 @@ describe("undoing a choice press", () => {
     await vi.waitFor(() => expect(task(rig).newest).toEqual(otherDevice));
     stop();
     expect(task(rig).last).toBeNull();
-    await undoLastPress(rig.way);
+    await undoLastPress(rig.way, CHATS);
     expect(rig.requests).toHaveLength(5);
     expect(task(rig).newest).toEqual(otherDevice);
     expect(task(rig).last).toBeNull();
@@ -432,7 +486,7 @@ describe("undoing a choice press", () => {
     rig.respond(2, back);
     await vi.waitFor(() => expect(task(rig).newest).toEqual(back));
     followAgain();
-    await undoLastPress(rig.way);
+    await undoLastPress(rig.way, CHATS);
     expect(rig.requests).toHaveLength(3);
     expect(task(rig).newest).toEqual(back);
   });
@@ -447,7 +501,7 @@ describe("undoing a choice press", () => {
     await vi.waitFor(() => expect(task(rig).newest).toEqual(sameChoices));
     stop();
     expect(task(rig).last).toBeNull();
-    await undoLastPress(rig.way);
+    await undoLastPress(rig.way, CHATS);
     expect(rig.requests).toHaveLength(2);
   });
 
@@ -468,11 +522,7 @@ describe("undoing a choice press", () => {
     const rig = makeRig("undo-later-thread");
     const chats = chatsOf([
       chat("a", { role: null }),
-      chat("q", { role: BOT }),
-      chat("t", {
-        parentChatId: "q",
-        role: { kind: "thread", botChatId: "q" },
-      }),
+      chat("t", { role: null }),
     ]);
     const initial = answerFrom("m0", [], true);
     changeTaskChoices(
@@ -501,7 +551,7 @@ describe("undoing a choice press", () => {
     await vi.waitFor(() => expect(task(rig).newest).toEqual(otherDevice));
     stop();
     expect(task(rig).last).toBeNull();
-    await undoLastPress(rig.way);
+    await undoLastPress(rig.way, chats);
     expect(rig.requests).toHaveLength(2);
     expect(task(rig).last).toBeNull();
   });
@@ -538,14 +588,14 @@ describe("undoing a choice press", () => {
     await press;
     expect(task(rig).last?.chatIds).toEqual(["x"]);
 
-    const undo = undoLastPress(rig.way);
+    const undo = undoLastPress(rig.way, CHATS);
     expect((await rig.next()).request).toEqual({
       kind: "save",
       epicId: rig.way.epicId,
       mark: "m1",
       choices: [
-        { chatId: "c", place: BOT },
         { chatId: "x", place: WORKER_Z },
+        { chatId: "c", place: BOT },
       ],
     });
     rig.respond(
@@ -610,7 +660,7 @@ describe("undoing a choice press", () => {
       ),
     );
     await move;
-    const undo = undoLastPress(rig.way);
+    const undo = undoLastPress(rig.way, CHATS);
     expect((await rig.next()).request).toEqual({
       kind: "save",
       epicId: rig.way.epicId,
@@ -649,7 +699,7 @@ describe("undoing a choice press", () => {
     follow();
     expect(task(rig).last?.chatIds).toEqual(["a"]);
     expect(pressToUndo(task(rig))).toBeNull();
-    await undoLastPress(rig.way);
+    await undoLastPress(rig.way, CHATS);
     expect(rig.requests).toHaveLength(2);
   });
 

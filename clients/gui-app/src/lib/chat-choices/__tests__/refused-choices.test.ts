@@ -3,7 +3,6 @@ import type { ChatChoicePlace } from "@traycer/protocol/host/epic/chat-choices";
 import { chooseChats, undoLastPress } from "@/lib/chat-choices/choose-chats";
 import {
   changeTaskChoices,
-  NO_ANSWER,
   readTaskChoices,
   taskChoicesKey,
 } from "@/lib/chat-choices/chat-choices-store";
@@ -12,6 +11,7 @@ import {
   chat,
   chatsOf,
   choicesRefusalAnswer,
+  choiceComputer,
   HOST_ID,
   makeRig,
   PERSON_ID,
@@ -40,181 +40,160 @@ function state(epicId: string) {
 afterEach(() => vi.useRealTimers());
 
 describe("refused choices", () => {
-  it("retries without an earlier refused choice and keeps the new choice", async () => {
-    const rig = makeRig("refused-earlier-choice");
-    seed(rig.way.epicId, [["a", BOT]]);
-    rig.connect();
-    const press = chooseChats(rig.way, CHATS, ["b"], BOT);
-    const first = await rig.next();
-    expect(first.request).toEqual({
-      kind: "save",
-      epicId: rig.way.epicId,
-      mark: "m0",
-      choices: [
-        { chatId: "a", place: BOT },
-        { chatId: "b", place: BOT },
-      ],
-    });
-    rig.respond(
-      0,
-      choicesRefusalAnswer(
-        "m0",
-        [{ chatId: "a", place: BOT, parentChatId: null, status: "waiting" }],
-        true,
-        [{ chatId: "a", reason: "archived", connections: [] }],
-      ),
-    );
-    const second = await rig.next();
-    expect(second.request).toEqual({
-      kind: "save",
-      epicId: rig.way.epicId,
-      mark: "m0",
-      choices: [{ chatId: "b", place: BOT }],
-    });
-    rig.respond(1, answerFrom("m1", [["b", BOT]], true));
-    await press;
-    expect(state(rig.way.epicId).notChosen.get("a")?.cause.reason).toBe(
-      "archived",
-    );
-    expect(state(rig.way.epicId).last?.chatIds).toEqual(["b"]);
-  });
-
-  it("ends without looping when a refusal names no submitted chat", async () => {
-    const rig = makeRig("refused-unsubmitted-chat");
-    seed(rig.way.epicId, []);
-    rig.connect();
-    const press = chooseChats(rig.way, CHATS, ["a"], BOT);
-    await rig.next();
-    rig.respond(
-      0,
-      choicesRefusalAnswer("m0", [], true, [
-        { chatId: "b", reason: "not-a-bot", connections: [] },
-      ]),
-    );
-    await press;
-    expect(rig.requests).toHaveLength(1);
-    expect(state(rig.way.epicId).notChosen.get("a")?.cause.reason).toBe(
-      NO_ANSWER,
-    );
-  });
-
-  it("restores a refused chat's earlier place in the next save", async () => {
-    const rig = makeRig("refused-restores-old-place");
+  it("leaves refused choices out of retry and Undo", async () => {
+    const rig = makeRig("refused-dead-end-undo");
     const workerB: ChatChoicePlace = { kind: "agent", botChatId: "b" };
-    seed(rig.way.epicId, [["a", workerB]]);
-    rig.connect();
-    const press = chooseChats(rig.way, CHATS, ["a", "c"], BOT);
-    expect((await rig.next()).request).toEqual({
-      kind: "save",
-      epicId: rig.way.epicId,
+    const chats = chatsOf([
+      chat("a1", { role: null }),
+      chat("a2", { role: null }),
+      chat("b", { role: BOT, archived: true }),
+      chat("c", { role: null }),
+    ]);
+    const computer = choiceComputer({
       mark: "m0",
+      open: true,
       choices: [
-        { chatId: "a", place: BOT },
-        { chatId: "c", place: BOT },
+        { chatId: "a1", place: workerB, parentChatId: "b", status: "waiting" },
+        { chatId: "a2", place: workerB, parentChatId: "b", status: "waiting" },
       ],
     });
-    rig.respond(
-      0,
+    seed(rig.way.epicId, [
+      ["a1", workerB],
+      ["a2", workerB],
+    ]);
+    rig.connect();
+    computer.refuseNext([
+      { chatId: "a1", reason: "bot-archived" },
+      { chatId: "a2", reason: "bot-archived" },
+    ]);
+    const first = chooseChats(rig.way, chats, ["c"], BOT);
+    await rig.next();
+    computer.answer(rig, 0);
+    computer.serve(rig);
+    await first;
+    expect(rig.requests).toHaveLength(1);
+    expect(state(rig.way.epicId).notChosen.get("a1")?.cause.reason).toBe(
+      "bot-archived",
+    );
+    expect(state(rig.way.epicId).notChosen.get("a2")?.cause.reason).toBe(
+      "bot-archived",
+    );
+    expect(state(rig.way.epicId).notChosen.get("c")?.cause.reason).toBe(
+      "other-refused",
+    );
+    expect(state(rig.way.epicId).last).toBeNull();
+    expect(state(rig.way.epicId).newest).toEqual(
       choicesRefusalAnswer(
         "m0",
         [
           {
-            chatId: "a",
+            chatId: "a1",
+            place: workerB,
+            parentChatId: "b",
+            status: "waiting",
+          },
+          {
+            chatId: "a2",
             place: workerB,
             parentChatId: "b",
             status: "waiting",
           },
         ],
         true,
-        [{ chatId: "a", reason: "not-a-bot", connections: [] }],
+        [
+          { chatId: "a1", reason: "bot-archived", connections: [] },
+          { chatId: "a2", reason: "bot-archived", connections: [] },
+        ],
       ),
     );
-    expect((await rig.next()).request).toEqual({
-      kind: "save",
-      epicId: rig.way.epicId,
-      mark: "m0",
-      choices: [
-        { chatId: "a", place: workerB },
-        { chatId: "c", place: BOT },
-      ],
-    });
-    const kept = answerFrom(
-      "m1",
-      [
-        ["a", workerB],
-        ["c", BOT],
-      ],
-      true,
-    );
-    rig.respond(1, kept);
-    await press;
-    expect(state(rig.way.epicId).newest).toEqual(kept);
-    expect(state(rig.way.epicId).notChosen.get("a")?.cause.reason).toBe(
-      "not-a-bot",
-    );
+    vi.useFakeTimers();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(rig.requests).toHaveLength(1);
+
+    const retry = chooseChats(rig.way, chats, ["c"], BOT);
+    await retry;
+    expect(rig.requests[1]?.choices).toEqual([{ chatId: "c", place: BOT }]);
+    expect(rig.requests[1]?.mark).toBe(rig.requests[0]?.mark);
+    expect(state(rig.way.epicId).last?.before).toEqual(new Map());
+    const undo = undoLastPress(rig.way, chats);
+    await undo;
+    expect(rig.requests[2]?.choices).toEqual([]);
+    expect(state(rig.way.epicId).last).toBeNull();
   });
 
-  it("drops an earlier bot and the choice that depended on it before saving the new choice", async () => {
-    const rig = makeRig("refused-dependent-choices");
-    const worker: ChatChoicePlace = { kind: "agent", botChatId: "a" };
+  it("takes back one refused choice and leaves out the other refused one", async () => {
+    const rig = makeRig("refused-dead-end-takeback");
+    const workerB: ChatChoicePlace = { kind: "agent", botChatId: "b" };
+    const chats = chatsOf([
+      chat("a1", { role: null }),
+      chat("a2", { role: null }),
+      chat("b", { role: BOT, archived: true }),
+      chat("c", { role: null }),
+    ]);
+    const computer = choiceComputer({
+      mark: "m0",
+      open: true,
+      choices: [
+        { chatId: "a1", place: workerB, parentChatId: "b", status: "waiting" },
+        { chatId: "a2", place: workerB, parentChatId: "b", status: "waiting" },
+      ],
+    });
     seed(rig.way.epicId, [
-      ["a", BOT],
-      ["b", worker],
+      ["a1", workerB],
+      ["a2", workerB],
     ]);
     rig.connect();
-    const press = chooseChats(rig.way, CHATS, ["c"], BOT);
+    computer.refuseNext([
+      { chatId: "a1", reason: "bot-archived" },
+      { chatId: "a2", reason: "bot-archived" },
+    ]);
+    const press = chooseChats(rig.way, chats, ["c"], BOT);
     await rig.next();
-    rig.respond(
-      0,
-      choicesRefusalAnswer(
-        "m0",
-        [
-          { chatId: "a", place: BOT, parentChatId: null, status: "waiting" },
-          {
-            chatId: "b",
-            place: worker,
-            parentChatId: "a",
-            status: "waiting",
-          },
-        ],
-        true,
-        [{ chatId: "a", reason: "a-refused", connections: [] }],
-      ),
-    );
-    await rig.next();
-    rig.respond(
-      1,
-      choicesRefusalAnswer(
-        "m0",
-        [
-          { chatId: "a", place: BOT, parentChatId: null, status: "waiting" },
-          {
-            chatId: "b",
-            place: worker,
-            parentChatId: "a",
-            status: "waiting",
-          },
-        ],
-        true,
-        [{ chatId: "b", reason: "b-refused", connections: [] }],
-      ),
-    );
-    const last = await rig.next();
-    expect(last.request).toEqual({
-      kind: "save",
-      epicId: rig.way.epicId,
-      mark: "m0",
-      choices: [{ chatId: "c", place: BOT }],
-    });
-    rig.respond(2, answerFrom("m1", [["c", BOT]], true));
+    computer.answer(rig, 0);
     await press;
-    expect(state(rig.way.epicId).notChosen.get("a")?.cause.reason).toBe(
-      "a-refused",
+    const takeBack = chooseChats(rig.way, chats, ["a1"], null);
+    await rig.next();
+    expect(rig.requests[1]?.choices).toEqual([]);
+    computer.answer(rig, 1);
+    await takeBack;
+    expect(state(rig.way.epicId).newest).toEqual(answerFrom("m1", [], true));
+    expect(state(rig.way.epicId).notChosen.has("a1")).toBe(false);
+  });
+
+  it("says other refused when one chat of the same press is refused", async () => {
+    const rig = makeRig("refused-same-press");
+    const computer = choiceComputer({ mark: "m0", open: true, choices: [] });
+    const chats = chatsOf([
+      chat("c", { role: null }),
+      chat("d", { role: null }),
+    ]);
+    seed(rig.way.epicId, []);
+    rig.connect();
+    computer.refuseNext([{ chatId: "d", reason: "computer-refused" }]);
+    const first = chooseChats(rig.way, chats, ["c", "d"], BOT);
+    await rig.next();
+    computer.answer(rig, 0);
+    await first;
+    expect(rig.requests).toHaveLength(1);
+    expect(state(rig.way.epicId).newest).toEqual(
+      choicesRefusalAnswer("m0", [], true, [
+        { chatId: "d", reason: "computer-refused", connections: [] },
+      ]),
     );
-    expect(state(rig.way.epicId).notChosen.get("b")?.cause.reason).toBe(
-      "b-refused",
+    expect(state(rig.way.epicId).notChosen.get("d")?.cause.reason).toBe(
+      "computer-refused",
     );
-    expect(state(rig.way.epicId).last?.chatIds).toEqual(["c"]);
+    expect(state(rig.way.epicId).notChosen.get("c")?.cause.reason).toBe(
+      "other-refused",
+    );
+    expect(state(rig.way.epicId).last).toBeNull();
+    const retry = chooseChats(rig.way, chats, ["c", "d"], BOT);
+    await rig.next();
+    computer.answer(rig, 1);
+    await retry;
+    expect(rig.requests[1]?.choices).toHaveLength(2);
+    expect(rig.requests[1]?.mark).toBe(rig.requests[0]?.mark);
+    expect(state(rig.way.epicId).last?.chatIds).toEqual(["c", "d"]);
   });
 
   it("keeps the last kept press when a later press is refused whole", async () => {
@@ -242,7 +221,7 @@ describe("refused choices", () => {
     expect(state(rig.way.epicId).last?.chatIds).toEqual(["a"]);
     expect(state(rig.way.epicId).last?.made).toEqual(firstKept);
     expect(state(rig.way.epicId).notChosen.get("b")?.cause.reason).toBe("no-b");
-    const undo = undoLastPress(rig.way);
+    const undo = undoLastPress(rig.way, CHATS);
     expect((await rig.next()).request).toEqual({
       kind: "save",
       epicId: rig.way.epicId,
@@ -252,34 +231,5 @@ describe("refused choices", () => {
     rig.respond(2, answerFrom("m2", [], true));
     await undo;
     expect(state(rig.way.epicId).last).toBeNull();
-  });
-
-  it("keeps a refusal's reason when the remaining save times out", async () => {
-    const rig = makeRig("refusal-reason-timeout");
-    seed(rig.way.epicId, []);
-    rig.connect();
-    vi.useFakeTimers();
-    const press = chooseChats(rig.way, CHATS, ["a", "b"], BOT);
-    await rig.next();
-    rig.respond(
-      0,
-      choicesRefusalAnswer("m0", [], true, [
-        { chatId: "a", reason: "computer-refused", connections: [] },
-      ]),
-    );
-    expect((await rig.next()).request).toEqual({
-      kind: "save",
-      epicId: rig.way.epicId,
-      mark: "m0",
-      choices: [{ chatId: "b", place: BOT }],
-    });
-    await vi.advanceTimersByTimeAsync(30_000);
-    await press;
-    expect(state(rig.way.epicId).notChosen.get("a")?.cause.reason).toBe(
-      "computer-refused",
-    );
-    expect(state(rig.way.epicId).notChosen.get("b")?.cause.reason).toBe(
-      NO_ANSWER,
-    );
   });
 });

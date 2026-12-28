@@ -18,6 +18,9 @@ export type ChoicesList = Extract<
   { readonly kind: "choices" }
 >;
 
+/** The app's own reason: the computer refused another chat of the same list. */
+export const OTHER_REFUSED = "other-refused";
+
 /** Why a chat was not chosen as the person wanted, until it is pressed again. */
 export interface NotChosen {
   readonly cause: RefusalCause;
@@ -40,7 +43,7 @@ export interface LastPress {
 export interface TaskChoices {
   /** The last answer of the computer, `null` before the first. */
   readonly newest: ChatChoicesResponse | null;
-  /** The chats whose press has no end yet. */
+  /** The chats whose press has no end yet. No other is taken until it has. */
   readonly onTheWay: ReadonlySet<string>;
   readonly notChosen: ReadonlyMap<string, NotChosen>;
   readonly last: LastPress | null;
