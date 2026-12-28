@@ -1,4 +1,5 @@
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -16,11 +17,15 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import type { AgentFailure } from "@traycer/protocol/persistence/epic/content-blocks";
 import { QUEUE_PAUSED_AFTER_ERROR_CODE } from "@traycer/protocol/host/agent/gui/agent-runtime";
 import type { FallbackRungRefusalDetail } from "@traycer/protocol/host/chat-fallback";
+import { providerSignedOutMessage } from "@traycer/protocol/host/provider-display";
 import type { RoutingSettledNotice } from "@/components/chat/fallback/routing-settled-card";
 import { ErrorSegment } from "../error-segment";
+import { provider } from "@/components/settings/panels/permissions/__tests__/judge-test-support";
+import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import {
   FAILED_CLAUDE_TUPLE,
   TARGET_CODEX_TUPLE,
+  providerProfile,
   lastFailedAttempt,
   pendingFallback,
 } from "../../fallback/__tests__/fallback-fixtures";
@@ -128,8 +133,29 @@ vi.mock("@/components/chat/fallback/use-fallback-targets", () => ({
   }),
 }));
 
+const useCodexLogin = await vi.hoisted(async () => {
+  const { create } = await import("zustand");
+  return create<{ signedIn: boolean | null }>(() => ({ signedIn: null }));
+});
 vi.mock("@/hooks/providers/use-providers-list-query", () => ({
-  useProvidersListForClient: () => ({ data: undefined }),
+  useProvidersListForClient: () => {
+    const signedIn = useCodexLogin((state) => state.signedIn);
+    if (signedIn === null) return { data: undefined };
+    return {
+      data: {
+        providers: [
+          provider("codex", [
+            providerProfile({
+              kind: "managed",
+              profileId: "target01-profile",
+              label: "Work",
+              authenticated: signedIn,
+            }),
+          ]),
+        ],
+      },
+    };
+  },
 }));
 
 // `useFallbackModelLabels` alone, same as `fallback-manual-rungs.test.tsx`'s
@@ -437,6 +463,8 @@ const FALLBACK_LIVE_GATE_HOST_ID = "host-fallback-live-gate";
 const FALLBACK_LIVE_GATE_TURN_ID = "turn-fallback-live-gate";
 
 interface ErrorRowShape {
+  readonly message?: string;
+  readonly harnessId?: "claude" | "codex";
   readonly code: string;
   readonly failure: AgentFailure | null;
 }
@@ -461,11 +489,11 @@ function renderErrorRowWithFallbackAttempt(row: ErrorRowShape) {
             hostTimestamp={null}
             reportTurnId={null}
             turnId={FALLBACK_LIVE_GATE_TURN_ID}
-            message="Hit a rate limit."
+            message={row.message ?? "Hit a rate limit."}
             code={row.code}
             recoverable
             findUnitId={null}
-            harnessId="claude"
+            harnessId={row.harnessId ?? "claude"}
             failure={row.failure}
             settledNotice={null}
             settledNoticeFindUnitId={null}
@@ -475,6 +503,69 @@ function renderErrorRowWithFallbackAttempt(row: ErrorRowShape) {
     </TooltipProvider>,
   );
 }
+
+describe("ErrorSegment's durable Codex sign-out notice after recovery", () => {
+  afterEach(() => {
+    fallbackSessionHarness.reset();
+    useCodexLogin.setState({ signedIn: null });
+    useDesktopDialogStore.setState({ reportIssueAvailable: false });
+    cleanup();
+  });
+
+  it("offers Retry after sign-in and keeps only the record when recovery ends", () => {
+    fallbackSessionHarness.store.setState({
+      lastFailedAttempt: lastFailedAttempt({
+        userMessageId: "user-msg-fallback-live-gate",
+        turnId: FALLBACK_LIVE_GATE_TURN_ID,
+        failure: { reason: "auth" },
+        eligibleRungs: ["retry", "switch"],
+        waitDisposition: "no_verified_reset",
+        switchDisposition: "eligible",
+        failedTuple: TARGET_CODEX_TUPLE,
+      }),
+      pendingFallback: undefined,
+    });
+    useCodexLogin.setState({ signedIn: false });
+    useDesktopDialogStore.setState({ reportIssueAvailable: true });
+    renderErrorRowWithFallbackAttempt({
+      harnessId: "codex",
+      code: "auth",
+      failure: { reason: "auth" },
+      message: providerSignedOutMessage("codex"),
+    });
+
+    expect(screen.getByText("Sign in to Codex to retry.")).toBeDefined();
+    expect(screen.getByRole("button", { name: "Switch to…" })).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+
+    act(() => useCodexLogin.setState({ signedIn: true }));
+    expect(screen.queryByText("Sign in to Codex to retry.")).toBeNull();
+    expect(screen.queryByText(providerSignedOutMessage("codex"))).toBeNull();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeDefined();
+
+    act(() => {
+      fallbackSessionHarness.store.setState({ lastFailedAttempt: undefined });
+    });
+
+    const history = screen.getByText("Codex was signed out for this turn.");
+    expect(history.closest("[data-failure-presentation]")).toBeNull();
+    expect(screen.queryByText("Signed out")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Switch to…" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Report issue" })).toBeDefined();
+  });
+
+  it("keeps an unrelated auth diagnostic verbatim", () => {
+    const diagnostic = "The provider could not verify this account.";
+    renderErrorRowWithFallbackAttempt({
+      harnessId: "codex",
+      code: "auth",
+      failure: { reason: "auth" },
+      message: diagnostic,
+    });
+    expect(screen.getByText(diagnostic)).toBeDefined();
+  });
+});
 
 /**
  * The transcript error row reads `lastFailedAttempt` off the same session

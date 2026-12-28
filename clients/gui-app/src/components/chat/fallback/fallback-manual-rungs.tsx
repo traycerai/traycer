@@ -469,14 +469,12 @@ function ManualRungAffordances({
   const busy = runManualRung.isPending || rungsInFlight || reconnecting;
   const waitExplanation = waitExplanationFor(attempt, now);
   const leaves = refusalLeaves(refusal);
+  const retryEligible = attempt.eligibleRungs.includes("retry") && leaves.retry;
   const actions = orderedManualActions({
     switchLeads: switchLeadsFor(attempt),
     offers: {
       // It stays where Switch isn't offered, so the card is never left bare.
-      retry:
-        attempt.eligibleRungs.includes("retry") &&
-        leaves.retry &&
-        !(signedOut && switchOffered),
+      retry: retryEligible && !(signedOut && switchOffered),
       // The composer's banner predicate asks the same function, so the card
       // and the banner cannot disagree about whether "Switch to…" is here.
       switch: switchOffered,
@@ -552,6 +550,11 @@ function ManualRungAffordances({
     // it, then - after a refusal - why that did not work and what to do next,
     // where the buttons are.
     <div className="mt-3 flex flex-col gap-2.5">
+      <CodexRetryHint
+        attempt={attempt}
+        signedOut={signedOut}
+        retryEligible={retryEligible}
+      />
       {waitExplanation === null ? null : (
         <span className="text-ui-xs text-muted-foreground">
           {waitExplanation}
@@ -572,6 +575,29 @@ function ManualRungAffordances({
       )}
       <RefusalNote text={refusal?.text ?? null} />
     </div>
+  );
+}
+
+function CodexRetryHint({
+  attempt,
+  signedOut,
+  retryEligible,
+}: {
+  readonly attempt: LastFailedAttempt;
+  readonly signedOut: boolean;
+  readonly retryEligible: boolean;
+}) {
+  if (
+    !signedOut ||
+    !retryEligible ||
+    attempt.failure.reason !== "auth" ||
+    attempt.failedTuple?.harnessId !== "codex"
+  )
+    return null;
+  return (
+    <span className="text-ui-sm text-warning-foreground">
+      Sign in to Codex to retry.
+    </span>
   );
 }
 

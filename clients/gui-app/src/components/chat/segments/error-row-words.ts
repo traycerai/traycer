@@ -1,3 +1,4 @@
+import { providerSignedOutMessage } from "@traycer/protocol/host/provider-display";
 import type { AgentFailureReason } from "@traycer/protocol/persistence/epic/content-blocks";
 import {
   agentFailureHeadline,
@@ -51,6 +52,21 @@ export function errorRowPresentation(
 
 type ErrorMessageSegment = Extract<MessageSegment, { kind: "error" }>;
 
+// Live controls own sign-in advice. Even the latest saved error
+// can outlive the sign-in, and a focused copy can have a scrubbed code.
+export function codexSignOutHistory(
+  reason: AgentFailureReason | null,
+  message: string,
+): FailureWords | null {
+  return reason === "auth" && message === providerSignedOutMessage("codex")
+    ? {
+        title: "Codex couldn’t reply",
+        detail: "Codex was signed out for this turn.",
+        broke: false,
+      }
+    : null;
+}
+
 /**
  * An error's words in the full transcript: its heading or its code, then what
  * went wrong. The fixed "Error" beside a code is not among them.
@@ -59,6 +75,8 @@ export function transcriptErrorText(segment: ErrorMessageSegment): string {
   const { code, message } = segment;
   const refusal = turnRefusalText(segment);
   if (refusal !== null) return refusal;
+  const history = codexSignOutHistory(segment.failure?.reason ?? null, message);
+  if (history !== null) return history.detail;
   const { presentation, headline } = errorRowPresentation(
     segment.failure?.reason ?? null,
     code,
@@ -115,20 +133,10 @@ function turnRefusalText({
 
 /** An error's words in a bot's conversation: its heading, then what it folds. */
 export function conversationErrorText(segment: ErrorMessageSegment): string {
-  const { code, message } = segment;
   const refusal = turnRefusalText(segment);
   if (refusal !== null) return refusal;
-  const { presentation, headline } = errorRowPresentation(
-    segment.failure?.reason ?? null,
-    code,
-    message,
-  );
-  return [
-    presentation === "interrupted" && headline !== null
-      ? headline
-      : BOT_COULD_NOT_REPLY,
-    visibleErrorMessage(code, message),
-  ].join("\n");
+  const { title, detail } = failureWords(segment);
+  return [title, detail].join("\n");
 }
 
 /** An error as a list of failures names it, and what opens under its name. */
@@ -163,6 +171,8 @@ export function failureWords({
         hostDetail === null ? description : `${description}\n${hostDetail}`,
     };
   }
+  const history = codexSignOutHistory(failure?.reason ?? null, message);
+  if (history !== null) return history;
   const { presentation, headline } = errorRowPresentation(
     failure?.reason ?? null,
     code,
