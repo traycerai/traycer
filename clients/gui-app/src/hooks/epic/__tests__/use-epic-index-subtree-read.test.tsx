@@ -93,15 +93,12 @@ function answered(): Promise<void> {
 function mount(artifactId: string | null) {
   return renderHook(
     (props: { readonly artifactId: string | null }) =>
-      useEpicIndexSubtreeRead(
-        {
-          session: useArtifactIndexSession(),
-          client: useEpicSessionHostClient(),
-          epicId: EPIC_ID,
-          artifactId: props.artifactId,
-        },
-        undefined,
-      ).answer?.descendantsByKind ?? null,
+      useEpicIndexSubtreeRead({
+        session: useArtifactIndexSession(),
+        client: useEpicSessionHostClient(),
+        epicId: EPIC_ID,
+        artifactId: props.artifactId,
+      }),
     { wrapper: rig.Wrapper, initialProps: { artifactId } },
   );
 }
@@ -128,16 +125,12 @@ describe("useEpicIndexSubtreeRead", () => {
     const view = renderHook(
       () => {
         const client = useEpicSessionHostClient();
-        const counts =
-          useEpicIndexSubtreeRead(
-            {
-              session: useArtifactIndexSession(),
-              client,
-              epicId: EPIC_ID,
-              artifactId: ARTIFACT_ID,
-            },
-            undefined,
-          ).answer?.descendantsByKind ?? null;
+        const counts = useEpicIndexSubtreeRead({
+          session: useArtifactIndexSession(),
+          client,
+          epicId: EPIC_ID,
+          artifactId: ARTIFACT_ID,
+        });
         return { client, counts };
       },
       { wrapper: rig.Wrapper },

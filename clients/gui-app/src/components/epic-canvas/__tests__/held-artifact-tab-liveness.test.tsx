@@ -3,6 +3,12 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { Editor } from "@tiptap/core";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import { hostRpcRegistry } from "@traycer/protocol/host";
+import { makeBlankTileRef } from "@/stores/epics/canvas/tile-schema/blank-tile";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { epicStateSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/state-subscribe";
@@ -194,6 +200,83 @@ it("mounts a whole-list artifact body with its first rows and keeps it through a
   expect(body()).toBe(editor);
   expect(body()?.textContent).toBe(TEXT);
   expect(commits.filter(({ live, pending }) => live && pending)).toEqual([]);
+});
+
+it("keeps a whole-list artifact tab open while Delete waits and after a refusal", async () => {
+  const requested: string[] = [];
+  const reply = Promise.withResolvers<{ deleted: boolean }>();
+  const entry = { ...mockLocalHostEntry, hostId: COMPUTER_HOST_ID };
+  const client = new HostClient({
+    registry: hostRpcRegistry,
+    invalidator: { invalidateHostScope: () => undefined },
+    findHostById: (id) => (id === COMPUTER_HOST_ID ? entry : null),
+    messenger: new MockHostMessenger({
+      registry: hostRpcRegistry,
+      requestId: () => "held-delete",
+      handlers: {
+        "epic.deleteArtifact": ({ artifactId }) => {
+          requested.push(artifactId);
+          return reply.promise;
+        },
+      },
+    }),
+  });
+  client.setRequestContext(
+    createRequestContextFixture({
+      origin: "renderer",
+      bearerToken: "test",
+      identity: {
+        userId: "synthetic-user",
+        username: "synthetic-user",
+        providerHandle: null,
+      },
+    }),
+  );
+  const requester = client.createRequester(entry);
+  const scenario = await openProofScenario({
+    name: NAME,
+    hosts: [{ hostId: COMPUTER_HOST_ID, minor: 5 }],
+    resolveHostClient: (id) => (id === COMPUTER_HOST_ID ? requester : null),
+    seed: [TEXT],
+    seedPosition: 1,
+    openedByApp: new Map(),
+  });
+  const id = scenario.artifactId;
+  const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+  if (handle === null) throw new Error("Expected the whole-list session");
+  const canvas = useEpicCanvasStore.getState();
+  canvas.openTileInTab(TAB_ID, {
+    id,
+    instanceId: INSTANCE_ID,
+    type: "spec",
+    hostId: COMPUTER_HOST_ID,
+    name: "Synthetic spec",
+  });
+  canvas.openTileInTab(TAB_ID, makeBlankTileRef());
+  renderSpecPane(true, () => undefined);
+  await scenario.settle();
+
+  const commandId = await handle.store.getState().enqueueWriteCommand({
+    kind: "delete-artifact",
+    artifactId: id,
+  });
+  if (commandId === null) throw new Error("Expected the Delete to be queued");
+  const outcome = handle.store.getState().waitForWriteCommand(commandId);
+  await scenario.settle();
+  expect(requested).toEqual([id]);
+
+  const artifactTile = () =>
+    useEpicCanvasStore.getState().canvasByTabId[TAB_ID]?.tilesByInstanceId[
+      INSTANCE_ID
+    ];
+  expect(artifactTile()?.id).toBe(id);
+  expect(handle.store.getState().artifacts.allIds).toContain(id);
+
+  act(() => reply.resolve({ deleted: false }));
+  await scenario.settle();
+  await expect(outcome).resolves.toMatchObject({ state: "superseded" });
+  expect(artifactTile()?.id).toBe(id);
+  expect(handle.store.getState().deletedArtifacts.allIds).toEqual([]);
 });
 
 async function loadSuccessorWithMissingRecord(sweep: boolean) {

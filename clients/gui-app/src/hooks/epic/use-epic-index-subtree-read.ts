@@ -1,19 +1,16 @@
 import { useMemo } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import type {
-  EpicIndexSubtreeToken,
-  EpicIndexSummarizeSubtreesResponse,
-} from "@traycer/protocol/host/epic/index-questions";
+import type { EpicIndexSummarizeSubtreesResponse } from "@traycer/protocol/host/epic/index-questions";
 import type { HostRpcRegistry } from "@/lib/host";
 import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
-import type { ArtifactDescendantCounts } from "@/lib/epic-tree-cascade";
+import type { EpicArtifactKind } from "@traycer/protocol/common/registry";
 import {
   useEpicIndexConfirmation,
   useEpicIndexQuestion,
-  useEpicIndexQuestionFailed,
 } from "@/hooks/epic/use-epic-index-question";
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
-import type { EpicIndexSummaryAuthority } from "./use-epic-index-selection-summary";
+
+type DescendantCounts = Readonly<Record<EpicArtifactKind, number>>;
 
 interface UseEpicIndexSubtreeReadArgs {
   /** The task's index session; `null` asks nothing. */
@@ -33,7 +30,7 @@ interface UseEpicIndexSubtreeReadArgs {
 function summaryOf(
   data: EpicIndexSummarizeSubtreesResponse | undefined,
   artifactId: string,
-): Pick<EpicIndexSubtreeAnswer, "descendantsByKind" | "subtreeToken"> | null {
+): DescendantCounts | null {
   if (data?.kind !== "answer" || data.nextCursor !== null) return null;
   const named = [
     ...data.notLive,
@@ -42,29 +39,14 @@ function summaryOf(
   return named.length === 1 &&
     named[0] === artifactId &&
     data.subtrees.every((subtree) => subtree.selected === 1)
-    ? {
-        descendantsByKind: data.descendantsByKind,
-        subtreeToken: data.subtrees[0]?.subtreeToken ?? null,
-      }
+    ? data.descendantsByKind
     : null;
 }
 
-export interface EpicIndexSubtreeAnswer {
-  readonly descendantsByKind: ArtifactDescendantCounts;
-  readonly subtreeToken: EpicIndexSubtreeToken | null;
-  readonly authority: EpicIndexSummaryAuthority;
-}
-
-export interface EpicIndexSubtreeRead {
-  readonly answer: EpicIndexSubtreeAnswer | null;
-  /** Whether the read ended without an answer about exactly that artifact. */
-  readonly failed: boolean;
-}
-
+/** The complete descendant counts for the artifact whose export menu is open. */
 export function useEpicIndexSubtreeRead(
   args: UseEpicIndexSubtreeReadArgs,
-  passId: string | undefined,
-): EpicIndexSubtreeRead {
+): DescendantCounts | null {
   const { epicId, artifactId } = args;
   const confirmation = useEpicIndexConfirmation(args.session);
   const hostId = useRequesterHostId(args.client);
@@ -87,42 +69,19 @@ export function useEpicIndexSubtreeRead(
     params,
     enabled: artifactId !== null,
     keepPreviousAnswer: false,
-    ...(passId === undefined ? {} : { passId }),
   });
   // A failed ask keeps Query's earlier answer beside the error, and a read
   // under way shows the stale answer it replaces: neither answers this one.
   const { data, isEnabled, isError, isStale, fetchStatus } = question;
-  const questionFailed = useEpicIndexQuestionFailed(question);
-  const answer = useMemo(() => {
-    if (
-      artifactId === null ||
-      confirmation === null ||
-      hostId === null ||
-      !isEnabled ||
-      isError ||
-      (isStale && fetchStatus !== "idle")
-    ) {
-      return null;
-    }
-    const summary = summaryOf(data, artifactId);
-    return summary === null
-      ? null
-      : { ...summary, authority: { confirmation, hostId } };
-  }, [
-    artifactId,
-    confirmation,
-    data,
-    fetchStatus,
-    hostId,
-    isEnabled,
-    isError,
-    isStale,
-  ]);
-  const misanswered =
-    isEnabled &&
-    fetchStatus === "idle" &&
-    data !== undefined &&
-    data.kind !== "unavailable" &&
-    answer === null;
-  return { answer, failed: questionFailed || misanswered };
+  if (
+    artifactId === null ||
+    confirmation === null ||
+    hostId === null ||
+    !isEnabled ||
+    isError ||
+    (isStale && fetchStatus !== "idle")
+  ) {
+    return null;
+  }
+  return summaryOf(data, artifactId);
 }

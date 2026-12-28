@@ -113,15 +113,6 @@ vi.mock("@/hooks/host/use-effective-host-id", () => ({
 
 const EPIC_ID = "epic-bulk-export";
 const TAB_ID = "tab-bulk-export";
-const NONE = {
-  spec: 0,
-  ticket: 0,
-  story: 0,
-  review: 0,
-  html: 0,
-  canvas: 0,
-  file: 0,
-};
 const SNAPSHOT_LOADED = { snapshotLoaded: true, snapshotFetchError: null };
 
 let rig: IndexLaneRig;
@@ -634,21 +625,8 @@ describe("the Artifacts header's Export on the index lane", () => {
     expect(rig.questions.requests("canExportSelection")).toHaveLength(0);
   });
 
-  it("keeps the export eligible after the Delete confirmation for the same selection met an entry too large to read", async () => {
-    rig.questions.answer("summarizeSubtrees", (request) =>
-      request.cursor === null
-        ? {
-            kind: "answer",
-            subtrees: [
-              { artifactId: "a-1", subtreeToken: "token-a-1", selected: 1 },
-            ],
-            notLive: [],
-            selectedByKind: { ...NONE, spec: 1 },
-            descendantsByKind: NONE,
-            nextCursor: "cursor-1",
-          }
-        : { kind: "unavailable", reason: "entryTooLarge" },
-    );
+  it("keeps the selected artifacts eligible for Export after Delete is refused", async () => {
+    rig.questions.answer("deleteArtifact", { deleted: false });
     stream.servePlan([
       entry("a-1", null),
       entry("a-2", null),
@@ -657,18 +635,18 @@ describe("the Artifacts header's Export on the index lane", () => {
     await openSelection();
     await select("a-1", "a-2");
 
-    fireEvent.click(
-      await screen.findByTestId("epic-sidebar-delete-selected-artifacts"),
+    const deleteButton = await screen.findByTestId(
+      "epic-sidebar-delete-selected-artifacts",
     );
-    await screen.findByRole("dialog");
-    await waitFor(() =>
-      expect(rig.questions.requests("summarizeSubtrees")).toHaveLength(2),
-    );
-    await waitFor(() => expect(rig.queryClient.isFetching()).toBe(0));
-    fireEvent.keyDown(document.activeElement ?? document.body, {
-      key: "Escape",
+    fireEvent.click(deleteButton);
+    await waitFor(() => {
+      expect(rig.questions.requests("deleteArtifact")).toEqual([
+        { epicId: EPIC_ID, artifactId: "a-1" },
+        { epicId: EPIC_ID, artifactId: "a-2" },
+      ]);
+      expect(isDisabled(deleteButton)).toBe(false);
     });
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.queryByRole("dialog")).toBeNull();
 
     await chooseExport("markdown");
 

@@ -1,11 +1,16 @@
 import { describe, expect, it } from "vitest";
+import type { HostSandboxUsageSummaryResponse } from "@traycer/protocol/host/usage-analytics/schemas";
 import { lastNCalendarDays } from "@/lib/usage-analytics/day-window";
 import {
   buildSandboxDailyCostBars,
   buildSandboxDailyCostOption,
   formatSandboxCompactDateRange,
   formatSandboxPrintedBarAmount,
+  hasUsableDailyTotals,
+  hasUsableSandboxDailyTotals,
+  isSandboxSummaryEmpty,
   sandboxBarAxisLabels,
+  supportsSandboxDailyTotals,
   type SandboxDailyCostBar,
 } from "@/lib/usage-analytics/sandbox-daily-cost-chart";
 
@@ -23,6 +28,227 @@ const WEEK = buildSandboxDailyCostBars(
   [],
   "2027-01-03",
 );
+
+const WINDOW_DAYS = ["2026-12-26", "2026-12-27"];
+
+type Totals = NonNullable<HostSandboxUsageSummaryResponse["totals"]>;
+type Entry = HostSandboxUsageSummaryResponse["sandboxes"][number];
+
+function report(
+  overrides: Partial<HostSandboxUsageSummaryResponse>,
+): HostSandboxUsageSummaryResponse {
+  return {
+    window: { fromAtMs: 0, toAtMs: 1 },
+    coverage: "complete",
+    totals: null,
+    nextCursor: null,
+    sortedBy: null,
+    sandboxes: [],
+    ...overrides,
+  };
+}
+
+function totals(overrides: Partial<Totals>): Totals {
+  return {
+    settledAmountMc: 1_250,
+    sandboxCount: 1,
+    days: [{ date: "2026-12-27", settledAmountMc: 1_250 }],
+    ...overrides,
+  };
+}
+
+function entry(overrides: Partial<Entry>): Entry {
+  return {
+    sandboxId: "sandbox-a",
+    settledAmountMc: 1_250,
+    awakeMinutes: 35,
+    suspendedMinutes: 8,
+    lifetimeAwakeMinutes: 900,
+    days: [
+      { date: "2026-12-26", settledAmountMc: 750 },
+      { date: "2026-12-27", settledAmountMc: 500 },
+    ],
+    ...overrides,
+  };
+}
+
+describe("supportsSandboxDailyTotals", () => {
+  it.each([
+    { version: null, supported: true },
+    { version: false as const, supported: false },
+    { version: { major: 1 }, supported: false },
+    { version: { major: 2 }, supported: true },
+    { version: { major: 3 }, supported: true },
+  ])("is $supported for $version", ({ version, supported }) => {
+    expect(supportsSandboxDailyTotals(version)).toBe(supported);
+  });
+});
+
+describe("isSandboxSummaryEmpty", () => {
+  it.each([
+    { name: "no totals and no rows", summary: report({}), empty: true },
+    {
+      name: "a zero total and no days",
+      summary: report({
+        totals: totals({ settledAmountMc: 0, sandboxCount: 0, days: [] }),
+      }),
+      empty: true,
+    },
+    {
+      name: "charges and refunds that net to zero across days",
+      summary: report({
+        totals: totals({
+          settledAmountMc: 0,
+          days: [
+            { date: "2026-12-26", settledAmountMc: 500 },
+            { date: "2026-12-27", settledAmountMc: -500 },
+          ],
+        }),
+      }),
+      empty: false,
+    },
+    {
+      name: "a charged total with no rows",
+      summary: report({ totals: totals({ days: [] }) }),
+      empty: false,
+    },
+    {
+      name: "a row",
+      summary: report({ sandboxes: [entry({})] }),
+      empty: false,
+    },
+    {
+      name: "partial coverage",
+      summary: report({ coverage: "partial" }),
+      empty: false,
+    },
+  ])("is $empty for $name", ({ summary, empty }) => {
+    expect(isSandboxSummaryEmpty(summary)).toBe(empty);
+  });
+});
+
+describe("hasUsableDailyTotals", () => {
+  it.each([
+    {
+      name: "days that add up to the total",
+      summary: report({ totals: totals({}) }),
+      supports: true,
+      usable: true,
+    },
+    {
+      name: "a net-zero period whose refunds left no days",
+      summary: report({ totals: totals({ settledAmountMc: 0, days: [] }) }),
+      supports: true,
+      usable: true,
+    },
+    {
+      name: "a host without daily totals",
+      summary: report({ totals: totals({}) }),
+      supports: false,
+      usable: false,
+    },
+    { name: "no report", summary: null, supports: true, usable: false },
+    { name: "no totals", summary: report({}), supports: true, usable: false },
+    {
+      name: "an unknown total",
+      summary: report({
+        totals: totals({ settledAmountMc: null, days: [] }),
+      }),
+      supports: true,
+      usable: false,
+    },
+    {
+      name: "a partial report that counts no sandbox yet",
+      summary: report({
+        coverage: "partial",
+        totals: totals({ settledAmountMc: 0, sandboxCount: 0, days: [] }),
+      }),
+      supports: true,
+      usable: false,
+    },
+    {
+      name: "a day outside the window",
+      summary: report({
+        totals: totals({
+          days: [{ date: "2026-12-01", settledAmountMc: 1_250 }],
+        }),
+      }),
+      supports: true,
+      usable: false,
+    },
+    {
+      name: "days that do not add up to the total",
+      summary: report({ totals: totals({ days: [] }) }),
+      supports: true,
+      usable: false,
+    },
+  ])("is $usable for $name", ({ summary, supports, usable }) => {
+    expect(hasUsableDailyTotals(summary, WINDOW_DAYS, supports)).toBe(usable);
+  });
+});
+
+describe("hasUsableSandboxDailyTotals", () => {
+  it.each([
+    {
+      name: "days that add up to the charge",
+      expected: 1_250,
+      read: entry({}),
+      supports: true,
+      usable: true,
+    },
+    {
+      name: "a host without daily totals",
+      expected: 1_250,
+      read: entry({}),
+      supports: false,
+      usable: false,
+    },
+    {
+      name: "no entry",
+      expected: 1_250,
+      read: null,
+      supports: true,
+      usable: false,
+    },
+    {
+      name: "an unknown charge",
+      expected: null,
+      read: entry({ settledAmountMc: null, days: [] }),
+      supports: true,
+      usable: false,
+    },
+    {
+      name: "days that do not add up to the charge",
+      expected: 1_250,
+      read: entry({ days: [] }),
+      supports: true,
+      usable: false,
+    },
+    {
+      name: "a day outside the window",
+      expected: 1_250,
+      read: entry({
+        days: [{ date: "2026-12-01", settledAmountMc: 1_250 }],
+      }),
+      supports: true,
+      usable: false,
+    },
+    {
+      name: "a charge that differs from the row's",
+      expected: 1_250,
+      read: entry({
+        settledAmountMc: 1_500,
+        days: [{ date: "2026-12-27", settledAmountMc: 1_500 }],
+      }),
+      supports: true,
+      usable: false,
+    },
+  ])("is $usable for $name", ({ read, expected, supports, usable }) => {
+    expect(
+      hasUsableSandboxDailyTotals(read, WINDOW_DAYS, expected, supports),
+    ).toBe(usable);
+  });
+});
 
 describe("buildSandboxDailyCostBars", () => {
   const days = ["2026-12-25", "2026-12-26", "2026-12-27"];

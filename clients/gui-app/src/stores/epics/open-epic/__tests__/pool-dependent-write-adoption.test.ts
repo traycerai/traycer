@@ -1146,7 +1146,7 @@ it("retries a carried Delete on the same successor after an unrelated Move lands
     });
     expect(
       successor.handle.store.getState().artifacts.byId[PARENT_ID],
-    ).toBeUndefined();
+    ).toBeDefined();
     expect(attemptsById.get(deleteId)).toBe(1);
     expect(
       successor.handle.store
