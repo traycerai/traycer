@@ -1,3 +1,8 @@
+import {
+  composerStopAction,
+  NO_QUEUED_MESSAGE_STAGES,
+  QueuedMessageStagesContext,
+} from "@/components/chat/queued-message-stages";
 import { signInComposerViewer } from "./composer-viewer";
 import {
   useMemo,
@@ -937,6 +942,21 @@ const driver: SendDriver = {
       });
     },
     earlierTurnEnded: () => {
+      const id = composerStopAction(handle.store.getState()).pendingId;
+      if (id)
+        liveCallbacks().onActionAck({
+          kind: "actionAck",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ID,
+          clientActionId: id,
+          action: "stop",
+          status: "accepted",
+          reason: null,
+          code: null,
+          backgroundStopTaskIds: [],
+          token: null,
+        });
       liveCallbacks().onTurnStateChanged({
         kind: "turnStateChanged",
         hasBinaryPayload: false,
@@ -1577,50 +1597,58 @@ export function Fixture(): ReactElement {
                     onBackgroundItemsStopAll={sampleNoopAction}
                     onBackgroundSessionStop={sampleNoopAction}
                   />
-                  <ComposerFocusLayoutContext value={FOCUS_ROW}>
-                    <ChatComposer
-                      taskId={CHAT_ID}
-                      isActive
-                      sendDisabled={false}
-                      sendDisabledHint={null}
-                      sendDisabledNotice="toast"
-                      mentionRoots={[]}
-                      runWorkingDirectory={null}
-                      fallbackToGlobalMentionRoots={false}
-                      currentEpicId={EPIC_ID}
-                      viewTabId="view-tab"
-                      settingsSeed={SETTINGS}
-                      fallbackSettingsSeed={SETTINGS}
-                      providerFallback={NO_PROVIDER_FALLBACK}
-                      onSubmitMessage={submitFromComposer}
-                      onSideChat={null}
-                      onSettingsChange={null}
-                      activeTurnStatus={composerStatus}
-                      steerCapable={false}
-                      steerProtocolSupported={false}
-                      autoPermissionModeProtocolSupported={null}
-                      ultracodeProtocolSupported={false}
-                      supplyFiles={() => null}
-                      getDraftBlobBridgeSupported={() => false}
-                      getActiveTurnForSteer={() => null}
-                      editingQueueItemId={null}
-                      onCancelQueueEdit={null}
-                      hasPendingApprovals={false}
-                      stopDisabled={false}
-                      onStopTurn={() => {
-                        stopCount += 1;
-                        handle.store.getState().stopTurn();
-                      }}
-                      workspaceControls={null}
-                      workspaceAvailability={{
-                        status: "ready",
-                        disabledHint: null,
-                      }}
-                      topSpacing="normal"
-                      topSlot={null}
-                      restingSandbox={null}
-                    />
-                  </ComposerFocusLayoutContext>
+                  <QueuedMessageStagesContext
+                    value={{
+                      ...NO_QUEUED_MESSAGE_STAGES,
+                      connectionStatus: state.connectionStatus,
+                      stop: composerStopAction(state),
+                    }}
+                  >
+                    <ComposerFocusLayoutContext value={FOCUS_ROW}>
+                      <ChatComposer
+                        taskId={CHAT_ID}
+                        isActive
+                        sendDisabled={false}
+                        sendDisabledHint={null}
+                        sendDisabledNotice="toast"
+                        mentionRoots={[]}
+                        runWorkingDirectory={null}
+                        fallbackToGlobalMentionRoots={false}
+                        currentEpicId={EPIC_ID}
+                        viewTabId="view-tab"
+                        settingsSeed={SETTINGS}
+                        fallbackSettingsSeed={SETTINGS}
+                        providerFallback={NO_PROVIDER_FALLBACK}
+                        onSubmitMessage={submitFromComposer}
+                        onSideChat={null}
+                        onSettingsChange={null}
+                        activeTurnStatus={composerStatus}
+                        steerCapable={false}
+                        steerProtocolSupported={false}
+                        autoPermissionModeProtocolSupported={null}
+                        ultracodeProtocolSupported={false}
+                        supplyFiles={() => null}
+                        getDraftBlobBridgeSupported={() => false}
+                        getActiveTurnForSteer={() => null}
+                        editingQueueItemId={null}
+                        onCancelQueueEdit={null}
+                        hasPendingApprovals={false}
+                        stopDisabled={false}
+                        onStopTurn={() => {
+                          stopCount += 1;
+                          handle.store.getState().stopTurn();
+                        }}
+                        workspaceControls={null}
+                        workspaceAvailability={{
+                          status: "ready",
+                          disabledHint: null,
+                        }}
+                        topSpacing="normal"
+                        topSlot={null}
+                        restingSandbox={null}
+                      />
+                    </ComposerFocusLayoutContext>
+                  </QueuedMessageStagesContext>
                 </ChatDockCompactStripProvider>
               </ChatDiffTargetContext.Provider>
             </TabHostContext.Provider>

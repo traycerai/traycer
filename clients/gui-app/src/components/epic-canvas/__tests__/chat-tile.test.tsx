@@ -21794,15 +21794,23 @@ describe("<ChatTile />", () => {
       expect(screen.queryAllByText("Queued prompt").length).toBeGreaterThan(0);
     });
 
-    it.each([
-      ["Enter", "paused"],
-      ["Send", "paused"],
-      ["Enter", "running"],
-      ["Send", "running"],
-      ["Enter", "successor"],
-    ] as const)(
-      "waits for Stop before sending behind the returned queue via %s (%s)",
-      async (source, queueStatus) => {
+    const stopCases = (["starting", "running", "replaced"] as const).flatMap(
+      (turn) =>
+        (["empty", "paused", "runnable"] as const).flatMap((queueStatus) =>
+          (["accepted", "rejected", "disconnected"] as const).flatMap(
+            (result) =>
+              (["Enter", "Send"] as const).map((source) => ({
+                turn,
+                queueStatus,
+                result,
+                source,
+              })),
+          ),
+        ),
+    );
+    it.each(stopCases)(
+      "waits for Stop before sending via $source ($turn, $queueStatus, $result)",
+      async ({ source, turn, queueStatus, result }) => {
         await openWith([]);
         const status = (
           runStatus: "running" | "stopping" | "idle",
@@ -21814,11 +21822,12 @@ describe("<ChatTile />", () => {
               hasBinaryPayload: false,
               epicId: EPIC_ID,
               chatId: CHAT_ARTIFACT.id,
+              turnInProgress: runStatus !== "idle",
               runStatus,
               activeTurn,
             });
           });
-        status("running", runningActiveTurn());
+        status("running", turn === "starting" ? null : runningActiveTurn());
         fireEvent.click(screen.getByRole("button", { name: "Stop" }));
         const stop = chatHarness.sent[0];
         if (stop.kind !== "stop") throw new Error("expected stop");
@@ -21847,36 +21856,64 @@ describe("<ChatTile />", () => {
           fireEvent.click(await screen.findByRole("button", { name: "Send" }));
         await settleLegendList();
         expect(chatHarness.sent.map((row) => row.kind)).toEqual(["stop"]);
-        status("stopping", stoppingActiveTurn());
-        act(() =>
-          chatHarness.callbacks().onActionAck({
-            kind: "actionAck",
-            hasBinaryPayload: false,
-            epicId: EPIC_ID,
-            chatId: CHAT_ARTIFACT.id,
-            clientActionId: stop.clientActionId,
-            action: "stop",
-            status: "accepted",
-            reason: null,
-            code: null,
-            backgroundStopTaskIds: [],
-            token: null,
-          }),
-        );
-        if (queueStatus !== "paused")
+        if (turn === "replaced")
+          status("running", { ...runningActiveTurn(), turnId: "provider-id" });
+        if (queueStatus === "runnable")
           emitQueue({
             status: "running",
-            items: [waitingPrompt("first", { status: "pending" })],
+            items: [
+              waitingPrompt("first", {
+                status: "pending",
+                delivery: "next_turn",
+                targetTurnId: null,
+              }),
+            ],
           });
-        else
+        if (queueStatus === "paused")
           emitQueue({
             status: "paused",
             pausedReason: "stopped",
             items: [waitingPrompt("first", { status: "paused" })],
           });
+        if (result === "disconnected") {
+          act(() =>
+            chatHarness
+              .callbacks()
+              .onConnectionStatus("closed", null, null, null),
+          );
+        } else {
+          if (result === "accepted")
+            status(
+              "stopping",
+              turn === "starting" ? null : stoppingActiveTurn(),
+            );
+          act(() =>
+            chatHarness.callbacks().onActionAck({
+              kind: "actionAck",
+              hasBinaryPayload: false,
+              epicId: EPIC_ID,
+              chatId: CHAT_ARTIFACT.id,
+              clientActionId: stop.clientActionId,
+              action: "stop",
+              ...(result === "accepted"
+                ? { status: "accepted" as const, reason: null, code: null }
+                : {
+                    status: "rejected" as const,
+                    reason: "Stop target does not match the active turn.",
+                    code: "TURN_MISMATCH" as const,
+                  }),
+              backgroundStopTaskIds: [],
+              token: null,
+            }),
+          );
+        }
         await settleLegendList();
         expect(chatHarness.sent.map((row) => row.kind)).toEqual(["stop"]);
-        if (queueStatus === "successor")
+        if (result !== "accepted") {
+          expect(editor.textContent).toContain("after the others");
+          return;
+        }
+        if (queueStatus === "runnable" && turn === "running")
           status("running", {
             ...runningActiveTurn(),
             turnId: "next-turn",

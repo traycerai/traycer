@@ -4,6 +4,10 @@
  * submit hook. Only host and cloud reads and the surfaces beside the composer
  * are answered.
  */
+import {
+  NO_QUEUED_MESSAGE_STAGES,
+  QueuedMessageStagesContext,
+} from "@/components/chat/queued-message-stages";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -176,6 +180,7 @@ afterEach(() => {
 
 interface MountOptions {
   readonly sendOff?: boolean;
+  readonly stopAccepted?: boolean;
   readonly notice: "toast" | "tooltip";
   readonly activeTurnStatus: ChatActiveTurn["status"] | null;
   readonly textOnly: boolean;
@@ -184,44 +189,60 @@ interface MountOptions {
 function composer(options: MountOptions, sendOff: boolean) {
   return (
     <QueryClientProvider client={queryClient}>
-      <TextOnlyBoxContext value={options.textOnly}>
-        <ChatComposer
-          taskId={TASK_ID}
-          isActive
-          sendDisabled={sendOff}
-          sendDisabledHint={sendOff ? HINT : null}
-          sendDisabledNotice={options.notice}
-          mentionRoots={[]}
-          runWorkingDirectory={null}
-          fallbackToGlobalMentionRoots={false}
-          currentEpicId="epic-1"
-          viewTabId="tab-1"
-          settingsSeed={SETTINGS}
-          fallbackSettingsSeed={null}
-          providerFallback={NO_PROVIDER_FALLBACK}
-          onSubmitMessage={sent}
-          onSideChat={null}
-          onSettingsChange={null}
-          activeTurnStatus={options.activeTurnStatus}
-          steerCapable={false}
-          steerProtocolSupported
-          autoPermissionModeProtocolSupported={null}
-          ultracodeProtocolSupported={false}
-          supplyFiles={() => null}
-          getDraftBlobBridgeSupported={() => false}
-          getActiveTurnForSteer={() => null}
-          editingQueueItemId={null}
-          onCancelQueueEdit={null}
-          hasPendingApprovals={false}
-          stopDisabled={false}
-          onStopTurn={() => undefined}
-          workspaceControls={null}
-          workspaceAvailability={{ status: "ready", disabledHint: null }}
-          topSpacing="normal"
-          topSlot={null}
-          restingSandbox={null}
-        />
-      </TextOnlyBoxContext>
+      <QueuedMessageStagesContext
+        value={{
+          ...NO_QUEUED_MESSAGE_STAGES,
+          connectionStatus: "open",
+          stop: {
+            pendingId:
+              options.activeTurnStatus === "stopping"
+                ? "local-stop"
+                : undefined,
+            epoch: 1,
+            accepted: (id) =>
+              id === "local-stop" && options.stopAccepted === true,
+          },
+        }}
+      >
+        <TextOnlyBoxContext value={options.textOnly}>
+          <ChatComposer
+            taskId={TASK_ID}
+            isActive
+            sendDisabled={sendOff}
+            sendDisabledHint={sendOff ? HINT : null}
+            sendDisabledNotice={options.notice}
+            mentionRoots={[]}
+            runWorkingDirectory={null}
+            fallbackToGlobalMentionRoots={false}
+            currentEpicId="epic-1"
+            viewTabId="tab-1"
+            settingsSeed={SETTINGS}
+            fallbackSettingsSeed={null}
+            providerFallback={NO_PROVIDER_FALLBACK}
+            onSubmitMessage={sent}
+            onSideChat={null}
+            onSettingsChange={null}
+            activeTurnStatus={options.activeTurnStatus}
+            steerCapable={false}
+            steerProtocolSupported
+            autoPermissionModeProtocolSupported={null}
+            ultracodeProtocolSupported={false}
+            supplyFiles={() => null}
+            getDraftBlobBridgeSupported={() => false}
+            getActiveTurnForSteer={() => null}
+            editingQueueItemId={null}
+            onCancelQueueEdit={null}
+            hasPendingApprovals={false}
+            stopDisabled={false}
+            onStopTurn={() => undefined}
+            workspaceControls={null}
+            workspaceAvailability={{ status: "ready", disabledHint: null }}
+            topSpacing="normal"
+            topSlot={null}
+            restingSandbox={null}
+          />
+        </TextOnlyBoxContext>
+      </QueuedMessageStagesContext>
     </QueryClientProvider>
   );
 }
@@ -232,6 +253,7 @@ async function mountComposer(options: MountOptions): Promise<{
   readonly setState: (
     turn: MountOptions["activeTurnStatus"],
     disabled: boolean,
+    stopAccepted: boolean,
   ) => void;
   readonly setSendOff: (sendOff: boolean) => void;
 }> {
@@ -244,8 +266,10 @@ async function mountComposer(options: MountOptions): Promise<{
   act(() => editor.focus());
   return {
     editor,
-    setState: (activeTurnStatus, disabled) =>
-      view.rerender(composer({ ...options, activeTurnStatus }, disabled)),
+    setState: (activeTurnStatus, disabled, stopAccepted) =>
+      view.rerender(
+        composer({ ...options, activeTurnStatus, stopAccepted }, disabled),
+      ),
     setSendOff: (disabled) => {
       view.rerender(composer(options, disabled));
     },
@@ -322,7 +346,7 @@ describe("Enter while a turn is stopping", () => {
     textOnly: false,
   } as const;
 
-  it("waits for idle and sends the unchanged text once despite a duplicate Enter", async () => {
+  it("waits for acceptance and sends the unchanged text once despite a duplicate Enter", async () => {
     const { editor, setState } = await mountComposer(stopping);
 
     pressEnter(editor);
@@ -330,7 +354,7 @@ describe("Enter while a turn is stopping", () => {
     expect(sent).not.toHaveBeenCalled();
     expect(editorOf(editor).getText()).toBe("hello");
 
-    setState(null, false);
+    setState(null, false, true);
     await waitFor(() => expect(sent).toHaveBeenCalledTimes(1));
     expect(sent).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -343,8 +367,8 @@ describe("Enter while a turn is stopping", () => {
   it("never delivers the press to a still running turn when Stop fails", async () => {
     const { editor, setState } = await mountComposer(stopping);
     pressEnter(editor);
-    setState("running", false);
-    setState(null, false);
+    setState("running", false, false);
+    setState(null, false, true);
     expect(sent).not.toHaveBeenCalled();
     expect(editorOf(editor).getText()).toBe("hello");
   });
@@ -354,7 +378,7 @@ describe("Enter while a turn is stopping", () => {
 
     pressEnter(editor);
     typeInto(editor, "!");
-    setState(null, false);
+    setState(null, false, true);
 
     expect(sent).not.toHaveBeenCalled();
     expect(editorOf(editor).getText()).toBe("hello!");
@@ -365,7 +389,7 @@ describe("Enter while a turn is stopping", () => {
 
     pressEnter(editor);
     expect(sent).not.toHaveBeenCalled();
-    setState(null, true);
+    setState(null, true, true);
 
     expect(sent).not.toHaveBeenCalled();
     expect(editorOf(editor).getText()).toBe("hello");

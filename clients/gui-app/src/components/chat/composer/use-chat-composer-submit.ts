@@ -26,7 +26,10 @@ import { toast } from "sonner";
 
 import { appLogger } from "@/lib/logger";
 import { parkReconnectDraft } from "@/hooks/chats/reconnect-draft-return";
-import { QueuedMessageStagesContext } from "@/components/chat/queued-message-stages";
+import {
+  type QueuedMessageStages,
+  QueuedMessageStagesContext,
+} from "@/components/chat/queued-message-stages";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
 import {
   appendImageAttachmentAtoms,
@@ -133,14 +136,16 @@ function defaultSteerOrNextTurn(input: {
     : input.policy;
 }
 
-// The composer stays running across a queue drain even when the stopped
-// turn has ended. Only a known handoff can release the press then.
-function stoppedTurnEnded(
-  status: ChatActiveTurn["status"] | null,
-  stoppedId: string | null,
-  live: ChatActiveTurn | null,
-): boolean {
-  return status === null || (stoppedId !== null && live?.turnId !== stoppedId);
+function stopDisposition(
+  press: { readonly id: string; readonly epoch: number },
+  stop: QueuedMessageStages["stop"],
+  waiting: boolean,
+) {
+  if (stop?.epoch !== press.epoch) return "drop";
+  if (stop.pendingId)
+    return waiting && stop.pendingId === press.id ? "wait" : "drop";
+  if (!stop.accepted(press.id)) return "drop";
+  return waiting ? "wait" : "send";
 }
 
 /**
@@ -463,7 +468,7 @@ export function useChatComposerSubmit(
   const storedDraft = textOnly ? undefined : draftAddress;
   const appendMessage = useChatStore((state) => state.appendMessage);
   const takeWritePress = useWritePress();
-  const { connectionStatus } = use(QueuedMessageStagesContext);
+  const { connectionStatus, stop } = use(QueuedMessageStagesContext);
   const gates = {
     activeTurnStatus,
     hasPendingApprovals,
@@ -621,7 +626,7 @@ export function useChatComposerSubmit(
    * because clearing state inside an effect body is its own rule.
    */
   type SubmitReentry = {
-    readonly afterStop?: { readonly turnId: string | null };
+    readonly afterStop?: { readonly id: string; readonly epoch: number };
     readonly automaticAccount: ComposerSubmitAccount | null;
     readonly submittedAt: number;
     readonly source: ChatComposerSubmitSource;
@@ -912,12 +917,26 @@ export function useChatComposerSubmit(
     [gate, imageJobs, isIngestingImages],
   );
 
+  // The acknowledgement and the frame lifting the send gate can arrive
+  // in either order. Keep the local action only while this Stop blocks Send.
+  const localStop = useRef<SubmitReentry["afterStop"]>(undefined);
+  useLayoutEffect(() => {
+    if (!waitingForStop || connectionStatus !== "open" || !stop)
+      localStop.current = undefined;
+    else if (stop.pendingId)
+      localStop.current = { id: stop.pendingId, epoch: stop.epoch };
+    else if (
+      localStop.current &&
+      (localStop.current.epoch !== stop.epoch ||
+        !stop.accepted(localStop.current.id))
+    )
+      localStop.current = undefined;
+  }, [waitingForStop, connectionStatus, stop]);
+
   const pendingStopAtPress = useCallback(
     (source: ChatComposerSubmitSource, reentry: SubmitReentry | null) =>
-      waitingForStop && source === "enter" && reentry === null
-        ? { turnId: getActiveTurnForSteer()?.turnId ?? null }
-        : null,
-    [waitingForStop, getActiveTurnForSteer],
+      source === "enter" && reentry === null ? localStop.current : undefined,
+    [],
   );
 
   const submitDraft = useCallback(
@@ -1584,13 +1603,13 @@ export function useChatComposerSubmit(
   useLayoutEffect(() => {
     const pending = pendingPress.current;
     if (pending?.intent.afterStop) {
-      if (waitingForStop) return;
-      const ended = stoppedTurnEnded(
-        activeTurnStatus,
-        pending.intent.afterStop.turnId,
-        getActiveTurnForSteer(),
+      const disposition = stopDisposition(
+        pending.intent.afterStop,
+        connectionStatus === "open" ? stop : undefined,
+        waitingForStop,
       );
-      if (!ended || gate !== null) {
+      if (disposition === "wait") return;
+      if (disposition === "drop" || gate !== null) {
         pendingPress.current = null;
         return;
       }
@@ -1609,8 +1628,8 @@ export function useChatComposerSubmit(
     startingReentry.current = pending.intent;
     submitDraft(pending.intent.source);
   }, [
-    getActiveTurnForSteer,
-    activeTurnStatus,
+    stop,
+    connectionStatus,
     waitingForStop,
     gate,
     draftStored,
