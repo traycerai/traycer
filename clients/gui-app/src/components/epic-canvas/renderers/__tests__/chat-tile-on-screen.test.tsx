@@ -1,3 +1,4 @@
+import { FirstChatInstance, useFirstChatCover } from "../../first-chat-pending";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import type { ReactElement } from "react";
@@ -243,6 +244,24 @@ describe("what a chat's tile does while it is on screen", () => {
     session.clearSurfaceVisibility.mockClear();
     view.unmount();
     expect(session.clearSurfaceVisibility).toHaveBeenCalledWith(TAB);
+  });
+
+  it("keeps a covered surface measuring without reporting attention to the host", () => {
+    function Surface({ covered }: { readonly covered: boolean }) {
+      useFirstChatCover(covered ? "test-instance" : null);
+      return (
+        <FirstChatInstance value="test-instance">
+          {tile(FOCUSED, CHAT)}
+        </FirstChatInstance>
+      );
+    }
+    const view = render(<Surface covered />);
+    expect(session.setSurfaceVisibility).toHaveBeenLastCalledWith(TAB, true);
+    expect(session.setSurfaceAttending).not.toHaveBeenCalledWith(TAB, true);
+    expect(attention.getAttending()).toBe(false);
+    view.rerender(<Surface covered={false} />);
+    expect(session.setSurfaceAttending).toHaveBeenLastCalledWith(TAB, true);
+    expect(attention.getAttending()).toBe(true);
   });
 
   it("is attended while it has the focus and the window has it", () => {
