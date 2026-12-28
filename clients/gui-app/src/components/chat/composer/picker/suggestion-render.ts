@@ -111,7 +111,7 @@ export function composerPickerKeyDown(
     // handling - the behaviour is implemented for the event actually
     // arriving and tested by invoking the handler directly.)
     if (event.shiftKey) return focusMentionStepChrome(pickerStore);
-    if (state.items.length === 0) return state.fetching;
+    if (state.items.length === 0) return state.pickPending();
     if (activePickerItemDisabledReason(state) !== null) return true;
     state.commitActiveItem();
     return true;

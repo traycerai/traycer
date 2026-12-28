@@ -317,6 +317,7 @@ export interface ComposerPickerActions {
   readonly setActiveIndex: (index: number) => void;
   readonly moveActive: (direction: 1 | -1) => void;
   readonly commitActiveItem: () => boolean;
+  readonly pickPending: () => boolean;
   readonly setKnownSlashCommands: (
     commands: ReadonlyMap<string, SlashCommand> | null,
   ) => void;
@@ -740,6 +741,8 @@ export function createComposerPickerStore(): ComposerPickerStore {
       set({ activeIndex: next, navigated: true });
     },
 
+    pickPending: () => pending?.open === openCount,
+
     commitActiveItem: () => {
       const state = get();
       if (!state.open || state.commit === null) return false;
@@ -755,7 +758,7 @@ export function createComposerPickerStore(): ComposerPickerStore {
       }
       const item = state.items[state.activeIndex];
       if (pickerItemDisabledReason(item) !== null) return false;
-      if (pending?.open === openCount) return false;
+      if (state.pickPending()) return false;
       const confirmed = state.confirmPick?.(item) ?? null;
       if (confirmed !== null) {
         const entry = { open: openCount };
