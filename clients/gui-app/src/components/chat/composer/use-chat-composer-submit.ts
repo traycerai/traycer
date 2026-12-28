@@ -454,14 +454,21 @@ export function useChatComposerSubmit(
   const appendMessage = useChatStore((state) => state.appendMessage);
   const takeWritePress = useWritePress();
   const { connectionStatus } = use(QueuedMessageStagesContext);
-  const gate = composerSendRefusal({
+  const gates = {
     activeTurnStatus,
     hasPendingApprovals,
     sendDisabled,
     workspaceBlocked,
     imagesUnsupported,
     attachmentPreparationPending,
-  });
+  };
+  const gate = composerSendRefusal(gates);
+  // Stop alone can defer a new Send. A real refusal never becomes a send
+  // just because the connection or permission later comes back.
+  const waitingForStop =
+    gate === "stopping" &&
+    queueEditTargetId === null &&
+    composerSendRefusal({ ...gates, activeTurnStatus: null }) === null;
   // LIVE, for the same reason `submitBlockedRef` is: the re-checks that run
   // after an awaited read log from a continuation that holds the closure of the
   // render that started it, and the stream going away is exactly what it is
@@ -802,6 +809,7 @@ export function useChatComposerSubmit(
   // This is an intent to send the visible document. It never owns a copy
   // to dispatch later. Readiness must still find the very same box and text.
   const pendingPress = useRef<{
+    readonly afterStop: boolean;
     readonly intent: SubmitReentry;
     readonly current: (
       editor: ComposerPromptEditorHandle,
@@ -852,6 +860,7 @@ export function useChatComposerSubmit(
       const incarnation = editor?.getEditorIncarnation() ?? null;
       const model = toolbarStore.getState().selection.modelSlug;
       pendingPress.current = {
+        afterStop: waitingForStop,
         intent,
         current: (live, stored) =>
           !writePressEnded(intent.press) &&
@@ -865,7 +874,8 @@ export function useChatComposerSubmit(
             toolbarStore.getState().selection.modelSlug === model) &&
           unchanged(),
       };
-      const reason = editor?.isReady() ? "model" : "editor";
+      let reason = editor?.isReady() ? "model" : "editor";
+      if (waitingForStop) reason = "stop";
       appLogger.info("[composer] submit waiting", {
         chatId: taskId,
         reason: isIngestingImages || imageJobs?.pending ? "image" : reason,
@@ -877,6 +887,7 @@ export function useChatComposerSubmit(
       imageJobs,
       isIngestingImages,
       readBoxRevision,
+      waitingForStop,
       draftStored,
       noteRefusedSubmit,
       storedDraft,
@@ -890,6 +901,12 @@ export function useChatComposerSubmit(
       (isIngestingImages || imageJobs?.pending) &&
       (gate === null || gate === "attachments-preparing"),
     [gate, imageJobs, isIngestingImages],
+  );
+
+  const shouldWaitForStop = useCallback(
+    (source: ChatComposerSubmitSource, reentry: SubmitReentry | null) =>
+      waitingForStop && source === "enter" && reentry === null,
+    [waitingForStop],
   );
 
   const submitDraft = useCallback(
@@ -932,6 +949,10 @@ export function useChatComposerSubmit(
         })
       )
         return;
+      if (shouldWaitForStop(source, reentry)) {
+        waitForReady(sendPress, editor, editorContent);
+        return;
+      }
       if (submitBlocked()) {
         noteRefusedSubmit("initial");
         return;
@@ -1535,6 +1556,7 @@ export function useChatComposerSubmit(
       noteRefusedSubmit,
       waitForReady,
       waitingForPictures,
+      shouldWaitForStop,
       submitBlocked,
       targetHostId,
       taskId,
@@ -1545,6 +1567,14 @@ export function useChatComposerSubmit(
   // before re-entry so another render cannot send the same press twice.
   useLayoutEffect(() => {
     const pending = pendingPress.current;
+    if (pending?.afterStop) {
+      if (waitingForStop) return;
+      // A failed Stop can reveal a running turn again. Never steer into it.
+      if (activeTurnStatus !== null || gate !== null) {
+        pendingPress.current = null;
+        return;
+      }
+    }
     const editor = editorRef.current;
     if (
       !pending ||
@@ -1559,6 +1589,9 @@ export function useChatComposerSubmit(
     startingReentry.current = pending.intent;
     submitDraft(pending.intent.source);
   }, [
+    activeTurnStatus,
+    waitingForStop,
+    gate,
     draftStored,
     imageJobs,
     isIngestingImages,

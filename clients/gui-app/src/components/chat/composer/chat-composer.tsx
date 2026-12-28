@@ -1534,8 +1534,9 @@ function ChatComposerImpl(
     dispatchBlocked,
     awaitsAccess,
     sendBlockedHint,
-    activeTurnStatus,
     hasPendingApprovals,
+    activeTurnStatus,
+    editingQueueItemId,
     sendDisabled: sendBlocked,
     workspaceBlocked,
     imagesUnsupported,
@@ -1595,7 +1596,7 @@ function ChatComposerImpl(
   const introPlaceholder = useIntroChoiceSubmit({
     key: taskId,
     editorRef,
-    canSubmit: maySubmit,
+    canSubmit: maySubmit && activeTurnStatus !== "stopping",
     editorReadyTick,
     sendGate: introSendGate,
     submit: handleSubmitFromButton,
@@ -2173,6 +2174,7 @@ function imageAttachmentsUnsupported(
 
 interface CanSubmitDraftArgs {
   readonly activeTurnStatus: ChatActiveTurn["status"] | null;
+  readonly editingQueueItemId: string | null;
   readonly hasPendingApprovals: boolean;
   readonly sendDisabled: boolean | undefined;
   readonly workspaceBlocked: boolean;
@@ -2292,7 +2294,8 @@ function composerSubmitAvailability(
     args.draftHasFiles ||
     args.unsentSubmittable;
   const canSubmit =
-    args.activeTurnStatus !== "stopping" &&
+    (args.activeTurnStatus !== "stopping" ||
+      args.editingQueueItemId === null) &&
     !args.hasPendingApprovals &&
     !args.sendDisabled &&
     !args.workspaceBlocked &&

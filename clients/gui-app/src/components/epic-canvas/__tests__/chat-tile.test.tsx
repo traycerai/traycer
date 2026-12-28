@@ -21794,6 +21794,87 @@ describe("<ChatTile />", () => {
       expect(screen.queryAllByText("Queued prompt").length).toBeGreaterThan(0);
     });
 
+    it.each(["Enter", "Send"])(
+      "waits for Stop before sending behind the returned queue via %s",
+      async (source) => {
+        await openWith([]);
+        const status = (
+          runStatus: "running" | "stopping" | "idle",
+          activeTurn: ChatActiveTurn | null,
+        ) =>
+          act(() => {
+            chatHarness.callbacks().onTurnStateChanged({
+              kind: "turnStateChanged",
+              hasBinaryPayload: false,
+              epicId: EPIC_ID,
+              chatId: CHAT_ARTIFACT.id,
+              runStatus,
+              activeTurn,
+            });
+          });
+        status("running", runningActiveTurn());
+        fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+        const stop = chatHarness.sent[0];
+        if (stop.kind !== "stop") throw new Error("expected stop");
+        act(() => {
+          useComposerDraftStore.getState().replaceDraft(
+            CHAT_ADDRESS,
+            {
+              type: "doc",
+              content: [
+                {
+                  type: "paragraph",
+                  content: [{ type: "text", text: "after the others" }],
+                },
+              ],
+            },
+            null,
+          );
+        });
+        const editor = screen.getByTestId("composer-editor");
+        await waitFor(() =>
+          expect(editor.textContent).toContain("after the others"),
+        );
+        if (source === "Enter")
+          fireEvent.keyDown(editor, { key: "Enter", code: "Enter" });
+        else
+          fireEvent.click(await screen.findByRole("button", { name: "Send" }));
+        await settleLegendList();
+        expect(chatHarness.sent.map((row) => row.kind)).toEqual(["stop"]);
+        status("stopping", stoppingActiveTurn());
+        act(() =>
+          chatHarness.callbacks().onActionAck({
+            kind: "actionAck",
+            hasBinaryPayload: false,
+            epicId: EPIC_ID,
+            chatId: CHAT_ARTIFACT.id,
+            clientActionId: stop.clientActionId,
+            action: "stop",
+            status: "accepted",
+            reason: null,
+            code: null,
+            backgroundStopTaskIds: [],
+            token: null,
+          }),
+        );
+        emitQueue({
+          status: "paused",
+          pausedReason: "stopped",
+          items: [waitingPrompt("first", { status: "paused" })],
+        });
+        await settleLegendList();
+        expect(chatHarness.sent.map((row) => row.kind)).toEqual(["stop"]);
+        status("idle", null);
+        await waitFor(() => expect(chatHarness.sent).toHaveLength(2));
+        const next = chatHarness.sent[1];
+        if (next.kind !== "send") throw new Error("expected send");
+        expect(next.deliveryPolicy).toBe("auto");
+        expect(extractPlainTextFromComposerJSONContent(next.content)).toBe(
+          "after the others",
+        );
+      },
+    );
+
     it("shows a pending send as held only while the whole queue is paused", async () => {
       await openWith([]);
       const items = [NEXT_TURN_WAITING];

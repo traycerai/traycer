@@ -179,6 +179,7 @@ interface SendDriver {
      * item before it runs it.
      */
     agentQueueAdded: (messageId: string) => void;
+    earlierTurnStopping: () => void;
     earlierTurnEnded: () => void;
     setupCreating: (messageId: string) => void;
     /** Streams `tokens` words into the reply, one per `intervalMs`. */
@@ -198,6 +199,8 @@ interface SendDriver {
   probe: () => ScrollProbe;
   /** The message id of the last send the composer made, or `null`. */
   lastMessageId: () => string | null;
+  /** Number of user send actions sent to the stream client. */
+  wireMessageSends: () => number;
   /** Number of times the composer's Stop button has been pressed. */
   stops: () => number;
   ready: boolean;
@@ -223,6 +226,7 @@ interface ProbeWindow extends Window {
 const probeWindow: ProbeWindow = window;
 
 let callbacks: ChatStreamCallbacks | null = null;
+let wireMessageSendCount = 0;
 const handle = createChatSessionStore({
   environment: CHAT_STORE_TEST_ENVIRONMENT,
   hostId: HOST_ID,
@@ -236,7 +240,9 @@ const handle = createChatSessionStore({
   streamClientFactory: (_epicId, _chatId, next) => {
     callbacks = next;
     return {
-      sendAction: () => undefined,
+      sendAction: (frame) => {
+        if (frame.kind === "send") wireMessageSendCount += 1;
+      },
       sameTurnSteeringProtocolSupported: () => true,
       draftBlobBridgeSupported: () => false,
       requestTranscriptRange: () => undefined,
@@ -682,6 +688,7 @@ const driver: SendDriver = {
   probe: readProbe,
   ready: false,
   lastMessageId: () => lastSentMessageId,
+  wireMessageSends: () => wireMessageSendCount,
   stops: () => stopCount,
   open,
   park: (text) => {
@@ -917,6 +924,17 @@ const driver: SendDriver = {
         },
       ];
       emitQueue();
+    },
+    earlierTurnStopping: () => {
+      liveCallbacks().onTurnStateChanged({
+        kind: "turnStateChanged",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        runStatus: "stopping",
+        activeTurn: { ...earlierTurn("running"), status: "stopping" },
+        turnInProgress: true,
+      });
     },
     earlierTurnEnded: () => {
       liveCallbacks().onTurnStateChanged({

@@ -175,6 +175,7 @@ afterEach(() => {
 });
 
 interface MountOptions {
+  readonly sendOff?: boolean;
   readonly notice: "toast" | "tooltip";
   readonly activeTurnStatus: ChatActiveTurn["status"] | null;
   readonly textOnly: boolean;
@@ -225,12 +226,16 @@ function composer(options: MountOptions, sendOff: boolean) {
   );
 }
 
-/** The composer with Send off, its editor ready and holding typed text. */
+/** The composer with Send off by default, its editor ready and holding typed text. */
 async function mountComposer(options: MountOptions): Promise<{
   readonly editor: HTMLElement;
+  readonly setState: (
+    turn: MountOptions["activeTurnStatus"],
+    disabled: boolean,
+  ) => void;
   readonly setSendOff: (sendOff: boolean) => void;
 }> {
-  const view = render(composer(options, true));
+  const view = render(composer(options, options.sendOff ?? true));
   const editor = await screen.findByTestId("composer-editor");
   await waitFor(() => expect(editorOf(editor).isInitialized).toBe(true));
   typeInto(editor, "hello");
@@ -239,8 +244,10 @@ async function mountComposer(options: MountOptions): Promise<{
   act(() => editor.focus());
   return {
     editor,
-    setSendOff: (sendOff) => {
-      view.rerender(composer(options, sendOff));
+    setState: (activeTurnStatus, disabled) =>
+      view.rerender(composer({ ...options, activeTurnStatus }, disabled)),
+    setSendOff: (disabled) => {
+      view.rerender(composer(options, disabled));
     },
   };
 }
@@ -306,6 +313,64 @@ function advance(ms: number): void {
     vi.advanceTimersByTime(ms);
   });
 }
+
+describe("Enter while a turn is stopping", () => {
+  const stopping = {
+    notice: "tooltip",
+    activeTurnStatus: "stopping",
+    sendOff: false,
+    textOnly: false,
+  } as const;
+
+  it("waits for idle and sends the unchanged text once despite a duplicate Enter", async () => {
+    const { editor, setState } = await mountComposer(stopping);
+
+    pressEnter(editor);
+    fireEvent.keyDown(editor, { key: "Enter", repeat: true });
+    expect(sent).not.toHaveBeenCalled();
+    expect(editorOf(editor).getText()).toBe("hello");
+
+    setState(null, false);
+    await waitFor(() => expect(sent).toHaveBeenCalledTimes(1));
+    expect(sent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        contentText: "hello",
+        deliveryPolicy: "auto",
+      }),
+    );
+  });
+
+  it("never delivers the press to a still running turn when Stop fails", async () => {
+    const { editor, setState } = await mountComposer(stopping);
+    pressEnter(editor);
+    setState("running", false);
+    setState(null, false);
+    expect(sent).not.toHaveBeenCalled();
+    expect(editorOf(editor).getText()).toBe("hello");
+  });
+
+  it("cancels the deferred Enter when the person edits before idle", async () => {
+    const { editor, setState } = await mountComposer(stopping);
+
+    pressEnter(editor);
+    typeInto(editor, "!");
+    setState(null, false);
+
+    expect(sent).not.toHaveBeenCalled();
+    expect(editorOf(editor).getText()).toBe("hello!");
+  });
+
+  it("keeps the draft when the deferred send is blocked once idle", async () => {
+    const { editor, setState } = await mountComposer(stopping);
+
+    pressEnter(editor);
+    expect(sent).not.toHaveBeenCalled();
+    setState(null, true);
+
+    expect(sent).not.toHaveBeenCalled();
+    expect(editorOf(editor).getText()).toBe("hello");
+  });
+});
 
 describe('a send refused while Send is off, with sendDisabledNotice="tooltip"', () => {
   const idle = {
