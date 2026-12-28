@@ -61,7 +61,10 @@ const arm = vi.hoisted(() => ({
   arrivals: [],
 }));
 vi.mock("@/hooks/environment/use-environment-arms", () => ({
-  useEnvironmentArmGraphEvents: () => arm,
+  useEnvironmentArmGraphEvents: () => ({
+    ...arm,
+    histories: [{ key: "test-arm", events: arm.events }],
+  }),
 }));
 
 const EPIC = "epic-lost-position";
@@ -211,7 +214,7 @@ describe("a held position without a message at or before it", () => {
     hold(gone(500));
 
     expect(held()).toEqual({ cursor: gone(500), playing: true });
-    expect(view.result.current.position).toEqual(gone(500));
+    expect(view.result.current.position).toBeNull();
 
     finish();
 
@@ -257,7 +260,7 @@ describe("a held position without a message at or before it", () => {
     },
   );
 
-  it("holds the person's rows and reports the environment list is still pending", async () => {
+  it("reports loading before the first complete picture while the environment list is pending", async () => {
     arm.pending = true;
     const requests = captureSubscriptions([]);
     const view = renderHook(() =>
@@ -272,10 +275,7 @@ describe("a held position without a message at or before it", () => {
     });
 
     expect(view.result.current.state).toBe("loading");
-    expect(view.result.current.events.map((row) => row.eventId)).toEqual([
-      "row-1",
-      "row-2",
-    ]);
+    expect(view.result.current.events).toEqual([]);
 
     arm.pending = false;
     view.rerender();

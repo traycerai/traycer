@@ -109,11 +109,14 @@ export function useCommGraphTransport(
     if (target !== null) moveTo(target);
   }, [epicId, moveTo]);
 
-  const goToFirst = useCallback(
-    () =>
-      moveTo(commGraphKnownPlace(heldRef.current, COMM_GRAPH_FIRST_POSITION)),
-    [moveTo],
-  );
+  const goToFirst = useCallback(() => {
+    const current = heldRef.current;
+    moveTo(
+      current.state === "ready"
+        ? commGraphKnownPlace(current, COMM_GRAPH_FIRST_POSITION)
+        : COMM_GRAPH_FIRST_POSITION,
+    );
+  }, [moveTo]);
 
   const cycleSpeed = useCallback(() => {
     useCommGraphTimelineStore.getState().cycleSpeed(epicId);

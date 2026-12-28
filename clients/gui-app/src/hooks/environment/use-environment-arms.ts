@@ -595,6 +595,11 @@ export function useEnvironmentArmGraphEvents(
   const states = useEnvironmentArmStates(graphLanes, specs, NO_GRAPH);
   return useMemo(
     () => ({
+      histories: states.flatMap((state, index) =>
+        state.history === "ended"
+          ? []
+          : [{ key: specs[index].key, events: state.events }],
+      ),
       events: states.flatMap((state) => state.events),
       historySettled: states.every(
         (state) => state.live || state.history === "ended",
@@ -604,6 +609,6 @@ export function useEnvironmentArmGraphEvents(
       failed: graphPending === "failed",
       arrivals: states.flatMap((state) => state.lastArrival ?? []),
     }),
-    [graphPending, pending, states],
+    [graphPending, pending, specs, states],
   );
 }

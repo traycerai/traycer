@@ -30,8 +30,14 @@ export const COMM_GRAPH_COMPOSED_VIEW = defineComposedView("comm-graph", [
   },
 ]);
 
+export interface EnvironmentArmGraphHistory {
+  readonly key: string;
+  readonly events: readonly HostCommunicationGraphCloudFeedEvent[];
+}
+
 /** What the task's environment arms have handed over so far. */
 export interface EnvironmentArmGraph {
+  readonly histories: ReadonlyArray<EnvironmentArmGraphHistory>;
   readonly events: readonly HostCommunicationGraphCloudFeedEvent[];
   /**
    * Every arm the task reads has handed over its history up to the head the
@@ -56,14 +62,18 @@ export interface EnvironmentArmGraph {
   readonly arrivals: ReadonlyArray<CommGraphEvent>;
 }
 
-/**
- * The team rows by capture time. Normalize the arm list when it changes so
- * replay can clip to the person window without walking the whole team feed.
- */
+const orderedArms = new WeakMap<
+  ReadonlyArray<HostCommunicationGraphCloudFeedEvent>,
+  ReadonlyArray<StretchRow>
+>();
+
+/** The capture-time index is shared by surfaces and reused on every seek. */
 export function environmentArmGraphRows(
   arm: readonly HostCommunicationGraphCloudFeedEvent[],
 ): ReadonlyArray<StretchRow> {
-  return arm
+  const cached = orderedArms.get(arm);
+  if (cached !== undefined) return cached;
+  const ordered = arm
     .map((event) => ({
       ...normalizeCloudEvent(event),
       eventId: event.eventId,
@@ -71,4 +81,6 @@ export function environmentArmGraphRows(
       peerEnd: undefined,
     }))
     .sort(compareCommGraphEvents);
+  orderedArms.set(arm, ordered);
+  return ordered;
 }

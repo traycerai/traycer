@@ -124,6 +124,15 @@ export class HeldStretchReader {
     return this.held.stretch;
   }
 
+  /** Edges of the read in progress, even before a picture can be drawn. */
+  get requestedEdges(): {
+    older: StretchEdge["kind"];
+    newer: StretchEdge["kind"];
+  } {
+    const { older, newer } = this.wanted().stretch;
+    return { older: older.kind, newer: newer.kind };
+  }
+
   /** Whether the messages of the asked position are held. */
   isReady(): boolean {
     const holding = this.wanted();

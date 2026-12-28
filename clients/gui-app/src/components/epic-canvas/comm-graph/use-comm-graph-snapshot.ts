@@ -37,7 +37,11 @@ import {
 import type { CommGraphDetailsReader } from "@/components/epic-canvas/comm-graph/comm-graph-details-context";
 import { readCommGraphEventDetails } from "@/lib/comm-graph/comm-graph-event-details";
 import { readStretchPage } from "@/lib/comm-graph/held-stretch-page";
-import type { StretchRow } from "@/lib/comm-graph/held-stretch";
+import {
+  heldRangeFromMemory,
+  mergeHeldRanges,
+  type HeldRange,
+} from "@/lib/comm-graph/held-feed-merge";
 import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
 import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
 import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
@@ -295,9 +299,18 @@ function useNewestArrival(
   return newest;
 }
 
+export interface CommGraphArmWindow {
+  readonly key: string;
+  readonly range: HeldRange;
+  readonly source: object;
+}
+
 export interface CommGraphComposition {
   readonly window: CommGraphCloudWindow | null;
-  readonly arms: ReadonlyArray<StretchRow>;
+  readonly arms: ReadonlyArray<CommGraphArmWindow>;
+  readonly feedScope: object | null;
+  readonly deletedBelow: number;
+  readonly pendingEdges: PublishedGraph["pendingEdges"];
   readonly onlyArms: boolean;
   readonly isMissingArms: boolean;
   readonly asked: CommGraphTimeCursor | null;
@@ -435,12 +448,21 @@ export function useCommGraphComposition(
   );
   const { snapshot: cloudSnapshot, window } = cloud;
   const arm = useEnvironmentArmGraphEvents(epicId);
-  const arms = useMemo(() => environmentArmGraphRows(arm.events), [arm.events]);
+
   const lastArrival = useNewestArrival([
     cloudSnapshot.lastArrival,
     ...arm.arrivals,
   ]);
   const asked = useCommGraphCursor(epicId);
+  const arms = useMemo(
+    () =>
+      arm.histories.map(({ key, events }) => ({
+        key,
+        source: events,
+        range: heldRangeFromMemory(environmentArmGraphRows(events), asked),
+      })),
+    [arm.histories, asked],
+  );
   const settled = asked === cloud.asked && cloud.settled;
   const pendingSteps = useCommGraphHasPendingSteps(epicId);
   const replayed = cloudAuthorized && cloudSnapshot.initialHistoryCaughtUp;
@@ -463,7 +485,7 @@ export function useCommGraphComposition(
   const { onlyArms, state } = composedHistoryState({
     cloud,
     unavailable,
-    hasArmRows: arms.length > 0,
+    hasArmRows: arms.some(({ range }) => range.rows.length > 0),
     armHistoryRead: arm.historyRead,
     armHistorySettled: armsSettled,
     armListFailed: arm.failed,
@@ -483,6 +505,9 @@ export function useCommGraphComposition(
   return {
     window,
     arms,
+    feedScope: cloud.feedScope,
+    deletedBelow: cloud.deletedBelow,
+    pendingEdges: cloud.pendingEdges,
     onlyArms,
     isMissingArms: arm.failed,
     asked,
@@ -497,7 +522,7 @@ export function useCommGraphComposition(
 function isBeforeFirstGraphRow(
   window: CommGraphCloudWindow | null,
   asked: CommGraphTimeCursor | null,
-  arms: ReadonlyArray<CommGraphEvent>,
+  arms: ReadonlyArray<CommGraphArmWindow>,
 ): boolean {
   return (
     asked !== null &&
@@ -505,12 +530,16 @@ function isBeforeFirstGraphRow(
     window?.asked === asked &&
     window.stretch.older.kind === "end" &&
     commGraphRowsAround(window.stretch.rows, asked).after === 0 &&
-    commGraphRowsAround(arms, asked).after === 0
+    arms.every(
+      ({ range }) =>
+        range.older.kind === "end" &&
+        commGraphRowsAround(range.rows, asked).after === 0,
+    )
   );
 }
 
 function useResolveGraphPlace(input: {
-  readonly arms: ReadonlyArray<CommGraphEvent>;
+  readonly arms: ReadonlyArray<CommGraphArmWindow>;
   readonly armsSettled: boolean;
   readonly asked: CommGraphTimeCursor | null;
   readonly beforeFirst: boolean;
@@ -539,7 +568,7 @@ function useResolveGraphPlace(input: {
       if (readCommGraphTimelineEpicState(epicId).cursor === asked) {
         reconcileCommGraphCloudAuthorityCursor(
           epicId,
-          arms,
+          mergeHeldRanges(arms.map(({ range }) => range)).events,
           armsSettled && !pendingSteps,
         );
       }
@@ -628,8 +657,9 @@ function composedHistoryState(input: {
 }): { onlyArms: boolean; state: CommGraphHeldState } {
   const { cloud, unavailable } = input;
   const onlyArms =
-    cloud.window === null &&
+    !cloud.supplied &&
     input.armHistoryRead &&
+    input.armHistorySettled &&
     input.hasArmRows &&
     (cloud.exhausted || unavailable);
   const armsPermitPlayback =

@@ -99,6 +99,7 @@ export interface PublishedGraph {
   readonly feedScope: object | null;
   readonly readScope: object | null;
   readonly supplied: boolean;
+  readonly pendingEdges: HeldStretchReader["requestedEdges"] | null;
   readonly deletedBelow: number;
   readonly relayHostId: string | null;
   readonly relayStatus: CommGraphHostStatus;
@@ -114,6 +115,7 @@ export const EMPTY_PUBLISHED_CLOUD_GRAPH: PublishedGraph = {
   feedScope: null,
   readScope: null,
   supplied: false,
+  pendingEdges: null,
   deletedBelow: Number.NEGATIVE_INFINITY,
   relayHostId: null,
   relayStatus: "connecting",
@@ -673,6 +675,8 @@ export class CommGraphCloudSubscriptionManager {
       feedScope: this.paging.reader,
       readScope: this.readScope,
       supplied: this.readThrough.size > 0,
+      pendingEdges:
+        this.readThrough.size > 0 ? this.paging.reader.requestedEdges : null,
       deletedBelow: this.deletedBelow,
       relayHostId: this.relay.getRelayHostId(),
       relayStatus: this.publishedRelayStatus,

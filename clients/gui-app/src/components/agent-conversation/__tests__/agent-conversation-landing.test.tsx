@@ -175,6 +175,7 @@ vi.mock("@/hooks/environment/use-environment-arms", () => {
     historyRead: true,
     failed: false,
     arrivals: [],
+    histories: [],
   };
   return {
     useEnvironmentArmGraphEvents: () => arm,

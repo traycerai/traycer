@@ -59,7 +59,8 @@ export function useCommGraphPlayback(
   // position that asks for whichever is first: a late message that sorts before
   // it must not move a person who is standing on it. Not a move of theirs, so
   // not a jump.
-  const place = commGraphKnownPlace(held, cursor);
+  const place =
+    held.state === "ready" ? commGraphKnownPlace(held, cursor) : cursor;
   useEffect(() => {
     if (place === null || place === cursor) return;
     useCommGraphTimelineStore.getState().resolveFirstPosition(epicId, place);
