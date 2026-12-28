@@ -6,8 +6,9 @@ import {
   ARTIFACT_ID,
   queuedWrites,
   expectQueued,
+  expectOneQueuedDelete,
 } from "./whole-list-records-hold-test-support";
-import { fireEvent, screen, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
 function menuEntry(action: "rename" | "delete"): HTMLElement {
@@ -43,7 +44,7 @@ describe.each([
       expect(isDisabled(remove)).toBe(false);
     });
 
-    it("keeps an open Delete dialog and queues the confirmed delete", async () => {
+    it("keeps an open Delete dialog and confirms after membership recovers", async () => {
       const task = await serveWholeListTask();
       openRowMenu();
       fireEvent.click(
@@ -51,18 +52,21 @@ describe.each([
       );
       const dialog = await screen.findByRole("dialog");
 
-      await hold(task);
+      const recover = await hold(task);
 
       expect(screen.getByRole("dialog")).toBe(dialog);
       const confirm = within(dialog).getByRole<HTMLButtonElement>("button", {
         name: "Delete",
       });
-      expect(confirm.disabled).toBe(false);
+      expect(confirm.disabled).toBe(true);
+      fireEvent.click(confirm);
       expect(queuedWrites()).toBe("[]");
 
+      await recover();
+      await waitFor(() => expect(confirm.disabled).toBe(false));
       fireEvent.click(confirm);
 
-      await expectQueued(ARTIFACT_ID);
+      await expectOneQueuedDelete();
     });
 
     it("keeps a Rename draft editable and queues it when committed", async () => {
