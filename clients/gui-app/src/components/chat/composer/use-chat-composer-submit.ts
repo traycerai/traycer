@@ -133,6 +133,16 @@ function defaultSteerOrNextTurn(input: {
     : input.policy;
 }
 
+// The composer stays running across a queue drain even when the stopped
+// turn has ended. Only a known handoff can release the press then.
+function stoppedTurnEnded(
+  status: ChatActiveTurn["status"] | null,
+  stoppedId: string | null,
+  live: ChatActiveTurn | null,
+): boolean {
+  return status === null || (stoppedId !== null && live?.turnId !== stoppedId);
+}
+
 /**
  * Gives the computer that is to run the message its files, or answers `null`
  * while the message would be held for one: it takes that step on delivery. A
@@ -611,6 +621,7 @@ export function useChatComposerSubmit(
    * because clearing state inside an effect body is its own rule.
    */
   type SubmitReentry = {
+    readonly afterStop?: { readonly turnId: string | null };
     readonly automaticAccount: ComposerSubmitAccount | null;
     readonly submittedAt: number;
     readonly source: ChatComposerSubmitSource;
@@ -809,7 +820,6 @@ export function useChatComposerSubmit(
   // This is an intent to send the visible document. It never owns a copy
   // to dispatch later. Readiness must still find the very same box and text.
   const pendingPress = useRef<{
-    readonly afterStop: boolean;
     readonly intent: SubmitReentry;
     readonly current: (
       editor: ComposerPromptEditorHandle,
@@ -860,7 +870,6 @@ export function useChatComposerSubmit(
       const incarnation = editor?.getEditorIncarnation() ?? null;
       const model = toolbarStore.getState().selection.modelSlug;
       pendingPress.current = {
-        afterStop: waitingForStop,
         intent,
         current: (live, stored) =>
           !writePressEnded(intent.press) &&
@@ -903,10 +912,12 @@ export function useChatComposerSubmit(
     [gate, imageJobs, isIngestingImages],
   );
 
-  const shouldWaitForStop = useCallback(
+  const pendingStopAtPress = useCallback(
     (source: ChatComposerSubmitSource, reentry: SubmitReentry | null) =>
-      waitingForStop && source === "enter" && reentry === null,
-    [waitingForStop],
+      waitingForStop && source === "enter" && reentry === null
+        ? { turnId: getActiveTurnForSteer()?.turnId ?? null }
+        : null,
+    [waitingForStop, getActiveTurnForSteer],
   );
 
   const submitDraft = useCallback(
@@ -916,7 +927,7 @@ export function useChatComposerSubmit(
       if (busy) return;
       // Re-enter the same press with its original account and send time.
       const toolbar = toolbarStore.getState();
-      const sendPress = reentry ?? {
+      const sendPress: SubmitReentry = reentry ?? {
         automaticAccount: automaticAccountAtPress(toolbar, targetHostId),
         submittedAt: Date.now(),
         source,
@@ -949,8 +960,9 @@ export function useChatComposerSubmit(
         })
       )
         return;
-      if (shouldWaitForStop(source, reentry)) {
-        waitForReady(sendPress, editor, editorContent);
+      const afterStop = pendingStopAtPress(source, reentry);
+      if (afterStop) {
+        waitForReady({ ...sendPress, afterStop }, editor, editorContent);
         return;
       }
       if (submitBlocked()) {
@@ -1141,7 +1153,11 @@ export function useChatComposerSubmit(
         const deliveryPolicy = defaultSteerOrNextTurn({
           policy: resolveSubmitDeliveryPolicy({
             source,
-            activeTurnStatus: liveSteerInputs.activeTurnStatus,
+            // A returned message may already own the next turn. A press
+            // held through Stop belongs behind it, never inside that turn.
+            activeTurnStatus: sendPress.afterStop
+              ? null
+              : liveSteerInputs.activeTurnStatus,
             steerEnabled: liveSteerInputs.steerEnabled,
             steerProtocolSupported: liveSteerInputs.steerProtocolSupported,
             steerByDefault: liveSteerInputs.steerByDefault,
@@ -1556,7 +1572,7 @@ export function useChatComposerSubmit(
       noteRefusedSubmit,
       waitForReady,
       waitingForPictures,
-      shouldWaitForStop,
+      pendingStopAtPress,
       submitBlocked,
       targetHostId,
       taskId,
@@ -1567,10 +1583,14 @@ export function useChatComposerSubmit(
   // before re-entry so another render cannot send the same press twice.
   useLayoutEffect(() => {
     const pending = pendingPress.current;
-    if (pending?.afterStop) {
+    if (pending?.intent.afterStop) {
       if (waitingForStop) return;
-      // A failed Stop can reveal a running turn again. Never steer into it.
-      if (activeTurnStatus !== null || gate !== null) {
+      const ended = stoppedTurnEnded(
+        activeTurnStatus,
+        pending.intent.afterStop.turnId,
+        getActiveTurnForSteer(),
+      );
+      if (!ended || gate !== null) {
         pendingPress.current = null;
         return;
       }
@@ -1589,6 +1609,7 @@ export function useChatComposerSubmit(
     startingReentry.current = pending.intent;
     submitDraft(pending.intent.source);
   }, [
+    getActiveTurnForSteer,
     activeTurnStatus,
     waitingForStop,
     gate,

@@ -21794,9 +21794,15 @@ describe("<ChatTile />", () => {
       expect(screen.queryAllByText("Queued prompt").length).toBeGreaterThan(0);
     });
 
-    it.each(["Enter", "Send"])(
-      "waits for Stop before sending behind the returned queue via %s",
-      async (source) => {
+    it.each([
+      ["Enter", "paused"],
+      ["Send", "paused"],
+      ["Enter", "running"],
+      ["Send", "running"],
+      ["Enter", "successor"],
+    ] as const)(
+      "waits for Stop before sending behind the returned queue via %s (%s)",
+      async (source, queueStatus) => {
         await openWith([]);
         const status = (
           runStatus: "running" | "stopping" | "idle",
@@ -21857,14 +21863,26 @@ describe("<ChatTile />", () => {
             token: null,
           }),
         );
-        emitQueue({
-          status: "paused",
-          pausedReason: "stopped",
-          items: [waitingPrompt("first", { status: "paused" })],
-        });
+        if (queueStatus !== "paused")
+          emitQueue({
+            status: "running",
+            items: [waitingPrompt("first", { status: "pending" })],
+          });
+        else
+          emitQueue({
+            status: "paused",
+            pausedReason: "stopped",
+            items: [waitingPrompt("first", { status: "paused" })],
+          });
         await settleLegendList();
         expect(chatHarness.sent.map((row) => row.kind)).toEqual(["stop"]);
-        status("idle", null);
+        if (queueStatus === "successor")
+          status("running", {
+            ...runningActiveTurn(),
+            turnId: "next-turn",
+            userMessageId: "first",
+          });
+        else status("idle", null);
         await waitFor(() => expect(chatHarness.sent).toHaveLength(2));
         const next = chatHarness.sent[1];
         if (next.kind !== "send") throw new Error("expected send");
