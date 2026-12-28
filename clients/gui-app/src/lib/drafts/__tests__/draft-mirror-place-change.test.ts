@@ -138,11 +138,13 @@ class FakeComputer {
   readonly checkedDeletes: CheckedDraftCommand[] = [];
   refusesUpserts = false;
   loseNextUpsertReply = false;
+  beforeSave: (() => void) | null = null;
   /** What an upsert waits for before it is answered. */
   answersAfter: Promise<void> = Promise.resolve();
   private save(params: unknown, options: unknown) {
     if (!isDraftWriteParam(params))
       return Promise.reject(new Error("invalid upsert params"));
+    this.beforeSave?.();
     this.upsertAttempts.push(params.draft);
     this.upsertRequests.push(params);
     this.saveOptions.push(options);
@@ -847,6 +849,56 @@ describe("an open composer while its draft is being listed", () => {
       }
     },
   );
+
+  it("keeps both texts if a listed blank is filled before the old draft saves", async () => {
+    negotiateComputerDraftMethods(1);
+    const id = "blank-on-upgrade";
+    const blank = startDraft(id, 4, "", 10);
+    const remote = startDraft(id, 5, "tablet", 30);
+    computer.rows = [blank];
+    computer.beforeSave = () => {
+      computer.beforeSave = null;
+      computer.rows = [remote];
+    };
+    applyLandingDraftDesktopProjection({
+      epicTabs: [],
+      activeTabId: null,
+      canvasByTabId: {},
+      landingDrafts: [
+        {
+          id,
+          content: {
+            type: "doc",
+            content: [
+              {
+                type: "paragraph",
+                content: [{ type: "text", text: "laptop" }],
+              },
+            ],
+          },
+          selection: null,
+          settings: null,
+          workspace: null,
+          closed: false,
+          lastTouchedAt: 20,
+          localContentEdit: true,
+          mirrorHostId: COMPUTER,
+        },
+      ],
+      activeLandingDraftId: id,
+    });
+    bindLandingAdoptionHost(COMPUTER);
+    const session = await openOnComputer();
+    await session.flush(null);
+    expect(computer.upsertRequests[0]).toMatchObject({
+      expectedRevision: 4,
+      storeId: computer.storeId,
+    });
+    expect(computer.rows).toMatchObject([
+      remote,
+      { supersedes: null, portable: { content: typed("laptop") } },
+    ]);
+  });
 
   it("captures exactly the submitted landing save, before and after its acknowledgement", async () => {
     negotiateComputerDraftMethods(1);
