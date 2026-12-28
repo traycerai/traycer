@@ -246,18 +246,18 @@ function useTelegramClaimMutation(
 }
 
 /**
- * A cancelled link still ends its setup, which one started meanwhile could
+ * A cancelled claim still ends its setup, which one started meanwhile could
  * join, so every view of the bot knows of it until that is over.
  */
-function useEndingTelegramLink(bot: ConnectorBotKey): {
+function useEndingTelegramClaim(bot: ConnectorBotKey): {
   readonly ending: boolean;
-  readonly end: (link: Promise<string>) => void;
+  readonly end: (made: Promise<unknown>) => void;
 } {
   const viewer = useBotConnectorViewer();
-  const mutationKey = botConnectorMutationKeys.endTelegramLink(viewer, bot);
+  const mutationKey = botConnectorMutationKeys.endTelegramClaim(viewer, bot);
   const { mutate } = useMutation({
     mutationKey,
-    mutationFn: (link: Promise<string>) => link.catch(() => null),
+    mutationFn: (made: Promise<unknown>) => made.catch(() => null),
     networkMode: "always",
   });
   return { ending: useIsMutatingOf({ mutationKey }) > 0, end: mutate };
@@ -640,7 +640,7 @@ export function useBotTelegram(args: {
     read,
   });
   const claims = useTelegramClaimMutation(bot);
-  const { ending, end } = useEndingTelegramLink(bot);
+  const { ending, end } = useEndingTelegramClaim(bot);
   const writes = useTelegramWriteMutation(bot);
   const [held, setHeld] = useState<{
     readonly stamp: string;
@@ -927,7 +927,11 @@ export function useBotTelegram(args: {
     },
     needApp: () => hold({ kind: "no_app" }),
     cancel: () => {
-      if (claiming.current?.stamp === stamp) claiming.current.cancelled = true;
+      const press = claiming.current;
+      if (press?.stamp === stamp && !press.cancelled) {
+        press.cancelled = true;
+        if (press.code !== null) end(press.code);
+      }
       const copy = copying.current;
       if (copy?.stamp === stamp && !copy.cancelled) {
         copy.cancelled = true;
