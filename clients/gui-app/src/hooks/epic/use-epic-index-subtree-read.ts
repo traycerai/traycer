@@ -15,7 +15,7 @@ import {
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
 import type { EpicIndexSummaryAuthority } from "./use-epic-index-selection-summary";
 
-export interface UseEpicIndexSubtreeDescendantsArgs {
+interface UseEpicIndexSubtreeReadArgs {
   /** The task's index session; `null` asks nothing. */
   readonly session: ArtifactIndexSession | null;
   /** The task session's own host client: the computer that serves its index lane. */
@@ -55,24 +55,6 @@ export interface EpicIndexSubtreeAnswer {
   readonly authority: EpicIndexSummaryAuthority;
 }
 
-/**
- * `epic.index.summarizeSubtrees` for one artifact: what deleting it also
- * deletes, by kind, counted by the serving computer from its whole index.
- *
- * Asked while `artifactId` is set, and answered only through that live
- * question: `null` until an answer about exactly that artifact arrives under
- * the lane's current confirmation, and `null` for `unavailable`, a failed ask
- * (a failed refetch included) or a question no longer asked, and while a
- * read asks again over a stale cached answer. A not-live artifact is
- * answered with no descendants.
- */
-export function useEpicIndexSubtreeDescendants(
-  args: UseEpicIndexSubtreeDescendantsArgs,
-): ArtifactDescendantCounts | null {
-  const { answer } = useEpicIndexSubtreeRead(args, undefined);
-  return answer?.descendantsByKind ?? null;
-}
-
 export interface EpicIndexSubtreeRead {
   readonly answer: EpicIndexSubtreeAnswer | null;
   /** Whether the read ended without an answer about exactly that artifact. */
@@ -80,7 +62,7 @@ export interface EpicIndexSubtreeRead {
 }
 
 export function useEpicIndexSubtreeRead(
-  args: UseEpicIndexSubtreeDescendantsArgs,
+  args: UseEpicIndexSubtreeReadArgs,
   passId: string | undefined,
 ): EpicIndexSubtreeRead {
   const { epicId, artifactId } = args;

@@ -14,11 +14,19 @@ import {
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, vi } from "vitest";
-import * as Y from "yjs";
 import {
   poolHostDirectoryEntry,
   POOL_HOST_ID,
 } from "@traycer-clients/shared/host-client/host-directory";
+import { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import type { IFileSaveHost } from "@traycer-clients/shared/platform/runner-host";
+import { createHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
+import { AUTHENTICATED_USER_FIXTURE_ID } from "@traycer-clients/shared/test-fixtures/authenticated-user";
+import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import { hostRpcRegistry, type HostRpcRegistry } from "@traycer/protocol/host";
+import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
+import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
+import { bodySeed } from "@/lib/host/test-support/fake-index-export-stream-client";
 import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { epicStateSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/state-subscribe";
 import { EPIC_ID, TAB_ID, Sidebar } from "./whole-list-records-hold-sidebar";
@@ -52,7 +60,7 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 
-export const USER_ID = "user-whole-list-hold";
+const USER_ID = AUTHENTICATED_USER_FIXTURE_ID;
 const AUTHORITY_EPOCH = "whole-list-authority";
 export const ARTIFACT_ID = "held-spec";
 
@@ -64,7 +72,7 @@ const exporting = vi.hoisted(() => ({
 
 const pool = vi.hoisted(() => ({
   opener: null as ((hostId: string) => unknown) | null,
-  client: null as object | null,
+  client: null as HostClient<HostRpcRegistry> | null,
 }));
 
 vi.mock("@tanstack/react-virtual", async (importOriginal) =>
@@ -110,32 +118,32 @@ vi.mock("@/lib/host/use-durable-stream-transport", async (importOriginal) => {
     useDurableStreamTransportFactory: () => opener,
   };
 });
-vi.mock("@/hooks/host/use-effective-host-id", () => ({
-  useEffectiveHostId: () => "traycer-cloud-pool",
-  useDerivedEffectiveHostId: () => "traycer-cloud-pool",
-}));
+vi.mock("@/hooks/host/use-effective-host-id", async () => {
+  const { POOL_HOST_ID } =
+    await import("@traycer-clients/shared/host-client/host-directory");
+  return {
+    useEffectiveHostId: () => POOL_HOST_ID,
+    useDerivedEffectiveHostId: () => POOL_HOST_ID,
+  };
+});
 vi.mock("@/hooks/host/use-selection-authority-attached", () => ({
   useSelectionAuthorityAttached: () => true,
 }));
 
-// This pool serves no artifact body lane, so the export is handed its body.
-vi.mock("@/lib/epic-replica-reads", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/epic-replica-reads")>()),
-  holdArtifactBody: () =>
-    Promise.resolve({
-      fragment: new Y.Doc().getXmlFragment("body"),
-      release: () => undefined,
-    }),
-}));
 vi.mock("@/lib/artifacts/artifact-export", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/artifacts/artifact-export")>()),
   createArtifactExport: exporting.create,
-  serializeArtifactMarkdown: () => "# Held spec",
 }));
-vi.mock("@/lib/files/save-blob-to-disk", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/files/save-blob-to-disk")>()),
-  saveBlobToDisk: exporting.save,
-}));
+vi.mock("@/hooks/files/use-file-save-host", () => {
+  const fileSave: IFileSaveHost = {
+    saveFile: exporting.save,
+    openSavedFile: null,
+    downloadFile: null,
+    saveRoute: "download",
+    downloadUrl: null,
+  };
+  return { useFileSaveHost: () => fileSave };
+});
 
 let previousWorkerFactory: (() => RuntimeWorkerLike) | null = null;
 
@@ -172,7 +180,15 @@ function watchSubscribes(endpoint: FakePoolEndpoint): SubscribeWatch {
       waiting.delete(method);
       answer?.({ socket, streamId, method });
     },
-    onClientStreamFrame: () => undefined,
+    onClientStreamFrame: (socket, streamId, frame) => {
+      if (frame.kind === "ping") {
+        socket.sendStreamFrame(
+          streamId,
+          { kind: "pong", hasBinaryPayload: false },
+          null,
+        );
+      }
+    },
   };
   endpoint.observer = observer;
   return {
@@ -233,7 +249,7 @@ function wholeList() {
 export interface ServedTask {
   readonly wire: SubscribeWatch;
   readonly status: ServedSubscription;
-  readonly records: ServedSubscription;
+  records: ServedSubscription;
   readonly queries: QueryClient;
 }
 
@@ -248,24 +264,41 @@ async function serveWholeListTask(): Promise<ServedTask> {
   const recordsOpened = wire.next("epic.state.subscribe");
   const entry = poolHostDirectoryEntry(endpoint.url);
   assertTestFixture(entry, "expected a pool directory row");
-  pool.client = {
-    request: vi.fn(() => new Promise(() => undefined)),
-    getActiveHost: () => entry,
-    getActiveHostId: () => POOL_HOST_ID,
-    getRequestContextUserId: () => USER_ID,
-    getRequestContext: () => null,
-    onChange: () => () => undefined,
-  };
+  const bearerToken = "whole-list-bearer";
   const bearerSource = {
     identity: { userId: USER_ID },
-    getBearerToken: () => "whole-list-bearer",
+    getBearerToken: () => bearerToken,
   };
-  pool.opener = () =>
-    endpoint.openTransport(USER_ID, () => bearerSource).durableTransport;
+  const openTransport = () =>
+    endpoint.openTransport(USER_ID, () => bearerSource);
+  pool.opener = () => openTransport().durableTransport;
 
   const queries = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
   });
+  const requester = new HostClient<HostRpcRegistry>({
+    registry: hostRpcRegistry,
+    schedulingPolicy: hostRpcSchedulingPolicy,
+    invalidator: createHostQueryInvalidator(queries),
+    findHostById: (hostId) => (hostId === POOL_HOST_ID ? entry : null),
+    messenger: openTransport().remoteTransport.messenger,
+    routing: {
+      plan: createHostRpcTierPlan(entry),
+      selectedHostId: () => null,
+      serving: () => ({
+        servingPeer: entry,
+        servingPeerMethods: null,
+        servingPeerEnvironmentId: null,
+      }),
+    },
+  });
+  requester.setRequestContext(
+    createRequestContextFixture({
+      origin: "renderer",
+      bearerToken,
+    }),
+  );
+  pool.client = requester.createRequesterForHostId(POOL_HOST_ID);
   render(
     <QueryClientProvider client={queries}>
       <TooltipProvider>
@@ -292,6 +325,37 @@ async function serveWholeListTask(): Promise<ServedTask> {
   );
   await screen.findByTestId(`epic-sidebar-item-${ARTIFACT_ID}`);
   return { wire, status, records, queries };
+}
+
+/** Serves the newly opened records subscription and then the export's body. */
+export async function serveFreshExport(
+  task: ServedTask,
+  press: () => void,
+): Promise<void> {
+  const freshRecords = task.wire.next("epic.state.subscribe");
+  const exportBody = task.wire.next("artifact.subscribe");
+  press();
+  const records = await act(() => freshRecords);
+  task.records = records;
+  act(() =>
+    records.socket.sendStreamFrame(records.streamId, wholeList(), null),
+  );
+
+  const body = await act(() => exportBody);
+  act(() =>
+    body.socket.sendStreamFrame(
+      body.streamId,
+      {
+        kind: "doc",
+        authorityEpoch: AUTHORITY_EPOCH,
+        artifactId: ARTIFACT_ID,
+        docGuid: "document-from-pool",
+        stateVectorBase64: "AA==",
+        hasBinaryPayload: true,
+      },
+      bodySeed(ARTIFACT_ID, "# Held spec"),
+    ),
+  );
 }
 
 function retryableRefusal(socket: PoolEndpointSocket, streamId: number): void {
@@ -327,6 +391,7 @@ async function holdRecords(task: ServedTask): Promise<() => Promise<void>> {
 
 /** Ends the status stream alone and leaves its replacement unanswered. */
 async function holdStatus(task: ServedTask): Promise<() => Promise<void>> {
+  const recordsBeforeHold = task.wire.count("epic.state.subscribe");
   const reopened = task.wire.next("epic.status.subscribe");
   act(() => retryableRefusal(task.status.socket, task.status.streamId));
   const replacement = await act(() => reopened);
@@ -335,7 +400,7 @@ async function holdStatus(task: ServedTask): Promise<() => Promise<void>> {
     storeReaches((state) => state.hostTransportStatus === "reconnecting"),
   );
   await act(() => storeReaches((state) => state.artifactRecordMode === null));
-  expect(task.wire.count("epic.state.subscribe")).toBe(1);
+  expect(task.wire.count("epic.state.subscribe")).toBe(recordsBeforeHold);
   return async () => {
     task.wire.onNext("epic.state.subscribe", ({ socket, streamId }) =>
       socket.sendStreamFrame(streamId, wholeList(), null),
