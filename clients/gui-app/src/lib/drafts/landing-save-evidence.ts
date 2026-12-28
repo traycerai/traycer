@@ -155,6 +155,15 @@ function scoped(
     : undefined;
 }
 
+// Closing a cleared editor can discard only what that editor installed.
+// An outstanding write has no acknowledgement and cannot extend this base.
+export function installedLandingBase(row: LandingDraftTab, hostId: string) {
+  const lifetime = readDraftOwnerLifetimeSnapshot();
+  if (!lifetime) return;
+  const base = scoped(row, row.mirrorBase, hostId, lifetime.owner);
+  return base?.storeId && !base.outstandingDigest ? base : undefined;
+}
+
 export function restoredLandingSave(
   row: LandingDraftTab,
   hostId: string,

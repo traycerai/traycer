@@ -2106,7 +2106,7 @@ function isSubmittedLanding(
     proof.outstandingDigest
   )
     return landingSaveDigest(document) === proof.outstandingDigest;
-  if (proof.contentDigest) return false;
+  if (proof.contentDigest || proof.baseDigest) return false;
 
   return matchesOlderReceipt(document, proof, sameStore);
 }

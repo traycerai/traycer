@@ -1741,3 +1741,108 @@ it.each(["during", "after"])(
     expect(selectedRefKey()).toBe("draft:" + copy.id);
   },
 );
+
+it.each(["peer-first", "clear-first"])(
+  "preserves an unseen save on empty close (%s)",
+  async (order) => {
+    registerPersonalDraftComputers(ACCOUNT_A, [HOST]);
+    recordNegotiatedHostManifest(HOST, CHECKED_DRAFT_MANIFEST);
+    onTestFinished(() => {
+      resetNegotiatedManifests();
+      forgetDraftComputers();
+    });
+    const computer = checkedComputerDrafts(HOST, ACCOUNT_A);
+    computer.rows.set(OLD_ID, landingDocument(OLD_ID, 1, "base"));
+    mirror.bindLandingAdoptionHost(HOST);
+    const live = mirrorComputer(mirror, computer);
+    await live.listed;
+    await settleLandingAppliesForTests();
+    expect(
+      useLandingDraftStore.getState().drafts.find((d) => d.id === OLD_ID)
+        ?.hostRevision,
+    ).toBe(1);
+    openTab(OLD_ID, "base");
+    const newer = landingDocument(OLD_ID, 2, "other");
+    if (order === "peer-first") computer.rows.set(OLD_ID, newer);
+    useLandingDraftStore
+      .getState()
+      .setDraftContent(
+        OLD_ID,
+        { type: "doc", content: [{ type: "paragraph" }] },
+        null,
+      );
+    if (order === "clear-first") computer.rows.set(OLD_ID, newer);
+    selectRef(addTaskTab("task"));
+    tabCommandCoordinator.closeRef({ kind: "draft", id: OLD_ID });
+    await live.session.flush(null);
+    await live.session.drainWrites([OLD_ID]);
+    await live.session.refresh();
+    await settleLandingAppliesForTests();
+    await live.session.flush(null);
+    await live.session.drainWrites([OLD_ID]);
+    expect(stripIds()).toEqual([]);
+    expect(computer.rows.get(OLD_ID)).toEqual(newer);
+    expect(useLandingDraftStore.getState().drafts).toMatchObject([
+      { closedOnThisDevice: true, content: typed("other") },
+    ]);
+  },
+);
+
+it.each(["reconnect and restart", "close and reopen"])(
+  "keeps a refused Send in its own tab through %s",
+  async (order) => {
+    const computer = bindCheckedComputer();
+    computer.rows.set(OLD_ID, landingDocument(OLD_ID, 1, "base"));
+    mirror.bindLandingAdoptionHost(HOST);
+    let live = mirrorComputer(mirror, computer);
+    await live.listed;
+    await settleLandingAppliesForTests();
+    openTab(OLD_ID, "base");
+    const runtime = draftRuntimeRegistry.getOrHydrate(OLD_ID);
+    const attempt = runtime?.startSubmission(
+      {
+        refKey: "draft:" + OLD_ID,
+        activeItemId: useTabsStore.getState().activeItemId,
+        focusedRefKey: "draft:" + OLD_ID,
+        layoutRevision: "test-layout",
+      },
+      null,
+    );
+    if (!attempt || !runtime?.markCreateStarted(attempt))
+      throw new Error("expected a started create");
+    if (order === "close and reopen") {
+      selectRef(addTaskTab("task"));
+      tabCommandCoordinator.closeRef({ kind: "draft", id: OLD_ID });
+    }
+    keepUnsentLandingContent(attempt);
+    draftRuntimeRegistry.complete(attempt);
+    const peer = landingDocument(OLD_ID, 2, "other");
+    computer.rows.set(OLD_ID, peer);
+    if (order === "close and reopen") openTab(OLD_ID, "base");
+    else {
+      live.release();
+      live = mirrorComputer(mirror, computer);
+      await live.listed;
+      await settleLandingAppliesForTests();
+      live.release();
+      draftRuntimeRegistry.resetForTesting();
+      await reloadLandingAndTabs();
+      mirror.bindLandingAdoptionHost(HOST);
+      live = mirrorComputer(mirror, computer);
+      await live.listed;
+      await settleLandingAppliesForTests();
+    }
+    await live.session.flush(null);
+    await live.session.drainWrites([OLD_ID]);
+    await live.session.refresh();
+    await settleLandingAppliesForTests();
+    await live.session.flush(null);
+    await live.session.drainWrites([...computer.rows.keys()]);
+    const { drafts, activeDraftId } = useLandingDraftStore.getState();
+    expect(drafts.find((row) => row.id === activeDraftId)?.content).toEqual(
+      typed("base"),
+    );
+    expect(activeDraftId).not.toBe(OLD_ID);
+    expect(computer.rows.get(OLD_ID)).toEqual(peer);
+  },
+);

@@ -93,6 +93,7 @@ import {
 } from "@/stores/composer/interview-draft-store";
 import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
 import {
+  EMPTY_LANDING_DRAFT_CONTENT,
   adoptLandingDraft,
   applyLandingHostDocument,
   applyLandingDraftDesktopProjection,
@@ -430,6 +431,110 @@ describe("two devices editing one Start draft", () => {
       "drafts.deleteChecked": { major: 1, minor },
     });
   }
+
+  it.each(
+    ["checked", "rc1", "cloud"].flatMap((route) =>
+      ["installed", "newer", "same words"].map((change) => ({ route, change })),
+    ),
+  )(
+    "discards only the installed $route version on empty close ($change)",
+    async ({ route, change }) => {
+      negotiate(route === "rc1" ? 0 : 1);
+      const initial = startDraft(id, 4, "before", 1);
+      const put = (document: DraftDocument) => {
+        if (route === "cloud") cloud.put(document);
+        else computer.rows = [document];
+      };
+      put(initial);
+      const session =
+        route === "cloud" ? await openInCloud() : await openOnComputer();
+      expect(row(id)?.hostRevision).toBe(4);
+      const newer = startDraft(
+        id,
+        5,
+        change === "newer" ? "other" : "before",
+        2,
+      );
+      if (change !== "installed") put(newer);
+      useLandingDraftStore
+        .getState()
+        .setDraftContent(id, EMPTY_LANDING_DRAFT_CONTENT, null);
+      useLandingDraftStore.getState().closeDraft(id);
+      await settle();
+      await session.refresh();
+      await settle();
+      expect(row(id)).toBeUndefined();
+      expect(computer.deletes).toEqual(
+        route === "rc1" && change === "installed" ? [id] : [],
+      );
+      expect(computer.checkedDeletes).toMatchObject(
+        route === "checked"
+          ? [{ draftId: id, expectedRevision: 4, storeId: computer.storeId }]
+          : [],
+      );
+      expect(cloud.deletes).toEqual(
+        route === "cloud" ? [{ draftId: id, expectedRevision: 4 }] : [],
+      );
+      const remote = route === "cloud" ? cloud.document(id) : computer.rows[0];
+      if (change === "installed") expect(remote ?? null).toBeNull();
+      else {
+        expect(remote).toMatchObject({ revision: 5 });
+        expect(useLandingDraftStore.getState().drafts).toMatchObject([
+          {
+            closedOnThisDevice: true,
+            content: typed(change === "newer" ? "other" : "before"),
+          },
+        ]);
+      }
+    },
+  );
+
+  it("replays the installed version on empty close after a disconnected session", async () => {
+    negotiate(1);
+    computer.rows = [startDraft(id, 4, "before", 1)];
+    await openOnComputer();
+    computer.unavailable = true;
+    useLandingDraftStore
+      .getState()
+      .setDraftContent(id, EMPTY_LANDING_DRAFT_CONTENT, null);
+    useLandingDraftStore.getState().closeDraft(id);
+    await settle();
+    const [first] = computer.checkedDeletes;
+    expect(first).toMatchObject({ draftId: id, expectedRevision: 4 });
+    releaseDraftMirrorSession(COMPUTER);
+    computer.unavailable = false;
+    computer.rows = [startDraft(id, 5, "other", 2)];
+    await openOnComputer();
+    expect(computer.checkedDeletes).toEqual([first, first]);
+    expect(computer.deletes).toEqual([]);
+    expect(computer.rows[0]).toMatchObject({ revision: 5 });
+    expect(useLandingDraftStore.getState().drafts).toMatchObject([
+      { closedOnThisDevice: true, content: typed("other") },
+    ]);
+  });
+
+  it("still discards a folder-only draft when the legacy computer has the installed version", async () => {
+    negotiate(0);
+    const original = startDraft(id, 4, "before", 1);
+    if (original.kind !== "landing") throw new Error("expected landing");
+    computer.rows = [
+      {
+        ...original,
+        workspace: { folders: ["/a"], primaryPath: "/a", folderInfoByPath: {} },
+        portable: {
+          ...original.portable,
+          content: EMPTY_LANDING_DRAFT_CONTENT,
+        },
+      },
+    ];
+    await openOnComputer();
+    expect(row(id)?.workspace.folders).toEqual(["/a"]);
+    useLandingDraftStore.getState().closeDraft(id);
+    await settle();
+    expect(row(id)).toBeUndefined();
+    expect(computer.deletes).toEqual([id]);
+    expect(computer.rows).toEqual([]);
+  });
 
   function captured() {
     const tab = row(id);
