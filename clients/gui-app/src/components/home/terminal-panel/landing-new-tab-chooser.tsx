@@ -189,7 +189,7 @@ export function LandingNewTabChooser(
           cardRef={browserRef}
           kind="browser"
           title="Browser"
-          description="Signed-in browser on this device"
+          description="Open a browser tab"
           icon={<Globe className="size-5" aria-hidden="true" />}
           disabledReason={props.browser.disabledReason}
           pending={props.browser.pending}
