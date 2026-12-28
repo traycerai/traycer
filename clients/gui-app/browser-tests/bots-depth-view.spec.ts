@@ -211,6 +211,53 @@ test("a closed lane opens on a press, and a worker's block in an open lane opens
   await expect.poll(() => openedChatIds(page)).toContain(workerId);
 });
 
+for (const from of ["the drawing", "the list"] as const) {
+  test(`a worker dragged from ${from} opens beside the pane it is dropped on`, async ({
+    page,
+  }, testInfo) => {
+    await open(page);
+    await row(page, RELEASE_BOT).click();
+    const worker =
+      from === "the drawing"
+        ? lane(page, RELEASE_BOT).getByTestId("bots-depth-lane-worker").first()
+        : page.getByTestId("bots-depth-worker").first();
+    await worker.evaluate((element) =>
+      Promise.all(
+        element.getAnimations().map((animation) => animation.finished),
+      ),
+    );
+    await worker.scrollIntoViewIfNeeded();
+    const name = (await worker.locator("span").first().textContent()) ?? "";
+    expect(name).not.toBe("");
+    expect(await openedChatIds(page)).toHaveLength(1);
+
+    const start = await centreOf(worker);
+    await page.mouse.move(start.x, start.y);
+    await page.mouse.down();
+    await page.mouse.move(start.x + 16, start.y + 6, { steps: 4 });
+    await expect(page.getByTestId("drag-overlay-marker")).toContainText(name);
+    const pane = await boxOf(page.getByTestId("bots-panel-main"));
+    await page.mouse.move(pane.x + pane.width - 20, pane.y + pane.height / 2, {
+      steps: 8,
+    });
+    await expect(page.getByTestId("tile-drop-overlay")).toHaveAttribute(
+      "data-position",
+      "right",
+    );
+    await page.screenshot({ path: testInfo.outputPath("dragging.png") });
+    // Nothing opens until the release: the press that began the drag is no click.
+    expect(await openedChatIds(page)).toHaveLength(1);
+    await page.mouse.up();
+
+    await expect.poll(() => openedNames(page)).toContain(name);
+    expect(await openedChatIds(page)).toHaveLength(2);
+  });
+}
+
+function openedNames(page: Page): Promise<ReadonlyArray<string>> {
+  return page.evaluate(() => window.__botsPanelProbe?.openedNames() ?? []);
+}
+
 function openedChatIds(page: Page): Promise<ReadonlyArray<string>> {
   return page.evaluate(() => window.__botsPanelProbe?.openedChatIds() ?? []);
 }

@@ -28,6 +28,7 @@ import {
   BrowserSessionsContext,
   type BrowserSessionsState,
 } from "@/components/epic-canvas/renderers/browser-sessions-context";
+import { PaneDropZone } from "@/components/epic-canvas/dnd/pane-drop-zone";
 import { RootDndProvider } from "@/components/epic-canvas/dnd/root-dnd-provider";
 import { EpicSidebarColumn } from "@/components/epic-canvas/sidebar/epic-sidebar-column";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
@@ -42,6 +43,8 @@ import {
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { makeBotsDepthTileRef } from "@/stores/epics/canvas/tile-schema/bots-depth-tile";
+import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import { registerInitialChatHandoff } from "@/stores/epics/initial-chat-handoff-store";
 import {
   chatRecordsSlice,
@@ -84,7 +87,8 @@ import { createPageQueryClient } from "./page-query-client";
  * draws.
  *
  * `?depth=1` draws the task's bots in 3D (`BotsDepthView`) beside the column,
- * over the same task. `?inventory=loading` holds the bot list after the
+ * over the same task, as the body of the view's one pane, which takes a
+ * dropped tile. `?inventory=loading` holds the bot list after the
  * task snapshot. `empty` and `failed` give it an empty answer or a failure.
  * Add `handoff=1` for a first Send whose bot has no chat record yet.
  */
@@ -97,6 +101,8 @@ interface BotsPanelProbe {
   readonly reveal: (chatId: string) => void;
   /** The chats open as tiles on the task's canvas. */
   readonly openedChatIds: () => ReadonlyArray<string>;
+  /** The names of every tile open there. */
+  readonly openedNames: () => ReadonlyArray<string>;
 }
 
 declare global {
@@ -714,6 +720,10 @@ useTabsStore.getState().ensurePresent({ kind: "epic", id: VIEW_TAB_ID });
 const DRAWER =
   new URLSearchParams(window.location.search).get("drawer") === "1";
 const DEPTH = new URLSearchParams(window.location.search).get("depth") === "1";
+if (DEPTH)
+  useEpicCanvasStore
+    .getState()
+    .openTileInTab(VIEW_TAB_ID, makeBotsDepthTileRef(EPIC_ID));
 useLeftPanelStore.getState().setActivePanelIdAndExpand(VIEW_TAB_ID, "bots");
 if (!DRAWER)
   useLeftPanelStore.getState().togglePanelSectionCollapsed("artifacts");
@@ -727,6 +737,10 @@ const ARCHIVE_VIEWS: Readonly<
 };
 
 export function Column(): ReactNode {
+  const pane = useEpicCanvasStore((state) => {
+    const canvas = state.canvasByTabId[VIEW_TAB_ID];
+    return canvas === undefined ? null : (collectPanes(canvas.root)[0] ?? null);
+  });
   useEffect(() => {
     window.__botsPanelProbe = {
       ready: true,
@@ -754,6 +768,11 @@ export function Column(): ReactNode {
           useEpicCanvasStore.getState().canvasByTabId[VIEW_TAB_ID]
             ?.tilesByInstanceId ?? {},
         ).flatMap((tile) => (tile === undefined ? [] : [tile.id])),
+      openedNames: () =>
+        Object.values(
+          useEpicCanvasStore.getState().canvasByTabId[VIEW_TAB_ID]
+            ?.tilesByInstanceId ?? {},
+        ).flatMap((tile) => (tile === undefined ? [] : [tile.name])),
     };
     return () => {
       window.__botsPanelProbe = undefined;
@@ -791,9 +810,18 @@ export function Column(): ReactNode {
     <div className="flex h-safe-dvh w-full bg-canvas text-canvas-foreground">
       <RootDndProvider>
         <EpicSidebarColumn epicId={EPIC_ID} tabId={VIEW_TAB_ID} side="left" />
-        <main data-testid="bots-panel-main" className="min-w-0 flex-1">
+        <main data-testid="bots-panel-main" className="relative min-w-0 flex-1">
           {DEPTH ? (
-            <BotsDepthView epicId={EPIC_ID} viewTabId={VIEW_TAB_ID} />
+            <>
+              <BotsDepthView epicId={EPIC_ID} viewTabId={VIEW_TAB_ID} />
+              {pane === null ? null : (
+                <PaneDropZone
+                  paneId={pane.id}
+                  viewTabId={VIEW_TAB_ID}
+                  tabCount={pane.tabInstanceIds.length}
+                />
+              )}
+            </>
           ) : null}
         </main>
       </RootDndProvider>
