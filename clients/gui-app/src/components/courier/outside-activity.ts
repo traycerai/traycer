@@ -181,7 +181,7 @@ function replyPosition(
 ) {
   if (part.stampedAnswer) {
     const question = index.arrivals.get(part.stampedAnswer)?.arrival;
-    if (question) return questions.get(question);
+    return question ? questions.get(question) : undefined;
   }
   const post = part.post ?? part.placementPost;
   if (post?.status !== "posted" || post.answers === undefined) return;
@@ -229,12 +229,10 @@ export function groupPostedAnswers(
 }
 
 function conversationSource(part: OutsidePart, index: Delivery) {
-  const own = part.stampedAnswer
-    ? index.arrivals.get(part.stampedAnswer)?.arrival
-    : undefined;
-  return (
-    own ?? partSource(part, index, part.post ?? part.placementPost ?? null)
-  );
+  // A missing question still rules out the first post's conversation.
+  if (part.stampedAnswer)
+    return index.arrivals.get(part.stampedAnswer)?.arrival;
+  return partSource(part, index, part.post ?? part.placementPost ?? null);
 }
 
 function conversationFor(
