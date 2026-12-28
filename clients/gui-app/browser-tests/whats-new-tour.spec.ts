@@ -385,6 +385,27 @@ test("the message on the Sandboxes floor sends the work", async ({
   await picture(page, info, "sent");
 });
 
+test("the answer in Slack comes after the work in Traycer", async ({
+  page,
+}) => {
+  await open(page, "desktop", "?opening=new");
+  await page.getByRole("button", { name: "Show me around" }).click();
+  await page.getByRole("button", { name: "Floor 3, Connectors" }).click();
+  await expect(page.locator(".whats-new-window")).toHaveAttribute(
+    "data-lamp",
+    "on",
+  );
+  const startOf = (selector: string): Promise<number> =>
+    page
+      .locator(selector)
+      .evaluate((node) => parseFloat(getComputedStyle(node).animationDelay));
+  const asked = await startOf(".whats-new-asks-there");
+  const opened = await startOf(".whats-new-same li:nth-child(4)");
+  const answered = await startOf(".whats-new-answer");
+  expect(asked).toBeLessThan(opened);
+  expect(opened).toBeLessThan(answered);
+});
+
 test("the telephones on the Calls floor play the call again", async ({
   page,
 }) => {

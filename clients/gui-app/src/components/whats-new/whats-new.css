@@ -1955,7 +1955,7 @@
 
 /* Asked in Slack, done in Traycer step by step, answered in Slack. */
 .whats-new-window[data-lamp="on"] {
-  :is(.whats-new-post, .whats-new-asks-there, .whats-new-same li) {
+  :where(.whats-new-post, .whats-new-asks-there, .whats-new-same li) {
     animation: whats-new-come 0.5s 0.6s backwards;
   }
 
