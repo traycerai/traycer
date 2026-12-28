@@ -1,3 +1,5 @@
+import { anchorErrorCopy } from "@traycer/protocol/persistence/chat-transcript/focused-copies";
+import { errorBlockSchema } from "@traycer/protocol/persistence/epic/content-blocks";
 import {
   act,
   cleanup,
@@ -143,10 +145,26 @@ describe("failed turns in a row, in a bot's focused view", () => {
     async (view) => {
       const message =
         "This answer stopped when the chat moved to another computer. Send a message to continue.";
-      const row = failedRowAt(1, 0, {
-        ...brokenTurn(1),
+      const error = errorBlockSchema.parse({
+        type: "error",
+        blockId: "error-1",
+        status: "errored",
+        timestamp: FAILED_AT,
+        recoverable: true,
+        failure: null,
         code: "CHAT_MOVE_INTERRUPTED",
         message,
+      });
+      const block = view === "Focused" ? anchorErrorCopy(error, false) : error;
+      expect(block.code).toBe("CHAT_MOVE_INTERRUPTED");
+      const row = failedRowAt(1, 0, {
+        kind: "error",
+        id: block.blockId,
+        hostTimestamp: block.timestamp,
+        recoverable: block.recoverable,
+        failure: block.failure,
+        code: block.code,
+        message: block.message,
       });
       mount({ ...scene(null, [row]), courierSkin: view === "Focused" });
       await settle();
