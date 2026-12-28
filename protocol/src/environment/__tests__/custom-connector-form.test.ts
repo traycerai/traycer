@@ -319,7 +319,6 @@ function submit(form: CustomConnectorForm) {
 describe("an invalid connector address", () => {
   it.each([
     "https://wrong address.invalid",
-    "http://localhost:3000/a b",
     "https://",
     "https://[::1",
     "https://mcp.linear.app:bad/mcp",
@@ -329,7 +328,6 @@ describe("an invalid connector address", () => {
     "https:/example.com/mcp",
     "https:///example.com",
     "https://example.com\\mcp",
-    "tools.acme.example/bad path",
     "ftp://example.com/mcp",
     "localhost:99999/mcp",
     "tools.acme.example:bad/mcp",
@@ -372,6 +370,44 @@ function atAddress(signIn: "browser" | "key" | "none" | null) {
 }
 
 describe("adding from a paste", () => {
+  it.each([
+    [
+      "https://mcp.acme.com/mcp Bearer sk-test-123456789",
+      "https://mcp.acme.com/mcp",
+      "sk-test-123456789",
+    ],
+    [
+      "https://mcp.acme.com/mcp?key=abc (use OAuth)",
+      "https://mcp.acme.com/mcp?key=abc",
+      "",
+    ],
+    [
+      "mcp.acme.com/mcp key: sk-test-123456789",
+      "https://mcp.acme.com/mcp",
+      "sk-test-123456789",
+    ],
+    [
+      "https://mcp.acme.com/mcp is the server to use.",
+      "https://mcp.acme.com/mcp",
+      "",
+    ],
+    ["tools.acme.example/bad path", "https://tools.acme.example/bad", ""],
+    ["http://localhost:3000/a b", "http://localhost:3000/a", ""],
+    [
+      "https://wrong Bearer sk-test-123456789",
+      "https://wrong",
+      "sk-test-123456789",
+    ],
+  ])(
+    "reads a leading address and any separate key from %s",
+    (text, address, key) => {
+      const form = pasted(text);
+      expect(boxText(form)).toBe(address);
+      expect(form.key).toMatchObject({ kind: "typed", value: key });
+      expect(form.errors.box).toBeUndefined();
+    },
+  );
+
   it("chooses the key sign-in for a pasted key, whatever the address asks for", () => {
     const form = answered(
       pasted(`Server: ${ADDRESS}\nYour API key: ${KEY}`),

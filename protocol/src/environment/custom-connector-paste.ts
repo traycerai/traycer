@@ -663,8 +663,8 @@ export function webAddress(text: string): string | null {
   return url !== null && isAddress(url) ? url : null;
 }
 
-/** A single address must parse in full. A paste with several links or
- * separate lines may instead be setup instructions with a key. */
+/** A space may split a host or start instructions after a complete address.
+ * For a single-label host, only a key distinguishes the latter. */
 export function invalidAddress(text: string): boolean {
   const [first = ""] = text.split(/\s/, 1);
   if (
@@ -675,8 +675,20 @@ export function invalidAddress(text: string): boolean {
     !LOCAL_SITE.test(first)
   )
     return false;
-  if (webAddress(text) !== null) return false;
-  return webAddress(first) === null || !/[\r\n]|\shttps?:\/\//i.test(text);
+  const address = webAddress(first);
+  if (address === null) return true;
+  if (text === first) return false;
+  const { hostname } = new URL(address);
+  // URL normalizes IPv4 to dotted decimal and encloses IPv6 in brackets.
+  if (
+    hostname.includes(".") ||
+    hostname === "localhost" ||
+    hostname.startsWith("[")
+  )
+    return false;
+  return !readProse(text).servers.some(
+    (server) => server.key !== "" || server.keys.length > 0,
+  );
 }
 
 /** Splits a command line as a shell would, without running or expanding any of it. */
