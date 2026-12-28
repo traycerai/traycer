@@ -125,22 +125,18 @@ function stagedScopeHash(
     .digest("hex");
 }
 
-// The host can echo an older or newer document into a sibling window.
-// Only the submitted row proves the message. Leave passive copies in place
-// until acceptance, when writeStagedLineage removes and notifies every copy.
-function stagedLandingMirror(
-  owner: string,
-  hostId: string | null,
-): StagedLandingMirror {
-  return (windowId, row) =>
-    windowId !== owner &&
-    hostId !== null &&
-    row.mirrorHostId === hostId &&
+// A host ACK clears the dirty bit but leaves the authorship marker.
+// A clock difference alone says nothing about which window edited a row.
+function passiveHostCopy(row: PerWindowLandingDraft): boolean {
+  return (
+    row.mirrorHostId !== undefined &&
     row.closedOnThisDevice === true &&
     row.ownershipEpoch === undefined &&
     row.localContentEdit !== true &&
+    row.localContentEditId === undefined &&
     row.retainedEdit !== true &&
-    row.deviceOnly === undefined;
+    row.deviceOnly === undefined
+  );
 }
 
 export type PendingLandingReturnProof =
@@ -306,6 +302,14 @@ function jsonObject(
   );
 }
 
+type PendingSourceLookup = (
+  windowId: string,
+  accountId: string,
+  clearRevision: number,
+  draftId: string,
+  hostId: string | undefined,
+) => boolean;
+
 export class PerWindowState {
   private readonly events = new EventEmitter();
   private readonly store: DesktopStateStore | null;
@@ -322,7 +326,45 @@ export class PerWindowState {
   /** The stash import whose rows this launch put and has not announced. */
   private unannouncedStash: number | null = null;
   private delivered: DeliveredLandingDrafts | null = null;
+  private pendingSource: PendingSourceLookup | null = null;
   private owedDelivery: { revision: number; changeCount: number } | null = null;
+
+  bindPendingLandingSource(held: PendingSourceLookup): void {
+    this.pendingSource = held;
+  }
+
+  private sourceHeld(
+    windowId: string,
+    draftId: string,
+    hostId: string | undefined,
+  ): boolean {
+    const binding = this.landingBindings.get(windowId);
+    return (
+      binding !== undefined &&
+      this.pendingSource?.(
+        windowId,
+        binding.accountId,
+        this.landingClearRevision,
+        draftId,
+        hostId,
+      ) === true
+    );
+  }
+
+  private publishMirrorRemoval(
+    windowId: string,
+    draftIds: readonly string[],
+  ): void {
+    if (!this.isLandingBound(windowId)) return;
+    this.events.emit("change", {
+      windowId,
+      snapshot: {
+        ...this.landingProjection(windowId),
+        landingDraftsRemoved: draftIds,
+      },
+      origin: "landing-delivered",
+    });
+  }
 
   constructor(store: DesktopStateStore | null) {
     this.store = store;
@@ -1011,9 +1053,30 @@ export class PerWindowState {
               current,
             )
           : uniqueLandingDrafts(current.landingDrafts);
+    // A delayed host list may still offer the old ID after the window
+    // file was written, even after reload. Consult the pending send only
+    // for newly arriving copies, never for an existing row or local edit.
+    const echoes: string[] = [];
+    const incoming =
+      patch.landingDrafts !== undefined ||
+      patch.landingDraftEdits?.some((edit) => edit.kind === "create");
+    const present = incoming
+      ? new Set(current.landingDrafts.map((row) => row.id))
+      : null;
     const landingDrafts = this.preserveHeldRows(
       current.landingDrafts,
-      accepted,
+      present === null
+        ? accepted
+        : accepted.filter((row) => {
+            if (
+              !passiveHostCopy(row) ||
+              present.has(row.id) ||
+              !this.sourceHeld(windowId, row.id, row.mirrorHostId)
+            )
+              return true;
+            echoes.push(row.id);
+            return false;
+          }),
     );
     if (
       this.accounts !== null &&
@@ -1142,6 +1205,7 @@ export class PerWindowState {
       lineageEdits,
       null,
     );
+    if (echoes.length > 0) this.publishMirrorRemoval(windowId, echoes);
     return durableWrite.then(() => {
       // The destination receives its seed when it binds.
       if (!currentAdmission() || !this.isLandingBound(windowId))
@@ -1313,7 +1377,6 @@ export class PerWindowState {
             accountId,
             draftId,
             removed.file,
-            mirror,
           )
         : this.store.lookupLandingSource(accountId, draftId, mirror);
     if (row.kind === "absent") {
@@ -1328,24 +1391,12 @@ export class PerWindowState {
         )
       )
         return { kind: "held" };
-      if (this.hasLandingHolder(draftId, mirror)) return { kind: "held" };
+      for (const snapshot of this.snapshots.values()) {
+        if (snapshot.landingDrafts.some(({ id }) => id === draftId))
+          return { kind: "held" };
+      }
     }
     return row;
-  }
-
-  private hasLandingHolder(
-    draftId: string,
-    mirror: StagedLandingMirror | null,
-  ): boolean {
-    for (const [id, snapshot] of this.snapshots) {
-      if (
-        snapshot.landingDrafts.some(
-          (row) => row.id === draftId && !mirror?.(id, row),
-        )
-      )
-        return true;
-    }
-    return false;
   }
 
   /**
@@ -1357,7 +1408,7 @@ export class PerWindowState {
     requesterWindowId: string,
     accountId: string,
     writeAdmissionId: number,
-    source: PendingLandingSourceRef & { readonly mirrorHostId?: string | null },
+    source: PendingLandingSourceRef,
   ): boolean {
     return (
       this.landingBindings.get(requesterWindowId)?.writeAdmissionId ===
@@ -1368,7 +1419,7 @@ export class PerWindowState {
         source.clearRevision,
         source.draftId,
         { ...source, retirement: "live", file: "settled-file" },
-        stagedLandingMirror(source.windowId, source.mirrorHostId ?? null),
+        null,
       ).kind === "absent"
     );
   }
@@ -1441,13 +1492,11 @@ export class PerWindowState {
     )
       return false;
     const bound = this.landingMoveLifetime(windowId, writeAdmissionId);
-    const mirror = stagedLandingMirror(windowId, mirrorHostId);
     const staged = this.stagedRetirement(
       accountId,
       stagedScopeHash(accountId, pendingId, source),
       { ...source },
       bound,
-      mirror,
     );
     const saved = await sends.retireStagedSource(
       windowId,
@@ -1459,10 +1508,12 @@ export class PerWindowState {
       () =>
         stillCurrent() &&
         bound() &&
-        this.stagedLandingSourceAbsent(windowId, accountId, writeAdmissionId, {
-          ...source,
-          mirrorHostId,
-        }),
+        this.stagedLandingSourceAbsent(
+          windowId,
+          accountId,
+          writeAdmissionId,
+          source,
+        ),
     );
     return (
       saved &&
@@ -1486,7 +1537,6 @@ export class PerWindowState {
     scopeHash: string,
     source: PendingLandingSourceRef,
     bound: () => boolean,
-    mirror: StagedLandingMirror,
   ): StagedLandingRetirement {
     const { windowId, draftId, clearRevision, ownershipEpoch } = source;
     const clearRevisions = () => [
@@ -1498,7 +1548,9 @@ export class PerWindowState {
       clearRevisions().every((revision) => revision === clearRevision) &&
       this.ownsLandingIncarnation(windowId, draftId, ownershipEpoch) &&
       ![...this.pendingLandingMoves.values()].includes(draftId) &&
-      !this.hasLandingHolder(draftId, mirror);
+      ![...this.snapshots.values()].some((snapshot) =>
+        snapshot.landingDrafts.some((draft) => draft.id === draftId),
+      );
     // An unsaved retirement stays its admission's.
     const owned = () =>
       this.landingBindings.get(windowId)?.accountId === accountId && held();
@@ -1513,7 +1565,7 @@ export class PerWindowState {
           clearRevision,
           draftId,
           { ...source, retirement: "pending", file: "settled-file" },
-          mirror,
+          null,
         );
         if (row.kind === "saved") return "stale";
         return row.kind === "absent" ? "ready" : "held";
@@ -1648,7 +1700,10 @@ export class PerWindowState {
       if (!current()) return false;
     }
     if (expected.closedOnThisDevice) return false;
-    const mirror = stagedLandingMirror(windowId, expected.mirrorHostId ?? null);
+    const mirror: StagedLandingMirror = (id, row) =>
+      id !== windowId &&
+      row.mirrorHostId === expected.mirrorHostId &&
+      passiveHostCopy(row);
     const source = this.checkLandingSource(
       windowId,
       accountId,
@@ -1662,18 +1717,43 @@ export class PerWindowState {
 
     const draftId = expected.id;
     const { ownershipEpoch } = source;
-    const removed = await this.store.saveStagedLandingRemoval(
-      draftId,
-      mirror,
-      () =>
-        this.update(windowId, {
-          landingAdmissionId: writeAdmissionId,
-          landingDraftEdits: [{ kind: "remove", draftId, ownershipEpoch }],
-          ...(this.mountedSnapshot(windowId).activeLandingDraftId === draftId
-            ? { activeLandingDraftId: null }
-            : {}),
-        }),
-    );
+    const entries: Record<string, PerWindowSnapshot> = {};
+    for (const [id, snapshot] of this.snapshots) {
+      if (
+        id !== windowId &&
+        snapshot.landingDrafts.some(
+          (row) => row.id === draftId && !mirror(id, row),
+        )
+      )
+        return false;
+    }
+    for (const [id, snapshot] of this.savedLandingSnapshots()) {
+      const row = snapshot.landingDrafts.find((d) => d.id === draftId);
+      if (row === undefined) continue;
+      if (id !== windowId && !mirror(id, row)) return false;
+      const revision = Math.max(
+        snapshot.revision ?? 0,
+        this.snapshots.get(id)?.revision ?? 0,
+      );
+      entries[id] = withoutDraft({ ...snapshot, revision }, draftId);
+    }
+    const store = this.store;
+    // One file write. No closing sibling can return a short copy to the
+    // writer between removal and the answer to the create.
+    const removed = await store.saveStagedLandingRemoval(draftId, async () => {
+      for (const [id, snapshot] of Object.entries(entries))
+        this.snapshots.set(id, snapshot);
+      const writing = store.setWindowSnapshots(entries, [], null);
+      for (const id of Object.keys(entries)) {
+        if (id !== windowId) this.publishMirrorRemoval(id, [draftId]);
+      }
+      await writing;
+      if (current()) this.publishWindowUpdate(windowId, []);
+      return {
+        capabilities: this.capabilities(),
+        revision: entries[windowId]?.revision ?? 0,
+      };
+    });
     return (
       removed &&
       current() &&
@@ -1682,7 +1762,6 @@ export class PerWindowState {
         draftId,
         ownershipEpoch,
         clearRevision,
-        mirrorHostId: expected.mirrorHostId ?? null,
       })
     );
   }
@@ -2164,6 +2243,11 @@ export class PerWindowState {
     drafts: readonly PerWindowLandingDraft[],
   ): boolean {
     if (draftId === null) return true;
+    if (
+      !drafts.some((row) => row.id === draftId) &&
+      this.sourceHeld(windowId, draftId, undefined)
+    )
+      return false;
     if (
       drafts.some(
         (draft) => draft.id === draftId && draft.closedOnThisDevice === true,

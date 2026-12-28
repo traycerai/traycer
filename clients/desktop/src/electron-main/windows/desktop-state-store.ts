@@ -320,7 +320,7 @@ export class DesktopStateStore {
   private readonly savedListeners = new Set<
     (changeCount: number, sweepReady: boolean) => void
   >();
-  private readonly stagedRemovals = new Map<string, StagedLandingMirror>();
+  private readonly stagedRemovals = new Map<string, symbol>();
   private durableRecoveryWrites: ReadonlySet<string> = new Set();
   private durableWindows: DesktopStatePayload["windows"] = {};
   private readonly offeredRecoveryUpgrades = new Set<string>();
@@ -1211,9 +1211,9 @@ export class DesktopStateStore {
   /** Only this removal may account for the absence checked after the save. */
   async saveStagedLandingRemoval(
     draftId: string,
-    proof: StagedLandingMirror,
     remove: () => Promise<PerWindowStateUpdateAcknowledgement>,
   ): Promise<boolean> {
+    const proof = Symbol();
     this.stagedRemovals.set(draftId, proof);
     try {
       const receipt = await remove();
@@ -1251,9 +1251,8 @@ export class DesktopStateStore {
     accountId: string,
     draftId: string,
     file: LandingReturnFile,
-    mirror: StagedLandingMirror | null,
   ): PendingLandingReturnLookup {
-    const row = this.lookupLandingSource(accountId, draftId, mirror);
+    const row = this.lookupPendingLandingReturn(accountId, draftId);
     if (this.durableWindowSnapshots() !== null) return row;
     if (file === "settled-file" || row.kind !== "absent")
       return { kind: "held" };
@@ -1686,8 +1685,7 @@ export class DesktopStateStore {
           }
         : {}),
     };
-    for (const { id } of rows) this.stagedRemovals.delete(id);
-    return this.answerWrite({ [windowId]: incoming }, null);
+    return this.answerWrite([incoming], null);
   }
 
   getLegacyLandingAccount(): string | null {
@@ -1709,7 +1707,7 @@ export class DesktopStateStore {
       windows: { ...this.payload.windows, [windowId]: snapshot },
     };
     this.unread?.windows.set(windowId, snapshot);
-    return this.answerWrite({ [windowId]: snapshot }, null);
+    return this.answerWrite([snapshot], null);
   }
 
   setWindowSnapshots(
@@ -1784,7 +1782,7 @@ export class DesktopStateStore {
         this.unread.windows.set(windowId, snapshot);
       this.unread.landingLineageEdits.push(...lineageEdits);
     }
-    return this.answerWrite(entries, publication);
+    return this.answerWrite(Object.values(entries), publication);
   }
 
   /**
@@ -1792,19 +1790,14 @@ export class DesktopStateStore {
    * An unproven Clear still prevents a durable acknowledgement.
    */
   private answerWrite(
-    written: Readonly<Record<string, PerWindowSnapshot>>,
+    written: readonly PerWindowSnapshot[],
     publication: WindowSnapshotPublication | null,
   ): Promise<void> {
     // Invalidate synchronously. A later edit can remove a replacement again
     // before either snapshot reaches disk, even within the same write batch.
     if (this.stagedRemovals.size > 0)
-      for (const [windowId, { landingDrafts }] of Object.entries(written)) {
-        for (const row of landingDrafts) {
-          const mirror = this.stagedRemovals.get(row.id);
-          if (mirror && !mirror(windowId, row))
-            this.stagedRemovals.delete(row.id);
-        }
-      }
+      for (const { landingDrafts } of written)
+        for (const { id } of landingDrafts) this.stagedRemovals.delete(id);
     if (publication !== null)
       this.owedPublications.set(publication.draftId, publication);
     const pending = this.scheduleWrite();
@@ -1815,7 +1808,7 @@ export class DesktopStateStore {
     if (
       this.clearFence === null ||
       this.clearFence.clearFence() !== null ||
-      !Object.values(written).some(hasLandingRows)
+      !written.some(hasLandingRows)
     )
       return pending;
     return pending.then(() => {
