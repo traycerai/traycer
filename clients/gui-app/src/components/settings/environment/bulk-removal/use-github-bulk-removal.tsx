@@ -1,4 +1,3 @@
-import type { ListedMentionChoice } from "@traycer-clients/shared/host-client/bot-connector-settings";
 import { useState } from "react";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import { useQueryClient } from "@tanstack/react-query";
@@ -49,77 +48,26 @@ async function stillCurrent(
   const choice = listing.mentions.find((row) => row.provider === "github");
   if (
     !github ||
-    !choice ||
     !listing.canEdit ||
     listing.githubRemoved ||
-    choice.state === "removed" ||
+    choice?.state === "removed" ||
     serviceUnread(descriptors, "github") ||
     serviceUnread(listing, "github")
   )
     return false;
 
-  if (shown?.triggers) {
-    // A binding for mentions alone isn't an event trigger in usage.
-    const live = new Map(
-      bindings
-        .filter(
-          (row) =>
-            row.provider === "github" &&
-            row.triggers.some(
-              ({ kind }) => !isMention(github.bindingSchema, kind),
-            ),
-        )
-        .map((row) => [row.id, row]),
-    );
-    if (
-      live.size !== shown.triggers.length ||
-      !shown.triggers.every(({ bindingId, paused, repository }) => {
-        const row = live.get(bindingId);
-        return (
-          row &&
-          row.paused === paused &&
-          (row.scopeKey === "all") === (repository === null)
-        );
-      })
-    )
-      return false;
-  }
-
-  return sameReach(shown, choice);
-}
-
-function sameReach(
-  shown: ConnectorUsageBot["github"],
-  choice: ListedMentionChoice,
-): boolean {
-  const mentions = shown?.mentions;
-  if (!mentions?.length) return true;
-
-  // Usage gives live repository labels. Settings has keys and optional
-  // old labels. We can distinguish a restriction from all repositories.
-  const restricted = mentions.some((row) => row.repositories.length > 0);
-  if (restricted && choice.state === "everywhere") return false;
-  if (
-    choice.state === "narrowed" &&
-    choice.scopes.length &&
-    choice.scopes.every((scope) => scope.scopeKey !== "all") &&
-    !restricted
-  )
-    return false;
-
-  // For a narrowed choice the names read also covers accounts outside
-  // the selection. Compare sets when both lists cover all accounts.
-  if (
-    choice.state !== "everywhere" ||
-    !choice.names?.length ||
-    mentions.some((row) => row.name === null)
-  )
-    return true;
-  const names = new Set(choice.names.map((row) => row.mentionName));
-  const previous = new Set(mentions.map((row) => row.name));
-  return (
-    names.size === previous.size &&
-    [...names].every((name) => previous.has(name))
+  if (!shown?.triggers) return true;
+  const known = new Set(shown.triggers.map(({ bindingId }) => bindingId));
+  const connected = new Set(
+    github.installs.map(({ installKey }) => installKey),
+  );
+  // Usage omits stopped accounts and bindings for mentions alone.
+  return !bindings.some(
+    (row) =>
+      row.provider === "github" &&
+      connected.has(row.installKey) &&
+      !known.has(row.id) &&
+      row.triggers.some(({ kind }) => !isMention(github.bindingSchema, kind)),
   );
 }
 

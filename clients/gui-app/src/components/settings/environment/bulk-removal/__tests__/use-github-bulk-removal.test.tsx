@@ -151,8 +151,6 @@ describe("removing GitHub bots from Connectors", () => {
     expect(server.state.githubRemoved).toBe(true);
     expect(server.requests.map(({ op }) => op)).toEqual([
       "descriptors.list",
-      "mentions.list",
-      "descriptors.list",
       "bindings.list",
       "mentions.list",
       "github.remove",
@@ -226,14 +224,28 @@ describe("removing GitHub bots from Connectors", () => {
     ]);
   });
 
-  it("leaves the bot alone if its GitHub name changed or it was removed", async () => {
+  it("ignores an old trigger on a stopped account", async () => {
+    const server = unchanged();
+    server.state.bindings.push({
+      ...binding("old", "all", [{ kind: "push", parameters: {} }]),
+      provider: "github",
+      installKey: "stopped",
+    });
+    const { result } = mount(server, [reviewer], true);
+    await result.current.remove(reviewer);
+    expect(opsOf(server, "github.remove")).toHaveLength(1);
+  });
+
+  it("removes a bot with no mention choice even when a shown trigger is gone", async () => {
+    const server = githubServer([ACME], { mentions: [] });
+    const { result } = mount(server, [reviewer], true);
+    await result.current.remove(reviewer);
+    expect(opsOf(server, "github.remove")).toHaveLength(1);
+  });
+
+  it("leaves a bot already removed from GitHub alone", async () => {
     const server = unchanged();
     const { result } = mount(server, [reviewer], true);
-    server.state.mentions = [onGithub([ACME, LABS])];
-    await expect(result.current.remove(reviewer)).rejects.toThrow(
-      "Couldn’t remove Reviewer.",
-    );
-    server.state.mentions = unchanged().state.mentions;
     server.state.githubRemoved = true;
     await expect(result.current.remove(reviewer)).rejects.toThrow(
       "Couldn’t remove Reviewer.",

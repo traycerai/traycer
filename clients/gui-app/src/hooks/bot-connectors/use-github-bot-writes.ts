@@ -280,9 +280,11 @@ export function githubBotRemoveOptions(
     scope: inPressOrder(viewer, bot),
     mutationFn: async (_none: void, { client }: Pick<Pressed, "client">) => {
       const pressed = { client, viewer, bot };
-      await settleGithubReads(pressed);
-      requireGithub(pressed, []);
       if (beforeRemove) await beforeRemove();
+      else {
+        await settleGithubReads(pressed);
+        requireGithub(pressed, []);
+      }
       try {
         await sendBotConnectorRead(viewer, { op: "github.remove", bot });
       } finally {
