@@ -1204,7 +1204,7 @@ export function useEpicRouteSynchronization(
     // rather than ours to honour over whatever they moved to. Spend the key so
     // a later arrival of the same record cannot revive it.
     if (hasExplicitFocus && focusRequestRetired) {
-      reportRecordPlacement(tabId, focusedAt, TILE_NOT_PLACED);
+      reportRecordPlacement(tabId, focusedAt, routeFocus, TILE_NOT_PLACED);
       lastAutoOpenKey.current = key;
       return;
     }
@@ -1302,7 +1302,8 @@ export function useEpicRouteSynchronization(
     const placed = placeRouteAutoOpen({
       decision,
       tabId,
-      focusedAt,
+      reportPlacement: (placement) =>
+        reportRecordPlacement(tabId, focusedAt, routeFocus, placement),
       alreadyActive,
       previousCanvas,
       refusalNoticeId: agentFocusRefusalNoticeId(agentRequest),
@@ -1379,6 +1380,7 @@ export function useEpicRouteSynchronization(
     routeRequestedArtifactId,
     requestKeyId,
     requestedArtifactId,
+    routeFocus,
     requestedBoundHostId,
     agentTarget,
     agentAnswer,
@@ -3337,7 +3339,7 @@ function routeTargetOpened(placement: TilePlacement): boolean {
 function placeRouteAutoOpen(args: {
   readonly decision: RoutePlacementDecision;
   readonly tabId: string;
-  readonly focusedAt: number | undefined;
+  readonly reportPlacement: (placement: TilePlacement) => void;
   readonly previousCanvas: EpicCanvasState | undefined;
   readonly alreadyActive: boolean;
   readonly refusalNoticeId: string | undefined;
@@ -3352,7 +3354,7 @@ function placeRouteAutoOpen(args: {
   const install = installAnswerExpectation(decision);
   if (install === "retry") return;
   if (install.kind === "refused") {
-    reportRecordPlacement(tabId, args.focusedAt, TILE_NOT_PLACED);
+    args.reportPlacement(TILE_NOT_PLACED);
     const notice = routePlacementRefusal(decision);
     if (notice !== undefined) toast.error(notice, { id: refusalNoticeId });
     return;
@@ -3363,11 +3365,7 @@ function placeRouteAutoOpen(args: {
     if (keepFocus) {
       spend(decision.answer !== null);
       observePendingTile(decision);
-      reportRecordPlacement(
-        tabId,
-        args.focusedAt,
-        focusedCanvasPlacement(tabId),
-      );
+      args.reportPlacement(focusedCanvasPlacement(tabId));
     }
     discardUnplacedChatOpenExpectation(install, TILE_NOT_PLACED);
     return seededInstance(tabId, args.previousCanvas);
@@ -3381,7 +3379,7 @@ function placeRouteAutoOpen(args: {
     decision.observeOpened(decision.answer, placement.instanceId);
   if (placement.kind === "focused-existing") observePendingTile(decision);
   discardUnplacedChatOpenExpectation(install, placement);
-  reportRecordPlacement(tabId, args.focusedAt, placement);
+  args.reportPlacement(placement);
   return placement.kind === "created" ? placement.instanceId : undefined;
 }
 

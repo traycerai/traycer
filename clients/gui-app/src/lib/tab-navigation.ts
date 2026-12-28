@@ -164,6 +164,7 @@ export type TabNavigationOptions = Pick<
 let queuedRecordPlacement: {
   readonly tabId: string;
   readonly focusedAt: number | undefined;
+  readonly chatId: string | undefined;
   readonly onPlacement: (placement: TilePlacement) => void;
   readonly dispose: () => void;
 } | null = null;
@@ -176,10 +177,16 @@ function cancelRecordPlacement(): void {
 export function reportRecordPlacement(
   tabId: string,
   focusedAt: number | undefined,
+  chatId: string | undefined,
   placement: TilePlacement,
 ): void {
   const queued = queuedRecordPlacement;
-  if (queued?.tabId !== tabId || queued.focusedAt !== focusedAt) return;
+  if (
+    queued?.tabId !== tabId ||
+    queued.focusedAt !== focusedAt ||
+    queued.chatId !== chatId
+  )
+    return;
   cancelRecordPlacement();
   queued.onPlacement(placement);
 }
@@ -203,6 +210,7 @@ function awaitRecordPlacement(
   queuedRecordPlacement = {
     tabId,
     focusedAt: resolved.focus.focusedAt,
+    chatId: resolved.focus.focusArtifactId,
     onPlacement: requested.preparation.onPlacement,
     dispose: () => {
       stop();
@@ -1780,13 +1788,14 @@ export class TabNavigationController {
     }
   }
 
-  private supersedeAll(repairIntent: TabNavigationIntent | null): void {
+  private supersedeAll(retainedIntent: TabNavigationIntent | null): void {
     const waiting = queuedRecordPlacement;
     if (
       waiting !== null &&
-      (repairIntent?.kind !== "epic" ||
-        repairIntent.tabId !== waiting.tabId ||
-        repairIntent.focus.focusedAt !== waiting.focusedAt)
+      (retainedIntent?.kind !== "epic" ||
+        retainedIntent.tabId !== waiting.tabId ||
+        retainedIntent.focus.focusedAt !== waiting.focusedAt ||
+        retainedIntent.focus.focusArtifactId !== waiting.chatId)
     )
       cancelRecordPlacement();
     this.pending.forEach((pending, token) => {
@@ -2127,7 +2136,12 @@ export class TabNavigationController {
       // state it was carrying. The delegate below needs no authority of its
       // own: for the focused ref it is the #1474 fast path, which only
       // remembers the route.
-      if (this.pending.size === 0) this.establishExternalAuthority();
+      if (this.pending.size === 0) {
+        this.supersedeAll(
+          intentForRef(routed.ref, location.pathname, location.search),
+        );
+        this.nextAuthoritySerial();
+      }
       this.resolveExternalLocation(location, false, false, navigate);
       return;
     }
