@@ -1484,11 +1484,14 @@ for (const view of ["bots", "detailed"]) {
       const card = page.locator("[data-request-card]");
       const start = await settle(page, 8);
       expect(start.fromEnd).toBeLessThanOrEqual(STRICT_BOTTOM_PX);
+      const closed = await boxOf(card);
       await card.getByRole("button", { name: "Deny…", exact: true }).click();
       const reason = card.getByLabel("Tell the agent why (optional)");
       await expect(reason).toBeFocused();
       const end = await settle(page, 8);
-      expect(end.scrollHeight).toBeGreaterThan(start.scrollHeight);
+      // The card, not the list: older rows that load above it meanwhile can be
+      // shorter than the list expected and take more off than the form adds.
+      expect((await boxOf(card)).height).toBeGreaterThan(closed.height);
       expect(end.fromEnd).toBeLessThanOrEqual(STRICT_BOTTOM_PX);
       expect(end.pill).toBe(false);
       const dockTop = await page
