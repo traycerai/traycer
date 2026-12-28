@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type {
   ProviderCliState,
+  ProviderLocalSignIn,
   ProviderProfile,
 } from "@traycer/protocol/host/provider-schemas";
 import { providerSetUp } from "@/components/onboarding/set-up-personal";
@@ -17,11 +18,20 @@ function withProfile(
   return { ...base, auth: { ...base.auth, status: authStatus } };
 }
 
+/** A row whose top-level sign-in says nothing, so its profiles decide. */
+function unread(
+  providerId: ProviderCliState["providerId"],
+  profiles: ProviderProfile[],
+): ProviderCliState {
+  const row = provider(providerId, profiles);
+  return { ...row, auth: { ...row.auth, status: "unknown" } };
+}
+
 function providerWith(
   profiles: ProviderProfile[],
   apiKey: ProviderCliState["apiKey"],
 ): ProviderCliState {
-  return { ...provider("claude-code", profiles), apiKey };
+  return { ...unread("claude-code", profiles), apiKey };
 }
 
 const NO_KEY: ProviderCliState["apiKey"] = {
@@ -32,7 +42,11 @@ const NO_KEY: ProviderCliState["apiKey"] = {
 
 describe("providerSetUp", () => {
   const cases: ReadonlyArray<
-    [label: string, providers: ProviderCliState[], done: boolean]
+    [
+      label: string,
+      providers: (ProviderCliState & { localSignIn?: ProviderLocalSignIn })[],
+      done: boolean,
+    ]
   > = [
     [
       "a stored API key",
@@ -53,7 +67,7 @@ describe("providerSetUp", () => {
     [
       "an authenticated managed profile among others",
       [
-        provider("codex", []),
+        unread("codex", []),
         providerWith(
           [
             withProfile("ambient", "authenticated"),
@@ -75,6 +89,26 @@ describe("providerSetUp", () => {
       false,
     ],
     [
+      "this computer's own sign-in, listed without a profile",
+      [
+        {
+          ...providerWith([], NO_KEY),
+          localSignIn: { status: "signed-in", needsSignIn: false },
+        },
+      ],
+      true,
+    ],
+    [
+      "this computer's own sign-in, signed out after its profile was read",
+      [
+        {
+          ...providerWith([withProfile("ambient", "authenticated")], NO_KEY),
+          localSignIn: { status: "signed-out", needsSignIn: true },
+        },
+      ],
+      false,
+    ],
+    [
       "a key that comes from a shell variable",
       [providerWith([], { supported: true, configured: true, source: "env" })],
       false,
@@ -87,6 +121,14 @@ describe("providerSetUp", () => {
     [
       "an unauthenticated managed profile",
       [providerWith([withProfile("managed", "unauthenticated")], NO_KEY)],
+      false,
+    ],
+    [
+      "Traycer's own account beside a signed-out coding agent",
+      [
+        { ...provider("traycer", []), enabled: false },
+        providerWith([withProfile("ambient", "unauthenticated")], NO_KEY),
+      ],
       false,
     ],
     ["no providers", [], false],

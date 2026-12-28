@@ -89,7 +89,10 @@ export function LoginImportAnnouncementController(): null {
   const shownRef = useRef(false);
   // A claim is out: main answers it, and only one window is told it won.
   const claimingRef = useRef(false);
-  // Whether the gates still hold when the claim's answer arrives.
+  // A claim won while a gate was closed: its toast shows once they all open,
+  // since the claim can't be won again.
+  const owedRef = useRef(false);
+  // Whether the gates are open when the claim's answer arrives.
   const openRef = useRef(false);
   const open =
     available &&
@@ -116,15 +119,8 @@ export function LoginImportAnnouncementController(): null {
       toast.dismiss(LOGIN_IMPORT_ANNOUNCEMENT_TOAST_ID);
       return;
     }
-    if (consumed || !open || claimingRef.current) return;
-    // A claim, not a consume: `consumed` above is this window's copy, and a
-    // second window restored alongside this one holds its own. The main
-    // process decides the claim against the install's record, so of two
-    // windows that both get here exactly one shows the toast.
-    claimingRef.current = true;
-    void claim("login-import").then((won) => {
-      claimingRef.current = false;
-      if (!won || !openRef.current) return;
+    if (!open || claimingRef.current) return;
+    const show = (): void => {
       shownRef.current = true;
       toast(
         <ActionToastContent
@@ -146,6 +142,23 @@ export function LoginImportAnnouncementController(): null {
           cancel: null,
         },
       );
+    };
+    if (owedRef.current) {
+      owedRef.current = false;
+      show();
+      return;
+    }
+    if (consumed) return;
+    // A claim, not a consume: `consumed` above is this window's copy, and a
+    // second window restored alongside this one holds its own. The main
+    // process decides the claim against the install's record, so of two
+    // windows that both get here exactly one shows the toast.
+    claimingRef.current = true;
+    void claim("login-import").then((won) => {
+      claimingRef.current = false;
+      if (!won) return;
+      if (openRef.current) show();
+      else owedRef.current = true;
     });
   }, [available, claim, consumed, open, signedIn, tourOpen]);
 

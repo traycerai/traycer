@@ -20,10 +20,8 @@ import { readShortLandscape } from "@/hooks/ui/use-short-landscape";
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 import { useSessionImportRunStore } from "@/stores/session-import/session-import-run-store";
 import { useFirstTaskGuideStore } from "@/stores/onboarding/first-task-guide-store";
-import { providerSetUp } from "@/components/onboarding/set-up-personal";
-import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
 import { useThisComputer } from "@/components/settings/move/this-computer";
-import { useThisComputersMove } from "@/components/settings/move/use-this-computers-move";
+import { useMoveInvitation } from "@/components/settings/move/use-move-invitation";
 import { GETTING_STARTED } from "@/components/settings/panels/getting-started-settings.definitions";
 import type { MoveSheetTarget } from "@/stores/settings/move-sheet-store";
 import { openMoveDialog } from "@/stores/settings/one-plan-move-store";
@@ -112,25 +110,12 @@ export function FirstTaskChatGuide(props: {
 function GettingStartedToast() {
   const computer = useThisComputer();
   const completedAt = useOnboardingStore((state) => state.completedAt);
-  const invitationAnswered = useOnboardingStore(
-    (state) => state.moveInvitationAnswered,
-  );
-  const remindersOn = completedAt !== null;
-  const move = useThisComputersMove(computer, remindersOn);
-  const asksToMove = move === "not_moved" && !invitationAnswered;
-  const providers = useProvidersListForClient(computer.client, {
-    enabled: asksToMove,
-    subscribed: asksToMove,
-  });
-  // No toast until the status answers, so none shows for a moment before
+  const invitation = useMoveInvitation(computer, completedAt !== null);
+  // No toast until the answers are in, so none shows for a moment before
   // another replaces it.
-  if (move === "pending") return null;
-  if (asksToMove && providers.isLoading) return null;
+  if (invitation === "pending") return null;
   const moveTarget =
-    asksToMove &&
-    computer.hostId !== null &&
-    providers.data !== undefined &&
-    providerSetUp(providers.data.providers)
+    invitation === "asked" && computer.hostId !== null
       ? { hostId: computer.hostId, hostName: computer.hostName }
       : null;
   return <StartToast completedAt={completedAt} moveTarget={moveTarget} />;
