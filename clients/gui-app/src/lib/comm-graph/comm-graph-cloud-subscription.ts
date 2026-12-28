@@ -261,6 +261,13 @@ export class CommGraphCloudSubscriptionManager {
     if (startsOver && wasAttached) this.attach();
   }
 
+  refreshKnownChats(
+    mayHaveChanged: ((chatId: string) => boolean) | null,
+  ): void {
+    if (!this.isAttached() || this.disposed) return;
+    this.paging.reader.refreshKnownChats(mayHaveChanged);
+  }
+
   setOriginHostIds(hostIds: ReadonlyArray<string>): void {
     if (this.disposed) return;
     const next = Array.from(new Set(hostIds));

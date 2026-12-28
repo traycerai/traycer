@@ -432,10 +432,20 @@ export function useCommGraphComposition(
       ports,
       relayHostIdsRef.current,
     );
+    const stopWatching = session?.store.subscribe((state, previous) => {
+      const current = state.chats.byId;
+      const prior = previous.chats.byId;
+      if (current === prior) return;
+      cloudManager.refreshKnownChats(
+        (chatId) =>
+          Object.hasOwn(current, chatId) !== Object.hasOwn(prior, chatId),
+      );
+    });
     return () => {
+      stopWatching?.();
       releaseCommGraphCloudSubscription(cloudTask, cloudClaim);
     };
-  }, [cloudAuthorized, cloudClaim, cloudManager, ports, cloudTask]);
+  }, [cloudAuthorized, cloudClaim, cloudManager, ports, cloudTask, session]);
 
   useEffect(() => {
     cloudManager.setOriginHostIds(hostIds);

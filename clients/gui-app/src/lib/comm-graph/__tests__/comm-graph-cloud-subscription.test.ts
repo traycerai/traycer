@@ -213,6 +213,139 @@ describe("Paged cloud history", () => {
   });
 });
 
+describe("the held graph's card demand", () => {
+  it("does not visit held rows when a late row is dropped or the live end advances at capacity", async () => {
+    let visits = 0;
+    const wireAt = (version: number, capturedAt: number) =>
+      cloudEvent({
+        eventId: `event-${version}`,
+        originSequence: version,
+        ingestVersion: version,
+        capturedAt,
+      });
+    const rows = Array.from({ length: 2_000 }, (_, index) => {
+      const wire = wireAt(index + 1, index + 10);
+      return {
+        ...normalizeCloudEvent(wire),
+        eventId: wire.eventId,
+        ingestVersion: wire.ingestVersion,
+        get peerEnd(): null {
+          visits += 1;
+          return null;
+        },
+        get senderAgentId() {
+          visits += 1;
+          return wire.senderAgentId;
+        },
+      };
+    });
+    const { opener, requests } = recordedOpener();
+    const read = vi.fn(
+      (_hostId: string, request: StretchRead): Promise<StretchPageAnswer> => {
+        const end =
+          request.cursor === null
+            ? rows.length
+            : request.cursor.capturedAt - 10;
+        const start = Math.max(0, end - request.maxRows);
+        return Promise.resolve({
+          page: {
+            taskId: "epic-1",
+            rows: rows.slice(start, end),
+            next:
+              start === 0
+                ? null
+                : {
+                    capturedAt: rows[start].timestamp,
+                    eventId: rows[start].eventId,
+                  },
+            readAt: rows.length,
+            chats: [],
+          },
+          resumeCursor: {
+            ingestVersion: rows.length,
+            eventId: "ffffffff-ffff-7fff-bfff-ffffffffffff",
+          },
+        });
+      },
+    );
+    const manager = new CommGraphCloudSubscriptionManager(
+      "epic-1",
+      { ...cloudPagePorts(opener), read },
+      () => undefined,
+      0,
+    );
+    manager.reconcileRelays(relaysThrough([personComputer("relay-a")]));
+    await attachCloudManager(manager);
+    const tail = requests[0].handlers;
+    tail.onSnapshot(
+      Array.from({ length: 1_000 }, (_, index) =>
+        wireAt(index + 2_001, index + 2_010),
+      ),
+      3_000,
+      null,
+    );
+    const atCapacity = manager.getSnapshot().events;
+    expect(atCapacity).toHaveLength(3_000);
+
+    visits = 0;
+    tail.onEvent(wireAt(3_001, 1));
+    expect(manager.getSnapshot().events).toBe(atCapacity);
+    expect(visits).toBe(0);
+
+    visits = 0;
+    tail.onEvent(wireAt(3_002, 4_000));
+    expect(manager.getSnapshot().events).toHaveLength(3_000);
+    expect(manager.getSnapshot().events.at(-1)?.eventId).toBe("event-3002");
+    expect(visits).toBeLessThan(12);
+    expect(read).toHaveBeenCalledTimes(4);
+    manager.dispose();
+  });
+
+  it("reads a card for a held live row when that chat's record leaves", async () => {
+    const { opener, requests } = recordedOpener();
+    const known = new Set(["agent-a", "agent-b"]);
+    const resume = { ingestVersion: 10, eventId: "event-1" };
+    const read = vi.fn(
+      (_hostId: string, request: StretchRead): Promise<StretchPageAnswer> =>
+        Promise.resolve({
+          page: {
+            taskId: "epic-1",
+            rows: [],
+            next: null,
+            readAt: 10,
+            chats: [],
+          },
+          resumeCursor:
+            request.purpose === "chats" ? resume : EMPTY_GRAPH_RESUME,
+        }),
+    );
+    const manager = new CommGraphCloudSubscriptionManager(
+      "epic-1",
+      { ...cloudPagePorts(opener), read, isKnownChat: (id) => known.has(id) },
+      () => undefined,
+      0,
+    );
+    manager.reconcileRelays(relaysThrough([personComputer("relay-a")]));
+    await attachCloudManager(manager);
+    requests[0].handlers.onEvent(cloudEvent({}));
+    expect(read).toHaveBeenCalledTimes(1);
+
+    known.delete("agent-a");
+    manager.refreshKnownChats((chatId) => chatId === "agent-a");
+
+    expect(read.mock.calls[1]).toEqual([
+      "relay-a",
+      expect.objectContaining({
+        purpose: "chats",
+        cursor: { capturedAt: 1_000, eventId: "event-1" },
+        maxRows: 1,
+      }),
+      expect.anything(),
+    ]);
+    manager.dispose();
+  });
+});
+
 describe("CommGraphCloudSubscriptionManager", () => {
   it("normalizes cloud identity and uses one cursor-aware path for snapshots and events", async () => {
     const recorded = recordedOpener();

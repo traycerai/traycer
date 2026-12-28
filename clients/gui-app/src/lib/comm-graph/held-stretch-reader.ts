@@ -13,6 +13,7 @@ import {
   stretchReads,
   stretchState,
   tookStretchPage,
+  withChatKnowledgeChanged,
   withChatsRetry,
   withDeletedBelow,
   withLiveRows,
@@ -246,6 +247,19 @@ export class HeldStretchReader {
 
   private advanceAsOf(cursor: HostCommunicationGraphCloudFeedCursor): void {
     if (this.asOf === null || isEarlier(this.asOf, cursor)) this.asOf = cursor;
+  }
+
+  refreshKnownChats(
+    mayHaveChanged: ((chatId: string) => boolean) | null,
+  ): void {
+    for (const holding of this.holdings()) {
+      holding.stretch = withChatKnowledgeChanged(
+        holding.stretch,
+        this.needs.isKnownChat,
+        mayHaveChanged,
+      );
+    }
+    this.readOn();
   }
 
   deleteBelow(version: number): boolean {

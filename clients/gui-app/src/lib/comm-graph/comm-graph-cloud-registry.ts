@@ -230,6 +230,7 @@ export function acquireCommGraphCloudSubscription(
   entry.stopSeeking ??= seekWithTimeline(epicId, entry.manager);
   entry.manager.setRelayHostIds(relayHostIds);
   entry.manager.attach();
+  entry.manager.refreshKnownChats(null);
 }
 
 export function releaseCommGraphCloudSubscription(
@@ -246,6 +247,7 @@ export function releaseCommGraphCloudSubscription(
     );
     for (const hostId of orphaned) entry.claimByRelayHostId.delete(hostId);
     entry.manager.redialHosts(orphaned);
+    entry.manager.refreshKnownChats(null);
     return;
   }
   if (entry.observers.size === 0) {

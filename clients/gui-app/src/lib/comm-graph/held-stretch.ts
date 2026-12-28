@@ -136,6 +136,19 @@ const END: StretchEdge = { kind: "end" };
 
 const SIDES: ReadonlyArray<StretchSide> = ["older", "newer"];
 
+/** Net row membership changes, without comparing two held arrays. */
+type RowChanges = Map<StretchRow, 1 | -1>;
+
+function noteRowChange(
+  changes: RowChanges | null,
+  row: StretchRow,
+  step: 1 | -1,
+): void {
+  if (changes === null) return;
+  if (changes.get(row) === -step) changes.delete(row);
+  else changes.set(row, step);
+}
+
 export function openStretch(target: StretchTarget): HeldStretch {
   const unread: StretchEdge = {
     kind: "more",
@@ -276,12 +289,18 @@ export function withLiveRows(
   view: StretchView,
 ): HeldStretch {
   if (stretch.restart) return stretch;
-  const taken = withRowsReceived(stretch, rows);
+  const changes: RowChanges = new Map();
+  const taken = withRowsReceived(stretch, rows, changes);
   if (taken[inner].waiting.length > STRETCH_ROWS) {
     return { ...withInner(stretch, { waiting: [] }), restart: true };
   }
-  const trimmed = withExcessLetGo(taken, stretch.rows, view);
-  return trimmed === taken ? taken : withUnnamedForgotten(trimmed);
+  const trimmed = withExcessLetGo(taken, stretch.rows, view, changes);
+  if (changes.size === 0) {
+    return trimmed.rows === stretch.rows
+      ? trimmed
+      : { ...trimmed, rows: stretch.rows };
+  }
+  return withLiveCardChanges(stretch, trimmed, changes, view.isKnownChat);
 }
 
 /**
@@ -409,6 +428,7 @@ function lastIndexAt(
 function withRowsSlotted(
   rows: ReadonlyArray<StretchRow>,
   added: ReadonlyArray<StretchRow>,
+  changes: RowChanges | null,
 ): ReadonlyArray<StretchRow> {
   let slotted: StretchRow[] | null = null;
   for (const row of added) {
@@ -421,9 +441,12 @@ function withRowsSlotted(
       if (joined === held) continue;
       slotted ??= [...rows];
       slotted[at] = joined;
+      noteRowChange(changes, held, -1);
+      noteRowChange(changes, joined, 1);
     } else {
       slotted ??= [...rows];
       slotted.splice(at + 1, 0, row);
+      noteRowChange(changes, row, 1);
     }
   }
   return slotted ?? rows;
@@ -532,46 +555,239 @@ function sideRead(stretch: HeldStretch, side: StretchSide): StretchRead | null {
   };
 }
 
-/** The read from the oldest held row that still wants an entry, or `null`. */
-const chatReads = new WeakMap<
-  HeldStretch,
-  {
-    readonly isKnownChat: StretchView["isKnownChat"];
-    readonly read: StretchRead | null;
+interface CardDemandIndex {
+  readonly isKnownChat: StretchView["isKnownChat"];
+  taskId: string | null;
+  asked: ReadonlySet<string>;
+  chats: ReadonlyMap<string, HeldChat>;
+  /** Which chat ids are named directly and through a kept card's parents. */
+  readonly direct: Map<string, number>;
+  readonly names: Map<string, number>;
+  /** Live rows by chat, including those whose record was present. */
+  readonly rowsByChat: Map<string, Set<StretchRow>>;
+  readonly knownChats: Map<string, boolean>;
+  /** Rows still in need of a card, ordered by capture key. */
+  readonly pending: StretchRow[];
+}
+
+const cardDemand = new WeakMap<ReadonlyArray<StretchRow>, CardDemandIndex>();
+
+/** Pages can supply a new card table. Position changes reuse its demand. */
+function cardDemandFor(
+  stretch: HeldStretch,
+  isKnownChat: StretchView["isKnownChat"],
+): CardDemandIndex {
+  const { taskId, asked, chats } = stretch[inner];
+  const cached = cardDemand.get(stretch.rows);
+  if (
+    cached?.isKnownChat === isKnownChat &&
+    cached.taskId === taskId &&
+    cached.asked === asked &&
+    cached.chats === chats
+  ) {
+    return cached;
   }
->();
+  const index: CardDemandIndex = {
+    isKnownChat,
+    taskId,
+    asked,
+    chats,
+    direct: new Map(),
+    names: new Map(),
+    rowsByChat: new Map(),
+    knownChats: new Map(),
+    pending: [],
+  };
+  const unnamed = new Set<string>();
+  for (const row of stretch.rows) updateCardMembership(index, row, 1, unnamed);
+  cardDemand.set(stretch.rows, index);
+  return index;
+}
 
 function chatsRead(
   stretch: HeldStretch,
-  isKnownChat: (chatId: string) => boolean,
+  isKnownChat: StretchView["isKnownChat"],
 ): StretchRead | null {
-  const cached = chatReads.get(stretch);
-  if (cached?.isKnownChat === isKnownChat) return cached.read;
-  const { taskId, asked, chats } = stretch[inner];
+  const oldest = cardDemandFor(stretch, isKnownChat).pending.at(0);
+  return oldest === undefined
+    ? null
+    : {
+        purpose: "chats",
+        direction: "after",
+        cursor: placeOfStretchRow(oldest),
+        includeCursor: true,
+        maxRows: 1,
+      };
+}
+
+function rowWantsCard(index: CardDemandIndex, row: StretchRow): boolean {
+  if (index.asked.has(row.eventId)) return false;
   const isMissing = (chatId: string | null): boolean =>
     chatId !== null &&
-    !chats.has(chatKey(taskId, chatId)) &&
-    !isKnownChat(chatId);
-  const oldest = stretch.rows.find(
-    (row) =>
-      isLiveOnly(row) &&
-      !asked.has(row.eventId) &&
-      (row.peerEpicId !== null ||
-        isMissing(row.senderAgentId) ||
-        isMissing(row.receiverAgentId)),
+    !index.chats.has(chatKey(index.taskId, chatId)) &&
+    index.knownChats.get(chatId) !== true;
+  return (
+    row.peerEpicId !== null ||
+    isMissing(row.senderAgentId) ||
+    isMissing(row.receiverAgentId)
   );
-  const read: StretchRead | null =
-    oldest === undefined
-      ? null
-      : {
-          purpose: "chats",
-          direction: "after",
-          cursor: placeOfStretchRow(oldest),
-          includeCursor: true,
-          maxRows: 1,
-        };
-  chatReads.set(stretch, { isKnownChat, read });
-  return read;
+}
+
+function updatePendingCard(
+  index: CardDemandIndex,
+  row: StretchRow,
+  wanted: boolean,
+): void {
+  const at = lastIndexAt(index.pending, placeOfStretchRow(row));
+  const present = at >= 0 && index.pending[at].eventId === row.eventId;
+  if (wanted && !present) index.pending.splice(at + 1, 0, row);
+  else if (!wanted && present) index.pending.splice(at, 1);
+}
+
+function updateCardMembership(
+  index: CardDemandIndex,
+  row: StretchRow,
+  step: 1 | -1,
+  unnamed: Set<string>,
+): void {
+  for (const end of ["sender", "receiver"] as const) {
+    const id = end === "sender" ? row.senderAgentId : row.receiverAgentId;
+    if (id === null) continue;
+    for (const task of tasksOfEnd(row, end, index.taskId)) {
+      const key = chatKey(task, id);
+      const count = (index.direct.get(key) ?? 0) + step;
+      if (count === 0) index.direct.delete(key);
+      else index.direct.set(key, count);
+      updateCardNames(index, key, step, unnamed);
+    }
+    if (isLiveOnly(row)) updateLiveChatIndex(index, id, row, step);
+  }
+  if (isLiveOnly(row))
+    updatePendingCard(index, row, step === 1 && rowWantsCard(index, row));
+}
+
+function updateLiveChatIndex(
+  index: CardDemandIndex,
+  chatId: string,
+  row: StretchRow,
+  step: 1 | -1,
+): void {
+  const { rowsByChat, knownChats } = index;
+  const indexed = rowsByChat.get(chatId);
+  if (step === 1) {
+    if (indexed !== undefined) indexed.add(row);
+    else {
+      rowsByChat.set(chatId, new Set([row]));
+      knownChats.set(chatId, index.isKnownChat(chatId));
+    }
+  } else if (indexed?.delete(row) && indexed.size === 0) {
+    rowsByChat.delete(chatId);
+    knownChats.delete(chatId);
+  }
+}
+
+function updateCardNames(
+  index: CardDemandIndex,
+  first: string,
+  step: number,
+  unnamed: Set<string>,
+): void {
+  let key = first;
+  const seen = new Set<string>();
+  while (!seen.has(key)) {
+    const held = index.chats.get(key);
+    if (held === undefined) break;
+    seen.add(key);
+    const count = (index.names.get(key) ?? 0) + step;
+    if (count === 0) {
+      index.names.delete(key);
+      unnamed.add(key);
+    } else {
+      index.names.set(key, count);
+      unnamed.delete(key);
+    }
+    const { entry } = held;
+    if (entry.result !== "card" || entry.parentChatId === null) break;
+    key = chatKey(entry.taskId, entry.parentChatId);
+  }
+}
+
+/** Move the derived index to the new array. Older snapshots can rebuild it. */
+function withLiveCardChanges(
+  before: HeldStretch,
+  after: HeldStretch,
+  changes: RowChanges,
+  isKnownChat: StretchView["isKnownChat"],
+): HeldStretch {
+  const index = cardDemandFor(before, isKnownChat);
+  cardDemand.delete(before.rows);
+  const unnamed = new Set<string>();
+  let asked: Set<string> | null = null;
+  for (const [row, step] of changes) {
+    updateCardMembership(index, row, step, unnamed);
+    if (step === -1 && index.asked.has(row.eventId)) {
+      asked ??= new Set(index.asked);
+      asked.delete(row.eventId);
+    }
+  }
+  if (unnamed.size > 0) {
+    forgetCards(index, unnamed);
+  }
+  if (asked !== null) index.asked = asked;
+  cardDemand.set(after.rows, index);
+  return withInner(after, { asked: index.asked, chats: index.chats });
+}
+
+function forgetCards(
+  index: CardDemandIndex,
+  unnamed: ReadonlySet<string>,
+): void {
+  const kept = new Map(index.chats);
+  for (const key of unnamed) kept.delete(key);
+  index.chats = kept;
+}
+
+/** A card answer can change parent chains without changing any held row. */
+function applyCardEntries(index: CardDemandIndex, page: StretchPage): void {
+  if (page.chats.length === 0) return;
+  index.chats = withEntries(index.chats, page);
+  const unnamed = new Set(index.chats.keys());
+  index.names.clear();
+  for (const [key, count] of index.direct)
+    updateCardNames(index, key, count, unnamed);
+  if (unnamed.size > 0) forgetCards(index, unnamed);
+  for (const { chatId } of page.chats) {
+    for (const row of index.rowsByChat.get(chatId) ?? []) {
+      updatePendingCard(index, row, rowWantsCard(index, row));
+    }
+  }
+}
+
+export function withChatKnowledgeChanged(
+  stretch: HeldStretch,
+  isKnownChat: StretchView["isKnownChat"],
+  mayHaveChanged: ((chatId: string) => boolean) | null,
+): HeldStretch {
+  const index = cardDemandFor(stretch, isKnownChat);
+  const rows = new Set<StretchRow>();
+  for (const [chatId, uses] of index.rowsByChat) {
+    if (mayHaveChanged !== null && !mayHaveChanged(chatId)) continue;
+    const known = isKnownChat(chatId);
+    if (known === index.knownChats.get(chatId)) continue;
+    index.knownChats.set(chatId, known);
+    for (const row of uses) rows.add(row);
+  }
+  if (rows.size === 0) return stretch;
+  let asked: Set<string> | null = null;
+  for (const row of rows) {
+    if (!index.asked.has(row.eventId)) continue;
+    asked ??= new Set(index.asked);
+    asked.delete(row.eventId);
+  }
+  if (asked !== null) index.asked = asked;
+  for (const row of rows)
+    updatePendingCard(index, row, rowWantsCard(index, row));
+  return withChatsRetry(withInner(stretch, { asked: index.asked }));
 }
 
 function isSamePlace(a: StretchPlace | null, b: StretchPlace | null): boolean {
@@ -655,13 +871,21 @@ function withChatsPage(
   const held = landed.rows[index];
   if (held.eventId !== cursor.eventId) return landed;
   const enriched = page.rows.find((row) => row.eventId === held.eventId);
-  const taken =
+  const { isKnownChat } = view;
+  const changes: RowChanges = new Map();
+  const rows =
     enriched === undefined
+      ? landed.rows
+      : withRowsSlotted(landed.rows, [enriched], changes);
+  const taken =
+    changes.size === 0
       ? landed
-      : withPageTaken(landed, { ...page, rows: [enriched] }, view);
-  return withInner(taken, {
-    asked: new Set([...taken[inner].asked, held.eventId]),
-  });
+      : withLiveCardChanges(landed, { ...landed, rows }, changes, isKnownChat);
+  const cards = cardDemandFor(taken, isKnownChat);
+  cards.asked = new Set([...cards.asked, held.eventId]);
+  updatePendingCard(cards, held, false);
+  if (enriched !== undefined) applyCardEntries(cards, page);
+  return withInner(taken, { asked: cards.asked, chats: cards.chats });
 }
 
 /** Takes in what a used page brought, its edge having moved already. */
@@ -674,14 +898,14 @@ function withPageTaken(
     (row) => sideBeyond(stretch, placeOfStretchRow(row)) === null,
   );
   const taken = withInner(
-    { ...stretch, rows: withRowsSlotted(stretch.rows, inside) },
+    { ...stretch, rows: withRowsSlotted(stretch.rows, inside, null) },
     {
       taskId: page.taskId,
       chats: withEntries(stretch[inner].chats, page),
     },
   );
   return withUnnamedForgotten(
-    withExcessLetGo(withWaitingSettled(taken), stretch.rows, view),
+    withExcessLetGo(withWaitingSettled(taken), stretch.rows, view, null),
   );
 }
 
@@ -692,6 +916,7 @@ function withPageTaken(
 function withRowsReceived(
   stretch: HeldStretch,
   rows: ReadonlyArray<StretchRow>,
+  changes: RowChanges | null,
 ): HeldStretch {
   const { taskId, inFlight, deletedBelow, waiting } = stretch[inner];
   const inside: StretchRow[] = [];
@@ -707,8 +932,8 @@ function withRowsReceived(
       droppedVersion = raised(droppedVersion, beyond, row.ingestVersion);
     }
   }
-  const held = withRowsSlotted(stretch.rows, inside);
-  const stillWaiting = withRowsSlotted(waiting, aside);
+  const held = withRowsSlotted(stretch.rows, inside, changes);
+  const stillWaiting = withRowsSlotted(waiting, aside, null);
   if (
     held === stretch.rows &&
     stillWaiting === waiting &&
@@ -727,6 +952,7 @@ function withWaitingSettled(stretch: HeldStretch): HeldStretch {
   return withRowsReceived(
     withInner(stretch, { waiting: [] }),
     stretch[inner].waiting,
+    null,
   );
 }
 
@@ -748,6 +974,7 @@ function withExcessLetGo(
   stretch: HeldStretch,
   before: ReadonlyArray<StretchRow>,
   view: StretchView,
+  changes: RowChanges | null,
 ): HeldStretch {
   const excess = stretch.rows.length - STRETCH_ROWS;
   if (excess <= 0) return stretch;
@@ -762,10 +989,13 @@ function withExcessLetGo(
   );
   const newer = Math.min(spareNewer, excess - older);
   const trimmed = withSideLetGo(
-    withSideLetGo(stretch, "older", older),
+    withSideLetGo(stretch, "older", older, changes),
     "newer",
     newer,
+    changes,
   );
+  // Live updates already recorded their membership delta.
+  if (changes !== null) return trimmed;
   const isAsBefore =
     trimmed.rows.length === before.length &&
     trimmed.rows.every((row, index) => row === before[index]);
@@ -776,6 +1006,7 @@ function withSideLetGo(
   stretch: HeldStretch,
   side: StretchSide,
   count: number,
+  changes: RowChanges | null,
 ): HeldStretch {
   if (count === 0) return stretch;
   const { rows } = stretch;
@@ -783,10 +1014,10 @@ function withSideLetGo(
   const [before, after] = [rows.slice(0, split), rows.slice(split)];
   const [gone, kept] = side === "older" ? [before, after] : [after, before];
   const outermost = side === "older" ? kept[0] : kept[kept.length - 1];
-  const droppedVersion = gone.reduce(
-    (versions, row) => raised(versions, side, row.ingestVersion),
-    stretch[inner].droppedVersion,
-  );
+  const droppedVersion = gone.reduce((versions, row) => {
+    noteRowChange(changes, row, -1);
+    return raised(versions, side, row.ingestVersion);
+  }, stretch[inner].droppedVersion);
   return withInner(
     withEdge({ ...stretch, rows: kept }, side, {
       kind: "more",
