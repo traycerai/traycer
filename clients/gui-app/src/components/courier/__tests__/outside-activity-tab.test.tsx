@@ -26,6 +26,8 @@ import {
 } from "@traycer/protocol/persistence/chat-transcript/build-skeleton";
 import {
   drawRun,
+  queuedOutside,
+  ENG,
   IDLE,
   ownerRow,
   DAY_ONE,
@@ -179,6 +181,45 @@ afterEach(() => {
 });
 
 describe("useOpenActivityTab", () => {
+  it("reopens a held place on a surviving message only from the saved line", () => {
+    const tabId = useEpicCanvasStore.getState().openEpicTab(EPIC_ID, TAB_NAME);
+    useEpicCanvasStore.getState().openTileInTab(tabId, CHAT_TILE);
+    const { result } = renderHook(() => useOpenActivityTab(), {
+      wrapper: wrapper(tabId),
+    });
+    function draw(ids: string[]) {
+      const waitingPersonSends = ids.map((id, i) => {
+        const item = queuedOutside(id, "delivery-" + id, "slack", DAY_ONE + i);
+        if (item.message.kind !== "external")
+          throw new Error("expected an external arrival");
+        return {
+          ...item,
+          message: { ...item.message, place: { ...ENG, message: id } },
+        };
+      });
+      return drawRun([], { ...IDLE, waitingPersonSends }, [], asListed);
+    }
+    const before = draw(["one", "two", "three", "four"]);
+    const line = [...before.lines.values()][0];
+    expect(line.held).toBe(4);
+    act(() => result.current(line, "all"));
+    const tile = Object.values(
+      useEpicCanvasStore.getState().canvasByTabId[tabId]?.tilesByInstanceId ??
+        {},
+    ).find((item) => item?.type === "outside-activity");
+    if (!tile) throw new Error("expected a saved tab");
+    const restored = parseTileRef(serializeTileRef(tile));
+    if (restored?.type !== "outside-activity")
+      throw new Error("expected an activity tab");
+    const rest = ["one", "two", "three", "four"].filter(
+      (id) => id !== restored.memberKey,
+    );
+    expect(rest).toHaveLength(3);
+    expect(activityTabLine(draw(rest), restored)?.held).toBe(3);
+    expect(activityTabLine(draw([rest[2]]), restored)?.held).toBe(1);
+    expect(activityTabLine(draw(["unrelated"]), restored)).toBeUndefined();
+  });
+
   it("opens beside its chat and restores the same scoped tab with the latest filter", () => {
     const tabId = useEpicCanvasStore.getState().openEpicTab(EPIC_ID, TAB_NAME);
     useEpicCanvasStore.getState().openTileInTab(tabId, CHAT_TILE);

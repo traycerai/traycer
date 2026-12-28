@@ -14,6 +14,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useState,
   useSyncExternalStore,
   type ReactNode,
 } from "react";
@@ -82,7 +83,11 @@ import type { OutsideActivityTileRef } from "@/stores/epics/canvas/types";
 import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
 import { useActivityGroupStoreFromContext } from "@/stores/chats/activity-group-open-store-context";
 import { outsideActivityView } from "@/stores/chats/outside-activity-view";
-import { activityTabOrdinals, activityTabWaiting } from "./outside-activity";
+import {
+  type ActivityLine,
+  activityTabOrdinals,
+  activityTabWaiting,
+} from "./outside-activity";
 import { useFoldedOutsideRows } from "./use-folded-outside-rows";
 import { useFocusedLiveMessage } from "./use-focused-live-message";
 import { ChatSessionHandleContext } from "./chat-history-fact";
@@ -92,6 +97,7 @@ import { CourierSkinContext } from "./courier-skin-context";
 import { useDrawnOldHistory } from "./use-courier-chat";
 import {
   activityTabLine,
+  activitySiblings,
   useVisibleActivityLine,
 } from "./outside-activity-tab";
 import { ActivityGone, OutsideActivityView } from "./outside-activity-view";
@@ -183,6 +189,22 @@ function useConfirmedActivityOwner(
   );
 }
 
+// A tab opened before the queue paused can have only one saved key. Keep
+// the matching neighbours from its first held line while that tab is mounted.
+function useActivitySelection(node: OutsideActivityTileRef) {
+  const [saved, setSaved] = useState<OutsideActivityTileRef | null>(null);
+  const selection =
+    saved?.instanceId === node.instanceId && saved.memberKey === node.memberKey
+      ? saved
+      : node;
+  function remember(line: ActivityLine | undefined) {
+    if (!line?.held || !selection.memberKey || selection.siblingKeys) return;
+    const siblingKeys = activitySiblings(line, selection.memberKey);
+    if (siblingKeys) setSaved({ ...selection, siblingKeys });
+  }
+  return { selection, remember };
+}
+
 function ActivitySession(
   props: TileProps & {
     readonly binding: AcquiredChatSessionBinding;
@@ -270,7 +292,9 @@ function ActivitySession(
     (s) => s.updateOutsideActivityFilterInTab,
   );
   const scope = useCourierChatScopeValue(epicId, chatId, hostId, false);
-  const published = useVisibleActivityLine(store, courier, node);
+  const { selection, remember } = useActivitySelection(node);
+  const published = useVisibleActivityLine(store, courier, selection);
+  remember(published);
   // A partial legacy line still needs this reader to hold its missing neighbours.
   const legacyMember = useStore(store, (state) =>
     isWindowedTranscript(state) &&
@@ -310,6 +334,7 @@ function ActivitySession(
                             {...props}
                             store={store}
                             legacyMember={legacyMember}
+                            target={selection}
                             queueState={queueState}
                           />
                         )}
@@ -333,8 +358,10 @@ function RestoredActivity({
   viewTabId,
   store,
   legacyMember,
+  target,
   queueState,
 }: TileProps & {
+  readonly target: OutsideActivityTileRef;
   readonly queueState: TranscriptQueueState;
   readonly store: StoreApi<ChatSessionState>;
   readonly legacyMember: string | undefined;
@@ -468,7 +495,9 @@ function RestoredActivity({
       window !== null && window.rowCount > 0 && !window.skeletonComplete,
     openStore,
   });
-  const line = activityTabLine({ lines, targets }, node);
+  const { selection, remember } = useActivitySelection(target);
+  const line = activityTabLine({ lines, targets }, selection);
+  remember(line);
   const demand = useMemo(
     () => activityTabOrdinals(line, folded, skeleton, legacyMember),
     [line, folded, skeleton, legacyMember],

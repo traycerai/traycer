@@ -21454,6 +21454,61 @@ describe("<ChatTile />", () => {
       });
     }
 
+    async function renderHeldActivity(
+      access: "owner" | "viewer",
+      mounted: boolean,
+      items: ChatQueuedItem[],
+    ) {
+      const { OutsideActivityTile } =
+        await import("@/components/courier/outside-activity-tile");
+      const { makeOutsideActivityTileRef } =
+        await import("@/stores/epics/canvas/tile-schema/outside-activity-tile");
+
+      chatHarness.teardown();
+      chatHarness.installWithSettings(access, items, QUEUED_SETTINGS);
+      const node = makeOutsideActivityTileRef({
+        epicId: EPIC_ID,
+        hostId: HOST_ID,
+        chatId: CHAT_ARTIFACT.id,
+        ownerUserId: undefined,
+        courier: true,
+        lineId: "service",
+        memberKey: "message-outside-held",
+        day: 0,
+        place: null,
+        name: "Slack",
+        filter: "all",
+      });
+      render(
+        chatTileProviders(
+          new QueryClient({
+            defaultOptions: { queries: { retry: false, gcTime: 0 } },
+          }),
+          <>
+            {mounted ? (
+              <ChatTile
+                node={CHAT_ARTIFACT}
+                viewTabId="source"
+                tileId="chat"
+                isActive
+              />
+            ) : null}
+            <div data-testid="place-tab">
+              <OutsideActivityTile
+                node={node}
+                epicId={EPIC_ID}
+                viewTabId={CHAT_TILE_TAB_ID}
+              />
+            </div>
+          </>,
+          HOST_ID,
+        ),
+      );
+      await settleLegendList();
+      const tab = within(screen.getByTestId("place-tab"));
+      return tab;
+    }
+
     it.each([
       ["owner", false],
       ["viewer", false],
@@ -21462,53 +21517,9 @@ describe("<ChatTile />", () => {
     ] as const)(
       "restores held service messages and their permissions in Show all (%s, chat mounted %s)",
       async (access, mounted) => {
-        const { OutsideActivityTile } =
-          await import("@/components/courier/outside-activity-tile");
-        const { makeOutsideActivityTileRef } =
-          await import("@/stores/epics/canvas/tile-schema/outside-activity-tile");
-        const item = await heldServiceMessage();
-        chatHarness.teardown();
-        chatHarness.installWithSettings(access, [item], QUEUED_SETTINGS);
-        const node = makeOutsideActivityTileRef({
-          epicId: EPIC_ID,
-          hostId: HOST_ID,
-          chatId: CHAT_ARTIFACT.id,
-          ownerUserId: undefined,
-          courier: true,
-          lineId: "service",
-          memberKey: "message-outside-held",
-          day: 0,
-          place: null,
-          name: "Slack",
-          filter: "all",
-        });
-        render(
-          chatTileProviders(
-            new QueryClient({
-              defaultOptions: { queries: { retry: false, gcTime: 0 } },
-            }),
-            <>
-              {mounted ? (
-                <ChatTile
-                  node={CHAT_ARTIFACT}
-                  viewTabId="source"
-                  tileId="chat"
-                  isActive
-                />
-              ) : null}
-              <div data-testid="place-tab">
-                <OutsideActivityTile
-                  node={node}
-                  epicId={EPIC_ID}
-                  viewTabId={CHAT_TILE_TAB_ID}
-                />
-              </div>
-            </>,
-            HOST_ID,
-          ),
-        );
-        await settleLegendList();
-        const tab = within(screen.getByTestId("place-tab"));
+        const tab = await renderHeldActivity(access, mounted, [
+          await heldServiceMessage(),
+        ]);
         const entry = await tab.findByRole("button", { name: /Priya Shah/ });
         fireEvent.click(entry);
         await settleLegendList();
@@ -21529,6 +21540,66 @@ describe("<ChatTile />", () => {
         emitQueue({ status: "idle", items: [] });
         await settleLegendList();
         expect(tab.queryByRole("button", { name: /Priya Shah/ })).toBeNull();
+      },
+    );
+
+    it.each([
+      [false, 0],
+      [false, 1],
+      [false, 3],
+      [true, 0],
+      [true, 1],
+      [true, 3],
+    ] as const)(
+      "retains other service messages in Show all (chat mounted %s, cancelling item %s)",
+      async (mounted, index) => {
+        const item = await heldServiceMessage();
+        if (
+          item.kind !== "prompt" ||
+          item.message.kind !== "external" ||
+          !item.message.place
+        )
+          throw new Error("expected a service message");
+        const message = item.message;
+        const place = item.message.place;
+        const siblings = [1, 2, 3].map((n) => ({
+          ...item,
+          queueItemId: "queue-other-" + n,
+          messageId: "message-other-" + n,
+          createdAt: n + 1,
+          updatedAt: n + 1,
+          message: {
+            ...message,
+            deliveryId: "slack-delivery-" + n,
+            sender: { ...message.sender, displayName: "Other " + n },
+            place: { ...place, message: "other-" + n },
+          },
+        }));
+        const items = [...siblings, { ...item, createdAt: 5, updatedAt: 5 }];
+        const tab = await renderHeldActivity("owner", mounted, items);
+        const name =
+          index === 3 ? /Priya Shah/ : new RegExp("Other " + (index + 1));
+        const thread = /Priya Shah|Other [123]/;
+        expect(
+          await tab.findAllByRole("button", { name: thread }),
+        ).toHaveLength(4);
+        fireEvent.click(tab.getByRole("button", { name }));
+        await settleLegendList();
+        fireEvent.click(
+          tab.getByRole("button", { name: "Cancel held message" }),
+        );
+        expect(chatHarness.sent.at(-1)).toMatchObject({
+          kind: "queueCancel",
+          queueItemId: items[index].queueItemId,
+        });
+        emitQueue({
+          status: "paused",
+          pausedReason: "stopped",
+          items: items.filter((_, i) => i !== index),
+        });
+        await settleLegendList();
+        expect(tab.queryByRole("button", { name })).toBeNull();
+        expect(tab.queryAllByRole("button", { name: thread })).toHaveLength(3);
       },
     );
 

@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import { splitWaitingPersonSends } from "@/components/chat/chat-queue-utils";
 import {
   DAY_ONE,
+  queuedOutside as queued,
+  outsideDelivery as externalMessage,
   ENG,
   asListed,
   drawRun,
@@ -11,55 +13,6 @@ import {
   posted,
   turn,
 } from "@/components/courier/__tests__/courier-outside-folds-support";
-import type { OpenChatQueuedPromptItem } from "@traycer/protocol/host/agent/gui/subscribe";
-
-const SETTINGS = {
-  ultracode: false,
-  harnessId: "claude" as const,
-  model: "claude-sonnet",
-  permissionMode: "supervised" as const,
-  reasoningEffort: null,
-  serviceTier: null,
-  agentMode: "regular" as const,
-  profileId: null,
-};
-
-function externalMessage(id: string, deliveryId: string, provider: string) {
-  const source = outsideRow({
-    ...priya(id, DAY_ONE),
-    provider,
-    ended: false,
-    place: { ...ENG, name: "#release" },
-  });
-  if (source.message.kind !== "external")
-    throw new Error("expected an external service message");
-  return { ...source.message, deliveryId };
-}
-
-function queued(
-  id: string,
-  deliveryId: string,
-  provider: string,
-  at: number,
-): OpenChatQueuedPromptItem {
-  return {
-    kind: "prompt",
-    queueItemId: `queue-${id}`,
-    messageId: id,
-    message: externalMessage(id, deliveryId, provider),
-    sender: { type: "user", userId: "owner-1" },
-    settings: SETTINGS,
-    accountContext: { type: "PERSONAL" },
-    sentFromHostId: null,
-    delivery: "next_turn",
-    status: "paused",
-    targetTurnId: null,
-    steerRequest: null,
-    fallbackReason: null,
-    createdAt: at,
-    updatedAt: at,
-  };
-}
 
 function draw(persistedId: string, queuedId: string, deliveryId: string) {
   const persisted = outsideRow({

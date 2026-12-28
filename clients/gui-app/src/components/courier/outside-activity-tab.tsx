@@ -33,12 +33,23 @@ type ActivityIndex = Pick<FoldedOutsideRows, "lines" | "targets">;
 
 export function activityTabLine(
   { lines, targets }: ActivityIndex,
-  { lineId, memberKey }: Pick<OutsideActivityTileRef, "lineId" | "memberKey">,
+  {
+    lineId,
+    memberKey,
+    siblingKeys,
+  }: Pick<OutsideActivityTileRef, "lineId" | "memberKey" | "siblingKeys">,
 ): ActivityLine | undefined {
   // A partial line can reuse the original boundary before its saved member loads.
   if (memberKey === undefined) return lines.get(lineId);
   const target = targets.get(memberKey);
-  return target && lines.get(target.line);
+  if (target) return lines.get(target.line);
+  // Never fall back to the boundary alone. It can now lead to unrelated history.
+  if (siblingKeys)
+    for (const key of siblingKeys) {
+      const sibling = targets.get(key);
+      if (sibling) return lines.get(sibling.line);
+    }
+  return undefined;
 }
 
 interface VisibleActivity extends ActivityIndex {
@@ -88,7 +99,7 @@ export function usePublishActivityLines(
 export function useVisibleActivityLine(
   store: StoreApi<ChatSessionState>,
   courier: boolean,
-  node: Pick<OutsideActivityTileRef, "lineId" | "memberKey">,
+  node: Pick<OutsideActivityTileRef, "lineId" | "memberKey" | "siblingKeys">,
 ): ActivityLine | undefined {
   return useVisibleActivity((views) => {
     for (const view of views.values()) {
@@ -197,13 +208,47 @@ function openInCopy(
   }
 }
 
+// Save the other held arrivals and at most one permanent neighbour. A long
+// channel history must not turn into a second transcript in the saved layout.
+export function activitySiblings(
+  line: ActivityLine,
+  memberKey: string,
+): readonly string[] | undefined {
+  if (!line.held) return undefined;
+  const selected = line.conversations.find((group) =>
+    group.parts.some(
+      (part) =>
+        part.row.kind === "hydrated" &&
+        part.row.model.heldOutside &&
+        activityPartTargetKey(part) === memberKey,
+    ),
+  );
+  if (!selected) return undefined;
+  const keys: string[] = [];
+  for (const group of line.conversations) {
+    if (group.place !== selected.place) continue;
+    for (const part of group.parts) {
+      if (!part.arrival) continue;
+      const key = activityPartTargetKey(part);
+      if (key === memberKey) continue;
+      keys.push(key);
+      if (part.row.kind !== "hydrated" || !part.row.model.heldOutside)
+        return keys;
+    }
+  }
+  return keys.length ? keys : undefined;
+}
+
 function activityMember(
   line: ActivityLine,
   place: Conversation | null,
-): Pick<OutsideActivityTileRef, "memberKey"> {
+): Pick<OutsideActivityTileRef, "memberKey" | "siblingKeys"> {
   const group = place ?? line.conversations.at(0);
   const part = group?.parts.find((item) => item.arrival) ?? group?.parts.at(0);
-  return part ? { memberKey: activityPartTargetKey(part) } : {};
+  if (!part) return {};
+  const memberKey = activityPartTargetKey(part);
+  const siblingKeys = activitySiblings(line, memberKey);
+  return siblingKeys ? { memberKey, siblingKeys } : { memberKey };
 }
 
 function useOpenActivityTarget(): (
