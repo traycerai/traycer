@@ -19,6 +19,12 @@ async function openLesson(
 async function listOf(dialog: Locator): Promise<Locator> {
   const viewportWidth = await dialog.page().evaluate(() => window.innerWidth);
   if (viewportWidth <= 600) return dialog;
+  const waiting = await dialog
+    .getByRole("heading", { name: "Migrating your task" })
+    .count();
+  if (waiting > 0) {
+    return dialog.locator("div.overflow-y-auto:visible").first();
+  }
   const panel = dialog.getByRole("tabpanel");
   if ((await panel.count()) > 0) {
     const inner = panel.locator("div.overflow-y-auto:visible").last();
@@ -588,7 +594,9 @@ test("folding a group above the window keeps lower pairs level", async ({
   await openAllLargeWorkers(dialog);
   const group = dialog.getByRole("button", { name: "340 workers" });
   await group.click();
-  await expect(dialog.getByRole("button", { name: "340 chats inside" })).toBeVisible();
+  await expect(
+    dialog.getByRole("button", { name: "340 chats inside" }),
+  ).toBeVisible();
   await scrollTo(dialog, 0.65);
   expect(await rowCount(dialog)).toBeLessThanOrEqual(120);
   await assertRowsAtThreePoints(dialog);
