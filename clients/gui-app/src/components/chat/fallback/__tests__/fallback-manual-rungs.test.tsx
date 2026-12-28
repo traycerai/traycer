@@ -157,13 +157,16 @@ vi.mock("sonner", () => ({
   toast: harness.toast,
 }));
 
-const providersList = vi.hoisted(
-  (): { current: { readonly providers: ProviderCliState[] } | undefined } => ({
-    current: undefined,
-  }),
-);
+const useProvidersAnswer = await vi.hoisted(async () => {
+  const { create } = await import("zustand");
+  return create<{
+    readonly list: { readonly providers: ProviderCliState[] } | undefined;
+  }>(() => ({ list: undefined }));
+});
 vi.mock("@/hooks/providers/use-providers-list-query", () => ({
-  useProvidersListForClient: () => ({ data: providersList.current }),
+  useProvidersListForClient: () => ({
+    data: useProvidersAnswer((state) => state.list),
+  }),
 }));
 
 /**
@@ -450,6 +453,22 @@ function lastPickerProps(): ComponentProps<typeof RoutingDestinationPicker> {
   return props;
 }
 
+/** The account `FAILED_CLAUDE_TUPLE` ran on, signed in or out. */
+function workAccount(authenticated: boolean) {
+  return {
+    providers: [
+      provider("claude-code", [
+        providerProfile({
+          profileId: "failed01-profile",
+          kind: "managed",
+          label: "Work",
+          authenticated,
+        }),
+      ]),
+    ],
+  };
+}
+
 function renderActions(turnId: string) {
   return render(
     <TabHostProvider hostId={HOST_ID}>
@@ -465,7 +484,7 @@ function renderActions(turnId: string) {
 describe("FallbackManualRungActions", () => {
   beforeEach(() => {
     harness.mutate.mockReset();
-    providersList.current = undefined;
+    useProvidersAnswer.setState({ list: undefined });
     harness.mutating = 0;
     harness.mutatingArgs = [];
     harness.pickerProps = [];
@@ -530,18 +549,6 @@ describe("FallbackManualRungActions", () => {
   });
 
   it("draws no Retry while the failed account is signed out, and draws it once it is signed in", () => {
-    const listed = (authenticated: boolean) => ({
-      providers: [
-        provider("claude-code", [
-          providerProfile({
-            profileId: "failed01-profile",
-            kind: "managed",
-            label: "Work",
-            authenticated,
-          }),
-        ]),
-      ],
-    });
     seedAttempt(
       positiveAttempt({
         userMessageId: USER_MESSAGE_ID,
@@ -552,13 +559,37 @@ describe("FallbackManualRungActions", () => {
         waitDisposition: "no_verified_reset",
       }),
     );
-    providersList.current = listed(false);
-    const signedOut = renderActions(TURN_ID);
+    useProvidersAnswer.setState({ list: workAccount(false) });
+    renderActions(TURN_ID);
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
     expect(screen.getByRole("button", { name: "Switch to…" })).toBeTruthy();
-    signedOut.unmount();
-    providersList.current = listed(true);
+    act(() => useProvidersAnswer.setState({ list: workAccount(true) }));
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+  });
+
+  it("keeps Retry while only the chat's present account is signed out", () => {
+    harness.store.setState({ chat: { settings: FAILED_CLAUDE_TUPLE } });
+    useProvidersAnswer.setState({ list: workAccount(false) });
+    seedAttempt(
+      lastFailedAttempt({
+        userMessageId: USER_MESSAGE_ID,
+        turnId: TURN_ID,
+        failure: { reason: "auth" },
+        eligibleRungs: ["retry", "switch"],
+        waitDisposition: "no_verified_reset",
+        switchDisposition: "eligible",
+        failedTuple: null,
+      }),
+    );
     renderActions(TURN_ID);
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+  });
+
+  it("keeps Retry for a signed-out account where no Switch is offered", () => {
+    useProvidersAnswer.setState({ list: workAccount(false) });
+    seedAttempt(withheldSwitchAttempt(FAILED_CLAUDE_TUPLE));
+    renderActions(TURN_ID);
+    expect(screen.queryByRole("button", { name: "Switch to…" })).toBeNull();
     expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
   });
 
