@@ -3464,8 +3464,12 @@ export class LandingSendStore {
         ) !== true)
     )
       return unchanged(ACCOUNT_EVIDENCE_UNAVAILABLE);
+    // A replay must not replace the destination already chosen for this
+    // removal, whether its ledger write is pending or committed.
     const siblingCopies =
       confirmedSource?.kind === "row" &&
+      pending === undefined &&
+      this.retiredState(draftId) !== "retired" &&
       confirmedAccountId !== undefined &&
       windowId !== null
         ? this.siblings?.plan(windowId, draftId, confirmedSource)

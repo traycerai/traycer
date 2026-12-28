@@ -171,6 +171,30 @@ function closingDraftFields({
   return fields;
 }
 
+// A replay may find a copy the recipient has since edited. Walk the
+// same alternatives on each retry, keeping distinct contents separately.
+function availableCopyId(
+  id: string,
+  row: PerWindowLandingDraft,
+  drafts: readonly PerWindowLandingDraft[],
+): string {
+  let candidate = id;
+  for (let attempt = 1; ; attempt++) {
+    const occupied = drafts.find((d) => d.id === candidate);
+    if (
+      !occupied ||
+      landingSiblingFingerprint(occupied) === landingSiblingFingerprint(row)
+    )
+      return candidate;
+    candidate = closingDraftCopyId(
+      "collision",
+      id,
+      String(attempt),
+      closingDraftContent(row),
+    );
+  }
+}
+
 function closingDraftCopy(
   windowId: string,
   row: PerWindowLandingDraft,
@@ -200,7 +224,15 @@ function closingDraftCopy(
     row.localContentEditId,
     content,
   );
-  return independentCopy(row, id, randomUUID());
+  return independentCopy(
+    row,
+    availableCopyId(
+      id,
+      row,
+      survivors.flatMap((s) => s.landingDrafts),
+    ),
+    randomUUID(),
+  );
 }
 
 type SiblingSave = NonNullable<
@@ -1837,6 +1869,7 @@ export class PerWindowState {
    * cannot show that this send removed the draft it consumed.
    */
   async removeStagedLandingDraft(
+    pendingId: string,
     windowId: string,
     accountId: string,
     writeAdmissionId: number,
@@ -1907,8 +1940,22 @@ export class PerWindowState {
           const row = this.mountedSnapshot(id).landingDrafts.find(
             (d) => d.id === draftId,
           );
-          const plan = row && this.reserveSibling(windowId, id, row, true);
-          if (row && plan && keepSibling(row, plan))
+          const plan =
+            row &&
+            this.reserveSibling(
+              windowId,
+              id,
+              row,
+              true,
+              pendingId,
+              snapshot.landingDrafts,
+            );
+          if (
+            row &&
+            plan &&
+            keepSibling(row, plan) &&
+            !snapshot.landingDrafts.some((d) => d.id === plan.successorId)
+          )
             entries[id] = {
               ...snapshot,
               landingDrafts: [
@@ -2483,10 +2530,12 @@ export class PerWindowState {
     before: PerWindowSnapshot,
     after: PerWindowSnapshot,
   ): void {
-    if (this.landingBindings.size < 2 || !this.isLandingBound(writer)) return;
+    if (!this.isLandingBound(writer)) return;
     const old = new Map(before.landingDrafts.map((row) => [row.id, row]));
     for (const row of after.landingDrafts) {
       const previous = old.get(row.id);
+      if (!previous && this.delivered?.retiredState(row.id) === "live")
+        this.siblings.delete(siblingKey(writer, row.id));
       if (
         row.ownershipEpoch !== undefined ||
         previous === row ||
@@ -2522,6 +2571,8 @@ export class PerWindowState {
     peer: string,
     row: PerWindowLandingDraft,
     observed: boolean,
+    removalId: string,
+    drafts: readonly PerWindowLandingDraft[],
   ) {
     // Mounting the verified writer brings back the account's other window
     // rows before their renderers bind. They have storage, but no witness
@@ -2537,20 +2588,19 @@ export class PerWindowState {
     )
       return undefined;
     const key = siblingKey(peer, row.id);
-    const existing = this.siblings.get(key);
-    if (binding && existing?.current()) return existing.plan;
     const witnessed =
       binding && observed
         ? this.witnesses.get(JSON.stringify([writer, peer, row.id]))
         : undefined;
-    // One incarnation per window and Clear. The ordinary ledger records
-    // the reservation. Staging writes the copy and removal in one file.
+    // A refused create can bring the source ID back. Reserve a fresh
+    // destination per removal, even within the same window lifetime.
+    const id = closingDraftCopyId(peer, row.id, removalId, {
+      openSibling: credentialAccountHash(owner.accountId),
+      clear: this.landingClearRevision,
+      epoch: row.ownershipEpoch ?? null,
+    });
     const plan = {
-      successorId: closingDraftCopyId(peer, row.id, undefined, {
-        openSibling: credentialAccountHash(owner.accountId),
-        clear: this.landingClearRevision,
-        epoch: row.ownershipEpoch ?? null,
-      }),
+      successorId: availableCopyId(id, row, drafts),
       ...(witnessed === undefined ? {} : { witnessed }),
     };
     if (!binding) return plan;
@@ -2571,6 +2621,8 @@ export class PerWindowState {
     draftId: string,
     source: ConfirmedLandingDraftSource,
   ) {
+    // The ledger retains the derived IDs through retries and restart.
+    const operationId = randomUUID();
     const copies: SiblingCopies = {};
     const writerRow = this.storedSnapshot(writer).landingDrafts.find(
       (row) => row.id === draftId,
@@ -2583,7 +2635,14 @@ export class PerWindowState {
       if (peer === writer) continue;
       const row = snapshot.landingDrafts.find((d) => d.id === draftId);
       if (!row) continue;
-      const plan = this.reserveSibling(writer, peer, row, observed);
+      const plan = this.reserveSibling(
+        writer,
+        peer,
+        row,
+        observed,
+        operationId,
+        snapshot.landingDrafts,
+      );
       if (plan) copies[siblingKey(peer, draftId)] = plan;
     }
     return Object.keys(copies).length === 0 ? undefined : copies;
@@ -2777,6 +2836,23 @@ export class PerWindowState {
       const removedHere: string[] = [];
       for (const draft of snapshot.landingDrafts) {
         if (source?.retiredState(draft.id) !== "retired") continue;
+        // A ledger retry can finish after a newer full set on the source.
+        // Pair its existing per-window sequence with the row actually kept.
+        const slot = this.siblings.get(siblingKey(windowId, draft.id));
+        if (slot?.current()) {
+          const successorId = availableCopyId(
+            slot.plan.successorId,
+            draft,
+            snapshot.landingDrafts,
+          );
+          slot.plan = { ...slot.plan, successorId };
+          const copy = keepSibling(draft, slot.plan)
+            ? kept.landingDrafts.find((row) => row.id === successorId)
+            : undefined;
+          slot.kept = copy !== undefined;
+          slot.savedEditId = (copy ?? draft).localContentEditId ?? null;
+          slot.savedFingerprint = landingSiblingFingerprint(copy ?? draft);
+        }
         removed.add(draft.id);
         removedHere.push(draft.id);
       }
@@ -2875,20 +2951,24 @@ export class PerWindowState {
           draft.id,
           siblingKey(windowId, draft.id),
         );
-        if (
-          plan &&
-          keepSibling(draft, plan) &&
-          !kept.has(plan.successorId) &&
-          source.retiredState(plan.successorId) === "live"
-        ) {
-          kept.set(
+        if (plan && keepSibling(draft, plan)) {
+          const successorId = availableCopyId(
             plan.successorId,
-            independentCopy(
-              draft,
-              plan.successorId,
-              draft.localContentEditId ?? randomUUID(),
-            ),
+            draft,
+            snapshot.landingDrafts,
           );
+          if (
+            !snapshot.landingDrafts.some((d) => d.id === successorId) &&
+            source.retiredState(successorId) === "live"
+          )
+            kept.set(
+              successorId,
+              independentCopy(
+                draft,
+                successorId,
+                draft.localContentEditId ?? randomUUID(),
+              ),
+            );
         }
       }
       changed = true;
@@ -3394,7 +3474,10 @@ export class PerWindowState {
     const slot = this.siblings.get(siblingKey(windowId, draftId));
     if (!slot?.kept) return;
     this.afterWindowSave(() => {
-      if (slot.current())
+      if (
+        slot.current() &&
+        this.siblings.get(siblingKey(windowId, draftId)) === slot
+      )
         this.publishHandedDrafts(
           windowId,
           new Map([[slot.plan.successorId, null]]),
