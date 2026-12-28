@@ -115,6 +115,8 @@ interface DrawnRows {
   readonly events: ReadonlyArray<CommGraphEvent>;
   readonly start: number;
   readonly end: number;
+  /** The reader is at the bottom of the list, and `events` end there. */
+  readonly isAtNewest: boolean;
   /** Whether the backlog behind `events` was in, or nothing was to come. */
   readonly settled: boolean;
   /** The person's own moves of the play position that `events` followed. */
@@ -127,6 +129,7 @@ const NOTHING_DRAWN: DrawnRows = {
   events: [],
   start: 0,
   end: 0,
+  isAtNewest: true,
   settled: false,
   jumps: 0,
   openings: 0,
@@ -177,13 +180,42 @@ function drawnRowsLeft(
 }
 
 /**
- * The panel opens at the newest rows once the backlog is in. From then on the
- * rows it draws stay drawn for as long as they are held, whatever arrives or
- * leaves around them, so the feed alone never takes the reader away.
+ * Those rows, and one step at most of what is new at either end of them. What
+ * is new below is for a reader at the newest row alone.
+ */
+function withRowsAround(
+  held: DrawnRows,
+  left: { readonly start: number; readonly end: number },
+  count: number,
+): { readonly start: number; readonly end: number } {
+  const end = Math.min(
+    count,
+    held.isAtNewest ? left.end + COMM_GRAPH_DRAWN_ROWS_STEP : left.end,
+  );
+  // A list too short to scroll could never ask for more, so it is filled.
+  const start = Math.max(
+    0,
+    Math.min(
+      held.start === 0 ? left.start - COMM_GRAPH_DRAWN_ROWS_STEP : left.start,
+      end - COMM_GRAPH_DRAWN_ROWS_STEP,
+    ),
+  );
+  return {
+    start,
+    end: Math.min(count, Math.max(end, start + COMM_GRAPH_DRAWN_ROWS_STEP)),
+  };
+}
+
+/**
+ * The panel opens at the newest rows once the backlog is in, and again when an
+ * empty list gets its first rows. From then on the rows it draws stay drawn for
+ * as long as they are held, whatever arrives or leaves around them, so the feed
+ * alone never takes the reader away. What arrives below them is drawn for a
+ * reader at the newest row, and for any other as they scroll towards it.
  *
- * Only the person's own move of the play position opens it again, and only when
- * the row it moved to is further from the drawn rows than one step: past the
- * newest of them, or back before the oldest.
+ * Otherwise only the person's own move of the play position opens it again, and
+ * only when the row it moved to is further from the drawn rows than one step:
+ * past the newest of them, or back before the oldest.
  */
 function nextDrawnRows(
   held: DrawnRows,
@@ -201,13 +233,14 @@ function nextDrawnRows(
     events,
     start: Math.max(0, events.length - COMM_GRAPH_DRAWN_ROWS_STEP),
     end: events.length,
+    isAtNewest: true,
     settled,
     jumps,
     openings: held.openings,
   };
   if (!settled || events.length === 0) return newest;
   const opened = { ...newest, openings: held.openings + 1 };
-  if (!held.settled) return opened;
+  if (!held.settled || held.events.length === 0) return opened;
 
   const left = drawnRowsLeft(held, events);
   if (
@@ -218,28 +251,11 @@ function nextDrawnRows(
   ) {
     return opened;
   }
-  // An end that was drawn stays drawn, up to one step of what is new there. A
-  // list too short to scroll could never ask for more, so it is filled too.
-  const end = Math.min(
-    events.length,
-    held.end === held.events.length
-      ? left.end + COMM_GRAPH_DRAWN_ROWS_STEP
-      : left.end,
-  );
-  const start = Math.max(
-    0,
-    Math.min(
-      held.start === 0 ? left.start - COMM_GRAPH_DRAWN_ROWS_STEP : left.start,
-      end - COMM_GRAPH_DRAWN_ROWS_STEP,
-    ),
-  );
   return {
     ...newest,
-    start,
-    end: Math.min(
-      events.length,
-      Math.max(end, start + COMM_GRAPH_DRAWN_ROWS_STEP),
-    ),
+    ...withRowsAround(held, left, events.length),
+    // A new row is below the reader until they scroll to it.
+    isAtNewest: held.isAtNewest && left.end === events.length,
   };
 }
 
@@ -304,8 +320,9 @@ export function CommGraphDetailPanel(props: CommGraphDetailPanelProps) {
   const drawMore = (scroll: UIEvent<HTMLDivElement>) => {
     const { clientHeight, scrollHeight, scrollTop } = scroll.currentTarget;
     const below = scrollHeight - clientHeight - scrollTop;
+    const isAtNewest = below <= 1 && drawn.end === drawn.events.length;
     olderPages?.onReaderMoved({
-      isAtNewest: below <= 1 && drawn.end === drawn.events.length,
+      isAtNewest,
       isNearOldest: scrollTop <= clientHeight && drawn.start === 0,
     });
     const start =
@@ -316,8 +333,14 @@ export function CommGraphDetailPanel(props: CommGraphDetailPanelProps) {
       below > clientHeight
         ? drawn.end
         : Math.min(drawn.events.length, drawn.end + COMM_GRAPH_DRAWN_ROWS_STEP);
-    if (start === drawn.start && end === drawn.end) return;
-    setLastDrawn({ ...drawn, start, end });
+    if (
+      start === drawn.start &&
+      end === drawn.end &&
+      isAtNewest === drawn.isAtNewest
+    ) {
+      return;
+    }
+    setLastDrawn({ ...drawn, start, end, isAtNewest });
   };
 
   // Chronology reads down the panel (oldest first), but the useful opening

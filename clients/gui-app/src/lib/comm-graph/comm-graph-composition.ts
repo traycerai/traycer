@@ -108,7 +108,7 @@ export class CommGraphComposer {
   private recovery: Recovery | null = null;
   private lastArrivalOrder = 0;
 
-  /** Returns what the arms it had have brought since, in no order. */
+  /** Returns what the drawn arms have brought since, in no order. */
   setSources(sources: CommGraphCompositionSources): ReadonlyArray<StretchRow> {
     this.sources = sources;
     const { histories } = sources.arm;
@@ -132,20 +132,20 @@ export class CommGraphComposer {
   private arrivedSince(
     histories: EnvironmentArmGraph["histories"],
   ): ReadonlyArray<StretchRow> {
-    return histories.flatMap(({ key, lifetime, events }) => {
+    return histories.filter(this.isDrawnArm).flatMap(({ key, events }) => {
       const before = this.histories.find((arm) => arm.key === key);
-      // An arm gets its lifetime with its first frame.
-      const isSame =
-        before !== undefined &&
-        (before.lifetime === null || before.lifetime === lifetime);
       // An arm only ever adds to its events.
-      return isSame ? this.indexArm(events.slice(before.events.length)) : [];
+      return this.indexArm(events.slice(before?.events.length));
     });
   }
 
-  /** Every message of each arm, oldest first. */
-  get armRows(): ReadonlyArray<ReadonlyArray<StretchRow>> {
-    return this.arms.map(({ rows }) => rows);
+  private readonly isDrawnArm = (
+    arm: Pick<ArmWindow, "key" | "lifetime">,
+  ): boolean => hasArmLifetime(this.published.picture?.arms ?? [], arm);
+
+  /** Every message of each arm that is drawn, oldest first. */
+  get drawnArmRows(): ReadonlyArray<ReadonlyArray<StretchRow>> {
+    return this.arms.filter(this.isDrawnArm).map(({ rows }) => rows);
   }
 
   releaseSources(cloud: PublishedGraph): void {

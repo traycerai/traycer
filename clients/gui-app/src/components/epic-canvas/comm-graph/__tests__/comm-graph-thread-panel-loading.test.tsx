@@ -432,7 +432,7 @@ describe("CommGraphThreadPanel positions still loading", () => {
     rerender(panel(SHOWN, heldAt(cursorOn(250))));
     rerender(panel(numberedEvents(1, 351), heldAt(cursorOn(250))));
 
-    expectDrawn(151, 350);
+    expectDrawn(151, 250);
     expect(placeOf(180)).toBe(0);
   });
 });

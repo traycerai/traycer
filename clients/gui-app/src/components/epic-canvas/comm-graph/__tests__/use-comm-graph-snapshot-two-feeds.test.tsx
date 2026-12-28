@@ -266,10 +266,11 @@ describe("the graph's feed over the person's feed and a team's", () => {
   /** The pool's arm brings `events` of the team's feed. */
   function armBrings(
     events: ReadonlyArray<HostCommunicationGraphCloudFeedEvent>,
+    caughtUp: boolean,
   ): void {
     act(() =>
       pool.armSessions[0].emit(
-        eventsFrame({ epicId: EPIC, generation: 0, events, caughtUp: true }),
+        eventsFrame({ epicId: EPIC, generation: 0, events, caughtUp }),
         null,
       ),
     );
@@ -357,7 +358,7 @@ describe("the graph's feed over the person's feed and a team's", () => {
     "holds both histories and what is sent then, once $gone is offline, on $tab.hostId",
     async ({ tab, left }) => {
       const graph = renderGraph(tab.hostId);
-      armBrings(team.rows);
+      armBrings(team.rows, true);
       await waitFor(() => expect(graph.latest().state).toBe("ready"));
 
       graph.list(left);
@@ -365,7 +366,7 @@ describe("the graph's feed over the person's feed and a team's", () => {
         own.record(6_000);
         team.record(6_100);
       });
-      armBrings(team.rows.slice(40));
+      armBrings(team.rows.slice(40), true);
 
       expect(graph.shown()).toEqual(all(own.rows, team.rows));
       expect(graph.shown()).toHaveLength(501 + 41);
@@ -375,7 +376,7 @@ describe("the graph's feed over the person's feed and a team's", () => {
 
   it("tells a pair's panel which feeds are drawn, and that only the person's has deletions", async () => {
     const graph = renderGraph(OWN.hostId);
-    armBrings(team.rows);
+    armBrings(team.rows, true);
     await waitFor(() => expect(graph.latest().state).toBe("ready"));
     const pairSource = () => {
       const source = graph.latest().pairSource;
@@ -397,11 +398,11 @@ describe("the graph's feed over the person's feed and a team's", () => {
     expect(pairSource().feeds).not.toBe(feeds);
   });
 
-  it("keeps the selection when a team that was added brings its first messages", async () => {
+  it("keeps the selection when a team that was added brings its first messages, and a panel's feeds until they are drawn", async () => {
     publishEnvironmentArmScope(armScope(new Map()), "ready", false);
     const graph = renderGraph(OWN.hostId);
     await waitFor(() => expect(graph.shown()).toEqual(all(own.rows)));
-    const { selectionScope } = graph.latest();
+    const { pairSource, selectionScope } = graph.latest();
 
     act(() =>
       publishEnvironmentArmScope(
@@ -410,12 +411,17 @@ describe("the graph's feed over the person's feed and a team's", () => {
         false,
       ),
     );
-    armBrings(team.rows);
+    armBrings(team.rows.slice(0, 20), false);
+    expect(graph.manager().teamRows).toEqual([]);
+    expect(graph.latest().pairSource?.feeds).toBe(pairSource?.feeds);
+    armBrings(team.rows.slice(20), true);
     await waitFor(() =>
       expect(graph.shown()).toEqual(all(own.rows, team.rows)),
     );
 
     expect(graph.latest().selectionScope).toBe(selectionScope);
+    expect(graph.latest().pairSource?.feeds).not.toBe(pairSource?.feeds);
+    expect(graph.manager().teamRows.map(idsOf)).toEqual([idsOf(team.rows)]);
   });
 
   it("does not ask a team's computer, the task's own host and first in the list", async () => {
@@ -441,13 +447,13 @@ describe("the graph's feed over the person's feed and a team's", () => {
     graph.list(null);
 
     await waitFor(() => expect(own.asked).toEqual([[POOL_HOST_ID, 500]]));
-    armBrings([]);
+    armBrings([], true);
     await waitFor(() => expect(graph.shown()).toEqual(all(own.rows)));
   });
 
   it("reads the person's again once the computer it came through is a team's", async () => {
     const graph = renderGraph(OWN.hostId);
-    armBrings([]);
+    armBrings([], true);
     await waitFor(() => expect(graph.shown()).toEqual(all(own.rows)));
     // The computer has changed hands, and the list does not say so yet.
     act(() => own.bring(armEvent("team-900", 900)));
@@ -479,7 +485,7 @@ describe("the graph's feed over the person's feed and a team's", () => {
   it("opens a second tile on the same picture while Home is loading", async () => {
     own = new CloudFeed("own", 4_000);
     const first = renderGraph(OWN.hostId);
-    armBrings(team.rows);
+    armBrings(team.rows, true);
     await waitFor(() => expect(first.latest().state).toBe("ready"));
     const live = first.latest().events;
     const oldest = Promise.withResolvers<void>();
@@ -508,7 +514,7 @@ describe("the graph's feed over the person's feed and a team's", () => {
   it("delivers no work to the picture and agents for a discarded arrival", async () => {
     own = new CloudFeed("own", 4_000);
     const graph = renderGraph(OWN.hostId);
-    armBrings(team.rows);
+    armBrings(team.rows, true);
     await waitFor(() => expect(graph.latest().state).toBe("ready"));
     const previous = graph.latest();
     const drawn = graph.drawn().drawnEvents;
@@ -527,7 +533,7 @@ describe("the graph's feed over the person's feed and a team's", () => {
 
   it("expires the shared arrival before a later tile can replay it", async () => {
     const first = renderGraph(OWN.hostId);
-    armBrings(team.rows);
+    armBrings(team.rows, true);
     await waitFor(() => expect(first.latest().state).toBe("ready"));
     vi.useFakeTimers();
     try {
@@ -555,7 +561,7 @@ describe("the graph's feed over the person's feed and a team's", () => {
     const one = renderGraph(OWN.hostId);
     const two = renderGraph(TEAM.hostId);
     const conversation = renderHook(() => useEnvironmentArmGraphEvents(EPIC));
-    armBrings(team.rows);
+    armBrings(team.rows, true);
     await waitFor(() => expect(two.shown()).toEqual(all(own.rows, team.rows)));
     const manager = one.manager();
 
@@ -580,7 +586,7 @@ describe("the graph's feed over the person's feed and a team's", () => {
 
   it("pulses for the message that came last, whichever feed brought it", async () => {
     const graph = renderGraph(OWN.hostId);
-    armBrings(team.rows);
+    armBrings(team.rows, true);
     await waitFor(() =>
       expect(graph.shown()).toEqual(all(own.rows, team.rows)),
     );
@@ -590,14 +596,14 @@ describe("the graph's feed over the person's feed and a team's", () => {
     expect(graph.latest().lastArrival?.eventId).toBe("a-own-501");
 
     // Sent before the one above.
-    armBrings([armEvent("a-team-41", 41)]);
+    armBrings([armEvent("a-team-41", 41)], true);
     expect(graph.latest().lastArrival?.eventId).toBe("a-team-41");
 
     act(() => void own.record(9_500));
     expect(graph.latest().lastArrival?.eventId).toBe("a-own-502");
 
     // Refused, the team's feed takes its message with it: nothing came since.
-    armBrings([armEvent("a-team-42", 42)]);
+    armBrings([armEvent("a-team-42", 42)], true);
     act(() => pool.armSessions[0].forbid());
     expect(graph.latest().lastArrival).toBeNull();
   });

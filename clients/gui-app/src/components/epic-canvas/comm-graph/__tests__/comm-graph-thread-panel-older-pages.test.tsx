@@ -73,6 +73,26 @@ const pageBefore = pagesOf(150);
 const nothingDeleted = (): boolean => false;
 const watchNothing: CommGraphPairSource["watch"] = () => () => undefined;
 
+/** What follows the live feeds, and a way to bring it rows. */
+function watchers(): {
+  readonly watch: CommGraphPairSource["watch"];
+  readonly tell: CommGraphRowWatcher;
+  readonly count: () => number;
+} {
+  const watching = new Set<CommGraphRowWatcher>();
+  return {
+    watch: (watcher) => {
+      watching.add(watcher);
+      return () => watching.delete(watcher);
+    },
+    tell: (rows) =>
+      act(() => {
+        for (const watcher of Array.from(watching)) watcher(rows);
+      }),
+    count: () => watching.size,
+  };
+}
+
 /** The graph holds the messages `from` to `to`, and older ones exist. */
 function graphOf(
   from: number,
@@ -242,6 +262,26 @@ describe("CommGraphThreadPanel older pages", () => {
     expect(read.mock.calls[1][1]).toEqual(read.mock.calls[0][1]);
   });
 
+  it("can be asked for again after one failed and the reader went back to the newest", async () => {
+    const read = vi.fn(pageBefore);
+    render(panel(graphOf(361, 400, read)));
+    scrollList(0);
+    fireEvent.click(earlier());
+    await waitFor(() => expectDrawn(261, 400));
+    scrollList(0);
+    expectDrawn(250, 400);
+    read.mockRejectedValueOnce(new Error("away"));
+    scrollList(0);
+    await screen.findByRole("button", { name: "Try again" });
+
+    scrollList(bottomScrollTop());
+    expectDrawn(301, 400);
+    expect(earlier().getAttribute("aria-busy")).toBe("false");
+
+    fireEvent.click(earlier());
+    await waitFor(() => expectDrawn(201, 400));
+  });
+
   it("ends the read as the panel closes", () => {
     const read = vi.fn<CommGraphPairReader>(() => new Promise(() => {}));
     const { unmount } = render(panel(graphOf(81, 180, read)));
@@ -270,6 +310,24 @@ describe("CommGraphThreadPanel older pages", () => {
     await waitFor(() => expectDrawn(30, 180));
   });
 
+  it("leaves what arrives while the tab is hidden to the page read after that", async () => {
+    const rowsTold = watchers();
+    const source = { ...graphOf(81, 180, pageBefore), watch: rowsTold.watch };
+    const tab = (shown: boolean): ReactNode => (
+      <TabBodySelectedContext value={shown}>
+        {panel(source)}
+      </TabBodySelectedContext>
+    );
+    const { rerender } = render(tab(true));
+    scrollList(0);
+    rerender(tab(false));
+
+    rowsTold.tell([{ ...rowsAt(60, 60)[0], eventId: cloudId(999) }]);
+    rerender(tab(true));
+
+    await waitFor(() => expectDrawn(30, 180));
+  });
+
   it("lets go of them once other feeds make up the graph", async () => {
     const own = graphOf(181, 280, pageBefore);
     const { rerender } = render(panel(own));
@@ -290,8 +348,10 @@ describe("CommGraphThreadPanel older pages", () => {
     rerender(panel(graphOf(261, 360, pageBefore)));
 
     // All that the graph has let go of since is in what was read ahead.
-    expectDrawn(150, 360);
+    expectDrawn(150, 300);
     expect(placeOf(210)).toBe(0);
+    scrollList(bottomScrollTop());
+    expectDrawn(150, 360);
 
     scrollList(bottomScrollTop());
 
@@ -335,9 +395,11 @@ describe("CommGraphThreadPanel older pages", () => {
     rerender(panel(ahead));
     expect(answers).toHaveLength(1);
     act(() => answers[0]());
-    await waitFor(() => expect(rowNumbered(301)).toBeDefined());
+    await waitFor(() => {
+      scrollList(bottomScrollTop() - 10);
+      expect(rowNumbered(301)).toBeDefined();
+    });
     expect(rowNumbered(300).previousElementSibling).toBe(rowNumbered(298));
-    expect(placeOf(210)).toBe(0);
   });
 
   it("opens at the newest again when the person goes beyond what was read", async () => {
@@ -354,39 +416,67 @@ describe("CommGraphThreadPanel older pages", () => {
   });
 
   it("puts a message that was sent long ago and arrives now in its place", async () => {
-    const watchers = new Set<CommGraphRowWatcher>();
-    const watch: CommGraphPairSource["watch"] = (watcher) => {
-      watchers.add(watcher);
-      return () => watchers.delete(watcher);
-    };
-    const source = { ...graphOf(81, 180, pageBefore), watch };
+    const rowsTold = watchers();
+    const source = { ...graphOf(81, 180, pageBefore), watch: rowsTold.watch };
     render(panel(source));
     scrollList(0);
-    await waitFor(() => expectDrawn(30, 180));
     const [late] = rowsAt(60, 60);
-    const other = { ...late, receiverAgentId: "c", eventId: cloudId(998) };
+    // The page on its way can be from before this one.
+    rowsTold.tell([{ ...late, eventId: cloudId(997) }]);
+    await waitFor(() => expect(rowNumbered(997)).toBeDefined());
 
-    act(() => {
-      for (const watcher of watchers)
-        watcher([other, { ...late, eventId: cloudId(999) }]);
-    });
+    rowsTold.tell([
+      { ...late, receiverAgentId: "c", eventId: cloudId(998) },
+      { ...late, eventId: cloudId(999) },
+    ]);
 
-    expect(rowNumbered(60).nextElementSibling).toBe(rowNumbered(999));
-    expect(messageRows()).toHaveLength(152);
+    expect(rowNumbered(60).nextElementSibling).toBe(rowNumbered(997));
+    expect(rowNumbered(997).nextElementSibling).toBe(rowNumbered(999));
+    expect(messageRows()).toHaveLength(153);
 
-    act(() => {
-      for (const watcher of watchers) watcher(null);
-    });
+    rowsTold.tell(null);
     expectDrawn(81, 180);
-    expect(watchers.size).toBe(0);
+    expect(rowsTold.count()).toBe(0);
   });
 
   it("reads the newest ones by itself once none of the pair's is left in the graph", async () => {
     const { rerender } = render(panel(graphOf(201, 300, pageBefore)));
 
-    rerender(emptyPanel(graphOf(301, 400, pageBefore)));
+    rerender(emptyPanel(graphOf(301, 400, pagesOf(300))));
 
+    await waitFor(() => expectDrawn(201, 300));
+    expect(eventList().scrollTop).toBe(bottomScrollTop());
+  });
+
+  it("asks before it reads on through a long silent stretch up to the graph", async () => {
+    const read = vi.fn(pageBefore);
+    const { rerender } = render(panel(graphOf(201, 300, read)));
+    scrollList(0);
+    await waitFor(() => expectDrawn(150, 300));
+    readAt(210);
+
+    // Nothing of the pair's among the feed's messages 301 to 5000.
+    read.mockClear();
+    read.mockImplementation((pair, before, signal) => {
+      const from = before.capturedAt - 500;
+      return from > 300
+        ? Promise.resolve({ rows: [], next: placeOfRow(from) })
+        : pageBefore(pair, placeOfRow(301), signal);
+    });
+    rerender(panel(graphOf(5_001, 5_100, read)));
+
+    await waitFor(() => expectDrawn(5_001, 5_100));
+    expect(read).toHaveBeenCalledTimes(4);
+
+    fireEvent.click(earlier());
+    expect(earlier().getAttribute("aria-busy")).toBe("true");
+    await waitFor(() =>
+      expect(earlier().getAttribute("aria-busy")).toBe("false"),
+    );
+    expect(read).toHaveBeenCalledTimes(8);
+    fireEvent.click(earlier());
     await waitFor(() => expect(rowNumbered(300)).toBeDefined());
+    expect(rowNumbered(300).nextElementSibling).toBe(rowNumbered(5_001));
   });
 
   it("stops after a while with nothing found, and goes on from there when told to", async () => {

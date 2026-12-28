@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  commGraphPairReadState,
   commGraphPairShownCount,
   followCommGraphPairHistory,
-  isCommGraphPairHistoryPaused,
   isCommGraphPairHistoryWhole,
   openCommGraphPairHistory,
   trimCommGraphPairHistory,
@@ -12,6 +12,7 @@ import {
   withCommGraphPairPage,
   type CommGraphPairGraph,
   type CommGraphPairHistory,
+  type CommGraphPairRead,
 } from "@/lib/comm-graph/comm-graph-pair-history";
 import type { StretchPlace, StretchRow } from "@/lib/comm-graph/held-stretch";
 import { at, live } from "@/lib/comm-graph/__tests__/held-stretch-fixture";
@@ -55,17 +56,30 @@ function follow(
   return next;
 }
 
+function readingOf({ reading }: CommGraphPairHistory): CommGraphPairRead {
+  if (reading === null) throw new Error("expected a page to be asked for");
+  return reading;
+}
+
 /** Answers what is asked for with every message from `from` on. */
 function land(
   history: CommGraphPairHistory,
   from: number,
 ): CommGraphPairHistory {
-  const { reading } = history;
-  if (reading === null) throw new Error("expected a page to be asked for");
-  return withCommGraphPairPage(history, reading, {
-    rows: rowsAt(from, reading.before.capturedAt - 1),
-    next: placeAt(from),
-  });
+  const reading = readingOf(history);
+  const rows = rowsAt(from, reading.before.capturedAt - 1);
+  const page = { rows, next: placeAt(from) };
+  return withCommGraphPairPage(history, reading, page, []);
+}
+
+/** Four pages with none of the pair's messages, 500 of the feed each. */
+function landSilent(history: CommGraphPairHistory): CommGraphPairHistory {
+  return [1, 2, 3, 4].reduce((current) => {
+    const reading = readingOf(current);
+    expect(commGraphPairReadState(current).isPaused).toBe(false);
+    const next = placeAt(reading.before.capturedAt - 500);
+    return withCommGraphPairPage(current, reading, { rows: [], next }, []);
+  }, history);
 }
 
 /** The graph from 1,000 on, and the pages back to 800 read. */
@@ -141,40 +155,64 @@ describe("a pair's own older messages", () => {
   });
 
   it("pause after as many silent pages as the picture takes, and go on from there", () => {
-    let history = opened(graphFrom(5_000));
-    for (const from of [4_700, 4_200, 3_700, 3_200]) {
-      const { reading } = history;
-      if (reading === null) throw new Error("expected another page");
-      expect(isCommGraphPairHistoryPaused(history)).toBe(false);
-      history = withCommGraphPairPage(history, reading, {
-        rows: [],
-        next: placeAt(from),
-      });
-    }
-    expect(history.reading).toBeNull();
-    expect(isCommGraphPairHistoryPaused(history)).toBe(true);
+    const paused = landSilent(opened(graphFrom(5_000)));
+    expect(paused.reading).toBeNull();
+    expect(commGraphPairReadState(paused).isPaused).toBe(true);
 
-    const asked = withCommGraphPairAsked(history);
+    const asked = withCommGraphPairAsked(paused);
     expect(asked.reading).toEqual({ before: placeAt(3_200), into: "span" });
+  });
+
+  it("pause as well on the way down to the old end, and leave the older ones to be read", () => {
+    const paused = landSilent(follow(readBack(), graphFrom(5_000)));
+    expect(paused.reading).toBeNull();
+    expect(commGraphPairReadState(paused).isPaused).toBe(true);
+    expect(follow(paused, graphFrom(5_100)).reading).toBeNull();
+
+    const asked = withCommGraphPairAsked(paused);
+    expect(asked.reading).toEqual({ before: placeAt(3_200), into: "ahead" });
+    expect(commGraphPairReadState(asked).isLoading).toBe(true);
+    const joined = landSilent(asked);
+    expect(isCommGraphPairHistoryWhole(joined)).toBe(true);
+    expect(joined.reading).toEqual({ before: placeAt(800), into: "span" });
+  });
+
+  it("go on ahead while the older ones wait for the reader to ask", () => {
+    const { reading: _older, ...rest } = landSilent(
+      withCommGraphPairAsked(readBack()),
+    );
+    const next = follow({ ...rest, reading: null }, graphFrom(1_100));
+    expect(next.reading).toEqual({ before: placeAt(1_300), into: "ahead" });
+    expect(commGraphPairReadState(next)).toEqual({
+      hasFailed: false,
+      isLoading: false,
+      isPaused: true,
+    });
+    expect(commGraphPairReadState(land(next, 1_100)).isPaused).toBe(true);
   });
 
   it("ask for a page that failed again only when told to", () => {
     const asked = withCommGraphPairAsked(readBack());
-    const { reading } = asked;
-    if (reading === null) throw new Error("expected a page to be asked for");
+    const reading = readingOf(asked);
     const failed = withCommGraphPairFailure(asked, reading);
     expect(failed.reading).toBeNull();
-    expect(follow(failed, graphFrom(1_100)).reading).toBeNull();
+    expect(land(follow(failed, graphFrom(1_100)), 1_100).reading).toBeNull();
 
     const again = withCommGraphPairAsked(failed);
     expect(again.reading).toEqual(reading);
+    // It says so until the page is there, and that it is being read again.
+    expect(commGraphPairReadState(again)).toEqual({
+      hasFailed: true,
+      isLoading: true,
+      isPaused: false,
+    });
     // The first request's answer is no answer to the second.
     const page = { rows: rowsAt(600, 799), next: placeAt(600) };
-    expect(withCommGraphPairPage(again, reading, page)).toBe(again);
-    expect(land(again, 600).failure).toBe("none");
+    expect(withCommGraphPairPage(again, reading, page, [])).toBe(again);
+    expect(commGraphPairReadState(land(again, 600)).hasFailed).toBe(false);
   });
 
-  it("take in a late message only where they were read or are being read", () => {
+  it("take in a late message only where they were read, or their page is", () => {
     const late = (time: number) => live(`late-${time}`, time, 9_000);
     const read = readBack();
     expect(withCommGraphPairArrivals(read, [late(700), late(1_250)])).toBe(
@@ -186,32 +224,38 @@ describe("a pair's own older messages", () => {
     ).toHaveLength(2);
     expect(added.span.rows).toHaveLength(401);
 
-    // One the page on its way may lack counts as far back as that page got.
-    const asked = withCommGraphPairAsked(read);
-    const during = withCommGraphPairArrivals(asked, [late(700), late(500)]);
-    const landed = land(during, 600);
+    // One that came while the page was on its way counts as far as that goes.
+    const deleted = new Set(["late-650"]);
+    const asked = withCommGraphPairAsked(
+      follow(read, {
+        ...graphFrom(1_000),
+        isDeleted: ({ eventId }) =>
+          eventId !== undefined && deleted.has(eventId),
+      }),
+    );
+    const { span } = withCommGraphPairPage(
+      asked,
+      readingOf(asked),
+      { rows: rowsAt(600, 799), next: placeAt(600) },
+      [late(700), late(650), late(500), late(850)],
+    );
     expect(
-      landed.span.rows.flatMap((row) =>
+      span.rows.flatMap((row) =>
         row.eventId.startsWith("late") ? [row.timestamp] : [],
       ),
     ).toEqual([700]);
   });
 
-  it("lose what is deleted, also what waits for its page", () => {
-    const asked = withCommGraphPairAsked(readBack());
-    const waiting = withCommGraphPairArrivals(asked, [
-      live("late-deleted", 700, 9_000),
-      live("late-kept", 710, 9_001),
-    ]);
-    const gone = new Set(["late-deleted", "row-850"]);
-    const after = follow(waiting, {
+  it("lose what is deleted", () => {
+    const after = follow(readBack(), {
       ...graphFrom(1_000),
-      isDeleted: ({ eventId }) => eventId !== undefined && gone.has(eventId),
+      isDeleted: ({ eventId }) => eventId === "row-850",
     });
 
-    const { rows } = land(after, 600).span;
-    expect(rows.filter(({ eventId }) => gone.has(eventId))).toEqual([]);
-    expect(rows).toHaveLength(1_199 - 600 + 1);
+    expect(timesOf(after.span.rows)).toEqual([
+      ...timesFrom(800, 849),
+      ...timesFrom(851, 1_199),
+    ]);
   });
 
   it("keep the newest ones for a reader who is back, and can be read again", () => {
@@ -223,6 +267,12 @@ describe("a pair's own older messages", () => {
       into: "span",
     });
     expect(trimCommGraphPairHistory(trimmed, 100)).toBe(trimmed);
+    // With the others goes the read for what comes before them.
+    const asked = withCommGraphPairAsked(readBack());
+    const failed = withCommGraphPairFailure(asked, readingOf(asked));
+    for (const reading of [asked, failed]) {
+      expect(trimCommGraphPairHistory(reading, 100)).toEqual(trimmed);
+    }
     expect(trimCommGraphPairHistory(trimmed, 0)).toBeNull();
   });
 });

@@ -271,14 +271,15 @@ export class CommGraphCloudSubscriptionManager {
     return this.paging.reader.appliedThrough;
   }
 
-  /** Every message of the task's team arms, one list for each arm. */
+  /** Every message of the team arms that are drawn, a list for each arm. */
   get teamRows(): ReadonlyArray<ReadonlyArray<StretchRow>> {
-    return this.composer.armRows;
+    return this.composer.drawnArmRows;
   }
 
   /**
-   * Follows every row the person's feed and the arms bring, whatever time it is
-   * from and whether the graph holds it.
+   * Follows every row the person's feed and the drawn arms bring, whatever time
+   * it is from and whether the graph holds it. An arm that is drawn from now on
+   * is not told of: `teamRows` has it from then.
    */
   watchRows(watcher: CommGraphRowWatcher): () => void {
     this.rowWatchers.add(watcher);

@@ -230,7 +230,7 @@ describe("CommGraphThreadPanel", () => {
     rerender(panel(withLive, true));
 
     expect(screen.getByTestId("comm-graph-thread-panel-events").scrollTop).toBe(
-      0,
+      720,
     );
   });
 

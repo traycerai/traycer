@@ -22,9 +22,13 @@ export function useCommGraphPairSource(input: {
   const { client, cloudManager, epicId, picture } = input;
   const own = picture?.range ?? null;
   const hasPerson = picture !== null && picture.person !== null;
+  // An arm is a feed from its first frame on. One that starts again closes the
+  // panel, so its key is enough.
   const feeds = JSON.stringify([
     hasPerson,
-    ...(picture?.arms ?? []).map(({ key }) => key),
+    ...(picture?.arms ?? []).flatMap(({ key, lifetime }) =>
+      lifetime === null ? [] : [key],
+    ),
   ]);
   const deletedBelow = useSyncExternalStore(
     (listener) => cloudManager.subscribe(listener),

@@ -7,10 +7,10 @@ import {
 } from "@/components/epic-canvas/comm-graph/comm-graph-details-context";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import {
+  commGraphPairReadState,
   commGraphPairShownCount,
   followCommGraphPairHistory,
   hasCommGraphPairOlder,
-  isCommGraphPairHistoryPaused,
   isCommGraphPairHistoryWhole,
   openCommGraphPairHistory,
   trimCommGraphPairHistory,
@@ -24,6 +24,7 @@ import {
   isMessageOfCommGraphPair,
   type CommGraphPair,
 } from "@/lib/comm-graph/comm-graph-pair-reader";
+import type { CommGraphRowWatcher } from "@/lib/comm-graph/comm-graph-cloud-subscription";
 import type { StretchRow } from "@/lib/comm-graph/held-stretch";
 import {
   commGraphEventsAsOfCursor,
@@ -39,6 +40,7 @@ import {
 } from "@/stores/epics/comm-graph-timeline-store";
 
 const NO_ROWS: ReadonlyArray<StretchRow> = [];
+const NOT_READ = { hasFailed: false, isLoading: false, isPaused: false };
 
 /** Rows drawn when a panel opens, and added as the reader nears either end. */
 export const COMM_GRAPH_DRAWN_ROWS_STEP = 100;
@@ -131,10 +133,8 @@ export function useCommGraphPairHistory(input: {
   if (list !== last) setLast(list);
 
   const { feeds, history } = list;
-  const read = source?.read ?? null;
-  const watch = source?.watch ?? null;
-  const change = useCallback(
-    (next: (history: CommGraphPairHistory) => CommGraphPairHistory | null) => {
+  const change = useCallback<ChangeHistory>(
+    (next) => {
       setLast((previous) =>
         previous.history === null || previous.feeds !== feeds
           ? previous
@@ -144,37 +144,7 @@ export function useCommGraphPairHistory(input: {
     [feeds],
   );
 
-  // Before the page is asked for: what comes from then on can be missing in it.
-  const isReadAlong = history !== null;
-  useEffect(() => {
-    if (!isReadAlong || pair === null || watch === null) return;
-    return watch((rows) => {
-      if (rows === null) {
-        change(() => null);
-        return;
-      }
-      const arrived = rows.filter((row) => isMessageOfCommGraphPair(pair, row));
-      if (arrived.length === 0) return;
-      change((current) => withCommGraphPairArrivals(current, arrived));
-    });
-  }, [change, isReadAlong, pair, watch]);
-
-  const reading = history?.reading ?? null;
-  useEffect(() => {
-    if (!isDisplayed || pair === null || read === null || reading === null) {
-      return;
-    }
-    const abort = new AbortController();
-    const settle: typeof change = (next) => {
-      if (!abort.signal.aborted) change(next);
-    };
-    void read(pair, reading.before, abort.signal).then(
-      (page) =>
-        settle((current) => withCommGraphPairPage(current, reading, page)),
-      () => settle((current) => withCommGraphPairFailure(current, reading)),
-    );
-    return () => abort.abort();
-  }, [change, isDisplayed, pair, read, reading]);
+  usePairReads({ change, history, isDisplayed, pair, source });
 
   const load = useCallback(() => {
     if (source === null) return;
@@ -189,10 +159,12 @@ export function useCommGraphPairHistory(input: {
     }));
   }, [source]);
 
-  const mayHaveOlder = mayHaveOlderRows(source, history);
-  const canLoad = mayHaveOlder && read !== null && pair !== null;
-  const { hasFailed, isLoading, isPaused } = readStateOf(history);
-  const loadsByScroll = canLoad && !hasFailed && !isLoading && !isPaused;
+  const { hasFailed, isLoading, isPaused } =
+    history === null ? NOT_READ : commGraphPairReadState(history);
+  const isUnsettled = hasFailed || isLoading || isPaused;
+  const mayHaveOlder = isUnsettled || hasOlderRows(source, history);
+  const canLoad = mayHaveOlder && pair !== null && canRead(source);
+  const loadsByScroll = canLoad && !isUnsettled;
   const onReaderMoved = useCallback(
     (spot: CommGraphReaderSpot) => {
       if (spot.isAtNewest !== isAtNewest) {
@@ -213,30 +185,80 @@ export function useCommGraphPairHistory(input: {
   return { events: list.events, mayHaveOlder, olderPages };
 }
 
-function readStateOf(history: CommGraphPairHistory | null): {
-  readonly hasFailed: boolean;
-  readonly isLoading: boolean;
-  readonly isPaused: boolean;
-} {
-  if (history === null) {
-    return { hasFailed: false, isLoading: false, isPaused: false };
-  }
-  const { failure, isOlderAsked } = history;
-  return {
-    hasFailed: failure !== "none",
-    isLoading: failure === "retrying" || (isOlderAsked && failure === "none"),
-    isPaused: isCommGraphPairHistoryPaused(history),
-  };
+type ChangeHistory = (
+  next: (history: CommGraphPairHistory) => CommGraphPairHistory | null,
+) => void;
+
+/** Reads the pages `history` asks for, and follows the feeds where it has read. */
+function usePairReads(input: {
+  readonly change: ChangeHistory;
+  readonly history: CommGraphPairHistory | null;
+  readonly isDisplayed: boolean;
+  readonly pair: CommGraphPair | null;
+  readonly source: CommGraphPairSource | null;
+}): void {
+  const { change, history, isDisplayed, pair, source } = input;
+  const read = source?.read ?? null;
+  const watch = source?.watch ?? null;
+  const watchPair = useCallback(
+    (watcher: CommGraphRowWatcher) => {
+      if (pair === null || watch === null) return undefined;
+      return watch((rows) => {
+        const own = rows?.filter((row) => isMessageOfCommGraphPair(pair, row));
+        if (own === undefined) watcher(null);
+        else if (own.length > 0) watcher(own);
+      });
+    },
+    [pair, watch],
+  );
+
+  const isReadAlong = history !== null;
+  useEffect(() => {
+    if (!isReadAlong) return;
+    return watchPair((rows) =>
+      change((current) =>
+        rows === null ? null : withCommGraphPairArrivals(current, rows),
+      ),
+    );
+  }, [change, isReadAlong, watchPair]);
+
+  const reading = history?.reading ?? null;
+  useEffect(() => {
+    if (!isDisplayed || pair === null || read === null || reading === null) {
+      return;
+    }
+    const abort = new AbortController();
+    const settle: ChangeHistory = (next) => {
+      if (!abort.signal.aborted) change(next);
+    };
+    // Before the page is asked for: it can lack what comes from then on.
+    const arrivals: StretchRow[] = [];
+    const stopWatching = watchPair((rows) => arrivals.push(...(rows ?? [])));
+    void read(pair, reading.before, abort.signal).then(
+      (page) =>
+        settle((current) =>
+          withCommGraphPairPage(current, reading, page, arrivals),
+        ),
+      () => settle((current) => withCommGraphPairFailure(current, reading)),
+    );
+    return () => {
+      stopWatching?.();
+      abort.abort();
+    };
+  }, [change, isDisplayed, pair, read, reading, watchPair]);
 }
 
-/** Whether messages of the pair can exist from before those that are drawn. */
-function mayHaveOlderRows(
+const canRead = (source: CommGraphPairSource | null): boolean =>
+  source !== null && source.read !== null;
+
+/** Whether messages of the pair can exist from before those that are read. */
+function hasOlderRows(
   source: CommGraphPairSource | null,
   history: CommGraphPairHistory | null,
 ): boolean {
-  if (source === null) return false;
-  if (history === null) return hasCommGraphPairOlder(source.own);
-  return history.span.from !== null || history.failure !== "none";
+  return history === null
+    ? source !== null && hasCommGraphPairOlder(source.own)
+    : history.span.from !== null;
 }
 
 function withHistory(
@@ -288,15 +310,15 @@ function nextHistory(
       COMM_GRAPH_DRAWN_ROWS_STEP - own.length,
     );
   }
-  return history === null && own.length === 0 && canOpen && source.read !== null
+  return history === null && own.length === 0 && canOpen && canRead(source)
     ? openCommGraphPairHistory(source)
     : history;
 }
 
 /**
- * The older rows, and the graph's after them. If rows between the two cannot be
- * read, the graph's are left. The same object as `last` where nothing in the
- * list changes.
+ * The older rows, and the graph's after them. If what is missing between the two
+ * is not being read, the graph's are left, until the two meet again. The same
+ * object as `last` where nothing in the list changes.
  */
 function nextShown(
   last: PairList,
@@ -305,12 +327,14 @@ function nextShown(
 ): Pick<PairList, "events" | "parts"> {
   const whole =
     history !== null && isCommGraphPairHistoryWhole(history) ? history : null;
-  if (history !== null && whole === null && history.failure === "none") {
+  const { parts } = last;
+  const isGapRead =
+    history !== null && whole === null && history.reading !== null;
+  if (isGapRead && parts?.count !== 0) {
     return shownWhileGapIsRead(last, history, position);
   }
   const older = whole === null ? NO_ROWS : whole.span.rows;
   const count = whole === null ? 0 : commGraphPairShownCount(whole);
-  const { parts } = last;
   if (
     parts !== null &&
     parts.own === own &&
