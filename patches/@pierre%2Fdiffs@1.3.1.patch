@@ -186,6 +186,13 @@ diff --git a/dist/editor/editor.js b/dist/editor/editor.js
  	}
  	#handleInput(inputType, data) {
  		switch (inputType) {
+@@ -1696,5 +1775,5 @@
+ 				this.#contentElement?.focus({ preventScroll });
+ 				queueRender(() => {
+-					this.#shouldIgnoreSelectionChange = false;
++					if (!this.#isComposing) this.#shouldIgnoreSelectionChange = false;
+ 				});
+ 			});
 @@ -2562,7 +2641,7 @@
  	}
  	#applyChange(change, newSelections, newLineAnnotations, options) {
