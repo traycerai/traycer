@@ -48,7 +48,8 @@ const TITLE_ERROR = "Migration didn't finish";
 const TITLE_NOT_ALLOWED = "This task needs an update";
 const WAIT_DESCRIPTION =
   "Chats an agent started inside another chat become workers. All others become bots.";
-const BODY_RUNNING = "This usually takes under a minute.";
+const BODY_RUNNING =
+  "This usually takes under a minute. Your chats still run on the same computers.";
 // It does not promise to go on by itself: a task kept only on a computer is
 // uploaded while it is open.
 const BODY_RUNNING_LONG =
