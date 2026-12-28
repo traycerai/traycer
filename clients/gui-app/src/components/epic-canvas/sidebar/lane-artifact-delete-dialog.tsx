@@ -292,9 +292,9 @@ export function LaneArtifactDeleteDialog(props: {
     confirming.current = true;
     await action.results
       .then(([result]) => {
-        if (!action.mayReport()) return;
+        if (!action.mayReport() || result.outcome === "acknowledged") return;
         if (!action.isCurrent()) {
-          toastIndeterminateHostWrite();
+          if (result.outcome !== "deleted") toastIndeterminateHostWrite();
           return;
         }
         if (result.outcome === "pending") {
