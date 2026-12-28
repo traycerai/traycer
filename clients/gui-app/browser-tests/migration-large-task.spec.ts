@@ -17,6 +17,8 @@ async function openLesson(
 }
 
 async function listOf(dialog: Locator): Promise<Locator> {
+  const viewportWidth = await dialog.page().evaluate(() => window.innerWidth);
+  if (viewportWidth <= 600) return dialog;
   const panel = dialog.getByRole("tabpanel");
   if ((await panel.count()) > 0) {
     const inner = panel.locator("div.overflow-y-auto:visible").last();
@@ -231,6 +233,12 @@ function makeBotQuestionFor(page: Page, worker: number): Locator {
   });
 }
 
+async function waitForRoleChangeSupport(page: Page): Promise<void> {
+  await expect
+    .poll(() => page.evaluate(() => window.__largeTask.roleRequests()))
+    .toContainEqual({ method: "supported", chatIds: [] });
+}
+
 test("the open 340-worker group draws readable rows at the top, middle and end under the 120-row limit", async ({
   page,
 }) => {
@@ -310,6 +318,7 @@ test("the row at 200 stays searchable on both sides, becomes a bot, and stays vi
 }) => {
   const dialog = await openLesson(page, undefined);
   await openAllLargeWorkers(dialog);
+  await waitForRoleChangeSupport(page);
   const search = dialog.getByRole("searchbox", { name: "Find a chat" });
   await search.fill("Worker 200");
   const matches = workerRow(dialog, "Worker 200");
@@ -372,6 +381,7 @@ test("a scrolled-into-view row can be pulled to make it a bot", async ({
 }) => {
   const dialog = await openLesson(page, undefined);
   await openAllLargeWorkers(dialog);
+  await waitForRoleChangeSupport(page);
   await expect(workerRow(dialog, "Worker 200")).toHaveCount(0);
   const rows = await scrollUntilRowsAreVisible(dialog, "Worker 200", 2);
   const row = rows.nth(1);

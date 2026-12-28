@@ -89,7 +89,7 @@ const runnerHost = new MockRunnerHost({
   traycerCli: undefined,
 });
 const roleRequests: Array<{
-  method: "preview" | "change";
+  method: "supported" | "preview" | "change";
   chatIds: readonly string[];
 }> = [];
 const handlers: MockHandlerMap<HostRpcRegistry> = {
@@ -101,6 +101,7 @@ const handlers: MockHandlerMap<HostRpcRegistry> = {
   }),
   "epic.previewChatRoleChange": (params) => {
     if (params.kind === "supported") {
+      roleRequests.push({ method: "supported", chatIds: [] });
       return {
         kind: "supported",
         changes: [{ from: "agent", to: "bot" }],
