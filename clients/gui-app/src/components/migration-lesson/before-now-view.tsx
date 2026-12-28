@@ -457,7 +457,7 @@ function BeforeNowHalves(props: {
         {props.spoken}
       </p>
       <ThreeWords />
-      <div className="relative flex min-h-56 flex-1 flex-col border-t border-border/60">
+      <div className="relative flex flex-1 flex-col border-t border-border/60">
         <div
           aria-hidden
           className="absolute inset-y-0 left-0 w-1/2 border-r border-border/60 bg-foreground/3"
@@ -489,7 +489,8 @@ function BeforeNowHalves(props: {
           ref={listRef}
           onScroll={onScroll}
           className={cn(
-            "relative min-h-0 flex-1 overflow-y-auto",
+            // Its own least height: a heading of many lines takes none of it.
+            "relative min-h-45 grow basis-0 overflow-y-auto",
             props.wait !== null && "[overflow-anchor:none]",
             isPulling && ROWS_WHILE_PULLING,
           )}

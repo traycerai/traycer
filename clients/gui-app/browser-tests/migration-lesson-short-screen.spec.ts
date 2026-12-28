@@ -93,7 +93,9 @@ test("844×390 keeps lesson controls hit-testable while its view scrolls", async
 
   await scrollToEnd(page, view);
 
-  const innerList = view.locator("div.relative.min-h-0.flex-1.overflow-y-auto");
+  const innerList = nowTests.locator(
+    "xpath=ancestor::div[contains(@class, 'overflow-y-auto')][1]",
+  );
   const listPoint = await centreOf(innerList);
   await page.mouse.move(listPoint.x, listPoint.y);
   await page.mouse.wheel(0, 2000);
