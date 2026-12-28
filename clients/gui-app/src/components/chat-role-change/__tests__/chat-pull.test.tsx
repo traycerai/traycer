@@ -9,7 +9,6 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import type { PreviewChatRoleChangeResponse } from "@traycer/protocol/host/epic/chat-role-change";
-import type { ChatOnComputer } from "@/components/chat-role-change/use-offered-places";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { invalidateEpicChatRecords } from "@/hooks/chats/use-epic-chat-records";
 import {
@@ -32,7 +31,6 @@ import {
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 
 const assistantTask = vi.hoisted(() => ({ active: false }));
-const offerThreadBot = vi.hoisted(() => ({ active: false }));
 let runFrame: () => void;
 let pressedPointerType = "mouse";
 vi.mock("@/hooks/epic/use-is-assistant-task", () => ({
@@ -55,24 +53,6 @@ vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
   useHostBinding: () => globalThis.__roleChangeBinding?.binding ?? null,
 }));
-vi.mock(
-  "@/components/chat-role-change/use-offered-places",
-  async (importOriginal) => {
-    const actual =
-      await importOriginal<
-        typeof import("@/components/chat-role-change/use-offered-places")
-      >();
-    return {
-      ...actual,
-      useOfferedPlaces: (row: ChatOnComputer) => {
-        const offered = actual.useOfferedPlaces(row);
-        return offerThreadBot.active && row.chat.chatKind === "thread"
-          ? ["bot"]
-          : offered;
-      },
-    };
-  },
-);
 vi.mock("@/hooks/host/use-host-directory-entry", () => ({
   useHostDirectoryEntry: (hostId: string) => ({
     ...mockLocalHostEntry,
@@ -138,7 +118,6 @@ afterEach(() => {
   cleanup();
   Reflect.deleteProperty(document, "elementFromPoint");
   assistantTask.active = false;
-  offerThreadBot.active = false;
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   vi.unstubAllGlobals();
 });
@@ -216,6 +195,22 @@ function down(target: HTMLElement, pointerType: string, button: number): void {
     pointerId: 1,
     clientX: 10,
     clientY: 10,
+  });
+}
+
+function upOn(
+  target: HTMLElement,
+  pointerId: number,
+  pointerType: string,
+): void {
+  fireEvent.pointerUp(target, {
+    isPrimary: true,
+    pointerId,
+    pointerType,
+    button: 0,
+    buttons: 0,
+    clientX: 20,
+    clientY: 20,
   });
 }
 
@@ -553,8 +548,8 @@ describe("pulling a worker onto the bot strip", () => {
     const button = pullableRow("worker");
     beginPull(button);
     fireEvent.keyDown(window, { key: "Escape" });
-    up(20, 20);
-    fireEvent.click(button, { detail: 1 });
+    upOn(button, 1, "mouse");
+    fireEvent.click(button, { detail: 1, pointerId: 1 });
     expect(button.getAttribute("aria-pressed")).toBe("false");
     fireEvent.click(button, { detail: 0 });
     expect(button.getAttribute("aria-pressed")).toBe("true");
@@ -562,9 +557,36 @@ describe("pulling a worker onto the bot strip", () => {
     expect(button.getAttribute("aria-pressed")).toBe("false");
 
     downMouse(button);
-    up(20, 20);
-    fireEvent.click(button, { detail: 1 });
+    upOn(button, 1, "mouse");
+    fireEvent.click(button, { detail: 1, pointerId: 1 });
     expect(button.getAttribute("aria-pressed")).toBe("true");
+    expectNoChangeAsked(rig);
+  });
+
+  it("ignores the pulled mouse click while preserving another pointer's click", async () => {
+    const rig = await openTaskChatsWindow([bot, worker, secondWorker]);
+    await openWorkers(2);
+    const pulled = pullableRow("worker");
+    const touched = pullableRow("second worker");
+    beginPull(pulled);
+    fireEvent.pointerDown(touched, {
+      isPrimary: true,
+      button: 0,
+      buttons: 1,
+      pointerType: "touch",
+      pointerId: 2,
+      clientX: 10,
+      clientY: 10,
+    });
+    await userEvent.setup().keyboard("{Escape}");
+
+    upOn(pulled, 1, "mouse");
+    fireEvent.click(pulled, { detail: 1, pointerId: 1 });
+    expect(pulled.getAttribute("aria-pressed")).toBe("false");
+
+    upOn(touched, 2, "touch");
+    fireEvent.click(touched, { detail: 1, pointerId: 2 });
+    expect(touched.getAttribute("aria-pressed")).toBe("true");
     expectNoChangeAsked(rig);
   });
 
@@ -1000,13 +1022,19 @@ describe("pulling a worker onto the bot strip", () => {
   });
 
   it("does not let a thread pull even when bot change is offered", async () => {
-    offerThreadBot.active = true;
     const rig = await openTaskChatsWindow([bot, worker, thread]);
+    rig.host.setSupported(rig.epicId, {
+      kind: "supported",
+      changes: [
+        { from: "agent", to: "bot" },
+        { from: "thread", to: "bot" },
+      ],
+      undo: true,
+    });
+    rig.reconnect(ROLE_CHANGE_HOST_ID);
     await openWorkers(1);
+    await screen.findByRole("button", { name: "Change to… thread" });
     const threadRow = row("thread");
-    expect(
-      screen.getByRole("button", { name: "Change to… thread" }),
-    ).toBeTruthy();
     expect(threadRow.querySelector("[data-pull]")).toBeNull();
     expect(pullableRow("worker")).toBeTruthy();
 
