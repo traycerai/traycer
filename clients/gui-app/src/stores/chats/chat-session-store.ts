@@ -3613,7 +3613,7 @@ interface StreamNotificationAttempt {
 export interface ChatSessionStoreHandle {
   readonly sendChecks?: Pick<
     UnsentMessageChecks,
-    "checkRows" | "cancel" | "supported"
+    "checkRows" | "cancel" | "beginWithdrawal" | "supported"
   >;
   /** Live streams only. A previous refusal is history once another try starts. */
   readonly awaitingRetryAfterRefusal?: () => boolean;

@@ -33,7 +33,7 @@ installDeliveryFixture();
 
 const warning = "Couldn't check whether this was sent.";
 
-async function reconnectWithOlderMessage(waitForGrant: boolean) {
+export async function reconnectWithOlderMessage(waitForGrant: boolean) {
   const source = TEAM_CREATOR_CHAT_SOURCE;
   await mountOnItsHost(ADMITTED_SAVED_CREATOR_ACCESS, source);
   const stream = streams[0];

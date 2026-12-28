@@ -267,15 +267,19 @@ export function useUnsentSends(
   const withdraw = useCallback(
     (messageId: string, kind: "edit" | "remove") => {
       if (pressed.current.has(messageId)) return;
+      const finish = handle.sendChecks?.beginWithdrawal(messageId);
       void handle.store
         .getState()
         .recoverUnsentMessage(
           messageId,
           kind === "edit" ? { kind, prepareRestore } : { kind },
         )
-        .catch(() => toast("Couldn't change this message. Try again."));
+        .then(finish, () => {
+          finish?.(false);
+          toast("Couldn't change this message. Try again.");
+        });
     },
-    [handle.store, prepareRestore],
+    [handle.sendChecks, handle.store, prepareRestore],
   );
 
   return useMemo(() => {
@@ -294,14 +298,8 @@ export function useUnsentSends(
                 }
               : null,
           retrying: retrying.has(message.messageId),
-          edit: () => {
-            handle.sendChecks?.cancel(message.messageId);
-            withdraw(message.messageId, "edit");
-          },
-          remove: () => {
-            handle.sendChecks?.cancel(message.messageId);
-            withdraw(message.messageId, "remove");
-          },
+          edit: () => withdraw(message.messageId, "edit"),
+          remove: () => withdraw(message.messageId, "remove"),
         },
       ]),
     );
