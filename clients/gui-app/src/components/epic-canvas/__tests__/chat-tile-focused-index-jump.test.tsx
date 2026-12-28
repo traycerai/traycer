@@ -348,7 +348,7 @@ beforeEach(() => {
   evictChatTabStateForEpic(EPIC_ID);
   hostState.turnRunning = false;
   useToolOpenStore.setState({ openIds: new Set() });
-  useChatTranscriptJumpStore.setState({ requestsByChatId: {} });
+  useChatTranscriptJumpStore.setState({ requestsByTileId: {} });
   useSubagentOpenStore.setState({ openIds: new Set() });
   subagentOpenInitializedScopes.delete(CHAT_ARTIFACT.instanceId);
   evictSubagentOpenStoresForEpic(EPIC_ID);
@@ -1227,21 +1227,9 @@ describe("a jump in the Focused view over the Focused index", () => {
     };
   }
 
-  /** Until the tile has the row of the parked jump, and no longer. */
-  async function untilTakenUp(): Promise<void> {
-    const parked = () =>
-      Object.values(useChatTranscriptJumpStore.getState().requestsByChatId);
-    for (let turn = 0; turn < 50 && parked().length > 0; turn += 1) {
-      await advanceLegendListTime(1);
-    }
-    expect(parked()).toEqual([]);
-    // The tile takes the landing up once the request is spent.
-    await advanceLegendListTime(1);
-  }
-
   async function press(target: ChatTranscriptJumpTarget): Promise<void> {
     jumpTo(target);
-    await untilTakenUp();
+    await settleLegendList();
   }
 
   it.each(JUMPS)(

@@ -32,7 +32,6 @@ function renderRemoval(listed: boolean) {
         useArtifactTabAnswer(
           { id: "doc", instanceId: "doc-tab", type: "spec" },
           {
-            isSelfDeleted: false,
             isPendingCreate: false,
             bodyHeld: false,
           },

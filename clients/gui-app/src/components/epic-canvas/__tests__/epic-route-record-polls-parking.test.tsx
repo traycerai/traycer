@@ -185,6 +185,7 @@ function createRecordChannelFixture(): RecordChannelFixture {
 interface ParkableSession {
   readonly handle: OpenEpicStoreHandle;
   readonly disposed: boolean;
+  readonly retry: () => Promise<unknown>;
 }
 
 /**
@@ -192,14 +193,24 @@ interface ParkableSession {
  * state, wrapped so the test can see the park DISPOSE it.
  */
 function buildParkableSession(): ParkableSession {
+  const retry = vi.fn(() =>
+    Promise.resolve({
+      generation: "host-process",
+      runId: 2,
+      joined: false,
+    }),
+  );
   const lanes = createLaneSessionDriver({
-    unaries: answeringWorkspaceContext(
-      emptyWorkspaceContext({
-        epicId: EPIC_ID,
-        title: "Epic",
-        permissionRole: "editor",
-      }),
-    ),
+    unaries: {
+      ...answeringWorkspaceContext(
+        emptyWorkspaceContext({
+          epicId: EPIC_ID,
+          title: "Epic",
+          permissionRole: "editor",
+        }),
+      ),
+      retryChatMigration: retry,
+    },
     onLanesOpened: null,
   });
   const base = openStoreForTest({
@@ -213,6 +224,7 @@ function buildParkableSession(): ParkableSession {
   let disposed = false;
   const realDispose = base.dispose.bind(base);
   return {
+    retry,
     handle: {
       ...base,
       get store() {
@@ -280,6 +292,22 @@ function acquireChatLease(chatId: string) {
   return chatHandle;
 }
 
+function finishedCheck() {
+  const result = {
+    runId: 1,
+    quiet: false,
+    outcome: "done",
+    reason: null,
+    kindlessAreUpdating: false,
+    chatCreateReadiness: "ready",
+    // Native task storage reports the aggregate, without per-chat rows.
+    uncheckedChatIds: [],
+    setAsideChatIds: [],
+    counts: { labelled: 0, unchecked: 2, setAside: 0, waiting: 0 },
+  } as const;
+  return { generation: "host-process", seq: 1, result, lastFinished: result };
+}
+
 function hideEpicTab(): void {
   act(() => {
     useEpicCanvasStore.getState().openEpicTabWithId(TAB_ID, EPIC_ID, EPIC_ID);
@@ -317,12 +345,221 @@ describe("epic route record polls across a park (plan C, C1)", () => {
     vi.useRealTimers();
   });
 
+  it("rechecks once after a visible host rebind, waiting for the run, demand and method", () => {
+    const { handle } = buildParkableSession();
+    __getOpenEpicRegistryForTests().acquireMounted(EPIC_ID, () => handle);
+    handleHostIds.set(handle, CHAT_HOST_ID);
+    const retry = vi.fn();
+    recordNegotiatedHostManifest(CHAT_HOST_ID, {});
+    handle.store.setState({ retryChatMigration: retry });
+    render(
+      <EpicSurfaceActiveContext value>
+        <BodyHarness handle={handle} fixture={fixture} />
+      </EpicSurfaceActiveContext>,
+    );
+    const check = finishedCheck();
+    act(() =>
+      handle.store.setState({
+        statusCycle: handle.store.getState().statusCycle + 1,
+        chatMigration: {
+          ...check,
+          // The status lane reports done/0 before the first state lead's run.
+          result: { ...check.result, runId: 0, uncheckedChatIds: [] },
+        },
+        chatMigrationRetryPending: true,
+      }),
+    );
+    const chat = acquireChatLease(CHAT_ID);
+    act(() =>
+      chat.store.setState({
+        accessVerdictEpoch: chat.store.getState().connectionEpoch,
+        accessVerdict: { kind: "refused", code: "unchecked-unreachable" },
+      }),
+    );
+    act(() =>
+      recordNegotiatedHostManifest(CHAT_HOST_ID, {
+        "epic.retryChatMigration": { major: 1, minor: 0 },
+      }),
+    );
+    expect(retry).not.toHaveBeenCalled();
+    act(() => handle.store.setState({ chatMigrationRetryPending: false }));
+    expect(retry).not.toHaveBeenCalled();
+    act(() =>
+      handle.store.setState({
+        chatMigration: {
+          ...check,
+          result: { ...check.result, outcome: "updating" },
+        },
+      }),
+    );
+    expect(retry).not.toHaveBeenCalled();
+    const records = handle.store.getState().artifactRecordMode;
+    expect(records).not.toBeNull();
+    act(() =>
+      handle.store.setState({ chatMigration: check, artifactRecordMode: null }),
+    );
+    expect(retry).not.toHaveBeenCalled();
+    act(() => handle.store.setState({ artifactRecordMode: records }));
+    expect(retry).toHaveBeenCalledTimes(1);
+    act(() => handle.store.setState({ chatMigration: finishedCheck() }));
+    expect(retry).toHaveBeenCalledTimes(1);
+  });
+
+  it("waits for demand on a visible reconnect and drops a resolved check", () => {
+    const { handle } = buildParkableSession();
+    __getOpenEpicRegistryForTests().acquireMounted(EPIC_ID, () => handle);
+    handleHostIds.set(handle, CHAT_HOST_ID);
+    const retry = vi.fn();
+    recordNegotiatedHostManifest(CHAT_HOST_ID, {
+      "epic.retryChatMigration": { major: 1, minor: 0 },
+    });
+    handle.store.setState({
+      retryChatMigration: retry,
+      chatMigration: finishedCheck(),
+    });
+    render(
+      <EpicSurfaceActiveContext value>
+        <BodyHarness handle={handle} fixture={fixture} />
+      </EpicSurfaceActiveContext>,
+    );
+    const cycle = handle.store.getState().statusCycle;
+    act(() => handle.store.setState({ statusCycle: cycle + 1 }));
+    expect(retry).not.toHaveBeenCalled();
+    const chat = acquireChatLease(CHAT_ID);
+    act(() =>
+      chat.store.setState({
+        accessVerdictEpoch: chat.store.getState().connectionEpoch,
+        accessVerdict: { kind: "refused", code: "unchecked-no-evidence" },
+      }),
+    );
+    act(() =>
+      chat.store.setState({
+        accessVerdict: { kind: "refused", code: "unchecked-unreachable" },
+      }),
+    );
+    expect(retry).not.toHaveBeenCalled();
+    act(() =>
+      handle.store.setState({
+        statusCycle: cycle + 2,
+        hostTransportStatus: "reconnecting",
+      }),
+    );
+    expect(retry).not.toHaveBeenCalled();
+    act(() => handle.store.setState({ hostTransportStatus: "open" }));
+    expect(retry).toHaveBeenCalledTimes(1);
+  });
+
+  it("waits for late demand even when another open chat is already writable", () => {
+    const { handle } = buildParkableSession();
+    __getOpenEpicRegistryForTests().acquireMounted(EPIC_ID, () => handle);
+    handleHostIds.set(handle, CHAT_HOST_ID);
+    const retry = vi.fn();
+    recordNegotiatedHostManifest(CHAT_HOST_ID, {
+      "epic.retryChatMigration": { major: 1, minor: 0 },
+    });
+    handle.store.setState({
+      retryChatMigration: retry,
+      chatMigration: finishedCheck(),
+    });
+    const other = acquireChatLease("writable");
+    other.store.setState({
+      accessVerdictEpoch: other.store.getState().connectionEpoch,
+      accessVerdict: { kind: "allowed" },
+    });
+    render(
+      <EpicSurfaceActiveContext value>
+        <BodyHarness handle={handle} fixture={fixture} />
+      </EpicSurfaceActiveContext>,
+    );
+    act(() =>
+      handle.store.setState({
+        statusCycle: handle.store.getState().statusCycle + 1,
+      }),
+    );
+    expect(retry).not.toHaveBeenCalled();
+    const chat = acquireChatLease(CHAT_ID);
+    act(() =>
+      chat.store.setState({
+        accessVerdictEpoch: chat.store.getState().connectionEpoch,
+        accessVerdict: { kind: "refused", code: "unchecked-unreachable" },
+      }),
+    );
+    expect(retry).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["done", "unchecked-unreachable", 1],
+    ["could-not-finish", "unchecked-unreachable", 1],
+    ["could-not-finish", "unchecked-no-evidence", 0],
+  ] as const)(
+    "keeps a warm return after %s until this connection answers %s",
+    async (outcome, code, expected) => {
+      const { handle, retry } = buildParkableSession();
+      __getOpenEpicRegistryForTests().acquireMounted(EPIC_ID, () => handle);
+      handleHostIds.set(handle, CHAT_HOST_ID);
+      const check = finishedCheck();
+      // A storage failure before listing any chat reports zero counts but
+      // keeps the last unreachable verdict on the chat stream.
+      const result =
+        outcome === "done"
+          ? check.result
+          : {
+              ...check.result,
+              runId: 2,
+              outcome,
+              reason: "storage" as const,
+              kindlessAreUpdating: true,
+              counts: { ...check.result.counts, unchecked: 0 },
+            };
+      handle.store.setState({
+        chatMigration: { ...check, result, lastFinished: result },
+      });
+      const chat = acquireChatLease(CHAT_ID);
+      const epoch = chat.store.getState().connectionEpoch;
+      chat.store.setState({
+        accessVerdictEpoch: epoch,
+        accessVerdict: { kind: "refused", code: "unchecked-unreachable" },
+        connectionEpoch: epoch + 1,
+      });
+      recordNegotiatedHostManifest(CHAT_HOST_ID, {
+        "epic.retryChatMigration": { major: 1, minor: 0 },
+      });
+      const body = (active: boolean) => (
+        <EpicSurfaceActiveContext value={active}>
+          <BodyHarness handle={handle} fixture={fixture} />
+        </EpicSurfaceActiveContext>
+      );
+      const view = render(body(true));
+      view.rerender(body(false));
+      view.rerender(body(true));
+      expect(retry).not.toHaveBeenCalled();
+
+      await act(async () => {
+        chat.store.setState({
+          accessVerdictEpoch: epoch + 1,
+          accessVerdict: { kind: "refused", code },
+        });
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(retry).toHaveBeenCalledTimes(expected);
+      view.rerender(body(true));
+      act(() =>
+        chat.store.setState({ accessVerdict: { kind: "refused", code } }),
+      );
+      expect(retry).toHaveBeenCalledTimes(expected);
+      act(() => recordNegotiatedHostManifest(CHAT_HOST_ID, {}));
+    },
+  );
+
   it("retries once on a warm tab or window return for unanswered open chats on the lane host", async () => {
     const { handle } = buildParkableSession();
     __getOpenEpicRegistryForTests().acquireMounted(EPIC_ID, () => handle);
     handleHostIds.set(handle, CHAT_HOST_ID);
     const retry = vi.fn();
-    handle.store.setState({ retryChatMigration: retry });
+    handle.store.setState({
+      retryChatMigration: retry,
+      chatMigration: finishedCheck(),
+    });
     const chats = [acquireChatLease(CHAT_ID), acquireChatLease("second")];
     for (const chat of chats) {
       chat.store.setState({
@@ -340,10 +577,10 @@ describe("epic route record polls across a park (plan C, C1)", () => {
     view.rerender(body(false));
     view.rerender(body(true));
     expect(retry).not.toHaveBeenCalled();
+    view.unmount();
     recordNegotiatedHostManifest(CHAT_HOST_ID, {
       "epic.retryChatMigration": { major: 1, minor: 0 },
     });
-    view.unmount();
     const warm = render(body(true));
     expect(retry).not.toHaveBeenCalled();
     warm.rerender(body(false));
@@ -364,7 +601,7 @@ describe("epic route record polls across a park (plan C, C1)", () => {
     warm.rerender(body(false));
     warm.rerender(body(true));
     expect(retry).toHaveBeenCalledTimes(2);
-    recordNegotiatedHostManifest(CHAT_HOST_ID, {});
+    act(() => recordNegotiatedHostManifest(CHAT_HOST_ID, {}));
   });
 
   it("keeps the 20s poll on the wire while hidden, and stops it dead at the park", async () => {

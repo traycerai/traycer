@@ -156,7 +156,6 @@ function taskSession() {
 
 /** No tab was sent to a place in its chat. */
 function expectNothingSent(): void {
-  expect(jumpSenders.requestTileJump).not.toHaveBeenCalled();
   expect(jumpSenders.requestJump).not.toHaveBeenCalled();
 }
 
@@ -504,13 +503,13 @@ function renderRow(moved: CommGraphAgentNode, event: CommGraphEvent) {
 /** The one tab the canvas holds, and no other, was sent to `place`. */
 function expectOpenedTabSentTo(place: string): void {
   const tile = onlyTile();
-  expect(jumpSenders.requestTileJump).toHaveBeenCalledExactlyOnceWith(
-    tile.hostId,
-    MOVED_ID,
-    tile.instanceId,
-    expect.objectContaining({ kind: place }),
-  );
-  expect(jumpSenders.requestJump).not.toHaveBeenCalled();
+  expect(jumpSenders.requestJump).toHaveBeenCalledOnce();
+  expect(jumpSenders.requestJump.mock.calls[0]?.[0]).toMatchObject({
+    chatId: MOVED_ID,
+    tileInstanceId: tile.instanceId,
+    publicId: null,
+    target: { kind: place },
+  });
 }
 
 describe.each(WAYS)("$way", ({ event, place, landing }) => {

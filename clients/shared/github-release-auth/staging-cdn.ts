@@ -28,9 +28,16 @@ const signedGrant = z.object({
 
 type StagingCdnGrant = z.infer<typeof signedGrant>;
 /** Reads one fresh grant. The caching and the 403 retry around it are shared. */
-type StagingCdnGrantSource = (
-  signal: AbortSignal | null,
-) => Promise<StagingCdnGrant>;
+type StagingCdnGrantSource = {
+  readonly fetch: (signal: AbortSignal | null) => Promise<StagingCdnGrant>;
+  readonly onWaiterAbort: (signal: AbortSignal) => Error;
+};
+
+function abortErrorFromSignal(signal: AbortSignal): Error {
+  return signal.reason instanceof Error
+    ? signal.reason
+    : new DOMException("The operation was aborted.", "AbortError");
+}
 
 type InFlightStagingCdnGrant = {
   readonly promise: Promise<StagingCdnGrant>;
@@ -48,7 +55,10 @@ export function gitHubStagingCdnGrants(
   resolver: GitHubReleaseCredentialResolver,
   policy: GitHubReleaseAuthPolicy,
 ): StagingCdnGrantSource {
-  return (signal) => readGitHubGrant(resolver, policy, signal);
+  return {
+    fetch: (signal) => readGitHubGrant(resolver, policy, signal),
+    onWaiterAbort: abortErrorFromSignal,
+  };
 }
 
 async function readGitHubGrant(
@@ -119,17 +129,20 @@ export function managedHostStagingCdnGrants(
   authnBaseUrl: string,
   readHostToken: () => Promise<string | null>,
 ): StagingCdnGrantSource {
-  return async (signal) => {
-    const token = await readHostToken();
-    const grant =
-      token === null
-        ? null
-        : await requestManagedGrant(authnBaseUrl, token, signal).catch(
-            () => null,
-          );
-    if (grant === null)
-      throw new AuthenticationRequiredError(MANAGED_GRANT_REFUSED);
-    return grant;
+  return {
+    fetch: async (signal) => {
+      const token = await readHostToken();
+      const grant =
+        token === null
+          ? null
+          : await requestManagedGrant(authnBaseUrl, token, signal).catch(
+              () => null,
+            );
+      if (grant === null)
+        throw new AuthenticationRequiredError(MANAGED_GRANT_REFUSED);
+      return grant;
+    },
+    onWaiterAbort: () => new AuthenticationRequiredError(MANAGED_GRANT_REFUSED),
   };
 }
 
@@ -189,6 +202,7 @@ export function discardStagingCdnGrant(): void {
 function awaitGrantWithSignal(
   inFlight: InFlightStagingCdnGrant,
   signal: AbortSignal | null,
+  onWaiterAbort: (signal: AbortSignal) => Error,
 ): Promise<StagingCdnGrant> {
   if (signal === null) {
     inFlight.waiters += 1;
@@ -197,11 +211,7 @@ function awaitGrantWithSignal(
     });
   }
   if (signal.aborted) {
-    return Promise.reject(
-      signal.reason instanceof Error
-        ? signal.reason
-        : new DOMException("The operation was aborted.", "AbortError"),
-    );
+    return Promise.reject(onWaiterAbort(signal));
   }
   inFlight.waiters += 1;
   return new Promise<StagingCdnGrant>((resolve, reject) => {
@@ -213,11 +223,7 @@ function awaitGrantWithSignal(
       if (inFlight.waiters === 0) {
         inFlight.controller.abort(signal.reason);
       }
-      reject(
-        signal.reason instanceof Error
-          ? signal.reason
-          : new DOMException("The operation was aborted.", "AbortError"),
-      );
+      reject(onWaiterAbort(signal));
     };
     signal.addEventListener("abort", onAbort, { once: true });
     void inFlight.promise.then(
@@ -262,13 +268,12 @@ async function acquireStagingCdnGrant(
   let inFlight = refreshInFlight;
   if (inFlight === null || inFlight.controller.signal.aborted) {
     if (signal?.aborted) {
-      throw signal.reason instanceof Error
-        ? signal.reason
-        : new DOMException("The operation was aborted.", "AbortError");
+      throw grants.onWaiterAbort(signal);
     }
     const generation = grantGeneration;
     const controller = new AbortController();
-    const promise = grants(controller.signal)
+    const promise = grants
+      .fetch(controller.signal)
       .then((grant) => {
         if (grantGeneration === generation && !controller.signal.aborted) {
           cached = grant;
@@ -283,7 +288,7 @@ async function acquireStagingCdnGrant(
     inFlight = { promise, generation, controller, waiters: 0 };
     refreshInFlight = inFlight;
   }
-  return awaitGrantWithSignal(inFlight, signal);
+  return awaitGrantWithSignal(inFlight, signal, grants.onWaiterAbort);
 }
 
 export async function stagingCdnCookie(

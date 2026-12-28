@@ -31,7 +31,7 @@ import {
 import {
   commitWithoutNavigation,
   MANUAL_TILE_OPEN,
-  openTileWithNavigation,
+  openTileReportingPlacement,
 } from "@/lib/canvas/tile-open/open-tile";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import {} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
@@ -54,7 +54,7 @@ vi.mock("@/lib/chats/chat-owner-pool-state", async (importOriginal) => ({
 
 vi.mock("@tanstack/react-router", () => ({ useNavigate: () => vi.fn() }));
 vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
-  useEpicTileNavigation: () => ({ openTile }),
+  useEpicTileNavigation: () => ({ openTileReportingPlacement: openTile }),
 }));
 vi.mock("../use-needs-you-activation", () => ({
   useNeedsYouActivation: () => vi.fn(),
@@ -73,6 +73,7 @@ afterEach(() => {
   cleanup();
   coolAllEpics();
   openTile.mockReset();
+  openTile.mockReturnValue({ target: null, placement: { kind: "not-placed" } });
   poolOwnerState.mockReset();
   __resetTabNavigationControllerForTesting();
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
@@ -271,7 +272,7 @@ describe("an open task's nested agent row", () => {
       const [opened] = readChatInstances();
       expect(opened).toMatchObject({ id: chatId, publicId });
       openTile.mockImplementation((intent: TileOpenIntent) =>
-        openTileWithNavigation(intent, commitWithoutNavigation, {
+        openTileReportingPlacement(intent, commitWithoutNavigation, {
           ...MANUAL_TILE_OPEN,
           provenance: "user",
         }),
