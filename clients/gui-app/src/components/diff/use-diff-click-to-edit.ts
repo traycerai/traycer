@@ -289,6 +289,14 @@ export function useDiffClickToEdit(props: {
             pending !== null &&
             pending.generation === generationRef.current
           ) {
+            // A diff click that opened a plain file has lost its target.
+            if (
+              pending.caret.clickedText !== undefined &&
+              !(instance instanceof FileDiff)
+            ) {
+              awaitingFreshClick.current = true;
+              return;
+            }
             // Rebuilding can move the clicked text. Show the new comparison
             // without focusing a different line under the old coordinates.
             const diff =

@@ -40,8 +40,10 @@ const params = new URLSearchParams(location.search);
 const untracked = params.has("untracked");
 const FILE_NAME = "src/wrapped-lines.ts";
 const RUNNING_DIR = "/work/repo";
-const OLD_CONTENT = createFileContents(false);
 const NEW_CONTENT = createFileContents(true);
+const OLD_CONTENT = params.has("insertion")
+  ? NEW_CONTENT.replace("const editedValue = 'new value';\n", "")
+  : createFileContents(false);
 const PATCH = createTwoFilesPatch(
   FILE_NAME,
   FILE_NAME,
@@ -70,7 +72,7 @@ const FILE: GitChangedFile = {
   status: untracked ? "untracked" : "modified",
   stage: untracked ? "untracked" : "unstaged",
   insertions: 1,
-  deletions: 1,
+  deletions: params.has("insertion") ? 0 : 1,
   isBinary: false,
   sizeBytes: NEW_CONTENT.length,
   stagedOid: "staged",

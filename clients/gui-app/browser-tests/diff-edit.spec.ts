@@ -794,6 +794,55 @@ for (const kind of ["expanded", "untracked"]) {
   });
 }
 
+async function openInsertion(page: Page) {
+  await page.goto(fixture("diff-edit-focus") + "?insertion");
+  const row = diffRoot(page).locator(
+    '[data-additions] [data-content] > [data-line="24"]',
+  );
+  await expect(row).toHaveText("const editedValue = 'new value';");
+  const saved = await testState(page).getAttribute("data-saved");
+  if (saved === null) throw new Error("Missing worktree contents");
+  return {
+    row,
+    reverted: saved.replace("const editedValue = 'new value';\n", ""),
+  };
+}
+
+test("a reverted insertion shows the file and needs a fresh click before typing", async ({
+  page,
+}) => {
+  const { row, reverted } = await openInsertion(page);
+  await replaceWorktree(page, reverted);
+  await row.click({ position: { x: 10, y: 8 } });
+  const state = testState(page);
+  const current = diffRoot(page).locator('[data-content] > [data-line="24"]');
+  await expect(state).toHaveAttribute("data-attach-count", "1");
+  await expect(current).toHaveText("const value25 = 25;");
+  await page.keyboard.type("x");
+  await expect(state).toHaveAttribute("data-change-count", "0");
+  await current.click({ position: { x: 1, y: 8 } });
+  await expect(diffRoot(page).locator("[data-caret]")).toBeAttached();
+  await page.keyboard.type("h");
+  await expect(state).toHaveAttribute(
+    "data-saved",
+    reverted.replace("const value25", "hconst value25"),
+  );
+});
+
+test("a reverted insertion keeps unsaved typing in the comparison", async ({
+  page,
+}) => {
+  const { row, reverted } = await openInsertion(page);
+  await row.click({ position: { x: 1, y: 8 } });
+  await expect(diffRoot(page).locator("[data-caret]")).toBeAttached();
+  await page.keyboard.type("h");
+  await replaceWorktree(page, reverted);
+  const state = testState(page);
+  await expect(state).toHaveAttribute("data-status", "conflict");
+  await expect(row).toHaveText("hconst editedValue = 'new value';");
+  await expect(state).toHaveAttribute("data-saved", reverted);
+});
+
 async function replaceWorktree(page: Page, contents: string): Promise<void> {
   await page.evaluate(
     (content) =>

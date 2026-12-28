@@ -250,9 +250,10 @@ async function assertLibraryAcceptsHydratedDiff(
   document.body.appendChild(container);
   const instance = new FileDiffCore({}, undefined, true);
   instance.hydrate({ fileDiff: first, fileContainer: container });
-  const editor = new Editor<undefined>({});
+  const attached = Promise.withResolvers<void>();
+  const editor = new Editor<undefined>({ onAttach: () => attached.resolve() });
   const detach = editor.edit(instance);
-  await wait(50);
+  await attached.promise;
   expect(applyEditError(editor)).toBeNull();
   if (second !== null) {
     expect(second.isPartial).toBe(false);

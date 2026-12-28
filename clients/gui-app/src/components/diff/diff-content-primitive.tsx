@@ -243,19 +243,9 @@ export function DiffContentPrimitive(
     !props.editAdapter.attached
       ? props.editAdapter
       : null;
-  // A diff with zero hunks (an empty new/untracked file) never renders a
-  // content element at all in `<FileDiff>` - the library's own edit-attach
-  // completion logic needs to find one in the DOM and gives up silently
-  // when it can't, permanently stranding the editor without ever attaching
-  // (proven against the real, unmocked library in
-  // `git-diff-empty-file-edit.test.ts`; `<File>` has no such gap, since it
-  // falls back to a single empty row instead of rendering nothing). There is
-  // genuinely nothing to diff for a brand-new empty file anyway, so once
-  // editing starts for one, render the plain single-file editor instead of
-  // the diff pipeline - same editor session, same activation adapter, same
-  // autosave path, just a different `@pierre/diffs` component underneath.
-  const emptyFileEditSession =
-    confirmedEmptyNewFile && props.editSession !== undefined
+  const reverted = isRevertedFileDiff(fileDiffs, props.editSession);
+  const plainFileEditSession =
+    (confirmedEmptyNewFile || reverted) && props.editSession !== undefined
       ? props.editSession
       : null;
 
@@ -265,7 +255,7 @@ export function DiffContentPrimitive(
         <div className="col-start-1 row-start-1">
           {renderDiffContentBody({
             loadDiffFiles,
-            emptyFileEditSession,
+            plainFileEditSession,
             fileDiffs,
             highlightReady,
             nonEmptyEditorReady,
@@ -299,9 +289,22 @@ function resolvePierreOverflow(wordWrap: boolean): "wrap" | "scroll" {
   return wordWrap ? "wrap" : "scroll";
 }
 
+// FileDiff needs a hunk to attach an editor. A reverted change has
+// none, just like an empty new file, but can still have text to edit.
+function isRevertedFileDiff(
+  fileDiffs: ReadonlyArray<FileDiffMetadata>,
+  session: DiffContentPrimitiveProps["editSession"],
+): boolean {
+  return (
+    fileDiffs.length === 1 &&
+    fileDiffs[0].hunks.length === 0 &&
+    session?.oldFile?.contents !== undefined &&
+    session.oldFile.contents === session.newFile.contents
+  );
+}
+
 /**
- * The plain `<File>` fallback exists only for a genuinely empty, newly-added
- * file: `@pierre/diffs` renders that zero-hunk model with no attachable line.
+ * Only an empty new file needs an activation button in the read view.
  * Treat the host's byte-size field as a hint and require the parsed/hydrated
  * model to agree, preserving in-place `<FileDiff edit>` for every real diff.
  */
@@ -321,7 +324,7 @@ function isConfirmedEmptyNewFileDiff(
 /** Extracted to avoid a nested ternary across the empty-file/diff/loading three-way branch. */
 function renderDiffContentBody(args: {
   readonly loadDiffFiles: FileDiffContentsLoader | undefined;
-  readonly emptyFileEditSession: NonNullable<
+  readonly plainFileEditSession: NonNullable<
     DiffContentPrimitiveProps["editSession"]
   > | null;
   readonly fileDiffs: ReadonlyArray<FileDiffMetadata>;
@@ -332,7 +335,7 @@ function renderDiffContentBody(args: {
   readonly themeName: DiffsThemeNames;
   readonly resolvedTheme: ResolvedTheme;
 }): ReactNode {
-  const { emptyFileEditSession, props } = args;
+  const { plainFileEditSession, props } = args;
   // Changing this inert comment when the edit cache becomes ready makes
   // @pierre/diffs force one render of the hydrated model before its sibling
   // edit-attach layout effect runs. The host node stays mounted; only the
@@ -340,7 +343,7 @@ function renderDiffContentBody(args: {
   const diffUnsafeCSS = args.nonEmptyEditorReady
     ? `${DIFF_PANEL_WITH_FIND_UNSAFE_CSS}\n/* traycer-edit-cache-ready */`
     : DIFF_PANEL_WITH_FIND_UNSAFE_CSS;
-  // Ahead of every branch below, including the empty-file editor: the gate is
+  // Ahead of every branch below, including the plain file editor: the gate is
   // what holds a `@pierre/diffs` component back until the worker pool is in
   // context, and a component that mounts without one highlights on the main
   // thread for the rest of its life (see `use-diff-highlight-ready.ts`). An
@@ -349,12 +352,12 @@ function renderDiffContentBody(args: {
   if (!args.highlightReady) {
     return <DiffHighlightLoading testId="diff-highlighting" />;
   }
-  if (emptyFileEditSession !== null) {
+  if (plainFileEditSession !== null) {
     return (
       <File
-        file={emptyFileEditSession.newFile}
+        file={plainFileEditSession.newFile}
         edit
-        editorOptions={emptyFileEditSession.editorOptions}
+        editorOptions={plainFileEditSession.editorOptions}
         options={{
           disableFileHeader: !props.fileHeaders,
           overflow: args.pierreOverflow,
