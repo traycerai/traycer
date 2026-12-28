@@ -23,6 +23,7 @@ import {
   recordWhatsNewOpening,
   useWhatsNewProgressStore,
 } from "@/stores/onboarding/whats-new-progress-store";
+import type { SandboxCatalogue } from "@traycer/protocol/host/sandbox-control";
 import { useOnboardingStore } from "@/stores/onboarding/onboarding-store";
 import { useWhatsNewStore } from "@/stores/onboarding/whats-new-store";
 import { createEmptyCanvas } from "@/stores/epics/canvas/canvas-state";
@@ -62,6 +63,13 @@ vi.mock("@/components/whats-new/whats-new-stage", () => ({
   },
 }));
 
+const catalogue = vi.hoisted((): { current: SandboxCatalogue | undefined } => ({
+  current: undefined,
+}));
+vi.mock("@/hooks/sandboxes/use-sandbox-catalogue-query", () => ({
+  useSandboxCatalogue: () => ({ data: catalogue.current }),
+}));
+
 // So do its rooms on the menu.
 vi.mock("@/components/whats-new/building/room-picture", () => {
   const picture = document.createElement("canvas");
@@ -88,6 +96,7 @@ beforeEach(() => {
   startNewTask.mockClear();
   toast.mockClear();
   scenes.length = 0;
+  catalogue.current = undefined;
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState());
   useOnboardingStore.getState().reset();
   useWhatsNewStore.setState(useWhatsNewStore.getInitialState());
@@ -324,6 +333,21 @@ describe("WhatsNewPage", () => {
     press("Floor 1, Bots");
     press("Floor 6, Sandboxes");
     expect(scenes.at(-1)).toMatchObject({ step: 5, woken: true });
+  });
+
+  it("says that sandboxes are closed while the server offers none", () => {
+    catalogue.current = { providers: [] };
+    openTour("from-v1");
+    press("Show me around");
+    press("Floor 6, Sandboxes");
+    press("Turn on the light");
+    expect(heading()).toBe("Close the laptop.");
+    expect(document.body.textContent).toContain(
+      "Sandboxes aren’t available right now.",
+    );
+    expect(document.body.textContent).not.toContain(
+      "choose a sandbox as its computer",
+    );
   });
 
   it("lights the Sandboxes floor when its bot is woken in the dark", () => {

@@ -45,10 +45,12 @@ import {
   INTRO,
   MAKING,
   SANDBOX_REPLY,
+  SANDBOXES_CLOSED,
   type FloorWords,
   type Words,
 } from "@/components/whats-new/whats-new-words";
 import { startNewTask } from "@/components/task-bots/new-conversation-actions";
+import { useSandboxesAreClosed } from "@/hooks/whats-new/use-sandboxes-are-closed";
 import { openingOnThisDevice } from "@/hooks/whats-new/use-whats-new-claim";
 import { isFramelessDesktop } from "@/components/layout/header/title-bar-drag";
 import { pickNeighborForClose } from "@/components/layout/tabs/use-neighbor-tab-picker";
@@ -624,7 +626,12 @@ function DragEdge(): ReactNode {
   return <div className="whats-new-drag" aria-hidden="true" />;
 }
 
-function floorWords(floor: FloorIndex, opening: WhatsNewOpening): FloorWords {
+function floorWords(
+  floor: FloorIndex,
+  opening: WhatsNewOpening,
+  sandboxesClosed: boolean,
+): FloorWords {
+  if (floor === FLOOR.sandboxes && sandboxesClosed) return SANDBOXES_CLOSED;
   const { upgraded, fresh } = FLOORS[floor];
   return opening === "new" ? fresh : upgraded;
 }
@@ -636,13 +643,14 @@ function wordsOf(
   screen: Screen,
   opening: WhatsNewOpening,
   setsUp: boolean,
+  sandboxesClosed: boolean,
 ): Words {
   if (screen === "intro") {
     return setsUp && opening === "new" ? COMING_IN : INTRO[opening];
   }
   if (screen === "end") return END;
   if (screen === "making") return MAKING;
-  return floorWords(screen, opening);
+  return floorWords(screen, opening, sandboxesClosed);
 }
 
 /** A screen's words, over the controls in `children`. */
@@ -659,7 +667,8 @@ function Copy(props: {
     headingRef.current?.focus({ preventScroll: true });
   }, []);
   const floor = typeof screen === "number" ? screen : null;
-  const words = wordsOf(screen, opening, props.setsUp);
+  const sandboxesClosed = useSandboxesAreClosed();
+  const words = wordsOf(screen, opening, props.setsUp, sandboxesClosed);
   return (
     <section
       ref={keepNoticesAbove}
@@ -688,7 +697,7 @@ function Copy(props: {
           <p>{words.text}</p>
           {floor === null ? null : (
             <p className="whats-new-start-here">
-              {floorWords(floor, opening).start}
+              {floorWords(floor, opening, sandboxesClosed).start}
             </p>
           )}
         </div>

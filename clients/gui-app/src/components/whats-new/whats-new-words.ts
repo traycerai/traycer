@@ -120,6 +120,14 @@ export const FLOORS: Readonly<Record<FloorIndex, Floor>> = {
   },
 };
 
+/** The Sandboxes floor while the server offers none. */
+export const SANDBOXES_CLOSED: FloorWords = {
+  heading: "Close the laptop.",
+  text: SANDBOX_TEXT,
+  start:
+    "Sandboxes aren’t available right now. When they are, choose one as a new task’s computer.",
+};
+
 export const INTRO: Readonly<Record<WhatsNewOpening, Words>> = {
   "from-v1": {
     heading: "Traycer 2.0",
