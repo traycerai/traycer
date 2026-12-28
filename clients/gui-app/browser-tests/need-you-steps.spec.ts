@@ -285,12 +285,25 @@ async function outsideArrowHitPoint(
 }
 
 async function answerQuestion(page: Page, question: number): Promise<void> {
-  const block = page.locator(
-    `[data-block-id="block-question-${String(question)}"]`,
-  );
-  const choice = block.locator("button[aria-label]").first();
+  const choice = firstChoice(page, question);
   await choice.click();
   await expect(choice).toHaveAttribute("aria-busy", "true");
+}
+
+function firstChoice(page: Page, question: number): Locator {
+  return page
+    .locator(`[data-block-id="block-question-${String(question)}"]`)
+    .locator("button[aria-label]")
+    .first();
+}
+
+async function expectNoPickedChoice(page: Page): Promise<void> {
+  await nextFrames(page, 2);
+  expect(
+    await page
+      .locator(`${PANE} button[aria-keyshortcuts][aria-pressed="true"]`)
+      .count(),
+  ).toBe(0);
 }
 
 interface DenialProbe {
@@ -631,6 +644,162 @@ test.describe("open request stepping on desktop", () => {
     await expect(page.locator(CHIP).locator("[data-segment-words]")).toHaveText(
       "1 of 3",
     );
+  });
+
+  test("a number answers the request Next went to while focus stays on the arrow", async ({
+    page,
+  }) => {
+    await openWindow(page, 5, "held");
+    await next(page);
+    const arrow = page.getByRole("button", { name: "Next request" });
+    await expect(arrow).toBeFocused();
+    const choice = firstChoice(page, 1);
+    await page.keyboard.press("1");
+    await expect(choice).toHaveAttribute("aria-busy", "true");
+  });
+
+  test("a number answers a list-picked request while focus stays on the chip", async ({
+    page,
+  }) => {
+    await openWindow(page, 5, "held");
+    await next(page);
+    await selectRequestFromList(page, "question-2");
+    await expect(page.locator(CHIP)).toBeFocused();
+    const choice = firstChoice(page, 2);
+    await page.keyboard.press("1");
+    await expect(choice).toHaveAttribute("aria-busy", "true");
+  });
+
+  test("a number answers nothing when Next stands on a permission", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 1400 });
+    await openWindow(page, 5, "held");
+    for (let index = 0; index < 5; index += 1) await next(page);
+    await expect(page.locator(CURRENT)).toHaveAttribute(
+      "data-block-id",
+      "block-worker-restore",
+    );
+    await expect(
+      page.getByRole("button", { name: "Next request" }),
+    ).toBeFocused();
+    const choice = firstChoice(page, 4);
+    await expect(choice).toBeInViewport();
+    await page.keyboard.press("1");
+    await expectNoPickedChoice(page);
+    await page.getByRole("button", { name: "Previous request" }).click();
+    await expect(page.locator(CURRENT)).toHaveAttribute(
+      "data-block-id",
+      "block-question-4",
+    );
+    await page.keyboard.press("1");
+    await expect(choice).toHaveAttribute("aria-busy", "true");
+  });
+
+  test("a number waits until the request list is closed", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 1400 });
+    await openWindow(page, 5, "held");
+    for (let index = 0; index < 4; index += 1) await next(page);
+    const choice = firstChoice(page, 4);
+    await expect(choice).toBeInViewport();
+    const chip = page.locator(CHIP);
+    await chip.click();
+    await expect(page.locator(LIST)).toBeVisible();
+    await expect(chip).toBeFocused();
+    await page.keyboard.press("1");
+    await expectNoPickedChoice(page);
+    await chip.click();
+    await expect(page.locator(LIST)).toHaveCount(0);
+    await expect(chip).toBeFocused();
+    await page.keyboard.press("1");
+    await expect(choice).toHaveAttribute("aria-busy", "true");
+  });
+
+  test("a number stays in the message box when it has focus", async ({
+    page,
+  }) => {
+    await openWindow(page, 5, "held");
+    await next(page);
+    const message = page
+      .locator('[data-composer-shell] [contenteditable="true"]')
+      .first();
+    const choice = firstChoice(page, 1);
+    await expect(choice).toBeInViewport();
+    await message.click();
+    await expect(message).toBeFocused();
+    await page.keyboard.press("1");
+    await expectNoPickedChoice(page);
+    await expect(message).toHaveText("1");
+    await page.getByRole("button", { name: "Next request" }).focus();
+    await page.keyboard.press("1");
+    await expect(choice).toHaveAttribute("aria-busy", "true");
+  });
+
+  test("a number ignores another chat's request controls", async ({ page }) => {
+    await openWindow(page, 5, "held");
+    await next(page);
+    const choice = firstChoice(page, 1);
+    await expect(choice).toBeInViewport();
+    await page.evaluate(() => {
+      const request = document.querySelector(
+        '[data-block-id="block-question-1"]',
+      );
+      const currentChat =
+        request?.closest("[data-chat-keyboard-scroll-scope]") ?? null;
+      const host = currentChat?.parentElement;
+      if (host === null || host === undefined)
+        throw new Error("chat keyboard scope has no parent");
+      const otherChat = document.createElement("div");
+      otherChat.dataset.chatKeyboardScrollScope = "";
+      otherChat.dataset.active = "false";
+      otherChat.innerHTML =
+        '<span data-dock-focus-key="requests"><button>Other chat requests</button></span>';
+      host.append(otherChat);
+      otherChat.querySelector("button")?.focus();
+    });
+    await expect(
+      page.getByRole("button", { name: "Other chat requests" }),
+    ).toBeFocused();
+    await page.keyboard.press("1");
+    await expectNoPickedChoice(page);
+    await page.getByRole("button", { name: "Next request" }).focus();
+    await page.keyboard.press("1");
+    await expect(choice).toHaveAttribute("aria-busy", "true");
+  });
+
+  test("a number waits for a dialog to close while the arrow stays focused", async ({
+    page,
+  }) => {
+    await openWindow(page, 5, "held");
+    await next(page);
+    const arrow = page.getByRole("button", { name: "Next request" });
+    const choice = firstChoice(page, 1);
+    await expect(choice).toBeInViewport();
+    await page.evaluate(() => {
+      const dialog = document.createElement("div");
+      dialog.setAttribute("role", "dialog");
+      dialog.textContent = "Blocking dialog";
+      Object.assign(dialog.style, {
+        position: "fixed",
+        top: "20px",
+        left: "20px",
+        width: "300px",
+        height: "200px",
+        zIndex: "9999",
+        background: "white",
+      });
+      document.body.append(dialog);
+    });
+    const dialog = page.locator('[role="dialog"]');
+    await expect(dialog).toBeVisible();
+    await expect(arrow).toBeFocused();
+    await page.keyboard.press("1");
+    await expectNoPickedChoice(page);
+    await page.evaluate(() =>
+      document.querySelector('[role="dialog"]')?.remove(),
+    );
+    await page.keyboard.press("1");
+    await expect(choice).toHaveAttribute("aria-busy", "true");
   });
 
   test("does not go on while the person types after an answer", async ({
