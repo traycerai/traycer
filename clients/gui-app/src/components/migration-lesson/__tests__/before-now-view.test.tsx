@@ -46,6 +46,7 @@ function View(props: {
       archived={props.archived ?? null}
       notKnownLine={null}
       nowRowEnd={null}
+      pull={null}
     />
   );
 }

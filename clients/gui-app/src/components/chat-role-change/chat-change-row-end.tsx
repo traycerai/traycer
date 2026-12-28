@@ -6,17 +6,16 @@ import {
 } from "@/components/chat-role-change/change-to";
 import { useComputerName } from "@/components/chat-role-change/use-computer-name";
 import {
+  useChatOnComputer,
   useOfferedPlaces,
   type ChatOnComputer,
 } from "@/components/chat-role-change/use-offered-places";
 import { useSameChangeAgain } from "@/components/chat-role-change/use-same-change-again";
 import type { PhoneRow } from "@/components/migration-lesson/before-now-view";
-import { chatRow } from "@/components/task-bots/chat-rows";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import type { OverlayActivation } from "@/components/ui/overlay-focus-return";
 import { useDeadlineReached } from "@/hooks/use-deadline-reached";
-import { useEpicStore } from "@/hooks/use-epic-store";
 import { refuseWhileOff } from "@/lib/chat-role-change/change-chat-role";
 import { refusalWords } from "@/lib/chat-role-change/refusal-words";
 import {
@@ -60,16 +59,9 @@ export function ChatChangeRowEnd(props: {
   readonly phone: PhoneRow | null;
   readonly onSay: (() => void) | null;
 }): ReactNode {
-  const epicId = useEpicStore((state) => state.epicId);
-  const chat = useEpicStore((state) => chatRow(state.chats.byId, props.chatId));
-  return chat === null || chat.hostId === null ? null : (
-    <RowEnd
-      epicId={epicId}
-      chat={chat}
-      hostId={chat.hostId}
-      phone={props.phone}
-      onSay={props.onSay}
-    />
+  const row = useChatOnComputer(props.chatId);
+  return row === null ? null : (
+    <RowEnd {...row} phone={props.phone} onSay={props.onSay} />
   );
 }
 

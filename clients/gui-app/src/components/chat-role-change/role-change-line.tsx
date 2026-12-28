@@ -3,18 +3,21 @@ import { OnceOneCanChange } from "@/components/chat-role-change/once-one-can-cha
 import { RoleChangeHeading } from "@/components/chat-role-change/role-change-heading";
 import { useHostIdsOfOwnChats } from "@/components/chat-role-change/use-host-ids-of-own-chats";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
-import { useDoneChange } from "@/lib/chat-role-change/role-change-store";
 
-/** What the last change made of its chat, and on a phone how to change one. */
-export function RoleChangeLine(props: { readonly epicId: string }): ReactNode {
-  const { epicId } = props;
-  const isPhone = useIsMobileViewport();
-  const done = useDoneChange(epicId);
+/** What the last change made of its chat, or how to change one. */
+export function RoleChangeLine(props: {
+  readonly epicId: string;
+  /** What says how to change one on a wide window. */
+  readonly otherwise: ReactNode;
+}): ReactNode {
+  const { epicId, otherwise } = props;
   return (
-    <>
-      <RoleChangeHeading epicId={epicId} />
-      {isPhone && done === null ? <HowToChange epicId={epicId} /> : null}
-    </>
+    <RoleChangeHeading
+      epicId={epicId}
+      otherwise={
+        useIsMobileViewport() ? <HowToChange epicId={epicId} /> : otherwise
+      }
+    />
   );
 }
 

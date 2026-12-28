@@ -397,6 +397,15 @@ vi.mock("../../browser-sessions/browser-sessions-transport", () => ({
   }),
 }));
 
+// Account changes also retire remote sessions. This suite has none, but
+// loading their cache pulls the host RPC registry back in via the WebSocket client.
+vi.mock(
+  "@traycer-clients/shared/host-transport/remote/active-remote-sessions",
+  () => ({
+    retireRemoteSessionsExcept: () => [],
+  }),
+);
+
 vi.mock("../../browser-view/storage/browser-saved-logins", () => ({
   isBrowserSavedLoginsEnabled: vi.fn(() => true),
   setBrowserSavedLoginsEnabled: vi.fn(() => Promise.resolve(true)),

@@ -9,7 +9,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import type { MockInstance } from "vitest";
 
 const loginItemMocks = vi.hoisted(() => ({
@@ -33,13 +33,9 @@ vi.mock("../../app/host-login-item", () => ({
 // `close` deliberately awaits the most recent `sync()` promise before
 // resolving, mirroring Node's documented `FileHandle.close()` contract (it
 // waits for pending operations on the handle). That coupling is what makes
-// the ablation for finding 2 meaningful: with the fix, the deadline arm
-// detaches the close (`void handle.close()`), so nothing here is ever
-// awaited by the production code and the wrapper's `close` promise is left
-// pending harmlessly; if the deadline arm were changed back to `await
-// handle.close()`, this wrapper's `close` would transitively await the
-// never-settling `sync()` below, hanging exactly as the real filesystem
-// contract would.
+// a stuck flush hold the attempt lock if production ever awaits close on
+// the deadline arm. The test releases the flush only after that arm returns
+// and awaits the detached close before discarding the real file handle.
 //
 // `log` and `lastClosePromise` exist so a test can make POSITIVE
 // observations (an event actually happened, in a known order, on a promise
@@ -471,7 +467,7 @@ describe("withMintedAdoption", () => {
 // `catch` that cleans up `temp`, leaking a `.stop-intent.<pid>.<time>.tmp`
 // on every flush failure.
 //
-// These two tests exercise both defects together because they share one
+// The deadline test exercises both defects together because they share one
 // root cause and one fix (detach the close, do the arm's own cleanup).
 describe("publishRestartTombstoneWithAttempt - flush deadline (findings 2 + 6)", () => {
   async function runWithCapability<T>(
@@ -505,109 +501,38 @@ describe("publishRestartTombstoneWithAttempt - flush deadline (findings 2 + 6)",
   // `setTimeout` being armed and hung for the full Vitest test timeout
   // instead). A slightly extended per-test timeout absorbs the real 5s wait.
   it(
-    "bounds the flush wait: a stuck fsync cannot hold the segment forever, and resolves not-published",
+    "bounds the flush wait, reports the timeout and unlinks the temp before the detached close settles",
     { timeout: 8_000 },
     async () => {
-      const layout = await freshLayout();
-      tombstoneHook.behavior = () => new Promise<void>(() => undefined);
-      try {
-        const result = await runWithCapability(layout, (capability) =>
-          publishRestartTombstoneWithAttempt(capability, layout),
-        );
-
-        expect(result.kind).toBe("not-published");
-        expect(existsSync(hostStopIntentPath(layout.rootDir))).toBe(false);
-      } finally {
-        tombstoneHook.behavior = null;
-      }
-    },
-  );
-
-  // Ablated (verification-only, reverted before committing, production
-  // untouched): reverted the deadline arm from `void handle.close()` back to
-  // the pre-fix `await handle.close(); closed = true;`, then re-ran the test
-  // above with its timeout lowered to 3000ms. It failed with Vitest's own
-  // "Test timed out in 3000ms" rather than resolving `not-published` - the
-  // wrapper's `close()` awaited the never-settling `sync()` above exactly as
-  // Node's real `FileHandle.close()` contract would, reproducing the "stuck
-  // in restarting forever" class this fix closes. Reverted immediately
-  // after, diff-confirmed clean, timeout restored to 8000ms.
-
-  // Tightened per the coordinator's revalidation follow-up: the original
-  // draft of this test asserted only absences (no leftover file, no
-  // resurrection) after letting the late sync settle - which passes just as
-  // green if the fake seam is never reached, or if the late settlement never
-  // actually happens. Every assertion below is now a POSITIVE observation:
-  // the fake was genuinely hit (seam proof), `rm` and the detached `close`
-  // are recorded as ordered events (not inferred timing), the late
-  // settlement is directly awaited rather than assumed from elapsed time,
-  // and the final directory state is enumerated rather than checked for one
-  // name's absence.
-  it(
-    "a late-succeeding fsync settles strictly after temp is unlinked, and the detached close settlement is directly observed",
-    { timeout: 8_000 },
-    async () => {
-      let releaseSync: (() => void) | undefined;
-      const lateSync = new Promise<void>((resolve) => {
-        releaseSync = resolve;
-      });
+      const flush = Promise.withResolvers<void>();
       let syncSeamHit = false;
       const layout = await freshLayout();
       tombstoneHook.behavior = () => {
         syncSeamHit = true;
-        return lateSync;
+        return flush.promise;
       };
       try {
         const result = await runWithCapability(layout, (capability) =>
           publishRestartTombstoneWithAttempt(capability, layout),
         );
-        expect(result.kind).toBe("not-published");
-
-        // Seam proof: the production code genuinely reached the fake
-        // `sync()` rather than some real, unobserved fsync. Without this,
-        // every assertion below would be vacuous - it would pass identically
-        // if `publishRestartTombstoneWithAttempt` never called our fake at
-        // all.
+        assert(result.kind === "not-published");
         expect(syncSeamHit).toBe(true);
+        expect(existsSync(hostStopIntentPath(layout.rootDir))).toBe(false);
+        expect(result.cause).toContain("exceeded");
+        expect(result.cause).toContain("5000ms");
+        expect(result.cause).not.toContain("EIO");
 
-        // The deadline-loss arm's own cleanup (finding 6) already ran and
-        // settled by the time the function resolved - it is `await`ed on
-        // that arm, unlike `close()`. Record its position in the event log
-        // before releasing the late sync.
-        expect(tombstoneHook.log).toContain("rm-settled");
-        const rmIndex = tombstoneHook.log.indexOf("rm-settled");
-
-        // The detached `close()` (`void handle.close()`) was already
-        // invoked synchronously in the same branch that called `rm` -
-        // capture its promise now, before releasing the gate, so its
-        // eventual settlement can be directly awaited rather than assumed.
+        // Close must already have started, but it cannot settle until
+        // the flush does. The temporary name must be gone in the meantime.
         expect(tombstoneHook.lastClosePromise).not.toBeNull();
-        const closeSettled = tombstoneHook.lastClosePromise;
-
-        // Now let the "late" fsync succeed, simulating it finally landing
-        // after the function already returned - and directly observe both
-        // the sync and the close it unblocks actually settle.
-        releaseSync?.();
-        await lateSync;
-        await closeSettled;
-
-        // POSITIVE ordering claim: `rm` (temp unlinked) ran strictly BEFORE
-        // the late close settled - the index itself is the assertion, not
-        // "both eventually happened".
-        expect(tombstoneHook.log).toContain("close-settled");
-        const closeIndex = tombstoneHook.log.indexOf("close-settled");
-        expect(rmIndex).toBeLessThan(closeIndex);
-        expect(tombstoneHook.log).toEqual(["rm-settled", "close-settled"]);
-
-        // Final directory state, enumerated rather than a single absence
-        // check: nothing survives in the layout root, and an unexpected
-        // extra file (which a one-name absence check would miss) fails
-        // loudly here.
-        const entries = await readdir(layout.rootDir);
-        expect(entries).toEqual([]);
+        expect(tombstoneHook.log).toEqual(["rm-settled"]);
       } finally {
         tombstoneHook.behavior = null;
+        flush.resolve();
+        await tombstoneHook.lastClosePromise;
       }
+      expect(tombstoneHook.log).toEqual(["rm-settled", "close-settled"]);
+      expect(await readdir(layout.rootDir)).toEqual([]);
     },
   );
 
@@ -641,8 +566,8 @@ describe("publishRestartTombstoneWithAttempt - flush deadline (findings 2 + 6)",
   // the terminal attempt record as `restart tombstone flush exceeded 5000ms`
   // - a fabricated cause pointing an operator at latency/lock contention
   // instead of the actual disk fault. The fix is `FlushOutcome`, a
-  // discriminated `flushed | rejected{cause} | expired`. Both tests below are
-  // needed together: asserting only "contains the real error text" would
+  // discriminated `flushed | rejected{cause} | expired`. The expiry and
+  // rejection tests belong together. Looking only for the real error text would
   // still pass if the string were `EIO ... exceeded 5000ms` (both true at
   // once), so the rejection case also asserts the ABSENCE of the timeout
   // vocabulary, and the expiry case is re-proven with the same shape so the
@@ -684,30 +609,6 @@ describe("publishRestartTombstoneWithAttempt - flush deadline (findings 2 + 6)",
     // having rejected in well under a millisecond, reproducing the reviewer
     // finding exactly. Reverted immediately, diff-confirmed clean.
   });
-
-  it(
-    "a fsync that never settles still reports the timeout cause, not the rejection vocabulary",
-    { timeout: 8_000 },
-    async () => {
-      const layout = await freshLayout();
-      tombstoneHook.behavior = () => new Promise<void>(() => undefined);
-      try {
-        const result = await runWithCapability(layout, (capability) =>
-          publishRestartTombstoneWithAttempt(capability, layout),
-        );
-
-        expect(result.kind).toBe("not-published");
-        if (result.kind !== "not-published") return;
-        expect(result.cause).toContain("exceeded");
-        expect(result.cause).toContain("5000ms");
-        // Same negative discipline in the opposite direction: the timeout
-        // arm must not borrow rejection language it never had.
-        expect(result.cause).not.toContain("EIO");
-      } finally {
-        tombstoneHook.behavior = null;
-      }
-    },
-  );
 
   it("reports not-published/stale, and cleans up the temp file, when a backward clock step during the flush makes requestedAtMs FUTURE-dated beyond the deadline", async () => {
     const layout = await freshLayout();
