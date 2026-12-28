@@ -31,6 +31,7 @@ import {
 import {
   EpicSessionContext,
   EpicSessionHostClientContext,
+  getOpenEpicRegistry,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import { ThemeProvider } from "@/providers/theme-provider";
@@ -161,6 +162,7 @@ useWhatsNewStore.getState().close();
 const rig = openLaneRig({ unaries: absentLaneUnaries() });
 const { handle } = rig;
 handleHostIds.set(handle, hostId);
+getOpenEpicRegistry().acquire(handle.epicId, () => handle);
 rig.openLaneSockets();
 rig.deliverStatusSnapshot("epoch", EDITOR_OF_LIVE_TASK);
 rig.deliverStateSnapshot("epoch", "cold", 1);
