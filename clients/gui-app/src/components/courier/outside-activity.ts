@@ -85,6 +85,17 @@ export function deliveries(): Delivery {
   };
 }
 
+/** Older posts and turn fallbacks can name the row, explicit replies the delivery. */
+export function hasReplyFor(
+  ids: ReadonlySet<string>,
+  arrival: OutsideArrival,
+): boolean {
+  return (
+    ids.has(arrival.messageId) ||
+    (arrival.deliveryId !== undefined && ids.has(arrival.deliveryId))
+  );
+}
+
 export function recordDelivery(
   index: Delivery,
   post: Pick<OutsidePost, "answers" | "status">,
@@ -206,8 +217,8 @@ export function groupPostedAnswers(
       const { arrival } = part;
       if (
         arrival &&
-        (index.posted.has(arrival.messageId) ||
-          index.stampedAnswers.has(arrival.messageId))
+        (hasReplyFor(index.posted, arrival) ||
+          hasReplyFor(index.stampedAnswers, arrival))
       )
         questions.set(arrival, { line: item.parts, last: part });
       const earlier = replyPosition(part, index, questions);
@@ -289,21 +300,21 @@ function countMessage(
   arrival: OutsideArrival,
   index: Delivery,
 ): void {
-  const { messageId, activity, replyable, count } = arrival;
+  const { activity, replyable, count } = arrival;
   const answered =
-    arrival.workerAnswer !== undefined || index.posted.has(messageId);
+    arrival.workerAnswer !== undefined || hasReplyFor(index.posted, arrival);
   // Older indexes marked every trigger delivery active, even after its turn.
   const active =
     (activity === "active" &&
       (arrival.category === "message" || arrival.category === "comment")) ||
-    index.checking.has(messageId);
+    hasReplyFor(index.checking, arrival);
   if (active) group.active += count;
   if (answered) group.answered += count;
   else if (
     replyable &&
     !active &&
     activity === "ended" &&
-    !index.failed.has(messageId)
+    !hasReplyFor(index.failed, arrival)
   )
     group.unanswered += count;
 }
@@ -397,8 +408,10 @@ function collect(parts: readonly OutsidePart[], index: Delivery) {
     recordPlace(places, group, source);
     if (post?.status === "posted") posted++;
     else postsOnly = false;
-    if (!arrival || counted.has(arrival.messageId)) continue;
-    counted.add(arrival.messageId);
+    if (!arrival) continue;
+    const delivery = arrival.deliveryId ?? arrival.messageId;
+    if (counted.has(delivery)) continue;
+    counted.add(delivery);
     if (arrival.count > 0) kinds.add(arrival.category);
     group.count += arrival.count;
     if (part.row.kind === "hydrated" && part.row.model.heldOutside) {
@@ -661,12 +674,16 @@ export function activityTabWaiting(
 
 export function conversationPreviewParts(group: Conversation) {
   const first = group.parts.find((part) => part.arrival) ?? group.parts[0];
-  const question = first.arrival?.messageId;
+  const question = first.arrival;
   const reply =
-    question === undefined
+    question === null
       ? undefined
       : group.parts.findLast(
-          (part) => part.post?.status === "posted" && part.answers === question,
+          (part) =>
+            part.post?.status === "posted" &&
+            part.answers !== undefined &&
+            (part.answers === question.messageId ||
+              part.answers === question.deliveryId),
         );
   return { first, reply };
 }
