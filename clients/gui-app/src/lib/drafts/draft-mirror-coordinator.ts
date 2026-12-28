@@ -1,3 +1,4 @@
+import { decideLandingWrite } from "./landing-write-decision";
 import { supportsLandingDelete } from "./checked-draft-delete";
 import { deleteSentLanding } from "./sent-landing-cleanup";
 import { waitForDraftWord } from "@/components/chat/composer/composer-composition";
@@ -134,6 +135,7 @@ import {
   applyLandingHostDelete,
   applyLandingHostDocument,
   applyLandingHostDocuments,
+  applyLandingViewConflict,
   collectLandingDirtyWrites,
   collectUnadoptedLandingDrafts,
   deleteLandingDraftOnHost,
@@ -1016,6 +1018,16 @@ const sink: DraftMirrorSink = {
           outcome === "unsupported" ? { unsupported: draftId } : draftId,
         );
   },
+  applyLandingViewConflict(document, stillCurrent, sessionOwner, storeId) {
+    return applyHostDocument(document, {
+      keepLandingView: true,
+      stashImages: null,
+      queue: null,
+      stillCurrent,
+      sessionOwner,
+      storeId,
+    });
+  },
   async applyUpsert(document, stillCurrent, sessionOwner, storeId) {
     if (
       !stillCurrent() ||
@@ -1080,6 +1092,7 @@ const sink: DraftMirrorSink = {
   flushEdit(draftId) {
     draftRuntimeRegistry.flush(draftId);
   },
+  protectLandingDelete,
   applyDelete(draftId, revision, hostId) {
     rememberDeletedDraftTab(draftId);
     dropKeptLandingCopy(draftId);
@@ -1472,6 +1485,7 @@ interface ApplyQueue extends ListingRowContext {
 }
 
 interface HostDocumentApplyContext {
+  readonly keepLandingView?: boolean;
   readonly storeId?: string | null;
   /**
    * Bytes for a STASH document's hashes, already fetched, or `null` when the
@@ -1665,6 +1679,32 @@ function handleRejectedDraftDocument(document: DraftDocument): boolean {
   if (pendingLandingDraftDeleteHostId(document.draftId) !== null) {
     routeLandingDelete(document.draftId, null);
   }
+  return true;
+}
+
+// A peer can delete the submitted version while create is unresolved.
+// Only a refusal leaves a protected editor to re-key after settlement.
+function protectLandingDelete(
+  draftId: string,
+  current: () => boolean,
+): boolean {
+  const local = useLandingDraftStore
+    .getState()
+    .drafts.find((row) => row.id === draftId);
+  if (!local) return false;
+  const action = decideLandingWrite({
+    phase: "delete",
+    local,
+    submitting: draftRuntimeRegistry.isSubmitting(draftId),
+  });
+  if (action.kind === "hold") {
+    const stop = draftRuntimeRegistry.onWorkSettled(() => {
+      if (current() && draftRuntimeRegistry.isSubmitting(draftId)) return;
+      stop();
+      if (current()) protectLandingDelete(draftId, current);
+    });
+  } else if (action.kind === "separate") copyConflictingLandingDraft(draftId);
+  else return false;
   return true;
 }
 
@@ -1985,7 +2025,14 @@ function dispatchAppliedHostDocument(
     return applyInterviewHostDocumentForOwner(document, sessionOwner);
   }
   if (document.kind === "landing") {
-    return installLandingHostDocument(document, stillCurrent, queue);
+    // A listing can establish a different numbering line. A stream in
+    // an already bound store continues that listing's line.
+    const incoming =
+      context.keepLandingView || queue !== null
+        ? { ...document, mirrorStoreId: context.storeId }
+        : document;
+    if (context.keepLandingView) return applyLandingViewConflict(incoming);
+    return installLandingHostDocument(incoming, stillCurrent, queue);
   }
   if (document.kind === "chat-composer") {
     return installComposerHostDocument(document, context);
@@ -2059,7 +2106,7 @@ function isSubmittedLanding(
     proof.outstandingDigest
   )
     return landingSaveDigest(document) === proof.outstandingDigest;
-  if (proof.contentDigest) return false;
+  if (proof.contentDigest || proof.baseDigest) return false;
 
   return matchesOlderReceipt(document, proof, sameStore);
 }
@@ -2514,17 +2561,38 @@ function collectAllDirtyWrites(hostId: string): readonly DraftDirtyWrite[] {
       supersedesRevision: draft.supersedesRevision,
       write: landingComposerWrite(hostId, draft),
       landingRow: draft,
+      readLanding: () =>
+        useLandingDraftStore
+          .getState()
+          .drafts.find(
+            (row) =>
+              row.id === draft.id &&
+              row.adoption.state === "adopted" &&
+              row.adoption.hostId === hostId,
+          ),
       landingSubmitting: () => draftRuntimeRegistry.isSubmitting(draft.id),
       separateLandingEdit: () => {
+        draftRuntimeRegistry.flush(draft.id);
         const live = useLandingDraftStore
           .getState()
           .drafts.find((row) => row.id === draft.id);
-        return live?.adoption.state === "adopted" &&
-          live.adoption.hostId === hostId &&
-          live.origin !== "replica" &&
-          landingDraftIsDirty(draft.id)
-          ? copyConflictingLandingDraft(draft.id)
-          : null;
+        if (
+          live?.adoption.state !== "adopted" ||
+          live.adoption.hostId !== hostId ||
+          live.origin === "replica" ||
+          !landingDraftIsDirty(draft.id)
+        )
+          return null;
+        if (
+          decideLandingWrite({ phase: "install", local: live }).kind ===
+            "take" &&
+          !draftHasWorkInFlight(live)
+        )
+          return {
+            dropMissingMirror: () =>
+              useLandingDraftStore.getState().dropLocalMirror(live.id),
+          };
+        return copyConflictingLandingDraft(draft.id);
       },
     });
   }

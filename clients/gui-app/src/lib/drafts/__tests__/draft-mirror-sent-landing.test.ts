@@ -32,7 +32,11 @@ import {
   OWNER_HOST_ID,
   typed,
 } from "./draft-listing-test-support";
-import { computerDrafts, mirrorComputer } from "./listing-draft-host";
+import {
+  checkedComputerDrafts,
+  computerDrafts,
+  mirrorComputer,
+} from "./listing-draft-host";
 
 const id = "sent-start";
 const storeId = "246add78-431b-4fe5-83f6-8d93a7f34f46";
@@ -162,6 +166,30 @@ it("hides only the submitted text on an older host and keeps a later stream edit
     expect(rows()).toMatchObject([{ content: typed("fix login today") }]),
   );
 });
+it("leaves the same draft ID and revision in a replacement store untouched", async () => {
+  send("checked");
+  const sent = sentLandingVersion(id);
+  if (!sent) throw new Error("missing sent version");
+  recordNegotiatedHostManifest(OWNER_HOST_ID, {
+    "drafts.list": { major: 2, minor: 2 },
+    "drafts.deleteChecked": { major: 1, minor: 1 },
+  });
+  const computer = checkedComputerDrafts(OWNER_HOST_ID, accountId);
+  computer.rows.set(id, submitted);
+  const { calls, listed } = mirrorComputer(mirror, computer);
+  await listed;
+  expect(await mirror.deleteDeliveredLandingDraft(sent, id, null)).toBe(
+    "failed",
+  );
+  expect(
+    calls.filter(({ method }) => method === "drafts.deleteChecked"),
+  ).toMatchObject([
+    { params: { draftId: id, expectedRevision: submitted.revision, storeId } },
+  ]);
+  expect(computer.deletes).toEqual([]);
+  expect(computer.rows.get(id)).toEqual(submitted);
+});
+
 it("keeps a different write at the outstanding revision", async () => {
   send("pending");
   await list([{ ...newer, revision: 2 }], storeId);
