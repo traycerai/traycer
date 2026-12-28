@@ -517,8 +517,7 @@ test.describe("a deferred size pass when its anchor lock is released", () => {
 
 interface DrawnFrame {
   readonly view: ListView | null;
-  /** Each mounted row near the view, by index: its edges from the scroller's
-   *  top. */
+  /** Each mounted row, by index: its edges from the scroller's top. */
   readonly rows: Readonly<Record<number, readonly [number, number]>>;
 }
 
@@ -544,7 +543,6 @@ test.describe("the frame a deferred size pass leaves on screen", () => {
             "[data-row]",
           )) {
             const index = Number(row.dataset.row?.slice("row-".length));
-            if (index < 28 || index > 34) continue;
             const { top, bottom } = row.getBoundingClientRect();
             rows[index] = [Math.round(top - from), Math.round(bottom - from)];
           }
@@ -597,7 +595,32 @@ test.describe("the frame a deferred size pass leaves on screen", () => {
       for (const index of [29, 30, 31, 32]) {
         expect(waiting.rows[index + 1]?.[0]).toBe(waiting.rows[index]?.[1]);
       }
-      expect(settled.rows).toEqual(waiting.rows);
+      for (const index of [29, 30, 31, 32, 33]) {
+        expect(settled.rows[index]).toEqual(waiting.rows[index]);
+      }
+    });
+  }
+
+  for (const [scrolled, height] of [
+    [0, 175],
+    [8, 40],
+  ] as const) {
+    test(`with ${String(16 - scrolled)}px of the header in view, a row resized to ${String(height)}px meets the next`, async ({
+      page,
+    }) => {
+      await page.goto(`${fixture("legend-list-deferred-size-lock")}?header=16`);
+      await expect(page.locator('[data-row="row-0"]')).toBeAttached();
+      await writeScrollTop(page, scrolled);
+      await nextFrames(page, 3);
+      const { waiting, settled } = await drawnFrames(page, [
+        { index: 1, height },
+      ]);
+      expect(waiting.view?.framePending).toBe(true);
+      expect(waiting.rows[0]?.[0]).toBe(16 - scrolled);
+      for (const index of [0, 1, 2]) {
+        expect(waiting.rows[index + 1]?.[0]).toBe(waiting.rows[index]?.[1]);
+        expect(settled.rows[index]).toEqual(waiting.rows[index]);
+      }
     });
   }
 });

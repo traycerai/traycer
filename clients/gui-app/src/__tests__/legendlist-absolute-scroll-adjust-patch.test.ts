@@ -7312,22 +7312,54 @@ recheckReaderAnchor(ctx);`,
       },
       { name: "a row settled within a pixel", sizes: [[11, 100.5]], drawn: {} },
       {
+        name: "a row grew below a header the view's top is in",
+        sizes: [[1, 160]],
+        scroll: -16,
+        rows: [0, 1, 2, 3],
+        drawn: { 2: 260, 3: 360 },
+      },
+      {
+        // Row 0 grew to 1500 px and the pass for that stopped after row 6, so
+        // rows from 7 on still have places above rows 1 to 6.
+        name: "a row in view grew before rows whose positions are older",
+        sizes: [
+          [0, 1500],
+          [2, 160],
+        ],
+        scroll: 1550,
+        rows: [1, 2, 3, 4],
+        staleFrom: 7,
+        drawn: { 3: 1760, 4: 1860 },
+      },
+      {
         name: "a row in view grew above a row with no container",
         sizes: [[11, 160]],
         unmounted: 13,
-        drawn: { 12: 1260 },
+        drawn: { 12: 1260, 14: 1460 },
       },
       {
         name: "a row in view grew above a pinned row",
         sizes: [[11, 160]],
         pinned: 13,
-        drawn: { 12: 1260 },
+        drawn: { 12: 1260, 14: 1460 },
       },
       {
         name: "a row in view grew above a row parked out of view",
         sizes: [[11, 160]],
         parked: 13,
-        drawn: { 12: 1260 },
+        drawn: { 12: 1260, 14: 1460 },
+      },
+      {
+        name: "a row in view grew above a row not measured yet",
+        sizes: [[11, 160]],
+        estimated: 13,
+        drawn: { 12: 1260, 13: 1360, 14: 1440 },
+      },
+      {
+        name: "a row in view grew above a row with no size",
+        sizes: [[11, 160]],
+        unsized: 13,
+        drawn: { 12: 1260, 13: 1360 },
       },
       { name: "a grid", sizes: [[11, 160]], columns: 2, drawn: {} },
       {
@@ -7348,7 +7380,17 @@ recheckReaderAnchor(ctx);`,
         const source = readFileSync(join(packageDir, file), "utf8");
         const parkedAt = -1e7;
         const keys = Array.from({ length: 20 }, (_, i) => `row-${String(i)}`);
-        const mounted = [7, 8, 9, 10, 11, 12, 13, 14].filter(
+        const staleFrom =
+          "staleFrom" in scenario ? scenario.staleFrom : undefined;
+        const positions = keys.map((_, i) =>
+          staleFrom !== undefined && i > 0 && i < staleFrom
+            ? 1400 + i * 100
+            : i * 100,
+        );
+        const rows = ("rows" in scenario ? scenario.rows : undefined) ?? [
+          7, 8, 9, 10, 11, 12, 13, 14,
+        ];
+        const mounted = rows.filter(
           (index) => !("unmounted" in scenario) || index !== scenario.unmounted,
         );
         const signals = new Map<string, unknown>(
@@ -7356,7 +7398,7 @@ recheckReaderAnchor(ctx);`,
             `containerPosition${String(index)}`,
             "parked" in scenario && index === scenario.parked
               ? parkedAt
-              : index * 100,
+              : positions[index],
           ]),
         );
         signals.set("numColumns", "columns" in scenario ? scenario.columns : 1);
@@ -7364,7 +7406,14 @@ recheckReaderAnchor(ctx);`,
         for (const [index, size] of scenario.sizes) {
           sizes.set(`row-${String(index)}`, size);
         }
-        const positions = keys.map((_, i) => i * 100);
+        const estimates = new Map<string, number>();
+        if ("estimated" in scenario) {
+          sizes.delete(`row-${String(scenario.estimated)}`);
+          estimates.set(`row-${String(scenario.estimated)}`, 80);
+        }
+        if ("unsized" in scenario) {
+          sizes.delete(`row-${String(scenario.unsized)}`);
+        }
         const drawn: Record<string, unknown> = {};
         const layout = vi.fn();
         const ctx = {
@@ -7376,14 +7425,18 @@ recheckReaderAnchor(ctx);`,
             },
             idCache: keys,
             positions: [...positions],
+            positionsStaleFrom: staleFrom,
             sizesKnown: sizes,
+            sizes: estimates,
+            startBuffered: mounted[0],
+            endBuffered: mounted.at(-1),
             containerItemKeys: new Map(
               mounted.map((index) => [`row-${String(index)}`, index]),
             ),
             stickyContainerPool: new Set(
               "pinned" in scenario ? [scenario.pinned] : [],
             ),
-            scroll: 1000,
+            scroll: "scroll" in scenario ? scenario.scroll : 1000,
             scrollLength: 300,
             // A pass put off by an earlier batch still waits: this one's rows
             // are drawn too.
