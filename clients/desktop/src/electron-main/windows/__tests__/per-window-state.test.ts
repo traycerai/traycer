@@ -10,6 +10,8 @@ import type {
   PerWindowStatePatch,
   PerWindowStateUpdateAcknowledgement,
 } from "../../../ipc-contracts/window-types";
+import { landingSiblingFingerprint } from "@traycer-clients/shared/landing-send-operations";
+import { parsePerWindowStatePatch } from "../../ipc/ipc-parsers";
 import * as durableFile from "../../app/durable-file-write";
 import { DesktopAuthSession } from "../../auth/desktop-auth-session";
 import { FakeClock } from "../../desktop-state/__tests__/desktop-state-test-support";
@@ -365,6 +367,280 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
     it.each([
       "ordinary",
       "sandbox",
+      "equal",
+      "ahead",
+      "retyped",
+      "notice retry",
+      "late ordinary",
+      "late sandbox",
+      "independent",
+      "restart",
+    ] as const)("protects an open sibling at Send (%s)", async (lane) => {
+      const path = join(tempDir, "open.json");
+      const first = await openReturnWindows(path);
+      const { windows, sends, store, bind, accounts } = first;
+      const admission = accounts.current().admissionId;
+      const id = original.id;
+      const late = lane.startsWith("late");
+      const keep = lane !== "ahead" && lane !== "equal";
+      const earlier = { ...original, localContentEditId: "earlier" };
+      const write = async (windowId: string, draft: PerWindowLandingDraft) => {
+        await windows.update(windowId, {
+          landingAdmissionId: admission,
+          landingDraftEdits: [{ kind: "create", draft, clearRevision: 0 }],
+        });
+      };
+      const change = async (windowId: string, row: PerWindowLandingDraft) => {
+        await windows.update(windowId, {
+          landingAdmissionId: admission,
+          landingDraftEdits: [
+            {
+              kind: "set",
+              draftId: id,
+              clearRevision: 0,
+              ownershipEpoch: null,
+              fields: {
+                content: row.content,
+                localContentEditId: row.localContentEditId,
+              },
+            },
+          ],
+        });
+      };
+      const typing = lane === "ahead" || lane === "retyped";
+      const sibling = late || typing || lane === "equal" ? earlier : edited;
+      try {
+        sends.bindDraftAccountSession(first.session);
+        sends.load();
+        await bind("writer");
+        await bind("peer");
+        await write("peer", sibling);
+        await write("writer", original);
+        if (typing) await change("writer", edited);
+        if (lane === "independent") {
+          await change("writer", edited);
+          await change("peer", {
+            ...edited,
+            localContentEditId: "independent",
+          });
+        }
+        if (lane === "retyped") {
+          await change("peer", edited);
+          await change("peer", {
+            ...earlier,
+            localContentEditId: "typed-again",
+          });
+        }
+        await store.flush();
+        const notices: string[] = [];
+        windows.on("change", ({ windowId, snapshot }) => {
+          if (windowId === "peer")
+            notices.push(...(snapshot.landingDraftsRestored ?? []));
+        });
+        const writer = windows.get("writer").landingDrafts[0];
+        if (!writer) throw new Error("writer missing");
+        if (lane === "sandbox" || lane === "late sandbox") {
+          expect(
+            await windows.removeStagedLandingDraft(
+              "writer",
+              "alice",
+              admission,
+              0,
+              writer,
+              () => true,
+            ),
+          ).toBe(true);
+          expect(
+            await windows.retireStagedLandingSource(
+              "writer",
+              "alice",
+              admission,
+              "pending",
+              {
+                windowId: "writer",
+                draftId: id,
+                clearRevision: 0,
+                ownershipEpoch: null,
+              },
+              "host",
+              () => true,
+            ),
+          ).toBe(true);
+        } else {
+          const result = sends.call(
+            {
+              kind: "retire-draft",
+              draftId: id,
+              clearRevision: 0,
+              hostDeleted: false,
+              hostDelivered: true,
+              deleteTarget: { hostId: "host", accountId: "alice" },
+              confirmedAccountId: "alice",
+              confirmedSource: {
+                kind: "row",
+                submittedFingerprint: landingSiblingFingerprint(writer),
+                clearRevision: 0,
+                writeAdmissionId: admission,
+                ownershipEpoch: null,
+              },
+            },
+            "writer",
+            {
+              canRetireConfirmed: (draft, account, source) =>
+                windows.canRetireConfirmedLandingDraft(
+                  "writer",
+                  draft,
+                  account,
+                  source,
+                ),
+            },
+          );
+          expect(result.response.kind).toBe("draft-retired");
+          if (lane === "notice retry") {
+            const error = new Error("successor write failed");
+            const fail = vi
+              .spyOn(durableFile, "writeFileDurably")
+              .mockRejectedValueOnce(error);
+            try {
+              await expect(
+                windows.removeDeliveredLandingDraft(id, "writer"),
+              ).rejects.toBe(error);
+              expect(notices).toEqual([]);
+            } finally {
+              fail.mockRestore();
+            }
+            await store.flush();
+            expect(notices).toEqual([windows.get("peer").landingDrafts[0]?.id]);
+          } else if (lane !== "restart")
+            await windows.removeDeliveredLandingDraft(id, "writer");
+        }
+        if (lane !== "restart") {
+          const copies = windows.get("peer").landingDrafts;
+          expect(copies.map((row) => row.content)).toEqual(
+            !late && keep ? [sibling.content] : [],
+          );
+          expect(copies.some((row) => row.id === id)).toBe(false);
+          expect(windows.get("writer").landingDrafts).toEqual([]);
+        }
+        if (late) {
+          // Both notifications are still in transit. The normal set is all
+          // that reaches main before the renderer reloads.
+          const paste = (siblingSequence: number, editId: string) =>
+            windows.update(
+              "peer",
+              parsePerWindowStatePatch({
+                landingAdmissionId: admission,
+                landingDraftEdits: [
+                  {
+                    kind: "set",
+                    draftId: id,
+                    ownershipEpoch: null,
+                    clearRevision: 0,
+                    siblingSequence,
+                    siblingDraft: {
+                      ...edited,
+                      localContentEditId: editId,
+                      localContentEdit: true,
+                    },
+                    fields: {
+                      localContentEditId: editId,
+                      localContentEdit: true,
+                      content: edited.content,
+                    },
+                  },
+                ],
+              }),
+            );
+          // Set 1 never arrived, then the first answer for 2 is lost.
+          const receipt = await paste(2, "pasted");
+          const copy = windows.get("peer").landingDrafts[0];
+          expect(copy?.content).toEqual(edited.content);
+          expect(copy?.id).not.toBe(id);
+          expect(receipt.landingSiblingSaves).toEqual([
+            {
+              draftId: id,
+              successorId: copy?.id,
+              editId: "pasted",
+              sequence: 2,
+            },
+          ]);
+          expect((await paste(2, "pasted")).landingSiblingSaves).toEqual(
+            receipt.landingSiblingSaves,
+          );
+          expect((await paste(1, "stale")).landingSiblingSaves).toBeUndefined();
+          expect(
+            (await paste(2, "same-number-different-edit")).landingSiblingSaves,
+          ).toBeUndefined();
+          expect(windows.get("peer").landingDrafts).toEqual([copy]);
+          expect(
+            sends.call({ kind: "landing-sibling", draftId: id }, "peer", {})
+              .response,
+          ).toMatchObject({
+            kind: "landing-sibling",
+            recovery: {
+              kept: true,
+              successorId: copy?.id,
+              savedEditId: "pasted",
+            },
+          });
+          if (!copy) throw new Error("missing successor");
+          if (lane === "late sandbox") {
+            // A higher old-ID sequence must not overwrite a direct successor edit.
+            await windows.update("peer", {
+              landingAdmissionId: admission,
+              landingDraftEdits: [
+                {
+                  kind: "set",
+                  draftId: copy.id,
+                  ownershipEpoch: null,
+                  clearRevision: 0,
+                  fields: {
+                    localContentEditId: "direct",
+                    content: original.content,
+                  },
+                },
+              ],
+            });
+            expect(
+              (await paste(3, "delayed")).landingSiblingSaves,
+            ).toBeUndefined();
+            expect(windows.get("peer").landingDrafts).toMatchObject([
+              {
+                id: copy.id,
+                localContentEditId: "direct",
+                content: original.content,
+              },
+            ]);
+          }
+        }
+        await store.flush();
+      } finally {
+        await first.close();
+      }
+      const cold = await openReturnWindows(path);
+      try {
+        cold.sends.bindDraftAccountSession(cold.session);
+        cold.sends.load();
+        await cold.bind("peer");
+        expect(
+          cold.windows.get("peer").landingDrafts.map((row) => row.content),
+        ).toEqual(
+          lane === "late sandbox"
+            ? [original.content]
+            : late
+              ? [edited.content]
+              : keep
+                ? [sibling.content]
+                : [],
+        );
+      } finally {
+        await cold.close();
+      }
+    });
+
+    it.each([
+      "ordinary",
+      "sandbox",
       "three",
       "empty heir",
       "equal heir",
@@ -372,6 +648,7 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
       "other folders",
       "mirror",
       "repeat",
+      "retry notice",
       "writing heir",
       "late echo",
       "choice",
@@ -419,7 +696,19 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
             if (windowId === heir)
               restored.push(...(snapshot.landingDraftsRestored ?? []));
           });
-          windows.closeWindow("closing", [heir, "writer"]);
+          if (lane === "retry notice") {
+            const error = new Error("handoff write failed");
+            const fail = vi
+              .spyOn(durableFile, "writeFileDurably")
+              .mockRejectedValueOnce(error);
+            try {
+              windows.closeWindow("closing", [heir, "writer"]);
+              await expect(store.flush()).rejects.toBe(error);
+              expect(restored).toEqual([]);
+            } finally {
+              fail.mockRestore();
+            }
+          } else windows.closeWindow("closing", [heir, "writer"]);
           if (lane === "repeat")
             windows.closeWindow("closing", [heir, "writer"]);
           if (lane === "interrupted") {
@@ -496,6 +785,7 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
           expect(copy?.ownershipEpoch).toBeUndefined();
           expect(copy?.sendDuringEdit).toBeUndefined();
           if (lane === "writing heir") expect(restored).toContain(copy?.id);
+          if (lane === "retry notice") expect(restored).toEqual([copy?.id]);
         } finally {
           await cold.close();
         }

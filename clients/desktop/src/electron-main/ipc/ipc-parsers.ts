@@ -452,7 +452,25 @@ function parseLandingDraftEdits(
       return [{ kind: "remove", draftId, ownershipEpoch }];
     if (value.kind !== "set" || !("fields" in value)) return [];
     const fields = parseJsonRecord(value.fields);
-    return [{ kind: "set", draftId, ownershipEpoch, fields, clearRevision }];
+    const siblingSequence =
+      "siblingSequence" in value ? value.siblingSequence : undefined;
+    const siblingDraft =
+      "siblingDraft" in value ? parseLandingDraft(value.siblingDraft) : null;
+    return [
+      {
+        kind: "set",
+        draftId,
+        ownershipEpoch,
+        fields,
+        clearRevision,
+        ...(typeof siblingSequence === "number" &&
+        Number.isSafeInteger(siblingSequence) &&
+        siblingSequence > 0 &&
+        siblingDraft?.id === draftId
+          ? { siblingSequence, siblingDraft }
+          : {}),
+      },
+    ];
   });
 }
 

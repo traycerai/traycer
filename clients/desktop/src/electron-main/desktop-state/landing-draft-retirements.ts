@@ -1,8 +1,22 @@
+import { z } from "zod";
 import { isRecord } from "../browser-view/guards";
 
 export type LandingDraftRetiredState = "retired" | "live" | "unknown";
 
+// Replay an ordinary retirement even when the window file still has the
+// preceding version. Only the exact witnessed edit may be discarded.
+const digest = z.string().regex(/^[a-f0-9]{64}$/);
+const siblingCopiesSchema = z.record(
+  digest,
+  z.strictObject({
+    successorId: z.uuid(),
+    witnessed: digest.optional(),
+  }),
+);
+export type SiblingCopies = z.infer<typeof siblingCopiesSchema>;
+
 interface LandingDraftRetirement {
+  readonly siblingCopies?: SiblingCopies;
   readonly sequence: number;
   readonly hostDeleteConfirmedAt: number | null;
   readonly taken?: TakenDraftHostFence;
@@ -35,6 +49,7 @@ export function retireLandingDraftId(
   ledger: LandingDraftRetirements,
   draftId: string,
   proof: TakenDraftHostFence | { readonly stagedScopeHash: string } | undefined,
+  siblingCopies: SiblingCopies | undefined,
 ): LandingDraftRetirements {
   if (ledger.entries.has(draftId)) return ledger;
   const sequence = ledger.sequence + 1;
@@ -42,6 +57,7 @@ export function retireLandingDraftId(
   entries.set(draftId, {
     sequence,
     hostDeleteConfirmedAt: null,
+    ...(siblingCopies === undefined ? {} : { siblingCopies }),
     ...(proof === undefined
       ? {}
       : "stagedScopeHash" in proof
@@ -70,7 +86,8 @@ export function updateTakenDraftHostFence(
   taken: TakenDraftHostFence,
 ): LandingDraftRetirements {
   const entry = ledger.entries.get(draftId);
-  if (entry === undefined) return retireLandingDraftId(ledger, draftId, taken);
+  if (entry === undefined)
+    return retireLandingDraftId(ledger, draftId, taken, undefined);
   const entries = new Map(ledger.entries);
   entries.set(draftId, { ...entry, taken, hostDeleteConfirmedAt: null });
   return { ...ledger, entries };
@@ -166,6 +183,11 @@ function readEntry(value: unknown, now: number): LandingDraftRetirement | null {
     value.sequence <= 0
   )
     return null;
+  const copies =
+    value.siblingCopies === undefined
+      ? undefined
+      : siblingCopiesSchema.safeParse(value.siblingCopies);
+  if (copies && !copies.success) return null;
   const confirmedAt = value.hostDeleteConfirmedAt;
   if (
     confirmedAt === null ||
@@ -174,6 +196,7 @@ function readEntry(value: unknown, now: number): LandingDraftRetirement | null {
     return {
       sequence: value.sequence,
       hostDeleteConfirmedAt: confirmedAt,
+      ...(copies ? { siblingCopies: copies.data } : {}),
       ...readTakenFence(value.taken),
       // An unknown or damaged extension still fences the retired ID, but
       // cannot establish that a particular staged send retired it.

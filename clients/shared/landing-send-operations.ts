@@ -206,9 +206,56 @@ export interface ChatDraftTakeProjection {
   readonly clearRevision: number;
 }
 
+export interface LandingSiblingRecovery {
+  readonly successorId: string;
+  readonly savedFingerprint: string;
+  readonly savedEditId: string | null;
+  readonly kept: boolean;
+}
+
+/** Compare the source row, with image hashes and the chosen destination,
+ * independently of the window, selection, and publication bookkeeping. */
+export function closingDraftContent(row: unknown) {
+  if (!isFieldRecord(row))
+    throw new Error("Expected a projected landing draft");
+  const {
+    id: _id,
+    ownershipEpoch: _epoch,
+    mirrorHostId: _host,
+    closedOnThisDevice: _here,
+    closed: _closed,
+    lastTouchedAt: _time,
+    selection: _caret,
+    localContentEditId: _editId,
+    localContentEdit: _dirty,
+    retainedEdit: _retained,
+    workspaceSeedPending: _seed,
+    sendDuringEdit: _send,
+    ...projected
+  } = row;
+  const fields: Record<string, unknown> = { ...projected };
+  if (isFieldRecord(fields.returnedSandbox)) {
+    const { createTaskId: _task, ...destination } = fields.returnedSandbox;
+    fields.returnedSandbox = { ...destination, clientRequestId: null };
+  }
+  const device = fields.deviceOnly;
+  if (isFieldRecord(device) && isFieldRecord(device.intro)) {
+    const { openedAt: _opened, ...intro } = device.intro;
+    fields.deviceOnly = { ...device, intro };
+  }
+  return fields;
+}
+
+export function landingSiblingFingerprint(row: unknown): string {
+  return bytesToHex(
+    sha256(utf8ToBytes(canonicalJson(closingDraftContent(row)))),
+  );
+}
+
 /** Captured at Start dispatch. A move or rollback changes the owning incarnation. */
 const confirmedLandingDraftSourceSchema = z.strictObject({
   kind: z.enum(["row", "after-clear"]),
+  submittedFingerprint: landingFingerprintSchema.optional(),
   ownershipEpoch: idSchema.nullable(),
   writeAdmissionId: z.number().int().positive(),
   clearRevision: z.number().int().nonnegative(),
@@ -218,6 +265,7 @@ export type ConfirmedLandingDraftSource = z.infer<
 >;
 
 export const landingSendsRequestSchema = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("landing-sibling"), draftId: idSchema }),
   z.strictObject({ kind: z.literal("list") }),
   z.strictObject({
     kind: z.literal("pending-composer-saves"),
@@ -463,6 +511,10 @@ export interface PendingComposerSave {
   readonly content: unknown;
 }
 export type LandingSendsResponse =
+  | {
+      readonly kind: "landing-sibling";
+      readonly recovery: LandingSiblingRecovery | null;
+    }
   | {
       readonly kind: "pending-composer-saves";
       readonly saves: readonly PendingComposerSave[];
