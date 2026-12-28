@@ -54,7 +54,7 @@ import { HtmlArtifactLinks } from "@/components/html-artifact/html-artifact-link
 import { isMobileApp } from "@/lib/mobile-app";
 import { resolveDesktopPlatform } from "@/lib/windows/desktop-capabilities";
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
-import { useMemo, type ReactNode } from "react";
+import { useEffect, useMemo, type ReactNode } from "react";
 import type {
   EpicIndexLocalObjectRef,
   EpicIndexPinnedRow,
@@ -82,6 +82,8 @@ import {
 import { useStableOutsideReferenceResolver } from "@/lib/artifacts/use-stable-outside-reference-resolver";
 import type { ArtifactReadSpan } from "@/lib/sandbox/artifact-serving";
 import { isArtifactPath } from "@/lib/sandbox/artifact-serving/artifact-address";
+import { createArtifactByteCache } from "@/lib/sandbox/artifact-serving/artifact-byte-cache";
+import { artifactReadSpanFence } from "@/lib/sandbox/artifact-serving/artifact-server";
 import { createHostObjectReader } from "@/lib/sandbox/artifact-serving/host-object-reader";
 import {
   NO_PROJECTED_ARTIFACTS,
@@ -320,6 +322,31 @@ function OpeningPageNotice(props: { readonly hostId: string | null }) {
   );
 }
 
+/** A new frame runs the new page's scripts, but its unchanged assets can
+ * outlive the frame while the live reader still authorizes their hashes. */
+function useHtmlFrameSource(source: ArtifactSource): ArtifactSource {
+  const { readSpan, manifest } = source;
+  const cache = useMemo(
+    () =>
+      artifactReadSpanFence(readSpan) === null
+        ? null
+        : createArtifactByteCache(readSpan),
+    [readSpan],
+  );
+  // The frame owns cancellation. Outstanding readers still need the host's
+  // unavailable result if their authority ended before the response.
+  useEffect(() => () => cache?.retain(new Set()), [cache]);
+  useEffect(() => {
+    cache?.retain(
+      new Set(Object.values(manifest.files).map((file) => file.sha256)),
+    );
+  }, [cache, manifest]);
+  return useMemo(
+    () => (cache === null ? source : { ...source, readSpan: cache.readSpan }),
+    [cache, source],
+  );
+}
+
 /** A served html artifact, with its versions, links and comments. */
 function HtmlTileBody(props: {
   readonly node: EpicArtifactRef;
@@ -333,6 +360,7 @@ function HtmlTileBody(props: {
   readonly shareButton: ReactNode;
 }) {
   const { node, epicId, source, title, version, pagePlacement } = props;
+  const frameSource = useHtmlFrameSource(source);
   const hostId = useTabHostId();
   const viewTabId = useEpicViewTabId();
   const phone = useIsMobileViewport();
@@ -371,7 +399,7 @@ function HtmlTileBody(props: {
       >
         <HtmlArtifactFrame
           key={node.id}
-          source={source}
+          source={frameSource}
           title={title}
           toolbarControls={
             <>
@@ -400,7 +428,7 @@ function HtmlTileBody(props: {
         artifactTitle={title}
         hostId={hostId}
         viewTabId={viewTabId}
-        source={source}
+        source={frameSource}
         caption={null}
         height={null}
         className="h-full w-full"
