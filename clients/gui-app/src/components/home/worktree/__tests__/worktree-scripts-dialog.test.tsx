@@ -47,8 +47,9 @@ const mocks = vi.hoisted(() => ({
           }
         | undefined;
       readonly isSuccess: boolean;
+      readonly error: Error | null;
     }
-  >(() => ({ data: undefined, isSuccess: false })),
+  >(() => ({ data: undefined, isSuccess: false, error: null })),
   // The source-branch scripts read. Defaults to "settled, no committed scripts"
   // so most tests fall through to summary.scripts exactly as the create path does.
   // The dialog now fetches this via `worktree.listByWorkspacePaths` v1.1; the
@@ -161,7 +162,10 @@ vi.mock("@/hooks/host/use-host-query", () => ({
       };
     }
     const listing = mocks.listAllForHost();
-    return { ...listing, isPending: !listing.isSuccess };
+    return {
+      ...listing,
+      isPending: !listing.isSuccess && listing.error === null,
+    };
   },
 }));
 
@@ -215,6 +219,7 @@ function answerListing(scripts: WorktreeEntryScripts | null): void {
   mocks.listAllForHost.mockReturnValue({
     data: { worktrees: [{ worktreePath: "/wt/a", scripts }] },
     isSuccess: true,
+    error: null,
   });
 }
 
@@ -500,7 +505,11 @@ describe("<WorktreeScriptsDialog />", () => {
   });
 
   it("keeps typed setup and fills untouched scripts when the worktree listing arrives", () => {
-    mocks.listAllForHost.mockReturnValue({ data: undefined, isSuccess: false });
+    mocks.listAllForHost.mockReturnValue({
+      data: undefined,
+      isSuccess: false,
+      error: null,
+    });
     const { refresh } = renderDialog(IN_EPIC_CONTEXT, summaryWith(null));
     const setup = setupDefaultField();
     setup.focus();
@@ -538,6 +547,32 @@ describe("<WorktreeScriptsDialog />", () => {
       setup: { default: "make build", linux: "linux only" },
       teardown: { default: "make clean" },
     });
+  });
+
+  it("uses the first successful listing after an initial error", () => {
+    mocks.listAllForHost.mockReturnValue({
+      data: undefined,
+      isSuccess: false,
+      error: new Error("offline"),
+    });
+    const { refresh } = renderDialog(
+      IN_EPIC_CONTEXT,
+      summaryWith({
+        setup: osScript("primary"),
+        teardown: osScript(""),
+        updatedAt: 0,
+      }),
+    );
+    expect(setupDefaultField().value).toBe("primary");
+    answerListing(initialWorktreeScripts);
+    refresh();
+    fireEvent.change(setupDefaultField(), { target: { value: "make build" } });
+    fireEvent.click(saveScriptsButton());
+    expect(mocks.setRepoScriptsMutate.mock.calls[0][0]).toMatchObject({
+      setup: { default: "make build", linux: "linux only" },
+      teardown: { default: "make clean" },
+    });
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("compares with the opening scripts even when the first listing was empty", () => {
@@ -688,28 +723,31 @@ describe("<WorktreeScriptsDialog />", () => {
       }),
     );
 
+    expect(setupDefaultField().value).toBe("");
+    expect(screen.getByRole("alert")).toBeTruthy();
+    fireEvent.change(setupDefaultField(), { target: { value: "make build" } });
+    expect(saveScriptsButton().hasAttribute("disabled")).toBe(false);
     mocks.readScriptsAtRef.mockReturnValue({
       data: { scripts: initialWorktreeScripts },
       isSuccess: true,
       isError: false,
     });
     refresh();
-    expect(setupDefaultField().value).toBe("");
-    expect(screen.getByRole("alert")).toBeTruthy();
+    fireEvent.click(saveScriptsButton());
+    expect(
+      useWorktreeIntentStagingStore.getState().intentByKey[KEY_STRING]
+        ?.entries[0],
+    ).toMatchObject({
+      scripts: {
+        setup: { default: "make build", linux: "linux only" },
+        teardown: { default: "make clean" },
+      },
+    });
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("prefills from the worktree's own env for an existing worktree", () => {
-    mocks.listAllForHost.mockReturnValue({
-      data: {
-        worktrees: [
-          {
-            worktreePath: "/wt/a",
-            scripts: { setup: osScript("echo wt-own"), teardown: osScript("") },
-          },
-        ],
-      },
-      isSuccess: true,
-    });
+    answerListing({ setup: osScript("echo wt-own"), teardown: osScript("") });
 
     renderDialog(IN_EPIC_CONTEXT, summaryWith(null));
 

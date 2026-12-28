@@ -232,11 +232,12 @@ function WorktreeScriptsDialogBody(props: {
     [],
   );
 
-  const scriptSeed = resolveScriptSeed({
+  const { scriptSeed, errorNote } = resolveScriptSeed({
     resolved,
     summary,
     stagedScripts,
     listingPending: hostWorktrees.isPending,
+    listingError: hostWorktrees.error,
     waitingForBranch,
     worktreeOwnScripts,
     branchScripts,
@@ -282,11 +283,7 @@ function WorktreeScriptsDialogBody(props: {
       path={descriptor.path}
       scriptSeed={scriptSeed}
       seedPending={waitingForBranch}
-      errorNote={
-        branchReadFailed
-          ? "Couldn't read this branch's committed scripts — starting blank. Saving will set new scripts for the worktree."
-          : null
-      }
+      errorNote={errorNote}
       scriptsNote={descriptor.scriptsNote}
       // `null`, not an always-truthy element wrapping a component that
       // internally renders nothing, so `ScriptsReviewDialog` can tell a real
@@ -620,11 +617,12 @@ function resolveScriptSeed(input: {
   readonly summary: WorktreeWorkspaceSummaryV14;
   readonly stagedScripts: RepoScriptsSeed | null;
   readonly listingPending: boolean;
+  readonly listingError: Error | null;
   readonly waitingForBranch: boolean;
   readonly worktreeOwnScripts: RepoScriptsSeed | null;
   readonly branchScripts: RepoScriptsSeed | null;
   readonly branchReadFailed: boolean;
-}): RepoScriptsSeed | null | undefined {
+}) {
   const {
     resolved,
     summary,
@@ -636,24 +634,38 @@ function resolveScriptSeed(input: {
   if (resolved.kind === "existing-worktree") {
     // The worktree's own env, falling back to the repo's scripts if it isn't in
     // the host worktrees list (e.g. an externally-created worktree).
-    if (input.listingPending) return undefined;
-    return worktreeOwnScripts ?? summary.scripts;
+    return {
+      scriptSeed: input.listingPending
+        ? undefined
+        : (worktreeOwnScripts ?? summary.scripts),
+      errorNote:
+        input.listingError === null
+          ? null
+          : "Couldn't load this worktree's scripts. Saving will replace them.",
+    };
   }
   if (
     resolved.kind === "new-branch-worktree" ||
     resolved.kind === "checkout-branch-worktree"
   ) {
-    if (stagedScripts !== null) return stagedScripts;
-    if (input.waitingForBranch) return undefined;
+    if (stagedScripts !== null)
+      return { scriptSeed: stagedScripts, errorNote: null };
+    if (input.waitingForBranch)
+      return { scriptSeed: undefined, errorNote: null };
     // A failed source-branch read must NOT seed the primary checkout (the stale
     // value this flow avoids); start blank and surface the error to the user.
-    if (branchReadFailed) return null;
+    if (branchReadFailed)
+      return {
+        scriptSeed: null,
+        errorNote:
+          "Couldn't read this branch's committed scripts — starting blank. Saving will set new scripts for the worktree.",
+      };
     // Otherwise preview the SOURCE branch's committed scripts - the file the new
     // worktree actually inherits - falling back to the primary checkout only
     // when the ref carries none.
-    return branchScripts ?? summary.scripts;
+    return { scriptSeed: branchScripts ?? summary.scripts, errorNote: null };
   }
-  return summary.scripts;
+  return { scriptSeed: summary.scripts, errorNote: null };
 }
 
 function describeTarget(input: {

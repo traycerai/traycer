@@ -32,12 +32,12 @@ type ScriptReviewSaveState = "idle" | "saving" | "saved";
 
 const SCRIPT_REVIEW_SAVED_CLOSE_MS = 650;
 
-function useFirstScriptsAnswer(
+function useScriptsBaseline(
   scriptSeed: RepoScriptsSeed | null | undefined,
   errorNote: string | null,
 ) {
-  // A refresh can fail or reflect another window's edits. Keep the first
-  // settled answer for both the displayed fields and the dirty check.
+  // Keep an error fallback editable through retries. Only the first success
+  // (including an empty file) fixes the displayed values and dirty check.
   const answer =
     scriptSeed === undefined
       ? null
@@ -45,9 +45,14 @@ function useFirstScriptsAnswer(
           scripts: scriptSeed,
           errorNote,
         };
-  const [firstAnswer, setFirstAnswer] = useState(answer);
-  if (firstAnswer === null && answer !== null) setFirstAnswer(answer);
-  return firstAnswer;
+  const [baseline, setBaseline] = useState(answer);
+  if (
+    answer !== null &&
+    (baseline === null ||
+      (baseline.errorNote !== null && answer.errorNote === null))
+  )
+    setBaseline(answer);
+  return baseline;
 }
 
 /**
@@ -117,10 +122,8 @@ export function ScriptsReviewDialog(props: {
   const [edits, setEdits] = useState<
     Record<keyof RepoScriptsValue, Partial<OsForm>>
   >({ setup: {}, teardown: {} });
-  const firstAnswer = useFirstScriptsAnswer(props.scriptSeed, props.errorNote);
-  const initialScripts = repoScriptsValueFromScripts(
-    firstAnswer?.scripts ?? null,
-  );
+  const baseline = useScriptsBaseline(props.scriptSeed, props.errorNote);
+  const initialScripts = repoScriptsValueFromScripts(baseline?.scripts ?? null);
   const scripts = {
     setup: { ...initialScripts.setup, ...edits.setup },
     teardown: { ...initialScripts.teardown, ...edits.teardown },
@@ -163,10 +166,10 @@ export function ScriptsReviewDialog(props: {
               </p>
             ) : null}
             <ScriptsErrorNote
-              note={firstAnswer?.errorNote ?? null}
+              note={baseline?.errorNote ?? null}
               testId={props.testId}
             />
-            {firstAnswer === null && props.seedPending ? (
+            {baseline === null && props.seedPending ? (
               <div
                 className="flex min-h-[8rem] items-center justify-center gap-2 text-muted-foreground"
                 data-testid={`${props.testId}-seed-loading`}
@@ -217,7 +220,7 @@ export function ScriptsReviewDialog(props: {
             type="button"
             variant="default"
             size="sm"
-            disabled={!canSave || firstAnswer === null}
+            disabled={!canSave || baseline === null}
             aria-live="polite"
             onClick={handleSave}
           >
