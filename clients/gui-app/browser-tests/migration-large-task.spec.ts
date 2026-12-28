@@ -16,11 +16,13 @@ async function openLesson(
   return dialog;
 }
 
-function listOf(dialog: Locator): Locator {
-  return dialog
-    .locator('[role="tabpanel"]:visible')
-    .or(dialog.locator("div.overflow-y-auto:visible"))
-    .first();
+async function listOf(dialog: Locator): Promise<Locator> {
+  const panel = dialog.getByRole("tabpanel");
+  if ((await panel.count()) > 0) {
+    const inner = panel.locator("div.overflow-y-auto:visible").last();
+    return (await inner.count()) > 0 ? inner : panel;
+  }
+  return dialog.locator("div.overflow-y-auto:visible").last();
 }
 
 function chatButton(dialog: Locator, name: string): Locator {
@@ -28,46 +30,64 @@ function chatButton(dialog: Locator, name: string): Locator {
 }
 
 function workerRow(dialog: Locator, name: string): Locator {
-  return dialog
-    .locator("button[aria-pressed]")
-    .filter({ has: dialog.getByText(name, { exact: true }) });
+  return dialog.locator("button[aria-pressed]").filter({ hasText: name });
 }
 
 async function rowCount(dialog: Locator): Promise<number> {
-  return listOf(dialog).locator("button[aria-pressed]").count();
+  return (await listOf(dialog)).locator("button[aria-pressed]").count();
 }
 
 async function scrollTo(dialog: Locator, fraction: number): Promise<void> {
-  await listOf(dialog).evaluate((element, ratio) => {
-    const list = element.matches("div.overflow-y-auto")
-      ? element
-      : (element.querySelector("div.overflow-y-auto") ?? element);
-    list.scrollTop = (list.scrollHeight - list.clientHeight) * ratio;
+  await (
+    await listOf(dialog)
+  ).evaluate((element, ratio) => {
+    element.scrollTop = (element.scrollHeight - element.clientHeight) * ratio;
   }, fraction);
   await nextFrames(dialog.page(), 2);
 }
 
 async function assertRowsAtThreePoints(dialog: Locator): Promise<void> {
-  const box = await boxOf(listOf(dialog));
+  const list = await listOf(dialog);
   const phone = (await dialog.getByRole("tablist").count()) > 0;
-  const hits = await dialog.evaluate((element, bounds) => {
+  const hits = await list.evaluate((element) => {
+    const own = element.getBoundingClientRect();
+    let left = Math.max(0, own.left);
+    let top = Math.max(0, own.top);
+    let right = Math.min(document.documentElement.clientWidth, own.right);
+    let bottom = Math.min(document.documentElement.clientHeight, own.bottom);
+    for (
+      let ancestor = element.parentElement;
+      ancestor !== null && !ancestor.matches('[role="dialog"]');
+      ancestor = ancestor.parentElement
+    ) {
+      const overflowY = getComputedStyle(ancestor).overflowY;
+      if (overflowY === "auto" || overflowY === "scroll") {
+        const rect = ancestor.getBoundingClientRect();
+        left = Math.max(left, rect.left);
+        top = Math.max(top, rect.top);
+        right = Math.min(right, rect.right);
+        bottom = Math.min(bottom, rect.bottom);
+      }
+    }
+    const width = Math.max(0, right - left);
+    const height = Math.max(0, bottom - top);
+    const visible = { left, top, width, height };
+    const dialog = element.closest('[role="dialog"]');
     const result: Array<{ side: string; name: string | null; empty: boolean }> =
       [];
-    const selected = element.querySelector(
+    const selected = dialog?.querySelector(
       '[role="tab"][aria-selected="true"]',
     );
     const sides =
-      selected === null
+      selected === null || selected === undefined
         ? [
             {
               name: "before",
-              left: bounds.x,
-              right: bounds.x + bounds.width / 2,
+              x: visible.left + visible.width * 0.25,
             },
             {
               name: "now",
-              left: bounds.x + bounds.width / 2,
-              right: bounds.x + bounds.width,
+              x: visible.left + visible.width * 0.75,
             },
           ]
         : [
@@ -75,35 +95,16 @@ async function assertRowsAtThreePoints(dialog: Locator): Promise<void> {
               name: selected.textContent.startsWith("Before")
                 ? "before"
                 : "now",
-              left: bounds.x,
-              right: bounds.x + bounds.width,
+              x: visible.left + visible.width / 2,
             },
           ];
     for (const side of sides) {
-      const rows = [
-        ...element.querySelectorAll<HTMLButtonElement>("button[aria-pressed]"),
-      ]
-        .map((row) => ({ row, rect: row.getBoundingClientRect() }))
-        .filter(
-          ({ rect }) =>
-            rect.bottom > bounds.y &&
-            rect.top < bounds.y + bounds.height &&
-            rect.left < side.right &&
-            rect.right > side.left,
-        );
-      if (rows.length === 0) {
-        for (let point = 0; point < 3; point += 1) {
-          result.push({ side: side.name, name: null, empty: false });
-        }
-        continue;
-      }
-      const indexes = [0, Math.floor(rows.length / 2), rows.length - 1];
-      for (const index of indexes) {
-        const row = rows.at(index);
-        if (row === undefined) throw new Error("visible row index was missing");
-        const px = row.rect.left + row.rect.width / 2;
-        const py = row.rect.top + row.rect.height / 2;
-        const hit = document.elementFromPoint(px, py);
+      for (const py of [
+        visible.top + 20,
+        visible.top + visible.height / 2,
+        visible.top + visible.height - 20,
+      ]) {
+        const hit = document.elementFromPoint(side.x, py);
         const hitRow = hit?.closest<HTMLButtonElement>("button[aria-pressed]");
         result.push({
           side: side.name,
@@ -112,10 +113,8 @@ async function assertRowsAtThreePoints(dialog: Locator): Promise<void> {
         });
       }
     }
-    void element;
     return result;
-  }, box);
-  void phone;
+  });
   expect(hits).toHaveLength(phone ? 3 : 6);
   expect(
     hits.every(({ name, empty }) => name !== null && !empty),
@@ -338,7 +337,7 @@ test("fifty small list updates keep the search, scroll place and current names",
   const dialog = await openLesson(page, undefined);
   const search = dialog.getByRole("searchbox", { name: "Find a chat" });
   await search.fill("Worker 200");
-  const list = listOf(dialog);
+  const list = await listOf(dialog);
   const before = await list.evaluate((element) => {
     element.scrollTop = element.scrollHeight / 2;
     return element.scrollTop;
@@ -384,7 +383,7 @@ test("the wait becomes the lesson without moving the scrolled and lit row", asyn
   await dialog.getByRole("button", { name: "Show 330 more" }).first().click();
   const worker = workerRow(dialog, "Worker 200").first();
   await worker.click();
-  const list = listOf(dialog);
+  const list = await listOf(dialog);
   await scrollTo(dialog, 0.55);
   const top = (await boxOf(worker)).y;
   const scrollTop = await list.evaluate((element) => element.scrollTop);
@@ -442,7 +441,9 @@ test("200 changed chats remain reachable by scrolling while at most 120 rows are
   for (let step = 0; step <= 24; step += 1) {
     await scrollTo(dialog, step / 24);
     expect(await rowCount(dialog)).toBeLessThanOrEqual(120);
-    const names = await listOf(dialog)
+    const names = await (
+      await listOf(dialog)
+    )
       .locator("button[aria-pressed]")
       .allTextContents();
     for (const name of names) {
@@ -506,23 +507,27 @@ test.describe("phone tabs", () => {
     await scrollTo(dialog, 0.8);
     expect(await rowCount(dialog)).toBeLessThanOrEqual(120);
     await assertRowsAtThreePoints(dialog);
-    const beforePlace = await listOf(dialog).evaluate(
-      (element) => element.scrollTop,
-    );
+    const beforePlace = await (
+      await listOf(dialog)
+    ).evaluate((element) => element.scrollTop);
     await tap(now);
     await scrollTo(dialog, 0.65);
     expect(await rowCount(dialog)).toBeLessThanOrEqual(120);
     await assertRowsAtThreePoints(dialog);
-    const nowPlace = await listOf(dialog).evaluate(
-      (element) => element.scrollTop,
-    );
+    const nowPlace = await (
+      await listOf(dialog)
+    ).evaluate((element) => element.scrollTop);
     await tap(before);
     await expect
-      .poll(() => listOf(dialog).evaluate((element) => element.scrollTop))
+      .poll(async () =>
+        (await listOf(dialog)).evaluate((element) => element.scrollTop),
+      )
       .toBe(beforePlace);
     await tap(now);
     await expect
-      .poll(() => listOf(dialog).evaluate((element) => element.scrollTop))
+      .poll(async () =>
+        (await listOf(dialog)).evaluate((element) => element.scrollTop),
+      )
       .toBe(nowPlace);
   });
 
