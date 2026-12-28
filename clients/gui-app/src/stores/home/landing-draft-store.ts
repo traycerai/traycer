@@ -352,8 +352,10 @@ export function isOpenLandingDraft(draft: LandingDraftTab): boolean {
  * is back (`landingDraftIntroShown`).
  */
 export function landingDraftShownNow(draft: {
+  readonly id?: string;
   readonly intro?: LandingDraftIntro;
 }): boolean {
+  if (draft.id && pendingSiblingDestination(draft.id)) return false;
   return landingDraftIntroShown(
     draft.intro,
     useAuthStore.getState().profile?.userId ?? null,
@@ -1641,6 +1643,7 @@ function applyRestoredLandingDrafts(
 let siblingSequence = 0;
 let stopRetirements: (() => void) | null = null;
 interface SiblingDelivery {
+  successorId: string | undefined;
   readonly finished: PromiseWithResolvers<void>;
   readonly epoch: string | undefined;
   readonly bridge: DesktopPerWindowProjectionBridge;
@@ -1668,6 +1671,14 @@ export function landingEditorAvailable(id: string): boolean {
 
 export function landingSiblingPending(id: string | null): boolean {
   return id !== null && siblingDeliveries().has(id);
+}
+
+// The durable copy must survive a reload. In this window only the original
+// editor may change it until the matching save has been acknowledged.
+function pendingSiblingDestination(id: string): boolean {
+  for (const delivery of siblingDeliveries().values())
+    if (delivery.successorId === id) return true;
+  return false;
 }
 
 function forgetSibling(id: string): void {
@@ -1713,6 +1724,7 @@ function holdDeliveredSibling(id: string): boolean {
   const decision = desktopLandingSibling(id);
   if (decision === null) return false;
   const delivery: SiblingDelivery = {
+    successorId: decision?.successorId,
     finished: Promise.withResolvers<void>(),
     bridge: desktopProjectionBridge,
     lifetime: captureAccountWriteLifetime(),
@@ -1774,6 +1786,7 @@ async function saveSibling(
     discardProjectedDraft(id);
     return;
   }
+  delivery.successorId = decision.successorId;
   await writeSiblingVersion(delivery, row, editId, decision.successorId);
 }
 
@@ -3162,7 +3175,8 @@ export const useLandingDraftStore = createKeepingOneOpenDraft(
       },
 
       openDraft: (id) => {
-        if (!landingDraftMayRestore(id)) return;
+        if (pendingSiblingDestination(id) || !landingDraftMayRestore(id))
+          return;
         const draft = get().drafts.find((d) => d.id === id);
         if (draft === undefined) return;
         // A pending create keeps the runtime alive through close. Reopen

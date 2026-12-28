@@ -965,15 +965,21 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
                 },
               ],
             });
-            expect(
-              (await paste(3, "delayed")).landingSiblingSaves,
-            ).toBeUndefined();
+            const diverted = (await paste(3, "delayed")).landingSiblingSaves;
+            expect(diverted).toMatchObject([
+              { draftId: id, editId: "delayed", sequence: 3 },
+            ]);
+            expect(diverted?.[0]?.successorId).not.toBe(copy.id);
+            expect((await paste(3, "delayed")).landingSiblingSaves).toEqual(
+              diverted,
+            );
             expect(windows.get("peer").landingDrafts).toMatchObject([
               {
                 id: copy.id,
                 localContentEditId: "direct",
                 content: original.content,
               },
+              { id: diverted?.[0]?.successorId, content: edited.content },
             ]);
           }
         }
@@ -990,7 +996,7 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
           cold.windows.get("peer").landingDrafts.map((row) => row.content),
         ).toEqual(
           lane === "late sandbox"
-            ? [original.content]
+            ? [original.content, edited.content]
             : late
               ? [edited.content]
               : keep

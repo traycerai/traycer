@@ -1,3 +1,5 @@
+import { listDraftInventory } from "@/lib/drafts/draft-inventory";
+import { useLandingDraftRetirements } from "@/lib/persist/landing-sends-port";
 import { tabItemId } from "@/stores/tabs/layout";
 import { selectHostFocusedRef } from "@/stores/tabs/selectors";
 import { useTabsStore } from "@/stores/tabs/store";
@@ -78,6 +80,7 @@ describe("delivery to a second open window", () => {
     "host delete",
     "unavailable",
     "late ack",
+    "divergence",
     "image",
     "host image",
     "lost write",
@@ -114,6 +117,7 @@ describe("delivery to a second open window", () => {
       await flushLandingDraftProjection();
       const original = desktop.windows.get(DESTINATION).landingDrafts.at(0);
       if (!original) throw new Error("missing original");
+      const originalContent = original.content;
       // The sender receives the host copy, without the author's local marker.
       const {
         localContentEditId: _edit,
@@ -195,6 +199,11 @@ describe("delivery to a second open window", () => {
           return call(request);
         });
       const gate = Promise.withResolvers<void>();
+      const delayed = ["late ack", "divergence"].includes(lane);
+      const saved = Promise.withResolvers<void>();
+      let separate: string | undefined;
+      const independentRows = () =>
+        separate ? [{ id: separate, content: INITIAL }] : [];
       const update = desktop.windows.update.bind(desktop.windows);
       let first = true;
       const writes = vi
@@ -210,7 +219,18 @@ describe("delivery to a second open window", () => {
           if (lose && lane === "lost write") throw new Error("not received");
           const result = await update(window, patch);
           if (lose && lane === "lost answer") throw new Error("reply lost");
-          if (lane === "late ack") await gate.promise;
+          if (
+            delayed &&
+            patch.landingDraftEdits?.some(
+              (edit) =>
+                edit.kind === "set" &&
+                edit.draftId === id &&
+                edit.siblingSequence !== undefined,
+            )
+          ) {
+            saved.resolve();
+            await gate.promise;
+          }
           return result;
         });
       bound.beforeClose(() => {
@@ -238,11 +258,7 @@ describe("delivery to a second open window", () => {
         }).kind,
       ).toBe("draft-retired");
       async function deliverNotice() {
-        if (
-          lane === "unavailable" ||
-          lane === "late ack" ||
-          lane.startsWith("lost ")
-        )
+        if (lane === "unavailable" || delayed || lane.startsWith("lost "))
           act(() => editor.insertPlainText(" unsent"));
         if (lane === "delayed paste")
           act(() => editor.insertPlainText(" pasted"));
@@ -294,18 +310,60 @@ describe("delivery to a second open window", () => {
           ).toMatchObject([{ id }]);
           unavailable = false;
         }
-        if (lane === "late ack") {
+        if (delayed) {
           const drain = drainLandingSiblingSaves();
           try {
-            await waitFor(() => expect(writes).toHaveBeenCalled());
+            await saved.promise;
+            const copy = desktop.windows.get(DESTINATION).landingDrafts.at(0);
+            if (!copy || copy.id === id)
+              throw new Error("missing committed copy");
+            if (lane === "late ack") {
+              const inventory = listDraftInventory({
+                scope: { surface: "landing", activeDraftId: id },
+                filter: "current",
+                landing: useLandingDraftStore.getState().drafts,
+                landingRetirementView: useLandingDraftRetirements.getState(),
+                composer: {},
+                newChat: {},
+                openChatDraftKeys: new Set(),
+                liveSessionHostIds: new Set(),
+              });
+              expect(inventory.some((item) => item.id === copy.id)).toBe(false);
+              act(() => actions.openDraft(copy.id));
+              expect(useLandingDraftStore.getState().activeDraftId).toBe(id);
+            } else {
+              separate = copy.id;
+              await update(DESTINATION, {
+                landingAdmissionId: writeAdmissionId,
+                landingDraftEdits: [
+                  {
+                    kind: "set",
+                    draftId: copy.id,
+                    clearRevision: 0,
+                    ownershipEpoch: null,
+                    fields: {
+                      content: originalContent,
+                      localContentEditId: "another-edit",
+                    },
+                  },
+                ],
+              });
+            }
             act(() => applyLandingHostDelete(id));
             expect(draftRuntimeRegistry.isCurrentRuntime(runtime)).toBe(true);
             act(() => editor.insertPlainText(" after save"));
           } finally {
             gate.resolve();
           }
+          if (separate)
+            await waitFor(() =>
+              expect(
+                desktop.windows.get(DESTINATION).landingDrafts,
+              ).toHaveLength(2),
+            );
           await drain;
           expect(desktop.windows.get(DESTINATION).landingDrafts).toMatchObject([
+            ...independentRows(),
             { content: runtime.store.getState().content },
           ]);
         }
@@ -328,7 +386,9 @@ describe("delivery to a second open window", () => {
           useLandingDraftStore.getState().drafts.some((d) => d.id === id),
         ).toBe(false),
       );
-      const rows = useLandingDraftStore.getState().drafts;
+      const rows = useLandingDraftStore
+        .getState()
+        .drafts.filter((d) => d.id !== separate);
       expect(rows).toHaveLength(kept ? 1 : 0);
       const successor = rows.at(0);
       if (kept) {
@@ -353,6 +413,7 @@ describe("delivery to a second open window", () => {
       expect(cold.desktop.windows.get(DESTINATION).landingDrafts).toMatchObject(
         successor
           ? [
+              ...independentRows(),
               {
                 id: successor.id,
                 content: snapshot.content,
