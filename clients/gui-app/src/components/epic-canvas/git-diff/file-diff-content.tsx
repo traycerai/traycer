@@ -46,9 +46,8 @@ interface FileDiffContentProps {
  * parse cache invalidates on file/oid change.
  */
 export function FileDiffContent(props: FileDiffContentProps) {
-  // The editor mutates expanded lines and the worker caches their tokens.
-  // Use disk can end an edit before Git reports a new OID. Give the next
-  // read a fresh cache scope without replacing the host under a click.
+  // Readers can share highlighted lines. Isolate the editor before it can
+  // mutate them, then start fresh on release even if Git still has the old OID.
   const surface = useId();
   const editing = props.editSession !== undefined;
   const [session, setSession] = useState({ editing, generation: 0 });
@@ -60,7 +59,11 @@ export function FileDiffContent(props: FileDiffContentProps) {
   }
   const stagedOid = props.diff.stagedOid ?? "null";
   const worktreeOid = props.diff.worktreeOid ?? "null";
-  const cacheScope = `${props.diff.filePath}:${stagedOid}:${worktreeOid}:${surface}:${session.generation}`;
+  const comparison = `${props.diff.filePath}:${stagedOid}:${worktreeOid}`;
+  const cacheScope =
+    session.generation === 0
+      ? comparison
+      : `${comparison}:${surface}:${session.generation}`;
 
   return (
     <>
