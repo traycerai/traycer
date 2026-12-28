@@ -428,19 +428,23 @@ export async function readArtifactExportBodies({
       // An overflow stream cannot signal readiness after it closes. Revisit
       // it on the backoff, but only refill freed places when a parked read
       // finishes first.
-      let remaining = pending.size;
-      for (const entry of pending) {
-        if (
-          remaining === 0 ||
-          (!retryWhileFull && parked.size >= PARALLEL_BODY_READS)
-        )
-          break;
-        remaining--;
-        pending.delete(entry);
-        const parkedEntry = await readEntry(entry);
-        bodySignal.throwIfAborted();
-        if (retryWhileFull && parkedEntry) break;
-      }
+      const round = [...pending];
+      let next = 0;
+      let stop = false;
+      const visit = async (): Promise<void> => {
+        while (
+          !stop &&
+          next < round.length &&
+          (retryWhileFull || parked.size < PARALLEL_BODY_READS)
+        ) {
+          const entry = round[next++];
+          pending.delete(entry);
+          const parkedEntry = await readEntry(entry);
+          bodySignal.throwIfAborted();
+          if (retryWhileFull && parkedEntry) stop = true;
+        }
+      };
+      await Promise.all(Array.from({ length: PARALLEL_BODY_READS }, visit));
     }
     await Promise.all(parked);
     bodySignal.throwIfAborted();
