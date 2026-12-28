@@ -247,7 +247,9 @@ function GithubHead(props: GithubHeadProps): ReactNode {
 function activeServer(server: ConfigurationConnectorServer): boolean {
   return (
     server.item !== null &&
-    (server.authType === "OAUTH" ? server.oauthConnected : server.ownCredential)
+    (server.oauthConnected ||
+      server.ownCredential ||
+      (!server.oauthPresent && server.credential.kind === "secret"))
   );
 }
 
@@ -261,8 +263,10 @@ function serverStanding(
       line: LIST_COPY.connected(`${active.length} MCP servers`),
       signsInFor: null,
     };
+  if (active.length === 1 && active[0].hasCustomHeaders)
+    return { tone: "plain", line: "On", signsInFor: null };
   if (active.length === 1)
-    return active[0].authType === "OAUTH"
+    return active[0].oauthConnected
       ? {
           tone: "done",
           line: LIST_COPY.connected("MCP server"),
@@ -285,9 +289,11 @@ function headView(
   standing: Parameters<typeof githubHeadView>[0],
   legacy: readonly ConfigurationConnectorServer[],
 ) {
-  if (legacy.length && standing.accounts.length === 0)
+  const account = githubHeadView(standing);
+  if (!legacy.length || account.tone === "done") return account;
+  if (!standing.accounts.length || legacy.some(activeServer))
     return serverStanding(legacy);
-  return githubHeadView(standing);
+  return account;
 }
 
 function GithubSettledHead(
@@ -359,7 +365,7 @@ function GithubSettledHead(
                 page={page}
                 servers={props.legacy}
                 connection={connection}
-                view={view}
+                view={githubHeadView(standing)}
                 accountItems={props.accountItems}
               />
             ) : null}
@@ -434,6 +440,21 @@ function lastActiveServer(
   );
 }
 
+/** Reserve saved names before assigning numbers to duplicate names. */
+function serverLabels(servers: readonly { readonly name: string }[]): string[] {
+  const reserved = new Set(servers.map((server) => server.name));
+  return servers.map((server) => {
+    const { name } = server;
+    if (!servers.some((other) => other !== server && other.name === name))
+      return name;
+    let number = 1;
+    while (reserved.has(`${name} ${number}`)) number += 1;
+    const label = `${name} ${number}`;
+    reserved.add(label);
+    return label;
+  });
+}
+
 function useServerMenu(
   servers: readonly ConfigurationConnectorServer[],
   page: ConnectorRowPage,
@@ -444,6 +465,7 @@ function useServerMenu(
   const selected = servers.find((server) => server.serverId === question?.id);
   if (question && !selected) ask(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const names = serverLabels(servers);
   const extraItems: ConnectorMenuGroup | undefined =
     servers.length === 0
       ? undefined
@@ -454,20 +476,13 @@ function useServerMenu(
               {servers.length > 1 ? (
                 <DropdownMenuLabel>MCP servers</DropdownMenuLabel>
               ) : null}
-              {servers.map((server) => {
-                const sameName = servers.filter(
-                  (other) => other.name === server.name,
-                );
-                const label =
-                  sameName.length > 1
-                    ? `${server.name} ${sameName.indexOf(server) + 1}`
-                    : server.name;
+              {servers.map((server, index) => {
                 return (
                   <ServerMenuItems
                     key={server.serverId}
                     page={page}
                     server={server}
-                    name={servers.length === 1 ? null : label}
+                    name={servers.length === 1 ? null : names[index]}
                     triggerRef={triggerRef}
                     ask={ask}
                   />

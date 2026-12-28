@@ -289,31 +289,101 @@ describe("GitHub beside the tools read", () => {
   });
 
   it.each(["GitHub Work", custom.name])(
-    "names both saved servers and confirms only the selected one (%s)",
+    "names saved servers and confirms only the selected one (%s)",
     async (name) => {
       const other = declaredServer({
         ...custom,
         name,
         serverId: "srv-github-work",
       });
+      const numbered = declaredServer({
+        ...custom,
+        name: custom.name + " 2",
+        serverId: "srv-numbered",
+        item: null,
+      });
       const world = newWorld([]);
-      world.servers = [custom, other].map((server) =>
+      world.servers = [custom, other, numbered].map((server) =>
         oauthAuthnServer(server, "CONNECTED", true),
       );
-      renderPage(mountGithub(world, "editor", [custom, other], []));
+      renderPage(mountGithub(world, "editor", [custom, other, numbered], []));
       const github = await githubItem();
       await waitFor(() =>
         expect(standingOf(github)).toBe("Connected · 2 MCP servers"),
       );
-      const second = name === custom.name ? name + " 2" : name;
+      const second = name === custom.name ? name + " 3" : name;
       const first = name === custom.name ? custom.name + " 1" : custom.name;
       const items = menuOf(github);
+      expect(items).toContain("Remove " + numbered.name);
       expect(items).toContain("Remove " + first);
       expect(items).toContain("Remove " + second);
       choose(github, "Remove " + second);
       const dialog = await screen.findByRole("dialog");
       expect(dialog.textContent).toContain(`Remove ${second}?`);
       expect(dialog.textContent).not.toContain("stop working with");
+    },
+  );
+
+  it.each([
+    { authType: "NO_AUTH", headers: true, line: "On" },
+    { authType: "OAUTH", headers: true, line: "On" },
+    { authType: "OAUTH", headers: false, line: "On · API key" },
+  ] as const)(
+    "reports a server's own credential for $authType, headers $headers",
+    async ({ authType, headers, line }) => {
+      const world = newWorld([]);
+      world.servers = [
+        {
+          ...authnMcpServer(custom),
+          authType,
+          status: "DISCONNECTED",
+          credentials: {
+            oauth: { present: false },
+            customHeaders: {
+              present: headers,
+              secretId: headers ? "header-id" : null,
+            },
+            pat: { present: !headers, secretId: headers ? null : "key-id" },
+          },
+        },
+      ];
+      renderPage(mountGithub(world, "editor", [custom], []));
+      const github = await githubItem();
+      expect(standingOf(github)).toBe(line);
+    },
+  );
+
+  it.each([
+    {
+      account: {
+        status: "awaiting_approval",
+        statusReason: "github_install_requested",
+      },
+      line: "Waiting for a GitHub owner",
+    },
+    {
+      account: { status: "disconnected", reason: "suspended" },
+      line: "Suspended on GitHub",
+    },
+    {
+      account: { status: "disconnected", reason: "sign_in_ended" },
+      line: "Not connected",
+    },
+  ] as const)(
+    "keeps active server status above an account showing $line",
+    async ({ account, line }) => {
+      const world = newWorld([githubAccount(1, account)]);
+      const ended = line === "Not connected";
+      world.signIn = signedInAs(ended ? "ended" : "linked", "octocat", false);
+      world.servers = [oauthAuthnServer(custom, "CONNECTED", true)];
+      renderPage(mountGithub(world, "editor", [custom], []));
+      const github = await githubItem();
+      expect(standingOf(github)).toBe("Connected · MCP server");
+      expect(github.textContent).toContain(line);
+      if (ended)
+        expect(
+          within(github).getByRole("button", { name: "Sign in" }),
+        ).toBeTruthy();
     },
   );
 
