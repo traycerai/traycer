@@ -44,6 +44,8 @@ import {
 export interface UnsentMessage {
   /** A new loss can produce another offer under both original wire IDs. */
   readonly offerId?: string;
+  /** Only the original parked dispatch can take this offer back on close. */
+  readonly parkedReturnId?: string;
   readonly sendOwnerUserId?: string;
   /** Retain the original action for unknown delivery. A confirmed refusal needs a new action. */
   readonly unconfirmedActionId?: string;
@@ -172,6 +174,14 @@ function saved(
   } catch {
     return false;
   }
+}
+
+/** Under the retry grant, replace the original tile's close claim before
+ * dispatch. A sibling can close even before the first acknowledgement. */
+export function releaseParkedReturn(message: UnsentMessage): boolean {
+  if (!message.parkedReturnId) return true;
+  const { parkedReturnId: _released, ...retry } = message;
+  return keepUnsentMessage(retry);
 }
 
 /** Keeps a message that did not go through. Answers whether it was saved. */

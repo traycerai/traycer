@@ -90,7 +90,7 @@ async function mount() {
   return stream;
 }
 
-function enter(text: string) {
+export function enter(text: string) {
   putInComposer(text);
   fireEvent.keyDown(screen.getByTestId("composer-editor"), { key: "Enter" });
 }
@@ -134,7 +134,7 @@ function press(name: string) {
   if (button) fireEvent.click(button);
 }
 
-function idle(stream: ChatStream, first: SendFrame) {
+export function idle(stream: ChatStream, first: SendFrame) {
   act(() =>
     stream.callbacks.onTurnStateChanged({
       kind: "turnStateChanged",
@@ -149,9 +149,18 @@ function idle(stream: ChatStream, first: SendFrame) {
   );
 }
 
-export async function startRetry(stage: Stage) {
+export async function startRetry(stage: Stage, origin: "connected" | "parked") {
   const stream = await mount();
+  if (origin === "parked")
+    act(() =>
+      stream.callbacks.onConnectionStatus("reconnecting", null, null, null),
+    );
   enter(FIRST_TEXT);
+  if (origin === "parked") {
+    await screen.findByText("Sends when reconnected");
+    expect(sendFramesOf(stream)).toHaveLength(0);
+    openWindowedSnapshot(stream);
+  }
   await waitFor(() => expect(sendFramesOf(stream)).toHaveLength(1));
   const first = sendFramesOf(stream)[0];
   const check = reconnect(stream, "unknown");
@@ -173,7 +182,11 @@ export async function startRetry(stage: Stage) {
   return { stream, first, check };
 }
 
-async function reload() {
+export async function reload() {
+  act(() => {
+    window.dispatchEvent(new Event("pagehide"));
+  });
+  await settleLegendList();
   cleanup();
   __getChatSessionRegistryForTests().disposeAll();
   streams.length = 0;
@@ -195,22 +208,26 @@ async function reload() {
 
 // Reopening the tile is more expensive. Run those two columns separately
 // so that each file stays within the test budget.
-export function runRetryCases(group: Stage | "reload" | "reconnect") {
+export function runRetryCases(
+  group: Stage | "reload" | "reconnect" | { parked: Event },
+) {
+  const origin = typeof group === "object" ? "parked" : "connected";
   installDeliveryFixture();
   const stages = Object.keys(table) as Stage[];
   const cases = stages.flatMap((stage) =>
     table[stage]
-      .filter(
-        ({ event }) =>
-          (event === "reload" || event === "reconnect" ? event : stage) ===
-          group,
+      .filter(({ event }) =>
+        typeof group === "object"
+          ? event === group.parked
+          : (event === "reload" || event === "reconnect" ? event : stage) ===
+            group,
       )
       .map((entry) => ({ ...entry, stage })),
   );
   it.each(cases)(
-    "$stage → $event leaves one owner and orders the next send",
+    origin + " $stage → $event leaves one owner and orders the next send",
     async ({ stage, event, expected }) => {
-      const { stream, first, check } = await startRetry(stage);
+      const { stream, first, check } = await startRetry(stage, origin);
       const actions = {
         ack: () => ack(stream, first),
         proof: () => acceptMessage(stream, first),
@@ -260,5 +277,31 @@ export function runRetryCases(group: Stage | "reload" | "reconnect") {
         sentA: event === "reload" ? 0 : 2 + Number(manual),
       });
     },
+  );
+}
+
+export function setupFails(stream: ChatStream, first: SendFrame) {
+  act(() =>
+    stream.callbacks.onEventAppended({
+      kind: "eventAppended",
+      hasBinaryPayload: false,
+      epicId: first.epicId,
+      chatId: first.chatId,
+      event: {
+        eventId: "setup-retry",
+        type: "setup.failed",
+        timestamp: 5,
+        clientActionId: null,
+        actor: null,
+        message: null,
+        turnId: null,
+        messageId: first.messageId,
+        queueItemId: null,
+        approvalId: null,
+        blockId: null,
+        severity: "error",
+        metadata: { workspacePath: "/repo", setupExitCode: 2 },
+      },
+    }),
   );
 }

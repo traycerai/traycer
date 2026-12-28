@@ -14,13 +14,13 @@ import {
   sendFramesOf,
   textInContent,
 } from "./chat-tile-evicted-send-support";
-import { startRetry, reconnect } from "./chat-tile-retry-attempt";
+import { startRetry, reconnect, setupFails } from "./chat-tile-retry-attempt";
 
 installDeliveryFixture();
 it.each(["accepted", "changed"] as const)(
   "leaves no return to the editor when an idle retry checks as %s",
   async (status) => {
-    const { stream, check } = await startRetry("uncertain");
+    const { stream, check } = await startRetry("uncertain", "connected");
     const next = reconnect(stream, status);
     expect(next?.requestId).toBeDefined();
     expect(next?.requestId).not.toBe(check.requestId);
@@ -34,30 +34,8 @@ it.each(["accepted", "changed"] as const)(
 );
 
 it("offers only the saved row when setup fails before proof", async () => {
-  const { stream, first } = await startRetry("acked");
-  act(() =>
-    stream.callbacks.onEventAppended({
-      kind: "eventAppended",
-      hasBinaryPayload: false,
-      epicId: first.epicId,
-      chatId: first.chatId,
-      event: {
-        eventId: "setup-retry",
-        type: "setup.failed",
-        timestamp: 5,
-        clientActionId: null,
-        actor: null,
-        message: null,
-        turnId: null,
-        messageId: first.messageId,
-        queueItemId: null,
-        approvalId: null,
-        blockId: null,
-        severity: "error",
-        metadata: { workspacePath: "/repo", setupExitCode: 2 },
-      },
-    }),
-  );
+  const { stream, first } = await startRetry("acked", "connected");
+  setupFails(stream, first);
   await settleLegendList();
   expect(
     screen
@@ -73,7 +51,7 @@ it("offers only the saved row when setup fails before proof", async () => {
 it.each(["Edit", "Delete"] as const)(
   "honors %s on a refused retry after the saved map refreshes",
   async (action) => {
-    const { stream, first } = await startRetry("sending");
+    const { stream, first } = await startRetry("sending", "connected");
     act(() =>
       stream.callbacks.onActionAck({
         kind: "actionAck",

@@ -75,9 +75,16 @@ function takeSubmittedDraft(
   message: ChatComposerSubmitInput,
   session: ChatSessionStoreHandle["store"] | null,
 ) {
-  return session !== null && message.parkReconnectDraft !== undefined
-    ? message.parkReconnectDraft(message)
-    : message;
+  if (!session) return message;
+  // A manual retry can reuse both wire IDs. Only this dispatch may
+  // return the message to the composer when its tile goes away.
+  const waiting = {
+    ...message,
+    restore: { ...message.restore, parkedReturnId: uuidv4() },
+  };
+  return message.parkReconnectDraft
+    ? message.parkReconnectDraft(waiting)
+    : waiting;
 }
 
 /** A message held until the chat's host holds the chat again. */
@@ -909,7 +916,10 @@ export function useEvictedChatSend(input: {
       const lost = uncertain.current;
       const dispatched =
         lastDispatch.current ??
-        (lost !== null && readUnsentMessage(lost.row.messageId)?.reason === null
+        (lost !== null &&
+        lost.input.restore.parkedReturnId &&
+        readUnsentMessage(lost.row.messageId)?.parkedReturnId ===
+          lost.input.restore.parkedReturnId
           ? lost
           : null);
       uncertain.current = null;

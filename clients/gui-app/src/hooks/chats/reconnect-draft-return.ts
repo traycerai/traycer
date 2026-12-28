@@ -1,5 +1,9 @@
 import { UNSENT_EDIT_PREFIX } from "@traycer-clients/shared/landing-send-operations";
-import { hasSavedEdit } from "@/stores/chats/unsent-message-store";
+import {
+  hasSavedEdit,
+  readUnsentMessage,
+  unsentOfferCurrent,
+} from "@/stores/chats/unsent-message-store";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
   ChatDraftRestoreClaim,
@@ -191,6 +195,7 @@ interface DraftReturn {
   readonly uncertain: {
     readonly session: ChatSessionStoreHandle["store"];
     readonly messageId: string;
+    readonly hadOffer: boolean;
   } | null;
 }
 
@@ -213,6 +218,27 @@ function waitingContent(
   };
 }
 
+// A draft write can wait for sign-in or desktop projection. Recheck the
+// persisted offer at the write, including a retry made in another window.
+function stillOwnsReturn(
+  attempt: NonNullable<DraftReturn["uncertain"]>,
+  first: ChatSendRestore,
+): boolean {
+  const offer = readUnsentMessage(attempt.messageId);
+  if (!offer) return !attempt.hadOffer;
+  if (
+    !first.parkedReturnId ||
+    first.parkedReturnId !== offer.parkedReturnId ||
+    offer.editing
+  )
+    return false;
+  try {
+    return unsentOfferCurrent(offer);
+  } catch {
+    return false;
+  }
+}
+
 function restoreWaiting(batch: DraftReturn): boolean {
   const { address, owner, uncertain } = batch;
   const auth = useAuthStore.getState();
@@ -224,13 +250,14 @@ function restoreWaiting(batch: DraftReturn): boolean {
     return false;
   // A deferred restore may now have a host answer. The uncertain prompt,
   // when present, is the first in the batch, ahead of the unsent text.
-  const confirmed =
+  const skipFirst =
     uncertain !== null &&
-    chatSendConfirmed(uncertain.session.getState(), uncertain.messageId);
-  const messages = confirmed ? batch.messages.slice(1) : batch.messages;
+    (chatSendConfirmed(uncertain.session.getState(), uncertain.messageId) ||
+      !stillOwnsReturn(uncertain, batch.messages[0]));
+  const messages = skipFirst ? batch.messages.slice(1) : batch.messages;
   if (messages.length === 0) return true;
   if (!writeWaiting(batch, messages)) return false;
-  if (!confirmed && uncertain !== null) {
+  if (!skipFirst && uncertain !== null) {
     markUnconfirmedDraft(owner, address);
     retireSendReturnedToDraft(uncertain.session, uncertain.messageId);
   }
@@ -483,7 +510,11 @@ export function returnReconnectDrafts(
         address,
         uncertain:
           uncertain?.session !== undefined && rows[0] === uncertain
-            ? { session: uncertain.session, messageId: uncertain.row.messageId }
+            ? {
+                session: uncertain.session,
+                messageId: uncertain.row.messageId,
+                hadOffer: readUnsentMessage(uncertain.row.messageId) !== null,
+              }
             : null,
         messages: rows.map((send) => send.input.restore),
         refusedHead:

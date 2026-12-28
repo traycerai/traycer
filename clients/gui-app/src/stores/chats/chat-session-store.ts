@@ -472,6 +472,7 @@ import {
   readUnsentMessage,
   useUnsentMessageStore,
   retireCheckedOffer,
+  releaseParkedReturn,
   unsentFolders,
   type UnsentMessage,
 } from "@/stores/chats/unsent-message-store";
@@ -1198,6 +1199,7 @@ type SendActionInput = {
 export interface ChatSendRestore {
   /** The saved row owns recovery for an unproven manual retry on 1.79+. */
   readonly savedRetry?: true;
+  readonly parkedReturnId?: string;
   readonly content: JsonContent;
   readonly browserAnnotations: ReadonlyArray<BrowserAnnotationRecord>;
   readonly draftDeliveries?: readonly DesktopDraftDelivery[];
@@ -4563,6 +4565,9 @@ export function recoverableSend(
   const { restore, wireContent, ...sentWith } = content;
   return {
     ...sentWith,
+    ...(reason === null && restore?.parkedReturnId
+      ? { parkedReturnId: restore.parkedReturnId }
+      : {}),
     ...(reason === null && !send.spoken
       ? { unconfirmedActionId: send.clientActionId }
       : {}),
@@ -8471,6 +8476,8 @@ function buildChatSessionStore(
       }
       const message = readUnsentMessage(messageId);
       if (message === null) return false;
+      if (live.supportsSendCheck() && !releaseParkedReturn(message))
+        return false;
       const sent = dispatchMessage({
         originalSentAt: message.sentAt,
         clientActionId: message.unconfirmedActionId ?? uuidv4(),
