@@ -102,7 +102,7 @@ export function ChangeHostDialog(props: ChangeHostDialogProps): ReactNode {
     target !== null && (destinations.offered.includes(target) || beingWoken);
   const busy = waking || moving;
   const late = useLoadDeadline(chat.chatId, DISCOVERY_WAIT_MS);
-  const forkAvailable = useChatCloneAvailable(chat.chatId);
+  const forkAvailable = useChatCloneAvailable(chat);
   const step = confirming
     ? confirmStep(target, pickable || busy, noun)
     : chooseStep({
@@ -224,7 +224,7 @@ function CopyAction(props: {
     return (
       <Button
         onClick={() => {
-          if (openChatClone(chat.chatId)) onClose();
+          if (openChatClone(chat)) onClose();
         }}
       >
         Fork conversation

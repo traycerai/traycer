@@ -1510,6 +1510,27 @@ export function useChatMessageActions(
     });
   }, [assistantTask, forkAtAssistantMessage, forkParent.kind, node.id]);
 
+  useEffect(() => {
+    if (assistantTask || forkParent.kind !== "known") return;
+    return registerChatCloneOpener(
+      {
+        epicId: currentEpicId,
+        chatId: node.id,
+        sourceHostId: tabHostId,
+        sourceTileInstanceId: node.instanceId,
+      },
+      cloneChat,
+    );
+  }, [
+    assistantTask,
+    currentEpicId,
+    cloneChat,
+    forkParent.kind,
+    node.id,
+    node.instanceId,
+    tabHostId,
+  ]);
+
   return {
     messageActionsFor,
     cloneChat,

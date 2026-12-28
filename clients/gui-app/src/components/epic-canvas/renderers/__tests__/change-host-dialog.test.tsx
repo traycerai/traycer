@@ -208,6 +208,7 @@ const CHAT = {
   tabId: "tab-1",
   chatId: "chat-1",
   sourceHostId: SOURCE_HOST_ID,
+  sourceTileInstanceId: "tile-1",
 };
 
 const OPERATION_ID = "5f0b1d1e-5c3a-4a55-9b52-2f1e0c9a7d11";
@@ -527,7 +528,7 @@ describe("choosing a computer", () => {
       harness.ownSettingsHostIds = [TARGET_HOST_ID];
       harness.directory.push(computer("other", "Other"));
       const fork = vi.fn();
-      onTestFinished(registerChatCloneOpener(CHAT.chatId, fork));
+      onTestFinished(registerChatCloneOpener(CHAT, fork));
       render(
         <EpicSessionContext.Provider value={task}>
           <QueryClientProvider client={queryClient}>
@@ -546,12 +547,29 @@ describe("choosing a computer", () => {
     },
   );
 
+  it("withdraws Fork if only another pane of this chat remains", () => {
+    harness.bindings.clear();
+    harness.ownSettingsHostIds = [TARGET_HOST_ID];
+    const unregister = registerChatCloneOpener(CHAT, vi.fn());
+    onTestFinished(unregister);
+    onTestFinished(
+      registerChatCloneOpener(
+        { ...CHAT, sourceTileInstanceId: "tile-2" },
+        vi.fn(),
+      ),
+    );
+    openDialog(TARGET_HOST_ID);
+    expect(button("Fork conversation")).toBeTruthy();
+    act(unregister);
+    expect(noButton("Fork conversation")).toBe(true);
+  });
+
   it("keeps alternatives selectable and offers Fork when the pick stays unanswered", () => {
     vi.useFakeTimers();
     onTestFinished(() => {
       vi.useRealTimers();
     });
-    onTestFinished(registerChatCloneOpener(CHAT.chatId, vi.fn()));
+    onTestFinished(registerChatCloneOpener(CHAT, vi.fn()));
     harness.directory.push(computer("other", "Other"));
     openDialog("other");
     expect(screen.getByRole("option", { name: /This Mac/ })).toBeTruthy();
@@ -573,7 +591,7 @@ describe("choosing a computer", () => {
     onTestFinished(() => {
       vi.useRealTimers();
     });
-    onTestFinished(registerChatCloneOpener(CHAT.chatId, vi.fn()));
+    onTestFinished(registerChatCloneOpener(CHAT, vi.fn()));
     harness.directory.push(
       computer("local", "Linux"),
       computer("other", "Other"),
@@ -594,7 +612,7 @@ describe("choosing a computer", () => {
       vi.useRealTimers();
     });
     harness.bindings.clear();
-    onTestFinished(registerChatCloneOpener(CHAT.chatId, vi.fn()));
+    onTestFinished(registerChatCloneOpener(CHAT, vi.fn()));
     const view = openDialog(TARGET_HOST_ID);
     expect(screen.getByText("Looking for computers…")).toBeTruthy();
     act(() => {
