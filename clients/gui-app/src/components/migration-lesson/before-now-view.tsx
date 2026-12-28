@@ -22,6 +22,16 @@ import { WorkerMark } from "@/components/task-bots/worker-mark";
 import { countOf } from "@/lib/task-bots/bot-rules-copy";
 import { cn } from "@/lib/utils";
 
+/** What lets a chat under Now be pulled, and what shows while one is. */
+export interface NowPull {
+  /** Stands in the row of a chat that can be pulled. */
+  readonly grip: (chat: BeforeNowChat) => ReactNode;
+  /** The chats that are being pulled. */
+  readonly pulled: ReadonlySet<string>;
+  /** What lies over the heading of Now. */
+  readonly overHeading: ReactNode;
+}
+
 const LINE = "pointer-events-none absolute border-foreground/18";
 // Half of the window, not of the list: a scrollbar takes its width from the
 // right half alone, so the middle line stays straight.
@@ -34,6 +44,9 @@ const POINTED_ROW = "hover:bg-foreground/5";
 const TOP_ROW = "min-h-9";
 const LOWER_ROW = "min-h-7";
 const WORKERS_ROW = "pl-10.5 text-muted-foreground";
+const PULLING = "cursor-grabbing";
+/** The list still scrolls, and no row is pointed at. */
+const ROWS_WHILE_PULLING = "*:pointer-events-none";
 const GREY_ROW = "flex min-w-0 items-center gap-2 pr-2";
 
 /**
@@ -55,6 +68,8 @@ export function BeforeNowView(props: {
   readonly notKnownLine: ((chat: BeforeNowChat) => ReactNode) | null;
   /** What stands at the end of a chat's row, on the right. */
   readonly nowRowEnd: ((chat: BeforeNowChat) => ReactNode) | null;
+  /** `null` where no chat can be pulled. */
+  readonly pull: NowPull | null;
 }): ReactNode {
   const { archived, showsNumbers } = props;
   const groups = props.pairs.flatMap((pair) => pair.now);
@@ -62,6 +77,7 @@ export function BeforeNowView(props: {
     ...listActions(groups, props.state, props.onStateChange),
     notKnownLine: props.notKnownLine,
     nowRowEnd: props.nowRowEnd,
+    pull: props.pull,
     showsNumbers,
     isSearched: false,
   };
@@ -73,6 +89,7 @@ export function BeforeNowView(props: {
       nowTitle="Now"
       nowCount={showsNumbers ? nowCounts(props.pairs) : null}
       nowSlot={props.nowSlot}
+      pull={props.pull}
     >
       {props.pairs.map((pair) => (
         <div key={pair.id} className={PAIR}>
@@ -117,28 +134,42 @@ export function NowView(props: {
   readonly slot: ReactNode;
   readonly notKnownLine: (chat: BeforeNowChat) => ReactNode;
   readonly nowRowEnd: (chat: BeforeNowChat) => ReactNode;
+  readonly pull: NowPull;
   /** What stands under the last chat. */
   readonly children: ReactNode;
 }): ReactNode {
-  const { groups, state } = props;
+  const { groups, state, pull } = props;
+  const isPulling = pull.overHeading !== null;
   const list: List = {
     ...listActions(groups, state, props.onStateChange),
     notKnownLine: props.notKnownLine,
     nowRowEnd: props.nowRowEnd,
+    pull,
     showsNumbers: props.count !== null,
     isSearched: props.isSearched,
   };
   return (
-    <div className="@container flex min-h-0 flex-1 flex-col">
+    <div
+      className={cn(
+        "@container flex min-h-0 flex-1 flex-col",
+        isPulling && PULLING,
+      )}
+    >
       <p role="status" className="sr-only">
         {changeOf(groups, state)}
       </p>
-      <div className="shrink-0 border-b border-border/60">
+      <div className="relative shrink-0 border-b border-border/60">
         <Heading title={null} count={props.count}>
           <HeadingEnd>{props.slot}</HeadingEnd>
         </Heading>
+        {pull.overHeading}
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+      <div
+        className={cn(
+          "min-h-0 flex-1 overflow-y-auto overscroll-contain",
+          isPulling && ROWS_WHILE_PULLING,
+        )}
+      >
         <div className={HALF}>
           {groups.map((group) => (
             <GroupRows key={group.top.id} group={group} list={list} />
@@ -165,10 +196,18 @@ function BeforeNowHalves(props: {
   readonly nowTitle: "After" | "Now";
   readonly nowCount: string | null;
   readonly nowSlot: ReactNode;
+  readonly pull: NowPull | null;
   readonly children: ReactNode;
 }): ReactNode {
+  const overHeading = props.pull?.overHeading ?? null;
+  const isPulling = overHeading !== null;
   return (
-    <div className="@container flex min-h-40 flex-1 flex-col overflow-y-auto overscroll-contain">
+    <div
+      className={cn(
+        "@container flex min-h-40 flex-1 flex-col overflow-y-auto overscroll-contain",
+        isPulling && PULLING,
+      )}
+    >
       <p role="status" className="sr-only">
         {props.spoken}
       </p>
@@ -178,13 +217,34 @@ function BeforeNowHalves(props: {
           aria-hidden
           className="absolute inset-y-0 left-0 w-1/2 border-r border-border/60 bg-foreground/3"
         />
-        <div className="relative grid shrink-0 grid-cols-2 border-b border-border/60">
-          <Heading title="Before" count={props.beforeCount} />
-          <Heading title={props.nowTitle} count={props.nowCount}>
-            <HeadingEnd>{props.nowSlot}</HeadingEnd>
-          </Heading>
+        <div
+          className={cn(
+            "grid shrink-0 grid-cols-2 border-b border-border/60",
+            // In sight also when the whole view is scrolled.
+            isPulling ? "sticky top-0 z-10 bg-popover" : "relative",
+          )}
+        >
+          <div
+            className={cn(
+              "grid min-w-0",
+              isPulling && "border-r border-border/60 bg-foreground/3",
+            )}
+          >
+            <Heading title="Before" count={props.beforeCount} />
+          </div>
+          <div className="relative grid min-w-0">
+            <Heading title={props.nowTitle} count={props.nowCount}>
+              <HeadingEnd>{props.nowSlot}</HeadingEnd>
+            </Heading>
+            {overHeading}
+          </div>
         </div>
-        <div className="relative min-h-0 flex-1 overflow-y-auto">
+        <div
+          className={cn(
+            "relative min-h-0 flex-1 overflow-y-auto",
+            isPulling && ROWS_WHILE_PULLING,
+          )}
+        >
           {props.children}
         </div>
       </div>
@@ -236,6 +296,7 @@ export function BeforeNowShapes(props: {
       nowTitle="After"
       nowCount={null}
       nowSlot={props.nowSlot}
+      pull={null}
     >
       <div aria-hidden>
         {SHAPES.map(({ id, before, after }) => (
@@ -284,6 +345,7 @@ interface ListActions extends BeforeNowState {
 interface List extends ListActions {
   readonly notKnownLine: ((chat: BeforeNowChat) => ReactNode) | null;
   readonly nowRowEnd: ((chat: BeforeNowChat) => ReactNode) | null;
+  readonly pull: NowPull | null;
   readonly showsNumbers: boolean;
   /** It holds what was searched for, and shows all of it. */
   readonly isSearched: boolean;
@@ -354,6 +416,25 @@ function scrollIntoSight(row: HTMLButtonElement | null): void {
   row?.scrollIntoView({ block: "nearest" });
 }
 
+interface RowUnderNow {
+  readonly grip: ReactNode;
+  readonly notKnownLine: ReactNode;
+  readonly end: ReactNode;
+  readonly isPulled: boolean;
+}
+
+/** What only a row under Now has. */
+function rowUnderNow(chat: BeforeNowChat, list: List): RowUnderNow {
+  const { pull } = list;
+  const isPulled = pull !== null && pull.pulled.has(chat.id);
+  return {
+    grip: pull?.grip(chat),
+    notKnownLine: chat.kind === "not-known" ? list.notKnownLine?.(chat) : null,
+    end: isPulled ? null : list.nowRowEnd?.(chat),
+    isPulled,
+  };
+}
+
 function ChatRow(props: {
   readonly chat: BeforeNowChat;
   readonly side: BeforeNowSide;
@@ -368,6 +449,7 @@ function ChatRow(props: {
   const { chat, side, list } = props;
   const descriptionId = useId();
   const lit = list.lit?.chatId === chat.id;
+  const now = side === "now" ? rowUnderNow(chat, list) : null;
   return (
     <div
       data-lit={lit || undefined}
@@ -375,6 +457,7 @@ function ChatRow(props: {
         "group/chat-row relative flex flex-wrap items-center rounded-md",
         POINTED_ROW,
         lit && "bg-info/14 hover:bg-info/14",
+        now?.isPulled && "opacity-40",
       )}
     >
       <button
@@ -390,18 +473,17 @@ function ChatRow(props: {
         style={{ paddingLeft: props.paddingLeft }}
         className={cn(
           ROW,
-          "grow basis-56",
+          "grow basis-56 has-data-pull:cursor-grab has-data-pull:select-none",
           props.className,
           chat.isArchived && "opacity-50 grayscale",
           lit && "text-foreground",
         )}
       >
+        {now?.grip}
         {props.children}
         <span className="flex min-w-0 flex-col">
           <TruncatedTextWithTooltip text={chat.name} className="truncate" />
-          {side === "now" && chat.kind === "not-known"
-            ? list.notKnownLine?.(chat)
-            : null}
+          {now?.notKnownLine}
         </span>
         {props.description === null ? null : (
           <span id={descriptionId} hidden>
@@ -409,7 +491,7 @@ function ChatRow(props: {
           </span>
         )}
       </button>
-      {side === "now" ? list.nowRowEnd?.(chat) : null}
+      {now?.end}
     </div>
   );
 }
@@ -459,7 +541,7 @@ function OldRow(props: {
   );
 }
 
-function ChatMark(props: { readonly chat: BeforeNowChat }): ReactNode {
+export function ChatMark(props: { readonly chat: BeforeNowChat }): ReactNode {
   const { id, kind, appearance } = props.chat;
   switch (kind) {
     case "bot":

@@ -1,16 +1,17 @@
 import { useRef, type ComponentProps, type ReactNode } from "react";
 import { ChangeTo } from "@/components/chat-role-change/change-to";
+import { useChangeTo } from "@/components/chat-role-change/use-change-to";
 import { useComputerName } from "@/components/chat-role-change/use-computer-name";
-import { useOfferedPlaces } from "@/components/chat-role-change/use-offered-places";
+import {
+  useOfferedPlaces,
+  type ChatOnComputer,
+} from "@/components/chat-role-change/use-offered-places";
 import { chatRow } from "@/components/task-bots/chat-rows";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { useDeadlineReached } from "@/hooks/use-deadline-reached";
 import { useEpicStore } from "@/hooks/use-epic-store";
-import {
-  changeChatRole,
-  refuseWhileOff,
-} from "@/lib/chat-role-change/change-chat-role";
+import { refuseWhileOff } from "@/lib/chat-role-change/change-chat-role";
 import {
   canTryAgain,
   refusalWords,
@@ -23,12 +24,10 @@ import {
   type RefusedChange,
 } from "@/lib/chat-role-change/role-change-store";
 import { useComputerIsOff } from "@/lib/chat-role-change/supported-changes";
-import { useRoleChangeWay } from "@/lib/chat-role-change/use-role-change-way";
 import { displayTitle } from "@/lib/display-title";
 import { hostLabelAtSentenceStart } from "@/lib/host/host-name";
 import { cn } from "@/lib/utils";
 import type { ChatRolePlace } from "@traycer/protocol/host/epic/chat-role-change";
-import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
 /** A change that was sent takes long after this. */
 const LONG_AFTER_MS = 10_000;
@@ -54,13 +53,7 @@ export function ChatChangeRowEnd(props: {
   );
 }
 
-interface RowEndProps {
-  readonly epicId: string;
-  readonly chat: ChatProjection;
-  readonly hostId: string;
-}
-
-function RowEnd(props: RowEndProps): ReactNode {
+function RowEnd(props: ChatOnComputer): ReactNode {
   const { epicId, chat, hostId } = props;
   const change = useChatChange(epicId, chat);
   const end = useRef<HTMLDivElement>(null);
@@ -131,7 +124,7 @@ function Note(props: { readonly children: ReactNode }): ReactNode {
 }
 
 function ChangeButton(
-  props: RowEndProps & {
+  props: ChatOnComputer & {
     readonly refused: RefusedChange | null;
     readonly onPress: () => void;
   },
@@ -139,15 +132,13 @@ function ChangeButton(
   const { epicId, chat, hostId, refused } = props;
   const offered = useOfferedPlaces(props);
   const isOff = useComputerIsOff(hostId);
-  const wayTo = useRoleChangeWay();
+  const send = useChangeTo(props);
   if (offered === null || chat.chatKind === undefined) return null;
-  const { id, chatKind } = chat;
   const changeTo = (place: ChatRolePlace): void => {
-    const chats = [{ id, kind: chatKind }];
     props.onPress();
-    void changeChatRole({ epicId, hostId, chats, place }, wayTo(hostId));
+    send(place);
   };
-  const name = displayTitle(chat.title, chatKind);
+  const name = displayTitle(chat.title, chat.chatKind);
   const again =
     refused !== null && canTryAgain(refused.refusal) ? refused : null;
   const place = again?.place ?? null;

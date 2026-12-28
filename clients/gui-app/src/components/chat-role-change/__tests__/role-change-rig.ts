@@ -45,6 +45,8 @@ import {
 import type { EpicMigrationLesson } from "@traycer/protocol/host/epic/migration-lesson";
 import { hostRpcRegistry, type HostRpcRegistry } from "@traycer/protocol/host";
 import { EpicMigrationModal } from "@/components/epic-canvas/dialogs/epic-migration-modal";
+import { TaskChatsWindow } from "@/components/chat-role-change/task-chats-window";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   lessonSnapshot,
   makeRig,
@@ -159,10 +161,12 @@ export interface RoleChangeRig {
   readonly epicId: string;
   readonly chatRecord: (chatId: string) => ChatProjection | undefined;
   readonly sayNextLesson: () => Promise<void>;
+  readonly startTaskMigration: () => Promise<void>;
   readonly queryClient: QueryClient;
   readonly host: RoleChangeHostDouble;
   readonly office: RoleChangeHostDouble;
   readonly render: () => Promise<RenderResult>;
+  readonly renderWithoutSupported: () => Promise<RenderResult>;
   readonly reconnect: (hostId: string) => void;
   readonly startChange: (change: RoleChange) => Promise<void>;
   readonly officeStartChange: (change: RoleChange) => Promise<void>;
@@ -174,6 +178,7 @@ export interface RoleChangeRig {
   ) => void;
   readonly turnComputerOff: () => void;
   readonly turnComputerOn: () => void;
+  readonly setPermissionRole: (role: "owner" | "editor" | null) => void;
   /** What stands around the window, to render something else in the task. */
   readonly wrapper: (props: { readonly children: ReactNode }) => ReactNode;
   readonly dispose: () => void;
@@ -268,6 +273,46 @@ export async function openRoleChangeWindow(
   const rig = await makeRoleChangeRig(chats);
   await rig.render();
   return rig;
+}
+
+/** Opens the task's chat list after the migration lesson. */
+export async function openTaskChats(
+  chats: readonly ChatRecordSummaryV116[],
+): Promise<{ readonly rig: RoleChangeRig; readonly onClose: () => void }> {
+  return openTaskChatsInRig(await openRoleChangeWindow(chats), undefined);
+}
+
+/** Opens the task window for a rig that already has its host answers configured. */
+export async function openTaskChatsInRig(
+  roleChangeRig: RoleChangeRig,
+  windowWrapper: ((window: ReactNode) => ReactNode) | undefined,
+): Promise<{ readonly rig: RoleChangeRig; readonly onClose: () => void }> {
+  const continueButton = await screen.findByRole("button", {
+    name: "Continue",
+  });
+  await waitFor(() => {
+    fireEvent.click(continueButton);
+    expect(
+      screen.queryByRole("dialog", { name: "What changed in this task" }),
+    ).toBeNull();
+  });
+  const tabId = useEpicCanvasStore
+    .getState()
+    .openEpicTabInBackground(roleChangeRig.epicId, undefined);
+  let unmount = (): void => undefined;
+  const onClose = vi.fn(() => unmount());
+  const taskWindow = createElement(TaskChatsWindow, {
+    epicId: roleChangeRig.epicId,
+    tabId,
+    onClose,
+  });
+  const view = render(
+    windowWrapper === undefined ? taskWindow : windowWrapper(taskWindow),
+    { wrapper: roleChangeRig.wrapper },
+  );
+  unmount = view.unmount;
+  await screen.findByRole("dialog", { name: "Bots, threads and workers" });
+  return { rig: roleChangeRig, onClose };
 }
 
 export async function makeRoleChangeRig(
@@ -670,7 +715,9 @@ export async function makeRoleChangeRig(
         ),
       ),
     );
-  async function renderWindow(): Promise<RenderResult> {
+  async function renderWindow(
+    waitForSupported: boolean,
+  ): Promise<RenderResult> {
     // The window does not open while the tour can still come first.
     useWhatsNewStore.getState().close();
     renderHook(() => useEpicSyncChatRecords(epicId), { wrapper });
@@ -702,7 +749,7 @@ export async function makeRoleChangeRig(
       (method) =>
         getNegotiatedHostMethodVersion(ROLE_CHANGE_HOST_ID, method) !== null,
     );
-    if (servesBoth) {
+    if (servesBoth && waitForSupported) {
       await waitFor(() =>
         expect(
           queryClient
@@ -743,10 +790,23 @@ export async function makeRoleChangeRig(
         await opened.handle.flush();
       });
     },
+    startTaskMigration: async () => {
+      await act(async () => {
+        transport.send({
+          ...lessonSnapshot(lesson, "role-change-window-epoch", null),
+          migration: {
+            state: "running",
+            progress: { phase: "upload", chunksDone: 1, chunksTotal: 2 },
+          },
+        });
+        await opened.handle.flush();
+      });
+    },
     queryClient,
     host: studio.double,
     office: office.double,
-    render: renderWindow,
+    render: () => renderWindow(true),
+    renderWithoutSupported: () => renderWindow(false),
     reconnect: (hostId) => {
       if (
         hostId !== ROLE_CHANGE_HOST_ID &&
@@ -775,6 +835,9 @@ export async function makeRoleChangeRig(
     },
     turnComputerOn: () => {
       studio.double.turnOn();
+    },
+    setPermissionRole: (role) => {
+      opened.handle.store.setState({ confirmedPermissionRole: role });
     },
     wrapper,
     dispose: () => {

@@ -66,6 +66,7 @@ function ExampleList(): ReactNode {
       archived={null}
       notKnownLine={null}
       nowRowEnd={null}
+      pull={null}
     />
   );
 }

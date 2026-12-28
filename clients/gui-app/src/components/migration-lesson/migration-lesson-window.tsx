@@ -1,6 +1,8 @@
 import { useMemo, type ReactNode } from "react";
 import { AskWhatCanChange } from "@/components/chat-role-change/ask-what-can-change";
 import { ChatChangeRowEnd } from "@/components/chat-role-change/chat-change-row-end";
+import { ChatPullArea } from "@/components/chat-role-change/chat-pull-area";
+import { PullLine } from "@/components/chat-role-change/pull-line";
 import { RoleChangeHeading } from "@/components/chat-role-change/role-change-heading";
 import { useLightDoneChange } from "@/components/chat-role-change/use-light-done-change";
 import {
@@ -54,16 +56,34 @@ export function MigrationLessonContent(props: {
           are bots.
         </DialogDescription>
       </DialogHeader>
-      <BeforeNowView
-        pairs={pairs}
-        state={visit.view}
-        onStateChange={changeView}
-        nowSlot={<RoleChangeHeading epicId={epicId} />}
-        showsNumbers={areWhole}
-        archived={archived}
-        notKnownLine={notKnownLine}
-        nowRowEnd={nowRowEnd}
-      />
+      <ChatPullArea
+        groups={pairs.flatMap((pair) => pair.now)}
+        onPull={(chatId) => {
+          changeView({
+            lit: { chatId, from: "now" },
+            open: visit.view.open,
+          });
+        }}
+      >
+        {(pull) => (
+          <BeforeNowView
+            pairs={pairs}
+            state={visit.view}
+            onStateChange={changeView}
+            nowSlot={
+              <RoleChangeHeading
+                epicId={epicId}
+                otherwise={<PullLine epicId={epicId} />}
+              />
+            }
+            showsNumbers={areWhole}
+            archived={archived}
+            notKnownLine={notKnownLine}
+            nowRowEnd={nowRowEnd}
+            pull={pull}
+          />
+        )}
+      </ChatPullArea>
       <LessonBottomLine
         boxLabel="Don't show for other migrated tasks"
         checked={visit.hideForOthers}

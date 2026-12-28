@@ -28,6 +28,7 @@ import {
   findSentence,
   makeRoleChangeRig,
   openRoleChangeWindow,
+  openTaskChats,
   openWorkers,
   previewChange,
   roleChangeChat,
@@ -103,12 +104,6 @@ let rememberedOrder: {
   readonly entries: string[];
 } | null = null;
 
-interface OpenedTaskChats {
-  readonly rig: RoleChangeRig;
-  readonly tabId: string;
-  readonly onClose: () => void;
-}
-
 async function renderTaskWindow(
   rig: RoleChangeRig,
   tabId: string,
@@ -137,16 +132,6 @@ function taskTab(rig: RoleChangeRig): string {
   return useEpicCanvasStore
     .getState()
     .openEpicTabInBackground(rig.epicId, undefined);
-}
-
-async function openTaskChats(
-  chats: readonly ChatRecordSummaryV116[],
-): Promise<OpenedTaskChats> {
-  const rig = await openRoleChangeWindow(chats);
-  await closeLessonWindow();
-  const tabId = taskTab(rig);
-  const onClose = await renderTaskWindow(rig, tabId);
-  return { rig, tabId, onClose };
 }
 
 function chatTile(chat: ChatRecordSummaryV116): EpicCanvasTileRef {

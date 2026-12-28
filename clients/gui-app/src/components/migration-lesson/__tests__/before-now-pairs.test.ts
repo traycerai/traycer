@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { EXAMPLE_PAIRS } from "@/components/migration-lesson/before-now-example";
 import {
   beforeNowPairs,
+  chatWithAllUnder,
   nowCounts,
   type BeforeNowChat,
   type BeforeNowPair,
@@ -70,6 +71,21 @@ function summarize(pairs: readonly BeforeNowPair[]) {
 }
 
 describe("beforeNowPairs", () => {
+  it("returns a chat and every chat under it at any depth, or nothing for an unknown id", () => {
+    const groups = beforeNowPairs([
+      chat("bot", "bot", null),
+      chat("worker", "worker", "bot"),
+      chat("nested", "worker", "worker"),
+      chat("other", "worker", "bot"),
+    ]).flatMap(({ now }) => now);
+
+    expect(chatWithAllUnder(groups, "worker").map(({ id }) => id)).toEqual([
+      "worker",
+      "nested",
+    ]);
+    expect(chatWithAllUnder(groups, "missing")).toEqual([]);
+  });
+
   it("groups the nine example chats into two bots and three workers under the first", () => {
     expect(summarize(EXAMPLE_PAIRS)).toEqual([
       {
