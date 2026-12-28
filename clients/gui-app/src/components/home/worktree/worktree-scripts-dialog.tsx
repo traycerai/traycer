@@ -206,7 +206,8 @@ function WorktreeScriptsDialogBody(props: {
   // A FAILED source-branch read is distinct from "no committed scripts": it must
   // NOT silently seed the primary checkout (the stale value this whole flow
   // avoids). Surface it and start the editor blank instead.
-  const branchReadFailed = sourceRef !== null && branchScriptsQuery.isError;
+  const branchReadFailed =
+    branchScriptsQuery.isError && branchScriptsQuery.data === undefined;
   const stagedScripts =
     effectiveStagedEntry !== null && effectiveStagedEntry.kind === "worktree"
       ? effectiveStagedEntry.scripts
@@ -237,7 +238,8 @@ function WorktreeScriptsDialogBody(props: {
     summary,
     stagedScripts,
     listingPending: hostWorktrees.isPending,
-    listingError: hostWorktrees.error,
+    // A failed refresh can still supply the previous successful listing.
+    listingError: hostWorktrees.dataUpdatedAt > 0 ? null : hostWorktrees.error,
     waitingForBranch,
     worktreeOwnScripts,
     branchScripts,

@@ -164,6 +164,7 @@ vi.mock("@/hooks/host/use-host-query", () => ({
     const listing = mocks.listAllForHost();
     return {
       ...listing,
+      dataUpdatedAt: listing.data === undefined ? 0 : 1,
       isPending: !listing.isSuccess && listing.error === null,
     };
   },
@@ -577,9 +578,26 @@ describe("<WorktreeScriptsDialog />", () => {
         await screen.findByRole("button", { name: "Saved" });
         expect(teardown.value).toBe("");
       } else {
+        // A second refresh fails before the write is refused. The query
+        // still holds the successful listing when the editor unlocks.
+        mocks.listAllForHost.mockReturnValue({
+          data: {
+            worktrees: [
+              { worktreePath: "/wt/a", scripts: initialWorktreeScripts },
+            ],
+          },
+          isSuccess: false,
+          error: new Error("offline again"),
+        });
+        refresh();
         await screen.findByDisplayValue("make clean");
-        expect(setupDefaultField().value).toBe("make build");
-        expect(saveScriptsButton().hasAttribute("disabled")).toBe(false);
+        expect(screen.queryByRole("alert")).toBeNull();
+        mocks.rejectSave.current = false;
+        fireEvent.click(saveScriptsButton());
+        expect(mocks.setRepoScriptsMutate.mock.calls[1][0]).toMatchObject({
+          setup: { default: "make build", linux: "linux only" },
+          teardown: { default: "make clean" },
+        });
       }
     },
   );
@@ -617,6 +635,20 @@ describe("<WorktreeScriptsDialog />", () => {
     refresh();
     fireEvent.change(setupDefaultField(), { target: { value: "" } });
     expect(saveScriptsButton().hasAttribute("disabled")).toBe(true);
+  });
+
+  it("opens with cached source scripts after a failed refresh", () => {
+    useWorktreeIntentStagingStore
+      .getState()
+      .setIntent(STAGING_KEY, stagedWorktreeIntent(null));
+    mocks.readScriptsAtRef.mockReturnValue({
+      data: { scripts: initialWorktreeScripts },
+      isSuccess: false,
+      isError: true,
+    });
+    renderDialog(PRE_CREATE_CONTEXT, summaryWith(null));
+    expect(setupDefaultField().value).toBe("other");
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("keeps the source scripts when a background refresh fails", () => {
