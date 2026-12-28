@@ -4,25 +4,14 @@ import { expect, it, onTestFinished } from "vitest";
 import type { AccessibilityThemeSnapshot } from "../../ipc-contracts/platform-types";
 import { followSoftwareCompositing } from "../software-compositing";
 
-it("switches the desktop overlay rule live and ignores an older startup reply", async () => {
-  const style = document.createElement("style");
-  style.textContent = readFileSync(join(__dirname, "../index.css"), "utf8");
-  const overlay = document.createElement("div");
-  overlay.dataset.slot = "dialog-overlay";
-  document.head.append(style);
-  document.body.append(overlay);
-  onTestFinished(() => {
-    document.documentElement.removeAttribute("data-software-compositing");
-    overlay.remove();
-    style.remove();
-  });
-  const initial = {
-    softwareCompositing: false,
-    prefersReducedTransparency: false,
-    shouldUseHighContrastColors: false,
-    shouldUseInvertedColorScheme: false,
-    shouldUseDarkColors: false,
-  };
+const legacyTheme = {
+  prefersReducedTransparency: false,
+  shouldUseHighContrastColors: false,
+  shouldUseInvertedColorScheme: false,
+  shouldUseDarkColors: false,
+};
+
+function follow(initial: AccessibilityThemeSnapshot) {
   const response = Promise.resolve(initial);
   let update: (theme: AccessibilityThemeSnapshot) => void = () => {
     throw new Error("Missing theme listener");
@@ -35,6 +24,37 @@ it("switches the desktop overlay rule live and ignores an older startup reply", 
     },
   });
 
+  return { response, update };
+}
+
+it("keeps blur on across repeated snapshots from an older main process", async () => {
+  const root = document.documentElement;
+  const attribute = "data-software-compositing";
+  onTestFinished(() => root.removeAttribute(attribute));
+  const { response, update } = follow(legacyTheme);
+  await response;
+  expect(root.hasAttribute(attribute)).toBe(false);
+  update(legacyTheme);
+  expect(root.hasAttribute(attribute)).toBe(false);
+});
+
+it("switches the desktop overlay rule live and ignores an older startup reply", async () => {
+  const style = document.createElement("style");
+  style.textContent = readFileSync(join(__dirname, "../index.css"), "utf8");
+  const overlay = document.createElement("div");
+  overlay.dataset.slot = "dialog-overlay";
+  document.head.append(style);
+  document.body.append(overlay);
+  onTestFinished(() => {
+    document.documentElement.removeAttribute("data-software-compositing");
+    overlay.remove();
+    style.remove();
+  });
+  const { update, response } = follow({
+    ...legacyTheme,
+    softwareCompositing: false,
+  });
+
   // jsdom ignores a whole rule in getComputedStyle when one selector
   // targets ::backdrop. Match the actual selector list against the overlay.
   function skipsBlur(): boolean {
@@ -45,9 +65,9 @@ it("switches the desktop overlay rule live and ignores an older startup reply", 
         overlay.matches(rule.selectorText),
     );
   }
-  update({ ...initial, softwareCompositing: true });
+  update({ ...legacyTheme, softwareCompositing: true });
   await response;
   expect(skipsBlur()).toBe(true);
-  update(initial);
+  update({ ...legacyTheme, softwareCompositing: false });
   expect(skipsBlur()).toBe(false);
 });

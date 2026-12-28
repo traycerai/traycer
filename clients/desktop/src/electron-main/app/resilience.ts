@@ -6,7 +6,7 @@ let gpuInfoReady = false;
 
 /** Install before ready so the first GPU report cannot precede the listener. */
 export function installAccessibilityThemeForwarder(
-  onUpdate: (snapshot: AccessibilityThemeSnapshot) => void,
+  onUpdate: (snapshot: Required<AccessibilityThemeSnapshot>) => void,
 ): void {
   let last: AccessibilityThemeSnapshot | null = null;
   const emit = (): void => {
@@ -31,7 +31,7 @@ export function installAccessibilityThemeForwarder(
   app.once("ready", () => nativeTheme.on("updated", emit));
 }
 
-export function readAccessibilityTheme(): AccessibilityThemeSnapshot {
+export function readAccessibilityTheme(): Required<AccessibilityThemeSnapshot> {
   return {
     // Before gpu-info-update even an accelerated window can report disabled_software.
     softwareCompositing:

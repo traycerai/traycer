@@ -6,10 +6,10 @@ export function followSoftwareCompositing(
     "getAccessibilityTheme" | "onAccessibilityThemeChange"
   >,
 ): void {
-  const apply = (software: boolean): void => {
+  const apply = (software: boolean | undefined): void => {
     document.documentElement.toggleAttribute(
       "data-software-compositing",
-      software,
+      software === true,
     );
   };
   // A GPU restart can overtake the window's initial read.
