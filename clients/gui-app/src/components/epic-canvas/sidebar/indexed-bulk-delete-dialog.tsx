@@ -99,12 +99,13 @@ function reportBatch(
       if (outcome === "pending") refresh = true;
       continue;
     }
+    // Count late acknowledgments in the notice without applying them to new rows.
     if (outcome === "deleted") deleted.push(subtree.artifactId);
     if (outcome === "changed") refresh = true;
     let error: OwnerHostBatchWriteOutcome["error"] = null;
     if (outcome === "refused") {
       error = result.error;
-    } else if (outcome !== "deleted") {
+    } else if (outcome !== "deleted" && outcome !== "acknowledged") {
       error = toHostRpcError(
         new Error("Deletion was refused."),
         "epic.index.deleteSubtree",
@@ -118,7 +119,7 @@ function reportBatch(
     });
   }
   toastFromOwnerHostBatchWriteFailuresWithUnconfirmed(
-    definite,
+    unconfirmed > 0 ? definite.filter((row) => row.error !== null) : definite,
     {
       beforeDispatch: 0,
       afterDispatch: unconfirmed,
