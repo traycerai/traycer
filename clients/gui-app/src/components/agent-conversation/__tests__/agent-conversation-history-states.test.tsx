@@ -7,7 +7,7 @@ import {
   CHAT_B,
   NODE,
   SAVED_POSITION_IDENTITY,
-  armFixture,
+  teamHas,
   feedPageAt,
   feedReadFixture,
   openerCalls,
@@ -785,7 +785,7 @@ describe("agent conversation history states", () => {
   });
 
   it("hides the drawn rows once the cloud forbids the feed, keeping a team environment's", async () => {
-    armFixture.events = [sent(60, "Environment row")];
+    teamHas([sent(60, "Environment row")]);
     pairReadFixture.pages = [onlyPage("Page row")];
     const { handle } = setup(true, true);
     await reads(1);
@@ -937,14 +937,14 @@ describe("agent conversation history states", () => {
   );
 
   it("orders a same-time tie with an arm's message by event id", async () => {
-    armFixture.events = [
+    teamHas([
       {
         ...sent(1, "Lower event id"),
         originHostId: "host-z",
         originSequence: 2,
         capturedAt: 5_000,
       },
-    ];
+    ]);
     pairReadFixture.pages = [
       pageAt(
         [
@@ -965,7 +965,7 @@ describe("agent conversation history states", () => {
   });
 
   it("keeps a reader's row in a team environment's messages when the cloud forbids the feed", async () => {
-    armFixture.events = MANY_ROWS;
+    teamHas(MANY_ROWS);
     pairReadFixture.pages = [onlyPage("Page row")];
     setup(true, true);
     await reads(1);
@@ -997,7 +997,7 @@ describe("agent conversation history states", () => {
   ])(
     "keeps the reader's row among messages from $from when a thread is found later, with one feed for each read",
     async ({ arm, page, last }) => {
-      armFixture.events = arm;
+      teamHas(arm);
       pairReadFixture.pages = [page(), page()];
       const { handle } = setup(true, true);
       await reads(1);
@@ -1085,7 +1085,7 @@ describe("agent conversation history states", () => {
   ])(
     "keeps the reader's row from before the first page, with $beside in the tab",
     async ({ arm }) => {
-      armFixture.events = arm;
+      teamHas(arm);
       await holdInSharedFeed(MANY_ROWS);
       useAuthStore.getState().setUnverifiedSession(PROFILE, AUTH_CONTEXT);
       const handle = openTask(true);
@@ -1106,7 +1106,7 @@ describe("agent conversation history states", () => {
   );
 
   it("stays loading over a team environment's message until the first page is in", async () => {
-    armFixture.events = [sent(10, "Environment row")];
+    teamHas([sent(10, "Environment row")]);
     pairReadFixture.pages = [deferred<PairReadPageFixture>().promise];
     setup(true, true);
     await reads(1);

@@ -176,6 +176,53 @@ describe("an edit made while the first Send is out", () => {
     });
   });
 
+  it("returns queued words and a later edit if readiness is lost before the first RPC", async () => {
+    const r = await rig();
+    const draft = await typed(r, THREAD_TARGET, "opening");
+    const box = await import("@/lib/bots-in-tasks/sent-draft-box");
+    box.takeSentText(draft, draft.content);
+    const pause = Promise.withResolvers<void>();
+    const claimed = Promise.withResolvers<void>();
+    const sending = r.send.sendChatDraft(draft, {
+      settings: null,
+      showsAnotherPick: false,
+      threadIsAway: false,
+      workspaceMode: null,
+      flushLocalDraft: null,
+      readPendingEdit: (latest, destination) =>
+        box.laterEdit(draft, latest, destination),
+      onFlushError: null,
+      dispatch: async () => {
+        claimed.resolve();
+        await pause.promise;
+        throw new r.send.FirstSendValidationError(
+          "Check the model before sending.",
+        );
+      },
+    });
+    await claimed.promise;
+    const { handoffs, scope } = await prepareSentDraftQueue(draft, "queued");
+    box.writeLaterText(draft.id, doc("editing"));
+    pause.resolve();
+    await sending;
+    const saved = await stored(r, draft);
+    expect(saved.submission).toBeNull();
+    expect(saved.issue).toBeNull();
+    expect(saved.content.content).toEqual([
+      ...(doc("opening").content ?? []),
+      ...(doc("queued").content ?? []),
+      ...(doc("editing").content ?? []),
+    ]);
+    expect(
+      handoffs.selectSentDraftQueue(
+        handoffs.useInitialChatHandoffStore.getState(),
+        scope,
+        draft.chatId,
+      ),
+    ).toBeNull();
+    box.forgetSentText(draft.id);
+  });
+
   it("keeps a real follow-up queue through refused creation, reload and Retry", async () => {
     const r = await rig();
     const draft = await typed(r, THREAD_TARGET, "thread words");

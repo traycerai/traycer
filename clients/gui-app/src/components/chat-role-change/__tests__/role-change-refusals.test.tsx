@@ -82,7 +82,15 @@ const previewRefusals: readonly PreviewRefusalCase[] = [
     reason: "changed-since-asked",
     connections: [],
     words: "Couldn't change: it was changed somewhere else",
-    tryAgain: true,
+    tryAgain: false,
+    wholeStop: false,
+  },
+  {
+    label: "thread stays in bot",
+    reason: "thread-stays-in-bot",
+    connections: [],
+    words: "Couldn't change",
+    tryAgain: false,
     wholeStop: false,
   },
   {
@@ -125,13 +133,12 @@ function refusedChange(
   };
 }
 
-/** Another place in the app can send it: the list has no threads. */
+/** The change is sent from somewhere else in the app. */
 async function pressThreadPlace(
   reason: string,
   wholeStop: boolean,
 ): Promise<RoleChangeRig> {
-  const target = roleChangeChat("target", { createdAt: 3, chatKind: "bot" });
-  const rig = await makeRoleChangeRig([parent, worker, target]);
+  const rig = await makeRoleChangeRig([parent, worker]);
   rig.host.setSupported(rig.epicId, {
     kind: "supported",
     changes: [
@@ -156,13 +163,13 @@ async function pressThreadPlace(
     epicId: rig.epicId,
     hostId: ROLE_CHANGE_HOST_ID,
     chats: [{ id: "worker", kind: "agent" }],
-    place: { kind: "thread", botChatId: "target", parentChatId: "target" },
+    place: { kind: "thread", botChatId: "parent", parentChatId: "parent" },
   });
   return rig;
 }
 
 describe("role change refusals", () => {
-  it("hides Change to when a computer supports only making a thread", async () => {
+  it("offers only Make thread when a computer names that change", async () => {
     const rig = await makeRoleChangeRig([parent, worker]);
     rig.host.setSupported(rig.epicId, {
       kind: "supported",
@@ -181,9 +188,12 @@ describe("role change refusals", () => {
         ),
       ).not.toBeNull(),
     );
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Change to… worker" }),
+    );
     expect(
-      screen.queryByRole("button", { name: "Change to… worker" }),
-    ).toBeNull();
+      screen.getAllByRole("option").map((option) => option.textContent),
+    ).toEqual(["Make thread…"]);
   });
 
   it.each(previewRefusals)(
@@ -203,10 +213,11 @@ describe("role change refusals", () => {
       await chooseFor("worker", "Make bot…");
       expect(await screen.findByText(words, { exact: true })).not.toBeNull();
       expect(
-        screen.getByRole("button", {
-          name: tryAgain ? "Try again: worker" : "Change to… worker",
-        }),
+        screen.getByRole("button", { name: "Change to… worker" }),
       ).not.toBeNull();
+      expect(
+        screen.queryAllByRole("button", { name: "Try again: worker" }),
+      ).toHaveLength(tryAgain ? 1 : 0);
       expect(rig.host.changeRequests).toHaveLength(0);
     },
   );
@@ -231,11 +242,28 @@ describe("role change refusals", () => {
     },
   );
 
-  it("offers the list and no Try again after a refused place the list does not have", async () => {
-    await pressThreadPlace("busy", false);
+  it("offers the list and no Try again after a refused place it does not offer", async () => {
+    const rig = await pressThreadPlace("busy", false);
     expect(
       await screen.findByText("Couldn't change: it is busy"),
     ).not.toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Try again: worker" }),
+    ).not.toBeNull();
+    const supported = rig.host.previewRequests.filter(
+      ({ kind }) => kind === "supported",
+    ).length;
+    rig.host.setSupported(rig.epicId, {
+      kind: "supported",
+      changes: [{ from: "agent", to: "bot" }],
+      undo: false,
+    });
+    rig.reconnect(ROLE_CHANGE_HOST_ID);
+    await waitFor(() =>
+      expect(
+        rig.host.previewRequests.filter(({ kind }) => kind === "supported"),
+      ).toHaveLength(supported + 1),
+    );
     expect(
       screen.getByRole("button", { name: "Change to… worker" }),
     ).not.toBeNull();
@@ -261,10 +289,11 @@ describe("role change refusals", () => {
       await chooseFor("worker", "Make bot…");
       expect(await screen.findByText(words, { exact: true })).not.toBeNull();
       expect(
-        screen.getByRole("button", {
-          name: tryAgain ? "Try again: worker" : "Change to… worker",
-        }),
+        screen.getByRole("button", { name: "Change to… worker" }),
       ).not.toBeNull();
+      expect(
+        screen.queryAllByRole("button", { name: "Try again: worker" }),
+      ).toHaveLength(tryAgain ? 1 : 0);
       expect(rig.host.changeRequests).toHaveLength(1);
     },
   );
@@ -418,8 +447,11 @@ describe("role change refusals", () => {
       await screen.findByText("Couldn't change: it was changed somewhere else"),
     ).not.toBeNull();
     expect(
-      screen.getByRole("button", { name: "Try again: worker" }),
+      screen.getByRole("button", { name: "Change to… worker" }),
     ).not.toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Try again: worker" }),
+    ).toBeNull();
 
     const movedElsewhere = asWorkerOf(worker, "other-bot");
     const readsBeforeCatchUp = rig.host.listRequests;
@@ -430,8 +462,11 @@ describe("role change refusals", () => {
     );
     await openWorkers(1);
     expect(
-      screen.getByRole("button", { name: "Try again: worker" }),
+      screen.getByText("Couldn't change: it was changed somewhere else"),
     ).not.toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Try again: worker" }),
+    ).toBeNull();
 
     const readsBeforeSecondChange = rig.host.listRequests;
     const movedBack = asWorkerOf(movedElsewhere, "parent");

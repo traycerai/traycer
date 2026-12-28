@@ -26,6 +26,8 @@ import {
   CHAT_SUBSCRIBE_OUTSIDE_ACTIVITY_MINOR,
   CHAT_SUBSCRIBE_OPENING_ELSEWHERE_MINOR,
   CHAT_SUBSCRIBE_WORKER_ANSWER_MINOR,
+  CHAT_SUBSCRIBE_HELD_TURN_MINOR,
+  CHAT_SUBSCRIBE_SEND_CHECK_MINOR,
 } from "./chat-subscribe-connector-minors";
 import { CHAT_SUBSCRIBE_HELD_RECORDS_MINOR } from "./chat-subscribe-held-records";
 import { CHAT_SUBSCRIBE_CODEX_GOAL_MINOR, codexGoalSchema } from "./codex-goal";
@@ -260,6 +262,7 @@ import {
   chatIndexChangeSchemaV172,
   chatIndexChangeSchemaV176,
   chatLoadRangeRequestSchema,
+  chatLoadRangeRequestSchemaV178,
   chatLoadRangeRequestSchemaPreHeldRecords,
   chatRangeResponseSchema,
   chatRangeResponseSchemaPreProviderSelection,
@@ -282,6 +285,7 @@ import {
   chatTranscriptWindowSchemaPreProviderSelection,
   chatTranscriptWindowSchemaPreMessageDelivery,
   openChatRangeResponseSchema,
+  openChatRangeResponseSchemaV178,
   openChatRangeResponseSchemaPreExternal,
   openChatRangeResponseSchemaPreConnectorProposal,
   openChatRangeResponseSchemaPreHeldRecords,
@@ -8194,7 +8198,7 @@ const loadRangeClientFrameSchemaPreHeldRecords = lazySchema(() =>
 /** The live `loadRange`: `chat.subscribe@1.60` adds the request's `held`. */
 const loadRangeClientFrameSchema = lazySchema(() =>
   loadRangeClientFrameSchemaPreHeldRecords.extend({
-    request: chatLoadRangeRequestSchema,
+    request: chatLoadRangeRequestSchemaV178,
   }),
 );
 
@@ -9806,6 +9810,65 @@ export const openChatSnapshotSchema = lazySchema(() =>
     ...environmentSecretsFieldsV170,
   }),
 );
+
+/** A top-level clientActionId would make the host record the check as a mutation. */
+export const chatSendTargetSchema = lazySchema(() =>
+  z.strictObject({
+    messageId: z.string().min(1),
+    clientActionId: z.string().min(1),
+  }),
+);
+export type ChatSendTarget = z.infer<typeof chatSendTargetSchema>;
+
+const sendCheckFields = {
+  ...textFrameFields,
+  epicId: lazySchema(() => z.string().min(1)),
+  chatId: lazySchema(() => z.string().min(1)),
+  requestId: lazySchema(() => z.string().min(1)),
+  target: chatSendTargetSchema,
+};
+
+/** Read a receipt without admitting a send or reserving the IDs. */
+export const chatCheckSendSchema = lazySchema(() =>
+  z.strictObject({
+    kind: z.literal("checkSend"),
+    ...sendCheckFields,
+  }),
+);
+export type ChatCheckSend = z.infer<typeof chatCheckSendSchema>;
+
+/**
+ * Reply only to the requesting subscriber while authorized. Accepted includes
+ * queued sends. Changed means accepted before an edit, cancellation or deletion.
+ * Absence and incomplete evidence both mean unknown.
+ */
+export const chatSendStatusSchema = lazySchema(() =>
+  z.strictObject({
+    kind: z.literal("sendStatus"),
+    ...sendCheckFields,
+    status: z.enum(["accepted", "changed", "unknown"]),
+  }),
+);
+export type ChatSendStatus = z.infer<typeof chatSendStatusSchema>;
+
+/**
+ * Issue a fresh requestId per check. Retire it on resubscription, authority
+ * or epoch change, editing or withdrawal before matching a parsed reply.
+ */
+export function matchesChatSendCheck(
+  pending: ChatCheckSend | null,
+  reply: ChatSendStatus,
+): boolean {
+  return (
+    pending !== null &&
+    pending.requestId === reply.requestId &&
+    pending.epicId === reply.epicId &&
+    pending.chatId === reply.chatId &&
+    pending.target.messageId === reply.target.messageId &&
+    pending.target.clientActionId === reply.target.clientActionId
+  );
+}
+
 export const chatWindowedSnapshotSchema = lazySchema(() =>
   chatWindowedSnapshotSchemaPreUltracode
     .extend({
@@ -11100,8 +11163,12 @@ const openChatSubscribeWindowedServerFrameSchemaV175 = lazySchema(() =>
   ]),
 );
 
-const openChatSubscribeWindowedServerFrameSchemaV176 = lazySchema(() =>
-  z.discriminatedUnion("kind", [
+function windowedServerFramesWithRange<
+  Range extends
+    | typeof openChatRangeResponseSchemaV178
+    | typeof openChatRangeResponseSchema,
+>(range: Range) {
+  return z.discriminatedUnion("kind", [
     ...composeOpenChatWindowedServerFrameSchema({
       snapshot: openChatWindowedSnapshotSchemaPreAccessPublication
         .extend({
@@ -11125,7 +11192,7 @@ const openChatSubscribeWindowedServerFrameSchemaV176 = lazySchema(() =>
         chatSubscribeTurnStateChangedServerFrameSchemaV155.extend(
           activeTurnFieldsV165,
         ),
-      range: openChatRangeResponseSchema,
+      range,
       runtimeEvent: openRuntimeEventSchema,
       managedCommandsChanged:
         chatSubscribeManagedCommandsChangedServerFrameSchemaV151,
@@ -11143,6 +11210,19 @@ const openChatSubscribeWindowedServerFrameSchemaV176 = lazySchema(() =>
     waitingTriggerStatusServerFrameSchema,
     openChatSubscribeOpeningTranscriptServerFrameSchema,
     chatSubscribeOpeningTranscriptStateServerFrameSchema,
+  ]);
+}
+const openChatSubscribeWindowedServerFrameSchemaV176 = lazySchema(() =>
+  windowedServerFramesWithRange(openChatRangeResponseSchemaV178),
+);
+const openChatSubscribeWindowedServerFrameSchemaV179 = lazySchema(() =>
+  windowedServerFramesWithRange(openChatRangeResponseSchema),
+);
+
+const openChatSubscribeWindowedServerFrameSchemaV180 = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...openChatSubscribeWindowedServerFrameSchemaV179.options,
+    chatSendStatusSchema,
   ]),
 );
 
@@ -11172,6 +11252,7 @@ export const openChatSubscribeWindowedServerFrameSchema = lazySchema(() =>
     waitingTriggerStatusServerFrameSchema,
     openChatSubscribeOpeningTranscriptServerFrameSchema,
     chatSubscribeOpeningTranscriptStateServerFrameSchema,
+    chatSendStatusSchema,
   ]),
 );
 export const chatSubscribeServerFrameSchema = lazySchema(() =>
@@ -11491,7 +11572,10 @@ const chatSubscribeClientFrameSchemaOptionsV171 = [
 ] as const;
 
 export const chatSubscribeClientFrameSchema = lazySchema(() =>
-  z.discriminatedUnion("kind", chatSubscribeClientFrameSchemaOptionsV171),
+  z.discriminatedUnion("kind", [
+    ...chatSubscribeClientFrameSchemaOptionsV171,
+    chatCheckSendSchema,
+  ]),
 );
 /** The windowed client union `chat.subscribe@1.54` through `@1.59` ship. */
 export const chatSubscribeWindowedClientFrameSchemaPreHeldRecords = lazySchema(
@@ -11532,11 +11616,24 @@ const chatSubscribeWindowedClientFrameSchemaV170 = lazySchema(() =>
     resnapshotClientFrameSchema,
   ]),
 );
-export const chatSubscribeWindowedClientFrameSchema = lazySchema(() =>
+const chatSubscribeWindowedClientFrameSchemaV178 = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...chatSubscribeClientFrameSchemaOptionsV171,
     loadRangeClientFrameSchema,
     resnapshotClientFrameSchema,
+  ]),
+);
+const chatSubscribeWindowedClientFrameSchemaV179 = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...chatSubscribeClientFrameSchemaOptionsV171,
+    loadRangeClientFrameSchema.extend({ request: chatLoadRangeRequestSchema }),
+    resnapshotClientFrameSchema,
+  ]),
+);
+export const chatSubscribeWindowedClientFrameSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...chatSubscribeWindowedClientFrameSchemaV179.options,
+    chatCheckSendSchema,
   ]),
 );
 export const chatSubscribeV141 = defineStreamRpcContract({
@@ -12061,7 +12158,7 @@ export const chatSubscribeV171 = defineStreamRpcContract({
   } as const,
   openRequestSchema: chatSubscribeV170.openRequestSchema,
   serverFrameSchema: openChatSubscribeWindowedServerFrameSchemaV171,
-  clientFrameSchema: chatSubscribeWindowedClientFrameSchema,
+  clientFrameSchema: chatSubscribeWindowedClientFrameSchemaV178,
 });
 
 /**
@@ -12175,6 +12272,23 @@ export const chatSubscribeV178 = defineStreamRpcContract({
   clientFrameSchema: chatSubscribeV177.clientFrameSchema,
 });
 
+export const chatSubscribeV179 = defineStreamRpcContract({
+  method: "chat.subscribe",
+  schemaVersion: { major: 1, minor: CHAT_SUBSCRIBE_HELD_TURN_MINOR },
+  openRequestSchema: chatSubscribeV178.openRequestSchema,
+  serverFrameSchema: openChatSubscribeWindowedServerFrameSchemaV179,
+  clientFrameSchema: chatSubscribeWindowedClientFrameSchemaV179,
+});
+
+/** Read the outcome of a send on the resubscribed chat. */
+export const chatSubscribeV180 = defineStreamRpcContract({
+  method: "chat.subscribe",
+  schemaVersion: { major: 1, minor: CHAT_SUBSCRIBE_SEND_CHECK_MINOR },
+  openRequestSchema: chatSubscribeV179.openRequestSchema,
+  serverFrameSchema: openChatSubscribeWindowedServerFrameSchemaV180,
+  clientFrameSchema: chatSubscribeWindowedClientFrameSchema,
+});
+
 const chatSubscribeCommonServerFrameSchemasLive = [
   ...buildChatSubscribeCommonServerFrameSchemas({
     message: userMessageSchema,
@@ -12220,6 +12334,7 @@ export const chatSubscribeWindowedServerFrameSchema = lazySchema(() =>
     waitingTriggerStatusServerFrameSchema,
     chatSubscribeOpeningTranscriptServerFrameSchema,
     chatSubscribeOpeningTranscriptStateServerFrameSchema,
+    chatSendStatusSchema,
     ...chatSubscribeCommonServerFrameSchemasLive,
     blockDeltaServerFrameSchema(runtimeEventSchema),
   ]),

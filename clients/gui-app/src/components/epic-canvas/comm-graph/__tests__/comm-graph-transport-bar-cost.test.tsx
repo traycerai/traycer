@@ -170,6 +170,7 @@ describe("what a playback step costs the transport bar", () => {
         ...row,
         eventId: String(row.id),
         ingestVersion: row.id,
+        environmentId: null,
         peerEnd: null,
       })),
       {

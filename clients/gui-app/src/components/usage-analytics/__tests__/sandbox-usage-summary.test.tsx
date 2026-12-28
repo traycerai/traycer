@@ -1,6 +1,6 @@
 import { cleanup, render, screen, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HostSandboxUsageSummaryResponse } from "@traycer/protocol/host/usage-analytics/schemas";
 import { sandboxUsageAnswer } from "@/components/usage-analytics/__tests__/sandbox-usage-answers";
@@ -53,18 +53,29 @@ function firstPage(
  * The account report as the panel draws it. With no client its resources
  * reads never start; the panel suite drives those.
  */
-function account(report: HostSandboxUsageSummaryResponse | null): ReactNode {
+function AccountReport(props: {
+  readonly report: HostSandboxUsageSummaryResponse | null;
+}): ReactNode {
+  const [selectedSandboxId, setSelectedSandboxId] = useState<string | null>(
+    null,
+  );
   return (
     <SandboxUsageSummary
       scope="account"
-      summary={report}
+      summary={props.report}
       paging={ONE_PAGE}
       client={null}
       owner={{ kind: "mine" }}
       windowDays={30}
       timezone="UTC"
+      selectedSandboxId={selectedSandboxId}
+      onSelectSandboxId={setSelectedSandboxId}
     />
   );
+}
+
+function account(report: HostSandboxUsageSummaryResponse | null): ReactNode {
+  return <AccountReport report={report} />;
 }
 
 function renderAccount(report: HostSandboxUsageSummaryResponse | null) {

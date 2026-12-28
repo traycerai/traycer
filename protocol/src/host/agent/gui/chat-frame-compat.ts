@@ -1,4 +1,5 @@
 import {
+  CHAT_SUBSCRIBE_HELD_TURN_MINOR,
   CHAT_SUBSCRIBE_EXTERNAL_MESSAGE_MINOR,
   CHAT_SUBSCRIBE_CONNECTOR_PROPOSAL_MINOR,
   CHAT_SUBSCRIBE_REPLY_NEXT_STEPS_MINOR,
@@ -15,6 +16,7 @@ import {
   CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR,
   CHAT_SUBSCRIBE_WORKER_ANSWER_MINOR,
   CHAT_SUBSCRIBE_OUTSIDE_ACTIVITY_MINOR,
+  CHAT_SUBSCRIBE_SEND_CHECK_MINOR,
 } from "./chat-subscribe-connector-minors";
 export {
   CHAT_SUBSCRIBE_EXTERNAL_MESSAGE_MINOR,
@@ -32,6 +34,7 @@ export {
   CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR,
   CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR,
   CHAT_SUBSCRIBE_OUTSIDE_ACTIVITY_MINOR,
+  CHAT_SUBSCRIBE_SEND_CHECK_MINOR,
 } from "./chat-subscribe-connector-minors";
 import { chatSubscribeSupportsHeldRecords } from "./chat-subscribe-held-records";
 import {
@@ -2268,10 +2271,27 @@ function omitChatClientFrameSettingsField(
   }
 }
 
+export function chatSubscribeSupportsSendCheck(
+  negotiated: SchemaVersion | null,
+): boolean {
+  return (
+    negotiated?.major === 1 &&
+    negotiated.minor >= CHAT_SUBSCRIBE_SEND_CHECK_MINOR
+  );
+}
+
 export function projectChatClientFrameForVersion(
   frame: ChatSubscribeClientFrame,
   negotiated: SchemaVersion | null,
 ): ProjectedChatSubscribeClientFrame {
+  if (
+    frame.kind === "checkSend" &&
+    !chatSubscribeSupportsSendCheck(negotiated)
+  ) {
+    throw new Error(
+      `checkSend requires chat.subscribe@1.${CHAT_SUBSCRIBE_SEND_CHECK_MINOR} or newer`,
+    );
+  }
   if (
     frame.kind === "resolveWaitingTriggers" ||
     frame.kind === "dismissWaitingTrigger"
@@ -2565,6 +2585,17 @@ function projectHeldRecordsFrame(
   frame: ProjectedChatSubscribeServerFrame,
   negotiated: SchemaVersion | null,
 ): ProjectedChatSubscribeServerFrame {
+  if (
+    frame.kind === "range" &&
+    isRecord(frame.range) &&
+    "heldTurn" in frame.range &&
+    (negotiated?.major !== 1 ||
+      negotiated.minor < CHAT_SUBSCRIBE_HELD_TURN_MINOR)
+  ) {
+    // The producer must select a complete native answer before projecting to an older line.
+    const { heldTurn: _heldTurn, ...range } = frame.range;
+    frame = { ...frame, range };
+  }
   if (
     chatSubscribeSupportsHeldRecords(negotiated) ||
     frame.kind !== "range" ||
@@ -2864,6 +2895,14 @@ export function projectChatServerFrameForVersion(
   frame: ProjectedChatSubscribeServerFrame,
   negotiated: SchemaVersion | null,
 ): ProjectedChatSubscribeServerFrame {
+  if (
+    frame.kind === "sendStatus" &&
+    !chatSubscribeSupportsSendCheck(negotiated)
+  ) {
+    throw new Error(
+      `sendStatus requires chat.subscribe@1.${CHAT_SUBSCRIBE_SEND_CHECK_MINOR} or newer`,
+    );
+  }
   const projected = projectChatServerFrameBeforeUltracode(
     projectMessageDeliveryFrame(
       projectFeedbackDraftFrame(

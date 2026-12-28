@@ -445,12 +445,14 @@ function withFoldedEdit(
 
 async function dispatchDraft(
   pending: ChatDraft,
+  firstAttempt: boolean,
   input: FirstSend,
   signedIn: () => boolean,
 ) {
   if (!pending.submission) return null;
   const imageGeneration = imageBlobCache.generation;
   keepStartMessage(pending, pending.chatId);
+  let releaseClaim = false;
   let outcome: Outcome;
   let mismatch: ChatDraftAddress | null = null;
   try {
@@ -478,13 +480,16 @@ async function dispatchDraft(
     if (result.refusal?.kind === "mismatch")
       mismatch = result.refusal.destination;
   } catch (error) {
+    // Only a local validation refusal before the first RPC proves that no
+    // message was issued. A retry must keep its frozen request and IDs.
+    releaseClaim = firstAttempt && error instanceof FirstSendValidationError;
     outcome = failure(error);
   }
   const returned =
-    outcome.issue?.retryable === false && signedIn()
+    (releaseClaim || outcome.issue?.retryable === false) && signedIn()
       ? await returnDraftFollowUps(pending)
       : null;
-  return { outcome, mismatch, returned };
+  return { outcome, mismatch, returned, releaseClaim };
 }
 
 /** The proposal remains the retry address, even after a claim redirects it. */
@@ -497,7 +502,12 @@ export async function sendChatDraft(
   if (!signedIn()) return;
   const pending = await claim(draft, input);
   if (!pending?.submission || !signedIn()) return;
-  const result = await dispatchDraft(pending, input, signedIn);
+  const result = await dispatchDraft(
+    pending,
+    draft.submission === null,
+    input,
+    signedIn,
+  );
   if (!result) return;
   const { outcome, mismatch, returned } = result;
   const flushFailed = await tryFlushLocalDraft(input.flushLocalDraft);
@@ -518,6 +528,11 @@ export async function sendChatDraft(
       handsOver || input.readPendingEdit === null
         ? null
         : input.readPendingEdit(current, outcome.destination);
+    if (result.releaseClaim)
+      return withFoldedEdit(
+        { ...current, later: null, issue: null, submission: null },
+        folded.edit,
+      );
     return handsOver
       ? { ...current, ...outcome, later: readLaterText() }
       : recordOutcome(

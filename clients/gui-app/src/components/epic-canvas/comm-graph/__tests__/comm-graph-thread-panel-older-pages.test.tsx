@@ -10,7 +10,11 @@ import {
 import type { CommGraphForeignEndOf } from "@/lib/comm-graph/comm-graph-model";
 import { CommGraphThreadPanel } from "@/components/epic-canvas/comm-graph/comm-graph-thread-panel";
 import type { CommGraphRowWatcher } from "@/lib/comm-graph/comm-graph-cloud-subscription";
-import type { CommGraphPairReader } from "@/lib/comm-graph/comm-graph-pair-reader";
+import { compareCommGraphEvents } from "@/lib/comm-graph/comm-graph-events";
+import type {
+  CommGraphPairPage,
+  CommGraphPairReader,
+} from "@/lib/comm-graph/comm-graph-pair-reader";
 import {
   commGraphEventsAsOfCursor,
   type CommGraphTimeCursor,
@@ -54,13 +58,14 @@ function rowsAt(from: number, to: number): StretchRow[] {
     ...row,
     eventId: cloudId(row.id),
     ingestVersion: row.id,
+    environmentId: null,
     peerEnd: null,
   }));
 }
 
 /** Pages of `size` over messages numbered from 1. */
 function pagesOf(size: number): CommGraphPairReader {
-  return (_pair, before) => {
+  return (_pair, { before }) => {
     const from = Math.max(1, before.capturedAt - size);
     return Promise.resolve({
       rows: rowsAt(from, before.capturedAt - 1),
@@ -69,6 +74,17 @@ function pagesOf(size: number): CommGraphPairReader {
   };
 }
 const pageBefore = pagesOf(150);
+
+const PERSON: ReadonlyArray<null> = [null];
+const TEAM = "environment-1";
+const PERSON_AND_TEAM = [null, TEAM];
+const teamId = (id: number): string => cloudId(100_000 + id);
+/** A message of the team's, sent with the person's that has the number `id`. */
+const teamRow = (id: number): StretchRow => ({
+  ...rowsAt(id, id)[0],
+  eventId: teamId(id),
+  environmentId: TEAM,
+});
 
 const nothingDeleted = (): boolean => false;
 const watchNothing: CommGraphPairSource["watch"] = () => () => undefined;
@@ -100,7 +116,7 @@ function graphOf(
   read: CommGraphPairReader | null,
 ): CommGraphPairSource {
   return {
-    feeds: "person",
+    feeds: PERSON,
     read,
     watch: watchNothing,
     isDeleted: nothingDeleted,
@@ -335,9 +351,112 @@ describe("CommGraphThreadPanel older pages", () => {
     scrollList(0);
     await waitFor(() => expectDrawn(130, 280));
 
-    rerender(panel({ ...own, feeds: "person and team" }));
+    rerender(panel({ ...own, feeds: PERSON_AND_TEAM }));
 
     expectDrawn(181, 280);
+  });
+
+  it("puts a team's messages among the person's, and lets them go at once when the team is withdrawn, with the page on its way", async () => {
+    const onItsWay = Promise.withResolvers<CommGraphPairPage>();
+    const read = vi.fn<CommGraphPairReader>((pair, start, signal) => {
+      if (start.feed === null) return pageBefore(pair, start, signal);
+      return start.before.capturedAt > 200
+        ? Promise.resolve({ rows: [teamRow(150)], next: placeOfRow(140) })
+        : onItsWay.promise;
+    });
+    const own = { ...graphOf(181, 280, read), feeds: PERSON_AND_TEAM };
+    const { rerender } = render(panel(own));
+    scrollList(0);
+    await waitFor(() => expect(messageRows()).toHaveLength(142));
+    expect(
+      messageRows()
+        .slice(0, 12)
+        .map((row) => row.dataset.testid),
+    ).toEqual([
+      ...rowsAt(140, 150).map(
+        ({ eventId }) => `comm-graph-detail-row-${eventId}`,
+      ),
+      `comm-graph-detail-row-${teamId(150)}`,
+    ]);
+    scrollList(0);
+    expect(read.mock.calls.at(-1)?.[1]).toEqual({
+      feed: TEAM,
+      before: placeOfRow(140),
+    });
+
+    rerender(panel({ ...own, feeds: PERSON }));
+    expectDrawn(181, 280);
+    expect(read.mock.calls.at(-1)?.[2].aborted).toBe(true);
+    await act(async () => {
+      onItsWay.resolve({ rows: [teamRow(100)], next: null });
+      await onItsWay.promise;
+    });
+
+    expectDrawn(181, 280);
+  });
+
+  it("shows no message twice and none missing while the graph's older edge moves over a team's", async () => {
+    const team = [150, 200, 255, 262, 300].map(teamRow);
+    const read: CommGraphPairReader = (pair, start, signal) =>
+      start.feed === null
+        ? pageBefore(pair, start, signal)
+        : Promise.resolve({
+            rows: team.filter(
+              ({ timestamp }) => timestamp < start.before.capturedAt,
+            ),
+            next: null,
+          });
+    const inOrder = (rows: ReadonlyArray<StretchRow>): StretchRow[] =>
+      [...rows].sort(compareCommGraphEvents);
+    const graphAt = (from: number, to: number): CommGraphPairSource => {
+      const graph = graphOf(from, to, read);
+      const held = team.filter(
+        ({ timestamp }) => timestamp >= from && timestamp <= to,
+      );
+      return {
+        ...graph,
+        feeds: PERSON_AND_TEAM,
+        own: { ...graph.own, rows: inOrder([...graph.own.rows, ...held]) },
+      };
+    };
+    const { rerender } = render(panel(graphAt(221, 300)));
+    scrollList(0);
+    await waitFor(() => expect(messageRows().length).toBeGreaterThan(83));
+    const first = Number(messageRows()[0].dataset.testid?.slice(-6));
+
+    for (const from of [230, 256, 263]) {
+      rerender(panel(graphAt(from, from + 79)));
+      scrollList(bottomScrollTop() - 10);
+      expect(messageRows().map((row) => row.dataset.testid)).toEqual(
+        inOrder([...rowsAt(first, from + 79), ...team])
+          .filter(({ timestamp }) => timestamp >= first)
+          .map(({ eventId }) => `comm-graph-detail-row-${eventId}`),
+      );
+    }
+  });
+
+  it("reads only the team's page again after that one failed", async () => {
+    let isAway = true;
+    const read = vi.fn<CommGraphPairReader>((pair, start, signal) => {
+      if (start.feed === null) return pageBefore(pair, start, signal);
+      return isAway
+        ? Promise.reject(new Error("away"))
+        : Promise.resolve({ rows: [teamRow(60)], next: null });
+    });
+    render(panel({ ...graphOf(81, 180, read), feeds: PERSON_AND_TEAM }));
+    scrollList(0);
+    const again = await tryAgain();
+    expectDrawn(81, 180);
+
+    isAway = false;
+    read.mockClear();
+    fireEvent.click(again);
+
+    await waitFor(() => expect(messageRows()).toHaveLength(152));
+    expect(read.mock.calls.map(([, { feed }]) => feed)).toEqual([TEAM]);
+    expect(
+      rowNumbered(60).nextElementSibling?.getAttribute("data-testid"),
+    ).toBe(`comm-graph-detail-row-${teamId(60)}`);
   });
 
   it("keeps the reader's rows while the graph lets them go, until the reader is back at the newest", async () => {
@@ -370,10 +489,10 @@ describe("CommGraphThreadPanel older pages", () => {
     await waitFor(() => expectDrawn(150, 300));
     readAt(210);
     read.mockImplementation(
-      (pair, before, signal) =>
+      (pair, start, signal) =>
         new Promise((resolve) => {
           answers.push(() => {
-            void pageBefore(pair, before, signal).then(resolve);
+            void pageBefore(pair, start, signal).then(resolve);
           });
         }),
     );
@@ -458,11 +577,11 @@ describe("CommGraphThreadPanel older pages", () => {
 
     // Nothing of the pair's among the feed's messages 301 to 5000.
     read.mockClear();
-    read.mockImplementation((pair, before, signal) => {
+    read.mockImplementation((pair, { feed, before }, signal) => {
       const from = before.capturedAt - 500;
       return from > 300
         ? Promise.resolve({ rows: [], next: placeOfRow(from) })
-        : pageBefore(pair, placeOfRow(301), signal);
+        : pageBefore(pair, { feed, before: placeOfRow(301) }, signal);
     });
     rerender(panel(graphOf(5_001, 5_100, read)));
 
@@ -483,7 +602,7 @@ describe("CommGraphThreadPanel older pages", () => {
   });
 
   it("stops after a while with nothing found, and goes on from there when told to", async () => {
-    const read = vi.fn<CommGraphPairReader>((_pair, before) =>
+    const read = vi.fn<CommGraphPairReader>((_pair, { before }) =>
       Promise.resolve({
         rows: [],
         next: placeOfRow(before.capturedAt - 500),
@@ -506,7 +625,7 @@ describe("CommGraphThreadPanel older pages", () => {
     await waitFor(() =>
       expect(list.textContent).toContain("No messages on this pair yet."),
     );
-    expect(read.mock.calls[4][1]).toEqual(placeOfRow(5_100 - 4 * 500));
+    expect(read.mock.calls[4][1].before).toEqual(placeOfRow(5_100 - 4 * 500));
   });
 
   it("names the far end of an older message by the pair", async () => {

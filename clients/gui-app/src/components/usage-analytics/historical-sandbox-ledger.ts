@@ -7,6 +7,7 @@ import { sandboxDetailsEntry } from "@/lib/sandboxes/sandbox-details-provider";
 import { formatSandboxDate } from "@/lib/sandboxes/sandbox-row-lines";
 import { formatSandboxCost } from "@/lib/sandboxes/sandbox-strings";
 import { formatSandboxMillicredits as amount } from "@/lib/usage-analytics/format-sandbox-millicredits";
+import { getViewerTimeZone } from "@/lib/usage-analytics/viewer-timezone";
 
 export interface Ledger {
   readonly created: string;
@@ -84,7 +85,7 @@ export async function readLedger(props: ReadProps, current: () => boolean) {
     row.environmentId !== environmentId
   )
     return null;
-  const answer = await auth.getSandboxCost(sandboxId);
+  const answer = await auth.getSandboxCost(sandboxId, getViewerTimeZone());
   if (!current() || answer.kind !== "ok") return null;
   const cost = answer.cost;
   if (

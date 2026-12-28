@@ -1401,9 +1401,10 @@ describe("ChatDraftTile New bot draft", () => {
 
     claudePack = { status: "downloading", percent: 40 };
     await act(() => queryClient.invalidateQueries());
+    // A frozen request has no launch hint. Wait for the picker itself to
+    // see the download before pressing Retry.
     await untilClockless(
-      () =>
-        composerBody().workspaceDisabledHint?.startsWith("Preparing") ?? false,
+      () => composerBody().toolbarStore.getState().pickDownloading,
     );
     expect(retry()?.disabled).toBe(false);
 
