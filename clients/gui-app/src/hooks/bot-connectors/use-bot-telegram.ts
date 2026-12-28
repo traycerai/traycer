@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   queryOptions,
+  useMutation,
   useQuery,
   useQueryClient,
   type QueryClient,
@@ -39,6 +40,7 @@ import {
   type BotConnectorSignIn,
 } from "@/hooks/bot-connectors/bot-connector-settings-client";
 import { useReadOnReturn } from "@/hooks/bot-connectors/use-read-on-return";
+import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import { useWriteSlot } from "@/hooks/use-write-slot";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
@@ -241,6 +243,24 @@ function useTelegramClaimMutation(
     mutationKey: botConnectorMutationKeys.claimTelegram(viewer, bot),
     mutationFn: sendTelegramClaim,
   });
+}
+
+/**
+ * A cancelled link still ends its setup, which one started meanwhile could
+ * join, so every view of the bot knows of it until that is over.
+ */
+function useEndingTelegramLink(bot: ConnectorBotKey): {
+  readonly ending: boolean;
+  readonly end: (link: Promise<string>) => void;
+} {
+  const viewer = useBotConnectorViewer();
+  const mutationKey = botConnectorMutationKeys.endTelegramLink(viewer, bot);
+  const { mutate } = useMutation({
+    mutationKey,
+    mutationFn: (link: Promise<string>) => link.catch(() => null),
+    networkMode: "always",
+  });
+  return { ending: useIsMutatingOf({ mutationKey }) > 0, end: mutate };
 }
 
 type TelegramWrite = Extract<
@@ -479,10 +499,10 @@ function removalRead(
 /** A claim still out, with nothing on screen for it, keeps the presses off. */
 function isTelegramBusy(
   holder: string | null,
-  claimsOut: number,
+  claimOut: boolean,
   idle: boolean,
 ): boolean {
-  return holder !== null || (claimsOut > 0 && idle);
+  return holder !== null || (claimOut && idle);
 }
 
 /** The unanswered read when it failed, and its Retry, which keeps its place. */
@@ -620,6 +640,7 @@ export function useBotTelegram(args: {
     read,
   });
   const claims = useTelegramClaimMutation(bot);
+  const { ending, end } = useEndingTelegramLink(bot);
   const writes = useTelegramWriteMutation(bot);
   const [held, setHeld] = useState<{
     readonly stamp: string;
@@ -723,7 +744,6 @@ export function useBotTelegram(args: {
       throw new TelegramLinkCancelledError();
     } finally {
       if (copying.current === press) copying.current = null;
-      if (press.cancelled) setClaimsOut((count) => count - 1);
     }
   };
 
@@ -886,7 +906,7 @@ export function useBotTelegram(args: {
     unreadSinceMount,
     code,
     claiming: waitsFor?.kind === "claiming",
-    busy: isTelegramBusy(slot.holder, claimsOut, step === null),
+    busy: isTelegramBusy(slot.holder, claimsOut > 0 || ending, step === null),
     finishing: slot.holder === "finish",
     removing: removingQueued === stamp,
     openCode: () =>
@@ -911,8 +931,7 @@ export function useBotTelegram(args: {
       const copy = copying.current;
       if (copy?.stamp === stamp && !copy.cancelled) {
         copy.cancelled = true;
-        // It still ends its setup, which one started meanwhile could join.
-        setClaimsOut((count) => count + 1);
+        end(copy.link);
       }
       const state = answer?.state;
       const setupId =

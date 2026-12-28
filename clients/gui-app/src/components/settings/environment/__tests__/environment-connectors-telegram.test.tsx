@@ -607,7 +607,8 @@ describe("Telegram in the list of connectors", () => {
     await pressCancel();
     await waitFor(() => expect(server.sent("telegram.cancel")).toHaveLength(1));
     await waitFor(() => {
-      expect(page.harness.queryClient.isMutating()).toBe(1);
+      // The link, and the wait for it to end.
+      expect(page.harness.queryClient.isMutating()).toBe(2);
       expect(page.harness.queryClient.isFetching()).toBe(0);
     });
     expect(isTile(connectorNamed("Telegram"))).toBe(false);
