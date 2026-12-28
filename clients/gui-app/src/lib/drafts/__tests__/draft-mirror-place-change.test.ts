@@ -1369,11 +1369,64 @@ describe("an open composer while its draft is being listed", () => {
     },
   );
 
-  it.each(["lost", "offline", "upgrade", "competing", "unproven", "equal"])(
+  function expectRestartDrafts(id: string, scenario: string) {
+    const offline = ["offline", "lost"].includes(scenario);
+    const unchanged = ["upgrade", "equal"].includes(scenario);
+    const competing = ["competing", "lost-competing"].includes(scenario);
+    if (offline || unchanged) {
+      expect(computer.rows).toMatchObject([
+        {
+          draftId: id,
+          revision: offline ? 3 : 2,
+          portable: {
+            content: typed(offline ? "typed offline" : "saved"),
+          },
+        },
+      ]);
+      expect(
+        useLandingDraftStore.getState().drafts.map((draft) => draft.id),
+      ).toEqual([id]);
+      if (offline)
+        expect(computer.upsertRequests.at(-1)).toMatchObject({
+          expectedRevision: 2,
+          storeId: computer.storeId,
+        });
+    } else {
+      expect(computer.rows).toMatchObject([
+        {
+          draftId: id,
+          portable: {
+            content: typed(competing ? "theirs" : "saved"),
+          },
+        },
+        { supersedes: null, portable: { content: typed("typed offline") } },
+      ]);
+      if (competing) {
+        // No manual refresh. Both versions must be visible under their
+        // own stable IDs, including after a lost reply and restart.
+        expect(row(id)?.content).toEqual(typed("theirs"));
+        expect(row(computer.rows[1].draftId)?.content).toEqual(
+          typed("typed offline"),
+        );
+        expect(useLandingDraftStore.getState().drafts).toHaveLength(2);
+      }
+    }
+  }
+
+  const landingDraftRestartScenarios = [
+    "lost",
+    "offline",
+    "upgrade",
+    "competing",
+    "lost-competing",
+    "unproven",
+    "equal",
+  ];
+  it.each(landingDraftRestartScenarios)(
     "restores a landing draft on restart (%s)",
     async (scenario) => {
       negotiateComputerDraftMethods(1);
-      const offline = ["offline", "lost"].includes(scenario);
+      const competing = ["competing", "lost-competing"].includes(scenario);
       const unchanged = ["upgrade", "equal"].includes(scenario);
       const id = "restart";
       const base = startDraft(id, 1, "initial", 1);
@@ -1381,7 +1434,8 @@ describe("an open composer while its draft is being listed", () => {
       const session = await openOnComputer();
       const edit = (text: string) =>
         useLandingDraftStore.getState().setDraftContent(id, typed(text), null);
-      computer.loseNextUpsertReply = scenario === "lost";
+      computer.loseNextUpsertReply =
+        scenario === "lost" || scenario === "lost-competing";
       edit("saved");
       await session.flush([id]);
       releaseDraftMirrorSession(COMPUTER);
@@ -1397,8 +1451,7 @@ describe("an open composer while its draft is being listed", () => {
       if (!saved) throw new Error("desktop dropped a saved draft");
       forgetLandingSave(id, COMPUTER);
       useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
-      if (scenario === "competing")
-        computer.rows = [startDraft(id, 3, "theirs", 3)];
+      if (competing) computer.rows = [startDraft(id, 3, "theirs", 3)];
       setLandingDraftDesktopProjectionBridge({
         update: () => Promise.resolve(),
         flush: () => Promise.resolve(),
@@ -1428,35 +1481,7 @@ describe("an open composer while its draft is being listed", () => {
         const reopened = await openOnComputer();
         await reopened.flush([id]);
         await vi.advanceTimersByTimeAsync(1000);
-        if (offline || unchanged) {
-          expect(computer.rows).toMatchObject([
-            {
-              draftId: id,
-              revision: offline ? 3 : 2,
-              portable: {
-                content: typed(offline ? "typed offline" : "saved"),
-              },
-            },
-          ]);
-          expect(
-            useLandingDraftStore.getState().drafts.map((draft) => draft.id),
-          ).toEqual([id]);
-          if (offline)
-            expect(computer.upsertRequests.at(-1)).toMatchObject({
-              expectedRevision: 2,
-              storeId: computer.storeId,
-            });
-        } else {
-          expect(computer.rows).toMatchObject([
-            {
-              draftId: id,
-              portable: {
-                content: typed(scenario === "competing" ? "theirs" : "saved"),
-              },
-            },
-            { supersedes: null, portable: { content: typed("typed offline") } },
-          ]);
-        }
+        expectRestartDrafts(id, scenario);
       } finally {
         setLandingDraftDesktopProjectionBridge(null);
       }
