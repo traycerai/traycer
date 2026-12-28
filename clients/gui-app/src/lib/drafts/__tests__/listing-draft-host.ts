@@ -231,6 +231,7 @@ export function mirrorComputer(
   return {
     session,
     listed: listed.promise,
+    calls: messenger.calls,
     release,
     emitFrame: stream.emitFrame,
   };

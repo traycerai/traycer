@@ -9,6 +9,8 @@ import { landingAuthoredDigest } from "../landing-authored-digest";
 import { CLOUD_DRAFT_STORE_ID } from "../draft-numbering";
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
 import { parseLandingDraft } from "../../../../../desktop/src/ipc-contracts/window-state-parsers";
+import { FakeStreamClient } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
+import { cloudDraftChanges } from "@/lib/drafts/cloud-draft-changes";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { createElement } from "react";
@@ -26,6 +28,7 @@ import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
 import { installDraftStorageLock } from "@/lib/persist/test-support/draft-storage-lock";
 import {
   acquireDraftMirrorSession,
+  type AcquireDraftMirrorArgs,
   bindLandingAdoptionHost,
   deleteDeliveredLandingDraft,
   subscribeDraftMirrorSessions,
@@ -258,13 +261,17 @@ async function settle(): Promise<void> {
   await vi.advanceTimersByTimeAsync(0);
 }
 
+const immediateWrites = { debounceMs: 0, maxWaitMs: 0 };
+
 /** The computer is the person's own, and its session has listed it. */
 async function openOnComputer() {
-  return (await openOnStreamingComputer()).session;
+  return (await openOnStreamingComputer(immediateWrites)).session;
 }
 
 /** {@link openOnComputer}, with the stream in the test's hands. */
-async function openOnStreamingComputer() {
+async function openOnStreamingComputer(
+  timing: AcquireDraftMirrorArgs["timing"],
+) {
   registerPersonalDraftComputers("user-1", [COMPUTER]);
   // The stream opens once the listing is applied.
   const subscribed = vi.fn();
@@ -273,7 +280,7 @@ async function openOnStreamingComputer() {
     hostId: COMPUTER,
     client: computer.client as never,
     streamClient: stream.client,
-    timing: { debounceMs: 0, maxWaitMs: 0 },
+    timing,
   });
   await vi.waitFor(() => expect(subscribed).toHaveBeenCalled(), {
     interval: 5,
@@ -962,6 +969,18 @@ describe.each(["cloud", "computer"])(
   "a delayed %s landing listing",
   (place) => {
     const id = "queued-start";
+    const scopeId = "scp_testdraftsscopeid000001";
+    let stream: FakeStreamClient;
+    function changed(seq: number) {
+      stream.sessions
+        .at(-1)
+        ?.emit(
+          { kind: "changed", hasBinaryPayload: false, scopeId, seq },
+          null,
+        );
+      expect(cloudDraftChanges.hasSignal()).toBe(true);
+    }
+    afterEach(() => cloudDraftChanges.setStreamClient(null, null));
     const put = (doc: DraftDocument) => {
       if (place === "cloud") cloud.put(doc);
       else computer.rows = [doc];
@@ -976,20 +995,24 @@ describe.each(["cloud", "computer"])(
       negotiateComputerDraftMethods(1);
       bindLandingAdoptionHost(COMPUTER);
       put(startDraft(id, 4, "original", 1));
-      if (place === "cloud")
-        registerDraftComputers(
-          new Map([[COMPUTER, { kind: "team", id: "team-1", name: "Team" }]]),
-        );
-      else registerPersonalDraftComputers("user-1", [COMPUTER]);
+      if (place === "computer")
+        return (await openOnStreamingComputer(undefined)).session;
+      stream = new FakeStreamClient(true);
+      cloudDraftChanges.setStreamClient(stream, "user-1");
+      registerDraftComputers(
+        new Map([[COMPUTER, { kind: "team", id: "team-1", name: "Team" }]]),
+      );
       const session = acquireDraftMirrorSession({
         hostId: COMPUTER,
-        client: place === "cloud" ? cloud.client : (computer.client as never),
+        client: cloud.client,
         streamClient: null,
         timing: undefined,
       });
       const ready = session.refresh();
       await vi.advanceTimersByTimeAsync(100);
       await ready;
+      changed(0);
+      await vi.advanceTimersByTimeAsync(100);
       expect(row(id)?.hostRevision).toBe(4);
       return session;
     }
@@ -1024,9 +1047,19 @@ describe.each(["cloud", "computer"])(
         });
         try {
           runtime?.setSnapshot(typed("laptop"), null);
-          const listing = session.refresh();
+          if (place === "cloud") {
+            cloud.handlers.save = (request) => {
+              const answer = cloud.serve.save(request);
+              return answer.outcome === "saved"
+                ? { ...answer, change: { scopeId, seq: 2 } }
+                : answer;
+            };
+            changed(1);
+          }
+          const listing = place === "cloud" ? null : session.refresh();
           // The list has returned, but the 16 ms landing batch hasn't installed.
           await vi.advanceTimersByTimeAsync(1);
+          const beforeFork = cloud.listings.length;
           if (!buffered) edit("laptop");
           await vi.advanceTimersByTimeAsync(100);
           await listing;
@@ -1043,6 +1076,15 @@ describe.each(["cloud", "computer"])(
             supersedes: null,
             portable: { content: typed("laptop") },
           });
+          if (place === "cloud") {
+            // The stream reports our own save, which does not cause a refresh.
+            changed(2);
+            await vi.advanceTimersByTimeAsync(60_000);
+            expect(cloud.listings).toHaveLength(beforeFork + 1);
+          }
+          expect(row(id)?.content).toEqual(typed("phone"));
+          expect(row(copy.id)?.content).toEqual(typed("laptop"));
+          expect(useLandingDraftStore.getState().drafts).toHaveLength(2);
         } finally {
           stop();
           if (runtime) draftRuntimeRegistry.detachRuntime(runtime);
@@ -2850,7 +2892,7 @@ describe("an unsaved edit of a draft that is not open here", () => {
     "leaves newer text the computer streams before the first save: $name",
     async (rig) => {
       computer.rows = [rig.document("draft-old", 1, "first")];
-      const { emitFrame } = await openOnStreamingComputer();
+      const { emitFrame } = await openOnStreamingComputer(immediateWrites);
       typeAndClose(rig);
       saveElsewhere(rig, emitFrame);
       await vi.advanceTimersByTimeAsync(60_000);
@@ -2868,7 +2910,7 @@ describe("an unsaved edit of a draft that is not open here", () => {
     "leaves newer text the computer streams while a second save waits: $name",
     async (rig) => {
       computer.rows = [rig.document("draft-old", 1, "first")];
-      const { emitFrame } = await openOnStreamingComputer();
+      const { emitFrame } = await openOnStreamingComputer(immediateWrites);
       const answered = Promise.withResolvers<void>();
       computer.answersAfter = answered.promise;
       rig.type(COMPUTER, "part one");

@@ -2367,9 +2367,9 @@ export class DraftMirrorSession {
       forgetLandingSave(draftId, this.hostId);
       this.noteDirty(copy);
       // The listing skipped this ID while its editor was dirty. Once the
-      // edit has its own ID, install the computer's survivor through the
-      // normal listing checks. Do not await the bootstrap that led here.
-      if (!this.keptInCloud()) void this.refresh();
+      // edit has its own ID, list again. The cloud stream ignores our
+      // own writes, so saving the copy won't announce the surviving row.
+      void this.refresh();
     }
   }
 

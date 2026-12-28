@@ -15,10 +15,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
 import { installDraftStorageLock } from "@/lib/persist/test-support/draft-storage-lock";
-import {
-  acquireDraftMirrorSession,
-  resetDraftMirrorCoordinatorForTests,
-} from "../draft-mirror-coordinator";
+import * as mirror from "../draft-mirror-coordinator";
 import {
   completeLandingDraftDelete,
   resetLandingDraftRetirementsForTests,
@@ -35,8 +32,7 @@ import {
   OWNER_HOST_ID,
   typed,
 } from "./draft-listing-test-support";
-import { drivenDraftStreamClient } from "./draft-mirror-test-stream";
-import { withDraftTestRequestMethods } from "./draft-test-request-methods";
+import { computerDrafts, mirrorComputer } from "./listing-draft-host";
 
 const id = "sent-start";
 const storeId = "246add78-431b-4fe5-83f6-8d93a7f34f46";
@@ -58,7 +54,7 @@ beforeEach(() => {
   signIn();
 });
 afterEach(() => {
-  resetDraftMirrorCoordinatorForTests();
+  mirror.resetDraftMirrorCoordinatorForTests();
   resetLandingDraftRetirementsForTests();
   resetNegotiatedManifests();
   forgetDraftComputers();
@@ -99,41 +95,27 @@ async function list(
   documents: readonly DraftDocument[],
   activeStore: string | null,
 ) {
-  const subscribed = Promise.withResolvers<void>();
-  const stream = drivenDraftStreamClient(() => subscribed.resolve());
-  const request = vi.fn((method: string) => {
-    if (method === "drafts.list")
-      return Promise.resolve({
-        drafts: documents,
-        tombstones: [],
-        snapshotSeq: 1,
-        scopeId: null,
-        ...(activeStore === null ? {} : { storeId: activeStore }),
-      });
-    throw new Error("unexpected " + method);
-  });
   recordNegotiatedHostManifest(OWNER_HOST_ID, {
     "drafts.list": { major: 2, minor: activeStore === null ? 1 : 2 },
   });
-  const session = acquireDraftMirrorSession({
-    hostId: OWNER_HOST_ID,
-    client: withDraftTestRequestMethods({
-      getRequestContextUserId: () => accountId,
-      getActiveHostId: () => OWNER_HOST_ID,
-      request,
-    }) as never,
-    streamClient: stream.client,
-    timing: { debounceMs: 0, maxWaitMs: 0 },
-  });
-  await subscribed.promise;
-  return { session, emit: stream.emitFrame, request };
+  const computer = {
+    ...computerDrafts(OWNER_HOST_ID, accountId),
+    storeId: activeStore,
+  };
+  for (const draft of documents) computer.rows.set(draft.draftId, draft);
+  const { session, emitFrame, calls, listed } = mirrorComputer(
+    mirror,
+    computer,
+  );
+  await listed;
+  return { session, emit: emitFrame, calls };
 }
 it("leaves no draft for one person sending while the last save is still being acknowledged", async () => {
   send("pending");
-  const { session, request } = await list([submitted], storeId);
+  const { session, calls } = await list([submitted], storeId);
   await session.refresh();
   expect(rows()).toEqual([]);
-  expect(request.mock.calls.map(([method]) => method)).toEqual([
+  expect(calls.map(({ method }) => method)).toEqual([
     "drafts.list",
     "drafts.list",
   ]);
@@ -143,7 +125,7 @@ it.each(["checked", "unchecked"] as const)(
   async (mode) => {
     send(mode);
     const current = mode === "checked" ? storeId : null;
-    const { session, request } = await list([newer], current);
+    const { session, calls } = await list([newer], current);
     expect(rows()).toMatchObject([
       { content: typed("fix login today"), supersedes: null },
     ]);
@@ -152,10 +134,8 @@ it.each(["checked", "unchecked"] as const)(
     expect(useLandingDraftStore.getState().activeDraftId).toBeNull();
     await session.refresh();
     expect(rows().map((row) => row.id)).toEqual([local]);
-    expect(
-      request.mock.calls.every(([method]) => method === "drafts.list"),
-    ).toBe(true);
-    resetDraftMirrorCoordinatorForTests();
+    expect(calls.every(({ method }) => method === "drafts.list")).toBe(true);
+    mirror.resetDraftMirrorCoordinatorForTests();
     useAuthStore.getState().setSignedOut();
     signIn();
     await useLandingDraftStore.persist.rehydrate();
@@ -174,7 +154,7 @@ it("hides only the submitted text on an older host and keeps a later stream edit
     kind: "upsert",
     draftId: id,
     revision: newer.revision,
-    storeSeq: 2,
+    storeSeq: 1,
     draft: newer,
     hasBinaryPayload: false,
   });
@@ -221,9 +201,9 @@ it.each([submitted, newer])(
       },
     };
     retirePhoneLandingSend(id, target);
-    const { request } = await list([listed], storeId);
+    const { calls } = await list([listed], storeId);
     expect(rows()).toMatchObject([{ content: listed.portable.content }]);
-    expect(new Set(request.mock.calls.map(([method]) => method))).toEqual(
+    expect(new Set(calls.map(({ method }) => method))).toEqual(
       new Set(["drafts.list"]),
     );
   },
