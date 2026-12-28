@@ -19,7 +19,7 @@ import {
   updateDesktopTabsActiveRoute,
 } from "@/stores/tabs/desktop-tabs-persistence";
 
-import { readHistoryEntryKey } from "@/components/layout/shell/screen-snapshot-cache";
+import { readHistoryEntryKey } from "@/lib/history-navigation/history-entry-key";
 import { usePendingLandingDraftRoute } from "@/lib/drafts/use-pending-landing-draft-route";
 import {
   parseSystemTabOverlayView,
