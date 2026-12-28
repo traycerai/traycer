@@ -541,14 +541,7 @@ describe("migration wait names", () => {
     const replacement = await openRigWithoutRecordsOfTask(6, task.epicId);
     await act(async () => {
       replacement.transport.send({
-        ...lessonSnapshot(
-          {
-            state: "running",
-            progress: { phase: "upload", chunksDone: 1, chunksTotal: 3 },
-          },
-          NEXT_EPOCH,
-          null,
-        ),
+        ...lessonSnapshot(undefined, NEXT_EPOCH, null),
         migration: {
           state: "running",
           progress: { phase: "upload", chunksDone: 1, chunksTotal: 3 },
@@ -570,6 +563,7 @@ describe("migration wait names", () => {
     await waitFor(() =>
       expect(task.cloudListCalls()).toBe(callsBeforeReplacement + 1),
     );
+    expect(task.windowNode()?.getAttribute("data-layout")).not.toBe("banded");
 
     await act(async () => {
       replacement.transport.send({
