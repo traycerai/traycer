@@ -28,6 +28,8 @@ import {
   useLayoutStore,
 } from "@/stores/layout/layout-store";
 import { TaskPanelMoreMenu } from "../task-panel";
+import { TaskChatsWindowMount } from "@/components/chat-role-change/task-chats-window";
+import { TabSurfaceActivityProvider } from "@/components/layout/tab-surface-activity";
 
 const tileNavigation = vi.hoisted(() => ({ openTile: vi.fn() }));
 const taskChatsEntry = vi.hoisted(() => ({ enabled: false }));
@@ -120,11 +122,16 @@ function mountMenu(
     <QueryClientProvider client={new QueryClient()}>
       <TooltipProvider>
         <EpicSessionContext value={handle}>
-          <TaskPanelMoreMenu
-            epicId={EPIC_ID}
-            tabId={TAB_ID}
-            titleRow={titleRow}
-          />
+          <TabSurfaceActivityProvider
+            activity={{ visible: true, focused: true }}
+          >
+            <TaskPanelMoreMenu
+              epicId={EPIC_ID}
+              tabId={TAB_ID}
+              titleRow={titleRow}
+            />
+            <TaskChatsWindowMount epicId={EPIC_ID} tabId={TAB_ID} />
+          </TabSurfaceActivityProvider>
         </EpicSessionContext>
       </TooltipProvider>
     </QueryClientProvider>,

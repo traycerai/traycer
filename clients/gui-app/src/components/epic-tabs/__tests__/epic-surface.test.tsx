@@ -226,6 +226,10 @@ vi.mock("@/components/task-bots/bot-settings-dialog", () => ({
   ),
 }));
 
+vi.mock("@/components/chat-role-change/task-chats-window", () => ({
+  TaskChatsWindowMount: () => null,
+}));
+
 // The bridge reads the open task's store, which this suite's fake handle lacks.
 vi.mock("@/components/epic-canvas/sidebar/epic-sidebar-artifact-tree", () => ({
   ArtifactFolderActivationBridge: () => null,

@@ -28,6 +28,7 @@ function View(props: {
   const [state, setState] = useState<BeforeNowState>(NOTHING_LIT_OR_OPEN);
   return (
     <BeforeNowView
+      shown={{ side: "now", onSideChange: () => undefined }}
       pairs={props.pairs}
       state={state}
       onStateChange={setState}
