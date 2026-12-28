@@ -19,6 +19,7 @@ import {
   CHAT_SUBSCRIBE_OPENING_ELSEWHERE_MINOR,
   CHAT_SUBSCRIBE_WORKER_ANSWER_MINOR,
   CHAT_SUBSCRIBE_HELD_TURN_MINOR,
+  CHAT_SUBSCRIBE_SEND_CHECK_MINOR,
   CHAT_SUBSCRIBE_PROVIDER_USAGE_MINOR,
 } from "./agent/gui/chat-subscribe-connector-minors";
 import { CHAT_SUBSCRIBE_HELD_RECORDS_MINOR } from "./agent/gui/chat-subscribe-held-records";
@@ -97,6 +98,7 @@ import {
   chatSubscribeV178,
   chatSubscribeV179,
   chatSubscribeV180,
+  chatSubscribeV181,
 } from "./agent/gui/subscribe";
 import type { RequiredHostMethodVersion } from "../host-transport/remote/rpc-types";
 import { chatPrestartRuntimeV10 } from "./agent/gui/prestart-runtime";
@@ -19246,7 +19248,8 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
           contract: chatSubscribeV178,
         },
         [CHAT_SUBSCRIBE_HELD_TURN_MINOR]: { contract: chatSubscribeV179 },
-        [CHAT_SUBSCRIBE_PROVIDER_USAGE_MINOR]: { contract: chatSubscribeV180 },
+        [CHAT_SUBSCRIBE_SEND_CHECK_MINOR]: { contract: chatSubscribeV180 },
+        [CHAT_SUBSCRIBE_PROVIDER_USAGE_MINOR]: { contract: chatSubscribeV181 },
       },
     },
   },

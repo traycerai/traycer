@@ -3,8 +3,8 @@ import { assistantRow } from "./chat-subscribe-frame-fixtures";
 import { expect, it } from "vitest";
 import { projectChatServerFrameForVersion } from "../chat-frame-compat";
 import {
-  chatSubscribeV179,
   chatSubscribeV180,
+  chatSubscribeV181,
   openChatSubscribeWindowedServerFrameSchema,
 } from "../subscribe";
 import { hostStreamRpcRegistry } from "../../../registry";
@@ -29,13 +29,13 @@ it("carries native readings without manufacturing token counts", () => {
   );
 });
 
-it("projects the same completion for a client on 1.79", () => {
+it("projects the same completion for a client on 1.80", () => {
   const old = projectChatServerFrameForVersion(
     frame,
-    chatSubscribeV179.schemaVersion,
+    chatSubscribeV180.schemaVersion,
   );
   expect(old).toEqual(completed);
-  expect(chatSubscribeV179.serverFrameSchema.parse(old)).toEqual(completed);
+  expect(chatSubscribeV180.serverFrameSchema.parse(old)).toEqual(completed);
 });
 
 it("replays old token usage unchanged on the new client", () => {
@@ -46,15 +46,15 @@ it("replays old token usage unchanged on the new client", () => {
       usage: { inputTokens: 7, outputTokens: 3, totalTokens: 10 },
     },
   };
-  const old = chatSubscribeV179.serverFrameSchema.parse(legacy);
+  const old = chatSubscribeV180.serverFrameSchema.parse(legacy);
   expect(openChatSubscribeWindowedServerFrameSchema.parse(old)).toEqual(legacy);
   expect(openChatSubscribeWindowedServerFrameSchema.parse(completed)).toEqual(
     completed,
   );
 });
 
-it("negotiates only the latest reading on Focused reconnect and projects it away before 1.80", () => {
-  const original = chatSubscribeV179.serverFrameSchema.parse(
+it("negotiates only the latest reading on Focused reconnect and projects it away before 1.81", () => {
+  const original = chatSubscribeV180.serverFrameSchema.parse(
     liveSnapshot(assistantRow([])),
   );
   if (original.kind !== "snapshot") throw new Error("missing snapshot");
@@ -70,19 +70,19 @@ it("negotiates only the latest reading on Focused reconnect and projects it away
       focusedIndex: { ruleVersion: 12 },
     },
   };
-  const parsed = chatSubscribeV180.serverFrameSchema.parse(current);
+  const parsed = chatSubscribeV181.serverFrameSchema.parse(current);
   expect(parsed).toMatchObject({
     snapshot: { derived: { latestProviderUsage: providerUsage } },
   });
   const projected = projectChatServerFrameForVersion(
     current,
-    chatSubscribeV179.schemaVersion,
+    chatSubscribeV180.schemaVersion,
   );
   expect(projected).toEqual({
     ...original,
     snapshot: { ...original.snapshot, focusedIndex: { ruleVersion: 12 } },
   });
-  expect(chatSubscribeV179.serverFrameSchema.parse(projected)).toEqual(
+  expect(chatSubscribeV180.serverFrameSchema.parse(projected)).toEqual(
     projected,
   );
   expect(

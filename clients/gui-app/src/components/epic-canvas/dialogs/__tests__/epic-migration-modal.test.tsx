@@ -47,6 +47,9 @@ vi.mock("@/components/migration-lesson/use-migration-lesson-window", () => ({
   useMigrationLessonWindow: () => null,
 }));
 
+const UNDER_A_MINUTE =
+  "This usually takes under a minute. Your chats still run on the same computers.";
+
 describe("<EpicMigrationModal />", () => {
   afterEach(() => {
     cleanup();
@@ -124,7 +127,7 @@ describe("<EpicMigrationModal />", () => {
 
     expect(screen.getByText("Waiting for a connection")).toBeTruthy();
     expect(screen.getByText("Prepare")).toBeTruthy();
-    expect(screen.queryByText("This usually takes under a minute.")).toBeNull();
+    expect(screen.queryByText(UNDER_A_MINUTE)).toBeNull();
     expect(screen.getByTestId("epic-shell").getAttribute("inert")).toBe("");
   });
 
@@ -169,7 +172,7 @@ describe("<EpicMigrationModal />", () => {
     act(() => {
       vi.advanceTimersByTime(59_999);
     });
-    expect(screen.getByText("This usually takes under a minute.")).toBeTruthy();
+    expect(screen.getByText(UNDER_A_MINUTE)).toBeTruthy();
     act(() => {
       vi.advanceTimersByTime(1);
     });
@@ -184,7 +187,6 @@ describe("<EpicMigrationModal />", () => {
       chunksDone: 0,
       chunksTotal: 1,
     } as const;
-    const usual = "This usually takes under a minute.";
     const longer =
       "This is taking longer than usual. You can work in other tasks meanwhile.";
     epicSelectorsMockState.migration = running;
@@ -195,7 +197,7 @@ describe("<EpicMigrationModal />", () => {
     act(() => {
       vi.advanceTimersByTime(59_999);
     });
-    expect(screen.getByText(usual)).toBeTruthy();
+    expect(screen.getByText(UNDER_A_MINUTE)).toBeTruthy();
     epicSelectorsMockState.migration = { ...running, phase: "upload" };
     rerender(
       <EpicMigrationModal tabId="tab-a" cloudChats={PENDING_CLOUD_CHATS} />,
@@ -204,7 +206,7 @@ describe("<EpicMigrationModal />", () => {
       vi.advanceTimersByTime(1);
     });
     expect(screen.getByText(longer)).toBeTruthy();
-    expect(screen.queryByText(usual)).toBeNull();
+    expect(screen.queryByText(UNDER_A_MINUTE)).toBeNull();
 
     epicSelectorsMockState.migration = {
       ...running,

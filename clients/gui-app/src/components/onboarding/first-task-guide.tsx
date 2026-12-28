@@ -38,6 +38,7 @@ export function FirstTaskImportBridge() {
   return null;
 }
 
+const MOVE_WAITS_TOAST_ID = "traycer-move-waits";
 const SHORT_LANDSCAPE_REMINDER_MS = 8000;
 
 /**
@@ -196,7 +197,11 @@ function StartToast(props: {
           });
         }}
         onLater={() => {
-          if (identityIsCurrent()) answer();
+          if (!identityIsCurrent()) return;
+          answer();
+          toast("You can move it later in Settings › Getting started.", {
+            id: MOVE_WAITS_TOAST_ID,
+          });
         }}
       />,
       {
@@ -225,14 +230,14 @@ function StartToast(props: {
     let mounted = true;
     const id = ONBOARDING_REMINDER_TOAST_ID;
     const identityIsCurrent = captureOnboardingReminderIdentity();
-    toast("You're all set", {
+    toast("Getting started", {
       id,
       // `text-pretty` rather than the default: on a phone this line wraps, and
       // the old sentence left "Getting started." alone on a second line with a
       // ›-separated path the user cannot tap. Shorter copy, and the wrap is
       // balanced where it does happen.
       description: (
-        <span className="text-pretty">More setup is in Settings.</span>
+        <span className="text-pretty">Your setup steps are in Settings.</span>
       ),
       duration: startToastDuration(),
       closeButton: true,

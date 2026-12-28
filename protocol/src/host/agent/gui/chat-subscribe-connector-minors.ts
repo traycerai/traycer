@@ -125,5 +125,8 @@ export const CHAT_SUBSCRIBE_WORKER_ANSWER_MINOR = 78;
 /** A range may confirm a complete running turn held on this attachment. */
 export const CHAT_SUBSCRIBE_HELD_TURN_MINOR = 79;
 
+/** A read-only check for a send whose acceptance was lost on disconnect. */
+export const CHAT_SUBSCRIBE_SEND_CHECK_MINOR = 80;
+
 /** turn.completed can carry provider readings without token counts. */
-export const CHAT_SUBSCRIBE_PROVIDER_USAGE_MINOR = 80;
+export const CHAT_SUBSCRIBE_PROVIDER_USAGE_MINOR = 81;

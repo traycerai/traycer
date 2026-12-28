@@ -169,3 +169,29 @@ export function bothTranscriptsFrame(
     },
   };
 }
+
+const envelope = {
+  hasBinaryPayload: false,
+  epicId: "epic-1",
+  chatId: "chat-1",
+} as const;
+
+const settings = {
+  harnessId: "codex",
+  model: "gpt-5.4",
+  permissionMode: "supervised",
+  reasoningEffort: "high",
+  agentMode: "epic",
+} as const;
+
+export const typedSend = {
+  kind: "send",
+  ...envelope,
+  clientActionId: "action-1",
+  messageId: "message-1",
+  content: { type: "doc", content: [] },
+  sender: { type: "user", userId: "user-1" },
+  settings,
+  accountContext: { type: "PERSONAL" },
+  browserAnnotations: [],
+} as const;

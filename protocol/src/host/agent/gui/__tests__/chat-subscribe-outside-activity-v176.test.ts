@@ -14,6 +14,7 @@ import {
   chatSubscribeV178,
   chatSubscribeV179,
   chatSubscribeV180,
+  chatSubscribeV181,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import {
   rowSkeletonEntriesForLine,
@@ -153,6 +154,7 @@ describe("chat.subscribe outside activity", () => {
     chatSubscribeV178,
     chatSubscribeV179,
     chatSubscribeV180,
+    chatSubscribeV181,
   ])(
     "projects chunks, updates, suffixes and resume digests for $schemaVersion.minor",
     (contract) => {
@@ -200,7 +202,7 @@ describe("chat.subscribe outside activity", () => {
       );
     },
   );
-  it.each([74, 75, 76, 77, 78, 79, 80])(
+  it.each([74, 75, 76, 77, 78, 79, 80, 81])(
     "projects reading before parsing a snapshot, range, completion or opening on 1.%i",
     (minor) => {
       const stamps = { reading: "skippable" };
@@ -217,7 +219,7 @@ describe("chat.subscribe outside activity", () => {
   );
 });
 
-it.each([75, 76, 77, 78, 79, 80])(
+it.each([75, 76, 77, 78, 79, 80, 81])(
   "reuses a credited arrival from a 1.%i range while charging the full worker answer",
   (minor) => {
     const workerAnswer = { chatId: "jo", sendId: "reply" };
@@ -305,6 +307,7 @@ it("keeps a worker answer off older indexes, resume digests and message bodies",
     [chatSubscribeV178.schemaVersion, credited],
     [chatSubscribeV179.schemaVersion, credited],
     [chatSubscribeV180.schemaVersion, credited],
+    [chatSubscribeV181.schemaVersion, credited],
   ] as const) {
     expect(
       indexFrames(credited).map((frame) =>

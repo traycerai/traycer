@@ -15,13 +15,14 @@ import {
   chatSubscribeV178,
   chatSubscribeV179,
   chatSubscribeV180,
+  chatSubscribeV181,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import {
   projectChatClientFrameForVersion,
   projectChatServerFrameForVersion,
   type ProjectedChatSubscribeServerFrame,
 } from "@traycer/protocol/host/agent/gui/chat-frame-compat";
-import { snapshotFrame } from "./chat-subscribe-frame-fixtures";
+import { snapshotFrame, typedSend } from "./chat-subscribe-frame-fixtures";
 
 /**
  * `chat.subscribe@1.71`: a `send` may say its words were spoken on a call
@@ -40,6 +41,9 @@ const V175 = { major: 1, minor: 75 } as const;
 const V176 = { major: 1, minor: 76 };
 const V177 = { major: 1, minor: 77 };
 const V178 = { major: 1, minor: 78 };
+const V179 = { major: 1, minor: 79 };
+const V180 = { major: 1, minor: 80 };
+const V181 = { major: 1, minor: 81 };
 
 /** The line that brought the mark, and the ones above it, which keep it. */
 const MARKED_LINES = [
@@ -51,43 +55,10 @@ const MARKED_LINES = [
   { name: "1.76", version: V176, contract: chatSubscribeV176 },
   { name: "1.77", version: V177, contract: chatSubscribeV177 },
   { name: "1.78", version: V178, contract: chatSubscribeV178 },
-  {
-    name: "1.79",
-    version: { major: 1, minor: 79 },
-    contract: chatSubscribeV179,
-  },
-  {
-    name: "1.80",
-    version: { major: 1, minor: 80 },
-    contract: chatSubscribeV180,
-  },
+  { name: "1.79", version: V179, contract: chatSubscribeV179 },
+  { name: "1.80", version: V180, contract: chatSubscribeV180 },
+  { name: "1.81", version: V181, contract: chatSubscribeV181 },
 ];
-
-const envelope = {
-  hasBinaryPayload: false,
-  epicId: "epic-1",
-  chatId: "chat-1",
-} as const;
-
-const settings = {
-  harnessId: "codex",
-  model: "gpt-5.4",
-  permissionMode: "supervised",
-  reasoningEffort: "high",
-  agentMode: "epic",
-} as const;
-
-const typedSend = {
-  kind: "send",
-  ...envelope,
-  clientActionId: "action-1",
-  messageId: "message-1",
-  content: { type: "doc", content: [] },
-  sender: { type: "user", userId: "user-1" },
-  settings,
-  accountContext: { type: "PERSONAL" },
-  browserAnnotations: [],
-} as const;
 
 const spokenSend = { ...typedSend, spoken: true } as const;
 
@@ -120,7 +91,7 @@ const typedItem = {
     content: { type: "doc", content: [] },
   },
   sender: { type: "user", userId: "user-1" },
-  settings,
+  settings: typedSend.settings,
   accountContext: { type: "PERSONAL" },
   delivery: "next_turn",
   status: "pending",
@@ -142,7 +113,9 @@ function queueChangedFrame(
 ): ProjectedChatSubscribeServerFrame {
   return {
     kind: "queueChanged",
-    ...envelope,
+    hasBinaryPayload: false,
+    epicId: typedSend.epicId,
+    chatId: typedSend.chatId,
     queue: { status: "idle", items: [item] },
   };
 }

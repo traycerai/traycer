@@ -16,6 +16,7 @@ import {
   chatSubscribeV178,
   chatSubscribeV179,
   chatSubscribeV180,
+  chatSubscribeV181,
   chatSubscribeWindowedServerFrameSchema,
   openChatSubscribeWindowedServerFrameSchema,
 } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -164,6 +165,7 @@ it.each([
   chatSubscribeV178,
   chatSubscribeV179,
   chatSubscribeV180,
+  chatSubscribeV181,
 ])(
   "describes a long folded screen only when priming at 1.$schemaVersion.minor",
   (method) => {
@@ -234,6 +236,7 @@ it("serves named first-screen runs from 1.76 and bounds their total", () => {
     chatSubscribeV178.serverFrameSchema,
     chatSubscribeV179.serverFrameSchema,
     chatSubscribeV180.serverFrameSchema,
+    chatSubscribeV181.serverFrameSchema,
     openChatSubscribeWindowedServerFrameSchema,
     chatSubscribeWindowedServerFrameSchema,
   ]) {
@@ -326,6 +329,7 @@ it("accepts a compact opening only as a complete suffix from 1.76", () => {
     chatSubscribeV178.serverFrameSchema,
     chatSubscribeV179.serverFrameSchema,
     chatSubscribeV180.serverFrameSchema,
+    chatSubscribeV181.serverFrameSchema,
     openChatSubscribeWindowedServerFrameSchema,
     chatSubscribeWindowedServerFrameSchema,
   ]) {

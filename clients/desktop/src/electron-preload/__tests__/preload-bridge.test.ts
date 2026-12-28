@@ -219,6 +219,7 @@ interface PreloadBridge {
     readonly offerId: number;
   }): Promise<unknown>;
   hostManagement: {
+    reopenForHostUpdate(): Promise<void>;
     convergeReady(force: boolean): Promise<unknown>;
     applyStaged(trigger: "launch" | "manual", force: boolean): Promise<unknown>;
     activateInstalled(force: boolean): Promise<unknown>;
@@ -513,6 +514,7 @@ describe("preload host-management mutation invokes", () => {
       sendSyncFn: undefined,
     });
 
+    await bridge.hostManagement.reopenForHostUpdate();
     await bridge.hostManagement.convergeReady(true);
     await bridge.hostManagement.applyStaged("launch", false);
     await bridge.hostManagement.activateInstalled(true);
@@ -520,6 +522,10 @@ describe("preload host-management mutation invokes", () => {
     await bridge.hostManagement.registerService();
 
     expect(calls).toEqual([
+      {
+        channel: RunnerHostInvoke.traycerHostReopenForUpdate,
+        args: [],
+      },
       {
         channel: RunnerHostInvoke.traycerHostConvergeReady,
         args: [{ force: true }],

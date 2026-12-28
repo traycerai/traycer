@@ -778,6 +778,7 @@ export interface RunnerIpcRegistryOptions {
   readonly support?: IpcSupportService;
   readonly zoomController: IpcZoomController | undefined;
   readonly quitState?: IpcShellQuitState;
+  readonly reopenForHostUpdate?: () => void;
 }
 
 export type RunnerIpcBridgeOptions =
