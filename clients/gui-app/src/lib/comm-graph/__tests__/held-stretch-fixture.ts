@@ -19,6 +19,7 @@ export function live(
     id: ingestVersion,
     eventId,
     ingestVersion,
+    environmentId: null,
     timestamp: capturedAt,
     kind: "a2a_message",
     senderAgentId: "k-sender",

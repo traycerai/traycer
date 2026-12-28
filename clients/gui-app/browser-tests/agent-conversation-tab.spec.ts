@@ -6,6 +6,7 @@ declare global {
   interface Window {
     __pairPageReleaseOlder?: () => void;
     __pairPageSelect?: (selected: boolean) => void;
+    __pairPageTeamJoins?: () => void;
     __pairPageRequests?: ReadonlyArray<{
       readonly capturedAt: number;
       readonly eventId: string;
@@ -101,6 +102,36 @@ test.describe("read-only agent conversation tab paging", () => {
       throw new Error("anchor moved outside the viewport after loading");
     const settledDelta = Math.abs(settledBox.y - initialBox.y);
     expect(settledDelta).toBeLessThanOrEqual(2);
+  });
+
+  test("keeps the first message in view in place when a team's come in above and below it", async ({
+    page,
+  }) => {
+    await page.goto(`${fixture("agent-conversation-tab")}?pair`);
+    const rowCount = page.getByTestId("pair-fixture-row-count");
+    await expect(rowCount).toHaveText("50 rows");
+    const scroller = page.getByTestId("chat-messages-scroll");
+    await scrollTo(scroller, 500);
+    const text = page.getByText("Pair browser row 56", { exact: true });
+    await expect(text).toBeInViewport();
+    await expect(
+      page.getByText("Pair browser row 55", { exact: true }),
+    ).not.toBeInViewport();
+    const textRow = await rowSelectorOf(text);
+    await atRest(page, textRow);
+    const before = await text.boundingBox();
+    if (before === null) throw new Error("the message is not in view");
+
+    await page.evaluate(() => window.__pairPageTeamJoins?.());
+    await expect(rowCount).toHaveText("71 rows");
+    await expect(
+      page.getByText("Team browser row 56", { exact: true }),
+    ).toBeInViewport();
+    await atRest(page, textRow);
+
+    const after = await text.boundingBox();
+    if (after === null) throw new Error("the message left the view");
+    expect(Math.abs(after.y - before.y)).toBeLessThanOrEqual(2);
   });
 
   // The list draws rows ahead of the view, so the first one can be there well

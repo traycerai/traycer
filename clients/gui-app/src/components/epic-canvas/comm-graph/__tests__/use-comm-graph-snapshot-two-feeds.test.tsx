@@ -5,6 +5,10 @@
 // pool's arm alone. These cases run the real hook, registry, manager, relay and
 // arms over it. Only the wire is a stand-in, which answers as a host does: rows
 // after the cursor it was opened with, and nothing else.
+import {
+  GraphTestCalls,
+  waitForGraphSignal,
+} from "@/lib/comm-graph/__tests__/graph-test-signals";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { PropsWithChildren } from "react";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
@@ -16,6 +20,7 @@ import {
 } from "@traycer-clients/shared/host-client/host-directory";
 import type { HostCommunicationGraphCloudFeedEvent } from "@traycer/protocol/host/epic/communication-graph";
 import { useCommGraphKnownAgents } from "@/components/epic-canvas/comm-graph/use-comm-graph-agents";
+import { useCommGraphPlayback } from "@/components/epic-canvas/comm-graph/use-comm-graph-playback";
 import { useCommGraphPictureRows } from "@/components/epic-canvas/comm-graph/use-comm-graph-timeline";
 import { useCommGraphTransport } from "@/components/epic-canvas/comm-graph/use-comm-graph-transport";
 import { COMM_GRAPH_FIRST_POSITION } from "@/lib/comm-graph/held-feed";
@@ -23,11 +28,9 @@ import { useCommGraphHeldFeed } from "@/components/epic-canvas/comm-graph/use-co
 import {
   PoolArmClient,
   armEvent,
-  eventsFrame,
 } from "@/hooks/environment/__tests__/arm-pool-test-support";
 import {
   publishEnvironmentArmScope,
-  useEnvironmentArmGraphEvents,
   type EnvironmentArmScope,
 } from "@/hooks/environment/use-environment-arms";
 import {
@@ -58,7 +61,35 @@ import {
 } from "@/lib/comm-graph/held-stretch";
 import { __resetCommGraphRegistryForTests } from "@/lib/comm-graph/comm-graph-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { useCommGraphTimelineStore } from "@/stores/epics/comm-graph-timeline-store";
+import {
+  readCommGraphTimelineEpicState,
+  useCommGraphTimelineStore,
+} from "@/stores/epics/comm-graph-timeline-store";
+
+import { pairCursor } from "@/components/agent-conversation/__tests__/pair-read-fixtures";
+import {
+  graphPageFrom,
+  teamPageFrame,
+  testGraphPool,
+  TEAM_PAGE_HEAD_ID,
+} from "@/hooks/environment/__tests__/graph-pool-pages";
+import type { HostRpcRegistry } from "@/lib/host";
+import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
+
+import { CommGraphDetailsContext } from "@/components/epic-canvas/comm-graph/comm-graph-details-context";
+import { useCommGraphPanelDetails } from "@/components/epic-canvas/comm-graph/use-comm-graph-panel-details";
+import type { RequestOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
+
+const binding = vi.hoisted(() => ({
+  current: null as Pick<
+    HostRuntimeBinding<HostRpcRegistry>,
+    "hostClient"
+  > | null,
+}));
+vi.mock("@/lib/host", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host")>()),
+  useHostBinding: () => binding.current,
+}));
 
 const EPIC = "epic-1";
 const OWN = personComputer("own-computer");
@@ -115,7 +146,8 @@ function idsOf(
 class CloudFeed {
   readonly rows: HostCommunicationGraphCloudFeedEvent[];
   /** By whom it was asked, and for what comes after which version. */
-  readonly asked: Array<readonly [string, number]> = [];
+  readonly relayed = new GraphTestCalls<readonly [string, number]>();
+  readonly asked = this.relayed.calls;
   readonly paged: Array<string> = [];
   visits = 0;
   private readonly name: string;
@@ -124,8 +156,15 @@ class CloudFeed {
   constructor(name: string, versions: number) {
     this.name = name;
     this.rows = Array.from({ length: versions }, (_, index) =>
-      armEvent(`a-${name}-${String(index + 1)}`, index + 1),
+      armEvent(this.eventId(index + 1), index + 1),
     );
+  }
+
+  private eventId(version: number): string {
+    if (this.name === "own-wire") return pairCursor(10_000 + version).eventId;
+    return this.name === "team"
+      ? pairCursor(version).eventId
+      : `a-${this.name}-${String(version)}`;
   }
 
   read(hostId: string, request: StretchRead): StretchPageAnswer {
@@ -139,6 +178,7 @@ class CloudFeed {
         ...normalizeCloudEvent(event),
         eventId: event.eventId,
         ingestVersion: event.ingestVersion,
+        environmentId: null,
         peerEnd: null,
         get senderAgentId() {
           visit();
@@ -185,7 +225,7 @@ class CloudFeed {
     request: CommGraphCloudSubscriptionRequest,
   ): CommGraphCloudSubscriptionHandle {
     const after = request.readSinceCursor()?.ingestVersion ?? 0;
-    this.asked.push([request.hostId, after]);
+    this.relayed.record([request.hostId, after]);
     this.open.add(request);
     const head = this.rows.length;
     request.handlers.onStatus("live");
@@ -201,7 +241,7 @@ class CloudFeed {
   record(sentAt: number): HostCommunicationGraphCloudFeedEvent {
     const version = this.rows.length + 1;
     const row = {
-      ...armEvent(`a-${this.name}-${String(version)}`, version),
+      ...armEvent(this.eventId(version), version),
       capturedAt: sentAt,
     };
     this.rows.push(row);
@@ -225,6 +265,14 @@ describe("the graph's feed over the person's feed and a team's", () => {
   let pool: PoolArmClient;
   let client: QueryClient;
   const listed = { chats: [], hostIds: [] };
+  let opening: PromiseWithResolvers<void>;
+  let teamRows: HostCommunicationGraphCloudFeedEvent[];
+  let askedForText: Array<
+    RequestOfMethod<
+      HostRpcRegistry,
+      "environment.communicationGraph.readDetails"
+    >
+  >;
   let waitForOldest: Promise<void> | null;
 
   function renderGraph(tabHostId: string) {
@@ -236,6 +284,7 @@ describe("the graph's feed over the person's feed and a team's", () => {
           placedEvents: picture.placedEvents,
           readsModels: false,
         });
+        useCommGraphPlayback(EPIC, held);
         const transport = useCommGraphTransport(EPIC, held);
         const manager = getCommGraphCloudSubscriptionManager(
           useCommGraphCloudTask(EPIC),
@@ -254,6 +303,7 @@ describe("the graph's feed over the person's feed and a team's", () => {
       drawn: () => hook.result.current.picture,
       known: () => hook.result.current.agents,
       cursorMs: () => hook.result.current.transport.cursorMs,
+      stepForward: () => hook.result.current.transport.stepForward(),
       shown: () => [...idsOf(hook.result.current.held.events)].sort(),
       unmount: hook.unmount,
       list: (computers: ReadonlyArray<HostDirectoryEntry> | null) => {
@@ -263,14 +313,28 @@ describe("the graph's feed over the person's feed and a team's", () => {
     };
   }
 
-  /** The pool's arm brings `events` of the team's feed. */
-  function armBrings(
+  /** The first rows are on the page server. Only new arrivals go on the tail. */
+  async function armBrings(
     events: ReadonlyArray<HostCommunicationGraphCloudFeedEvent>,
     caughtUp: boolean,
-  ): void {
+  ): Promise<void> {
+    const active = pool.armSessions.at(-1);
+    await act(() => {
+      teamRows.push(...events);
+      if (!caughtUp) return undefined;
+      opening.resolve();
+      return opening.promise;
+    });
+    const session = pool.armSessions.at(-1);
+    if (session === undefined) return;
     act(() =>
-      pool.armSessions[0].emit(
-        eventsFrame({ epicId: EPIC, generation: 0, events, caughtUp }),
+      session.emit(
+        teamPageFrame(
+          EPIC,
+          session === active ? events : [],
+          teamRows.at(-1)?.ingestVersion ?? 0,
+          caughtUp,
+        ),
         null,
       ),
     );
@@ -287,7 +351,7 @@ describe("the graph's feed over the person's feed and a team's", () => {
       .setSignedIn(
         { userId: "user-1", userName: "U", email: "u@example.com" },
         { userId: "user-1", username: "U" },
-        [],
+        [{ teamId: "team-1", slug: "team", avatarUrl: null }],
       );
     useCommGraphTimelineStore.setState({ stateByEpicId: {} });
     __resetCommGraphCloudRegistryForTests();
@@ -302,6 +366,28 @@ describe("the graph's feed over the person's feed and a team's", () => {
     waitForOldest = null;
     team = new CloudFeed("team", 40);
     pool = new PoolArmClient();
+    opening = Promise.withResolvers<void>();
+    teamRows = [];
+    askedForText = [];
+    binding.current = testGraphPool({
+      "environment.communicationGraph.readPage": async (request) => {
+        await opening.promise;
+        return graphPageFrom(teamRows, request);
+      },
+      "environment.communicationGraph.readDetails": (request) => {
+        askedForText.push(request);
+        return {
+          settledCount: request.eventIds.length,
+          entries: request.eventIds.map((eventId) => ({
+            eventId,
+            messageText: `Text for ${eventId}`,
+            originKind: null,
+            originChatId: null,
+            originRefId: null,
+          })),
+        };
+      },
+    });
     const onHost = (hostId: string) => (hostId === TEAM.hostId ? team : own);
     __setCommGraphCloudSubscriptionOpenerForTests((request) =>
       onHost(request.hostId).relay(request),
@@ -358,7 +444,7 @@ describe("the graph's feed over the person's feed and a team's", () => {
     "holds both histories and what is sent then, once $gone is offline, on $tab.hostId",
     async ({ tab, left }) => {
       const graph = renderGraph(tab.hostId);
-      armBrings(team.rows, true);
+      await armBrings(team.rows, true);
       await waitFor(() => expect(graph.latest().state).toBe("ready"));
 
       graph.list(left);
@@ -366,7 +452,7 @@ describe("the graph's feed over the person's feed and a team's", () => {
         own.record(6_000);
         team.record(6_100);
       });
-      armBrings(team.rows.slice(40), true);
+      await armBrings(team.rows.slice(40), true);
 
       expect(graph.shown()).toEqual(all(own.rows, team.rows));
       expect(graph.shown()).toHaveLength(501 + 41);
@@ -374,9 +460,42 @@ describe("the graph's feed over the person's feed and a team's", () => {
     },
   );
 
+  it("asks the pool for the text of the team rows shown in an open panel", async () => {
+    const graph = renderGraph(OWN.hostId);
+    await armBrings(team.rows, true);
+    await waitFor(() => expect(graph.latest().state).toBe("ready"));
+    const { events, readDetails } = graph.latest();
+    expect(askedForText).toEqual([]);
+    const shown = events
+      .filter(({ environmentId }) => environmentId === "environment-1")
+      .slice(0, 2);
+    expect(shown.map(({ detailsMissing }) => detailsMissing)).toEqual([
+      true,
+      true,
+    ]);
+
+    const panel = renderHook(() => useCommGraphPanelDetails(shown, true), {
+      wrapper: ({ children }: PropsWithChildren) => (
+        <CommGraphDetailsContext.Provider value={readDetails}>
+          {children}
+        </CommGraphDetailsContext.Provider>
+      ),
+    });
+
+    const eventIds = idsOf(shown);
+    await waitFor(() =>
+      expect(
+        panel.result.current.events.map(({ messageText }) => messageText),
+      ).toEqual(eventIds.map((id) => `Text for ${id}`)),
+    );
+    expect(askedForText).toMatchObject([
+      { epicId: EPIC, environmentId: "environment-1", eventIds },
+    ]);
+  });
+
   it("tells a pair's panel which feeds are drawn, and that only the person's has deletions", async () => {
     const graph = renderGraph(OWN.hostId);
-    armBrings(team.rows, true);
+    await armBrings(team.rows, true);
     await waitFor(() => expect(graph.latest().state).toBe("ready"));
     const pairSource = () => {
       const source = graph.latest().pairSource;
@@ -411,17 +530,27 @@ describe("the graph's feed over the person's feed and a team's", () => {
         false,
       ),
     );
-    armBrings(team.rows.slice(0, 20), false);
-    expect(graph.manager().teamRows).toEqual([]);
+    await armBrings(team.rows.slice(0, 20), false);
+    expect(graph.manager().drawnArms).toEqual([]);
     expect(graph.latest().pairSource?.feeds).toBe(pairSource?.feeds);
-    armBrings(team.rows.slice(20), true);
+    await armBrings(team.rows.slice(20), true);
     await waitFor(() =>
       expect(graph.shown()).toEqual(all(own.rows, team.rows)),
     );
 
     expect(graph.latest().selectionScope).toBe(selectionScope);
     expect(graph.latest().pairSource?.feeds).not.toBe(pairSource?.feeds);
-    expect(graph.manager().teamRows.map(idsOf)).toEqual([idsOf(team.rows)]);
+    expect(graph.latest().pairSource?.feeds).toEqual([null, "environment-1"]);
+    const newest = team.rows[team.rows.length - 1];
+    expect(graph.manager().drawnArms).toMatchObject([
+      {
+        environmentId: "environment-1",
+        appliedThrough: {
+          ingestVersion: newest.ingestVersion,
+          eventId: TEAM_PAGE_HEAD_ID,
+        },
+      },
+    ]);
   });
 
   it("does not ask a team's computer, the task's own host and first in the list", async () => {
@@ -429,7 +558,8 @@ describe("the graph's feed over the person's feed and a team's", () => {
 
     const graph = renderGraph(TEAM.hostId);
 
-    await waitFor(() => expect(own.asked).toEqual([[OWN.hostId, 500]]));
+    await own.relayed.whenCount(1, "the person’s computer to open the feed");
+    expect(own.asked).toEqual([[OWN.hostId, 500]]);
     graph.list([TEAM, offline(OWN)]);
     expect(own.asked).toEqual([
       [OWN.hostId, 500],
@@ -446,14 +576,18 @@ describe("the graph's feed over the person's feed and a team's", () => {
     app.listFailed = true;
     graph.list(null);
 
-    await waitFor(() => expect(own.asked).toEqual([[POOL_HOST_ID, 500]]));
-    armBrings([], true);
+    await own.relayed.whenCount(
+      1,
+      "the pool to open the feed after directory failure",
+    );
+    expect(own.asked).toEqual([[POOL_HOST_ID, 500]]);
+    await armBrings([], true);
     await waitFor(() => expect(graph.shown()).toEqual(all(own.rows)));
   });
 
   it("reads the person's again once the computer it came through is a team's", async () => {
     const graph = renderGraph(OWN.hostId);
-    armBrings([], true);
+    await armBrings([], true);
     await waitFor(() => expect(graph.shown()).toEqual(all(own.rows)));
     // The computer has changed hands, and the list does not say so yet.
     act(() => own.bring(armEvent("team-900", 900)));
@@ -462,12 +596,14 @@ describe("the graph's feed over the person's feed and a team's", () => {
 
     graph.list([teamComputer(OWN.hostId, "team-1"), TEAM]);
 
-    await waitFor(() =>
-      expect(own.asked).toEqual([
-        [OWN.hostId, 500],
-        [POOL_HOST_ID, 501],
-      ]),
+    await own.relayed.whenCount(
+      2,
+      "the pool to reopen the feed after the computer changes hands",
     );
+    expect(own.asked).toEqual([
+      [OWN.hostId, 500],
+      [POOL_HOST_ID, 501],
+    ]);
     await waitFor(() => expect(graph.shown()).toEqual(all(own.rows)));
     expect([...new Set(own.paged)]).toEqual([OWN.hostId, POOL_HOST_ID]);
   });
@@ -475,7 +611,11 @@ describe("the graph's feed over the person's feed and a team's", () => {
   it("asks a team's computer in a build without a pool, and no pool", async () => {
     app.hasPool = false;
     const graph = renderGraph(TEAM.hostId);
-    await waitFor(() => expect(team.asked).toEqual([[TEAM.hostId, 40]]));
+    await team.relayed.whenCount(
+      1,
+      "the team computer to open the feed in a build with no pool",
+    );
+    expect(team.asked).toEqual([[TEAM.hostId, 40]]);
 
     graph.list([]);
 
@@ -485,7 +625,7 @@ describe("the graph's feed over the person's feed and a team's", () => {
   it("opens a second tile on the same picture while Home is loading", async () => {
     own = new CloudFeed("own", 4_000);
     const first = renderGraph(OWN.hostId);
-    armBrings(team.rows, true);
+    await armBrings(team.rows, true);
     await waitFor(() => expect(first.latest().state).toBe("ready"));
     const live = first.latest().events;
     const oldest = Promise.withResolvers<void>();
@@ -507,14 +647,55 @@ describe("the graph's feed over the person's feed and a team's", () => {
 
     oldest.resolve();
     await waitFor(() => expect(second.latest().state).toBe("ready"));
-    expect(second.latest().events[0].eventId).toBe("a-own-1");
+    expect(second.latest().events[0].eventId).toBe(team.rows[0].eventId);
     expect(second.cursorMs()).toBe(10);
+  });
+
+  it("keeps a step queued until a newly discovered arm covers the held position", async () => {
+    own = new CloudFeed("own-wire", 500);
+    publishEnvironmentArmScope(armScope(new Map()), "ready", false);
+    const graph = renderGraph(OWN.hostId);
+    await waitFor(() => expect(graph.latest().state).toBe("ready"));
+    const first = {
+      timestamp: 10,
+      hostId: "host-team",
+      id: 1,
+      eventId: own.rows[0].eventId,
+    };
+    act(() => useCommGraphTimelineStore.getState().setCursor(EPIC, first));
+    act(() =>
+      publishEnvironmentArmScope(
+        armScope(new Map([["team-1", "environment-1"]])),
+        "ready",
+        false,
+      ),
+    );
+
+    act(() => graph.stepForward());
+    expect(readCommGraphTimelineEpicState(EPIC)).toMatchObject({
+      cursor: first,
+      pendingSteps: [1],
+    });
+
+    const row = { ...armEvent(pairCursor(1).eventId, 1), capturedAt: 15 };
+    await armBrings([row], true);
+
+    await waitForGraphSignal(
+      "the queued step to land on the newly read team message",
+      useCommGraphTimelineStore.subscribe,
+      () => readCommGraphTimelineEpicState(EPIC).cursor,
+      (cursor) => cursor?.eventId === row.eventId,
+    );
+    expect(readCommGraphTimelineEpicState(EPIC)).toMatchObject({
+      cursor: { eventId: row.eventId, timestamp: 15 },
+      pendingSteps: [],
+    });
   });
 
   it("delivers no work to the picture and agents for a discarded arrival", async () => {
     own = new CloudFeed("own", 4_000);
     const graph = renderGraph(OWN.hostId);
-    armBrings(team.rows, true);
+    await armBrings(team.rows, true);
     await waitFor(() => expect(graph.latest().state).toBe("ready"));
     const previous = graph.latest();
     const drawn = graph.drawn().drawnEvents;
@@ -533,7 +714,7 @@ describe("the graph's feed over the person's feed and a team's", () => {
 
   it("expires the shared arrival before a later tile can replay it", async () => {
     const first = renderGraph(OWN.hostId);
-    armBrings(team.rows, true);
+    await armBrings(team.rows, true);
     await waitFor(() => expect(first.latest().state).toBe("ready"));
     vi.useFakeTimers();
     try {
@@ -560,23 +741,20 @@ describe("the graph's feed over the person's feed and a team's", () => {
   it("lets go of the team rows only when the last graph leaves", async () => {
     const one = renderGraph(OWN.hostId);
     const two = renderGraph(TEAM.hostId);
-    const conversation = renderHook(() => useEnvironmentArmGraphEvents(EPIC));
-    armBrings(team.rows, true);
+    await armBrings(team.rows, true);
     await waitFor(() => expect(two.shown()).toEqual(all(own.rows, team.rows)));
     const manager = one.manager();
 
     one.unmount();
+    expect(pool.armSessions[0].closed).toBe(false);
     expect(two.shown()).toEqual(all(own.rows, team.rows));
 
     two.unmount();
     expect(idsOf(manager.getComposedGraph().picture?.range.rows ?? [])).toEqual(
       idsOf(own.rows),
     );
-    expect(conversation.result.current.events).toHaveLength(team.rows.length);
-
-    act(() => pool.armSessions[0].forbid());
-    expect(conversation.result.current.events).toEqual([]);
-    conversation.unmount();
+    expect(pool.armSessions[0].closed).toBe(true);
+    opening = Promise.withResolvers<void>();
 
     const reopened = renderGraph(OWN.hostId);
     expect(reopened.manager()).toBe(manager);
@@ -586,7 +764,7 @@ describe("the graph's feed over the person's feed and a team's", () => {
 
   it("pulses for the message that came last, whichever feed brought it", async () => {
     const graph = renderGraph(OWN.hostId);
-    armBrings(team.rows, true);
+    await armBrings(team.rows, true);
     await waitFor(() =>
       expect(graph.shown()).toEqual(all(own.rows, team.rows)),
     );
@@ -596,14 +774,14 @@ describe("the graph's feed over the person's feed and a team's", () => {
     expect(graph.latest().lastArrival?.eventId).toBe("a-own-501");
 
     // Sent before the one above.
-    armBrings([armEvent("a-team-41", 41)], true);
-    expect(graph.latest().lastArrival?.eventId).toBe("a-team-41");
+    await armBrings([armEvent(pairCursor(41).eventId, 41)], true);
+    expect(graph.latest().lastArrival?.eventId).toBe(pairCursor(41).eventId);
 
     act(() => void own.record(9_500));
     expect(graph.latest().lastArrival?.eventId).toBe("a-own-502");
 
     // Refused, the team's feed takes its message with it: nothing came since.
-    armBrings([armEvent("a-team-42", 42)], true);
+    await armBrings([armEvent(pairCursor(42).eventId, 42)], true);
     act(() => pool.armSessions[0].forbid());
     expect(graph.latest().lastArrival).toBeNull();
   });

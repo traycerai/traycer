@@ -916,30 +916,40 @@ export class MockRunnerHost implements IRunnerHost {
     );
   }
 
-  async getSandboxCosts(bearerToken: string): Promise<SandboxCostsFetchResult> {
+  async getSandboxCosts(
+    bearerToken: string,
+    timezone: string | null,
+  ): Promise<SandboxCostsFetchResult> {
     const stored = await this.tokenStore.get();
     if (stored === null || stored.token !== bearerToken)
       return { kind: "unauthorized" };
     const userId = stored.user.id;
-    return readSandboxCostsForAccount(this.serverBaseUrl, null, {
-      userId,
-      bearerToken,
-      isCurrent: async () => {
-        const current = await this.tokenStore.get();
-        return current?.token === bearerToken && current.user.id === userId;
+    return readSandboxCostsForAccount(
+      this.serverBaseUrl,
+      null,
+      {
+        userId,
+        bearerToken,
+        isCurrent: async () => {
+          const current = await this.tokenStore.get();
+          return current?.token === bearerToken && current.user.id === userId;
+        },
       },
-    });
+      timezone,
+    );
   }
 
   getSandboxCost(
     bearerToken: string,
     sandboxId: string,
+    timezone: string | null,
   ): Promise<SandboxCostFetchResult> {
     return fetchSandboxCostViaHttp(
       this.serverBaseUrl,
       bearerToken,
       null,
       sandboxId,
+      timezone,
     );
   }
 

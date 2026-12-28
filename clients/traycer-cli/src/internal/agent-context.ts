@@ -66,6 +66,6 @@ export function resolveShellEpicId(): string {
 export function resolveSenderAgentId(flag: string | null): string {
   return requireValue(
     readAgentId(flag),
-    "traycer: sender agent id required - set TRAYCER_AGENT_ID.",
+    "traycer: sender agent id required.\nRun it from the agent's Traycer chat.",
   );
 }

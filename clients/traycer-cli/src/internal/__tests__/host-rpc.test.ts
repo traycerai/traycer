@@ -603,7 +603,8 @@ describe("agent command capability", () => {
 
     expect(error).toMatchObject({
       code: CLI_ERROR_CODES.AUTH_NO_CREDENTIALS,
-      message: "traycer: not signed in - run `traycer login` to authenticate.",
+      message:
+        "traycer: this shell is missing the agent session credential.\nRun it from the agent's Traycer chat. Task and agent IDs alone don’t grant access.",
     });
     expect(agentEnvironment.names).toEqual([
       "TRAYCER_AGENT_SESSION_CAPABILITY",

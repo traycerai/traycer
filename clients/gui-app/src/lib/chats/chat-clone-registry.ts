@@ -10,7 +10,26 @@
  */
 import { useSyncExternalStore } from "react";
 
-const openersByChatId = new Map<string, Array<() => void>>();
+interface CloneSource {
+  readonly epicId: string;
+  readonly chatId: string;
+  readonly sourceHostId: string;
+  readonly sourceTileInstanceId?: string | undefined;
+}
+
+// A Change host dialog must stay with its original pane even if another
+// view of this chat mounts later. Never fall back to the chat-wide stack.
+function openerKey(target: string | CloneSource): string {
+  if (typeof target === "string") return JSON.stringify([target]);
+  return JSON.stringify([
+    target.epicId,
+    target.sourceHostId,
+    target.chatId,
+    target.sourceTileInstanceId,
+  ]);
+}
+
+const openersByKey = new Map<string, Array<() => void>>();
 const listeners = new Set<() => void>();
 
 function notify(): void {
@@ -18,24 +37,25 @@ function notify(): void {
 }
 
 export function registerChatCloneOpener(
-  chatId: string,
+  target: string | (CloneSource & { readonly sourceTileInstanceId: string }),
   open: () => void,
 ): () => void {
-  const openers = openersByChatId.get(chatId) ?? [];
-  openersByChatId.set(chatId, [...openers, open]);
+  const key = openerKey(target);
+  const openers = openersByKey.get(key) ?? [];
+  openersByKey.set(key, [...openers, open]);
   notify();
   return () => {
-    const current = openersByChatId.get(chatId) ?? [];
+    const current = openersByKey.get(key) ?? [];
     const remaining = current.filter((entry) => entry !== open);
-    if (remaining.length === 0) openersByChatId.delete(chatId);
-    else openersByChatId.set(chatId, remaining);
+    if (remaining.length === 0) openersByKey.delete(key);
+    else openersByKey.set(key, remaining);
     notify();
   };
 }
 
-/** Opens the clone flow for `chatId`; `false` when no tile of it is mounted. */
-export function openChatClone(chatId: string): boolean {
-  const openers = openersByChatId.get(chatId);
+/** Returns false when the requested chat or pane has no opener. */
+export function openChatClone(target: string | CloneSource): boolean {
+  const openers = openersByKey.get(openerKey(target));
   if (openers === undefined) return false;
   openers[openers.length - 1]();
   return true;
@@ -48,8 +68,9 @@ function subscribe(listener: () => void): () => void {
   };
 }
 
-/** Whether a tile of `chatId` can open its clone flow, so the remedy is offered. */
-export function useChatCloneAvailable(chatId: string): boolean {
-  const read = (): boolean => openersByChatId.has(chatId);
+/** Offer the action only while the requested chat or pane can handle it. */
+export function useChatCloneAvailable(target: string | CloneSource): boolean {
+  const key = openerKey(target);
+  const read = (): boolean => openersByKey.has(key);
   return useSyncExternalStore(subscribe, read, read);
 }

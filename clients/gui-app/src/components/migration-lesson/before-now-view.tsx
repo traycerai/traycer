@@ -678,6 +678,10 @@ function GroupRows(props: {
   const { list } = props;
   const { top, threads, workers } = props.group;
   const open = list.isSearched || list.open.has(top.id);
+  const hasWorkersRow = workers.length > 0 && !list.isSearched;
+  const depths = threads.map(({ depth }) => depth);
+  if (hasWorkersRow) depths.push(0);
+  const steps = stepsBelow(depths);
   return (
     <>
       <ChatRow
@@ -694,20 +698,22 @@ function GroupRows(props: {
         <ChatMark chat={top} />
       </ChatRow>
       {threads.map(({ chat, depth }, index) => (
-        <ChatRow
-          key={chat.id}
-          chat={chat}
-          side="now"
-          list={list}
-          description={roleNow(chat, top)}
-          className={LOWER_ROW}
-          paddingLeft={threadStart(depth)}
-        >
-          <Elbow threads={threads} index={index} depth={depth} />
-          <ChatMark chat={chat} />
-        </ChatRow>
+        <div key={chat.id} className="relative">
+          <LinesBelow depth={depth} steps={steps[index]} />
+          <ChatRow
+            chat={chat}
+            side="now"
+            list={list}
+            description={roleNow(chat, top)}
+            className={LOWER_ROW}
+            paddingLeft={threadStart(depth)}
+          >
+            <Elbow isFirst={index === 0} />
+            <ChatMark chat={chat} />
+          </ChatRow>
+        </div>
       ))}
-      {workers.length > 0 && !list.isSearched ? (
+      {hasWorkersRow ? (
         <button
           type="button"
           aria-expanded={open}
@@ -722,7 +728,7 @@ function GroupRows(props: {
             "w-full hover:text-foreground",
           )}
         >
-          <Elbow threads={threads} index={threads.length} depth={0} />
+          <Elbow isFirst={threads.length === 0} />
           <ChevronRight
             aria-hidden
             className={cn(
@@ -757,35 +763,62 @@ function GroupRows(props: {
   );
 }
 
-/** The line that leads from the chat above to the row at `index`. */
-function Elbow(props: {
-  readonly threads: readonly BeforeNowRow[];
-  readonly index: number;
-  readonly depth: number;
-}): ReactNode {
-  const { threads, index, depth } = props;
-  // It goes on from the bend of the row before it on the same step. The first
-  // row of a step hangs right under its chat.
-  let up = 0.25;
-  for (let at = index - 1; at >= 0 && threads[at].depth >= depth; at--) {
-    if (threads[at].depth > depth) continue;
-    up = (index - at) * 1.75 - 0.5;
-    break;
-  }
+/** Where the line of a step stands. */
+function lineStart(depth: number): string {
+  return `calc(${threadStart(depth)} - 1.375rem)`;
+}
+
+/**
+ * The line that leads to a row's mark. The first hangs under the bot. It has no
+ * `left`: the row's button is narrower than what {@link lineStart} counts with.
+ */
+function Elbow(props: { readonly isFirst: boolean }): ReactNode {
   return (
     <span
       aria-hidden
-      style={{
-        left: `calc(${threadStart(depth)} - 1.375rem)`,
-        top: `-${String(up)}rem`,
-        height: `calc(50% + ${String(up)}rem)`,
-      }}
       className={cn(
         LINE,
-        "w-4 rounded-bl-md border-b-[1.5px] border-l-[1.5px]",
+        "-ml-5.5 bottom-1/2 w-4 rounded-bl-md border-b-[1.5px] border-l-[1.5px]",
+        props.isFirst ? "-top-1" : "top-0",
       )}
     />
   );
+}
+
+/** For each row, the steps whose line goes on below it. */
+function stepsBelow(depths: readonly number[]): readonly (readonly number[])[] {
+  const all: (readonly number[])[] = [];
+  let below: readonly number[] = [];
+  for (const depth of depths.toReversed()) {
+    all.push(below);
+    // The line of a step further in ends above this row.
+    below = [depth, ...below.filter((step) => step < depth)];
+  }
+  return all.reverse();
+}
+
+/** Lines to the rows below, however high this row at `depth` is. */
+function LinesBelow(props: {
+  readonly depth: number;
+  readonly steps: readonly number[];
+}): ReactNode {
+  const { depth, steps } = props;
+  return steps.map((step) => (
+    <span
+      key={step}
+      aria-hidden
+      style={{ left: lineStart(step) }}
+      className={cn(
+        LINE,
+        "bottom-0 border-l-[1.5px]",
+        step < depth && "top-0",
+        // On from the bend.
+        step === depth && "top-2",
+        // From under the mark.
+        step > depth && "top-6",
+      )}
+    />
+  ));
 }
 
 /** Where the chats of a pair went that has none left of its own. */

@@ -17,6 +17,14 @@ import { TRANSCRIPT_WINDOW_MAX_BYTES } from "@/stores/chats/transcript-window";
 import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
 import { appLogger } from "@/lib/logger";
+import { messageSchema } from "@traycer/protocol/persistence/epic/messages";
+import { projectTranscriptRows } from "@traycer/protocol/persistence/chat-transcript/row-projection";
+import {
+  buildRowSkeleton,
+  transcriptPreviewProjection,
+} from "@traycer/protocol/persistence/chat-transcript/build-skeleton";
+import { RecordFingerprintMemo } from "@traycer/protocol/persistence/chat-transcript/record-bytes";
+import { skeletonResumeBlockDigest } from "@traycer/protocol/persistence/chat-transcript/skeleton-resume";
 
 /**
  * `holdTranscriptOrdinal` is REQUIRED hydration for as long as a surface
@@ -56,6 +64,9 @@ interface Harness {
 }
 
 function createHarness(): Harness {
+  return createHarnessOnLine(null);
+}
+function createHarnessOnLine(line: number | null): Harness {
   const rangeRequests: ChatLoadRangeRequest[] = [];
   let callbacks: ChatStreamCallbacks | null = null;
   let requestObserver: ((request: ChatLoadRangeRequest) => void) | null = null;
@@ -80,7 +91,7 @@ function createHarness(): Harness {
           requestObserver?.(request);
         },
         requestResnapshot: () => undefined,
-        heldRecordsLine: () => null,
+        heldRecordsLine: () => line,
         close: () => undefined,
       };
     },
@@ -326,6 +337,339 @@ describe("chat-session-store - held transcript ordinals", () => {
   afterEach(() => {
     vi.useRealTimers();
   });
+
+  it.each([
+    "original",
+    "delta-before-confirmation",
+    "delta-after-confirmation",
+    "timeout-late-successes",
+    "advanced-before-confirmation",
+  ] as const)(
+    "offers certified coverage on a cold scroll range: %s",
+    (deliveryOrder) => {
+      if (deliveryOrder === "timeout-late-successes") {
+        vi.useFakeTimers({
+          toFake: ["setTimeout", "clearTimeout", "performance"],
+        });
+      }
+      const harness = createHarnessOnLine(79);
+      try {
+        const blocks: unknown[] = [];
+        const users: Message[] = [];
+        for (let i = 0; i < 39; i += 1) {
+          const messageId = `steer-${i}`;
+          blocks.push({
+            blockId: `text-${i}`,
+            timestamp: i + 1,
+            status: "completed",
+            type: "text",
+            text: "x".repeat(36000),
+            providerNotice: null,
+          });
+          blocks.push({
+            blockId: `steer-block-${i}`,
+            timestamp: i + 1,
+            status: "completed",
+            type: "steer",
+            queueItemId: `queue-${i}`,
+            messageId,
+            content: CONTENT,
+            mode: "safe_point",
+            sender: null,
+          });
+          users.push(userMessage(messageId, i + 1));
+        }
+        blocks.push({
+          blockId: "terminal-text",
+          timestamp: 40,
+          status: "streaming",
+          type: "text",
+          text: "last part",
+          providerNotice: null,
+        });
+        const assistant = messageSchema.parse({
+          role: "assistant",
+          messageId: "held-assistant",
+          blocksVersion: 9,
+          sender: {
+            type: "agent",
+            harnessId: "codex",
+            agentId: "agent-held",
+            displayName: null,
+            reply: { expectsReply: false },
+            inReplyTo: null,
+          },
+          blocks,
+          startedAt: 1,
+          timestamp: 30,
+          turnId: "held-turn",
+          usage: null,
+          reasoningEffort: null,
+          serviceTier: null,
+          imageResolutions: [],
+        });
+        const messages = [assistant, ...users];
+        const input = {
+          chatId: CHAT_ID,
+          activeTurnId: "held-turn",
+          messages,
+          events: [],
+        };
+        const rows = projectTranscriptRows(input);
+        const skeleton = buildRowSkeleton(
+          input,
+          transcriptPreviewProjection,
+          new RecordFingerprintMemo(),
+        );
+        expect(rows).toHaveLength(79);
+        const base = buildWindowedSnapshot({
+          epoch: 1,
+          rowCount: rows.length,
+          tailFromOrdinal: rows.length,
+          tailMessages: [],
+          pendingInterviews: [],
+          interviewAnswerability: [],
+          bot: false,
+        });
+        harness.callbacks().onWindowedSnapshot({
+          ...base,
+          snapshot: {
+            ...base.snapshot,
+            indexRevision: 1,
+            runStatus: "running",
+            activeTurn: {
+              agentMode: "regular",
+              sameTurnSteeringSupported: false,
+              turnId: "held-turn",
+              status: "running",
+              harnessId: "codex",
+              model: "test",
+              profileId: null,
+              userMessageId: "prompt",
+              startedAt: 1,
+              updatedAt: 30,
+              reasoningEffort: null,
+              serviceTier: null,
+            },
+          },
+        });
+        harness.callbacks().onSkeletonChunk({
+          kind: "skeletonChunk",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ID,
+          chunk: {
+            epoch: 1,
+            fromOrdinal: 0,
+            entries: [...skeleton],
+            isFinal: true,
+          },
+        });
+        harness.handle.store
+          .getState()
+          .reportVisibleTranscriptRange({ fromOrdinal: 60, toOrdinal: 80 });
+        const first = harness.rangeRequests.at(-1);
+        if (!first) throw new Error("expected initial native range request");
+        expect(first.heldTurn).toBeUndefined();
+        harness.callbacks().onRange({
+          kind: "range",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ID,
+          range: {
+            requestId: first.requestId,
+            epoch: 1,
+            fromOrdinal: first.fromOrdinal,
+            rowIds: rows
+              .slice(first.fromOrdinal, first.toOrdinal + 1)
+              .map((row) => row.rowId),
+            messages,
+            events: [],
+            rowContext: {},
+            reachedStart: first.fromOrdinal === 0,
+            reachedEnd: first.toOrdinal + 1 === rows.length,
+            heldTurn: {
+              kind: "coverage",
+              generation: "seat-1",
+              turnId: "held-turn",
+              messageId: assistant.messageId,
+              blocksVersion: 9,
+              digest: skeletonResumeBlockDigest(skeleton),
+              fromOrdinal: 0,
+              count: rows.length,
+            },
+          },
+        });
+        harness.handle.store
+          .getState()
+          .reportVisibleTranscriptRange({ fromOrdinal: 0, toOrdinal: 20 });
+        const second = harness.rangeRequests.at(-1);
+        expect(second?.heldTurn).toMatchObject({
+          turnId: "held-turn",
+          messageId: assistant.messageId,
+          blocksVersion: 9,
+        });
+        if (!second?.heldTurn) throw new Error("expected held-turn offer");
+        const deliverDelta = () =>
+          harness.callbacks().onBlockDelta({
+            kind: "blockDelta",
+            hasBinaryPayload: false,
+            epicId: EPIC_ID,
+            chatId: CHAT_ID,
+            event: {
+              type: "text.delta",
+              blockId: "terminal-text",
+              timestamp: 41,
+              delta: " arrived on the stream",
+            },
+          });
+        if (
+          deliveryOrder === "delta-before-confirmation" ||
+          deliveryOrder === "advanced-before-confirmation"
+        ) {
+          deliverDelta();
+        }
+        const unchanged = {
+          requestId: second.requestId,
+          epoch: second.epoch,
+          fromOrdinal: second.fromOrdinal,
+          rowIds: rows
+            .slice(second.fromOrdinal, second.toOrdinal + 1)
+            .map((row) => row.rowId),
+          messages: [],
+          events: [],
+          rowContext: {},
+          reachedStart: second.fromOrdinal === 0,
+          reachedEnd: second.toOrdinal + 1 === rows.length,
+          heldTurn: {
+            ...second.heldTurn,
+            ...(deliveryOrder === "advanced-before-confirmation"
+              ? { blocksVersion: 10 }
+              : {}),
+            kind: "unchanged" as const,
+          },
+        };
+        const receive = () => {
+          if (deliveryOrder === "timeout-late-successes") {
+            // No writes: let the offered range expire just past 30s. The retry
+            // is native, and the original offer still has no seated body.
+            vi.advanceTimersByTime(HYDRATION_REQUEST_TIMEOUT_MS + 100);
+            expect(harness.rangeRequests).toHaveLength(3);
+            const firstRetry = harness.rangeRequests[2];
+            expect(firstRetry).toMatchObject({
+              fromOrdinal: second.fromOrdinal,
+              toOrdinal: second.toOrdinal,
+            });
+            expect(firstRetry.heldTurn).toBeUndefined();
+            expect(hasOrdinalInSpans(harness, second.fromOrdinal)).toBe(false);
+          }
+          harness.callbacks().onRange({
+            kind: "range",
+            hasBinaryPayload: false,
+            epicId: EPIC_ID,
+            chatId: CHAT_ID,
+            range: unchanged,
+          });
+          if (deliveryOrder === "timeout-late-successes") {
+            // A syntactically successful unchanged answer from the expired
+            // offered request cannot settle the native retry.
+            expect(hasOrdinalInSpans(harness, second.fromOrdinal)).toBe(false);
+            expect(harness.rangeRequests).toHaveLength(3);
+            const firstRetry = harness.rangeRequests[2];
+
+            // The native retry expires just after its own wait. The subsequent
+            // attempt is also native; its successful body response eventually
+            // seats the row despite there having been no transcript writes.
+            vi.advanceTimersByTime(HYDRATION_REQUEST_TIMEOUT_MS + 1);
+            expect(harness.rangeRequests).toHaveLength(4);
+            const secondRetry = harness.rangeRequests[3];
+            expect(secondRetry).toMatchObject({
+              fromOrdinal: second.fromOrdinal,
+              toOrdinal: second.toOrdinal,
+            });
+            expect(secondRetry.heldTurn).toBeUndefined();
+            // The first native retry's successful body response is now late.
+            // Use this pilot's actual projected records and row IDs.
+            harness.callbacks().onRange({
+              kind: "range",
+              hasBinaryPayload: false,
+              epicId: EPIC_ID,
+              chatId: CHAT_ID,
+              range: {
+                requestId: firstRetry.requestId,
+                epoch: firstRetry.epoch,
+                fromOrdinal: firstRetry.fromOrdinal,
+                rowIds: rows
+                  .slice(firstRetry.fromOrdinal, firstRetry.toOrdinal + 1)
+                  .map((row) => row.rowId),
+                messages,
+                events: [],
+                rowContext: {},
+                reachedStart: firstRetry.fromOrdinal === 0,
+                reachedEnd: firstRetry.toOrdinal + 1 === rows.length,
+              },
+            });
+            expect(hasOrdinalInSpans(harness, second.fromOrdinal)).toBe(true);
+          }
+        };
+        receive();
+        const checkDelivery = () => {
+          if (deliveryOrder === "advanced-before-confirmation") {
+            expect(harness.rangeRequests).toHaveLength(2);
+            expect(hasOrdinalInSpans(harness, second.fromOrdinal)).toBe(true);
+            const writer = harness.handle.store
+              .getState()
+              .transcriptWindow.records.messages.get(
+                assistant.messageId,
+              )?.record;
+            if (writer?.role !== "assistant") {
+              throw new Error("expected current assistant writer in ledger");
+            }
+            expect(writer.blocksVersion).toBe(10);
+          } else if (deliveryOrder === "delta-before-confirmation") {
+            expect(harness.rangeRequests).toHaveLength(3);
+            const retry = harness.rangeRequests.at(-1);
+            expect(retry).toMatchObject({
+              fromOrdinal: second.fromOrdinal,
+              toOrdinal: second.toOrdinal,
+            });
+            expect(retry?.heldTurn).toBeUndefined();
+            expect(hasOrdinalInSpans(harness, second.fromOrdinal)).toBe(false);
+            const count = harness.rangeRequests.length;
+            harness.callbacks().onRange({
+              kind: "range",
+              hasBinaryPayload: false,
+              epicId: EPIC_ID,
+              chatId: CHAT_ID,
+              range: unchanged,
+            });
+            expect(harness.rangeRequests).toHaveLength(count);
+            expect(hasOrdinalInSpans(harness, second.fromOrdinal)).toBe(false);
+          } else if (deliveryOrder !== "timeout-late-successes") {
+            if (deliveryOrder === "delta-after-confirmation") deliverDelta();
+            expect(hasOrdinalInSpans(harness, second.fromOrdinal)).toBe(true);
+            expect(harness.rangeRequests).toHaveLength(2);
+          }
+        };
+        checkDelivery();
+        const spanCount =
+          harness.handle.store.getState().transcriptWindow.spans.length;
+        // A duplicate answer has no pending request and cannot seat twice.
+        harness.callbacks().onRange({
+          kind: "range",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ID,
+          range: unchanged,
+        });
+        expect(
+          harness.handle.store.getState().transcriptWindow.spans,
+        ).toHaveLength(spanCount);
+      } finally {
+        harness.handle.dispose();
+      }
+    },
+  );
 
   it("hydrates the held row without a viewport move or a jump", () => {
     const harness = createHarness();
