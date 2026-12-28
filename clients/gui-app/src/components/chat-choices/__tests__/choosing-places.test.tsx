@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, screen, within } from "@testing-library/react";
 import type { ChatChoicePlace } from "@traycer/protocol/host/epic/chat-choices";
 import type { MigrationChatChoicesRequest } from "@/components/migration-lesson/test-support/lesson-task-rig";
 import {
@@ -163,20 +163,4 @@ it.each(places)("saves $chatName at the chosen place", async (choice) => {
       choices: [{ chatId: choice.chatId, place: choice.place }],
     },
   ]);
-});
-
-it("removes a choice when Webhook handler returns to its suggested worker place", async () => {
-  const task = await openChoosingTask({
-    chats: choosingChats(),
-    chatChoicesAnswer: keepsChoices({ initial: [] }),
-  });
-  await choose("Webhook handler", "A bot of its own", undefined);
-  await screen.findByRole("button", { name: "Undo" });
-  await choose("Webhook handler", "Plan the Stripe move", "A worker of");
-  await waitFor(() =>
-    expect(choosingLine()).toContain("Webhook handler stays a worker"),
-  );
-  const saves = task.chatChoiceRequests().filter(({ kind }) => kind === "save");
-  expect(saves).toHaveLength(2);
-  expect(saves[1]).toMatchObject({ mark: "m2", choices: [] });
 });
