@@ -1,20 +1,20 @@
-import { useRef, type ComponentProps, type ReactNode } from "react";
+import { useRef, useState, type ComponentProps, type ReactNode } from "react";
+import { AskBeforeChange } from "@/components/chat-role-change/ask-before-change";
 import { ChangeTo } from "@/components/chat-role-change/change-to";
 import { useComputerName } from "@/components/chat-role-change/use-computer-name";
-import { useOfferedPlaces } from "@/components/chat-role-change/use-offered-places";
+import {
+  useOfferedPlaces,
+  type ChatOnComputer,
+} from "@/components/chat-role-change/use-offered-places";
+import { useSameChangeAgain } from "@/components/chat-role-change/use-same-change-again";
 import { chatRow } from "@/components/task-bots/chat-rows";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
+import type { OverlayActivation } from "@/components/ui/overlay-focus-return";
 import { useDeadlineReached } from "@/hooks/use-deadline-reached";
 import { useEpicStore } from "@/hooks/use-epic-store";
-import {
-  changeChatRole,
-  refuseWhileOff,
-} from "@/lib/chat-role-change/change-chat-role";
-import {
-  canTryAgain,
-  refusalWords,
-} from "@/lib/chat-role-change/refusal-words";
+import { refuseWhileOff } from "@/lib/chat-role-change/change-chat-role";
+import { refusalWords } from "@/lib/chat-role-change/refusal-words";
 import {
   standingOf,
   useChatChange,
@@ -23,10 +23,11 @@ import {
   type RefusedChange,
 } from "@/lib/chat-role-change/role-change-store";
 import { useComputerIsOff } from "@/lib/chat-role-change/supported-changes";
-import { useRoleChangeWay } from "@/lib/chat-role-change/use-role-change-way";
+import { workerThreadPlace } from "@/lib/chat-role-change/worker-thread-place";
 import { displayTitle } from "@/lib/display-title";
 import { hostLabelAtSentenceStart } from "@/lib/host/host-name";
 import { cn } from "@/lib/utils";
+import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import type { ChatRolePlace } from "@traycer/protocol/host/epic/chat-role-change";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
@@ -54,16 +55,17 @@ export function ChatChangeRowEnd(props: {
   );
 }
 
-interface RowEndProps {
-  readonly epicId: string;
-  readonly chat: ChatProjection;
-  readonly hostId: string;
+/** What was chosen from the list, and the button that opened the list. */
+interface Chosen {
+  readonly place: ChatRolePlace;
+  readonly button: OverlayActivation | null;
 }
 
-function RowEnd(props: RowEndProps): ReactNode {
+function RowEnd(props: ChatOnComputer): ReactNode {
   const { epicId, chat, hostId } = props;
   const change = useChatChange(epicId, chat);
   const end = useRef<HTMLDivElement>(null);
+  const [chosen, setChosen] = useState<Chosen | null>(null);
   return (
     <div
       ref={end}
@@ -74,24 +76,41 @@ function RowEnd(props: RowEndProps): ReactNode {
         <OnItsWay sentAt={change.sentAt} hostId={hostId} />
       ) : (
         <>
-          {change === null ? null : <RefusalNote refusal={change.refusal} />}
+          {change === null ? null : (
+            <RefusalNote chat={chat} refusal={change.refusal} />
+          )}
           <ChangeButton
             {...props}
             refused={change}
+            onChoose={setChosen}
             // The button goes, and would take the focus with it.
-            onPress={() => {
+            onTryAgain={() => {
               end.current?.focus();
             }}
           />
         </>
       )}
+      {chosen === null ? null : (
+        <AskBeforeChange
+          {...props}
+          place={chosen.place}
+          returnFocusTo={chosen.button}
+          onClose={() => {
+            setChosen(null);
+          }}
+        />
+      )}
     </div>
   );
 }
 
-function RefusalNote({ refusal }: { readonly refusal: Refusal }): ReactNode {
+function RefusalNote(props: {
+  readonly chat: ChatProjection;
+  readonly refusal: Refusal;
+}): ReactNode {
+  const { chat, refusal } = props;
   const computer = useComputerName(refusal.hostId);
-  return <Note>{refusalWords(refusal, { computer })}</Note>;
+  return <Note>{refusalWords(refusal, { computer, chat })}</Note>;
 }
 
 function OnItsWay(props: {
@@ -131,41 +150,51 @@ function Note(props: { readonly children: ReactNode }): ReactNode {
 }
 
 function ChangeButton(
-  props: RowEndProps & {
+  props: ChatOnComputer & {
     readonly refused: RefusedChange | null;
-    readonly onPress: () => void;
+    readonly onChoose: (chosen: Chosen) => void;
+    readonly onTryAgain: () => void;
   },
 ): ReactNode {
   const { epicId, chat, hostId, refused } = props;
   const offered = useOfferedPlaces(props);
   const isOff = useComputerIsOff(hostId);
-  const wayTo = useRoleChangeWay();
+  const again = useSameChangeAgain(props, refused);
+  const task = useOpenEpicHandle();
+  const button = useRef<HTMLButtonElement>(null);
   if (offered === null || chat.chatKind === undefined) return null;
-  const { id, chatKind } = chat;
-  const changeTo = (place: ChatRolePlace): void => {
-    const chats = [{ id, kind: chatKind }];
-    props.onPress();
-    void changeChatRole({ epicId, hostId, chats, place }, wayTo(hostId));
-  };
-  const name = displayTitle(chat.title, chatKind);
-  const again =
-    refused !== null && canTryAgain(refused.refusal) ? refused : null;
-  const place = again?.place ?? null;
+  const name = displayTitle(chat.title, chat.chatKind);
   const tryAgain =
-    place !== null && (isOff || offered.some((each) => each === place.kind)) ? (
+    again === null ? null : (
       <TryAgain
         name={name}
         onClick={() => {
-          changeTo(place);
+          props.onTryAgain();
+          again();
         }}
       />
-    ) : null;
+    );
   const list = (
     <ChangeTo
-      // An open list closes when the chat moves or its computer goes off.
-      key={JSON.stringify([standingOf(chat), isOff])}
+      // An open list closes when the chat moves.
+      key={standingOf(chat)}
       chat={chat}
-      onChoose={changeTo}
+      offered={offered}
+      onChoose={(to) => {
+        const chosen =
+          to === "thread"
+            ? workerThreadPlace(task.store.getState(), chat.id)
+            : { kind: to };
+        if (chosen === null) return;
+        const opener = button.current;
+        // Only a focus that is seen brings the button into view again.
+        const focusVisible =
+          document.activeElement?.matches(":focus-visible") ?? false;
+        props.onChoose({
+          place: chosen,
+          button: opener === null ? null : { opener, focusVisible },
+        });
+      }}
       onPressInstead={
         isOff
           ? () => {
@@ -174,8 +203,9 @@ function ChangeButton(
           : null
       }
     >
-      {again === null || place !== null ? (
+      {refused === null || refused.place !== null ? (
         <Button
+          ref={button}
           type="button"
           variant="outline"
           size="xs"
@@ -189,7 +219,7 @@ function ChangeButton(
           Change to…
         </Button>
       ) : (
-        <TryAgain name={name} />
+        <TryAgain ref={button} name={name} />
       )}
     </ChangeTo>
   );

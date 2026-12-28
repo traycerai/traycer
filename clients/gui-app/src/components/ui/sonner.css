@@ -62,6 +62,13 @@
   pointer-events: auto;
 }
 
+/* Fade drawer notices in at rest. Chrome hit-tests the click on release,
+   so a sliding notice can pass the tap to the drawer's close button.
+   The notice gains .over-menu after its initial position is set. */
+html[data-mobile-menu-open] [data-sonner-toast][data-mounted="false"] {
+  --y: translateY(0);
+}
+
 /*
  * Toast descriptions follow the active theme's muted foreground.
  *

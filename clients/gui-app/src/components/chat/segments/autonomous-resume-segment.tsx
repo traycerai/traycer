@@ -6,7 +6,7 @@ import {
   Target,
   XCircle,
 } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { use, useState, type ReactNode } from "react";
 import type { AutonomousResumeTrigger } from "@traycer/protocol/persistence/epic/content-blocks";
 import { formatWorkedFor } from "@/lib/format-duration";
 import type {
@@ -14,11 +14,17 @@ import type {
   FoldedBackgroundEvent,
 } from "@/stores/composer/chat-store";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { ManagedCommandTitleWithHost } from "@/components/managed-commands/managed-command-host-pill";
 import { ManagedCommandTranscriptDoor } from "@/components/managed-commands/managed-command-transcript-door";
 import { ManagedCommandMonitorIcon } from "@/components/managed-commands/managed-command-monitor-icon";
 import { chatFindGoalUnitId } from "@/components/chat/chat-find";
-import { useMaybeChatTranscript } from "@/components/chat/chat-transcript-context";
+import {
+  ChatHostContext,
+  useChatServedElsewhere,
+  useMaybeChatTranscript,
+} from "@/components/chat/chat-transcript-context";
 import { managedCommandNoun } from "@/lib/managed-commands/managed-command-copy";
+import { isConcreteChatHostId } from "@/lib/chats/chat-tab-ownership";
 import { useManagedCommandDoor } from "@/lib/managed-commands/use-managed-command-door";
 import { useChatContainerId } from "@/components/chat/chat-container-context";
 import { useManagedCommandPresence } from "@/stores/managed-commands/managed-commands-for-chat";
@@ -34,6 +40,10 @@ import { useHostLease } from "@/hooks/host/use-host-lease";
 import type { HostRpcRegistry } from "@/lib/host";
 import { collapseToSingleLine } from "@/lib/text/format-single-line";
 import { AgentReferenceMarkdown } from "./agent-reference-markdown";
+import {
+  ManagedCommandHeader,
+  ManagedCommandHeaderTitle,
+} from "./managed-command-header";
 import { SegmentCard, SegmentCardHeaderActionCell } from "./segment-card";
 import { SegmentRow } from "./segment-row";
 import { SegmentPanel } from "./segment-panel";
@@ -136,6 +146,8 @@ function ResumeCompletionCard(props: {
 }) {
   const { trigger, folded } = props;
   const [open, setOpen] = useState(false);
+  const chatHostId = use(ChatHostContext);
+  const shellHostId = trigger.managedCommand?.hostId ?? null;
   const compact = isShellDelivery(trigger);
   // Every line in this header is uncapped: each span below `truncate`s itself
   // at the row's width (the full text stays in its tooltip), so a character
@@ -147,34 +159,41 @@ function ResumeCompletionCard(props: {
   const header = (
     <>
       {resumeStatusIcon(trigger)}
-      <span className="shrink-0 text-ui-sm font-medium text-foreground/85">
-        {resumeStatusTitle(trigger)}
-      </span>
-      <span aria-hidden className="shrink-0 text-muted-foreground/40">
-        ·
-      </span>
-      <TooltipWrapper
-        label={rawTitle}
-        side="top"
-        sideOffset={undefined}
-        align={undefined}
-      >
-        <span className="min-w-0 flex-1 truncate text-ui-sm font-medium text-foreground/85">
-          {title}
+      <ManagedCommandHeader stacks={compact}>
+        <span className="shrink-0 pl-5 text-ui-sm font-medium text-foreground/85">
+          {resumeStatusTitle(trigger)}
         </span>
-      </TooltipWrapper>
-      {compact && deliverySummary.length > 0 ? (
-        <TooltipWrapper
-          label={trigger.summary}
-          side="top"
-          sideOffset={undefined}
-          align={undefined}
-        >
-          <span className="max-w-[40%] shrink truncate text-ui-xs text-muted-foreground">
-            {deliverySummary}
-          </span>
-        </TooltipWrapper>
-      ) : null}
+        <ManagedCommandHeaderTitle dot>
+          <ManagedCommandTitleWithHost
+            shellHostId={shellHostId}
+            chatHostId={chatHostId}
+            showTooltip
+          >
+            <TooltipWrapper
+              label={rawTitle}
+              side="top"
+              sideOffset={undefined}
+              align={undefined}
+            >
+              <span className="min-w-0 truncate text-ui-sm font-medium text-foreground/85">
+                {title}
+              </span>
+            </TooltipWrapper>
+          </ManagedCommandTitleWithHost>
+        </ManagedCommandHeaderTitle>
+        {compact && deliverySummary.length > 0 ? (
+          <TooltipWrapper
+            label={trigger.summary}
+            side="top"
+            sideOffset={undefined}
+            align={undefined}
+          >
+            <span className="max-w-[max(40%,17rem)] min-w-0 truncate pl-5 text-ui-xs text-muted-foreground">
+              {deliverySummary}
+            </span>
+          </TooltipWrapper>
+        ) : null}
+      </ManagedCommandHeader>
     </>
   );
 
@@ -542,8 +561,9 @@ function ResumeCompletionCardBody(props: {
 
 /**
  * Opens the output window for the command whose delivery woke this turn.
- * Absent on an older trigger that carries no command id - there
- * is nothing to open, and a dead button would be worse than none.
+ * Absent on an older trigger that carries no command id, and on a copy that
+ * does not know its chat's host - there is nothing to open, and a dead button
+ * would be worse than none.
  *
  * The same door the start and restart cards use, presence gate included: this
  * card outlives its shell too, and a live button on a deleted one would open -
@@ -570,21 +590,28 @@ function ResumeManagedCommandDoor(props: {
   // host is the only one that could answer, and the door stays open - the
   // output window it opens gives its own account of what it finds, exactly
   // the `unknown` contract. Only a null-origin digest, which the chat's own
-  // host wrote for its own shell, takes the deletion gate.
+  // host wrote for its own shell, takes the deletion gate, and only where that
+  // host serves the chat.
+  const servedElsewhere = useChatServedElsewhere();
   const presence = useManagedCommandPresence({
     epicId,
     commandId: managedCommand?.commandId ?? "",
-    owner: originHostId === null ? transcript : null,
+    owner: originHostId === null && !servedElsewhere ? transcript : null,
   });
+  const chatHostId = use(ChatHostContext);
   const openOutput = useManagedCommandDoor();
   if (managedCommand === null || openOutput === null) return null;
+  // The door reads `null` as the tab's host, which on a copy is not the chat's.
+  const shellHostId = originHostId ?? (servedElsewhere ? chatHostId : null);
+  if (servedElsewhere && !isConcreteChatHostId(shellHostId)) return null;
   const door = (
     <ManagedCommandTranscriptDoor
       commandId={managedCommand.commandId}
-      hostId={originHostId}
+      hostId={shellHostId}
+      chatHostId={chatHostId}
       gone={presence.kind === "absent"}
       onOpen={(commandId) => {
-        openOutput(commandId, originHostId);
+        openOutput(commandId, shellHostId);
       }}
       testId={`resume-managed-command-door-${props.trigger.blockId}`}
     />

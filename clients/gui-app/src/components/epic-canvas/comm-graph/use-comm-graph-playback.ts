@@ -20,6 +20,7 @@ import type { CommGraphTimeCursor } from "@/lib/comm-graph/comm-graph-timeline";
 import {
   commGraphCanPlayOn,
   commGraphIsLogEmpty,
+  commGraphIsShown,
   commGraphKnownPlace,
   commGraphPlaybackPace,
   commGraphStep,
@@ -58,7 +59,8 @@ export function useCommGraphPlayback(
   // position that asks for whichever is first: a late message that sorts before
   // it must not move a person who is standing on it. Not a move of theirs, so
   // not a jump.
-  const place = commGraphKnownPlace(held, cursor);
+  const place =
+    held.state === "ready" ? commGraphKnownPlace(held, cursor) : cursor;
   useEffect(() => {
     if (place === null || place === cursor) return;
     useCommGraphTimelineStore.getState().resolveFirstPosition(epicId, place);
@@ -127,11 +129,11 @@ export function takeCommGraphSteps(
   const { cursor: from, pendingSteps } = readCommGraphTimelineEpicState(epicId);
   const canWait = !hasLoadFailed(held.state);
   const earlier = canWait ? pendingSteps : NO_COMM_GRAPH_STEPS;
-  const walk = commGraphWalk(
-    held,
-    from,
-    pressed === null ? earlier : commGraphStepsWith(earlier, pressed),
-  );
+  const steps =
+    pressed === null ? earlier : commGraphStepsWith(earlier, pressed);
+  const walk = !commGraphIsShown(held, from)
+    ? { to: from, waiting: steps }
+    : commGraphWalk(held, from, steps);
   useCommGraphTimelineStore
     .getState()
     .takeSteps(epicId, walk.to, canWait ? walk.waiting : NO_COMM_GRAPH_STEPS);

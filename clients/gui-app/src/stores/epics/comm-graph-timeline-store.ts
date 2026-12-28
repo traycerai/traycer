@@ -111,6 +111,12 @@ interface CommGraphTimelineStore {
     epicId: string,
     cursor: CommGraphTimeCursor | null,
   ) => void;
+  /** Resolves the same position without dropping steps or recording a jump. */
+  readonly resolveCursor: (
+    epicId: string,
+    unresolved: CommGraphTimeCursor,
+    resolved: CommGraphTimeCursor,
+  ) => void;
   /** The person's steps: taken as far as `cursor`, and the rest waiting there. */
   readonly takeSteps: (
     epicId: string,
@@ -200,12 +206,15 @@ export const useCommGraphTimelineStore = create<CommGraphTimelineStore>(
           };
         }),
 
-      resolveFirstPosition: (epicId, first) =>
+      resolveCursor: (epicId, unresolved, resolved) =>
         patch(epicId, (current) =>
-          current.cursor === COMM_GRAPH_FIRST_POSITION
-            ? { ...current, cursor: first }
+          current.cursor === unresolved
+            ? { ...current, cursor: resolved }
             : null,
         ),
+
+      resolveFirstPosition: (epicId, first) =>
+        get().resolveCursor(epicId, COMM_GRAPH_FIRST_POSITION, first),
 
       setPlaying: (epicId, playing) =>
         patch(epicId, (current) =>
@@ -321,6 +330,10 @@ export function reconcileCommGraphCloudAuthorityCursor(
   if (!commGraphCursorMatchesEvent(current.cursor, equivalentCloudEvent)) {
     useCommGraphTimelineStore
       .getState()
-      .setCursor(epicId, commGraphCursorForEvent(equivalentCloudEvent));
+      .resolveCursor(
+        epicId,
+        current.cursor,
+        commGraphCursorForEvent(equivalentCloudEvent),
+      );
   }
 }

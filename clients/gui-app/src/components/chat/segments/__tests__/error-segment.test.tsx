@@ -99,31 +99,56 @@ describe("<ErrorSegment />", () => {
     expect(screen.getByText("Boom went the host")).toBeDefined();
   });
 
+  function renderFailure(code: string, focused: boolean, text: string) {
+    useDesktopDialogStore.setState({ reportIssueAvailable: true });
+    const error = { ...brokenTurn(1), code, message: text };
+    const item = courierFailure(failedRow(failedRowAt(1, 0, error)), error);
+    return render(
+      <TooltipProvider>
+        <CourierSkinContext value={focused}>
+          <ErrorSegment
+            {...error}
+            reportTurnId={item.reportTurnId}
+            turnId={null}
+            findUnitId={null}
+            harnessId={null}
+            settledNotice={null}
+            settledNoticeFindUnitId={null}
+            failures={focused ? [item] : undefined}
+          />
+        </CourierSkinContext>
+      </TooltipProvider>,
+    );
+  }
+
+  it.each([
+    [
+      "TURN_ENDING_UNRECORDED",
+      "This turn never started. Send your message again to continue.",
+    ],
+    ["TURN_ENDING_UNRECORDED", "The turn ended unexpectedly."],
+    [
+      "CUT_OFF_TURN_RESUME_FAILED",
+      "Traycer could not continue this turn after it restarted. Send a message to continue.",
+    ],
+  ])("keeps %s as a failure for %s", (code, message) => {
+    renderFailure(code, false, message);
+    expect(screen.getByText("Error")).toBeDefined();
+    expect(screen.getByText(code)).toBeDefined();
+  });
+
+  it("keeps an unknown Focused ending without a continuation promise as a failure", () => {
+    renderFailure(
+      "-",
+      true,
+      "Stopped when Traycer closed. Send a message to continue.",
+    );
+    expect(screen.getByText("The bot couldn't reply.")).toBeDefined();
+  });
+
   describe("a message mentioning a document", () => {
     const message =
       "Open the task of the document you mentioned first, then send the message again.";
-
-    function renderFailure(code: string, focused: boolean, text: string) {
-      useDesktopDialogStore.setState({ reportIssueAvailable: true });
-      const error = { ...brokenTurn(1), code, message: text };
-      const item = courierFailure(failedRow(failedRowAt(1, 0, error)), error);
-      return render(
-        <TooltipProvider>
-          <CourierSkinContext value={focused}>
-            <ErrorSegment
-              {...error}
-              reportTurnId={item.reportTurnId}
-              turnId={null}
-              findUnitId={null}
-              harnessId={null}
-              settledNotice={null}
-              settledNoticeFindUnitId={null}
-              failures={focused ? [item] : undefined}
-            />
-          </CourierSkinContext>
-        </TooltipProvider>,
-      );
-    }
 
     it.each([
       { mode: "Focused", focused: true },

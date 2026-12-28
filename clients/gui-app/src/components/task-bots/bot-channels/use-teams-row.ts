@@ -238,8 +238,9 @@ function useRowWithTeams(args: {
 
 function connectedAppOf(
   app: OwnTeamsAppState | null,
+  row: TeamsRow | null,
 ): ConnectedTeamsApp | null {
-  return app?.state === "connected" ? app : null;
+  return app?.state === "connected" && !row?.cancelling ? app : null;
 }
 
 function unreadOf(
@@ -445,6 +446,7 @@ export function useTeamsRow(args: TeamsRowControlArgs): TeamsRowControl {
     listed: args.onPick === null,
   });
 
+  const connectedApp = connectedAppOf(app, row);
   const write = async (wanted: TeamsAppWrite): Promise<boolean> => {
     setRefusalSeen(false);
     // The list of teams to add closes with Add; the one to change stays open.
@@ -453,8 +455,9 @@ export function useTeamsRow(args: TeamsRowControlArgs): TeamsRowControl {
     );
     if (wanted.op === "disconnect") leave();
     const sent = await teamsApp.send(wanted);
-    // Without an app the row itself says that adding the bot failed.
-    if (!sent && hasApp(app)) toast.error(COPY.changeFailed);
+    // Cancel can queue behind an add that has yet to return its install key.
+    if (!sent && (hasApp(app) || wanted.op === "disconnect"))
+      toast.error(COPY.changeFailed);
     return sent;
   };
   const { again } = useAddingGoesOn({
@@ -523,7 +526,7 @@ export function useTeamsRow(args: TeamsRowControlArgs): TeamsRowControl {
       open: (url) =>
         void openLink(
           url,
-          url === connectedAppOf(app)?.openUrl ? "service" : "app",
+          url === connectedApp?.openUrl ? "service" : "app",
           null,
         ),
       write,
@@ -537,7 +540,7 @@ export function useTeamsRow(args: TeamsRowControlArgs): TeamsRowControl {
   return {
     row,
     nameEditor,
-    connectedApp: connectedAppOf(app),
+    connectedApp,
     trip,
     copyTripRequest: connect.copyRequest,
     dismissTrip: () => {

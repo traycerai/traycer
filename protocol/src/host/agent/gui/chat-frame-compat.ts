@@ -1,4 +1,5 @@
 import {
+  CHAT_SUBSCRIBE_HELD_TURN_MINOR,
   CHAT_SUBSCRIBE_EXTERNAL_MESSAGE_MINOR,
   CHAT_SUBSCRIBE_CONNECTOR_PROPOSAL_MINOR,
   CHAT_SUBSCRIBE_REPLY_NEXT_STEPS_MINOR,
@@ -2566,6 +2567,17 @@ function projectHeldRecordsFrame(
   frame: ProjectedChatSubscribeServerFrame,
   negotiated: SchemaVersion | null,
 ): ProjectedChatSubscribeServerFrame {
+  if (
+    frame.kind === "range" &&
+    isRecord(frame.range) &&
+    "heldTurn" in frame.range &&
+    (negotiated?.major !== 1 ||
+      negotiated.minor < CHAT_SUBSCRIBE_HELD_TURN_MINOR)
+  ) {
+    // The producer must select a complete native answer before projecting to an older line.
+    const { heldTurn: _heldTurn, ...range } = frame.range;
+    frame = { ...frame, range };
+  }
   if (
     chatSubscribeSupportsHeldRecords(negotiated) ||
     frame.kind !== "range" ||

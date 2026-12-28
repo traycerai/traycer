@@ -144,9 +144,11 @@ const CLAUDE_PARITY_MINOR = 20;
 // answered message and webhook card, and `1.75` the text before the first
 // snapshot (`openingTranscript`). `1.76` adds outside activity and reading.
 // `1.77` includes the owner's other computers in the opening list.
-// `1.78` credits worker replies. Earlier thresholds still read `>=`
+// `1.78` credits worker replies. `1.79` permits a running-turn range answer
+// to confirm content installed on this subscription. 1.80 adds provider usage.
+// Earlier thresholds read `>=`
 // against the live line.
-const LIVE_MINOR = 79;
+const LIVE_MINOR = 80;
 // `1.40`: `queueSteerNow.restartConfirmed` on the client frames and
 // `actionAck.steerRestartReasons` on the server frames.
 const STEER_RESTART_CONFIRM_MINOR = 40;
@@ -493,7 +495,7 @@ function actionAckPropertyNames(serverFrameSchema: z.ZodType): string[] {
 }
 
 describe("chat.subscribe line surfaces", () => {
-  it("covers chat.subscribe@1.0 through @1.79 (a line added later cannot drop out)", () => {
+  it("covers chat.subscribe@1.0 through @1.80 (a line added later cannot drop out)", () => {
     // RESTATED on purpose: this is the change-detector for the line SET, so a
     // derived list would assert the registry against itself. When a new minor
     // lands, extending this by hand is the acknowledgement.
@@ -502,7 +504,7 @@ describe("chat.subscribe line surfaces", () => {
       21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38,
       39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56,
       57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74,
-      75, 76, 77, 78, 79,
+      75, 76, 77, 78, 79, 80,
     ]);
     expect(chatSubscribeLine.latestMinor).toBe(LIVE_MINOR);
   });

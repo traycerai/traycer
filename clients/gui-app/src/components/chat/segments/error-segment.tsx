@@ -284,7 +284,7 @@ function ErrorSegmentRow({
 }): ReactNode {
   const { presentation, headline } =
     refusal === null
-      ? errorRowPresentation(failure?.reason ?? null, code)
+      ? errorRowPresentation(failure?.reason ?? null, code, message)
       : {
           presentation: "interrupted" as const,
           headline: refusal.headline,

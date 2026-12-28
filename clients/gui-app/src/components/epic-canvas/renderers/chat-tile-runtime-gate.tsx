@@ -17,7 +17,7 @@ import { cn } from "@/lib/utils";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
 import { useHostAnswersNow } from "@/hooks/chats/use-chat-move-destinations";
 import { useHostLease } from "@/hooks/host/use-host-lease";
-import { useEndedSandboxHost } from "@/stores/sandboxes/ended-sandbox-hosts-store";
+import { useConfirmedSandboxEnd } from "@/stores/sandboxes/listed-sandbox-states-store";
 import { CHAT_PENDING_MOVE_LINE } from "@/lib/chats/chat-pending-move-copy";
 import {
   chatPowersNotice,
@@ -254,7 +254,7 @@ function useChatPreContentInput(
   const fromPool = servingHostId === POOL_HOST_ID;
   const lease = useHostLease(servingHostId);
   const hostEntry = useHostDirectoryEntry(servingHostId);
-  const ended = useEndedSandboxHost(servingHostId);
+  const confirmed = useConfirmedSandboxEnd(servingHostId);
   const hostLabel = useChatTileHostLabel(frame.reachability, servingHostId);
   const refusalUnsettled = useChatRefusalUnsettled(session?.fatalClose ?? null);
   const retries = session?.retries ?? null;
@@ -310,7 +310,12 @@ function useChatPreContentInput(
     hasReadySession: frame.hasReadySession,
     elapsed: chatPreContentElapsed(slow, overdue),
   };
-  return { input, tabHostId, waitBeganAt, sandboxEnded: ended !== null };
+  return {
+    input,
+    tabHostId,
+    waitBeganAt,
+    sandboxEnded: confirmed,
+  };
 }
 
 /**

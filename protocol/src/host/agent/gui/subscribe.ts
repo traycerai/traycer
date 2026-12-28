@@ -26,6 +26,7 @@ import {
   CHAT_SUBSCRIBE_OUTSIDE_ACTIVITY_MINOR,
   CHAT_SUBSCRIBE_OPENING_ELSEWHERE_MINOR,
   CHAT_SUBSCRIBE_WORKER_ANSWER_MINOR,
+  CHAT_SUBSCRIBE_HELD_TURN_MINOR,
   CHAT_SUBSCRIBE_PROVIDER_USAGE_MINOR,
 } from "./chat-subscribe-connector-minors";
 import { CHAT_SUBSCRIBE_HELD_RECORDS_MINOR } from "./chat-subscribe-held-records";
@@ -262,6 +263,7 @@ import {
   chatIndexChangeSchemaV172,
   chatIndexChangeSchemaV176,
   chatLoadRangeRequestSchema,
+  chatLoadRangeRequestSchemaV178,
   chatLoadRangeRequestSchemaPreHeldRecords,
   chatRangeResponseSchema,
   chatRangeResponseSchemaPreProviderSelection,
@@ -285,6 +287,7 @@ import {
   chatTranscriptWindowSchemaPreProviderSelection,
   chatTranscriptWindowSchemaPreMessageDelivery,
   openChatRangeResponseSchema,
+  openChatRangeResponseSchemaV178,
   openChatRangeResponseSchemaPreExternal,
   openChatRangeResponseSchemaPreConnectorProposal,
   openChatRangeResponseSchemaPreHeldRecords,
@@ -8197,7 +8200,7 @@ const loadRangeClientFrameSchemaPreHeldRecords = lazySchema(() =>
 /** The live `loadRange`: `chat.subscribe@1.60` adds the request's `held`. */
 const loadRangeClientFrameSchema = lazySchema(() =>
   loadRangeClientFrameSchemaPreHeldRecords.extend({
-    request: chatLoadRangeRequestSchema,
+    request: chatLoadRangeRequestSchemaV178,
   }),
 );
 
@@ -11114,6 +11117,9 @@ const openOpeningTranscriptWithUsage = lazySchema(() =>
 );
 
 function windowedFramesSinceOutsideActivity<
+  R extends
+    | typeof openChatRangeResponseSchemaV178
+    | typeof openChatRangeResponseSchema,
   T extends typeof openRuntimeEventSchemaV176 | typeof openRuntimeEventSchema,
   D extends
     | typeof chatTranscriptDerivedSchemaPreProviderUsage
@@ -11121,7 +11127,7 @@ function windowedFramesSinceOutsideActivity<
   O extends
     | typeof openChatSubscribeOpeningTranscriptServerFrameSchema
     | typeof openOpeningTranscriptWithUsage,
->(runtimeEvent: T, derived: D, openingTranscript: O) {
+>(range: R, runtimeEvent: T, derived: D, openingTranscript: O) {
   return lazySchema(() =>
     z.discriminatedUnion("kind", [
       ...composeOpenChatWindowedServerFrameSchema({
@@ -11148,7 +11154,7 @@ function windowedFramesSinceOutsideActivity<
           chatSubscribeTurnStateChangedServerFrameSchemaV155.extend(
             activeTurnFieldsV165,
           ),
-        range: openChatRangeResponseSchema,
+        range,
         runtimeEvent,
         managedCommandsChanged:
           chatSubscribeManagedCommandsChangedServerFrameSchemaV151,
@@ -11174,6 +11180,14 @@ function windowedFramesSinceOutsideActivity<
 
 const openChatSubscribeWindowedServerFrameSchemaV176 =
   windowedFramesSinceOutsideActivity(
+    openChatRangeResponseSchemaV178,
+    openRuntimeEventSchemaV176,
+    chatTranscriptDerivedSchemaPreProviderUsage,
+    openChatSubscribeOpeningTranscriptServerFrameSchema,
+  );
+const openChatSubscribeWindowedServerFrameSchemaV179 =
+  windowedFramesSinceOutsideActivity(
+    openChatRangeResponseSchema,
     openRuntimeEventSchemaV176,
     chatTranscriptDerivedSchemaPreProviderUsage,
     openChatSubscribeOpeningTranscriptServerFrameSchema,
@@ -11567,10 +11581,17 @@ const chatSubscribeWindowedClientFrameSchemaV170 = lazySchema(() =>
     resnapshotClientFrameSchema,
   ]),
 );
-export const chatSubscribeWindowedClientFrameSchema = lazySchema(() =>
+const chatSubscribeWindowedClientFrameSchemaV178 = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...chatSubscribeClientFrameSchemaOptionsV171,
     loadRangeClientFrameSchema,
+    resnapshotClientFrameSchema,
+  ]),
+);
+export const chatSubscribeWindowedClientFrameSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...chatSubscribeClientFrameSchemaOptionsV171,
+    loadRangeClientFrameSchema.extend({ request: chatLoadRangeRequestSchema }),
     resnapshotClientFrameSchema,
   ]),
 );
@@ -12096,7 +12117,7 @@ export const chatSubscribeV171 = defineStreamRpcContract({
   } as const,
   openRequestSchema: chatSubscribeV170.openRequestSchema,
   serverFrameSchema: openChatSubscribeWindowedServerFrameSchemaV171,
-  clientFrameSchema: chatSubscribeWindowedClientFrameSchema,
+  clientFrameSchema: chatSubscribeWindowedClientFrameSchemaV178,
 });
 
 /**
@@ -12212,14 +12233,23 @@ export const chatSubscribeV178 = defineStreamRpcContract({
 
 export const chatSubscribeV179 = defineStreamRpcContract({
   method: "chat.subscribe",
-  schemaVersion: { major: 1, minor: CHAT_SUBSCRIBE_PROVIDER_USAGE_MINOR },
+  schemaVersion: { major: 1, minor: CHAT_SUBSCRIBE_HELD_TURN_MINOR },
   openRequestSchema: chatSubscribeV178.openRequestSchema,
+  serverFrameSchema: openChatSubscribeWindowedServerFrameSchemaV179,
+  clientFrameSchema: chatSubscribeWindowedClientFrameSchema,
+});
+
+export const chatSubscribeV180 = defineStreamRpcContract({
+  method: "chat.subscribe",
+  schemaVersion: { major: 1, minor: CHAT_SUBSCRIBE_PROVIDER_USAGE_MINOR },
+  openRequestSchema: chatSubscribeV179.openRequestSchema,
   serverFrameSchema: windowedFramesSinceOutsideActivity(
+    openChatRangeResponseSchema,
     openRuntimeEventSchema,
     chatTranscriptDerivedSchema,
     openOpeningTranscriptWithUsage,
   ),
-  clientFrameSchema: chatSubscribeV178.clientFrameSchema,
+  clientFrameSchema: chatSubscribeV179.clientFrameSchema,
 });
 
 const chatSubscribeCommonServerFrameSchemasLive = [

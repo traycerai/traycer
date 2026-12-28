@@ -2,14 +2,20 @@ import { useMemo } from "react";
 import { create } from "zustand";
 import {
   CommGraphCloudSubscriptionManager,
-  type CommGraphCloudSubscriptionOpener,
+  type CommGraphCloudPorts,
 } from "@/lib/comm-graph/comm-graph-cloud-subscription";
 import { commGraphDataCommitWindowMs } from "@/lib/comm-graph/comm-graph-data-commit-window";
+import { mergeHeldRanges } from "@/lib/comm-graph/held-feed-merge";
+import { compareCommGraphSortKeys } from "@/lib/comm-graph/comm-graph-events";
 import { accountUserId, useAuthStore } from "@/stores/auth/auth-store";
 import { dropCommGraphRowOpenKeys } from "@/stores/epics/comm-graph-row-open-store";
 import {
   commGraphEpicIdsWithPendingSteps,
   dropCommGraphPendingSteps,
+  readCommGraphTimelineEpicState,
+  reconcileCommGraphCloudAuthorityCursor,
+  returnCommGraphToLive,
+  useCommGraphTimelineStore,
 } from "@/stores/epics/comm-graph-timeline-store";
 
 const DETACHED_CLOUD_MANAGER_LIMIT = 3;
@@ -46,10 +52,11 @@ export function useCommGraphCloudTask(epicId: string): CommGraphCloudTask {
 
 interface CloudRegistryEntry {
   readonly manager: CommGraphCloudSubscriptionManager;
-  readonly openersByClaim: Map<
+  readonly portsByClaim: Map<
     CommGraphCloudSubscriptionClaim,
-    CommGraphCloudSubscriptionOpener
+    CommGraphCloudPorts
   >;
+  stopSeeking: (() => void) | null;
   claimByRelayHostId: Map<string, CommGraphCloudSubscriptionClaim>;
   /** Claim-free readers - see the local registry's `observers`. */
   readonly observers: Set<object>;
@@ -67,7 +74,10 @@ function entryOf(task: CommGraphCloudTask): CloudRegistryEntry | undefined {
 }
 
 function disposeEveryEntry(): void {
-  for (const entry of entriesByEpicId.values()) entry.manager.dispose();
+  for (const entry of entriesByEpicId.values()) {
+    entry.stopSeeking?.();
+    entry.manager.dispose();
+  }
   entriesByEpicId.clear();
   detachedEpicIds.length = 0;
   pendingEvictionsByEpicId.clear();
@@ -91,13 +101,96 @@ function newestLiveClaim(
   epicId: string,
   entry: CloudRegistryEntry,
 ): CommGraphCloudSubscriptionClaim {
-  const claim = Array.from(entry.openersByClaim.keys()).at(-1);
+  const claim = Array.from(entry.portsByClaim.keys()).at(-1);
   if (claim === undefined) {
     throw new Error(
       `comm-graph cloud subscription for "${epicId}" dialed with no live claim`,
     );
   }
   return claim;
+}
+
+function portsForRelay(
+  epicId: string,
+  entry: CloudRegistryEntry,
+  hostId: string,
+): CommGraphCloudPorts {
+  const claim =
+    entry.claimByRelayHostId.get(hostId) ?? newestLiveClaim(epicId, entry);
+  const ports = entry.portsByClaim.get(claim);
+  if (ports === undefined)
+    throw new Error(`The graph for "${epicId}" lost its relay claim`);
+  entry.claimByRelayHostId.set(hostId, claim);
+  return ports;
+}
+
+function seekWithTimeline(
+  epicId: string,
+  manager: CommGraphCloudSubscriptionManager,
+): () => void {
+  let previous = readCommGraphTimelineEpicState(epicId);
+  manager.seek(
+    previous.cursor,
+    previous.playing && previous.cursor !== null ? "newer" : null,
+  );
+  const stopRecovering = manager.subscribe(() =>
+    recoverGraphPlace(epicId, manager),
+  );
+  const stopSeeking = useCommGraphTimelineStore.subscribe((state, before) => {
+    if (state.stateByEpicId[epicId] === before.stateByEpicId[epicId]) return;
+    const next = readCommGraphTimelineEpicState(epicId);
+    if (next.cursor === previous.cursor && next.playing === previous.playing) {
+      const changed = next.pendingSteps !== previous.pendingSteps;
+      previous = next;
+      if (changed) recoverGraphPlace(epicId, manager);
+      return;
+    }
+    const last = previous.cursor;
+    previous = next;
+    const { cursor, playing } = next;
+    if (cursor === null) manager.seek(null, null);
+    else if (playing) manager.seek(cursor, "newer");
+    else if (last === null || last === cursor) manager.seek(cursor, null);
+    else
+      manager.seek(
+        cursor,
+        compareCommGraphSortKeys(cursor, last) < 0 ? "older" : "newer",
+      );
+  });
+  return () => {
+    stopSeeking();
+    stopRecovering();
+  };
+}
+
+/** Resolve an old or deleted place once per feed, however many tiles read it. */
+function recoverGraphPlace(
+  epicId: string,
+  manager: CommGraphCloudSubscriptionManager,
+): void {
+  const place = manager.composeRecovery;
+  if (place === null) return;
+  const { asked, window, arms, beforeFirst, canGiveUp } = place;
+  const current = readCommGraphTimelineEpicState(epicId);
+  if (current.cursor !== asked) return;
+  const canFallback = canGiveUp && current.pendingSteps.length === 0;
+  if (asked.eventId === undefined) {
+    reconcileCommGraphCloudAuthorityCursor(epicId, window.rows, false);
+    if (readCommGraphTimelineEpicState(epicId).cursor === asked) {
+      reconcileCommGraphCloudAuthorityCursor(
+        epicId,
+        mergeHeldRanges(arms.map(({ stretch }) => stretch)).rows,
+        canFallback,
+      );
+    }
+  }
+  if (
+    beforeFirst &&
+    canFallback &&
+    readCommGraphTimelineEpicState(epicId).cursor === asked
+  ) {
+    returnCommGraphToLive(epicId);
+  }
 }
 
 /** For a task of an ended era, a manager that is disposed already. */
@@ -110,21 +203,20 @@ export function getCommGraphCloudSubscriptionManager(
   const entry: CloudRegistryEntry = {
     manager: new CommGraphCloudSubscriptionManager(
       epicId,
-      (request) => {
-        const claim = newestLiveClaim(epicId, entry);
-        entry.claimByRelayHostId.set(request.hostId, claim);
-        const opener = entry.openersByClaim.get(claim);
-        if (opener === undefined) {
-          throw new Error(
-            `comm-graph cloud subscription for "${epicId}" lost its claim mid-dial`,
-          );
-        }
-        return opener(request);
+      {
+        open: (request) =>
+          portsForRelay(epicId, entry, request.hostId).open(request),
+        read: (hostId, request, signal) =>
+          portsForRelay(epicId, entry, hostId).read(hostId, request, signal),
+        isKnownChat: (chatId) =>
+          Array.from(entry.portsByClaim.values()).at(-1)?.isKnownChat(chatId) ??
+          false,
       },
       (rowKeys) => dropCommGraphRowOpenKeys(epicId, rowKeys),
       commGraphDataCommitWindowMs(),
     ),
-    openersByClaim: new Map(),
+    portsByClaim: new Map(),
+    stopSeeking: null,
     claimByRelayHostId: new Map(),
     observers: new Set(),
   };
@@ -139,7 +231,11 @@ export function observeCommGraphCloudSubscription(
   observer: object,
 ): CommGraphCloudSubscriptionManager {
   const manager = getCommGraphCloudSubscriptionManager(task);
-  entryOf(task)?.observers.add(observer);
+  const entry = entryOf(task);
+  if (entry !== undefined) {
+    entry.observers.add(observer);
+    entry.stopSeeking ??= seekWithTimeline(task.epicId, manager);
+  }
   return manager;
 }
 
@@ -153,7 +249,9 @@ export function releaseCommGraphCloudObserver(
   const { epicId } = task;
   entry.observers.delete(observer);
   if (entry.observers.size > 0) return;
-  if (entry.openersByClaim.size > 0) return;
+  if (entry.portsByClaim.size > 0) return;
+  entry.stopSeeking?.();
+  entry.stopSeeking = null;
   if (detachedEpicIds.includes(epicId)) return;
   pendingEvictionsByEpicId.delete(epicId);
   entry.manager.dispose();
@@ -163,7 +261,7 @@ export function releaseCommGraphCloudObserver(
 export function acquireCommGraphCloudSubscription(
   task: CommGraphCloudTask,
   claim: CommGraphCloudSubscriptionClaim,
-  opener: CommGraphCloudSubscriptionOpener,
+  ports: CommGraphCloudPorts,
   relayHostIds: ReadonlyArray<string>,
 ): void {
   const entry = entryOf(task);
@@ -172,9 +270,11 @@ export function acquireCommGraphCloudSubscription(
   pendingEvictionsByEpicId.delete(epicId);
   const detachedIndex = detachedEpicIds.indexOf(epicId);
   if (detachedIndex >= 0) detachedEpicIds.splice(detachedIndex, 1);
-  entry.openersByClaim.set(claim, opener);
+  entry.portsByClaim.set(claim, ports);
+  entry.stopSeeking ??= seekWithTimeline(epicId, entry.manager);
   entry.manager.setRelayHostIds(relayHostIds);
   entry.manager.attach();
+  entry.manager.refreshKnownChats(null);
 }
 
 export function releaseCommGraphCloudSubscription(
@@ -184,14 +284,19 @@ export function releaseCommGraphCloudSubscription(
   const entry = entryOf(task);
   if (entry === undefined) return;
   const { epicId } = task;
-  entry.openersByClaim.delete(claim);
-  if (entry.openersByClaim.size > 0) {
+  entry.portsByClaim.delete(claim);
+  if (entry.portsByClaim.size > 0) {
     const orphaned = Array.from(entry.claimByRelayHostId.entries()).flatMap(
       ([hostId, owner]) => (owner === claim ? [hostId] : []),
     );
     for (const hostId of orphaned) entry.claimByRelayHostId.delete(hostId);
     entry.manager.redialHosts(orphaned);
+    entry.manager.refreshKnownChats(null);
     return;
+  }
+  if (entry.observers.size === 0) {
+    entry.stopSeeking?.();
+    entry.stopSeeking = null;
   }
   entry.manager.detach();
   entry.claimByRelayHostId.clear();
@@ -212,7 +317,7 @@ export function releaseCommGraphCloudSubscription(
       // on a dead manager.
       if (
         evicted === undefined ||
-        evicted.openersByClaim.size > 0 ||
+        evicted.portsByClaim.size > 0 ||
         evicted.observers.size > 0
       ) {
         return;

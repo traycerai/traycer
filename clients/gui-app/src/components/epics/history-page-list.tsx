@@ -1,9 +1,17 @@
-import { useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import type { WorktreeHostEntryV12 } from "@traycer/protocol/host/worktree-schemas";
 import type { HistoryItem } from "@/components/home/data/home-page.data";
 import { groupHistoryRows } from "@/components/epics/history-date-groups";
 import type { EpicsListBodyProps } from "@/components/epics/history-list-body";
 import { HistoryPageRow } from "@/components/epics/history-page-row";
+import { useStableItems } from "@/hooks/ui/use-stable-items";
+import { jsonValuesEqual } from "@/lib/json-values-equal";
 import { useSampledNow } from "@/lib/relative-time";
 
 const EMPTY_WORKTREES: readonly WorktreeHostEntryV12[] = [];
@@ -23,7 +31,31 @@ export function HistoryPageList(props: {
   readonly preservedItems: ReadonlyArray<HistoryItem>;
   readonly ordinaryItems: ReadonlyArray<HistoryItem>;
 }): ReactNode {
-  const { list, preservedItems, ordinaryItems } = props;
+  const { list } = props;
+  // Show more projects all pages again. Keep each memoized row's item
+  // while all its fields, including permissions and nested labels, agree.
+  const ordinaryItems = useStableItems(props.ordinaryItems, jsonValuesEqual);
+  const preservedItems = useStableItems(props.preservedItems, jsonValuesEqual);
+
+  // These actions close over the current page and selection. Even a row
+  // skipped by memo must dispatch through the latest committed handlers.
+  const actions = useRef(list);
+  useLayoutEffect(() => {
+    actions.current = list;
+  }, [list]);
+  const onToggleSelection = useCallback(
+    (id: string) => actions.current.onToggleSelection(id),
+    [],
+  );
+  const onRequestDelete = useCallback(
+    (ids: readonly string[]) => actions.current.onRequestDelete(ids),
+    [],
+  );
+  const onSetPinned = useCallback(
+    (id: string, pinned: boolean) => actions.current.onSetPinned(id, pinned),
+    [],
+  );
+
   const { search, selectionMode } = list;
   const nowMs = useSampledNow();
   const [focusedId, setFocusedId] = useState<string | null>(null);
@@ -43,10 +75,10 @@ export function HistoryPageList(props: {
       isSelected={list.selectedIds.has(item.epicId)}
       tabStop={item.id === tabStopId}
       onFocusRow={setFocusedId}
-      onToggleSelection={list.onToggleSelection}
-      onRequestDelete={list.onRequestDelete}
+      onToggleSelection={onToggleSelection}
+      onRequestDelete={onRequestDelete}
       onRequestSweep={list.onRequestSweep}
-      onSetPinned={list.onSetPinned}
+      onSetPinned={onSetPinned}
       isPinPending={list.pendingSetPinnedEpicIds.has(item.epicId)}
       onSelectEpic={list.onSelectEpic}
       onOpenItem={list.onOpenItem}

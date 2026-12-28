@@ -1,5 +1,6 @@
 import { cleanup, render } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
+import { assistantTaskIdFor } from "@traycer/protocol/host/epic/assistant-task";
 import * as manifests from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useCourierGroupChatStore } from "@/stores/courier/courier-group-chat-store";
@@ -21,16 +22,15 @@ import {
 } from "../courier-thread-provider";
 import { DetailedBotScope } from "../detailed-bot-scope";
 
-// Shaped as an assistant task: only such a task asks who is signed in.
-const task = "3f0c6a52-7d1e-8b44-9a60-2c5e8f7b1d03";
+const task = "task-view";
 const chat = "chat-view";
 const host = "host-view";
 
-function session() {
-  warmEpic(task, [
+function session(taskId: string) {
+  warmEpic(taskId, [
     chatProjection(chat, { title: "Example", hostId: host, chatKind: "bot" }),
   ]);
-  const handle = __getOpenEpicRegistryForTests().peek(task);
+  const handle = __getOpenEpicRegistryForTests().peek(taskId);
   if (!handle) throw new Error("Expected a warm task");
   handleHostIds.set(handle, host);
   return handle;
@@ -42,43 +42,53 @@ afterEach(() => {
   coolAllEpics();
 });
 
-it("subscribes to bot and host facts only while the conversation is active", () => {
-  const handle = session();
-  const epic = vi.spyOn(handle.store, "subscribe");
-  const manifest = vi.spyOn(manifests, "subscribeNegotiatedManifests");
-  const auth = vi.spyOn(useAuthStore, "subscribe");
-  const view = (enabled: boolean) => (
-    <EpicSessionContext value={handle}>
-      <CourierConversationScope
-        enabled={enabled}
-        taskId={task}
-        chatId={chat}
-        sessionHostId={host}
-        messageInput
-        loaded
-        messages={[]}
-        transcriptWindow={null}
-      >
-        <div />
-      </CourierConversationScope>
-    </EpicSessionContext>
-  );
-  const ui = render(view(false));
-  expect(epic).not.toHaveBeenCalled();
-  expect(manifest).not.toHaveBeenCalled();
-  expect(auth).not.toHaveBeenCalled();
-  ui.rerender(view(true));
-  expect(epic).toHaveBeenCalled();
-  expect(manifest).toHaveBeenCalledTimes(1);
-  expect(auth).toHaveBeenCalledTimes(1);
-  ui.rerender(view(false));
-  ui.rerender(view(true));
-  expect(manifest).toHaveBeenCalledTimes(2);
-  expect(auth).toHaveBeenCalledTimes(2);
-});
+it.each([
+  { kind: "an ordinary task", taskId: task, authListeners: 0 },
+  {
+    kind: "an assistant's task",
+    taskId: assistantTaskIdFor("viewer"),
+    authListeners: 1,
+  },
+])(
+  "subscribes to the facts of $kind only while the conversation is active",
+  ({ taskId, authListeners }) => {
+    const handle = session(taskId);
+    const epic = vi.spyOn(handle.store, "subscribe");
+    const manifest = vi.spyOn(manifests, "subscribeNegotiatedManifests");
+    const auth = vi.spyOn(useAuthStore, "subscribe");
+    const view = (enabled: boolean) => (
+      <EpicSessionContext value={handle}>
+        <CourierConversationScope
+          enabled={enabled}
+          taskId={taskId}
+          chatId={chat}
+          sessionHostId={host}
+          messageInput
+          loaded
+          messages={[]}
+          transcriptWindow={null}
+        >
+          <div />
+        </CourierConversationScope>
+      </EpicSessionContext>
+    );
+    const ui = render(view(false));
+    expect(epic).not.toHaveBeenCalled();
+    expect(manifest).not.toHaveBeenCalled();
+    expect(auth).not.toHaveBeenCalled();
+    ui.rerender(view(true));
+    expect(epic).toHaveBeenCalled();
+    expect(manifest).toHaveBeenCalledTimes(1);
+    expect(auth).toHaveBeenCalledTimes(authListeners);
+    ui.rerender(view(false));
+    ui.rerender(view(true));
+    expect(manifest).toHaveBeenCalledTimes(2);
+    expect(auth).toHaveBeenCalledTimes(authListeners * 2);
+  },
+);
 
 it("reads the Detailed quote bot only in Detailed", () => {
-  const handle = session();
+  const handle = session(task);
   const epic = vi.spyOn(handle.store, "subscribe");
   const view = (focused: boolean) => (
     <EpicSessionContext value={handle}>

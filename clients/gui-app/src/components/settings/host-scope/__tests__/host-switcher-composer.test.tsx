@@ -1,8 +1,8 @@
+import { renderWithQueryClient as render } from "@/components/composer/__tests__/composer-query-wrapper";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   cleanup,
   fireEvent,
-  render,
   screen,
   type RenderResult,
 } from "@testing-library/react";
@@ -425,6 +425,14 @@ describe("<HostSwitcher /> New sandbox action", () => {
     ).toBeNull();
     expect(screen.getByTestId("host-switcher-manage-sandboxes")).toBeDefined();
     expect(onPickNew).not.toHaveBeenCalled();
+  });
+
+  it("keeps Personal as the initially selected new sandbox", () => {
+    open({ hosts: [LAPTOP], composer: composerMode({}) });
+
+    expect(
+      screen.getByLabelText("Sandbox configuration").textContent,
+    ).toContain("Personal");
   });
 
   it("stages the chosen New configuration and checks only its row", () => {

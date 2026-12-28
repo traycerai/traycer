@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useMemo,
   useReducer,
   useState,
   type Dispatch,
@@ -21,6 +22,7 @@ import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { TileMinimapScope } from "@/components/epic-canvas/tile-minimap/tile-minimap-scope";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
+import { personFeedReads } from "@/lib/comm-graph/comm-graph-feed-reads";
 import {
   EpicSessionContext,
   handleHostIds,
@@ -36,6 +38,12 @@ import {
   mountFixturePage,
   openFixtureSession,
 } from "./chat-tree-fixture-session";
+import {
+  conversationFeeds,
+  conversationList,
+  openedFeeds,
+  type ConversationTeams,
+} from "@/components/agent-conversation/conversation-feeds";
 import {
   usePairConversation,
   type PairReaders,
@@ -56,6 +64,7 @@ declare global {
     __pairPageReleaseOlder?: () => void;
     __pairPageRequests?: ReadonlyArray<PairRequest["before"]>;
     __pairPageSelect?: (selected: boolean) => void;
+    __pairPageTeamJoins?: () => void;
   }
 }
 
@@ -65,8 +74,8 @@ declare global {
  * other, as the task's communication log holds them, yesterday and today, one
  * with a code block and one from a thread of the other bot. `?theme=light` or
  * `dark`; `?pair` draws the tab's real paged view, whose older reads wait to be
- * released, and can put the tab behind another one, which hides it as
- * `TabGroupView` does.
+ * released, can put the tab behind another one, which hides it as
+ * `TabGroupView` does, and can have a team's messages come in.
  */
 
 const EPIC_ID = "agent-conversation-epic";
@@ -351,6 +360,7 @@ function fixtureContent(): ReactNode {
       history="complete"
       landing={LANDING}
       older={ALL_READ}
+      retry={null}
     />
   );
 }
@@ -364,8 +374,45 @@ const PAIR_RELAY = {
     report: () => undefined,
     ended: new AbortController().signal,
   },
-  client: pairBrowserClient,
+  reads: personFeedReads(pairBrowserClient, EPIC_ID),
 };
+const NO_TEAMS: ConversationTeams = new Map();
+const TEAM_ID = "agent-conversation-team";
+/** A team's messages, each half a second after one of the person's. */
+const TEAM_PAGE: PairResponse = {
+  result: "page",
+  events: Array.from({ length: 21 }, (_, index) => {
+    const event = pairWireEvent(55 + index);
+    return {
+      ...event,
+      eventId: event.eventId.replace("018f2e34", "018f2e35"),
+      originHostId: "agent-conversation-team-host",
+      capturedAt: event.capturedAt + 500,
+      messageText: `Team browser row ${String(55 + index)}`,
+      originRefId: `team-receipt-${String(55 + index)}`,
+    };
+  }),
+  next: null,
+  resumeCursor: null,
+};
+const CONVERSATION_CHATS = { sidesKey: "browser-sides", sides: SIDES };
+const TEAM_THAT_JOINS: ConversationTeams = [
+  {
+    type: "teams" as const,
+    environmentIds: [TEAM_ID],
+    chats: CONVERSATION_CHATS,
+  },
+  {
+    type: "team" as const,
+    environmentId: TEAM_ID,
+    action: {
+      type: "read" as const,
+      readId: 0,
+      step: { type: "newest" as const, pages: [TEAM_PAGE] },
+      keptFrom: null,
+    },
+  },
+].reduce(conversationFeeds, openedFeeds(CONVERSATION_CHATS)).teams;
 const PAIR_FEED = () => ({ close: () => undefined });
 
 function PairConversationBrowserFixture(): ReactNode {
@@ -373,8 +420,7 @@ function PairConversationBrowserFixture(): ReactNode {
     openedConversation({
       read: {
         readId: 0,
-        sidesKey: "browser-sides",
-        sides: SIDES,
+        ...CONVERSATION_CHATS,
         feed: PAIR_RELAY.turn.feed,
       },
       onScreen: null,
@@ -406,43 +452,55 @@ function PairBrowserBody(props: {
 }): ReactNode {
   const { read, dispatch } = props;
   const [selected, setSelected] = useState(true);
+  const [teams, setTeams] = useState(NO_TEAMS);
   const [readers] = useState(() => pairReaders(dispatch));
   const pair = usePairConversation({
     epicId: EPIC_ID,
+    from: "pair",
     read,
     relay: PAIR_RELAY,
+    askedOf: PAIR_RELAY,
     opener: PAIR_FEED,
     visible: selected,
     readers,
   });
+  const list = useMemo(
+    () => conversationList(pair, teams, { pool: null, askOlder: null }),
+    [pair, teams],
+  );
   useEffect(() => {
     window.__pairPageRequests = pairPageRequests;
     window.__pairPageSelect = setSelected;
+    window.__pairPageTeamJoins = () => setTeams(TEAM_THAT_JOINS);
     return () => {
       delete window.__pairPageRequests;
       delete window.__pairPageSelect;
+      delete window.__pairPageTeamJoins;
       delete window.__pairPageReleaseOlder;
     };
   }, []);
   return (
     <>
       <output data-testid="pair-fixture-row-count">
-        {String(pair.drawn.events.length)} rows
+        {String(list.drawn.events.length)} rows
       </output>
       <div
         className={cn("flex min-h-0 flex-1 flex-col", !selected && "hidden")}
       >
         <PairConversationView
           node={NODE}
-          sides={pair.drawn.sides}
           active={selected}
           visible={selected}
-          pair={pair}
+          list={list}
+          onListed={ignoreListed}
           undeliverable={false}
+          retry={null}
         />
       </div>
     </>
   );
 }
+
+function ignoreListed(): void {}
 
 mountFixturePage(() => <AgentConversationTabFixture />);

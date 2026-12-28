@@ -21,7 +21,7 @@ export function NewBotNotice({
   harnessId,
   pack,
   ...notice
-}: ComponentProps<typeof ComposerHostNotice> & {
+}: Partial<ComponentProps<typeof ComposerHostNotice>> & {
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly hostId: string | null;
   readonly harnessId: GuiHarnessId;
@@ -50,7 +50,13 @@ export function NewBotNotice({
         pack={pack.pack}
       />
     );
-  return <ComposerHostNotice {...notice} />;
+  return notice.onDismiss ? (
+    <ComposerHostNotice
+      {...notice}
+      notice={notice.notice ?? null}
+      onDismiss={notice.onDismiss}
+    />
+  ) : null;
 }
 
 function NewBotPackFailure(props: {

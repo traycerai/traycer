@@ -179,7 +179,7 @@ describe("useEpicCreateChatForHostClient with a thread", () => {
   });
 });
 
-it("refuses promotion when the dispatch connection only supports generic reparenting", async () => {
+it("refuses a thread move when the dispatch connection only supports generic reparenting", async () => {
   const fixture = fixtureAt(0);
   session.mockReturnValue(fixture.client);
   const { result } = renderHook(() => useThreadPlacement(), {
@@ -191,8 +191,8 @@ it("refuses promotion when the dispatch connection only supports generic reparen
         hostId: HOST_ID,
         epicId: "epic-1",
         chatId: "thread-1",
-        newParentId: null,
-        threadAction: "promote",
+        newParentId: "bot-2",
+        threadAction: "move",
       }),
     ).rejects.toBeInstanceOf(HostMethodVersionUnsatisfiedError);
   });

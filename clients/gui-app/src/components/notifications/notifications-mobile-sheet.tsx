@@ -1,9 +1,11 @@
-import { useCallback, useRef, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, type ReactNode } from "react";
 import { Drawer, DrawerContent, DrawerTitle } from "@/components/ui/drawer";
 import { NotificationsPopover } from "@/components/notifications/notifications-popover";
 import { useNotificationsPopoverStore } from "@/stores/notifications/notifications-popover-store";
 import { useMobileHeaderActive } from "@/components/layout/header/use-mobile-header-active";
 import { useMobileStripForm } from "@/components/layout/tabs/mobile-strip-form-context";
+import { useStatusColumn } from "@/lib/layout/status-column";
+import { registerDynamicActionHandler } from "@/lib/keybindings/dispatch";
 import "@/components/layout/shell/mobile-shell-touch-targets.css";
 
 /**
@@ -19,18 +21,22 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
  * needs no close button of its own, and the popover's own header is the only
  * header.
  *
- * Opened from the `MobileNotificationsButton` in the header and at the top of
- * the menu, and shares the popover's open state, so there is a single
+ * Opened from the `MobileNotificationsButton` at the top of the menu or the
+ * hidden sidebar and on the closed Duo's rail, and shares the popover's open state, so there is a single
  * source of truth.
  *
  * Renders nothing outside the phone shell, where the header bell + anchored
  * popover stay exactly as before, even in a narrow window that keeps its desktop
- * chrome. Nor where the phone shell draws the strip, whose bell opens the
- * anchored center.
+ * chrome. Nor where the phone shell's bell stays on screen, in a sidebar
+ * docked beside the content or on the Duo's rail beside a strip: that bell
+ * opens the anchored center.
  */
 export function NotificationsMobileSheet(): ReactNode {
   const phoneShell = useMobileHeaderActive();
-  const stripMounted = useMobileStripForm() !== null;
+  const form = useMobileStripForm();
+  const column = useStatusColumn();
+  const shown =
+    phoneShell && (form === null || (form === "hidden" && column === null));
   const open = useNotificationsPopoverStore((state) => state.open);
   const setOpen = useNotificationsPopoverStore((state) => state.setOpen);
   // main's popover is purely presentational: the caller owns outer sizing via
@@ -42,7 +48,14 @@ export function NotificationsMobileSheet(): ReactNode {
   // No ancestor popover to keep open here, so the filter menu's open state is
   // irrelevant - the sheet owns its own dismissal.
   const handleFilterMenuOpenChange = useCallback(() => undefined, []);
-  if (!phoneShell || stripMounted) return null;
+  // The anchored center brings its own.
+  useEffect(() => {
+    if (!shown) return undefined;
+    return registerDynamicActionHandler("app.notifications.open", () => {
+      useNotificationsPopoverStore.getState().setOpen(true);
+    });
+  }, [shown]);
+  if (!shown) return null;
   return (
     <Drawer direction="bottom" open={open} onOpenChange={setOpen}>
       <DrawerContent
