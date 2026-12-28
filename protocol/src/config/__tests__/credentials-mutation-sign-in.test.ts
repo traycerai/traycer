@@ -646,10 +646,16 @@ describe("credentials mutation store", () => {
   });
 
   describe("firstWrite read overlay (sidecar-gated)", () => {
+    function makeOverlayStore() {
+      // Keep the first write pending for read(). The retry timer starts
+      // under the lock, and dispose() cannot cancel a retry already running.
+      return fixture.makeStore(refreshStub(rotateOk).fn, 500, 60_000);
+    }
+
     it.skipIf(!canForceCommitFailure)(
       "does not ghost a sibling sign-out that landed while a first-write is pending",
       async () => {
-        const store = makeStore(refreshStub(rotateOk).fn);
+        const store = makeOverlayStore();
         chmodSync(workDir, 0o500); // freeze so the first-write commit fails
         const failed = await store.guardedSignIn({
           credentials: CREDS,
@@ -658,7 +664,7 @@ describe("credentials mutation store", () => {
         });
         expect(failed.outcome).toBe("commit-failed");
         expect(store.hasPendingContinuation()).toBe(true);
-        store.dispose(); // stop the retry timer so we observe read()'s own gate
+        store.dispose();
         chmodSync(workDir, 0o700);
         // A sibling committed a sign-out tombstone (epoch advanced), F absent.
         await writeSidecarState(metaPath, {
@@ -674,7 +680,7 @@ describe("credentials mutation store", () => {
     it.skipIf(!canForceCommitFailure)(
       "overlays the minted pair over a matching legacy file until the first-write lands",
       async () => {
-        const store = makeStore(refreshStub(rotateOk).fn);
+        const store = makeOverlayStore();
         await writeCredentialsFile(credentialsPath, CREDS, 0); // legacy snapshot
         const migrated = {
           ...CREDS,
