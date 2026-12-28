@@ -1,4 +1,9 @@
 import "../../../../../__tests__/test-browser-apis";
+import { VirtuosoMockContext } from "react-virtuoso";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { useEffect, useState, type ReactNode } from "react";
 import {
   afterEach,
@@ -6,6 +11,7 @@ import {
   describe,
   expect,
   it,
+  onTestFinished,
   vi,
   type Mock,
 } from "vitest";
@@ -24,7 +30,10 @@ import type { EditorOptions } from "@pierre/diffs/edit";
 import type { GitChangedFile, GitStage } from "@traycer/protocol/host";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { DiffClickToEditAdapter } from "@/components/diff/use-diff-click-to-edit";
-import { makeGitFileDiffTile } from "@/lib/git/git-diff-tile";
+import {
+  makeGitBundleDiffTile,
+  makeGitFileDiffTile,
+} from "@/lib/git/git-diff-tile";
 import { DEFAULT_DIFF_VIEWER_PREFERENCES } from "@/lib/diff/diff-viewer-preferences";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import type { GitDiffTileRef } from "@/stores/epics/canvas/types";
@@ -152,7 +161,7 @@ vi.mock("@/hooks/git/use-git-list-changed-files-subscription", () => ({
       ? {
           type: "error",
           isFatal: false,
-          message: "Could not refresh git changes",
+          message: "Status unavailable",
         }
       : null,
     isPending: false,
@@ -482,20 +491,65 @@ describe("<GitDiffTile /> editing", () => {
     });
   });
 
-  it("keeps the active editor mounted when a shared Git status poll fails", async () => {
-    const rendered = renderTile(NODE, true);
-    fireEvent.click(screen.getByRole("button", { name: "Click code" }));
-    const draft = await screen.findByRole("button", { name: "Change draft" });
-    state.statusFailed = true;
-    rendered.rerender(tileElement(NODE, true));
-    expect(screen.getByRole("button", { name: "Change draft" })).toBe(draft);
-    fireEvent.click(draft);
-    await waitFor(() =>
-      expect(state.writeFile).toHaveBeenCalledWith(
-        expect.objectContaining({ content: state.nextDraftContent }),
-      ),
-    );
-  });
+  it.each([
+    ["file", NODE],
+    [
+      "bundle",
+      makeGitBundleDiffTile({
+        hostId: "host-A",
+        runningDir: "/work/repo",
+        bundleGroup: "changes",
+        repositoryContext: null,
+      }),
+    ],
+  ] as const)(
+    "warns over the cached %s without losing the draft on failure or recovery",
+    async (_, node) => {
+      const session = openStoreForTest({
+        epicId: "epic-1",
+        userId: null,
+        factories: silentLaneFactories(),
+        writeCommand: null,
+      });
+      onTestFinished(() => session.dispose());
+      activeQueryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      const view = () => (
+        <EpicSessionContext.Provider value={session}>
+          <TooltipProvider>
+            <VirtuosoMockContext.Provider
+              value={{ viewportHeight: 800, itemHeight: 48 }}
+            >
+              {tileElement(node, true)}
+            </VirtuosoMockContext.Provider>
+          </TooltipProvider>
+        </EpicSessionContext.Provider>
+      );
+      const rendered = render(view());
+      fireEvent.click(screen.getByRole("button", { name: "Click code" }));
+      const draft = await screen.findByRole("button", { name: "Type draft" });
+      fireEvent.click(draft);
+      const editor = screen.getByTestId("git-diff-editor-surface");
+      for (const failed of [true, false]) {
+        state.statusFailed = failed;
+        rendered.rerender(view());
+        expect(screen.queryByRole("alert")?.textContent).toBe(
+          failed ? "Status unavailable" : undefined,
+        );
+        expect(screen.getByRole("button", { name: "Type draft" })).toBe(draft);
+        expect(editor.getAttribute("data-editor-document")).toBe(
+          state.nextDraftContent,
+        );
+      }
+      fireEvent.click(screen.getByRole("button", { name: "Change draft" }));
+      await waitFor(() =>
+        expect(state.writeFile).toHaveBeenCalledWith(
+          expect.objectContaining({ content: state.nextDraftContent }),
+        ),
+      );
+    },
+  );
 
   it("finishes Open in editor before an inactive pane remounts", () => {
     renderTileInRemountingPane(NODE);
