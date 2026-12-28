@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { queueChatThumbnail } from "./chat-thumbnail-queue";
+import { useEffect, useState, type RefObject } from "react";
 
 import type { SubscribeImageRetry } from "@/lib/attachments/artifact-image-retry-context";
 import {
@@ -66,7 +67,7 @@ export function useImageBlobUrlState(
   mediaType: string,
   fetcher: ScopedImageBytesFetcher,
 ): ImageBlobUrlState {
-  return useImageBlobAcquisition(hash, mediaType, fetcher, null);
+  return useImageBlobAcquisition(hash, mediaType, fetcher, {});
 }
 
 export function useMountedArtifactImageBlobUrlState(
@@ -75,15 +76,20 @@ export function useMountedArtifactImageBlobUrlState(
   fetcher: ScopedImageBytesFetcher,
   subscribeRetry: SubscribeImageRetry,
 ): ImageBlobUrlState {
-  return useImageBlobAcquisition(hash, mediaType, fetcher, subscribeRetry);
+  return useImageBlobAcquisition(hash, mediaType, fetcher, { subscribeRetry });
 }
 
-function useImageBlobAcquisition(
+export function useImageBlobAcquisition(
   hash: string | null,
   mediaType: string,
   fetcher: ScopedImageBytesFetcher,
-  subscribeRetry: SubscribeImageRetry | null,
+  options: {
+    readonly subscribeRetry?: SubscribeImageRetry;
+    readonly thumbnail?: RefObject<HTMLElement | null> | null;
+  },
 ): ImageBlobUrlState {
+  const subscribeRetry = options.subscribeRetry ?? null;
+  const thumbnail = options.thumbnail;
   // Keyed by the full cache identity, not the hash. The SUBJECT can change
   // while the hash stays put - the same image referenced from a second
   // artifact, or a tile rebound to another host - and a hash-keyed gate would
@@ -109,6 +115,7 @@ function useImageBlobAcquisition(
     let retryDelay = IMAGE_FETCH_RETRY_BASE_MS;
     let retryTimer: number | null = null;
     let unsubscribeRetry: (() => void) | undefined;
+    let finishThumbnail: (() => void) | undefined;
     let currentLease: ImageBlobLease | null = null;
 
     const acquire = (): void => {
@@ -129,6 +136,11 @@ function useImageBlobAcquisition(
           : "grace",
       );
       currentLease = lease;
+      if (finishThumbnail) {
+        // A failed first attempt must release the queue even when the
+        // thumbnail itself will keep retrying through a disconnection.
+        void lease.promise.then(finishThumbnail, finishThumbnail);
+      }
       lease.promise
         .then((resolution) => {
           if (!current() || currentLease !== lease) return;
@@ -181,7 +193,10 @@ function useImageBlobAcquisition(
         });
     };
 
-    acquire();
+    const button = thumbnail?.current;
+    if (button && !imageBlobCache.hasResolved(identity)) {
+      finishThumbnail = queueChatThumbnail(button, acquire);
+    } else acquire();
     unsubscribeRetry = subscribeRetry?.(() => {
       retryDelay = IMAGE_FETCH_RETRY_BASE_MS;
       if (retryTimer !== null) {
@@ -204,6 +219,7 @@ function useImageBlobAcquisition(
     });
     return () => {
       active = false;
+      finishThumbnail?.();
       unsubscribeRetry?.();
       if (retryTimer !== null) window.clearTimeout(retryTimer);
       currentLease?.release();
@@ -212,7 +228,7 @@ function useImageBlobAcquisition(
         current?.state.status === "unavailable" ? null : current,
       );
     };
-  }, [hash, identity, mediaType, fetcher, subscribeRetry]);
+  }, [hash, identity, mediaType, fetcher, subscribeRetry, thumbnail]);
 
   // Only surface state that belongs to the current hash AND subject, so either
   // changing shows loading (not the previous image) until the new blob

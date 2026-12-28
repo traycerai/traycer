@@ -213,7 +213,12 @@ export function ResolvedImage(props: {
   readonly width: number | null;
   readonly height: number | null;
 }): ReactNode {
-  const image = useChatAttachmentBlobSrc(props.hash, props.mediaType, null);
+  const image = useChatAttachmentBlobSrc(
+    props.hash,
+    props.mediaType,
+    null,
+    null,
+  );
   if (image.status === "loading") {
     return (
       <AttachmentImageLoading

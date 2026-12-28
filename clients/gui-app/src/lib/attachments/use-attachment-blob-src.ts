@@ -6,6 +6,7 @@ import {
   useMemo,
   useState,
   useSyncExternalStore,
+  type RefObject,
 } from "react";
 
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -24,7 +25,7 @@ import { persistTranscriptImageBytes } from "@/lib/attachments/transcript-image-
 import { ImageSourceNotReadyError } from "@/lib/attachments/can-image-still-come";
 import {
   type ImageBlobUrlState,
-  useImageBlobUrlState,
+  useImageBlobAcquisition,
   useMountedArtifactImageBlobUrlState,
 } from "@/lib/attachments/use-image-blob-url";
 import {
@@ -475,11 +476,12 @@ export function useChatAttachmentBlobSrc(
   hash: string | null,
   mediaType: string,
   dataUrl: string | null,
+  thumbnail: RefObject<HTMLElement | null> | null,
 ): AttachmentBlobSrcState {
   const source = useChatImageFetcher(true);
   const fetcher = useMemo(() => withSentPictures(source), [source]);
   const scope = useChatAttachmentScope();
-  const blob = useImageBlobUrlState(hash, mediaType, fetcher);
+  const blob = useImageBlobAcquisition(hash, mediaType, fetcher, { thumbnail });
   const message = hash === null ? null : chatImageWaitsFor(scope, blob.status);
   return message === null
     ? attachmentBlobSrcState(hash, mediaType, dataUrl, blob)

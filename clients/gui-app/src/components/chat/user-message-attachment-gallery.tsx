@@ -1,4 +1,11 @@
-import { use, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  use,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import {
   sessionImageBytes,
   sessionObjectUrl,
@@ -172,9 +179,15 @@ function imageAttachmentRenderKey(attachment: ImageAttachment): string {
 function useImageAttachmentSrc(
   attachment: ImageAttachment,
   preview: string | null,
+  thumbnail: RefObject<HTMLElement | null> | null,
 ): AttachmentBlobSrcState {
   const { hash, mediaType, dataUrl } = attachment;
-  const image = useChatAttachmentBlobSrc(hash, mediaType, dataUrl);
+  const image = useChatAttachmentBlobSrc(
+    hash,
+    mediaType,
+    dataUrl,
+    preview === null ? thumbnail : null,
+  );
   if (preview === null || hash === null || sessionObjectUrl(hash) !== preview)
     return image;
   // Expanded image actions need the type of the bytes they actually use.
@@ -200,7 +213,8 @@ function ImageAttachmentThumb({
   const label =
     displayLabel ??
     fallbackImageAttachmentDisplayLabel({ id: "fallback", fileName: alt });
-  const image = useImageAttachmentSrc(attachment, preview);
+  const button = useRef<HTMLButtonElement>(null);
+  const image = useImageAttachmentSrc(attachment, preview, button);
   let thumbnail: ReactNode;
   if (image.status === "ready") {
     thumbnail = (
@@ -243,6 +257,7 @@ function ImageAttachmentThumb({
       align={undefined}
     >
       <button
+        ref={button}
         type="button"
         aria-label={`Open ${label.ariaLabel}${imageStateLabel(image)}`}
         aria-haspopup="dialog"
@@ -277,7 +292,7 @@ function ExpandedAttachmentImage({
   readonly attachment: ImageAttachment;
   readonly preview: string | null;
 }): ReactNode {
-  const image = useImageAttachmentSrc(attachment, preview);
+  const image = useImageAttachmentSrc(attachment, preview, null);
   return (
     <ExpandedImageBody
       alt={imageAttachmentAlt(attachment)}
