@@ -177,6 +177,7 @@ type RailClass = "configured" | "unconfigured" | "unknown";
 interface ProviderRailRow {
   readonly providerId: ProviderId;
   readonly railClass: RailClass;
+  readonly hasCloudAuth: boolean;
   readonly subtitle: string | null;
 }
 
@@ -900,7 +901,7 @@ function buildCloudProviderRailRows(
     const enabled = resolveCloudProviderEnabled({
       providerId: row.providerId,
       items,
-      hasExistingAuth: row.railClass === "configured",
+      hasExistingAuth: row.hasCloudAuth,
     });
     return {
       ...row,
@@ -1761,12 +1762,11 @@ function providerRailRows(input: {
       count === 0 && word !== "key" && !linkedPlan
         ? environmentLocalSignInStatus(input.computers, provider.providerId)
         : null;
+    const cloudClass = providerRailClass(standing);
     return {
       providerId: provider.providerId,
-      railClass:
-        localStatus === "local sign-in"
-          ? "configured"
-          : providerRailClass(standing),
+      railClass: localStatus === "local sign-in" ? "configured" : cloudClass,
+      hasCloudAuth: cloudClass === "configured",
       subtitle: word === "key" ? "key" : localStatus,
     };
   });
