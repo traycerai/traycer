@@ -71,6 +71,8 @@ interface SharedSubscription {
   refCount: number;
   unsubscribeFromStream: () => void;
   lastEvent: GitSubscribeStatusStreamEvent | null;
+  // Errors leave the cached rows in place. Their last successful poll is still the same.
+  lastPollStartedAtMs: number | null;
   /**
    * Watcher health from the last frame that CARRIED it - deliberately not
    * derived from `lastEvent`.
@@ -494,42 +496,24 @@ export function useGitListChangedFilesSubscription(args: {
     () => null,
   );
 
-  const frame = frameFacts(lastEvent, lastWatcherStatus);
+  const pollStartedAtMs = useSyncExternalStore(
+    subscribe,
+    () =>
+      key === null
+        ? null
+        : (subscriptions.get(key)?.lastPollStartedAtMs ?? null),
+    () => null,
+  );
+  const error = lastEvent?.type === "error" ? lastEvent : null;
   const data = queryData ?? null;
 
   return {
     data,
-    error: frame.error,
-    isPending: data === null && frame.error === null,
+    error,
+    isPending: data === null && error === null,
     repoState: data?.repoState ?? null,
     repoMode: data?.repoMode ?? null,
-    pollStartedAtMs: frame.pollStartedAtMs,
-    watcherStatus: frame.watcherStatus,
-  };
-}
-
-/**
- * What the hook reports from the entry's last frames, in one place.
- *
- * Note the asymmetry, which is the point: `error` and `pollStartedAtMs` come
- * from the LAST frame, while `watcherStatus` comes from the last frame that
- * actually carried watcher health. Error frames carry none, and a git-compute
- * failure is not evidence about the watcher - see `lastWatcherStatus`.
- */
-function frameFacts(
-  lastEvent: GitSubscribeStatusStreamEvent | null,
-  lastWatcherStatus: GitWatcherStatus | null,
-): {
-  readonly error: GitSubscribeStatusEvent | null;
-  readonly pollStartedAtMs: number | null;
-  readonly watcherStatus: GitWatcherStatus | null;
-} {
-  return {
-    error: lastEvent?.type === "error" ? lastEvent : null,
-    pollStartedAtMs:
-      lastEvent !== null && lastEvent.type !== "error"
-        ? lastEvent.pollStartedAtMs
-        : null,
+    pollStartedAtMs,
     watcherStatus: lastWatcherStatus,
   };
 }
@@ -543,6 +527,7 @@ function createSharedSubscription(
     refCount: 0,
     unsubscribeFromStream: () => undefined,
     lastEvent: null,
+    lastPollStartedAtMs: null,
     lastWatcherStatus: null,
     negotiatedVersion: null,
     session: null,
@@ -592,6 +577,7 @@ function recordDeliveredFrame(
 ): void {
   shared.lastEvent = event;
   if (event.type === "error") return;
+  shared.lastPollStartedAtMs = event.pollStartedAtMs;
   shared.lastWatcherStatus = "watcher" in event ? event.watcher : null;
 }
 
@@ -950,7 +936,8 @@ function handleNonceCorrelatedFrame(
     args.markTerminal(event);
     return;
   }
-  if (args.awaitingFreshNonce.current !== null) {
+  // A failed check can warn while the refresh still awaits its matching snapshot.
+  if (args.awaitingFreshNonce.current !== null && event.type !== "error") {
     if (
       event.type !== "snapshot" ||
       event.freshNonce !== args.awaitingFreshNonce.current

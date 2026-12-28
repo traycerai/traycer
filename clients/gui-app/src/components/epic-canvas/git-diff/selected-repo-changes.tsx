@@ -10,7 +10,6 @@ import {
   type ReactNode,
 } from "react";
 import type Fuse from "fuse.js";
-import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import {
   ChevronDown,
   GitBranch,
@@ -395,7 +394,7 @@ function gitModuleGroupsEmptyState(props: {
 function GitModuleGroupsEmptyContent(props: {
   readonly state: GitModuleGroupsEmptyState;
   readonly lastUpdatedAtMs: number | null;
-  readonly snapshotError: HostRpcError | null;
+  readonly snapshotError: SnapshotError | null;
   readonly searchVisible: boolean;
   readonly searchQuery: string;
   readonly trimmedQuery: string;
@@ -507,7 +506,12 @@ export function SelectedRepoChanges(
       modules={moduleModel.modules}
       hiddenCleanModuleCount={moduleModel.hiddenCleanModuleCount}
       lastUpdatedAtMs={source.lastUpdatedAtMs}
-      snapshotError={snapshot.error}
+      snapshotError={
+        snapshot.error ??
+        (subscription.error?.type === "error" && !subscription.error.isFatal
+          ? { message: subscription.error.message, code: null }
+          : null)
+      }
       onRefresh={props.onRefresh}
       isRefreshing={props.isRefreshing}
     />
@@ -522,7 +526,7 @@ function GitModuleGroupsView(props: {
   readonly modules: ReadonlyArray<GitModuleGroup>;
   readonly hiddenCleanModuleCount: number;
   readonly lastUpdatedAtMs: number | null;
-  readonly snapshotError: HostRpcError | null;
+  readonly snapshotError: SnapshotError | null;
   readonly onRefresh: () => void;
   readonly isRefreshing: boolean;
 }): ReactNode {
@@ -827,7 +831,12 @@ function GitModuleGroupsView(props: {
   );
 }
 
-function GitSnapshotErrorBanner(props: { readonly error: HostRpcError }) {
+type SnapshotError = {
+  readonly code: string | null;
+  readonly message: string;
+};
+
+function GitSnapshotErrorBanner(props: { readonly error: SnapshotError }) {
   return (
     <div
       role="alert"

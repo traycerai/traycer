@@ -1484,7 +1484,11 @@ describe("useGitListChangedFilesSubscription", () => {
         null,
       );
       replacement.emitFrame(event("wrong-nonce", "wrong"), null);
-      await Promise.resolve();
+      replacement.emitFrame(
+        { type: "error", message: "Git failed", isFatal: false },
+        null,
+      );
+      await waitFor(() => expect(subscription.current.error).not.toBeNull());
       expect(subscription.current.data).toBeNull();
       expect(refreshState.current).toBe(true);
 
@@ -1495,6 +1499,7 @@ describe("useGitListChangedFilesSubscription", () => {
       await expect(first).resolves.toBeUndefined();
       await waitFor(() => expect(refreshState.current).toBe(false));
       expect(subscription.current.data?.headSha).toBe("fresh");
+      expect(subscription.current.error).toBeNull();
     } finally {
       randomUuid.mockRestore();
     }
@@ -1834,6 +1839,7 @@ describe("useGitListChangedFilesSubscription", () => {
         null,
       );
       await waitFor(() => expect(result.current.error).not.toBeNull());
+      expect(result.current.pollStartedAtMs).toBe(1_000);
       expect(result.current.watcherStatus).toEqual({
         state: "degraded-error",
         detail: "boom",

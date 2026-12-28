@@ -244,6 +244,42 @@ describe("<SelectedRepoChanges /> module groups", () => {
     expect(screen.getByText("src/app.ts")).toBeDefined();
   });
 
+  it("keeps the rows and warns until the next successful Git snapshot", () => {
+    const snapshot = snapshotResult(
+      response({ files: [file("src/app.ts", null)] }),
+    );
+    const view = renderChanges({
+      snapshot,
+      subscription: {
+        ...EMPTY_SUBSCRIPTION,
+        error: {
+          type: "error",
+          message: "Could not refresh git changes",
+          isFatal: false,
+        },
+      },
+    });
+    expect(
+      screen.getByTestId("git-snapshot-error-banner").textContent,
+    ).toContain("Could not refresh git changes");
+    expect(screen.getByText("src/app.ts")).toBeDefined();
+    view.rerenderChanges({ snapshot });
+    expect(screen.queryByTestId("git-snapshot-error-banner")).toBeNull();
+    expect(screen.getByText("src/app.ts")).toBeDefined();
+  });
+
+  it("does not flash a Git refresh warning when the connection closes", () => {
+    renderChanges({
+      snapshot: snapshotResult(response({ files: [file("src/app.ts", null)] })),
+      subscription: {
+        ...EMPTY_SUBSCRIPTION,
+        error: { type: "error", message: "Connection closed", isFatal: true },
+      },
+    });
+    expect(screen.getByText("src/app.ts")).toBeDefined();
+    expect(screen.queryByTestId("git-snapshot-error-banner")).toBeNull();
+  });
+
   it("keeps repository operation banners in single-repo mode", () => {
     renderChanges({
       snapshot: snapshotResult(
