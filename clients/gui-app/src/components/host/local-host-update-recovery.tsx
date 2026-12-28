@@ -52,7 +52,10 @@ function RecoveryStatus(props: {
   )
     return props.children;
   return (
-    <div className="flex w-full flex-1 flex-col items-center justify-center gap-3 text-center">
+    <div
+      data-host-update-group=""
+      className="flex w-full flex-1 flex-col items-center justify-center gap-3 text-center"
+    >
       <p role="status" className="max-w-md text-ui-sm text-muted-foreground">
         {WINDOWS_HOST_REOPEN_REQUIRED.message}
       </p>
