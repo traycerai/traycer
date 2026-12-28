@@ -225,7 +225,7 @@ export function OtherRow(props: OtherRowProps) {
   } = props;
   if (selected) {
     return (
-      <OtherAnswerFrame recommendedTag={recommendedTag}>
+      <OtherAnswerFrame recommendedTag={recommendedTag} action={null}>
         <textarea
           ref={inputRef}
           value={value}
@@ -257,6 +257,8 @@ export const OTHER_PLACEHOLDER = "Type your answer…";
 /** The selected "Other" row's frame around its answer field. */
 export function OtherAnswerFrame(props: {
   recommendedTag: ReactNode;
+  /** A control at the frame's far end; `null` for none. */
+  action: ReactNode;
   children: ReactNode;
 }) {
   return (
@@ -268,6 +270,7 @@ export function OtherAnswerFrame(props: {
       <OtherIconBadge selected />
       {props.children}
       {props.recommendedTag}
+      {props.action}
     </div>
   );
 }

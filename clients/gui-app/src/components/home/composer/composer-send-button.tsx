@@ -41,7 +41,7 @@ interface ComposerSendButtonProps {
   disabledHint: string | null;
 }
 
-const BUTTON_CLASS_NAME =
+export const BUTTON_CLASS_NAME =
   "size-8 rounded-full disabled:bg-foreground/8 disabled:text-muted-foreground aria-disabled:cursor-not-allowed aria-disabled:bg-foreground/8 aria-disabled:text-muted-foreground aria-disabled:hover:bg-foreground/8";
 
 /**

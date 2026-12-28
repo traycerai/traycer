@@ -13,6 +13,7 @@ import {
   hasMobileQuestionEditingCard,
   useMobileQuestionCardCleanup,
 } from "@/hooks/ui/use-mobile-question-editing";
+import { AnswerSendButton } from "./answer-send-button";
 import { useQuestionDigits } from "./use-question-digits";
 import { ADVANCE_DELAY_MS } from "./pending-interview/use-interview-card";
 import { Check, Clock, Star } from "lucide-react";
@@ -704,6 +705,7 @@ function QuestionCardBody(props: {
   useMobileQuestionCardCleanup(cardScopeRef, settled === null && !disabled);
   const onEnter = enterAction(disabled, isLast, actions, next);
   const sentence = settled && settled.outcomeLine;
+  const inPlace = answersInPlace(props, input.fields);
   return (
     <RequestShell
       ref={cardScopeRef}
@@ -726,9 +728,9 @@ function QuestionCardBody(props: {
       footer={
         props.footerOverride ?? (
           <CardActionsRow
-            fields={input.fields}
             paged={paged}
             isLast={isLast}
+            answersInPlace={inPlace}
             disabled={disabled}
             actions={actions}
             frozen={settled?.frozen ?? null}
@@ -762,6 +764,15 @@ function QuestionCardBody(props: {
         disabled={disabled}
         mentionRoots={props.mentionRoots}
         onEnter={onEnter}
+        sendArrow={
+          inPlace ? (
+            <AnswerSendButton
+              disabled={disabled || !actions.canSend}
+              sending={actions.pending === "send"}
+              onSend={actions.onSend}
+            />
+          ) : null
+        }
         onChange={(draft) => props.onChange(field.fieldId, draft)}
       />
       {sentence === null ? null : <RequestWhy>{sentence}</RequestWhy>}
@@ -844,14 +855,14 @@ function useQuestionPage(
 }
 
 /**
- * The footer: Send (or Next while paged) first, and Skip at the far end; the
- * header's pager counts the pages. On a
+ * The footer: Send (or Next while paged) first, unless the answer is sent in
+ * place, and Skip at the far end; the header's pager counts the pages. On a
  * narrow column the primary takes the whole row and every target is 44px tall.
  */
 function CardActionsRow(props: {
-  readonly fields: ChatRequestInput["fields"];
   readonly paged: boolean;
   readonly isLast: boolean;
+  readonly answersInPlace: boolean;
   readonly disabled: boolean;
   readonly actions: CardActions;
   /** On a frozen card, what it marks; `null` while the question is open. */
@@ -859,12 +870,9 @@ function CardActionsRow(props: {
   readonly onNext: () => void;
 }): ReactNode {
   const { actions, frozen } = props;
-  const one = props.fields.length === 1;
-  let sendLabel = one ? "Send answer" : "Send answers";
-  if (frozen === "sent") sendLabel = one ? "Answer sent" : "Answers sent";
   return (
     <>
-      {props.isLast ? (
+      {props.isLast && !props.answersInPlace ? (
         <Button
           type="button"
           size="sm"
@@ -877,7 +885,7 @@ function CardActionsRow(props: {
           onClick={actions.onSend}
         >
           {frozen === "sent" ? <Check aria-hidden /> : null}
-          {sendLabel}
+          {sendLabel(frozen, props.paged)}
           {actions.pending === "send" ? (
             <AgentSpinningDots
               className={undefined}
@@ -886,7 +894,8 @@ function CardActionsRow(props: {
             />
           ) : null}
         </Button>
-      ) : (
+      ) : null}
+      {props.isLast ? null : (
         <Button
           type="button"
           size="sm"
@@ -923,7 +932,23 @@ function CardActionsRow(props: {
   );
 }
 
-/** Enter in a typed answer presses the footer's primary button, while it is on. */
+/**
+ * One question that a pick, or the arrow in its typed answer's field, sends:
+ * its footer has no Send. Not for a card this person cannot answer.
+ */
+function answersInPlace(
+  card: { readonly settled: object | null; readonly footerOverride: ReactNode },
+  fields: ChatRequestInput["fields"],
+): boolean {
+  return (
+    card.settled === null &&
+    card.footerOverride === null &&
+    fields.length === 1 &&
+    fields[0].type !== "multiChoice"
+  );
+}
+
+/** Enter in a typed answer goes on as Send or Next would, while it is on. */
 function enterAction(
   disabled: boolean,
   isLast: boolean,
@@ -933,6 +958,11 @@ function enterAction(
   if (disabled) return null;
   if (!isLast) return next;
   return actions.canSend ? actions.onSend : null;
+}
+
+function sendLabel(frozen: FrozenAnswer, paged: boolean): string {
+  if (frozen === "sent") return paged ? "Answers sent" : "Answer sent";
+  return paged ? "Send answers" : "Send answer";
 }
 
 function skipLabel(frozen: FrozenAnswer, paged: boolean): string {
@@ -958,6 +988,8 @@ function FieldControl(props: {
   readonly disabled: boolean;
   readonly mentionRoots: AnswerMentionRoots;
   readonly onEnter: (() => void) | null;
+  /** Sends the typed answer from inside its field; `null` where the footer does. */
+  readonly sendArrow: ReactNode;
   readonly onChange: (next: FieldDraft) => void;
 }): ReactNode {
   const { field, findUnits, draft, onChange } = props;
@@ -1023,7 +1055,7 @@ function FieldControl(props: {
         role="presentation"
         onMouseDown={focusAnswerOnFramePress}
         className={cn(
-          "flex w-full min-w-0 rounded-sm border border-input px-2.5 py-1.5 transition-colors focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/50 dark:bg-input/30",
+          "flex w-full min-w-0 gap-2 rounded-sm border border-input px-2.5 py-1.5 transition-colors focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/50 dark:bg-input/30",
           props.disabled && "bg-input/50 dark:bg-input/80",
         )}
       >
@@ -1038,6 +1070,7 @@ function FieldControl(props: {
           onChange={editText}
           onEnter={props.onEnter}
         />
+        {props.sendArrow}
       </div>,
     );
   }
@@ -1110,6 +1143,7 @@ function FieldControl(props: {
           }
           mentionRoots={props.mentionRoots}
           onEnter={props.onEnter}
+          sendArrow={props.sendArrow}
           onSelect={() => {
             setOtherPicked(true);
             onChange(
@@ -1134,6 +1168,7 @@ function OtherAnswer(props: {
   readonly recommendedTag: ReactNode;
   readonly mentionRoots: AnswerMentionRoots;
   readonly onEnter: (() => void) | null;
+  readonly sendArrow: ReactNode;
   readonly onSelect: () => void;
   readonly onEdit: (content: JsonContent, text: string) => void;
 }): ReactNode {
@@ -1151,7 +1186,10 @@ function OtherAnswer(props: {
     );
   }
   return (
-    <OtherAnswerFrame recommendedTag={props.recommendedTag}>
+    <OtherAnswerFrame
+      recommendedTag={props.recommendedTag}
+      action={props.sendArrow}
+    >
       <RequestAnswerEditor
         content={draft.content}
         text={draft.text}
