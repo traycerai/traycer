@@ -252,17 +252,21 @@ function KeptServiceLines(props: {
       look="line"
       server={null}
     >
-      {({ standing, leave }) => (
-        <KeptServiceLineBody
-          provider={provider}
-          standing={standing}
-          leave={leave}
-          locked={locked}
-          needed={needed.has(provider)}
-          onDismissNeed={onDismissNeed}
-          onSettled={onSettled}
-        />
-      )}
+      {({ standing, leave, readOnly }) =>
+        readOnly ? (
+          standing
+        ) : (
+          <KeptServiceLineBody
+            provider={provider}
+            standing={standing}
+            leave={leave}
+            locked={locked}
+            needed={needed.has(provider)}
+            onDismissNeed={onDismissNeed}
+            onSettled={onSettled}
+          />
+        )
+      }
     </ServiceRowFor>
   ));
 }

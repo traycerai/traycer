@@ -2550,3 +2550,69 @@ html[data-chips-as-twins]
   white-space: normal;
   -webkit-line-clamp: none;
 }
+
+/*
+ * Mobile question-answer focus layout (`use-mobile-question-editing.ts`).
+ * Scoped to the active chat tile / transcript so retained tiles keep their
+ * geometry. Hides surrounding chrome and hides sibling transcript rows with
+ * `visibility: hidden` (preserving LegendList row heights and scroll anchors)
+ * while keeping the active card visible, interactive and scrollable.
+ */
+[data-mobile-question-editing] [data-testid="courier-thread-header"],
+[data-mobile-question-editing] [data-chat-unread-chip],
+[data-mobile-question-editing] [data-chat-scroll-pill],
+[data-mobile-question-editing] [data-testid="courier-floating-eye"],
+[data-mobile-question-editing] [data-chat-sandbox-footer],
+[data-mobile-question-editing="transcript"] [data-chat-lower-surfaces-overlay],
+[data-mobile-question-editing="transcript"] [data-opening-chat-dock-pane] {
+  display: none !important;
+}
+
+/* Keep the transcript scroller visible (so touch scrolling and scrollbars stay
+   active on long cards) while hiding every row and sibling element except the
+   active card, preserving LegendList row heights and scroll anchors. */
+[data-mobile-question-editing] [data-testid="chat-messages-scroll"] > * {
+  visibility: hidden;
+}
+
+/* Detailed view focuses this row when the person taps the question text. */
+[data-mobile-question-editing="transcript"]
+  [tabindex="-1"]:has(> [data-mobile-question-editing-card]),
+[data-mobile-question-editing="transcript"]
+  [data-mobile-question-editing-card] {
+  visibility: visible;
+}
+
+/* Interview card sits inside the lower overlay: hide sibling dock/needs-you/
+   approval/retry surfaces and let the card use up to the full pane height with
+   an internally scrollable question body above its pinned Submit/Skip footer. */
+[data-mobile-question-editing="interview"] [data-chat-lower-surfaces-overlay] {
+  max-height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+}
+
+[data-mobile-question-editing="interview"]
+  [data-chat-lower-surfaces-overlay]:has([data-mobile-question-editing-card])
+  > :not(:has([data-mobile-question-editing-card])),
+[data-mobile-question-editing="interview"]
+  [data-chat-lower-surfaces-overlay]
+  :has([data-mobile-question-editing-card])
+  > :not(
+    [data-mobile-question-editing-card],
+    :has([data-mobile-question-editing-card])
+  ) {
+  display: none !important;
+}
+
+[data-mobile-question-editing="interview"] [data-mobile-question-editing-card] {
+  max-height: calc(100cqh - 1rem);
+}
+
+[data-mobile-question-editing="interview"]
+  [data-mobile-question-editing-card]
+  [data-interview-scroll] {
+  max-height: none;
+  flex: 1 1 auto;
+}

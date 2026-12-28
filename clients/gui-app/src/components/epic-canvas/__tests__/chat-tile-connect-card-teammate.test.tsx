@@ -8,6 +8,7 @@ import {
   useCanDismissConnect,
   useCanEditProposals,
   useCanWriteBesideProposals,
+  useTriggerBot,
 } from "@/components/chat/segments/trigger-proposal-context";
 import {
   __resetChatOpenExpectationsForTests,
@@ -15,6 +16,10 @@ import {
 } from "@/lib/chats/chat-open-expectations";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
+import {
+  installHarnessRecordList,
+  readHarnessRecordList,
+} from "./test-epic-session-record-list";
 import {
   CHAT_ARTIFACT,
   chatHarness,
@@ -34,6 +39,7 @@ import {
 /** What the card reads of the person's rights, where the tile draws it. */
 function RightsProbe() {
   const rights = {
+    owner: useTriggerBot()?.botOwnerKey,
     write: useCanWriteBesideProposals(),
     dismissConnect: useCanDismissConnect(),
     answerOtherCards: useCanEditProposals(),
@@ -90,7 +96,11 @@ function emitConnectCard(access: "owner" | "viewer"): void {
             ...frame,
             snapshot: {
               ...frame.snapshot,
-              chat: { ...frame.snapshot.chat, messages: [opening(), turn] },
+              chat: {
+                ...frame.snapshot.chat,
+                userId: TEAM_ENVIRONMENT,
+                messages: [opening(), turn],
+              },
             },
           });
         },
@@ -121,9 +131,10 @@ describe("a Connect card in a chat the person's own list leaves out", () => {
     await settleLegendList();
 
     await waitFor(() =>
-      expect(JSON.parse(screen.getByTestId("rights").textContent)).toEqual(
-        row.rights,
-      ),
+      expect(JSON.parse(screen.getByTestId("rights").textContent)).toEqual({
+        owner: TEAM_ENVIRONMENT,
+        ...row.rights,
+      }),
     );
     expect(
       __getOpenEpicRegistryForTests().get(EPIC_ID)?.store.getState().chats.byId[
@@ -131,4 +142,57 @@ describe("a Connect card in a chat the person's own list leaves out", () => {
       ],
     ).toBeUndefined();
   });
+
+  it.each([
+    { order: "tab first", archivedAt: null },
+    { order: "archived fork first", archivedAt: 100 },
+  ])(
+    "keeps the team bot's rights with a same-id fork ($order)",
+    async ({ archivedAt }) => {
+      const list = readHarnessRecordList(EPIC_ID);
+      if (list === null) throw new Error("Missing task record list");
+      const fork = {
+        ...list.rows[0],
+        originHostId: "fork-host",
+        publicId: "agt-fork",
+        archived: archivedAt !== null,
+        archivedAt,
+      };
+      const publish = () =>
+        installHarnessRecordList(EPIC_ID, [fork], list.servedBy);
+      if (archivedAt !== null) {
+        __resetChatOpenExpectationsForTests();
+        publish();
+        renderChatTileForOwner(undefined);
+      } else {
+        renderChatTileForOwner(TEAM_ENVIRONMENT);
+      }
+      await screen.findByText("Host chat content");
+      emitConnectCard("owner");
+      await settleLegendList();
+
+      const checkCard = () =>
+        expect(JSON.parse(screen.getByTestId("rights").textContent)).toEqual({
+          owner: TEAM_ENVIRONMENT,
+          write: true,
+          dismissConnect: true,
+          answerOtherCards: false,
+        });
+      if (archivedAt === null) {
+        checkCard();
+        act(publish);
+      }
+      await waitFor(() =>
+        expect(
+          __getOpenEpicRegistryForTests().get(EPIC_ID)?.store.getState().chats
+            .byId[CHAT_ARTIFACT.id],
+        ).toMatchObject({
+          userId: "owner-1",
+          hostId: "fork-host",
+          archivedAt,
+        }),
+      );
+      checkCard();
+    },
+  );
 });

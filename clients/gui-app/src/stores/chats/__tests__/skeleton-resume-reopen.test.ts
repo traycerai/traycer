@@ -1,4 +1,4 @@
-import { emitOpeningText } from "./opening-text-frames";
+import { emitOpeningState, emitOpeningText } from "./opening-text-frames";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import {
@@ -527,5 +527,108 @@ describe("skeleton resume: re-opening a chat whose session was closed", () => {
     const reopened = createHarness();
     expect(reopened.callbacks().readSkeletonResume()).toBe(null);
     reopened.handle.dispose();
+  });
+});
+
+describe("the opening index and the ordinary snapshot share one subscribe", () => {
+  function reopen() {
+    const prior = createHarness();
+    openFully(prior, 1, BLOCK + 1);
+    prior.handle.dispose();
+    const next = createHarness();
+    const cb = next.callbacks();
+    expect(cb.readSkeletonResume()?.blockDigests).toHaveLength(1);
+    emitOpeningText(cb, bootstrapSnapshot(1, BLOCK + 1), []);
+    return { next, cb };
+  }
+
+  it.each(["full", "resumed", "interrupted", "no early index"] as const)(
+    "keeps the offered prefix for the ordinary stream after %s",
+    (opening) => {
+      const { next, cb } = reopen();
+      try {
+        if (opening !== "no early index") {
+          const from = opening === "resumed" ? BLOCK : 0;
+          cb.onSkeletonChunk(
+            chunkFrame({
+              epoch: 1,
+              fromOrdinal: from,
+              entries: entries(from, BLOCK + 1),
+              retainedRows: from || undefined,
+            }),
+          );
+          expect(
+            next.handle.store.getState().openingTranscript?.transcriptWindow
+              .skeletonComplete,
+          ).toBe(true);
+        }
+        if (opening === "interrupted") {
+          emitOpeningState(
+            cb,
+            { epicId: EPIC_ID, chatId: CHAT_ID },
+            "questioned",
+          );
+        }
+        const suffix = entry(BLOCK + 100);
+        cb.onWindowedSnapshot(bootstrapSnapshot(1, BLOCK + 1));
+        cb.onSkeletonChunk(
+          chunkFrame({
+            epoch: 1,
+            fromOrdinal: BLOCK,
+            entries: [suffix],
+            retainedRows: BLOCK,
+          }),
+        );
+        expect(next.resnapshotCount()).toBe(0);
+        expect(windowOf(next).invalidated).toBe(false);
+        expect(windowOf(next).skeletonComplete).toBe(true);
+        expect(windowOf(next).skeleton).toEqual([...entries(0, BLOCK), suffix]);
+      } finally {
+        next.handle.dispose();
+      }
+    },
+  );
+
+  it("does not replace a new opening prefix when a later chunk claims the old one", () => {
+    const { next, cb } = reopen();
+    try {
+      const changed = entries(BLOCK * 2, BLOCK * 3);
+      const frame = chunkFrame({
+        epoch: 1,
+        fromOrdinal: 0,
+        entries: changed,
+        retainedRows: undefined,
+      });
+      cb.onSkeletonChunk({
+        ...frame,
+        chunk: { ...frame.chunk, isFinal: false },
+      });
+      cb.onSkeletonChunk(
+        chunkFrame({
+          epoch: 1,
+          fromOrdinal: BLOCK,
+          entries: [entry(BLOCK)],
+          retainedRows: BLOCK,
+        }),
+      );
+      expect(
+        next.handle.store.getState().openingTranscript?.transcriptWindow
+          .skeleton,
+      ).toEqual([...changed, entry(BLOCK)]);
+      // The ordinary host declines the offer and sends the changed rows in full.
+      cb.onWindowedSnapshot(bootstrapSnapshot(1, BLOCK + 1));
+      cb.onSkeletonChunk(
+        chunkFrame({
+          epoch: 1,
+          fromOrdinal: 0,
+          entries: [...changed, entry(BLOCK)],
+          retainedRows: undefined,
+        }),
+      );
+      expect(windowOf(next).skeleton).toEqual([...changed, entry(BLOCK)]);
+      expect(next.resnapshotCount()).toBe(0);
+    } finally {
+      next.handle.dispose();
+    }
   });
 });
