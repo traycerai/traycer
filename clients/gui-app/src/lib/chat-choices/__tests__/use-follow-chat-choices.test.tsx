@@ -98,6 +98,12 @@ function setup(rig: ChatChoicesRig): QueryClient {
   return new QueryClient();
 }
 
+async function letHookEffectsRun(): Promise<void> {
+  await act(async () => {
+    await new Promise<void>((resolve) => globalThis.setTimeout(resolve, 0));
+  });
+}
+
 afterEach(() => {
   hooks.client = null;
   hooks.binding = null;
@@ -114,6 +120,7 @@ describe("useFollowChatChoices", () => {
     const view = renderHook(() => useFollowChatChoices(false), {
       wrapper: wrapper(queryClient),
     });
+    await letHookEffectsRun();
     expect(rig.requests).toEqual([]);
 
     const stream = makeBinding();
@@ -143,12 +150,12 @@ describe("useFollowChatChoices", () => {
     const rig = makeRig("hook-method-arrives");
     const queryClient = setup(rig);
     hooks.supports = false;
+    const stream = makeBinding();
+    hooks.binding = stream.binding;
     const view = renderHook(() => useFollowChatChoices(false), {
       wrapper: wrapper(queryClient),
     });
-    const stream = makeBinding();
-    hooks.binding = stream.binding;
-    view.rerender();
+    await letHookEffectsRun();
     expect(rig.requests).toEqual([]);
 
     act(() => {
