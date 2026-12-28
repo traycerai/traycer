@@ -270,6 +270,19 @@ describe("SearchRunView - code target", () => {
     expect(opened?.navigateNestedFocus).toBe(navigateNestedFocusSpy);
   });
 
+  it("only reports no matches after a complete search", () => {
+    state.codeResult = codeReady([], true);
+    const view = renderView(CODE_TARGET, "needle");
+    expect(screen.getByRole("status").textContent).toBe(
+      "Search didn't finish. Try searching fewer files.",
+    );
+
+    view.unmount();
+    state.codeResult = codeReady([], false);
+    renderView(CODE_TARGET, "needle");
+    expect(screen.getByRole("status").textContent).toBe("No matches.");
+  });
+
   it("shows a distinct message for an invalid regex", () => {
     state.codeResult = {
       data: {
@@ -660,6 +673,14 @@ describe("SearchRunView - artifact target (workspace.searchText)", () => {
     state.artifactResult = artifactResponse("invalid_regex", [], false);
     renderView(ARTIFACT_TARGET, "body");
     expect(screen.getByText(/invalid regular expression/i)).not.toBeNull();
+  });
+
+  it("reports an incomplete artifact search with no visible matches", () => {
+    state.artifactResult = artifactResponse("ready", [], true);
+    renderView(ARTIFACT_TARGET, "body");
+    expect(screen.getByRole("status").textContent).toBe(
+      "Search didn't finish. Try searching fewer files.",
+    );
   });
 
   it("marks truncation for the artifact target", () => {
