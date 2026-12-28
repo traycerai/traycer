@@ -2,6 +2,10 @@ import { processReleasedHosts } from "@traycer-clients/shared/host-transport/rel
 // First, so that it takes the mocked `useHostBinding` below: loaded from inside
 // the runtime's own mock, through the runtime provider, it would get the real one.
 import "@/hooks/use-write-press";
+import {
+  heldActivityCases,
+  heldArrivals,
+} from "@/components/courier/__tests__/held-activity-cases";
 import { subscribeTeamMemberRemovedClose } from "@traycer-clients/shared/host-transport/team-member-removed-close";
 import { appHostDoorObserver } from "@/lib/host/host-door-observer";
 import {
@@ -21430,6 +21434,220 @@ describe("<ChatTile />", () => {
         queueItemId: "queue-paused",
       });
     });
+
+    async function heldServiceMessage() {
+      const { DAY_ONE, ENG, outsideRow, priya } =
+        await import("@/components/courier/__tests__/courier-outside-folds-support");
+      const persisted = outsideRow({
+        ...priya("outside-held", DAY_ONE),
+        ended: false,
+        place: ENG,
+      });
+      if (persisted.message.kind !== "external") {
+        throw new Error("expected an outside-service message");
+      }
+      const message = {
+        ...persisted.message,
+        deliveryId: "slack-message-a",
+      };
+      return waitingPrompt("outside-held", {
+        message,
+        status: "paused",
+        delivery: "next_turn",
+        targetTurnId: null,
+      });
+    }
+
+    async function renderHeldActivity(
+      access: "owner" | "viewer",
+      mounted: boolean,
+      items: ChatQueuedItem[],
+      place: string | null,
+    ) {
+      const { OutsideActivityTile } =
+        await import("@/components/courier/outside-activity-tile");
+      const { makeOutsideActivityTileRef } =
+        await import("@/stores/epics/canvas/tile-schema/outside-activity-tile");
+
+      chatHarness.teardown();
+      chatHarness.installWithSettings(access, items, QUEUED_SETTINGS);
+      const node = makeOutsideActivityTileRef({
+        epicId: EPIC_ID,
+        hostId: HOST_ID,
+        chatId: CHAT_ARTIFACT.id,
+        ownerUserId: undefined,
+        courier: true,
+        lineId: "service",
+        memberKey: "message-outside-held",
+        day: 0,
+        place,
+        name: "Slack",
+        filter: "all",
+      });
+      render(
+        chatTileProviders(
+          new QueryClient({
+            defaultOptions: { queries: { retry: false, gcTime: 0 } },
+          }),
+          <>
+            {mounted ? (
+              <ChatTile
+                node={CHAT_ARTIFACT}
+                viewTabId="source"
+                tileId="chat"
+                isActive
+              />
+            ) : null}
+            <div data-testid="place-tab">
+              <OutsideActivityTile
+                node={node}
+                epicId={EPIC_ID}
+                viewTabId={CHAT_TILE_TAB_ID}
+              />
+            </div>
+          </>,
+          HOST_ID,
+        ),
+      );
+      await settleLegendList();
+      const tab = within(screen.getByTestId("place-tab"));
+      return tab;
+    }
+
+    it.each([
+      ["owner", false],
+      ["viewer", false],
+      ["owner", true],
+      ["viewer", true],
+    ] as const)(
+      "restores held service messages and their permissions in Show all (%s, chat mounted %s)",
+      async (access, mounted) => {
+        const tab = await renderHeldActivity(
+          access,
+          mounted,
+          [await heldServiceMessage()],
+          null,
+        );
+        const entry = await tab.findByRole("button", { name: /Priya Shah/ });
+        fireEvent.click(entry);
+        await settleLegendList();
+        expect(
+          tab.getByText("Held", { selector: '[aria-hidden="true"]' }),
+        ).toBeTruthy();
+        const cancel = { name: "Cancel held message" };
+        if (access === "viewer") {
+          expect(tab.queryByRole("button", cancel)).toBeNull();
+          return;
+        }
+        fireEvent.click(tab.getByRole("button", cancel));
+        expect(chatHarness.sent.at(-1)).toMatchObject({
+          kind: "queueCancel",
+          queueItemId: "queue-outside-held",
+        });
+        expect(tab.queryByRole("button", cancel)).toBeNull();
+        emitQueue({ status: "idle", items: [] });
+        await settleLegendList();
+        expect(tab.queryByRole("button", { name: /Priya Shah/ })).toBeNull();
+      },
+    );
+
+    for (const mounted of [true, false]) {
+      it.each(heldActivityCases)(
+        `retains other service messages in $scope ($layout, cancel $cancel, chat mounted ${mounted})`,
+        async (scenario) => {
+          const { before, place, cancelled, rest } =
+            await heldArrivals(scenario);
+          const tab = await renderHeldActivity("owner", mounted, before, place);
+          const thread = { name: /Sender [0-4]/ };
+          expect(await tab.findAllByRole("button", thread)).toHaveLength(4);
+          let remaining = before;
+          for (const victim of cancelled) {
+            fireEvent.click(
+              tab.getByRole("button", {
+                name: new RegExp(victim.message.sender.displayName),
+              }),
+            );
+            await settleLegendList();
+            fireEvent.click(
+              tab.getByRole("button", { name: "Cancel held message" }),
+            );
+            expect(chatHarness.sent.at(-1)).toMatchObject({
+              kind: "queueCancel",
+              queueItemId: victim.queueItemId,
+            });
+            remaining = remaining.filter((item) => item !== victim);
+            emitQueue(
+              remaining.length
+                ? {
+                    status: "paused",
+                    pausedReason: "stopped",
+                    items: remaining,
+                  }
+                : { status: "idle", items: [] },
+            );
+            await settleLegendList();
+          }
+          expect(tab.queryAllByRole("button", thread)).toHaveLength(
+            rest.length,
+          );
+          for (const item of rest)
+            expect(
+              tab.getByRole("button", {
+                name: new RegExp(item.message.sender.displayName),
+              }),
+            ).toBeTruthy();
+        },
+      );
+    }
+
+    it.each(["owner", "viewer"] as const)(
+      "offers cancellation of a held outside-service message only with permission (%s)",
+      async (access) => {
+        const item = await heldServiceMessage();
+        chatHarness.teardown();
+        chatHarness.installWithSettings(access, [item], QUEUED_SETTINGS);
+        renderChatTile();
+        await waitForChatTileLoaded();
+
+        expectNoQueueBlock("held outside-service message");
+        const line = screen.getByRole("button", { name: /1 held/ });
+        if (line.getAttribute("aria-expanded") !== "true")
+          fireEvent.click(line);
+        await settleLegendList();
+        const entry = screen.getByRole("button", { name: /Priya Shah/ });
+        if (entry.getAttribute("aria-expanded") !== "true")
+          fireEvent.click(entry);
+        await settleLegendList();
+        expect(
+          screen.getByText("Held", { selector: '[aria-hidden="true"]' }),
+        ).toBeTruthy();
+
+        if (access === "viewer") {
+          expect(
+            screen.queryByRole("button", { name: "Cancel held message" }),
+          ).toBeNull();
+          return;
+        }
+        fireEvent.click(
+          screen.getByRole("button", { name: "Cancel held message" }),
+        );
+        expect(
+          screen.queryByRole("button", { name: "Cancel held message" }),
+        ).toBeNull();
+        expect(chatHarness.sent.at(-1)).toMatchObject({
+          kind: "queueCancel",
+          queueItemId: "queue-outside-held",
+        });
+
+        emitQueue({ status: "idle", items: [] });
+        await settleLegendList();
+        expect(
+          screen.queryByText("Held", { selector: '[aria-hidden="true"]' }),
+        ).toBeNull();
+        expect(screen.queryByTestId("outside-fold")).toBeNull();
+        expectNoQueueBlock("cancelled outside-service message");
+      },
+    );
 
     it.each(["owner", "viewer"] as const)(
       "shows a held send once on its saved row for the %s",

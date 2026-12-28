@@ -678,6 +678,10 @@ function linkPart(
   if (part.arrival) targets.set(part.arrival.messageId, target);
   if (row.kind === "hydrated") {
     if (!targets.has(row.model.id)) targets.set(row.model.id, target);
+    // A tab opened before Stop remembers the first arrival, even after the
+    // same delivery is queued or answered under a fresh message id.
+    const delivery = part.arrival && row.model.externalMessage?.deliveryId;
+    if (delivery && !targets.has(delivery)) targets.set(delivery, target);
     for (const segment of assistantTurnPartSegments(
       row.model.segments,
       row.part,
@@ -817,6 +821,20 @@ function supersededDrafts(decisions: readonly Decision[]): ReadonlySet<string> {
   return answers;
 }
 
+// A stopped steer comes back with a fresh message id but keeps the same
+// delivery. Its first arrival used the delivery id as its message id, which
+// the transcript index still has even when the body is outside the window.
+function waitingServiceDeliveries(decisions: readonly Decision[]) {
+  const ids = new Set<string>();
+  for (const { row } of decisions) {
+    if (row.kind !== "hydrated" || row.model.persistentMessageId !== null)
+      continue;
+    const delivery = row.model.externalMessage?.deliveryId;
+    if (delivery) ids.add(delivery);
+  }
+  return ids;
+}
+
 function groupRows(input: Inputs, decisions: readonly Decision[]): Walk {
   const walk: Walk = {
     activityReplies: input.activityReplies,
@@ -829,16 +847,29 @@ function groupRows(input: Inputs, decisions: readonly Decision[]): Walk {
     uncertain: false,
     lastMixedGap: -1,
   };
-  let superseded: ReadonlySet<string> | undefined;
+  function superseded(
+    decision: Extract<Decision, { kind: "activity" }>,
+  ): boolean {
+    if (!input.focused) return false;
+    if (decision.row.kind === "placeholder") {
+      const arrival = decision.row.entry?.outside;
+      if (arrival?.kind === "arrival") {
+        waiting ??= waitingServiceDeliveries(decisions);
+        return waiting.has(arrival.messageId);
+      }
+    }
+    if (!decision.proseFor) return false;
+    drafts ??= supersededDrafts(decisions);
+    return drafts.has(decision.proseFor);
+  }
+  let drafts: ReadonlySet<string> | undefined;
+  let waiting: ReadonlySet<string> | undefined;
   for (const decision of decisions) {
     decision.copies?.forEach((copy) => {
       if (copy.confirmed) walk.index.posted.add(copy.target);
     });
     if (decision.kind === "activity") {
-      if (input.focused && decision.proseFor) {
-        superseded ??= supersededDrafts(decisions);
-        if (superseded.has(decision.proseFor)) continue;
-      }
+      if (superseded(decision)) continue;
       if (decision.pieces) walk.pieces.set(decision.row.key, decision.pieces);
       for (const action of decision.actions) applyAction(walk, action);
     } else applyAction(walk, decision);

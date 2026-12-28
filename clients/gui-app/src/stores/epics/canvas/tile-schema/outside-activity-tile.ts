@@ -18,6 +18,14 @@ function isOptionalId(value: unknown): value is string | undefined {
   return value === undefined || isId(value);
 }
 
+function activityMembers(memberKey: unknown, siblingKeys: unknown) {
+  if (!isOptionalId(memberKey)) return null;
+  if (memberKey === undefined) return {};
+  if (siblingKeys === undefined) return { memberKey };
+  if (!Array.isArray(siblingKeys) || !siblingKeys.every(isId)) return null;
+  return { memberKey, siblingKeys };
+}
+
 function isFilter(value: unknown): value is OutsideActivityTileRef["filter"] {
   return (
     value === "all" ||
@@ -64,18 +72,20 @@ export const outsideActivityTileSchema: TileSchema<OutsideActivityTileRef> = {
       ownerUserId,
       lineId,
       memberKey,
+      siblingKeys,
       day,
       place,
       courier,
       name,
       filter,
     } = value;
+    const members = activityMembers(memberKey, siblingKeys);
     if (
       !isId(epicId) ||
       !isId(hostId) ||
       !isId(chatId) ||
       !isId(lineId) ||
-      !isOptionalId(memberKey) ||
+      members === null ||
       !isDay(day) ||
       (place !== null && !isId(place)) ||
       typeof courier !== "boolean" ||
@@ -91,7 +101,7 @@ export const outsideActivityTileSchema: TileSchema<OutsideActivityTileRef> = {
         chatId,
         ownerUserId,
         lineId,
-        ...(memberKey === undefined ? {} : { memberKey }),
+        ...members,
         day,
         place,
         courier,
