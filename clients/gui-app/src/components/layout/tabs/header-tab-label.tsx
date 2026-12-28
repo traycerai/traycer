@@ -36,7 +36,8 @@ function measure(labels: Set<Label>) {
     const width = label.header
       ? label.node.parentElement?.clientWidth
       : label.node.clientWidth;
-    return range.getBoundingClientRect().width >= (width ?? 0);
+    const cut = label.node.children[1].getBoundingClientRect().width;
+    return range.getBoundingClientRect().width + cut > (width ?? 0);
   });
   for (const { node, title } of labels) {
     const overlay = node.firstElementChild;
@@ -110,6 +111,7 @@ export function HeaderTabLabel({
       data-title={title}
     >
       <span aria-hidden="true" className="tab-title-split" data-title={title} />
+      <span aria-hidden="true" className="tab-title-cut" />
       <span>{title}</span>
     </span>
   );

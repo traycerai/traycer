@@ -2421,11 +2421,28 @@ html[data-chips-as-twins]
     pointer-events: none;
   }
 
-  .truncate:has(> .tab-title-split[data-end]) {
-    text-overflow: clip;
+  /* Measure the cut in the same font as the title, without taking space. */
+  .tab-title-cut {
+    position: absolute;
+    visibility: hidden;
+    width: max-content;
+    inset-inline-start: 0;
   }
 
-  .tab-title-split[data-end] + span {
+  .tab-title-cut::after {
+    content: "…";
+  }
+
+  .header-tab-title-text > .tab-title-cut {
+    width: 1.25rem;
+  }
+
+  .truncate:has(> .tab-title-split[data-end]) {
+    /* Override the later utilities layer only while the split draws the dots. */
+    text-overflow: clip !important;
+  }
+
+  .tab-title-split[data-end] ~ span {
     opacity: 0;
   }
 
