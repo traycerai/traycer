@@ -177,12 +177,14 @@ test("each tab comes back where it was left, and a chat pressed under Before is 
   expect(await isHitAtCentre(jumpedWorker)).toBe(true);
 });
 
-test("a tap on a worker brings its list up, a scroll over it does not, and a tap beside or a pull closes it", async ({
+test("a tap on a worker or a thread brings its list up, a scroll over it does not, and a tap beside or a pull closes it", async ({
   page,
 }) => {
   await page.setViewportSize(PHONE);
   const dialog = await openWindow(page, "migration-window-phone", CHATS_WINDOW);
-  await expect(dialog.getByText("Tap a worker to change it")).toBeVisible();
+  await expect(
+    dialog.getByText("Tap a thread or worker to change it"),
+  ).toBeVisible();
   await dialog.getByRole("button", { name: "2 workers" }).click();
   const worker = dialog.getByRole("button", { name: "Webhook handler" });
   const lists = page.getByRole("dialog", { name: /^Change to… / });
@@ -200,10 +202,24 @@ test("a tap on a worker brings its list up, a scroll over it does not, and a tap
   const list = page.getByRole("dialog", {
     name: "Change to… Webhook handler",
   });
-  await expect(list.getByText("Make bot…")).toBeVisible();
-  await page
-    .locator('[data-slot="drawer-overlay"]')
-    .click({ position: { x: 12, y: 12 } });
+  await expect(list.getByRole("option")).toHaveText([
+    "Make thread…",
+    "Make bot…",
+  ]);
+  const tapBeside = (): Promise<void> =>
+    page
+      .locator('[data-slot="drawer-overlay"]')
+      .click({ position: { x: 12, y: 12 } });
+  await tapBeside();
+  await expect(lists).toHaveCount(0);
+
+  await dialog.getByRole("button", { name: "Refund rules" }).tap();
+  await expect(
+    page
+      .getByRole("dialog", { name: "Change to… Refund rules" })
+      .getByRole("option"),
+  ).toHaveText(["Make bot…"]);
+  await tapBeside();
   await expect(lists).toHaveCount(0);
 
   await page.clock.install();

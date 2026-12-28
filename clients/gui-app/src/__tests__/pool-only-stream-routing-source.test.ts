@@ -120,7 +120,6 @@ describe("pool-only stream subscriptions use the routed client", () => {
         "hooks/environment/use-environment-arms.ts",
         new Set([
           "environment.chats.subscribe",
-          "environment.communicationGraph.subscribe",
           "environment.plainTerminals.subscribe",
         ]),
       ],

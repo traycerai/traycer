@@ -49,12 +49,9 @@ const ROW =
 const POINTED_ROW = "hover:bg-foreground/5";
 const TOP_ROW = "min-h-9";
 const LOWER_ROW = "min-h-7";
-/** In rem. */
-const LOWER_ROW_HEIGHT = 1.75;
 // As high as a finger needs. Scrolled into sight it is clear of the tabs above
 // and the buttons below.
 const PHONE_ROW = "min-h-10 scroll-mt-24 scroll-mb-32";
-const PHONE_ROW_HEIGHT = 2.5;
 const WORKERS_ROW = "pl-10.5 text-muted-foreground";
 const GREY_ROW = "flex min-w-0 items-center gap-2 pr-2";
 
@@ -891,7 +888,10 @@ function GroupRows(props: {
   const { top, threads, workers } = props.group;
   const open = list.isSearched || list.open.has(top.id);
   const lowerRow = rowHeight(list.isPhone, false);
-  const lowerRowHeight = list.isPhone ? PHONE_ROW_HEIGHT : LOWER_ROW_HEIGHT;
+  const hasWorkersRow = workers.length > 0 && !list.isSearched;
+  const depths = threads.map(({ depth }) => depth);
+  if (hasWorkersRow) depths.push(0);
+  const steps = stepsBelow(depths);
   return (
     <>
       <ChatRow
@@ -908,25 +908,26 @@ function GroupRows(props: {
         <ChatMark chat={top} />
       </ChatRow>
       {threads.map(({ chat, depth }, index) => (
-        <ChatRow
-          key={chat.id}
-          chat={chat}
-          side="now"
-          list={list}
-          description={roleNow(chat, top)}
-          className={lowerRow}
-          paddingLeft={threadStart(depth)}
-        >
-          <Elbow
-            threads={threads}
-            index={index}
+        <div key={chat.id} className="relative">
+          <LinesBelow
             depth={depth}
-            rowHeight={lowerRowHeight}
+            steps={steps[index]}
+            isPhone={list.isPhone}
           />
-          <ChatMark chat={chat} />
-        </ChatRow>
+          <ChatRow
+            chat={chat}
+            side="now"
+            list={list}
+            description={roleNow(chat, top)}
+            className={lowerRow}
+            paddingLeft={threadStart(depth)}
+          >
+            <Elbow isFirst={index === 0} />
+            <ChatMark chat={chat} />
+          </ChatRow>
+        </div>
       ))}
-      {workers.length > 0 && !list.isSearched ? (
+      {hasWorkersRow ? (
         <button
           type="button"
           aria-expanded={open}
@@ -941,12 +942,7 @@ function GroupRows(props: {
             "w-full hover:text-foreground",
           )}
         >
-          <Elbow
-            threads={threads}
-            index={threads.length}
-            depth={0}
-            rowHeight={lowerRowHeight}
-          />
+          <Elbow isFirst={threads.length === 0} />
           <ChevronRight
             aria-hidden
             className={cn(
@@ -981,37 +977,63 @@ function GroupRows(props: {
   );
 }
 
-/** The line that leads from the chat above to the row at `index`. */
-function Elbow(props: {
-  readonly threads: readonly BeforeNowRow[];
-  readonly index: number;
-  readonly depth: number;
-  /** In rem. */
-  readonly rowHeight: number;
-}): ReactNode {
-  const { threads, index, depth } = props;
-  // It goes on from the bend of the row before it on the same step. The first
-  // row of a step hangs right under its chat.
-  let up = 0.25;
-  for (let at = index - 1; at >= 0 && threads[at].depth >= depth; at--) {
-    if (threads[at].depth > depth) continue;
-    up = (index - at) * props.rowHeight - 0.5;
-    break;
-  }
+/** Where the line of a step stands. */
+function lineStart(depth: number): string {
+  return `calc(${threadStart(depth)} - 1.375rem)`;
+}
+
+/**
+ * The line that leads to a row's mark. The first hangs under the bot. It has no
+ * `left`: the row's button is narrower than what {@link lineStart} counts with.
+ */
+function Elbow(props: { readonly isFirst: boolean }): ReactNode {
   return (
     <span
       aria-hidden
-      style={{
-        left: `calc(${threadStart(depth)} - 1.375rem)`,
-        top: `-${String(up)}rem`,
-        height: `calc(50% + ${String(up)}rem)`,
-      }}
       className={cn(
         LINE,
-        "w-4 rounded-bl-md border-b-[1.5px] border-l-[1.5px]",
+        "-ml-5.5 bottom-1/2 w-4 rounded-bl-md border-b-[1.5px] border-l-[1.5px]",
+        props.isFirst ? "-top-1" : "top-0",
       )}
     />
   );
+}
+
+/** For each row, the steps whose line goes on below it. */
+function stepsBelow(depths: readonly number[]): readonly (readonly number[])[] {
+  const all: (readonly number[])[] = [];
+  let below: readonly number[] = [];
+  for (const depth of depths.toReversed()) {
+    all.push(below);
+    // The line of a step further in ends above this row.
+    below = [depth, ...below.filter((step) => step < depth)];
+  }
+  return all.reverse();
+}
+
+/** Lines to the rows below, however high this row at `depth` is. */
+function LinesBelow(props: {
+  readonly depth: number;
+  readonly steps: readonly number[];
+  readonly isPhone: boolean;
+}): ReactNode {
+  const { depth, steps, isPhone } = props;
+  return steps.map((step) => (
+    <span
+      key={step}
+      aria-hidden
+      style={{ left: lineStart(step) }}
+      className={cn(
+        LINE,
+        "bottom-0 border-l-[1.5px]",
+        step < depth && "top-0",
+        // On from the bend.
+        step === depth && (isPhone ? "top-3.5" : "top-2"),
+        // From under the mark.
+        step > depth && (isPhone ? "top-7.5" : "top-6"),
+      )}
+    />
+  ));
 }
 
 /** Where the chats of a pair went that has none left of its own. */

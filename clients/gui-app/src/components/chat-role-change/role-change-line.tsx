@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { OnceOneCanChange } from "@/components/chat-role-change/once-one-can-change";
 import { RoleChangeHeading } from "@/components/chat-role-change/role-change-heading";
-import { useHostIdsOfWorkers } from "@/components/chat-role-change/use-host-ids-of-workers";
+import { useHostIdsOfOwnChats } from "@/components/chat-role-change/use-host-ids-of-own-chats";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { useDoneChange } from "@/lib/chat-role-change/role-change-store";
 
@@ -20,10 +20,10 @@ export function RoleChangeLine(props: { readonly epicId: string }): ReactNode {
 
 /** The rows have no button on a phone, so a line says it. */
 function HowToChange(props: { readonly epicId: string }): ReactNode {
-  const hostIds = useHostIdsOfWorkers(props.epicId);
+  const hostIds = useHostIdsOfOwnChats(props.epicId);
   return hostIds.length === 0 ? null : (
     <OnceOneCanChange epicId={props.epicId} hostIds={hostIds}>
-      Tap a worker to change it
+      Tap a thread or worker to change it
     </OnceOneCanChange>
   );
 }

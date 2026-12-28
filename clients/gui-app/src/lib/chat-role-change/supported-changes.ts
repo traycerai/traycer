@@ -67,24 +67,21 @@ export function offeredPlaces(
   ).map(({ to }) => to);
 }
 
-/** Whether the chat is a worker that the person can change. */
-export function isOwnWorker(chat: ChatProjection): boolean {
+/** Whether the chat is a worker or a thread that the person can change. */
+export function isOwnWorkerOrThread(chat: ChatProjection): boolean {
   return (
-    chat.chatKind === "agent" &&
-    chat.threadOf === undefined &&
+    (chat.chatKind === "thread" ||
+      (chat.chatKind === "agent" && chat.threadOf === undefined)) &&
     chat.ownedByViewer &&
     chat.archivedAt === null &&
     !chat.pendingMove
   );
 }
 
-/** Whether the computer can make one of the changes the windows' lists offer. */
+/** Whether the computer can make one of the changes this app offers. */
 export function canChangeAny(supported: SupportedChanges): boolean {
-  return OFFERED_CHANGES.some(
-    ({ from, to }) =>
-      from !== "thread" &&
-      to !== "thread" &&
-      offeredPlaces(supported, from).includes(to),
+  return OFFERED_CHANGES.some(({ from, to }) =>
+    offeredPlaces(supported, from).includes(to),
   );
 }
 

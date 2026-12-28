@@ -1,6 +1,8 @@
+import { useEffect, useState } from "react";
 import {
   queryOptions,
   useQuery,
+  useQueryClient,
   type UseQueryResult,
 } from "@tanstack/react-query";
 import type { UserSandboxCost } from "@traycer/protocol/host/sandbox-control";
@@ -11,8 +13,20 @@ import {
 import { useHostBinding } from "@/lib/host";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { sandboxQueryKeys } from "@/lib/query-keys";
+import { getViewerTimeZone } from "@/lib/usage-analytics/viewer-timezone";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { SANDBOX_COST_REFRESH_MS } from "@/hooks/sandboxes/refresh-sandbox-cost-queries";
+import {
+  refreshSandboxCostQueries,
+  SANDBOX_COST_REFRESH_MS,
+} from "@/hooks/sandboxes/refresh-sandbox-cost-queries";
+import {
+  claimSandboxCostDayRefresh,
+  recordSandboxCostDay,
+  sandboxCostDayKey,
+  useSandboxCostDay,
+  viewerLocalDayKey,
+} from "@/hooks/sandboxes/sandbox-cost-day-store";
+import { useViewerLocalDay } from "@/hooks/usage-analytics/use-viewer-local-day";
 
 /**
  * What the user's sandboxes accrue now, all rows together: compute while
@@ -69,16 +83,25 @@ function isCurrentCostAccount(userId: string | null): boolean {
   );
 }
 
+function costsDayScope(userId: string | null): string {
+  return `costs:${userId ?? ""}`;
+}
+
 async function readSandboxCosts(
   auth: AuthService,
   userId: string | null,
 ): Promise<UserSandboxCost> {
   if (!isCurrentCostAccount(userId)) throw new SupersededAuthEraError();
-  const result = await auth.getSandboxCosts().catch(() => {
+  const timezone = getViewerTimeZone();
+  const requestDayKey = sandboxCostDayKey(timezone, Date.now());
+  const result = await auth.getSandboxCosts(timezone).catch(() => {
     throw new SandboxCostsReadError(undefined);
   });
   if (!isCurrentCostAccount(userId)) throw new SupersededAuthEraError();
-  if (result.kind === "ok") return result.costs;
+  if (result.kind === "ok") {
+    recordSandboxCostDay(auth, costsDayScope(userId), requestDayKey);
+    return result.costs;
+  }
   // An error must never read as zero burn and hide a runway warning.
   throw new SandboxCostsReadError(result.retryAtMs);
 }
@@ -140,7 +163,35 @@ export function useSandboxCosts(): UseQueryResult<UserSandboxCost | null> {
   const auth = binding === null ? null : binding.auth;
   const signedIn = useAuthStore((s) => s.status === "signed-in");
   const userId = useAuthStore((s) => s.contextMetadata?.userId ?? null);
-  return useQuery(sandboxCostsQueryOptions(auth, userId, signedIn));
+  const queryClient = useQueryClient();
+  const localDayKey = viewerLocalDayKey(useViewerLocalDay());
+  const scope = costsDayScope(userId);
+  const answeredDay = useSandboxCostDay(auth, scope);
+  const [seenDay, setSeenDay] = useState(localDayKey);
+  const [rolledOverTo, setRolledOverTo] = useState<string | null>(null);
+  if (seenDay !== localDayKey) {
+    setSeenDay(localDayKey);
+    setRolledOverTo(localDayKey);
+  }
+  const stale =
+    answeredDay !== undefined
+      ? answeredDay !== localDayKey
+      : rolledOverTo === localDayKey;
+  const result = useQuery({
+    ...sandboxCostsQueryOptions(auth, userId, signedIn),
+    select: (value) => (stale ? null : value),
+  });
+  useEffect(() => {
+    if (auth === null || !signedIn || !stale) return;
+    if (!claimSandboxCostDayRefresh(queryClient, auth, scope, localDayKey)) {
+      return;
+    }
+    refreshSandboxCostQueries(
+      queryClient,
+      sandboxQueryKeys.costs(auth, userId),
+    );
+  }, [auth, signedIn, stale, scope, userId, localDayKey, queryClient]);
+  return result;
 }
 
 /**
@@ -152,5 +203,9 @@ export function useCachedSandboxCosts(): UserSandboxCost | null {
   const binding = useHostBinding();
   const auth = binding === null ? null : binding.auth;
   const userId = useAuthStore((s) => s.contextMetadata?.userId ?? null);
-  return useQuery(sandboxCostsQueryOptions(auth, userId, false)).data ?? null;
+  const localDayKey = viewerLocalDayKey(useViewerLocalDay());
+  const answeredDay = useSandboxCostDay(auth, costsDayScope(userId));
+  const data = useQuery(sandboxCostsQueryOptions(auth, userId, false)).data;
+  if (answeredDay !== undefined && answeredDay !== localDayKey) return null;
+  return data ?? null;
 }

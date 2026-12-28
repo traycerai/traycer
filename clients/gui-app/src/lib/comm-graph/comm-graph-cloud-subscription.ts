@@ -1,10 +1,19 @@
 import {
+  graphFeedRules,
+  graphReplayAfterLoss,
+  type GraphFeedReplay,
+} from "@/lib/comm-graph/comm-graph-feed-state";
+import {
   COMM_GRAPH_ARRIVAL_MS,
   CommGraphComposer,
-  type CommGraphCompositionSources,
-  type CommGraphDrawnArm,
+  personGraphFeedState,
   type ComposedGraph,
+  type CommGraphDrawnArm,
 } from "@/lib/comm-graph/comm-graph-composition";
+import {
+  CommGraphPagedArmSet,
+  type GraphArmDirectory,
+} from "@/lib/comm-graph/comm-graph-paged-arms";
 import {
   COMM_GRAPH_PICTURE_AHEAD,
   COMM_GRAPH_PICTURE_BEHIND,
@@ -57,7 +66,11 @@ import {
  * What a cloud stream reports: its host's status, or `denied`, the cloud's
  * refusal of the task to whom the host asks for (`isPersonCommGraphFeed`).
  */
-export type CommGraphCloudStreamStatus = CommGraphHostStatus | "denied";
+export type CommGraphCloudStreamStatus =
+  | CommGraphHostStatus
+  | "denied"
+  | "held"
+  | "continued";
 
 export interface CommGraphCloudSubscriptionHandlers {
   readonly onAvailability: (availability: "available") => void;
@@ -106,6 +119,7 @@ export interface PublishedGraph {
   readonly window: CommGraphCloudWindow | null;
   readonly asked: CommGraphTimeCursor | null;
   readonly settled: boolean;
+  readonly awaitingReplay: boolean;
   readonly feedScope: object | null;
   readonly readScope: object | null;
   readonly supplied: boolean;
@@ -123,6 +137,7 @@ const EMPTY_PUBLISHED_CLOUD_GRAPH: PublishedGraph = {
   window: null,
   asked: null,
   settled: false,
+  awaitingReplay: false,
   feedScope: null,
   readScope: null,
   supplied: false,
@@ -152,6 +167,15 @@ export interface CommGraphCloudPorts {
   readonly isKnownChat: (chatId: string) => boolean;
 }
 
+interface CommGraphCompositionClaim {
+  readonly directory: GraphArmDirectory | null;
+  readonly allowedEnvironmentIds: ReadonlyArray<string>;
+  readonly armsPending: boolean;
+  readonly armsDiscoveryFailed: boolean;
+  readonly authorized: boolean;
+  readonly unavailable: boolean;
+}
+
 /**
  * One retained cloud-authoritative feed per epic. Relay hosts are transport
  * choices only: changing one never changes the graph authority, event set, or
@@ -173,7 +197,7 @@ export class CommGraphCloudSubscriptionManager {
   private cursor: HostCommunicationGraphCloudFeedCursor | null = null;
   private historyBoundary: number | null = null;
   private historyBoundaryInitialized = false;
-  private historyCaughtUp = false;
+  private replay: GraphFeedReplay = "opening";
   private feed: string | null = null;
   private readScope = {};
   private deletedBelow = Number.NEGATIVE_INFINITY;
@@ -181,6 +205,8 @@ export class CommGraphCloudSubscriptionManager {
   private events: ReadonlyArray<CommGraphEvent> = [];
   private lastArrival: CommGraphArrival | null = null;
   private readonly composer = new CommGraphComposer();
+  private readonly arms: CommGraphPagedArmSet;
+  private compositionClaim: CommGraphCompositionClaim | null = null;
   private pulseTimer: number | null = null;
   private readonly dataCommitWindowMs: number;
   private dataCommitTimer: number | null = null;
@@ -206,10 +232,28 @@ export class CommGraphCloudSubscriptionManager {
     this.onRowsPruned = onRowsPruned;
     this.dataCommitWindowMs = dataCommitWindowMs;
     this.paging = this.pagedHistory(null, null);
+    this.arms = new CommGraphPagedArmSet(epicId, {
+      isKnownChat: ports.isKnownChat,
+      onChange: (immediate) => {
+        if (immediate) this.commit();
+        else this.requestDataCommit();
+      },
+      onRows: (environmentId, rows) => {
+        if (
+          rows === null ||
+          this.composer.snapshot.picture?.arms.some(
+            (arm) => arm.environmentId === environmentId,
+          )
+        ) {
+          this.tellRows(rows);
+        }
+      },
+    });
     this.relay = new CommGraphCloudRelay(
       epicId,
       (turn) => this.openPageTurn(turn),
       () => this.commit(),
+      () => this.loseTail(),
     );
   }
 
@@ -219,7 +263,9 @@ export class CommGraphCloudSubscriptionManager {
     if (paging.requested === position && paging.toward === toward) return;
     paging.requested = position;
     paging.toward = toward;
-    paging.reader.ask(stretchPosition(position), toward);
+    const place = stretchPosition(position);
+    paging.reader.ask(place, toward);
+    this.arms.ask(place, toward);
     this.commit();
   }
 
@@ -240,18 +286,25 @@ export class CommGraphCloudSubscriptionManager {
   releaseCompositionSources(claim: object): void {
     if (!this.graphClaims.delete(claim) || this.graphClaims.size !== 0) return;
     this.clearPulseTimer();
+    this.arms.release();
+    this.compositionClaim = null;
     this.composer.releaseSources(this.publishedGraph);
     this.notifyListeners();
   }
 
   setCompositionSources(
     claim: object,
-    sources: CommGraphCompositionSources,
+    claimInputs: CommGraphCompositionClaim,
   ): void {
     if (this.disposed) return;
     this.graphClaims.add(claim);
-    const arrived = this.composer.setSources(sources);
-    if (arrived.length > 0) this.tellRows(arrived);
+    this.compositionClaim = claimInputs;
+    const { directory, authorized, armsPending, armsDiscoveryFailed } =
+      claimInputs;
+    if (directory !== null && authorized) this.arms.reconcile(directory);
+    else if (!authorized || (!armsPending && !armsDiscoveryFailed))
+      this.arms.release();
+    else this.arms.prune(claimInputs.allowedEnvironmentIds);
     const previous = this.composer.snapshot;
     const recovery = this.composer.missingPlace;
     this.publishComposition();
@@ -273,13 +326,18 @@ export class CommGraphCloudSubscriptionManager {
   }
 
   get drawnArms(): ReadonlyArray<CommGraphDrawnArm> {
-    return this.composer.drawnArms;
+    return (this.composer.snapshot.picture?.arms ?? []).map(
+      ({ environmentId, lifetime }) => ({
+        environmentId,
+        lifetime,
+        ...this.arms.readInfo(environmentId, lifetime),
+      }),
+    );
   }
 
   /**
    * Follows every row the person's feed and the drawn arms bring, whatever time
-   * it is from and whether the graph holds it. Of an arm that is drawn from now
-   * on, it tells what comes past `drawnArms`' `appliedThrough`.
+   * it is from and whether the graph holds it.
    */
   watchRows(watcher: CommGraphRowWatcher): () => void {
     this.rowWatchers.add(watcher);
@@ -293,9 +351,15 @@ export class CommGraphCloudSubscriptionManager {
   }
 
   retry(): void {
-    if (!this.isAttached()) return;
-    this.detach();
-    this.attach();
+    const claim = this.compositionClaim;
+    const person = personGraphFeedState(
+      this.publishedGraph,
+      claim?.authorized ?? true,
+      claim?.unavailable ?? false,
+    );
+    this.arms.retry();
+    if (graphFeedRules[person].retry) this.relay.retry();
+    else this.commit();
   }
 
   private pagedHistory(
@@ -346,6 +410,7 @@ export class CommGraphCloudSubscriptionManager {
   ): void {
     if (!this.isAttached() || this.disposed) return;
     this.paging.reader.refreshKnownChats(mayHaveChanged);
+    this.arms.refreshKnownChats(mayHaveChanged);
   }
 
   setOriginHostIds(hostIds: ReadonlyArray<string>): void {
@@ -369,7 +434,6 @@ export class CommGraphCloudSubscriptionManager {
     // arrival boundary so that backlog cannot pulse as live activity.
     this.historyBoundary = null;
     this.historyBoundaryInitialized = false;
-    this.historyCaughtUp = false;
     this.lastArrival = null;
     this.commit();
   }
@@ -403,6 +467,8 @@ export class CommGraphCloudSubscriptionManager {
     this.clearDataCommitTimer();
     this.clearPulseTimer();
     this.graphClaims.clear();
+    this.arms.release();
+    this.compositionClaim = null;
     this.composer.releaseSources(this.publishedGraph);
     this.listeners.clear();
   }
@@ -440,8 +506,7 @@ export class CommGraphCloudSubscriptionManager {
         },
         onStatus: (status) => {
           if (!isCurrent()) return;
-          // The graph draws a denied feed as it draws any that ended.
-          this.applyStatus(turn, status === "denied" ? "unreachable" : status);
+          this.applyStatus(turn, status);
         },
       },
     });
@@ -454,7 +519,7 @@ export class CommGraphCloudSubscriptionManager {
     this.cursor = null;
     this.historyBoundary = null;
     this.historyBoundaryInitialized = false;
-    this.historyCaughtUp = false;
+    this.replay = "opening";
     this.feed = null;
     this.readScope = {};
     this.deletedBelow = Number.NEGATIVE_INFINITY;
@@ -474,7 +539,7 @@ export class CommGraphCloudSubscriptionManager {
     const fail = (error: unknown): void => {
       const unsupported =
         error instanceof HostRpcError && isUnservedMethodCode(error.code);
-      turn.report(unsupported ? "unsupported" : "unreachable");
+      this.applyStatus(turn, unsupported ? "unsupported" : "unreachable");
     };
     const endTurn = reader.beginTurn({
       read: (request, signal) => this.ports.read(turn.hostId, request, signal),
@@ -487,15 +552,17 @@ export class CommGraphCloudSubscriptionManager {
         const opened = ++generation;
         const isCurrent = (): boolean =>
           turn.isCurrent() && generation === opened;
-        stream?.close();
-        stream = null;
+        if (stream !== null) {
+          this.loseTail();
+          stream.close();
+          stream = null;
+        }
         const skips =
           this.cursor !== null && isCursorAfter(cursor, this.cursor);
         this.cursor = cursor;
         if (skips) this.tellRows(null);
         this.historyBoundary = null;
         this.historyBoundaryInitialized = false;
-        this.historyCaughtUp = false;
         try {
           const handle = this.openStream(turn, isCurrent, cursor);
           if (isCurrent()) stream = handle;
@@ -620,7 +687,7 @@ export class CommGraphCloudSubscriptionManager {
     this.paging.reader.caughtUp(this.cursor, headVersion);
     const boundary = this.historyBoundary;
     if (this.historyBoundaryInitialized && headVersion >= (boundary ?? 0)) {
-      this.historyCaughtUp = true;
+      this.replay = "caught-up";
     }
     this.commit();
   }
@@ -643,26 +710,37 @@ export class CommGraphCloudSubscriptionManager {
     this.lastArrival = commGraphArrival(row);
   }
 
+  private loseTail(): void {
+    this.replay = graphReplayAfterLoss(this.readThrough.size > 0);
+  }
+
   private applyStatus(
     turn: CommGraphRelayTurn,
-    status: CommGraphHostStatus,
+    report: CommGraphCloudStreamStatus,
   ): void {
-    // THE STREAM REPORTS `live` AHEAD OF EVERY FRAME IT DELIVERS, so a status
-    // that publishes unconditionally publishes once per frame and the data
-    // path's coalescing coalesces nothing. A status that is already the
-    // published one is not news.
-    //
-    // Compared against what was PUBLISHED, not only against the field: opening
-    // a relay sets the field to `connecting` without publishing, so the first
-    // `connecting` the stream reports matches the field and is still the first
-    // anyone downstream hears of this relay.
+    const status = commGraphRelayStatus(report);
+    const previous = this.replay;
     if (
+      report === "reconnecting" ||
+      status === "unreachable" ||
+      status === "unsupported"
+    ) {
+      this.loseTail();
+    }
+    // A hold can expire with the same reconnecting label but a lost tail.
+    // Otherwise repeated statuses, including the live signal before each
+    // frame, do not bypass the data commit interval.
+    if (
+      this.replay === previous &&
       status === this.relay.getRelayStatus() &&
       this.publishedStatusIs(status)
     ) {
       return;
     }
     turn.report(status);
+    // A replacement may be waiting for its first callback. Stop playback now.
+    if (this.replay === "replaying" && !this.publishedGraph.awaitingReplay)
+      this.commit();
   }
 
   /** The hosts the feed's status is reported on - see `originHostIds`. */
@@ -758,7 +836,7 @@ export class CommGraphCloudSubscriptionManager {
           ? { highestId: this.historyBoundary }
           : null,
       })),
-      initialHistoryCaughtUp: this.historyCaughtUp,
+      initialHistoryCaughtUp: this.replay === "caught-up",
       lastArrival: this.lastArrival?.event ?? null,
     };
     this.publishedGraph = {
@@ -766,6 +844,7 @@ export class CommGraphCloudSubscriptionManager {
       window: this.paging.window,
       asked: this.paging.requested,
       settled,
+      awaitingReplay: this.replay === "replaying",
       feedScope: this.paging.reader,
       readScope: this.readScope,
       supplied: this.readThrough.size > 0,
@@ -792,9 +871,16 @@ export class CommGraphCloudSubscriptionManager {
   }
 
   private publishComposition(): void {
+    const claim = this.compositionClaim;
+    if (claim === null) return;
     const previous = this.composer.snapshot.arrival;
     const now = Date.now();
-    this.composer.publish(this.publishedGraph, this.lastArrival, now);
+    this.composer.publish(
+      this.publishedGraph,
+      { ...claim, arm: this.arms.readRanges() },
+      this.lastArrival,
+      now,
+    );
     const { arrival } = this.composer.snapshot;
     if (arrival === previous && this.pulseTimer !== null) return;
     this.clearPulseTimer();
@@ -874,4 +960,19 @@ export function isCursorAfter(
     (candidate.ingestVersion === current.ingestVersion &&
       candidate.eventId > current.eventId)
   );
+}
+
+export function commGraphRelayStatus(
+  report: CommGraphCloudStreamStatus,
+): CommGraphHostStatus {
+  switch (report) {
+    case "held":
+      return "reconnecting";
+    case "continued":
+      return "live";
+    case "denied":
+      return "unreachable";
+    default:
+      return report;
+  }
 }
