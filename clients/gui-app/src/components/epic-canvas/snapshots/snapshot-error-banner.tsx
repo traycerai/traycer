@@ -1,3 +1,6 @@
+import { useEndedSandboxesStore } from "@/stores/sandboxes/listed-sandbox-states-store";
+import { ChatSandboxDestroyedLine } from "@/components/chat/chat-sandbox-destroyed-line";
+import { useEndedSandboxHost } from "@/stores/sandboxes/ended-sandbox-hosts-store";
 import { useState } from "react";
 import { AlertTriangle } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -30,6 +33,19 @@ export function SnapshotErrorBanner(props: SnapshotErrorBannerProps) {
   const requestFreshSnapshot = useEpicRequestFreshSnapshot();
   const clock = useServerClockSkew();
   const sessionHostId = useEpicSessionHostId();
+  const ended = useEndedSandboxHost(sessionHostId);
+  // The task can confirm an end even after the sandbox list has dropped
+  // the row with the member and time. A sign-in refusal alone says neither.
+  const taskReportsEnd = useEndedSandboxesStore(
+    (state) => sessionHostId !== null && state.hostIds.has(sessionHostId),
+  );
+  if (props.error.hostAccessRevoked && (ended !== null || taskReportsEnd))
+    return (
+      <ChatSandboxDestroyedLine
+        hostId={sessionHostId}
+        taskReportsEnd={taskReportsEnd}
+      />
+    );
   // Direction-aware copy only for a genuine INCOMPATIBLE close — every
   // other fatal code keeps its plain message.
   const skew =

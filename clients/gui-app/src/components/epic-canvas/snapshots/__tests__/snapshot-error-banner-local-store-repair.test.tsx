@@ -1,3 +1,7 @@
+import {
+  forgetEndedSandboxes,
+  useEndedSandboxesStore,
+} from "@/stores/sandboxes/listed-sandbox-states-store";
 import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -11,6 +15,10 @@ import { SnapshotErrorBanner } from "@/components/epic-canvas/snapshots/snapshot
 import type { SnapshotFetchError } from "@/stores/epics/open-epic/store";
 import { localStoreMutationKeys } from "@/lib/query-keys/local-store-mutation-keys";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
+import {
+  recordEndedSandboxHost,
+  useEndedSandboxHostsStore,
+} from "@/stores/sandboxes/ended-sandbox-hosts-store";
 
 /**
  * The repair surface is rendered OUTSIDE every `<TabHostProvider>`.
@@ -57,6 +65,8 @@ vi.mock("@/hooks/epic/use-epic-session-host-id", () => ({
 
 afterEach(() => {
   cleanup();
+  forgetEndedSandboxes();
+  useEndedSandboxHostsStore.setState({ byHostId: {} });
   resetNegotiatedManifests();
   useDesktopDialogStore.getState().setReportIssueAvailable(false);
   mocks.requestFreshSnapshot.mockClear();
@@ -83,6 +93,13 @@ const INCOMPATIBLE_ERROR: SnapshotFetchError = {
   upgradeGuidance: { hostShouldUpgrade: true, clientShouldUpgrade: false },
 };
 
+const HOST_ACCESS_REVOKED_ERROR: SnapshotFetchError = {
+  code: "UNAUTHORIZED",
+  message: "This computer couldn't verify your sign-in. Try again.",
+  upgradeGuidance: null,
+  hostAccessRevoked: true,
+};
+
 function renderBanner(): QueryClient {
   return renderBannerForError(LOCAL_STORE_ERROR, HOST_WITH_REBIND);
 }
@@ -106,7 +123,59 @@ function renderBannerForError(
   return queryClient;
 }
 
-describe("SnapshotErrorBanner local-store repair", () => {
+describe("SnapshotErrorBanner", () => {
+  it("shows the sandbox-destroyed line when revoked access belongs to a confirmed ended task host", () => {
+    useEndedSandboxesStore.setState({ hostIds: new Set([SESSION_HOST_ID]) });
+
+    renderBannerForError(HOST_ACCESS_REVOKED_ERROR, []);
+    expect(screen.getByTestId("chat-sandbox-destroyed").textContent).toContain(
+      "This sandbox was destroyed.",
+    );
+    expect(screen.queryByText("Failed to load task")).toBeNull();
+  });
+
+  it("shows the ended sandbox line for a revoked session whose host is confirmed ended", () => {
+    recordEndedSandboxHost(SESSION_HOST_ID, {
+      name: "task-sandbox",
+      at: 1_798_430_460_000,
+      actor: { userId: "member-1", displayName: "Priya" },
+    });
+
+    renderBannerForError(HOST_ACCESS_REVOKED_ERROR, []);
+
+    expect(screen.getByTestId("chat-sandbox-destroyed").textContent).toContain(
+      "task-sandbox was destroyed by Priya",
+    );
+    expect(screen.queryByText("Failed to load task")).toBeNull();
+  });
+
+  it("keeps the failure banner when revoked access has no confirmed ended-host record", () => {
+    renderBannerForError(HOST_ACCESS_REVOKED_ERROR, []);
+
+    expect(screen.getByText("Failed to load task")).toBeTruthy();
+    expect(screen.getByText(HOST_ACCESS_REVOKED_ERROR.message)).toBeTruthy();
+    expect(screen.queryByTestId("chat-sandbox-destroyed")).toBeNull();
+  });
+
+  it("keeps a genuine unauthorized failure even when the session host is ended", () => {
+    recordEndedSandboxHost(SESSION_HOST_ID, {
+      name: "task-sandbox",
+      at: 1_798_430_460_000,
+      actor: { userId: "member-1", displayName: "Priya" },
+    });
+    const authFailure: SnapshotFetchError = {
+      code: "UNAUTHORIZED",
+      message: "This computer couldn't verify your sign-in. Try again.",
+      upgradeGuidance: null,
+    };
+
+    renderBannerForError(authFailure, []);
+
+    expect(screen.getByText("Failed to load task")).toBeTruthy();
+    expect(screen.getByText(authFailure.message)).toBeTruthy();
+    expect(screen.queryByTestId("chat-sandbox-destroyed")).toBeNull();
+  });
+
   it("keeps the generic failure copy for an incompatible pool session", () => {
     mocks.sessionHostId = POOL_HOST_ID;
     renderBannerForError(INCOMPATIBLE_ERROR, []);

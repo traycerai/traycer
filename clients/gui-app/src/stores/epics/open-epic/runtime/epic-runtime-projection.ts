@@ -101,6 +101,8 @@ export interface SnapshotFetchError {
   readonly upgradeGuidance: FatalErrorDetails["upgradeGuidance"];
   /** The local-store repair copy is carried separately from the error text. */
   readonly localStoreRemedy?: string;
+  /** The relay withdrew this host's access. This alone does not imply a destroyed sandbox. */
+  readonly hostAccessRevoked?: true;
 }
 
 /**

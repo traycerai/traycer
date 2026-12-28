@@ -99,6 +99,10 @@ function snapshotFetchErrorFrom(
   return {
     code: details.code,
     message: terminalCloseMessage(details),
+    ...(details.code === "UNAUTHORIZED" &&
+    details.reason === "Host access was revoked"
+      ? { hostAccessRevoked: true as const }
+      : {}),
     upgradeGuidance: details.upgradeGuidance,
     localStoreRemedy: details.localStoreRemedy,
   };
