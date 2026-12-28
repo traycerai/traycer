@@ -104,6 +104,14 @@ it("shows the grey chat's choice and takes it back with a save that omits it", a
   );
   const save = task.chatChoiceRequests().find(({ kind }) => kind === "save");
   expect(save).toMatchObject({ kind: "save", choices: [] });
+  await openList("BTW - what is an idempotency key");
+  expect(
+    screen.getByText(
+      "It is not known yet what this chat becomes. You can choose now.",
+    ),
+  ).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Take it back" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
 });
 
 it("does not save when the already ticked option is pressed again", async () => {
