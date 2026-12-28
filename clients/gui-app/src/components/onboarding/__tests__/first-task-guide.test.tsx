@@ -478,7 +478,7 @@ describe("FirstTaskLandingGuide getting-started toast", () => {
     expect(
       toastState.renderMessage(MOVE_INVITATION_TOAST_ID).textContent,
     ).toContain(
-      "Your settings follow you to every computer. Your tasks stay on this one.",
+      "Computers in Personal share your settings. Your chats keep running where they are.",
     );
     expect(options.duration).toBe(Infinity);
 
