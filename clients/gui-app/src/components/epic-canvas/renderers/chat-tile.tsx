@@ -458,6 +458,7 @@ import {
   queuedRowWorktreeIntentAfterEdit,
 } from "@/stores/chats/queue-edit-custody";
 import {
+  composerStopAction,
   QueuedMessageStagesContext,
   type QueuedMessageStages,
 } from "@/components/chat/queued-message-stages";
@@ -6644,6 +6645,7 @@ function useChatTileSessionViewModel(
       turnObservedAt: s.turnObservedAt,
       queueTurnContinuity: s.queueTurnContinuity,
       heldStop: s.heldStop,
+      lastAcceptedStopId: s.lastAcceptedStopId,
       drainingQueueItems: s.drainingQueueItems,
       currentComposerSettings: s.currentComposerSettings,
       worktreeBinding: s.worktreeBinding,
@@ -7421,9 +7423,22 @@ function useChatTileSessionViewModel(
     !servedByPool && ownerAnswer === true,
     profile !== null,
   );
-  const stopPending = Object.values(state.pendingActions).some(
-    (action) => action.action === "stop",
+  const stopAction = useMemo(
+    () =>
+      composerStopAction({
+        pendingActions: state.pendingActions,
+        heldStop: state.heldStop,
+        lastAcceptedStopId: state.lastAcceptedStopId,
+        connectionEpoch: state.connectionEpoch,
+      }),
+    [
+      state.pendingActions,
+      state.heldStop,
+      state.lastAcceptedStopId,
+      state.connectionEpoch,
+    ],
   );
+  const stopPending = stopAction.pendingId !== undefined;
   const approvalDecisionPending = Object.values(state.pendingActions).some(
     (action) => action.action === "approvalDecision",
   );
@@ -9618,7 +9633,10 @@ function useChatTileSessionViewModel(
     }, [handle.store]);
   const lowerTurn = useMemo(
     () => ({
-      activeTurnStatus: composerActiveTurnStatus,
+      // The local Stop can precede the host's stopping frame.
+      activeTurnStatus: stopPending
+        ? ("stopping" as const)
+        : composerActiveTurnStatus,
       steerCapable,
       steerProtocolSupported,
       autoPermissionModeProtocolSupported,
@@ -9632,6 +9650,7 @@ function useChatTileSessionViewModel(
       onStopTurn: stopInert ? null : chatActions.stopTurn,
     }),
     [
+      stopPending,
       composerActiveTurnStatus,
       steerCapable,
       steerProtocolSupported,
@@ -9728,6 +9747,7 @@ function useChatTileSessionViewModel(
   const queueStages = useMemo<QueuedMessageStages>(
     () => ({
       inFlight: queueItemsInFlight(state.pendingActions),
+      stop: stopAction,
       unconfirmedSendActionIds: unconfirmedIds,
       onCheckDelivery: chatActions.checkSendDelivery,
       sendingPausedForAccess,
@@ -9764,6 +9784,7 @@ function useChatTileSessionViewModel(
       handle,
       accessDenial,
       offerRetry,
+      stopAction,
       state.pendingActions,
       state.snapshotLoaded,
       unconfirmedIds,
