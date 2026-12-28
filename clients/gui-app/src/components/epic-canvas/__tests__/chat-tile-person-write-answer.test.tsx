@@ -259,6 +259,79 @@ describe("host access verdicts on a live tile", () => {
     expect(sendBox()).not.toBeNull();
   });
 
+  it.each(["chat close", "deleted record"] as const)(
+    "retires Try again on a definitive %s after an unchecked answer",
+    async (signal) => {
+      await openChatWithVerdict();
+      const { store } = liveHandle();
+      act(() => {
+        recordNegotiatedHostMethods(CHAT_ARTIFACT.hostId, [
+          "epic.retryChatMigration",
+        ]);
+        store.getState().applyChatRecords([listedChat({})], null);
+      });
+      hostSays(
+        {
+          kind: "historical",
+          historical: { state: "unchecked", reason: "no-evidence" },
+        },
+        { kind: "refused", code: "unchecked-no-evidence" },
+      );
+      expect(screen.getByTestId("chat-migration-retry")).not.toBeNull();
+      act(() => {
+        if (signal === "chat close") {
+          chatHarness.callbacks().onConnectionStatus(
+            "closed",
+            {
+              kind: "fatalError",
+              signInVerdict: null,
+              details: {
+                code: "CHAT_NOT_VISIBLE",
+                reason: "Chat is not visible",
+                incompatibleMethods: null,
+                upgradeGuidance: null,
+              },
+            },
+            null,
+            null,
+          );
+        } else {
+          store.getState().applyChatRecordDeltas([
+            {
+              kind: "remove",
+              epicId: EPIC_ID,
+              chatId: CHAT_ARTIFACT.id,
+              ownerUserId: OWNER,
+              originHostId: CHAT_ARTIFACT.hostId,
+              ownerEpoch: 0,
+              reason: "deleted",
+            },
+          ]);
+        }
+      });
+      expect(screen.queryByTestId("chat-migration-retry")).toBeNull();
+      expect(sendBox()).toBeNull();
+      if (signal === "chat close") {
+        expect(
+          screen.getByRole("button", { name: "Report issue" }),
+        ).not.toBeNull();
+        act(() =>
+          chatHarness.callbacks().onConnectionStatus("open", null, null, null),
+        );
+        expect(screen.queryByTestId("chat-migration-retry")).toBeNull();
+        act(() => emitChatSnapshot(chatHarness.callbacks(), "owner", []));
+        hostSays(
+          {
+            kind: "historical",
+            historical: { state: "unchecked", reason: "unreachable" },
+          },
+          { kind: "refused", code: "unchecked-unreachable" },
+        );
+        expect(screen.getByTestId("chat-migration-retry")).not.toBeNull();
+      }
+    },
+  );
+
   it("keeps Report issue without Try again when the host lacks the retry method", async () => {
     const retry = vi.fn();
     await openChatWithVerdict();

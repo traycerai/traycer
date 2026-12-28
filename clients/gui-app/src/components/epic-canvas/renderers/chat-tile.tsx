@@ -10080,7 +10080,15 @@ function useChatTileSessionViewModel(
         backgroundStopPendingTaskIds.size > 0,
       backgroundSessionStopPending: state.pendingBackgroundSessionStop !== null,
       fallback: lowerProviderFallback,
-      readOnlyReason,
+      // Keep the last refusal for the transcript, but never offer its
+      // migration action after a terminal close or on a replacement stream
+      // that has yet to confirm it.
+      readOnlyReason:
+        readOnlyReason === "unchecked" &&
+        (state.fatalClose !== null ||
+          connectionAccessVerdict.kind === "pending")
+          ? "unchecked-elsewhere"
+          : readOnlyReason,
     },
     todo: pinnedTodo,
     revertOnEdit,
