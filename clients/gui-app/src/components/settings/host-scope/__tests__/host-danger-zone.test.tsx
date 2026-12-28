@@ -668,7 +668,7 @@ describe("removing a host", () => {
     it("says nothing runs when the registry also has the pod released (V8)", () => {
       const dialog = openDestroy(teamPod("released"));
       expect(dialog.textContent).toContain(
-        "Nothing is running on it. Any bots on it stop. The disk and its files are lost. Published chat history stays readable.",
+        "Nothing is running on it. The disk and its files are lost. Published chat history stays readable.",
       );
       expect(
         within(dialog).queryByTestId("sandbox-confirm-sessions"),

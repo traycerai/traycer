@@ -149,20 +149,13 @@ export function DeleteBotDialog(props: {
       onConfirm={confirm}
     >
       <div className="flex min-w-0 flex-col gap-2.5 px-5 pt-1.5 pb-5 text-ui-sm">
-        <div className="flex items-center justify-between gap-2.5">
-          <span className="text-muted-foreground">Chats and their history</span>
-          <span>Deleted</span>
-        </div>
         <BotGroupLine
           label="Deleted with it"
+          includesHistory
           threads={offer.threads}
           workers={offer.workers}
         />
         <BotRulesList bot={botKey} rules={rules} />
-        <div className="flex items-center justify-between gap-2.5">
-          <span className="text-muted-foreground">Shared connection</span>
-          <span>Stays</span>
-        </div>
         {inUse.isError ? (
           <p className="text-muted-foreground">Its triggers are deleted too.</p>
         ) : null}
