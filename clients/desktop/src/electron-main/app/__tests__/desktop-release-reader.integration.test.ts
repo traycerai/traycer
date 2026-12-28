@@ -176,13 +176,13 @@ describe("desktop release reader against electron-updater 6.8.9", () => {
       const previous = makeRelease(
         "1.0.0",
         "stable",
-        Buffer.from("oldZIP"),
+        Buffer.from("oldZIPv1"),
         versionlessAsset ? "Traycer.exe" : null,
       );
       const selected = makeRelease(
         "1.2.0",
         "stable",
-        Buffer.from("oldNEW"),
+        Buffer.from("newZIPv2"),
         versionlessAsset ? "Traycer.exe" : null,
       );
       const higherStable = makeRelease(
@@ -226,16 +226,14 @@ describe("desktop release reader against electron-updater 6.8.9", () => {
         state.requests.some((request) => request.origin === "github.com"),
       ).toBe(false);
       expect(
-        state.requests.some((request) => request.range === "bytes=3-5"),
-        JSON.stringify(state.requests),
-      ).toBe(true);
-      expect(
-        state.requests.some(
-          (request) =>
-            request.path ===
-            `/desktop/${selected.version}/${selected.assetName}`,
-        ),
-      ).toBe(true);
+        state.requests
+          .filter(
+            (request) =>
+              request.path ===
+              `/desktop/${selected.version}/${selected.assetName}`,
+          )
+          .map((request) => request.range),
+      ).toEqual(["bytes=0-2", "bytes=6-7"]);
     },
   );
 
@@ -757,13 +755,13 @@ describe("desktop release reader against electron-updater 6.8.9", () => {
       const previous = makeRelease(
         oldVersion,
         channel,
-        Buffer.from("oldZIP"),
+        Buffer.from("oldZIPv1"),
         null,
       );
       const candidate = makeRelease(
         version,
         channel,
-        Buffer.from("oldNEW"),
+        Buffer.from("newZIPv2"),
         null,
       );
       const releases =
@@ -825,13 +823,14 @@ describe("desktop release reader against electron-updater 6.8.9", () => {
         ),
       ).toBe(true);
       expect(
-        state.requests.some(
-          (request) =>
-            request.origin === "github.com" &&
-            request.path.endsWith(`/${candidate.assetName}`) &&
-            request.range === "bytes=3-5",
-        ),
-      ).toBe(true);
+        state.requests
+          .filter(
+            (request) =>
+              request.origin === "github.com" &&
+              request.path.endsWith(`/${candidate.assetName}`),
+          )
+          .map((request) => request.range),
+      ).toEqual(["bytes=0-2", "bytes=6-7"]);
     },
   );
 
@@ -1562,7 +1561,12 @@ async function routeRequest(
       );
       return;
     }
-    if (range !== null) {
+    // The CDN ignores multipart ranges. GitHub release storage rejects them.
+    if (range?.includes(",") && origin === "github.com") {
+      send(response, 501, Buffer.alloc(0), "application/octet-stream");
+      return;
+    }
+    if (range !== null && !range.includes(",")) {
       const match = /^bytes=(\d+)-(\d+)$/.exec(range);
       if (match === null) {
         send(response, 416, Buffer.alloc(0), "application/octet-stream");
@@ -1725,14 +1729,18 @@ function makeRelease(
   zipPayload: Buffer,
   sharedAssetName: string | null,
 ): FixtureRelease {
+  const blocks: Buffer[] = [];
+  for (let offset = 0; offset < zipPayload.length; offset += 3) {
+    blocks.push(zipPayload.subarray(offset, offset + 3));
+  }
   const blockmapObject = {
     version: "1",
     files: [
       {
         name: "file",
         offset: 0,
-        sizes: [3, 3],
-        checksums: ["shared", version],
+        sizes: blocks.map((block) => block.length),
+        checksums: blocks.map((block) => block.toString("base64")),
       },
     ],
   };

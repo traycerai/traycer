@@ -674,6 +674,7 @@ describe("buildDesktopReleaseFeed", () => {
 
     expect(feed).toEqual({
       provider: "generic",
+      useMultipleRangeRequest: false,
       url: `https://github.com/traycerai/traycer/releases/download/${encodeURIComponent(release.tag)}/`,
     });
   });
@@ -726,7 +727,7 @@ function buildRuntimeOptions(
   executor: FakeHttpExecutor,
 ): ProviderRuntimeOptions {
   return {
-    isUseMultipleRangeRequest: false,
+    isUseMultipleRangeRequest: true,
     platform: "darwin",
     executor,
   };
@@ -783,6 +784,11 @@ describe("ExactReleaseAssetProvider", () => {
   } {
     return buildProviderWithType(assets, null, false);
   }
+
+  it("requests one range at a time from GitHub release storage", () => {
+    const { provider } = buildProvider([]);
+    expect(provider.isUseMultipleRangeRequest).toBe(false);
+  });
 
   it("resolves the platform manifest asset with authenticated, non-following headers", async () => {
     const { executor, provider } = buildProvider([
