@@ -86,6 +86,12 @@ export interface PerWindowStateUpdateAcknowledgement {
   readonly capabilities: PerWindowStateCapabilities;
   readonly revision: number;
   readonly landingRejected?: true;
+  readonly landingSiblingSaves?: readonly {
+    readonly draftId: string;
+    readonly successorId: string;
+    readonly sequence: number;
+    readonly editId: string;
+  }[];
 }
 
 /**

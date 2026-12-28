@@ -29,6 +29,7 @@ import type {
   ChatDraftSendScope,
   ChatDraftTakeProjection,
   ConfirmedLandingDraftSource,
+  LandingSiblingRecovery,
   DisplacedDraftRecovery,
   QueueEditDraftProof,
   LandingDelivery,
@@ -75,6 +76,7 @@ import {
   type TakenDraftHostFence,
   type LandingDraftRetiredState,
   type LandingDraftRetirements,
+  type SiblingCopies,
 } from "./landing-draft-retirements";
 import {
   ChangeLines,
@@ -163,6 +165,7 @@ export interface StagedLandingRetirement {
 }
 
 interface PendingRetirement {
+  readonly siblingCopies?: SiblingCopies;
   readonly staged?: StagedLandingRetirement;
   readonly delivery: Omit<StoredDelivery, "revision"> | null;
   readonly confirmedAt: number | null;
@@ -938,6 +941,34 @@ export class LandingSendStore {
     this.stopDraftAccountSession = () => session.off("change", resume);
   }
 
+  private siblings?: {
+    plan(
+      windowId: string,
+      draftId: string,
+      source: ConfirmedLandingDraftSource,
+    ): SiblingCopies | undefined;
+    read(
+      windowId: string,
+      draftId: string,
+    ): LandingSiblingRecovery | null | undefined;
+  };
+
+  bindLandingSiblings(
+    siblings: NonNullable<LandingSendStore["siblings"]>,
+  ): void {
+    this.siblings = siblings;
+  }
+
+  siblingCopy(
+    draftId: string,
+    fingerprint: string,
+  ): SiblingCopies[string] | undefined {
+    if (this.status.kind !== "ready") return undefined;
+    return this.status.state.retirements.entries.get(draftId)?.siblingCopies?.[
+      fingerprint
+    ];
+  }
+
   bindLandingRecoveryProof(
     read: (
       token: string,
@@ -1487,6 +1518,15 @@ export class LandingSendStore {
         ? null
         : this.retirementView.revision;
       return unchanged({ kind: "draft-allocated", draftId, heldRevision });
+    }
+    if (request.kind === "landing-sibling") {
+      const recovery =
+        windowId === null || this.retiredState(request.draftId) === "unknown"
+          ? undefined
+          : this.siblings?.read(windowId, request.draftId);
+      return recovery === undefined
+        ? unchanged(ACCOUNT_EVIDENCE_UNAVAILABLE)
+        : unchanged({ kind: "landing-sibling", recovery });
     }
     if (request.kind === "check-drafts")
       return unchanged({
@@ -3424,7 +3464,14 @@ export class LandingSendStore {
         ) !== true)
     )
       return unchanged(ACCOUNT_EVIDENCE_UNAVAILABLE);
+    const siblingCopies =
+      confirmedSource?.kind === "row" &&
+      confirmedAccountId !== undefined &&
+      windowId !== null
+        ? this.siblings?.plan(windowId, draftId, confirmedSource)
+        : undefined;
     return this.saveRetirement(draftId, {
+      ...(siblingCopies === undefined ? {} : { siblingCopies }),
       confirmedAt: confirmation,
       windowId,
       ...(confirmedAccountId === undefined ? {} : { confirmedAccountId }),
@@ -3585,6 +3632,7 @@ export class LandingSendStore {
       intent.staged === undefined
         ? undefined
         : { stagedScopeHash: intent.staged.scopeHash },
+      intent.siblingCopies,
     );
     if (confirmedAt !== null)
       retirements = confirmLandingDraftHostDelete(
