@@ -3042,24 +3042,9 @@ export class PerWindowState {
     if (drafts.length === 0) return true;
     if (target === undefined) return false;
     const destination = this.storedSnapshot(target);
-    // A host list can reach the heir before the author closes. Keep the
-    // authored row, including its edit ID after ACK, over a passive mirror.
-    const existing = new Map(
-      destination.landingDrafts.map((row) => [row.id, row]),
-    );
+    const present = new Set(destination.landingDrafts.map(({ id }) => id));
     const handed = drafts
-      .filter((row) => {
-        const heir = existing.get(row.id);
-        if (heir === undefined) return true;
-        if (
-          row.localContentEditId === undefined ||
-          row.mirrorHostId !== heir.mirrorHostId ||
-          !passiveHostCopy(heir)
-        )
-          return false;
-        existing.delete(row.id);
-        return true;
-      })
+      .filter(({ id }) => !present.has(id))
       .map((draft) => ({ ...draft, closedOnThisDevice: true as const }));
     // A row keeps its incarnation; only its holder changes.
     for (const { id, ownershipEpoch } of handed)
@@ -3078,7 +3063,7 @@ export class PerWindowState {
         [target]: {
           ...destination,
           revision: (destination.revision ?? 0) + 1,
-          landingDrafts: [...existing.values(), ...handed],
+          landingDrafts: [...destination.landingDrafts, ...handed],
         },
       },
       returnsMarkedDraft

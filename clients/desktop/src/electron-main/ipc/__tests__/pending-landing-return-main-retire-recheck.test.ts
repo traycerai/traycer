@@ -213,13 +213,7 @@ interface World {
 }
 
 async function openWorld(
-  sibling:
-    | PerWindowLandingDraft
-    | null
-    | "late"
-    | "handoff"
-    | "occupied"
-    | "unmarked",
+  sibling: PerWindowLandingDraft | null | "late" | "handoff",
   owner: PerWindowLandingDraft,
 ): Promise<World> {
   return loadWorld(
@@ -230,13 +224,7 @@ async function openWorld(
 }
 
 async function loadWorld(
-  sibling:
-    | PerWindowLandingDraft
-    | null
-    | "late"
-    | "handoff"
-    | "occupied"
-    | "unmarked",
+  sibling: PerWindowLandingDraft | null | "late" | "handoff",
   owner: PerWindowLandingDraft,
   directory: string,
 ): Promise<World> {
@@ -409,26 +397,18 @@ async function loadWorld(
     });
     await store.flush();
     await savingOwner;
-    if (
-      sibling === "handoff" ||
-      sibling === "occupied" ||
-      sibling === "unmarked"
-    ) {
-      if (sibling !== "handoff") await writeSibling(lagging);
-      await writeThird(
-        sibling === "unmarked"
-          ? mirror
-          : {
-              ...draft,
-              content: lagging.content,
-              localContentEditId: "synced-edit",
-            },
-      );
+    if (sibling === "handoff") {
+      await writeThird({
+        ...draft,
+        content: lagging.content,
+        localContentEditId: "synced-edit",
+      });
       windows.closeWindow(THIRD, [OTHER, WRITER]);
       await store.flush();
       expect(windows.get(OTHER).landingDrafts).toMatchObject([
         {
           closedOnThisDevice: true,
+          localContentEditId: "synced-edit",
           content: lagging.content,
         },
       ]);
@@ -700,27 +680,14 @@ describe("a new sandbox send in two windows", () => {
       await w.close();
     }
   });
-  it.each(["handoff", "occupied"] as const)(
-    "preserves an acknowledged edit handed to the sibling by a closing window (%s)",
-    async (scenario) => {
-      const w = await openWorld(scenario, draft);
-      try {
-        expect(await w.tryRemove()).toEqual({ kind: "held" });
-        expect(w.siblingDrafts()).toMatchObject([
-          { localContentEditId: "synced-edit", content: lagging.content },
-        ]);
-        expect(w.drafts()).toMatchObject([draft]);
-      } finally {
-        await w.close();
-      }
-    },
-  );
-  it("leaves a passive heir unchanged when a closing copy has no edit marker", async () => {
-    const w = await openWorld("unmarked", draft);
+  it("preserves an acknowledged edit handed to the sibling by a closing window", async () => {
+    const w = await openWorld("handoff", draft);
     try {
-      await w.remove();
-      expect(w.siblingDrafts()).toEqual([]);
-      expect(w.absence()).toBe("source-absent");
+      expect(await w.tryRemove()).toEqual({ kind: "held" });
+      expect(w.siblingDrafts()).toMatchObject([
+        { localContentEditId: "synced-edit", content: lagging.content },
+      ]);
+      expect(w.drafts()).toMatchObject([draft]);
     } finally {
       await w.close();
     }
