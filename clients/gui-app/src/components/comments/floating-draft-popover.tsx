@@ -69,10 +69,23 @@ const EMPTY_DRAFT_COMPOSER = { content: null, dirty: false, pending: false };
 
 function draftBelongsToEditor(draft: DraftRange, editor: Editor): boolean {
   return (
+    !draft.lostAnchor &&
     !editor.isDestroyed &&
     (draft.bodyEditor === undefined ||
       draft.bodyEditor === commentDraftEditorIdentity(editor))
   );
+}
+
+function afterMapping(
+  draft: DraftRange,
+  mapped: DraftAnchor | null,
+): DraftRange | null {
+  if (mapped !== null) return { ...draft, ...mapped };
+  return draft.composer?.dirty ? { ...draft, lostAnchor: true } : null;
+}
+
+function followsQuote(draft: DraftRange): boolean {
+  return draft.composer?.dirty === true && !draft.composer.submission;
 }
 
 function updateDraftComposer(
@@ -256,6 +269,7 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
       floating.open = true;
       return;
     }
+    if (ownedDraft.lostAnchor && floating.style.transform) return;
     const virtualReference = {
       contextElement,
       getBoundingClientRect: () =>
@@ -370,6 +384,7 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
         const current = useCommentThreadsStore.getState().draftByEpicId[epicId];
         if (
           current === null ||
+          current.lostAnchor ||
           current.tileId !== tileId ||
           current.artifactId !== artifactId
         )
@@ -404,14 +419,13 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
         return;
       const mapped = remapDraftAnchor(editor, current, transaction, {
         anchorKey,
+        followQuote: followsQuote(current),
         appendedTransactions: appendedTransactions ?? [],
       });
       // A deleted anchor cannot move to the new body, but its unsent text
       // remains available for the ordinary restore path.
       if (rebinding && mapped === null) return;
-      if (mapped !== current) {
-        setDraft(epicId, mapped === null ? null : { ...current, ...mapped });
-      }
+      if (mapped !== current) setDraft(epicId, afterMapping(current, mapped));
     };
     editor.on("transaction", handleTransaction);
     return () => {
@@ -440,7 +454,7 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
         return;
 
       if (!draftRangeTextMatches(editor.state.doc, current)) {
-        setDraft(epicId, null);
+        setDraft(epicId, { ...current, lostAnchor: true });
         return;
       }
 
@@ -469,7 +483,11 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
             editor,
             submitted.anchor,
             transaction,
-            { anchorKey: undefined, appendedTransactions: [] },
+            {
+              anchorKey: undefined,
+              followQuote: false,
+              appendedTransactions: [],
+            },
           );
         }
       };
@@ -548,8 +566,17 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
         }}
       >
         {/* A picture can be commented on too, and has no words. */}
-        {ownedDraft.quotedText.trim() === "" ? null : (
-          <DraftTargetLine label={`"${ownedDraft.quotedText}"`} />
+        {ownedDraft.lostAnchor ? (
+          <p role="status" className="mb-2 text-ui-xs text-muted-foreground">
+            The selection changed. Copy your comment to post it elsewhere.
+            {ownedDraft.quotedText.trim() !== "" && (
+              <span className="block truncate">{`"${ownedDraft.quotedText}"`}</span>
+            )}
+          </p>
+        ) : (
+          ownedDraft.quotedText.trim() !== "" && (
+            <DraftTargetLine label={`"${ownedDraft.quotedText}"`} />
+          )
         )}
         <CommentComposer
           key={ownedDraft.draftId}
@@ -570,6 +597,7 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
           placeholder="Start a thread…"
           focusOnMount
           submitLabel="Comment"
+          submitBlocked={ownedDraft.lostAnchor === true}
           isPending={ownedDraft.composer?.pending === true}
           onSubmit={handleSubmit}
           onCancel={() => {

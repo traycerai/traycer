@@ -661,14 +661,14 @@ function useOwnedDraftForBody(args: {
     needsValidation,
   ]);
 
-  const from = ownedDraft?.from ?? null;
-  const to = ownedDraft?.to ?? null;
+  const from = ownedDraft?.from;
+  const to = ownedDraft?.to;
   const range = useMemo(
-    () => (from === null || to === null ? null : { from, to }),
+    () => (from === undefined || to === undefined ? null : { from, to }),
     [from, to],
   );
   return {
-    ownedDraftRange: needsValidation ? null : range,
+    ownedDraftRange: needsValidation || ownedDraft?.lostAnchor ? null : range,
     canShowDraft: !needsValidation,
   };
 }

@@ -59,8 +59,8 @@ export interface DraftRange {
   };
   readonly from: number;
   readonly to: number;
-  /** Snapshot of the selected text at draft-open time; used as the
-   *  thread's frozen `quotedText` if the user submits. */
+  readonly lostAnchor?: true;
+  /** The selected words, frozen on submission. */
   readonly quotedText: string;
 }
 

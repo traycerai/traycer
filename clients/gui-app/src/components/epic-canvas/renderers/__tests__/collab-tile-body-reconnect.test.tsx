@@ -2278,6 +2278,15 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
     expect(rig.handle.store.getState().epicId).toBe(EPIC_ID);
   });
 
+  function paragraphText(body: Y.XmlFragment): Y.XmlText {
+    const paragraph = body.get(0);
+    if (!(paragraph instanceof Y.XmlElement))
+      throw new Error("expected paragraph");
+    const text = paragraph.get(0);
+    if (!(text instanceof Y.XmlText)) throw new Error("expected text");
+    return text;
+  }
+
   it("tracks a remote insert before the quote independently of the editor selection and submits the shifted range", async () => {
     const args = await prepareBoundDraft(
       "The quoted words remain visible here!",
@@ -2288,12 +2297,7 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
       args.bodyDoc,
       NODE_A.id,
       (body) => {
-        const paragraph = body.get(0);
-        if (!(paragraph instanceof Y.XmlElement))
-          throw new Error("the body must contain a paragraph");
-        const text = paragraph.get(0);
-        if (!(text instanceof Y.XmlText))
-          throw new Error("the paragraph must contain text");
+        const text = paragraphText(body);
         text.insert("The ".length, insertText);
       },
     );
@@ -2327,35 +2331,12 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
   });
 
   it.each([
-    {
-      label: "at the end of",
-      mutate: (body: Y.XmlFragment) => {
-        const paragraph = body.get(0);
-        if (!(paragraph instanceof Y.XmlElement))
-          throw new Error("the body must contain a paragraph");
-        const text = paragraph.get(0);
-        if (!(text instanceof Y.XmlText))
-          throw new Error("the paragraph must contain text");
-        text.insert("The quoted words".length, " appended remotely");
-      },
-      remains: true,
-    },
-    {
-      label: "inside",
-      mutate: (body: Y.XmlFragment) => {
-        const paragraph = body.get(0);
-        if (!(paragraph instanceof Y.XmlElement))
-          throw new Error("the body must contain a paragraph");
-        const text = paragraph.get(0);
-        if (!(text instanceof Y.XmlText))
-          throw new Error("the paragraph must contain text");
-        text.insert("The quoted".length, "-changed");
-      },
-      remains: false,
-    },
+    ["at the end", "quoted words"],
+    ["inside", "quoted-changed words"],
+    ["partial deletion", "words"],
   ])(
-    "a remote insert $label the quote $remains draft state",
-    async ({ mutate, remains }) => {
+    "keeps the typed comment after a remote edit (%s)",
+    async (change, quote) => {
       const args = await prepareBoundDraft(
         "The quoted words remain visible here!",
       );
@@ -2363,71 +2344,75 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
         args.editor,
         args.bodyDoc,
         NODE_A.id,
-        mutate,
+        (body) => {
+          const text = paragraphText(body);
+          if (change === "at the end")
+            text.insert("The quoted words".length, " appended remotely");
+          else if (change === "inside")
+            text.insert("The quoted".length, "-changed");
+          else text.delete("The ".length, "quoted ".length);
+        },
       );
-      if (remains) {
+      expect(composerEditorAt(0).getText()).toBe("Unsent words stay attached");
+      expect(screen.getByText(`"${quote}"`)).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Comment" }));
+      await waitFor(() => expect(args.submitted).toHaveLength(1));
+      expect(args.submitted[0]?.quotedText).toBe(quote);
+      await waitFor(() =>
         expect(
-          useCommentThreadsStore.getState().draftByEpicId[EPIC_ID],
-        ).toMatchObject({
-          from: args.rangeStart,
-          to: args.rangeEnd,
-          quotedText: args.quote,
-        });
-        expect(
-          args.editor.state.doc.textBetween(args.rangeStart, args.rangeEnd),
-        ).toBe(args.quote);
-        expect(composerEditors()).toHaveLength(1);
-      } else {
-        expect(
-          useCommentThreadsStore.getState().draftByEpicId[EPIC_ID],
-        ).toBeNull();
-        expect(composerEditors()).toHaveLength(0);
-      }
+          args.editor.state.doc.rangeHasMark(
+            args.rangeStart,
+            args.rangeStart + quote.length,
+            args.editor.schema.marks.threadAnchor,
+          ),
+        ).toBe(true),
+      );
       args.view.unmount();
     },
   );
 
-  it("retires a bound draft when a local edit changes the frozen quote", async () => {
+  it("keeps a typed draft on the locally edited quote", async () => {
     const args = await prepareBoundDraft(
       "The quoted words remain visible here!",
     );
-
     act(() => {
       args.editor.commands.insertContentAt(args.rangeStart + 6, "-changed");
     });
-
-    await waitFor(() => {
-      expect(
-        useCommentThreadsStore.getState().draftByEpicId[EPIC_ID],
-      ).toBeNull();
-      expect(composerEditors()).toHaveLength(0);
-    });
-    expect(
-      args.editor.state.doc.textBetween(args.rangeStart, args.rangeEnd),
-    ).not.toBe(args.quote);
+    expect(composerEditorAt(0).getText()).toBe("Unsent words stay attached");
+    expect(screen.getByText('"quoted-changed words"')).toBeTruthy();
     args.view.unmount();
   });
 
-  it("retires the bound draft when a remote Yjs update deletes its paragraph", async () => {
-    const args = await prepareBoundDraft(
-      "The quoted words remain visible here!",
-    );
-    await applyRemoteBodyMutation(
-      args.editor,
-      args.bodyDoc,
-      NODE_A.id,
-      (body) => {
-        body.delete(0, body.length);
-      },
-    );
-    await waitFor(() => {
+  it.each(["quote", "paragraph", "quote and replaces it"])(
+    "keeps the typed comment for copying when a peer deletes its %s",
+    async (part) => {
+      const args = await prepareBoundDraft(
+        "The quoted words remain visible here!",
+      );
+      await applyRemoteBodyMutation(
+        args.editor,
+        args.bodyDoc,
+        NODE_A.id,
+        (body) => {
+          if (part === "paragraph") return body.delete(0, body.length);
+          const text = paragraphText(body);
+          text.delete("The ".length, args.quote.length);
+          if (part === "quote and replaces it")
+            text.insert("The ".length, "other words");
+        },
+      );
+      expect(composerEditorAt(0).getText()).toBe("Unsent words stay attached");
       expect(
-        useCommentThreadsStore.getState().draftByEpicId[EPIC_ID],
-      ).toBeNull();
-      expect(composerEditors()).toHaveLength(0);
-    });
-    args.view.unmount();
-  });
+        screen.getByRole("dialog", { name: "New comment" }).textContent,
+      ).toContain('"quoted words"');
+      expect(screen.getByText(/Copy your comment/)).toBeTruthy();
+      const button = screen.getByRole("button", { name: "Comment" });
+      expect(button.hasAttribute("disabled")).toBe(true);
+      fireEvent.click(button);
+      expect(args.submitted).toEqual([]);
+      args.view.unmount();
+    },
+  );
 
   it("keeps the text of an HTML-only image paste while image insertion is held", async () => {
     const rig = rigUnderTestWithSeeds(

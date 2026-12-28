@@ -70,13 +70,11 @@ export function captureDraftRelativeRange(
   };
 }
 
-function resolveDraftAnchor(
-  editor: Editor,
-  binding: ProsemirrorBinding,
-  draft: DraftAnchor,
-): DraftAnchor | null {
-  const { bodyRelativeRange, bodyDoc, quotedText } = draft;
+function resolveDraftRange(editor: Editor, draft: DraftAnchor): Range | null {
+  const binding = editorYjsBinding(editor);
+  const { bodyRelativeRange, bodyDoc } = draft;
   if (
+    binding === null ||
     binding.doc !== bodyDoc ||
     bodyRelativeRange === undefined ||
     bodyRelativeRange === null
@@ -92,15 +90,27 @@ function resolveDraftAnchor(
     binding,
     draft.to,
   );
+  return from === null || to === null ? null : { from, to };
+}
+
+function mappedQuote(
+  body: Node,
+  draft: DraftAnchor,
+  range: Range,
+  options: { readonly remote: boolean; readonly followQuote: boolean },
+): string | null {
+  const { from, to } = range;
+  if (from < 0 || to <= from || to > body.content.size) return null;
+  const quotedText = body.textBetween(from, to, " ");
+  // Only the live, unsent composer may follow changes inside the selection.
+  // An acknowledgement must still match the exact words sent to the host.
   if (
-    from === null ||
-    to === null ||
-    !draftQuoteMatchesBody(editor.state.doc, { from, to, quotedText })
+    quotedText !== draft.quotedText &&
+    (!options.followQuote || !quotedText.trim() || !draft.quotedText.trim())
   )
     return null;
-  return from === draft.from && to === draft.to
-    ? draft
-    : { ...draft, from, to };
+  if (options.remote && !quotedText.trim()) return null;
+  return quotedText;
 }
 
 export function remapDraftAnchor(
@@ -109,6 +119,7 @@ export function remapDraftAnchor(
   transaction: Transaction,
   options: {
     readonly anchorKey: symbol | undefined;
+    readonly followQuote: boolean;
     readonly appendedTransactions: readonly Transaction[];
   },
 ): DraftAnchor | null {
@@ -141,28 +152,40 @@ export function remapDraftAnchor(
   }
   if (!transaction.docChanged) return draft;
 
-  if (transaction.getMeta(ySyncPluginKey) !== undefined) {
-    const binding = editorYjsBinding(editor);
-    return binding === null ? null : resolveDraftAnchor(editor, binding, draft);
-  }
-
-  const from = transaction.mapping.map(draft.from, 1);
-  const to = transaction.mapping.map(draft.to, -1);
+  const remote = transaction.getMeta(ySyncPluginKey) !== undefined;
+  const range = remote
+    ? resolveDraftRange(editor, draft)
+    : {
+        from: transaction.mapping.map(draft.from, 1),
+        to: transaction.mapping.map(draft.to, -1),
+      };
+  if (!range) return null;
+  const { from, to } = range;
+  const quotedText = mappedQuote(editor.state.doc, draft, range, {
+    remote,
+    followQuote: options.followQuote,
+  });
+  if (quotedText === null) return null;
   if (
-    !draftRangeTextMatches(editor.state.doc, {
-      from,
-      to,
-      quotedText: draft.quotedText,
-    })
+    remote &&
+    from === draft.from &&
+    to === draft.to &&
+    quotedText === draft.quotedText
   )
-    return null;
+    return draft;
   return {
     ...draft,
     from,
     to,
-    bodyRelativeRange: captureDraftRelativeRange(editor, draft.bodyDoc, {
-      from,
-      to,
-    }),
+    quotedText,
+    ...(remote
+      ? {}
+      : {
+          bodyRelativeRange: captureDraftRelativeRange(
+            editor,
+            draft.bodyDoc,
+            range,
+          ),
+        }),
   };
 }
