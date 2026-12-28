@@ -15,9 +15,10 @@ import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/moc
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
-import type {
-  RequestOfMethod,
-  ResponseOfMethod,
+import {
+  HostRpcError,
+  type RequestOfMethod,
+  type ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { SandboxesCostDashboard } from "@/components/settings/panels/sandboxes-cost-dashboard";
 import { sandboxUsageAnswer } from "@/components/usage-analytics/__tests__/sandbox-usage-answers";
@@ -125,7 +126,10 @@ const host = {
   requests: [] as SummaryRequest[],
   resourceRequests: [] as ResourceRequest[],
   coverage: "complete" as SummaryResponse["coverage"],
+  /** While set, the window that answers as unavailable whatever `coverage` says. */
+  unavailableWindowDays: null as number | null,
   answering: true,
+  refusing: false,
   rows: chargedRows,
   /** How far behind the clock an answer's window ends. */
   answerAgeMs: 0,
@@ -142,9 +146,22 @@ function summaryAnswer(
   const answer = (): SummaryResponse =>
     sandboxUsageAnswer(request, {
       window: { fromAtMs: 0, toAtMs: Date.now() + 1 - host.answerAgeMs },
-      coverage: host.coverage,
+      coverage:
+        request.windowDays === host.unavailableWindowDays
+          ? "unavailable"
+          : host.coverage,
       sandboxes: host.rows(request.windowDays),
     });
+  if (host.refusing)
+    return Promise.reject(
+      new HostRpcError({
+        code: "FORBIDDEN",
+        message: "Access denied",
+        requestId: "sandbox-read",
+        method: "host.usage.sandboxSummary",
+        fatalDetails: null,
+      }),
+    );
   return host.gate === null ? answer() : host.gate.then(answer);
 }
 
@@ -274,7 +291,9 @@ beforeEach(() => {
     requests: [],
     resourceRequests: [],
     coverage: "complete",
+    unavailableWindowDays: null,
     answering: true,
+    refusing: false,
     rows: chargedRows,
     answerAgeMs: 0,
     gate: null,
@@ -424,7 +443,6 @@ describe("Settings › Sandboxes cost card", () => {
     renderPage(WITH_SANDBOXES);
     await screen.findByText("Sandbox usage unavailable.");
     expect(screen.queryByTestId("sandboxes-cost-total")).toBeNull();
-    expect(screen.queryByRole("tablist", { name: "Window" })).toBeNull();
     expect(screen.queryByText("Highest charges")).toBeNull();
     expect(screen.queryByTestId("sandboxes-cost-see-all")).toBeNull();
 
@@ -435,6 +453,65 @@ describe("Settings › Sandboxes cost card", () => {
 
     await findTotal("$1.75");
     expect(screen.queryByText("Sandbox usage unavailable.")).toBeNull();
+    expect(screen.getByText("Highest charges")).toBeDefined();
+  });
+
+  it("keeps the window picker on the unavailable line, so another period can be read", async () => {
+    host.unavailableWindowDays = 90;
+    const user = userEvent.setup();
+    renderPage(WITH_SANDBOXES);
+    await findTotal("$1.75");
+
+    await user.click(screen.getByRole("tab", { name: "90 days" }));
+
+    await screen.findByText("Sandbox usage unavailable.");
+    expect(screen.getByRole("tablist", { name: "Window" })).toBeDefined();
+    expect(screen.queryByTestId("sandboxes-cost-total")).toBeNull();
+
+    await user.click(screen.getByRole("tab", { name: "7 days" }));
+
+    await findTotal("$1.75");
+    expect(screen.getByText("Highest charges")).toBeDefined();
+    expect(screen.queryByText("Sandbox usage unavailable.")).toBeNull();
+  });
+
+  it("omits the window picker on the unavailable line when no host can read usage", async () => {
+    mocks.client = null;
+    renderPage(WITH_SANDBOXES);
+
+    await screen.findByText("Sandbox usage unavailable.");
+    expect(screen.queryByRole("tablist", { name: "Window" })).toBeNull();
+  });
+
+  it("keeps the unavailable line and a busy Retry while a refused first read is read again", async () => {
+    host.refusing = true;
+    const user = userEvent.setup();
+    renderPage(WITH_SANDBOXES);
+    const retry = await screen.findByRole("button", {
+      name: "Retry sandbox usage",
+    });
+
+    const gate = Promise.withResolvers<void>();
+    host.refusing = false;
+    host.gate = gate.promise;
+    const before = host.requests.length;
+    await user.click(retry);
+    await waitFor(() => expect(host.requests).toHaveLength(before + 1));
+
+    expect(screen.getByRole("button", { name: "Retry sandbox usage" })).toBe(
+      retry,
+    );
+    expect(retry.hasAttribute("disabled")).toBe(true);
+    expect(retry.getAttribute("aria-busy")).toBe("true");
+    expect(screen.getByText("Sandbox usage unavailable.")).toBeDefined();
+    expect(screen.queryByTestId("sandboxes-cost-chart-loading")).toBeNull();
+    expect(screen.queryByTestId("sandboxes-cost-total-loading")).toBeNull();
+
+    await act(async () => {
+      gate.resolve();
+      await gate.promise;
+    });
+    await findTotal("$1.75");
     expect(screen.getByText("Highest charges")).toBeDefined();
   });
 

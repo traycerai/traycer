@@ -55,6 +55,8 @@ export interface SandboxesCostDashboardState {
   readonly onWindowDaysChange: (windowDays: UsageSummaryWindowDays) => void;
   readonly loading: boolean;
   readonly unavailable: boolean;
+  /** True when the host can read another window while the current one is unavailable. */
+  readonly canSwitchWindow: boolean;
   readonly dailyAvailable: boolean;
   readonly empty: boolean;
   readonly catchingUp: boolean;
@@ -100,6 +102,7 @@ function deriveDashboardFlags(input: {
   readonly hasOwner: boolean;
   readonly waitingForHost: boolean;
   readonly queryLoading: boolean;
+  readonly retrying: boolean;
   readonly queryEnabled: boolean;
   readonly hostCanRead: boolean;
   readonly unread: boolean;
@@ -108,7 +111,9 @@ function deriveDashboardFlags(input: {
   readonly todayMc: number | null;
 }): DashboardReadFlags {
   const loading =
-    input.hasOwner && (input.queryLoading || input.waitingForHost);
+    input.hasOwner &&
+    !input.retrying &&
+    (input.queryLoading || input.waitingForHost);
   const canRead = input.hostCanRead && input.hasOwner && !input.unread;
   const rawSummary =
     input.hasOwner && input.queryEnabled && !input.unread
@@ -302,10 +307,12 @@ export function useSandboxesCostDashboard(input: {
   const [pendingRetry, setPendingRetry] = useState<typeof scopeKey | null>(
     null,
   );
+  const retrying = query.isFetching && pendingRetry === scopeKey;
   const flags = deriveDashboardFlags({
     hasOwner,
     waitingForHost: host.waitingForHost,
     queryLoading: query.isLoading,
+    retrying,
     queryEnabled: query.isEnabled,
     hostCanRead: host.canRead,
     unread,
@@ -380,10 +387,11 @@ export function useSandboxesCostDashboard(input: {
     onWindowDaysChange: setWindowDays,
     loading: flags.loading,
     unavailable: flags.unavailable,
+    canSwitchWindow: host.queryEnabled && hasOwner,
     dailyAvailable,
     empty: flags.empty,
     catchingUp: flags.catchingUp,
-    retrying: query.isFetching && pendingRetry === scopeKey,
+    retrying,
     onRetry,
     days,
     todayDate,

@@ -630,13 +630,16 @@ describe("usage panel panes", () => {
     );
   });
 
-  it("holds Show more while a daily-cost Retry re-reads the list", async () => {
+  it("holds Show more while a daily-cost Retry re-reads the list, then loads the next page", async () => {
     const heldRefresh = Promise.withResolvers<SandboxResponse>();
     let holdList = false;
     const user = userEvent.setup();
-    await renderAlphaPricedAt1500(() =>
-      holdList ? heldRefresh.promise : accountPage(1250, null, "cursor-2"),
-    );
+    await renderAlphaPricedAt1500((cursor) => {
+      if (cursor !== null) return accountPage(1250, cursor, null);
+      return holdList
+        ? heldRefresh.promise
+        : accountPage(1250, null, "cursor-2");
+    });
     await user.click(await screen.findByRole("button", { name: "Alpha" }));
     expect(await screen.findByText("Daily cost unavailable.")).toBeDefined();
     expect(showMore().hasAttribute("disabled")).toBe(false);
@@ -645,6 +648,16 @@ describe("usage panel panes", () => {
     await user.click(retryDailyCost());
 
     await waitFor(() => expect(showMore().hasAttribute("disabled")).toBe(true));
+
+    await act(async () => {
+      heldRefresh.resolve(accountPage(1250, null, "cursor-2"));
+      await heldRefresh.promise;
+    });
+    await waitFor(() =>
+      expect(showMore().hasAttribute("disabled")).toBe(false),
+    );
+    await user.click(showMore());
+    expect(await screen.findByRole("button", { name: "Beta" })).toBeDefined();
   });
 
   it("draws the picked sandbox's charts, and only after one is picked", async () => {
