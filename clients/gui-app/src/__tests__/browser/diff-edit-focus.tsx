@@ -1,4 +1,10 @@
-import { useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import {
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { createTwoFilesPatch } from "diff";
@@ -316,6 +322,7 @@ const identity = {
 const initialText = "const first = 1;\nconst second = 2;";
 
 function FileEditorFixture() {
+  const [wrap, setWrap] = useState(false);
   const surfaceId = "file-editor";
   const session = useFileEditSession({
     identity,
@@ -357,6 +364,9 @@ function FileEditorFixture() {
           data-saved={saved}
           data-attached={String(adapter.attached)}
         />
+        <button id="wrap" onClick={() => setWrap(true)}>
+          Wrap lines
+        </button>
         <div id="tile">
           <WorkspaceFileRenderer
             content={content}
@@ -364,7 +374,7 @@ function FileEditorFixture() {
             language={plain ? "text" : "typescript"}
             editing={editing}
             editAdapter={adapter}
-            wordWrap={false}
+            wordWrap={wrap}
             revealLine={null}
             revealNonce={null}
             findTarget={null}

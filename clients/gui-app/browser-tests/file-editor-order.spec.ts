@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { fixture, nextFrames } from "./support/fixtures.ts";
+import { fixture, holdFrames, nextFrames } from "./support/fixtures.ts";
 
 const first = "const first = 1;";
 const second = "const second = 2;";
@@ -28,6 +28,184 @@ async function checkFile(page: Page, content: string) {
     .toEqual(content.split("\n"));
   await expect(state).toHaveAttribute("data-saved", content);
   await expect(state).toHaveAttribute("data-status", "clean");
+}
+
+async function overlappingComposition(page: Page) {
+  await start(page, "plain");
+  await nextFrames(page, 3);
+  const cdp = await page.context().newCDPSession(page);
+  const compose = (text: string) =>
+    cdp.send("Input.imeSetComposition", {
+      text,
+      selectionStart: text.length,
+      selectionEnd: text.length,
+    });
+  await compose("日本");
+  // Let the first edit's deferred focus finish inside the next preedit.
+  const resume = await holdFrames(page);
+  await cdp.send("Input.insertText", { text: "日本" });
+  await compose("g");
+  await resume.evaluate((play) => play());
+  await nextFrames(page, 3);
+  await compose("ご");
+  await nextFrames(page, 2);
+  return { cdp, compose };
+}
+
+test("delayed focus keeps the second composition at its insertion point", async ({
+  page,
+}) => {
+  const { cdp, compose } = await overlappingComposition(page);
+  await compose("語");
+  await cdp.send("Input.insertText", { text: "語" });
+  await checkFile(page, "日本語" + original);
+});
+
+test("Escape cancels the second composition and releases the caret", async ({
+  page,
+}) => {
+  const { compose } = await overlappingComposition(page);
+  await page.keyboard.press("Escape");
+  // CDP has no candidate panel to cancel the preedit on Escape.
+  await compose("");
+  await page.keyboard.type("a");
+  await checkFile(page, "日本a" + original);
+});
+
+test("leaving during composition lets the next click place the caret", async ({
+  page,
+}) => {
+  await overlappingComposition(page);
+  await page.locator("#wrap").focus();
+  await expect(page.locator("#wrap")).toBeFocused();
+  await lines(page)
+    .last()
+    .click({ position: { x: 1, y: 8 } });
+  await nextFrames(page, 3);
+  await page.keyboard.type("x");
+  await checkFile(page, "日本ご" + first + "\nx" + second);
+});
+
+test("clicking after focus places the caret on the clicked line", async ({
+  page,
+}) => {
+  await start(page, "plain");
+  await lines(page)
+    .last()
+    .click({ position: { x: 1, y: 8 } });
+  await nextFrames(page, 3);
+  await page.keyboard.type("x");
+  await checkFile(page, first + "\nx" + second);
+});
+
+for (const commit of [false, true]) {
+  test(
+    "clicks after a wrap redraw place the caret " +
+      (commit ? "with a later insert" : "without a composition end"),
+    async ({ page }) => {
+      await start(page, "plain");
+      const cdp = await page.context().newCDPSession(page);
+      await cdp.send("Input.imeSetComposition", {
+        text: "あ",
+        selectionStart: 1,
+        selectionEnd: 1,
+      });
+      await nextFrames(page, 2);
+      // Replace the rows without moving focus. Chromium drops the preedit.
+      await page.locator("#wrap").dispatchEvent("click");
+      await nextFrames(page, 4);
+      if (commit) await cdp.send("Input.insertText", { text: "あ" });
+      const prefix = (commit ? "あ" : "") + first + "\n";
+      await lines(page)
+        .last()
+        .click({ position: { x: 1, y: 8 } });
+      await nextFrames(page, 4);
+      await page.keyboard.type("x");
+      await checkFile(page, prefix + "x" + second);
+      await page.keyboard.press("ArrowRight");
+      await lines(page)
+        .last()
+        .click({ position: { x: 1, y: 8 } });
+      await nextFrames(page, 4);
+      await page.keyboard.type("z");
+      await checkFile(page, prefix + "zx" + second);
+    },
+  );
+}
+
+test("an ordinary key after a dropped composition end unlocks the next click", async ({
+  page,
+}) => {
+  await start(page, "plain");
+  await nextFrames(page, 4);
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Input.imeSetComposition", {
+    text: "あ",
+    selectionStart: 1,
+    selectionEnd: 1,
+  });
+  await nextFrames(page, 2);
+  await lines(page)
+    .last()
+    .click({ position: { x: 1, y: 8 } });
+  await nextFrames(page, 4);
+  await page.keyboard.type("x");
+  await nextFrames(page, 4);
+  // The first click can be consumed by the input method. The next one must work.
+  await page.keyboard.press("ArrowRight");
+  await lines(page)
+    .last()
+    .click({ position: { x: 1, y: 8 } });
+  await nextFrames(page, 4);
+  await page.keyboard.type("z");
+  await expect(lines(page).last()).toHaveText(/^zx?const second = 2;$/);
+  await expect(page.locator("#test-state")).toHaveAttribute(
+    "data-saved",
+    /\nzx?const second = 2;$/,
+  );
+});
+
+for (const data of ["", "あ"]) {
+  test(
+    "a late composition end after Wrap " +
+      (data ? "replaces the selection once" : "leaves the selection intact"),
+    async ({ page }) => {
+      await start(page, "plain");
+      await page.keyboard.press("Shift+End");
+      const cdp = await page.context().newCDPSession(page);
+      await cdp.send("Input.imeSetComposition", {
+        text: "あ",
+        selectionStart: 1,
+        selectionEnd: 1,
+      });
+      await nextFrames(page, 2);
+      const editable = await page
+        .locator("diffs-container [data-content]")
+        .elementHandle();
+      await page.locator("#wrap").dispatchEvent("click");
+      await nextFrames(page, 4);
+      // Chromium drops the end here. Other input methods can still deliver it.
+      await editable.evaluate(
+        (el, text) =>
+          el.dispatchEvent(
+            new CompositionEvent("compositionend", {
+              data: text,
+              bubbles: true,
+            }),
+          ),
+        data,
+      );
+      if (data) {
+        await checkFile(page, data + "\n" + second);
+      } else {
+        const state = page.locator("#test-state");
+        await expect(state).toHaveAttribute("data-model", original);
+        await expect(lines(page)).toHaveText([first, second]);
+        await expect(state).toHaveAttribute("data-status", "clean");
+        await expect(state).toHaveAttribute("data-saved", "");
+      }
+    },
+  );
 }
 
 for (const mode of ["cold", "missing", "plain"]) {
