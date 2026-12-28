@@ -885,8 +885,16 @@ export function useBotTelegram(args: {
       onDone,
     });
 
+  /** Lets a code still being made end its setup. */
+  const endCode = (): void => {
+    const press = claiming.current;
+    if (press?.stamp !== stamp || press.cancelled) return;
+    press.cancelled = true;
+    if (press.code !== null) end(press.code);
+  };
+
   const dismissSetup = (onDone: (() => void) | null): void => {
-    if (claiming.current?.stamp === stamp) claiming.current.cancelled = true;
+    endCode();
     if (answer === undefined) return;
     const request = dismissalOf(bot, answer.state, step);
     if (request === null) {
@@ -927,11 +935,7 @@ export function useBotTelegram(args: {
     },
     needApp: () => hold({ kind: "no_app" }),
     cancel: () => {
-      const press = claiming.current;
-      if (press?.stamp === stamp && !press.cancelled) {
-        press.cancelled = true;
-        if (press.code !== null) end(press.code);
-      }
+      endCode();
       const copy = copying.current;
       if (copy?.stamp === stamp && !copy.cancelled) {
         copy.cancelled = true;

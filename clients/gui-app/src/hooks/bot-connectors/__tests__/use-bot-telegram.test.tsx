@@ -801,10 +801,12 @@ describe("a renewal that is still out when the code ends", () => {
     await advance(1);
     expect(view.result.current.standing).toEqual({ kind: "none" });
     expect(opsOf(server, "telegram.dismiss")).toHaveLength(1);
+    expect(view.result.current.busy).toBe(true);
 
     await release(gate);
     await advance(1);
 
+    expect(view.result.current.busy).toBe(false);
     expect(view.result.current.standing).toEqual({ kind: "none" });
     expect(view.result.current.code).toBeNull();
     expect(opsOf(server, "telegram.cancel").map(({ write }) => write)).toEqual([
