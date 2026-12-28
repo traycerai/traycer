@@ -168,6 +168,10 @@ export interface RoleChangeRig {
   readonly office: RoleChangeHostDouble;
   readonly render: () => Promise<RenderResult>;
   readonly renderWithoutSupported: () => Promise<RenderResult>;
+  /** Has the task read its chats, for a window that opens without the lesson. */
+  readonly listChats: () => Promise<void>;
+  /** Waits until the open window knows what the computer can change. */
+  readonly hearSupported: () => Promise<void>;
   readonly reconnect: (hostId: string) => void;
   readonly startChange: (change: RoleChange) => Promise<void>;
   readonly officeStartChange: (change: RoleChange) => Promise<void>;
@@ -280,9 +284,10 @@ export async function openRoleChangeWindow(
 export async function openTaskChatsWindow(
   chats: readonly ChatRecordSummaryV116[],
 ): Promise<RoleChangeRig> {
-  const rig = await openRoleChangeWindow(chats);
-  await closeLessonWindow();
+  const rig = await makeRoleChangeRig(chats);
+  await rig.listChats();
   await renderTaskWindow(rig, taskTab(rig));
+  await rig.hearSupported();
   return rig;
 }
 
@@ -716,24 +721,10 @@ export async function makeRoleChangeRig(
         ),
       ),
     );
-  async function renderWindow(
-    waitForSupported: boolean,
-  ): Promise<RenderResult> {
-    // The window does not open while the tour can still come first.
-    useWhatsNewStore.getState().close();
+  function syncChats(): void {
     renderHook(() => useEpicSyncChatRecords(epicId), { wrapper });
-    const view = render(
-      createElement(
-        "div",
-        { "data-testid": "epic-pane" },
-        createElement("div", { "data-epic-shell-root": "true" }),
-        createElement(EpicMigrationModal, {
-          tabId: "role-change-tab",
-          cloudChats: PENDING_CLOUD_CHATS,
-        }),
-      ),
-      { wrapper },
-    );
+  }
+  async function listedChats(): Promise<void> {
     await act(async () => {
       transport.send(lessonSnapshot(lesson, "role-change-window-epoch", null));
       await opened.handle.flush();
@@ -749,29 +740,53 @@ export async function makeRoleChangeRig(
       expect(state.chatRecordListFailed).toBe(false);
       expect(state.chatRecordListCycle).toBe(state.statusCycle);
     });
+  }
+  async function hearSupported(): Promise<void> {
+    await waitFor(() =>
+      expect(
+        queryClient
+          .getQueryCache()
+          .getAll()
+          .some(({ state }) => {
+            const answer = previewChatRoleChangeResponseSchema.safeParse(
+              state.data,
+            );
+            return answer.success && answer.data.kind === "supported";
+          }),
+      ).toBe(true),
+    );
+  }
+  function becomeOwner(): void {
+    act(() =>
+      opened.handle.store.setState({ confirmedPermissionRole: "owner" }),
+    );
+  }
+  async function renderWindow(
+    waitForSupported: boolean,
+  ): Promise<RenderResult> {
+    // The window does not open while the tour can still come first.
+    useWhatsNewStore.getState().close();
+    syncChats();
+    const view = render(
+      createElement(
+        "div",
+        { "data-testid": "epic-pane" },
+        createElement("div", { "data-epic-shell-root": "true" }),
+        createElement(EpicMigrationModal, {
+          tabId: "role-change-tab",
+          cloudChats: PENDING_CLOUD_CHATS,
+        }),
+      ),
+      { wrapper },
+    );
+    await listedChats();
     const servesBoth = [ASK_METHOD, CHANGE_METHOD].every(
       (method) =>
         getNegotiatedHostMethodVersion(ROLE_CHANGE_HOST_ID, method) !== null,
     );
-    if (servesBoth && waitForSupported) {
-      await waitFor(() =>
-        expect(
-          queryClient
-            .getQueryCache()
-            .getAll()
-            .some(({ state }) => {
-              const answer = previewChatRoleChangeResponseSchema.safeParse(
-                state.data,
-              );
-              return answer.success && answer.data.kind === "supported";
-            }),
-        ).toBe(true),
-      );
-    }
+    if (servesBoth && waitForSupported) await hearSupported();
     await screen.findByRole("heading", { name: "What changed in this task" });
-    act(() =>
-      opened.handle.store.setState({ confirmedPermissionRole: "owner" }),
-    );
+    becomeOwner();
     return view;
   }
   const opened = rig;
@@ -811,6 +826,12 @@ export async function makeRoleChangeRig(
     office: office.double,
     render: () => renderWindow(true),
     renderWithoutSupported: () => renderWindow(false),
+    listChats: async () => {
+      syncChats();
+      await listedChats();
+      becomeOwner();
+    },
+    hearSupported,
     reconnect: (hostId) => {
       if (
         hostId !== ROLE_CHANGE_HOST_ID &&
