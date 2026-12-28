@@ -177,12 +177,16 @@ export function DiffContentPrimitive(
   );
   const privateKey = `${readKey}:${surface}`;
   // Expansion fills in the read model in place. Never hand it to the editor.
-  const readComparison = () => ({
-    key: readKey,
-    files: parsePatchFiles(props.patch, readKey).flatMap(
+  const readComparison = () => {
+    const files = parsePatchFiles(props.patch, readKey).flatMap(
       (group) => group.files,
-    ),
-  });
+    );
+    return {
+      key: readKey,
+      files,
+      partialAtParse: files.map((file) => file.isPartial),
+    };
+  };
   const [comparison, setComparison] = useState(readComparison);
   const load = props.loadDiffFiles;
   const loadDiffFiles = useMemo<FileDiffContentsLoader | undefined>(() => {
@@ -222,7 +226,9 @@ export function DiffContentPrimitive(
     (editNewFile !== undefined &&
       comparison.files.some(
         (file, index) =>
-          !file.isPartial && file.cacheKey !== fileDiffs[index]?.cacheKey,
+          comparison.partialAtParse[index] &&
+          !file.isPartial &&
+          file.cacheKey !== fileDiffs[index]?.cacheKey,
       ))
   ) {
     setComparison(readComparison());

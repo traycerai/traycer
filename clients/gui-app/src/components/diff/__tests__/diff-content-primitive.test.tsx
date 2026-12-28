@@ -57,6 +57,7 @@ vi.mock("@pierre/diffs", () => ({
           : {
               name: "src/app.ts",
               type: "change",
+              isPartial: false,
               hunks: [{}],
               additionLines: ["new"],
               deletionLines: ["old"],
@@ -72,13 +73,7 @@ vi.mock("@pierre/diffs/react", () => ({
     readonly createEditor: unknown;
   }) => props.children,
   useWorkerPool: () => captured.pool ?? undefined,
-  FileDiff: (props: {
-    readonly edit?: boolean;
-    readonly options: {
-      readonly overflow: "wrap" | "scroll";
-      readonly unsafeCSS: string;
-    };
-  }) => <MockFileDiff {...props} />,
+  FileDiff: MockFileDiff,
   File: (props: {
     readonly file: { readonly name: string; readonly contents: string };
     readonly edit?: boolean;
@@ -91,6 +86,7 @@ vi.mock("@pierre/diffs/react", () => ({
 }));
 
 function MockFileDiff(props: {
+  readonly fileDiff: { readonly additionLines: readonly string[] };
   readonly edit?: boolean;
   readonly options: {
     readonly overflow: "wrap" | "scroll";
@@ -118,7 +114,9 @@ function MockFileDiff(props: {
     <DiffsContainer
       data-testid="file-diff"
       data-edit={String(props.edit === true)}
-    />
+    >
+      {props.fileDiff.additionLines.join("")}
+    </DiffsContainer>
   );
 }
 
@@ -174,7 +172,7 @@ describe("<DiffContentPrimitive />", () => {
     );
   });
 
-  it("keeps the same diffs-container host node across read → edit", () => {
+  it("keeps the same diffs-container host node across read → edit for a complete parse", () => {
     const editAdapter = createEditAdapter();
     const rendered = render(
       <DiffContentPrimitive
@@ -222,6 +220,7 @@ describe("<DiffContentPrimitive />", () => {
 
     const editContainer = document.querySelector("diffs-container");
     expect(editContainer).toBe(readContainer);
+    expect(editContainer?.textContent).toBe("new");
     // No replacement: host identity stable and no additional mount/unmount cycle.
     expect(captured.mountCount).toBe(mountsBeforeEdit);
     expect(captured.unmountCount).toBe(unmountsBeforeEdit);
