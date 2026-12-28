@@ -39,6 +39,7 @@ import {
 import { handleHostIds } from "@/lib/registries/epic-session-registry";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import type { CommGraphAgentNode } from "@/lib/comm-graph/comm-graph-model";
+import { chatListRow } from "@/lib/registries/test-support/record-list-rows";
 import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
@@ -510,6 +511,30 @@ export function mountGraphCanvas() {
       .splitPaneWithNode(TAB_ID, paneId, "right", second);
   }
 
+  /** A tab of the same chat that names another owner. */
+  const othersTab = {
+    ...canvas.OWNER_NODE,
+    ownerUserId: "u-2",
+    instanceId: "others-tab",
+  };
+
+  /** The task holds the chat as its owner's, and its creation from `hostId`. */
+  function recordOwnersChat(hostId: string): void {
+    act(() => {
+      canvas.session.store.getState().applyChatRecords(
+        [
+          {
+            ...chatListRow(canvas.OWNER_NODE.id, canvas.OWNER_NODE.name, 1),
+            ownerUserId: "u-1",
+            originHostId: canvas.OWNER_NODE.hostId,
+          },
+        ],
+        null,
+      );
+    });
+    act(() => useGraph.setState({ events: [{ ...created(1), hostId }] }));
+  }
+
   return {
     canvas,
     AGENT,
@@ -522,7 +547,9 @@ export function mountGraphCanvas() {
     goOffline,
     openSideBySide,
     otherOwnersCopy,
+    othersTab,
     readTaskElsewhere,
+    recordOwnersChat,
     refuseLiveStream,
     refuseOwnerStore,
     renderTask,

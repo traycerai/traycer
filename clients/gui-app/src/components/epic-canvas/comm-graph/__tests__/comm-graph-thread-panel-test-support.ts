@@ -1,0 +1,251 @@
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render as renderUi,
+  type RenderResult,
+  screen,
+} from "@testing-library/react";
+import { afterEach, expect, vi } from "vitest";
+import type { CommGraphAgentOpener } from "@/components/epic-canvas/comm-graph/use-comm-graph-jump";
+import { heldFeedOf } from "@/lib/comm-graph/__tests__/held-feed-fixture";
+import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
+import {
+  commGraphForeignEndAmong,
+  commGraphPairId,
+  commGraphPairRows,
+  type CommGraphPairRows,
+} from "@/lib/comm-graph/comm-graph-model";
+import {
+  commGraphCursorForEvent,
+  type CommGraphTimeCursor,
+} from "@/lib/comm-graph/comm-graph-timeline";
+import { useCommGraphTimelineStore } from "@/stores/epics/comm-graph-timeline-store";
+import { useCommGraphRowOpenStore } from "@/stores/epics/comm-graph-row-open-store";
+import {
+  DEFAULT_COMM_GRAPH_PANEL_WIDTH_PX,
+  useCommGraphPanelStore,
+} from "@/stores/epics/comm-graph-panel-store";
+import type { ReactNode } from "react";
+import { WithTestQueryClient } from "@/__tests__/with-test-query-client";
+
+/**
+ * Every link surface of the panel reaches the external-link bridge mutation, which
+ * needs a `QueryClientProvider` above it.
+ */
+export function render(ui: ReactNode): RenderResult {
+  return renderUi(ui, { wrapper: WithTestQueryClient });
+}
+
+export function event(
+  overrides: Partial<CommGraphEvent> & {
+    readonly id: number;
+    readonly timestamp: number;
+  },
+): CommGraphEvent {
+  return {
+    hostId: "host-a",
+    kind: "a2a_message",
+    senderAgentId: "a",
+    receiverAgentId: "b",
+    responseId: "r1",
+    inReplyTo: null,
+    expectReply: false,
+    messageText: "hello",
+    noticeReason: null,
+    originKind: null,
+    originChatId: null,
+    originRefId: null,
+    peerEpicId: null,
+    ...overrides,
+  };
+}
+
+export const AGENT_NAMES: ReadonlyMap<string, string> = new Map([
+  ["a", "Orchestrator"],
+  ["b", "Reviewer"],
+]);
+
+export const FOREIGN_END_OF = commGraphForeignEndAmong(new Set(["a", "b"]));
+export const HELD = heldFeedOf({});
+export const HELD_LOADING = heldFeedOf({ state: "loading" });
+
+/** A link for each agent that has a name here. */
+export function openerTo(
+  open: (agentId: string) => void,
+): CommGraphAgentOpener {
+  return (agentId) => (AGENT_NAMES.has(agentId) ? () => open(agentId) : null);
+}
+
+/** The rows `a` and `b` sent each other, as the panel is handed them. */
+export function pairOfAB(
+  events: ReadonlyArray<CommGraphEvent>,
+): CommGraphPairRows {
+  const pair = commGraphPairRows(
+    events,
+    new Set(["a", "b"]),
+    commGraphPairId("a", "b"),
+    commGraphForeignEndAmong(new Set(["a", "b"])),
+  );
+  if (pair === null) throw new Error("expected a pair");
+  return pair;
+}
+
+/** Call once in each suite of the panel. */
+export function cleanUpPanelAfterEach(): void {
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+    // Row expansion is module-global and keyed by `hostId:id`, which every test
+    // here reuses - leave it set and the next test starts pre-expanded.
+    useCommGraphRowOpenStore.setState({ openRowKeysByEpicId: {} });
+    // The panel width is module-global and persisted; a width committed by one
+    // test must not leak into the next.
+    useCommGraphPanelStore.setState({
+      panelWidthPx: DEFAULT_COMM_GRAPH_PANEL_WIDTH_PX,
+    });
+  });
+}
+
+export function messageRows(): ReadonlyArray<HTMLElement> {
+  return screen.getAllByTestId(/^comm-graph-detail-row-/u);
+}
+
+/** A pair's rows numbered `from` to `to`, oldest first. */
+export function numberedEvents(from: number, to: number): CommGraphEvent[] {
+  return Array.from({ length: to - from + 1 }, (_unused, index) =>
+    event({ id: from + index, timestamp: from + index }),
+  );
+}
+
+/** A ready feed whose rows stand at `position`. */
+export function heldAt(position: CommGraphTimeCursor | null) {
+  return heldFeedOf({ position });
+}
+
+/** The play position on the row numbered `id`. */
+export function cursorOn(id: number): CommGraphTimeCursor {
+  return commGraphCursorForEvent(event({ id, timestamp: id }));
+}
+
+/** The person's own move of the play position. */
+export function jumpTo(cursor: CommGraphTimeCursor | null): void {
+  act(() => {
+    useCommGraphTimelineStore.getState().jumpToCursor("epic-1", cursor);
+  });
+}
+
+/** Asserts the drawn rows are exactly `from` to `to`, in that order. */
+export function expectDrawn(from: number, to: number): void {
+  expect(messageRows().map((row) => row.dataset.testid)).toEqual(
+    numberedEvents(from, to).map(
+      (row) => `comm-graph-detail-row-host-a-${row.id}`,
+    ),
+  );
+}
+
+export const LIST_HEIGHT = 400;
+export const ROW_HEIGHT = 20;
+const LIST_TEST_ID = "comm-graph-thread-panel-events";
+
+export function eventList(): HTMLElement {
+  return screen.getByTestId(LIST_TEST_ID);
+}
+
+/** A message the layout below finds too long for its preview. */
+export const WRAPPING_TEXT = "wraps past its preview";
+
+/**
+ * jsdom has no layout. This gives the list a view `LIST_HEIGHT` tall over rows
+ * stacked in their order and moved by `scrollTop`, which stays in range as a
+ * browser's does. A row is `ROW_HEIGHT` tall, twice that once it has its
+ * toggle.
+ */
+export function layOutList(): void {
+  const scrollTops = new WeakMap<Element, number>();
+  const isList = (element: Element): boolean =>
+    element.getAttribute("data-testid") === LIST_TEST_ID;
+  const heightOfRow = (row: Element): number =>
+    row.getAttribute("data-collapsible") === "true"
+      ? ROW_HEIGHT * 2
+      : ROW_HEIGHT;
+  const heightOfFirst = (list: Element, count: number): number =>
+    Array.from(list.children)
+      .slice(0, count)
+      .reduce((height, row) => height + heightOfRow(row), 0);
+  const heightOfRows = (list: Element): number =>
+    heightOfFirst(list, list.children.length);
+  const scrollTopOf = (element: Element): number => {
+    const held = scrollTops.get(element) ?? 0;
+    if (!isList(element)) return held;
+    const furthest = Math.max(0, heightOfRows(element) - LIST_HEIGHT);
+    return Math.min(furthest, Math.max(0, held));
+  };
+  vi.spyOn(Element.prototype, "scrollTop", "get").mockImplementation(
+    function (this: Element) {
+      return scrollTopOf(this);
+    },
+  );
+  vi.spyOn(Element.prototype, "scrollTop", "set").mockImplementation(function (
+    this: Element,
+    value: number,
+  ) {
+    scrollTops.set(this, value);
+    scrollTops.set(this, scrollTopOf(this));
+  });
+  vi.spyOn(Element.prototype, "clientHeight", "get").mockImplementation(
+    function (this: Element) {
+      return isList(this) ? LIST_HEIGHT : 0;
+    },
+  );
+  vi.spyOn(Element.prototype, "scrollHeight", "get").mockImplementation(
+    function (this: Element) {
+      if (isList(this)) return heightOfRows(this);
+      // A message's preview, the one other element measured this way.
+      return this.textContent === WRAPPING_TEXT ? ROW_HEIGHT : 0;
+    },
+  );
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(
+    function (this: Element) {
+      const list = this.parentElement;
+      if (list === null || !isList(list)) {
+        return DOMRect.fromRect({ height: isList(this) ? LIST_HEIGHT : 0 });
+      }
+      return DOMRect.fromRect({
+        y:
+          heightOfFirst(list, Array.from(list.children).indexOf(this)) -
+          scrollTopOf(list),
+        height: heightOfRow(this),
+      });
+    },
+  );
+}
+
+export function scrollList(scrollTop: number): void {
+  const list = eventList();
+  list.scrollTop = scrollTop;
+  fireEvent.scroll(list);
+}
+
+export function rowNumbered(id: number): HTMLElement {
+  return screen.getByTestId(`comm-graph-detail-row-host-a-${id}`);
+}
+
+/** Puts the drawn row numbered `id` at the top of the view. */
+export function readAt(id: number): void {
+  const list = eventList();
+  scrollList(Array.from(list.children).indexOf(rowNumbered(id)) * ROW_HEIGHT);
+}
+
+/** Where the row numbered `id` starts, from the top of the view. */
+export function placeOf(id: number): number {
+  return (
+    rowNumbered(id).getBoundingClientRect().top -
+    eventList().getBoundingClientRect().top
+  );
+}
+
+/** The `scrollTop` of a list scrolled to its newest row. */
+export function bottomScrollTop(): number {
+  return eventList().scrollHeight - LIST_HEIGHT;
+}
