@@ -23,6 +23,7 @@ import {
 } from "@/components/ui/notice-clearance";
 import { ProgressToastIcon } from "@/components/ui/progress-toast-icon";
 import { cn } from "@/lib/utils";
+import { useOffersBehindSettings } from "@/lib/toast/offers-behind-settings";
 import { MOVE_INVITATION_TOAST_ID } from "@/lib/toast/onboarding-reminder-toast";
 import { isMobileApp } from "@/lib/mobile-app";
 import { getResolvedTheme, subscribeResolvedTheme } from "@/lib/theme-applier";
@@ -112,6 +113,19 @@ const MOBILE_APP_TOASTER_TOP = `calc(var(--safe-area-inset-top) + ${APP_HEADER_H
 // it, and a phone in landscape is wider than that.
 const MOBILE_APP_TOASTER_OFFSET = { top: MOBILE_APP_TOASTER_TOP };
 
+// Sonner's own three, and one for each offer that can wait behind Settings: a
+// hidden card still takes its place in the stack.
+const VISIBLE_TOASTS_WITH_HIDDEN_OFFERS = 6;
+
+function visibleToastCount(
+  configured: ToasterProps["visibleToasts"],
+  offerHidden: boolean,
+): number | undefined {
+  return (
+    configured ?? (offerHidden ? VISIBLE_TOASTS_WITH_HIDDEN_OFFERS : undefined)
+  );
+}
+
 const Toaster = ({ ...props }: ToasterProps) => {
   const [accountGeneration, setAccountGeneration] = useState(0);
   // Clear the outgoing account's toasts before effects announce the new state.
@@ -138,6 +152,11 @@ const Toaster = ({ ...props }: ToasterProps) => {
   // don't re-anchor a toaster a toast is already showing on.
   const toastVisibleRef = useRef(false);
   const [moveInvitationVisible, setMoveInvitationVisible] = useState(false);
+  const [offerStands, setOfferStands] = useState(false);
+  const offersBehind = useOffersBehindSettings((state) => state.behind);
+  // A collapsed stack blanks every card behind its front one, which can be the
+  // hidden offer.
+  const offerHidden = offerStands && offersBehind;
   // The toaster's own last-measured rect, cached across the `<ol>` mounting
   // and unmounting so a prospective anchor rect never has to hardcode a
   // size - see `toaster-anchor.ts`.
@@ -186,6 +205,7 @@ const Toaster = ({ ...props }: ToasterProps) => {
           `[data-action-toast-id="${MOVE_INVITATION_TOAST_ID}"]`,
         ) !== null,
       );
+      setOfferStands(section.querySelector("[data-offer-behind]") !== null);
     };
     sync();
     const observer = new MutationObserver(sync);
@@ -232,8 +252,10 @@ const Toaster = ({ ...props }: ToasterProps) => {
         {...props}
         // A stack shows its newest notice alone, and that may be one the menu hides.
         expand={
-          props.expand ?? (moveInvitationVisible || (mobileApp && menuOpen))
+          props.expand ??
+          (moveInvitationVisible || offerHidden || (mobileApp && menuOpen))
         }
+        visibleToasts={visibleToastCount(props.visibleToasts, offerHidden)}
         theme={props.theme ?? resolvedTheme}
         closeButton={props.closeButton ?? true}
         position={
