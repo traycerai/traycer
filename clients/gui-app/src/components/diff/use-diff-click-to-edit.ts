@@ -297,17 +297,15 @@ export function useDiffClickToEdit(props: {
               awaitingFreshClick.current = true;
               return;
             }
-            // Rebuilding can move the clicked text. Show the new comparison
-            // without focusing a different line under the old coordinates.
+            // The disk read can move the clicked text even when the line
+            // count still matches the patch. Wait for a click on the new rows.
             const diff =
               instance instanceof FileDiff ? instance.fileDiff : undefined;
             if (
-              diff !== undefined &&
-              "rebuiltForEdit" in diff &&
-              diff.additionLines[pending.caret.lineNumber - 1]?.replace(
-                /\r?\n$/,
-                "",
-              ) !== pending.caret.clickedText
+              (diff?.type === "change" || diff?.type === "rename-changed") &&
+              diff.additionLines[pending.caret.lineNumber - 1]
+                ?.replace(/\r?\n$/, "")
+                .replaceAll("\r", "\n") !== pending.caret.clickedText
             ) {
               awaitingFreshClick.current = true;
               return;
