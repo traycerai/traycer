@@ -1663,51 +1663,79 @@ test.describe("a two-finger pinch on the canvas", () => {
     }
   });
 
-  // Fingers that rest hand React Flow the zoom, and React hands it back a
-  // little later. Fingers that move on in between must not be taken back to
-  // it, or the pinch carries on from there and slips off the canvas point.
-  test("keeps the canvas point between fingers that move on while their zoom is being drawn", async ({
-    page,
-  }) => {
-    await open(page);
-    const boardA = page.locator('iframe[title="A"]');
-    const boxBefore = await boardA.boundingBox();
-    if (boxBefore === null) throw new Error("board A has no box");
-    const start = await installFingers(page);
-    // The second move lands right as the timer the first one set hands the
-    // zoom over, and the third once React has caught up.
-    await page.evaluate(async () => {
-      const send = (window as FingersWindow).__sendFingers;
-      if (send === undefined) throw new Error("the fingers are not installed");
-      send("touchstart", 0, 40);
-      const setTimer = window.setTimeout;
-      await new Promise<void>((movedOn) => {
-        window.setTimeout = ((handler: () => void, wait: number) =>
-          setTimer(() => {
-            handler();
-            movedOn();
-            send("touchmove", 8, 55);
-          }, wait)) as typeof window.setTimeout;
-        try {
-          send("touchmove", 4, 47.5);
-        } finally {
-          window.setTimeout = setTimer;
-        }
-      });
-      for (let frame = 0; frame < 4; frame += 1)
-        await new Promise((next) => requestAnimationFrame(next));
-      send("touchmove", 12, 80);
-      send("touchend", 12, 80);
-    });
+  // Fingers that rest or lift hand React Flow the zoom, and React hands it
+  // back a little later. Fingers that move on in between must not be taken
+  // back to it, or the pinch carries on from there and slips off the canvas
+  // point.
+  for (const lifted of [false, true]) {
+    test(`keeps the canvas point between fingers that ${lifted ? "pinch again" : "move on"} while their zoom is being drawn`, async ({
+      page,
+    }) => {
+      await open(page);
+      const boardA = page.locator('iframe[title="A"]');
+      const boxBefore = await boardA.boundingBox();
+      if (boxBefore === null) throw new Error("board A has no box");
+      const start = await installFingers(page);
+      await page.evaluate(async (lift) => {
+        const send = (window as FingersWindow).__sendFingers;
+        if (send === undefined)
+          throw new Error("the fingers are not installed");
+        send("touchstart", 0, 40);
+        // Moves on right as the timer that hands the zoom over has run. It is
+        // the first with a wait among those the gesture sets, at once or from
+        // the end that React Flow reports a task later.
+        await new Promise<void>((movedOn) => {
+          const setTimer = window.setTimeout;
+          let handedOver = false;
+          const watchTimers = (run: () => void): void => {
+            window.setTimeout = ((
+              handler: () => void,
+              wait: number | undefined,
+            ) =>
+              setTimer(() => {
+                if (!wait) {
+                  watchTimers(handler);
+                  return;
+                }
+                handler();
+                if (handedOver) return;
+                handedOver = true;
+                if (lift) send("touchstart", 0, 40);
+                send("touchmove", 0, 60);
+                movedOn();
+              }, wait)) as typeof window.setTimeout;
+            try {
+              run();
+            } finally {
+              window.setTimeout = setTimer;
+            }
+          };
+          watchTimers(() => {
+            send("touchmove", 0, 50);
+            if (lift) send("touchend", 0, 50);
+          });
+        });
+        // React catches up before the last move.
+        for (let frame = 0; frame < 4; frame += 1)
+          await new Promise((next) => requestAnimationFrame(next));
+        send("touchmove", 12, 80);
+        send("touchend", 12, 80);
+      }, lifted);
 
-    // The fingers ended 12px to the right and twice as far apart.
-    await expect(async () => {
-      const box = await boardA.boundingBox();
-      if (box === null) throw new Error("board A has no box");
-      expect(box.x).toBeCloseTo(start.x + 12 + (boxBefore.x - start.x) * 2, 0);
-      expect(box.y).toBeCloseTo(start.y + (boxBefore.y - start.y) * 2, 0);
-    }).toPass({ intervals: [50, 100], timeout: 2000 });
-  });
+      // The last pinch doubled the zoom and went 12px to the right; lifted
+      // fingers had already zoomed by a quarter before it.
+      const ratio = lifted ? 2.5 : 2;
+      await expect(async () => {
+        const box = await boardA.boundingBox();
+        if (box === null) throw new Error("board A has no box");
+        expect(box.x).toBeCloseTo(
+          start.x + 12 + (boxBefore.x - start.x) * ratio,
+          0,
+        );
+        expect(box.y).toBeCloseTo(start.y + (boxBefore.y - start.y) * ratio, 0);
+      }).toPass({ intervals: [50, 100], timeout: 2000 });
+    });
+  }
 
   // Both page switches leave right behind a pinch that is still on the layer.
   // The first pinch passes through the coordinates the new page opens at; for
