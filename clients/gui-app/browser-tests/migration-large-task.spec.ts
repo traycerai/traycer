@@ -119,9 +119,16 @@ async function assertMatchingRowsLevel(dialog: Locator): Promise<void> {
   expect(gaps.every((gap) => gap <= 1)).toBe(true);
 }
 
+async function showAllLargeWorkers(dialog: Locator): Promise<void> {
+  const more = dialog.getByRole("button", { name: /^Show \d+ more$/ });
+  await expect(more).toHaveCount(2);
+  await more.first().click();
+  await more.first().click();
+}
+
 async function openAllLargeWorkers(dialog: Locator): Promise<void> {
-  await dialog.getByRole("button", { name: "340 workers" }).click();
-  await dialog.getByRole("button", { name: "Show 330 more" }).first().click();
+  await dialog.getByRole("button", { name: "340 chats inside" }).click();
+  await showAllLargeWorkers(dialog);
 }
 
 async function isAt(
@@ -164,9 +171,9 @@ test("the open 340-worker group draws readable rows at the top, middle and end u
   const dialog = await openLesson(page, undefined);
   await expect(dialog.getByText("690 chats")).toBeVisible();
   await expect(dialog.getByText("100 bots, 596 workers")).toBeVisible();
-  await dialog.getByRole("button", { name: "340 workers" }).click();
+  await dialog.getByRole("button", { name: "340 chats inside" }).click();
   await expect(dialog.getByText("850 archived").last()).toBeVisible();
-  await dialog.getByRole("button", { name: "Show 330 more" }).first().click();
+  await showAllLargeWorkers(dialog);
   await nextFrames(page, 2);
   for (const fraction of [0, 0.5, 1, 0.5, 0]) {
     await scrollTo(dialog, fraction);
@@ -206,8 +213,7 @@ test("the 340-worker bot alone stays virtualized through its full open list", as
 }) => {
   const dialog = await openLesson(page, undefined);
   await page.evaluate(() => window.__largeTask.onlyLargeBot());
-  await dialog.getByRole("button", { name: "340 workers" }).click();
-  await dialog.getByRole("button", { name: "Show 330 more" }).first().click();
+  await openAllLargeWorkers(dialog);
   for (const fraction of [0, 0.5, 1, 0.5, 0]) {
     await scrollTo(dialog, fraction);
     expect(await rowCount(dialog)).toBeLessThanOrEqual(120);
@@ -223,8 +229,7 @@ test("the row at 200 stays searchable on both sides, becomes a bot, and stays vi
   page,
 }) => {
   const dialog = await openLesson(page, undefined);
-  await dialog.getByRole("button", { name: "340 workers" }).click();
-  await dialog.getByRole("button", { name: "Show 330 more" }).first().click();
+  await openAllLargeWorkers(dialog);
   const search = dialog.getByRole("searchbox", { name: "Find a chat" });
   await search.fill("Worker 200");
   const matches = workerRow(dialog, "Worker 200");
@@ -287,8 +292,7 @@ test("a focused chat survives a fresh list after earlier rows are removed", asyn
   page,
 }) => {
   const dialog = await openLesson(page, undefined);
-  await dialog.getByRole("button", { name: "340 workers" }).click();
-  await dialog.getByRole("button", { name: "Show 330 more" }).first().click();
+  await openAllLargeWorkers(dialog);
   const search = dialog.getByRole("searchbox", { name: "Find a chat" });
   await search.fill("Worker 200");
   const matches = workerRow(dialog, "Worker 200");
@@ -356,8 +360,7 @@ test("the wait becomes the lesson without moving the scrolled and lit row", asyn
   page,
 }) => {
   const dialog = await openLesson(page, undefined);
-  await dialog.getByRole("button", { name: "340 workers" }).click();
-  await dialog.getByRole("button", { name: "Show 330 more" }).first().click();
+  await openAllLargeWorkers(dialog);
   await scrollTo(dialog, 0.5);
   const worker = workerRow(dialog, "Worker 200").first();
   await worker.click();
@@ -398,7 +401,7 @@ test("a search that finds 300 keeps drawing real rows at the 120-row limit", asy
 
 test("done and refused rows stay drawn behind Show more", async ({ page }) => {
   const dialog = await openLesson(page, undefined);
-  await dialog.getByRole("button", { name: "340 workers" }).click();
+  await dialog.getByRole("button", { name: "340 chats inside" }).click();
   await page.evaluate(() => {
     window.__largeTask.markDone("worker-200");
     window.__largeTask.refuse("worker-250");
@@ -413,8 +416,7 @@ test("200 changed chats remain reachable by scrolling while at most 120 rows are
 }) => {
   const dialog = await openLesson(page, undefined);
   await page.evaluate(() => window.__largeTask.makeManyBots(200));
-  await dialog.getByRole("button", { name: "340 chats inside" }).click();
-  await dialog.getByRole("button", { name: "Show 330 more" }).click();
+  await openAllLargeWorkers(dialog);
   const reached = new Set<number>();
   for (let step = 0; step <= 24; step += 1) {
     await scrollTo(dialog, step / 24);
@@ -515,8 +517,9 @@ test.describe("phone tabs", () => {
     const dialog = await openLesson(page, undefined);
     await page.setViewportSize({ width: 390, height: 844 });
     await nextFrames(page, 2);
-    await dialog.getByRole("tab", { name: /^Now/ }).click();
+    await dialog.getByRole("tab", { name: /^Before/ }).click();
     await openAllLargeWorkers(dialog);
+    await dialog.getByRole("tab", { name: /^Now/ }).click();
     await expect(workerRow(dialog, "Worker 200")).toHaveCount(0);
     await scrollTo(dialog, 0.5);
     const row = workerRow(dialog, "Worker 200").first();
