@@ -1,5 +1,4 @@
 import { mayHaveSentPicture } from "./sent-chat-pictures";
-import { transcriptImageIndexed } from "./transcript-image-bytes-store";
 import { hasLandingImageBytes } from "@/lib/composer/landing-image-store";
 import { queueChatThumbnail } from "./chat-thumbnail-queue";
 import { useEffect, useState, type RefObject } from "react";
@@ -204,16 +203,6 @@ export function useImageBlobAcquisition(
       !hasLandingImageBytes(hash)
     ) {
       finishThumbnail = queueChatThumbnail(button, acquire);
-      // A cold window may still be opening its disk cache. Promote a queued
-      // hit without holding up visible reads or fetching the bytes twice.
-      if (finishThumbnail) {
-        void transcriptImageIndexed(identity).then((indexed) => {
-          if (!indexed || !current() || currentLease !== null) return;
-          finishThumbnail?.();
-          finishThumbnail = undefined;
-          acquire();
-        });
-      }
     } else acquire();
     unsubscribeRetry = subscribeRetry?.(() => {
       retryDelay = IMAGE_FETCH_RETRY_BASE_MS;

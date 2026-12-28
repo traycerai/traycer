@@ -573,17 +573,6 @@ class TranscriptImageBytesStore {
     return keys;
   }
 
-  async indexed(key: string, identity: string | null): Promise<boolean> {
-    const epoch = this.epoch;
-    const result = await this.runExclusive(async () => {
-      if (epoch !== this.epoch) return false;
-      const backend = this.resolveBackendFor(identity);
-      await this.hydrateIndex(backend, epoch);
-      return epoch === this.epoch && this.index.has(key);
-    }, undefined);
-    return result === true;
-  }
-
   async get(
     key: string,
     identity: string | null,
@@ -715,15 +704,6 @@ export function installTranscriptImageBytesBackend(
   backend: TranscriptImageBytesBackend | null,
 ): void {
   store.installBackend(backend);
-}
-
-/** A scheduling hint from the existing metadata index. Never reads or grants bytes. */
-export async function transcriptImageIndexed(key: string): Promise<boolean> {
-  try {
-    return await store.indexed(key, storeIdentity());
-  } catch {
-    return false;
-  }
 }
 
 export async function readTranscriptImageBytes(

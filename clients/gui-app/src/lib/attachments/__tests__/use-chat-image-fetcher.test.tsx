@@ -864,25 +864,6 @@ describe("a sent picture published after its message", () => {
     return { picture, layout: () => layout() };
   }
 
-  it("joins the scoped disk cache before an offscreen gallery read is scheduled", async () => {
-    const backend = createMemoryTranscriptImageBytesBackend();
-    installTranscriptImageBytesBackend(backend);
-    try {
-      publish();
-      await fetchOnce(scopeValue("gallery", true), true);
-      await readTranscriptImageBytes("__drain__");
-      const get = vi.spyOn(backend, "get");
-      const { picture } = gallery();
-      const above = picture(HASH, -170);
-      await advance(0);
-      expect(above.result.current.status).toBe("ready");
-      expect(get).toHaveBeenCalledOnce();
-      expect(request).toHaveBeenCalledOnce();
-    } finally {
-      installTranscriptImageBytesBackend(null);
-    }
-  });
-
   it("takes custody of a just-sent picture above the viewport before its handoff expires", async () => {
     const { picture, layout } = gallery();
     const offline = Promise.withResolvers<ReadChatAttachmentResponse>();
