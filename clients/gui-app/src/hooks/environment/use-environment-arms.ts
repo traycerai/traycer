@@ -585,19 +585,30 @@ export function useEnvironmentArmGraphEvents(
     }
   }, [pending, specs]);
   const states = useEnvironmentArmStates(graphLanes, specs, NO_GRAPH);
-  return useMemo(() => {
-    let events: EnvironmentArmGraph["events"] | null = null;
-    return {
-      histories: states.flatMap((state, index) =>
-        state.ended ? [] : [{ key: specs[index].key, events: state.events }],
-      ),
-      get events() {
-        return (events ??= states.flatMap((state) => state.events));
-      },
-      historySettled: states.every((state) => state.live || state.ended),
-      pending,
-      failed: graphPending === "failed",
-      arrivals: states.flatMap((state) => state.lastArrival ?? []),
-    };
-  }, [graphPending, pending, specs, states]);
+  return useMemo(
+    () =>
+      withFlatArmEvents({
+        histories: states.flatMap((state, index) =>
+          state.ended ? [] : [{ key: specs[index].key, events: state.events }],
+        ),
+        historySettled: states.every((state) => state.live || state.ended),
+        pending,
+        failed: graphPending === "failed",
+        arrivals: states.flatMap((state) => state.lastArrival ?? []),
+      }),
+    [graphPending, pending, specs, states],
+  );
+}
+
+/** The graph uses the arms separately. Only a conversation needs the flat log. */
+function withFlatArmEvents(
+  graph: Omit<EnvironmentArmGraph, "events">,
+): EnvironmentArmGraph {
+  let events: EnvironmentArmGraph["events"] | null = null;
+  return {
+    ...graph,
+    get events() {
+      return (events ??= graph.histories.flatMap((arm) => arm.events));
+    },
+  };
 }
