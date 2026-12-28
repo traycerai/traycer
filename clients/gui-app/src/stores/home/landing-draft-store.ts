@@ -5970,6 +5970,33 @@ type LandingHostDocumentPlan =
       readonly takesHostSelection: boolean;
     };
 
+// A successful Send retires its editor. If the same editor is still here
+// after a refusal, keep its submitted text like an imported edit. A caret
+// move can replace the row object without changing the content revision.
+const interruptedLandingEdits = new WeakMap<DraftRuntime, number>();
+
+function submissionHoldsEditor(document: LandingHostDocument): boolean {
+  const id = document.draftId;
+  if (!draftRuntimeRegistry.isSubmitting(id)) return false;
+  const runtime = draftRuntimeRegistry.getOrHydrate(id);
+  if (runtime) {
+    const { content, contentRevision } = runtime.store.getState();
+    if (!sameDraftHostContent(content, document.portable.content))
+      interruptedLandingEdits.set(runtime, contentRevision);
+  }
+  return true;
+}
+
+function interruptedEditRemains(id: string): boolean {
+  if (!draftRuntimeRegistry.hasRuntime(id)) return false;
+  const runtime = draftRuntimeRegistry.getOrHydrate(id);
+  return (
+    runtime !== null &&
+    interruptedLandingEdits.get(runtime) ===
+      runtime.store.getState().contentRevision
+  );
+}
+
 function planLandingHostDocument(
   document: LandingHostDocument,
   content: JsonContent,
@@ -5980,11 +6007,9 @@ function planLandingHostDocument(
     return { kind: "merge", existing, importedEdit: false };
   const sameBody =
     existing !== undefined && sameDraftHostContent(existing.content, content);
-  const importedEdit = importedLandingEditWins(
-    existing,
-    document.lastTouchedAt,
-    sameBody,
-  );
+  const importedEdit =
+    (!sameBody && interruptedEditRemains(document.draftId)) ||
+    importedLandingEditWins(existing, document.lastTouchedAt, sameBody);
   if (existing !== undefined && importedEdit)
     return { kind: "merge", existing, importedEdit };
   const row = landingRowFromHostDocument({
@@ -6005,6 +6030,10 @@ function landingHostDocumentIsStale(
   existing: LandingDraftTab | undefined,
   admitted: ReadonlySet<string> | null,
 ): boolean {
+  // A stream update or a queued listing must not replace the submitting
+  // editor before its tab can become the task. After delivery a conflict
+  // lists the other version as a separate, closed draft.
+  if (submissionHoldsEditor(document)) return true;
   // The host's copy of a draft whose row a Send took is that Send's message
   // until the Send ends: main retires the draft only once the task has it.
   if (existing === undefined && landingDraftHeldBySend(document.draftId))
