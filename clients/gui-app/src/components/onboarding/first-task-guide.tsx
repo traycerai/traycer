@@ -38,6 +38,7 @@ export function FirstTaskImportBridge() {
   return null;
 }
 
+const MOVE_WAITS_TOAST_ID = "traycer-move-waits";
 const SHORT_LANDSCAPE_REMINDER_MS = 8000;
 
 /**
@@ -196,7 +197,11 @@ function StartToast(props: {
           });
         }}
         onLater={() => {
-          if (identityIsCurrent()) answer();
+          if (!identityIsCurrent()) return;
+          answer();
+          toast("You can move it later in Settings › Getting started.", {
+            id: MOVE_WAITS_TOAST_ID,
+          });
         }}
       />,
       {

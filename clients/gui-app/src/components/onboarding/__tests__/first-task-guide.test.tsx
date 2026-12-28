@@ -477,7 +477,9 @@ describe("FirstTaskLandingGuide getting-started toast", () => {
     );
     expect(
       toastState.renderMessage(MOVE_INVITATION_TOAST_ID).textContent,
-    ).toContain("So your settings follow you to every computer and sandbox.");
+    ).toContain(
+      "Your settings follow you to every computer. Your tasks stay on this one.",
+    );
     expect(options.duration).toBe(Infinity);
 
     act(() => toastState.invokeActionFor(MOVE_INVITATION_TOAST_ID));
@@ -491,6 +493,17 @@ describe("FirstTaskLandingGuide getting-started toast", () => {
     expect(useOnboardingStore.getState().moveInvitationAnswered).toBe(true);
     expect(useOnboardingStore.getState().setupReminderDismissed).toBe(true);
     expect(moveInvitationIsOutstanding()).toBe(false);
+  });
+
+  it("says where the move waits after Later", async () => {
+    computerWithStatus(NOT_MOVED_STATUS);
+    renderGuide();
+    await expectMoveInvitation();
+    act(() => toastState.invokeCancelFor(MOVE_INVITATION_TOAST_ID));
+    expect(toastState).toHaveBeenLastCalledWith(
+      "You can move it later in Settings › Getting started.",
+      expect.anything(),
+    );
   });
 
   it("invites an unbound computer even when there is nothing to move", async () => {
