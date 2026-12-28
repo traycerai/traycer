@@ -1102,6 +1102,7 @@ test("a prewarmed interview keeps a line while the card replaces the message box
   await page.goto(
     fixture("chat-unlabelled-closed") + "?restore&sibling&long&interview",
   );
+  await page.evaluate(() => document.fonts.ready);
   await page.clock.runFor(160);
   await expect(page.getByText("The previous conversation")).toBeVisible();
   await page.evaluate(() => window.__restoreChat?.arrive());
@@ -1125,6 +1126,7 @@ test("a restore that receives its snapshot off screen keeps a line until the row
   await page.goto(
     fixture("chat-unlabelled-closed") + "?restore&background&long&saved",
   );
+  await page.evaluate(() => document.fonts.ready);
   await page.clock.runFor(160);
   await page.evaluate(() => window.__restoreChat?.arrive());
   await page.clock.runFor(400);
