@@ -78,7 +78,7 @@ it("keeps a refused chat in place and shows the computer's reason", async () => 
       screen.getByText("Couldn't change: that bot cannot take it"),
     ).toBeTruthy(),
   );
-  expect(screen.queryByText("Try again: Load test")).toBeNull();
+  expect(screen.queryByRole("button", { name: /Try again/ })).toBeNull();
   expect(
     screen.getByRole("button", { name: "Change to… Load test" }),
   ).toBeTruthy();
