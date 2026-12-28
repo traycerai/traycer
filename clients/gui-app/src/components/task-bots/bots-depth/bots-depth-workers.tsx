@@ -1,3 +1,4 @@
+import { useChatRowMove } from "@/hooks/chats/use-chat-row-move";
 import { useMemo, useState, type MouseEvent, type ReactNode } from "react";
 import { Archive, PanelRightClose } from "lucide-react";
 import { ChatRowIdleTime } from "@/components/epic-canvas/sidebar/chat-row-status-marks";
@@ -66,6 +67,7 @@ function isWorkerSort(value: string): value is WorkerSort {
  * live ones then archived ones until they pick another.
  */
 export function BotsDepthWorkers(props: {
+  readonly epicId: string;
   readonly rows: ReadonlyArray<DepthRow>;
   readonly selected: DepthRow;
   /** The selected row first, then the rows under it. */
@@ -186,6 +188,7 @@ export function BotsDepthWorkers(props: {
             {shown.slice(from, to).map((worker) => (
               <li key={worker.chat.id}>
                 <WorkerRow
+                  epicId={props.epicId}
                   worker={worker}
                   named={worker.row.id !== selected.id}
                   activity={props.activity}
@@ -292,6 +295,7 @@ function ThreadName(props: { readonly row: DepthRow }): ReactNode {
 
 /** One worker: its mark and name, the row it is under where that is not the selected one, when it was last active, and its state's mark. */
 function WorkerRow(props: {
+  readonly epicId: string;
   readonly worker: ListedWorker;
   /** Whether to name the thread it was started under. */
   readonly named: boolean;
@@ -300,9 +304,11 @@ function WorkerRow(props: {
   readonly onOpen: (event: MouseEvent<HTMLButtonElement>) => void;
 }): ReactNode {
   const { worker } = props;
+  const move = useChatRowMove(props.epicId, worker.chat.id);
   const state = worker.archived
     ? "archived"
-    : workerStateOf(worker.chat, props.activity, props.failures);
+    : (move?.state.activity ??
+      workerStateOf(worker.chat, props.activity, props.failures));
   return (
     <button
       type="button"
@@ -324,7 +330,7 @@ function WorkerRow(props: {
       {state === "working" ? (
         <>
           <WorkingDots />
-          <span className="sr-only">Working</span>
+          <span className="sr-only">{move?.activity.word ?? "Working"}</span>
         </>
       ) : null}
       {state === "waiting" ? (

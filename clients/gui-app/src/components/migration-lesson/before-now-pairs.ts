@@ -137,55 +137,76 @@ export function archivedChats(
   };
 }
 
-function hasName({ name }: BeforeNowChat, text: string): boolean {
-  return name.toLowerCase().includes(text.toLowerCase());
-}
-
-/**
- * The rows of a search for a name. The chats a row stood under can be gone, so
- * all of them stand at `depth`.
- */
-function rowsWithName(
-  rows: readonly BeforeNowRow[],
+/** The chats with `text` in their name, and those that are `kept`. */
+export function chatsWithName(
+  chats: readonly BeforeNowChat[],
   text: string,
-  depth: number,
-): readonly BeforeNowRow[] {
-  return rows.flatMap(({ chat }) =>
-    hasName(chat, text) ? [{ chat, depth }] : [],
+  kept: ReadonlySet<string>,
+): readonly BeforeNowChat[] {
+  const wanted = text.toLowerCase();
+  return chats.filter(
+    ({ id, name }) => name.toLowerCase().includes(wanted) || kept.has(id),
   );
 }
 
-/**
- * What a search for a name leaves of the groups: the chats that have `text` in
- * theirs, each with the chat at its top.
- */
-export function groupsWithName(
+/** The rows of some chats. Those above can be gone: all stand at `depth`. */
+function rowsOf(
+  rows: readonly BeforeNowRow[],
+  ids: ReadonlySet<string>,
+  depth: number,
+): readonly BeforeNowRow[] {
+  return rows.flatMap(({ chat }) =>
+    ids.has(chat.id) ? [{ chat, depth }] : [],
+  );
+}
+
+/** What the groups have of some chats, each with the chat at its top. */
+function groupsWithChats(
   groups: readonly NowGroup[],
-  text: string,
+  ids: ReadonlySet<string>,
 ): readonly NowGroup[] {
   return groups.flatMap((group) => {
-    const threads = rowsWithName(group.threads, text, 0);
-    const workers = rowsWithName(group.workers, text, 0);
-    return hasName(group.top, text) || threads.length + workers.length > 0
+    const threads = rowsOf(group.threads, ids, 0);
+    const workers = rowsOf(group.workers, ids, 0);
+    return ids.has(group.top.id) || threads.length + workers.length > 0
       ? [{ ...group, threads, workers }]
       : [];
   });
 }
 
 /** The same for the pairs: one stays with such a chat on either side. */
-export function pairsWithName(
+export function pairsWithChats(
   pairs: readonly BeforeNowPair[],
-  text: string,
+  ids: ReadonlySet<string>,
 ): readonly BeforeNowPair[] {
   return pairs.flatMap((pair) => {
     const top = pair.before.slice(0, 1);
-    const inside = rowsWithName(pair.before.slice(1), text, 1);
-    const now = groupsWithName(pair.now, text);
-    return top.some(({ chat }) => hasName(chat, text)) ||
-      inside.length + now.length > 0
+    const inside = rowsOf(pair.before.slice(1), ids, 1);
+    const now = groupsWithChats(pair.now, ids);
+    return rowsOf(top, ids, 0).length + inside.length + now.length > 0
       ? [{ ...pair, before: [...top, ...inside], now }]
       : [];
   });
+}
+
+/** The chats of both sides, pair by pair. One can be there twice. */
+export function chatsOfPairs(
+  pairs: readonly BeforeNowPair[],
+): readonly BeforeNowChat[] {
+  return pairs.flatMap((pair) => [
+    ...pair.before.map(chatOf),
+    ...chatsOfGroups(pair.now),
+  ]);
+}
+
+export function chatsOfGroups(
+  groups: readonly NowGroup[],
+): readonly BeforeNowChat[] {
+  return groups.flatMap(({ top, threads, workers }) => [
+    top,
+    ...threads.map(chatOf),
+    ...workers.map(chatOf),
+  ]);
 }
 
 /** The chat and all that goes along with it, nothing for one not among them. */
@@ -211,12 +232,7 @@ function chatOf(row: BeforeNowRow): BeforeNowChat {
 }
 
 function chatsNow(pairs: readonly BeforeNowPair[]): readonly BeforeNowChat[] {
-  return pairs
-    .flatMap((pair) => pair.now)
-    .flatMap(({ top, threads, workers }) => [
-      top,
-      ...[...threads, ...workers].map(chatOf),
-    ]);
+  return chatsOfGroups(pairs.flatMap((pair) => pair.now));
 }
 
 /** "5 bots, 2 threads, 1 not updated yet", without a part that has none. */

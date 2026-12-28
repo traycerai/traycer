@@ -1,3 +1,4 @@
+import { useChatRowMove } from "@/hooks/chats/use-chat-row-move";
 import { useTaskDrawerUnavailable } from "./use-task-drawer-unavailable";
 import { useMemo, useSyncExternalStore, type ReactNode } from "react";
 import {
@@ -655,6 +656,7 @@ function CardBotRow(props: {
 }): ReactNode {
   const { bot } = props;
   const pausedService = usePausedService(props.taskId, bot.chat.id);
+  const move = useChatRowMove(props.taskId, bot.chat.id);
   // With no hover in the phone's drawer, the + is always drawn.
   const inDrawer = useTaskListInDrawer();
   return (
@@ -697,8 +699,8 @@ function CardBotRow(props: {
           </span>
         ) : (
           <BotStateMarks
-            state={bot.state}
-            activity={props.activity}
+            state={move?.state ?? bot.state}
+            activity={move?.activity ?? props.activity}
             pausedService={pausedService}
             className="flex-1 justify-end"
           />

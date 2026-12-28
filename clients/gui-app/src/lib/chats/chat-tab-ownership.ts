@@ -7,6 +7,8 @@ import type {
   ListCloudChatsResponseV16,
 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import {
+  acceptedChatMoves,
+  clearChatLiveMove,
   clearMovedChatStreamFailures,
   getChatLiveMove,
   observeNumberedChatRecord,
@@ -331,8 +333,19 @@ function tileOwnedByViewerForLiveMove(
   );
 }
 
+type NumberedOwnerInput = Pick<
+  ResolveMovedChatOwnerInput,
+  | "epicId"
+  | "tileHostId"
+  | "chatRecordRefs"
+  | "chatId"
+  | "publicId"
+  | "tileOwnerUserId"
+  | "viewerUserId"
+>;
+
 function latestNumberedChatRecord(
-  input: ResolveMovedChatOwnerInput,
+  input: NumberedOwnerInput,
   ownerUserId: string | undefined,
   floor: number,
   preferredHostId: string,
@@ -369,8 +382,55 @@ function latestNumberedChatRecord(
   return newest;
 }
 
+// An open tile waits for the destination snapshot. After the last tab
+// closes the owner's confirmed record is enough, even without a stream.
+export function settleClosedChatMoves(
+  epicId: string,
+  chatRecordRefs: ResolveMovedChatOwnerInput["chatRecordRefs"],
+  viewerUserId: string | null,
+): void {
+  for (const { chatId, operationId } of acceptedChatMoves(epicId)) {
+    const move = readNumberedChatMove(epicId, chatId);
+    if (!move?.answered || move.operationId !== operationId) continue;
+    const stay = move.pending ?? move.confirmed;
+    if (!stay) continue;
+    const state = useEpicCanvasStore.getState();
+    const open = Object.values(state.tabsById).some((tab) => {
+      if (tab?.epicId !== epicId) return false;
+      const canvas = state.canvasByTabId[tab.tabId];
+      return (
+        canvas &&
+        collectPanes(canvas.root).some((pane) =>
+          pane.tabInstanceIds.some((id) => {
+            const tile = canvas.tilesByInstanceId[id];
+            return (
+              tile?.type === "chat" &&
+              tile.id === chatId &&
+              (tile.ownerUserId === undefined ||
+                tile.ownerUserId === stay.ownerUserId)
+            );
+          }),
+        )
+      );
+    });
+    if (open) continue;
+    if (move.pending) {
+      numberedOwnerFromRecords({
+        epicId,
+        chatRecordRefs,
+        chatId,
+        tileHostId: stay.ownerHostId,
+        tileOwnerUserId: stay.ownerUserId,
+        viewerUserId,
+      });
+      if (readNumberedChatMove(epicId, chatId)?.pending) continue;
+    }
+    clearChatLiveMove(epicId, chatId);
+  }
+}
+
 function numberedOwnerFromRecords(
-  input: ResolveMovedChatOwnerInput,
+  input: NumberedOwnerInput,
 ): string | undefined {
   const { epicId, chatId, tileOwnerUserId, tileHostId } = input;
   const move = readNumberedChatMove(epicId, chatId);

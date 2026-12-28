@@ -12,19 +12,16 @@ import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import {
   archivedChats,
   beforeNowPairs,
-  groupsWithName,
+  chatsOfGroups,
   nowCounts,
   type BeforeNowChat,
 } from "@/components/migration-lesson/before-now-pairs";
 import {
   NOTHING_LIT_OR_OPEN,
-  type BeforeNowState,
+  onSide,
+  withLit,
 } from "@/components/migration-lesson/before-now-state";
-import {
-  ArchivedLine,
-  NoneFound,
-  NowView,
-} from "@/components/migration-lesson/before-now-view";
+import { NowView } from "@/components/migration-lesson/before-now-view";
 import { FindAChat } from "@/components/migration-lesson/find-a-chat";
 import {
   isSameChat,
@@ -32,6 +29,7 @@ import {
 } from "@/components/migration-lesson/lesson-chats";
 import { NotKnownChatLine } from "@/components/migration-lesson/not-known-chat-line";
 import { useLessonRows } from "@/components/migration-lesson/use-lesson-rows";
+import { useSearch } from "@/components/migration-lesson/use-search";
 import { taskChatIdentity } from "@/components/task-bots/chat-authority";
 import { useBlockingLayerClaim } from "@/components/layout/shell/blocking-layer-claim";
 import { useTabSurfaceActivity } from "@/components/layout/tab-surface-activity-hooks";
@@ -140,13 +138,19 @@ function Content(props: {
   );
   const { pairs, groups, archived } = useMemo(() => {
     const all = beforeNowPairs(chats);
+    const inOrder = ownBotsInOrder(
+      all.flatMap((pair) => pair.now),
+      ({ top }) => top.id,
+      order,
+    );
     return {
-      pairs: all,
-      groups: ownBotsInOrder(
-        all.flatMap((pair) => pair.now),
-        ({ top }) => top.id,
-        order,
-      ),
+      pairs: inOrder.map((group) => ({
+        id: group.top.id,
+        before: [],
+        now: [group],
+        movedUnder: null,
+      })),
+      groups: inOrder,
       archived: archivedChats(chats, all).now,
     };
   }, [chats, order]);
@@ -158,19 +162,16 @@ function Content(props: {
   const inFront = useChatInActivePane(
     rows.allIds.map((id) => taskChatIdentity(rows.byId[id], hostId)),
   );
-  const [visit, setView] = useState((): BeforeNowState => {
-    const group = groups.find(({ top, threads, workers }) =>
-      [{ chat: top }, ...threads, ...workers].some(
-        ({ chat }) => chat.id === inFront,
-      ),
+  const [visit, setView] = useState(() => {
+    const group = groups.find((each) =>
+      chatsOfGroups([each]).some(({ id }) => id === inFront),
     );
-    return inFront === null || group === undefined
-      ? NOTHING_LIT_OR_OPEN
-      : {
-          ...NOTHING_LIT_OR_OPEN,
-          lit: { chatId: inFront, from: "before" },
-          open: new Set([group.top.id]),
-        };
+    if (inFront === null || group === undefined) return NOTHING_LIT_OR_OPEN;
+    const lit = { chatId: inFront, from: "before" } as const;
+    return {
+      ...withLit(NOTHING_LIT_OR_OPEN, pairs, lit),
+      open: new Set([onSide("now", group.top.id)]),
+    };
   });
   const view = useLightDoneChange({
     epicId,
@@ -179,12 +180,11 @@ function Content(props: {
     view: visit,
     onViewChange: setView,
   });
-  const [search, setSearch] = useState("");
-  const wanted = search.trim();
-  const found = useMemo(
-    () => (wanted === "" ? groups : groupsWithName(groups, wanted)),
-    [groups, wanted],
-  );
+  const { text, onTextChange, found } = useSearch({
+    pairs,
+    view,
+    onViewChange: setView,
+  });
   const isPhone = useIsMobileViewport();
   // The list from below takes the page's barrier with it when it closes.
   useBlockingLayerClaim(isPhone);
@@ -204,15 +204,17 @@ function Content(props: {
       <DialogHeader className="flex-row flex-wrap items-center justify-between">
         <div>
           <DialogTitle size="lg">{TITLE}</DialogTitle>
-          <PullLine groups={found} />
+          <PullLine
+            groups={(found?.pairs ?? pairs).flatMap(({ now }) => now)}
+          />
         </div>
-        <FindAChat value={search} onChange={setSearch} />
+        <FindAChat value={text} onChange={onTextChange} />
       </DialogHeader>
       <ChatPullArea groups={groups} onSay={null}>
         {(pull) => (
           <NowView
-            groups={found}
-            isSearched={wanted !== ""}
+            pairs={pairs}
+            found={found}
             state={view}
             onStateChange={setView}
             count={areWhole ? nowCounts(pairs) : null}
@@ -220,12 +222,8 @@ function Content(props: {
             notKnownLine={notKnownLine}
             nowRowEnd={ChatChangeRowEnd}
             pull={pull}
-          >
-            {wanted === "" && areWhole && archived > 0 ? (
-              <ArchivedLine count={archived} />
-            ) : null}
-            {found.length === 0 && wanted !== "" ? <NoneFound /> : null}
-          </NowView>
+            archived={archived}
+          />
         )}
       </ChatPullArea>
       <DialogFooter ref={keepNoticesAbove}>

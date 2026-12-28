@@ -1,5 +1,6 @@
 import { useCallback, useSyncExternalStore } from "react";
 import type { ChatServingKey } from "@traycer-clients/shared/host-client/host-rpc-routing";
+import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-wire";
 import { holdChatOnItsHost } from "@/lib/chats/chat-continuing-on-host";
 import { CHAT_MOVE_FAILED } from "@/lib/chats/fatal-close-copy";
@@ -105,25 +106,41 @@ function chatMovesForTask(epicId: string): TaskChatMoves {
   return moves;
 }
 
-const listeners = new Set<() => void>();
+const listeners = new Map<string, Set<() => void>>();
 
-function keyOf(epicId: string, chatId: string): string {
+function keyOf(epicId: string, chatId: string | null): string {
   return JSON.stringify([epicId, chatId]);
 }
 
-function notify(): void {
-  for (const listener of listeners) listener();
+function notify(epicId: string, key: string): void {
+  for (const listener of listeners.get(key) ?? []) listener();
+  for (const listener of listeners.get(keyOf(epicId, null)) ?? []) listener();
 }
 
-function subscribe(listener: () => void): () => void {
-  listeners.add(listener);
+/** A task list watches its own moves. A row watches just its chat. */
+export function subscribeChatLiveMoves(
+  epicId: string,
+  chatId: string | null,
+  listener: () => void,
+): () => void {
+  const key = keyOf(epicId, chatId);
+  const group = listeners.get(key) ?? new Set<() => void>();
+  listeners.set(key, group);
+  group.add(listener);
   return () => {
-    listeners.delete(listener);
+    group.delete(listener);
+    if (!group.size) listeners.delete(key);
   };
 }
 
-export function subscribeChatLiveMoves(listener: () => void): () => void {
-  return subscribe(listener);
+function useMoveSubscription(epicId: string | null, chatId: string) {
+  return useCallback(
+    (listener: () => void) =>
+      epicId === null
+        ? () => {}
+        : subscribeChatLiveMoves(epicId, chatId, listener),
+    [epicId, chatId],
+  );
 }
 
 /**
@@ -187,7 +204,7 @@ export function beginChatLiveMove(input: {
     },
     releaseHostHold,
   });
-  notify();
+  notify(input.epicId, key);
   return press;
 }
 
@@ -212,6 +229,27 @@ function matchesOperation(
 ): boolean {
   if (operationId === undefined || operationId === null) return true;
   return existing !== undefined && existing.state.operationId === operationId;
+}
+
+// An accepted Give can fail after its last chat stream has gone away.
+// Bound the unconfirmed wait by the host's GIVE_WAIT_MAX_MS. Expiry
+// releases the route without declaring either computer the owner.
+function boundUnconfirmedHold(
+  epicId: string,
+  chatId: string,
+  operationId: string | null,
+  release: () => void,
+): () => void {
+  const pending = readNumberedChatMove(epicId, chatId)?.pending;
+  if (!pending || operationId === null) return release;
+  const deadline = setTimeout(() => {
+    if (readNumberedChatMove(epicId, chatId)?.pending === pending)
+      clearChatLiveMoveForOperation(epicId, chatId, operationId);
+  }, 15 * 60_000);
+  return () => {
+    clearTimeout(deadline);
+    release();
+  };
 }
 
 /**
@@ -250,11 +288,13 @@ export function completeChatLiveMoveRequest(input: {
     chatId: input.chatId,
   });
   const prior = existing?.state;
+  const { epicId, chatId } = input;
+  const operationId = prior?.operationId ?? input.operationId ?? null;
   entries.set(key, {
     state: {
       epicId: input.epicId,
       chatId: input.chatId,
-      operationId: prior?.operationId ?? input.operationId ?? null,
+      operationId,
       sourceHostId: input.sourceHostId,
       targetHostId: input.ownerHostId,
       targetLabel: input.targetLabel ?? prior?.targetLabel ?? null,
@@ -265,9 +305,14 @@ export function completeChatLiveMoveRequest(input: {
       carriedTranscriptWindow: prior?.carriedTranscriptWindow ?? null,
       retry: prior?.retry ?? null,
     },
-    releaseHostHold,
+    releaseHostHold: boundUnconfirmedHold(
+      epicId,
+      chatId,
+      operationId,
+      releaseHostHold,
+    ),
   });
-  notify();
+  notify(input.epicId, key);
 }
 
 /**
@@ -309,7 +354,27 @@ export function failChatLiveMove(input: {
     },
     releaseHostHold: null,
   });
-  notify();
+  notify(input.epicId, key);
+}
+
+/** A destination stream can outlive the tab that opened it. */
+export function settleChatLiveMoveFromStream(
+  move: ChatLiveMoveState,
+  failure: FatalErrorDetails | null,
+): void {
+  const { epicId, chatId, targetHostId } = move;
+  if (getChatLiveMove(epicId, chatId) !== move) return;
+  if (failure !== null) {
+    failChatLiveMove({ ...move, errorMessage: failure.reason });
+    return;
+  }
+  clearChatLiveMove(epicId, chatId);
+  clearMovedChatStreamFailures({
+    epicId,
+    chatId,
+    originHostId: null,
+    excludeHostId: targetHostId,
+  });
 }
 
 /** Releases any host hold and removes the live-move entry for `(epicId, chatId)`. */
@@ -319,7 +384,7 @@ export function clearChatLiveMove(epicId: string, chatId: string): void {
   if (existing === undefined) return;
   existing.releaseHostHold?.();
   entries.delete(key);
-  notify();
+  notify(epicId, key);
 }
 
 /** Clears the live-move entry only when it still belongs to `operationId`. */
@@ -336,7 +401,7 @@ export function clearChatLiveMoveForOperation(
   }
   existing.releaseHostHold?.();
   entries.delete(key);
-  notify();
+  notify(epicId, key);
 }
 
 /** The press order survives the move surface and resets with the task session. */
@@ -376,6 +441,13 @@ export function endPendingChatMoveOnHost(
     endPendingChatMove(epicId, chatId, move.operationId);
 }
 
+export function* acceptedChatMoves(epicId: string) {
+  for (const { state } of entries.values()) {
+    if (state.epicId === epicId && state.accepted && state.phase === "moving")
+      yield state;
+  }
+}
+
 export function getChatLiveMove(
   epicId: string,
   chatId: string,
@@ -406,12 +478,15 @@ export function isChatLiveMoveActiveForHost(chat: ChatServingKey): boolean {
 }
 
 export function useChatLiveMove(
-  epicId: string,
+  epicId: string | null,
   chatId: string,
 ): ChatLiveMoveState | null {
-  const key = keyOf(epicId, chatId);
-  const read = useCallback(() => entries.get(key)?.state ?? null, [key]);
-  return useSyncExternalStore(subscribe, read, read);
+  const key = epicId === null ? null : keyOf(epicId, chatId);
+  const read = useCallback(
+    () => (key === null ? null : (entries.get(key)?.state ?? null)),
+    [key],
+  );
+  return useSyncExternalStore(useMoveSubscription(epicId, chatId), read, read);
 }
 
 export function useChatLiveMoveActiveForHost(chat: ChatServingKey): boolean {
@@ -421,7 +496,11 @@ export function useChatLiveMoveActiveForHost(chat: ChatServingKey): boolean {
     const state = entries.get(key)?.state;
     return state?.phase === "moving" && state.targetHostId === hostId;
   }, [hostId, key]);
-  return useSyncExternalStore(subscribe, read, read);
+  return useSyncExternalStore(
+    useMoveSubscription(chat.epicId, chat.chatId),
+    read,
+    read,
+  );
 }
 
 export function readNumberedChatMove(
@@ -547,10 +626,12 @@ export function discardChatMovesForTask(epicId: string): void {
 }
 
 export function discardAllChatMoves(): void {
-  for (const entry of entries.values()) entry.releaseHostHold?.();
+  const active = Array.from(entries.values());
+  for (const entry of active) entry.releaseHostHold?.();
   entries.clear();
   taskMoves.clear();
-  notify();
+  for (const { state } of active)
+    notify(state.epicId, keyOf(state.epicId, state.chatId));
 }
 
 export function resetChatLiveMovesForTests(): void {

@@ -6,9 +6,12 @@
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EpicIndexSummarizeSubtreesResponse } from "@traycer/protocol/host/epic/index-questions";
-import { useEpicIndexSubtreeDescendants } from "@/hooks/epic/use-epic-index-subtree-descendants";
+import { useEpicIndexSubtreeRead } from "@/hooks/epic/use-epic-index-subtree-read";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
-import type { ArtifactDescendantCounts } from "@/lib/epic-tree-cascade";
+import type { EpicIndexArtifact } from "@traycer/protocol/host/epic/index-subscribe";
+type ArtifactDescendantCounts = Readonly<
+  Record<EpicIndexArtifact["kind"], number>
+>;
 import {
   createIndexLaneRig,
   disposeIndexLaneRig,
@@ -90,17 +93,20 @@ function answered(): Promise<void> {
 function mount(artifactId: string | null) {
   return renderHook(
     (props: { readonly artifactId: string | null }) =>
-      useEpicIndexSubtreeDescendants({
-        session: useArtifactIndexSession(),
-        client: useEpicSessionHostClient(),
-        epicId: EPIC_ID,
-        artifactId: props.artifactId,
-      }),
+      useEpicIndexSubtreeRead(
+        {
+          session: useArtifactIndexSession(),
+          client: useEpicSessionHostClient(),
+          epicId: EPIC_ID,
+          artifactId: props.artifactId,
+        },
+        undefined,
+      ).answer?.descendantsByKind ?? null,
     { wrapper: rig.Wrapper, initialProps: { artifactId } },
   );
 }
 
-describe("useEpicIndexSubtreeDescendants", () => {
+describe("useEpicIndexSubtreeRead", () => {
   beforeEach(() => {
     rig = createIndexLaneRig({
       epicId: EPIC_ID,
@@ -122,12 +128,16 @@ describe("useEpicIndexSubtreeDescendants", () => {
     const view = renderHook(
       () => {
         const client = useEpicSessionHostClient();
-        const counts = useEpicIndexSubtreeDescendants({
-          session: useArtifactIndexSession(),
-          client,
-          epicId: EPIC_ID,
-          artifactId: ARTIFACT_ID,
-        });
+        const counts =
+          useEpicIndexSubtreeRead(
+            {
+              session: useArtifactIndexSession(),
+              client,
+              epicId: EPIC_ID,
+              artifactId: ARTIFACT_ID,
+            },
+            undefined,
+          ).answer?.descendantsByKind ?? null;
         return { client, counts };
       },
       { wrapper: rig.Wrapper },

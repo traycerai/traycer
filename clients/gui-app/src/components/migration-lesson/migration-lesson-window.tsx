@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
 import { AskWhatCanChange } from "@/components/chat-role-change/ask-what-can-change";
 import { ChatChangeRowEnd } from "@/components/chat-role-change/chat-change-row-end";
 import { ChatPullArea } from "@/components/chat-role-change/chat-pull-area";
@@ -8,7 +8,6 @@ import { useLightDoneChange } from "@/components/chat-role-change/use-light-done
 import {
   archivedChats,
   beforeNowPairs,
-  pairsWithName,
   type BeforeNowChat,
 } from "@/components/migration-lesson/before-now-pairs";
 import type { BeforeNowState } from "@/components/migration-lesson/before-now-state";
@@ -26,6 +25,7 @@ import { changeLesson } from "@/components/migration-lesson/lesson-visits";
 import { NotKnownChatLine } from "@/components/migration-lesson/not-known-chat-line";
 import { useLessonRows } from "@/components/migration-lesson/use-lesson-rows";
 import type { MigrationLessonWindow } from "@/components/migration-lesson/use-migration-lesson-window";
+import { useSearch } from "@/components/migration-lesson/use-search";
 import {
   DialogDescription,
   DialogHeader,
@@ -75,14 +75,11 @@ export function MigrationLessonContent(props: {
     view: visit.view,
     onViewChange: changeView,
   });
-  const [search, setSearch] = useState("");
+  const search = useSearch({ pairs, view, onViewChange: changeView });
+  // What was typed stays when a chat goes.
   const canSearch =
+    search.text !== "" ||
     chats.filter((chat) => !chat.isArchived).length > MOST_WITHOUT_SEARCH;
-  const wanted = canSearch ? search.trim() : "";
-  const found = useMemo(
-    () => (wanted === "" ? null : pairsWithName(pairs, wanted)),
-    [pairs, wanted],
-  );
   const failed = visit.save === "failed";
   return (
     <>
@@ -95,7 +92,9 @@ export function MigrationLessonContent(props: {
             others are bots. They still run on the same computers.
           </DialogDescription>
         </div>
-        {canSearch ? <FindAChat value={search} onChange={setSearch} /> : null}
+        {canSearch ? (
+          <FindAChat value={search.text} onChange={search.onTextChange} />
+        ) : null}
       </DialogHeader>
       <ChatPullArea
         groups={groups}
@@ -107,7 +106,7 @@ export function MigrationLessonContent(props: {
           <BeforeNowView
             shown={shown}
             pairs={pairs}
-            found={found}
+            found={search.found}
             state={view}
             onStateChange={changeView}
             nowSlot={

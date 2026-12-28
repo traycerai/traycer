@@ -6559,7 +6559,11 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
           saved,
           transcriptWindowRef.current,
           chatTimelineRef.current,
-          committedEndInsetRef.current,
+          {
+            inset: committedEndInsetRef.current,
+            adjustment: listTopOffsetAdjustmentRef.current,
+            items: listRowsRef.current,
+          },
         );
     };
     persistCurrentScrollRef.current = persistCurrentScroll;
@@ -8846,7 +8850,11 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
           restoreSourceSnapshotRef.current,
           transcriptWindowRef.current,
           chatTimelineRef.current,
-          committedEndInsetRef.current,
+          {
+            inset: committedEndInsetRef.current,
+            adjustment: listTopOffsetAdjustmentRef.current,
+            items: listRowsRef.current,
+          },
         ),
       placeForOtherView: () => placeForOtherViewRef.current(),
     }),
