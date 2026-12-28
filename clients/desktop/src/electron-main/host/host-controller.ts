@@ -1,4 +1,7 @@
-import { HOST_LOGIN_ITEM_APPROVAL_REQUIRED } from "@traycer-clients/shared/platform/runner-host";
+import {
+  HOST_LOGIN_ITEM_APPROVAL_REQUIRED,
+  WINDOWS_HOST_REOPEN_REQUIRED,
+} from "@traycer-clients/shared/platform/runner-host";
 import { randomUUID } from "node:crypto";
 import { app } from "electron";
 import { constants } from "node:fs";
@@ -140,6 +143,7 @@ import {
   type DesktopHostInstallRecord,
   type HostEndpointReachabilityProbe,
 } from "./host-state";
+import { readOlderHostActivity } from "./older-host-activity";
 import { appliedLocalHostCapability } from "./local-host-capability";
 import { readPidMetadataState } from "./host-lifecycle";
 import { getPublishedProcessIdentityVerdict } from "./process-identity";
@@ -282,6 +286,16 @@ function restartTargetArgs(target: RestartTargetHost | null): string[] {
 // `host service start` could not start the service: on a packaged Mac whose
 // job launchd no longer has loaded, the start that is left is a register.
 const SERVICE_CONTROL_FAILED_CODE = "E_SERVICE_CONTROL_FAILED";
+const WINDOWS_HANDOFF_RETRY =
+  "Choose File → Exit, then open Traycer from the Start menu and try again.";
+function isWindowsHandoffRefusal(err: unknown): boolean {
+  return (
+    err instanceof TraycerCliError &&
+    err.code === SERVICE_CONTROL_FAILED_CODE &&
+    isPlainObject(err.details) &&
+    err.details.reason === "windows-host-ancestry"
+  );
+}
 const LOCK_BUSY_MESSAGE = "Another Traycer process is managing the host.";
 // Another holder started the host, or launchd is admitting it. This outcome
 // stays inside the start-first flow so it can observe and publish that host.
@@ -1490,7 +1504,12 @@ export class HostController {
     updateCheckFailed: (installedVersion) =>
       this.updateCheckFailed ||
       (this.latestVersionCache !== null &&
-        isStrictlyNewerHostVersion(this.latestVersionCache, installedVersion)),
+        (isStrictlyNewerHostVersion(
+          this.latestVersionCache,
+          installedVersion,
+        ) ||
+          !compareHostVersions(this.latestVersionCache, installedVersion)
+            .comparable)),
     onChange: () => this.notifyStatusInputsChanged(),
   });
 
@@ -1500,6 +1519,9 @@ export class HostController {
   // reachable. `ensureFailureCode` carries the CLI's error code from
   // `classifyEnsureLikeError` to that record within ONE lane job - the lane
   // runs a job at a time, and `convergeReady` resets it before its body runs.
+  // A successful keep-installed ensure can confirm a live host without
+  // completing a refused manual update, even on the same release line.
+  private windowsReopenTarget: string | null = null;
   private lastEnsureFailure: HostEnsureFailure | null = null;
   private ensureFailureCode: string | null = null;
 
@@ -1802,10 +1824,7 @@ export class HostController {
         appliedLocalHostCapability() === "none",
       ).then(({ reachable, endpoint }) => {
         const version = reachable?.version ?? null;
-        if (version !== null && this.lastEnsureFailure !== null) {
-          this.lastEnsureFailure = null;
-          this.notifyStatusInputsChanged();
-        }
+        if (version !== null) this.observeRunningHostVersion(version);
         return { runningRuntimeVersion: version, hostEndpoint: endpoint };
       }),
       installedWithGenerationRead.then(({ generation }) =>
@@ -1826,6 +1845,25 @@ export class HostController {
       (updateReady || installIndeterminate) && staged !== null
         ? await this.readUpdateDeferral(staged.stageId, noteDeferralError)
         : { value: null, expiresAtMs: null };
+    // A new host can take over before the next update retry. Its normal
+    // host.status RPC owns the dialog as soon as it is compatible again.
+    let olderHostUpdate = this.olderHostUpdate.current;
+    if (
+      olderHostUpdate?.kind === "host-busy" &&
+      runningRuntimeVersion !== null
+    ) {
+      if (!isHostVersionBelow(runningRuntimeVersion, MINIMUM_HOST_VERSION)) {
+        olderHostUpdate = null;
+      } else if (hostEndpoint !== null) {
+        // This read is for display only. An update can finish while we wait.
+        const activity = await readOlderHostActivity(hostEndpoint);
+        const current = this.olderHostUpdate.current;
+        olderHostUpdate =
+          current === olderHostUpdate && activity !== null
+            ? { ...olderHostUpdate, activity }
+            : current;
+      }
+    }
     const status: HostControllerStatus = {
       localAttempt: localAttempt.value,
       download: this.downloadStatus,
@@ -1843,9 +1881,13 @@ export class HostController {
       reachable: runningRuntimeVersion !== null,
       removedByUser: removed,
       checkedAt: new Date().toISOString(),
-      lastEnsureFailure: this.lastEnsureFailure,
+      lastEnsureFailure:
+        this.lastEnsureFailure ??
+        (this.windowsReopenTarget === null
+          ? null
+          : WINDOWS_HOST_REOPEN_REQUIRED),
       updateDeferral: updateDeferral.value,
-      olderHostUpdate: this.olderHostUpdate.current,
+      olderHostUpdate,
     };
     const retryStatusFilesOnChangeCheck =
       installIndeterminate ||
@@ -1884,6 +1926,8 @@ export class HostController {
       directRepairs,
       hostEndpoint,
       expiresAtMs: earliestExpiry(
+        // Refresh all open windows together, including after a failed read.
+        olderHostUpdate?.kind === "host-busy" ? Date.now() + 5_000 : null,
         localAttempt.expiresAtMs,
         updateDeferral.expiresAtMs,
       ),
@@ -4496,7 +4540,9 @@ export class HostController {
     request: StopHostRequest,
   ): StopHostOutcome {
     const code = err instanceof TraycerCliError ? err.code : null;
-    const message = describeError(err);
+    const message = isWindowsHandoffRefusal(err)
+      ? WINDOWS_HANDOFF_RETRY
+      : describeError(err);
     switch (code) {
       case HOST_BUSY_CODE:
         log.info("[host-controller] host stop refused", {
@@ -4626,11 +4672,27 @@ export class HostController {
         this.ensureFailureCode = null;
         const outcome = (await this.isPackagedMacOwned())
           ? await this.convergeReadyPackagedMac(force, keepInstalled)
-          : await this.convergeReadyCliOwned(force, keepInstalled);
+          : await this.convergeReadyCliOwned(force, keepInstalled, null);
         this.recordEnsureOutcome(outcome);
         return outcome;
       },
     );
+  }
+
+  private observeRunningHostVersion(version: string): void {
+    const target = this.windowsReopenTarget;
+    if (target !== null && !isStrictlyNewerHostVersion(target, version)) {
+      this.windowsReopenTarget = null;
+      this.notifyStatusInputsChanged();
+    }
+    if (
+      this.lastEnsureFailure !== null &&
+      (this.lastEnsureFailure.code !== WINDOWS_HOST_REOPEN_REQUIRED.code ||
+        !isHostVersionBelow(version, MINIMUM_HOST_VERSION))
+    ) {
+      this.lastEnsureFailure = null;
+      this.notifyStatusInputsChanged();
+    }
   }
 
   /**
@@ -4783,6 +4845,7 @@ export class HostController {
   private async convergeReadyCliOwned(
     force: boolean,
     keepInstalled: boolean,
+    carriedTarget: string | null,
   ): Promise<MutationOutcome<ConvergeReadyOk>> {
     const prePid = (await readRunningHostIdentity(this.layout))?.pid ?? null;
     const bundledHostArchive = await resolveWindowsBundledHostArchive();
@@ -4801,7 +4864,9 @@ export class HostController {
       raw = await this.streamBundled<unknown>(args);
     } catch (err) {
       await this.reloadAfterServiceCycleFailure();
-      return this.classifyEnsureLikeError(err);
+      return carriedTarget === null
+        ? this.classifyEnsureLikeError(err)
+        : this.classifyApplyLikeError(err, "retry-with-force", carriedTarget);
     }
     const result = parseEnsureResult(raw);
     // Fixup B7: a non-throwing result can still carry a post-swap start
@@ -5126,8 +5191,18 @@ export class HostController {
 
   private classifyEnsureLikeError<T>(err: unknown): MutationOutcome<T> {
     // For `recordEnsureOutcome`, which runs once this ensure's job returns.
-    this.ensureFailureCode = err instanceof TraycerCliError ? err.code : null;
-    return this.classifyMutationSubprocessError(err, "retry-with-force");
+    const outcome = this.classifyApplyLikeError<T>(
+      err,
+      "retry-with-force",
+      null,
+    );
+    this.ensureFailureCode =
+      outcome.kind === "failed"
+        ? outcome.errorCode
+        : err instanceof TraycerCliError
+          ? err.code
+          : null;
+    return outcome;
   }
 
   /**
@@ -5229,7 +5304,9 @@ export class HostController {
       }
       return {
         kind: "failed",
-        message: hostUpdateFailureMessage(err.code, err.message),
+        message: isWindowsHandoffRefusal(err)
+          ? WINDOWS_HANDOFF_RETRY
+          : hostUpdateFailureMessage(err.code, err.message),
         errorCode: err.code,
       };
     }
@@ -5734,24 +5811,71 @@ export class HostController {
           await this.stageLatest();
           await this.awaitDownloadLaneIdle();
 
-          const eligibleStage = this.eligibleStage;
           const installed = await readDesktopHostInstallRecord(
             this.layout,
             null,
           );
-          const staged = await readDesktopHostStagedRecord(this.layout, null);
+          let staged = await readDesktopHostStagedRecord(this.layout, null);
+          const installedBelowFloor = await this.hasPublishedBelowFloorHost();
+          // `host download --automatic` refuses incomparable `local-*` installs
+          // (`host install --from`) so background updates never clobber a local
+          // build. When the user explicitly clicks "Update now" on a below-floor
+          // `local-*` host, stage the latest registry release by exact version.
+          if (
+            trigger === "manual" &&
+            this.eligibleStage === null &&
+            staged === null &&
+            installed !== null &&
+            installedBelowFloor &&
+            this.latestVersionCache !== null &&
+            !compareHostVersions(this.latestVersionCache, installed.version)
+              .comparable &&
+            !isHostVersionBelow(this.latestVersionCache, MINIMUM_HOST_VERSION)
+          ) {
+            const requestedVersion = this.latestVersionCache;
+            await this.runDownloadLane(requestedVersion);
+            await this.awaitDownloadLaneIdle();
+            staged = await readDesktopHostStagedRecord(this.layout, null);
+            if (
+              staged !== null &&
+              staged.stageId !== null &&
+              staged.version === requestedVersion
+            ) {
+              this.eligibleStage = {
+                version: staged.version,
+                fingerprint: encodeStageFingerprint(staged.stageId),
+              };
+            }
+          }
+          const eligibleStage = this.eligibleStage;
           const carriedVersion =
             trigger === "manual" ? await carriedHostVersion() : null;
-          if (
+          const carriedNewerThanInstalled =
             carriedVersion !== null &&
             (installed === null ||
-              isStrictlyNewerHostVersion(carriedVersion, installed.version)) &&
+              isStrictlyNewerHostVersion(carriedVersion, installed.version) ||
+              (!compareHostVersions(carriedVersion, installed.version)
+                .comparable &&
+                (installed.runtimeVersion !== null
+                  ? isStrictlyNewerHostVersion(
+                      carriedVersion,
+                      installed.runtimeVersion,
+                    )
+                  : installedBelowFloor &&
+                    !isHostVersionBelow(
+                      carriedVersion,
+                      MINIMUM_HOST_VERSION,
+                    ))));
+          if (
+            carriedVersion !== null &&
+            carriedNewerThanInstalled &&
             (eligibleStage === null ||
               isStrictlyNewerHostVersion(
                 carriedVersion,
                 eligibleStage.version,
               )) &&
-            (this.latestVersionCache === null ||
+            ((eligibleStage === null && staged === null) ||
+              this.latestVersionCache === null ||
               !isStrictlyNewerHostVersion(
                 this.latestVersionCache,
                 carriedVersion,
@@ -5773,7 +5897,11 @@ export class HostController {
                 // Explicit update: no --keep-installed or --respect-hold.
                 const outcome = (await this.isPackagedMacOwned())
                   ? await this.convergeReadyPackagedMac(force, false)
-                  : await this.convergeReadyCliOwned(force, false);
+                  : await this.convergeReadyCliOwned(
+                      force,
+                      false,
+                      carriedVersion,
+                    );
                 if (outcome.kind !== "ok") return outcome;
                 return {
                   kind: "ok",
@@ -5979,11 +6107,16 @@ export class HostController {
         outcome: this.classifyApplyLikeError<ApplyStagedOk>(
           err,
           "retry-with-force",
+          stageVersion,
         ),
       };
     }
     await this.recordSilentCliFailure("host apply", stageVersion, err);
-    return this.classifyApplyLikeError<ApplyStagedOk>(err, "retry-with-force");
+    return this.classifyApplyLikeError<ApplyStagedOk>(
+      err,
+      "retry-with-force",
+      stageVersion,
+    );
   }
 
   private async applyStagedCliOwned(
@@ -6362,7 +6495,22 @@ export class HostController {
   private classifyApplyLikeError<T>(
     err: unknown,
     continuation: BusyContinuation,
+    targetVersion: string | null,
   ): MutationOutcome<T> {
+    // Manual Update now can run either a carried ensure or staged apply
+    // without going through convergeReady's recordEnsureOutcome. Publish
+    // the same evidence for status subscribers and the guarded reopen IPC.
+    if (isWindowsHandoffRefusal(err)) {
+      this.lastEnsureFailure =
+        targetVersion === null ? WINDOWS_HOST_REOPEN_REQUIRED : null;
+      if (targetVersion !== null) this.windowsReopenTarget = targetVersion;
+      this.notifyStatusInputsChanged();
+      return {
+        kind: "failed",
+        message: WINDOWS_HOST_REOPEN_REQUIRED.message,
+        errorCode: WINDOWS_HOST_REOPEN_REQUIRED.code,
+      };
+    }
     return this.classifyMutationSubprocessError(err, continuation);
   }
 
@@ -6615,7 +6763,7 @@ export class HostController {
       ) {
         return null;
       }
-      return this.classifyApplyLikeError(err, "activate");
+      return this.classifyApplyLikeError(err, "activate", null);
     }
   }
 
@@ -6783,7 +6931,7 @@ export class HostController {
           ) {
             return { kind: "ok", value: { activated: false } };
           }
-          return this.classifyApplyLikeError(err, "activate");
+          return this.classifyApplyLikeError(err, "activate", null);
         }
       },
     );
@@ -7035,7 +7183,7 @@ export class HostController {
       );
     } catch (err) {
       await this.reloadAfterServiceCycleFailure();
-      return this.classifyApplyLikeError(err, "retry-with-force");
+      return this.classifyApplyLikeError(err, "retry-with-force", pin);
     }
     const result = parseInstallResult(raw);
     if (result.postSwapAction !== null && result.postSwapAction !== "none") {

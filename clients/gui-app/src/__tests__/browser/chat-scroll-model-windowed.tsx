@@ -1,3 +1,4 @@
+import { moveJumpHold } from "@/stores/chats/__tests__/jump-hydration-fixture";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { ran } from "@/components/courier/__tests__/courier-webhook-folds-support";
 import { PendingInterviewCard } from "@/components/chat/segments/pending-interview/pending-interview-card";
@@ -263,9 +264,9 @@ const SETTINGS: ChatRunSettings = {
 };
 
 /**
- * `?question=text`, `=choice` or `=two`: the probe's `askQuestion` puts an
+ * `?question=text`, `=choice`, `=two` or `=picks`: the probe's `askQuestion` puts an
  * open question card at the end of the last reply, with a typed answer, with
- * choices and "Other", or with two typed questions on two pages. What streams
+ * choices and "Something else…", two typed questions on two pages, or two choice pages. What streams
  * next lands below it, in its own block. The host accepts its answer at once.
  */
 const QUESTION = params.get("question");
@@ -282,15 +283,15 @@ function questionFor(requestId: string): ChatRequestInput {
   const typed = { pick: null, type: "text" as const, options: [] };
   const first = choiceField("first", {
     label: "What should the release note say?",
-    ...(QUESTION === "choice" ? { pick: null } : typed),
+    ...(QUESTION === "choice" || QUESTION === "picks" ? { pick: null } : typed),
   });
   const second = choiceField("second", {
     label: "Who signs it off?",
-    ...typed,
+    ...(QUESTION === "picks" ? { pick: null } : typed),
   });
   return questionInput(
     `Question ${requestId}`,
-    QUESTION === "two" ? [first, second] : [first],
+    QUESTION === "two" || QUESTION === "picks" ? [first, second] : [first],
   );
 }
 
@@ -3010,7 +3011,7 @@ function WindowedFixtureBody(): ReactElement {
       requestOrdinal: (ordinal: number): string => {
         const key = rowIdAt(ordinal);
         if (key === null) throw new Error("Jump ordinal was not indexed");
-        handle.store.getState().requestTranscriptOrdinal(ordinal);
+        moveJumpHold(handle.store.getState(), ordinal);
         setReviewConsumed(true);
         setReviewRequest({
           kind: "message",
@@ -3086,7 +3087,7 @@ function WindowedFixtureBody(): ReactElement {
           (reviewPlacement.current?.resumeSettlement ?? null) !== null,
         indexCommitted: reviewIndexCommitted.current,
         reports: reviewResults.current.slice(),
-        heldOrdinal: handle.store.getState().jumpTargetOrdinal,
+        heldOrdinal: handle.store.getState().heldJumpOrdinals[0] ?? null,
         readerMoves: readerMovedReports,
         geometry: readGeometry(),
       }),
@@ -3373,7 +3374,7 @@ function WindowedFixtureBody(): ReactElement {
       // What a surface holding a pending jump does: name the ordinal it
       // waits on, so the store plans its hydration, and clear it with `null`.
       holdOrdinal: (ordinal: number | null): void =>
-        handle.store.getState().requestTranscriptOrdinal(ordinal),
+        moveJumpHold(handle.store.getState(), ordinal),
       readerMovedReports: (): number => readerMovedReports,
       reindex: (): void => host.reindex(),
       dropTurn: (turn: number): void => host.dropTurn(turn),
@@ -3430,7 +3431,7 @@ function WindowedFixtureBody(): ReactElement {
                     transcriptWindow={transcriptWindow}
                     holdTranscriptOrdinal={state.holdTranscriptOrdinal}
                     transcriptJumpPending={
-                      state.jumpTargetOrdinal !== null && !reviewConsumed
+                      state.heldJumpOrdinals.length !== 0 && !reviewConsumed
                     }
                     onVisibleOrdinalRangeChange={reportVisibleRange}
                     onFindReadOrdinalChange={reportFindReadOrdinal}
@@ -3458,9 +3459,9 @@ function WindowedFixtureBody(): ReactElement {
                       reviewResults.current.push({
                         requestId,
                         outcome,
-                        heldOrdinal: reader.jumpTargetOrdinal,
+                        heldOrdinal: reader.heldJumpOrdinals[0] ?? null,
                       });
-                      reader.requestTranscriptOrdinal(null);
+                      moveJumpHold(reader, null);
                       setReviewRequest((request) =>
                         request?.requestId === requestId ? null : request,
                       );

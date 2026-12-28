@@ -1,3 +1,4 @@
+import { isOpencodeFamilyHarness } from "@/lib/chat/opencode-line";
 import type { OpencodeLine } from "@traycer/protocol/common/opencode-line";
 import { currentNewBotPack } from "@/stores/composer/composer-toolbar-store";
 import {
@@ -514,6 +515,7 @@ function useNewBotLookKeys(input: {
   const { pack, requester, target } = input;
   const { harnessId, profileId } = input.selection;
   const host = useHostDirectoryEntry(pack ? target : null);
+  const bound = useChatOpencodeLine();
   const key =
     pack &&
     requester &&
@@ -526,14 +528,14 @@ function useNewBotLookKeys(input: {
           JSON.stringify([
             harnessId,
             profileId,
-            catalogOpencodeLineParam(harnessId, pack.line),
+            catalogOpencodeLineParam(harnessId, bound ?? pack.line),
           ]),
         )
       : null;
   // Before line discovery we can show the last default's label. Once
   // discovered, only that line can supply it.
   const defaultKey =
-    key && requester && pack?.line
+    key && requester && bound === null && pack?.line
       ? computerModelLookKey(
           requester,
           target,
@@ -551,7 +553,8 @@ function useRailPacks(
   const filtered = useStore(store, (s) => s.catalog.newBotRetry);
   return useMemo(() => {
     if (!data) return { rows: EMPTY_PREPARING_BY_HARNESS_ID, targets: null };
-    if (filtered !== undefined) return newBotRail(data.providers, filtered);
+    if (filtered !== undefined)
+      return newBotRail(data.providers, filtered, line);
     return {
       rows: providerPackPreparingByHarnessId(data.providers, line),
       targets: null,
@@ -569,9 +572,20 @@ function useNewBotChip(store: ComposerToolbarStore, targetHostId: string) {
   return { pack, waiting, line: pack?.line ?? null };
 }
 function chipPackStatus(pack: NewBotPack | null, waiting: boolean) {
-  return waiting && pack?.pending
-    ? (pack.preparing?.kind ?? "downloading")
+  return waiting && pack?.pending && pack.preparing
+    ? pack.preparing.kind
     : null;
+}
+
+// A side prompt can use a different line than its parent chat.
+function canUseChatLook(
+  look: SavedModelLook,
+  bound: OpencodeLine | null,
+  harnessId: HarnessModelSelection["harnessId"],
+) {
+  return (
+    look.waiting && (bound !== null || !isOpencodeFamilyHarness(harnessId))
+  );
 }
 
 /** How the chip draws the pick until its computer's lists have it. */
@@ -604,6 +618,7 @@ function useChipLook(
   );
   const look = useSavedModelLook({
     ...answers,
+    placeholder: answers.waiting || answers.placeholder,
     edited: useStore(store, (s) => s.pendingSettingsEmit),
     selection: pick.selection,
     raw: useStore(store, (s) => s.values.selection),
@@ -644,13 +659,19 @@ function useChipLook(
   const sandboxName = useStore(store, (s) =>
     s.sandboxRunTarget === null ? null : chipModelName(s),
   );
-  if (waiting)
+  const bound = useChatOpencodeLine();
+  if (waiting) {
+    const own = canUseChatLook(look, bound, harnessId);
+    const name =
+      previous?.names.find((model) => model.slug === modelSlug)?.label ??
+      (own ? look.name : modelSlug);
     return {
-      savedLook: null,
-      heldModelName:
-        previous?.names.find((model) => model.slug === modelSlug)?.label ??
-        modelSlug,
+      savedLook: own
+        ? look
+        : { name, model: null, waiting: true, account: null },
+      heldModelName: name,
     };
+  }
   return sandboxName === null
     ? { savedLook: look, heldModelName: look.name }
     : { savedLook: null, heldModelName: sandboxName };

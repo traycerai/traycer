@@ -1,3 +1,4 @@
+import { useChatRowMove } from "@/hooks/chats/use-chat-row-move";
 import { NotificationWatch } from "@/components/notifications/notification-watch-menu";
 import { useThreadDrop } from "./use-thread-drop";
 import { useMissingBotPicture } from "./use-missing-bot-picture";
@@ -2067,13 +2068,18 @@ function TaskThreadRow(props: {
           chatId={thread.chat.id}
           hostId={thread.chat.hostId}
         />
-        {powers === "full" ? <ThreadRowStateMarks thread={thread} /> : null}
-        {powers !== "full" || thread.activity === "idle" ? (
+        {powers === "full" ? (
+          <ThreadRowStateMarks
+            epicId={props.epicId}
+            thread={thread}
+            swapsWithMenu={swapsWithMenu}
+          />
+        ) : (
           <ThreadRowIdleTime
             updatedAt={thread.chat.updatedAt}
             swapsWithMenu={swapsWithMenu}
           />
-        ) : null}
+        )}
       </button>
     </ManagedThreadRow>
   );
@@ -2086,20 +2092,24 @@ function TaskThreadRow(props: {
  */
 function ThreadRowStateMarks(props: {
   readonly thread: TaskThreadSummary;
+  readonly epicId: string;
+  readonly swapsWithMenu: boolean;
 }): ReactNode {
-  const { thread } = props;
+  const move = useChatRowMove(props.epicId, props.thread.chat.id);
+  const thread = move?.state ?? props.thread;
+  const label = move?.activity.word ?? "Working";
   return (
     <>
       {thread.activity === "working" ? (
         <TooltipWrapper
-          label="Working"
+          label={label}
           side="top"
           sideOffset={undefined}
           align={undefined}
         >
           <span data-testid="thread-working-glyph" className="flex shrink-0">
             <WorkingDots />
-            <span className="sr-only">Working</span>
+            <span className="sr-only">{label}</span>
           </span>
         </TooltipWrapper>
       ) : null}
@@ -2125,6 +2135,12 @@ function ThreadRowStateMarks(props: {
             <span className="sr-only">Failed</span>
           </span>
         </TooltipWrapper>
+      ) : null}
+      {thread.activity === "idle" ? (
+        <ThreadRowIdleTime
+          updatedAt={props.thread.chat.updatedAt}
+          swapsWithMenu={props.swapsWithMenu}
+        />
       ) : null}
     </>
   );
@@ -2442,6 +2458,7 @@ function TaskBotRowLine(props: {
 }): ReactNode {
   const { bot, powers } = props;
   const state = useBotRowState(props.epicId, bot);
+  const move = useChatRowMove(props.epicId, bot.chat.id);
   const pausedService = usePausedService(props.epicId, bot.chat.id);
   const now = useSampledNow();
 
@@ -2453,8 +2470,10 @@ function TaskBotRowLine(props: {
     return <ChatPowersLine powers={powers} />;
   return (
     <BotStateMarks
-      state={state}
-      activity={botActivityParts(state, bot.chat, props.unread, now)}
+      state={move?.state ?? state}
+      activity={
+        move?.activity ?? botActivityParts(state, bot.chat, props.unread, now)
+      }
       pausedService={pausedService}
       // The marks are laid out above the name's overlay, which covers the
       // row; they let every press and hover through to it, so a press on

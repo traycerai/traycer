@@ -261,6 +261,10 @@ function NarrationActions(
       className={cn(
         "flex flex-wrap items-center gap-2",
         props.align === "center" ? "justify-center" : "justify-end",
+        // Let the update controls wrap with Open settings in this row.
+        // The same controls keep their own column in Settings.
+        props.variant.kind === "update-host" &&
+          "[&_[data-host-update-group]]:contents [&_[role=status]]:order-first [&_[role=status]]:basis-full [&_[role=alert]]:order-last [&_[role=alert]]:basis-full",
       )}
     >
       {/* The app updater IS the remedy here, and it is unconditional: this

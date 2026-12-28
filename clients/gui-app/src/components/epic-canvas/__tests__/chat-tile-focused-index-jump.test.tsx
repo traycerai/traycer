@@ -348,7 +348,7 @@ beforeEach(() => {
   evictChatTabStateForEpic(EPIC_ID);
   hostState.turnRunning = false;
   useToolOpenStore.setState({ openIds: new Set() });
-  useChatTranscriptJumpStore.setState({ requestsByChatId: {} });
+  useChatTranscriptJumpStore.setState({ requestsByTileId: {} });
   useSubagentOpenStore.setState({ openIds: new Set() });
   subagentOpenInitializedScopes.delete(CHAT_ARTIFACT.instanceId);
   evictSubagentOpenStoresForEpic(EPIC_ID);
@@ -433,6 +433,56 @@ describe("a jump in the Focused view over the Focused index", () => {
     jumpTo({ kind: "message", messageId: "message-not-here" });
     await settleLegendList();
     expect(readCourierDetailedView(CHAT_ARTIFACT.id, "new")).toBe(false);
+  });
+
+  const movedCut = assistantRecord("cut", 129, [
+    {
+      type: "error",
+      blockId: "cut-block",
+      timestamp: 129,
+      status: "errored",
+      message: "This answer stopped when the chat moved to another computer.",
+      code: "HOST_SHUTDOWN",
+      recoverable: true,
+      failure: null,
+    },
+  ]);
+
+  it("hides the moved warning when the bot says Working before a turn id arrives", async () => {
+    const { session } = await openDense(allLoaded([opening(), movedCut]));
+    expect(rowOf("assistant:turn-cut").textContent).toContain("Session ended");
+    act(() =>
+      session.callbacks.onTurnStateChanged({
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ARTIFACT.id,
+        kind: "turnStateChanged",
+        activeTurn: null,
+        runStatus: "running",
+        turnInProgress: true,
+      }),
+    );
+    await settleLegendList();
+    expect(document.body.textContent).toContain("Working");
+    expect(document.body.textContent).not.toContain("Session ended");
+    expect(mountedRow("assistant:turn-cut")).toBeNull();
+  });
+
+  it("keeps the moved ending in both views when a later turn is only in Detailed", async () => {
+    await openDense({
+      ...allLoaded([opening(), ...sends(24, 2), movedCut, silentTurn()]),
+      latestForkableAssistantMessageId: "message-silent",
+    });
+    const check = async () => {
+      jumpTo({ kind: "message", messageId: "cut" });
+      await settleLegendList();
+      expect(rowOf("assistant:turn-cut").textContent).toContain(
+        "Session ended",
+      );
+    };
+    await check();
+    await showDetailed();
+    await check();
   });
 
   it.each([
@@ -1177,21 +1227,9 @@ describe("a jump in the Focused view over the Focused index", () => {
     };
   }
 
-  /** Until the tile has the row of the parked jump, and no longer. */
-  async function untilTakenUp(): Promise<void> {
-    const parked = () =>
-      Object.values(useChatTranscriptJumpStore.getState().requestsByChatId);
-    for (let turn = 0; turn < 50 && parked().length > 0; turn += 1) {
-      await advanceLegendListTime(1);
-    }
-    expect(parked()).toEqual([]);
-    // The tile takes the landing up once the request is spent.
-    await advanceLegendListTime(1);
-  }
-
   async function press(target: ChatTranscriptJumpTarget): Promise<void> {
     jumpTo(target);
-    await untilTakenUp();
+    await settleLegendList();
   }
 
   it.each(JUMPS)(

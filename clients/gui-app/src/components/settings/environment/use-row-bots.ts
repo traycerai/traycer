@@ -1,8 +1,10 @@
+import { withServiceActivity } from "./bot-activity";
 import type { ConnectorUsageRead } from "@/hooks/bot-connectors/use-connector-usage-query";
 import { useJiraAppBotsQuery } from "@/hooks/bot-connectors/use-jira-app-bots-query";
 import {
   connectorBots,
   withJiraBots,
+  type ConnectorUse,
   type ConnectorBots,
   type ConnectorListing,
 } from "./connector-list-model";
@@ -28,7 +30,9 @@ export function useRowBots(
     service?.events?.status === "disconnected" &&
     service.events.installs.length === 0
   ) {
-    if (data !== undefined) return withJiraBots(null, environmentId, data);
+    if (data !== undefined) {
+      return withActivity(withJiraBots(null, environmentId, data), usage);
+    }
     if (!isFetched) return null;
     return {
       environmentId,
@@ -43,5 +47,13 @@ export function useRowBots(
   if (usage === "loading") return null;
   if (shared === "unread") return "unread";
   if (data === undefined) return isError ? "unread" : null;
-  return withJiraBots(shared, environmentId, data);
+  return withActivity(withJiraBots(shared, environmentId, data), usage);
+}
+function withActivity(list: ConnectorUse | null, usage: ConnectorUsageRead) {
+  return list
+    ? {
+        ...list,
+        bots: withServiceActivity(list.bots, "jira", usage, list.environmentId),
+      }
+    : null;
 }

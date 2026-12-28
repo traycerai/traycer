@@ -1,5 +1,6 @@
 /** The conversation the outside-fold suites draw, through the real row models. */
 import { renderHook } from "@testing-library/react";
+import type { OpenChatQueuedPromptItem } from "@traycer/protocol/host/agent/gui/subscribe";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import type {
   ExternalMessageEvent,
@@ -97,6 +98,58 @@ export function priya(id: string, at: number): Outside {
     place: ENG,
     ended: true,
     note: null,
+  };
+}
+
+const SETTINGS = {
+  ultracode: false,
+  harnessId: "claude" as const,
+  model: "claude-sonnet",
+  permissionMode: "supervised" as const,
+  reasoningEffort: null,
+  serviceTier: null,
+  agentMode: "regular" as const,
+  profileId: null,
+};
+
+export function outsideDelivery(
+  id: string,
+  deliveryId: string,
+  provider: string,
+) {
+  const source = outsideRow({
+    ...priya(id, DAY_ONE),
+    provider,
+    ended: false,
+    place: { ...ENG, name: "#release" },
+  });
+  if (source.message.kind !== "external")
+    throw new Error("expected an external service message");
+  return { ...source.message, deliveryId };
+}
+
+export function queuedOutside(
+  id: string,
+  deliveryId: string,
+  provider: string,
+  at: number,
+): OpenChatQueuedPromptItem {
+  return {
+    kind: "prompt",
+    queueItemId: `queue-${id}`,
+    messageId: id,
+    message: outsideDelivery(id, deliveryId, provider),
+    sender: { type: "user", userId: "owner-1" },
+    settings: SETTINGS,
+    accountContext: { type: "PERSONAL" },
+    sentFromHostId: null,
+    delivery: "next_turn",
+    status: "paused",
+    targetTurnId: null,
+    steerRequest: null,
+    fallbackReason: null,
+    createdAt: at,
+    updatedAt: at,
   };
 }
 
@@ -330,6 +383,7 @@ export function posted(
 export interface Run {
   readonly events: RenderedMessagesInput["events"];
   readonly activeTurn: RenderedMessagesInput["activeTurn"];
+  readonly waitingPersonSends?: ReadonlyArray<OpenChatQueuedPromptItem>;
 }
 
 /** What the reader chose and sees, and how the issues were last drawn. */
@@ -382,6 +436,7 @@ export function renderedInput(
     messages,
     events: run.events,
     rowContext: {},
+    waitingPersonSends: run.waitingPersonSends ?? [],
     pendingUserMessages: [],
     withdrawnMessageId: null,
     liveAssistantMessage: null,

@@ -1,3 +1,4 @@
+import { reportRecordPlacement } from "@/lib/tab-navigation";
 import { useLandingDecision } from "../first-landing-state";
 import { cloudChatIdOf } from "@traycer/protocol/persistence/chat-sync/cloud-chat-id";
 import {
@@ -88,6 +89,7 @@ import {
   useCloudChatHasCloudAuthorization,
   useCloudChatList,
   useCloudChatViewerId,
+  type CloudChatListAnswer,
 } from "@/hooks/chats/use-cloud-chat-queries";
 import { useNegotiatedStreamMethodVersion } from "@/hooks/host/use-host-supports-method";
 import { usePersonIdentityResolver } from "@/hooks/identity/use-person-identity";
@@ -98,6 +100,7 @@ import {
   takeRestoredOwnDeletions,
 } from "@/components/epic-canvas/hooks/removed-artifact-tab-notice";
 import {
+  settleClosedChatMoves,
   replaceMovedChatTabsInEpic,
   resolveMovedChatOwnerHostId,
   unseenTransferDeltaRefetchKey,
@@ -160,7 +163,10 @@ import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { getEpicSessionHandleHostId } from "@/lib/registries/epic-session-registry";
 import { readHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-connection-registry";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
-import { projectionHasArtifactRecords } from "@/lib/registries/artifact-index-seam";
+import {
+  projectionHasArtifactRecords,
+  wholeListArtifactAnswer,
+} from "@/lib/registries/artifact-index-seam";
 import {
   collectPanes,
   seededOpenerPaneId,
@@ -242,6 +248,7 @@ import { taskChatCensus } from "@/lib/bots-in-tasks/task-chat-census";
 import type { TaskChatCensus } from "@/lib/bots-in-tasks";
 import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useStore } from "zustand";
+import { useShallow } from "zustand/react/shallow";
 
 const PRIMARY_CHAT_COMPOSER_SELECTOR =
   "[data-chat-composer] [data-composer-editor]";
@@ -313,10 +320,13 @@ function focusRequestKeyOf(request: {
  * GUI-owned canvas/tab store synchronized after mount. These writes target
  * external stores backed by a live stream/Y.Doc, so they intentionally stay
  * in effects rather than being derived during render.
+ *
+ * Returns the answer of the task's list of cloud chats that it works with, so
+ * what stands beside it needs no reader of its own.
  */
 export function useEpicRouteSynchronization(
   intent: EpicRouteFocusIntent,
-): void {
+): CloudChatListAnswer {
   const {
     epicId,
     tabId,
@@ -562,14 +572,17 @@ export function useEpicRouteSynchronization(
   );
   const canvas = useEpicCanvas(tabId);
   const indexSession = useArtifactIndexSession();
-  const projectionHasArtifacts = useStore(
+  const artifactEvidence = useStore(
     handle.store,
-    projectionHasArtifactRecords,
+    useShallow((state) => ({
+      artifacts: state.artifacts,
+      deletedArtifacts: state.deletedArtifacts,
+      artifactRecordMode: state.artifactRecordMode,
+      artifactRecordDisplayMode: state.artifactRecordDisplayMode,
+      artifactMembershipNeedsSnapshot: state.artifactMembershipNeedsSnapshot,
+    })),
   );
-  const deletedArtifacts = useStore(
-    handle.store,
-    (state) => state.deletedArtifacts,
-  );
+  const { deletedArtifacts } = artifactEvidence;
   const stateStreamVersion = useNegotiatedStreamMethodVersion(
     sessionHostId,
     "epic.state.subscribe",
@@ -1199,6 +1212,7 @@ export function useEpicRouteSynchronization(
     // rather than ours to honour over whatever they moved to. Spend the key so
     // a later arrival of the same record cannot revive it.
     if (hasExplicitFocus && focusRequestRetired) {
+      reportRecordPlacement(tabId, focusedAt, routeFocus, TILE_NOT_PLACED);
       lastAutoOpenKey.current = key;
       return;
     }
@@ -1296,6 +1310,8 @@ export function useEpicRouteSynchronization(
     const placed = placeRouteAutoOpen({
       decision,
       tabId,
+      reportPlacement: (placement) =>
+        reportRecordPlacement(tabId, focusedAt, routeFocus, placement),
       alreadyActive,
       previousCanvas,
       refusalNoticeId: agentFocusRefusalNoticeId(agentRequest),
@@ -1372,6 +1388,7 @@ export function useEpicRouteSynchronization(
     routeRequestedArtifactId,
     requestKeyId,
     requestedArtifactId,
+    routeFocus,
     requestedBoundHostId,
     agentTarget,
     agentAnswer,
@@ -1440,10 +1457,9 @@ export function useEpicRouteSynchronization(
     cloudChatsAuthorizeSweep || !cloudChatsCloudAuthorized;
   useEffect(() => {
     const projectionDecides = snapshotLoaded && recordSweepRuns;
-    if (!projectionDecides && indexSession === null) return;
     const liveIds = new Set(records.map((record) => record.id));
     const hasLiveRecord = (id: string) => liveIds.has(id);
-    if (projectionDecides && projectionHasArtifacts) {
+    if (snapshotLoaded && projectionHasArtifactRecords(artifactEvidence)) {
       forgetNotifiedRemovedArtifacts(epicId, liveIds);
       const { selfDeletedArtifactIds, unmarkArtifactSelfDeleted } =
         useEpicCanvasStore.getState();
@@ -1454,23 +1470,31 @@ export function useEpicRouteSynchronization(
         deletedArtifacts.byId,
       ).forEach(unmarkArtifactSelfDeleted);
     }
-    // Where the task is read through the index lane, the projection holds no
-    // artifact rows: an artifact tab closes only on its pin's `deleted`
-    // answer. One not answered yet, or unknown to the computer, stays and its
-    // tile says so, as does one being created. A closed tile is pinned by
-    // nobody, so the recovery prune below keeps it.
-    const keepsArtifactTab = (tile: EpicCanvasTileRef) =>
-      pendingCreateArtifactIds.has(tile.id) ||
-      artifactTabPins.get(tile.id)?.state !== "deleted" ||
-      (indexSession !== null && !indexSession.pinAnswerConfirmed(tile.id));
     const keepsTile = (tile: EpicCanvasTileRef) => {
       if (isEpicArtifactKind(tile.type)) {
-        if (indexSession !== null) return keepsArtifactTab(tile);
-        if (!projectionHasArtifacts) return true;
+        if (pendingCreateArtifactIds.has(tile.id)) return true;
+        if (indexSession !== null) {
+          return (
+            artifactTabPins.get(tile.id)?.state !== "deleted" ||
+            !indexSession.pinAnswerConfirmed(tile.id)
+          );
+        }
+        // An outgoing editor can still hold work across a session change.
+        if (
+          isMarkdownArtifactKind(tile.type) &&
+          heldRecordIds.has(tile.id) &&
+          !Object.hasOwn(deletedArtifacts.byId, tile.id)
+        )
+          return true;
+        return (
+          wholeListArtifactAnswer(
+            { ...artifactEvidence, snapshotLoaded },
+            tile.id,
+          ) !== "deleted"
+        );
       }
       return (
         !projectionDecides ||
-        (isMarkdownArtifactKind(tile.type) && heldRecordIds.has(tile.id)) ||
         isTileRefRecordLive(
           tile,
           pendingCreateArtifactIds,
@@ -1506,6 +1530,7 @@ export function useEpicRouteSynchronization(
       liveArtifactsById: handle.store.getState().artifacts.byId,
       deletedById: deletedArtifacts.byId,
       selfDeletedIds: canvasState.selfDeletedArtifactIds,
+      ownArtifactDeletionTabs: canvasState.ownArtifactDeletionTabs,
       removalNoticesSupported,
       viewerUserId,
       resolvePerson,
@@ -1528,7 +1553,7 @@ export function useEpicRouteSynchronization(
     tabId,
     closeCanvasTab,
     indexSession,
-    projectionHasArtifacts,
+    artifactEvidence,
     artifactTabPins,
     deletedArtifacts,
     handle,
@@ -1559,6 +1584,8 @@ export function useEpicRouteSynchronization(
     ...movedChatListOf(cloudChats),
     armChats,
   });
+
+  return cloudChats;
 }
 
 /** What the moved-chat reconcile reads of the task's cloud chat list. */
@@ -1730,6 +1757,7 @@ function reconcileMovedChatTabsInCanvas(input: {
       }
     }
   }
+  settleClosedChatMoves(epicId, epicState.chatRecordRefs.byKey, viewerUserId);
   if (shouldRefetchCloudChats) {
     void refetchCloudChats();
   }
@@ -3314,6 +3342,13 @@ function seededInstance(
   return getCurrentNestedFocusTarget(seeded)?.tileInstanceId ?? undefined;
 }
 
+function focusedCanvasPlacement(tabId: string): TilePlacement {
+  const instanceId = seededInstance(tabId, undefined);
+  return instanceId === undefined
+    ? TILE_NOT_PLACED
+    : { kind: "focused-existing", instanceId };
+}
+
 function routeTargetOpened(placement: TilePlacement): boolean {
   return placement.kind === "created" || placement.kind === "focused-existing";
 }
@@ -3321,6 +3356,7 @@ function routeTargetOpened(placement: TilePlacement): boolean {
 function placeRouteAutoOpen(args: {
   readonly decision: RoutePlacementDecision;
   readonly tabId: string;
+  readonly reportPlacement: (placement: TilePlacement) => void;
   readonly previousCanvas: EpicCanvasState | undefined;
   readonly alreadyActive: boolean;
   readonly refusalNoticeId: string | undefined;
@@ -3335,6 +3371,7 @@ function placeRouteAutoOpen(args: {
   const install = installAnswerExpectation(decision);
   if (install === "retry") return;
   if (install.kind === "refused") {
+    args.reportPlacement(TILE_NOT_PLACED);
     const notice = routePlacementRefusal(decision);
     if (notice !== undefined) toast.error(notice, { id: refusalNoticeId });
     return;
@@ -3345,6 +3382,7 @@ function placeRouteAutoOpen(args: {
     if (keepFocus) {
       spend(decision.answer !== null);
       observePendingTile(decision);
+      args.reportPlacement(focusedCanvasPlacement(tabId));
     }
     discardUnplacedChatOpenExpectation(install, TILE_NOT_PLACED);
     return seededInstance(tabId, args.previousCanvas);
@@ -3358,6 +3396,7 @@ function placeRouteAutoOpen(args: {
     decision.observeOpened(decision.answer, placement.instanceId);
   if (placement.kind === "focused-existing") observePendingTile(decision);
   discardUnplacedChatOpenExpectation(install, placement);
+  args.reportPlacement(placement);
   return placement.kind === "created" ? placement.instanceId : undefined;
 }
 

@@ -1,3 +1,4 @@
+import { WINDOWS_HOST_REOPEN_REQUIRED } from "@traycer-clients/shared/platform/runner-host";
 import { NO_SERVING_PEER_DECISION } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import {
   afterEach,
@@ -28,6 +29,10 @@ import { useEffect, useRef, type ReactNode } from "react";
 import { toast } from "sonner";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  HOST_UPDATE_SERVICE_DISABLED_MESSAGE,
+  SERVICE_TASK_NOT_OWNED_MESSAGE,
+} from "@traycer-clients/shared/platform/host-service-notices";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { StreamAuthRevalidator } from "@traycer-clients/shared/auth/bearer-revalidator";
@@ -62,6 +67,8 @@ import {
 } from "@traycer/protocol/host/index";
 import type {
   ITraycerCli,
+  IHostManagement,
+  HostControllerStatus,
   MutationLaneStatus,
 } from "@traycer-clients/shared/platform/runner-host";
 import {
@@ -109,6 +116,7 @@ import {
 } from "@/hooks/host/use-host-stream-client-for";
 import { resetHostStreamClientCacheForTest } from "@/lib/host/host-stream-client-cache";
 import { WindowHostModalHost } from "@/components/layout/dialogs/window-host-modal-host";
+import { HostUpdateBanner } from "@/components/home/host-update-banner";
 import { SignOutConfirmDialog } from "@/components/auth/sign-out-confirm-dialog";
 import {
   HostReadinessControllerContext,
@@ -330,15 +338,26 @@ vi.mock("@/hooks/runner/use-runner-traycer-host-status-query", () => ({
  * The host controller's mutation lane, which is where ALL provisioning
  * narration comes from - never this renderer's own mutation observer.
  */
+type ControllerStatusData = {
+  readonly mutation: MutationLaneStatus | null;
+} & Partial<HostControllerStatus>;
+
 const controllerStatus = vi.hoisted(() => ({
-  data: undefined as
-    | { readonly mutation: MutationLaneStatus | null }
-    | undefined,
+  data: undefined as ControllerStatusData | undefined,
+  dataUpdatedAt: 0,
+  isError: false,
+  refetch: vi.fn(),
 }));
 
-vi.mock("@/hooks/runner/use-runner-host-controller-status-query", () => ({
-  useRunnerHostControllerStatusQuery: () => controllerStatus,
-}));
+vi.mock(
+  "@/hooks/runner/use-runner-host-controller-status-query",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/runner/use-runner-host-controller-status-query")
+    >()),
+    useRunnerHostControllerStatusQuery: () => controllerStatus,
+  }),
+);
 
 // Pinned so the version-skew DIRECTION under test is a property of the
 // fixture, not of whatever version this build happens to carry.
@@ -692,9 +711,17 @@ function runtimeOver(
   });
 }
 
-async function createModalHostRuntimeFixture(
+function createModalHostRuntimeFixture(
   entry: RemoteHostDirectoryEntry,
   fetchMode: HostPolicyFetchMode,
+): Promise<ModalHostRuntimeFixture> {
+  return createRuntimeWithManagement(entry, fetchMode, null);
+}
+
+async function createRuntimeWithManagement(
+  entry: RemoteHostDirectoryEntry,
+  fetchMode: HostPolicyFetchMode,
+  hostManagement: IHostManagement | null,
 ): Promise<ModalHostRuntimeFixture> {
   installRuntimeFetch(fetchMode);
   const rows: ModalHostRuntimeFixture["rows"] = { current: [entry] };
@@ -704,8 +731,9 @@ async function createModalHostRuntimeFixture(
     localHost: null,
     hosts: [],
     workspaceFolderPickerPaths: undefined,
-    hasLocalHost: false,
+    hasLocalHost: hostManagement !== null,
     traycerCli: undefined,
+    hostManagement,
   });
   const auth = new AuthService({ runnerHost });
   await runnerHost.tokenStore.signIn(
@@ -721,7 +749,8 @@ async function createModalHostRuntimeFixture(
     onRegistryPollTick: null,
     authContextId: () => "user-1",
     credentialGeneration: () => 0,
-    localHostIdSeeder: () => Promise.resolve(null),
+    localHostIdSeeder: () =>
+      Promise.resolve(hostManagement === null ? null : LOCAL_HOST_ID),
   });
   await directory.start();
   await directory.refresh();
@@ -770,24 +799,86 @@ function renderHostWithRuntimeController(
   fixture: ModalHostRuntimeFixture,
   controller: HostReadinessController,
   bypassed: boolean,
-): void {
+): () => void {
   const queryClient = new QueryClient({
     defaultOptions: {
       queries: { retry: false },
       mutations: { retry: false },
     },
   });
-  render(
+  const tree = () => (
     <QueryClientProvider client={queryClient}>
       <RunnerHostProvider runnerHost={fixture.runnerHost}>
         <HostRuntimeContext.Provider value={fixture.binding}>
           <HostReadinessControllerContext.Provider value={controller}>
+            {fixture.runnerHost.hostManagement !== null && (
+              <HostUpdateBanner className={undefined} />
+            )}
             <WindowHostModalHost bypassed={bypassed} />
           </HostReadinessControllerContext.Provider>
         </HostRuntimeContext.Provider>
       </RunnerHostProvider>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
+  const view = render(tree());
+  return () => view.rerender(tree());
+}
+
+function bannerManagement(): IHostManagement {
+  const unused = (): never => {
+    throw new Error("Unexpected host operation");
+  };
+  return {
+    getHostControllerStatus: () =>
+      Promise.resolve(controllerDataWithMutation(null)),
+    convergeReady: unused,
+    applyStaged: unused,
+    activateInstalled: unused,
+    installVersion: unused,
+    uninstallHost: unused,
+    restartHost: unused,
+    uninstallTraycer: unused,
+    getRemovalState: unused,
+    clearRemoval: unused,
+    getHostLogs: unused,
+    runDoctor: unused,
+    availableVersions: unused,
+    installedRecord: unused,
+    registerService: unused,
+    deregisterService: unused,
+    registryCheck: unused,
+    freePortAndRestart: unused,
+    runDoctorRepairQueued: unused,
+    freePortAndRestartIfIdle: unused,
+    cliManifest: unused,
+    restartHostIfIdle: unused,
+    restartHostServiceIfHostIdle: unused,
+    runDoctorRepairIfIdle: unused,
+    getHostName: unused,
+    setHostName: unused,
+  };
+}
+
+function controllerDataWithMutation(
+  mutation: MutationLaneStatus | null,
+): HostControllerStatus {
+  return {
+    mutation,
+    localAttempt: null,
+    download: null,
+    installedVersion: "1.5.0",
+    latestVersion: "1.5.5",
+    stagedVersion: "1.5.5",
+    installedRuntimeVersion: null,
+    runningRuntimeVersion: null,
+    updateReady: true,
+    activation: "activated",
+    reachable: true,
+    removedByUser: false,
+    checkedAt: "2026-12-28T00:00:00.000Z",
+    lastEnsureFailure: null,
+    updateDeferral: null,
+  };
 }
 
 /** A count of one event, awaited by its ordinal: no wait runs on a clock. */
@@ -973,6 +1064,9 @@ beforeEach(() => {
   vi.mocked(toast).mockClear();
   hostStatus.data = undefined;
   controllerStatus.data = undefined;
+  controllerStatus.dataUpdatedAt = 0;
+  controllerStatus.isError = false;
+  controllerStatus.refetch.mockReset();
   authErrorToastHarness.show.mockReset();
   hostPolicyPatchCalls = 0;
   clientIdentityHarness.compatibilityEpoch = 3;
@@ -1013,6 +1107,7 @@ afterEach(() => {
   FakeNativeWebSocket.instances.length = 0;
   vi.unstubAllGlobals();
   cleanup();
+  vi.useRealTimers();
   for (const fixture of modalHostRuntimeFixtures.splice(0)) {
     fixture.runtime.dispose();
     fixture.directory.dispose();
@@ -4982,5 +5077,303 @@ describe("<WindowHostModalHost />", () => {
       );
       expect(screen.queryByTestId("window-host-modal")).toBeNull();
     });
+
+    function incompatible(
+      hostId: string,
+      hostVersion: string,
+    ): HostLeaseSnapshot {
+      return deadLease(hostId, {
+        reason: "incompatible",
+        detail: {
+          code: "older-host",
+          hostVersion,
+          minSupportedVersion: "2.0.0",
+          clientCompatibility: null,
+        },
+      });
+    }
+
+    async function startUpdating(
+      reopenForHostUpdate: (() => Promise<void>) | null,
+    ) {
+      const status: HostControllerStatus = {
+        ...controllerDataWithMutation(null),
+        lastEnsureFailure: reopenForHostUpdate
+          ? WINDOWS_HOST_REOPEN_REQUIRED
+          : null,
+      };
+      const fixture = await createRuntimeWithManagement(
+        remoteHostEntry("2.0.0", "current"),
+        "normal",
+        {
+          ...bannerManagement(),
+          ...(reopenForHostUpdate ? { reopenForHostUpdate } : {}),
+          getHostControllerStatus: () => Promise.resolve(status),
+        },
+      );
+      const controller = controllerFor(
+        { ...EMPTY_PRESENTATION, targetKind: "local", localBootIntent: true },
+        GATE_OPEN,
+      );
+      vi.useFakeTimers();
+      controllerStatus.data = status;
+      controllerStatus.dataUpdatedAt = Date.now();
+      applySnapshot({
+        targetHostId: LOCAL_HOST_ID,
+        leases: [incompatible(LOCAL_HOST_ID, "1.5.4")],
+      });
+      const redraw = renderHostWithRuntimeController(
+        fixture,
+        controller,
+        false,
+      );
+      if (reopenForHostUpdate)
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(5);
+        });
+      const offline = () => {
+        applySnapshot({
+          targetHostId: LOCAL_HOST_ID,
+          noPeerPresentation: "offline",
+          leases: [],
+        });
+        redraw();
+      };
+      const begin = (kind: MutationLaneStatus["kind"]) => {
+        controllerStatus.data = controllerDataWithMutation({
+          kind,
+          progress: null,
+          startedAt: new Date().toISOString(),
+        });
+        controllerStatus.dataUpdatedAt = Date.now();
+        offline();
+      };
+      return { begin, redraw, offline, fixture };
+    }
+
+    const card = () => screen.getByTestId("window-host-startup-card");
+    const updateButton = { name: "Update now" };
+
+    it("keeps Enable background service beside the local update card before a press", async () => {
+      const { fixture, redraw, offline } = await startUpdating(null);
+      await act(async () => {
+        fixture.runnerHost.setLocalHost({
+          hostId: LOCAL_HOST_ID,
+          websocketUrl: "ws://127.0.0.1:43210/rpc",
+          version: "1.5.4",
+          pid: 4242,
+          systemHostName: "Test computer",
+          displayName: "Test computer",
+          availability: "available",
+        });
+        await fixture.directory.refresh();
+      });
+      controllerStatus.data = {
+        ...controllerDataWithMutation(null),
+        updateDeferral: {
+          code: "E_SERVICE_REGISTRATION_DISABLED",
+          message: HOST_UPDATE_SERVICE_DISABLED_MESSAGE,
+        },
+      };
+      redraw();
+      expect(within(card()).getByRole("button", updateButton)).toBeTruthy();
+      const enable = { name: "Enable background service" };
+      expect(screen.getByRole("button", enable)).toBeTruthy();
+      offline();
+      expect(screen.getByRole("button", enable)).toBeTruthy();
+    });
+
+    it("keeps the reason an update must wait for another account", async () => {
+      const { redraw } = await startUpdating(null);
+      controllerStatus.data = {
+        ...controllerDataWithMutation(null),
+        updateDeferral: {
+          code: "E_SERVICE_TASK_NOT_OWNED",
+          message: SERVICE_TASK_NOT_OWNED_MESSAGE,
+        },
+      };
+      redraw();
+      expect(within(card()).getByRole("button", updateButton)).toBeTruthy();
+      expect(screen.getByText(SERVICE_TASK_NOT_OWNED_MESSAGE)).toBeTruthy();
+    });
+
+    const reopen = { name: "Reopen Traycer" };
+    it("leaves one working Reopen on the card and restores the strip on its own", async () => {
+      const request = vi.fn(() => Promise.resolve());
+      const { offline } = await startUpdating(request);
+      expect(screen.getAllByRole("button", reopen)).toHaveLength(1);
+      fireEvent.click(within(card()).getByRole("button", reopen));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1);
+      });
+      expect(request).toHaveBeenCalledTimes(1);
+      offline();
+      expect(screen.getByRole("button", reopen)).toBeTruthy();
+    });
+
+    it("keeps the local Reopen beside another computer's card", async () => {
+      const { redraw } = await startUpdating(() => Promise.resolve());
+      applySnapshot({
+        targetHostId: REMOTE_HOST_ID,
+        leases: [incompatible(REMOTE_HOST_ID, "1.4.9")],
+      });
+      redraw();
+      expect(card().textContent).toContain("1.4.9");
+      expect(screen.getByRole("button", reopen)).toBeTruthy();
+    });
+
+    it("keeps a running and then failed Reopen on the strip when the local card appears", async () => {
+      const request = Promise.withResolvers<void>();
+      const { redraw, offline } = await startUpdating(() => request.promise);
+      offline();
+      const strip = screen.getByRole("button", reopen);
+      fireEvent.click(strip);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5);
+      });
+      applySnapshot({
+        targetHostId: LOCAL_HOST_ID,
+        leases: [incompatible(LOCAL_HOST_ID, "1.5.4")],
+      });
+      redraw();
+      expect(within(card()).getByRole("button", reopen)).toBeTruthy();
+      expect(strip.isConnected && strip.hasAttribute("disabled")).toBe(true);
+      await act(async () => {
+        request.reject(new Error("reopen failed"));
+        await vi.advanceTimersByTimeAsync(5);
+      });
+      expect(screen.getByRole("alert").textContent).toContain(
+        "Couldn’t reopen Traycer",
+      );
+      expect(strip.isConnected).toBe(true);
+    });
+
+    it("hides only the duplicate local offer and restores it when the card goes away", async () => {
+      const { offline } = await startUpdating(null);
+      expect(within(card()).getByRole("button", updateButton)).toBeTruthy();
+      expect(screen.getAllByRole("button", updateButton)).toHaveLength(1);
+      offline();
+      expect(screen.getByText("No host is available")).toBeTruthy();
+      expect(screen.getByRole("button", updateButton)).toBeTruthy();
+    });
+
+    it("keeps the local offer when the card asks for an app update and lets that card go when the host stops", async () => {
+      const { begin, redraw } = await startUpdating(null);
+      controllerStatus.data = {
+        ...controllerDataWithMutation(null),
+        installedVersion: "2.0.0",
+        latestVersion: "2.0.1",
+        stagedVersion: "2.0.1",
+        updateReady: true,
+      };
+      applySnapshot({
+        targetHostId: LOCAL_HOST_ID,
+        leases: [
+          deadLease(LOCAL_HOST_ID, {
+            reason: "incompatible",
+            detail: {
+              code: "protocol-major-ahead",
+              hostVersion: "2.0.0",
+              minSupportedVersion: "2.0.0",
+              clientCompatibility: null,
+            },
+          }),
+        ],
+      });
+      redraw();
+
+      expect(card().getAttribute("data-variant")).toBe("update-host");
+      expect(screen.queryByTestId("window-host-modal-update-host")).toBeNull();
+      expect(screen.getByText(/2\.0\.1/)).toBeTruthy();
+      expect(screen.getByRole("button", updateButton)).toBeTruthy();
+
+      begin("apply");
+      expect(screen.getByText("No host is available")).toBeTruthy();
+      expect(card().getAttribute("data-variant")).toBe("offline");
+      expect(screen.queryByTestId("window-host-modal-update-host")).toBeNull();
+    });
+
+    it("keeps the apply heading through the gap and takes a fresh refusal from a still too old host", async () => {
+      const { begin, redraw } = await startUpdating(null);
+      begin("apply");
+      expect(
+        within(card()).getByText("Applying the host update…"),
+      ).toBeTruthy();
+      controllerStatus.data = controllerDataWithMutation(null);
+      applySnapshot({
+        targetHostId: LOCAL_HOST_ID,
+        leases: [incompatible(LOCAL_HOST_ID, "1.5.5")],
+      });
+      redraw();
+      expect(card().textContent).toContain("1.5.5");
+      expect(card().textContent).not.toContain("Applying the host update");
+      expect(screen.getAllByRole("button", updateButton)).toHaveLength(1);
+    });
+
+    it.each(["activate", "respawn"] as const)(
+      "keeps the local card during %s and releases it on failure",
+      async (kind) => {
+        const { begin, redraw } = await startUpdating(null);
+        begin(kind);
+        applySnapshot({
+          targetHostId: LOCAL_HOST_ID,
+          noPeerPresentation: "connecting",
+        });
+        expect(card().getAttribute("data-variant")).toBe("update-host");
+        controllerStatus.data = {
+          ...controllerDataWithMutation(null),
+          lastEnsureFailure: { message: "Update failed", code: null },
+        };
+        applySnapshot({
+          targetHostId: LOCAL_HOST_ID,
+          noPeerPresentation: "offline",
+        });
+        redraw();
+        expect(screen.getByText("No host is available")).toBeTruthy();
+      },
+    );
+
+    it("does not carry a local update onto another computer or hide its separate offer", async () => {
+      const { begin, redraw } = await startUpdating(null);
+      begin("apply");
+      applySnapshot({
+        targetHostId: REMOTE_HOST_ID,
+        leases: [incompatible(REMOTE_HOST_ID, "1.4.9")],
+      });
+      expect(card().textContent).toContain("1.4.9");
+      expect(card().textContent).not.toContain("Applying the host update");
+      controllerStatus.data = controllerDataWithMutation(null);
+      redraw();
+      expect(screen.getAllByRole("button", updateButton)).toHaveLength(2);
+      applySnapshot({
+        targetHostId: REMOTE_HOST_ID,
+        noPeerPresentation: "offline",
+      });
+      expect(screen.getByText("No host is available")).toBeTruthy();
+    });
+
+    it.each(["ended", "failed", "stalled"] as const)(
+      "rechecks lost progress and restores the offline card when the status read is %s",
+      async (result) => {
+        const { begin, redraw } = await startUpdating(null);
+        begin("apply");
+        expect(card().getAttribute("data-variant")).toBe("update-host");
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(5_000);
+        });
+        expect(controllerStatus.refetch).toHaveBeenCalledWith({
+          cancelRefetch: false,
+        });
+        if (result === "ended")
+          controllerStatus.data = controllerDataWithMutation(null);
+        if (result === "failed") controllerStatus.isError = true;
+        if (result === "stalled")
+          await act(async () => {
+            await vi.advanceTimersByTimeAsync(10_000);
+          });
+        redraw();
+        expect(screen.getByText("No host is available")).toBeTruthy();
+      },
+    );
   });
 });

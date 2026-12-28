@@ -1,8 +1,10 @@
 import { appLogger } from "@/lib/logger";
 import type { PendingSendFacts } from "@/lib/sandboxes/pending-sandbox-send-transition";
-import type {
-  StagedSandbox,
-  StagedSandboxLineage,
+import type { StartTiming } from "./new-sandbox-start";
+import {
+  stagedSandboxLineage,
+  type StagedSandbox,
+  type StagedSandboxLineage,
 } from "@/stores/composer/staged-sandbox-store";
 
 /**
@@ -43,7 +45,18 @@ export type SandboxDeliveryOutcome =
   | "interrupted"
   | NonNullable<StagedSandbox["failure"]>["kind"];
 
+const starts = new WeakMap<StagedSandboxLineage, StartTiming>();
+
+export function recordStartTiming(
+  stage: StagedSandbox | null,
+  timing: StartTiming,
+): void {
+  if (stage?.phase === "handoff")
+    starts.set(stagedSandboxLineage(stage), timing);
+}
+
 interface SandboxDelivery {
+  start?: StartTiming;
   readonly startedAt: number;
   /** When each step was first reached, in ms since the start. */
   readonly reached: Map<SandboxDeliveryStep, number>;
@@ -86,8 +99,16 @@ export function markSandboxDeliveryReadiness(
   pendingId: string,
   facts: Pick<PendingSendFacts, "settingsReady" | "agentReady" | "modelReady">,
   answered: { readonly agents: boolean; readonly providers: boolean },
+  stage: StagedSandbox,
 ): void {
   markSandboxDelivery(pendingId, "handoff");
+  const delivery = deliveries.get(pendingId);
+  const lineage = stagedSandboxLineage(stage);
+  const timing = starts.get(lineage);
+  if (delivery && timing) {
+    delivery.start = timing;
+    starts.delete(lineage);
+  }
   if (facts.settingsReady) markSandboxDelivery(pendingId, "settings");
   if (answered.agents) markSandboxDelivery(pendingId, "agents");
   if (answered.providers) markSandboxDelivery(pendingId, "providers");
@@ -121,6 +142,7 @@ export function finishSandboxDelivery(
   appLogger.info("[sandbox-delivery]", {
     pendingId,
     outcome,
+    ...delivery.start,
     totalMs: Math.round(readNow() - delivery.startedAt),
     ...Object.fromEntries(
       [...delivery.reached].map(([step, ms]) => [`${step}Ms`, ms]),

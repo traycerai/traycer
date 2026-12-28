@@ -151,6 +151,24 @@ export function groupsWithName(
   });
 }
 
+/** The chat and all that goes along with it, nothing for one not among them. */
+export function chatWithAllUnder(
+  groups: readonly NowGroup[],
+  chatId: string,
+): readonly BeforeNowChat[] {
+  for (const { top, threads, workers } of groups) {
+    const chats = [top, ...[...threads, ...workers].map(chatOf)];
+    const first = chats.find(({ id }) => id === chatId);
+    if (first === undefined) continue;
+    const found = new Set([first]);
+    // A set also walks what is added to it meanwhile.
+    for (const { id } of found)
+      for (const chat of chats) if (chat.isUnder === id) found.add(chat);
+    return [...found];
+  }
+  return [];
+}
+
 function chatOf(row: BeforeNowRow): BeforeNowChat {
   return row.chat;
 }

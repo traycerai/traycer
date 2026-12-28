@@ -3,7 +3,7 @@
  * the app holds when they prove it, and otherwise asked of the serving
  * computer once per pass. A pass belongs to the selection, the confirmation
  * and the computer it began under; only a new interaction renews it, and a
- * positive is asked again when the export is invoked.
+ * fresh export plan supplies the actual files after a press.
  */
 import type { ReactNode } from "react";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
@@ -19,6 +19,7 @@ import type { EpicIndexCanExportSelectionResponse } from "@traycer/protocol/host
 import { useIndexExportEligibility } from "@/hooks/epic/use-index-export-eligibility";
 import type { HostRpcRegistry } from "@/lib/host";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
+import { observeInFlightIndexQuestion } from "@/lib/host/test-support/fake-epic-index-questions";
 import {
   createIndexLaneRig,
   disposeIndexLaneRig,
@@ -260,7 +261,7 @@ describe("useIndexExportEligibility", () => {
     );
 
     await waitFor(() => expect(view.result.current.eligible).toBe(true));
-    await expect(view.result.current.confirm()).resolves.toBe(true);
+    expect(view.result.current.isCurrent()).toBe(true);
 
     expect(asked()).toHaveLength(0);
     window.release();
@@ -301,37 +302,39 @@ describe("useIndexExportEligibility", () => {
     expect(asked()).toHaveLength(1);
   });
 
-  it("asks again when the export is invoked, and refuses when the computer now says no", async () => {
+  it("uses the current eligibility pass without asking again when export starts", async () => {
     rig.questions.answer("canExportSelection", YES);
     const { view } = await mount(["a-1", "a-2"]);
     await waitFor(() => expect(view.result.current.eligible).toBe(true));
-    expect(asked()).toHaveLength(1);
 
-    rig.questions.answer("canExportSelection", NO);
-    let confirmed = true;
-    await act(async () => {
-      confirmed = await view.result.current.confirm();
-    });
-
-    expect(confirmed).toBe(false);
-    expect(asked()).toHaveLength(2);
+    expect(view.result.current.isCurrent()).toBe(true);
+    expect(asked()).toEqual([["a-1", "a-2"]]);
   });
 
-  it("confirms an invocation only on an answer that is still current when it lands", async () => {
-    rig.questions.answer("canExportSelection", YES);
+  it("ignores an earlier selection's answer that arrives after the next question", async () => {
+    const earlier = rig.questions.holdNext("canExportSelection");
+    const later = rig.questions.holdNext("canExportSelection");
     const { view } = await mount(["a-1", "a-2"]);
+    expect((await earlier.requested).selection.include).toEqual(["a-1", "a-2"]);
+
+    const previous = observeInFlightIndexQuestion(
+      rig.queryClient,
+      "canExportSelection",
+    );
+    try {
+      view.rerender({ include: ["a-1", "a-3"] });
+      expect((await later.requested).selection.include).toEqual(["a-1", "a-3"]);
+      await act(async () => {
+        earlier.release(YES);
+        expect(await previous.processed).toEqual(YES);
+      });
+      expect(view.result.current.eligible).toBe(false);
+    } finally {
+      previous.unsubscribe();
+    }
+
+    act(() => later.release(YES));
     await waitFor(() => expect(view.result.current.eligible).toBe(true));
-    const held = rig.questions.holdNext("canExportSelection");
-
-    let confirmed: Promise<boolean> | null = null;
-    act(() => {
-      confirmed = view.result.current.confirm();
-    });
-    await waitFor(() => expect(asked()).toHaveLength(2));
-    view.rerender({ include: ["a-1", "a-3"] });
-    act(() => held.release(YES));
-
-    await expect(confirmed).resolves.toBe(false);
   });
 
   it("discards the old answer the moment the selection changes", async () => {
@@ -356,7 +359,7 @@ describe("useIndexExportEligibility", () => {
 
     act(() => rig.lane.setIndexConfirmed(false));
     await waitFor(() => expect(view.result.current.eligible).toBe(false));
-    await expect(view.result.current.confirm()).resolves.toBe(false);
+    expect(view.result.current.isCurrent()).toBe(false);
     const held = rig.questions.holdNext("canExportSelection");
     act(() => rig.lane.setIndexConfirmed(true));
 
@@ -381,19 +384,14 @@ describe("useIndexExportEligibility", () => {
     expect(view.result.current.eligible).toBe(false);
   });
 
-  it("refuses an invocation when the computer's endpoint went away after a positive was cached", async () => {
+  it("does not ask eligibility again when the endpoint disappears after a positive answer", async () => {
     rig.questions.answer("canExportSelection", YES);
     const { view } = await mount(["a-1", "a-2"]);
     await waitFor(() => expect(view.result.current.eligible).toBe(true));
 
     act(() => rig.questions.setEndpoint(false));
-    let confirmed = true;
-    await act(async () => {
-      confirmed = await view.result.current.confirm();
-    });
-
-    expect(confirmed).toBe(false);
-    expect(asked()).toHaveLength(1);
+    await idle();
+    expect(asked()).toEqual([["a-1", "a-2"]]);
   });
 
   it("sends no ask when a recovery sweep reaches an answered question at an unchanged confirmation", async () => {
@@ -598,7 +596,7 @@ describe("useIndexExportEligibility", () => {
     await idle();
 
     expect(view.result.current.eligible).toBe(false);
-    await expect(view.result.current.confirm()).resolves.toBe(false);
+    expect(view.result.current.isCurrent()).toBe(false);
     expect(asked()).toHaveLength(0);
   });
 });

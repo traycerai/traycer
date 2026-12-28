@@ -417,6 +417,7 @@ export const RunnerHostInvoke = {
     "runnerHost:traycer:host:controllerStatus:get",
   // Idempotent "converge the host to reachable" (post-auth provisioning,
   // manual retry, Force restart). Resolves a `MutationOutcome`.
+  traycerHostReopenForUpdate: "runnerHost:traycer:host:reopenForUpdate",
   traycerHostConvergeReady: "runnerHost:traycer:host:convergeReady",
   // Applies the currently-staged version. Resolves a `MutationOutcome`.
   traycerHostApplyStaged: "runnerHost:traycer:host:applyStaged",

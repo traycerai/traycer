@@ -10,7 +10,9 @@ import type { EpicConversionLoss } from "@traycer/protocol/host/epic/status-subs
 import type { ChatRecordSummaryV116 } from "@traycer/protocol/host/epic/chat-records";
 import type { ChatMigrationSlice } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import type { StreamFrameEnvelope } from "@traycer/protocol/host-transport/stream-session";
+import { useLocalUpdateCardDrawn } from "@/stores/host/drawn-door-cover-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useWhatsNewStore } from "@/stores/onboarding/whats-new-store";
 import {
   HIDDEN_LESSONS,
@@ -33,7 +35,8 @@ const FIRST_EPOCH = "lesson-epoch-1";
 const NEXT_EPOCH = "lesson-epoch-2";
 const MIGRATED_AT = 42;
 const NEXT_MIGRATED_AT = 43;
-const UNDER_A_MINUTE = "This usually takes under a minute.";
+const UNDER_A_MINUTE =
+  "This usually takes under a minute. Your chats still run on the same computers.";
 const TAKES_LONG = /^This is taking longer than usual\./;
 
 const navigateMock = vi.hoisted(() => vi.fn());
@@ -245,6 +248,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  useLocalUpdateCardDrawn.setState(false);
   window.localStorage.clear();
   navigateMock.mockReset();
   vi.restoreAllMocks();
@@ -254,6 +258,61 @@ afterEach(() => {
 });
 
 describe("the migration wait window", () => {
+  it("keeps the small wait and task through update-card suppression", async () => {
+    const task = await openTask({
+      ...defaultTask(),
+      firstFrameIsMigration: true,
+    });
+    await task.saySnapshot(undefined, FIRST_EPOCH, running("upload"));
+    const smallWait = task.windowNode();
+    expect(smallWait).not.toBeNull();
+    expect(smallWait?.getAttribute("data-layout")).toBeNull();
+    expect(
+      screen.getByRole("heading", { name: "Migrating your task" }),
+    ).not.toBeNull();
+    expect(screen.getByText("33%")).not.toBeNull();
+
+    act(() => useLocalUpdateCardDrawn.setState(true));
+    expect(task.windowNode()).toBeNull();
+    fireEvent.keyDown(window, { key: "Escape" });
+    fireEvent.click(screen.getByTestId("outside-app-control"));
+    expect(useEpicCanvasStore.getState().tabsById["lesson-tab"]).toBeDefined();
+    expect(task.rig.handle.store.getState().migration.status).toBe("running");
+
+    act(() => useLocalUpdateCardDrawn.setState(false));
+    const restoredWait = task.windowNode();
+    expect(restoredWait).not.toBeNull();
+    expect(restoredWait?.getAttribute("data-layout")).toBeNull();
+    expect(
+      screen.getByRole("heading", { name: "Migrating your task" }),
+    ).not.toBeNull();
+    expect(screen.getByText("33%")).not.toBeNull();
+  });
+
+  it("keeps a running wait through update-card suppression and Escape", async () => {
+    const task = await openTask({
+      ...defaultTask(),
+      firstFrameIsMigration: true,
+    });
+    await task.saySnapshot(
+      { state: "expected" },
+      FIRST_EPOCH,
+      running("upload"),
+    );
+    expect(task.windowNode()).not.toBeNull();
+
+    act(() => useLocalUpdateCardDrawn.setState(true));
+    expect(task.windowNode()).toBeNull();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(task.rig.handle.store.getState().migration.status).toBe("running");
+
+    act(() => useLocalUpdateCardDrawn.setState(false));
+    expect(task.windowNode()).not.toBeNull();
+    expect(
+      screen.getByRole("heading", { name: "Migrating your task" }),
+    ).not.toBeNull();
+  });
+
   it("closes the small window when a migration settles without a word", async () => {
     const task = await openTask({
       ...defaultTask(),

@@ -1,5 +1,8 @@
 import { create } from "zustand";
-import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
+import type {
+  SandboxMember,
+  SandboxSummary,
+} from "@traycer/protocol/host/sandbox-control";
 import type { TaskHostRow } from "@traycer/protocol/host/task-host-summary";
 import { clearOnAccountChange } from "@/stores/auth/clear-on-account-change";
 
@@ -22,6 +25,7 @@ export const useListedSandboxStatesStore = create<ListedSandboxStates>(() => ({
 export function recordListedSandboxStates(
   rows: readonly SandboxSummary[],
 ): void {
+  for (const row of rows) recordListedEnd(row);
   useListedSandboxStatesStore.setState({
     byHostId: Object.fromEntries(rows.map((row) => [row.hostId, row.state])),
   });
@@ -29,6 +33,7 @@ export function recordListedSandboxStates(
 
 /** Takes in the one row a lifecycle request answered with. */
 export function recordListedSandboxState(row: SandboxSummary): void {
+  recordListedEnd(row);
   const { byHostId } = useListedSandboxStatesStore.getState();
   if (byHostId === null) return;
   useListedSandboxStatesStore.setState({
@@ -43,34 +48,79 @@ export function forgetListedSandboxStates(): void {
 
 clearOnAccountChange(forgetListedSandboxStates);
 
+interface Attribution {
+  readonly name: string;
+  readonly actor: string | SandboxMember;
+  readonly at: number;
+}
+
 interface EndedSandboxes {
+  readonly details: ReadonlyMap<string, Attribution>;
   readonly hostIds: ReadonlySet<string>;
 }
 
 /**
- * The sandboxes a task's hosts say are destroyed, by host id. The end is
+ * Sandboxes confirmed destroyed by the task hosts or sandbox service. The end is
  * permanent, and the sandbox list drops them.
  */
 export const useEndedSandboxesStore = create<EndedSandboxes>(() => ({
   hostIds: new Set(),
+  details: new Map(),
 }));
 
 /** Takes in the ends a task's hosts answer with. */
 export function recordEndedSandboxes(
-  hosts: readonly Pick<TaskHostRow, "hostId" | "sandboxEnd">[],
+  hosts: readonly (Pick<TaskHostRow, "hostId" | "sandboxEnd"> &
+    Partial<Pick<TaskHostRow, "label">>)[],
 ): void {
-  const { hostIds } = useEndedSandboxesStore.getState();
-  const ended = hosts
-    .filter((host) => host.sandboxEnd !== null && !hostIds.has(host.hostId))
-    .map((host) => host.hostId);
-  if (ended.length === 0) return;
+  for (const { hostId, label, sandboxEnd } of hosts) {
+    if (!sandboxEnd) continue;
+    recordConfirmedSandboxEnd(
+      hostId,
+      sandboxEnd.actor
+        ? {
+            name: label ?? "This sandbox",
+            actor: sandboxEnd.actor,
+            at: sandboxEnd.destroyedAt,
+          }
+        : null,
+    );
+  }
+}
+
+export function recordListedEnd(row: SandboxSummary): void {
+  if (row.state !== "destroyed") return;
+  const op = row.operation;
+  recordConfirmedSandboxEnd(
+    row.hostId,
+    op?.state === "destroyed" && op.actor !== null && op.cause === "verb"
+      ? { name: row.displayName, actor: op.actor, at: op.at }
+      : null,
+  );
+}
+
+// A local press can suppress stream faults before the service replies. Never
+// use that optimistic record for attribution, even after learning of the end.
+export function recordConfirmedSandboxEnd(
+  hostId: string,
+  detail: Attribution | null,
+): void {
+  const { hostIds, details } = useEndedSandboxesStore.getState();
+  if (hostIds.has(hostId) && (!detail || details.has(hostId))) return;
   useEndedSandboxesStore.setState({
-    hostIds: new Set([...hostIds, ...ended]),
+    hostIds: hostIds.has(hostId) ? hostIds : new Set(hostIds).add(hostId),
+    details: detail ? new Map(details).set(hostId, detail) : details,
   });
 }
 
 export function forgetEndedSandboxes(): void {
-  useEndedSandboxesStore.setState({ hostIds: new Set() });
+  useEndedSandboxesStore.setState({ hostIds: new Set(), details: new Map() });
 }
 
 clearOnAccountChange(forgetEndedSandboxes);
+
+export function useConfirmedSandboxEnd(hostId: string | null): boolean {
+  return useEndedSandboxesStore(
+    (state) => hostId !== null && state.hostIds.has(hostId),
+  );
+}

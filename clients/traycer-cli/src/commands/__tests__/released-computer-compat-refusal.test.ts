@@ -1230,7 +1230,7 @@ describe("traycer agent list against a computer still on 1.5.4", () => {
             senderAgentId: null,
             all: false,
             live: false,
-            compact: false,
+            compact: true,
           })(world.ctx),
         ).rejects.toMatchObject({
           code,
@@ -1238,7 +1238,7 @@ describe("traycer agent list against a computer still on 1.5.4", () => {
           message: expect.stringContaining(
             code === CLI_ERROR_CODES.HOST_INCOMPATIBLE
               ? HOST_UPDATE_COMPATIBILITY_HINT
-              : "traycer login",
+              : "missing the agent session credential",
           ),
         });
         expect(world.mint.requests).toEqual([]);

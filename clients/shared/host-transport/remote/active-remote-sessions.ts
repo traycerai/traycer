@@ -1300,15 +1300,17 @@ export function redialRemoteSessionsFor(hostId: string, reason: string): void {
  * false negative while the current identity finishes dialing, which is the safe
  * direction.
  */
-/**
- * The hosts `userId` holds a live remote session to: the ones whose host-only
- * token is renewed with each sign-in refresh.
- */
-export function liveRemoteSessionHostIds(userId: string): readonly string[] {
+/** Pool sessions participate in presence, but open with the sign-in bearer alone. */
+export function liveRemoteSessionHostIds(
+  userId: string,
+  purpose: "presence" | "host-token-renewal",
+): readonly string[] {
   const hostIds = new Set<string>();
   for (const entry of entriesByKey.values()) {
     if (
-      entry.identity.openAuth !== "local-host" &&
+      (purpose === "presence"
+        ? entry.identity.openAuth !== "local-host"
+        : entry.identity.openAuth === "session-grant-or-sign-in") &&
       entry.identity.userId === userId &&
       !entry.superseded
     )

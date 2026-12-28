@@ -13,13 +13,12 @@ import { createStore, useStore, type StoreApi } from "zustand";
 import { AskWhatCanChange } from "@/components/chat-role-change/ask-what-can-change";
 import { Sentence } from "@/components/chat-role-change/role-change-heading";
 import { useComputerName } from "@/components/chat-role-change/use-computer-name";
-import { useOfferedPlaces } from "@/components/chat-role-change/use-offered-places";
+import { useSameChangeAgain } from "@/components/chat-role-change/use-same-change-again";
 import { TruncatedTextWithTooltip } from "@/components/settings/truncated-text-with-tooltip";
 import { chatRow } from "@/components/task-bots/chat-rows";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEpicStore } from "@/hooks/use-epic-store";
-import { changeChatRole } from "@/lib/chat-role-change/change-chat-role";
-import { canTryAgain, causeWords } from "@/lib/chat-role-change/refusal-words";
+import { causeWords } from "@/lib/chat-role-change/refusal-words";
 import {
   noticeAfter,
   noticeOf,
@@ -28,10 +27,9 @@ import {
 import {
   useChatChange,
   useRoleChangeStore,
+  type Refusal,
   type RefusedChange,
 } from "@/lib/chat-role-change/role-change-store";
-import { useComputerIsOff } from "@/lib/chat-role-change/supported-changes";
-import { useRoleChangeWay } from "@/lib/chat-role-change/use-role-change-way";
 import { displayTitle } from "@/lib/display-title";
 import {
   EpicSessionContext,
@@ -95,13 +93,13 @@ function Refused(
   const { epicId } = notice;
   const { refusal } = change;
   const computer = useComputerName(refusal.hostId);
-  const tryAgain = useTryAgain(notice, change);
+  const tryAgain = useTryAgain(notice, refusal);
   return (
     <>
       <AskWhatCanChange epicId={epicId} hostIds={[refusal.hostId]} />
       <Shown
         notice={notice}
-        cause={causeWords(refusal, { computer })}
+        cause={causeWords(refusal, { computer, chat: notice.chat })}
         tryAgain={tryAgain}
         onOver={onOver}
       />
@@ -110,14 +108,13 @@ function Refused(
 }
 
 /**
- * Makes the refused press again, `null` where that cannot end otherwise, once
+ * Makes the refused press again, `null` where it would not be the same, once
  * the refusal is over, and when the task is not open any more.
  */
 function useTryAgain(
   { epicId, handle, chat: was }: RoleChangeNotice,
-  { refusal, place }: RefusedChange,
+  refusal: Refusal,
 ): (() => void) | null {
-  const { hostId } = refusal;
   const registry = getOpenEpicRegistry();
   const isOpen = useSyncExternalStore(
     (listener) => registry.subscribe(listener),
@@ -126,26 +123,11 @@ function useTryAgain(
   const row = useEpicStore((state) => chatRow(state.chats.byId, was.id));
   const chat = row ?? was;
   const change = useChatChange(epicId, chat);
-  const offered = useOfferedPlaces({ epicId, chat, hostId });
-  const isOff = useComputerIsOff(hostId);
-  const wayTo = useRoleChangeWay();
-  const { id, chatKind } = chat;
-  if (
-    !isOpen ||
-    row === null ||
-    change?.kind !== "refused" ||
-    change.refusal !== refusal ||
-    place === null ||
-    chatKind === undefined ||
-    offered === null ||
-    !canTryAgain(refusal) ||
-    !(isOff || offered.some((each) => each === place.kind))
-  )
-    return null;
-  return () => {
-    const chats = [{ id, kind: chatKind }];
-    void changeChatRole({ epicId, hostId, chats, place }, wayTo(hostId));
-  };
+  const again = useSameChangeAgain(
+    { epicId, chat, hostId: refusal.hostId },
+    change?.kind === "refused" && change.refusal === refusal ? change : null,
+  );
+  return isOpen && row !== null ? again : null;
 }
 
 /** Stands among the app's notices for as long as it is mounted. */

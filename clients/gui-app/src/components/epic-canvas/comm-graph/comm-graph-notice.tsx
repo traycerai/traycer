@@ -69,9 +69,14 @@ export function CommGraphNotice(props: CommGraphNoticeProps) {
   const asked = useCommGraphCursor(epicId);
   // A feed that is `ready` for another position has yet to load this one.
   const isBehind = held.state === "ready" && !commGraphIsShown(held, asked);
+  const state = isBehind ? "loading" : held.state;
+  const noticeState =
+    state === "ready" && held.hasReadFailure === true ? "failed" : state;
   const text = noticeText(
-    isBehind ? "loading" : held.state,
-    held.wholeSnapshot === undefined ? asked : null,
+    noticeState === "ready" && held.isMissingArms === true
+      ? "unavailable"
+      : noticeState,
+    asked,
   );
   return (
     // The region stays mounted, so a screen reader hears the line change.
@@ -87,7 +92,7 @@ export function CommGraphNotice(props: CommGraphNoticeProps) {
             className="flex min-w-0 flex-wrap items-center justify-center gap-x-2 gap-y-1 rounded-md border border-border bg-popover px-2 py-1 text-ui-xs text-popover-foreground shadow-xs comm-graph-line:h-7 comm-graph-line:w-full comm-graph-line:flex-nowrap comm-graph-line:rounded-none comm-graph-line:border-x-0 comm-graph-line:border-t-0 comm-graph-line:py-0 comm-graph-line:shadow-none"
           >
             <CommGraphNoticeText text={text} />
-            {held.state !== "failed" ? null : (
+            {noticeState !== "failed" ? null : (
               <OverflowButtonTooltip label={RETRY_LABEL}>
                 <Button
                   ref={passFocusOn}

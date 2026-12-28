@@ -198,7 +198,7 @@ function SelectedTab({
 }): ReactNode {
   const answer = useArtifactTabAnswer(
     { instanceId: kind, type: kind, id: kind === "chat" ? "chat" : "page" },
-    { isSelfDeleted: false, isPendingCreate: false, bodyHeld: false },
+    { isPendingCreate: false, bodyHeld: false },
   );
   if (kind === "chat") return "chat";
   if (answer !== "present") return answer;

@@ -868,11 +868,13 @@ export interface ChatMessageStoppedInfo {
    * boundary, not a response. A split turn's stamped row is sometimes a
    * content-less boundary marker synthesized after a trailing steer bubble -
    * its own `segments` are empty even though an earlier row in the same turn
-   * has real content. `false` drives "Stopped before responding"; `true`
+   * has real content. `false` drives a short Stop note; `true`
    * drives the full "Stopped · Nm Xs" footer even on a row with no segments
    * of its own.
    */
   readonly turnHadOutput: boolean;
+  /** A previous, interrupted part of the same answer already said something. */
+  readonly earlierReply?: true;
   /**
    * Every assistant segment in the turn, in order and BY REFERENCE. A
    * content-less boundary row's own segments can never supply copyable text,
@@ -963,6 +965,8 @@ export interface ChatMessage {
   };
   joiningOutside?: boolean;
   excludedOutside?: true;
+  /** A service message waiting for this bot's paused queue to resume. */
+  heldOutside?: true;
   /** Attributed vendor sender, present only on an external message. */
   externalMessage?: Pick<
     ExternalUserMessage,

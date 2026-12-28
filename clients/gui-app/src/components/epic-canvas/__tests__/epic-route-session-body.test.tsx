@@ -26,6 +26,11 @@ import { EpicRouteSessionBody } from "@/components/epic-canvas/epic-route-sessio
 const useInitialChatHandoffMock = vi.hoisted(() => vi.fn());
 const useEpicRouteSynchronizationMock = vi.hoisted(() => vi.fn());
 const useEpicSyncChatRecordsMock = vi.hoisted(() => vi.fn());
+const migrationModalMock = vi.hoisted(() =>
+  vi.fn((props: { readonly tabId: string }) => (
+    <div data-testid="epic-migration-modal" data-tab-id={props.tabId} />
+  )),
+);
 const parkingHarness = vi.hoisted(() => ({ parked: false }));
 
 vi.mock("@/lib/epics/epic-parking", async (importOriginal) => ({
@@ -71,9 +76,7 @@ vi.mock("@/components/epic-canvas/dialogs/epic-conversion-loss-dialog", () => ({
 }));
 
 vi.mock("@/components/epic-canvas/dialogs/epic-migration-modal", () => ({
-  EpicMigrationModal: (props: { readonly tabId: string }) => (
-    <div data-testid="epic-migration-modal" data-tab-id={props.tabId} />
-  ),
+  EpicMigrationModal: migrationModalMock,
 }));
 
 vi.mock("@/components/task-move/task-move-moving", () => ({
@@ -155,6 +158,8 @@ describe("<EpicRouteSessionBody />", () => {
   });
 
   it("runs route synchronization and migration modal only for the active pane", () => {
+    const cloudChats = { status: "pending", data: undefined, error: null };
+    useEpicRouteSynchronizationMock.mockReturnValue(cloudChats);
     renderBody(true);
 
     expect(screen.getByTestId("task-move-layer-host")).toBeDefined();
@@ -170,6 +175,10 @@ describe("<EpicRouteSessionBody />", () => {
     });
     expect(screen.getByTestId("epic-migration-modal").dataset.tabId).toBe(
       "tab-a",
+    );
+    expect(migrationModalMock).toHaveBeenCalledWith(
+      { tabId: "tab-a", cloudChats },
+      undefined,
     );
   });
 

@@ -513,27 +513,58 @@ describe("the Artifacts header's Export on the index lane", () => {
     }).toEqual(before);
   });
 
-  it("keeps the bulk Export menu visible and fenced while the index is held", async () => {
+  it("starts a bulk export while the list is held and fetches the plan once it answers", async () => {
+    stream.servePlan([
+      entry("a-1", null),
+      entry("a-3", null),
+      endFrame({ entries: 2, skipped: 0, authorityEpoch: PLAN_EPOCH }),
+    ]);
     await openSelection();
     await select("a-1", "a-3");
-    await waitFor(() => expect(isDisabled(exportButton())).toBe(false));
     fireEvent.keyDown(exportButton(), { key: "Enter" });
     const item = await screen.findByTestId(
       "epic-sidebar-export-selected-markdown",
     );
 
     act(() => rig.lane.setIndexConfirmed(false));
-
-    expect(isDisabled(exportButton())).toBe(true);
     expect(screen.getByTestId("epic-sidebar-export-selected-markdown")).toBe(
       item,
     );
-    expect(isDisabled(item)).toBe(true);
+    expect(isDisabled(item)).toBe(false);
     fireEvent.click(item);
     expect(stream.plans).toEqual([]);
 
     act(() => rig.lane.setIndexConfirmed(true));
+    expect(Object.values(await savedArchive()).sort()).toEqual([
+      "Body of a-1",
+      "Body of a-3",
+    ]);
+  });
+
+  it("opens bulk Export during a reconnect for two shown Markdown documents", async () => {
+    stream.servePlan([
+      entry("a-1", null),
+      entry("a-3", null),
+      endFrame({ entries: 2, skipped: 0, authorityEpoch: PLAN_EPOCH }),
+    ]);
+    await openSelection();
+    await select("a-1", "a-3");
+
+    act(() => rig.lane.setIndexConfirmed(false));
+    expect(isDisabled(exportButton())).toBe(false);
+    fireEvent.keyDown(exportButton(), { key: "Enter" });
+    const item = await screen.findByTestId(
+      "epic-sidebar-export-selected-markdown",
+    );
     expect(isDisabled(item)).toBe(false);
+    fireEvent.click(item);
+    expect(stream.plans).toEqual([]);
+
+    act(() => rig.lane.setIndexConfirmed(true));
+    expect(Object.values(await savedArchive()).sort()).toEqual([
+      "Body of a-1",
+      "Body of a-3",
+    ]);
   });
 
   it("exports two selected Markdown artifacts as one ZIP read from one plan, asking the computer nothing", async () => {
@@ -724,6 +755,27 @@ describe("the Artifacts header's Export on the index lane", () => {
     expect(stream.opened).toEqual([]);
   });
 
+  it.each([
+    { held: false, standing: "connected" },
+    { held: true, standing: "reconnecting" },
+  ])(
+    "keeps the selection export closed for one Markdown artifact and one file while $standing",
+    async ({ held }) => {
+      rig.lane.upsert([entryOf("f-1", { kind: "file", title: "File one" })]);
+      await openSelection();
+      await select("a-1", "f-1");
+      if (held) act(() => rig.lane.setIndexConfirmed(false));
+
+      fireEvent.keyDown(exportButton(), { key: "Enter" });
+
+      expect(isDisabled(exportButton())).toBe(true);
+      expect(
+        screen.queryByTestId("epic-sidebar-export-selected-markdown"),
+      ).toBeNull();
+      expect(stream.opened).toEqual([]);
+    },
+  );
+
   it("offers no export when the negotiated body minor could serve the old room", async () => {
     await openSelection();
     await select("a-1", "a-2");
@@ -754,11 +806,10 @@ describe("the Artifacts header's Export on the index lane", () => {
     await waitFor(() => expect(isDisabled(exportButton())).toBe(true));
     stream.setSchemaVersion("artifact.subscribe", null);
     stream.setSupport("epic.index.exportSelection", "supported");
-    await waitFor(() => expect(isDisabled(exportButton())).toBe(true));
+    await chooseExport("markdown");
     expect(stream.opened).toEqual([]);
 
     stream.setSchemaVersion("artifact.subscribe", { major: 1, minor: 6 });
-    await chooseExport("markdown");
 
     expect(await savedArchive()).toEqual({
       "Spec a-1.md": "Body of a-1",
@@ -849,17 +900,26 @@ describe("the Artifacts header's Export on the index lane", () => {
     expect(toasts.messages).toContain("Exported 1 of 2 artifacts.");
   });
 
-  it("saves nothing when the computer will not plan the export", async () => {
+  it("waits to save until the computer supplies an export plan", async () => {
     stream.servePlan([unavailablePlanFrame()]);
     await openSelection();
     await select("a-1", "a-2");
-
     await chooseExport("markdown");
 
     await waitFor(() => expect(stream.plans[0]?.closed).toBe(true));
-    await waitFor(() => expect(toasts.messages).not.toHaveLength(0));
+    expect(toasts.messages).toHaveLength(0);
     expect(saves.blobs).toHaveLength(0);
     expect(stream.bodies).toHaveLength(0);
+
+    stream.servePlan([
+      entry("a-1", null),
+      entry("a-2", null),
+      endFrame({ entries: 2, skipped: 0, authorityEpoch: PLAN_EPOCH }),
+    ]);
+    expect(Object.values(await savedArchive()).sort()).toEqual([
+      "Body of a-1",
+      "Body of a-2",
+    ]);
   });
 
   it("saves nothing when the stream to the computer closes while a body is read", async () => {
@@ -873,7 +933,7 @@ describe("the Artifacts header's Export on the index lane", () => {
     await select("a-1", "a-2");
 
     await chooseExport("markdown");
-    await waitFor(() => expect(stream.bodies).toHaveLength(1));
+    await waitFor(() => expect(stream.bodies).toHaveLength(2));
     act(() => stream.stream.close("test-closed"));
 
     await waitFor(() => expect(toasts.messages).not.toHaveLength(0));
@@ -881,7 +941,7 @@ describe("the Artifacts header's Export on the index lane", () => {
     expect(stream.plans[0].closed).toBe(true);
   });
 
-  it("cancels an indexed export while the index subscription is down", async () => {
+  it("closes the unfinished export attempt while the index subscription is down", async () => {
     stream.servePlan([
       entry("a-1", null),
       entry("a-2", null),
@@ -892,10 +952,12 @@ describe("the Artifacts header's Export on the index lane", () => {
     await select("a-1", "a-2");
 
     await chooseExport("markdown");
-    await waitFor(() => expect(stream.bodies).toHaveLength(1));
+    await waitFor(() => expect(stream.bodies).toHaveLength(2));
     act(() => rig.lane.sessions[0].drop());
 
-    await waitFor(() => expect(stream.bodies[0].closed).toBe(true));
+    await waitFor(() =>
+      expect(stream.bodies.every((body) => body.closed)).toBe(true),
+    );
     expect(saves.blobs).toHaveLength(0);
   });
 
@@ -903,18 +965,21 @@ describe("the Artifacts header's Export on the index lane", () => {
     stream.servePlan([
       entry("a-1", null),
       entry("a-2", null),
-      endFrame({ entries: 2, skipped: 0, authorityEpoch: PLAN_EPOCH }),
+      entry("a-3", null),
+      endFrame({ entries: 3, skipped: 0, authorityEpoch: PLAN_EPOCH }),
     ]);
     stream.serveBodies((body) => {
       if (body.artifactId === "a-1") {
         stream.setBodyNegotiatedVersion({ major: 1, minor: 1 });
         body.emitDoc("First body");
-        return;
+      } else if (body.artifactId === "a-2") {
+        body.emitDoc("Second body");
+      } else {
+        body.emitUnavailable("staleAuthorityEpoch", true);
       }
-      body.emitUnavailable("staleAuthorityEpoch", true);
     });
     await openSelection();
-    await select("a-1", "a-2");
+    await select("a-1", "a-2", "a-3");
 
     await chooseExport("markdown");
 
@@ -922,6 +987,7 @@ describe("the Artifacts header's Export on the index lane", () => {
       expect(toasts.messages).toContain("Failed to export artifacts"),
     );
     expect(stream.bodies.map((body) => body.version.minor)).toEqual([
+      ARTIFACT_SUBSCRIBE_IDENTITY_GUARD_MINOR,
       ARTIFACT_SUBSCRIBE_IDENTITY_GUARD_MINOR,
       1,
     ]);
@@ -943,7 +1009,7 @@ describe("the Artifacts header's Export on the index lane", () => {
     await select("a-1", "a-2");
 
     await chooseExport("markdown");
-    await waitFor(() => expect(stream.bodies).toHaveLength(1));
+    await waitFor(() => expect(stream.bodies).toHaveLength(2));
     await waitFor(() => expect(isDisabled(exportButton())).toBe(true));
     fireEvent.keyDown(exportButton(), { key: "Enter" });
 
@@ -967,8 +1033,16 @@ describe("the Artifacts header's Export on the index lane", () => {
     expect(stream.opened).toEqual([]);
   });
 
-  it("waits for a fresh row pin before restoring single export in an open sidebar menu", async () => {
-    stream.setSupport("epic.index.exportSelection", "unsupported");
+  it("can press single Export from an open menu while its row pin is held", async () => {
+    stream.servePlan([
+      entryFrame({
+        id: "a-1",
+        parentId: null,
+        title: "Current Spec",
+        authorityEpoch: PLAN_EPOCH,
+      }),
+      endFrame({ entries: 1, skipped: 0, authorityEpoch: PLAN_EPOCH }),
+    ]);
     renderPanel();
     fireEvent.pointerDown(
       await screen.findByRole("button", {
@@ -978,23 +1052,19 @@ describe("the Artifacts header's Export on the index lane", () => {
     );
     const id = "epic-sidebar-export-markdown-a-1";
     const item = await screen.findByTestId(id);
-    await waitFor(() => expect(isDisabled(item)).toBe(false));
-    const pins = () => rig.lane.session.sentOfKind("pin").length;
-    const before = pins();
-
     act(() => rig.lane.setIndexConfirmed(false));
-    expect(isDisabled(item)).toBe(true);
-    rig.lane.mode = "queued";
-    act(() => rig.lane.setIndexConfirmed(true));
-
-    await waitFor(() => expect(pins()).toBe(before + 1));
-    expect(isDisabled(item)).toBe(true);
-    act(() => rig.lane.flush());
     expect(screen.getByTestId(id)).toBe(item);
     expect(isDisabled(item)).toBe(false);
+    fireEvent.click(item);
+    expect(stream.plans).toHaveLength(0);
+
+    act(() => rig.lane.setIndexConfirmed(true));
+    await waitFor(() => expect(saves.blobs).toHaveLength(1));
+    expect(stream.bodies.map((body) => body.artifactId)).toEqual(["a-1"]);
+    expect(saves.names).toEqual(["Current Spec.md"]);
   });
 
-  it("exports one row under its pinned title with no plan on a computer that does not serve the plan", async () => {
+  it("does not export with a pinned title when the computer cannot serve an export plan", async () => {
     stream.setSupport("epic.index.exportSelection", "unsupported");
     renderPanel();
     fireEvent.pointerDown(
@@ -1003,16 +1073,10 @@ describe("the Artifacts header's Export on the index lane", () => {
       }),
       { button: 0 },
     );
-
-    fireEvent.click(
-      await screen.findByTestId("epic-sidebar-export-markdown-a-1"),
-    );
-
-    await waitFor(() => expect(saves.blobs).toHaveLength(1));
-    expect(stream.plans).toHaveLength(0);
-    expect(stream.bodies.map((body) => body.request)).toMatchObject([
-      { epicId: EPIC_ID, artifactId: "a-1", identityGuard: null },
-    ]);
-    expect(saves.names[0]).toContain("Spec one");
+    const entry = await screen.findByTestId("epic-sidebar-export-markdown-a-1");
+    expect(isDisabled(entry)).toBe(true);
+    fireEvent.click(entry);
+    expect(stream.opened).toEqual([]);
+    expect(saves.blobs).toEqual([]);
   });
 });

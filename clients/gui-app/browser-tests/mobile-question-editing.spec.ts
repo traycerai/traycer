@@ -17,8 +17,10 @@ const EDITING = "[data-mobile-question-editing]";
 const EDITOR = `${CARD} [data-composer-editor]`;
 /** Frames without change that count as rest. */
 const STILL_FRAMES = 12;
+/** Longer than the browser counts presses at one point as one double click. */
+const NEW_PRESS_MS = 1_000;
 
-type Question = "text" | "choice" | "two";
+type Question = "text" | "choice" | "two" | "picks";
 
 /** A bot's chat at its end, with an open question card there. */
 async function openQuestion(page: Page, question: Question): Promise<void> {
@@ -70,6 +72,85 @@ async function sameNode(node: Locator): Promise<() => Promise<void>> {
   };
 }
 
+/**
+ * Presses `point`, waits for the next question, and presses it again as the
+ * second press of the same double click. A tap's own time says so to the
+ * browser, however long the page took to turn.
+ */
+async function doublePressAt(
+  page: Page,
+  point: { readonly x: number; readonly y: number },
+  touch: boolean,
+): Promise<void> {
+  const cdp = await page.context().newCDPSession(page);
+  const startedAt = Date.now() / 1_000;
+  const press = async (count: number): Promise<void> => {
+    if (!touch) {
+      await page.mouse.move(point.x, point.y);
+      await page.mouse.down({ clickCount: count });
+      await page.mouse.up({ clickCount: count });
+      return;
+    }
+    const timestamp = startedAt + (count - 1) * 0.2;
+    await cdp.send("Input.dispatchTouchEvent", {
+      type: "touchStart",
+      touchPoints: [point],
+      timestamp,
+    });
+    await cdp.send("Input.dispatchTouchEvent", {
+      type: "touchEnd",
+      touchPoints: [],
+      timestamp: timestamp + 0.03,
+    });
+  };
+  await press(1);
+  await expect(page.getByText("2 of 2")).toBeVisible();
+  await press(2);
+  await cdp.detach();
+}
+
+async function buttonAtPoint(
+  page: Page,
+  point: { x: number; y: number },
+): Promise<string | null> {
+  return page.evaluate(({ x, y }) => {
+    const button = document.elementFromPoint(x, y)?.closest("button");
+    return (
+      button?.getAttribute("aria-label") ?? button?.textContent.trim() ?? null
+    );
+  }, point);
+}
+
+async function secondPressDoesNotSend(
+  page: Page,
+  input: {
+    readonly question: "two" | "picks";
+    readonly touch: boolean;
+    readonly initialButton: "Next" | "Option A";
+    readonly buttonAfterPageTurn: "Send answers" | "Option A";
+  },
+): Promise<void> {
+  await openQuestion(page, input.question);
+  const point = await centreOf(
+    page.getByRole("button", { name: input.initialButton, exact: true }),
+  );
+  await doublePressAt(page, point, input.touch);
+  await settle(page, STILL_FRAMES);
+
+  await expect(page.getByText("2 of 2")).toBeVisible();
+  await expect(page.locator(`${CARD}[data-settled]`)).toHaveCount(0);
+  expect(await buttonAtPoint(page, point)).toBe(input.buttonAfterPageTurn);
+
+  await page.waitForTimeout(NEW_PRESS_MS);
+  const deliberate = page.getByRole("button", {
+    name: input.buttonAfterPageTurn,
+    exact: true,
+  });
+  if (input.touch) await deliberate.tap();
+  else await deliberate.click();
+  await expect(page.locator(`${CARD}[data-settled]`)).toBeVisible();
+}
+
 test.describe("on a phone", () => {
   test.use({ viewport: { width: 390, height: 780 }, hasTouch: true });
 
@@ -82,7 +163,7 @@ test.describe("on a phone", () => {
       await expect(earlier).toBeVisible();
 
       if (question === "choice") {
-        await page.getByRole("button", { name: "Other" }).tap();
+        await page.getByRole("button", { name: "Something else" }).tap();
       } else {
         await page.locator(`${CARD} [role="textbox"]`).tap();
       }
@@ -101,6 +182,19 @@ test.describe("on a phone", () => {
       await expect(editor).toBeInViewport({ ratio: 1 });
       await expect(send).toBeInViewport({ ratio: 1 });
 
+      if (question === "text") {
+        const arrow = await centreOf(send);
+        // A tap is steered to the nearest button, so it cannot prove the touch area.
+        const hitLabel = await page.evaluate(
+          ({ x, y }) =>
+            document
+              .elementFromPoint(x, y - 18)
+              ?.closest("button")
+              ?.getAttribute("aria-label"),
+          arrow,
+        );
+        expect(hitLabel).toBe("Send answer");
+      }
       await send.tap();
 
       await expect(page.locator(`${CARD}[data-settled]`)).toBeVisible();
@@ -108,6 +202,26 @@ test.describe("on a phone", () => {
       await expect(earlier).toBeVisible();
     });
   }
+
+  test("a second touch on Next does not send answers", async ({ page }) => {
+    await secondPressDoesNotSend(page, {
+      question: "two",
+      touch: true,
+      initialButton: "Next",
+      buttonAfterPageTurn: "Send answers",
+    });
+  });
+
+  test("a second touch on an option does not send answers", async ({
+    page,
+  }) => {
+    await secondPressDoesNotSend(page, {
+      question: "picks",
+      touch: true,
+      initialButton: "Option A",
+      buttonAfterPageTurn: "Option A",
+    });
+  });
 
   test("a tap outside the card brings the transcript back and keeps the answer", async ({
     page,
@@ -153,7 +267,7 @@ test.describe("on a phone", () => {
     page,
   }) => {
     await openQuestion(page, "choice");
-    await page.getByRole("button", { name: "Other" }).tap();
+    await page.getByRole("button", { name: "Something else" }).tap();
     const editor = page.locator(EDITOR);
     await expect(editor).toBeFocused();
     await page.keyboard.insertText("After lunch");
@@ -228,12 +342,12 @@ test.describe("on a phone", () => {
     page,
   }) => {
     await openQuestion(page, "text");
-    const send = page.getByRole("button", { name: "Send answer" });
+    const skip = page.getByRole("button", { name: "Skip" });
     const scroller = await boxOf(page.locator(SCROLL));
-    const button = await boxOf(send);
+    const button = await boxOf(skip);
     const centre = await centreOf(page.locator(SCROLL));
     await page.mouse.move(centre.x, centre.y);
-    // Far enough that half of Send is below the view, with the field above it.
+    // Far enough that half of Skip is below the view, with the field above it.
     await page.mouse.wheel(
       0,
       -Math.round(scroller.y + scroller.height - button.y - button.height / 2),
@@ -243,7 +357,7 @@ test.describe("on a phone", () => {
       "free-scrolling",
     );
     await settle(page, STILL_FRAMES);
-    await expect(send).not.toBeInViewport({ ratio: 1 });
+    await expect(skip).not.toBeInViewport({ ratio: 1 });
     const before = await readView(page);
     const earlier = await rowByKey(earlierMessage(page));
 
@@ -252,7 +366,7 @@ test.describe("on a phone", () => {
     const field = await boxOf(page.locator(`${CARD} [role="textbox"]`));
     await page.touchscreen.tap(field.x + 10, field.y + field.height / 2);
     await expect(page.locator(EDITOR)).toBeFocused();
-    await expect(send).toBeInViewport({ ratio: 1 });
+    await expect(skip).toBeInViewport({ ratio: 1 });
     await expect(earlier).not.toBeVisible();
     const editing = await settle(page, STILL_FRAMES);
     expect(editing.scrollTop).toBeGreaterThan(before.scrollTop);
@@ -284,5 +398,27 @@ test.describe("on a wide window", () => {
     await settle(page, STILL_FRAMES);
     await expect(page.locator(EDITING)).toHaveCount(0);
     await expect(earlier).toBeVisible();
+  });
+
+  test("a second mouse click on Next does not send answers", async ({
+    page,
+  }) => {
+    await secondPressDoesNotSend(page, {
+      question: "two",
+      touch: false,
+      initialButton: "Next",
+      buttonAfterPageTurn: "Send answers",
+    });
+  });
+
+  test("a second mouse click on an option does not send answers", async ({
+    page,
+  }) => {
+    await secondPressDoesNotSend(page, {
+      question: "picks",
+      touch: false,
+      initialButton: "Option A",
+      buttonAfterPageTurn: "Option A",
+    });
   });
 });

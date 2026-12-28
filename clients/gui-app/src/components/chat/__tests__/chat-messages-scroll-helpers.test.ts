@@ -1,4 +1,14 @@
-import { emptyTranscriptWindow } from "@/stores/chats/transcript-window";
+import { renderedRowStamp } from "../chat-rendered-tail-proof";
+import { userMessage } from "@/stores/chats/__tests__/held-records-host-fixture";
+import {
+  skeletonEntry,
+  span,
+  windowOf,
+} from "@/stores/chats/__tests__/transcript-list-rows-fixtures";
+import {
+  streamWindowMessage,
+  emptyTranscriptWindow,
+} from "@/stores/chats/transcript-window";
 import { describe, expect, it, vi } from "vitest";
 import { personReactionContent } from "@traycer/protocol/host/courier/person-reaction";
 import type { LegendListRef } from "@legendapp/list/react";
@@ -987,10 +997,11 @@ describe("a saved reading's paragraph", () => {
       skeletonComplete: true,
       rowCount: 10,
     };
-    rememberClosedReading(saved, view, layout.list, 40);
+    const dock = { inset: 40, adjustment: 0, items: [] };
+    rememberClosedReading(saved, view, layout.list, dock);
     const reopened = laidOut(38, 400);
-    expect(showsClosedReading(saved, view, reopened.list, 40)).toBe(true);
-    expect(showsClosedReading({ ...saved }, view, reopened.list, 40)).toBe(
+    expect(showsClosedReading(saved, view, reopened.list, dock)).toBe(true);
+    expect(showsClosedReading({ ...saved }, view, reopened.list, dock)).toBe(
       false,
     );
     for (const changed of [
@@ -1003,17 +1014,163 @@ describe("a saved reading's paragraph", () => {
       { skeletonComplete: false },
     ])
       expect(
-        showsClosedReading(saved, { ...view, ...changed }, reopened.list, 40),
+        showsClosedReading(saved, { ...view, ...changed }, reopened.list, dock),
       ).toBe(false);
-    expect(showsClosedReading(saved, view, reopened.list, 60)).toBe(false);
-    expect(showsClosedReading(saved, view, laidOut(38, 300).list, 40)).toBe(
+    expect(
+      showsClosedReading(saved, view, reopened.list, { ...dock, inset: 60 }),
+    ).toBe(false);
+    expect(showsClosedReading(saved, view, laidOut(38, 300).list, dock)).toBe(
       false,
     );
-    expect(showsClosedReading(saved, view, laidOut(18, 400).list, 40)).toBe(
+    expect(showsClosedReading(saved, view, laidOut(18, 400).list, dock)).toBe(
       false,
     );
     placeAt(reopened.paragraph, 118, 400);
-    expect(showsClosedReading(saved, view, reopened.list, 40)).toBe(false);
+    expect(showsClosedReading(saved, view, reopened.list, dock)).toBe(false);
+  });
+
+  function focusedClose() {
+    const view = {
+      ...windowOf({
+        rowCount: 1,
+        spans: [{ ...span(0, ["row"]), messages: [userMessage("row", 1000)] }],
+        skeleton: [{ ...skeletonEntry("row"), role: "user" }],
+        skeletonComplete: true,
+        invalidated: false,
+      }),
+      screenStream: {},
+      focused: { ruleVersion: 1 },
+    };
+    const model = { ...user("row", 1000), persistentMessageId: "row" };
+    const item = {
+      kind: "hydrated" as const,
+      key: "row",
+      ordinal: 0,
+      model,
+      part: null,
+    };
+    const dock = { inset: 40, adjustment: 15, items: [item] };
+    const layout = laidOut(38, 400);
+    const { node, paragraph } = layout;
+    vi.spyOn(node, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(0, 50, 400, 250),
+    );
+    const block = paragraph.parentElement;
+    if (!block) throw new Error("Missing paragraph block");
+    block.dataset.rowKey = "row";
+    block.dataset.followStamp = renderedRowStamp(model);
+    const list = makeUnimplementedListRef(node, () => ({
+      ...layout.list.getState(),
+      data: dock.items,
+      positionAtIndex: (i) => (i === 0 ? 0 : undefined),
+      sizeAtIndex: () => 300,
+    }));
+    const saved = {
+      mode: "free-scrolling" as const,
+      anchorMessageId: "row",
+      anchorIndex: 0,
+      offset: -12,
+      ...savedAt(layout, "row"),
+    };
+    node.scrollTop = 27;
+    rememberClosedReading(saved, view, list, dock);
+    expect(showsClosedReading(saved, view, list, dock)).toBe(true);
+    return { saved, view, list, dock, node };
+  }
+
+  it("uses normal positioning while a visible image has no reserved size", () => {
+    const { saved, view, list, dock } = focusedClose();
+    const row: unknown = list.getState().elementAtIndex(0);
+    if (!(row instanceof HTMLElement)) throw new Error("Missing row");
+    const loading = document.createElement("span");
+    loading.dataset.chatImageUnreserved = "";
+    row.append(loading);
+    expect(showsClosedReading(saved, view, list, dock)).toBe(false);
+    const image = document.createElement("img");
+    vi.spyOn(image, "complete", "get").mockReturnValue(false);
+    loading.replaceWith(image);
+    expect(showsClosedReading(saved, view, list, dock)).toBe(false);
+    image.width = 20;
+    image.height = 20;
+    expect(showsClosedReading(saved, view, list, dock)).toBe(true);
+  });
+
+  it("waits when the DOM landed but the list still owes a correction", () => {
+    const { saved, view, list, dock, node } = focusedClose();
+    node.scrollTop -= 30;
+    expect(showsClosedReading(saved, view, list, dock)).toBe(false);
+  });
+
+  it("checks the absolute target even when each relative difference is one pixel", () => {
+    const { saved, view, list, dock, node } = focusedClose();
+    node.scrollTop = 26;
+    rememberClosedReading(saved, view, list, dock);
+    node.scrollTop = 25;
+    const row: unknown = list.getState().elementAtIndex(0);
+    if (!(row instanceof HTMLElement)) throw new Error("Missing row");
+    placeAt(row, 39, 400);
+    for (const p of row.querySelectorAll("p"))
+      placeAt(p, p.getBoundingClientRect().top + 1, 400);
+    expect(showsClosedReading(saved, view, list, dock)).toBe(false);
+  });
+
+  it("waits for a same-height streamed replacement even at equal ledger revision", () => {
+    const { saved, view, list, dock } = focusedClose();
+    const changed = streamWindowMessage(
+      view,
+      "row",
+      (message) => {
+        if (message.role !== "user" || message.message.kind !== "user")
+          throw new Error("Expected the saved question");
+        return {
+          ...message,
+          message: {
+            ...message.message,
+            content: {
+              type: "doc",
+              content: [
+                { type: "paragraph", content: [{ type: "text", text: "no" }] },
+              ],
+            },
+          },
+        };
+      },
+      null,
+    ).window;
+    expect(changed.records.revision).toBe(view.records.revision);
+    expect(showsClosedReading(saved, changed, list, dock)).toBe(false);
+  });
+
+  it("ignores an offscreen revision but waits for changed context or a placeholder", () => {
+    const { saved, view, list, dock, node } = focusedClose();
+    const older = { ...view, records: { ...view.records, revision: 1 } };
+    expect(showsClosedReading(saved, older, list, dock)).toBe(true);
+    expect(
+      showsClosedReading(
+        saved,
+        { ...view, skeleton: [...view.skeleton] },
+        list,
+        dock,
+      ),
+    ).toBe(false);
+    expect(
+      showsClosedReading(saved, { ...view, focused: null }, list, dock),
+    ).toBe(false);
+    const context = {
+      ...view,
+      spans: [
+        {
+          ...view.spans[0],
+          rowContext: { row: { profileWalkUnprovable: true } },
+        },
+      ],
+    };
+    expect(showsClosedReading(saved, context, list, dock)).toBe(false);
+    const placeholder = document.createElement("div");
+    placeholder.dataset.testid = "chat-transcript-placeholder-row";
+    placeAt(placeholder, 200, 400);
+    node.append(placeholder);
+    expect(showsClosedReading(saved, older, list, dock)).toBe(false);
   });
 
   it("saves the reading while the paragraph stands where it was captured", () => {

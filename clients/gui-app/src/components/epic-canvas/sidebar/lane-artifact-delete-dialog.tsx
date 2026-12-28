@@ -20,6 +20,7 @@ import {
 import { toast } from "sonner";
 import { toHostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { LazySidebarConfirmDialog } from "@/components/epic-canvas/sidebar/lazy-sidebar-confirm-dialog";
+import { beginArtifactDeletionCards } from "@/lib/artifacts/own-artifact-deletion-cards";
 import { useApplyCheckedArtifactDeletes } from "@/hooks/epic/use-apply-checked-artifact-deletes";
 import { useDeletedArtifactsAvailable } from "@/hooks/epic/use-deleted-artifacts-available";
 import { useEpicIndexCheckedDelete } from "@/hooks/epic/use-epic-index-checked-delete";
@@ -27,7 +28,7 @@ import {
   useEpicIndexSubtreeRead,
   type EpicIndexSubtreeAnswer,
   type EpicIndexSubtreeRead,
-} from "@/hooks/epic/use-epic-index-subtree-descendants";
+} from "@/hooks/epic/use-epic-index-subtree-read";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import {
@@ -287,6 +288,7 @@ export function LaneArtifactDeleteDialog(props: {
       refresh();
       return;
     }
+    const cards = beginArtifactDeletionCards(tabId, [nodeId], null);
     confirming.current = true;
     await action.results
       .then(([result]) => {
@@ -331,6 +333,7 @@ export function LaneArtifactDeleteDialog(props: {
         }
       })
       .finally(() => {
+        cards.release();
         confirming.current = false;
       });
   };

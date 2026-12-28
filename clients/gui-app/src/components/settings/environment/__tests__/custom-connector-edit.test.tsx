@@ -510,10 +510,11 @@ describe("A connector whose address holds a key in its host", () => {
     const shown = addressBox().value;
     expect(shown).not.toContain(KEY);
     type(addressBox(), shown.replace("/mcp", "/v2/mcp"));
-    await waitFor(() => expect(fake.checks()).toEqual([{ url: moved }]));
+    // Save settles the typed address immediately and waits for its check.
     press("Save");
 
-    await waitFor(() => expect(fake.saves()).toHaveLength(1));
+    expect(await screen.findByText(`${NAME} saved`)).toBeTruthy();
+    expect(fake.checks()).toEqual([{ url: moved }]);
     expect(savedBody(fake)).toMatchObject({ url: moved });
   });
 });

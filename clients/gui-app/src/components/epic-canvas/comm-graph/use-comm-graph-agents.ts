@@ -81,7 +81,6 @@ export interface CommGraphKnownAgents {
   readonly foreignEndOf: CommGraphForeignEndOf;
 }
 
-const NO_CARD_AGENTS: ReadonlyArray<CommGraphAgentNode> = [];
 const NO_IDS: ReadonlySet<string> = new Set();
 
 function byText(left: string, right: string): number {
@@ -232,10 +231,7 @@ export function useCommGraphAgents(): CommGraphListedAgents {
  */
 export function useCommGraphKnownAgents(
   listed: CommGraphListedAgents,
-  held: Pick<
-    CommGraphHeldFeed,
-    "chatOf" | "endOf" | "events" | "wholeSnapshot"
-  >,
+  held: Pick<CommGraphHeldFeed, "chatOf" | "endOf" | "events">,
   picture: {
     /** The messages whose agents have a place. */
     readonly placedEvents: ReadonlyArray<CommGraphEvent>;
@@ -247,8 +243,7 @@ export function useCommGraphKnownAgents(
   },
 ): CommGraphKnownAgents {
   const { chats } = listed;
-  const { chatOf, endOf, events, wholeSnapshot } = held;
-  const bringsCards = wholeSnapshot === undefined;
+  const { chatOf, endOf, events } = held;
   const { placedEvents, readsModels } = picture;
   const epicId = useMaybeOpenEpicId();
 
@@ -257,8 +252,8 @@ export function useCommGraphKnownAgents(
     sameIds,
   );
   // Of every held message, and not of the picture's alone: the panels list the
-  // older ones too, and would show raw ids for their workers. They can be the
-  // task's whole history, which a change of the chat list does not read again.
+  // older ones too, and would show raw ids for their workers. Index the rows
+  // separately from the chat list, which can change on its own.
   const namedIds = useMemo(
     () => commGraphLocalIds(events, endOf),
     [endOf, events],
@@ -278,16 +273,14 @@ export function useCommGraphKnownAgents(
     ),
     sameIds,
   );
+  const placedCards = useMemo(
+    () => commGraphLocalCards(placedEvents, endOf),
+    [endOf, placedEvents],
+  );
   const localIds = useStableValue(
     useMemo(
-      () =>
-        bringsCards
-          ? new Set([
-              ...recordedIds,
-              ...commGraphLocalCards(placedEvents, endOf, recordedIds).keys(),
-            ])
-          : recordedIds,
-      [bringsCards, endOf, placedEvents, recordedIds],
+      () => new Set([...recordedIds, ...placedCards.keys()]),
+      [placedCards, recordedIds],
     ),
     sameIds,
   );
@@ -333,16 +326,13 @@ export function useCommGraphKnownAgents(
     ),
     sameEntries,
   );
+  const heldCards = useMemo(
+    () => commGraphLocalCards(events, endOf),
+    [endOf, events],
+  );
   const cardAgents = useMemo(
-    () =>
-      bringsCards
-        ? commGraphCardAgents(
-            commGraphLocalCards(events, endOf, recordedIds),
-            chatOf,
-            botIdByThreadId,
-          )
-        : NO_CARD_AGENTS,
-    [bringsCards, botIdByThreadId, chatOf, endOf, events, recordedIds],
+    () => commGraphCardAgents(heldCards, chatOf, botIdByThreadId, recordedIds),
+    [botIdByThreadId, chatOf, heldCards, recordedIds],
   );
   // Kept per chat, so a message (`updatedAt`) or a chunk answer that moves
   // nothing re-renders nothing downstream.
