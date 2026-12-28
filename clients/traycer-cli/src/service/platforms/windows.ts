@@ -4519,8 +4519,13 @@ function sandboxReserveRelease(label: ServiceLabel): string[] {
     .map(quoteWindowsArg)
     .join(" ");
   return [
+    "Dim availableBytes",
     "On Error Resume Next",
-    `shell.Run ${quoteVbsString(command)}, 0, True`,
+    'Set fileSystem = CreateObject("Scripting.FileSystemObject")',
+    'availableBytes = CDbl(fileSystem.GetDrive("C:").AvailableSpace)',
+    "If Err.Number = 0 And availableBytes < 8388608 Then",
+    `  shell.Run ${quoteVbsString(command)}, 0, True`,
+    "End If",
     "Err.Clear",
     "On Error Goto 0",
   ];

@@ -118,7 +118,12 @@ describe("Windows: buildScheduledTaskXml and buildWindowsHiddenHostLauncher (win
       `${PLACEHOLDER_HOME_WINDOWS}\\.traycer\\host`,
     );
     const release = golden("sandbox-reserve.vbs");
-    expect(release).toContain("shell.Run");
+    const freeSpace = vbs.indexOf('fileSystem.GetDrive("C:").AvailableSpace');
+    expect(freeSpace).toBeGreaterThan(0);
+    expect(freeSpace).toBeLessThan(vbs.indexOf("shell.Run"));
+    expect(vbs).toContain(
+      "If Err.Number = 0 And availableBytes < 8388608 Then\r\n  shell.Run",
+    );
     expect(release).toContain("WindowsIdentity]::GetCurrent().Name");
     expect(release).toContain("AvailableFreeSpace -ge 8MB");
     expect(release).toContain("ReparsePoint");
