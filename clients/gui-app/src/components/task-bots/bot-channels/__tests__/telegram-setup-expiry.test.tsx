@@ -31,7 +31,7 @@ describe("a code that ends while the panel is open", () => {
   const MINUTE = 60 * SECOND;
 
   async function openOnThisComputer(user: UserEvent): Promise<void> {
-    await user.click(button("Open on this computer"));
+    await user.click(button("Open Telegram"));
   }
 
   it("is replaced at nine of its ten minutes, in the same setup, and stays on screen", async () => {

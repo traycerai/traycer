@@ -125,7 +125,7 @@ describe("opening a bot's listening", () => {
   );
 
   it("gives way to Telegram's code to scan, and that to it", async () => {
-    const scan = { name: "Scan to open it on your phone" };
+    const scan = { name: "Or scan with your phone" };
     // The code's own panel has the same name.
     const places = { name: "What it hears" };
     const user = userEvent.setup();
