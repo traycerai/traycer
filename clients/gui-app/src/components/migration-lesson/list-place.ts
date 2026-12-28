@@ -59,7 +59,12 @@ export function useListPlace(pairs: readonly BeforeNowPair[] | null): {
     const way = wayOfTopRow(last, rows);
     if (!isPlaced.current) view.scrollTop = last.view;
     // Untouched where nothing moved: a write ends a scroll that is under way.
-    if (!isPlaced.current || way !== 0) list.scrollTop = last.list + way;
+    if (!isPlaced.current || way !== 0) {
+      list.scrollTop = last.list + way;
+      // The list stops at its ends: the view around it goes the rest.
+      const rest = last.list + way - list.scrollTop;
+      if (rest !== 0) view.scrollTop += rest;
+    }
     isPlaced.current = true;
     placeRef.current =
       pairs === null ? null : { ...scrollOf(view, list), rows };
