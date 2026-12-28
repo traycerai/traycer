@@ -1,3 +1,4 @@
+import { OlderComputerNotice } from "./older-computer-notice";
 import {
   useChatCloneOffer,
   useMayMoveChat,
@@ -60,13 +61,10 @@ import {
 } from "@/lib/bots-in-tasks/chat-powers";
 import { HostUpdateAction } from "@/components/settings/host-scope/host-update-required-action";
 import { useHostAnswersNow } from "@/hooks/chats/use-chat-move-destinations";
-import { useHostReachability } from "@/hooks/agent/use-host-reachability";
-import { olderComputerNotice } from "@/lib/bots-in-tasks/older-computer";
 import {
   OlderComputerCloneAction,
   type NoticeChat,
 } from "./older-computer-clone-action";
-import { useChatTileHostLabel } from "./use-chat-tile-host-label";
 import { QueuedMessageStagesContext } from "@/components/chat/queued-message-stages";
 import { CHAT_COMPUTER_RETURN } from "./published-chat-lock-reason";
 import {
@@ -2425,7 +2423,7 @@ function readOnlyChatNotice(
   if (reason === "access-unconfirmed") return unconfirmedAccessNotice(chatKind);
   if (reason === "access-unavailable") return unavailableAccessNotice(chatKind);
   if (reason === "task-moving") return TASK_MOVING_MESSAGE;
-  return <OlderComputerNotice hostId={reason.hostId} />;
+  return <OlderComputerNotice hostId={reason.hostId} chatKind={chatKind} />;
 }
 
 /** A moving task's chat, naming where the task goes. */
@@ -2433,19 +2431,6 @@ function TaskMovingNotice(props: { readonly epicId: string }): ReactNode {
   const toName = useTaskMoveFreeze(props.epicId)?.toName ?? null;
   if (toName === null) return TASK_MOVING_MESSAGE;
   return `This task is moving to ${toName}. You can message its bots when it is done.`;
-}
-
-/**
- * What a chat on an older computer says, naming that computer. Named here, and
- * only while it shows, so no other chat asks after its host's name.
- */
-function OlderComputerNotice(props: { readonly hostId: string }): ReactNode {
-  const reachability = useHostReachability(props.hostId);
-  const chatKind = useTileChatTitleKind();
-  return olderComputerNotice(
-    useChatTileHostLabel(reachability, props.hostId),
-    chatKind,
-  );
 }
 
 /** Report for a chat that could not be checked. */

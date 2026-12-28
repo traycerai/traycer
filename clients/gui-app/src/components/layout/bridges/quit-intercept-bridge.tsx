@@ -1,3 +1,4 @@
+import { drainLandingSiblingSaves } from "@/stores/home/landing-draft-store";
 import { flushTabRecoveryHistory } from "@/lib/tab-recovery/history";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -221,6 +222,7 @@ export function QuitInterceptBridge(): null | React.ReactElement {
           TEARDOWN_JOURNAL_FLUSH_TIMEOUT_MS,
         ),
         flushActiveDesktopPerWindowProjection(),
+        drainLandingSiblingSaves(),
         drainDesktopTabsPersistence(),
         flushTabRecoveryHistory(),
         fileEditRuntimeRegistry.flushRecovery(),

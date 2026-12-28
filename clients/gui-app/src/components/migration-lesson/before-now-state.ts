@@ -249,8 +249,8 @@ export function withToggled(
 }
 
 /**
- * Shows more chats of an open list, and the same ones on the other side of its
- * pair. With its last ones that side shows its own last ones too.
+ * Shows more chats of an open list. The other side of its pair shows all that
+ * this one shows then, and with its last ones its own last ones too.
  */
 export function withMoreShown(
   state: BeforeNowState,
@@ -265,9 +265,10 @@ export function withMoreShown(
   const seen = new Set(state.seen);
   const next = { ...state, open, seen };
   const showNextOf = (list: OpenableList): void => {
-    const shown = new Set(shownRows(next, list).rows);
-    const rest = list.rows.filter((row) => !shown.has(row));
-    for (const id of firstOf(rest, MORE_AT_ONCE))
+    const { rows } = shownRows(next, list);
+    const shown = new Set(rows.map(({ chat }) => chat.id));
+    const rest = list.rows.filter(({ chat }) => !shown.has(chat.id));
+    for (const id of [...shown, ...firstOf(rest, MORE_AT_ONCE)])
       seen.add(onSide("before", id)).add(onSide("now", id));
   };
   showNextOf(asked);

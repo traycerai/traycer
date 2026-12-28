@@ -102,6 +102,7 @@ import {
   flushLandingDraftProjection,
   placeConfirmedLandingDraft,
   retireDesktopDraftRunSelection,
+  landingSiblingPending,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
 import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-send-store";
@@ -3464,6 +3465,7 @@ export function useLandingComposerActions(
       const sameAccount = (): boolean =>
         pressedSignInCurrent(operation, dispatchUserId);
       const originCurrent = (): boolean =>
+        !landingSiblingPending(args.draftId) &&
         desktopNow() &&
         dispatchUserId !== null &&
         lifetime.accountId === dispatchUserId &&

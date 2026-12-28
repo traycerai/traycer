@@ -866,7 +866,7 @@ async function holdNoPlace(page: Page): Promise<void> {
 }
 
 async function placeChatUnderTabs(row: Locator): Promise<void> {
-  const dialog = row.page().getByRole("dialog");
+  const dialog = row.locator('xpath=ancestor::*[@data-slot="dialog-content"]');
   // The tabs are at the top of the window only once it is scrolled.
   await scrollTo(
     dialog,
@@ -874,14 +874,6 @@ async function placeChatUnderTabs(row: Locator): Promise<void> {
       (element) => element.scrollHeight - element.clientHeight,
     ),
   );
-  // A long list draws only the rows in sight.
-  while ((await row.count()) === 0) {
-    const top = await dialog.evaluate(
-      (element) => element.scrollTop - element.clientHeight,
-    );
-    if (top < 0) throw new Error("the chat is nowhere in the list");
-    await scrollTo(dialog, top);
-  }
   const current = await dialog.evaluate((element) => element.scrollTop);
   await scrollTo(
     dialog,

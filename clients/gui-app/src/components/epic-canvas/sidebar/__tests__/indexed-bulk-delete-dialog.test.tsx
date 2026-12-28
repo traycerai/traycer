@@ -377,6 +377,39 @@ describe("IndexedBulkDeleteDialog on a multi-page selection", () => {
     expect(tiles.stateOf("a-1")).toEqual(TILES_UNTOUCHED);
   });
 
+  it.each(["withheld", "changed"] as const)(
+    "counts a late receipt alongside an earlier %s root without applying it",
+    async (outcome) => {
+      tiles.open(["a-1", "a-2"]);
+      rig.questions.answer("summarizeSubtrees", () =>
+        page([root("a-1", 2, "p"), root("a-2", 3, "p")], null, NONE),
+      );
+      const first = rig.questions.holdNext("deleteSubtree");
+      const second = rig.questions.holdNext("deleteSubtree");
+      open(selectionOf(["a-1", "a-2"], 5, null), NO_HELD_TITLE);
+      fireEvent.click(await confirmEnabled());
+      await waitFor(() => expect(deleteRequests()).toHaveLength(2));
+
+      await act(async () => {
+        first.release({ outcome });
+        // Let the first dispatch settle under the original confirmation.
+        await Promise.resolve();
+      });
+      moveConfirmation();
+      act(() => second.release(DELETE_OK));
+      await waitFor(() => expect(rig.queryClient.isMutating()).toBe(0));
+
+      expect(toasts.messages).toEqual([
+        "Deleted 3 of 5 selected artifacts. 2 couldn't be deleted.",
+      ]);
+      expect(onRootsDeleted).not.toHaveBeenCalled();
+      expect(onDeletedSelection).not.toHaveBeenCalled();
+      expect(tiles.stateOf("a-1")).toEqual(TILES_UNTOUCHED);
+      expect(tiles.stateOf("a-2")).toEqual(TILES_UNTOUCHED);
+      expect(deleteRequests()).toHaveLength(2);
+    },
+  );
+
   it("does not apply a late success once the confirmation it was sent under has moved", async () => {
     tiles.open(["a-1"]);
     rig.questions.answer("summarizeSubtrees", () =>
@@ -391,11 +424,9 @@ describe("IndexedBulkDeleteDialog on a multi-page selection", () => {
     act(() => held.release(DELETE_OK));
     await waitFor(() => expect(rig.queryClient.isMutating()).toBe(0));
 
-    await waitFor(() =>
-      expect(toasts.messages).toEqual([
-        "Couldn't confirm all 1 selected artifacts were deleted. Check them and delete any that weren't.",
-      ]),
-    );
+    expect(toasts.messages).toEqual([]);
+    expect(onRootsDeleted).not.toHaveBeenCalled();
+    expect(onRootsEnded).not.toHaveBeenCalled();
     expect(tiles.stateOf("a-1")).toEqual(TILES_UNTOUCHED);
     expect(onDeletedSelection).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();

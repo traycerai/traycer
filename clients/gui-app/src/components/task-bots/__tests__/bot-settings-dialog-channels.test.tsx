@@ -719,7 +719,7 @@ describe("the bot settings dialog's Channels section", () => {
       await within(channels).findByRole("button", { name: "Add to Telegram" }),
     );
     await screen.findByRole("img", {
-      name: "Scan to create your Telegram bot",
+      name: "Or scan with your phone",
     });
     expect(within(channels).getByText("Waiting for Telegram")).not.toBeNull();
 
@@ -735,7 +735,7 @@ describe("the bot settings dialog's Channels section", () => {
       within(channels).getByRole("button", { name: "Open in Telegram" }),
     ).not.toBeNull();
     expect(
-      screen.queryByRole("img", { name: "Scan to create your Telegram bot" }),
+      screen.queryByRole("img", { name: "Or scan with your phone" }),
     ).toBeNull();
   });
   it("shows someone else's bot in Telegram, with only Open in Telegram", async () => {

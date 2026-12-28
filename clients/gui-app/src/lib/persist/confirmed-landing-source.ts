@@ -1,4 +1,7 @@
-import type { ConfirmedLandingDraftSource } from "@traycer-clients/shared/landing-send-operations";
+import {
+  landingSiblingFingerprint,
+  type ConfirmedLandingDraftSource,
+} from "@traycer-clients/shared/landing-send-operations";
 import {
   accountPreferencesServedByMainProcess,
   accountWriteLifetimeCurrent,
@@ -15,6 +18,7 @@ import {
   type DraftRuntime,
 } from "@/stores/home/draft-runtime-registry";
 import {
+  projectLandingDraftForDesktop,
   useLandingDraftStore,
   type LandingDraftTab,
 } from "@/stores/home/landing-draft-store";
@@ -64,7 +68,15 @@ export function captureConfirmedLandingSource(input: {
   } catch {
     return null;
   }
-  return { kind: "row", ownershipEpoch, writeAdmissionId, clearRevision };
+  return {
+    kind: "row",
+    ownershipEpoch,
+    writeAdmissionId,
+    clearRevision,
+    submittedFingerprint: landingSiblingFingerprint(
+      projectLandingDraftForDesktop(row),
+    ),
+  };
 }
 
 function validSourceStamp(

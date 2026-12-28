@@ -22,6 +22,8 @@ import type {
   HostRemovalState,
   HostRestartRequestResult,
   HostServiceRestartResult,
+  HostStartStatus,
+  StartStoppedHostInput,
   HostTrayCommand,
   HostUninstallResult,
   InstallVersionOk,
@@ -48,6 +50,11 @@ import type {
  * The renderer never spawns the CLI directly; this bridge is the only seam.
  */
 export interface HostManagementBridgeSurface {
+  getHostStartStatus?(): Promise<HostStartStatus | null>;
+  startStoppedHost?(
+    input: StartStoppedHostInput,
+  ): Promise<HostRestartRequestResult>;
+  openHostLoginItems?(): Promise<void>;
   getHostControllerStatus(): Promise<HostControllerStatus>;
   reopenForHostUpdate(): Promise<void>;
   convergeReady(force: boolean): Promise<MutationOutcome<ConvergeReadyOk>>;
@@ -119,6 +126,28 @@ export interface HostManagementBridgeSurface {
 
 export function buildHostManagementBridge(): HostManagementBridgeSurface {
   return {
+    ...(process.platform === "darwin"
+      ? {
+          getHostStartStatus: () =>
+            invokeRunnerHost(
+              RunnerHostInvoke.traycerHostStartStatus,
+            ) as Promise<HostStartStatus | null>,
+          startStoppedHost: ({
+            expectedHostId,
+            expectedInstallGeneration,
+            enableFallback,
+          }: StartStoppedHostInput) =>
+            invokeRunnerHost(RunnerHostInvoke.traycerHostStartStopped, {
+              expectedHostId,
+              expectedInstallGeneration,
+              enableFallback,
+            }) as Promise<HostRestartRequestResult>,
+          openHostLoginItems: () =>
+            invokeRunnerHost(
+              RunnerHostInvoke.traycerHostOpenLoginItems,
+            ) as Promise<void>,
+        }
+      : {}),
     getHostControllerStatus: () =>
       invokeRunnerHost(
         RunnerHostInvoke.traycerHostControllerStatusGet,
