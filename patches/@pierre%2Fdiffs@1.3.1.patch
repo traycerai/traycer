@@ -9,7 +9,37 @@ diff --git a/dist/editor/editor.js b/dist/editor/editor.js
  	#selections;
  	#matches;
  	#scrollingToLine;
-@@ -1527,7 +1528,8 @@ class Editor {
+@@ -217,6 +218,29 @@
+ 	}
+ 	getText() {
+ 		return this.#textDocument?.getText() ?? "";
++	}
++	// Only the attached editor can confirm the version the next keystroke will edit.
++	refreshCleanFile(previous, next) {
++		const doc = this.#textDocument;
++		if (this.#isDiff || !doc || !this.#contentElement || !this.#tokenizer || doc.getText() !== previous) return false;
++		if (this.#isComposing || this.#isContentMouseDown || this.#isGutterMouseDown || this.#searchPanel || this.#selections?.some(s => !isCollapsedSelection(s))) return false;
++		// Keep carets in the unchanged prefix or suffix anchored to the same text.
++		let prefix = 0;
++		if (!next.endsWith(previous)) while (prefix < previous.length && previous[prefix] === next[prefix]) prefix++;
++		let suffix = 0;
++		while (suffix < previous.length - prefix && suffix < next.length - prefix && previous.at(-1 - suffix) === next.at(-1 - suffix)) suffix++;
++		const offsets = this.#selections?.map(s => doc.offsetAt(s.start));
++		const change = doc.resetText(next);
++		const selections = this.#selections?.map((s, i) => {
++			const offset = offsets[i];
++			const position = offset <= prefix ? doc.positionAt(offset)
++				: offset >= previous.length - suffix ? doc.positionAt(offset + next.length - previous.length)
++				: doc.normalizePosition(s.start);
++			return { ...s, start: position, end: position };
++		});
++		if (this.#applyChange(change, selections, void 0, { fromDisk: true, skipFocus: true }) === false) return false;
++		if (this.#contentHasFocus && selections?.length) this.#setWindowSelection(selections.at(-1));
++		return doc.getText() === next;
+ 	}
+ 	getState() {
+ 		const fileInstance = this.#fileInstance;
+@@ -1527,7 +1551,8 @@
  		}
  		if (this.#selections !== void 0 || this.#matches !== void 0 || this.#markerRenderer !== void 0) {
  			this.#updateSelections(this.#selections ?? []);
@@ -19,7 +49,16 @@ diff --git a/dist/editor/editor.js b/dist/editor/editor.js
  		}
  		this.#markerRenderer?.removePopover();
  		this.#computeContentOffset(this.#contentElement);
-@@ -2597,8 +2599,18 @@
+@@ -2562,7 +2587,7 @@
+ 	}
+ 	#applyChange(change, newSelections, newLineAnnotations, options) {
+ 		const fileRef = this.getFile();
+-		const onChange = this.#options.onChange;
++		const onChange = options?.fromDisk ? void 0 : this.#options.onChange;
+ 		if (fileRef !== void 0 && onChange !== void 0) {
+ 			const lineAnnotations = newLineAnnotations ?? this.#lineAnnotations;
+ 			onChange(fileRef, lineAnnotations, {
+@@ -2597,8 +2622,19 @@
  				} else shouldUpdateBuffer = true;
  			}
  		}
@@ -36,11 +75,12 @@ diff --git a/dist/editor/editor.js b/dist/editor/editor.js
 +				this.#reportedRenderError = true;
 +				console.error("[diffs/editor] redraw failed", error);
 +			}
++			if (options?.fromDisk) return false;
 +		}
  		if (newSelections !== void 0) {
  			this.#updateSelections(newSelections);
  			if (options?.skipFocus !== true) {
-@@ -2691,8 +2703,7 @@ class Editor {
+@@ -2691,8 +2727,7 @@
  		if (cachedY !== void 0) return cachedY;
  		const lineElement = this.#getLineElement(line);
  		if (lineElement === void 0) return -1;
@@ -50,6 +90,37 @@ diff --git a/dist/editor/editor.js b/dist/editor/editor.js
  		this.#lineYCache.set(line, y);
  		return y;
  	}
+diff --git a/dist/editor/editor.d.ts b/dist/editor/editor.d.ts
+--- a/dist/editor/editor.d.ts
++++ b/dist/editor/editor.d.ts
+@@ -89,6 +89,7 @@
+   redo(): void;
+   getFile(): FileContents | undefined;
+   getText(): string;
++  refreshCleanFile(previous: string, next: string): boolean;
+   getState(): EditorState;
+   setState({
+     selections,
+diff --git a/dist/editor/textDocument.js b/dist/editor/textDocument.js
+--- a/dist/editor/textDocument.js
++++ b/dist/editor/textDocument.js
+@@ -18,6 +18,16 @@
+ 		this.#version = version;
+ 		this.#pieceTable = new PieceTable(text);
+ 		this.#editStack = editStack;
++		this.#detectEol();
++	}
++	resetText(text) {
++		const change = this.#applyResolvedEditsToBuffer([{ start: 0, end: this.getText().length, text }]);
++		this.#version++;
++		this.#editStack.clear();
++		this.#detectEol();
++		return change;
++	}
++	#detectEol() {
+ 		const firstLineBreak = this.#pieceTable.getLineText(0, true);
+ 		if (firstLineBreak.endsWith("\r\n")) this.#eol = "\r\n";
+ 		else if (firstLineBreak.endsWith("\r")) this.#eol = "\r";
 diff --git a/dist/editor/tokenizer.js b/dist/editor/tokenizer.js
 --- a/dist/editor/tokenizer.js
 +++ b/dist/editor/tokenizer.js

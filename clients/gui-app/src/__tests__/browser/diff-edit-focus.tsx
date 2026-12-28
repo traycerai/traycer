@@ -1,4 +1,10 @@
-import { useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import {
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { createTwoFilesPatch } from "diff";
@@ -120,6 +126,18 @@ const spine = new HostClient({
         return response;
       },
       "workspace.writeFile": async (params) => {
+        const currentRevision = await fileContentRevision(
+          harness.worktreeContent,
+        );
+        if (params.expectedRevision !== currentRevision) {
+          return {
+            status: "conflict" as const,
+            workspacePath: params.workspacePath,
+            filePath: params.filePath,
+            currentRevision,
+            error: "File changed on disk",
+          };
+        }
         harness.worktreeContent = params.content;
         harness.comparisonIdentity = "cmp-2";
         harness.writeCount += 1;
@@ -300,13 +318,16 @@ const identity = {
 };
 const initialText = "const first = 1;\nconst second = 2;";
 
+if (params.has("file")) harness.worktreeContent = initialText;
+
 function FileEditorFixture() {
+  const [disk, setDisk] = useState(initialText);
   const surfaceId = "file-editor";
   const session = useFileEditSession({
     identity,
     surfaceId,
     client: hostClient,
-    diskContent: initialText,
+    diskContent: disk,
     autoAttach: true,
   });
   const editing = session.state?.ownerSurfaceId === surfaceId;
@@ -317,7 +338,7 @@ function FileEditorFixture() {
     enabled: true,
     onActivate: async (request) => {
       await request.editorReady;
-      return session.activate(request, initialText);
+      return session.activate(request, disk);
     },
     onChange: session.setDraft,
     onBlur: session.flush,
@@ -340,8 +361,20 @@ function FileEditorFixture() {
           data-status={session.state?.status}
           data-model={content}
           data-saved={saved}
+          data-read={disk}
           data-attached={String(adapter.attached)}
         />
+        <button
+          id="format"
+          onClick={() => {
+            const prefix = params.has("multiline") ? "header\n" : "agent-";
+            harness.worktreeContent = prefix + harness.worktreeContent;
+            harness.notify();
+            setDisk(harness.worktreeContent);
+          }}
+        >
+          Format and reread
+        </button>
         <div id="tile">
           <WorkspaceFileRenderer
             content={content}

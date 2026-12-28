@@ -144,3 +144,67 @@ test("undo and redo restore the full file after typing inside a line", async ({
   await page.keyboard.press("ControlOrMeta+Shift+z");
   await checkFile(page, edited);
 });
+
+test("a clean reread resets undo and anchors the next key in the formatted text", async ({
+  page,
+}) => {
+  await start(page, "plain");
+  await page.keyboard.type("a");
+  await checkFile(page, "a" + original);
+  // An outside process doesn't take focus from the editor.
+  await page.locator("#format").dispatchEvent("click");
+  await checkFile(page, "agent-a" + original);
+  await page.keyboard.press("ControlOrMeta+z");
+  await page.keyboard.type("b");
+  await checkFile(page, "agent-ab" + original);
+  await page.keyboard.press("ControlOrMeta+z");
+  await checkFile(page, "agent-a" + original);
+});
+
+test("a selection delays a reread until it collapses", async ({ page }) => {
+  await start(page, "plain&multiline");
+  await page.keyboard.type("x");
+  await checkFile(page, "x" + original);
+  await page.keyboard.press("Shift+End");
+  await page.locator("#format").dispatchEvent("click");
+  await expect(page.locator("#test-state")).toHaveAttribute(
+    "data-read",
+    "header\nx" + original,
+  );
+  await nextFrames(page, 3);
+  await expect(lines(page).first()).toHaveText("x" + first);
+  await page.keyboard.press("ArrowRight");
+  await checkFile(page, "header\nx" + original);
+  await page.keyboard.type("!");
+  await checkFile(page, "header\nx" + first + "!\n" + second);
+});
+
+for (const mode of ["selection", "composition"]) {
+  test(
+    "a " + mode + " committed against old text keeps both versions in conflict",
+    async ({ page, context }) => {
+      await start(page, "plain");
+      await page.keyboard.type("x");
+      await checkFile(page, "x" + original);
+      const cdp = await context.newCDPSession(page);
+      if (mode === "selection") await page.keyboard.press("Shift+End");
+      else
+        await cdp.send("Input.imeSetComposition", {
+          text: "日",
+          selectionStart: 1,
+          selectionEnd: 1,
+        });
+      await page.locator("#format").dispatchEvent("click");
+      const state = page.locator("#test-state");
+      await expect(state).toHaveAttribute("data-read", "agent-x" + original);
+      await nextFrames(page, 3);
+      if (mode === "selection") await page.keyboard.type("b");
+      else await cdp.send("Input.insertText", { text: "日" });
+      const local = mode === "selection" ? "xb\n" + second : "x日" + original;
+      await expect(state).toHaveAttribute("data-status", "conflict");
+      await expect(state).toHaveAttribute("data-model", local);
+      expect(await lines(page).allTextContents()).toEqual(local.split("\n"));
+      await expect(state).toHaveAttribute("data-saved", "agent-x" + original);
+    },
+  );
+}
