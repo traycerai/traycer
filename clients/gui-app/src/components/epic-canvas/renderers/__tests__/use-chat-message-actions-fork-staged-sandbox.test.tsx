@@ -254,6 +254,18 @@ describe("the chat's clone flow, opened from beside its tile", () => {
     expect(secondPane).not.toHaveBeenCalled();
   });
 
+  it("opens a published copy’s fork for the owner, not its serving computer", () => {
+    const open = vi.fn();
+    renderHook(() =>
+      useChatMessageActions({ ...inputFor(open), ownerHostId: "owner" }),
+    );
+    expect(openChatClone(CLONE_SOURCE)).toBe(false);
+    expect(openChatClone({ ...CLONE_SOURCE, sourceHostId: "owner" })).toBe(
+      true,
+    );
+    expect(open).toHaveBeenCalledTimes(1);
+  });
+
   it("rejects the same tile id on a different source host", () => {
     const open = vi.fn();
     renderHook(() => useChatMessageActions(inputFor(open)));

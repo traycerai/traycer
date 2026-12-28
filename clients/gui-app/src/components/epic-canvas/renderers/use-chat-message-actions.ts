@@ -314,6 +314,8 @@ export interface ChatMessageActionsInput {
   readonly fallbackToGlobalMentionRoots: boolean;
   readonly isActive: boolean;
   readonly currentEpicId: string;
+  /** A published copy can be served by a different computer. */
+  readonly ownerHostId?: string | undefined;
   readonly node: ChatSurfaceNode;
   readonly chatTitle: string | null;
   readonly forkParent: ChatForkParent;
@@ -1516,7 +1518,7 @@ export function useChatMessageActions(
       {
         epicId: currentEpicId,
         chatId: node.id,
-        sourceHostId: tabHostId,
+        sourceHostId: input.ownerHostId ?? tabHostId,
         sourceTileInstanceId: node.instanceId,
       },
       cloneChat,
@@ -1526,6 +1528,7 @@ export function useChatMessageActions(
     currentEpicId,
     cloneChat,
     forkParent.kind,
+    input.ownerHostId,
     node.id,
     node.instanceId,
     tabHostId,
