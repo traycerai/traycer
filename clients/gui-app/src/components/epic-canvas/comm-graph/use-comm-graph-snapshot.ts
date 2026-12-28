@@ -423,6 +423,7 @@ export function useCommGraphComposition(
     cloudAuthorized,
     cloudManager,
     epicId,
+    relayHostId,
     scope: readScope,
   });
   const pairSource = useCommGraphPairSource({
@@ -439,9 +440,11 @@ function useGraphDetailsReader(input: {
   readonly cloudAuthorized: boolean;
   readonly cloudManager: CommGraphCloudSubscriptionManager;
   readonly epicId: string;
+  readonly relayHostId: string | null;
   readonly scope: object | null;
 }): CommGraphDetailsSource | null {
-  const { client, cloudAuthorized, cloudManager, epicId, scope } = input;
+  const { client, cloudAuthorized, cloudManager, epicId, relayHostId, scope } =
+    input;
   return useMemo((): CommGraphDetailsSource | null => {
     if (!cloudAuthorized || scope === null) return null;
     const checkScope = (): void => {
@@ -451,6 +454,7 @@ function useGraphDetailsReader(input: {
     };
     return {
       scope,
+      relayHostId,
       read:
         client === null
           ? null
@@ -466,7 +470,7 @@ function useGraphDetailsReader(input: {
               return details;
             },
     };
-  }, [client, cloudAuthorized, cloudManager, epicId, scope]);
+  }, [client, cloudAuthorized, cloudManager, epicId, relayHostId, scope]);
 }
 
 /**

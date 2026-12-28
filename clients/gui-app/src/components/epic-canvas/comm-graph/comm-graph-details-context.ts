@@ -12,6 +12,7 @@ export type CommGraphDetailsReader = (
 /** The person-feed relay for the graph surface that contains this panel. */
 export interface CommGraphDetailsSource {
   readonly scope: object;
+  readonly relayHostId: string | null;
   readonly read: CommGraphDetailsReader | null;
 }
 

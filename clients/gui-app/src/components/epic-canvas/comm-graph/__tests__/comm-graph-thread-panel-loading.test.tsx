@@ -88,7 +88,7 @@ describe("CommGraphThreadPanel positions still loading", () => {
         ]),
       ),
     );
-    const source = { scope: {}, read };
+    const source = { scope: {}, relayHostId: "relay-a", read };
     const detailPanel = (shown: boolean): ReactNode => (
       <TabBodySelectedContext value={shown}>
         <CommGraphDetailsContext value={source}>
@@ -144,10 +144,12 @@ describe("CommGraphThreadPanel positions still loading", () => {
         {panel(rows, HELD)}
       </CommGraphDetailsContext>
     );
-    const { rerender } = render(detailPanel({ scope, read }, before));
+    const { rerender } = render(
+      detailPanel({ scope, relayHostId: "relay-a", read }, before),
+    );
     await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
 
-    rerender(detailPanel({ scope, read: pool }, after));
+    rerender(detailPanel({ scope, relayHostId: "relay-b", read: pool }, after));
 
     expect(read.mock.calls[0][1].aborted).toBe(false);
     expect(await screen.findByText("Second detail")).toBeTruthy();
@@ -186,7 +188,9 @@ describe("CommGraphThreadPanel positions still loading", () => {
         {panel(events, HELD)}
       </CommGraphDetailsContext>
     );
-    const { rerender } = render(detailPanel({ scope: {}, read }));
+    const { rerender } = render(
+      detailPanel({ scope: {}, relayHostId: "relay-a", read }),
+    );
 
     fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
     expect(await screen.findByText("Message after retry")).toBeTruthy();
@@ -230,7 +234,7 @@ describe("CommGraphThreadPanel positions still loading", () => {
           ],
         ]),
       );
-    const source = { scope: {}, read };
+    const source = { scope: {}, relayHostId: "relay-a", read };
     const viewOf = (rows: ReadonlyArray<CommGraphEvent>) => (
       <CommGraphDetailsContext value={source}>
         {panel(rows, HELD)}
@@ -275,7 +279,7 @@ describe("CommGraphThreadPanel positions still loading", () => {
       .fn<CommGraphDetailsReader>()
       .mockImplementationOnce(() => pending.promise)
       .mockResolvedValueOnce(new Map());
-    const source = { scope: {}, read };
+    const source = { scope: {}, relayHostId: "relay-a", read };
     const viewOf = (row: CommGraphEvent) => (
       <CommGraphDetailsContext value={source}>
         {panel([row], HELD)}

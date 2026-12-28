@@ -72,10 +72,17 @@ it.each([true, false])(
       )
       .mockResolvedValueOnce(textOf("first", "First text from the new relay"));
     const scope = {};
-    const view = render(detailView({ scope, read: old }, [first]));
+    const view = render(
+      detailView({ scope, relayHostId: "relay-a", read: old }, [first]),
+    );
     expect(old).toHaveBeenCalledTimes(1);
 
-    view.rerender(detailView({ scope, read: relay }, [first, second]));
+    view.rerender(
+      detailView({ scope, relayHostId: "relay-b", read: relay }, [
+        first,
+        second,
+      ]),
+    );
     if (secondSucceeds) await screen.findByText("Second text");
     else await screen.findByRole("button", { name: "Try again" });
     expect(relay.mock.calls.map(([ids]) => ids)).toEqual([["second"]]);
@@ -107,7 +114,7 @@ it("limits outstanding reads and gathers new rows for the next free slot", async
     .fn<CommGraphDetailsReader>(() => held.promise)
     .mockImplementationOnce(() => first.promise);
   const scope = {};
-  const source = { scope, read };
+  const source = { scope, relayHostId: "relay-a", read };
   const view = render(detailView(source, rows.slice(0, 1)));
 
   for (let count = 2; count <= 23; count++) {
@@ -115,6 +122,16 @@ it("limits outstanding reads and gathers new rows for the next free slot", async
   }
 
   expect(read.mock.calls.map(([ids]) => ids)).toEqual([["0"], ["1"]]);
+  const waiting = rows.slice(0, 23);
+  const away = { scope, relayHostId: null, read: null };
+  view.rerender(detailView(away, waiting));
+  expect(read.mock.calls.every(([, signal]) => !signal.aborted)).toBe(true);
+
+  const resumed = vi.fn<CommGraphDetailsReader>(() => held.promise);
+  const returned = { scope, relayHostId: source.relayHostId, read: resumed };
+  view.rerender(detailView(returned, waiting));
+  expect(resumed).not.toHaveBeenCalled();
+
   await act(async () => {
     first.resolve(textOf("0", "First text"));
     await first.promise;
@@ -122,20 +139,16 @@ it("limits outstanding reads and gathers new rows for the next free slot", async
 
   const gathered = rows.slice(2, 23).map(({ eventId }) => eventId);
   await waitFor(() =>
-    expect(read.mock.calls.map(([ids]) => ids)).toEqual([
-      ["0"],
-      ["1"],
-      gathered,
-    ]),
+    expect(resumed.mock.calls.map(([ids]) => ids)).toEqual([gathered]),
   );
 
   const next = vi.fn<CommGraphDetailsReader>(() => held.promise);
-  view.rerender(detailView({ scope, read: next }, rows));
+  const other = { scope, relayHostId: "relay-b", read: next };
+  view.rerender(detailView(other, rows));
   expect(next.mock.calls.map(([ids]) => ids)).toEqual([["23"]]);
 
-  view.rerender(detailView({ scope, read: next }, rows.slice(-1)));
-  expect(read.mock.calls.slice(1).every(([, signal]) => signal.aborted)).toBe(
-    true,
-  );
+  view.rerender(detailView(other, rows.slice(-1)));
+  expect(read.mock.calls[1][1].aborted).toBe(true);
+  expect(resumed.mock.calls[0][1].aborted).toBe(true);
   expect(next.mock.calls[0][1].aborted).toBe(false);
 });

@@ -31,6 +31,7 @@ interface PanelDetails {
 
 interface DetailBatch {
   readonly scope: object;
+  readonly relayHostId: string;
   readonly read: CommGraphDetailsReader;
   readonly ids: ReadonlyArray<string>;
 }
@@ -119,6 +120,7 @@ export function useCommGraphPanelDetails(
     const active = runs.current;
     const pending = new Set<string>();
     const read = source?.read;
+    const relayHostId = source?.relayHostId ?? null;
     let readsForRelay = 0;
     for (const [abort, batch] of active) {
       if (
@@ -129,15 +131,15 @@ export function useCommGraphPanelDetails(
         abort.abort();
         active.delete(abort);
       } else {
-        if (batch.read === read) readsForRelay += 1;
+        if (batch.relayHostId === relayHostId) readsForRelay += 1;
         for (const id of batch.ids) pending.add(id);
       }
     }
     if (
       !visible ||
       scope === null ||
-      read === undefined ||
-      read === null ||
+      relayHostId === null ||
+      !read ||
       readsForRelay >= MAX_READS_PER_RELAY
     )
       return;
@@ -147,7 +149,7 @@ export function useCommGraphPanelDetails(
     if (ids.length === 0) return;
 
     const abort = new AbortController();
-    const batch = { scope, read, ids };
+    const batch = { scope, relayHostId, read, ids };
     active.set(abort, batch);
     void read(ids, abort.signal).then(
       (found) => {
