@@ -31,7 +31,7 @@ declare global {
 
 async function open(page: Page, options: string): Promise<void> {
   await page.goto(
-    `${fixture("chat-scroll-model")}?line=windowed&turns=30&${options}`,
+    `${fixture("chat-scroll-model")}?line=windowed&${options}&turns=30`,
   );
   await expect(page.locator(SCROLL)).toBeVisible();
   await nextFrames(page, 12);
@@ -525,6 +525,52 @@ test.describe("answer field stays in view while the chat grows", () => {
         "data-scroll-mode",
         mode,
       );
+    });
+  }
+
+  for (const [change, run] of [
+    [
+      "the window gets taller than the chat and back",
+      async (page: Page) => {
+        await page.setViewportSize({ width: 1280, height: 867 });
+        await settle(page, 12);
+        await page.setViewportSize({ width: 1280, height: 540 });
+      },
+    ],
+    [
+      "a long answer is replaced with a short one",
+      async (page: Page) => {
+        await page.keyboard.insertText(
+          "a paragraph about shipping. ".repeat(10),
+        );
+        await settle(page, 12);
+        await page.keyboard.press("ControlOrMeta+a");
+        await page.keyboard.type("Ship it Friday");
+      },
+    ],
+  ] as const) {
+    test(`bots view keeps following its end while ${change}`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 1280, height: 540 });
+      await open(
+        page,
+        "turns=3&view=bots&botSends=2&botSendLines=2&question=text",
+      );
+      await ask(page, "q1");
+      await focusAnswer(page, false);
+      await page.keyboard.type("Ship it Friday");
+      await settle(page, 12);
+      const scroller = page.locator(SCROLL);
+      const before = await scroller.evaluate((node) => node.scrollTop);
+      expect(before).toBeGreaterThan(0);
+      await run(page);
+      await settle(page, 12);
+      await expect(scroller).toHaveAttribute(
+        "data-scroll-mode",
+        "following-end",
+      );
+      expect(await scroller.evaluate((node) => node.scrollTop)).toBe(before);
     });
   }
 

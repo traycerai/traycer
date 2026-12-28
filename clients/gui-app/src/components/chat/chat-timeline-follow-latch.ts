@@ -1373,6 +1373,8 @@ interface TypedField {
    *  started to follow (`contentBelowField`). Taking the caret in a held view,
    *  only what fits below it in the view. */
   readonly contentBelowPx: number;
+  /** The same as the list lays it out (`listedBelowField`), when it can say. */
+  readonly listedBelowPx: number | null;
   /** Follow stopped to keep it in place, and the reader has not moved the
    *  view since. */
   readonly held: boolean;
@@ -1393,6 +1395,30 @@ function contentBelowField(
   return (
     end - node.scrollTop + node.clientHeight - fieldFootFromEdge(field, node)
   );
+}
+
+/** How much the list lays out below the row `field` is in. Unlike the distance
+ *  on screen, neither room to spare in the view nor a row that has changed
+ *  size and is yet to be measured adds to it: only what comes in below does. */
+function listedBelowField(
+  list: LegendListRef,
+  field: HTMLElement,
+): number | null {
+  const state = list.getState();
+  for (
+    let index = state.startBuffered;
+    index <= state.endBuffered;
+    index += 1
+  ) {
+    const row: unknown = state.elementAtIndex(index);
+    if (!(row instanceof HTMLElement) || !row.contains(field)) continue;
+    const top = state.positionAtIndex(index);
+    const size = state.sizeAtIndex(index);
+    return top === undefined || size === undefined
+      ? null
+      : state.contentLength - top - size;
+  }
+  return null;
 }
 
 /** From the top of the view to the foot of `field`, plus the space kept for
@@ -1437,6 +1463,21 @@ function endLeavesTypedField(
       field.closest("[data-mobile-question-editing-card]") !== null) &&
     contentBelowField(field, node, end) >
       typed.contentBelowPx + CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX
+  );
+}
+
+/** Whether the list lays out more below the field than when it took the caret. */
+function isMoreListedBelow(
+  list: LegendListRef,
+  typed: TypedField | null,
+): boolean {
+  const field = focusedField(typed);
+  if (field === null || typed === null || typed.listedBelowPx === null)
+    return false;
+  const listed = listedBelowField(list, field);
+  return (
+    listed !== null &&
+    listed > typed.listedBelowPx + CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX
   );
 }
 
@@ -3445,6 +3486,7 @@ export function useChatTimelineFollowLatch(
                   node,
                   chatTimelineContentEnd(list, node),
                 ),
+                listedBelowPx: listedBelowField(list, field),
                 held: false,
               }
             : null;
@@ -5254,7 +5296,8 @@ export function useChatTimelineFollowLatch(
 
   // Older messages can come in shorter by more than a reply adds: the browser
   // then takes the view down to the new end by itself, past the field, and no
-  // correction is left to notice the reply.
+  // correction is left to notice the reply. The view is at its end here for
+  // many other reasons, so the list has to say that something came in.
   const holdTypedFieldAtEnd = useCallback(
     (readerArrived: boolean): boolean => {
       const list = listRef.current;
@@ -5266,6 +5309,7 @@ export function useChatTimelineFollowLatch(
         permissionRef.current &&
         !isLayoutHeld() &&
         !armBlocksAutomaticCorrection(armedReaderDepartureRef.current) &&
+        isMoreListedBelow(list, typedFieldRef.current) &&
         holdTypedFieldOnGrowth(list, node)
       );
     },
@@ -6264,6 +6308,7 @@ export function useChatTimelineFollowLatch(
                 node,
                 chatTimelineContentEnd(list, node),
               ),
+          listedBelowPx: listedBelowField(list, target),
           held,
         };
       }
