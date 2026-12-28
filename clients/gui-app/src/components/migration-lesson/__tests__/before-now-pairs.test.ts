@@ -4,9 +4,11 @@ import {
   archivedChats,
   beforeNowPairs,
   chatWithAllUnder,
+  chatsOfPairs,
   countChats,
   nowCounts,
-  pairsWithName,
+  chatsWithName,
+  pairsWithChats,
   type BeforeNowChat,
   type BeforeNowPair,
 } from "@/components/migration-lesson/before-now-pairs";
@@ -76,9 +78,14 @@ function summarize(pairs: readonly BeforeNowPair[]) {
 describe("beforeNowPairs", () => {
   it("keeps a search match that exists only on Now", () => {
     const newChat = { ...chat("new-chat", "bot", null), isNew: true };
-    const found = pairsWithName(
-      beforeNowPairs([chat("old-chat", "bot", null), newChat]),
-      "new-chat",
+    const pairs = beforeNowPairs([chat("old-chat", "bot", null), newChat]);
+    const found = pairsWithChats(
+      pairs,
+      new Set(
+        chatsWithName(chatsOfPairs(pairs), "new-chat", new Set()).map(
+          ({ id }) => id,
+        ),
+      ),
     );
 
     expect(

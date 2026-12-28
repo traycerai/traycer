@@ -243,14 +243,15 @@ describe("<BeforeNowView />", () => {
         { name: /^child-/ },
       ),
     ).toHaveLength(10);
-    expect(screen.getByRole("button", { name: "Show 321 more" })).toBeTruthy();
+    expect(
+      screen.getAllByRole("button", { name: "Show 50 more" }),
+    ).toHaveLength(2);
     expect(
       within(screen.getAllByRole("group", { name: "Now" })[0]).getAllByRole(
         "button",
         { name: /^child-/ },
       ),
     ).toHaveLength(11);
-    expect(screen.getByRole("button", { name: "Show 320 more" })).toBeTruthy();
     fireEvent.click(beforeFold);
     fireEvent.click(beforeFold);
     expect(
@@ -261,18 +262,16 @@ describe("<BeforeNowView />", () => {
     ).toHaveLength(10);
   });
 
-  it("offers Skip the list only while a list is long", () => {
+  it("offers Skip the list and 50 more while a list is long", () => {
     const mounted = render(
       <View
         pairs={beforeNowPairs(oldGroup(130, 0))}
         nowSlot={"After the list"}
       />,
     );
-    expect(screen.queryByRole("button", { name: "Skip the list" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Skip the list" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "130 workers" }));
-    fireEvent.click(
-      screen.getAllByRole("button", { name: "Show 120 more" })[0],
-    );
+    fireEvent.click(screen.getAllByRole("button", { name: "Show 50 more" })[0]);
     expect(screen.getByRole("button", { name: "Skip the list" })).toBeTruthy();
     mounted.rerender(<View pairs={EXAMPLE_PAIRS} nowSlot={"After the list"} />);
     expect(screen.queryByRole("button", { name: "Skip the list" })).toBeNull();
