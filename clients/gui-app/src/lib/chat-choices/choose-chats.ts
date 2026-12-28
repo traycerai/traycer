@@ -11,17 +11,20 @@ import { readCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import {
   CAME_LATE,
   changeTaskChoices,
+  forgetTaskChoices,
   NO_ANSWER,
   pressToUndo,
   readTaskChoices,
   taskChoicesKey,
-  type ChoiceChange,
+  type ChoicesList,
   type NotChosen,
 } from "@/lib/chat-choices/chat-choices-store";
 import {
+  changesBetween,
   choicesOf,
   choicesWith,
   placeOf,
+  putPlaces,
   samePlace,
   type Choices,
   type WaitingChats,
@@ -53,55 +56,27 @@ export interface ChoicesWay {
   readonly client: HostClient<HostRpcRegistry>;
 }
 
-type ChoicesList = Extract<ChatChoicesResponse, { readonly kind: "choices" }>;
-
-/**
- * All that goes out for one person and one task to one computer, wherever it
- * is asked for: one request at a time, so that the last answer is the newest.
- */
-interface Line {
-  readonly key: string;
-  readonly personId: string;
-  /** Settles when nothing is on its way and nobody waits. */
-  end: Promise<void>;
-  /** A save went out that no answer has followed: the list can be a newer one. */
-  isBehind: boolean;
-  /** The presses that have no end yet. */
-  readonly presses: Set<Press>;
-}
-
-const lines = new Map<string, Line>();
-
-function lineOf({ epicId, hostId }: ChoicesWay): Line {
-  const personId = readCloudChatViewerId();
-  const key = taskChoicesKey(personId, epicId, hostId);
-  const line = lines.get(key) ?? {
-    key,
-    personId,
-    end: Promise.resolve(),
-    isBehind: false,
-    presses: new Set(),
-  };
-  lines.set(key, line);
-  return line;
-}
-
 /** It outlives the window, and ends with the person's session or the task. */
 interface Press extends ChoicesWay {
-  readonly line: Line;
-  readonly chats: WaitingChats;
+  /** Of the person who pressed, for this task and computer. */
+  readonly key: string;
+  /** `null` for an Undo, which puts back the very list that was there. */
+  readonly chats: WaitingChats | null;
   /** The chats whose rows tell of it. */
   readonly chatIds: readonly string[];
   readonly wanted: WantedPlaces;
-  readonly isUndo: boolean;
   /**
-   * The list as the person saw it, with what their own presses before this one
-   * have made of it since.
+   * The list the person pressed on, or the one their own presses before this
+   * one have made of it. Once somebody else has changed that list, its mark
+   * fits no more, and the computer keeps nothing of the press.
    */
-  readonly seen: Map<string, ChatChoicePlace>;
+  start: ChoicesList;
   /** Aborted when it is over, or has taken too long. */
   readonly inTime: AbortSignal;
 }
+
+/** The presses that have no end yet. */
+const presses = new Set<Press>();
 
 /** How far a press came. */
 interface End {
@@ -115,12 +90,9 @@ interface End {
   readonly refused: ReadonlyMap<string, Pick<NotChosen, "cause" | "wanted">>;
 }
 
-const NOTHING_CAME: End = {
-  answer: null,
-  before: new Map(),
-  after: new Map(),
-  refused: new Map(),
-};
+function keyOf({ epicId, hostId }: ChoicesWay): string {
+  return taskChoicesKey(readCloudChatViewerId(), epicId, hostId);
+}
 
 /**
  * Chooses `place` as the first role of the chats, `null` to take their choice
@@ -133,91 +105,79 @@ export async function chooseChats(
   chatIds: readonly string[],
   place: ChatChoicePlace | null,
 ): Promise<void> {
-  const { newest, onTheWay } = readTaskChoices(lineOf(way).key);
+  const key = keyOf(way);
+  const { newest, onTheWay } = readTaskChoices(key);
   const choices = choicesOf(newest);
   const pressed = chatIds.filter(
     (id) => !onTheWay.has(id) && !samePlace(placeOf(id, chats, choices), place),
   );
-  await press(way, {
-    chats,
-    chatIds: pressed,
-    wanted: new Map(pressed.map((id) => [id, place])),
-    isUndo: false,
-  });
+  const wanted = new Map(pressed.map((id) => [id, place]));
+  await press(way, { key, chats, chatIds: pressed, wanted });
 }
 
-/** Puts back what the last press has changed, while it can be undone. */
-export async function undoLastPress(
-  way: ChoicesWay,
-  chats: WaitingChats,
-): Promise<void> {
-  const last = pressToUndo(readTaskChoices(lineOf(way).key));
+/** Puts back the list as it was before the last press, while that can be. */
+export async function undoLastPress(way: ChoicesWay): Promise<void> {
+  const key = keyOf(way);
+  const last = pressToUndo(readTaskChoices(key));
   if (last === null) return;
-  await press(way, {
-    chats,
-    chatIds: last.chatIds,
-    wanted: new Map([...last.changes].map(([id, { before }]) => [id, before])),
-    isUndo: true,
-  });
+  const { before, chatIds, made } = last;
+  const wanted = changesBetween(choicesOf(made), before);
+  await press(way, { key, chats: null, chatIds, wanted });
 }
 
 async function press(
   way: ChoicesWay,
-  what: Pick<Press, "chats" | "chatIds" | "wanted" | "isUndo">,
+  what: Pick<Press, "key" | "chats" | "chatIds" | "wanted">,
 ): Promise<void> {
-  const line = lineOf(way);
-  const { newest } = readTaskChoices(line.key);
+  const { newest } = readTaskChoices(what.key);
   if (what.chatIds.length === 0 || newest?.kind !== "choices") return;
   const over = new AbortController();
   const tooLong = new AbortController();
   const timer = setTimeout(() => {
     tooLong.abort();
   }, ENDS_WITHIN_MS);
-  const stopWatching = abortWhenGone(line, way, over);
-  const letConnectionGo = holdConnection(way.hostId);
-  const made: Press = {
-    ...way,
-    ...what,
-    line,
-    seen: new Map(choicesOf(newest)),
-    inTime: AbortSignal.any([over.signal, tooLong.signal]),
-  };
-  line.presses.add(made);
+  const letGo = holdUntilGone(way, over);
+  const inTime = AbortSignal.any([over.signal, tooLong.signal]);
+  const made: Press = { ...way, ...what, start: newest, inTime };
+  presses.add(made);
   putOnTheWay(made);
-  const say = (end: End): void => {
-    if (!over.signal.aborted) sayEnd(made, end);
-  };
   try {
-    const hadItsTurn = await inTurn(line, made.inTime, async () => {
-      // Before the next one starts, which looks at what this one has changed.
-      say(await follow(made));
+    await inTurn(made.key, inTime, async () => {
+      const end = await follow(made);
+      // Before the next one starts, which can go on with what this one made.
+      if (!over.signal.aborted) sayEnd(made, end);
     });
-    if (!hadItsTurn) say(NOTHING_CAME);
   } finally {
     clearTimeout(timer);
-    stopWatching();
-    letConnectionGo();
-    line.presses.delete(made);
-    takeOffTheWay(made);
+    letGo();
+    presses.delete(made);
+    if (!over.signal.aborted) takeOffTheWay(made);
   }
 }
 
-/** Aborts `over` when the person signs out, or the task leaves their list. */
-function abortWhenGone(
-  { personId }: Line,
-  { epicId, hostId }: ChoicesWay,
-  over: AbortController,
-): () => void {
-  const stopListening = useAuthStore.subscribe(() => {
-    if (readCloudChatViewerId() !== personId) over.abort();
-  });
-  const stopLooking = useCloudEpicTasksPagesStore.subscribe(() => {
-    if (deletedCloudEpicTasksPageEpicIdsForScope(hostId, personId).has(epicId))
-      over.abort();
-  });
+/**
+ * Holds the connection until the result is called. Aborts `over` when the
+ * person signs out or the task is deleted, and keeps nothing of it then.
+ */
+function holdUntilGone(way: ChoicesWay, over: AbortController): () => void {
+  const { epicId, hostId } = way;
+  const key = keyOf(way);
+  const look = (): void => {
+    const deleted = deletedCloudEpicTasksPageEpicIdsForScope(
+      hostId,
+      readCloudChatViewerId(),
+    );
+    if (keyOf(way) === key && !deleted.has(epicId)) return;
+    over.abort();
+    forgetTaskChoices(key);
+  };
+  const stopListening = useAuthStore.subscribe(look);
+  const stopLooking = useCloudEpicTasksPagesStore.subscribe(look);
+  const letConnectionGo = holdConnection(hostId);
   return () => {
     stopListening();
     stopLooking();
+    letConnectionGo();
   };
 }
 
@@ -227,123 +187,85 @@ function abortWhenGone(
  * goes out again: a refusal has changed nothing, so the mark still fits.
  */
 async function follow(made: Press): Promise<End> {
-  const { chats, epicId } = made;
-  const start = await newestList(made);
-  if (start === null) return NOTHING_CAME;
+  const { chats, start } = made;
   const wanted = new Map(made.wanted);
   const refused = new Map<string, Pick<NotChosen, "cause" | "wanted">>();
   const before = new Map(choicesOf(start));
-  let after = choicesWith(before, wanted, chats);
-  if (!start.open || !isAsSeen(made, before, after))
-    return { answer: start, before, after, refused };
-  if (after.size > CHAT_CHOICES_MAX) {
-    for (const [chatId, place] of wanted)
-      refused.set(chatId, { cause: causeOf("too-many"), wanted: place });
-    return { answer: start, before, after: before, refused };
-  }
   while (wanted.size > 0) {
-    const answer = await listFrom(made, {
-      kind: "save",
-      epicId,
-      mark: start.mark,
-      choices: [...after].map(([chatId, place]) => ({ chatId, place })),
-    });
+    const after =
+      chats === null
+        ? putPlaces(before, wanted)
+        : choicesWith(before, wanted, chats);
+    if (after.size > CHAT_CHOICES_MAX) {
+      for (const [chatId, place] of wanted)
+        refused.set(chatId, { cause: causeOf("too-many"), wanted: place });
+      break;
+    }
+    const answer = await saved(made, after);
     if (answer === null || answer.refused.length === 0)
       return { answer, before, after, refused };
+    const left = wanted.size + before.size;
     for (const { chatId, ...cause } of answer.refused) {
       refused.set(chatId, { cause, wanted: after.get(chatId) ?? null });
       if (!wanted.delete(chatId)) before.delete(chatId);
     }
-    after = choicesWith(before, wanted, chats);
+    // It names none that was sent: the same list would go out for ever.
+    if (wanted.size + before.size === left)
+      return { answer: null, before, after, refused };
   }
-  return { answer: start, before, after, refused };
-}
-
-function changesBetween(
-  before: Choices,
-  after: Choices,
-): ReadonlyMap<string, ChoiceChange> {
-  const changes = new Map<string, ChoiceChange>();
-  for (const chatId of new Set([...before.keys(), ...after.keys()])) {
-    const change = {
-      before: before.get(chatId) ?? null,
-      after: after.get(chatId) ?? null,
-    };
-    if (!samePlace(change.before, change.after)) changes.set(chatId, change);
-  }
-  return changes;
-}
-
-/** Whether nobody else has chosen anew for a chat that the press changes. */
-function isAsSeen({ seen }: Press, before: Choices, after: Choices): boolean {
-  return [...changesBetween(before, after).keys()].every((chatId) =>
-    samePlace(seen.get(chatId) ?? null, before.get(chatId) ?? null),
-  );
-}
-
-/** The list a press starts from, `null` when none came in time. */
-async function newestList(made: Press): Promise<ChoicesList | null> {
-  const { newest } = readTaskChoices(made.line.key);
-  if (newest?.kind === "choices" && !made.line.isBehind) return newest;
-  return listFrom(made, { kind: "read", epicId: made.epicId });
+  return { answer: start, before, after: before, refused };
 }
 
 /**
- * Sends the very same request until its answer has the list. An answer that
- * was lost can have kept a save: its mark fits no more then, and the list has
- * it.
+ * Sends the very same save until an answer has the list. An answer that was
+ * lost can have kept it: its mark fits no more then, and the list has it.
  */
-async function listFrom(
+async function saved(
   made: Press,
-  request: ChatChoicesRequest,
+  choices: Choices,
 ): Promise<ChoicesList | null> {
-  const { hostId, inTime, line } = made;
+  const { epicId, hostId, inTime, key, start } = made;
+  const request: ChatChoicesRequest = {
+    kind: "save",
+    epicId,
+    mark: start.mark,
+    choices: [...choices].map(([chatId, place]) => ({ chatId, place })),
+  };
   while (!inTime.aborted) {
     const connection = connectionTo(hostId);
-    const answer = await ask(made, line, request, inTime);
-    if (answer?.kind === "choices" && namesOnlyItsChats(request, answer))
-      return answer;
+    const answer = await ask(made, key, request, inTime);
+    if (answer?.kind === "choices") return answer;
     await pause(AGAIN_AFTER_MS, inTime, connection);
   }
   return null;
 }
 
-/** Else leaving out the refused ones would leave the same list. */
-function namesOnlyItsChats(
-  request: ChatChoicesRequest,
-  { refused }: ChoicesList,
-): boolean {
-  const sent = request.kind === "save" ? request.choices : [];
-  return refused.every((row) =>
-    sent.some(({ chatId }) => chatId === row.chatId),
-  );
-}
-
 /**
  * One request. Its answer is the newest list from then on, `null` for none that
- * can be used: it is of another person, or the connection it was asked on is
- * gone.
+ * can be used: it came too late, or the connection it was asked on is gone. Not
+ * even what waits to be sent goes out after that.
  */
 async function ask(
   { client, hostId }: ChoicesWay,
-  line: Line,
+  key: string,
   request: ChatChoicesRequest,
   over: AbortSignal,
 ): Promise<ChatChoicesResponse | null> {
   const connection = connectionTo(hostId);
   const signal =
     connection === null ? over : AbortSignal.any([over, connection]);
-  const counts = (): boolean =>
-    !signal.aborted && readCloudChatViewerId() === line.personId;
-  if (!counts()) return null;
-  if (request.kind === "save") line.isBehind = true;
   try {
     const answer = chatChoicesResponseSchema.parse(
-      await client.requestWithSignal(CHOICES_METHOD, request, signal),
+      await client.requestWithOptions(CHOICES_METHOD, request, {
+        idempotencyKey: null,
+        responseTimeoutMs: null,
+        requiredHostMethodVersion: null,
+        signal,
+        dispatchSignal: signal,
+      }),
     );
-    if (!counts()) return null;
-    line.isBehind = false;
-    putNewest(line.key, answer);
+    if (signal.aborted) return null;
+    putNewest(key, answer);
     return answer;
   } catch {
     return null;
@@ -352,75 +274,68 @@ async function ask(
 
 /** Says what became of each chat, and what the press has changed. */
 function sayEnd(made: Press, end: End): void {
-  const { chatIds, isUndo, line, seen, wanted } = made;
-  const { newest } = readTaskChoices(line.key);
-  const choices = newest?.kind === "choices" ? choicesOf(newest) : seen;
-  const words = wordsOf(made, end, choices);
-  const changes = new Map(
-    [...changesBetween(end.before, end.after)].filter(([chatId]) =>
-      isKept(end, choices, chatId),
-    ),
-  );
-  for (const next of line.presses)
-    for (const chatId of [...changes.keys(), ...end.refused.keys()]) {
-      const place = choices.get(chatId);
-      if (place === undefined) next.seen.delete(chatId);
-      else next.seen.set(chatId, place);
-    }
-  const done = chatIds.filter((chatId) => changes.has(chatId));
-  const takesBack = isUndo || [...wanted.values()].includes(null);
-  const last =
-    takesBack || choices.size === 0 ? null : { chatIds: done, changes };
-  changeTaskChoices(line.key, (task) => ({
-    notChosen: new Map([...task.notChosen, ...words]),
-    last: done.length === 0 ? task.last : last,
+  const { chatIds, chats, key, start, wanted } = made;
+  const { answer, before, after } = end;
+  const { newest } = readTaskChoices(key);
+  const words = wordsOf(made, end, newest?.kind === "choices" ? newest : start);
+  changeTaskChoices(key, ({ notChosen }) => ({
+    notChosen: new Map([...notChosen, ...words]),
   }));
-}
-
-/** Whether the list has the chat as the press wanted it. */
-function isKept(
-  { answer, after }: End,
-  choices: Choices,
-  chatId: string,
-): boolean {
-  return (
-    answer !== null &&
-    samePlace(choices.get(chatId) ?? null, after.get(chatId) ?? null)
-  );
+  // Only a list that is all as it was sent is one that this press has made.
+  if (answer === null || changesBetween(after, choicesOf(answer)).size > 0)
+    return;
+  for (const next of presses)
+    if (next.key === key && next.start.mark === start.mark) next.start = answer;
+  const changes = changesBetween(before, after);
+  const done = chatIds.filter((chatId) => changes.has(chatId));
+  if (done.length === 0) return;
+  const takesBack = chats === null || [...wanted.values()].includes(null);
+  changeTaskChoices(key, () => ({
+    last:
+      takesBack || after.size === 0
+        ? null
+        : { chatIds: done, before, made: answer },
+  }));
 }
 
 /**
  * Why chats are not as the press wanted them. An Undo that was not kept is
- * there again, so only a refusal of the computer is said of it.
+ * there again or has ended, so only a refusal of the computer is said of it.
  */
 function wordsOf(
-  { chatIds, isUndo, wanted }: Press,
+  { chatIds, chats, wanted }: Press,
   end: End,
-  choices: Choices,
+  newest: ChoicesList,
 ): ReadonlyMap<string, NotChosen> {
-  const { answer, after, refused } = end;
+  const { answer, refused } = end;
+  const choices = choicesOf(newest);
   const words = new Map<string, NotChosen>();
   for (const [chatId, why] of refused) {
     const wasLeftOut = answer !== null && !choices.has(chatId);
     if (chatIds.includes(chatId) || wasLeftOut)
       words.set(chatId, { ...why, stood: choices.get(chatId) ?? null });
   }
-  for (const chatId of isUndo ? [] : chatIds) {
-    if (refused.has(chatId) || isKept(end, choices, chatId)) continue;
-    // Nothing is said of the way back once the choice is made.
-    if (answer?.open === false && !after.has(chatId)) continue;
-    words.set(chatId, {
-      cause: causeOf(whyNot(answer)),
-      wanted: wanted.get(chatId) ?? null,
-      stood: choices.get(chatId) ?? null,
-    });
+  for (const [chatId, place] of chats === null ? [] : wanted) {
+    const stood = choices.get(chatId) ?? null;
+    const reason = refused.has(chatId) ? null : whyNot(end, chatId, stood);
+    if (reason !== null)
+      words.set(chatId, { cause: causeOf(reason), wanted: place, stood });
   }
   return words;
 }
 
-function whyNot(answer: ChoicesList | null): string {
+/** Why a chat stands where it does, `null` when nothing is said of it. */
+function whyNot(
+  { answer, after }: End,
+  chatId: string,
+  stood: ChatChoicePlace | null,
+): string | null {
   if (answer === null) return NO_ANSWER;
-  return answer.open ? "changed-since-asked" : CAME_LATE;
+  const place = after.get(chatId) ?? null;
+  if (samePlace(stood, place)) return null;
+  if (answer.open) return "changed-since-asked";
+  // Nothing is said of the way back once the choice is made.
+  return place === null ? null : CAME_LATE;
 }
 
 function causeOf(reason: string): RefusalCause {
@@ -428,8 +343,8 @@ function causeOf(reason: string): RefusalCause {
 }
 
 /** The dots of its chats, in place of what was said of them before. */
-function putOnTheWay({ chatIds, line }: Press): void {
-  changeTaskChoices(line.key, ({ onTheWay, notChosen }) => ({
+function putOnTheWay({ chatIds, key }: Press): void {
+  changeTaskChoices(key, ({ onTheWay, notChosen }) => ({
     onTheWay: new Set([...onTheWay, ...chatIds]),
     notChosen: new Map(
       [...notChosen].filter(([chatId]) => !chatIds.includes(chatId)),
@@ -437,26 +352,38 @@ function putOnTheWay({ chatIds, line }: Press): void {
   }));
 }
 
-function takeOffTheWay({ chatIds, line }: Press): void {
-  changeTaskChoices(line.key, ({ onTheWay }) => ({
+function takeOffTheWay({ chatIds, key }: Press): void {
+  changeTaskChoices(key, ({ onTheWay }) => ({
     onTheWay: new Set([...onTheWay].filter((id) => !chatIds.includes(id))),
   }));
 }
 
-/** What was said of a chat ends when its choice is another one. */
+/**
+ * What was said of a chat ends when its choice is another one, and the last
+ * press when the list is another one than it made.
+ */
 function putNewest(key: string, newest: ChatChoicesResponse): void {
   const choices = choicesOf(newest);
-  changeTaskChoices(key, ({ notChosen }) => ({
-    newest,
-    notChosen:
-      newest.kind === "none"
-        ? notChosen
-        : new Map(
+  changeTaskChoices(key, ({ notChosen, last }) =>
+    newest.kind === "none"
+      ? { newest }
+      : {
+          newest,
+          notChosen: new Map(
             [...notChosen].filter(([chatId, { stood }]) =>
               samePlace(choices.get(chatId) ?? null, stood),
             ),
           ),
-  }));
+          last: last !== null && isStill(last.made, newest) ? last : null,
+        },
+  );
+}
+
+/** A list that closes gets another mark, and has the same choices. */
+function isStill(made: ChoicesList, newest: ChoicesList): boolean {
+  return newest.open
+    ? newest.mark === made.mark
+    : changesBetween(choicesOf(made), choicesOf(newest)).size === 0;
 }
 
 /**
@@ -466,11 +393,11 @@ function putNewest(key: string, newest: ChatChoicesResponse): void {
  */
 export function followChatChoices(way: ChoicesWay, often: boolean): () => void {
   const over = new AbortController();
-  const letConnectionGo = holdConnection(way.hostId);
+  const letGo = holdUntilGone(way, over);
   void keepReading(way, often, over.signal);
   return () => {
     over.abort();
-    letConnectionGo();
+    letGo();
   };
 }
 
@@ -479,30 +406,39 @@ async function keepReading(
   often: boolean,
   over: AbortSignal,
 ): Promise<void> {
-  const line = lineOf(way);
+  const key = keyOf(way);
   while (!over.aborted) {
     const connection = connectionTo(way.hostId);
-    await inTurn(line, over, async () => {
-      await ask(way, line, { kind: "read", epicId: way.epicId }, over);
+    await inTurn(key, over, async () => {
+      await ask(way, key, { kind: "read", epicId: way.epicId }, over);
     });
     await pause(often ? AGAIN_AFTER_MS : null, over, connection);
   }
 }
 
-/** Does `work` once all before it is done. `false` if `over` comes first. */
+/** When all that was begun for a task before is done. */
+const turns = new Map<string, Promise<void>>();
+
+/**
+ * Does `work` once all before it is done, or as soon as `over` is aborted: it
+ * asks nothing any more then. So one request for a task is on its way at a
+ * time, and the last answer is the newest.
+ */
 async function inTurn(
-  line: Line,
+  key: string,
   over: AbortSignal,
   work: () => Promise<void>,
-): Promise<boolean> {
-  const before = line.end;
+): Promise<void> {
+  const before = turns.get(key) ?? Promise.resolve();
   const turn = Promise.withResolvers<void>();
-  line.end = before.then(() => turn.promise);
+  const end = before.then(() => turn.promise);
+  turns.set(key, end);
+  void end.then(() => {
+    if (turns.get(key) === end) turns.delete(key);
+  });
   try {
     await orAborted(before, over);
-    if (over.aborted) return false;
     await work();
-    return true;
   } finally {
     turn.resolve();
   }

@@ -52,7 +52,11 @@ describe("where chats will be during migration", () => {
     ["g", WORKER_Z, [["g", WORKER_Z]]],
     ["g", THREAD_X, [["g", THREAD_X]]],
     ["g", THREAD_Z, [["g", THREAD_Z]]],
-  ] as const)(
+  ] as const satisfies readonly (readonly [
+    string,
+    ChatChoicePlace,
+    readonly (readonly [string, ChatChoicePlace])[],
+  ])[])(
     "choicesWith leaves only the needed choice for %s as %s",
     (chatId, place, expected) => {
       expect(
@@ -118,7 +122,10 @@ describe("where chats will be during migration", () => {
     const chats = chatsOf([
       chat("self", { role: BOT, createdAt: 1 }),
       chat("own", { role: BOT, createdAt: 2 }),
-      chat("certain", { role: BOT, canChoose: false, createdAt: 3 }),
+      chat("certain", {
+        role: BOT,
+        createdAt: 3,
+      }),
       chat("archived", { role: BOT, archived: true, createdAt: 4 }),
       chat("grey", { role: null, createdAt: 5 }),
       chat("nested", { parentChatId: "self", role: BOT, createdAt: 6 }),
@@ -141,18 +148,99 @@ describe("where chats will be during migration", () => {
     ).toEqual(["certain", "own", "grey"]);
   });
 
-  it("offers a bot under the selected chat once that bot is chosen as a bot", () => {
+  it("offers nested workers chosen as bots when they can be chosen", () => {
     const chats = chatsOf([
       chat("self", { role: BOT }),
-      chat("nested", { parentChatId: "self", role: BOT }),
+      chat("worker", {
+        parentChatId: "self",
+        role: { kind: "agent" },
+      }),
     ]);
 
-    expect(botsToChoose(["self"], chats, new Map(), null)).toEqual([]);
     expect(
-      botsToChoose(["self"], chats, new Map([["nested", BOT]]), null).map(
+      botsToChoose(["self"], chats, new Map([["worker", BOT]]), null).map(
         ({ chatId }) => chatId,
       ),
-    ).toEqual(["nested"]);
+    ).toEqual(["worker"]);
+  });
+
+  it("filters bots that would close a cycle through stored parent choices", () => {
+    const chats = chatsOf([
+      chat("a", { role: BOT }),
+      chat("b", { role: BOT }),
+      chat("p", { parentChatId: "a", role: BOT }),
+      chat("q", { parentChatId: "b", role: BOT }),
+    ]);
+    const choices = new Map<string, ChatChoicePlace>([
+      ["a", { kind: "agent", botChatId: "q" }],
+    ]);
+
+    expect(
+      botsToChoose(["b"], chats, choices, null).map(({ chatId }) => chatId),
+    ).toEqual([]);
+    expect(
+      botsToChoose(["b"], chats, new Map(), null).map(({ chatId }) => chatId),
+    ).toEqual(["a", "p"]);
+  });
+
+  it("filters a bot under the current parent even when that parent is chosen elsewhere", () => {
+    const chats = chatsOf([
+      chat("b", { parentChatId: "m", role: BOT }),
+      chat("m", { parentChatId: "c", role: BOT }),
+      chat("c", { role: BOT }),
+      chat("z", { role: BOT }),
+    ]);
+    const choices = new Map<string, ChatChoicePlace>([["m", WORKER_Z]]);
+
+    expect(
+      botsToChoose(["c"], chats, choices, null).map(({ chatId }) => chatId),
+    ).not.toContain("b");
+  });
+
+  it("offers a bot carried out from under a chosen thread", () => {
+    const chats = chatsOf([
+      chat("x", { role: BOT }),
+      chat("t", { role: null }),
+      chat("b", { parentChatId: "t", role: BOT }),
+    ]);
+    const choices = new Map<string, ChatChoicePlace>([["t", THREAD_X]]);
+
+    expect(
+      botsToChoose(["x"], chats, choices, null).map(({ chatId }) => chatId),
+    ).toContain("b");
+  });
+
+  it("filters a bot under a chosen worker, unless the worker has no choice", () => {
+    const chats = chatsOf([
+      chat("x", { role: BOT }),
+      chat("w", { role: null }),
+      chat("b", { parentChatId: "w", role: BOT }),
+    ]);
+    const choices = new Map<string, ChatChoicePlace>([["w", WORKER_X]]);
+
+    expect(
+      botsToChoose(["x"], chats, choices, null).map(({ chatId }) => chatId),
+    ).toEqual([]);
+    expect(
+      botsToChoose(["x"], chats, new Map(), null).map(({ chatId }) => chatId),
+    ).toEqual(["b"]);
+  });
+
+  it("offers a nested bot when the chosen bot above it becomes a root", () => {
+    const chats = chatsOf([
+      chat("x", { role: BOT }),
+      chat("w", { role: null }),
+      chat("b", { parentChatId: "w", role: BOT }),
+    ]);
+
+    expect(
+      botsToChoose(
+        ["x"],
+        chats,
+        new Map<string, ChatChoicePlace>([["w", BOT]]),
+        null,
+      ).map(({ chatId }) => chatId),
+    ).toEqual(["b", "w"]);
   });
 
   it("removes a grey chat and its dependents when taking the bot choice back", () => {

@@ -35,37 +35,37 @@ function botIn(place: ChatChoicePlace | null): string | null {
   return place === null || place.kind === "bot" ? null : place.botChatId;
 }
 
+/** Where each chat goes that has another place in `after`. */
+export function changesBetween(before: Choices, after: Choices): WantedPlaces {
+  const changes = new Map<string, ChatChoicePlace | null>();
+  for (const chatId of [...before.keys(), ...after.keys()]) {
+    const place = after.get(chatId) ?? null;
+    if (!samePlace(before.get(chatId) ?? null, place))
+      changes.set(chatId, place);
+  }
+  return changes;
+}
+
 /**
  * What a chat will be: as it was chosen, else as the migration certainly makes
- * it. `null` while neither is known.
+ * it. `null` while neither is known. A worker without a choice stays under its
+ * chat, and goes along when that one is chosen to go elsewhere.
  */
 export function placeOf(
   chatId: string,
   chats: WaitingChats,
   choices: Choices,
 ): ChatChoicePlace | null {
-  const place = choices.get(chatId) ?? chats.get(chatId)?.role ?? null;
-  if (place?.kind !== "agent") return place;
-  const botChatId = botOver(chatId, chats, choices);
-  return botChatId === null ? null : { kind: "agent", botChatId };
-}
-
-/**
- * The bot a worker will belong to. One without a choice stays under its chat,
- * and goes along when that one is chosen to go elsewhere.
- */
-function botOver(
-  worker: string,
-  chats: WaitingChats,
-  choices: Choices,
-): string | null {
-  let at: string | null = worker;
+  let at: string | null = chatId;
   while (at !== null) {
     const chat = chats.get(at);
-    const place = choices.get(at) ?? chat?.role ?? null;
-    if (place === null) return null;
-    if (place.kind === "bot") return at;
-    if ("botChatId" in place) return place.botChatId;
+    const role = chat?.role ?? null;
+    // `undefined`: the chat above it says it.
+    const place =
+      choices.get(at) ?? (role?.kind === "agent" ? undefined : role);
+    if (place === null || (at === chatId && place !== undefined)) return place;
+    if (place !== undefined)
+      return { kind: "agent", botChatId: botIn(place) ?? at };
     at = chat?.parentChatId ?? null;
   }
   return null;
@@ -123,13 +123,13 @@ export function botsToChoose(
   choices: Choices,
   order: readonly string[] | null,
 ): readonly ChatDuringMigration[] {
-  const bots = [...chats.values()].filter(
-    (chat) =>
-      !chat.archived &&
-      !chatIds.includes(chat.chatId) &&
-      placeOf(chat.chatId, chats, choices)?.kind === "bot" &&
-      (choices.has(chat.chatId) || !standsUnder(chat, chatIds, chats)),
-  );
+  const bots = [...chats.values()].filter(({ archived, chatId }) => {
+    if (archived || chatIds.includes(chatId)) return false;
+    if (placeOf(chatId, chats, choices)?.kind !== "bot") return false;
+    const place: ChatChoicePlace = { kind: "agent", botChatId: chatId };
+    const wanted = new Map(chatIds.map((id) => [id, place]));
+    return !hasCircle(choicesWith(choices, wanted, chats), chats);
+  });
   return inBotOrder(
     bots,
     ({ chatId, createdAt }) => ({ rankKey: ownBotRankKey(chatId), createdAt }),
@@ -137,18 +137,50 @@ export function botsToChoose(
   );
 }
 
-/** A bot can still stand where it was started. Chosen as one, it does not. */
+/**
+ * Whether a bot of the list would stand under a chat that goes to it, today or
+ * in the end: its computer refuses both. A bot can still stand where it was
+ * started. Chosen as one, it does not.
+ */
+function hasCircle(choices: Choices, chats: WaitingChats): boolean {
+  const today = (chatId: string): string | null =>
+    chats.get(chatId)?.parentChatId ?? null;
+  const inTheEnd = (chatId: string): string | null => {
+    const place = choices.get(chatId);
+    return place === undefined ? today(chatId) : botIn(place);
+  };
+  return [...choices].some(([chatId, place]) => {
+    const bot = botIn(place);
+    return (
+      bot !== null &&
+      !choices.has(bot) &&
+      (standsUnder(bot, chatId, today) || standsUnder(bot, chatId, inTheEnd))
+    );
+  });
+}
+
 function standsUnder(
-  { parentChatId }: ChatDuringMigration,
-  chatIds: readonly string[],
-  chats: WaitingChats,
+  chatId: string,
+  above: string,
+  parentOf: (chatId: string) => string | null,
 ): boolean {
-  let at = parentChatId;
-  while (at !== null) {
-    if (chatIds.includes(at)) return true;
-    at = chats.get(at)?.parentChatId ?? null;
+  const passed = new Set<string>();
+  let at = parentOf(chatId);
+  while (at !== null && at !== above && !passed.has(at)) {
+    passed.add(at);
+    at = parentOf(at);
   }
-  return false;
+  return at === above;
+}
+
+/** The list `choices` with each chat of `wanted` where that has it. */
+export function putPlaces(
+  choices: Choices,
+  wanted: WantedPlaces,
+): Map<string, ChatChoicePlace> {
+  const next = new Map(choices);
+  for (const [chatId, place] of wanted) put(next, chatId, place);
+  return next;
 }
 
 /**
@@ -164,8 +196,7 @@ export function choicesWith(
   wanted: WantedPlaces,
   chats: WaitingChats,
 ): Choices {
-  const next = new Map(choices);
-  for (const [chatId, place] of wanted) put(next, chatId, place);
+  const next = putPlaces(choices, wanted);
   const moved = [...wanted.keys()];
   for (const [chatId, place] of choices) {
     if (place.kind === "bot" || wanted.has(chatId)) continue;

@@ -4,7 +4,7 @@ import type {
   ChatChoicesResponse,
 } from "@traycer/protocol/host/epic/chat-choices";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
-import { choicesOf, samePlace } from "@/lib/chat-choices/chat-places";
+import type { Choices } from "@/lib/chat-choices/chat-places";
 import type { RefusalCause } from "@/lib/chat-role-change/role-change-store";
 
 /** The app's own reason: the computer had begun to give the chats their roles. */
@@ -12,6 +12,11 @@ export const CAME_LATE = "came-late";
 
 /** The app's own reason: no answer came in time that said how it went. */
 export const NO_ANSWER = "no-answer";
+
+export type ChoicesList = Extract<
+  ChatChoicesResponse,
+  { readonly kind: "choices" }
+>;
 
 /** Why a chat was not chosen as the person wanted, until it is pressed again. */
 export interface NotChosen {
@@ -22,18 +27,13 @@ export interface NotChosen {
   readonly stood: ChatChoicePlace | null;
 }
 
-/** What a press has changed of one chat. `null` is no choice. */
-export interface ChoiceChange {
-  readonly before: ChatChoicePlace | null;
-  readonly after: ChatChoicePlace | null;
-}
-
-/** The last press that was kept. */
+/** The last press that was kept, while the list is the one it made. */
 export interface LastPress {
   /** The chats that were pressed, without those that only went along. */
   readonly chatIds: readonly string[];
-  /** Of every chat it changed, also of those. */
-  readonly changes: ReadonlyMap<string, ChoiceChange>;
+  /** All that was chosen before it. Undo puts back exactly that. */
+  readonly before: Choices;
+  readonly made: ChoicesList;
 }
 
 /** What is known of the choices of one person in one task on one computer. */
@@ -80,30 +80,26 @@ export function changeTaskChoices(
   });
 }
 
+/** For a task that is gone, or a person who has left. */
+export function forgetTaskChoices(key: string): void {
+  useChatChoicesStore.setState(({ tasks }) => {
+    const others = new Map(tasks);
+    others.delete(key);
+    return { tasks: others };
+  });
+}
+
 export function useTaskChoices(epicId: string, hostId: string): TaskChoices {
   const key = taskChoicesKey(useCloudChatViewerId(), epicId, hostId);
   return useChatChoicesStore((state) => state.tasks.get(key) ?? NOTHING_KNOWN);
 }
 
-/**
- * The last press while each chat it changed is as it left it: another device
- * can have chosen anew since.
- */
-export function lastPressOf({ newest, last }: TaskChoices): LastPress | null {
-  const choices = choicesOf(newest);
-  return last !== null &&
-    [...last.changes].every(([chatId, { after }]) =>
-      samePlace(choices.get(chatId) ?? null, after),
-    )
-    ? last
-    : null;
-}
-
 /** The last press if it can be undone now. */
-export function pressToUndo(task: TaskChoices): LastPress | null {
-  return task.newest?.kind === "choices" &&
-    task.newest.open &&
-    task.onTheWay.size === 0
-    ? lastPressOf(task)
-    : null;
+export function pressToUndo({
+  last,
+  newest,
+  onTheWay,
+}: TaskChoices): LastPress | null {
+  const isOpen = newest?.kind === "choices" && newest.open;
+  return isOpen && onTheWay.size === 0 ? last : null;
 }

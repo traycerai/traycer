@@ -11,6 +11,7 @@ import {
   changeTaskChoices,
   readTaskChoices,
   taskChoicesKey,
+  useChatChoicesStore,
 } from "@/lib/chat-choices/chat-choices-store";
 import {
   answerFrom,
@@ -92,7 +93,7 @@ const invalidAnswers = [
         })),
       }),
   ],
-] as const;
+] satisfies readonly (readonly [string, () => ChatChoicesResponse])[];
 
 afterEach(() => vi.useRealTimers());
 
@@ -115,11 +116,17 @@ describe("choice request lines", () => {
     });
     rig.respond(0, answerFrom("late", [["a", BOT]], true));
     await vi.advanceTimersByTimeAsync(0);
-    expect(state(rig.way.epicId).newest).toEqual(answerFrom("old", [], true));
-    expect(
-      readTaskChoices(taskChoicesKey("another-person", rig.way.epicId, HOST_ID))
-        .newest,
-    ).toBeNull();
+    expect(state(rig.way.epicId).newest).toBeNull();
+    expect(state(rig.way.epicId).onTheWay.size).toBe(0);
+    expect(state(rig.way.epicId).notChosen.size).toBe(0);
+    expect(state(rig.way.epicId).last).toBeNull();
+    const otherPerson = readTaskChoices(
+      taskChoicesKey("another-person", rig.way.epicId, HOST_ID),
+    );
+    expect(otherPerson.newest).toBeNull();
+    expect(otherPerson.onTheWay.size).toBe(0);
+    expect(otherPerson.notChosen.size).toBe(0);
+    expect(otherPerson.last).toBeNull();
     stop();
   });
 
@@ -140,11 +147,17 @@ describe("choice request lines", () => {
     });
     rig.respond(0, answerFrom("late-save", [["a", BOT]], true));
     await press;
-    expect(state(rig.way.epicId).newest).toEqual(answerFrom("old", [], true));
-    expect(
-      readTaskChoices(taskChoicesKey("another-person", rig.way.epicId, HOST_ID))
-        .newest,
-    ).toBeNull();
+    expect(state(rig.way.epicId).newest).toBeNull();
+    expect(state(rig.way.epicId).onTheWay.size).toBe(0);
+    expect(state(rig.way.epicId).notChosen.size).toBe(0);
+    expect(state(rig.way.epicId).last).toBeNull();
+    const otherPerson = readTaskChoices(
+      taskChoicesKey("another-person", rig.way.epicId, HOST_ID),
+    );
+    expect(otherPerson.newest).toBeNull();
+    expect(otherPerson.onTheWay.size).toBe(0);
+    expect(otherPerson.notChosen.size).toBe(0);
+    expect(otherPerson.last).toBeNull();
   });
 
   it("ends an in-flight press on sign-out without carrying it into another person's session", async () => {
@@ -160,8 +173,17 @@ describe("choice request lines", () => {
       profile: null,
     });
     await press;
+    expect(
+      useChatChoicesStore
+        .getState()
+        .tasks.has(taskChoicesKey(PERSON_ID, rig.way.epicId, HOST_ID)),
+    ).toBe(false);
+    rig.respond(0, answerFrom("late-save", [["a", BOT]], true));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(state(rig.way.epicId).newest).toBeNull();
     expect(state(rig.way.epicId).onTheWay.size).toBe(0);
-    expect(state(rig.way.epicId).notChosen.has("a")).toBe(false);
+    expect(state(rig.way.epicId).notChosen.size).toBe(0);
+    expect(state(rig.way.epicId).last).toBeNull();
 
     useAuthStore.setState({
       status: "signed-in",
@@ -175,10 +197,33 @@ describe("choice request lines", () => {
     rig.reconnect();
     await vi.advanceTimersByTimeAsync(60_000);
     expect(rig.requests).toHaveLength(1);
-    expect(
-      readTaskChoices(taskChoicesKey("another-person", rig.way.epicId, HOST_ID))
-        .newest,
-    ).toBeNull();
+    expect(state(rig.way.epicId).newest).toBeNull();
+    expect(state(rig.way.epicId).onTheWay.size).toBe(0);
+    expect(state(rig.way.epicId).notChosen.size).toBe(0);
+    expect(state(rig.way.epicId).last).toBeNull();
+    const otherPerson = readTaskChoices(
+      taskChoicesKey("another-person", rig.way.epicId, HOST_ID),
+    );
+    expect(otherPerson.newest).toBeNull();
+    expect(otherPerson.onTheWay.size).toBe(0);
+    expect(otherPerson.notChosen.size).toBe(0);
+    expect(otherPerson.last).toBeNull();
+    useAuthStore.setState({
+      status: "signed-in",
+      profile: {
+        userId: PERSON_ID,
+        userName: PERSON_ID,
+        email: "choices@example.test",
+      },
+      contextMetadata: { userId: PERSON_ID, username: PERSON_ID },
+    });
+    const follow = followChatChoices(rig.way, false);
+    expect((await rig.next()).request).toEqual({
+      kind: "read",
+      epicId: rig.way.epicId,
+    });
+    expect(state(rig.way.epicId).newest).toBeNull();
+    follow();
     expect(state(rig.way.epicId).onTheWay.size).toBe(0);
     expect(state(rig.way.epicId).notChosen.has("a")).toBe(false);
   });
@@ -194,8 +239,15 @@ describe("choice request lines", () => {
       .getState()
       .recordDeletedEpicIdsForScope(HOST_ID, PERSON_ID, [rig.way.epicId]);
     await press;
-    expect(state(rig.way.epicId).onTheWay.size).toBe(0);
-    expect(state(rig.way.epicId).notChosen.has("a")).toBe(false);
+    expect(
+      useChatChoicesStore
+        .getState()
+        .tasks.has(taskChoicesKey(PERSON_ID, rig.way.epicId, HOST_ID)),
+    ).toBe(false);
+    expect(state(rig.way.epicId).newest).toBeNull();
+    rig.respond(0, answerFrom("late-delete", [["a", BOT]], true));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(state(rig.way.epicId).newest).toBeNull();
     rig.reconnect();
     await vi.advanceTimersByTimeAsync(60_000);
     expect(rig.requests).toHaveLength(1);
@@ -216,6 +268,9 @@ describe("choice request lines", () => {
     const first = chooseChats(rig.way, CHATS, ["a"], BOT);
     const second = chooseChats(secondTask, CHATS, ["b"], BOT);
     const third = chooseChats(otherComputer, CHATS, ["c"], BOT);
+    await vi.waitFor(() => expect(rig.pending).toHaveLength(3), {
+      timeout: 1_000,
+    });
     const requests = [await rig.next(), await rig.next(), await rig.next()];
     expect(requests.map(({ request }) => request)).toEqual([
       {

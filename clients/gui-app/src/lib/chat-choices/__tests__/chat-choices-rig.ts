@@ -20,6 +20,7 @@ import {
   type ChoicesWay,
 } from "@/lib/chat-choices/choose-chats";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
+import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useCloudEpicTasksPagesStore } from "@/stores/epics/cloud-epic-tasks-pages-store";
@@ -136,6 +137,7 @@ type Pending = {
 export interface ChatChoicesRig {
   readonly way: ChoicesWay;
   readonly requests: ChoicesRequest[];
+  readonly methods: Array<{ readonly method: string }>;
   readonly pending: Pending[];
   next(): Promise<Pending>;
   respond(index: number, answer: ChatChoicesResponse): void;
@@ -197,6 +199,7 @@ export function makeRig(epicId: string): ChatChoicesRig {
     registry: hostRpcRegistry,
     invalidator: createHostQueryInvalidator(queryClient),
     findHostById: (hostId) => (hostId === HOST_ID ? mockRemoteHostEntry : null),
+    schedulingPolicy: hostRpcSchedulingPolicy,
     messenger,
   });
   spine.setRequestContext(
@@ -209,6 +212,7 @@ export function makeRig(epicId: string): ChatChoicesRig {
   return {
     way: { epicId, hostId: HOST_ID, client },
     requests,
+    methods: messenger.calls,
     pending,
     next: () => {
       const request = pending.at(nextUnread);

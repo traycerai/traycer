@@ -5,7 +5,7 @@ import {
   followChatChoices,
   undoLastPress,
 } from "@/lib/chat-choices/choose-chats";
-import { choicesOf } from "@/lib/chat-choices/chat-places";
+import { botsToChoose, choicesOf } from "@/lib/chat-choices/chat-places";
 import {
   CAME_LATE,
   NO_ANSWER,
@@ -19,6 +19,7 @@ import {
   choicesAnswer,
   answerFrom,
   choicesRefusalAnswer,
+  type ChatChoicesRig,
   HOST_ID,
   makeRig,
   PERSON_ID,
@@ -26,6 +27,8 @@ import {
 
 const BOT: ChatChoicePlace = { kind: "bot" };
 const AGENT_B: ChatChoicePlace = { kind: "agent", botChatId: "b" };
+const WORKER_Z: ChatChoicePlace = { kind: "agent", botChatId: "z" };
+const THREAD_X: ChatChoicePlace = { kind: "thread", botChatId: "x" };
 const BOTS = chatsOf([
   chat("a", { role: null }),
   chat("b", { role: null }),
@@ -49,6 +52,15 @@ function seed(
 
 function state(epicId: string) {
   return readTaskChoices(taskChoicesKey(PERSON_ID, epicId, HOST_ID));
+}
+
+async function timeOutFirstPress(rig: ChatChoicesRig): Promise<void> {
+  seed(rig.way.epicId, "m0", []);
+  rig.connect();
+  const first = chooseChats(rig.way, BOTS, ["a"], BOT);
+  await rig.next();
+  await vi.advanceTimersByTimeAsync(30_000);
+  await first;
 }
 
 afterEach(() => {
@@ -93,7 +105,7 @@ describe("one list and one request for each task and computer", () => {
     stop();
   });
 
-  it("waits for a read already on the line, then saves the whole list with its mark", async () => {
+  it("saves on the list a press started from while a read is on the line", async () => {
     const rig = makeRig("choices-wait-read");
     seed(rig.way.epicId, "old", []);
     rig.connect();
@@ -106,18 +118,81 @@ describe("one list and one request for each task and computer", () => {
     expect(rig.requests[1]).toEqual({
       kind: "save",
       epicId: rig.way.epicId,
-      mark: "r1",
+      mark: "old",
       choices: [{ chatId: "a", place: BOT }],
     });
-    rig.respond(
-      1,
-      choicesAnswer(
-        "r2",
-        [{ chatId: "a", place: BOT, parentChatId: null, status: "waiting" }],
-        true,
-      ),
-    );
+    rig.respond(1, choicesAnswer("r1", [], true));
     await press;
+    stop();
+    expect(state(rig.way.epicId).notChosen.get("a")?.cause.reason).toBe(
+      "changed-since-asked",
+    );
+  });
+
+  it("keeps a waiting press on its own newer list after another task save", async () => {
+    const rig = makeRig("choices-same-mark-tasks");
+    const otherTask = { ...rig.way, epicId: "choices-same-mark-other-task" };
+    seed(rig.way.epicId, "m0", []);
+    seed(otherTask.epicId, "m0", []);
+    rig.connect();
+    vi.useFakeTimers();
+
+    const firstTaskPress = chooseChats(rig.way, BOTS, ["a"], BOT);
+    await rig.next();
+    const otherTaskFirstPress = chooseChats(otherTask, BOTS, ["b"], BOT);
+    await rig.next();
+    const waitingOtherTaskPress = chooseChats(otherTask, BOTS, ["c"], BOT);
+
+    rig.respond(0, answerFrom("m1", [["a", BOT]], true));
+    await firstTaskPress;
+    await vi.advanceTimersByTimeAsync(30_000);
+    await otherTaskFirstPress;
+    expect((await rig.next()).request).toEqual({
+      kind: "save",
+      epicId: otherTask.epicId,
+      mark: "m0",
+      choices: [{ chatId: "c", place: BOT }],
+    });
+    rig.respond(2, answerFrom("m2", [["c", BOT]], true));
+    await waitingOtherTaskPress;
+  });
+
+  it("does not move a waiting press to a read answer from another device", async () => {
+    const rig = makeRig("choices-waiting-newer-list");
+    seed(rig.way.epicId, "m0", []);
+    rig.connect();
+    const stop = followChatChoices(rig.way, false);
+    expect((await rig.next()).request).toEqual({
+      kind: "read",
+      epicId: rig.way.epicId,
+    });
+    const pressA = chooseChats(rig.way, BOTS, ["a"], BOT);
+    const m1 = answerFrom("m1", [["c", BOT]], true);
+    rig.respond(0, m1);
+    await vi.waitFor(() => expect(state(rig.way.epicId).newest).toEqual(m1));
+    expect((await rig.next()).request).toEqual({
+      kind: "save",
+      epicId: rig.way.epicId,
+      mark: "m0",
+      choices: [{ chatId: "a", place: BOT }],
+    });
+    const pressB = chooseChats(rig.way, BOTS, ["b"], BOT);
+    rig.respond(1, answerFrom("m2", [["a", BOT]], true));
+    await pressA;
+    expect((await rig.next()).request).toEqual({
+      kind: "save",
+      epicId: rig.way.epicId,
+      mark: "m1",
+      choices: [
+        { chatId: "c", place: BOT },
+        { chatId: "b", place: BOT },
+      ],
+    });
+    rig.respond(2, answerFrom("m2", [["a", BOT]], true));
+    await pressB;
+    expect(state(rig.way.epicId).notChosen.get("b")?.cause.reason).toBe(
+      "changed-since-asked",
+    );
     stop();
   });
 
@@ -161,6 +236,262 @@ describe("one list and one request for each task and computer", () => {
     expect(state(rig.way.epicId).last?.chatIds).toEqual(["b"]);
   });
 
+  it("cancels a queued identical save when the press ends", async () => {
+    const rig = makeRig("choices-reconnect-ended-press");
+    seed(rig.way.epicId, "m0", []);
+    rig.connect();
+    vi.useFakeTimers();
+    const press = chooseChats(rig.way, BOTS, ["a"], BOT);
+    const first = await rig.next();
+    rig.reconnect();
+    const retried = await rig.next();
+    expect(retried.request).toEqual(first.request);
+
+    await vi.advanceTimersByTimeAsync(30_000);
+    await press;
+    expect(state(rig.way.epicId).onTheWay.size).toBe(0);
+    rig.fail(0);
+    rig.fail(1);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(rig.requests).toHaveLength(2);
+
+    const stop = followChatChoices(rig.way, false);
+    expect((await rig.next()).request).toEqual({
+      kind: "read",
+      epicId: rig.way.epicId,
+    });
+    const otherDevice = answerFrom("m1", [["c", BOT]], true);
+    rig.respond(2, otherDevice);
+    await vi.waitFor(() =>
+      expect(state(rig.way.epicId).newest).toEqual(otherDevice),
+    );
+    stop();
+    expect(state(rig.way.epicId).newest).toEqual(otherDevice);
+  });
+
+  it("keeps a queued press on its original mark after a partial match", async () => {
+    const rig = makeRig("choices-partial-match");
+    const chats = chatsOf([
+      chat("x", { role: BOT }),
+      chat("t", {
+        parentChatId: "x",
+        role: { kind: "thread", botChatId: "x" },
+      }),
+      chat("z", { role: BOT }),
+    ]);
+    seed(rig.way.epicId, "m0", [
+      { chatId: "t", place: THREAD_X, parentChatId: "x", status: "waiting" },
+    ]);
+    rig.connect();
+    const moveX = chooseChats(rig.way, chats, ["x"], WORKER_Z);
+    expect((await rig.next()).request).toEqual({
+      kind: "save",
+      epicId: rig.way.epicId,
+      mark: "m0",
+      choices: [
+        { chatId: "t", place: BOT },
+        { chatId: "x", place: WORKER_Z },
+      ],
+    });
+    const moveT = chooseChats(rig.way, chats, ["t"], WORKER_Z);
+    const otherDevice = answerFrom("m1", [["t", BOT]], true);
+    rig.respond(0, otherDevice);
+    await moveX;
+    const second = await rig.next();
+    expect(second.request).toEqual({
+      kind: "save",
+      epicId: rig.way.epicId,
+      mark: "m0",
+      choices: [{ chatId: "t", place: WORKER_Z }],
+    });
+    rig.respond(1, otherDevice);
+    await moveT;
+    expect(state(rig.way.epicId).notChosen.get("t")?.cause.reason).toBe(
+      "changed-since-asked",
+    );
+    expect(state(rig.way.epicId).newest).toEqual(otherDevice);
+  });
+
+  it("keeps a queued press stale when a third chat changed", async () => {
+    const rig = makeRig("choices-queued-third-chat-changed");
+    seed(rig.way.epicId, "m0", []);
+    rig.connect();
+    const first = chooseChats(rig.way, BOTS, ["a"], BOT);
+    await rig.next();
+    const queued = chooseChats(rig.way, BOTS, ["b"], BOT);
+    const otherDevice = answerFrom("m1", [["c", BOT]], true);
+    rig.respond(0, otherDevice);
+    await first;
+
+    expect((await rig.next()).request).toEqual({
+      kind: "save",
+      epicId: rig.way.epicId,
+      mark: "m0",
+      choices: [{ chatId: "b", place: BOT }],
+    });
+    rig.respond(1, otherDevice);
+    await queued;
+    expect(state(rig.way.epicId).newest).toEqual(otherDevice);
+    expect(state(rig.way.epicId).notChosen.get("b")?.cause.reason).toBe(
+      "changed-since-asked",
+    );
+  });
+
+  it("moves two waiting presses on only after the whole prior save was kept", async () => {
+    const rig = makeRig("choices-two-waiting-presses");
+    seed(rig.way.epicId, "m0", []);
+    rig.connect();
+    const first = chooseChats(rig.way, BOTS, ["a"], BOT);
+    await rig.next();
+    const second = chooseChats(rig.way, BOTS, ["b"], BOT);
+    const third = chooseChats(rig.way, BOTS, ["c"], BOT);
+
+    rig.respond(0, answerFrom("m1", [["a", BOT]], true));
+    await first;
+    expect((await rig.next()).request).toEqual({
+      kind: "save",
+      epicId: rig.way.epicId,
+      mark: "m1",
+      choices: [
+        { chatId: "a", place: BOT },
+        { chatId: "b", place: BOT },
+      ],
+    });
+    rig.respond(
+      1,
+      answerFrom(
+        "m2",
+        [
+          ["a", BOT],
+          ["b", BOT],
+        ],
+        true,
+      ),
+    );
+    await second;
+    expect((await rig.next()).request).toEqual({
+      kind: "save",
+      epicId: rig.way.epicId,
+      mark: "m2",
+      choices: [
+        { chatId: "a", place: BOT },
+        { chatId: "b", place: BOT },
+        { chatId: "c", place: BOT },
+      ],
+    });
+    const kept = answerFrom(
+      "m3",
+      [
+        ["a", BOT],
+        ["b", BOT],
+        ["c", BOT],
+      ],
+      true,
+    );
+    rig.respond(2, kept);
+    await third;
+    expect(state(rig.way.epicId).newest).toEqual(kept);
+  });
+
+  it("starts a queued press from the list kept after an earlier partial refusal", async () => {
+    const rig = makeRig("choices-queued-after-refusal");
+    seed(rig.way.epicId, "m0", []);
+    rig.connect();
+    const first = chooseChats(rig.way, BOTS, ["a", "b"], BOT);
+    await rig.next();
+    const second = chooseChats(rig.way, BOTS, ["c"], BOT);
+    rig.respond(
+      0,
+      choicesRefusalAnswer("m0", [], true, [
+        { chatId: "b", reason: "not-a-bot", connections: [] },
+      ]),
+    );
+    expect((await rig.next()).request).toEqual({
+      kind: "save",
+      epicId: rig.way.epicId,
+      mark: "m0",
+      choices: [{ chatId: "a", place: BOT }],
+    });
+    rig.respond(1, answerFrom("m1", [["a", BOT]], true));
+    await first;
+    expect((await rig.next()).request).toEqual({
+      kind: "save",
+      epicId: rig.way.epicId,
+      mark: "m1",
+      choices: [
+        { chatId: "a", place: BOT },
+        { chatId: "c", place: BOT },
+      ],
+    });
+    const kept = answerFrom(
+      "m2",
+      [
+        ["a", BOT],
+        ["c", BOT],
+      ],
+      true,
+    );
+    rig.respond(2, kept);
+    await second;
+    expect(state(rig.way.epicId).newest).toEqual(kept);
+  });
+
+  it("filters the other device's circle before a valid press", async () => {
+    const rig = makeRig("choices-cycle-after-other-device");
+    const chats = chatsOf([
+      chat("a", { role: BOT }),
+      chat("b", { role: BOT }),
+      chat("p", { parentChatId: "a", role: BOT }),
+      chat("q", { parentChatId: "b", role: BOT }),
+      chat("z", { role: BOT }),
+    ]);
+    seed(rig.way.epicId, "m0", []);
+    rig.connect();
+    const stop = followChatChoices(rig.way, false);
+    await rig.next();
+    const otherDevice = answerFrom(
+      "m1",
+      [["a", { kind: "agent", botChatId: "q" }]],
+      true,
+    );
+    rig.respond(0, otherDevice);
+    await vi.waitFor(() =>
+      expect(state(rig.way.epicId).newest).toEqual(otherDevice),
+    );
+    stop();
+
+    const targetIds = botsToChoose(
+      ["b"],
+      chats,
+      choicesOf(state(rig.way.epicId).newest),
+      null,
+    ).map(({ chatId }) => chatId);
+    expect(targetIds).toContain("z");
+    expect(targetIds).not.toContain("p");
+    const press = chooseChats(rig.way, chats, ["b"], WORKER_Z);
+    expect((await rig.next()).request).toEqual({
+      kind: "save",
+      epicId: rig.way.epicId,
+      mark: "m1",
+      choices: [
+        { chatId: "a", place: { kind: "agent", botChatId: "q" } },
+        { chatId: "b", place: WORKER_Z },
+      ],
+    });
+    const kept = answerFrom(
+      "m2",
+      [
+        ["a", { kind: "agent", botChatId: "q" }],
+        ["b", WORKER_Z],
+      ],
+      true,
+    );
+    rig.respond(1, kept);
+    await press;
+    expect(state(rig.way.epicId).newest).toEqual(kept);
+    expect(state(rig.way.epicId).notChosen.has("b")).toBe(false);
+  });
+
   it("says the choice came late and does not retry after a closed answer", async () => {
     const rig = makeRig("choices-came-late");
     seed(rig.way.epicId, "r0", []);
@@ -194,7 +525,7 @@ describe("one list and one request for each task and computer", () => {
     );
   });
 
-  it("sends no save when the read already says the choices are closed", async () => {
+  it("sends on the old mark when a read in flight says the choices are closed", async () => {
     const rig = makeRig("choices-closed-read");
     seed(rig.way.epicId, "r0", []);
     rig.connect();
@@ -202,52 +533,73 @@ describe("one list and one request for each task and computer", () => {
     await rig.next();
     const press = chooseChats(rig.way, BOTS, ["a"], BOT);
     rig.respond(0, answerFrom("closed", [], false));
+    await rig.next();
+    expect(rig.requests[1]).toEqual({
+      kind: "save",
+      epicId: rig.way.epicId,
+      mark: "r0",
+      choices: [{ chatId: "a", place: BOT }],
+    });
+    rig.respond(1, answerFrom("closed", [], false));
     await press;
     stop();
-    expect(rig.requests).toEqual([{ kind: "read", epicId: rig.way.epicId }]);
+    expect(rig.requests).toHaveLength(2);
     expect(state(rig.way.epicId).notChosen.get("a")?.cause.reason).toBe(
       CAME_LATE,
     );
   });
 
-  it.each(["first", "replace", "takeback"] as const)(
-    "retries an identical lost %s save",
-    async (mode) => {
-      const rig = makeRig(`lost-${mode}`);
-      const before =
-        mode === "first"
-          ? []
-          : [
-              {
-                chatId: "a",
-                place: mode === "replace" ? AGENT_B : BOT,
-                parentChatId: mode === "replace" ? "b" : null,
-                status: "waiting" as const,
-              },
-            ];
-      seed(rig.way.epicId, "r0", before);
-      rig.connect();
-      vi.useFakeTimers();
-      const place = mode === "takeback" ? null : BOT;
-      const press = chooseChats(rig.way, BOTS, ["a"], place);
-      const first = await rig.next();
-      rig.fail(0);
-      await vi.advanceTimersByTimeAsync(5_000);
-      const retry = await rig.next();
-      expect(retry.request).toEqual(first.request);
-      rig.respond(
-        1,
-        answerFrom("kept", mode === "takeback" ? [] : [["a", BOT]], true),
-      );
-      await press;
-      expect(state(rig.way.epicId).notChosen.has("a")).toBe(false);
-      if (mode === "takeback") {
-        expect(state(rig.way.epicId).last).toBeNull();
-      } else {
-        expect(state(rig.way.epicId).last?.chatIds).toEqual(["a"]);
-      }
-    },
-  );
+  it("retries an identical lost first save", async () => {
+    const rig = makeRig("lost-first");
+    seed(rig.way.epicId, "r0", []);
+    rig.connect();
+    vi.useFakeTimers();
+    const press = chooseChats(rig.way, BOTS, ["a"], BOT);
+    const first = await rig.next();
+    rig.fail(0);
+    await vi.advanceTimersByTimeAsync(5_000);
+    const retry = await rig.next();
+    expect(retry.request).toEqual(first.request);
+    rig.respond(1, answerFrom("kept", [["a", BOT]], true));
+    await press;
+    expect(state(rig.way.epicId).last?.chatIds).toEqual(["a"]);
+  });
+
+  it("retries an identical lost replacement save", async () => {
+    const rig = makeRig("lost-replace");
+    seed(rig.way.epicId, "r0", [
+      { chatId: "a", place: AGENT_B, parentChatId: "b", status: "waiting" },
+    ]);
+    rig.connect();
+    vi.useFakeTimers();
+    const press = chooseChats(rig.way, BOTS, ["a"], BOT);
+    const first = await rig.next();
+    rig.fail(0);
+    await vi.advanceTimersByTimeAsync(5_000);
+    const retry = await rig.next();
+    expect(retry.request).toEqual(first.request);
+    rig.respond(1, answerFrom("kept", [["a", BOT]], true));
+    await press;
+    expect(state(rig.way.epicId).last?.chatIds).toEqual(["a"]);
+  });
+
+  it("retries an identical lost takeback save", async () => {
+    const rig = makeRig("lost-takeback");
+    seed(rig.way.epicId, "r0", [
+      { chatId: "a", place: BOT, parentChatId: null, status: "waiting" },
+    ]);
+    rig.connect();
+    vi.useFakeTimers();
+    const press = chooseChats(rig.way, BOTS, ["a"], null);
+    const first = await rig.next();
+    rig.fail(0);
+    await vi.advanceTimersByTimeAsync(5_000);
+    const retry = await rig.next();
+    expect(retry.request).toEqual(first.request);
+    rig.respond(1, answerFrom("kept", [], true));
+    await press;
+    expect(state(rig.way.epicId).last).toBeNull();
+  });
 
   it("retries an identical save after none", async () => {
     const rig = makeRig("lost-none");
@@ -294,6 +646,106 @@ describe("one list and one request for each task and computer", () => {
     );
   });
 
+  it("retries a timed-out choice against the latest read list", async () => {
+    vi.useFakeTimers();
+    const rig = makeRig("choices-timeout-retry-after-read");
+    await timeOutFirstPress(rig);
+
+    const otherDevice = answerFrom("m1", [["c", BOT]], true);
+    const stop = followChatChoices(rig.way, false);
+    await rig.next();
+    rig.respond(1, otherDevice);
+    await vi.waitFor(() =>
+      expect(state(rig.way.epicId).newest).toEqual(otherDevice),
+    );
+    stop();
+
+    const retry = chooseChats(rig.way, BOTS, ["a"], BOT);
+    expect((await rig.next()).request).toEqual({
+      kind: "save",
+      epicId: rig.way.epicId,
+      mark: "m1",
+      choices: [
+        { chatId: "c", place: BOT },
+        { chatId: "a", place: BOT },
+      ],
+    });
+    const kept = answerFrom(
+      "m2",
+      [
+        ["a", BOT],
+        ["c", BOT],
+      ],
+      true,
+    );
+    rig.respond(2, kept);
+    await retry;
+    expect(state(rig.way.epicId).newest).toEqual(kept);
+    expect(state(rig.way.epicId).notChosen.has("a")).toBe(false);
+  });
+
+  it("retries a timed-out choice against its old mark without a read", async () => {
+    vi.useFakeTimers();
+    const rig = makeRig("choices-timeout-retry-unread");
+    await timeOutFirstPress(rig);
+
+    const retry = chooseChats(rig.way, BOTS, ["a"], BOT);
+    expect((await rig.next()).request).toEqual({
+      kind: "save",
+      epicId: rig.way.epicId,
+      mark: "m0",
+      choices: [{ chatId: "a", place: BOT }],
+    });
+    const otherDevice = answerFrom("m1", [["c", BOT]], true);
+    rig.respond(1, otherDevice);
+    await retry;
+    expect(state(rig.way.epicId).newest).toEqual(otherDevice);
+    expect(state(rig.way.epicId).notChosen.get("a")?.cause.reason).toBe(
+      "changed-since-asked",
+    );
+
+    const oneMore = chooseChats(rig.way, BOTS, ["a"], BOT);
+    expect((await rig.next()).request).toEqual({
+      kind: "save",
+      epicId: rig.way.epicId,
+      mark: "m1",
+      choices: [
+        { chatId: "c", place: BOT },
+        { chatId: "a", place: BOT },
+      ],
+    });
+    const kept = answerFrom(
+      "m2",
+      [
+        ["a", BOT],
+        ["c", BOT],
+      ],
+      true,
+    );
+    rig.respond(2, kept);
+    await oneMore;
+    expect(state(rig.way.epicId).newest).toEqual(kept);
+  });
+
+  it("retries a timed-out choice already kept on the old mark", async () => {
+    vi.useFakeTimers();
+    const rig = makeRig("choices-timeout-retry-kept");
+    await timeOutFirstPress(rig);
+
+    const retry = chooseChats(rig.way, BOTS, ["a"], BOT);
+    expect((await rig.next()).request).toEqual({
+      kind: "save",
+      epicId: rig.way.epicId,
+      mark: "m0",
+      choices: [{ chatId: "a", place: BOT }],
+    });
+    const alreadyKept = answerFrom("m1", [["a", BOT]], true);
+    rig.respond(1, alreadyKept);
+    await retry;
+    expect(state(rig.way.epicId).newest).toEqual(alreadyKept);
+    expect(state(rig.way.epicId).notChosen.has("a")).toBe(false);
+  });
+
   it("does not send when the requested place is already in effect", async () => {
     const rig = makeRig("choices-no-op");
     seed(rig.way.epicId, "r0", [
@@ -302,41 +754,50 @@ describe("one list and one request for each task and computer", () => {
     rig.connect();
 
     await chooseChats(rig.way, BOTS, ["a"], BOT);
-    await undoLastPress(rig.way, BOTS);
+    await undoLastPress(rig.way);
     expect(rig.requests).toEqual([]);
   });
 
-  it("does not save when the read in flight finds another choice for this chat", async () => {
+  it("does not overwrite a same-chat choice from an old read", async () => {
     const rig = makeRig("choices-same-chat-changed");
     seed(rig.way.epicId, "r0", []);
     rig.connect();
     const stop = followChatChoices(rig.way, false);
     await rig.next();
     const press = chooseChats(rig.way, BOTS, ["a"], BOT);
-    rig.respond(
-      0,
-      choicesAnswer(
-        "other-device",
-        [
-          {
-            chatId: "a",
-            place: { kind: "agent", botChatId: "b" },
-            parentChatId: "b",
-            status: "waiting",
-          },
-        ],
-        true,
-      ),
+    const otherDevice = choicesAnswer(
+      "other-device",
+      [
+        {
+          chatId: "a",
+          place: { kind: "agent", botChatId: "b" },
+          parentChatId: "b",
+          status: "waiting",
+        },
+      ],
+      true,
     );
+    rig.respond(0, otherDevice);
+    await vi.waitFor(() => expect(rig.pending).toHaveLength(2), {
+      timeout: 1_000,
+    });
+    rig.respond(1, otherDevice);
     await press;
-    expect(rig.requests).toHaveLength(1);
+    expect(rig.requests).toHaveLength(2);
+    expect(rig.requests[1]).toEqual({
+      kind: "save",
+      epicId: rig.way.epicId,
+      mark: "r0",
+      choices: [{ chatId: "a", place: BOT }],
+    });
     expect(state(rig.way.epicId).notChosen.get("a")?.cause.reason).toBe(
       "changed-since-asked",
     );
+    expect(state(rig.way.epicId).newest).toEqual(otherDevice);
     stop();
   });
 
-  it("keeps another chat's concurrent choice in the whole saved list", async () => {
+  it("does not rebuild a stale press after another chat changed", async () => {
     const rig = makeRig("choices-other-chat-changed");
     seed(rig.way.epicId, "r0", []);
     rig.connect();
@@ -355,25 +816,20 @@ describe("one list and one request for each task and computer", () => {
     expect(rig.requests[1]).toEqual({
       kind: "save",
       epicId: rig.way.epicId,
-      mark: "other-device",
-      choices: [
-        { chatId: "b", place: BOT },
-        { chatId: "a", place: BOT },
-      ],
+      mark: "r0",
+      choices: [{ chatId: "a", place: BOT }],
     });
-    rig.respond(
-      1,
-      choicesAnswer(
-        "saved",
-        [
-          { chatId: "b", place: BOT, parentChatId: null, status: "waiting" },
-          { chatId: "a", place: BOT, parentChatId: null, status: "waiting" },
-        ],
-        true,
-      ),
+    const otherDevice = choicesAnswer(
+      "other-device",
+      [{ chatId: "b", place: BOT, parentChatId: null, status: "waiting" }],
+      true,
     );
+    rig.respond(1, otherDevice);
     await press;
-    expect(state(rig.way.epicId).newest?.kind).toBe("choices");
+    expect(state(rig.way.epicId).newest).toEqual(otherDevice);
+    expect(state(rig.way.epicId).notChosen.get("a")?.cause.reason).toBe(
+      "changed-since-asked",
+    );
     stop();
   });
 
@@ -558,6 +1014,42 @@ describe("one list and one request for each task and computer", () => {
     );
   });
 
+  it("sends the hundredth choice when ninety-nine are already saved", async () => {
+    const rig = makeRig("choices-exactly-one-hundred");
+    const existing = Array.from({ length: 99 }, (_, index) => ({
+      chatId: `saved-${String(index)}`,
+      place: BOT,
+      parentChatId: null,
+      status: "waiting" as const,
+    }));
+    seed(rig.way.epicId, "m99", existing);
+    rig.connect();
+    const press = chooseChats(rig.way, BOTS, ["a"], BOT);
+    expect((await rig.next()).request).toEqual({
+      kind: "save",
+      epicId: rig.way.epicId,
+      mark: "m99",
+      choices: [
+        ...existing.map(({ chatId, place }) => ({ chatId, place })),
+        {
+          chatId: "a",
+          place: BOT,
+        },
+      ],
+    });
+    const kept = answerFrom(
+      "m100",
+      [
+        ...existing.map(({ chatId, place }) => [chatId, place] as const),
+        ["a", BOT],
+      ],
+      true,
+    );
+    rig.respond(0, kept);
+    await press;
+    expect(state(rig.way.epicId).newest).toEqual(kept);
+  });
+
   it("refuses 101 new choices at once without sending any", async () => {
     const rig = makeRig("choices-101-at-once");
     const chats = chatsOf(
@@ -686,36 +1178,63 @@ describe("one list and one request for each task and computer", () => {
     expect(state(rig.way.epicId).notChosen.has("a")).toBe(false);
   });
 
-  it("lets each queued press keep its own thirty-second deadline and reads before the next save", async () => {
+  it("ends a press whose turn is still queued after thirty seconds", async () => {
     const rig = makeRig("choices-queued-deadline");
     seed(rig.way.epicId, "r0", []);
     rig.connect();
     vi.useFakeTimers();
-    const first = chooseChats(rig.way, BOTS, ["a"], BOT);
+    const stop = followChatChoices(rig.way, false);
     await rig.next();
-    await vi.advanceTimersByTimeAsync(3_000);
-    const second = chooseChats(rig.way, BOTS, ["b"], BOT);
-    await vi.advanceTimersByTimeAsync(27_000);
-    await first;
+    const press = chooseChats(rig.way, BOTS, ["a"], BOT);
+    await vi.advanceTimersByTimeAsync(30_000);
+    await press;
+    expect(rig.requests).toHaveLength(1);
+    expect(state(rig.way.epicId).notChosen.get("a")?.cause.reason).toBe(
+      NO_ANSWER,
+    );
+    expect(state(rig.way.epicId).onTheWay.size).toBe(0);
+    stop();
+  });
+
+  it("sends no ordinary host method for a press, refusal, late close or Undo", async () => {
+    const rig = makeRig("choices-no-ordinary-method");
+    seed(rig.way.epicId, "m0", []);
+    rig.connect();
+    const whole = chooseChats(rig.way, BOTS, ["a"], BOT);
     await rig.next();
-    expect(rig.requests[1]).toEqual({ kind: "read", epicId: rig.way.epicId });
-    rig.respond(1, choicesAnswer("r1", [], true));
+    rig.respond(0, answerFrom("m1", [["a", BOT]], true));
+    await whole;
+
+    const refused = chooseChats(rig.way, BOTS, ["b"], BOT);
     await rig.next();
-    expect(rig.requests[2]).toEqual({
-      kind: "save",
-      epicId: rig.way.epicId,
-      mark: "r1",
-      choices: [{ chatId: "b", place: BOT }],
-    });
     rig.respond(
-      2,
-      choicesAnswer(
-        "r2",
-        [{ chatId: "b", place: BOT, parentChatId: null, status: "waiting" }],
+      1,
+      choicesRefusalAnswer(
+        "m1",
+        [{ chatId: "a", place: BOT, parentChatId: null, status: "waiting" }],
         true,
+        [{ chatId: "b", reason: "not-a-bot", connections: [] }],
       ),
     );
-    await second;
+    await refused;
+
+    const undo = undoLastPress(rig.way);
+    await rig.next();
+    rig.respond(2, answerFrom("m2", [], true));
+    await undo;
+
+    const late = chooseChats(rig.way, BOTS, ["c"], BOT);
+    await rig.next();
+    rig.respond(3, answerFrom("closed", [], false));
+    await late;
+
+    expect(rig.methods.map(({ method }) => method)).toEqual([
+      "epic.chatChoices",
+      "epic.chatChoices",
+      "epic.chatChoices",
+      "epic.chatChoices",
+    ]);
+    expect(rig.methods).toHaveLength(rig.requests.length);
   });
 
   it.each(["choice", "takeback", "undo", "old-place"] as const)(
@@ -761,7 +1280,7 @@ describe("one list and one request for each task and computer", () => {
       else if (action === "old-place") wanted = BOT;
       const press =
         action === "undo"
-          ? undoLastPress(rig.way, BOTS)
+          ? undoLastPress(rig.way)
           : chooseChats(rig.way, chats, [chatId], wanted);
       const firstRequestIndex = action === "undo" ? 1 : 0;
       await rig.next();
