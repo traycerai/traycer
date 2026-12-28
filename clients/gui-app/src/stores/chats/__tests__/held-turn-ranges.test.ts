@@ -128,6 +128,131 @@ function fixture() {
 }
 
 describe("HeldTurnRanges proof admission and reuse", () => {
+  it("offers the earlier assistant slice, then declines after its ledger record is replaced", () => {
+    const f = fixture();
+    const earlier = messageSchema.parse({
+      ...f.assistant,
+      messageId: "assistant-earlier",
+      blocksVersion: 2,
+      blocks: [f.assistant.blocks[0]],
+    });
+    const current = messageSchema.parse({
+      ...f.assistant,
+      messageId: "assistant-current",
+      blocksVersion: 3,
+      blocks: f.assistant.blocks.slice(1),
+    });
+    if (earlier.role !== "assistant" || current.role !== "assistant") {
+      throw new Error("split assistant fixtures did not parse as assistants");
+    }
+
+    const user = f.messages.find((message) => message.role === "user");
+    if (!user) throw new Error("fixture is missing the steered user record");
+    const messages = [earlier, current, user];
+    const input = {
+      chatId: "chat-1",
+      activeTurnId: TURN,
+      messages,
+      events: [],
+    };
+    const rows = projectTranscriptRows(input);
+    const skeleton = buildRowSkeleton(
+      input,
+      transcriptPreviewProjection,
+      new RecordFingerprintMemo(),
+    );
+    expect(rows).toHaveLength(3);
+    expect(skeleton).toHaveLength(3);
+
+    const before = {
+      ...emptyTranscriptWindow(),
+      epoch: 1,
+      rowCount: rows.length,
+      skeleton,
+      skeletonComplete: true,
+      indexRevisionRebuilding: false,
+      skeletonStreamCoveredThrough: rows.length,
+    };
+    const currentOrdinal = 2;
+    const response = {
+      requestId: "last-slice",
+      epoch: 1,
+      fromOrdinal: currentOrdinal,
+      rowIds: [rowIdAt(rows, currentOrdinal)],
+      messages,
+      events: [],
+      rowContext: {},
+      reachedStart: false,
+      reachedEnd: true,
+      heldTurn: {
+        kind: "coverage" as const,
+        generation: "split-seat",
+        turnId: TURN,
+        messageId: current.messageId,
+        blocksVersion: 3,
+        digest: skeletonResumeBlockDigest(skeleton),
+        fromOrdinal: 0,
+        count: rows.length,
+      },
+    };
+    const after = applyRangeResponse(before, response, TURN, null);
+    const held = new HeldTurnRanges();
+    held.certify(before, after, response, TURN);
+
+    const offered = held.offer(
+      after,
+      "earlier-slice",
+      { fromOrdinal: 0, toOrdinal: 2 },
+      TURN,
+    );
+    if (!offered) throw new Error("expected earlier assistant slice offer");
+    expect(offered).toMatchObject({
+      generation: "split-seat",
+      turnId: TURN,
+      messageId: current.messageId,
+      blocksVersion: 3,
+      digest: skeletonResumeBlockDigest(skeleton.slice(0, 2)),
+    });
+
+    const changedRecords = {
+      ...after.records,
+      messages: new Map(after.records.messages),
+    };
+    const earlierEntry = changedRecords.messages.get(earlier.messageId);
+    if (!earlierEntry)
+      throw new Error("earlier assistant record was not installed");
+    changedRecords.messages.set(earlier.messageId, {
+      ...earlierEntry,
+      record: {
+        ...earlier,
+        blocks: earlier.blocks.map((block) =>
+          block.type === "text"
+            ? { ...block, text: "edited before steer" }
+            : block,
+        ),
+      },
+    });
+    const replaced = { ...after, records: changedRecords };
+
+    expect(
+      held.seat(
+        replaced,
+        {
+          requestId: "earlier-slice",
+          epoch: 1,
+          fromOrdinal: 0,
+          rowIds: [rowIdAt(rows, 0), rowIdAt(rows, 1)],
+          messages: [],
+          events: [],
+          rowContext: {},
+          reachedStart: true,
+          reachedEnd: false,
+          heldTurn: { ...offered, kind: "unchanged" },
+        },
+        TURN,
+      ),
+    ).toBeNull();
+  });
   it("certifies an exact real turn, offers the remaining gap, and seats its unchanged answer", () => {
     const f = fixture();
     expect(f.rows).toHaveLength(3);

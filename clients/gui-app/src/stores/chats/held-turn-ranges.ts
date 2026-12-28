@@ -45,6 +45,7 @@ interface Group {
   readonly rows: Map<number, CoveredRow>;
   readonly pictures: WeakRef<object>;
   readonly blockCount: number;
+  readonly events: readonly { id: string; record: WeakRef<object> }[];
   readonly shared: readonly { id: string; record: WeakRef<object> }[];
 }
 
@@ -76,7 +77,6 @@ function installedSpan(
   before: TranscriptWindow,
   after: TranscriptWindow,
   response: OpenChatRangeResponse,
-  assistant: Assistant,
 ): HydratedSpan | undefined {
   const span = after.spans.find(
     (s) =>
@@ -91,7 +91,6 @@ function installedSpan(
     !response.messages.every((m, i) => {
       const e = after.records.messages.get(m.messageId);
       return (
-        (m.role === "user" || m === assistant) &&
         span.messageIds[i] === m.messageId &&
         e?.record === m &&
         e.servedAt > before.clock
@@ -119,6 +118,30 @@ type Installation = {
   after: TranscriptWindow;
   response: OpenChatRangeResponse;
 };
+function writerBlockIndexes(
+  assistant: Assistant,
+  response: OpenChatRangeResponse,
+  turnId: string,
+): Map<string, number> | undefined {
+  // A steer can start another logical assistant in the same turn. The
+  // earlier records must remain immutable. Only the named writer may advance.
+  const indexes = new Map<string, number>();
+  for (const message of response.messages) {
+    if (message.role === "user") continue;
+    if (message.turnId !== turnId) return;
+    for (const [i, block] of message.blocks.entries()) {
+      if (
+        indexes.has(block.blockId) ||
+        block.type === "interview" ||
+        ("parentBlockId" in block && typeof block.parentBlockId === "string")
+      )
+        return;
+      indexes.set(block.blockId, message === assistant ? i : -1);
+    }
+  }
+  return indexes;
+}
+
 function coveredRows(
   input: Installation,
 ): Pick<Group, "sliceId" | "rows"> | undefined {
@@ -149,10 +172,8 @@ function coveredRows(
     )
   )
     return;
-  const indexes = new Map(
-    assistant.blocks.map((block, i) => [block.blockId, i]),
-  );
-  if (indexes.size !== assistant.blocks.length) return;
+  const indexes = writerBlockIndexes(assistant, response, turnId);
+  if (!indexes) return;
   const rows = new Map<number, CoveredRow>();
   const entries: RowSkeletonEntry[] = [];
   let sliceId: string | undefined;
@@ -224,14 +245,7 @@ function certifiedAssistant(
   if (
     assistant?.role !== "assistant" ||
     assistant.turnId !== c.turnId ||
-    assistant.blocksVersion !== c.blocksVersion ||
-    assistant.blocks.some(
-      (b) =>
-        b.type === "interview" ||
-        ("parentBlockId" in b &&
-          b.parentBlockId !== null &&
-          b.parentBlockId !== undefined),
-    )
+    assistant.blocksVersion !== c.blocksVersion
   )
     return;
   return assistant;
@@ -319,7 +333,8 @@ function coveredRow(
     : source.blockIds) {
     const index = indexes.get(id);
     if (index === undefined) return;
-    blocks.push({ index, block: new WeakRef(assistant.blocks[index]) });
+    if (index >= 0)
+      blocks.push({ index, block: new WeakRef(assistant.blocks[index]) });
   }
   return { entry, blocks };
 }
@@ -367,7 +382,7 @@ export class HeldTurnRanges {
       return;
     const assistant = certifiedAssistant(after, c);
     if (!assistant) return;
-    const span = installedSpan(before, after, response, assistant);
+    const span = installedSpan(before, after, response);
     if (!span) return;
     const covered = coveredRows({ c, assistant, span, after, response });
     if (!covered) return;
@@ -382,6 +397,10 @@ export class HeldTurnRanges {
       ...covered,
       pictures: new WeakRef(assistant.imageResolutions),
       blockCount: assistant.blocks.length,
+      events: response.events.map((e) => ({
+        id: e.eventId,
+        record: new WeakRef(e),
+      })),
       shared: response.messages
         .filter((m) => m !== assistant)
         .map((m) => ({ id: m.messageId, record: new WeakRef(m) })),
@@ -407,6 +426,11 @@ export class HeldTurnRanges {
       message.blocksVersion < g.coverage.blocksVersion ||
       message.turnId !== turnId ||
       message.imageResolutions !== g.pictures.deref() ||
+      !g.events.every(
+        ({ id, record }) =>
+          window.records.events.has(id) &&
+          window.records.events.get(id)?.record === record.deref(),
+      ) ||
       !g.shared.every(
         ({ id, record }) =>
           window.records.messages.has(id) &&
