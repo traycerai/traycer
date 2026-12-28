@@ -51,7 +51,7 @@ export function MigrationLessonContent(props: {
         <DialogTitle size="lg">What changed in this task</DialogTitle>
         <DialogDescription>
           Chats an agent started inside another chat are workers now. All others
-          are bots.
+          are bots. They still run on the same computers.
         </DialogDescription>
       </DialogHeader>
       <BeforeNowView
