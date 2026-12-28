@@ -90,8 +90,6 @@ function reportBatch(
   const definite: OwnerHostBatchWriteOutcome[] = [];
   for (const { subtree, result } of settled) {
     const { outcome } = result;
-    // A late confirmation settles the notice only. Never act on a replacement row.
-    if (outcome === "acknowledged") continue;
     if (outcome === "notLive" && checked) {
       alreadyGone.push(subtree.artifactId);
       continue;
@@ -101,12 +99,13 @@ function reportBatch(
       if (outcome === "pending") refresh = true;
       continue;
     }
+    // Count late acknowledgments in the notice without applying them to new rows.
     if (outcome === "deleted") deleted.push(subtree.artifactId);
     if (outcome === "changed") refresh = true;
     let error: OwnerHostBatchWriteOutcome["error"] = null;
     if (outcome === "refused") {
       error = result.error;
-    } else if (outcome !== "deleted") {
+    } else if (outcome !== "deleted" && outcome !== "acknowledged") {
       error = toHostRpcError(
         new Error("Deletion was refused."),
         "epic.index.deleteSubtree",
