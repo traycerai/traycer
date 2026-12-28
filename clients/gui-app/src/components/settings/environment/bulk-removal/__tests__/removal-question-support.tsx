@@ -1,20 +1,20 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { expect, vi } from "vitest";
-import { BotRemovalQuestion } from "../../bot-removal-question";
+import { removals } from "../registry";
 import type { ConnectorUse } from "../../connector-list-model";
-import type { UseServiceBulkRemoval } from "../types";
 
 export function openQuestion(
   service: string,
   usedBy: ConnectorUse,
-  useRemoval: UseServiceBulkRemoval,
   wrapper: (props: { readonly children: ReactNode }) => ReactNode,
 ) {
+  const Question = removals[service.toLowerCase()];
+  if (!Question) throw new Error("No removal question for " + service);
   const result = vi.fn();
   const question = () => (
-    <BotRemovalQuestion
-      useRemoval={useRemoval}
+    <Question
+      open
       service={service}
       usedBy={usedBy}
       bots={usedBy.bots}

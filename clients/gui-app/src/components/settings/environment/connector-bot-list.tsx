@@ -33,7 +33,7 @@ import { cn } from "@/lib/utils";
 import { BotActivityFilter, BotTime } from "./bot-activity-filter";
 import { removals } from "./bulk-removal/registry";
 import { matchingBots, type BotFilter } from "./bot-activity";
-import { BotRemovalQuestion } from "./bot-removal-question";
+import { useRemovalBatch } from "./use-bot-removal";
 import type { ConnectorUse } from "./connector-list-model";
 import { UsageBotMascot } from "./usage-bot-mascot";
 import { useUsageBotLinks } from "./use-usage-bot-links";
@@ -50,6 +50,7 @@ interface Selection {
   readonly hover: boolean;
   readonly tasks: ReadonlyMap<string, string>;
   readonly selecting: boolean;
+  readonly removing: boolean;
   readonly selected: ReadonlySet<string>;
   readonly failures: ReadonlyMap<string, string>;
   readonly editable: (bot: ConnectorUsageBot) => boolean;
@@ -68,7 +69,7 @@ export function ConnectorBotRows(props: ListProps): ReactNode {
     props.usedBy.environmentId,
     props.usedBy.installKey,
   ]);
-  return <BotList key={key} {...props} viewer={viewer} />;
+  return <BotList key={key} scope={key} {...props} viewer={viewer} />;
 }
 
 function BotList({
@@ -77,18 +78,20 @@ function BotList({
   tasks,
   canEdit,
   viewer,
+  scope,
   children,
-}: ListProps & { readonly viewer: BotConnectorViewer }): ReactNode {
+}: ListProps & {
+  readonly viewer: BotConnectorViewer;
+  readonly scope: string;
+}): ReactNode {
   const now = useSampledNow();
   const hover = useHoverCapable();
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<BotFilter>(null);
-  const [checked, setChecked] = useState<ReadonlySet<string>>(new Set());
+  const { removing, checked, failures, pick, start, finish } =
+    useRemovalBatch(scope);
   const [locked, setLocked] = useState<ReadonlySet<string>>(new Set());
   const [asked, setAsked] = useState<readonly ConnectorUsageBot[] | null>(null);
-  const [failures, setFailures] = useState<ReadonlyMap<string, string>>(
-    new Map(),
-  );
   const report = useCallback((key: string, denied: boolean) => {
     setLocked((previous) => {
       if (previous.has(key) === denied) return previous;
@@ -98,13 +101,13 @@ function BotList({
       return next;
     });
   }, []);
-  const removal = removals[provider];
+  const Question = removals[provider];
   const service = connectorProviderLabel(provider);
   const editable = (bot: ConnectorUsageBot) =>
     (bot.canEdit ?? (provider === "slack" ? canEdit : true)) &&
     !locked.has(usageBotKey(bot));
   const selectable = (bot: ConnectorUsageBot) =>
-    !!removal &&
+    !!Question &&
     viewer.ready &&
     editable(bot) &&
     ((provider !== "jira" && provider !== "teams") ||
@@ -136,13 +139,14 @@ function BotList({
     for (const key of keys)
       if (clear) next.delete(key);
       else next.add(key);
-    setChecked(next);
+    pick(next);
   }
   const selection = {
     now,
     tasks,
     hover,
     selecting,
+    removing,
     selected: checked,
     failures,
     editable,
@@ -150,7 +154,6 @@ function BotList({
     toggle,
     report,
   };
-  const [removing, setRemoving] = useState(false);
   const current =
     removing ||
     asked?.every((bot) =>
@@ -180,7 +183,7 @@ function BotList({
           <SelectAllToggle
             selectableCount={visible.length}
             selectedCount={visible.filter((k) => checked.has(k)).length}
-            disabled={false}
+            disabled={removing}
             accessibleLabel="Select all"
             testId="select-visible-bots"
             onToggle={() => toggle(visible)}
@@ -211,25 +214,23 @@ function BotList({
           count={selectedBots.length}
           verb="Remove"
           nouns={{ one: "from " + service, many: "from " + service }}
-          blockedReason={null}
-          onClear={() => setChecked(new Set())}
+          blockedReason={removing ? "" : null}
+          onClear={() => pick(new Set())}
           onAction={() => setAsked(selectedBots)}
         />
       ) : null}
-      {asked && current && removal ? (
-        <BotRemovalQuestion
-          useRemoval={removal}
+      {asked && current && Question ? (
+        <Question
+          open
           service={service}
           usedBy={usedBy}
           bots={asked}
           tasks={tasks}
           now={now}
-          onStart={() => setRemoving(true)}
+          onStart={() => start(asked.map(usageBotKey))}
           onClose={() => setAsked(null)}
           onResult={(failed) => {
-            setRemoving(false);
-            setFailures(failed);
-            setChecked(new Set(failed.keys()));
+            finish(failed);
             setAsked(null);
             if (failed.size) {
               setSearch("");
@@ -266,10 +267,11 @@ export function ServiceBotRow(props: {
   const selected = selectable && state.selected.has(key);
   const toggle = () => state.toggle([key]);
 
-  const actions = menuActions(hover, selectable, toggle);
+  const canSelect = selectable && !state.removing;
+  const actions = menuActions(hover, canSelect, toggle);
   const menu = editable ? renderMenu(actions) : props.readOnlyMenu;
   const task = state.tasks.get(bot.taskId);
-  const failed = state.failures.get(key);
+  const failed = selectable ? state.failures.get(key) : undefined;
   return (
     <li
       ref={observe}
@@ -290,7 +292,7 @@ export function ServiceBotRow(props: {
             label={"Select " + bot.title}
             description={null}
             checked={selected}
-            canSelect
+            canSelect={canSelect}
             atRest={selecting ? "shown" : "hidden"}
             onToggle={toggle}
             testId="service-bot-select"
@@ -309,7 +311,10 @@ export function ServiceBotRow(props: {
         />
         <BotTime bot={bot} now={state.now} />
       </div>
-      <RowButton {...{ bot, selectable, editable, selecting, toggle }} />
+      <RowButton
+        {...{ bot, editable, selecting, toggle }}
+        selectable={canSelect}
+      />
       <div
         className={cn(
           "relative ml-auto flex min-w-8 shrink-0 justify-center [&>button]:mr-0",

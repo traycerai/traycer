@@ -9,6 +9,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WaitingBot } from "@traycer/protocol/environment/connector-chat-services";
 import { type ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
+import { refreshConnectorUsage } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import { useBotSettingsDialogStore } from "@/components/task-bots/bot-settings-dialog-store";
 import {
   SELECTED_TOOLS_SERVER_ID,
@@ -191,12 +192,10 @@ describe("the bots that use Slack", () => {
       screen.getByLabelText("Select Triage").getAttribute("aria-checked"),
     ).toBe("false");
   });
-  it("keeps the confirmed list locked when usage refreshes before the last disconnect", async () => {
-    const server = new SlackServer();
+
+  async function askForPair(server: SlackServer) {
     server.slackBots = [REVIEWER, TRIAGE, HELPER];
-    const held = Promise.withResolvers<void>();
-    server.held = held.promise;
-    await mountPage(server, CONNECTED);
+    const { harness } = await mountPage(server, CONNECTED);
     await openBots("Slack", "3 bots");
     fireEvent.click(screen.getByLabelText("Select Reviewer"));
     fireEvent.click(screen.getByLabelText("Select Triage"));
@@ -204,7 +203,161 @@ describe("the bots that use Slack", () => {
     await screen.findByText(
       "They leave Slack. Added again, they start with no channels.",
     );
-    const remove = screen.getByRole("button", { name: "Remove" });
+    return { harness, remove: screen.getByRole("button", { name: "Remove" }) };
+  }
+
+  it("skips only the bot that moved out of the environment after the question opened", async () => {
+    const server = new SlackServer();
+    const { remove } = await askForPair(server);
+    // The original Slack app still answers under the same install key and rights.
+    server.slackBots = [REVIEWER, { ...TRIAGE, taskId: "other-task" }, HELPER];
+    const sent = vi.spyOn(server, "send");
+    fireEvent.click(remove);
+    await waitFor(() =>
+      expect(screen.queryByText("Remove 2 bots from Slack?")).toBeNull(),
+    );
+    expect(server.removed).toEqual(["chat-reviewer-install"]);
+    const calls = sent.mock.calls.map(([request]) => request);
+    expect(
+      calls
+        .slice(
+          0,
+          calls.findIndex((request) => request.op === "slack-app.disconnect"),
+        )
+        .filter((request) => request.op === "usage.list"),
+    ).toEqual([{ op: "usage.list", environmentId: "env-a", part: "others" }]);
+  });
+
+  async function loseUsage(server: SlackServer) {
+    const { harness, remove } = await askForPair(server);
+    fireEvent.click(remove);
+    await waitFor(() => expect(server.removed).toHaveLength(2));
+    await waitFor(() =>
+      expect(screen.queryByLabelText("Select Reviewer")).toBeNull(),
+    );
+    server.usageUnavailable = true;
+    await act(() => refreshConnectorUsage(harness.queryClient));
+    await waitFor(() =>
+      expect(within(slack()).getByText("Bot count unavailable")).toBeDefined(),
+    );
+    expect(screen.queryByLabelText("Select Triage")).toBeNull();
+    return harness;
+  }
+
+  it("keeps removal locked when the list returns before the last answer", async () => {
+    const server = new SlackServer();
+    const held = Promise.withResolvers<void>();
+    server.held = held.promise;
+    server.refusedAtOnce = [TRIAGE.botChatId];
+    try {
+      const harness = await loseUsage(server);
+      server.usageUnavailable = false;
+      await act(() => refreshConnectorUsage(harness.queryClient));
+      await openBots("Slack", "2 bots");
+      const remove = screen.getByTestId("service-bot-list-delete-selected");
+      expect(
+        screen.getByTestId("select-visible-bots").hasAttribute("disabled"),
+      ).toBe(true);
+      for (const title of ["Triage", "Helper"]) {
+        expect(
+          screen
+            .getByLabelText("Select " + title)
+            .getAttribute("aria-disabled"),
+        ).toBe("true");
+        expect(
+          screen.queryByLabelText("Toggle selection for " + title),
+        ).toBeNull();
+      }
+      expect(remove.hasAttribute("disabled")).toBe(true);
+      fireEvent.click(remove);
+      expect(screen.queryByText("Remove 1 bot from Slack?")).toBeNull();
+    } finally {
+      held.resolve();
+    }
+    expect(
+      await screen.findByText("Couldn't remove from Slack."),
+    ).toBeDefined();
+    expect(
+      screen
+        .getByTestId("service-bot-list-delete-selected")
+        .hasAttribute("disabled"),
+    ).toBe(false);
+    expect(
+      screen.getByTestId("select-visible-bots").hasAttribute("disabled"),
+    ).toBe(false);
+    expect(
+      screen.getByLabelText("Select Triage").getAttribute("aria-disabled"),
+    ).toBe("false");
+    expect(
+      screen.getByLabelText("Select Triage").getAttribute("aria-checked"),
+    ).toBe("true");
+    expect(server.removed).toHaveLength(2);
+  });
+
+  it.each(["editable", "read-only"])(
+    "recovers a failure after the list goes offline with current %s rights",
+    async (rights) => {
+      const server = new SlackServer();
+      const held = Promise.withResolvers<void>();
+      server.held = held.promise;
+      server.refusedAtOnce = [TRIAGE.botChatId];
+      const harness = await loseUsage(server);
+      try {
+        const send = vi.spyOn(server, "send");
+        held.resolve();
+        await waitFor(() =>
+          expect(
+            send.mock.calls.some(
+              ([request]) =>
+                request.op === "usage.list" && request.part === "others",
+            ),
+          ).toBe(true),
+        );
+        await settled(harness);
+      } finally {
+        held.resolve();
+      }
+      server.usageUnavailable = false;
+      server.slackBots = [
+        { ...TRIAGE, canEdit: rights === "editable" },
+        HELPER,
+      ];
+      await act(() => refreshConnectorUsage(harness.queryClient));
+      const [triage, helper] = await openBots("Slack", "2 bots");
+      expect(
+        within(helper)
+          .getByLabelText("Select Helper")
+          .getAttribute("aria-checked"),
+      ).toBe("false");
+      if (rights === "read-only") {
+        expect(screen.queryByLabelText("Select Triage")).toBeNull();
+        expect(screen.queryByText("Couldn't remove from Slack.")).toBeNull();
+        expect(screen.queryByText("1 selected")).toBeNull();
+        return;
+      }
+      expect(
+        within(triage)
+          .getByLabelText("Select Triage")
+          .getAttribute("aria-checked"),
+      ).toBe("true");
+      expect(
+        within(triage).getByText("Couldn't remove from Slack."),
+      ).toBeDefined();
+      fireEvent.click(screen.getByText("Clear"));
+      await userEvent.click(
+        within(slack()).getByRole("button", { name: "2 bots" }),
+      );
+      await openBots("Slack", "2 bots");
+      expect(screen.queryByText("1 selected")).toBeNull();
+      expect(screen.queryByText("Couldn't remove from Slack.")).toBeNull();
+    },
+  );
+
+  it("keeps the confirmed list locked when usage refreshes before the last disconnect", async () => {
+    const server = new SlackServer();
+    const held = Promise.withResolvers<void>();
+    server.held = held.promise;
+    const { remove } = await askForPair(server);
     fireEvent.click(remove);
     try {
       await waitFor(() =>
@@ -417,7 +570,9 @@ describe("Disconnect", () => {
     const server = new SlackServer();
     server.slackBots = null;
     await mountPage(server, CONNECTED);
-    await within(slack()).findByText("Bot count unavailable");
+    await waitFor(() =>
+      expect(within(slack()).getByText("Bot count unavailable")).toBeDefined(),
+    );
 
     const text = await question("Slack", "Disconnect for Acme");
 

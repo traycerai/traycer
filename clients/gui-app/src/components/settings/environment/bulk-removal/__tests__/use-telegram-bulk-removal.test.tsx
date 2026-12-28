@@ -35,6 +35,7 @@ import {
   type BotConnectorSettingsClient,
 } from "@/hooks/bot-connectors/bot-connector-settings-client";
 import { useTelegramBotsQuery } from "@/hooks/bot-connectors/use-telegram-bots-query";
+import { botConnectorMutationKeys } from "@/lib/query-keys";
 import { createAppQueryClient } from "@/lib/query-client";
 import { openQuestion } from "./removal-question-support";
 import type { ServiceBulkRemoval } from "../types";
@@ -317,6 +318,28 @@ describe("the question about several Telegram bots", () => {
 });
 
 describe("removing several Telegram bots", () => {
+  it("registers the removal under the bot's write key and refuses a concurrent removal", async () => {
+    const view = await mountRead([A]);
+    const client = server.client;
+    const mutationKey = botConnectorMutationKeys.writeTelegram(
+      { client, signIn: client.signIn() },
+      A,
+    );
+    const { remove } = view.result.current.removal;
+    await act(async () => {
+      const first = remove(A);
+      const pending = queryClient.isMutating({ mutationKey });
+      const results = await Promise.allSettled([first, remove(A)]);
+      expect(pending).toBe(1);
+      expect(results.map((result) => result.status)).toEqual([
+        "fulfilled",
+        "rejected",
+      ]);
+    });
+    expect(removed()).toHaveLength(1);
+    expect(queryClient.isMutating({ mutationKey })).toBe(0);
+  });
+
   it("removes each connection on screen and reads the list again", async () => {
     const view = await mountRead([A, B]);
     expect(await removeAll(view, [A, B])).toEqual([null, null]);
@@ -373,7 +396,6 @@ describe("removing several Telegram bots", () => {
           bots: [A, B],
           more: 0,
         },
-        useTelegramBulkRemoval,
         wrapper,
       );
     const view = question();

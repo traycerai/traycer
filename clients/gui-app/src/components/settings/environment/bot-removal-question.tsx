@@ -10,12 +10,9 @@ import { Button } from "@/components/ui/button";
 import type { ConnectorUse } from "./connector-list-model";
 import { BotTime } from "./bot-activity-filter";
 import { UsageBotMascot } from "./usage-bot-mascot";
-import type {
-  ServiceBulkRemoval,
-  UseServiceBulkRemoval,
-} from "./bulk-removal/types";
-interface QuestionProps {
-  readonly useRemoval: UseServiceBulkRemoval;
+import type { ServiceBulkRemoval } from "./bulk-removal/types";
+export interface QuestionProps {
+  readonly open: true;
   readonly service: string;
   readonly usedBy: ConnectorUse;
   readonly bots: readonly ConnectorUsageBot[];
@@ -26,19 +23,14 @@ interface QuestionProps {
   readonly onResult: (failed: ReadonlyMap<string, string>) => void;
 }
 
-export function BotRemovalQuestion(props: QuestionProps): ReactNode {
-  const { bots, usedBy, useRemoval } = props;
-  const read = useRemoval({ usedBy, bots, open: true });
-  return <Confirmation {...props} read={read} />;
-}
-
-// Let the service finish its own render-time updates first. A later refresh
-// must never substitute a different installation in an open question.
-function Confirmation(
-  props: QuestionProps & { readonly read: ServiceBulkRemoval },
+export function BotRemovalQuestion(
+  props: QuestionProps & { readonly removal: ServiceBulkRemoval },
 ): ReactNode {
-  const { bots, now, tasks, service, read } = props;
+  const { bots, now, tasks, service } = props;
+  // Each service finishes its own render-time updates before rendering this
+  // question. A refresh must never substitute a different installation.
   const [shown, setShown] = useState<ServiceBulkRemoval | null>(null);
+  const read = props.removal;
   if (shown === null && read.body !== null && read.failed === null)
     setShown(read);
   const { body, failed, remove } = shown ?? read;

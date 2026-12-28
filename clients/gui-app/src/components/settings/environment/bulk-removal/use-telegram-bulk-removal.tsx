@@ -23,7 +23,10 @@ import {
   useBotConnectorViewer,
 } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import { botTelegramQueryOptions } from "@/hooks/bot-connectors/use-bot-telegram";
-import { botConnectorQueryKeys } from "@/lib/query-keys";
+import {
+  botConnectorMutationKeys,
+  botConnectorQueryKeys,
+} from "@/lib/query-keys";
 import type { ServiceBulkRemoval, UseServiceBulkRemoval } from "./types";
 
 const COULD_NOT_REMOVE = "Couldn’t remove Telegram. Try again.";
@@ -149,7 +152,24 @@ export const useTelegramBulkRemoval: UseServiceBulkRemoval = ({
   const reading = shown.includes("reading");
   const failed = !reading && shown.includes("failed");
 
-  const remove = async (bot: ConnectorUsageBot): Promise<void> => {
+  async function remove(bot: ConnectorUsageBot): Promise<void> {
+    const mutationKey = botConnectorMutationKeys.writeTelegram(
+      viewer,
+      keyOf(bot),
+    );
+    if (queryClient.isMutating({ mutationKey }))
+      throw new Error(COULD_NOT_REMOVE);
+    await queryClient
+      .getMutationCache()
+      .build(queryClient, {
+        mutationKey,
+        retry: false,
+        mutationFn: () => disconnect(bot),
+      })
+      .execute(undefined);
+  }
+
+  const disconnect = async (bot: ConnectorUsageBot): Promise<void> => {
     const key = usageBotKey(bot);
     const one = known.find((candidate) => candidate.key === key);
     if (one?.answer.canEdit !== true || bot.canEdit === false)
