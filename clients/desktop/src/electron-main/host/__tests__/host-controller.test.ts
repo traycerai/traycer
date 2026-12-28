@@ -10725,6 +10725,7 @@ describe("parked update teardown fences", () => {
       );
       seedParkAndHost();
       const replacementPid = 30_416;
+      const replacementIdentity = "linux:boot-a 4243";
       const entered = Promise.withResolvers<void>();
       const releaseExit = Promise.withResolvers<"dead">();
       let replacementExited = false;
@@ -10736,6 +10737,11 @@ describe("parked update teardown fences", () => {
           entered.resolve();
           return releaseExit.promise;
         },
+      );
+      // The number can belong to a real process on the machine running this.
+      const priorIdentity = __setAsyncProcessStartIdentityReaderForTest(
+        async (pid) =>
+          pid === replacementPid ? replacementIdentity : priorIdentity(pid),
       );
       const controller = newController("production");
       const hostHomeDir = getHostFsLayout("production").rootDir;
@@ -10751,7 +10757,7 @@ describe("parked update teardown fences", () => {
           writePidMetadata("production", {
             version: "1.7.0",
             pid: replacementPid,
-            processStartIdentity: "linux:boot-a 4243",
+            processStartIdentity: replacementIdentity,
           });
         } else {
           writeActivationPark({
@@ -10765,7 +10771,7 @@ describe("parked update teardown fences", () => {
         expect(await parkedSequence()).toBe(sequence);
         const successorEvidence =
           race === "a replacement publication"
-            ? [{ pid: replacementPid, startIdentity: "linux:boot-a 4243" }]
+            ? [{ pid: replacementPid, startIdentity: replacementIdentity }]
             : [];
         expect(await readHostTeardownProcesses(hostHomeDir)).toEqual([
           { pid: addressedPid, startIdentity: "linux:boot-a 4242" },
@@ -10788,6 +10794,7 @@ describe("parked update teardown fences", () => {
         expect(await readHostTeardownProcesses(hostHomeDir)).toEqual([]);
       } finally {
         releaseExit.resolve("dead");
+        __setAsyncProcessStartIdentityReaderForTest(priorIdentity);
         __setAsyncProcessLivenessReaderForTest(priorLiveness);
       }
     },

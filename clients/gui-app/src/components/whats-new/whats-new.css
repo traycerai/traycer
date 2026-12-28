@@ -2771,6 +2771,12 @@
     height: calc(var(--tall) * 0.064);
   }
 
+  /* The words on Connectors and Sandboxes are a line longer. */
+  .whats-new:has(.whats-new-window:is([data-floor="2"], [data-floor="5"]))
+    .whats-new-ground {
+    top: calc(var(--safe-area-inset-top) + 62px + var(--tall) * 0.44);
+  }
+
   /* A room is as wide as the window here. */
   .whats-new-telephone {
     bottom: calc(22 / 280 * 100cqi);
@@ -2874,6 +2880,11 @@
     top: calc(var(--safe-area-inset-top) + 62px + var(--tall) * 0.46);
   }
 
+  .whats-new:has(.whats-new-window:is([data-floor="2"], [data-floor="5"]))
+    .whats-new-ground {
+    top: calc(var(--safe-area-inset-top) + 62px + var(--tall) * 0.415);
+  }
+
   .whats-new-copy {
     gap: 10px;
   }
@@ -2896,6 +2907,11 @@
   .whats-new-ground {
     top: calc(var(--safe-area-inset-top) + 62px + var(--tall) * 0.39);
     height: calc(var(--tall) * 0.066);
+  }
+
+  .whats-new:has(.whats-new-window:is([data-floor="2"], [data-floor="5"]))
+    .whats-new-ground {
+    top: calc(var(--safe-area-inset-top) + 62px + var(--tall) * 0.335);
   }
 
   .whats-new:has(.whats-new-window[data-floor="4"]) .whats-new-ground {

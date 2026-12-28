@@ -76,6 +76,13 @@ async function expectFits(page: Page): Promise<void> {
       expect(apart, JSON.stringify([a, b])).toBe(true);
     }),
   );
+  const label = page.locator(".whats-new-label");
+  if (window_.width < 760 && (await label.isVisible())) {
+    const bots = await boxOf(page.locator(".whats-new-ground"));
+    expect(bots.y + bots.height, "the bots stand above the words").toBeLessThan(
+      (await boxOf(label)).y,
+    );
+  }
 }
 
 /** Everything drawn in a floor's picture is inside its frame. */
@@ -379,10 +386,11 @@ test("the message on the Sandboxes floor sends the work", async ({
   await expect(work).toBeHidden();
   await expect(reply).toBeHidden();
   await page.locator(".whats-new-send").click();
-  await expect(work.locator("li > span").last()).toHaveCSS("opacity", "1", {
-    timeout: 10_000,
-  });
+  const lastResult = work.locator("li > span").last();
+  await expect(lastResult).toHaveCSS("opacity", "1", { timeout: 10_000 });
+  await expect(lastResult).toBeVisible();
   await expect(reply).toHaveCSS("opacity", "1", { timeout: 10_000 });
+  await expect(reply).toBeVisible();
   await expectPictureFits(page);
   await picture(page, info, "sent");
 });
