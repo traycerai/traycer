@@ -33,8 +33,11 @@ function View(props: {
   readonly nowSlot: string | null;
   readonly showsNumbers?: boolean;
   readonly archived?: { readonly before: number; readonly now: number } | null;
+  readonly initialState?: BeforeNowState;
 }) {
-  const [state, setState] = useState<BeforeNowState>(NOTHING_LIT_OR_OPEN);
+  const [state, setState] = useState<BeforeNowState>(
+    props.initialState ?? NOTHING_LIT_OR_OPEN,
+  );
   return (
     <BeforeNowView
       shown={{ side: "now", onSideChange: () => undefined }}
@@ -102,6 +105,19 @@ function chat(
   };
 }
 
+function oldGroup(size: number, promoted: number): readonly BeforeNowChat[] {
+  return [
+    chat("parent", "bot", null),
+    ...Array.from({ length: size }, (_, index) => {
+      const id = `child-${String(index + 1)}`;
+      return {
+        ...chat(id, "worker", "parent"),
+        ...(index < promoted ? { isUnder: null } : {}),
+      };
+    }),
+  ];
+}
+
 /** Steps from 0 to 6, each at most one further in than the row above it. */
 function generatedDepths(count: number): readonly number[] {
   let seed = 2;
@@ -154,7 +170,131 @@ it("shows archived counts instead of grey shapes only while phone chat numbers a
   expect(within(after).queryByText("1 archived")).toBeNull();
 });
 
+it("shows the archived count on each completed side", () => {
+  const pairs = beforeNowPairs([chat("live bot", "bot", null)]);
+  render(
+    <View pairs={pairs} nowSlot={null} archived={{ before: 3, now: 2 }} />,
+  );
+
+  expect(screen.getByText("3 archived")).toBeTruthy();
+  expect(screen.getByText("2 archived")).toBeTruthy();
+});
+
 describe("<BeforeNowView />", () => {
+  it.each([
+    { old: 50, folded: false },
+    { old: 51, folded: true },
+  ])(
+    "shows Before folded only above fifty old chats ($old)",
+    ({ old, folded }) => {
+      render(
+        <View pairs={beforeNowPairs(oldGroup(old - 1, 0))} nowSlot={null} />,
+      );
+      const before = screen.getAllByRole("group", { name: "Before" })[0];
+      expect(
+        within(before).queryByRole("button", { name: /chats inside/i }) !==
+          null,
+      ).toBe(folded);
+    },
+  );
+
+  it.each([
+    { children: 12, more: null, place: null },
+    { children: 13, more: "Show 3 more", place: "row 1 of 13" },
+  ])(
+    "opens $children workers with the right fold and row place",
+    ({ children, more, place }) => {
+      render(
+        <View pairs={beforeNowPairs(oldGroup(children, 0))} nowSlot={null} />,
+      );
+      const fold = screen.getByRole("button", {
+        name: `${String(children)} workers`,
+      });
+      fireEvent.click(fold);
+      expect(screen.getAllByRole("button", { name: "child-1" })).toHaveLength(
+        2,
+      );
+      expect(
+        screen
+          .queryAllByRole("button", { name: /^Show .* more$/ })
+          .map((row) => row.textContent),
+      ).toEqual(more === null ? [] : [more]);
+      const row = within(
+        screen.getAllByRole("group", { name: "Now" })[0],
+      ).getByRole("button", { name: "child-1" });
+      const descriptionId = row.getAttribute("aria-describedby");
+      const description = document.getElementById(
+        descriptionId ?? "",
+      )?.textContent;
+      if (place === null) expect(description).not.toMatch(/row \d+ of \d+/);
+      else expect(description).toContain(place);
+    },
+  );
+
+  it("opens a long old list on both sides and folds it back to ten on reopen", () => {
+    render(<View pairs={beforeNowPairs(oldGroup(331, 1))} nowSlot={null} />);
+    const beforeFold = screen.getByRole("button", { name: "331 chats inside" });
+    fireEvent.click(beforeFold);
+    expect(
+      within(screen.getAllByRole("group", { name: "Before" })[0]).getAllByRole(
+        "button",
+        { name: /^child-/ },
+      ),
+    ).toHaveLength(10);
+    expect(screen.getByRole("button", { name: "Show 321 more" })).toBeTruthy();
+    expect(
+      within(screen.getAllByRole("group", { name: "Now" })[0]).getAllByRole(
+        "button",
+        { name: /^child-/ },
+      ),
+    ).toHaveLength(11);
+    expect(screen.getByRole("button", { name: "Show 320 more" })).toBeTruthy();
+    fireEvent.click(beforeFold);
+    fireEvent.click(beforeFold);
+    expect(
+      within(screen.getAllByRole("group", { name: "Before" })[0]).getAllByRole(
+        "button",
+        { name: /^child-/ },
+      ),
+    ).toHaveLength(10);
+  });
+
+  it("offers Skip the list only while a list is long", () => {
+    const mounted = render(
+      <View
+        pairs={beforeNowPairs(oldGroup(130, 0))}
+        nowSlot={"After the list"}
+      />,
+    );
+    expect(screen.queryByRole("button", { name: "Skip the list" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "130 workers" }));
+    fireEvent.click(
+      screen.getAllByRole("button", { name: "Show 120 more" })[0],
+    );
+    expect(screen.getByRole("button", { name: "Skip the list" })).toBeTruthy();
+    mounted.rerender(<View pairs={EXAMPLE_PAIRS} nowSlot={"After the list"} />);
+    expect(screen.queryByRole("button", { name: "Skip the list" })).toBeNull();
+  });
+
+  it("keeps a changed row behind Show more on both sides", () => {
+    render(
+      <View
+        pairs={beforeNowPairs(oldGroup(55, 0))}
+        nowSlot={null}
+        initialState={{
+          ...NOTHING_LIT_OR_OPEN,
+          changed: new Set(["child-55"]),
+        }}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "55 chats inside" }));
+    expect(screen.getAllByRole("button", { name: "child-55" })).toHaveLength(2);
+    expect(
+      screen
+        .getAllByRole("button", { name: /^Show .* more$/ })
+        .map((row) => row.textContent),
+    ).toEqual(["Show 44 more", "Show 44 more"]);
+  });
   it("shows equal Before and Now groups, counts, one face per bot and the three word card", () => {
     render(<View pairs={EXAMPLE_PAIRS} nowSlot="An example task" />);
     expect(screen.getByRole("heading", { name: "Before" })).toBeTruthy();

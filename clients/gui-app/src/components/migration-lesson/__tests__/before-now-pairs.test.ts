@@ -1,9 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { EXAMPLE_PAIRS } from "@/components/migration-lesson/before-now-example";
 import {
+  archivedChats,
   beforeNowPairs,
   chatWithAllUnder,
+  countChats,
   nowCounts,
+  pairsWithName,
   type BeforeNowChat,
   type BeforeNowPair,
 } from "@/components/migration-lesson/before-now-pairs";
@@ -71,6 +74,20 @@ function summarize(pairs: readonly BeforeNowPair[]) {
 }
 
 describe("beforeNowPairs", () => {
+  it("keeps a search match that exists only on Now", () => {
+    const newChat = { ...chat("new-chat", "bot", null), isNew: true };
+    const found = pairsWithName(
+      beforeNowPairs([chat("old-chat", "bot", null), newChat]),
+      "new-chat",
+    );
+
+    expect(found.flatMap(({ before }) => before.map(({ chat: row }) => row.id)))
+      .toEqual([]);
+    expect(found.flatMap(({ now }) => now.map(({ top }) => top.id))).toEqual([
+      "new-chat",
+    ]);
+  });
+
   it("returns a chat and every chat under it at any depth, or nothing for an unknown id", () => {
     const groups = beforeNowPairs([
       chat("bot", "bot", null),
@@ -471,5 +488,25 @@ describe("beforeNowPairs", () => {
         movedUnder: null,
       },
     ]);
+  });
+
+  it("keeps an archived parent grey without counting it or its live worker as archived", () => {
+    const chats = [
+      { ...chat("archived-parent", "bot", null), isArchived: true },
+      placedChat("live-worker", "worker", "archived-parent", "archived-parent"),
+    ];
+    const pairs = beforeNowPairs(chats);
+
+    expect(pairs[0]?.before.map(({ chat: row }) => row.id)).toEqual([
+      "archived-parent",
+      "live-worker",
+    ]);
+    expect(pairs[0]?.now[0]?.top.isArchived).toBe(true);
+    expect(pairs[0]?.now[0]?.workers.map(({ chat: row }) => row.id)).toEqual([
+      "live-worker",
+    ]);
+    expect(countChats(pairs[0]?.before ?? [])).toBe(1);
+    expect(nowCounts(pairs)).toBe("1 worker");
+    expect(archivedChats(chats, pairs)).toEqual({ before: 0, now: 0 });
   });
 });
