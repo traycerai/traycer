@@ -1,3 +1,7 @@
+import { COMM_GRAPH_FIRST_POSITION } from "@/lib/comm-graph/held-feed";
+import { __setCommGraphCloudPageReaderForTests } from "@/lib/comm-graph/comm-graph-opener-override";
+import type { StretchPageAnswer } from "@/lib/comm-graph/held-stretch-page";
+import { normalizeCloudEvent } from "@/lib/comm-graph/comm-graph-cloud-subscription";
 /**
  * A held position whose message the history does not hold, with none before it:
  * there is nothing to show at it, so the graph is live again.
@@ -16,18 +20,14 @@ import type {
   HostCommunicationGraphCloudFeedCursor,
   HostCommunicationGraphCloudFeedEvent,
 } from "@traycer/protocol/host/epic/communication-graph";
-import { useCommGraphComposition } from "@/components/epic-canvas/comm-graph/use-comm-graph-snapshot";
 import { useCommGraphPlayback } from "@/components/epic-canvas/comm-graph/use-comm-graph-playback";
 import { useCommGraphTransport } from "@/components/epic-canvas/comm-graph/use-comm-graph-transport";
 import { useCommGraphHeldFeed } from "@/components/epic-canvas/comm-graph/use-comm-graph-held-feed";
 import { useCommGraphPictureRows } from "@/components/epic-canvas/comm-graph/use-comm-graph-timeline";
-import { __setCommGraphCloudSubscriptionOpenerForTests } from "@/lib/comm-graph/comm-graph-opener-override";
+import { setPagedGraphOpenerForTests } from "@/lib/comm-graph/__tests__/cloud-page-ports";
 import { __resetCommGraphCloudRegistryForTests } from "@/lib/comm-graph/comm-graph-cloud-registry";
 import { __resetCommGraphRegistryForTests } from "@/lib/comm-graph/comm-graph-registry";
-import type {
-  CommGraphCloudSubscriptionHandlers,
-  CommGraphCloudSubscriptionRequest,
-} from "@/lib/comm-graph/comm-graph-cloud-subscription";
+import type { CommGraphCloudSubscriptionRequest } from "@/lib/comm-graph/comm-graph-cloud-subscription";
 import type { CommGraphTimeCursor } from "@/lib/comm-graph/comm-graph-timeline";
 import { commGraphPlaybackPace } from "@/lib/comm-graph/comm-graph-transport";
 import { __setCommGraphDataCommitWindowMsForTests } from "@/lib/comm-graph/comm-graph-data-commit-window";
@@ -54,14 +54,16 @@ vi.mock("@/hooks/host/use-listed-hosts", async () => {
  */
 const arm = vi.hoisted(() => ({
   historySettled: true,
-  historyRead: true,
   pending: false,
   failed: false,
   events: [] as HostCommunicationGraphCloudFeedEvent[],
   arrivals: [],
 }));
 vi.mock("@/hooks/environment/use-environment-arms", () => ({
-  useEnvironmentArmGraphEvents: () => arm,
+  useEnvironmentArmGraphEvents: () => ({
+    ...arm,
+    histories: [{ key: "test-arm", lifetime: null, events: arm.events }],
+  }),
 }));
 
 const EPIC = "epic-lost-position";
@@ -106,7 +108,7 @@ function captureSubscriptions(
   closes: Array<Mock<() => void>>,
 ): CommGraphCloudSubscriptionRequest[] {
   const requests: CommGraphCloudSubscriptionRequest[] = [];
-  __setCommGraphCloudSubscriptionOpenerForTests((request) => {
+  setPagedGraphOpenerForTests((request) => {
     requests.push(request);
     const close = vi.fn<() => void>();
     closes.push(close);
@@ -115,13 +117,8 @@ function captureSubscriptions(
   return requests;
 }
 
-async function openFeedOf(
-  rows: ReadonlyArray<HostCommunicationGraphCloudFeedEvent>,
-  head: HostCommunicationGraphCloudFeedCursor,
-) {
-  const closes: Array<Mock<() => void>> = [];
-  const requests = captureSubscriptions(closes);
-  const view = renderHook(() => {
+function renderTransport() {
+  return renderHook(() => {
     const held = useCommGraphHeldFeed(EPIC, ["origin-a"], null);
     const { asOfEvents } = useCommGraphPictureRows(held);
     useCommGraphPlayback(EPIC, held);
@@ -132,6 +129,15 @@ async function openFeedOf(
       shown: held.position === null ? undefined : asOfEvents.at(-1),
     };
   });
+}
+
+async function openFeedOf(
+  rows: ReadonlyArray<HostCommunicationGraphCloudFeedEvent>,
+  head: HostCommunicationGraphCloudFeedCursor,
+) {
+  const closes: Array<Mock<() => void>> = [];
+  const requests = captureSubscriptions(closes);
+  const view = renderTransport();
   await waitFor(() => expect(requests).toHaveLength(1));
   const { handlers } = requests[0];
   act(() => {
@@ -173,7 +179,10 @@ describe("a held position without a message at or before it", () => {
         { userId: "user-1", username: "U" },
         [],
       );
-    useCommGraphTimelineStore.setState({ stateByEpicId: {} });
+    useCommGraphTimelineStore.setState({
+      stateByEpicId: {},
+      waitingEpicIds: [],
+    });
     arm.historySettled = true;
     arm.pending = false;
     arm.events = [];
@@ -185,7 +194,7 @@ describe("a held position without a message at or before it", () => {
     cleanup();
     arm.pending = false;
     useAuthStore.getState().setSignedOut();
-    __setCommGraphCloudSubscriptionOpenerForTests(null);
+    setPagedGraphOpenerForTests(null);
     __resetCommGraphCloudRegistryForTests();
     __resetCommGraphRegistryForTests();
     __setCommGraphDataCommitWindowMsForTests(null);
@@ -207,7 +216,7 @@ describe("a held position without a message at or before it", () => {
     hold(gone(500));
 
     expect(held()).toEqual({ cursor: gone(500), playing: true });
-    expect(view.result.current.position).toEqual(gone(500));
+    expect(view.result.current.position).toBeNull();
 
     finish();
 
@@ -253,11 +262,11 @@ describe("a held position without a message at or before it", () => {
     },
   );
 
-  it("counts the history as loading while which arms there are is unknown", async () => {
+  it("reports loading before the first complete picture while the environment list is pending", async () => {
     arm.pending = true;
     const requests = captureSubscriptions([]);
-    const view = renderHook(
-      () => useCommGraphComposition(EPIC, ["origin-a"], null).history,
+    const view = renderHook(() =>
+      useCommGraphHeldFeed(EPIC, ["origin-a"], null),
     );
     await waitFor(() => expect(requests).toHaveLength(1));
 
@@ -267,12 +276,17 @@ describe("a held position without a message at or before it", () => {
       requests[0].handlers.onCaughtUp(HEAD, 2);
     });
 
-    expect(view.result.current).toBe("loading");
+    expect(view.result.current.state).toBe("loading");
+    expect(view.result.current.events).toEqual([]);
 
     arm.pending = false;
     view.rerender();
+    expect(view.result.current.state).toBe("ready");
 
-    expect(view.result.current).toBe("complete");
+    expect(view.result.current.events.map((row) => row.eventId)).toEqual([
+      "row-1",
+      "row-2",
+    ]);
   });
 
   it("is kept when a message before it is held, and shows at that message", async () => {
@@ -378,6 +392,60 @@ describe("a held position without a message at or before it", () => {
     });
   });
 
+  it.each([
+    {
+      feed: "person",
+      saved: { timestamp: 1_000, hostId: "origin-a", id: 1 },
+      eventId: "row-1",
+    },
+    { feed: "team", saved: SAVED, eventId: "row-env" },
+  ])(
+    "keeps queued steps while resolving a saved $feed position",
+    async ({ saved, eventId }) => {
+      arm.historySettled = false;
+      const { view, finish } = await openFeed();
+      act(() => view.result.current.moveTo(saved));
+      act(() => view.result.current.stepForward());
+      const before = readCommGraphTimelineEpicState(EPIC);
+      expect(before.pendingSteps).toEqual([1]);
+
+      if (eventId === "row-env") {
+        arm.events = [
+          {
+            ...cloudRow(eventId, saved.id, saved.timestamp),
+            originHostId: saved.hostId,
+          },
+        ];
+        view.rerender();
+      }
+      finish();
+
+      await waitFor(() =>
+        expect(readCommGraphTimelineEpicState(EPIC)).toMatchObject({
+          cursor: { ...saved, eventId },
+          pendingSteps: [1],
+          jumps: before.jumps,
+        }),
+      );
+
+      arm.historySettled = true;
+      view.rerender();
+
+      await waitFor(() =>
+        expect(readCommGraphTimelineEpicState(EPIC)).toMatchObject({
+          cursor: {
+            timestamp: 2_000,
+            hostId: "origin-a",
+            id: 2,
+            eventId: "row-2",
+          },
+          pendingSteps: [],
+          jumps: before.jumps + 1,
+        }),
+      );
+    },
+  );
+
   const PLAY = [
     { state: "playing", playing: true },
     { state: "paused", playing: false },
@@ -471,7 +539,7 @@ describe("play and a held position while the feed is closed", () => {
     cleanup();
     vi.useRealTimers();
     useAuthStore.getState().setSignedOut();
-    __setCommGraphCloudSubscriptionOpenerForTests(null);
+    setPagedGraphOpenerForTests(null);
     __resetCommGraphCloudRegistryForTests();
     __resetCommGraphRegistryForTests();
     __setCommGraphDataCommitWindowMsForTests(null);
@@ -522,43 +590,83 @@ describe("play and a held position while the feed is closed", () => {
     }
   }
 
-  it.each([
-    {
-      arrival: "a message",
-      arrive: (handlers: CommGraphCloudSubscriptionHandlers) =>
-        handlers.onSnapshot([cloudRow("row-3", 3, 3_000)], 3, null),
-      after: { eventId: "row-3", playing: true },
-    },
-    {
-      arrival: "the end of the history",
-      arrive: (handlers: CommGraphCloudSubscriptionHandlers) => {
-        handlers.onSnapshot([], HEAD.ingestVersion, null);
-        handlers.onCaughtUp(HEAD, HEAD.ingestVersion);
-      },
-      after: { eventId: undefined, playing: false },
-    },
-  ])(
-    "waits on the last row where the history was never read to its end, and goes on for $arrival",
-    async ({ arrive, after }) => {
-      const { closes, requests } = await openFeed();
-      await closeFeed(closes[0]);
+  it.each([false, true])(
+    "waits before playing from the end of the held range (more messages: %s)",
+    async (hasNewer) => {
+      const requests = captureSubscriptions([]);
+      const rows = Array.from({ length: 251 }, (_, index) => {
+        const version = index + 1;
+        const wire = cloudRow(
+          "row-" + String(version),
+          version,
+          version * 1_000,
+        );
+        return {
+          ...normalizeCloudEvent(wire),
+          eventId: wire.eventId,
+          ingestVersion: version,
+          peerEnd: null,
+        };
+      });
+      const last = rows[rows.length - 1];
+      const extra = {
+        ...last,
+        eventId: "row-252",
+        id: 252,
+        timestamp: 252_000,
+        ingestVersion: 252,
+      };
+      const head = {
+        eventId: extra.eventId,
+        ingestVersion: extra.ingestVersion,
+      };
+      const next = Promise.withResolvers<StretchPageAnswer>();
+      const page = { taskId: EPIC, readAt: head.ingestVersion, chats: [] };
+      __setCommGraphCloudPageReaderForTests((_hostId, read) =>
+        read.cursor === null
+          ? Promise.resolve({
+              page: {
+                ...page,
+                rows,
+                next: { capturedAt: last.timestamp, eventId: last.eventId },
+              },
+              resumeCursor: head,
+            })
+          : next.promise,
+      );
+      act(() =>
+        useCommGraphTimelineStore
+          .getState()
+          .setCursor(EPIC, COMM_GRAPH_FIRST_POSITION),
+      );
+      const view = renderTransport();
+      await waitFor(() => expect(requests).toHaveLength(1));
+      expect(view.result.current.shown?.eventId).toBe("row-1");
+      act(() => requests[0].handlers.onAvailability("available"));
 
-      playFromLastButOne();
+      const atLast = {
+        eventId: last.eventId,
+        hostId: last.hostId,
+        id: last.id,
+        timestamp: last.timestamp,
+      };
+      vi.useFakeTimers();
+      hold(atLast);
+      playTicks(3);
 
-      expect(held().cursor?.eventId).toBe("row-2");
-      expect(held().playing).toBe(true);
+      expect(held()).toEqual({ cursor: atLast, playing: true });
 
-      const resumed = reopenFeed(requests);
-      act(() => {
-        resumed.onAvailability("available");
-        arrive(resumed);
+      await act(() => {
+        next.resolve({
+          page: { ...page, rows: hasNewer ? [extra] : [], next: null },
+          resumeCursor: head,
+        });
+        return next.promise;
       });
       playTicks(1);
 
-      expect({
-        eventId: held().cursor?.eventId,
-        playing: held().playing,
-      }).toEqual(after);
+      expect(held().cursor?.eventId).toBe(hasNewer ? extra.eventId : undefined);
+      expect(held().playing).toBe(hasNewer);
     },
   );
 
@@ -651,9 +759,8 @@ describe("play and a held position while the feed is closed", () => {
     },
   );
 
-  it("plays from live at the first message held, where the history was never read to its end", async () => {
-    const { view, closes } = await openFeed();
-    await closeFeed(closes[0]);
+  it("plays from the first page while a caught-up frame is still on its way", async () => {
+    const { view } = await openFeed();
     vi.useFakeTimers();
 
     act(() => view.result.current.togglePlay());
@@ -664,12 +771,9 @@ describe("play and a held position while the feed is closed", () => {
       cursor: { eventId: "row-2" },
       playing: true,
     });
-    // The last one held need not be the task's last.
-    playTicks(3);
-    expect(held()).toMatchObject({
-      cursor: { eventId: "row-2" },
-      playing: true,
-    });
+    // The first page already established both ends at its arrival cursor.
+    playTicks(1);
+    expect(held()).toEqual(LIVE);
   });
 
   it("keeps a position with no message before it until the feed is back and caught up", async () => {

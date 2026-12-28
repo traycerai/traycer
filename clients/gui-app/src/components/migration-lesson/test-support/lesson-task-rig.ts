@@ -12,6 +12,7 @@ import type {
   ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { ChatRecordSummaryV116 } from "@traycer/protocol/host/epic/chat-records";
+import type { CloudChatSummaryV17 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import type { PreviewChatRoleChangeResponse } from "@traycer/protocol/host/epic/chat-role-change";
 import type { EpicMigrationStatus } from "@traycer/protocol/host/epic/status-subscribe";
 import type { StreamFrameEnvelope } from "@traycer/protocol/host-transport/stream-session";
@@ -57,6 +58,55 @@ export const HOST_ID = mockLocalHostEntry.hostId;
 const REAL_SET_TIMEOUT = globalThis.setTimeout;
 const REAL_CLEAR_TIMEOUT = globalThis.clearTimeout;
 
+const activeNameObservers = new Set<MutationObserver>();
+
+export function observeAddedName(name: string): {
+  readonly start: () => void;
+  readonly stop: () => boolean;
+} {
+  let observed = false;
+  let tracking = false;
+  const includesName = (node: Node): boolean =>
+    node.textContent?.includes(name) ?? false;
+  const observer = new MutationObserver((records) => {
+    if (!tracking) return;
+    for (const record of records) {
+      for (const node of record.addedNodes) {
+        if (includesName(node)) observed = true;
+      }
+    }
+    if (document.body.textContent.includes(name)) observed = true;
+  });
+  observer.observe(document.body, {
+    characterData: true,
+    childList: true,
+    subtree: true,
+  });
+  activeNameObservers.add(observer);
+  return {
+    start: () => {
+      tracking = true;
+    },
+    stop: () => {
+      const records = observer.takeRecords();
+      records.forEach((record) => {
+        for (const node of record.addedNodes) {
+          if (includesName(node)) observed = true;
+        }
+      });
+      if (tracking && document.body.textContent.includes(name)) observed = true;
+      observer.disconnect();
+      activeNameObservers.delete(observer);
+      return observed;
+    },
+  };
+}
+
+export function disconnectNameObservers(): void {
+  for (const observer of activeNameObservers) observer.disconnect();
+  activeNameObservers.clear();
+}
+
 /**
  * Lets the timers of a second or less run for real under fake timers. Every
  * delay is read as a browser reads it: its lowest 32 bits, signed, and 0 for
@@ -89,6 +139,10 @@ export type CloseResponse = ResponseOfMethod<
   HostRpcRegistry,
   "epic.closeMigrationLesson"
 >;
+export type ComputerChatsResponse = ResponseOfMethod<
+  HostRpcRegistry,
+  "epic.listChatsDuringMigration"
+>;
 export interface TaskProps {
   readonly revision: number;
   readonly dialogOpen: boolean;
@@ -104,8 +158,10 @@ export interface WindowTaskOptions {
   readonly ignoreCloseAbort: boolean;
   readonly epicId: string | undefined;
   readonly firstFrameIsMigration: boolean;
+  readonly queryRetry: boolean | number;
   readonly listAnswer: () => Promise<ListResponse>;
   readonly cloudListAnswer: () => Promise<CloudListResponse>;
+  readonly computerChatsAnswer: () => Promise<ComputerChatsResponse>;
   readonly closeAnswer: () => Promise<CloseResponse>;
 }
 
@@ -132,6 +188,10 @@ export interface OpenedTask {
     answer: () => Promise<CloudListResponse>,
   ) => void;
   readonly cloudListCalls: () => number;
+  readonly computerChatsCalls: () => number;
+  readonly setComputerChatsAnswer: (
+    answer: () => Promise<ComputerChatsResponse>,
+  ) => void;
   readonly setCloseAnswer: (answer: () => Promise<CloseResponse>) => void;
   readonly setRoleChangeSupport: (
     methods: ReadonlyArray<
@@ -193,6 +253,31 @@ export function listOf(chats: readonly ChatRecordSummaryV116[]): ListResponse {
   };
 }
 
+export function recordFor(row: CloudChatSummaryV17): ChatRecordSummaryV116 {
+  return {
+    chatId: row.identity.chatId,
+    ownerUserId: row.identity.ownerUserId,
+    originHostId: row.ownerHostId,
+    title: row.title ?? "Untitled agent",
+    isTitleEditedByUser: false,
+    parentChatId: row.parentChatId,
+    parentKind: row.parentChatId === null ? "none" : "chat",
+    createdAt: row.createdAt,
+    updatedAt: row.createdAt,
+    archived: row.isArchived,
+    archivedAt: row.isArchived ? row.createdAt : null,
+    runSettingsSummary: null,
+    revision: 1,
+    visibility: "private",
+    origin: "own",
+    docResident: false,
+    evicted: false,
+    publicId: null,
+    pendingMove: false,
+    ownerEpoch: 0,
+  };
+}
+
 export function saved(): CloseResponse {
   return { outcome: "saved" };
 }
@@ -234,16 +319,18 @@ export async function openTask(
   const epicId = rig.handle.epicId;
   const queryClient = new QueryClient({
     defaultOptions: {
-      queries: { retry: false, retryDelay: 0 },
+      queries: { retry: options.queryRetry, retryDelay: 0 },
       mutations: { retry: false },
     },
   });
   const calls = { list: 0 };
   const cloudCalls = { list: 0 };
+  const computerCalls = { list: 0 };
   let sendClicks = 0;
   const requestIds = { next: 0 };
   let listAnswer = options.listAnswer;
   let cloudListAnswer = options.cloudListAnswer;
+  let computerChatsAnswer = options.computerChatsAnswer;
   let closeAnswer = options.closeAnswer;
   let roleChangeSupportAnswer:
     | (() => Extract<PreviewChatRoleChangeResponse, { kind: "supported" }>)
@@ -263,6 +350,10 @@ export async function openTask(
       "epic.listCloudChats": () => {
         cloudCalls.list += 1;
         return cloudListAnswer();
+      },
+      "epic.listChatsDuringMigration": () => {
+        computerCalls.list += 1;
+        return computerChatsAnswer();
       },
       "epic.closeMigrationLesson": () => closeAnswer(),
       "epic.previewChatRoleChange": () => {
@@ -587,6 +678,10 @@ export async function openTask(
       cloudListAnswer = answer;
     },
     cloudListCalls: () => cloudCalls.list,
+    computerChatsCalls: () => computerCalls.list,
+    setComputerChatsAnswer: (answer) => {
+      computerChatsAnswer = answer;
+    },
     setCloseAnswer: (answer: () => Promise<CloseResponse>) => {
       closeAnswer = answer;
     },
@@ -632,13 +727,64 @@ export async function openTask(
   };
 }
 
+export async function replaceWithExpectedSession(
+  task: OpenedTask,
+  epoch: string,
+): Promise<LaneRig["handle"]> {
+  const replacement = await openRigWithoutRecordsOfTask(6, task.epicId);
+  await act(async () => {
+    replacement.transport.send({
+      ...lessonSnapshot({ state: "expected" }, epoch, null),
+      migration: {
+        state: "running",
+        progress: { phase: "upload", chunksDone: 1, chunksTotal: 3 },
+      },
+    });
+    await replacement.rig.handle.flush();
+  });
+  task.renderAgain({
+    sessionHandle: replacement.rig.handle,
+    sessionPresentation: null,
+  });
+  await waitFor(() => {
+    expect(task.windowNode()?.getAttribute("data-layout")).toBe("banded");
+  });
+  return replacement.rig.handle;
+}
+
+export async function handOverToLesson(
+  task: OpenedTask,
+  recordRows: readonly ChatRecordSummaryV116[],
+  epoch: string,
+): Promise<HTMLElement | null> {
+  const window = task.windowNode();
+  task.setListAnswer(() => Promise.resolve(listOf(recordRows)));
+  await task.say(
+    { state: "due", migratedAt: 87, hideForOtherTasks: "off" },
+    epoch,
+  );
+  await task.deliverStateSnapshot(epoch, "cold", 1);
+  await task.refreshList();
+  await waitFor(() => {
+    // On a phone it is a tab.
+    expect(
+      screen.queryByRole("heading", { name: "Now" }) ??
+        screen.queryByRole("tab", { name: "Now" }),
+    ).not.toBeNull();
+  });
+  return window;
+}
+
 export function defaultTask(): WindowTaskOptions {
   return {
     ignoreCloseAbort: false,
     firstFrameIsMigration: false,
+    queryRetry: false,
     epicId: undefined,
     listAnswer: () => Promise.resolve(listOf([])),
     cloudListAnswer: () => Promise.resolve({ chats: [] }),
+    computerChatsAnswer: () =>
+      Promise.resolve({ kind: "none", reason: "not available" }),
     closeAnswer: () => Promise.resolve(saved()),
   };
 }

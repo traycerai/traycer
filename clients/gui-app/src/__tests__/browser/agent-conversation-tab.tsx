@@ -351,6 +351,7 @@ function fixtureContent(): ReactNode {
       history="complete"
       landing={LANDING}
       older={ALL_READ}
+      retry={null}
     />
   );
 }
@@ -409,6 +410,7 @@ function PairBrowserBody(props: {
   const [readers] = useState(() => pairReaders(dispatch));
   const pair = usePairConversation({
     epicId: EPIC_ID,
+    from: "pair",
     read,
     relay: PAIR_RELAY,
     opener: PAIR_FEED,
@@ -439,6 +441,7 @@ function PairBrowserBody(props: {
           visible={selected}
           pair={pair}
           undeliverable={false}
+          retry={null}
         />
       </div>
     </>

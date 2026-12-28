@@ -46,6 +46,8 @@ import type { EpicMigrationLesson } from "@traycer/protocol/host/epic/migration-
 import { hostRpcRegistry, type HostRpcRegistry } from "@traycer/protocol/host";
 import { EpicMigrationModal } from "@/components/epic-canvas/dialogs/epic-migration-modal";
 import { PENDING_CLOUD_CHATS } from "@/components/migration-lesson/test-support/pending-cloud-chat-answer";
+import { TaskChatsWindow } from "@/components/chat-role-change/task-chats-window";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   lessonSnapshot,
   makeRig,
@@ -269,6 +271,46 @@ export async function openRoleChangeWindow(
   const rig = await makeRoleChangeRig(chats);
   await rig.render();
   return rig;
+}
+
+/** "Bots, threads and workers", open over a task with `chats`. */
+export async function openTaskChatsWindow(
+  chats: readonly ChatRecordSummaryV116[],
+): Promise<RoleChangeRig> {
+  const rig = await openRoleChangeWindow(chats);
+  await closeLessonWindow();
+  await renderTaskWindow(rig, taskTab(rig));
+  return rig;
+}
+
+export async function closeLessonWindow(): Promise<void> {
+  fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("dialog", { name: "What changed in this task" }),
+    ).toBeNull(),
+  );
+}
+
+export function taskTab(rig: RoleChangeRig): string {
+  return useEpicCanvasStore
+    .getState()
+    .openEpicTabInBackground(rig.epicId, undefined);
+}
+
+export async function renderTaskWindow(
+  rig: RoleChangeRig,
+  tabId: string,
+): Promise<void> {
+  const view = render(
+    createElement(TaskChatsWindow, {
+      epicId: rig.epicId,
+      tabId,
+      onClose: () => view.unmount(),
+    }),
+    { wrapper: rig.wrapper },
+  );
+  await screen.findByRole("dialog", { name: "Bots, threads and workers" });
 }
 
 export async function makeRoleChangeRig(
@@ -939,6 +981,7 @@ export async function chooseFor(chat: string, place: string): Promise<void> {
     await screen.findByRole("button", { name: `Change to… ${chat}` }),
   );
   fireEvent.click(await screen.findByRole("option", { name: place }));
+  fireEvent.click(await screen.findByRole("button", { name: "Make bot" }));
 }
 
 /** Opens the line the workers of a bot are folded under. */

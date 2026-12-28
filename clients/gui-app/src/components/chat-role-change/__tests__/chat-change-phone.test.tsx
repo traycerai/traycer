@@ -13,6 +13,7 @@ import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import {
   asBot,
   changedAnswer,
+  chooseFor,
   openRoleChangeWindow,
   findSentence,
   openWorkers,
@@ -74,11 +75,20 @@ async function showNow(): Promise<void> {
   await waitFor(() => expect(now.getAttribute("aria-selected")).toBe("true"));
 }
 
-function tapWorker(): void {
+function tapWorker(): HTMLElement {
   const rows = screen.getAllByRole("button", { name: /^worker(?:\s|$)/ });
   const row = rows.at(-1);
   if (row === undefined) throw new Error("Now worker row was not found");
   fireEvent.click(row);
+  return row;
+}
+
+async function chooseMakeBot(): Promise<void> {
+  fireEvent.click(await screen.findByRole("option", { name: "Make bot…" }));
+  const question = await screen.findByRole("dialog", {
+    name: /^Make “worker” a bot\?$/,
+  });
+  fireEvent.click(within(question).getByRole("button", { name: "Make bot" }));
 }
 
 function panelOf(tab: HTMLElement): HTMLElement {
@@ -143,10 +153,10 @@ describe("chat role changes on a phone", () => {
     await openWorkers(1);
     tapWorker();
     const sheet = await screen.findByRole("dialog", {
-      name: /^Change ?worker ?to$/,
+      name: /^Change to… ?worker$/,
     });
     expect(sheet).not.toBeNull();
-    fireEvent.click(screen.getByRole("option", { name: "A bot of its own" }));
+    await chooseMakeBot();
     await finishChange(rig);
     expect(await findSentence("worker is a bot now")).not.toBeNull();
     expect(rig.host.asked).toHaveLength(1);
@@ -178,7 +188,7 @@ describe("chat role changes on a phone", () => {
 
     tapWorker();
     expect(
-      await screen.findByRole("dialog", { name: /^Change ?worker ?to$/ }),
+      await screen.findByRole("dialog", { name: /^Change to… ?worker$/ }),
     ).not.toBeNull();
   });
 
@@ -210,7 +220,7 @@ describe("chat role changes on a phone", () => {
     await showNow();
     await openWorkers(2);
     tapWorker();
-    await screen.findByRole("dialog", { name: /^Change ?worker ?to$/ });
+    await screen.findByRole("dialog", { name: /^Change to… ?worker$/ });
     await userEvent.setup().keyboard("{Escape}");
     await waitFor(() =>
       expect(screen.queryByRole("dialog", { name: /^Change/ })).toBeNull(),
@@ -223,6 +233,38 @@ describe("chat role changes on a phone", () => {
     expect(rig.host.changeRequests).toHaveLength(0);
   });
 
+  it("asks before making a worker a bot and Cancel returns focus to its row", async () => {
+    setPhone(390, false);
+    const rig = await openRoleChangeWindow([parent, worker]);
+    await waitForSupportedAnswer(rig);
+    await showNow();
+    await openWorkers(1);
+    const row = tapWorker();
+    const list = await screen.findByRole("dialog", {
+      name: /^Change to… ?worker$/,
+    });
+    fireEvent.click(within(list).getByRole("option", { name: "Make bot…" }));
+
+    expect(
+      screen.queryByRole("dialog", { name: /^Change to… ?worker$/ }),
+    ).toBeNull();
+    const question = await screen.findByRole("dialog", {
+      name: "Make “worker” a bot?",
+    });
+    expect(rig.host.asked).toHaveLength(0);
+    expect(rig.host.changeRequests).toHaveLength(0);
+
+    fireEvent.click(within(question).getByRole("button", { name: "Cancel" }));
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: "Make “worker” a bot?" }),
+      ).toBeNull(),
+    );
+    expect(document.activeElement).toBe(row);
+    expect(rig.host.asked).toHaveLength(0);
+    expect(rig.host.changeRequests).toHaveLength(0);
+  });
+
   it("closes the list when the computer can do less after a new connection, and opens none after it", async () => {
     setPhone(390, false);
     const rig = await openRoleChangeWindow([parent, worker]);
@@ -230,7 +272,7 @@ describe("chat role changes on a phone", () => {
     await showNow();
     await openWorkers(1);
     tapWorker();
-    await screen.findByRole("dialog", { name: /^Change ?worker ?to$/ });
+    await screen.findByRole("dialog", { name: /^Change to… ?worker$/ });
 
     rig.host.setSupported(rig.epicId, {
       kind: "supported",
@@ -264,7 +306,7 @@ describe("chat role changes on a phone", () => {
     await waitForSupportedAnswer(rig);
     tapWorker();
     expect(
-      await screen.findByRole("dialog", { name: /^Change ?worker ?to$/ }),
+      await screen.findByRole("dialog", { name: /^Change to… ?worker$/ }),
     ).not.toBeNull();
   });
 
@@ -275,9 +317,7 @@ describe("chat role changes on a phone", () => {
     await showNow();
     await openWorkers(1);
     tapWorker();
-    fireEvent.click(
-      await screen.findByRole("option", { name: "A bot of its own" }),
-    );
+    await chooseMakeBot();
     await waitFor(() => expect(rig.host.asked).toHaveLength(1));
     rig.host.respondNext(previewChange(rig.epicId, ["worker"]));
     await waitFor(() => expect(rig.host.changeRequests).toHaveLength(1));
@@ -290,7 +330,7 @@ describe("chat role changes on a phone", () => {
     expect(lit.getAttribute("aria-pressed")).toBe("false");
     tapWorker();
     expect(
-      screen.queryByRole("dialog", { name: /^Change ?worker ?to$/ }),
+      screen.queryByRole("dialog", { name: /^Change to… ?worker$/ }),
     ).toBeNull();
     const rows = screen.getAllByRole("button", { name: /^worker(?:\s|$)/ });
     expect(rows.at(-1)?.getAttribute("aria-pressed")).toBe("true");
@@ -307,9 +347,7 @@ describe("chat role changes on a phone", () => {
     await openWorkers(1);
     vi.useFakeTimers({ shouldAdvanceTime: true });
     tapWorker();
-    fireEvent.click(
-      await screen.findByRole("option", { name: "A bot of its own" }),
-    );
+    await chooseMakeBot();
     await waitFor(() => expect(rig.host.changeRequests).toHaveLength(1));
     const firstRequest = rig.host.changeRequests[0];
     rig.host.setListChats([parent, asBot(worker)]);
@@ -325,7 +363,7 @@ describe("chat role changes on a phone", () => {
     await showNow();
     await openWorkers(1);
     tapWorker();
-    await screen.findByRole("dialog", { name: /^Change ?worker ?to$/ });
+    await screen.findByRole("dialog", { name: /^Change to… ?worker$/ });
     const user = userEvent.setup();
     await user.keyboard("{Escape}");
     await waitFor(() =>
@@ -355,14 +393,14 @@ describe("chat role changes on a phone", () => {
     if (workerRow === undefined)
       throw new Error("Now worker row was not found");
     fireEvent.click(workerRow);
-    await screen.findByRole("dialog", { name: /^Change ?worker ?to$/ });
+    await screen.findByRole("dialog", { name: /^Change to… ?worker$/ });
     expect(workerRow.getAttribute("aria-pressed")).toBe("true");
 
     setPhone(1024, false);
 
     await waitFor(() =>
       expect(
-        screen.queryByRole("dialog", { name: /^Change ?worker ?to$/ }),
+        screen.queryByRole("dialog", { name: /^Change to… ?worker$/ }),
       ).toBeNull(),
     );
     const wideWorkerRow = screen
@@ -389,10 +427,7 @@ describe("chat role changes on a phone", () => {
     );
 
     setPhone(1024, false);
-    fireEvent.click(screen.getByRole("button", { name: "Change to… worker" }));
-    fireEvent.click(
-      await screen.findByRole("option", { name: "A bot of its own" }),
-    );
+    await chooseFor("worker", "Make bot…");
     await waitFor(() => expect(rig.host.asked).toHaveLength(1));
 
     setPhone(390, false);
@@ -485,17 +520,17 @@ describe("chat role changes on a phone", () => {
       await openWorkers(1);
       tapWorker();
       const sheet = await screen.findByRole("dialog", {
-        name: /^Change ?worker ?to$/,
+        name: /^Change to… ?worker$/,
       });
 
       resizeWindow(390, 390);
-      expect(screen.getByRole("dialog", { name: /^Change ?worker ?to$/ })).toBe(
+      expect(screen.getByRole("dialog", { name: /^Change to… ?worker$/ })).toBe(
         sheet,
       );
       resizeWindow(844, 390);
       await waitFor(() =>
         expect(
-          screen.queryByRole("dialog", { name: /^Change ?worker ?to$/ }),
+          screen.queryByRole("dialog", { name: /^Change to… ?worker$/ }),
         ).toBeNull(),
       );
       const row = screen
@@ -515,9 +550,7 @@ describe("chat role changes on a phone", () => {
     await showNow();
     await openWorkers(1);
     tapWorker();
-    fireEvent.click(
-      await screen.findByRole("option", { name: "A bot of its own" }),
-    );
+    await chooseMakeBot();
     await waitFor(() => expect(rig.host.asked).toHaveLength(1));
     rig.host.respondNext({
       kind: "change",
@@ -537,7 +570,14 @@ describe("chat role changes on a phone", () => {
     expect(
       await screen.findByText("Couldn't change: it is busy", { exact: true }),
     ).not.toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Try again: worker" }));
+    const tryAgain = screen.getByRole("button", { name: "Try again: worker" });
+    const rowEnd = tryAgain.closest('div[tabindex="-1"]');
+    if (rowEnd === null) throw new Error("Try again has no row end");
+    fireEvent.click(tryAgain);
+    expect(
+      screen.queryByRole("dialog", { name: "Make “worker” a bot?" }),
+    ).toBeNull();
+    expect(document.activeElement).toBe(rowEnd);
     await waitFor(() => expect(rig.host.asked).toHaveLength(2));
     rig.host.respondNext(previewChange(rig.epicId, ["worker"]));
     await waitFor(() => expect(rig.host.changeRequests).toHaveLength(1));

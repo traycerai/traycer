@@ -34,16 +34,20 @@ import { noticeLift } from "@/components/ui/notice-clearance";
 import {
   asBot,
   changedAnswer,
+  closeLessonWindow,
   chooseFor,
   findSentence,
   makeRoleChangeRig,
+  openTaskChatsWindow,
   openRoleChangeWindow,
   openWorkers,
   previewChange,
+  renderTaskWindow,
   roleChangeChat,
   ROLE_CHANGE_HOST_ID,
   ROLE_CHANGE_OFFICE_HOST_ID,
   ROLE_CHANGE_VIEWER,
+  taskTab,
   type RoleChangeRig,
 } from "./role-change-rig";
 import { rememberBotOrders } from "@/stores/task-bots/bot-order-memory-store";
@@ -61,7 +65,7 @@ import {
 import { TabSurfaceActivityProvider } from "@/components/layout/tab-surface-activity";
 import {
   closeTaskChatsWindow,
-  openTaskChatsWindow,
+  openTaskChatsWindow as askForTaskChatsWindow,
 } from "@/stores/task-bots/task-chats-window-store";
 import { ThemeProvider } from "@/providers/theme-provider";
 import { useSystemBack } from "@/components/layout/shell/use-system-back";
@@ -150,7 +154,7 @@ function renderMenuOpeningStore(rig: RoleChangeRig, tabId: string): void {
       <DropdownMenuContent>
         <TaskChatsMenuItem
           epicId={rig.epicId}
-          onSelect={() => openTaskChatsWindow(tabId)}
+          onSelect={() => askForTaskChatsWindow(tabId)}
         />
       </DropdownMenuContent>
     </DropdownMenu>,
@@ -171,52 +175,6 @@ let rememberedOrder: {
   readonly taskId: string;
   readonly entries: string[];
 } | null = null;
-
-interface OpenedTaskChats {
-  readonly rig: RoleChangeRig;
-  readonly tabId: string;
-  readonly onClose: () => void;
-}
-
-async function renderTaskWindow(
-  rig: RoleChangeRig,
-  tabId: string,
-): Promise<() => void> {
-  let unmount = (): void => undefined;
-  const onClose = vi.fn(() => unmount());
-  const view = render(
-    <TaskChatsWindow epicId={rig.epicId} tabId={tabId} onClose={onClose} />,
-    { wrapper: rig.wrapper },
-  );
-  unmount = view.unmount;
-  await screen.findByRole("dialog", { name: "Bots, threads and workers" });
-  return onClose;
-}
-
-async function closeLessonWindow(): Promise<void> {
-  fireEvent.click(screen.getByRole("button", { name: "Continue" }));
-  await waitFor(() =>
-    expect(
-      screen.queryByRole("dialog", { name: "What changed in this task" }),
-    ).toBeNull(),
-  );
-}
-
-function taskTab(rig: RoleChangeRig): string {
-  return useEpicCanvasStore
-    .getState()
-    .openEpicTabInBackground(rig.epicId, undefined);
-}
-
-async function openTaskChats(
-  chats: readonly ChatRecordSummaryV116[],
-): Promise<OpenedTaskChats> {
-  const rig = await openRoleChangeWindow(chats);
-  await closeLessonWindow();
-  const tabId = taskTab(rig);
-  const onClose = await renderTaskWindow(rig, tabId);
-  return { rig, tabId, onClose };
-}
 
 function chatTile(chat: ChatRecordSummaryV116): EpicCanvasTileRef {
   return {
@@ -350,7 +308,7 @@ describe("the bots, threads and workers task window", () => {
     await waitForSupportedAnswer(rig.rig);
     await openWorkers(1);
     fireEvent.click(screen.getByRole("button", { name: "worker" }));
-    await screen.findByRole("dialog", { name: /^Change ?worker ?to$/ });
+    await screen.findByRole("dialog", { name: /^Change to… ?worker$/ });
 
     act(() => systemBack.press());
     await waitFor(() =>
@@ -394,8 +352,16 @@ describe("the bots, threads and workers task window", () => {
     fireEvent.change(search, { target: { value: "worker" } });
     const row = screen.getByRole("button", { name: "worker" });
     fireEvent.click(row);
-    await screen.findByRole("dialog", { name: /^Change ?worker ?to$/ });
-    fireEvent.click(screen.getByRole("option", { name: "A bot of its own" }));
+    const list = await screen.findByRole("dialog", {
+      name: /^Change to… ?worker$/,
+    });
+    fireEvent.click(within(list).getByRole("option", { name: "Make bot…" }));
+    const question = await screen.findByRole("dialog", {
+      name: "Make “worker” a bot?",
+    });
+    expect(rig.host.asked).toHaveLength(0);
+    expect(rig.host.changeRequests).toHaveLength(0);
+    fireEvent.click(within(question).getByRole("button", { name: "Make bot" }));
     await waitFor(() => expect(rig.host.asked).toHaveLength(1));
     rig.host.respondNext(previewChange(rig.epicId, ["worker"]));
     await waitFor(() => expect(rig.host.changeRequests).toHaveLength(1));
@@ -414,7 +380,7 @@ describe("the bots, threads and workers task window", () => {
   it("keeps the mounted window and search text across width changes, and hides it behind another task", async () => {
     phoneLayout.enabled = true;
     const { rig, tabId } = await openTaskForMountedWindow();
-    openTaskChatsWindow(tabId);
+    askForTaskChatsWindow(tabId);
     const mounted = render(mountedWindow(rig, tabId, true), {
       wrapper: rig.wrapper,
     });
@@ -625,7 +591,7 @@ describe("the bots, threads and workers task window", () => {
       archivedAt: 5,
       createdAt: 5,
     });
-    await openTaskChats([parent, worker, next, nextWorker, archived]);
+    await openTaskChatsWindow([parent, worker, next, nextWorker, archived]);
     expect(screen.queryByRole("button", { name: "Worker needle" })).toBeNull();
     screen.getByText("2 bots, 2 workers");
     expect(screen.getAllByText("1 archived")).toHaveLength(1);
@@ -692,10 +658,10 @@ describe("the bots, threads and workers task window", () => {
       parentKind: "chat",
       createdAt: 3,
     });
-    const { rig } = await openTaskChats([parent, moving]);
+    const rig = await openTaskChatsWindow([parent, moving]);
     await mountNotices(rig);
     await openWorkers(1);
-    await chooseFor("moving", "A bot of its own");
+    await chooseFor("moving", "Make bot…");
     await waitFor(() => expect(rig.host.asked).toHaveLength(1));
     rig.host.respondNext(previewChange(rig.epicId, ["moving"]));
     await waitFor(() => expect(rig.host.changeRequests).toHaveLength(1));
@@ -727,10 +693,10 @@ describe("the bots, threads and workers task window", () => {
       parentKind: "chat",
       createdAt: 4,
     });
-    const { rig } = await openTaskChats([parent, moving, remaining]);
+    const rig = await openTaskChatsWindow([parent, moving, remaining]);
     await mountNotices(rig);
     await openWorkers(2);
-    await chooseFor("moving", "A bot of its own");
+    await chooseFor("moving", "Make bot…");
     await waitFor(() => expect(rig.host.asked).toHaveLength(1));
     rig.host.respondNext(previewChange(rig.epicId, ["moving"]));
     await waitFor(() => expect(rig.host.changeRequests).toHaveLength(1));
@@ -769,9 +735,9 @@ describe("the bots, threads and workers task window", () => {
       parentKind: "chat",
       createdAt: 3,
     });
-    const { rig } = await openTaskChats([parent, worker, remaining]);
+    const rig = await openTaskChatsWindow([parent, worker, remaining]);
     await openWorkers(2);
-    await chooseFor("worker", "A bot of its own");
+    await chooseFor("worker", "Make bot…");
     await waitFor(() => expect(rig.host.asked).toHaveLength(1));
     rig.host.respondNext(previewChange(rig.epicId, ["worker"]));
     await waitFor(() => expect(rig.host.changeRequests).toHaveLength(1));
@@ -810,7 +776,7 @@ describe("the bots, threads and workers task window", () => {
     ).toHaveLength(asksBeforeMenu);
 
     unavailable.dispose();
-    const { rig } = await openTaskChats([parent, worker]);
+    const rig = await openTaskChatsWindow([parent, worker]);
     await openWorkers(1);
     act(() => rig.turnComputerOff());
     fireEvent.click(
@@ -823,7 +789,7 @@ describe("the bots, threads and workers task window", () => {
     vi.stubGlobal("innerWidth", 1200);
     vi.stubGlobal("innerHeight", 800);
     try {
-      const { onClose } = await openTaskChats([parent, worker]);
+      await openTaskChatsWindow([parent, worker]);
       const done = screen.getByRole("button", { name: "Done" });
       const footer = done.parentElement;
       if (footer === null) throw new Error("Done has no footer");
@@ -833,7 +799,9 @@ describe("the bots, threads and workers task window", () => {
 
       expect(noticeLift("bottom-right")).toBe(108);
       fireEvent.click(done);
-      expect(onClose).toHaveBeenCalledTimes(1);
+      expect(
+        screen.queryByRole("dialog", { name: "Bots, threads and workers" }),
+      ).toBeNull();
       expect(noticeLift("bottom-right")).toBeNull();
     } finally {
       vi.unstubAllGlobals();
@@ -841,17 +809,17 @@ describe("the bots, threads and workers task window", () => {
   });
 
   it("closes the change list first, returns focus, then closes the window with Escape", async () => {
-    const { rig } = await openTaskChats([parent, worker]);
+    const rig = await openTaskChatsWindow([parent, worker]);
     await openWorkers(1);
     const change = await screen.findByRole("button", {
       name: "Change to… worker",
     });
     fireEvent.click(change);
-    await screen.findByRole("dialog", { name: "Change worker to" });
+    await screen.findByRole("dialog", { name: "Change to… worker" });
     const user = userEvent.setup();
     await user.keyboard("{Escape}");
     expect(
-      screen.queryByRole("dialog", { name: "Change worker to" }),
+      screen.queryByRole("dialog", { name: "Change to… worker" }),
     ).toBeNull();
     expect(
       screen.getByRole("dialog", { name: "Bots, threads and workers" }),

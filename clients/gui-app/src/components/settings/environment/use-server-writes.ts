@@ -107,6 +107,19 @@ function usePendingServerWrite(
   );
 }
 
+export function useAnyServerWritePending(
+  servers: readonly ConfigurationConnectorServer[],
+): boolean {
+  const { matches } = useWriteScope(useConfigurationEnvironmentId());
+  return useStore(serverWrites, (writes) =>
+    writes.some(
+      (write) =>
+        matches(write) &&
+        servers.some((server) => write.serverId === server.serverId),
+    ),
+  );
+}
+
 export function useServerWritePending(
   environmentId: string | null,
   serverId: string,
@@ -475,7 +488,9 @@ export function useServerSwitch<Server extends EnvironmentMcpServer>(
 }
 
 /** A server's removal: one write at a time, from the press to its answer. */
-export function useServerRemoval(row: ServerWrites) {
+export function useServerRemoval(
+  row: ServerWrites & { readonly onRemoveError?: () => void },
+) {
   const { remove } = useConfigurationMcpServerMutations();
   const fencedRemove = useFencedMcpServerRemove();
   const environmentId = useConfigurationEnvironmentId();
@@ -503,6 +518,7 @@ export function useServerRemoval(row: ServerWrites) {
     )
       .then((result) => row.onIssue(typedWriteIssue(result, failedLine)))
       .catch(() => {
+        row.onRemoveError?.();
         // An unfenced removal that failed says so in a toast of its own.
         if (fence !== null) row.onIssue({ kind: "refused", line: failedLine });
       })

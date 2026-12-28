@@ -3,10 +3,13 @@ import {
   useImperativeHandle,
   useState,
   type ReactNode,
-  type RefObject,
 } from "react";
 import { Bot } from "lucide-react";
 import type { ChatRolePlace } from "@traycer/protocol/host/epic/chat-role-change";
+import type {
+  PhoneRow,
+  PhoneTap,
+} from "@/components/migration-lesson/before-now-view";
 import { TruncatedTextWithTooltip } from "@/components/settings/truncated-text-with-tooltip";
 import {
   Command,
@@ -41,6 +44,8 @@ export function ChangeTo(props: {
 }): ReactNode {
   const { onPressInstead } = props;
   const [open, setOpen] = useState(false);
+  // The button stays, because a question gives the focus back to it.
+  if (open && onPressInstead !== null) setOpen(false);
   const name = displayTitle(props.chat.title, props.chat.chatKind ?? "chat");
   return (
     <Popover
@@ -54,13 +59,10 @@ export function ChangeTo(props: {
       <PopoverContent
         align="end"
         layout="bare"
-        aria-label={`Change ${name} to`}
-        className="w-[min(90vw,20rem)]"
+        aria-label={`Change to… ${name}`}
+        className="w-fit"
         onOpenAutoFocus={focusList}
       >
-        <p className="flex min-w-0 px-3 pt-2.5 font-semibold whitespace-pre">
-          <ChangeNameTo name={name} />
-        </p>
         <Places
           onChoose={(place) => {
             setOpen(false);
@@ -75,24 +77,22 @@ export function ChangeTo(props: {
 /** The same list on a phone: a tap on the chat's row brings it up from below. */
 export function ChangeToSheet(props: {
   readonly chat: ChatProjection;
-  /** What a tap on the row does. */
-  readonly tap: RefObject<(() => void) | null>;
+  readonly tap: PhoneRow["opens"];
   /** `false` while the chat is being changed. */
   readonly canOpen: boolean;
-  readonly onChoose: (place: ChatRolePlace) => void;
+  /** `opener` is what was tapped. */
+  readonly onChoose: (place: ChatRolePlace, opener: HTMLElement) => void;
   /** Takes the tap instead of the list, `null` when the list opens. */
   readonly onPressInstead: (() => void) | null;
 }): ReactNode {
   const { canOpen, onPressInstead } = props;
-  const [open, setOpen] = useState(false);
+  const [opener, setOpener] = useState<HTMLElement | null>(null);
+  const open = opener !== null;
   // It is drawn at the end of the page, which can have another theme.
   const { resolvedTheme, themePreset } = useResolvedTheme();
-  useImperativeHandle<(() => void) | null, (() => void) | null>(
+  useImperativeHandle<PhoneTap | null, PhoneTap | null>(
     props.tap,
-    () => {
-      if (!canOpen) return null;
-      return onPressInstead ?? (() => setOpen(true));
-    },
+    () => (canOpen ? (onPressInstead ?? setOpener) : null),
     [canOpen, onPressInstead],
   );
   // Turning the phone closes it. A keyboard changes only the height.
@@ -100,7 +100,7 @@ export function ChangeToSheet(props: {
     if (!open) return;
     const width = window.innerWidth;
     const closeIfTurned = (): void => {
-      if (window.innerWidth !== width) setOpen(false);
+      if (window.innerWidth !== width) setOpener(null);
     };
     window.addEventListener("resize", closeIfTurned);
     return () => {
@@ -109,7 +109,13 @@ export function ChangeToSheet(props: {
   }, [open]);
   const name = displayTitle(props.chat.title, props.chat.chatKind ?? "chat");
   return (
-    <Drawer direction="bottom" open={open} onOpenChange={setOpen}>
+    <Drawer
+      direction="bottom"
+      open={open}
+      onOpenChange={() => {
+        setOpener(null);
+      }}
+    >
       <DrawerContent
         data-mobile-shell-touch-scope=""
         data-theme={themePreset}
@@ -121,31 +127,21 @@ export function ChangeToSheet(props: {
         onOpenAutoFocus={focusList}
       >
         <DrawerHeader>
-          <DrawerTitle className="flex min-w-0 whitespace-pre">
-            <ChangeNameTo name={name} />
+          <DrawerTitle className="flex min-w-0">
+            <span className="sr-only">Change to… </span>
+            <TruncatedTextWithTooltip text={name} className="truncate" />
           </DrawerTitle>
         </DrawerHeader>
         <div className="min-h-0 overflow-y-auto px-1 pb-3">
           <Places
             onChoose={(place) => {
-              setOpen(false);
-              props.onChoose(place);
+              setOpener(null);
+              if (opener !== null) props.onChoose(place, opener);
             }}
           />
         </div>
       </DrawerContent>
     </Drawer>
-  );
-}
-
-/** Only the name is cut. */
-function ChangeNameTo({ name }: { readonly name: string }): ReactNode {
-  return (
-    <>
-      <span className="shrink-0">Change </span>
-      <TruncatedTextWithTooltip text={name} className="truncate" />
-      <span className="shrink-0"> to</span>
-    </>
   );
 }
 
@@ -157,13 +153,13 @@ function Places(props: {
       <CommandList label="Change to">
         <CommandGroup>
           <CommandItem
-            value="own"
+            value="bot"
             onSelect={() => {
               props.onChoose({ kind: "bot" });
             }}
           >
-            <Bot aria-hidden className="text-muted-foreground" />A bot of its
-            own
+            <Bot aria-hidden className="text-muted-foreground" />
+            Make bot…
           </CommandItem>
         </CommandGroup>
       </CommandList>

@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useEffect, useMemo } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { OpenAssistantResponse } from "@traycer/protocol/host/epic/open-assistant";
 import {
@@ -6,6 +6,10 @@ import {
   type GetTaskContextsResponse,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import { useAssistantTaskId } from "@/hooks/epic/use-is-assistant-task";
+import {
+  projectCollaborators,
+  type UseEpicCollaboratorsQueryResult,
+} from "@/hooks/epics/use-epic-collaborators-query";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import { useHostOwnerTeamId } from "@/hooks/sandboxes/use-on-team-sandbox";
 import type { MentionFlowStep } from "@/lib/composer/mentions";
@@ -14,7 +18,8 @@ import type { HostRpcRegistry } from "@/lib/host";
 import { useHostAsleep } from "@/lib/host/asleep-sandbox-context";
 import { cloudVerdictPreflight } from "@/lib/host/cloud-verdict-preflight";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { useSettingsStore } from "@/stores/settings/settings-store";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import type { ComposerPickerStore } from "./composer-picker-store";
 import { tracyMentionEntry } from "./task-bot-mention-entries";
 
 const EMPTY_OPEN_ASSISTANT_PARAMS: Readonly<Record<string, never>> = {};
@@ -36,19 +41,34 @@ function stepShowsTracy(active: boolean, step: MentionFlowStep): boolean {
   return active && (step.kind === "root" || step.providerId === "bots");
 }
 
-function eligibleTracyTarget(args: {
-  readonly active: boolean;
-  readonly step: MentionFlowStep;
-  readonly currentEpicId: string | null;
-  readonly cloudAuthorized: boolean;
-  readonly tracyEnabled: boolean;
-  readonly userId: string | null;
-  readonly assistantTaskId: string | null;
-  readonly hostId: string | null;
-  readonly hostClient: HostClient<HostRpcRegistry> | null;
-}): EligibleTracyTarget | null {
+/**
+ * Whether `epic.listCollaborators` has settled cleanly and proves a person owns
+ * the task: not fetching, not errored, no owning team, and a direct owner row.
+ */
+export function isPersonalTaskCollaborators(
+  collaborators: Pick<
+    UseEpicCollaboratorsQueryResult,
+    "data" | "isFetching" | "isError"
+  >,
+): boolean {
+  return (
+    !collaborators.isFetching &&
+    !collaborators.isError &&
+    collaborators.data !== undefined &&
+    collaborators.data.ownerTeam === null &&
+    collaborators.data.directUsers.some((user) => user.role === "owner")
+  );
+}
+
+function eligibleTracyTarget(
+  args: TracyMentionEntryArgs & {
+    readonly userId: string | null;
+    readonly assistantTaskId: string | null;
+  },
+): EligibleTracyTarget | null {
   if (
     !stepShowsTracy(args.active, args.step) ||
+    !args.personalTask ||
     !args.cloudAuthorized ||
     !args.tracyEnabled ||
     args.currentEpicId === null ||
@@ -85,27 +105,104 @@ function resolvedTracyEntry(
   return tracyMentionEntry(openData.epicId, openData.botChatId);
 }
 
-function useActiveTracyTarget(args: {
+interface TracyMentionEntryArgs {
+  readonly pickerStore: ComposerPickerStore;
   readonly active: boolean;
   readonly step: MentionFlowStep;
   readonly currentEpicId: string | null;
+  readonly handle: OpenEpicStoreHandle | null;
+  readonly personalTask: boolean;
+  readonly tracyEnabled: boolean;
+  readonly refetchCollaborators:
+    | UseEpicCollaboratorsQueryResult["query"]["refetch"]
+    | null;
   readonly hostClient: HostClient<HostRpcRegistry> | null;
   readonly hostId: string | null;
   readonly cloudAuthorized: boolean;
-}): EligibleTracyTarget | null {
-  const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
-  const assistantTaskId = useAssistantTaskId();
-  const tracyEnabled = useSettingsStore((state) => state.tracyEnabled);
-  const candidate = eligibleTracyTarget({
-    ...args,
-    userId,
-    assistantTaskId,
-    tracyEnabled,
-  });
+}
+
+function useActiveTracyTarget(
+  args: TracyMentionEntryArgs,
+  userId: string | null,
+  assistantTaskId: string | null,
+): EligibleTracyTarget | null {
+  const candidate = eligibleTracyTarget({ ...args, userId, assistantTaskId });
   const checkedHostId = candidate?.hostId ?? null;
   const onTeamComputer = useHostOwnerTeamId(checkedHostId) !== null;
   const asleep = useHostAsleep(checkedHostId);
   return !onTeamComputer && !asleep ? candidate : null;
+}
+
+function useTracyConfirmPick(
+  args: TracyMentionEntryArgs,
+  assistantTaskId: string | null,
+): void {
+  const { pickerStore, refetchCollaborators } = args;
+  useEffect(() => {
+    if (
+      !args.cloudAuthorized ||
+      args.currentEpicId === null ||
+      assistantTaskId === null ||
+      args.hostId === null ||
+      args.hostClient === null ||
+      refetchCollaborators === null
+    )
+      return;
+    let live = true;
+    pickerStore.getState().setConfirmPick((item) => {
+      if (
+        item.kind !== "mention" ||
+        item.entry.action.kind !== "complete" ||
+        item.entry.action.mention.contextType !== "chat" ||
+        item.entry.action.mention.epicId !== assistantTaskId
+      )
+        return null;
+      return refetchCollaborators().then(
+        (res) =>
+          live &&
+          !res.isError &&
+          res.data !== undefined &&
+          isPersonalTaskCollaborators({
+            data: projectCollaborators(res.data.collaborators),
+            isFetching: false,
+            isError: false,
+          }),
+      );
+    });
+    return () => {
+      live = false;
+      pickerStore.getState().setConfirmPick(null);
+    };
+  }, [
+    pickerStore,
+    args.currentEpicId,
+    assistantTaskId,
+    args.hostId,
+    args.hostClient,
+    args.cloudAuthorized,
+    refetchCollaborators,
+  ]);
+}
+
+function usePermissionRevisionRefetch(args: TracyMentionEntryArgs): void {
+  const { handle, refetchCollaborators } = args;
+  const openHandle =
+    args.active &&
+    args.tracyEnabled &&
+    args.cloudAuthorized &&
+    handle !== null &&
+    handle.epicId === args.currentEpicId
+      ? handle
+      : null;
+  useEffect(() => {
+    if (openHandle === null || refetchCollaborators === null) return;
+    let seen = openHandle.store.getState().permissionRevision;
+    return openHandle.store.subscribe((state) => {
+      if (state.permissionRevision === seen) return;
+      seen = state.permissionRevision;
+      void refetchCollaborators();
+    });
+  }, [openHandle, refetchCollaborators]);
 }
 
 /**
@@ -113,15 +210,14 @@ function useActiveTracyTarget(args: {
  * creating her or showing an error toast: reads existence first via
  * `epic.getTaskContexts`, then `epic.openAssistant`, cached per person & host.
  */
-export function useTracyMentionEntry(args: {
-  readonly active: boolean;
-  readonly step: MentionFlowStep;
-  readonly currentEpicId: string | null;
-  readonly hostClient: HostClient<HostRpcRegistry> | null;
-  readonly hostId: string | null;
-  readonly cloudAuthorized: boolean;
-}): TracyMentionLookupResult {
-  const target = useActiveTracyTarget(args);
+export function useTracyMentionEntry(
+  args: TracyMentionEntryArgs,
+): TracyMentionLookupResult {
+  const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
+  const assistantTaskId = useAssistantTaskId();
+  useTracyConfirmPick(args, assistantTaskId);
+  usePermissionRevisionRefetch(args);
+  const target = useActiveTracyTarget(args, userId, assistantTaskId);
   const targetTaskId = target?.assistantTaskId ?? null;
   const targetUserId = target?.userId ?? null;
 

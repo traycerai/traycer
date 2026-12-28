@@ -2,9 +2,9 @@ import type { HostCommunicationGraphCloudFeedEvent } from "@traycer/protocol/hos
 import { normalizeCloudEvent } from "@/lib/comm-graph/comm-graph-cloud-subscription";
 import {
   compareCommGraphEvents,
-  type CommGraphEvent,
-  type CommGraphSnapshot,
+  type CommGraphArrival,
 } from "@/lib/comm-graph/comm-graph-events";
+import type { StretchRow } from "@/lib/comm-graph/held-stretch";
 import { defineComposedView } from "@/lib/view-composition/composed-view";
 
 /**
@@ -13,6 +13,11 @@ import { defineComposedView } from "@/lib/view-composition/composed-view";
  * recorded, which only the pool's environment arm serves to a member.
  */
 export const COMM_GRAPH_COMPOSED_VIEW = defineComposedView("comm-graph", [
+  {
+    id: "viewer-pages",
+    kind: "unary",
+    method: "host.communicationGraph.readPage",
+  },
   {
     id: "viewer",
     kind: "stream",
@@ -25,8 +30,15 @@ export const COMM_GRAPH_COMPOSED_VIEW = defineComposedView("comm-graph", [
   },
 ]);
 
+export interface EnvironmentArmGraphHistory {
+  readonly key: string;
+  readonly lifetime: object | null;
+  readonly events: readonly HostCommunicationGraphCloudFeedEvent[];
+}
+
 /** What the task's environment arms have handed over so far. */
 export interface EnvironmentArmGraph {
+  readonly histories: ReadonlyArray<EnvironmentArmGraphHistory>;
   readonly events: readonly HostCommunicationGraphCloudFeedEvent[];
   /**
    * Every arm the task reads has handed over its history up to the head the
@@ -34,8 +46,6 @@ export interface EnvironmentArmGraph {
    * to read.
    */
   readonly historySettled: boolean;
-  /** The same of any of its streams: what is held runs to the end, as last read. */
-  readonly historyRead: boolean;
   /**
    * Which arms the task reads is not known yet, or no longer. A sign-in that
    * lapsed takes their events away until it is; a new connection to the pool
@@ -48,28 +58,39 @@ export interface EnvironmentArmGraph {
    * The newest live message of each arm that has had one: neither its history
    * nor what a redial made up for.
    */
-  readonly arrivals: ReadonlyArray<CommGraphEvent>;
+  readonly arrivals: ReadonlyArray<CommGraphArrival>;
 }
 
-/**
- * The snapshot with each arm event it does not already hold, by `eventId`,
- * in the graph's own order. Only the rows move: the arm's history accounting
- * is its own, so `initialHistoryCaughtUp` stays the viewer feed's. An arm that
- * never answers must not hold the graph's own readiness; a reader that needs
- * every source's history reads `historySettled` beside it.
- */
-export function withEnvironmentArmGraphEvents(
-  snapshot: CommGraphSnapshot,
+/** An index lives only while a graph uses the arm. */
+export function createArmRowIndex(): (
   arm: readonly HostCommunicationGraphCloudFeedEvent[],
-): CommGraphSnapshot {
-  if (arm.length === 0) return snapshot;
-  const seen = new Set(snapshot.events.map((event) => event.eventId));
-  const added = arm
-    .filter((event) => !seen.has(event.eventId))
-    .map(normalizeCloudEvent);
-  if (added.length === 0) return snapshot;
-  return {
-    ...snapshot,
-    events: [...snapshot.events, ...added].sort(compareCommGraphEvents),
+) => ReadonlyArray<StretchRow> {
+  const normalized = new WeakMap<
+    HostCommunicationGraphCloudFeedEvent,
+    StretchRow
+  >();
+  const ordered = new WeakMap<
+    readonly HostCommunicationGraphCloudFeedEvent[],
+    ReadonlyArray<StretchRow>
+  >();
+  return (arm) => {
+    const cached = ordered.get(arm);
+    if (cached !== undefined) return cached;
+    const rows = arm
+      .map((event) => {
+        const kept = normalized.get(event);
+        if (kept !== undefined) return kept;
+        const row: StretchRow = {
+          ...normalizeCloudEvent(event),
+          eventId: event.eventId,
+          ingestVersion: event.ingestVersion,
+          peerEnd: undefined,
+        };
+        normalized.set(event, row);
+        return row;
+      })
+      .sort(compareCommGraphEvents);
+    ordered.set(arm, rows);
+    return rows;
   };
 }

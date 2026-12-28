@@ -184,7 +184,7 @@ test("a tap on a worker brings its list up, a scroll over it does not, and a tap
   await expect(dialog.getByText("Tap a worker to change it")).toBeVisible();
   await dialog.getByRole("button", { name: "2 workers" }).click();
   const worker = dialog.getByRole("button", { name: "Webhook handler" });
-  const lists = page.getByRole("dialog", { name: /^Change / });
+  const lists = page.getByRole("dialog", { name: /^Change to… / });
 
   const finger = await centreOf(worker);
   await swipeVertically(page, finger.x, finger.y, finger.y - 60);
@@ -196,15 +196,17 @@ test("a tap on a worker brings its list up, a scroll over it does not, and a tap
   await expect(worker).toHaveAttribute("aria-pressed", "false");
 
   await worker.tap();
-  const list = page.getByRole("dialog", { name: "Change Webhook handler to" });
-  await expect(list.getByText("A bot of its own")).toBeVisible();
+  const list = page.getByRole("dialog", {
+    name: "Change to… Webhook handler",
+  });
+  await expect(list.getByText("Make bot…")).toBeVisible();
   await page
     .locator('[data-slot="drawer-overlay"]')
     .click({ position: { x: 12, y: 12 } });
   await expect(lists).toHaveCount(0);
 
   await dialog.getByRole("button", { name: "Webhook tests" }).tap();
-  const title = page.getByRole("heading", { name: "Change Webhook tests to" });
+  const title = page.getByRole("heading", { name: "Change to… Webhook tests" });
   // The list takes no pull in the first half second.
   await expect(async () => {
     const grip = await centreOf(title);
@@ -212,4 +214,64 @@ test("a tap on a worker brings its list up, a scroll over it does not, and a tap
     await expect(lists).toHaveCount(0, { timeout: 1_000 });
   }).toPass();
   await expect(dialog).toBeVisible();
+});
+
+test("Canceling Make bot returns focus to the tapped worker without blocking another tap", async ({
+  page,
+}) => {
+  await page.setViewportSize(PHONE);
+  await openWindow(page, "migration-window-phone", CHATS_WINDOW);
+  const dialog = page.locator('[data-slot="dialog-content"]').first();
+  await dialog.getByRole("button", { name: "2 workers" }).tap();
+  const worker = dialog.locator("button").filter({ hasText: "Webhook tests" });
+  const listScrollArea = dialog.locator("div.overflow-y-auto").last();
+  const maxScroll = await listScrollArea.evaluate(
+    (element) => element.scrollHeight - element.clientHeight,
+  );
+  expect(maxScroll).toBeGreaterThan(0);
+  const initialListPlace = Math.min(60, maxScroll);
+  await listScrollArea.evaluate((element, scrollTop) => {
+    element.scrollTop = scrollTop;
+  }, initialListPlace);
+  await expect
+    .poll(() => listScrollArea.evaluate((element) => element.scrollTop))
+    .toBe(initialListPlace);
+  await expect(worker).toBeVisible();
+  await worker.scrollIntoViewIfNeeded();
+  const initialWindowPlace = await dialog.evaluate(
+    (element) => element.scrollTop,
+  );
+  const placeWhenChoiceOpened = await listScrollArea.evaluate(
+    (element) => element.scrollTop,
+  );
+  await worker.tap();
+  const list = page.getByRole("dialog", {
+    name: "Change to… Webhook tests",
+  });
+  await expect(list).toBeVisible();
+  await list.getByRole("option", { name: "Make bot…" }).tap();
+  await expect(list).toHaveCount(0);
+  await expect(page.locator('[data-slot="drawer-content"]')).toHaveCount(0);
+
+  const question = page.getByRole("dialog", {
+    name: "Make “Webhook tests” a bot?",
+  });
+  const cancel = question.getByRole("button", { name: "Cancel" });
+  const makeBot = question.getByRole("button", { name: "Make bot" });
+  expect(await isHitAtCentre(cancel)).toBe(true);
+  expect(await isHitAtCentre(makeBot)).toBe(true);
+  await cancel.tap();
+  await expect(question).toHaveCount(0);
+  await expect(worker).toBeFocused();
+  expect(await dialog.evaluate((element) => element.scrollTop)).toBe(
+    initialWindowPlace,
+  );
+  expect(await listScrollArea.evaluate((element) => element.scrollTop)).toBe(
+    placeWhenChoiceOpened,
+  );
+
+  await dialog.getByRole("button", { name: "Webhook handler" }).tap();
+  await expect(
+    page.getByRole("dialog", { name: "Change to… Webhook handler" }),
+  ).toBeVisible();
 });

@@ -14,10 +14,19 @@ import {
   type BeforeNowChat,
   type BeforeNowPair,
 } from "@/components/migration-lesson/before-now-pairs";
-import { BeforeNowView } from "@/components/migration-lesson/before-now-view";
+import {
+  BeforeNowView,
+  BeforeNowWait,
+} from "@/components/migration-lesson/before-now-view";
 import { NOTHING_LIT_OR_OPEN } from "@/components/migration-lesson/before-now-state";
 import type { BeforeNowState } from "@/components/migration-lesson/before-now-state";
 import { dropLibraryStylesheets } from "@/__tests__/drop-library-stylesheets";
+
+const phoneLayout = vi.hoisted(() => ({ enabled: false }));
+vi.mock("@/hooks/ui/use-mobile-viewport", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks/ui/use-mobile-viewport")>()),
+  useIsMobileViewport: () => phoneLayout.enabled,
+}));
 
 function View(props: {
   readonly pairs: readonly BeforeNowPair[];
@@ -37,6 +46,38 @@ function View(props: {
       archived={props.archived ?? null}
       notKnownLine={null}
       nowRowEnd={null}
+    />
+  );
+}
+
+function WaitView(props: { readonly pairs: readonly BeforeNowPair[] }) {
+  const [state, setState] = useState<BeforeNowState>(NOTHING_LIT_OR_OPEN);
+  return (
+    <BeforeNowWait
+      shown={{ side: "now", onSideChange: () => undefined }}
+      pairs={props.pairs}
+      state={state}
+      onStateChange={setState}
+      nowSlot="You can change chats when this finishes"
+      showsNumbers={false}
+      archived={{ before: 0, now: 0 }}
+      spoken={null}
+    />
+  );
+}
+
+function PhoneWaitView(props: { readonly showsNumbers: boolean }) {
+  const [state, setState] = useState<BeforeNowState>(NOTHING_LIT_OR_OPEN);
+  return (
+    <BeforeNowWait
+      shown={{ side: "now", onSideChange: () => undefined }}
+      pairs={[]}
+      state={state}
+      onStateChange={setState}
+      nowSlot="Waiting for chats"
+      showsNumbers={props.showsNumbers}
+      archived={{ before: 2, now: 1 }}
+      spoken={null}
     />
   );
 }
@@ -62,7 +103,40 @@ function chat(
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  phoneLayout.enabled = false;
   dropLibraryStylesheets();
+});
+
+function panelOf(tab: HTMLElement): HTMLElement {
+  const id = tab.getAttribute("aria-controls");
+  if (id === null) throw new Error("tab has no panel id");
+  const panel = document.getElementById(id);
+  if (panel === null) throw new Error("tab panel is missing");
+  return panel;
+}
+
+function greyShapeBars(panel: HTMLElement): NodeListOf<HTMLSpanElement> {
+  return panel.querySelectorAll<HTMLSpanElement>(
+    '[aria-hidden] span[style*="rem"]',
+  );
+}
+
+it("shows archived counts instead of grey shapes only while phone chat numbers are shown", () => {
+  phoneLayout.enabled = true;
+  const mounted = render(<PhoneWaitView showsNumbers />);
+  const before = panelOf(screen.getByRole("tab", { name: /^Before/ }));
+  const after = panelOf(screen.getByRole("tab", { name: /^After/ }));
+
+  expect(greyShapeBars(before)).toHaveLength(0);
+  expect(greyShapeBars(after)).toHaveLength(0);
+  expect(within(before).getByText("2 archived")).toBeTruthy();
+  expect(within(after).getByText("1 archived")).toBeTruthy();
+
+  mounted.rerender(<PhoneWaitView showsNumbers={false} />);
+  expect(greyShapeBars(before).length).toBeGreaterThan(0);
+  expect(greyShapeBars(after).length).toBeGreaterThan(0);
+  expect(within(before).queryByText("2 archived")).toBeNull();
+  expect(within(after).queryByText("1 archived")).toBeNull();
 });
 
 describe("<BeforeNowView />", () => {
@@ -209,6 +283,41 @@ describe("<BeforeNowView />", () => {
     ]);
     render(<View pairs={pairs} nowSlot={null} />);
     expect(screen.getAllByText("Works for target-bot now")).toHaveLength(1);
+  });
+
+  it("predicts the destination for a worker during the wait", () => {
+    const pairs = beforeNowPairs([
+      { ...chat("moved-worker", "worker", null), isUnder: "worker-bot" },
+      chat("worker-bot", "bot", null),
+    ]);
+    render(<WaitView pairs={pairs} />);
+    expect(screen.getByText("Will work for worker-bot")).toBeTruthy();
+  });
+
+  it("predicts the destination for a thread during the wait", () => {
+    const pairs = beforeNowPairs([
+      {
+        ...chat("moved-thread", "thread", null),
+        isUnder: "thread-bot",
+        threadOf: "thread-bot",
+      },
+      chat("thread-bot", "bot", null),
+    ]);
+    render(<WaitView pairs={pairs} />);
+    expect(screen.getByText("Will be a thread of thread-bot")).toBeTruthy();
+  });
+
+  it("uses the lesson's current wording for a moved thread", () => {
+    const pairs = beforeNowPairs([
+      {
+        ...chat("moved-thread", "thread", null),
+        isUnder: "thread-bot",
+        threadOf: "thread-bot",
+      },
+      chat("thread-bot", "bot", null),
+    ]);
+    render(<View pairs={pairs} nowSlot={null} />);
+    expect(screen.getByText("A thread of thread-bot now")).toBeTruthy();
   });
 
   it("pressing a worker under Before opens its bot under Now and lights both rows", () => {

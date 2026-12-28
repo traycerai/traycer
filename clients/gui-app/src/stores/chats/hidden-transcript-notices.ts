@@ -146,8 +146,7 @@ export function segmentsShownInTranscript(
   return segments.filter((segment) => !hidden(segment));
 }
 
-// The host promises one continuation. After it starts the transcript
-// shortens that exact message, but both forms describe the same interruption.
+// Restart promises shorten after the next turn starts. A move leaves no notice.
 const CONTINUATION_PENDING =
   "Stopped when Traycer closed. It continues when Traycer opens again.";
 export const CONTINUATION_STARTED = "Stopped when Traycer closed.";
@@ -158,7 +157,12 @@ export const CONTINUATION_STARTED = "Stopped when Traycer closed.";
 export function sessionContinuation(
   code: string | null,
   message: string,
-): "pending" | "started" | null {
+): "pending" | "started" | "moved" | null {
+  if (
+    code === "HOST_SHUTDOWN" &&
+    message === "This answer stopped when the chat moved to another computer."
+  )
+    return "moved";
   if (
     code !== "HOST_SHUTDOWN" &&
     code !== "TURN_ENDING_UNRECORDED" &&

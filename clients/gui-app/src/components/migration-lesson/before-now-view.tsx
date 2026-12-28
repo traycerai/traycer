@@ -29,7 +29,10 @@ import { TruncatedTextWithTooltip } from "@/components/settings/truncated-text-w
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { ThreadMark } from "@/components/task-bots/thread-mark";
 import { WorkerMark } from "@/components/task-bots/worker-mark";
-import { useListPlace } from "@/components/migration-lesson/list-place";
+import {
+  useListPlace,
+  type DrawnWait,
+} from "@/components/migration-lesson/list-place";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { countOf } from "@/lib/task-bots/bot-rules-copy";
 import { cn } from "@/lib/utils";
@@ -64,8 +67,11 @@ export interface PhoneRow {
   /** Where the chat's name starts, for what is said under it. */
   readonly nameStart: string;
   /** What a tap on the row opens, `null` where it only lights the row. */
-  readonly opens: RefObject<(() => void) | null>;
+  readonly opens: RefObject<PhoneTap | null>;
 }
+
+/** `opener` is what was tapped: the focus comes back to it. */
+export type PhoneTap = (opener: HTMLElement) => void;
 
 type NowRowEnd = ComponentType<{
   readonly chatId: string;
@@ -77,6 +83,11 @@ type NowRowEnd = ComponentType<{
 export interface ShownSide {
   readonly side: BeforeNowSide;
   readonly onSideChange: (side: BeforeNowSide) => void;
+}
+
+interface Archived {
+  readonly before: number;
+  readonly now: number;
 }
 
 /**
@@ -95,13 +106,13 @@ export function BeforeNowView(props: {
   /** Whether every chat is there, so that they can be counted. */
   readonly showsNumbers: boolean;
   /** How many archived chats each side leaves out. */
-  readonly archived: { readonly before: number; readonly now: number } | null;
+  readonly archived: Archived | null;
   /** What stands under the name of a chat not known yet, on the right. */
   readonly notKnownLine: ((chat: BeforeNowChat) => ReactNode) | null;
   /** What stands at the end of a chat's row, on the right. */
   readonly nowRowEnd: NowRowEnd | null;
 }): ReactNode {
-  const { archived, shown, showsNumbers } = props;
+  const { shown, showsNumbers } = props;
   const isPhone = useIsMobileViewport();
   const groups = props.pairs.flatMap((pair) => pair.now);
   const list: List = {
@@ -117,63 +128,39 @@ export function BeforeNowView(props: {
     showOtherRow: scrollIntoSight,
     keptSide: isPhone ? shown.side : "before",
   };
-  const chatCount = props.pairs.reduce((n, p) => n + countChats(p.before), 0);
-  if (isPhone) {
-    const bots = groups.flatMap(({ top }) => (top.kind === "bot" ? [top] : []));
-    const counted = (showsNumbers ? archived : null) ?? NONE_ARCHIVED;
+  if (isPhone)
     return (
       <PhoneSides
         spoken={changeOf(groups, props.state)}
         shown={shown}
-        beforeCount={showsNumbers ? countOf(chatCount, "chat") : null}
-        beforeRows={
-          <PhoneOldRows
-            pairs={props.pairs}
-            archived={counted.before}
-            shown={shown}
-            list={list}
-          />
-        }
+        pairs={props.pairs}
         nowTitle="Now"
-        nowCount={showsNumbers && bots.length > 0 ? countsByKind(bots) : null}
-        nowRows={
-          <PhoneNowRows
-            pairs={props.pairs}
-            archived={counted.now}
-            list={list}
-          />
-        }
         nowSlot={props.nowSlot}
+        showsNumbers={showsNumbers}
+        archived={props.archived}
+        list={list}
       />
     );
-  }
   return (
     <BeforeNowHalves
       spoken={changeOf(groups, props.state)}
-      beforeCount={showsNumbers ? countOf(chatCount, "chat") : null}
+      beforeCount={showsNumbers ? beforeCounts(props.pairs) : null}
       nowTitle="Now"
       nowCount={showsNumbers ? nowCounts(props.pairs) : null}
       nowSlot={props.nowSlot}
-      waitPairs={null}
+      wait={null}
     >
       {props.pairs.map((pair) => (
         <PairRows key={pair.id} pair={pair} nowTitle="Now" list={list} />
       ))}
-      {showsNumbers &&
-      archived !== null &&
-      archived.before + archived.now > 0 ? (
-        <div className={PAIR}>
-          <ArchivedLine count={archived.before} />
-          <ArchivedLine count={archived.now} />
-        </div>
-      ) : null}
+      {showsNumbers ? <ArchivedPair archived={props.archived} /> : null}
     </BeforeNowHalves>
   );
 }
 
 /**
  * The same view while the task migrates, with the chats whose names are known.
- * Grey shapes stand there while there are none.
+ * Grey shapes stand there while there are none and more can come.
  */
 export function BeforeNowWait(props: {
   readonly shown: ShownSide;
@@ -182,78 +169,56 @@ export function BeforeNowWait(props: {
   readonly onStateChange: (state: BeforeNowState) => void;
   /** What stands at the end of the heading of After. */
   readonly nowSlot: ReactNode;
+  /** Whether every chat is there and it is known what each becomes. */
+  readonly showsNumbers: boolean;
+  readonly archived: Archived;
   readonly spoken: string | null;
 }): ReactNode {
-  const { pairs, shown } = props;
+  const { pairs, shown, state, showsNumbers } = props;
   const isPhone = useIsMobileViewport();
   const groups = pairs.flatMap((pair) => pair.now);
   const list: List = {
-    ...listActions(groups, props.state, props.onStateChange),
+    ...listActions(groups, state, props.onStateChange),
     notKnownLine: null,
     nowRowEnd: null,
     onSay: null,
-    showsNumbers: false,
+    // The workers of a bot are told from its roles alone.
+    showsNumbers: true,
     isSearched: false,
     isPhone,
     showOtherRow: isPhone ? scrollIntoSight : null,
     keptSide: isPhone ? shown.side : "before",
   };
-  if (isPhone) {
-    const isEmpty = pairs.length === 0;
+  if (isPhone)
     return (
       <PhoneSides
         spoken={props.spoken}
         shown={shown}
-        beforeCount={null}
-        beforeRows={
-          isEmpty ? (
-            SHAPES.map(({ id, before }) => (
-              <div key={id} aria-hidden className={PHONE_PAIR}>
-                <OldShapes rows={before} isPhone />
-              </div>
-            ))
-          ) : (
-            <PhoneOldRows
-              pairs={pairs}
-              archived={0}
-              shown={shown}
-              list={list}
-            />
-          )
-        }
+        pairs={props.pairs}
         nowTitle="After"
-        nowCount={null}
-        nowRows={
-          isEmpty ? (
-            SHAPES.map(({ id, after }) => (
-              <div key={id} aria-hidden className={PHONE_PAIR}>
-                <NewShapes groups={after} isPhone />
-              </div>
-            ))
-          ) : (
-            <PhoneNowRows pairs={pairs} archived={0} list={list} />
-          )
-        }
         nowSlot={props.nowSlot}
+        showsNumbers={showsNumbers}
+        archived={props.archived}
+        list={list}
       />
     );
-  }
   return (
     <BeforeNowHalves
       spoken={props.spoken}
-      beforeCount={null}
+      beforeCount={showsNumbers ? beforeCounts(pairs) : null}
       nowTitle="After"
-      nowCount={null}
+      nowCount={showsNumbers ? nowCounts(pairs) : null}
       nowSlot={props.nowSlot}
-      waitPairs={pairs}
+      wait={{ pairs, state }}
     >
-      {pairs.length === 0 ? (
+      {pairs.length === 0 && !showsNumbers ? (
         <GreyShapes />
       ) : (
         pairs.map((pair) => (
           <PairRows key={pair.id} pair={pair} nowTitle="After" list={list} />
         ))
       )}
+      {showsNumbers ? <ArchivedPair archived={props.archived} /> : null}
     </BeforeNowHalves>
   );
 }
@@ -264,10 +229,13 @@ function PairRows(props: {
   readonly list: List;
 }): ReactNode {
   const { pair, nowTitle, list } = props;
-  // In the wait a chat not known yet stands on the line of its old row.
+  // In the wait a chat not known yet is as high as its old row, so the two are
+  // level while nothing is known of the pair.
   const lowerRows = new Set(
     nowTitle === "After"
-      ? pair.before.flatMap(({ chat, depth }) => (depth > 0 ? [chat] : []))
+      ? pair.before.flatMap(({ chat, depth }) =>
+          depth > 0 && chat.kind === "not-known" ? [chat] : [],
+        )
       : [],
   );
   return (
@@ -286,7 +254,7 @@ function PairRows(props: {
             list={list}
           />
         ))}
-        <MovedLine pair={pair} />
+        <MovedLine pair={pair} nowTitle={nowTitle} />
       </div>
     </div>
   );
@@ -439,11 +407,10 @@ function BeforeNowHalves(props: {
   readonly nowCount: string | null;
   readonly nowSlot: ReactNode;
   /** What the wait draws, `null` in the lesson. */
-  readonly waitPairs: readonly BeforeNowPair[] | null;
+  readonly wait: DrawnWait | null;
   readonly children: ReactNode;
 }): ReactNode {
-  const { waitPairs } = props;
-  const { viewRef, listRef, onScroll } = useListPlace(waitPairs);
+  const { viewRef, listRef, onScroll } = useListPlace(props.wait);
   return (
     <div
       ref={viewRef}
@@ -470,7 +437,7 @@ function BeforeNowHalves(props: {
           onScroll={onScroll}
           className={cn(
             "relative min-h-0 flex-1 overflow-y-auto",
-            waitPairs !== null && "[overflow-anchor:none]",
+            props.wait !== null && "[overflow-anchor:none]",
           )}
         >
           {props.children}
@@ -484,13 +451,19 @@ function BeforeNowHalves(props: {
 function PhoneSides(props: {
   readonly spoken: string | null;
   readonly shown: ShownSide;
-  readonly beforeCount: string | null;
-  readonly beforeRows: ReactNode;
+  readonly pairs: readonly BeforeNowPair[];
   readonly nowTitle: NowTitle;
-  readonly nowCount: string | null;
-  readonly nowRows: ReactNode;
   readonly nowSlot: ReactNode;
+  readonly showsNumbers: boolean;
+  readonly archived: Archived | null;
+  readonly list: List;
 }): ReactNode {
+  const { shown, pairs, nowTitle, showsNumbers, list } = props;
+  const archived = (showsNumbers ? props.archived : null) ?? NONE_ARCHIVED;
+  const bots = pairs.flatMap(({ now }) =>
+    now.flatMap(({ top }) => (top.kind === "bot" ? [top] : [])),
+  );
+  const isGrey = nowTitle === "After" && pairs.length === 0 && !showsNumbers;
   return (
     <div className="@container flex shrink-0 grow flex-col">
       <p role="status" className="sr-only">
@@ -498,17 +471,38 @@ function PhoneSides(props: {
       </p>
       <ThreeWords />
       <BeforeNowTabs
-        side={props.shown.side}
-        onSideChange={props.shown.onSideChange}
+        side={shown.side}
+        onSideChange={shown.onSideChange}
         before={{
           title: "Before",
-          count: props.beforeCount,
-          rows: props.beforeRows,
+          count: showsNumbers ? beforeCounts(pairs) : null,
+          rows: isGrey ? (
+            SHAPES.map(({ id, before }) => (
+              <div key={id} aria-hidden className={PHONE_PAIR}>
+                <OldShapes rows={before} isPhone />
+              </div>
+            ))
+          ) : (
+            <PhoneOldRows
+              pairs={pairs}
+              archived={archived.before}
+              shown={shown}
+              list={list}
+            />
+          ),
         }}
         now={{
-          title: props.nowTitle,
-          count: props.nowCount,
-          rows: props.nowRows,
+          title: nowTitle,
+          count: showsNumbers && bots.length > 0 ? countsByKind(bots) : null,
+          rows: isGrey ? (
+            SHAPES.map(({ id, after }) => (
+              <div key={id} aria-hidden className={PHONE_PAIR}>
+                <NewShapes groups={after} isPhone />
+              </div>
+            ))
+          ) : (
+            <PhoneNowRows pairs={pairs} archived={archived.now} list={list} />
+          ),
         }}
         nowSlot={props.nowSlot}
       />
@@ -630,8 +624,8 @@ interface List extends ListActions {
   readonly isPhone: boolean;
   /**
    * Brings the other row of the pressed chat into sight. Not in the wait of a wide
-   * window: it stands beside it there, and drawn anew it would scroll the list
-   * back to it.
+   * window: an answer can draw that row anew, and it would scroll the list to it
+   * then.
    */
   readonly showOtherRow: ((row: HTMLButtonElement) => void) | null;
   /** Whose rows stay where they are as the list changes. */
@@ -734,7 +728,7 @@ function ChatRow(props: {
 }): ReactNode {
   const { chat, side, list } = props;
   const descriptionId = useId();
-  const opens = useRef<(() => void) | null>(null);
+  const opens = useRef<PhoneTap | null>(null);
   const lit = list.lit?.chatId === chat.id;
   const showsOtherRow = useShowsOtherRow(list, chat.id, side);
   const RowEnd = side === "now" ? list.nowRowEnd : null;
@@ -762,14 +756,14 @@ function ChatRow(props: {
         aria-describedby={
           props.description === null ? undefined : descriptionId
         }
-        onClick={() => {
+        onClick={(event) => {
           const open = opens.current;
           if (open === null) {
             list.press(chat.id, side);
             return;
           }
           list.light(chat.id, side);
-          open();
+          open(event.currentTarget);
         }}
         style={{ paddingLeft: props.paddingLeft }}
         className={cn(
@@ -1021,21 +1015,50 @@ function Elbow(props: {
 }
 
 /** Where the chats of a pair went that has none left of its own. */
-function MovedLine(props: { readonly pair: BeforeNowPair }): ReactNode {
+function MovedLine(props: {
+  readonly pair: BeforeNowPair;
+  readonly nowTitle: NowTitle;
+}): ReactNode {
   const { before, movedUnder } = props.pair;
   if (movedUnder === null) return null;
+  const { name } = movedUnder;
   const isThread = firstCounted(before)?.kind === "thread";
+  const words =
+    props.nowTitle === "After"
+      ? {
+          thread: `Will be a thread of ${name}`,
+          worker: `Will work for ${name}`,
+        }
+      : { thread: `A thread of ${name} now`, worker: `Works for ${name} now` };
   return (
     <p className={cn("flex items-center px-2 text-muted-foreground", TOP_ROW)}>
       <TruncatedTextWithTooltip
-        text={
-          isThread
-            ? `A thread of ${movedUnder.name} now`
-            : `Works for ${movedUnder.name} now`
-        }
+        text={isThread ? words.thread : words.worker}
         className="truncate"
       />
     </p>
+  );
+}
+
+/** How many chats stood there before. */
+function beforeCounts(pairs: readonly BeforeNowPair[]): string {
+  return countOf(
+    pairs.reduce((n, pair) => n + countChats(pair.before), 0),
+    "chat",
+  );
+}
+
+/** The last line, with the archived chats that are left out. */
+function ArchivedPair(props: {
+  readonly archived: Archived | null;
+}): ReactNode {
+  const { archived } = props;
+  if (archived === null || archived.before + archived.now === 0) return null;
+  return (
+    <div className={PAIR}>
+      <ArchivedLine count={archived.before} />
+      <ArchivedLine count={archived.now} />
+    </div>
   );
 }
 

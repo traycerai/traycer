@@ -67,10 +67,13 @@ describe("useEnvironmentArmGraphEvents history gate", () => {
   it("is settled only once every environment's arm has reached its head, however many pages it took", () => {
     const view = renderHook(() => useEnvironmentArmGraphEvents(EPIC_ID));
     expect(pool.armSessions).toHaveLength(2);
-    expect(view.result.current).toEqual({
+    expect(view.result.current.histories.map(({ events }) => events)).toEqual([
+      [],
+      [],
+    ]);
+    expect(view.result.current).toMatchObject({
       events: [],
       historySettled: false,
-      historyRead: false,
       pending: false,
       failed: false,
       arrivals: [],
@@ -283,7 +286,7 @@ describe("useEnvironmentArmGraphEvents history gate", () => {
         ),
       );
     const arrivals = () =>
-      view.result.current.arrivals.map((event) => event.eventId);
+      view.result.current.arrivals.map(({ event }) => event.eventId);
 
     bring([armEvent("history-1", 1)], false);
     bring([armEvent("history-2", 2)], true);
@@ -328,8 +331,8 @@ describe("useEnvironmentArmGraphEvents history gate", () => {
 
     expect(view.result.current).toEqual({
       events: [],
+      histories: [],
       historySettled: true,
-      historyRead: true,
       pending: false,
       failed: false,
       arrivals: [],

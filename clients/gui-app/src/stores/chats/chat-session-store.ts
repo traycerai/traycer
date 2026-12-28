@@ -2719,6 +2719,9 @@ export interface ChatSessionState {
   readonly settledRestoreCompletions: ReadonlyArray<SettledRestoreCompletion>;
   readonly pendingActions: Readonly<Record<string, PendingChatAction>>;
   readonly acceptedActions: Readonly<Record<string, AcceptedChatAction>>;
+  /** A press waiting behind Stop can outlive the bounded action history.
+   * Only the matching press on this connection may use this acknowledgement. */
+  readonly lastAcceptedStopId?: string | null;
   readonly pendingUserMessages: ReadonlyArray<PendingUserMessage>;
   readonly errorNotices: ReadonlyArray<ChatErrorNotice>;
   /** Last evicted-send refusal, independent of the prompt restoration slot. */
@@ -18257,6 +18260,9 @@ function buildChatSessionStore(
               queueEditRecords: nextQueueEditRecords,
               unconfirmedSendActionIds: nextUnconfirmedSends,
               pendingActions: nextPending,
+              ...(pending.action === "stop"
+                ? { lastAcceptedStopId: pending.clientActionId }
+                : {}),
               acceptedActions: addAcceptedAction(
                 state.acceptedActions,
                 pending,
@@ -20172,6 +20178,7 @@ function buildChatSessionStore(
       settledRestoreCompletions: [],
       pendingActions: {},
       acceptedActions: {},
+      lastAcceptedStopId: null,
       pendingUserMessages: [],
       errorNotices: [],
       evictedSendRefusal: null,

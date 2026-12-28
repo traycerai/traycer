@@ -13,6 +13,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import type { OverlayActivation } from "@/components/ui/overlay-focus-return";
 import { readCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { changeChatRole } from "@/lib/chat-role-change/change-chat-role";
@@ -107,44 +108,77 @@ function Asking(
   };
 
   return (
+    <MakeRoleQuestion
+      chatId={chatId}
+      title={title}
+      from={from}
+      place={place}
+      isPending={isPending}
+      // Pressed on a computer that is off, it says so.
+      cannotMake={cannot || (supported === null && !isOff)}
+      returnFocusTo={null}
+      close={close}
+      onMake={() => {
+        void make();
+      }}
+    >
+      <AskWhatCanChange epicId={epicId} hostIds={[hostId]} />
+      {cannot ? (
+        <p role="alert">
+          {hostLabelAtSentenceStart(computer)} can’t make this change.
+        </p>
+      ) : null}
+      {refused === null ? null : (
+        <p role="alert">{refusalWords(refused.refusal, { computer })}</p>
+      )}
+    </MakeRoleQuestion>
+  );
+}
+
+/** What is asked before a change, and its two buttons. It sends nothing. */
+export function MakeRoleQuestion(props: {
+  readonly chatId: string;
+  readonly title: string;
+  readonly from: Making["from"];
+  readonly place: ChatRolePlace;
+  readonly isPending: boolean;
+  readonly cannotMake: boolean;
+  /** The control that opened it, `null` for what had the focus. */
+  readonly returnFocusTo: OverlayActivation | null;
+  readonly close: () => void;
+  readonly onMake: () => void;
+  /** What stands between the sentences and the buttons. */
+  readonly children?: ReactNode;
+}): ReactNode {
+  const { place, isPending, close } = props;
+  return (
     <Dialog
       open
       onOpenChange={(open) => {
         if (!open) close();
       }}
     >
-      <DialogContent>
-        <AskWhatCanChange epicId={epicId} hostIds={[hostId]} />
+      <DialogContent returnFocusTo={props.returnFocusTo}>
         <DialogHeader>
           <DialogTitle className="wrap-anywhere">
-            Make “{title}” a {to}?
+            Make “{props.title}” a {place.kind}?
           </DialogTitle>
           <DialogDescription className="wrap-anywhere">
-            {from === "thread" ? (
+            {props.from === "thread" ? (
               "This thread will become an independent bot. Its nested threads will stay with it. You can’t turn it back into a thread."
             ) : (
-              <WorkerSentences chatId={chatId} place={place} />
+              <WorkerSentences chatId={props.chatId} place={place} />
             )}
           </DialogDescription>
         </DialogHeader>
-        {cannot ? (
-          <p role="alert">
-            {hostLabelAtSentenceStart(computer)} can’t make this change.
-          </p>
-        ) : null}
-        {refused === null ? null : (
-          <p role="alert">{refusalWords(refused.refusal, { computer })}</p>
-        )}
+        {props.children}
         <DialogFooter>
           <Button variant="ghost" onClick={close}>
             {isPending ? "Close" : "Cancel"}
           </Button>
           <Button
-            // Pressed on a computer that is off, it says so.
-            disabled={isPending || cannot || (supported === null && !isOff)}
-            onClick={() => {
-              void make();
-            }}
+            disabled={isPending || props.cannotMake}
+            onClick={props.onMake}
           >
             {isPending ? (
               <AgentSpinningDots
@@ -153,7 +187,7 @@ function Asking(
                 variant={undefined}
               />
             ) : null}
-            Make {to}
+            Make {place.kind}
           </Button>
         </DialogFooter>
       </DialogContent>

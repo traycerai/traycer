@@ -26,7 +26,10 @@ import { toast } from "sonner";
 
 import { appLogger } from "@/lib/logger";
 import { parkReconnectDraft } from "@/hooks/chats/reconnect-draft-return";
-import { QueuedMessageStagesContext } from "@/components/chat/queued-message-stages";
+import {
+  type QueuedMessageStages,
+  QueuedMessageStagesContext,
+} from "@/components/chat/queued-message-stages";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
 import {
   appendImageAttachmentAtoms,
@@ -131,6 +134,39 @@ function defaultSteerOrNextTurn(input: {
     input.wouldRestart()
     ? "auto"
     : input.policy;
+}
+
+interface LocalStop {
+  readonly id: string;
+  readonly epoch: number;
+}
+
+// A remote Stop has no acknowledgement in this composer. Never adopt a
+// previous acceptance just because a newly opened chat says "stopping".
+function observedLocalStop(
+  previous: LocalStop | undefined,
+  stop: NonNullable<QueuedMessageStages["stop"]>,
+): LocalStop | undefined {
+  if (
+    previous?.epoch === stop.epoch &&
+    (stop.pendingId
+      ? stop.pendingId === previous.id
+      : stop.accepted(previous.id))
+  )
+    return previous;
+  return stop.pendingId ? { id: stop.pendingId, epoch: stop.epoch } : undefined;
+}
+
+function stopDisposition(
+  press: LocalStop,
+  stop: QueuedMessageStages["stop"],
+  waiting: boolean,
+) {
+  if (stop?.epoch !== press.epoch) return "drop";
+  if (stop.pendingId)
+    return waiting && stop.pendingId === press.id ? "wait" : "drop";
+  if (!stop.accepted(press.id)) return "drop";
+  return waiting ? "wait" : "send";
 }
 
 /**
@@ -387,6 +423,7 @@ interface PendingSteerConflict {
 }
 
 export interface ChatComposerSubmitResult {
+  readonly canWaitForStop: boolean;
   readonly handover: HandoverStatus;
   readonly submitDraft: (source: ChatComposerSubmitSource) => void;
   readonly annotationPreparationPending: boolean;
@@ -453,15 +490,22 @@ export function useChatComposerSubmit(
   const storedDraft = textOnly ? undefined : draftAddress;
   const appendMessage = useChatStore((state) => state.appendMessage);
   const takeWritePress = useWritePress();
-  const { connectionStatus } = use(QueuedMessageStagesContext);
-  const gate = composerSendRefusal({
+  const { connectionStatus, stop } = use(QueuedMessageStagesContext);
+  const gates = {
     activeTurnStatus,
     hasPendingApprovals,
     sendDisabled,
     workspaceBlocked,
     imagesUnsupported,
     attachmentPreparationPending,
-  });
+  };
+  const gate = composerSendRefusal(gates);
+  // Stop alone can defer a new Send. A real refusal never becomes a send
+  // just because the connection or permission later comes back.
+  const waitingForStop =
+    gate === "stopping" &&
+    queueEditTargetId === null &&
+    composerSendRefusal({ ...gates, activeTurnStatus: null }) === null;
   // LIVE, for the same reason `submitBlockedRef` is: the re-checks that run
   // after an awaited read log from a continuation that holds the closure of the
   // render that started it, and the stream going away is exactly what it is
@@ -604,6 +648,7 @@ export function useChatComposerSubmit(
    * because clearing state inside an effect body is its own rule.
    */
   type SubmitReentry = {
+    readonly afterStop?: LocalStop;
     readonly automaticAccount: ComposerSubmitAccount | null;
     readonly submittedAt: number;
     readonly source: ChatComposerSubmitSource;
@@ -865,7 +910,8 @@ export function useChatComposerSubmit(
             toolbarStore.getState().selection.modelSlug === model) &&
           unchanged(),
       };
-      const reason = editor?.isReady() ? "model" : "editor";
+      let reason = editor?.isReady() ? "model" : "editor";
+      if (waitingForStop) reason = "stop";
       appLogger.info("[composer] submit waiting", {
         chatId: taskId,
         reason: isIngestingImages || imageJobs?.pending ? "image" : reason,
@@ -877,6 +923,7 @@ export function useChatComposerSubmit(
       imageJobs,
       isIngestingImages,
       readBoxRevision,
+      waitingForStop,
       draftStored,
       noteRefusedSubmit,
       storedDraft,
@@ -892,6 +939,21 @@ export function useChatComposerSubmit(
     [gate, imageJobs, isIngestingImages],
   );
 
+  // The acknowledgement and the frame lifting the send gate can arrive
+  // in either order. Keep the local action only while this Stop blocks Send.
+  const [observedStop, setObservedStop] =
+    useState<SubmitReentry["afterStop"]>();
+  const localStop =
+    waitingForStop && connectionStatus === "open" && stop
+      ? observedLocalStop(observedStop, stop)
+      : undefined;
+  if (observedStop !== localStop) setObservedStop(localStop);
+  const pendingStopAtPress = useCallback(
+    (source: ChatComposerSubmitSource, reentry: SubmitReentry | null) =>
+      source === "enter" && reentry === null ? localStop : undefined,
+    [localStop],
+  );
+
   const submitDraft = useCallback(
     (source: ChatComposerSubmitSource): void => {
       const reentry = startingReentry.current;
@@ -899,7 +961,7 @@ export function useChatComposerSubmit(
       if (busy) return;
       // Re-enter the same press with its original account and send time.
       const toolbar = toolbarStore.getState();
-      const sendPress = reentry ?? {
+      const sendPress: SubmitReentry = reentry ?? {
         automaticAccount: automaticAccountAtPress(toolbar, targetHostId),
         submittedAt: Date.now(),
         source,
@@ -932,6 +994,11 @@ export function useChatComposerSubmit(
         })
       )
         return;
+      const afterStop = pendingStopAtPress(source, reentry);
+      if (afterStop) {
+        waitForReady({ ...sendPress, afterStop }, editor, editorContent);
+        return;
+      }
       if (submitBlocked()) {
         noteRefusedSubmit("initial");
         return;
@@ -1120,7 +1187,11 @@ export function useChatComposerSubmit(
         const deliveryPolicy = defaultSteerOrNextTurn({
           policy: resolveSubmitDeliveryPolicy({
             source,
-            activeTurnStatus: liveSteerInputs.activeTurnStatus,
+            // A returned message may already own the next turn. A press
+            // held through Stop belongs behind it, never inside that turn.
+            activeTurnStatus: sendPress.afterStop
+              ? null
+              : liveSteerInputs.activeTurnStatus,
             steerEnabled: liveSteerInputs.steerEnabled,
             steerProtocolSupported: liveSteerInputs.steerProtocolSupported,
             steerByDefault: liveSteerInputs.steerByDefault,
@@ -1535,6 +1606,7 @@ export function useChatComposerSubmit(
       noteRefusedSubmit,
       waitForReady,
       waitingForPictures,
+      pendingStopAtPress,
       submitBlocked,
       targetHostId,
       taskId,
@@ -1545,6 +1617,18 @@ export function useChatComposerSubmit(
   // before re-entry so another render cannot send the same press twice.
   useLayoutEffect(() => {
     const pending = pendingPress.current;
+    if (pending?.intent.afterStop) {
+      const disposition = stopDisposition(
+        pending.intent.afterStop,
+        connectionStatus === "open" ? stop : undefined,
+        waitingForStop,
+      );
+      if (disposition === "wait") return;
+      if (disposition === "drop" || gate !== null) {
+        pendingPress.current = null;
+        return;
+      }
+    }
     const editor = editorRef.current;
     if (
       !pending ||
@@ -1559,6 +1643,10 @@ export function useChatComposerSubmit(
     startingReentry.current = pending.intent;
     submitDraft(pending.intent.source);
   }, [
+    stop,
+    connectionStatus,
+    waitingForStop,
+    gate,
     draftStored,
     imageJobs,
     isIngestingImages,
@@ -1820,6 +1908,7 @@ export function useChatComposerSubmit(
   }, []);
 
   return {
+    canWaitForStop: localStop !== undefined,
     handover,
     submitDraft,
     annotationPreparationPending,

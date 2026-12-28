@@ -9,6 +9,19 @@ interface SeedChat {
   readonly archived: boolean;
 }
 
+interface ComputerChat {
+  readonly chatId: string;
+  readonly title: string;
+  readonly parentChatId: string | null;
+  readonly createdAt: number;
+  readonly archived: boolean;
+  readonly canChoose: boolean;
+  readonly role:
+    | { readonly kind: "bot" | "agent" }
+    | { readonly kind: "thread"; readonly botChatId: string }
+    | null;
+}
+
 interface RowPlace {
   readonly id: string;
   readonly top: number;
@@ -97,7 +110,17 @@ function chatsWithoutParents(count: number): SeedChat[] {
 
 async function answer(page: Page, chats: readonly SeedChat[]): Promise<void> {
   await page.evaluate(
-    `window.migrationWaitNames.answer(${JSON.stringify(chats)})`,
+    `window.migrationWaitNames.answer(${JSON.stringify(chats)}, [])`,
+  );
+}
+
+async function answerWithComputer(
+  page: Page,
+  chats: readonly SeedChat[],
+  computerChats: readonly ComputerChat[],
+): Promise<void> {
+  await page.evaluate(
+    `window.migrationWaitNames.answer(${JSON.stringify(chats)}, ${JSON.stringify(computerChats)})`,
   );
 }
 
@@ -145,6 +168,537 @@ async function open(
   await expect(page.locator("[data-old-row]").first()).toBeVisible();
 }
 
+const board: readonly SeedChat[] = [
+  {
+    id: "stripe",
+    name: "Plan the Stripe move",
+    parentId: null,
+    createdAt: 1,
+    archived: false,
+  },
+  {
+    id: "handler",
+    name: "Webhook handler",
+    parentId: "stripe",
+    createdAt: 2,
+    archived: false,
+  },
+  {
+    id: "tests",
+    name: "Webhook tests",
+    parentId: "handler",
+    createdAt: 3,
+    archived: false,
+  },
+  {
+    id: "cart",
+    name: "Cart totals service",
+    parentId: "stripe",
+    createdAt: 4,
+    archived: false,
+  },
+  {
+    id: "idempotency",
+    name: "BTW - what is an idempotency key",
+    parentId: "stripe",
+    createdAt: 5,
+    archived: false,
+  },
+  {
+    id: "checkout",
+    name: "Checkout page redesign",
+    parentId: null,
+    createdAt: 6,
+    archived: false,
+  },
+  {
+    id: "review",
+    name: "Review the payment form",
+    parentId: "checkout",
+    createdAt: 7,
+    archived: false,
+  },
+  {
+    id: "load",
+    name: "Load test",
+    parentId: null,
+    createdAt: 8,
+    archived: false,
+  },
+  {
+    id: "refund",
+    name: "Refund edge cases",
+    parentId: null,
+    createdAt: 9,
+    archived: false,
+  },
+];
+
+function boardComputer(uncertain: boolean): ComputerChat[] {
+  return board.map((chat) => ({
+    chatId: chat.id,
+    title: chat.name,
+    parentChatId: chat.parentId,
+    createdAt: chat.createdAt,
+    archived: chat.archived,
+    canChoose: false,
+    role:
+      uncertain && chat.id === "idempotency"
+        ? null
+        : {
+            kind:
+              chat.parentId === null || chat.id === "idempotency"
+                ? "bot"
+                : "agent",
+          },
+  }));
+}
+
+async function openBoard(
+  page: Page,
+  computerChats: readonly ComputerChat[],
+  width: number,
+  height: number,
+): Promise<void> {
+  await open(page, board.slice(0, 5), width, height);
+  await answerWithComputer(page, board.slice(0, 5), computerChats);
+  await expect(
+    page.getByRole("group", { name: "Before" }).locator("[data-old-row]"),
+  ).toHaveCount(9);
+}
+
+test("Board 1 keeps the uncertain local chat grey and leaves both totals out", async ({
+  page,
+}, testInfo) => {
+  await openBoard(page, boardComputer(true), 1440, 900);
+  const before = page
+    .getByRole("group", { name: "Before" })
+    .locator("[data-old-row]");
+  const afterGroup = page.getByRole("group", { name: "After" });
+  await expect(before).toHaveCount(9);
+  await expect(before.nth(0)).toHaveAccessibleName("Plan the Stripe move");
+  await expect(before.nth(1)).toHaveAccessibleName("Webhook handler");
+  await expect(before.nth(2)).toHaveAccessibleName("Webhook tests");
+  await expect(
+    afterGroup.getByRole("button", { name: "3 workers" }),
+  ).toBeVisible();
+  await expect(
+    afterGroup.getByRole("button", { name: "1 worker" }),
+  ).toBeVisible();
+  await expect(
+    afterGroup.getByRole("button", {
+      name: "BTW - what is an idempotency key",
+    }),
+  ).toBeVisible();
+  expect(await buttonNames(afterGroup)).toEqual([
+    "Plan the Stripe move",
+    "3 workers",
+    "BTW - what is an idempotency key",
+    "Checkout page redesign",
+    "1 worker",
+    "Load test",
+    "Refund edge cases",
+  ]);
+  await expect(
+    afterGroup
+      .getByRole("button", { name: "BTW - what is an idempotency key" })
+      .locator("[aria-hidden=true]"),
+  ).toHaveClass(/bg-foreground\/15/);
+  await expect(page.getByText("9 chats", { exact: true })).toHaveCount(0);
+  await expect(
+    page.getByText("5 bots, 4 workers", { exact: true }),
+  ).toHaveCount(0);
+  await page.screenshot({ path: testInfo.outputPath("board-1-uncertain.png") });
+});
+
+test("Board 1 shows totals when all nine local roles are certain", async ({
+  page,
+}, testInfo) => {
+  await openBoard(page, boardComputer(false), 1440, 900);
+  await expect(page.getByText("9 chats", { exact: true })).toBeVisible();
+  await expect(
+    page.getByText("5 bots, 4 workers", { exact: true }),
+  ).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath("board-1-certain.png") });
+});
+
+test("Opening and closing the worker fold leaves the visible Before row in place", async ({
+  page,
+}) => {
+  const later: SeedChat[] = Array.from({ length: 24 }, (_, index) => ({
+    id: `later-${String(index)}`,
+    name: `Later tree ${String(index + 1)}`,
+    parentId: null,
+    createdAt: index + 20,
+    archived: false,
+  }));
+  const chats = [...board, ...later];
+  const computerChats = [
+    ...boardComputer(false),
+    ...later.map((chat) => ({
+      chatId: chat.id,
+      title: chat.name,
+      parentChatId: chat.parentId,
+      createdAt: chat.createdAt,
+      archived: chat.archived,
+      canChoose: false,
+      role: { kind: "bot" as const },
+    })),
+  ];
+  await open(page, chats, 1024, 480);
+  await answerWithComputer(page, chats, computerChats);
+  const list = await listFor(page);
+  const outer = outerFor(list);
+  await scrollTo(list, 225);
+  const initial = await firstVisibleRow(list, outer);
+  expect([
+    "stripe",
+    "handler",
+    "tests",
+    "cart-totals",
+    "idempotency",
+  ]).not.toContain(initial.id);
+  const initialScrollTop = await list.evaluate((element) => element.scrollTop);
+  const fold = page
+    .getByRole("group", { name: "After" })
+    .getByRole("button", { name: "3 workers" });
+  const foldTop = await fold.evaluate(
+    (element) => element.getBoundingClientRect().top,
+  );
+  await fold.evaluate((element: HTMLButtonElement) => element.click());
+  await expect(fold).toHaveAttribute("aria-expanded", "true");
+  expect(await list.evaluate((element) => element.scrollTop)).toBe(
+    initialScrollTop,
+  );
+  await expect
+    .poll(() => fold.evaluate((element) => element.getBoundingClientRect().top))
+    .toBeCloseTo(foldTop, 1);
+  const afterOpening = await firstVisibleRow(list, outer);
+
+  const inserted: SeedChat = {
+    id: "arrived-above",
+    name: "Arrived above",
+    parentId: null,
+    createdAt: 0,
+    archived: false,
+  };
+  const insertedComputer: ComputerChat = {
+    chatId: inserted.id,
+    title: inserted.name,
+    parentChatId: inserted.parentId,
+    createdAt: inserted.createdAt,
+    archived: inserted.archived,
+    canChoose: false,
+    role: null,
+  };
+  await answerWithComputer(
+    page,
+    [inserted, ...chats],
+    [insertedComputer, ...computerChats],
+  );
+  await expect(page.getByRole("button", { name: "Arrived above" })).toHaveCount(
+    2,
+  );
+  await expectSamePlace(list, outer, afterOpening);
+
+  const openFoldTop = await fold.evaluate(
+    (element) => element.getBoundingClientRect().top,
+  );
+  const scrollTopBeforeClose = await list.evaluate(
+    (element) => element.scrollTop,
+  );
+  await fold.evaluate((element: HTMLButtonElement) => element.click());
+  await expect(fold).toHaveAttribute("aria-expanded", "false");
+  expect(await list.evaluate((element) => element.scrollTop)).toBe(
+    scrollTopBeforeClose,
+  );
+  await expect
+    .poll(() => fold.evaluate((element) => element.getBoundingClientRect().top))
+    .toBeCloseTo(openFoldTop, 1);
+  const afterClosing = await firstVisibleRow(list, outer);
+  const next: SeedChat = {
+    ...inserted,
+    id: "arrived-above-2",
+    name: "Arrived above again",
+    createdAt: -1,
+  };
+  await answerWithComputer(
+    page,
+    [next, inserted, ...chats],
+    [
+      {
+        chatId: next.id,
+        title: next.name,
+        parentChatId: next.parentId,
+        createdAt: next.createdAt,
+        archived: next.archived,
+        canChoose: false,
+        role: null,
+      },
+      insertedComputer,
+      ...computerChats,
+    ],
+  );
+  await expect(
+    page.getByRole("button", { name: "Arrived above again" }),
+  ).toHaveCount(2);
+  await expectSamePlace(list, outer, afterClosing);
+});
+
+test("A pressed Before worker keeps its place while its bot opens above it", async ({
+  page,
+}) => {
+  const chats: SeedChat[] = [
+    {
+      id: "bot-b",
+      name: "Bot B",
+      parentId: null,
+      createdAt: 1,
+      archived: false,
+    },
+    {
+      id: "b-worker-1",
+      name: "B worker one",
+      parentId: "bot-b",
+      createdAt: 2,
+      archived: false,
+    },
+    {
+      id: "b-worker-2",
+      name: "B worker two",
+      parentId: "bot-b",
+      createdAt: 3,
+      archived: false,
+    },
+    {
+      id: "thread-t",
+      name: "Thread T",
+      parentId: null,
+      createdAt: 4,
+      archived: false,
+    },
+    {
+      id: "worker-w",
+      name: "Worker W",
+      parentId: "thread-t",
+      createdAt: 5,
+      archived: false,
+    },
+    ...Array.from({ length: 12 }, (_, index) => ({
+      id: `later-${String(index)}`,
+      name: `Later chat ${String(index)}`,
+      parentId: null,
+      createdAt: index + 6,
+      archived: false,
+    })),
+  ];
+  const computerChats: ComputerChat[] = chats.map((chat) => {
+    let role: ComputerChat["role"];
+    if (chat.id === "thread-t") {
+      role = { kind: "thread", botChatId: "bot-b" };
+    } else if (chat.parentId === null) {
+      role = { kind: "bot" };
+    } else {
+      role = { kind: "agent" };
+    }
+    return {
+      chatId: chat.id,
+      title: chat.name,
+      parentChatId: chat.parentId,
+      createdAt: chat.createdAt,
+      archived: false,
+      canChoose: false,
+      role,
+    };
+  });
+  await open(page, chats, 1024, 480);
+  await answerWithComputer(page, chats, computerChats);
+  const list = await listFor(page);
+  const outer = outerFor(list);
+  const thread = page
+    .getByRole("group", { name: "Before" })
+    .getByRole("button", { name: "Thread T" });
+  const threadTop = await thread.evaluate(
+    (element) => element.getBoundingClientRect().top,
+  );
+  const listStart = await list.evaluate((element) => {
+    const box = element.getBoundingClientRect();
+    return box.top + element.clientTop;
+  });
+  const scrollTop = await list.evaluate((element) => element.scrollTop);
+  await scrollTo(list, scrollTop + threadTop - listStart);
+  const worker = page
+    .getByRole("group", { name: "Before" })
+    .getByRole("button", { name: "Worker W" });
+  await expect(worker).toBeVisible();
+  await expect
+    .poll(async () => {
+      const workerBox = await worker.boundingBox();
+      const listBounds = await list.evaluate((element) => {
+        const box = element.getBoundingClientRect();
+        const top = box.top + element.clientTop;
+        return { top, bottom: top + element.clientHeight };
+      });
+      return (
+        workerBox !== null &&
+        workerBox.y >= listBounds.top &&
+        workerBox.y + workerBox.height <= listBounds.bottom
+      );
+    })
+    .toBe(true);
+  const initialTop = await worker.evaluate(
+    (element) => element.getBoundingClientRect().top,
+  );
+  const initial = await firstVisibleRow(list, outer);
+  await worker.click();
+  await expect(worker).toHaveAttribute("aria-pressed", "true");
+  await expect(
+    page
+      .getByRole("group", { name: "After" })
+      .getByRole("button", { name: "3 workers" }),
+  ).toHaveAttribute("aria-expanded", "true");
+  await expect
+    .poll(() =>
+      worker.evaluate((element) => element.getBoundingClientRect().top),
+    )
+    .toBeCloseTo(initialTop, 1);
+  await expectSamePlace(list, outer, initial);
+});
+
+for (const litWorker of [false, true] as const) {
+  test(
+    litWorker
+      ? "Roles arriving keep a lit worker visible and the first Before row in place"
+      : "Roles arriving in the middle of sixty chats keep the first visible Before row in place",
+    async ({ page }) => {
+      const chats = chatsForCount(60);
+      const uncertain = chats.map((chat) => ({
+        chatId: chat.id,
+        title: chat.name,
+        parentChatId: chat.parentId,
+        createdAt: chat.createdAt,
+        archived: chat.archived,
+        canChoose: false,
+        role: null,
+      }));
+      await open(page, chats, 1440, 900);
+      await answerWithComputer(page, chats, uncertain);
+      const list = await listFor(page);
+      const outer = outerFor(list);
+      await scrollTo(list, 875);
+      const before = page.getByRole("group", { name: "Before" });
+      const litWorkerName = "Chat number 34";
+      if (litWorker) {
+        const worker = before.getByRole("button", { name: litWorkerName });
+        await expect(worker).toBeVisible();
+        await expect
+          .poll(async () => {
+            const workerBox = await worker.boundingBox();
+            const listBounds = await list.evaluate((element) => {
+              const box = element.getBoundingClientRect();
+              const top = box.top + element.clientTop;
+              return { top, bottom: top + element.clientHeight };
+            });
+            return (
+              workerBox !== null &&
+              workerBox.y >= listBounds.top &&
+              workerBox.y + workerBox.height <= listBounds.bottom
+            );
+          })
+          .toBe(true);
+        await worker.click();
+        await expect(worker).toHaveAttribute("aria-pressed", "true");
+      }
+      const initial = await firstVisibleRow(list, outer);
+      await answerWithComputer(
+        page,
+        chats,
+        chats.map((chat) => {
+          let role: ComputerChat["role"];
+          if (chat.parentId !== null) {
+            role = { kind: "agent" };
+          } else if (["n6", "n12", "n18", "n24"].includes(chat.id)) {
+            role = { kind: "thread", botChatId: "n0" };
+          } else {
+            role = { kind: "bot" };
+          }
+          return {
+            chatId: chat.id,
+            title: chat.name,
+            parentChatId: chat.parentId,
+            createdAt: chat.createdAt,
+            archived: chat.archived,
+            canChoose: false,
+            role,
+          };
+        }),
+      );
+      await expect(
+        page.getByText("6 bots, 4 threads, 50 workers", { exact: true }),
+      ).toBeVisible();
+      await expectSamePlace(list, outer, initial);
+      if (litWorker) {
+        const afterGroup = page.getByRole("group", { name: "After" }).filter({
+          has: page.getByRole("button", { name: litWorkerName }),
+        });
+        const worker = afterGroup.getByRole("button", {
+          name: litWorkerName,
+        });
+        await expect(worker).toBeVisible();
+        await expect(worker).toHaveAttribute("aria-pressed", "true");
+        await expect(worker.locator("..")).toHaveAttribute("data-lit", "true");
+        await expect(
+          afterGroup.getByRole("button", { name: "5 workers" }),
+        ).toHaveAttribute("aria-expanded", "true");
+      }
+    },
+  );
+}
+
+test("The lesson keeps the open worker fold, selected chat and list place", async ({
+  page,
+}) => {
+  await openBoard(page, boardComputer(false), 1440, 650);
+  const after = page.getByRole("group", { name: "After" });
+  const fold = after.getByRole("button", { name: "3 workers" });
+  await fold.click();
+  await expect(fold).toHaveAttribute("aria-expanded", "true");
+  const list = await listFor(page);
+  const outer = outerFor(list);
+  await scrollTo(list, 40);
+  const selected = page
+    .getByRole("group", { name: "Before" })
+    .getByRole("button", { name: "Webhook tests" });
+  const selectedBox = await selected.boundingBox();
+  const listBounds = await list.evaluate((element) => {
+    const box = element.getBoundingClientRect();
+    const top = box.top + element.clientTop;
+    return { top, bottom: top + element.clientHeight };
+  });
+  if (selectedBox === null) throw new Error("selected row must be in sight");
+  expect(selectedBox.y).toBeGreaterThanOrEqual(listBounds.top);
+  expect(selectedBox.y + selectedBox.height).toBeLessThanOrEqual(
+    listBounds.bottom,
+  );
+  await selected.click();
+  await expect(selected).toHaveAttribute("aria-pressed", "true");
+  expect(await list.evaluate((element) => element.scrollTop)).toBe(40);
+  const initial = await firstVisibleRow(list, outer);
+
+  await showLesson(page, board);
+  await expect(page.getByRole("heading", { name: "Now" })).toBeVisible();
+  const selectedNow = page
+    .getByRole("group", { name: "Now" })
+    .getByRole("button", { name: "Webhook tests" });
+  await expect(selectedNow).toHaveAttribute("aria-pressed", "true");
+  await expect(
+    page
+      .getByRole("group", { name: "Now" })
+      .getByRole("button", { name: "4 workers" }),
+  ).toHaveAttribute("aria-expanded", "true");
+  await expectSamePlace(list, outer, initial);
+});
+
 async function listFor(page: Page): Promise<Locator> {
   const list = page
     .locator("[data-old-row]")
@@ -152,6 +706,17 @@ async function listFor(page: Page): Promise<Locator> {
     .locator("xpath=ancestor::div[contains(@class, 'overflow-y-auto')][1]");
   await expect(list).toBeVisible();
   return list;
+}
+
+async function buttonNames(group: Locator): Promise<string[]> {
+  return group.getByRole("button").evaluateAll((buttons: HTMLElement[]) =>
+    buttons.map((button: HTMLElement): string => {
+      const label = button.querySelector('[data-slot="tooltip-trigger"]');
+      return label === null
+        ? button.innerText.trim()
+        : label.textContent.trim();
+    }),
+  );
 }
 
 function outerFor(list: Locator): Locator {
