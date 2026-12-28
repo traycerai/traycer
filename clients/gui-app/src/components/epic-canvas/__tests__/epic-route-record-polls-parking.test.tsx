@@ -405,49 +405,73 @@ describe("epic route record polls across a park (plan C, C1)", () => {
     expect(retry).toHaveBeenCalledTimes(1);
   });
 
-  it("gives an unchecked chat one retry on first display even if the host still lacks evidence", async () => {
-    const { handle, retry } = buildParkableSession();
-    __getOpenEpicRegistryForTests().acquireMounted(EPIC_ID, () => handle);
-    handleHostIds.set(handle, CHAT_HOST_ID);
-    recordNegotiatedHostManifest(CHAT_HOST_ID, {
-      "epic.retryChatMigration": { major: 1, minor: 0 },
-    });
-    const chat = acquireChatLease(CHAT_ID);
-    const answer = () =>
-      chat.store.setState({
-        accessVerdictEpoch: chat.store.getState().connectionEpoch,
-        accessVerdict: { kind: "refused", code: "unchecked-no-evidence" },
+  it.each(["unchecked-no-evidence", "unchecked-unreachable"] as const)(
+    "retries missing evidence once on first display with an initial %s verdict",
+    async (initial) => {
+      const { handle, retry } = buildParkableSession();
+      __getOpenEpicRegistryForTests().acquireMounted(EPIC_ID, () => handle);
+      handleHostIds.set(handle, CHAT_HOST_ID);
+      recordNegotiatedHostManifest(CHAT_HOST_ID, {
+        "epic.retryChatMigration": { major: 1, minor: 0 },
       });
-    answer();
-    render(
-      <EpicSurfaceActiveContext value>
-        <BodyHarness handle={handle} fixture={fixture} />
-      </EpicSurfaceActiveContext>,
-    );
-    expect(retry).not.toHaveBeenCalled();
-    const check = finishedCheck();
-    await act(async () => {
-      handle.store.setState({ chatMigration: check });
-      await vi.advanceTimersByTimeAsync(0);
-    });
-    expect(retry).toHaveBeenCalledTimes(1);
-    act(() =>
-      handle.store.setState({
-        chatMigration: {
-          ...check,
-          result: { ...check.result, runId: 2, outcome: "updating" },
+      const chat = acquireChatLease(CHAT_ID);
+      const answer = (code: typeof initial) =>
+        chat.store.setState({
+          accessVerdictEpoch: chat.store.getState().connectionEpoch,
+          accessVerdict: { kind: "refused", code },
+        });
+      answer(initial);
+      render(
+        <EpicSurfaceActiveContext value>
+          <BodyHarness handle={handle} fixture={fixture} />
+        </EpicSurfaceActiveContext>,
+      );
+      expect(retry).not.toHaveBeenCalled();
+      const finished = finishedCheck();
+      const check = {
+        ...finished,
+        result: {
+          ...finished.result,
+          counts: { ...finished.result.counts, unchecked: 1 },
         },
-      }),
-    );
-    await act(async () => {
-      answer();
-      handle.store.setState({
-        chatMigration: { ...check, result: { ...check.result, runId: 2 } },
+      };
+      act(() =>
+        handle.store.setState({
+          chatMigration: {
+            ...check,
+            result: { ...check.result, outcome: "updating" },
+          },
+        }),
+      );
+      expect(retry).not.toHaveBeenCalled();
+      await act(async () => {
+        handle.store.setState({ chatMigration: check });
+        await vi.advanceTimersByTimeAsync(0);
       });
-      await vi.advanceTimersByTimeAsync(0);
-    });
-    expect(retry).toHaveBeenCalledTimes(1);
-  });
+      if (initial === "unchecked-unreachable") {
+        // Task status can settle before this same stream gets the new refusal.
+        expect(retry).not.toHaveBeenCalled();
+        act(() => answer("unchecked-no-evidence"));
+      }
+      expect(retry).toHaveBeenCalledTimes(1);
+      act(() =>
+        handle.store.setState({
+          chatMigration: {
+            ...check,
+            result: { ...check.result, runId: 2, outcome: "updating" },
+          },
+        }),
+      );
+      await act(async () => {
+        answer("unchecked-no-evidence");
+        handle.store.setState({
+          chatMigration: { ...check, result: { ...check.result, runId: 2 } },
+        });
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(retry).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it("waits for demand on a visible reconnect and drops a resolved check", () => {
     const { handle } = buildParkableSession();

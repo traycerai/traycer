@@ -152,10 +152,19 @@ function allChatsChecked(result: ChatMigrationResult): boolean {
   );
 }
 
-function awaitingVerdict(verdict: ChatAccessVerdict) {
+// On first display a task can finish before the chat stream replaces a
+// previous unreachable verdict. Watch for missing evidence without retrying
+// the unreachable verdict until a genuine return or reconnect.
+function awaitingVerdict(
+  verdict: ChatAccessVerdict,
+  opportunity: RetryOpportunity,
+) {
   return (
     verdict.kind === "pending" ||
-    (verdict.kind === "refused" && verdict.code === "updating")
+    (verdict.kind === "refused" &&
+      (verdict.code === "updating" ||
+        (opportunity === "initial" &&
+          verdict.code === "unchecked-unreachable")))
   );
 }
 
@@ -179,12 +188,12 @@ function watchUnchecked(
         const chat = handle.store.getState();
         if (chat.fatalClose !== null) return false;
         const verdict = connectionChatAccessVerdict(chat);
-        if (awaitingVerdict(verdict)) {
+        if (awaitingVerdict(verdict, opportunity)) {
           subscriptions.push(
             handle.store.subscribe((now) => {
               if (
                 now.fatalClose !== null ||
-                !awaitingVerdict(connectionChatAccessVerdict(now))
+                !awaitingVerdict(connectionChatAccessVerdict(now), opportunity)
               )
                 check();
             }),
