@@ -1,5 +1,5 @@
 import {
-  recordConfirmedSandboxEnds,
+  recordConfirmedSandboxEnd,
   forgetEndedSandboxes,
 } from "@/stores/sandboxes/listed-sandbox-states-store";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -286,7 +286,7 @@ describe("<ChatTilePreContent />: a sandbox a member destroyed", () => {
   });
 
   it("renders no failure body for a fatal close on an ended host, since the chat says who destroyed it", () => {
-    recordConfirmedSandboxEnds([HOST_ID]);
+    recordConfirmedSandboxEnd(HOST_ID, null);
     recordEndedSandboxHost(HOST_ID, {
       name: "e2e-sbx-win2",
       at: 1_000,

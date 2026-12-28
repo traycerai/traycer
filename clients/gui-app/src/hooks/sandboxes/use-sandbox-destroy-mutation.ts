@@ -51,22 +51,29 @@ import {
   forgetEndedSandboxHost,
   recordEndedSandboxHost,
 } from "@/stores/sandboxes/ended-sandbox-hosts-store";
-import { recordConfirmedSandboxEnds } from "@/stores/sandboxes/listed-sandbox-states-store";
+import {
+  recordConfirmedSandboxEnd,
+  recordListedEnd,
+} from "@/stores/sandboxes/listed-sandbox-states-store";
 
 // A 202 can still be in flight. A returned row must describe the end
 // of this host. The idempotent 404 path never reaches this check.
 function recordDestroyConfirmation(
   result: Extract<SandboxVerbFetchResult, { kind: "ok" }>,
-  hostId: string,
+  target: Pick<SandboxSummary, "hostId" | "displayName">,
   startedFor: string | null,
 ): void {
   if (startedFor === null || signedInUserId() !== startedFor) return;
   const row = result.sandbox;
-  const confirmed =
-    row === undefined
-      ? result.settled
-      : row.hostId === hostId && row.state === "destroyed";
-  if (confirmed) recordConfirmedSandboxEnds([hostId]);
+  if (row !== undefined) {
+    if (row.hostId === target.hostId) recordListedEnd(row);
+  } else if (result.settled) {
+    recordConfirmedSandboxEnd(target.hostId, {
+      name: target.displayName,
+      at: Date.now(),
+      actor: { userId: startedFor, displayName: null },
+    });
+  }
 }
 
 interface SandboxDestroyContext {
@@ -272,7 +279,7 @@ export function sandboxDestroyMutationOptions(
           // Ordinary Destroy is idempotent on a 404. A batch cannot tell
           // an already destroyed row from lost authority, so it records a skip.
           if (result.kind === "ok") {
-            recordDestroyConfirmation(result, target.hostId, startedFor);
+            recordDestroyConfirmation(result, target, startedFor);
             if (result.sandbox !== undefined) {
               const stillThisAccount = (): boolean =>
                 signedInUserId() === startedFor;

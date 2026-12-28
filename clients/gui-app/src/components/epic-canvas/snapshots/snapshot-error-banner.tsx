@@ -1,7 +1,4 @@
-import { useConfirmedSandboxEnd } from "@/stores/sandboxes/listed-sandbox-states-store";
-import { sandboxDestroyedLine } from "@/lib/sandboxes/sandbox-row-lines";
-import { useAuthStore } from "@/stores/auth/auth-store";
-import { useEndedSandboxHost } from "@/stores/sandboxes/ended-sandbox-hosts-store";
+import { useConfirmedSandboxLine } from "@/hooks/sandboxes/use-confirmed-sandbox-line";
 import { useState } from "react";
 import { AlertTriangle, Box } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -34,10 +31,8 @@ export function SnapshotErrorBanner(props: SnapshotErrorBannerProps) {
   const requestFreshSnapshot = useEpicRequestFreshSnapshot();
   const clock = useServerClockSkew();
   const sessionHostId = useEpicSessionHostId();
-  const ended = useEndedSandboxHost(sessionHostId);
-  const confirmed = useConfirmedSandboxEnd(sessionHostId);
-  const viewerUserId = useAuthStore((s) => s.contextMetadata?.userId ?? null);
-  if (props.error.hostAccessRevoked && confirmed)
+  const line = useConfirmedSandboxLine(sessionHostId);
+  if (props.error.hostAccessRevoked && line !== null)
     return (
       <div
         className={cn(
@@ -50,11 +45,7 @@ export function SnapshotErrorBanner(props: SnapshotErrorBannerProps) {
           className="flex max-w-sm flex-col items-center gap-2 text-center text-ui-sm text-foreground"
         >
           <Box className="size-6 text-muted-foreground" aria-hidden />
-          <p className="font-medium">
-            {ended === null
-              ? "This sandbox was destroyed."
-              : sandboxDestroyedLine(ended, viewerUserId)}
-          </p>
+          <p className="font-medium">{line}</p>
         </div>
       </div>
     );

@@ -2,6 +2,7 @@ import { ChatSandboxDestroyedLine } from "@/components/chat/chat-sandbox-destroy
 import { SnapshotErrorBanner } from "@/components/epic-canvas/snapshots/snapshot-error-banner";
 import {
   forgetEndedSandboxes,
+  recordEndedSandboxes,
   recordListedSandboxState,
   recordListedSandboxStates,
   forgetListedSandboxStates,
@@ -50,7 +51,10 @@ import {
   refusal,
   type FakeSandboxBinding,
 } from "./sandbox-binding-fixture";
-import { sandboxSummaryFixture } from "./sandbox-fixtures";
+import {
+  sandboxSummaryFixture,
+  sandboxOperationFixture,
+} from "./sandbox-fixtures";
 import { sandboxHostEntry } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 
 const state = vi.hoisted(() => ({
@@ -2495,7 +2499,7 @@ describe("a destroy records its host as ended", () => {
     );
     expect(current.queryByTestId("snapshot-error-retry")).toBeNull();
     expect(current.getByTestId("chat-sandbox-destroyed").textContent).toContain(
-      "build-box was destroyed",
+      "This sandbox was destroyed.",
     );
   });
 
@@ -2510,7 +2514,104 @@ describe("a destroy records its host as ended", () => {
     const current = renderRevokedTaskAndChat();
     expect(current.queryByTestId("snapshot-error-retry")).not.toBeNull();
     expect(current.queryByTestId("chat-sandbox-destroyed")).toBeNull();
+
+    // The stale team row was already destroyed by another member.
+    act(() =>
+      recordEndedSandboxes([
+        {
+          hostId: "host-sbx-1",
+          sandboxEnd: {
+            state: "destroyed",
+            actor: "Priya",
+            cause: "verb",
+            destroyedAt: 1798430460000,
+            idleMinutes: null,
+          },
+        },
+      ]),
+    );
+    expect(current.getByRole("status").textContent).toContain(
+      "destroyed by Priya",
+    );
+    expect(current.getByTestId("chat-sandbox-destroyed").textContent).toBe(
+      current.getByRole("status").textContent,
+    );
   });
+
+  const at = new Date(2026, 11, 28, 3, 57).getTime();
+  const confirmations = (
+    ["list", "success", "list first", "success first"] as const
+  ).flatMap((source) =>
+    (["you", "Priya", null] as const).flatMap((actor) =>
+      [false, true].map((failed) => ({ source, actor, failed })),
+    ),
+  );
+  it.each(confirmations)(
+    "attributes a confirmed end to $actor from $source with an earlier failed press: $failed",
+    async ({ source, actor, failed }) => {
+      const view = renderDestroy();
+      const current = renderRevokedTaskAndChat();
+      const send = async () => {
+        await act(async () => {
+          await view.result.current.mutateAsync();
+        });
+      };
+      if (failed) {
+        state.binding?.auth.destroySandbox.mockResolvedValueOnce(
+          refusal(404, "sandbox_not_found"),
+        );
+        await send();
+        expect(current.queryByTestId("snapshot-error-retry")).not.toBeNull();
+        expect(current.queryByTestId("chat-sandbox-destroyed")).toBeNull();
+      }
+      const list = () =>
+        act(() => {
+          recordEndedSandboxes([
+            {
+              hostId: "host-sbx-1",
+              label: "build-box",
+              sandboxEnd: {
+                state: "destroyed",
+                actor,
+                cause: "verb",
+                destroyedAt: at,
+                idleMinutes: null,
+              },
+            },
+          ]);
+        });
+      if (source === "list" || source === "list first") list();
+      if (source !== "list") {
+        const members = {
+          you: VIEWER,
+          Priya: { userId: "user-b", displayName: "Priya" },
+        };
+        state.binding?.auth.destroySandbox.mockResolvedValueOnce({
+          kind: "ok",
+          settled: true,
+          sandbox: sandboxSummaryFixture({
+            displayName: "build-box",
+            state: "destroyed",
+            operation: sandboxOperationFixture({
+              state: "destroyed",
+              at,
+              actor: actor === null ? null : members[actor],
+            }),
+          }),
+        });
+        await send();
+      }
+      if (source === "success first") list();
+      const line =
+        actor === null
+          ? "This sandbox was destroyed."
+          : `build-box was destroyed by ${actor} at 03:57.`;
+      expect(current.getByRole("status").textContent).toBe(line);
+      expect(current.getByTestId("chat-sandbox-destroyed").textContent).toBe(
+        line,
+      );
+    },
+  );
 
   it("records the viewer's destroy before the request resolves", async () => {
     const pending = deferred<{ kind: "ok"; settled: boolean }>();

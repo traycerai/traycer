@@ -1,5 +1,8 @@
 import { create } from "zustand";
-import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
+import type {
+  SandboxMember,
+  SandboxSummary,
+} from "@traycer/protocol/host/sandbox-control";
 import type { TaskHostRow } from "@traycer/protocol/host/task-host-summary";
 import { clearOnAccountChange } from "@/stores/auth/clear-on-account-change";
 
@@ -22,9 +25,7 @@ export const useListedSandboxStatesStore = create<ListedSandboxStates>(() => ({
 export function recordListedSandboxStates(
   rows: readonly SandboxSummary[],
 ): void {
-  recordConfirmedSandboxEnds(
-    rows.filter((row) => row.state === "destroyed").map((row) => row.hostId),
-  );
+  for (const row of rows) recordListedEnd(row);
   useListedSandboxStatesStore.setState({
     byHostId: Object.fromEntries(rows.map((row) => [row.hostId, row.state])),
   });
@@ -32,7 +33,7 @@ export function recordListedSandboxStates(
 
 /** Takes in the one row a lifecycle request answered with. */
 export function recordListedSandboxState(row: SandboxSummary): void {
-  if (row.state === "destroyed") recordConfirmedSandboxEnds([row.hostId]);
+  recordListedEnd(row);
   const { byHostId } = useListedSandboxStatesStore.getState();
   if (byHostId === null) return;
   useListedSandboxStatesStore.setState({
@@ -47,7 +48,14 @@ export function forgetListedSandboxStates(): void {
 
 clearOnAccountChange(forgetListedSandboxStates);
 
+interface Attribution {
+  readonly name: string;
+  readonly actor: string | SandboxMember;
+  readonly at: number;
+}
+
 interface EndedSandboxes {
+  readonly details: ReadonlyMap<string, Attribution>;
   readonly hostIds: ReadonlySet<string>;
 }
 
@@ -57,33 +65,60 @@ interface EndedSandboxes {
  */
 export const useEndedSandboxesStore = create<EndedSandboxes>(() => ({
   hostIds: new Set(),
+  details: new Map(),
 }));
 
 /** Takes in the ends a task's hosts answer with. */
 export function recordEndedSandboxes(
-  hosts: readonly Pick<TaskHostRow, "hostId" | "sandboxEnd">[],
+  hosts: readonly (Pick<TaskHostRow, "hostId" | "sandboxEnd"> &
+    Partial<Pick<TaskHostRow, "label">>)[],
 ): void {
-  recordConfirmedSandboxEnds(
-    hosts.filter((host) => host.sandboxEnd !== null).map((host) => host.hostId),
+  for (const { hostId, label, sandboxEnd } of hosts) {
+    if (!sandboxEnd) continue;
+    recordConfirmedSandboxEnd(
+      hostId,
+      sandboxEnd.actor
+        ? {
+            name: label ?? "This sandbox",
+            actor: sandboxEnd.actor,
+            at: sandboxEnd.destroyedAt,
+          }
+        : null,
+    );
+  }
+}
+
+export function recordListedEnd(row: SandboxSummary): void {
+  if (row.state !== "destroyed") return;
+  const op = row.operation;
+  recordConfirmedSandboxEnd(
+    row.hostId,
+    op?.state === "destroyed" && op.actor !== null && op.cause === "verb"
+      ? { name: row.displayName, actor: op.actor, at: op.at }
+      : null,
   );
 }
 
-export function recordConfirmedSandboxEnds(ended: readonly string[]): void {
-  const { hostIds } = useEndedSandboxesStore.getState();
-  if (ended.every((hostId) => hostIds.has(hostId))) return;
+// A local press can suppress stream faults before the service replies. Never
+// use that optimistic record for attribution, even after learning of the end.
+export function recordConfirmedSandboxEnd(
+  hostId: string,
+  detail: Attribution | null,
+): void {
+  const { hostIds, details } = useEndedSandboxesStore.getState();
+  if (hostIds.has(hostId) && (!detail || details.has(hostId))) return;
   useEndedSandboxesStore.setState({
-    hostIds: new Set([...hostIds, ...ended]),
+    hostIds: hostIds.has(hostId) ? hostIds : new Set(hostIds).add(hostId),
+    details: detail ? new Map(details).set(hostId, detail) : details,
   });
 }
 
 export function forgetEndedSandboxes(): void {
-  useEndedSandboxesStore.setState({ hostIds: new Set() });
+  useEndedSandboxesStore.setState({ hostIds: new Set(), details: new Map() });
 }
 
 clearOnAccountChange(forgetEndedSandboxes);
 
-// A local Destroy press records who and when before the service answers.
-// Neither that attribution nor a revoked connection establishes an end.
 export function useConfirmedSandboxEnd(hostId: string | null): boolean {
   return useEndedSandboxesStore(
     (state) => hostId !== null && state.hostIds.has(hostId),

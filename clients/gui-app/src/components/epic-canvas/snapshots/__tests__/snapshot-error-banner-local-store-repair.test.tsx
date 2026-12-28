@@ -1,4 +1,5 @@
 import {
+  recordConfirmedSandboxEnd,
   forgetEndedSandboxes,
   useEndedSandboxesStore,
 } from "@/stores/sandboxes/listed-sandbox-states-store";
@@ -15,10 +16,7 @@ import { SnapshotErrorBanner } from "@/components/epic-canvas/snapshots/snapshot
 import type { SnapshotFetchError } from "@/stores/epics/open-epic/store";
 import { localStoreMutationKeys } from "@/lib/query-keys/local-store-mutation-keys";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
-import {
-  recordEndedSandboxHost,
-  useEndedSandboxHostsStore,
-} from "@/stores/sandboxes/ended-sandbox-hosts-store";
+import { useEndedSandboxHostsStore } from "@/stores/sandboxes/ended-sandbox-hosts-store";
 
 /**
  * The repair surface is rendered OUTSIDE every `<TabHostProvider>`.
@@ -136,8 +134,7 @@ describe("SnapshotErrorBanner", () => {
   });
 
   it("shows the ended sandbox line for a revoked session whose host is confirmed ended", () => {
-    useEndedSandboxesStore.setState({ hostIds: new Set([SESSION_HOST_ID]) });
-    recordEndedSandboxHost(SESSION_HOST_ID, {
+    recordConfirmedSandboxEnd(SESSION_HOST_ID, {
       name: "task-sandbox",
       at: 1_798_430_460_000,
       actor: { userId: "member-1", displayName: "Priya" },
@@ -161,8 +158,7 @@ describe("SnapshotErrorBanner", () => {
   });
 
   it("keeps a genuine unauthorized failure even when the session host is ended", () => {
-    useEndedSandboxesStore.setState({ hostIds: new Set([SESSION_HOST_ID]) });
-    recordEndedSandboxHost(SESSION_HOST_ID, {
+    recordConfirmedSandboxEnd(SESSION_HOST_ID, {
       name: "task-sandbox",
       at: 1_798_430_460_000,
       actor: { userId: "member-1", displayName: "Priya" },
