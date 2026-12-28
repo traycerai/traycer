@@ -1,9 +1,11 @@
 import type { ReactElement } from "react";
 import { createRoot } from "react-dom/client";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { HostSwitcher } from "@/components/settings/host-scope/host-switcher";
 import { NO_HOST_OPTION_REFUSALS } from "@/components/settings/host-scope/host-option-model";
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { createPageQueryClient } from "./page-query-client";
 import "@/lib/theme-applier";
 import "@/index.css";
 
@@ -29,6 +31,9 @@ const HOSTS = [
     }),
   ),
 ];
+
+/** The sandbox rows refresh the team balances when the picker opens. */
+const QUERY_CLIENT = createPageQueryClient();
 
 /**
  * The composer's host chip with a shortlist, the browse row and the whole
@@ -108,4 +113,8 @@ const root = document.querySelector("#root");
 if (root === null) {
   throw new Error("host picker composer footer fixture root missing");
 }
-createRoot(root).render(<Fixture />);
+createRoot(root).render(
+  <QueryClientProvider client={QUERY_CLIENT}>
+    <Fixture />
+  </QueryClientProvider>,
+);
