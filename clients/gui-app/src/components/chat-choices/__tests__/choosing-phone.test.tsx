@@ -12,6 +12,7 @@ import type {
 } from "@/components/migration-lesson/test-support/lesson-task-rig";
 import {
   choosingChats,
+  choosingLine,
   keepsChoices,
   openChoosingTask,
 } from "@/components/chat-choices/test-support/choosing-rig";
@@ -106,6 +107,18 @@ afterEach(() => {
   useChatChoicesStore.setState({ tasks: new Map() });
 });
 
+it("shows the phone instruction and no change buttons before a row is tapped", async () => {
+  phone();
+  await openChoosingTask({
+    chats: choosingChats(),
+    chatChoicesAnswer: keepsChoices({ initial: [] }),
+  });
+  expect(choosingLine()).toContain(
+    "Tap a chat to make it a bot, thread or worker",
+  );
+  expect(screen.queryByRole("button", { name: /Change to…/ })).toBeNull();
+});
+
 it("does not open another row while a choice is waiting for its answer", async () => {
   phone();
   let resolveSave = (_answer: MigrationChatChoicesResponse): void => {
@@ -184,4 +197,32 @@ it("shows the computer's refusal under the row that was refused", async () => {
       screen.getByText("Couldn't change: that bot cannot take it"),
     ).toBeTruthy(),
   );
+});
+
+it("closes the sheet after a choice and undoes it with an empty list", async () => {
+  phone();
+  const task = await openChoosingTask({
+    chats: choosingChats(),
+    chatChoicesAnswer: keepsChoices({ initial: [] }),
+  });
+  await tapChat("Load test");
+  fireEvent.click(
+    screen.getByRole("option", { name: "Checkout page redesign" }),
+  );
+  await waitFor(() =>
+    expect(screen.queryByRole("listbox", { name: "Change to" })).toBeNull(),
+  );
+  expect(
+    screen.getByRole("tab", { name: /^After/ }).getAttribute("aria-selected"),
+  ).toBe("true");
+  expect(choosingLine()).toContain("Load test will be a worker");
+  fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+  await waitFor(() =>
+    expect(
+      task.chatChoiceRequests().filter(({ kind }) => kind === "save"),
+    ).toHaveLength(2),
+  );
+  expect(
+    task.chatChoiceRequests().filter(({ kind }) => kind === "save")[1],
+  ).toMatchObject({ choices: [] });
 });

@@ -106,6 +106,69 @@ it("shows the grey chat's choice and takes it back with a save that omits it", a
   expect(save).toMatchObject({ kind: "save", choices: [] });
 });
 
+it("does not save when the already ticked option is pressed again", async () => {
+  const task = await openChoosingTask({
+    chats: choosingChats(),
+    chatChoicesAnswer: keepsChoices({
+      initial: [{ chatId: "load", place: { kind: "bot" } }],
+    }),
+  });
+  const list = await openList("Load test");
+  const ownBot = within(list).getByRole("option", { name: "A bot of its own" });
+  expect(ownBot.getAttribute("data-checked")).toBe("true");
+  fireEvent.click(ownBot);
+  expect(
+    task.chatChoiceRequests().filter(({ kind }) => kind === "save"),
+  ).toEqual([]);
+});
+
+it("shows the unknown note only under the grey chat's list", async () => {
+  await openChoosingTask({
+    chats: choosingChats(),
+    chatChoicesAnswer: keepsChoices({ initial: [] }),
+  });
+  const greyList = await openList("BTW - what is an idempotency key");
+  expect(
+    screen.getByText(
+      "It is not known yet what this chat becomes. You can choose now.",
+    ),
+  ).toBeTruthy();
+  fireEvent.keyDown(greyList, { key: "Escape" });
+  await waitFor(() =>
+    expect(screen.queryByRole("listbox", { name: "Change to" })).toBeNull(),
+  );
+  await openList("Load test");
+  expect(
+    screen.queryByText(
+      "It is not known yet what this chat becomes. You can choose now.",
+    ),
+  ).toBeNull();
+});
+
+it("offers only its own bot when the only available bot is archived", async () => {
+  const chats = choosingChats().filter(
+    (chat) => chat.chatId === "stripe" || chat.chatId === "idempotency",
+  );
+  const archived = chats[0];
+  const task = await openChoosingTask({
+    chats: [
+      { ...archived, archived: true },
+      { ...chats[1], role: null, parentChatId: "stripe" },
+    ],
+    chatChoicesAnswer: keepsChoices({ initial: [] }),
+  });
+  const list = await openList("BTW - what is an idempotency key");
+  expect(within(list).getAllByRole("option")).toHaveLength(1);
+  expect(
+    within(list).getByRole("option", { name: "A bot of its own" }),
+  ).toBeTruthy();
+  expect(within(list).queryByRole("tab", { name: "A worker of" })).toBeNull();
+  expect(within(list).queryByRole("tab", { name: "A thread of" })).toBeNull();
+  expect(
+    task.chatChoiceRequests().filter(({ kind }) => kind === "save"),
+  ).toEqual([]);
+});
+
 it("adds search only with nine eligible bots and filters the list by the typed name", async () => {
   const chats: ChatDuringMigration[] = Array.from(
     { length: 9 },
