@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
 import { listedSandboxRows } from "@/lib/sandboxes/listed-sandbox-rows";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -26,6 +26,7 @@ import {
   type SandboxUsageRow,
 } from "@/hooks/usage-analytics/use-task-sandbox-view";
 import { formatSandboxMillicredits } from "@/lib/usage-analytics/format-sandbox-millicredits";
+import { sandboxRosterName } from "@/lib/usage-analytics/sandbox-roster-name";
 import { formatSandboxUsageMinutes } from "@/lib/sandboxes/format-usage-duration";
 import { cn } from "@/lib/utils";
 
@@ -41,6 +42,8 @@ interface AccountSandboxUsageProps extends SandboxUsageReportProps {
   readonly owner: UsageOwnerScope;
   readonly windowDays: number;
   readonly timezone: string;
+  readonly selectedSandboxId: string | null;
+  readonly onSelectSandboxId: (sandboxId: string | null) => void;
 }
 
 type OnSelectSandbox = (sandboxId: string, name: string) => void;
@@ -110,8 +113,14 @@ function AccountSandboxUsage(
     readonly sandboxes: readonly SandboxSummary[];
   },
 ): ReactNode {
-  const { client, owner, windowDays, timezone } = props;
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const {
+    client,
+    owner,
+    windowDays,
+    timezone,
+    selectedSandboxId: selectedId,
+    onSelectSandboxId: setSelectedId,
+  } = props;
   // The installed mobile app draws no resource charts.
   const charted = !isMobileApp();
   // Read for its sandboxes alone, which name the destroyed ones. Its series
@@ -137,11 +146,12 @@ function AccountSandboxUsage(
     props.sandboxes,
     roster.data?.sandboxes ?? [],
   );
-  const selectable = charted && roster.data?.coverage !== "not-offered";
+  const resourcesSelectable =
+    charted && roster.data?.coverage !== "not-offered";
   // A sandbox the period has no usage for is not in the list to select.
-  const selected = selectable
-    ? rows.find((row) => row.sandboxId === selectedId)
-    : undefined;
+  // Keep a requested selection marked on its row even when resource charts are
+  // withheld (installed mobile or not-offered); only resource charts wait on that gate.
+  const selected = rows.find((row) => row.sandboxId === selectedId);
   return (
     <div className="flex flex-col gap-5">
       <AccountSandboxCharges
@@ -149,7 +159,9 @@ function AccountSandboxUsage(
         rows={rows}
         paging={props.paging}
         selectedId={selected?.sandboxId ?? null}
-        onSelect={selectable ? (sandboxId) => setSelectedId(sandboxId) : null}
+        onSelect={
+          resourcesSelectable ? (sandboxId) => setSelectedId(sandboxId) : null
+        }
       />
       <SandboxNamesFailed
         rows={rows}
@@ -159,10 +171,10 @@ function AccountSandboxUsage(
           void roster.refetch({ cancelRefetch: false });
         }}
       />
-      {selectable && selected === undefined ? (
+      {resourcesSelectable && selected === undefined ? (
         <SelectSandboxPrompt rows={rows} />
       ) : null}
-      {selected?.name === undefined ? null : (
+      {!resourcesSelectable || selected?.name === undefined ? null : (
         <SelectedSandboxResources
           client={client}
           owner={owner}
@@ -540,7 +552,11 @@ function SandboxSummaryTableRow(props: {
     );
   }
   return (
-    <tr className={cn("border-t", props.selected && "bg-foreground/5")}>
+    <tr
+      className={cn("border-t", props.selected && "bg-foreground/5")}
+      aria-current={props.selected ? "true" : undefined}
+      data-sandbox-id={row.sandboxId}
+    >
       <td>{nameCell}</td>
       <td className="text-right">
         {props.loading ? "Loading…" : formatMinutes(report?.awakeMinutes)}
@@ -586,16 +602,8 @@ function accountSummaryRows(
     sandboxId: report.sandboxId,
     name:
       sandboxes.find((sandbox) => sandbox.id === report.sandboxId)
-        ?.displayName ?? rosterName(roster, report.sandboxId),
+        ?.displayName ?? sandboxRosterName(roster, report.sandboxId),
     report,
     selectable: true,
   }));
-}
-
-function rosterName(
-  roster: HostSandboxResourcesResponse["sandboxes"],
-  sandboxId: string,
-): string | undefined {
-  const label = roster.find((row) => row.sandboxId === sandboxId)?.label;
-  return label === undefined || label.trim() === "" ? undefined : label;
 }
