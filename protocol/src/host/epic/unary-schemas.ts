@@ -2108,19 +2108,11 @@ export const createChatForkSourceSchema = lazySchema(() =>
   z.object({
     sourceChatId: z.string(),
     assistantMessageId: z.string(),
-    // Optional content-block boundary within the selected assistant message.
-    // Q&A actions pass the interview block id so a completed assistant turn can
-    // be forked at the question checkpoint instead of at the end of the row.
-    // Message-level forks leave this null/absent and retain the whole message.
+    // Legacy wire fields retained on frozen released `epic.createChat` schemas
+    // (`released-baseline-surface.json`). Newly constructed assistant-message
+    // forks send `null` and `"settled"`, and current hosts settle any pending
+    // interview blocks at the fork boundary unconditionally.
     interviewBlockId: z.string().nullish(),
-    // Disposition for interview (AskUserQuestion) blocks still pending at the
-    // fork boundary when forking mid-Q&A:
-    //  - "pending" - re-open each carried question in the fork as an answerable
-    //    detached pending (A/B fork: answer differently and proceed in parallel).
-    //  - "settled" - close each carried question as reference-only so the fork's
-    //    composer is immediately free (Cross Question fork: interrogate the
-    //    assistant instead of answering).
-    // null/absent defaults to "pending".
     carriedInterviews: z.enum(["pending", "settled"]).nullish(),
   }),
 );

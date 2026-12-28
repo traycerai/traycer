@@ -1599,7 +1599,7 @@ export const toolCallBlockSchemaPreOutsideConversations = lazySchema(() =>
     ),
 );
 
-export const toolCallBlockSchema = lazySchema(() =>
+export const toolCallBlockSchemaV174 = lazySchema(() =>
   toolCallBlockSchemaPreDeferredTriggerProposal
     .extend({
       deferredTriggerProposal: deferredTriggerProposalStampSchema.optional(),
@@ -1623,6 +1623,11 @@ export const toolCallBlockSchema = lazySchema(() =>
           canCarryDeferredTrigger(value)),
       "Expected a standalone deferred trigger proposal",
     ),
+);
+export const toolCallBlockSchema = lazySchema(() =>
+  toolCallBlockSchemaV174.safeExtend({
+    reading: z.enum(["must_read", "skippable"]).optional().catch(undefined),
+  }),
 );
 
 export type ToolCallBlock = z.infer<typeof toolCallBlockSchema>;
@@ -3484,26 +3489,8 @@ export const interviewBlockSchemaPreOutsideConversations = lazySchema(() =>
     /**
      * The settlement-owned envelope for terminal facts a LATER minor adds.
      *
-     * This exists to make one guarantee enforceable that otherwise cannot be:
-     * `clearInterviewSettlement` - the single owner of "forget this interview
-     * was ever settled", used by the `pending` fork disposition - can only clear
-     * fields it knows about. A future minor that adds a terminal settlement fact
-     * as a NEW TOP-LEVEL block key would be invisible to it, so a reopened fork
-     * would carry a terminal fact into a fresh question. Nothing in a flat shape
-     * prevents that, and no amount of documentation makes an older build clear a
-     * key it has never heard of.
-     *
-     * So future settlement facts go in HERE. The clearer replaces the whole
-     * envelope with `{}` rather than enumerating its contents, which means it
-     * clears facts written by builds that postdate it. Unknown keys OUTSIDE the
-     * envelope are framing/provider data and deliberately survive a clear - that
-     * is the raw-overlay guarantee (`overlayInterviewSettlementPatch`) and it is
-     * why this is a narrow envelope and not a catch-all.
-     *
-     * The current settlement fields stay top-level: they are named in the
-     * contract, the reducer enumerates them, and a guard test asserts that
-     * enumeration stays exhaustive against this schema. This envelope covers the
-     * one case that guard cannot - a field that does not exist yet.
+     * Retained in the persisted block schema for wire and storage compatibility
+     * and carried through unchanged by `applyInterviewSettlement`.
      */
     settlementExtensions: z
       .record(z.string(), z.unknown())

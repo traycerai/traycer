@@ -381,7 +381,6 @@ function forkTarget(): ChatForkDialogTarget {
     sourceChatId: "source-chat",
     sourceChatTitle: "Source chat",
     assistantMessageId: "assistant-message-1",
-    interviewBlockId: null,
     parentId: null,
     settingsSeed: SETTINGS_SEED,
     workspaceSeed: {
@@ -401,9 +400,6 @@ function forkTarget(): ChatForkDialogTarget {
         ],
       },
     },
-    seedIntentOverride: null,
-    carriedInterviews: "settled",
-    forkMode: "plain",
     initialHostId: null,
     onlyHostIds: null,
     stagedSandbox: {

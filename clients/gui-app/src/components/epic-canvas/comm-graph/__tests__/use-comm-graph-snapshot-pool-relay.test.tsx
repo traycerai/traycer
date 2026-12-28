@@ -1,12 +1,13 @@
 // The agent graph of a task Traycer cloud serves: the host directory resolves
-// the pool by id and never lists it, so the relay list must lead with it, and
-// the REAL hook then delivers a viewer event the cloud relays. The seam is the
-// subscription opener: what it is asked to dial, and what it hands back.
+// the pool by id and never lists it, so the relay list must lead with it, also
+// while the list of computers has not been read, and the REAL hook then
+// delivers a viewer event the cloud relays. The seam is the subscription
+// opener: what it is asked to dial, and what it hands back.
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { HostCommunicationGraphCloudFeedEvent } from "@traycer/protocol/host/epic/communication-graph";
-import { useCommGraphSnapshot } from "@/components/epic-canvas/comm-graph/use-comm-graph-snapshot";
+import { useCommGraphHeldFeed } from "@/components/epic-canvas/comm-graph/use-comm-graph-held-feed";
 import { __setCommGraphCloudSubscriptionOpenerForTests } from "@/lib/comm-graph/comm-graph-opener-override";
 import { __resetCommGraphCloudRegistryForTests } from "@/lib/comm-graph/comm-graph-cloud-registry";
 import { __resetCommGraphRegistryForTests } from "@/lib/comm-graph/comm-graph-registry";
@@ -18,9 +19,8 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 const PROFILE = { userId: "user-1", userName: "U", email: "u@example.com" };
 const CONTEXT = { userId: "user-1", username: "U" };
 
-// The host directory lists computers only, and this task has none.
-vi.mock("@/hooks/host/use-host-directory-list-query", () => ({
-  useHostDirectoryList: () => ({ data: [] }),
+vi.mock("@/hooks/host/use-listed-hosts", () => ({
+  useListedHosts: () => null,
 }));
 vi.mock("@/lib/host/use-durable-stream-transport", () => ({
   useDurableStreamTransportFactory: () => vi.fn(),
@@ -64,7 +64,7 @@ afterEach(() => {
   __setCommGraphDataCommitWindowMsForTests(null);
 });
 
-describe("useCommGraphSnapshot on a task Traycer cloud serves", () => {
+describe("the graph's feed of a task Traycer cloud serves", () => {
   it("dials the pool first and receives the viewer's events through it", async () => {
     const requests: CommGraphCloudSubscriptionRequest[] = [];
     __setCommGraphCloudSubscriptionOpenerForTests((request) => {
@@ -73,7 +73,7 @@ describe("useCommGraphSnapshot on a task Traycer cloud serves", () => {
     });
 
     const { result } = renderHook(() =>
-      useCommGraphSnapshot("epic-1", [], POOL_HOST_ID),
+      useCommGraphHeldFeed("epic-1", [], POOL_HOST_ID),
     );
 
     await waitFor(() => expect(requests).toHaveLength(1));

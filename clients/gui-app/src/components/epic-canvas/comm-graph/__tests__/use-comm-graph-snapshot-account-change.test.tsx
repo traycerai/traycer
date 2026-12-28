@@ -7,10 +7,13 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostCommunicationGraphCloudFeedEvent } from "@traycer/protocol/host/epic/communication-graph";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import { useCommGraphHeldFeed } from "@/components/epic-canvas/comm-graph/use-comm-graph-held-feed";
+import { useCommGraphPlayback } from "@/components/epic-canvas/comm-graph/use-comm-graph-playback";
 import {
-  useCommGraphSnapshot,
-  type CommGraphTaskSnapshot,
-} from "@/components/epic-canvas/comm-graph/use-comm-graph-snapshot";
+  useCommGraphTransport,
+  type CommGraphTransport,
+} from "@/components/epic-canvas/comm-graph/use-comm-graph-transport";
+import { personComputer } from "@/lib/comm-graph/__tests__/listed-computers";
 import { __resetCommGraphCloudRegistryForTests } from "@/lib/comm-graph/comm-graph-cloud-registry";
 import type {
   CommGraphCloudSubscriptionHandlers,
@@ -20,7 +23,12 @@ import { __setCommGraphDataCommitWindowMsForTests } from "@/lib/comm-graph/comm-
 import { __setCommGraphCloudSubscriptionOpenerForTests } from "@/lib/comm-graph/comm-graph-opener-override";
 import { __resetCommGraphRegistryForTests } from "@/lib/comm-graph/comm-graph-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { useCommGraphTimelineStore } from "@/stores/epics/comm-graph-timeline-store";
+import type { CommGraphHeldFeed } from "@/lib/comm-graph/held-feed";
+import { commGraphCursorForEvent } from "@/lib/comm-graph/comm-graph-timeline";
+import {
+  readCommGraphTimelineEpicState,
+  useCommGraphTimelineStore,
+} from "@/stores/epics/comm-graph-timeline-store";
 
 const directoryEntries = vi.hoisted(() => ({
   current: [] as ReadonlyArray<HostDirectoryEntry>,
@@ -29,10 +37,8 @@ const openTransportStub = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/host/use-durable-stream-transport", () => ({
   useDurableStreamTransportFactory: () => openTransportStub,
 }));
-vi.mock("@/hooks/host/use-host-directory-list-query", () => ({
-  useHostDirectoryList: () => ({
-    data: directoryEntries.current,
-  }),
+vi.mock("@/hooks/host/use-listed-hosts", () => ({
+  useListedHosts: () => directoryEntries.current,
 }));
 
 interface Account {
@@ -80,6 +86,9 @@ let streams: CommGraphCloudSubscriptionHandlers[] = [];
 /** The version each stream was opened after, `null` for the start. */
 let openedAfter: (number | null)[] = [];
 
+/** Whether a stream says that its history is in. */
+let catchesUp = true;
+
 /** The feed is that of whoever is signed in as the stream is opened. */
 const openCloudFeed: CommGraphCloudSubscriptionOpener = (request) => {
   const userId = useAuthStore.getState().contextMetadata?.userId;
@@ -95,12 +104,14 @@ const openCloudFeed: CommGraphCloudSubscriptionOpener = (request) => {
   request.handlers.onStatus("live");
   request.handlers.onAvailability("available");
   request.handlers.onSnapshot(rows, account.messages, null);
-  request.handlers.onCaughtUp(
-    last === undefined
-      ? since
-      : { ingestVersion: last.ingestVersion, eventId: last.eventId },
-    account.messages,
-  );
+  if (catchesUp) {
+    request.handlers.onCaughtUp(
+      last === undefined
+        ? since
+        : { ingestVersion: last.ingestVersion, eventId: last.eventId },
+      account.messages,
+    );
+  }
   return { close: () => undefined };
 };
 
@@ -114,14 +125,23 @@ function signIn({ userId, name }: Account): void {
     );
 }
 
-type Graph = RenderHookResult<CommGraphTaskSnapshot, unknown>;
+type Graph = RenderHookResult<
+  { readonly held: CommGraphHeldFeed; readonly transport: CommGraphTransport },
+  unknown
+>;
 
 function openGraph(): Graph {
-  return renderHook(() => useCommGraphSnapshot("epic-1", ["computer-1"], null));
+  return renderHook(() => {
+    const held = useCommGraphHeldFeed("epic-1", ["computer-1"], null);
+    useCommGraphPlayback("epic-1", held);
+    return { held, transport: useCommGraphTransport("epic-1", held) };
+  });
 }
 
 function shown(graph: Graph): string[] {
-  return graph.result.current.events.map((event) => event.messageText ?? "");
+  return graph.result.current.held.events.map(
+    (event) => event.messageText ?? "",
+  );
 }
 
 /** A reads the task's graph, closes it and signs out. */
@@ -132,12 +152,13 @@ function readAsAThenSignOut(): void {
   act(() => useAuthStore.getState().setSignedOut());
 }
 
-describe("useCommGraphSnapshot across a change of account", () => {
+describe("the graph's feed across a change of account", () => {
   beforeEach(() => {
     __setCommGraphDataCommitWindowMsForTests(0);
-    directoryEntries.current = [];
+    directoryEntries.current = [personComputer("computer-1")];
     streams = [];
     openedAfter = [];
+    catchesUp = true;
     signIn(A);
     useCommGraphTimelineStore.setState({ stateByEpicId: {} });
     __resetCommGraphCloudRegistryForTests();
@@ -196,6 +217,27 @@ describe("useCommGraphSnapshot across a change of account", () => {
     });
 
     expect(shown(graph)).toEqual(messagesOf(B));
+  });
+
+  it("does not take through B's messages a step that waited for A's", () => {
+    catchesUp = false;
+    const graph = openGraph();
+    const last = graph.result.current.held.events.at(-1);
+    if (last === undefined) throw new Error("A's messages are not held");
+    const position = commGraphCursorForEvent(last);
+    act(() => graph.result.current.transport.moveTo(position));
+    act(() => graph.result.current.transport.stepForward());
+    const timeline = () => {
+      const { cursor, pendingSteps } = readCommGraphTimelineEpicState("epic-1");
+      return { cursor, pendingSteps };
+    };
+    expect(timeline()).toEqual({ cursor: position, pendingSteps: [1] });
+
+    catchesUp = true;
+    act(() => signIn(B));
+
+    expect(shown(graph)).toEqual(messagesOf(B));
+    expect(timeline()).toEqual({ cursor: position, pendingSteps: [] });
   });
 
   it("reads A's feed again from the start when A signs out and in under an open graph", () => {

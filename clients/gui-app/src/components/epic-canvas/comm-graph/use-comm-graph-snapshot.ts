@@ -10,6 +10,7 @@
  * redial through an unmounted component's stale transport dependencies.
  */
 import {
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -20,10 +21,17 @@ import { admittedHostKeyIdentity } from "@traycer-clients/shared/host-client/hos
 import { useDurableStreamTransportFactory } from "@/lib/host/use-durable-stream-transport";
 import {
   EMPTY_COMM_GRAPH_SNAPSHOT,
+  type CommGraphEvent,
   type CommGraphHostStatus,
   type CommGraphSnapshot,
 } from "@/lib/comm-graph/comm-graph-events";
+import type { CommGraphRelayReconciliation } from "@/lib/comm-graph/comm-graph-cloud-relay";
 import { createCommGraphCloudSubscriptionOpener } from "@/lib/comm-graph/comm-graph-cloud-stream-opener";
+import {
+  commGraphFeedsOf,
+  isPersonCommGraphFeed,
+  type CommGraphDirectory,
+} from "@/lib/comm-graph/comm-graph-feed";
 import {
   acquireCommGraphCloudSubscription,
   getCommGraphCloudSubscriptionManager,
@@ -45,98 +53,91 @@ import {
   hostUnavailability,
   isRemoteHostDirectoryEntry,
 } from "@traycer-clients/shared/host-client/remote-fetcher";
-import {
-  POOL_HOST_ID,
-  type HostDirectoryEntry,
-} from "@traycer-clients/shared/host-client/host-directory";
-import { useHostDirectoryList } from "@/hooks/host/use-host-directory-list-query";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { readProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
+import { useHostDiscoveryFailed } from "@/hooks/host/use-host-discovery-concluded";
+import { useListedHosts } from "@/hooks/host/use-listed-hosts";
 import { useRemoteSessionsPollReadiness } from "@/hooks/host/use-remote-sessions-poll-readiness";
 import {
   readCommGraphTimelineEpicState,
   reconcileCommGraphCloudAuthorityCursor,
   returnCommGraphToLive,
   useCommGraphCursor,
+  useCommGraphHasPendingSteps,
 } from "@/stores/epics/comm-graph-timeline-store";
-import { commGraphCursorIndex } from "@/lib/comm-graph/comm-graph-transport";
+import { commGraphRowsAround } from "@/lib/comm-graph/comm-graph-timeline";
+import { COMM_GRAPH_FIRST_POSITION } from "@/lib/comm-graph/held-feed";
 import { withEnvironmentArmGraphEvents } from "@/lib/comm-graph/compose-comm-graph-events";
 import { useEnvironmentArmGraphEvents } from "@/hooks/environment/use-environment-arms";
-
-/** With the two facts of {@link useCommGraphComposition}. */
-export interface CommGraphTaskSnapshot extends CommGraphSnapshot {
-  readonly isWhole: boolean;
-  readonly isComplete: boolean;
-}
-
-export function useCommGraphSnapshot(
-  epicId: string,
-  hostIds: ReadonlyArray<string>,
-  tabHostId: string | null,
-): CommGraphTaskSnapshot {
-  const { isComplete, isWhole, snapshot } = useCommGraphComposition(
-    epicId,
-    hostIds,
-    tabHostId,
-  );
-  return useMemo(
-    () => ({ ...snapshot, isComplete, isWhole }),
-    [isComplete, isWhole, snapshot],
-  );
-}
 
 /**
  * Where the task's history stands for a reader that must not draw from part
  * of it: `unavailable` while the viewer feed cannot deliver (no cloud
  * verdict, no host to relay it, or its relay down), whatever it already
- * holds; otherwise `complete` once the viewer feed's initial history and each
- * team environment arm's are in, `loading` before.
+ * holds; `loading` until the viewer feed's initial history and each team
+ * environment arm's are in; then `complete`, or `unavailable` where the list of
+ * those environments could not be read.
  */
 export type CommGraphHistoryState = "loading" | "complete" | "unavailable";
 
 /** Relay statuses under which the feed delivers nothing until it recovers. */
-const UNDELIVERABLE_STATUSES: ReadonlySet<CommGraphHostStatus> = new Set([
-  "reconnecting",
-  "unreachable",
-  "failed",
-  "unsupported",
-]);
+export const UNDELIVERABLE_STATUSES: ReadonlySet<CommGraphHostStatus> = new Set(
+  ["reconnecting", "unreachable", "failed", "unsupported"],
+);
+
+/** Who can relay a task's cloud graph feed. */
+export interface CommGraphRelays {
+  /** In the order they are asked, each with the feed it reads. */
+  readonly relays: CommGraphRelayReconciliation;
+  /**
+   * The first list of computers is still on its way. Only the pool is asked
+   * until it is in, as nobody can say whose messages any other computer would
+   * bring. Once a read of the list has failed that still holds, but there is
+   * nothing to wait for any more, and this is `false`.
+   */
+  readonly awaitsList: boolean;
+  /**
+   * Nobody is known to be there to dial. The task's own hosts then stand in, if
+   * it has any that are listed.
+   */
+  readonly noneDialable: boolean;
+}
 
 /**
  * The hosts that can relay the task's cloud graph feed, in the order the feed
  * tries them: the task session's host first, then every other dialable host,
- * the pool ahead of all when the session is the pool's. Every relay serves
- * the same cloud history, so a reader of one page of it asks the first.
+ * the pool ahead of all when the session is the pool's.
+ *
+ * They do not all serve the same history: which feed each one reads is
+ * `commGraphFeedsOf`'s to say.
  */
-export function useCommGraphRelayHostIds(
+export function useCommGraphRelays(
   hostIds: ReadonlyArray<string>,
   tabHostId: string | null,
-): {
-  readonly relayHostIds: ReadonlyArray<string>;
-  /** The directory's rows, `undefined` while it is still loading. */
-  readonly directory: readonly HostDirectoryEntry[] | undefined;
-  readonly hasReadySessionFor: (hostId: string) => boolean;
-} {
-  const hostDirectory = useHostDirectoryList();
+): CommGraphRelays {
+  const directory = useListedHosts();
+  const listFailed = useHostDiscoveryFailed();
+  const feeds = useMemo(() => commGraphFeedsOf(directory), [directory]);
   // Any signed-in host may relay the cloud feed. Origin hosts can all be
   // offline (or absent for legacy agents), but the cloud view remains
   // available through another host in the user's directory. Relay choice
-  // never becomes row identity or changes the source of history.
+  // never becomes row identity.
   // Relay dialability depends on the pull-only session cache, so the
   // directory query alone cannot see a session dying or appearing under an
   // `offline` entry. This subscription re-renders on a readiness
   // flip, which recomputes the two memos below and reconciles the new relay
   // set and readiness keys into the cloud manager as one update.
   const directoryHostIdsForReadiness = useMemo(
-    () => (hostDirectory.data ?? []).map((entry) => entry.hostId),
-    [hostDirectory.data],
+    () => (directory ?? []).map((entry) => entry.hostId),
+    [directory],
   );
   const hasReadySessionFor = useRemoteSessionsPollReadiness(
     directoryHostIdsForReadiness,
   );
   // The TAB's host relays the feed, then everyone else in ID order as failover.
   //
-  // Every dialable host relays the same rows, so the choice decides only which
-  // link the epic's whole cloud feed rides - and the epic tab is already riding
-  // one. Sorting by ID alone handed the feed to whichever host ID sorted first,
+  // The choice decides which link the epic's whole cloud feed rides - and the
+  // epic tab is already riding one. Sorting by ID alone handed the feed to whichever host ID sorted first,
   // which on an account with several hosts is an unrelated machine. Preferring
   // the LOCAL host was rejected for the same reason in reverse: on mobile there
   // is no local host at all, and the feed has to work through the remote host
@@ -152,85 +153,33 @@ export function useCommGraphRelayHostIds(
   // Traycer cloud is never a directory row: the directory resolves it by id
   // and lists hosts only. So a task the cloud serves leads with it here,
   // ahead of whatever computers can also relay.
+  const dialableHostIds = useMemo(
+    () => dialableHostIdsOf(directory, hasReadySessionFor),
+    [directory, hasReadySessionFor],
+  );
   const relayHostIds = useMemo(() => {
     const computerHostIds = computerRelayHostIds(
-      hostDirectory.data,
-      hasReadySessionFor,
+      dialableHostIds,
       hostIds,
       tabHostId,
-    );
+    ).filter((hostId) => feeds.has(hostId));
     return tabHostId === POOL_HOST_ID
       ? [POOL_HOST_ID, ...computerHostIds]
       : computerHostIds;
-  }, [hasReadySessionFor, hostDirectory.data, hostIds, tabHostId]);
-  return { relayHostIds, directory: hostDirectory.data, hasReadySessionFor };
-}
-
-/**
- * The task's graph as `useCommGraphSnapshot` reads it, and where its history
- * stands (`CommGraphHistoryState`). The graph's own readiness is the viewer
- * feed's alone, so an arm that never answers cannot hold it.
- */
-export function useCommGraphComposition(
-  epicId: string,
-  hostIds: ReadonlyArray<string>,
-  tabHostId: string | null,
-): {
-  readonly snapshot: CommGraphSnapshot;
-  readonly history: CommGraphHistoryState;
-  /**
-   * The snapshot's events run to the end of the history, as it was last read:
-   * also while nobody can bring what has come since.
-   */
-  readonly isWhole: boolean;
-  /** No event is on its way that is not here yet. */
-  readonly isComplete: boolean;
-} {
-  // Stable for this component's lifetime, and reads every host dependency live
-  // on each dial - but only while this component is mounted to keep refreshing
-  // them, which is why the claim below hands it back on unmount.
-  const openTransport = useDurableStreamTransportFactory();
-
-  const cloudOpenerOverride = getCommGraphCloudSubscriptionOpenerOverride();
-  const cloudOpener = useMemo(
-    () =>
-      cloudOpenerOverride ??
-      createCommGraphCloudSubscriptionOpener(openTransport),
-    [cloudOpenerOverride, openTransport],
-  );
-
-  // This surface's claim identity, stable for its lifetime. An object rather
-  // than the opener itself: a test override hands every surface the SAME opener
-  // function, and two surfaces must still count as two claims. Held in state
-  // rather than a ref because the effect below closes over it, and a ref may
-  // not be read during render.
-  const [cloudClaim] = useState<object>(() => ({}));
-
-  // Resolving the manager is claim-free and idempotent, so it is safe here:
-  // `useSyncExternalStore` needs it during render, and a StrictMode double
-  // render must not double-claim.
-  const cloudTask = useCommGraphCloudTask(epicId);
-  const cloudManager = useMemo(
-    () => getCommGraphCloudSubscriptionManager(cloudTask),
-    [cloudTask],
-  );
-
-  const { relayHostIds, directory, hasReadySessionFor } =
-    useCommGraphRelayHostIds(hostIds, tabHostId);
+  }, [dialableHostIds, feeds, hostIds, tabHostId]);
   // The ID set does not change when a host publishes its endpoint late or
   // upgrades in place. Keep that transport identity separately so a retained
   // cloud manager can retry a prior dial/compatibility failure for the same
   // host ID, without reopening on an equivalent directory re-emit.
-  const relayReadinessKeys = useMemo(() => {
+  const readinessKeys = useMemo(() => {
     const entriesByHostId = new Map(
       directory?.map((entry) => [entry.hostId, entry]),
     );
     return new Map(
       relayHostIds.map((hostId) => {
         const entry = entriesByHostId.get(hostId);
-        if (entry === undefined) {
-          return [hostId, "directory-pending"] as const;
-        }
+        // The pool, which is no row.
+        if (entry === undefined) return [hostId, ""] as const;
         return [
           hostId,
           [
@@ -262,26 +211,146 @@ export function useCommGraphComposition(
       }),
     );
   }, [directory, hasReadySessionFor, relayHostIds]);
+  const relays = useMemo(
+    () => ({ hostIds: relayHostIds, readinessKeys, feeds }),
+    [feeds, readinessKeys, relayHostIds],
+  );
+  return {
+    relays,
+    awaitsList: directory === null && !listFailed,
+    // The cloud needs no row to be there.
+    noneDialable: dialableHostIds.length === 0 && tabHostId !== POOL_HOST_ID,
+  };
+}
+
+/**
+ * Who relays the shared graph, of all that could. In a build with a pool its
+ * arms bring every team's messages (`useEnvironmentArmGraphEvents`), so the
+ * relay reads the person's feed alone: through the person's own computers, and
+ * the pool behind them where it does not lead. A team's computer would bring
+ * another feed, in which the cursor of this one means nothing.
+ */
+function sharedGraphRelays(
+  relays: CommGraphRelayReconciliation,
+  awaitsList: boolean,
+): CommGraphRelayReconciliation {
+  if (readProcessHostRpcTierPlan().pool === null) return relays;
+  const hostIds = relays.hostIds.filter((hostId) =>
+    isPersonCommGraphFeed(relays.feeds.get(hostId) ?? ""),
+  );
+  return {
+    ...relays,
+    // Where the pool leads, its second place counts for nothing.
+    hostIds: awaitsList ? hostIds : [...hostIds, POOL_HOST_ID],
+  };
+}
+
+/**
+ * The newest of `arrivals`, each the last of one feed, by when it got here. When
+ * it was sent does not say: a message can be brought after a later one of
+ * another feed. One that goes with its feed leaves none, as an older one of
+ * another feed would read as having just happened.
+ */
+function useNewestArrival(
+  arrivals: ReadonlyArray<CommGraphEvent | null>,
+): CommGraphEvent | null {
+  const [known, setKnown] = useState(() => ({
+    arrivals,
+    newest: arrivals.find((arrival) => arrival !== null) ?? null,
+  }));
+  if (
+    known.arrivals.length === arrivals.length &&
+    known.arrivals.every((arrival, index) => arrival === arrivals[index])
+  ) {
+    return known.newest;
+  }
+  const newest =
+    arrivals.find(
+      (arrival) => arrival !== null && !known.arrivals.includes(arrival),
+    ) ?? (arrivals.includes(known.newest) ? known.newest : null);
+  setKnown({ arrivals, newest });
+  return newest;
+}
+
+export interface CommGraphComposition {
+  readonly snapshot: CommGraphSnapshot;
+  readonly history: CommGraphHistoryState;
+  /**
+   * The snapshot's events run to the end of the history, as it was last read:
+   * also while nobody can bring what has come since. With `isMissingArms`, to
+   * the end of the rest.
+   */
+  readonly isWhole: boolean;
+  /** No event is on its way that is not here yet. */
+  readonly isComplete: boolean;
+  /** The team environments' events are not in it, and nobody is asking. */
+  readonly isMissingArms: boolean;
+}
+
+/**
+ * The task's graph, and where its history stands (`CommGraphHistoryState`).
+ * The graph's own readiness is the viewer feed's alone, so an arm that never
+ * answers cannot hold it.
+ */
+export function useCommGraphComposition(
+  epicId: string,
+  hostIds: ReadonlyArray<string>,
+  tabHostId: string | null,
+): CommGraphComposition {
+  // Stable for this component's lifetime, and reads every host dependency live
+  // on each dial - but only while this component is mounted to keep refreshing
+  // them, which is why the claim below hands it back on unmount.
+  const openTransport = useDurableStreamTransportFactory();
+
+  const cloudOpenerOverride = getCommGraphCloudSubscriptionOpenerOverride();
+  const cloudOpener = useMemo(
+    () =>
+      cloudOpenerOverride ??
+      createCommGraphCloudSubscriptionOpener(openTransport),
+    [cloudOpenerOverride, openTransport],
+  );
+
+  // This surface's claim identity, stable for its lifetime. An object rather
+  // than the opener itself: a test override hands every surface the SAME opener
+  // function, and two surfaces must still count as two claims. Held in state
+  // rather than a ref because the effect below closes over it, and a ref may
+  // not be read during render.
+  const [cloudClaim] = useState<object>(() => ({}));
+
+  // Resolving the manager is claim-free and idempotent, so it is safe here:
+  // `useSyncExternalStore` needs it during render, and a StrictMode double
+  // render must not double-claim.
+  const cloudTask = useCommGraphCloudTask(epicId);
+  const cloudManager = useMemo(
+    () => getCommGraphCloudSubscriptionManager(cloudTask),
+    [cloudTask],
+  );
+
+  const { relays: everyRelay, awaitsList } = useCommGraphRelays(
+    hostIds,
+    tabHostId,
+  );
+  const relays = useMemo(
+    () => sharedGraphRelays(everyRelay, awaitsList),
+    [awaitsList, everyRelay],
+  );
 
   // Read through a ref so acquiring does not re-run (and re-claim) every time
   // the host set changes - the claim only needs the set that is current at the
   // moment it attaches.
-  const relayHostIdsRef = useRef(relayHostIds);
+  const relayHostIdsRef = useRef(relays.hostIds);
   useEffect(() => {
-    relayHostIdsRef.current = relayHostIds;
-  }, [relayHostIds]);
+    relayHostIdsRef.current = relays.hostIds;
+  }, [relays]);
 
-  // ONE effect for both halves of a directory update, and BEFORE the claim
-  // below, so a manager never opens against half-installed state. The two
-  // memos are recomputed by the same render and describe the same directory;
-  // pushing them through separate setters let each one dial on the other
-  // half's stale value.
+  // ONE effect for every part of a directory update, and BEFORE the claim
+  // below, so a manager never opens against half-installed state. The parts
+  // are recomputed by the same render and describe the same directory; pushing
+  // them through separate setters let each one dial on another part's stale
+  // value.
   useEffect(() => {
-    cloudManager.reconcileRelays({
-      hostIds: relayHostIds,
-      readinessKeys: relayReadinessKeys,
-    });
-  }, [cloudManager, relayHostIds, relayReadinessKeys]);
+    cloudManager.reconcileRelays(relays);
+  }, [cloudManager, relays]);
 
   // `host.communicationGraph.subscribe` is a Traycer Cloud-sourced feed, read
   // through whichever host relays it on a bearer the cloud must still vouch
@@ -341,49 +410,101 @@ export function useCommGraphComposition(
   // The task's team environments' events, which only the pool serves to a
   // member (`COMM_GRAPH_COMPOSED_VIEW`).
   const arm = useEnvironmentArmGraphEvents(epicId);
+  const lastArrival = useNewestArrival([
+    cloudSnapshot.lastArrival,
+    ...arm.arrivals,
+  ]);
   const snapshot = useMemo(
-    () => withEnvironmentArmGraphEvents(cloudSnapshot, arm.events),
-    [arm.events, cloudSnapshot],
+    () => ({
+      ...withEnvironmentArmGraphEvents(cloudSnapshot, arm.events),
+      lastArrival,
+    }),
+    [arm.events, cloudSnapshot, lastArrival],
   );
   const caughtUp = snapshot.initialHistoryCaughtUp && arm.historySettled;
-  const isComplete = caughtUp && !arm.pending;
-  const isWhole = historyRead && arm.historySettled && !arm.pending;
+  const awaitsArms = arm.pending && !arm.failed;
+  const isComplete = caughtUp && !awaitsArms;
+  const isWhole = historyRead && arm.historyRead && !awaitsArms;
+  // A position can be on a message of an arm that nobody asks for now.
+  const isEveryRowIn = caughtUp && !arm.pending;
   useEffect(() => {
     // Old persisted local cursors may still exist after upgrading. Reconcile
     // them only after the cloud relay has accounted for its initial history;
     // never reinterpret a local row id as a cloud cursor. Its row can also be
     // an environment's, whose history may still be loading.
     if (!cloudAuthorized || !snapshot.initialHistoryCaughtUp) return;
-    reconcileCommGraphCloudAuthorityCursor(epicId, snapshot.events, isComplete);
+    reconcileCommGraphCloudAuthorityCursor(
+      epicId,
+      snapshot.events,
+      isEveryRowIn,
+    );
   }, [
     cloudAuthorized,
     epicId,
-    isComplete,
+    isEveryRowIn,
     snapshot.events,
     snapshot.initialHistoryCaughtUp,
   ]);
   const cursor = useCommGraphCursor(epicId);
+  const hasPendingSteps = useCommGraphHasPendingSteps(epicId);
   // Its row is gone and so is every one before it. Until the whole history is
-  // in, one may still come.
+  // in, one may still come. Steps that waited for it are taken from it first.
   const lost =
-    isComplete &&
+    isEveryRowIn &&
+    !hasPendingSteps &&
     cursor !== null &&
-    commGraphCursorIndex(snapshot.events, cursor) < 0;
+    cursor !== COMM_GRAPH_FIRST_POSITION &&
+    commGraphRowsAround(snapshot.events, cursor).after === 0;
   useEffect(() => {
     if (!lost) return;
     // The cloud's history may just have given it the place of its cloud row.
     if (readCommGraphTimelineEpicState(epicId).cursor !== cursor) return;
     returnCommGraphToLive(epicId);
   }, [cursor, epicId, lost]);
-  // A directory still loading has not yet said which hosts can relay.
-  const noRelay = directory !== undefined && relayHostIds.length === 0;
+  // A list still loading has not yet said which hosts can relay.
+  const noRelay = !awaitsList && relays.hostIds.length === 0;
   const history = commGraphHistoryState(
-    caughtUp,
-    !cloudAuthorized || noRelay || UNDELIVERABLE_STATUSES.has(relayStatus),
+    isComplete,
+    !cloudAuthorized ||
+      noRelay ||
+      UNDELIVERABLE_STATUSES.has(relayStatus) ||
+      (isComplete && arm.failed),
   );
   return useMemo(
-    () => ({ snapshot, history, isComplete, isWhole }),
-    [history, isComplete, isWhole, snapshot],
+    () => ({
+      snapshot,
+      history,
+      isComplete,
+      isWhole,
+      isMissingArms: arm.failed,
+    }),
+    [arm.failed, history, isComplete, isWhole, snapshot],
+  );
+}
+
+/**
+ * The events the task's shared feed already holds, for a reader that cannot
+ * read for itself. It opens nothing.
+ */
+export function useHeldCommGraphEvents(
+  epicId: string,
+): ReadonlyArray<CommGraphEvent> {
+  const cloudTask = useCommGraphCloudTask(epicId);
+  const [observer] = useState<object>(() => ({}));
+  useEffect(() => {
+    observeCommGraphCloudSubscription(cloudTask, observer);
+    return () => {
+      releaseCommGraphCloudObserver(cloudTask, observer);
+    };
+  }, [cloudTask, observer]);
+  return useSyncExternalStore(
+    useCallback(
+      (listener) =>
+        getCommGraphCloudSubscriptionManager(cloudTask).subscribe(listener),
+      [cloudTask],
+    ),
+    () => getCommGraphCloudSubscriptionManager(cloudTask).getSnapshot().events,
+    () => EMPTY_COMM_GRAPH_SNAPSHOT.events,
   );
 }
 
@@ -392,11 +513,24 @@ export function useCommGraphComposition(
  * rows stay, but nothing new reaches them until it recovers.
  */
 function commGraphHistoryState(
-  caughtUp: boolean,
+  isComplete: boolean,
   undeliverable: boolean,
 ): CommGraphHistoryState {
   if (undeliverable) return "unavailable";
-  return caughtUp ? "complete" : "loading";
+  return isComplete ? "complete" : "loading";
+}
+
+function dialableHostIdsOf(
+  directory: CommGraphDirectory,
+  hasReadySessionFor: (hostId: string) => boolean,
+): string[] {
+  return (directory ?? [])
+    .filter(
+      (entry) =>
+        dialableHostEndpointFor(entry, hasReadySessionFor(entry.hostId)) !==
+        null,
+    )
+    .map((entry) => entry.hostId);
 }
 
 /**
@@ -405,19 +539,11 @@ function commGraphHistoryState(
  * directory has none to dial.
  */
 function computerRelayHostIds(
-  directory: readonly HostDirectoryEntry[] | undefined,
-  hasReadySessionFor: (hostId: string) => boolean,
+  dialableHostIds: ReadonlyArray<string>,
   hostIds: ReadonlyArray<string>,
   tabHostId: string | null,
 ): string[] {
-  const dialableHostIds = directory
-    ?.filter(
-      (entry) =>
-        dialableHostEndpointFor(entry, hasReadySessionFor(entry.hostId)) !==
-        null,
-    )
-    .map((entry) => entry.hostId);
-  if (dialableHostIds === undefined || dialableHostIds.length === 0) {
+  if (dialableHostIds.length === 0) {
     return Array.from(new Set(hostIds)).sort();
   }
   const orderedHostIds = Array.from(new Set(dialableHostIds)).sort();

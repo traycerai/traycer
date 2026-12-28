@@ -32,6 +32,7 @@ import {
   TabHostContext,
   useTabHostId,
 } from "@/components/epic-canvas/hooks/use-tab-host-id";
+import { useMobileQuestionEditingForTile } from "@/hooks/ui/use-mobile-question-editing";
 import {
   PaneActivationFocusIntentContext,
   type PaneActivationFocusIntent,
@@ -326,11 +327,18 @@ function ComposerDockPane(props: {
     // handling and the pane's claim.
     return { claim: dropClaim, eventsReachPane: false };
   }, [dropClaim]);
+  const questionEditing = useMobileQuestionEditingForTile(
+    binding.tile.tileInstanceId,
+    binding.tile.chatId,
+    null,
+  );
+  const hiddenForTranscriptQuestion = questionEditing?.kind === "transcript";
   return (
     <div
       data-chat-pane=""
       data-opening-chat-dock-pane=""
-      aria-hidden={hiddenByItself || undefined}
+      hidden={hiddenForTranscriptQuestion || undefined}
+      aria-hidden={hiddenByItself || hiddenForTranscriptQuestion || undefined}
       className={cn(
         "pointer-events-none absolute inset-x-0 bottom-0 z-10 h-full [container-type:size]",
         hiddenByItself && "invisible",

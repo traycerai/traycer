@@ -343,7 +343,9 @@ describe("legacy traycer-* reference components", () => {
       </TraycerEpicReference>,
     );
 
-    clickRef("Some Epic");
+    const chip = screen.getByRole("button", { name: "Some Epic" });
+    expect(chip.querySelector("svg.lucide-layers")).not.toBeNull();
+    fireEvent.click(chip);
 
     expect(openTile).not.toHaveBeenCalled();
     expect(navigateToTabIntent).toHaveBeenCalledTimes(1);

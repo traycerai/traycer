@@ -86,6 +86,8 @@ const teamsWriteSchema = lazySchema(() =>
     }),
     z.object({
       op: z.literal("disconnect"),
+      // A refresh can change the row while the original press is pending.
+      cancelSetup: z.boolean(),
       installKey: z.string().nullable(),
     }),
   ]),

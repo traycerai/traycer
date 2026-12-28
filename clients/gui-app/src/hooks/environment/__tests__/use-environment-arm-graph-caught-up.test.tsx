@@ -70,7 +70,10 @@ describe("useEnvironmentArmGraphEvents history gate", () => {
     expect(view.result.current).toEqual({
       events: [],
       historySettled: false,
+      historyRead: false,
       pending: false,
+      failed: false,
+      arrivals: [],
     });
 
     // The second arm reaches its head at once; the first, delayed, has sent
@@ -188,6 +191,10 @@ describe("useEnvironmentArmGraphEvents history gate", () => {
 
     expect(eventIds(view.result.current.events)).toEqual(["first-1"]);
     expect(view.result.current.historySettled).toBe(true);
+
+    // On the same connection the answer stands, for another reader too.
+    renderHook(() => useEnvironmentArmGraphEvents(EPIC_ID));
+    expect(opensOf(SECOND_ENVIRONMENT)).toHaveLength(1);
   });
 
   it("starts an arm the pool ended over when the task is attached to it, and is settled again only once the fresh history is in", () => {
@@ -257,6 +264,51 @@ describe("useEnvironmentArmGraphEvents history gate", () => {
     expect(view.result.current.historySettled).toBe(true);
   });
 
+  it("reports a live message alone as an arrival, not the history nor what a redial made up for", () => {
+    const view = renderHook(() => useEnvironmentArmGraphEvents(EPIC_ID));
+    const arm = armOf(FIRST_ENVIRONMENT);
+    const bring = (
+      events: ReadonlyArray<HostCommunicationGraphCloudFeedEvent>,
+      caughtUp: boolean,
+    ): void =>
+      act(() =>
+        arm.emit(
+          eventsFrame({
+            epicId: EPIC_ID,
+            generation: 0,
+            events,
+            caughtUp,
+          }),
+          null,
+        ),
+      );
+    const arrivals = () =>
+      view.result.current.arrivals.map((event) => event.eventId);
+
+    bring([armEvent("history-1", 1)], false);
+    bring([armEvent("history-2", 2)], true);
+    expect(arrivals()).toEqual([]);
+
+    bring([armEvent("live-1", 3), armEvent("live-2", 4)], true);
+    expect(arrivals()).toEqual(["live-2"]);
+
+    bring([{ ...armEvent("uploaded", 5), historicalUpload: true }], true);
+    expect(arrivals()).toEqual(["live-2"]);
+
+    act(() => {
+      arm.emitStatus("reconnecting");
+      arm.emitStatus("open");
+    });
+    bring([], false);
+    bring([armEvent("missed", 6)], false);
+    bring([], true);
+    expect(eventIds(view.result.current.events)).toContain("missed");
+    expect(arrivals()).toEqual(["live-2"]);
+
+    bring([armEvent("live-3", 7)], true);
+    expect(arrivals()).toEqual(["live-3"]);
+  });
+
   it("is pending exactly while the published scope says which arms there are is unknown", () => {
     publishEnvironmentArmScope(null, "ready", false);
     const view = renderHook(() => useEnvironmentArmGraphEvents(EPIC_ID));
@@ -277,7 +329,10 @@ describe("useEnvironmentArmGraphEvents history gate", () => {
     expect(view.result.current).toEqual({
       events: [],
       historySettled: true,
+      historyRead: true,
       pending: false,
+      failed: false,
+      arrivals: [],
     });
   });
 });

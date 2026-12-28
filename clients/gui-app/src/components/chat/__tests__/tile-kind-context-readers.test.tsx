@@ -3,11 +3,9 @@
  * provides: a bot, a thread, a worker, and "agent" with no tile around them.
  */
 import { cleanup, render, screen } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { StopChildrenDialog } from "@/components/chat/chat-stop-children-dialog";
-import { InterviewForkActions } from "@/components/chat/segments/interview-fork-actions";
 import { SteerSettingsConflictDialog } from "@/components/chat/segments/steer-settings-conflict-dialog";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { AgentRow } from "@/hooks/agent/use-agent-stop-controls";
@@ -112,56 +110,5 @@ describe("<SteerSettingsConflictDialog />", () => {
       "This agent can't take a message while its turn is running.",
     );
     expect(text).not.toMatch(/^.*This (bot|thread) can't take/);
-  });
-});
-
-describe("<InterviewForkActions />", () => {
-  async function tooltip(kind: ChatTitleKind | null): Promise<string> {
-    const actions = (
-      <InterviewForkActions onFork={vi.fn()} disabled={false} display="icons" />
-    );
-    render(
-      kind === null ? (
-        <TooltipProvider>{actions}</TooltipProvider>
-      ) : (
-        inTile(kind, actions)
-      ),
-    );
-    const user = userEvent.setup({ delay: null });
-    await user.hover(screen.getByRole("button", { name: "Cross Question" }));
-    const tips = await screen.findAllByRole("tooltip");
-    return tips.map((tip) => tip.textContent).join("\n");
-  }
-
-  it.each([
-    ["agent", "worker"],
-    ["chat", "agent"],
-  ] as const)(
-    "names a %s tile's chat as %s in the fork tooltip",
-    async (kind, noun) => {
-      expect(await tooltip(kind)).toContain(
-        `Fork on this ${noun}'s folder from this Q&A checkpoint`,
-      );
-    },
-  );
-
-  it.each([
-    ["bot", "bot"],
-    ["thread", "thread"],
-  ] as const)(
-    "asks about a question in a %s tile's thread",
-    async (kind, _noun) => {
-      const text = await tooltip(kind);
-      expect(text).toBe("Ask about this question");
-      expect(text).not.toContain("Fork on this");
-    },
-  );
-
-  it("says agent outside any chat tile", async () => {
-    const text = await tooltip(null);
-    expect(text).toContain(
-      "Fork on this agent's folder from this Q&A checkpoint",
-    );
-    expect(text).not.toMatch(/Fork on this (bot|thread)'s folder/);
   });
 });

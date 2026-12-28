@@ -12,7 +12,7 @@ import {
   isOutsideRecord,
   lastWords,
   lastWordsCopy,
-  leavesOpenFacts,
+  leavesRequestOpen,
 } from "@traycer/protocol/persistence/chat-transcript/focused-outside";
 import {
   anchorErrorCopy,
@@ -326,7 +326,7 @@ function keepOutsideFacts(
   parts: Map<string, OpenContentBlock>,
 ): void {
   for (const block of blocks) {
-    if (parts.has(block.blockId) || !leavesOpenFacts(block)) continue;
+    if (parts.has(block.blockId) || !leavesRequestOpen(block, null)) continue;
     parts.set(block.blockId, openWorkStub(block));
   }
   for (const slice of slices) {

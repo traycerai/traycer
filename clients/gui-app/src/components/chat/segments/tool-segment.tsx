@@ -998,6 +998,7 @@ function A2ASendToolSegment(
     refusal === null ? null : <A2ASendRefusalLine sentence={refusal} />;
   const delivery = useA2ASendDeliveryPresentation(
     props.agentMessageDelivery,
+    refusal !== null,
     showsFault,
   );
   const destructive = sendSegmentIsDestructive(
@@ -1005,6 +1006,7 @@ function A2ASendToolSegment(
     delivery.undelivered,
     props.externalReply,
   );
+  const awaitsReply = sendAwaitsReply(send, refusal !== null, destructive);
 
   // The header is one row and the receiver name is the only element allowed
   // to shrink, so every fixed-width neighbour costs name characters on a
@@ -1030,7 +1032,7 @@ function A2ASendToolSegment(
             />
           </>
         )}
-        {send.expectReply ? <ReplyExpectedIcon /> : null}
+        {awaitsReply ? <ReplyExpectedIcon /> : null}
       </span>
       {externalReplyBadge(props.externalReply, delivery.badge, showsFault)}
       <ToolBadge state={badgeState} endState={endState} />
@@ -1065,7 +1067,7 @@ function A2ASendToolSegment(
     <div className="flex flex-col gap-2">
       {delivery.note}
       {variant === "row" ? null : refusalLine}
-      {send.expectReply ? <ReplyExpectedNote /> : null}
+      {awaitsReply ? <ReplyExpectedNote /> : null}
       <AgentMessageBody
         value={send.message}
         bodyFindUnitId={bodyFindUnitId}
@@ -1152,7 +1154,13 @@ function PersonMessageSegment(
   });
   const delivery = useA2ASendDeliveryPresentation(
     props.agentMessageDelivery,
+    refusal !== null,
     showsFault,
+  );
+  const destructive = sendSegmentIsDestructive(
+    showsFault,
+    delivery.undelivered,
+    props.externalReply,
   );
   const settled = badgeState === "end-state" && endState === null;
   const reactions = useCourierSendReactions(id);
@@ -1161,7 +1169,7 @@ function PersonMessageSegment(
       message={send.message}
       bodyFindUnitId={chatFindA2ASendBodyUnitId(id)}
       isStreaming={isStreaming}
-      expectReply={send.expectReply}
+      awaitsReply={sendAwaitsReply(send, refusal !== null, destructive)}
       srLabel={externalReplySrLabel(props.externalReply, delivery.srLabel)}
       status={
         settled ? null : <ToolBadge state={badgeState} endState={endState} />
@@ -1201,6 +1209,15 @@ function sendSegmentIsDestructive(
   return showsFault || undelivered || isRefusedExternalReply(stamp);
 }
 
+/** A send that didn't go through promises no reply, whatever it asked for. */
+function sendAwaitsReply(
+  send: AgentMessageSend,
+  refused: boolean,
+  destructive: boolean,
+): boolean {
+  return send.expectReply && !refused && !destructive;
+}
+
 function externalReplySrLabel(
   stamp: ExternalReplyStamp | undefined,
   deliveryLabel: string,
@@ -1229,7 +1246,7 @@ function PersonMessageText(props: {
   readonly message: string;
   readonly bodyFindUnitId: string;
   readonly isStreaming: boolean;
-  readonly expectReply: boolean;
+  readonly awaitsReply: boolean;
   /** What the card told a screen reader: that this text was sent, and how it fared. */
   readonly srLabel: string;
   readonly status: ReactNode;
@@ -1277,7 +1294,7 @@ function PersonMessageText(props: {
           {props.fault}
         </p>
       )}
-      {props.expectReply ? <ReplyExpectedNote /> : null}
+      {props.awaitsReply ? <ReplyExpectedNote /> : null}
       {props.reactions}
     </div>
   );
@@ -1294,6 +1311,7 @@ interface A2ASendDeliveryPresentation {
 
 function useA2ASendDeliveryPresentation(
   delivery: AgentMessageDelivery | null,
+  refused: boolean,
   showsFault: boolean,
 ): A2ASendDeliveryPresentation {
   const hostEntry = useHostDirectoryEntry(delivery?.targetHostId ?? null);
@@ -1305,7 +1323,7 @@ function useA2ASendDeliveryPresentation(
     return {
       undelivered: false,
       iconClassName: showsFault ? "text-destructive" : "text-primary",
-      srLabel: "Sent message",
+      srLabel: sendSrLabel("Sent message", refused, showsFault),
       badge: null,
       note: null,
     };
@@ -1314,7 +1332,9 @@ function useA2ASendDeliveryPresentation(
   return {
     undelivered,
     iconClassName: deliveryIconClassName(view, showsFault),
-    srLabel: view.srLabel,
+    srLabel: undelivered
+      ? view.srLabel
+      : sendSrLabel(view.srLabel, refused, showsFault),
     // A fault already carries the error badge; a second tag would only repeat
     // it. A refusal is not a fault (see `a2aSendRefusalSentence`).
     badge:
@@ -1323,6 +1343,19 @@ function useA2ASendDeliveryPresentation(
       ),
     note: <A2ADeliveryNote view={view} />,
   };
+}
+
+/**
+ * The spoken label of a send no delivery failure is recorded for. A fault can
+ * follow a message that arrived, so its label says only that the send failed.
+ */
+function sendSrLabel(
+  sentLabel: string,
+  refused: boolean,
+  showsFault: boolean,
+): string {
+  if (showsFault) return "Failed message";
+  return refused ? "Undelivered message" : sentLabel;
 }
 
 function deliveryIconClassName(

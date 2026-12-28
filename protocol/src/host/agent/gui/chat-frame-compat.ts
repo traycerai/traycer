@@ -13,6 +13,8 @@ import {
   CHAT_SUBSCRIBE_SECRET_SAVED_MINOR,
   CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR,
   CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR,
+  CHAT_SUBSCRIBE_WORKER_ANSWER_MINOR,
+  CHAT_SUBSCRIBE_OUTSIDE_ACTIVITY_MINOR,
 } from "./chat-subscribe-connector-minors";
 export {
   CHAT_SUBSCRIBE_EXTERNAL_MESSAGE_MINOR,
@@ -29,6 +31,7 @@ export {
   CHAT_SUBSCRIBE_SECRET_SAVED_MINOR,
   CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR,
   CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR,
+  CHAT_SUBSCRIBE_OUTSIDE_ACTIVITY_MINOR,
 } from "./chat-subscribe-connector-minors";
 import { chatSubscribeSupportsHeldRecords } from "./chat-subscribe-held-records";
 import {
@@ -1984,7 +1987,28 @@ export function rowSkeletonEntriesForLine(
   entries: readonly RowSkeletonEntry[],
   negotiated: SchemaVersion | null,
 ): readonly RowSkeletonEntry[] {
-  const withoutFocused = rowSkeletonEntriesWithoutFocused(entries, negotiated);
+  const projected: readonly RowSkeletonEntry[] =
+    chatSubscribeSupportsOutsideActivity(negotiated) ||
+    !entries.some((entry) => "outside" in entry)
+      ? entries
+      : entries.map(({ outside: _outside, ...entry }) => entry);
+  const entriesForPeer =
+    supportsWorkerAnswer(negotiated) ||
+    !projected.some(
+      (entry) =>
+        entry.outside?.kind === "arrival" && entry.outside.workerAnswer,
+    )
+      ? projected
+      : projected.map((entry) => {
+          if (entry.outside?.kind !== "arrival" || !entry.outside.workerAnswer)
+            return entry;
+          const { workerAnswer: _answer, ...outside } = entry.outside;
+          return { ...entry, outside };
+        });
+  const withoutFocused = rowSkeletonEntriesWithoutFocused(
+    entriesForPeer,
+    negotiated,
+  );
   if (chatSubscribeSupportsPersonReaction(negotiated)) return withoutFocused;
   if (
     !withoutFocused.some(
@@ -2559,6 +2583,7 @@ function projectHeldRecordsFrame(
 const BLOCK_STAMP_MINORS = [
   ["connectorProposal", CHAT_SUBSCRIBE_CONNECTOR_PROPOSAL_MINOR],
   ["nextSteps", CHAT_SUBSCRIBE_REPLY_NEXT_STEPS_MINOR],
+  ["reading", CHAT_SUBSCRIBE_OUTSIDE_ACTIVITY_MINOR],
   ["connectorPost", CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR],
   ["connectorLine", CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR],
   ["answersEvent", CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR],
@@ -2612,6 +2637,126 @@ function projectToolCallStampsFrame(
   });
 }
 
+export function chatSubscribeSupportsOutsideActivity(
+  version: SchemaVersion | null,
+): boolean {
+  return (
+    version?.major === 1 &&
+    version.minor >= CHAT_SUBSCRIBE_OUTSIDE_ACTIVITY_MINOR
+  );
+}
+
+function withoutOutside(value: unknown): unknown {
+  if (!isRecord(value) || !("outside" in value)) return value;
+  const { outside: _outside, ...entry } = value;
+  return entry;
+}
+
+export function supportsWorkerAnswer(version: SchemaVersion | null): boolean {
+  return (
+    version?.major === 1 && version.minor >= CHAT_SUBSCRIBE_WORKER_ANSWER_MINOR
+  );
+}
+
+function withoutWorkerAnswer(entry: unknown): unknown {
+  if (
+    !isRecord(entry) ||
+    !isRecord(entry.outside) ||
+    !("workerAnswer" in entry.outside)
+  )
+    return entry;
+  return { ...entry, outside: withoutKeys(entry.outside, ["workerAnswer"]) };
+}
+
+function projectIndexEntries(
+  value: unknown,
+  project: (entry: unknown) => unknown,
+): unknown {
+  if (!isRecord(value)) return value;
+  let projected = value;
+  for (const key of ["entries", "updated"]) {
+    const items: unknown = value[key];
+    if (!Array.isArray(items)) continue;
+    const updates = key === "updated" || value.type === "updated";
+    const entries = items.map((item: unknown) => {
+      if (!updates || !isRecord(item)) return project(item);
+      const entry = project(item.entry);
+      return entry === item.entry ? item : { ...item, entry };
+    });
+    if (entries.some((entry, index) => entry !== items[index]))
+      projected = { ...projected, [key]: entries };
+  }
+  return projected;
+}
+
+function projectOutsideIndex(
+  frame: ProjectedChatSubscribeServerFrame,
+  project: (entry: unknown) => unknown,
+): ProjectedChatSubscribeServerFrame {
+  if (frame.kind === "skeletonChunk") {
+    const chunk = projectIndexEntries(frame.chunk, project);
+    return chunk === frame.chunk ? frame : { ...frame, chunk };
+  }
+  if (frame.kind === "indexChanged" && Array.isArray(frame.changes)) {
+    const original: unknown[] = frame.changes;
+    const changes = original.map((change) =>
+      projectIndexEntries(change, project),
+    );
+    return changes.every((item, index) => item === original[index])
+      ? frame
+      : { ...frame, changes };
+  }
+  if (frame.kind === "snapshot" && isRecord(frame.snapshot)) {
+    if (project === withoutWorkerAnswer) {
+      const { indexSuffix, compactIndexSuffix } = frame.snapshot;
+      const suffix = projectIndexEntries(indexSuffix, project);
+      let compact = compactIndexSuffix;
+      if (
+        isRecord(compactIndexSuffix) &&
+        Array.isArray(compactIndexSuffix.rows)
+      ) {
+        const original: unknown[] = compactIndexSuffix.rows;
+        const rows = original.map(project);
+        if (
+          "answers" in compactIndexSuffix ||
+          rows.some((row, i) => row !== original[i])
+        )
+          compact = { ...withoutKeys(compactIndexSuffix, ["answers"]), rows };
+      }
+      if (suffix === indexSuffix && compact === compactIndexSuffix)
+        return frame;
+      return {
+        ...frame,
+        snapshot: {
+          ...frame.snapshot,
+          ...(suffix !== indexSuffix && { indexSuffix: suffix }),
+          ...(compact !== compactIndexSuffix && {
+            compactIndexSuffix: compact,
+          }),
+        },
+      };
+    }
+    const { openingRows, compactIndexSuffix, ...withoutRows } = frame.snapshot;
+    const suffix = withoutRows.indexSuffix;
+    // A long 1.76 primer is optional. Earlier readers get the same rows
+    // from the index stream and cannot decode more than 256 here.
+    if (
+      isRecord(suffix) &&
+      Array.isArray(suffix.entries) &&
+      suffix.entries.length > 256
+    ) {
+      const { indexSuffix: _indexSuffix, ...snapshot } = withoutRows;
+      return { ...frame, snapshot };
+    }
+    const indexSuffix = projectIndexEntries(suffix, project);
+    if (indexSuffix !== suffix)
+      return { ...frame, snapshot: { ...withoutRows, indexSuffix } };
+    if (openingRows !== undefined || compactIndexSuffix !== undefined)
+      return { ...frame, snapshot: withoutRows };
+  }
+  return frame;
+}
+
 /** Below 1.72 a snapshot never says it is numbered in a Focused index. */
 function projectFocusedIndexFrame(
   frame: ProjectedChatSubscribeServerFrame,
@@ -2625,6 +2770,27 @@ function projectFocusedIndexFrame(
   ) {
     const { indexSuffix: _indexSuffix, ...snapshot } = frame.snapshot;
     frame = { ...frame, snapshot };
+  }
+  if (!chatSubscribeSupportsOutsideActivity(negotiated))
+    frame = projectOutsideIndex(frame, withoutOutside);
+  else if (!supportsWorkerAnswer(negotiated))
+    frame = projectOutsideIndex(frame, withoutWorkerAnswer);
+  if (!supportsWorkerAnswer(negotiated)) {
+    const project = (row: unknown) => {
+      if (
+        !isRecord(row) ||
+        row.role !== "user" ||
+        !isRecord(row.message) ||
+        row.message.kind !== "external" ||
+        !("workerAnswer" in row.message)
+      )
+        return row;
+      return { ...row, message: withoutKeys(row.message, ["workerAnswer"]) };
+    };
+    if (frame.kind === "messageAccepted") {
+      const message = project(frame.message);
+      if (message !== frame.message) frame = { ...frame, message };
+    } else frame = projectTranscriptRows(frame, project);
   }
   if (chatSubscribeSupportsFocusedIndex(negotiated)) return frame;
   if (
@@ -2810,8 +2976,17 @@ function projectTranscriptRows(
   const original = frame.snapshot;
   const chat = projectContainer(original.chat);
   const tail = projectContainer(original.tail);
-  if (chat === original.chat && tail === original.tail) return frame;
-  const snapshot = { ...original };
+  const windows: unknown[] | null = Array.isArray(original.openingRows)
+    ? original.openingRows
+    : null;
+  const opened = windows?.map(projectContainer);
+  const changed = windows && opened?.some((item, i) => item !== windows[i]);
+  if (chat === original.chat && tail === original.tail && !changed)
+    return frame;
+  const snapshot: Record<string, unknown> = {
+    ...original,
+    ...(changed && { openingRows: opened }),
+  };
   if (chat !== original.chat) snapshot.chat = chat;
   if (tail !== original.tail) snapshot.tail = tail;
   return { ...frame, snapshot };

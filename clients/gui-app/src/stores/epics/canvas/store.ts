@@ -115,6 +115,10 @@ import {
   useAnchoredDraftStore,
 } from "@/stores/comments/anchored-draft-store";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
+import {
+  commGraphEpicIdsWithPendingSteps,
+  dropCommGraphPendingSteps,
+} from "@/stores/epics/comm-graph-timeline-store";
 import { evictTileFindUi, resetFind } from "@/stores/tile-find/tile-find-store";
 import { promoteChatTabPersistenceToDurable } from "@/stores/chats/chat-tab-persistence-eviction";
 import {
@@ -178,6 +182,7 @@ import {
   updateCommGraphTileCamera,
   updateCommGraphTileOfficeCamera,
   updateCommGraphTileView,
+  updateOutsideActivityFilter,
   updateGitDiffTileView,
   updateSnapshotDiffTileView,
   updateSnapshotDiffTilePayload,
@@ -199,10 +204,12 @@ import {
 } from "@/stores/epics/canvas/tile-tree";
 import {
   isChatOpeningTileRef,
+  isCommGraphTileRef,
+  isPublishedChatTileRef,
   isUnsupportedEpicTerminalRef,
   isOpenableEpicNodeKind,
-  isPublishedChatTileRef,
   makeOpenableNodeRef,
+  hasConflictingChatPublicIds,
   type ChatTabTileRef,
   type EdgeDropPosition,
   type EpicCanvasTileRef,
@@ -210,6 +217,7 @@ import {
   type EpicCanvasState,
   type CommGraphTileCamera,
   type CommGraphTileViewState,
+  type OutsideActivityFilter,
   type EpicPipGeometry,
   type EpicViewTab,
   type GitDiffTileViewState,
@@ -849,6 +857,11 @@ export interface EpicCanvasStore {
     tabId: string,
     tileId: string,
     dashboardTabId: string | null,
+  ) => void;
+  updateOutsideActivityFilterInTab: (
+    tabId: string,
+    instanceId: string,
+    filter: OutsideActivityFilter,
   ) => void;
   updateCommGraphTileViewInTab: (
     tabId: string,
@@ -2204,7 +2217,11 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
       // places nothing.
       const placeInTabCanvas = (
         tabId: string,
-        place: (canvas: EpicCanvasState) => PlacedCanvas,
+        node: EpicCanvasTileRef,
+        place: (
+          canvas: EpicCanvasState,
+          node: EpicCanvasTileRef,
+        ) => PlacedCanvas,
         authority: ChatPlacementAuthority | undefined,
       ): Omit<PlacedFocusTarget, "target"> => {
         const ran: {
@@ -2214,7 +2231,7 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
         const accepted = setGuardedCanvasState(
           (state) =>
             updateTabCanvas(state, tabId, (canvas) => {
-              const placed = place(canvas);
+              const placed = place(canvas, node);
               ran.placed = placed;
               return placed.canvas;
             }),
@@ -2312,10 +2329,11 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
         }
         const placed = placeInTabCanvas(
           tabId,
-          (canvas) =>
+          node,
+          (canvas, identified) =>
             placeAtPaneEdge(canvas, targetPaneId, position, {
               kind: "node",
-              node,
+              node: identified,
             }),
           authority,
         );
@@ -3004,7 +3022,8 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
           if (!mayLeaveStartupTile(tabId, () => true)) return TILE_NOT_PLACED;
           return placeInTabCanvas(
             tabId,
-            (canvas) => placeTile(canvas, node, false, null),
+            node,
+            (canvas, identified) => placeTile(canvas, identified, false, null),
             undefined,
           ).placement;
         },
@@ -3092,7 +3111,9 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
           const before = canvasForExistingTab(get(), tabId);
           const placed = placeInTabCanvas(
             tabId,
-            (canvas) => placeTile(canvas, node, preview, null),
+            node,
+            (canvas, identified) =>
+              placeTile(canvas, identified, preview, null),
             authority,
           );
           const canvas = canvasForExistingTab(get(), tabId);
@@ -3110,7 +3131,8 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
           if (!mayLeaveStartupTile(tabId, () => true)) return TILE_NOT_PLACED;
           return placeInTabCanvas(
             tabId,
-            (canvas) => placeTile(canvas, node, true, null),
+            node,
+            (canvas, identified) => placeTile(canvas, identified, true, null),
             undefined,
           ).placement;
         },
@@ -3201,7 +3223,9 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
         openTileInBackgroundTab: (tabId, node) =>
           placeInTabCanvas(
             tabId,
-            (canvas) => placeTileInBackgroundTab(canvas, node),
+            node,
+            (canvas, identified) =>
+              placeTileInBackgroundTab(canvas, identified),
             undefined,
           ).placement,
 
@@ -3259,7 +3283,9 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
           const before = canvasForExistingTab(get(), tabId);
           const placed = placeInTabCanvas(
             tabId,
-            (canvas) => placeTileInBackgroundTab(canvas, node),
+            node,
+            (canvas, identified) =>
+              placeTileInBackgroundTab(canvas, identified),
             authority,
           );
           const after = canvasForExistingTab(get(), tabId);
@@ -3275,7 +3301,9 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
             return TILE_NOT_PLACED;
           return placeInTabCanvas(
             tabId,
-            (canvas) => placeTileInPane(canvas, paneId, ref, options),
+            ref,
+            (canvas, identified) =>
+              placeTileInPane(canvas, paneId, identified, options),
             undefined,
           ).placement;
         },
@@ -3302,7 +3330,9 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
             before === null ? null : findPaneById(before.root, paneId);
           const placed = placeInTabCanvas(
             tabId,
-            (canvas) => placeTileInPane(canvas, paneId, ref, options),
+            ref,
+            (canvas, identified) =>
+              placeTileInPane(canvas, paneId, identified, options),
             options.authority,
           );
           const canvas = canvasForExistingTab(get(), tabId);
@@ -3420,6 +3450,14 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
           set((state) =>
             updateTabCanvas(state, tabId, (canvas) =>
               showDashboardTileTab(canvas, tileId, dashboardTabId),
+            ),
+          );
+        },
+
+        updateOutsideActivityFilterInTab: (tabId, instanceId, filter) => {
+          set((state) =>
+            updateTabCanvas(state, tabId, (canvas) =>
+              updateOutsideActivityFilter(canvas, instanceId, filter),
             ),
           );
         },
@@ -3590,7 +3628,7 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
             updateTabCanvas(state, tabId, (canvas) =>
               dropOnTabStrip(
                 canvas,
-                { kind: "node", node },
+                { kind: "node", node: node },
                 targetPaneId,
                 targetIndex,
               ),
@@ -3955,7 +3993,8 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
           publishedInstanceId,
           liveRef,
         ) => {
-          const canvas = get().canvasByTabId[tabId];
+          const state = get();
+          const canvas = state.canvasByTabId[tabId];
           if (copyYieldsToOtherOwner(canvas, publishedInstanceId, liveRef))
             return;
           // The dedup path of `replaceTab` CLOSES the copy rather than
@@ -4958,6 +4997,7 @@ export function tagRecordedChatTile(input: {
   readonly address: ChatPlacementReceipt["address"];
   readonly instanceId: string;
   readonly ownerUserId: string;
+  readonly publicId?: string | null | undefined;
 }): boolean {
   return tagChatTile(input, undefined);
 }
@@ -4967,10 +5007,11 @@ function tagChatTile(
     readonly address: ChatPlacementReceipt["address"];
     readonly instanceId: string;
     readonly ownerUserId: string;
+    readonly publicId?: string | null | undefined;
   },
   authorize: AuthorizeChatPlacement | undefined,
 ): boolean {
-  const { address, instanceId, ownerUserId } = input;
+  const { address, instanceId, ownerUserId, publicId } = input;
   const state = useEpicCanvasStore.getState();
   const tabId = Object.keys(state.canvasByTabId).find(
     (id) =>
@@ -4983,7 +5024,8 @@ function tagChatTile(
     tile.ownerUserId !== undefined ||
     tile.id !== address.chatId ||
     tile.hostId !== address.hostId ||
-    state.tabsById[tabId]?.epicId !== address.epicId
+    state.tabsById[tabId]?.epicId !== address.epicId ||
+    hasConflictingChatPublicIds(tile.publicId, publicId)
   ) {
     return false;
   }
@@ -4998,7 +5040,7 @@ function tagChatTile(
           ...canvas,
           tilesByInstanceId: {
             ...canvas.tilesByInstanceId,
-            // Learnt before the owner was known, so perhaps another's chat.
+            // A mark learnt before the owner was known could be another chat’s.
             [instanceId]: { ...held, ownerUserId, chatMark: undefined },
           },
         };
@@ -5528,6 +5570,44 @@ function resolveClosedChatIdentity(
   }
   return null;
 }
+
+/** The tasks whose communication graph is a tile of some open tab. */
+function openCommGraphEpicIds(
+  state: Pick<EpicCanvasStore, "canvasByTabId" | "openTabOrder">,
+): ReadonlySet<string> {
+  return new Set(
+    state.openTabOrder
+      .flatMap((tabId) =>
+        Object.values(state.canvasByTabId[tabId]?.tilesByInstanceId ?? {}),
+      )
+      .flatMap((tile) =>
+        tile !== undefined && isCommGraphTileRef(tile) ? [tile.epicId] : [],
+      ),
+  );
+}
+
+// Unmounting a graph that is still open keeps the steps that wait in it, so
+// only a close can drop them. The open tabs tell a close, not the canvases: a
+// closed tab keeps its canvas for a reopen.
+useEpicCanvasStore.subscribe((state, previous) => {
+  if (
+    state.openTabOrder === previous.openTabOrder &&
+    state.canvasByTabId === previous.canvasByTabId
+  ) {
+    return;
+  }
+  // This runs on every change of a canvas, a camera's among them, and to look
+  // for the open graphs goes through every tile. Few of them have steps waiting.
+  const waiting = commGraphEpicIdsWithPendingSteps();
+  if (waiting.length === 0) return;
+  const open = openCommGraphEpicIds(state);
+  const shut = waiting.filter((epicId) => !open.has(epicId));
+  if (shut.length === 0) return;
+  const wasOpen = openCommGraphEpicIds(previous);
+  for (const epicId of shut) {
+    if (wasOpen.has(epicId)) dropCommGraphPendingSteps(epicId);
+  }
+});
 
 // Evict session scroll anchors for tile instanceIds removed from the canvas.
 // `useScrollRestoration` also checks tile liveness before unmount persistence,

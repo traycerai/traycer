@@ -1,5 +1,18 @@
 import { useChatAttachmentScope } from "@/components/chat/chat-attachment-scope-context";
-import { use, useEffect, useState, type ReactNode } from "react";
+import {
+  use,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
+import { announceQuestionPageLeaving } from "@/components/chat/chat-timeline-follow-latch";
+import {
+  hasMobileQuestionEditingCard,
+  useMobileQuestionCardCleanup,
+} from "@/hooks/ui/use-mobile-question-editing";
 import { useQuestionDigits } from "./use-question-digits";
 import { ADVANCE_DELAY_MS } from "./pending-interview/use-interview-card";
 import { Check, Clock, Star } from "lucide-react";
@@ -672,12 +685,12 @@ function QuestionCardBody(props: {
 }): ReactNode {
   const { requestId, input, actions, settled } = props;
   const find = useCardFind(requestId);
-  const { page: safePage, setPage } = useQuestionPage(
-    requestId,
-    input.fields.length,
-    actions.page,
-    find,
-  );
+  const {
+    page: safePage,
+    setPage,
+    cardScopeRef,
+    carryFocusPage,
+  } = useQuestionPage(requestId, input.fields.length, actions.page, find);
   const paged = input.fields.length > 1;
   const field = input.fields[safePage];
   // A frozen card's footer is the last page's: what was sent, or skipped.
@@ -688,10 +701,12 @@ function QuestionCardBody(props: {
   const next = (): void => setPage(safePage + 1);
   const { highlight } = actions;
   const disabled = props.disabled || highlight !== null;
+  useMobileQuestionCardCleanup(cardScopeRef, settled === null && !disabled);
   const onEnter = enterAction(disabled, isLast, actions, next);
   const sentence = settled && settled.outcomeLine;
   return (
     <RequestShell
+      ref={cardScopeRef}
       find={find}
       label="Question from the agent"
       kind="Question"
@@ -732,6 +747,7 @@ function QuestionCardBody(props: {
         openAt={openQuestionTime(settled === null, props.askedAt)}
         highlight={highlight}
         sending={actions.pending === "send"}
+        autoFocusField={carryFocusPage === safePage}
         onChoose={(optionId) => {
           find?.release();
           actions.choose(safePage, optionId);
@@ -792,7 +808,14 @@ function useQuestionPage(
   count: number,
   livePage: number | null,
   find: CardFind | null,
-): { readonly page: number; readonly setPage: (page: number) => void } {
+): {
+  readonly page: number;
+  readonly setPage: (page: number) => void;
+  readonly cardScopeRef: RefObject<HTMLElement | null>;
+  readonly carryFocusPage: number | null;
+} {
+  const cardScopeRef = useRef<HTMLElement>(null);
+  const [carryFocusPage, setCarryFocusPage] = useState<number | null>(null);
   const [frozenPage, setFrozenPage] = useState(0);
   const page = livePage ?? frozenPage;
   const matched =
@@ -806,8 +829,13 @@ function useQuestionPage(
       rememberPage(requestId, matched);
   }, [livePage, matched, requestId]);
   return {
+    cardScopeRef,
+    carryFocusPage,
     page: Math.min(matched ?? page, count - 1),
     setPage: (next) => {
+      setCarryFocusPage(
+        hasMobileQuestionEditingCard(cardScopeRef.current) ? next : null,
+      );
       find?.release();
       if (livePage === null) setFrozenPage(next);
       else rememberPage(requestId, next);
@@ -921,6 +949,7 @@ function FieldControl(props: {
   readonly openAt: number | null;
   readonly highlight: string | null;
   readonly sending: boolean;
+  readonly autoFocusField: boolean;
   readonly onChoose: (optionId: string) => void;
   readonly findUnits: { readonly label: string; readonly body: string };
   readonly field: RequestField;
@@ -932,7 +961,15 @@ function FieldControl(props: {
   readonly onChange: (next: FieldDraft) => void;
 }): ReactNode {
   const { field, findUnits, draft, onChange } = props;
-  const pageRef = useQuestionDigits(props.openAt !== null);
+  const open = props.openAt !== null;
+  const pageRef = useQuestionDigits(open);
+  // Each field has its own key. Its last layout still has the old height,
+  // both when the next field replaces it and when the request settles.
+  useLayoutEffect(() => {
+    const page = pageRef.current;
+    if (!open || !page) return;
+    return () => announceQuestionPageLeaving(page);
+  }, [open, pageRef]);
   // The custom-answer field opens for typing only when the person picks it,
   // never because a card with a typed answer scrolled into view.
   const [otherPicked, setOtherPicked] = useState(false);
@@ -996,7 +1033,7 @@ function FieldControl(props: {
           accessibleName={field.label}
           placeholder={OTHER_PLACEHOLDER}
           disabled={props.disabled}
-          startLive={false}
+          startLive={props.autoFocusField}
           mentionRoots={props.mentionRoots}
           onChange={editText}
           onEnter={props.onEnter}
@@ -1065,7 +1102,7 @@ function FieldControl(props: {
           number={props.openAt === null ? null : field.options.length + 1}
           draft={draft}
           disabled={props.disabled}
-          startLive={otherPicked}
+          startLive={otherPicked || props.autoFocusField}
           recommendedTag={
             recommended === null || recommended.text === null ? null : (
               <RecommendedTag />

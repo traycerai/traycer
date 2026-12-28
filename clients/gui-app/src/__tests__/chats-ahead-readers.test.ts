@@ -106,8 +106,6 @@ const ACTS: Readonly<Record<string, string>> = {
     "drawn where the task alone is read",
   "components/task-bots/bot-triggers/webhook/bot-webhooks.tsx":
     "drawn in the bot settings, where the task alone is read",
-  "components/task-bots/task-panel/thread-placement-dialog.tsx":
-    "the row menu closes the item that opens it",
 };
 
 const SRC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");

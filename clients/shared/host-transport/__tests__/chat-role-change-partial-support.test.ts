@@ -194,7 +194,7 @@ describe("chat role change partial support", () => {
         epicId: "epic-1",
         chatId: "chat-1",
         newParentId: null,
-        threadAction: "promote",
+        threadAction: "move",
       },
       requiredHostMethodVersion: null,
       openAck: oldHost,
@@ -205,7 +205,7 @@ describe("chat role change partial support", () => {
       epicId: "epic-1",
       chatId: "chat-1",
       newParentId: null,
-      threadAction: "promote",
+      threadAction: "move",
     });
     answer(socket, request, { updated: true });
     await expect(pending).resolves.toEqual({ updated: true });
@@ -331,7 +331,7 @@ describe("chat role change partial support", () => {
         epicId: "epic-1",
         chatId: "chat-1",
         newParentId: null,
-        threadAction: "promote",
+        threadAction: "move",
       },
       requiredHostMethodVersion: null,
       openAck: ack({
@@ -346,7 +346,7 @@ describe("chat role change partial support", () => {
       epicId: "epic-1",
       chatId: "chat-1",
       newParentId: null,
-      threadAction: "promote",
+      threadAction: "move",
     });
     answer(socket, request, { updated: true });
     await expect(pending).resolves.toEqual({ updated: true });
@@ -443,6 +443,58 @@ describe("chat listing during migration support", () => {
       epicId: "epic-1",
       ownerUserId: "user-1",
       chats: [],
+    };
+    answer(currentComputer.socket, request, result);
+    await expect(currentComputer.pending).resolves.toEqual(result);
+  });
+});
+
+describe("chat choices partial support", () => {
+  it("refuses an older computer and preserves a save and answer on one that states the method", async () => {
+    const rig = makeClient(hostRpcRegistry);
+    const params: RequestOfMethod<typeof hostRpcRegistry, "epic.chatChoices"> =
+      {
+        kind: "save",
+        epicId: "epic-1",
+        mark: "mark-1",
+        choices: [{ chatId: "chat-1", place: { kind: "bot" } }],
+      };
+    const oldComputer = await sendOnFreshSocket({
+      ...rig,
+      method: "epic.chatChoices",
+      params,
+      requiredHostMethodVersion: null,
+      openAck: ack({ "epic.retryChatMigration": { major: 1, minor: 0 } }),
+    });
+    await expect(oldComputer.pending).rejects.toSatisfy(
+      (error: unknown) =>
+        error instanceof HostRpcError && error.code === "E_HOST_UNSUPPORTED",
+    );
+    expect(oldComputer.socket.sent).toHaveLength(0);
+
+    const currentComputer = await sendOnFreshSocket({
+      ...rig,
+      method: "epic.chatChoices",
+      params,
+      requiredHostMethodVersion: null,
+      openAck: ack({ "epic.chatChoices": { major: 1, minor: 0 } }),
+    });
+    const request = await currentComputer.socket.nextRequest();
+    expect(request.method).toBe("epic.chatChoices");
+    expect(request.params).toEqual(params);
+    const result = {
+      kind: "choices",
+      mark: "mark-2",
+      open: true,
+      choices: [
+        {
+          chatId: "chat-1",
+          place: { kind: "bot" },
+          parentChatId: null,
+          status: "waiting",
+        },
+      ],
+      refused: [],
     };
     answer(currentComputer.socket, request, result);
     await expect(currentComputer.pending).resolves.toEqual(result);

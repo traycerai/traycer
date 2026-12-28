@@ -5,6 +5,7 @@ const SETUP_TIME =
 /** Visible words of a bot's Teams row, its list of teams and its Remove. */
 export const TEAMS_ROW_COPY = {
   adding: (name: string) => `Adding @${name}`,
+  cancelling: "Cancelling…",
   setupTime: SETUP_TIME,
   setupWait: `${SETUP_TIME} Traycer tells you when it's ready.`,
   stillAdding: (name: string, teams: readonly string[]) =>

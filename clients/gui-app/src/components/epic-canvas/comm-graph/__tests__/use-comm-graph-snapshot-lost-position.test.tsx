@@ -16,11 +16,11 @@ import type {
   HostCommunicationGraphCloudFeedCursor,
   HostCommunicationGraphCloudFeedEvent,
 } from "@traycer/protocol/host/epic/communication-graph";
-import {
-  useCommGraphComposition,
-  useCommGraphSnapshot,
-} from "@/components/epic-canvas/comm-graph/use-comm-graph-snapshot";
+import { useCommGraphComposition } from "@/components/epic-canvas/comm-graph/use-comm-graph-snapshot";
+import { useCommGraphPlayback } from "@/components/epic-canvas/comm-graph/use-comm-graph-playback";
 import { useCommGraphTransport } from "@/components/epic-canvas/comm-graph/use-comm-graph-transport";
+import { useCommGraphHeldFeed } from "@/components/epic-canvas/comm-graph/use-comm-graph-held-feed";
+import { useCommGraphPictureRows } from "@/components/epic-canvas/comm-graph/use-comm-graph-timeline";
 import { __setCommGraphCloudSubscriptionOpenerForTests } from "@/lib/comm-graph/comm-graph-opener-override";
 import { __resetCommGraphCloudRegistryForTests } from "@/lib/comm-graph/comm-graph-cloud-registry";
 import { __resetCommGraphRegistryForTests } from "@/lib/comm-graph/comm-graph-registry";
@@ -41,9 +41,12 @@ const openTransportStub = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/host/use-durable-stream-transport", () => ({
   useDurableStreamTransportFactory: () => openTransportStub,
 }));
-vi.mock("@/hooks/host/use-host-directory-list-query", () => ({
-  useHostDirectoryList: () => ({ data: [] }),
-}));
+vi.mock("@/hooks/host/use-listed-hosts", async () => {
+  const { personComputer } =
+    await import("@/lib/comm-graph/__tests__/listed-computers");
+  const listed = [personComputer("origin-a")];
+  return { useListedHosts: () => listed };
+});
 
 /**
  * The environments' arm: its messages, whether its history is in, and whether
@@ -51,8 +54,11 @@ vi.mock("@/hooks/host/use-host-directory-list-query", () => ({
  */
 const arm = vi.hoisted(() => ({
   historySettled: true,
+  historyRead: true,
   pending: false,
+  failed: false,
   events: [] as HostCommunicationGraphCloudFeedEvent[],
+  arrivals: [],
 }));
 vi.mock("@/hooks/environment/use-environment-arms", () => ({
   useEnvironmentArmGraphEvents: () => arm,
@@ -116,8 +122,15 @@ async function openFeedOf(
   const closes: Array<Mock<() => void>> = [];
   const requests = captureSubscriptions(closes);
   const view = renderHook(() => {
-    const snapshot = useCommGraphSnapshot(EPIC, ["origin-a"], null);
-    return useCommGraphTransport(EPIC, snapshot);
+    const held = useCommGraphHeldFeed(EPIC, ["origin-a"], null);
+    const { asOfEvents } = useCommGraphPictureRows(held);
+    useCommGraphPlayback(EPIC, held);
+    const transport = useCommGraphTransport(EPIC, held);
+    return {
+      ...transport,
+      position: held.position,
+      shown: held.position === null ? undefined : asOfEvents.at(-1),
+    };
   });
   await waitFor(() => expect(requests).toHaveLength(1));
   const { handlers } = requests[0];
@@ -240,7 +253,7 @@ describe("a held position without a message at or before it", () => {
     },
   );
 
-  it("counts the history as complete while which arms there are is unknown", async () => {
+  it("counts the history as loading while which arms there are is unknown", async () => {
     arm.pending = true;
     const requests = captureSubscriptions([]);
     const view = renderHook(
@@ -254,6 +267,11 @@ describe("a held position without a message at or before it", () => {
       requests[0].handlers.onCaughtUp(HEAD, 2);
     });
 
+    expect(view.result.current).toBe("loading");
+
+    arm.pending = false;
+    view.rerender();
+
     expect(view.result.current).toBe("complete");
   });
 
@@ -264,7 +282,7 @@ describe("a held position without a message at or before it", () => {
     hold(gone(1_500));
 
     expect(held()).toEqual({ cursor: gone(1_500), playing: true });
-    expect(view.result.current.position?.eventId).toBe("row-1");
+    expect(view.result.current.shown?.eventId).toBe("row-1");
   });
 
   it.each([
@@ -287,7 +305,7 @@ describe("a held position without a message at or before it", () => {
       act(() => view.result.current.returnToReplay());
 
       await waitFor(() => expect(held()).toEqual({ cursor, playing: false }));
-      expect(view.result.current.position?.eventId).toBe(shown);
+      expect(view.result.current.shown?.eventId).toBe(shown);
     },
   );
 
@@ -390,12 +408,12 @@ describe("a held position without a message at or before it", () => {
       );
       finish();
       holdOnRow2(playing);
-      expect(view.result.current.position?.eventId).toBe("row-2");
+      expect(view.result.current.shown?.eventId).toBe("row-2");
 
       deleteBefore(3);
 
       expect(held()).toEqual({ cursor: ON_ROW_2, playing });
-      expect(view.result.current.position?.eventId).toBe("row-1");
+      expect(view.result.current.shown?.eventId).toBe("row-1");
     },
   );
 
@@ -409,7 +427,7 @@ describe("a held position without a message at or before it", () => {
       deleteBefore(2);
 
       expect(held()).toEqual({ cursor: ON_ROW_2, playing });
-      expect(view.result.current.position?.eventId).toBe("row-2");
+      expect(view.result.current.shown?.eventId).toBe("row-2");
     },
   );
 
@@ -554,9 +572,13 @@ describe("play and a held position while the feed is closed", () => {
 
   /**
    * Holds the oldest message of a feed read to its end, then reopens the feed
-   * on a first snapshot that no longer has it, with more still to come.
+   * on a first snapshot that no longer has it, with more still to come, and
+   * steps there by `steps`.
    */
-  async function reopenWithoutOldest(playing: boolean) {
+  async function reopenWithoutOldest(
+    playing: boolean,
+    steps: ReadonlyArray<1 | -1>,
+  ) {
     const { view, finish, closes, requests } = await openFeed();
     finish();
     vi.useFakeTimers();
@@ -573,12 +595,14 @@ describe("play and a held position while the feed is closed", () => {
     });
 
     playTicks(3);
-    act(() => view.result.current.stepForward());
-    act(() => view.result.current.stepBackward());
+    for (const step of steps) {
+      const { stepBackward, stepForward } = view.result.current;
+      act(step === 1 ? stepForward : stepBackward);
+    }
     playTicks(3);
 
     expect(held()).toEqual({ cursor: ON_OLDEST, playing });
-    return { view, resumed };
+    return { resumed };
   }
 
   const WHILE = [
@@ -589,7 +613,7 @@ describe("play and a held position while the feed is closed", () => {
   it.each(WHILE)(
     "keeps a missing message while it may still come, and goes on from it, $state",
     async ({ playing, then }) => {
-      const { resumed } = await reopenWithoutOldest(playing);
+      const { resumed } = await reopenWithoutOldest(playing, [1, -1]);
 
       act(() => {
         resumed.onEvent({ ...ROWS[0], ingestVersion: 3 });
@@ -605,13 +629,48 @@ describe("play and a held position while the feed is closed", () => {
   it.each(WHILE)(
     "lets a missing message go once all is in without it, $state",
     async ({ playing }) => {
-      const { resumed } = await reopenWithoutOldest(playing);
+      const { resumed } = await reopenWithoutOldest(playing, []);
 
       act(() => resumed.onCaughtUp(HEAD, 3));
 
       expect(held()).toEqual(LIVE);
     },
   );
+
+  it.each([
+    { step: "on", steps: [1], eventId: "row-2" },
+    { step: "back, which leads nowhere,", steps: [-1], eventId: undefined },
+  ] as const)(
+    "takes a step $step from a missing message before it lets that go",
+    async ({ steps, eventId }) => {
+      const { resumed } = await reopenWithoutOldest(false, steps);
+
+      act(() => resumed.onCaughtUp(HEAD, 3));
+
+      expect(held().cursor?.eventId).toBe(eventId);
+    },
+  );
+
+  it("plays from live at the first message held, where the history was never read to its end", async () => {
+    const { view, closes } = await openFeed();
+    await closeFeed(closes[0]);
+    vi.useFakeTimers();
+
+    act(() => view.result.current.togglePlay());
+
+    expect(view.result.current.shown?.eventId).toBe("row-1");
+    playTicks(1);
+    expect(held()).toMatchObject({
+      cursor: { eventId: "row-2" },
+      playing: true,
+    });
+    // The last one held need not be the task's last.
+    playTicks(3);
+    expect(held()).toMatchObject({
+      cursor: { eventId: "row-2" },
+      playing: true,
+    });
+  });
 
   it("keeps a position with no message before it until the feed is back and caught up", async () => {
     const { finish, closes, requests } = await openFeed();

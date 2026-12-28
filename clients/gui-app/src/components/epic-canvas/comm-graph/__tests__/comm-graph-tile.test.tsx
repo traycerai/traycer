@@ -34,6 +34,11 @@ const hostDirectoryMock = vi.hoisted(() => ({
   onChange: () => ({ dispose: () => undefined }),
 }));
 
+const listedDirectory = vi.hoisted(() => ({
+  rows: undefined as ReadonlyArray<HostDirectoryEntry> | null | undefined,
+  listeners: new Set<() => void>(),
+}));
+
 vi.mock("@/lib/host", () => ({
   useAuthService: () => ({
     revalidateCurrentContext: () => Promise.resolve({ kind: "valid" as const }),
@@ -65,6 +70,28 @@ vi.mock("@/lib/host/use-durable-stream-transport", async () => {
     useDurableStreamTransportFactory: () =>
       fakeDurableStreamTransports().opener,
   };
+});
+
+// Nobody listed is known to be there to dial, so the feed is asked of the
+// computers the task's agents run on.
+vi.mock("@/hooks/host/use-listed-hosts", async () => {
+  const { personComputer } =
+    await import("@/lib/comm-graph/__tests__/listed-computers");
+  const listed = ["host-a", "host-b"].map((hostId) => ({
+    ...personComputer(hostId),
+    websocketUrl: null,
+    transportDialability: "not-dialable" as const,
+  }));
+  const { useSyncExternalStore } = await import("react");
+  const subscribe = (listener: () => void) => {
+    listedDirectory.listeners.add(listener);
+    return () => {
+      listedDirectory.listeners.delete(listener);
+    };
+  };
+  const getSnapshot = () =>
+    listedDirectory.rows === undefined ? listed : listedDirectory.rows;
+  return { useListedHosts: () => useSyncExternalStore(subscribe, getSnapshot) };
 });
 
 vi.mock("@/providers/use-resolved-theme", () => ({
@@ -110,6 +137,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -125,6 +153,8 @@ import {
   advanceLegendListTime,
   installLegendListTestClock,
 } from "@/components/chat/__tests__/legend-list-test-environment";
+import { personComputer } from "@/lib/comm-graph/__tests__/listed-computers";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { CommGraphTile } from "@/components/epic-canvas/renderers/comm-graph-tile";
 import * as commGraphCanvasModule from "@/components/epic-canvas/comm-graph/comm-graph-canvas";
 import * as officeCanvasModule from "@/components/epic-canvas/comm-graph/office/comm-graph-office-canvas";
@@ -343,6 +373,7 @@ const SEED: EpicHarnessSeed = {
         originHostId: HOST_A,
         docResident: true,
       }),
+      chatKind: "bot",
       createdAt: 2,
       updatedAt: 2,
       archived: true,
@@ -369,6 +400,7 @@ const SEED: EpicHarnessSeed = {
         originHostId: HOST_B,
         docResident: true,
       }),
+      chatKind: "bot",
       createdAt: 3,
       updatedAt: 3,
     },
@@ -708,6 +740,7 @@ async function pushResolvedChat(
 }
 
 beforeEach(() => {
+  listedDirectory.rows = undefined;
   // Frames publish as they are applied: these cases read the snapshot in the
   // tick they push in.
   __setCommGraphDataCommitWindowMsForTests(0);
@@ -741,6 +774,8 @@ afterEach(() => {
   // A feed outlives its tile: the next case starts with no history read.
   __resetCommGraphCloudRegistryForTests();
   __setCommGraphCloudSubscriptionOpenerForTests(null);
+  // The task's feed keeps its rows, which the next case would read.
+  __resetCommGraphCloudRegistryForTests();
   useAuthStore.getState().setSignedOut();
   harness.teardown();
   queryClient.clear();
@@ -998,10 +1033,10 @@ function lastFrameAndBounds(
  * what the original probe does to rule that out.
  */
 function LoadedTileGate(props: { readonly show: boolean }) {
-  const { nodes } = useCommGraphAgents(false);
+  const { chats } = useCommGraphAgents();
   return (
     <>
-      <div data-testid="loaded-agent-count">{nodes.length}</div>
+      <div data-testid="loaded-agent-count">{chats.length}</div>
       {props.show ? <TileFromStore /> : null}
     </>
   );
@@ -1087,6 +1122,108 @@ describe("CommGraphTile", () => {
     });
   });
 
+  describe("the focus on a notice as the last agent goes and the first comes", () => {
+    /** Whether the notice's line cuts off what it says. */
+    let isCut = true;
+
+    beforeEach(() => {
+      isCut = true;
+      // jsdom lays nothing out, so the line says it is cut here.
+      vi.spyOn(Element.prototype, "scrollWidth", "get").mockImplementation(
+        function (this: Element) {
+          return isCut && this.hasAttribute("data-comm-graph-notice-line")
+            ? 1
+            : 0;
+        },
+      );
+      harness.teardown();
+      harness.install(EMPTY_SEED, "owner");
+    });
+
+    async function removeChat(chatId: string): Promise<void> {
+      const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+      if (handle === null) throw new Error("the session did not open");
+      await act(async () => {
+        handle.store.getState().applyChatRecordDeltas([
+          {
+            kind: "remove",
+            epicId: EPIC_ID,
+            chatId,
+            ownerUserId: PROFILE.userId,
+            originHostId: HOST_A,
+            ownerEpoch: 0,
+            reason: "deleted",
+          },
+        ]);
+        await Promise.resolve();
+      });
+    }
+
+    /** What the notice says, a button where its line is cut. */
+    const noticeButton = () =>
+      within(screen.getByTestId("comm-graph-notice")).getByRole("button");
+
+    const emptied = async (): Promise<void> => {
+      await removeChat(CHAT_ID);
+      await screen.findByTestId("comm-graph-empty");
+    };
+    const filled = async (): Promise<void> => {
+      await pushResolvedChat(CHAT_ID, "Orchestrator", HOST_A);
+      await screen.findByTestId("comm-graph-canvas");
+    };
+
+    const nothing = async (): Promise<void> => {};
+
+    it.each([
+      {
+        change: "the last agent goes",
+        first: filled,
+        then: emptied,
+        isStillCut: true,
+        focused: noticeButton,
+      },
+      {
+        change: "the last agent goes, with room for the whole notice",
+        first: filled,
+        then: emptied,
+        isStillCut: false,
+        focused: () => screen.getByTestId("comm-graph-empty"),
+      },
+      {
+        change: "the first agent comes",
+        first: nothing,
+        then: filled,
+        isStillCut: true,
+        focused: noticeButton,
+      },
+      {
+        change: "the first agent comes, with room for the whole notice",
+        first: nothing,
+        then: filled,
+        isStillCut: false,
+        focused: () => screen.getByTestId("comm-graph-mode-graph"),
+      },
+    ])(
+      "stays in the graph as $change",
+      async ({ first, then, isStillCut, focused }) => {
+        await renderTile();
+        await screen.findByTestId("comm-graph-empty");
+        await first();
+        const button = noticeButton();
+        act(() => button.focus());
+        expect(document.activeElement).toBe(button);
+
+        isCut = isStillCut;
+        await then();
+
+        await waitFor(() => {
+          expect(document.activeElement).toBe(focused());
+        });
+        expect(button.isConnected).toBe(false);
+      },
+    );
+  });
+
   it("owns horizontal swipes across the whole graph", async () => {
     await renderTile();
 
@@ -1097,6 +1234,34 @@ describe("CommGraphTile", () => {
       forward: true,
     });
   });
+
+  it.each([
+    { drawing: "graph", renderDrawing: renderTile },
+    {
+      drawing: "office",
+      renderDrawing: () => renderSeededOffice(DEFAULT_COMM_GRAPH_VIEW),
+    },
+  ])(
+    "says over the $drawing that messages are loading until the history arrives",
+    async ({ renderDrawing }) => {
+      await renderDrawing();
+      await waitFor(() => {
+        expect(Array.from(openedByHost.keys()).sort()).toEqual([
+          HOST_A,
+          HOST_B,
+        ]);
+      });
+      expect(screen.getByTestId("comm-graph-notice").textContent).toBe(
+        "Loading messages",
+      );
+
+      caughtUp();
+
+      await waitFor(() => {
+        expect(screen.queryByTestId("comm-graph-notice")).toBeNull();
+      });
+    },
+  );
 
   it("opens one relay subscription covering every host the epic's agents reference", async () => {
     await renderTile();
@@ -1376,8 +1541,8 @@ describe("CommGraphTile", () => {
 
       act(() => {
         openedByHost.get(HOST_A)?.onStatus(status, null);
-        // Two origin hosts fall back to two relay CANDIDATES here (no
-        // directory is mocked in this file), and the manager fails over
+        // Two origin hosts fall back to two relay CANDIDATES here (nobody
+        // listed in this file can be dialed), and the manager fails over
         // through them one at a time on rejection - synchronously, within
         // this same call. The failover redial's fresh dial starts back at
         // "connecting", so the second candidate needs driving too, or the
@@ -2733,8 +2898,6 @@ describe("CommGraphTile", () => {
     act(() => {
       relayHandlers.current?.onCaughtUp(null, rows[2].ingestVersion);
     });
-    fireEvent.keyDown(track, { key: "ArrowRight" });
-
     expect(readCommGraphTimelineEpicState(EPIC_ID).cursor?.eventId).toBe(
       rows[1].eventId,
     );
@@ -3184,6 +3347,11 @@ describe("CommGraphTile where nobody has a place", () => {
     chats: SEED.chats.map((chat) => ({ ...chat, chatKind: "agent" })),
   };
 
+  beforeEach(() => {
+    // The graph can use the listed relay for a task containing only workers.
+    answerDirectory([REACHABLE]);
+  });
+
   /** A message between two agents the task has no record of. */
   const UNNAMING: EpicCommunicationGraphEvent = {
     id: 1,
@@ -3244,6 +3412,84 @@ describe("CommGraphTile where nobody has a place", () => {
       expect(screen.queryByTestId("comm-graph-empty")).toBeNull();
     },
   );
+
+  /** The one message that places a worker of the task. */
+  const NAMING: EpicCommunicationGraphEvent = {
+    ...UNNAMING,
+    senderAgentId: CHAT_ID,
+  };
+  const UNAVAILABLE_NOTICE = "Messages can't be loaded right now.";
+  const LOADING_NOTICE = "Loading messages";
+
+  /** What the directory of computers answers. */
+  function answerDirectory(
+    computers: ReadonlyArray<HostDirectoryEntry> | null,
+  ): void {
+    act(() => {
+      listedDirectory.rows = computers;
+      for (const listener of listedDirectory.listeners) listener();
+    });
+  }
+
+  const REACHABLE: HostDirectoryEntry = {
+    ...personComputer(HOST_A),
+    version: "2.0.0",
+  };
+
+  async function openWorkersTile(): Promise<void> {
+    harness.teardown();
+    harness.install(WORKERS_SEED, "owner");
+    // The directory has not answered yet.
+    answerDirectory(null);
+    await renderTile();
+    await waitFor(() =>
+      expect(screen.getByTestId("comm-graph-canvas")).toBeDefined(),
+    );
+  }
+
+  async function expectGraphDrawnThrough(hostId: string): Promise<void> {
+    await waitFor(() =>
+      expect(openRequests.map((request) => request.hostId)).toEqual([hostId]),
+    );
+    await deliver([NAMING]);
+    await waitFor(() =>
+      expect(screen.getByTestId(`comm-graph-node-${CHAT_ID}`)).toBeDefined(),
+    );
+    expect(screen.queryByText(UNAVAILABLE_NOTICE)).toBeNull();
+  }
+
+  it("waits for the directory of computers, then reads workers' messages through the one it lists", async () => {
+    await openWorkersTile();
+
+    expect(screen.getByText(LOADING_NOTICE)).toBeDefined();
+    expect(screen.queryByText(UNAVAILABLE_NOTICE)).toBeNull();
+    expect(openRequests).toEqual([]);
+
+    answerDirectory([REACHABLE]);
+
+    await expectGraphDrawnThrough(HOST_A);
+  });
+
+  it("says messages can't be loaded while no computer can be reached, until one can", async () => {
+    await openWorkersTile();
+
+    answerDirectory([
+      {
+        ...personComputer("unrelated-host"),
+        websocketUrl: null,
+        transportDialability: "not-dialable",
+      },
+    ]);
+
+    await waitFor(() =>
+      expect(screen.getByText(UNAVAILABLE_NOTICE)).toBeDefined(),
+    );
+    expect(openRequests).toEqual([]);
+
+    answerDirectory([REACHABLE]);
+
+    await expectGraphDrawnThrough(HOST_A);
+  });
 
   /** The task's agents are deleted; its messages stay. */
   async function deleteAgents(): Promise<void> {

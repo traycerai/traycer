@@ -477,6 +477,7 @@ const rowMenuHostClient = vi.hoisted(() => {
   const client = {
     getActiveHostId: () => "host-1",
     getRequestContextUserId: () => "u1",
+    resolveHostById: () => null,
     onChange: () => () => undefined,
     requestWithOptions: () => Promise.resolve(undefined),
     createRequesterForHostId: (hostId: string) =>

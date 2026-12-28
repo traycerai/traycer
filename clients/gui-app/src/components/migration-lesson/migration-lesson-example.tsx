@@ -65,6 +65,7 @@ function ExampleList(): ReactNode {
       showsNumbers
       archived={null}
       notKnownLine={null}
+      nowRowEnd={null}
     />
   );
 }

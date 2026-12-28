@@ -1,3 +1,4 @@
+import type { NewBotPack } from "@/components/providers/provider-pack-readiness";
 import {
   applyAccountWrite,
   captureAccountWriteLifetime,
@@ -118,6 +119,9 @@ export interface ComposerToolbarCatalog {
   readonly modelsLoaded: boolean;
   /** Discovery settled without any catalog for this account. */
   readonly modelsFailed: boolean;
+  readonly newBotPack?: NewBotPack | null;
+  readonly waitingForPack?: boolean;
+  readonly newBotRetry?: boolean;
   /**
    * The person's pick is presented and sent as it is, never swapped for the
    * first runnable harness: either the send goes to a sandbox that is staged
@@ -202,6 +206,9 @@ export interface ComposerToolbarState extends ComposerToolbarDerived {
   readonly sandboxRunTarget: "staged" | "resting" | null;
   /** The picked agent is downloading on this host, with nothing else to run it. */
   readonly pickDownloading: boolean;
+  /** Immediate launch fence. A recovery can race capture in the same turn,
+   * before React publishes the new catalog. */
+  readonly checkingNewBot?: boolean;
   /**
    * Where a stage's kept pick (`shownPickValues`) is written: the surface's
    * own draft, so a reload that shows the draft shows that pick. `null` on a
@@ -500,6 +507,7 @@ export function createComposerToolbarStore(
       // the chat as its model - the user's next explicit model pick flushes
       // the deferred edit together with the real choice.
       if (
+        state.catalog.waitingForPack ||
         settings.model.length === 0 ||
         rerouted ||
         derived.selectionHealedForDisplay ||
@@ -1034,7 +1042,11 @@ export function settingsFromDerived(
 export function earlyStartSettings(
   state: ComposerToolbarState,
 ): ChatRunSettings | null {
-  return state.pickDownloading ? null : settingsFromDerived(state);
+  return state.pickDownloading ||
+    state.checkingNewBot ||
+    state.catalog.waitingForPack
+    ? null
+    : settingsFromDerived(state);
 }
 
 /**
@@ -1376,6 +1388,9 @@ function sameCatalog(
     // A pick kept or swapped is a different presented selection: a stage
     // written, or a sandbox's row answering after its catalog, changes
     // nothing else.
+    a.newBotPack === b.newBotPack &&
+    a.waitingForPack === b.waitingForPack &&
+    a.newBotRetry === b.newBotRetry &&
     a.keepsUnavailablePick === b.keepsUnavailablePick &&
     // The third field to belong here for the same reason as the two above, and
     // the costliest to omit: `deriveToolbarState` reads this one as the CLAMP
@@ -1497,7 +1512,8 @@ function presentedHarnessSelection(
     catalog.harnesses,
     catalog.keepsUnavailablePick,
   );
-  return account !== null &&
+  return !catalog.newBotPack?.pending &&
+    account !== null &&
     catalog.defaultsSignedOutAccount === true &&
     catalog.hostId === account.hostId &&
     available.harnessId === account.harnessId &&
@@ -1550,4 +1566,32 @@ function effectiveSelectionFromHarnesses(
   // profile belongs to the harness being rerouted OFF of, so it never carries
   // over onto the new one.
   return { harnessId: fallback.id, modelSlug: "", profileId: null };
+}
+
+// Only the catalog that belongs to this choice can name its engine or
+// authorize a retry. A user's pick changes before the next catalog push.
+export function currentNewBotPack(
+  state: ComposerToolbarState,
+  hostId: string | null,
+): NewBotPack | null {
+  const { catalog, selection } = state;
+  return catalog.hostId === hostId &&
+    catalog.modelsHarnessId === selection.harnessId &&
+    catalog.modelsProfileId === selection.profileId
+    ? (catalog.newBotPack ?? null)
+    : null;
+}
+
+// An annotation may finish after reconnect invalidated the launch.
+export function stillReadyAfterCapture(
+  before: ComposerToolbarState,
+  now: ComposerToolbarState,
+) {
+  if (now.checkingNewBot || now.catalog.waitingForPack) return false;
+  if (!before.catalog.newBotPack && !now.catalog.newBotPack) return true;
+  return (
+    before.catalog.hostId === now.catalog.hostId &&
+    before.catalog.newBotPack?.line === now.catalog.newBotPack?.line &&
+    sameShownPick(before.selection, now.selection)
+  );
 }

@@ -7,7 +7,11 @@ import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
-import type { CommGraphAgentNode } from "@/lib/comm-graph/comm-graph-model";
+import {
+  commGraphForeignEndAmong,
+  type CommGraphAgentNode,
+} from "@/lib/comm-graph/comm-graph-model";
+import { heldFeedOf } from "@/lib/comm-graph/__tests__/held-feed-fixture";
 import { OFFICE_VIEWS } from "@/lib/comm-graph/office/views/office-view";
 import {
   EpicSessionContext,
@@ -269,6 +273,9 @@ const AGENTS: ReadonlyArray<CommGraphAgentNode> = [
 
 const AGENT_IDS: ReadonlySet<string> = new Set(AGENTS.map((agent) => agent.id));
 
+const FOREIGN_END_OF = commGraphForeignEndAmong(AGENT_IDS);
+const HELD = heldFeedOf({});
+
 const OFFICE_VIEW: CommGraphTileViewState = {
   x: 0,
   y: 0,
@@ -334,26 +341,28 @@ export function OfficeBotMascotsFixture(): ReactNode {
                       agentIds={AGENT_IDS}
                       position={null}
                       events={[]}
+                      foreignEndOf={FOREIGN_END_OF}
+                      held={HELD}
                       hosts={[]}
                       initialHistoryCaughtUp
                       playing={false}
                       pulse={null}
                       pulseKey={null}
                       modeToggle={null}
+                      notice={null}
                       view={OFFICE_VIEW}
                       officeView={OFFICE_VIEWS.floor}
                       ready
                       onRegisterFlush={noop}
                       viewPicker={null}
                       onCameraChange={noop}
-                      canOpenAgentForEvent={() => true}
                       canJump={() => false}
                       onJump={noop}
                       canJumpToSender={() => false}
                       onJumpToSender={noop}
                       canJumpToCreated={() => false}
                       onJumpToCreated={noop}
-                      onOpenAgent={noop}
+                      openerOf={() => null}
                     />
                   </div>
                 </div>

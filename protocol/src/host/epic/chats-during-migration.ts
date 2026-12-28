@@ -52,6 +52,13 @@ const chatDuringMigrationSchema = lazySchema(() =>
      * under, a thread directly to the bot it names.
      */
     role: chatRoleDuringMigrationSchema.nullable(),
+    /**
+     * The person can choose what this chat becomes, with `epic.chatChoices`.
+     * `false` for a chat that is archived, is a thread already, is the bot of a
+     * thread, or has a role already: `role` alone does not tell that from a
+     * role that is only certain to come.
+     */
+    canChoose: z.boolean(),
   }),
 );
 export type ChatDuringMigration = z.infer<typeof chatDuringMigrationSchema>;

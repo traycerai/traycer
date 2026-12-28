@@ -13,6 +13,7 @@ import type { StreamFrameEnvelope } from "@traycer/protocol/host-transport/strea
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useWhatsNewStore } from "@/stores/onboarding/whats-new-store";
 import {
+  HIDDEN_LESSONS,
   lessonSnapshot,
   lessonSync,
   openRigWithoutRecordsOfTask,
@@ -40,6 +41,10 @@ const navigateMock = vi.hoisted(() => vi.fn());
 vi.mock("@tanstack/react-router", () => ({
   useNavigate: () => navigateMock,
   useRouter: () => null,
+}));
+
+vi.mock("@/components/chat-role-change/ask-what-can-change", () => ({
+  AskWhatCanChange: () => null,
 }));
 
 function deferred<T>() {
@@ -116,6 +121,35 @@ async function pass(ms: number): Promise<void> {
   await act(async () => {
     await vi.advanceTimersByTimeAsync(ms);
   });
+}
+
+/** Starts an update of the task's old chats, and lets it go on for a second. */
+async function updateChatsForASecond(task: OpenedTask): Promise<void> {
+  const update = {
+    runId: 901,
+    quiet: false,
+    outcome: "updating",
+    reason: null,
+    kindlessAreUpdating: true,
+    chatCreateReadiness: "ready",
+    uncheckedChatIds: [],
+    setAsideChatIds: [],
+    counts: { labelled: 0, unchecked: 0, setAside: 0, waiting: 0 },
+    progress: { done: 1, total: 2 },
+  } satisfies NonNullable<ChatMigrationSlice["running"]>;
+  vi.useFakeTimers();
+  act(() => {
+    task.rig.handle.store.setState({
+      chatMigration: {
+        generation: "chat-generation",
+        seq: 1,
+        result: update,
+        lastFinished: null,
+        running: update,
+      },
+    });
+  });
+  await pass(1_001);
 }
 
 function listAnswers(task: OpenedTask): number {
@@ -256,6 +290,73 @@ describe("the migration wait window", () => {
     expect(screen.getByRole("progressbar").getAttribute("aria-valuetext")).toBe(
       "Upload data 33%",
     );
+  });
+
+  it("keeps the migration window small through hidden words and closes after the move", async () => {
+    const task = await openTask({
+      ...defaultTask(),
+      firstFrameIsMigration: true,
+    });
+    await task.saySnapshot(
+      { state: "hidden", lesson: { state: "expected" } },
+      FIRST_EPOCH,
+      running("upload"),
+    );
+    const window = task.windowNode();
+    expect(window).not.toBeNull();
+    expect(window?.getAttribute("data-layout")).not.toBe("banded");
+
+    await task.saySnapshot(
+      { state: "hidden", lesson: { state: "pending" } },
+      NEXT_EPOCH,
+      null,
+    );
+    await task.deliverStateSnapshot(NEXT_EPOCH, "authorityEpochChanged", 1);
+    expect(task.windowNode()).toBeNull();
+    await task.saySnapshot(
+      { state: "hidden", lesson: { state: "due", migratedAt: MIGRATED_AT } },
+      NEXT_EPOCH,
+      null,
+    );
+    await task.refreshList();
+    expect(task.windowNode()).toBeNull();
+  });
+
+  it("keeps the big wait through a hidden expected word and closes when it settles", async () => {
+    const task = await openTask({
+      ...defaultTask(),
+      firstFrameIsMigration: true,
+    });
+    await task.saySnapshot(
+      { state: "expected" },
+      FIRST_EPOCH,
+      running("upload"),
+    );
+    const window = task.windowNode();
+    expect(window?.getAttribute("data-layout")).toBe("banded");
+    await task.saySnapshot(
+      { state: "hidden", lesson: { state: "expected" } },
+      FIRST_EPOCH,
+      running("upload"),
+    );
+    expect(task.windowNode()).toBe(window);
+    expect(window?.getAttribute("data-layout")).toBe("banded");
+
+    await task.saySnapshot(
+      { state: "hidden", lesson: { state: "pending" } },
+      NEXT_EPOCH,
+      null,
+    );
+    await task.deliverStateSnapshot(NEXT_EPOCH, "authorityEpochChanged", 1);
+    expect(task.windowNode()).toBeNull();
+    await task.saySnapshot(
+      { state: "hidden", lesson: { state: "due", migratedAt: MIGRATED_AT } },
+      NEXT_EPOCH,
+      null,
+    );
+    await task.refreshList();
+    expect(task.windowNode()).toBeNull();
+    expect(task.closeCalls()).toHaveLength(0);
   });
 
   it("stays small until the first-launch window closes during upload", async () => {
@@ -931,37 +1032,7 @@ describe("the migration wait window", () => {
     expect(screen.getByRole("progressbar").getAttribute("aria-valuetext")).toBe(
       "Upload data 33%",
     );
-    const progress = {
-      done: 1,
-      total: 2,
-    };
-    const activeRun = {
-      runId: 901,
-      quiet: false,
-      outcome: "updating",
-      reason: null,
-      kindlessAreUpdating: true,
-      chatCreateReadiness: "ready",
-      uncheckedChatIds: [],
-      setAsideChatIds: [],
-      counts: { labelled: 0, unchecked: 0, setAside: 0, waiting: 0 },
-      progress,
-    } satisfies NonNullable<ChatMigrationSlice["running"]>;
-    vi.useFakeTimers();
-    act(() => {
-      task.rig.handle.store.setState({
-        chatMigration: {
-          generation: "pending-chat-generation",
-          seq: 1,
-          result: activeRun,
-          lastFinished: null,
-          running: activeRun,
-        },
-      });
-    });
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(1_001);
-    });
+    await updateChatsForASecond(task);
     expect(task.windowNode()).toBe(waitWindow);
     expect(screen.queryByTestId("chat-migration-progress-window")).toBeNull();
 
@@ -981,6 +1052,23 @@ describe("the migration wait window", () => {
       nowHeading.parentElement?.textContent.endsWith("1 not updated yet"),
     ).toBe(true);
   });
+
+  it.each(HIDDEN_LESSONS)(
+    "shows the chat migration window for hidden $lesson.state",
+    async (hidden) => {
+      const chat = ownChat("hidden-chat-progress", 1);
+      const task = await openTask({
+        ...defaultTask(),
+        listAnswer: () => Promise.resolve(listOf([chat])),
+      });
+      await task.waitForWholeList();
+      await task.say(hidden, FIRST_EPOCH);
+      await updateChatsForASecond(task);
+      expect(
+        screen.getByTestId("chat-migration-progress-window"),
+      ).not.toBeNull();
+    },
+  );
 
   it("keeps the other mounted window from returning to the wait", async () => {
     const task = await openTask({

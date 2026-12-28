@@ -496,6 +496,7 @@ function resolveRestoredTileNode(
     queryClient,
     epicId,
     chatId: preserved.node.id,
+    publicId: preserved.node.publicId,
     staleHostId: preserved.node.hostId,
     ownerUserId: preserved.node.ownerUserId,
   });
@@ -514,7 +515,11 @@ function resolveRestoredTileNode(
   useEpicCanvasStore
     .getState()
     .discardClosedTilePayload(tabId, preserved.node.instanceId);
-  return buildRelocatedChatNode(preserved.node, movedHostId, undefined);
+  return buildRelocatedChatNode({
+    epicId,
+    tile: preserved.node,
+    ownerHostId: movedHostId,
+  });
 }
 
 /**
@@ -529,13 +534,12 @@ function showRestoredTile(
 ): void {
   const state = useEpicCanvasStore.getState();
   const canvas = state.canvasByTabId[tabId];
-  const openTab =
-    node === closedNode || canvas === undefined
-      ? null
-      : findPaneTabForRef(canvas, node);
-  if (openTab !== null) {
-    state.setActiveTileTab(tabId, openTab.pane.id, openTab.instanceId);
-    return;
+  if (node !== closedNode && canvas !== undefined) {
+    const openTab = findPaneTabForRef(canvas, node);
+    if (openTab !== null) {
+      state.setActiveTileTab(tabId, openTab.pane.id, openTab.instanceId);
+      return;
+    }
   }
   state.restoreClosedTilePreview(tabId, preferredPaneId, node);
 }

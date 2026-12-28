@@ -9,6 +9,10 @@ import {
 } from "@/components/home/composer/surface-activity-hooks";
 import { useModelRouteRequest } from "@/components/chat/composer/use-profile-routed-models";
 import {
+  useAgentSkillsQuery,
+  type AgentSkillsScope,
+} from "@/hooks/harnesses/use-agent-skills-query";
+import {
   useGuiHarnessCommandsQuery,
   useGuiHarnessesQueryForClient,
   useGuiHarnessModelsQueryForClient,
@@ -35,6 +39,7 @@ interface ChatComposerListReadsProps {
   readonly awaitsAccess: boolean;
   readonly runWorkingDirectory: string | null;
   readonly mentionRoots: ReadonlyArray<string>;
+  readonly agentSkills: AgentSkillsScope | null;
 }
 
 /**
@@ -83,6 +88,12 @@ function AskForLists(props: ChatComposerListReadsProps): ReactNode {
     selection.harnessId,
     props.mentionRoots,
     { profileId: selection.profileId, ...box },
+  );
+  useAgentSkillsQuery(
+    commandsClient,
+    selection.harnessId,
+    props.agentSkills,
+    box,
   );
   const providers = useProvidersListForClient(runClient, box);
   const providerId = providerCliIdForHarness(selection.harnessId);

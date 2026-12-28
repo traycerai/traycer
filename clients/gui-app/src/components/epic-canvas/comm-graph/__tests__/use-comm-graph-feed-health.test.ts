@@ -27,6 +27,10 @@ import type {
   CommGraphCloudSubscriptionOpener,
 } from "@/lib/comm-graph/comm-graph-cloud-subscription";
 import { __setCommGraphDataCommitWindowMsForTests } from "@/lib/comm-graph/comm-graph-data-commit-window";
+import {
+  personComputer,
+  relaysThrough,
+} from "@/lib/comm-graph/__tests__/listed-computers";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 /** The task as whoever is signed in now reads it. */
@@ -42,6 +46,14 @@ function signIn(userId: string): void {
       { userId, username: "U" },
       [],
     );
+}
+
+/** The two computers as the person's own, so that the feed is read through them. */
+function tellRelayFeeds(task: CommGraphCloudTask): void {
+  getCommGraphCloudSubscriptionManager(task).reconcileRelays({
+    ...relaysThrough([personComputer("host-a"), personComputer("host-b")]),
+    hostIds: [],
+  });
 }
 
 function host(hostId: string, status: CommGraphHostStatus): CommGraphHostState {
@@ -116,7 +128,7 @@ describe("deriveCommGraphFeedHealth", () => {
  *
  * The hook never acquires a claim of its own - it only observes - so every
  * case here drives the manager through a separately acquired claim, the same
- * way a mounted `useCommGraphSnapshot` caller would.
+ * way a mounted `useCommGraphComposition` caller would.
  */
 describe("useCommGraphFeedHealth", () => {
   beforeEach(() => {
@@ -141,6 +153,7 @@ describe("useCommGraphFeedHealth", () => {
     };
     const claim = {};
     const task = taskOf(epicId);
+    tellRelayFeeds(task);
 
     const { result } = renderHook(() => useCommGraphFeedHealth(epicId));
 
@@ -185,6 +198,7 @@ describe("useCommGraphFeedHealth", () => {
     let handlers: CommGraphCloudSubscriptionHandlers | null = null;
     signIn("user-a");
     const task = taskOf(epicId);
+    tellRelayFeeds(task);
     const { result } = renderHook(() => useCommGraphFeedHealth(epicId));
     act(() => {
       acquireCommGraphCloudSubscription(
@@ -207,6 +221,7 @@ describe("useCommGraphFeedHealth", () => {
     expect(result.current).toBeNull();
 
     const taskOfB = taskOf(epicId);
+    tellRelayFeeds(taskOfB);
     act(() => {
       acquireCommGraphCloudSubscription(
         taskOfB,

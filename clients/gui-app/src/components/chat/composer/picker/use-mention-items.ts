@@ -114,10 +114,12 @@ import {
 } from "@/lib/terminals/terminal-title";
 import { useTaskHomeDirectory } from "@/hooks/terminal/use-task-home-directory";
 import {
+  appendTracyBotEntry,
   NO_TASK_BOT_MENTION_ENTRIES,
   taskBotMentionEntries,
   type TaskBotMentionEntries,
 } from "./task-bot-mention-entries";
+import { useTracyMentionEntry } from "./use-tracy-mention-entry";
 import type { CanonicalTerminalSessionInfo } from "@traycer/protocol/host/terminal/unary-schemas";
 
 import {
@@ -191,6 +193,7 @@ function useBotPageEntries(
   active: boolean,
   epicId: string | null,
   bots: ReadonlyArray<EpicChatMentionEntry>,
+  tracy: EpicChatMentionEntry | null,
 ): ReadonlyArray<EpicChatMentionEntry> | null {
   // A closed picker reads no order, so an order moving redraws no composer.
   const order = useTaskBotOrder(active && epicId !== null ? epicId : "");
@@ -198,8 +201,11 @@ function useBotPageEntries(
     () =>
       order === null
         ? null
-        : ownBotsInOrder(bots, (entry) => entry.chatId, order),
-    [bots, order],
+        : appendTracyBotEntry(
+            ownBotsInOrder(bots, (entry) => entry.chatId, order),
+            tracy,
+          ),
+    [bots, order, tracy],
   );
 }
 
@@ -279,11 +285,6 @@ export function useMentionItems(params: UseMentionItemsParams): void {
       currentChatId,
     });
   }, [task, currentEpicId, currentChatId]);
-  const botPageEntries = useBotPageEntries(
-    active,
-    currentEpicId,
-    taskBotEntries.bots,
-  );
 
   // Plain terminals are the one Task entity that never reaches the Y.Doc - the
   // host's `terminal.list` is their source of truth - so unlike the chat and
@@ -557,6 +558,24 @@ export function useMentionItems(params: UseMentionItemsParams): void {
   const cloudAuthorized = useAuthStore((state) =>
     authorizesCloudCapability(state.status),
   );
+  const tracyMention = useTracyMentionEntry({
+    active,
+    step,
+    currentEpicId,
+    hostClient,
+    hostId: readiness.hostId,
+    cloudAuthorized,
+  });
+  const botEntries = useMemo(
+    () => appendTracyBotEntry(taskBotEntries.bots, tracyMention.entry),
+    [taskBotEntries.bots, tracyMention.entry],
+  );
+  const botPageEntries = useBotPageEntries(
+    active,
+    currentEpicId,
+    taskBotEntries.bots,
+    tracyMention.entry,
+  );
   const collaborators = useMentionTeam(params, slice, cloudAuthorized);
   const epicRequests = useMemo<ReadonlyArray<MentionEpicRequest>>(
     () =>
@@ -685,7 +704,7 @@ export function useMentionItems(params: UseMentionItemsParams): void {
       epicEntries: epicRequests.length > 0 ? epicEntries : EMPTY_EPIC_ENTRIES,
       currentEpicId,
       teamMembers: collaborators.data?.ownerTeam?.members ?? [],
-      botEntries: taskBotEntries.bots,
+      botEntries,
       botPageEntries,
       threadEntries: taskBotEntries.threads,
       unlistedChatEntries: taskBotEntries.unlisted,
@@ -706,6 +725,7 @@ export function useMentionItems(params: UseMentionItemsParams): void {
       currentEpicId,
       collaborators.data,
       taskBotEntries,
+      botEntries,
       botPageEntries,
       epicTerminalEntries,
       epicAttachedRoots,
@@ -774,6 +794,7 @@ export function useMentionItems(params: UseMentionItemsParams): void {
         items.length,
       ),
       membersPending: collaborators.isLoading,
+      tracyPending: tracyMention.loading,
       githubPending: github.loading,
     });
 
@@ -792,6 +813,7 @@ export function useMentionItems(params: UseMentionItemsParams): void {
       // does; reporting in-flight work differently there would read as one of
       // them being broken.
       membersPending: collaborators.isFetching,
+      tracyPending: tracyMention.fetching,
       githubPending: github.checking,
     });
 
@@ -963,6 +985,7 @@ interface SourcePendingInput {
   /** The current task's title search, which rides the epic lane's request. */
   readonly indexPending: boolean;
   readonly membersPending: boolean;
+  readonly tracyPending: boolean;
   readonly githubPending: boolean;
 }
 
@@ -972,6 +995,7 @@ function anySourcePending(input: SourcePendingInput): boolean {
     (input.workspaceRequested && input.workspacePending) ||
     (input.epicRequested && (input.epicPending || input.indexPending)) ||
     input.membersPending ||
+    input.tracyPending ||
     input.githubPending
   );
 }

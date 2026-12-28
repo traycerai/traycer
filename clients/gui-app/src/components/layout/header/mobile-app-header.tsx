@@ -14,6 +14,7 @@ import { MobileEpicHeaderTitle } from "@/components/epic-canvas/mobile/epic-mobi
 import { MobileArtifactSyncControl } from "@/components/layout/header/mobile-artifact-sync-control";
 import { useMobileStripForm } from "@/components/layout/tabs/mobile-strip-form-context";
 import { useKeyboardFocusOwner } from "@/hooks/ui/use-keyboard-focus-layout";
+import { useMobileQuestionEditingActive } from "@/hooks/ui/use-mobile-question-editing";
 import {
   HeaderCallControl,
   HeaderlessCallRow,
@@ -54,6 +55,12 @@ export function MobileAppHeader(): ReactNode {
   );
 }
 
+function useMobileHeaderCollapsed(): boolean {
+  const keyboardFocusHidden = useKeyboardFocusOwner() !== null;
+  const questionEditing = useMobileQuestionEditingActive();
+  return keyboardFocusHidden || questionEditing;
+}
+
 /**
  * A call whose message box is off screen, in a row of its own: under an upright
  * phone's header, whose row keeps its title, and in the header's place while
@@ -61,7 +68,7 @@ export function MobileAppHeader(): ReactNode {
  */
 function MobileCallRow(): ReactNode {
   const upright = useMobileStripForm() === null;
-  const headerHidden = useKeyboardFocusOwner() !== null;
+  const headerHidden = useMobileHeaderCollapsed();
   if (headerHidden) return <HeaderlessCallRow />;
   return upright ? <HeaderCallControl place="row" /> : null;
 }
@@ -69,7 +76,7 @@ function MobileCallRow(): ReactNode {
 /** That call in the header's own row, on a screen wider than an upright phone's. */
 function HeaderRowCall(): ReactNode {
   const upright = useMobileStripForm() === null;
-  const headerHidden = useKeyboardFocusOwner() !== null;
+  const headerHidden = useMobileHeaderCollapsed();
   return upright || headerHidden ? null : <HeaderCallControl place="phone" />;
 }
 
@@ -114,7 +121,7 @@ function MobileHeaderRow(): ReactNode {
     (state) => state.setTaskActionsSlot,
   );
   const settingsSection = settingsSectionLabel(surface);
-  const collapsed = useKeyboardFocusOwner() !== null;
+  const collapsed = useMobileHeaderCollapsed();
   const controls = (
     <MobileHeaderControls tabId={taskInert ? null : epicTabId}>
       {showUsageLimits ? <RateLimitIconButton form="glyph" /> : null}

@@ -638,16 +638,21 @@ export function renderChatTileWithSession(
  * the task, ahead of the tile, which waits for the chat's row.
  */
 export function renderChatTileOverPrewarm(): RenderedChatTile {
-  return renderChatTileIn(
-    undefined,
-    null,
-    null,
-    <PrewarmedChatSession
-      epicId={EPIC_ID}
-      chatId={CHAT_ARTIFACT.id}
-      hostId={CHAT_ARTIFACT.hostId}
-    />,
-  );
+  return renderPrewarmedTile(null);
+}
+export function renderPrewarmedTile(
+  wrap: ((tile: ReactNode) => ReactNode) | null,
+): RenderedChatTile {
+  return renderChatTileIn(undefined, null, null, (tile) => (
+    <>
+      <PrewarmedChatSession
+        epicId={EPIC_ID}
+        chatId={CHAT_ARTIFACT.id}
+        hostId={CHAT_ARTIFACT.hostId}
+      />
+      {wrap ? wrap(tile) : tile}
+    </>
+  ));
 }
 
 /** The tile drawn as a new task's opening chat. */
@@ -662,7 +667,7 @@ function renderChatTileIn(
   ownerUserId: string | undefined,
   session: import("@/stores/epics/open-epic/store").OpenEpicStoreHandle | null,
   opening: OpeningBot | null,
-  prewarm: ReactNode,
+  prewarm: ((tile: ReactNode) => ReactNode) | null,
 ): RenderedChatTile {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
@@ -701,8 +706,7 @@ function renderChatTileIn(
           <TooltipProvider>
             {session === null ? (
               <TestEpicSessionWrapper epicId={EPIC_ID}>
-                {prewarm}
-                {tile()}
+                {prewarm ? prewarm(tile()) : tile()}
                 <ChangeHostDialogMount tabId="tab-queue-edit-steer" />
               </TestEpicSessionWrapper>
             ) : (

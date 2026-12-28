@@ -1,5 +1,11 @@
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { ran } from "@/components/courier/__tests__/courier-webhook-folds-support";
 import { PendingInterviewCard } from "@/components/chat/segments/pending-interview/pending-interview-card";
-import { issueRow } from "@/components/courier/__tests__/courier-outside-folds-support";
+import {
+  issueRow,
+  outsideRow,
+  priya,
+} from "@/components/courier/__tests__/courier-outside-folds-support";
 import { createRendererContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
@@ -12,6 +18,7 @@ import type {
 import { unreadSource } from "@/components/courier/unread-reply";
 import { ChatUnreadScope } from "@/components/courier/courier-thread-provider";
 import { isRecord } from "@/lib/editor/prosemirror-json";
+import { requestScrollToTop } from "@/lib/dom/scroll-to-top-request";
 import { appLogger } from "@/lib/logger";
 import { __getChatSessionRegistryForTests } from "@/lib/registries/chat-session-registry";
 import { QueryClientProvider } from "@tanstack/react-query";
@@ -56,7 +63,10 @@ import {
 import { requestAnswerMessageId } from "@/components/chat/segments/use-request-session";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import type { JsonContent } from "@traycer/protocol/common/registry";
-import type { Message } from "@traycer/protocol/persistence/epic/schemas";
+import type {
+  ChatEvent,
+  Message,
+} from "@traycer/protocol/persistence/epic/schemas";
 import type {
   ChatActiveTurn,
   ChatRequest,
@@ -259,6 +269,14 @@ const SETTINGS: ChatRunSettings = {
  * next lands below it, in its own block. The host accepts its answer at once.
  */
 const QUESTION = params.get("question");
+// Question cards already register their session. Connect the list to it
+// when testing passive follow with the bots view providers.
+const LIST_HOST_ID =
+  params.has("questionSession") ||
+  params.has("passiveFollow") ||
+  params.has("proofSession")
+    ? HOST_ID
+    : null;
 
 function questionFor(requestId: string): ChatRequestInput {
   const typed = { pick: null, type: "text" as const, options: [] };
@@ -599,6 +617,7 @@ function toolBlocks(
  * the last K of them, and the chat was last written after the newest, so a
  * `?view=bots` page opens with K new replies.
  */
+const ARRIVALS = Number(params.get("arrivals") ?? 0);
 const BOT_SENDS = Number(params.get("botSends") ?? 0);
 const BOT_SEND_LINES = Number(params.get("botSendLines") ?? 1);
 const UNSEEN_SENDS = params.has("unseenSends")
@@ -657,7 +676,7 @@ const BOT_SEND_READING =
             Number(
               params.get("listThrough") ??
                 params.get("unreadThrough") ??
-                BOT_SENDS - 1,
+                BOT_SENDS + ARRIVALS - 1,
             ),
           ) + 5,
       };
@@ -731,6 +750,18 @@ function botSendBlocks(
   ];
 }
 
+const foldFirstUnread = params.get("foldFirstUnread");
+const unreadIssues =
+  foldFirstUnread === null || UNSEEN_SENDS === null
+    ? []
+    : [BOT_SENDS - UNSEEN_SENDS - 1, BOT_SENDS - UNSEEN_SENDS];
+
+function channelMessage(index: number): Message {
+  return outsideRow(
+    priya(`arrival-${String(index)}`, botSendAt(BOT_SENDS + index)),
+  );
+}
+
 function botSendRecords(): Message[] {
   const sends = Array.from({ length: BOT_SENDS }, (_unused, index) => {
     const messageId = `bot-send-${String(index)}`;
@@ -748,19 +779,23 @@ function botSendRecords(): Message[] {
       ).flat(),
     };
   });
-  if (!params.has("foldFirstUnread") || UNSEEN_SENDS === null) return sends;
-  const first = BOT_SENDS - UNSEEN_SENDS;
+  if (!unreadIssues.length) return sends;
   return sends.flatMap((send, index): Message[] => {
-    if (index !== first && index !== first - 1) return [send];
+    if (!unreadIssues.includes(index)) return [send];
     const id = `issue-${String(index)}`;
     return [
       issueRow(id, botSendAt(index) - 1, "CHECKOUT-1"),
       {
         ...send,
-        blocks: send.blocks.map((block) => ({
-          ...block,
-          answersEvent: { messageId: id },
-        })),
+        blocks: send.blocks.map((block): AssistantRecord["blocks"][number] => {
+          if (block.type !== "tool_call" || !block.agentMessageSend)
+            return block;
+          return {
+            ...block,
+            answersEvent: { messageId: id },
+            ...(foldFirstUnread === "1" ? { reading: "skippable" } : {}),
+          };
+        }),
       },
     ];
   });
@@ -804,7 +839,18 @@ interface PendingSend {
  * transcript; every frame it sends is derived from them at send time.
  */
 class WindowedHostDouble {
-  private records: Message[] = [...initialRecords(), ...botSendRecords()];
+  private records: Message[] = [
+    ...initialRecords(),
+    ...botSendRecords(),
+    ...Array.from({ length: ARRIVALS }, (_, i) => channelMessage(i)),
+  ];
+  private readonly events: ChatEvent[] = unreadIssues.flatMap((index) =>
+    ran(
+      `turn-bot-send-${String(index)}`,
+      `issue-${String(index)}`,
+      botSendAt(index),
+    ),
+  );
   private digestReviewChanged = false;
   private unavailableTailActive = false;
   private callbacks: ChatStreamCallbacks | null = null;
@@ -995,6 +1041,11 @@ class WindowedHostDouble {
     this.broadcastAppend();
   }
 
+  appendArrival(): void {
+    this.records.push(channelMessage(ARRIVALS));
+    this.broadcastAppend();
+  }
+
   appendUnavailableTail(): void {
     this.unavailableTailActive = true;
     this.records.push(
@@ -1011,7 +1062,7 @@ class WindowedHostDouble {
   private rows(): readonly TranscriptRowDescriptor[] {
     return projectTranscriptRows({
       messages: this.records,
-      events: [],
+      events: this.events,
       activeTurnId: this.activeTurnId,
       chatId: TASK_ID,
     });
@@ -1021,7 +1072,7 @@ class WindowedHostDouble {
     const skeleton = buildRowSkeleton(
       {
         messages: this.records,
-        events: [],
+        events: this.events,
         activeTurnId: this.activeTurnId,
         chatId: TASK_ID,
       },
@@ -1032,7 +1083,7 @@ class WindowedHostDouble {
     const { classes, exchangeAgentIds } = focusedRowClasses(
       this.rows(),
       this.records,
-      [],
+      this.events,
       null,
     );
     return skeleton.map((row, index) => ({
@@ -1065,7 +1116,7 @@ class WindowedHostDouble {
   /** The bounded snapshot, at the subscriber's CURRENT revision. */
   private sendSnapshot(): void {
     const rows = this.rows();
-    const lookup = buildTranscriptRecordLookup(this.records, []);
+    const lookup = buildTranscriptRecordLookup(this.records, this.events);
     const tail = sliceTranscriptTail(
       rows,
       lookup,
@@ -1317,7 +1368,7 @@ class WindowedHostDouble {
         this.records.filter(
           (record) => record.messageId !== params.get("missingRecordId"),
         ),
-        [],
+        this.events,
       ),
       {
         fromOrdinal: request.fromOrdinal,
@@ -2404,7 +2455,12 @@ function watchSliceIntegrity() {
 }
 
 const passiveQueryClient = createAppQueryClient();
-const passiveRunner = new MockRunnerHost({
+class ScrollRunner extends MockRunnerHost {
+  override readonly poolBaseUrl = params.has("poolUnread")
+    ? "wss://pool.test.invalid/v1/session"
+    : "";
+}
+const passiveRunner = new ScrollRunner({
   signInUrl: "http://127.0.0.1:9/sign-in",
   authnBaseUrl: "http://127.0.0.1:9",
   localHost: {
@@ -2423,14 +2479,22 @@ const passiveRunner = new MockRunnerHost({
 });
 
 const exactUnread = params.has("exactUnread");
+const poolStream = params.has("poolUnread")
+  ? {
+      tileInstanceId: "pool-chat",
+      subscriptionId: "chat-stream",
+      readCurrent: () => "chat-stream",
+    }
+  : undefined;
 if (exactUnread)
-  recordNegotiatedHostManifest(HOST_ID, {
+  recordNegotiatedHostManifest(poolStream ? POOL_HOST_ID : HOST_ID, {
     "chat.unreadReplies": { major: 1, minor: 0 },
   });
 
 const unreadAnswers: Array<(offset: number) => void> = [];
 
 const unreadProbe = {
+  appendArrival: () => host.appendArrival(),
   holdFinalChunk: () => host.holdFinalChunk(),
   pendingFinalChunk: () => host.hasPendingFinalChunk(),
   finishIndex: () => host.finishPassiveFollowRestream(),
@@ -2533,7 +2597,7 @@ function UnreadFixture({ children }: { readonly children: ReactNode }) {
       source={unreadSource({
         bot: true,
         live: true,
-        peer: {},
+        peer: poolStream ? { poolStream } : {},
         currentSnapshot,
         canAskHost: currentSnapshot,
         transcript,
@@ -2752,7 +2816,6 @@ function FixtureInterviewCard(): ReactElement | null {
       isBusy={false}
       onSubmit={null}
       onSkip={null}
-      onFork={null}
       navigationHighlighted={false}
     />
   );
@@ -3286,7 +3349,13 @@ function WindowedFixtureBody(): ReactElement {
       mountNow: (): void => setBlank(false),
       openLastEditor: (): void => flushSync(() => setEditLast("active")),
       askQuestion: (requestId: string): void => host.askQuestion(requestId),
+      tapStatusBar: (): void => {
+        const node = scrollNode();
+        if (!node) throw new Error("missing transcript scroller");
+        requestScrollToTop(node, true);
+      },
       sendToPerson: (text: string): void => host.appendToolTurn(text),
+      reportVisibleRange,
       // Ranges requested from now on wait; `releaseRangesIn` answers them all
       // on the page's own clock, so a caller outside the page can time input
       // against the commit they cause.
@@ -3355,11 +3424,7 @@ function WindowedFixtureBody(): ReactElement {
                     taskTitle="Chat scroll model"
                     taskId={TASK_ID}
                     epicId={EPIC_ID}
-                    hostId={
-                      params.has("passiveFollow") || params.has("proofSession")
-                        ? HOST_ID
-                        : null
-                    }
+                    hostId={LIST_HOST_ID}
                     payerHostId={null}
                     messages={messages}
                     transcriptWindow={transcriptWindow}

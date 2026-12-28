@@ -1,23 +1,41 @@
 /**
- * Canvas node set for the comm-graph tile: the epic's agents, projected from
- * the epic's chat records. Agents are the ONLY node
- * class: the log records who talked to whom, so anything else on the canvas
- * would be a node with no edges to justify it.
+ * Canvas node set for the comm-graph tile: the bots and the threads of the
+ * epic's chat list, and the workers its messages name, from the record the app
+ * holds of one or else from the card its messages bring. Agents are the ONLY
+ * node class: the log records who talked to whom, so anything else on the
+ * canvas would be a node with no edges to justify it.
  *
  * Every value here comes from EPIC DATA, or from the host a chat's record
  * names. The model is the one value of the second kind: the chat's own host
  * answers it (`epic.getChatRunSettingsBatch`), for the viewer's own chats
- * only, and only while the caller draws models. Nothing here reads the app's
- * active host: that is reactive global state, and reading it would make the
- * node's host - and therefore the subscription set, its events and its cursor
- * - change whenever the user switches hosts anywhere else in the app. Legacy
- * chats that predate `Chat.hostId` stay unattributed, render as "host
- * unknown", and have no model read.
+ * with a place in the picture, and only while the caller draws models. Nothing
+ * here reads the app's active host: that is reactive global state, and reading
+ * it would make the node's host - and therefore the subscription set, its
+ * events and its cursor - change whenever the user switches hosts anywhere else
+ * in the app. Legacy chats that predate `Chat.hostId` stay unattributed, render
+ * as "host unknown", and have no model read.
  */
 import { useMemo } from "react";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
-import { useEpicChatRecords, useMaybeOpenEpicId } from "@/lib/epic-selectors";
-import type { CommGraphAgentNode } from "@/lib/comm-graph/comm-graph-model";
+import {
+  useEpicBotAndThreadRecords,
+  useEpicChatHostIds,
+  useHeldChatRecords,
+  useMaybeOpenEpicId,
+} from "@/lib/epic-selectors";
+import {
+  commGraphCardAgents,
+  commGraphForeignEnds,
+  commGraphLocalCards,
+  commGraphLocalIds,
+} from "@/lib/comm-graph/comm-graph-cards";
+import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
+import type {
+  CommGraphAgentNode,
+  CommGraphForeignEndOf,
+} from "@/lib/comm-graph/comm-graph-model";
+import { commGraphNamedAgentIds } from "@/lib/comm-graph/comm-graph-picture";
+import type { CommGraphHeldFeed } from "@/lib/comm-graph/held-feed";
 import {
   useChatRunSettingsBatchByHost,
   type ChatRunSettingsByHost,
@@ -25,25 +43,46 @@ import {
 } from "@/hooks/chats/use-chat-run-settings-query";
 import { useStableItems } from "@/hooks/ui/use-stable-items";
 import { useStableValue } from "@/hooks/ui/use-stable-value";
+import { threadBotId } from "@/stores/epics/open-epic/projection-helpers";
 
-export interface CommGraphAgents {
-  readonly nodes: ReadonlyArray<CommGraphAgentNode>;
+/** What the epic's chat list says for the graph. */
+export interface CommGraphListedAgents {
+  /** The records of the bots and the threads. */
+  readonly chats: ReadonlyArray<ChatProjection>;
   /**
-   * Distinct hosts the agents live on - one `epic.communicationGraph.subscribe`
-   * each. Sorted so the array identity only changes when the SET changes,
-   * keeping the subscription effect from churning on unrelated projection
-   * updates (titles, `updatedAt`, ...). Agents with an unresolved host
-   * contribute nothing here - there is no host to subscribe to.
+   * Distinct hosts they live on, any of which can relay the epic's messages.
+   * Sorted so the array identity only changes when the SET changes, keeping
+   * the subscription effect from churning on unrelated projection updates
+   * (titles, `updatedAt`, ...). Agents with an unresolved host contribute
+   * nothing here - there is no host to subscribe to.
    */
   readonly hostIds: ReadonlyArray<string>;
-  readonly agentIds: ReadonlySet<string>;
-  /**
-   * The agents that are workers. The graph draws one only while a message it
-   * draws names it. A chat whose record does not say what it is, which older
-   * ones do not, is not among them.
-   */
-  readonly workerIds: ReadonlySet<string>;
 }
+
+/** Every agent there is to draw or to name. */
+export interface CommGraphKnownAgents {
+  /**
+   * The bots, the threads, and whoever else a held message names. The panels
+   * list the held messages older than the picture's too, so some of them have
+   * no place in it.
+   */
+  readonly nodes: ReadonlyArray<CommGraphAgentNode>;
+  /**
+   * The ones of `nodes` that can have a place: whoever has a record, or a card
+   * on a message of the picture. With a card on older messages alone an agent
+   * has none, or a position would show others once those are held.
+   */
+  readonly placeableNodes: ReadonlyArray<CommGraphAgentNode>;
+  /**
+   * The ones drawn only while a message drawn names them: the workers, and
+   * whoever the app holds no record of.
+   */
+  readonly namedOnlyIds: ReadonlySet<string>;
+  readonly foreignEndOf: CommGraphForeignEndOf;
+}
+
+const NO_CARD_AGENTS: ReadonlyArray<CommGraphAgentNode> = [];
+const NO_IDS: ReadonlySet<string> = new Set();
 
 function byText(left: string, right: string): number {
   if (left < right) return -1;
@@ -52,7 +91,8 @@ function byText(left: string, right: string): number {
 
 /**
  * The viewer's own chats grouped by the host that holds each: hosts by id,
- * chats by creation time then id, so a new chat joins its host's last chunk.
+ * chats by creation time then id, so that the same chats are the same requests
+ * whenever the graph is opened.
  */
 function viewerChatsByHost(
   chats: ReadonlyArray<ChatProjection>,
@@ -107,7 +147,7 @@ function chatModel(
 ): string | null {
   const answered =
     chat.hostId === null ? undefined : runSettings.get(chat.hostId);
-  const tuple = answered?.get(chat.id) ?? null;
+  const tuple = answered?.get(chat.id)?.settings ?? null;
   if (tuple === null) return null;
   const listedHarnessId = chat.runSettingsSummary ?? chat.listedHarnessId;
   if (listedHarnessId !== undefined && tuple.harnessId !== listedHarnessId) {
@@ -125,6 +165,16 @@ function sameIds(
   );
 }
 
+function sameEntries(
+  left: ReadonlyMap<string, string>,
+  right: ReadonlyMap<string, string>,
+): boolean {
+  return (
+    left.size === right.size &&
+    Array.from(left).every(([key, value]) => right.get(key) === value)
+  );
+}
+
 /** Every field but `kind`, which has the one value `"chat"`. */
 function sameNode(
   left: CommGraphAgentNode,
@@ -139,23 +189,129 @@ function sameNode(
     left.model === right.model &&
     left.archived === right.archived &&
     left.archivedAt === right.archivedAt &&
-    left.createdAt === right.createdAt
+    left.createdAt === right.createdAt &&
+    left.card?.kind === right.card?.kind
   );
 }
 
+function nodeOfRecord(
+  chat: ChatProjection,
+  runSettings: ChatRunSettingsByHost,
+): CommGraphAgentNode {
+  return {
+    id: chat.id,
+    kind: "chat",
+    name: chat.title,
+    hostId: chat.hostId,
+    parentId: chat.parentId,
+    harnessId: chat.listedHarnessId ?? null,
+    model: chatModel(chat, runSettings),
+    archived: chat.archivedAt !== null,
+    archivedAt: chat.archivedAt,
+    createdAt: chat.createdAt,
+  };
+}
+
+/** By creation: their order must not say which messages name them. */
+function byCreation(
+  left: CommGraphAgentNode,
+  right: CommGraphAgentNode,
+): number {
+  return left.createdAt - right.createdAt || byText(left.id, right.id);
+}
+
+export function useCommGraphAgents(): CommGraphListedAgents {
+  const chats = useEpicBotAndThreadRecords();
+  const hostIds = useEpicChatHostIds();
+  return { chats, hostIds };
+}
+
 /**
- * `readsModels` is whether the caller draws models (the office). Off, no host
- * is asked and each model stays unknown.
+ * The agents of `listed` and the ones only `held` names. A record wins where
+ * there is a card too: a card is as old as the page that brought it.
  */
-export function useCommGraphAgents(readsModels: boolean): CommGraphAgents {
-  const chats = useEpicChatRecords();
+export function useCommGraphKnownAgents(
+  listed: CommGraphListedAgents,
+  held: Pick<
+    CommGraphHeldFeed,
+    "chatOf" | "endOf" | "events" | "wholeSnapshot"
+  >,
+  picture: {
+    /** The messages whose agents have a place. */
+    readonly placedEvents: ReadonlyArray<CommGraphEvent>;
+    /**
+     * Whether the caller draws models (the office). Off, no host is asked and
+     * each model stays unknown.
+     */
+    readonly readsModels: boolean;
+  },
+): CommGraphKnownAgents {
+  const { chats } = listed;
+  const { chatOf, endOf, events, wholeSnapshot } = held;
+  const bringsCards = wholeSnapshot === undefined;
+  const { placedEvents, readsModels } = picture;
   const epicId = useMaybeOpenEpicId();
 
+  const listedIds = useStableValue(
+    useMemo(() => new Set(chats.map((chat) => chat.id)), [chats]),
+    sameIds,
+  );
+  // Of every held message, and not of the picture's alone: the panels list the
+  // older ones too, and would show raw ids for their workers. They can be the
+  // task's whole history, which a change of the chat list does not read again.
+  const namedIds = useMemo(
+    () => commGraphLocalIds(events, endOf),
+    [endOf, events],
+  );
+  const unlistedIds = useStableValue(
+    useMemo(
+      () => new Set(Array.from(namedIds).filter((id) => !listedIds.has(id))),
+      [listedIds, namedIds],
+    ),
+    sameIds,
+  );
+  const workers = useHeldChatRecords(unlistedIds);
+  const recordedIds = useStableValue(
+    useMemo(
+      () => new Set([...listedIds, ...workers.map((chat) => chat.id)]),
+      [listedIds, workers],
+    ),
+    sameIds,
+  );
+  const localIds = useStableValue(
+    useMemo(
+      () =>
+        bringsCards
+          ? new Set([
+              ...recordedIds,
+              ...commGraphLocalCards(placedEvents, endOf, recordedIds).keys(),
+            ])
+          : recordedIds,
+      [bringsCards, endOf, placedEvents, recordedIds],
+    ),
+    sameIds,
+  );
+  const foreignEndOf = useMemo(
+    () => commGraphForeignEnds(endOf, localIds),
+    [endOf, localIds],
+  );
+
+  const placedIds = useMemo(
+    () =>
+      readsModels ? commGraphNamedAgentIds(placedEvents, foreignEndOf) : NO_IDS,
+    [foreignEndOf, placedEvents, readsModels],
+  );
   // Kept by identity while the request set holds - the viewer's chats per
   // host, their order and listed harnesses - so a title or `updatedAt`
   // change asks no host.
   const viewerChats = useStableValue(
-    useMemo(() => viewerChatsByHost(chats), [chats]),
+    useMemo(() => {
+      if (!readsModels) return [];
+      return viewerChatsByHost([
+        ...chats,
+        ...workers.filter((chat) => placedIds.has(chat.id)),
+      ]);
+    }, [chats, placedIds, readsModels, workers]),
     sameHostChatReads,
   );
   const runSettings = useChatRunSettingsBatchByHost({
@@ -164,71 +320,59 @@ export function useCommGraphAgents(readsModels: boolean): CommGraphAgents {
     enabled: readsModels && epicId !== null,
   });
 
-  // Kept per chat, so a message (`updatedAt`) or a chunk answer that moves
-  // nothing re-renders nothing downstream.
-  const nodes = useStableItems(
-    useMemo<ReadonlyArray<CommGraphAgentNode>>(
-      () =>
-        chats.map<CommGraphAgentNode>((chat) => ({
-          id: chat.id,
-          kind: "chat",
-          name: chat.title,
-          hostId: chat.hostId,
-          parentId: chat.parentId,
-          harnessId: chat.listedHarnessId ?? null,
-          model: chatModel(chat, runSettings),
-          archived: chat.archivedAt !== null,
-          archivedAt: chat.archivedAt,
-          createdAt: chat.createdAt,
-        })),
-      [chats, runSettings],
-    ),
-    sameNode,
-  );
-
-  // Derived through a string key so the array identity is stable across
-  // projection churn: the subscription effect keys on `hostIds`, and a fresh
-  // array on every title / `updatedAt` update would reopen every host socket.
-  // JSON round-trip rather than a delimiter join: host ids are opaque, so no
-  // separator is collision-safe by contract.
-  const hostKey = useMemo(
-    () =>
-      JSON.stringify(
-        Array.from(
-          new Set(
-            nodes.flatMap((node) =>
-              node.hostId === null ? [] : [node.hostId],
-            ),
-          ),
-        ).sort(),
-      ),
-    [nodes],
-  );
-
-  const hostIds = useMemo<ReadonlyArray<string>>(() => {
-    const parsed: unknown = JSON.parse(hostKey);
-    return Array.isArray(parsed)
-      ? parsed.filter((entry): entry is string => typeof entry === "string")
-      : [];
-  }, [hostKey]);
-
-  const agentIds = useMemo(
-    () => new Set(nodes.map((node) => node.id)),
-    [nodes],
-  );
-
-  const workerIds = useStableValue(
+  const botIdByThreadId = useStableValue(
     useMemo(
       () =>
-        new Set(
-          chats
-            .filter((chat) => chat.chatKind === "agent")
-            .map((chat) => chat.id),
+        new Map(
+          chats.flatMap((chat): ReadonlyArray<[string, string]> => {
+            const botId = threadBotId(chat.threadOf);
+            return botId === null ? [] : [[chat.id, botId]];
+          }),
         ),
       [chats],
     ),
+    sameEntries,
+  );
+  const cardAgents = useMemo(
+    () =>
+      bringsCards
+        ? commGraphCardAgents(
+            commGraphLocalCards(events, endOf, recordedIds),
+            chatOf,
+            botIdByThreadId,
+          )
+        : NO_CARD_AGENTS,
+    [bringsCards, botIdByThreadId, chatOf, endOf, events, recordedIds],
+  );
+  // Kept per chat, so a message (`updatedAt`) or a chunk answer that moves
+  // nothing re-renders nothing downstream.
+  const nodes = useStableItems(
+    useMemo(
+      () => [
+        ...chats.map((chat) => nodeOfRecord(chat, runSettings)),
+        ...[
+          ...workers.map((chat) => nodeOfRecord(chat, runSettings)),
+          ...cardAgents,
+        ].sort(byCreation),
+      ],
+      [cardAgents, chats, runSettings, workers],
+    ),
+    sameNode,
+  );
+  const namedOnlyIds = useStableValue(
+    useMemo(
+      () =>
+        new Set([
+          ...workers.map((chat) => chat.id),
+          ...cardAgents.map((agent) => agent.id),
+        ]),
+      [cardAgents, workers],
+    ),
     sameIds,
   );
-
-  return { nodes, hostIds, agentIds, workerIds };
+  const placeableNodes = useMemo(
+    () => nodes.filter((node) => localIds.has(node.id)),
+    [localIds, nodes],
+  );
+  return { nodes, placeableNodes, namedOnlyIds, foreignEndOf };
 }

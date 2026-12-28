@@ -15,6 +15,8 @@ import type {
   TaskContextResult,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import { isFoundTaskContext } from "@traycer/protocol/host/epic/unary-schemas";
+import { isAssistantTaskId } from "@traycer/protocol/host/epic/assistant-task";
+import type { TaskKind } from "@traycer/protocol/host/epic/task-kind";
 import {
   cloudListTasksRequestSchema,
   type CloudTaskFilters,
@@ -1064,8 +1066,38 @@ export function findCachedTaskIdsByPrefix(
 }
 
 /**
- * Calls `onChange` when what {@link findCachedTaskIdsByPrefix} reads for
- * `userId` may have moved, and for no other cache event.
+ * A task's kind from the same cached lists and batches, or `null` while none
+ * names it; the person's assistant task is known by its id. The answers a
+ * surface is watching come first: a change of kind re-reads only those.
+ */
+export function findCachedTaskKind(
+  queryClient: QueryClient,
+  userId: string,
+  taskId: string,
+): TaskKind | null {
+  if (isAssistantTaskId(taskId, userId)) return "assistant";
+  const scope = { hostId: null, userId };
+  const watchedThenNewest = queryClient
+    .getQueryCache()
+    .findAll({ predicate: ({ queryKey }) => holdsTaskIds(queryKey, scope) })
+    .sort((a, b) => b.state.dataUpdatedAt - a.state.dataUpdatedAt)
+    .sort((a, b) => Number(b.isActive()) - Number(a.isActive()));
+  for (const { queryKey } of watchedThenNewest) {
+    const kind = isEpicTaskContextsQueryKey(queryKey)
+      ? queryClient.getQueryData<GetTaskContextsResponse>(queryKey)
+          ?.taskKindByTaskId?.[taskId]?.kind
+      : queryClient
+          .getQueryData<ListTasksResponse>(queryKey)
+          ?.tasks.find((task) => task.epic?.light?.id === taskId)?.kind;
+    if (kind !== undefined) return kind;
+  }
+  return null;
+}
+
+/**
+ * Calls `onChange` when what {@link findCachedTaskIdsByPrefix} and
+ * {@link findCachedTaskKind} read for `userId` may have moved, and for no
+ * other cache event.
  */
 export function subscribeToCachedTaskIds(
   queryClient: QueryClient,

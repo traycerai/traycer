@@ -1070,6 +1070,8 @@ export interface OfficeSceneInput {
    * count as archived AS OF the floor being shown; live compares against now.
    */
   readonly cursorMs: number | null;
+  /** Orders held cloud rows that have the same timestamp. */
+  readonly cursorEventId?: string | null;
   /** What the wall clock shows: the cursor time during replay, local time while live. */
   readonly clockMs: number;
   /**

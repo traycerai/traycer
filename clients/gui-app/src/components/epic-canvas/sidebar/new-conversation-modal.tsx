@@ -1,3 +1,12 @@
+import {
+  currentNewBotPack,
+  stillReadyAfterCapture,
+} from "@/stores/composer/composer-toolbar-store";
+import { NewBotNotice } from "./new-bot-pack-failure";
+import {
+  providerPackPreparingLabel,
+  type NewBotPack,
+} from "@/components/providers/provider-pack-readiness";
 import { useEpicSurfaceActive } from "@/components/epic-tabs/epic-surface-route-context";
 import { useHostOptions } from "@/components/settings/host-scope/use-host-options";
 import {
@@ -222,10 +231,7 @@ import {
   newConversationSurfaceKey,
   useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
-import {
-  ComposerHostNotice,
-  type ComposerHostNoticeState,
-} from "@/components/home/composer/composer-host-notice";
+import { type ComposerHostNoticeState } from "@/components/home/composer/composer-host-notice";
 import { useComposerHostNotice } from "@/hooks/composer/use-composer-host-notice";
 import { composerTopNotice } from "@/components/home/composer/composer-mirror-line-model";
 import { useComposerMirrorLine } from "@/hooks/composer/use-composer-mirror-line";
@@ -308,7 +314,10 @@ import {
 } from "@/hooks/providers/use-signed-out-terminal-default-account";
 import { useProfilePinRemoved } from "@/hooks/providers/use-profile-pin-removed";
 import { useSurfaceActivity } from "@/components/home/composer/surface-activity-hooks";
-import { useProviderPackGateForClient } from "@/hooks/providers/use-provider-pack-gate";
+import {
+  useProviderPackGateForClient,
+  packAgentName,
+} from "@/hooks/providers/use-provider-pack-gate";
 import { ComposerStagedSurfaceKeyProvider } from "@/components/composer/composer-staged-sandbox-context";
 import {
   useStagedSendSignInCheck,
@@ -319,6 +328,7 @@ import { isHostSwitcherListInteraction } from "@/components/settings/host-scope/
 import type { HostWorkspaceControlsHostScope } from "@/components/home/host-workspace-selector/host-workspace-controls-scope";
 import { modalWorkspaceHostScope } from "./new-conversation-modal-host-scope";
 import { CHAT_FORK_NEEDS_UPDATE_WORD } from "@/components/chat/chat-fork-target";
+import type { AgentSkillsScope } from "@/hooks/harnesses/use-agent-skills-query";
 import { useHostDirectoryList } from "@/hooks/host/use-host-directory-list-query";
 import { useOlderTraycerHostIds } from "@/lib/bots-in-tasks/older-computer";
 import { CHAT_EDITOR_CLASS } from "@/components/chat/composer/composer-frame";
@@ -562,8 +572,9 @@ function acceptedHostDraftProjection(
 function captureReadyForPress<T>(
   capture: T | null,
   press: WritePress,
+  ready: boolean,
 ): capture is T {
-  return capture !== null && !writePressEnded(press);
+  return capture !== null && !writePressEnded(press) && ready;
 }
 
 /**
@@ -1637,6 +1648,7 @@ function ComputerNewConversationModalBody(
     handleToolbarSettingsChange,
     {
       hostClient,
+      newBot: true,
       hostId: resolvedHostId,
       chatLineCarriesAutoMode: null,
       ultracodeCarried,
@@ -1713,6 +1725,17 @@ function ComputerNewConversationModalBody(
     false,
     resolvedHostId,
   );
+  // A child belongs to the bot of the chat it is started under.
+  const agentSkills = useMemo<AgentSkillsScope>(
+    () => ({
+      epicId,
+      chat:
+        parentId === null
+          ? { kind: "new", botChatId: null }
+          : { kind: "existing", chatId: parentId },
+    }),
+    [epicId, parentId],
+  );
   useComposerPickerItems({
     pickerStore,
     stagedSurfaceKey: newConversationSurfaceKey(epicId),
@@ -1724,6 +1747,7 @@ function ComputerNewConversationModalBody(
     currentEpicId: epicId,
     // The conversation is not created yet: it has no bot to leave out.
     currentChatId: null,
+    agentSkills,
     isActive: true,
     // No chat exists yet, so there is nothing a `/btw` could fork.
     localSlashCommands: NO_LOCAL_SLASH_COMMANDS,
@@ -2025,6 +2049,14 @@ function ComputerNewConversationModalBody(
     (state) => state.selection.modelSlug,
   );
   const chipModel = useStore(toolbarStore, chipModelName);
+  const pack = useStore(toolbarStore, (state) =>
+    currentNewBotPack(state, resolvedHostId),
+  );
+  const waitingForPack = useStore(
+    toolbarStore,
+    (state) =>
+      state.checkingNewBot === true || state.catalog.waitingForPack === true,
+  );
   const chooseAnotherHostLabel = useStageFallbackHostLine(resolvedHostId);
   const {
     hint: agentHint,
@@ -2033,6 +2065,8 @@ function ComputerNewConversationModalBody(
     stagedSignInCheck,
     checking: stagedCatalogueNotice,
   } = usePlacementAgentGates({
+    pack,
+    waitingForPack,
     client: hostClient,
     harnessId,
     modelSlug,
@@ -2187,7 +2221,6 @@ function ComputerNewConversationModalBody(
       layout="inline"
       workspaceSeed={draftWorkspace}
       seedIntent={latestWorkspaceSeed?.intent ?? null}
-      seedIntentOverride={null}
       hostScope={workspaceHostScope}
     />
   );
@@ -2347,7 +2380,14 @@ function ComputerNewConversationModalBody(
       // taking custody of the draft.
       const capture = preparePlacedCapture(submittedEditor, lifetime, press);
       const prepared = capture instanceof Promise ? await capture : capture;
-      if (!captureReadyForPress(prepared, press)) return;
+      if (
+        !captureReadyForPress(
+          prepared,
+          press,
+          stillReadyAfterCapture(toolbar, toolbarStore.getState()),
+        )
+      )
+        return;
       const {
         hostId: activeHostId,
         records: browserAnnotations,
@@ -3318,7 +3358,11 @@ function ComputerNewConversationModalBody(
         topBanner={
           <>
             {stagedSend.line}
-            <ComposerHostNotice
+            <NewBotNotice
+              client={hostClient}
+              hostId={resolvedHostId}
+              harnessId={harnessId}
+              pack={pack}
               notice={topNotice.notice}
               pendingNotice={stagedCatalogueNotice}
               onDismiss={topNotice.dismiss}
@@ -3588,6 +3632,8 @@ function useNewConversationDraftFields(
  * what Send would be refused for now by that check.
  */
 function usePlacementAgentGates(input: {
+  readonly pack: NewBotPack | null;
+  readonly waitingForPack: boolean;
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly harnessId: GuiHarnessId | null;
   readonly modelSlug: string;
@@ -3638,10 +3684,15 @@ function usePlacementAgentGates(input: {
       checking,
     };
   }
+  const gate = placementPackGate(
+    input.pack,
+    input.waitingForPack,
+    harnessId,
+    packGate,
+  );
   return {
-    hint: packGate.hint ?? accountHint,
-    blocked:
-      packGate.blocked || !input.defaultAccountReady || input.profileRemoved,
+    hint: gate.hint ?? accountHint,
+    blocked: gate.blocked || !input.defaultAccountReady || input.profileRemoved,
     sendRefusal: null,
     stagedSignInCheck,
     checking,
@@ -3696,4 +3747,20 @@ function useGlobalWorkspaceSnapshot(
       };
     }),
   );
+}
+
+function placementPackGate(
+  pack: NewBotPack | null,
+  waiting: boolean,
+  harnessId: GuiHarnessId | null,
+  legacy: { hint: string | null; blocked: boolean },
+) {
+  if (!pack || harnessId === null) return legacy;
+  return {
+    blocked: waiting,
+    hint:
+      waiting && pack.preparing
+        ? providerPackPreparingLabel(pack.preparing, packAgentName(harnessId))
+        : null,
+  };
 }

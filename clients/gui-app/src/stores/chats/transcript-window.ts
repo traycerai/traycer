@@ -1,3 +1,4 @@
+import type { ActivityReply } from "./activity-reply-reads";
 import { displayedIds } from "./drawn-screen";
 import {
   imageResolutionEntriesEqual,
@@ -305,12 +306,22 @@ export interface TranscriptWindow {
   readonly screenScope?: object | undefined;
   /** Changes for a new index stream, even in the same epoch. */
   readonly screenStream?: object | undefined;
+  /** Only this suffix of the carried order came with the current snapshot. */
+  readonly openingSuffixFrom?: number | undefined;
+  /** The opening read timed out. Let the list show and retry the missing rows. */
+  readonly openingReadExpired?: true | undefined;
   /**
    * The rule the host built this window's index by when it is the Focused
    * index: only the rows Focused lists, with reduced bodies. `null` for the
    * index of every row, which is also what a host without one serves.
    */
   readonly focused: FocusedIndexIdentity | null;
+  /** Background delivery evidence is valid only for the matching row and digest. */
+  readonly activityReplies?:
+    | Pick<ReadonlyMap<string, ActivityReply>, "get">
+    | undefined;
+  /** Which view opens folded activity from an index that describes it. */
+  readonly outsideView?: "worker" | "focused" | undefined;
   /** A named, empty Focused reply between the auxiliary snapshot and its class update. */
   readonly emptyPendingTail?: string | undefined;
   /**
@@ -664,10 +675,42 @@ export interface TranscriptWindow {
   readonly clock: number;
 }
 
-export interface OrdinalRange {
+interface OrdinalRun {
   readonly fromOrdinal: number;
-  /** Exclusive. */
   readonly toOrdinal: number;
+}
+
+export interface OrdinalRange extends OrdinalRun {
+  /** Exact disjoint reads when a folded transcript skips the intervening bodies. */
+  readonly runs?: readonly OrdinalRun[];
+}
+
+export function sameOrdinalDemand(a: OrdinalRange, b: OrdinalRange): boolean {
+  if (a.fromOrdinal !== b.fromOrdinal || a.toOrdinal !== b.toOrdinal)
+    return false;
+  if (a.runs === b.runs) return true;
+  const runs = b.runs;
+  return (
+    runs !== undefined &&
+    a.runs?.length === runs.length &&
+    a.runs.every(
+      (run, i) =>
+        run.fromOrdinal === runs[i].fromOrdinal &&
+        run.toOrdinal === runs[i].toOrdinal,
+    )
+  );
+}
+
+function overlapsDemand(
+  range: OrdinalRange,
+  from: number,
+  to: number,
+): boolean {
+  if (range.fromOrdinal >= to || range.toOrdinal <= from) return false;
+  return (
+    !range.runs ||
+    range.runs.some((run) => run.fromOrdinal < to && run.toOrdinal > from)
+  );
 }
 
 /**
@@ -3505,6 +3548,7 @@ export function applyWindowedSnapshot(
      */
     readonly indexRevision: number | null;
     readonly indexSuffix?: OpenChatWindowedSnapshot["indexSuffix"];
+    readonly openingRows?: OpenChatWindowedSnapshot["openingRows"];
     readonly tail: OpenChatTranscriptWindow;
     readonly interviewAuthority?: SnapshotInterviewSeatAuthority | undefined;
   },
@@ -3730,8 +3774,9 @@ function seatWindowSnapshot(
     rebased || missedDeltas
       ? {
           ...emptyTranscriptWindow(),
-          screenScope: scopeForRows(reconciledWindow, input.rowCount),
+          ...scopeForRows(reconciledWindow, input.rowCount),
           focused: window.focused,
+          outsideView: window.outsideView,
           exchangePeers: window.exchangePeers,
           // A settling turn is frozen into an unplaced live record before the
           // host assigns its durable row an ordinal. That stand-in is not tied
@@ -3917,41 +3962,66 @@ function seatWindowSnapshot(
       ? keepSpansBefore(boundedBase, input.tail.fromOrdinal)
       : boundedBase;
   }
-  // Keyed by row id exactly as a range's is, so a tail seated on the
-  // positional ids `tailRowIdsFor` falls back to simply misses every lookup
-  // rather than seating context under the wrong row.
-  const tailRowContext = input.tail.rowContext ?? {};
-  const seatBase = separatePositionalTailFromOldPrefix(
-    boundedBase,
-    input.tail,
-    tailRowIds,
-  );
-  return seatSnapshotTailSpan({
-    base: seatBase,
-    tail: input.tail,
-    rowIds: tailRowIds,
-    rowContext: tailRowContext,
-    setupEvidence: setupEvidenceForRows(
-      setupEventsForServe(
-        seatBase,
-        {
-          fromOrdinal: input.tail.fromOrdinal,
-          rowIds: tailRowIds,
-          rowContext: tailRowContext,
-          incompleteRowIds: input.tail.incompleteRowIds,
-        },
-        input.tail.events,
-        input.tail.rowIds !== undefined,
+  let seated = boundedBase;
+  const seat = (tail: OpenChatTranscriptWindow, rowIds: readonly string[]) => {
+    const rowContext = tail.rowContext ?? {};
+    const served = {
+      fromOrdinal: tail.fromOrdinal,
+      rowIds,
+      rowContext,
+      incompleteRowIds: tail.incompleteRowIds,
+    };
+    const base = separatePositionalTailFromOldPrefix(seated, tail, rowIds);
+    return seatSnapshotTailSpan({
+      base,
+      tail,
+      rowIds,
+      rowContext,
+      setupEvidence: setupEvidenceForRows(
+        setupEventsForServe(
+          base,
+          served,
+          tail.events,
+          tail.rowIds !== undefined,
+        ),
+        served,
       ),
-      { fromOrdinal: input.tail.fromOrdinal, rowIds: tailRowIds },
-    ),
-    clock,
-    activeTurnId,
-    witnesses,
-    confirmsBodyProof:
-      input.indexRevision !== null && boundedBase.skeletonComplete,
-    interviewAuthority: input.interviewAuthority,
-  });
+      clock,
+      activeTurnId,
+      witnesses,
+      confirmsBodyProof: input.indexRevision !== null && base.skeletonComplete,
+      interviewAuthority: input.interviewAuthority,
+    });
+  };
+  if (input.openingRows) {
+    for (const run of input.openingRows) {
+      const ids = openingRunIds(boundedBase, run, input.tail.fromOrdinal);
+      if (ids) seated = seat(run, ids);
+    }
+  }
+  return seat(input.tail, tailRowIds);
+}
+
+// Only this primer can vouch for a sparse run. An absent or mismatched
+// body remains an ordinary gap for the first-screen planner.
+function openingRunIds(
+  window: TranscriptWindow,
+  tail: OpenChatTranscriptWindow,
+  before: number,
+) {
+  if (
+    window.openingSuffixFrom === undefined ||
+    tail.fromOrdinal < window.openingSuffixFrom ||
+    !tail.rowIds
+  )
+    return null;
+  const ids = tailRowIdsFor(window, { rowCount: before, tail });
+  if (!ids || tail.fromOrdinal + ids.length > before) return null;
+  return ids.every(
+    (id, i) => window.carriedSkeleton[tail.fromOrdinal + i]?.rowId === id,
+  )
+    ? ids
+    : null;
 }
 
 /**
@@ -3995,21 +4065,70 @@ function primeIndexTail(
     // The stream still has to prove every position, starting at zero.
     // Never write over the skeleton used to prove a resume claim.
     const display = boundedBase.carriedSkeleton.slice(0, input.rowCount);
-    for (const [i, entry] of suffix.entries.entries())
+    let hasActivity = false;
+    let ordinary =
+      suffix.fromOrdinal === 0 ||
+      hasNoOutsideFacts(boundedBase.carriedSkeleton);
+    for (const [i, entry] of suffix.entries.entries()) {
+      ordinary &&= entry.outside === undefined;
+      hasActivity ||= indexedActivity(entry);
       display[suffix.fromOrdinal + i] = reuseEntry(
         boundedBase,
         suffix.fromOrdinal + i,
         entry,
         suffix.fromOrdinal,
       );
+    }
+    if (ordinary) withoutOutsideFacts.add(display);
     return {
       ...boundedBase,
       carriedSkeleton: display,
+      openingSuffixFrom: hasActivity ? suffix.fromOrdinal : undefined,
       indexRevision: suffix.indexRevision,
       indexRevisionRebuilding: false,
     };
   }
-  return boundedBase;
+  return boundedBase.openingSuffixFrom === undefined
+    ? boundedBase
+    : { ...boundedBase, openingSuffixFrom: undefined };
+}
+
+/** The prefix and this snapshot's priming suffix are the only places
+ * whose current classes are known before a restream finishes. */
+export function openingEntry(window: TranscriptWindow, ordinal: number) {
+  if (window.skeletonComplete || ordinal < window.skeletonStreamCoveredThrough)
+    return window.skeleton[ordinal];
+  if (
+    window.openingSuffixFrom !== undefined &&
+    ordinal >= window.openingSuffixFrom
+  )
+    return window.carriedSkeleton[ordinal];
+  return undefined;
+}
+
+/** Compare pre-live reads to the primer now, before its matching index
+ * chunks replace the last evidence of what the opening read asked for. */
+export function openingReadStillCurrent(
+  before: TranscriptWindow,
+  window: TranscriptWindow,
+  range: OrdinalRange,
+): boolean {
+  if (window.openingSuffixFrom === undefined) return true;
+  for (
+    let at = Math.max(range.fromOrdinal, window.openingSuffixFrom);
+    at < range.toOrdinal;
+    at++
+  ) {
+    const held = openingEntry(before, at);
+    const current = openingEntry(window, at);
+    if (
+      !held ||
+      held.rowId !== current?.rowId ||
+      held.bodyDigest !== current.bodyDigest
+    )
+      return false;
+  }
+  return true;
 }
 
 /** A fence follows its row across a move. A deleted row has no fence. */
@@ -4689,7 +4808,9 @@ export function applySkeletonChunk(
   const chunk = preservePositionalIndexUpdates(window, incoming);
   const skeleton = [...window.skeleton];
   let namesNewRow = false;
+  let ordinary = !chunk.isFinal && hasNoOutsideFacts(window.skeleton);
   for (let index = 0; index < chunk.entries.length; index += 1) {
+    ordinary &&= chunk.entries[index].outside === undefined;
     const ordinal = chunk.fromOrdinal + index;
     namesNewRow ||= namesDifferentRow(skeleton[ordinal], chunk.entries[index]);
     skeleton[ordinal] = reuseEntry(
@@ -4699,6 +4820,7 @@ export function applySkeletonChunk(
       chunk.fromOrdinal,
     );
   }
+  if (ordinary) withoutOutsideFacts.add(skeleton);
   if (!namesNewRow) reuseOrdinals(window.skeleton, skeleton);
   const complete = chunk.isFinal;
   // How far THIS stream has reached, contiguously from ordinal 0.
@@ -5173,6 +5295,18 @@ export function restreamBodyObservations(
   return preservePositionalIndexUpdates(window, chunk).entries.flatMap(
     (entry, index) => {
       const ordinal = chunk.fromOrdinal + index;
+      // The first live screen can already be reading the current primer.
+      // Only a matching seat and body preserve a read across its index echo.
+      if (
+        window.openingSuffixFrom !== undefined &&
+        ordinal >= window.openingSuffixFrom
+      ) {
+        const primed = openingEntry(window, ordinal);
+        return primed?.rowId === entry.rowId &&
+          primed.bodyDigest === entry.bodyDigest
+          ? []
+          : [ordinal];
+      }
       return restreamBodyObservation(window.skeleton.at(ordinal), entry)
         ? [ordinal]
         : [];
@@ -5485,7 +5619,12 @@ function retireCarriedSkeleton(window: TranscriptWindow): TranscriptWindow {
   return window.skeletonComplete &&
     (window.carriedSkeleton.length > 0 ||
       window.interruptedSendOrdinals !== null)
-    ? { ...window, carriedSkeleton: [], interruptedSendOrdinals: null }
+    ? {
+        ...window,
+        carriedSkeleton: [],
+        openingSuffixFrom: undefined,
+        interruptedSendOrdinals: null,
+      }
     : window;
 }
 
@@ -5521,7 +5660,12 @@ function heldThroughSplit(
 }
 
 function scopeForRows(window: TranscriptWindow, rowCount: number) {
-  return rowCount ? window.screenScope : {};
+  return rowCount
+    ? {
+        screenScope: window.screenScope,
+        activityReplies: window.activityReplies,
+      }
+    : { screenScope: {} };
 }
 
 function orderBeforeRestream(
@@ -5534,12 +5678,14 @@ function orderBeforeRestream(
     return {
       screenScope: {},
       screenStream: {},
+      openingSuffixFrom: undefined,
       carriedSkeleton: [],
       interruptedSendOrdinals: null,
     };
   const rebuilding = input.indexRevision === null;
   return {
     screenStream: rebuilding ? {} : window.screenStream,
+    openingReadExpired: rebuilding ? undefined : window.openingReadExpired,
     carriedSkeleton:
       rebuilding && window.skeletonComplete
         ? window.skeleton
@@ -5800,6 +5946,14 @@ function reconcileUnavailableRowsWithSkeleton(
   return retainUnavailableRows(window, keptIndexes);
 }
 
+// This describes only the entries present in this immutable array. Holes
+// in a partial index can still receive activity on the next publication.
+const withoutOutsideFacts = new WeakSet<Skeleton>();
+
+export function hasNoOutsideFacts(skeleton: Skeleton): boolean {
+  return skeleton.length === 0 || withoutOutsideFacts.has(skeleton);
+}
+
 /**
  * Whether every ordinal below `rowCount` has an entry.
  *
@@ -5811,9 +5965,13 @@ function coversEveryOrdinal(
   rowCount: number,
 ): boolean {
   if (skeleton.length !== rowCount) return false;
+  let ordinary = true;
   for (let ordinal = 0; ordinal < rowCount; ordinal += 1) {
-    if (skeleton[ordinal] === undefined) return false;
+    const entry = skeleton[ordinal];
+    if (entry === undefined) return false;
+    ordinary &&= entry.outside === undefined;
   }
+  if (ordinary) withoutOutsideFacts.add(skeleton);
   return true;
 }
 
@@ -6167,7 +6325,10 @@ export function takesNoPlace(
   ordinal: number,
 ): boolean {
   if (window.focused === null) return false;
-  const entry = window.skeleton[ordinal];
+  const entry =
+    window.openingSuffixFrom === undefined
+      ? window.skeleton[ordinal]
+      : openingEntry(window, ordinal);
   return (
     entry !== undefined &&
     focusedIndexLeavesOut(entry, window.exchangePeers) &&
@@ -6993,8 +7154,9 @@ function voidedTranscriptWindow(
   const records = retainLedgerForSpans(window.records, carriedStaleSpans);
   return finishIndexTransition(previous, {
     ...emptyTranscriptWindow(),
-    screenScope: scopeForRows(window, input.rowCount),
+    ...scopeForRows(window, input.rowCount),
     focused: window.focused,
+    outsideView: window.outsideView,
     exchangePeers: window.exchangePeers,
     epoch: input.epoch,
     rowCount: input.rowCount,
@@ -10746,24 +10908,32 @@ export function userRowPresence(window: TranscriptWindow): WindowRowPresence {
   return window.skeletonComplete ? "absent" : "unknown";
 }
 
-/**
- * Whether the LAST row's body is held.
- *
- * The gate the session store gates pending-send reconciliation on, and the
- * reason that gate exists: those reconcilers ask "did the transcript record
- * this message?" by looking in the records they were handed, and on a windowed
- * line "absent" means "not hydrated" rather than "never landed". A pending send
- * is recent by construction, so if it landed it is at the tail — which makes
- * the tail's presence exactly the condition under which their question is
- * answerable. Reconciling without it restores a sent message into the composer
- * and the user sends it twice.
- *
- * An empty transcript is trivially hydrated: there is no tail to wait for, and
- * blocking on one would strand a brand-new chat forever.
- */
+/** A closed line can draw these rows entirely from the index. */
+export function indexedActivity(
+  entry: RowSkeletonEntry | null | undefined,
+): boolean {
+  const kind = entry?.outside?.kind;
+  return kind === "arrival" || kind === "work";
+}
+
+/** An empty chat needs no records. A drawable line alone cannot prove a send absent. */
+export function hasTailRecords(window: TranscriptWindow): boolean {
+  return lastRowSeated(window, transcriptTailEnd(window));
+}
+
+function lastRowSeated(window: TranscriptWindow, end: number): boolean {
+  return end === 0 || isOrdinalSeated(window, end - 1);
+}
+
+/** Whether the view can show the tail, including a line drawn from its index. */
 export function isTailHydrated(window: TranscriptWindow): boolean {
-  const last = transcriptTailEnd(window) - 1;
-  return last < 0 || isOrdinalSeated(window, last);
+  const end = transcriptTailEnd(window);
+  return (
+    lastRowSeated(window, end) ||
+    (window.outsideView !== undefined &&
+      window.skeletonComplete &&
+      indexedActivity(window.skeleton[end - 1]))
+  );
 }
 
 /**
@@ -10816,7 +10986,7 @@ export function holdsEveryRecordFrom(
   messageId: string,
 ): boolean {
   if (window.focused !== null) return false;
-  if (!isTailHydrated(window)) return false;
+  if (!hasTailRecords(window)) return false;
   if (window.liveMessages.some((message) => message.messageId === messageId)) {
     if (window.snapshotProvisionalMessageIds.includes(messageId)) return false;
     const ordinal = skeletonOrdinalByRowId(window.skeleton).get(messageId);
@@ -11041,7 +11211,7 @@ export function touchTranscriptRange(
       : { ...window, visibleOrdinals: null };
   }
   const overlaps = (span: HydratedSpan): boolean =>
-    span.fromOrdinal < range.toOrdinal && spanEnd(span) > range.fromOrdinal;
+    overlapsDemand(range, span.fromOrdinal, spanEnd(span));
   const staleDrawn = staleRowDrawnIn(window, window.staleSpans, range);
   const staleVisible = (span: HydratedSpan): boolean => {
     const rowDrawn = staleDrawn(span);
@@ -11056,8 +11226,7 @@ export function touchTranscriptRange(
   // rows no span holds yet, since that is when a carry is drawing them.
   const sameRange =
     window.visibleOrdinals !== null &&
-    window.visibleOrdinals.fromOrdinal === range.fromOrdinal &&
-    window.visibleOrdinals.toOrdinal === range.toOrdinal;
+    sameOrdinalDemand(window.visibleOrdinals, range);
   if (!touchedSpans && !touchedStale) {
     return sameRange ? window : { ...window, visibleOrdinals: range };
   }
@@ -11100,7 +11269,7 @@ export function touchTranscriptRange(
       // truth ({@link staleRowDrawnIn}).
       collect(span, (_rowId, offset) => {
         const ordinal = span.fromOrdinal + offset;
-        return ordinal >= range.fromOrdinal && ordinal < range.toOrdinal;
+        return overlapsDemand(range, ordinal, ordinal + 1);
       });
     }
   }
@@ -11228,12 +11397,15 @@ function staleRowDrawnIn(
     const named = namedAt.get(rowId);
     if (named !== undefined) {
       if (ownerOf.get(rowId) !== span) return false;
-      return named >= from && named < to;
+      return (
+        named >= from && named < to && overlapsDemand(range, named, named + 1)
+      );
     }
     const oldOrdinal = span.fromOrdinal + offset;
     return (
       oldOrdinal >= from &&
       oldOrdinal < to &&
+      overlapsDemand(range, oldOrdinal, oldOrdinal + 1) &&
       window.skeleton[oldOrdinal] === undefined
     );
   };
@@ -11252,7 +11424,7 @@ export function firstGapWithoutCarry(
   // The planner normally stops at the first gap. A carried first gap
   // must not delay a later visible gap on the other side of a fresh span.
   const later =
-    visible !== null && range.toOrdinal < visible.toOrdinal
+    visible !== null && !visible.runs && range.toOrdinal < visible.toOrdinal
       ? transcriptHydrationGaps(window, {
           fromOrdinal: Math.max(range.toOrdinal, visible.fromOrdinal),
           toOrdinal: visible.toOrdinal,
@@ -11365,7 +11537,11 @@ export function transcriptHydrationGaps(
   window: TranscriptWindow,
   range: OrdinalRange,
 ): readonly OrdinalRange[] {
-  return availableHydrationGaps(window, range, takesNoPlace);
+  const gaps = availableHydrationGaps(window, range, takesNoPlace);
+  // Explicit runs name the rows of opened conversations. A continuous
+  // viewport or speculative page must never fill the closed lines between.
+  if (window.outsideView === undefined || range.runs !== undefined) return gaps;
+  return gapsAround(gaps, (at) => indexedActivity(window.skeleton[at]));
 }
 
 function availableHydrationGaps(
@@ -11373,7 +11549,12 @@ function availableHydrationGaps(
   range: OrdinalRange,
   skips: RowSkip,
 ): readonly OrdinalRange[] {
-  const gaps = allTranscriptHydrationGaps(window, range, skips);
+  const gaps =
+    range.runs === undefined
+      ? allTranscriptHydrationGaps(window, range, skips)
+      : range.runs.flatMap((run) =>
+          allTranscriptHydrationGaps(window, run, skips),
+        );
   if (
     window.unavailableRowIds.length === 0 &&
     window.unavailableRowOrdinals.length === 0
@@ -11466,41 +11647,87 @@ export function planTranscriptHydration(
 ): OrdinalRange | null {
   if (window.invalidated) return null;
   const tailEnd = transcriptTailEnd(window);
-  // Rows that take no place are never loaded for their own sake, but a jump or
-  // a find can still require one.
-  if (tailEnd === 0) return firstRequiredGap(window, required);
+  // Until the index can identify folded rows, only a jump, a question
+  // or another explicit hold can ask for a body.
+  if (
+    tailEnd === 0 ||
+    (window.outsideView !== undefined && !window.skeletonComplete)
+  )
+    return firstRequiredGap(window, required);
+  const tail = tailReadRange(window, visible, tailEnd);
+  if (tail !== null) return tail;
+  const requiredGap = firstRequiredGap(window, required);
+  if (requiredGap !== null) return requiredGap;
+  if (visible === null) return null;
+  // The full index can serve Detailed after opening in Focused. Its
+  // visible rows then ask for bodies that Focused left under a line.
+  const shared = window.focused === null && window.outsideView === "focused";
+  return (
+    firstUnresolvedSetupRange(window, visible) ??
+    (shared
+      ? availableHydrationGaps(window, visible, takesNoPlace)
+      : transcriptHydrationGaps(window, visible)
+    ).at(0) ??
+    null
+  );
+}
+
+function tailReadRange(
+  window: TranscriptWindow,
+  visible: OrdinalRange | null,
+  tailEnd: number,
+): OrdinalRange | null {
   const pendingTail = firstUnresolvedSetupRange(window, {
     fromOrdinal: tailEnd - 1,
     toOrdinal: tailEnd,
   });
   if (pendingTail !== null) return pendingTail;
-  if (!isTailHydrated(window)) {
-    const tailGaps = transcriptHydrationGaps(window, {
-      fromOrdinal:
-        window.focused === null
-          ? Math.max(0, tailEnd - EAGER_TAIL_ROW_COUNT)
-          : historyPageStart(
-              window,
-              tailEnd,
-              EAGER_TAIL_ROW_COUNT,
-              TRANSCRIPT_RANGE_MAX_BYTES,
-            ),
-      toOrdinal: tailEnd,
-    });
-    // An incomplete final row is excluded from the gaps until the index
-    // changes. Fetching earlier gaps cannot end that wait and can loop if
-    // the budget keeps evicting them. Only fetch those on actual demand.
-    const lastTailGap = tailGaps.at(-1);
-    if (lastTailGap?.toOrdinal === tailEnd) return lastTailGap;
+  // A retained conversation can be far from the tail. On a folded
+  // index the tail gate already excludes every body the line can draw.
+  if (
+    (!visible?.runs || window.outsideView !== undefined) &&
+    !isTailHydrated(window)
+  ) {
+    return missingTailRange(window, tailEnd, "view");
   }
-  const requiredGap = firstRequiredGap(window, required);
-  if (requiredGap !== null) return requiredGap;
-  if (visible === null) return null;
-  return (
-    firstUnresolvedSetupRange(window, visible) ??
-    transcriptHydrationGaps(window, visible).at(0) ??
-    null
-  );
+  return null;
+}
+
+/** A pending send needs the same tail page even when the index can draw it. */
+export function planTailRecordRead(
+  window: TranscriptWindow,
+): OrdinalRange | null {
+  const end = transcriptTailEnd(window);
+  if (window.invalidated || lastRowSeated(window, end)) return null;
+  return missingTailRange(window, end, "records");
+}
+
+function missingTailRange(
+  window: TranscriptWindow,
+  tailEnd: number,
+  purpose: "records" | "view",
+): OrdinalRange | null {
+  const range = {
+    fromOrdinal:
+      window.focused === null
+        ? Math.max(0, tailEnd - EAGER_TAIL_ROW_COUNT)
+        : historyPageStart(
+            window,
+            tailEnd,
+            EAGER_TAIL_ROW_COUNT,
+            TRANSCRIPT_RANGE_MAX_BYTES,
+          ),
+    toOrdinal: tailEnd,
+  };
+  const gaps =
+    purpose === "records"
+      ? availableHydrationGaps(window, range, takesNoPlace)
+      : transcriptHydrationGaps(window, range);
+  // An incomplete final row is excluded from the gaps until the index
+  // changes. Fetching earlier gaps cannot end that wait and can loop if
+  // the budget keeps evicting them. Only fetch those on actual demand.
+  const last = gaps.at(-1);
+  return last?.toOrdinal === tailEnd ? last : null;
 }
 
 /** Ask for one card so a repeated mixed serve cannot keep its membership ambiguous. */
@@ -11521,6 +11748,7 @@ function firstUnresolvedSetupRange(
       ordinal < end;
       ordinal += 1
     ) {
+      if (!overlapsDemand(range, ordinal, ordinal + 1)) continue;
       const id = span.rowIds[ordinal - span.fromOrdinal];
       if (
         id.startsWith("setup-card:") &&
@@ -11762,8 +11990,7 @@ function evictTranscriptWindowWithRecordOverhead(
     }
     return (
       visible !== null &&
-      span.fromOrdinal < visible.toOrdinal &&
-      spanEnd(span) > visible.fromOrdinal
+      overlapsDemand(visible, span.fromOrdinal, spanEnd(span))
     );
   };
   // Coldest first, by the derived record-grain warmth - the eviction unit
@@ -12032,8 +12259,7 @@ function transcriptWindowProtectedBytesWithRecordOverhead(
     }
     if (
       visible !== null &&
-      span.fromOrdinal < visible.toOrdinal &&
-      spanEnd(span) > visible.fromOrdinal
+      overlapsDemand(visible, span.fromOrdinal, spanEnd(span))
     ) {
       return "visible";
     }

@@ -1,9 +1,18 @@
+import { useFirstArtifactPage } from "../first-artifacts";
+import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
+import {
+  canonicalIndexLevelKey,
+  indexCanAnswerLanding,
+  indexLevelOf,
+} from "@/stores/epics/artifact-index/artifact-index-store";
+import type { SidebarIndexTree } from "./artifact-index-selection-context";
 import { useFirstChatPending } from "@/components/epic-canvas/first-chat-pending";
 import {
   useSnapshotLoading,
   useSnapshotShown,
 } from "@/components/epic-canvas/snapshots/snapshot-loading-context-value";
 import {
+  ArtifactIndexAcquiringContext,
   useArtifactIndexDisplaySession,
   useArtifactIndexSession,
 } from "@/stores/epics/artifact-index/artifact-index-session-context";
@@ -147,6 +156,7 @@ import { DropLine } from "@/components/ui/drop-line";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   DEFAULT_LEFT_PANEL_ID,
+  useMainPanelCollapsed,
   useActiveLeftPanelId,
   useAcknowledgedRootCreatePending,
   useArtifactTypeFilter,
@@ -1345,6 +1355,107 @@ function LeftPanelSectionContent(props: SectionProps) {
   return <PanelSection {...props} />;
 }
 
+// Read the section's own outstanding work only. The cover also waits for the
+// chat, so using the cover here would leave the two waiting for each other.
+function useArtifactPagePending(
+  index: SidebarIndexTree | null,
+  projected: boolean,
+) {
+  const active = useArtifactIndexSession();
+  const acquiring = use(ArtifactIndexAcquiringContext);
+  const selecting = useMaybeEpicStore(
+    (state) =>
+      !state.snapshotLoaded &&
+      !state.reloading &&
+      !state.accessLost &&
+      state.epicDeleted === null &&
+      state.artifactRecordMode === null &&
+      state.artifactRecordDisplayMode === null &&
+      canAnswer(state.hostTransportStatus) &&
+      canAnswer(state.recordsTransportStatus) &&
+      canAnswer(state.controlTransportStatus),
+    false,
+  );
+  const canRead = useSyncExternalStore(
+    active?.store.subscribe ?? noIndexSubscription,
+    () => {
+      if (!active || index?.session !== active) return false;
+      const state = active.store.getState();
+      if (!indexCanAnswerLanding(state)) return false;
+      const root = indexLevelOf(
+        state,
+        canonicalIndexLevelKey({
+          position: { kind: "root" },
+          sort: index.sort,
+        }),
+      );
+      return (
+        !root ||
+        root.coverage.state === "covered" ||
+        root.coverage.acquiring === true
+      );
+    },
+  );
+  if (index) return canRead;
+  return !projected && (acquiring || selecting);
+}
+
+function noIndexSubscription() {
+  return () => {};
+}
+function canAnswer(connection: string) {
+  return connection === "connecting" || connection === "open";
+}
+
+function useVisibleArtifactWait(
+  props: SectionProps,
+  index: SidebarIndexTree | null,
+  projected: boolean,
+  {
+    waitingForRows,
+    failed,
+  }: { readonly waitingForRows: boolean; readonly failed: boolean },
+) {
+  const pending = useArtifactPagePending(index, projected);
+  const visible = usePaneVisible();
+  const collapsed = useMainPanelCollapsed(props.tabId);
+  const hidden = useArtifactTreeHidden(props.epicId, props.tabId);
+  useFirstArtifactPage(
+    props.tabId,
+    visible &&
+      !collapsed &&
+      !props.collapsed &&
+      !hidden &&
+      !failed &&
+      pending &&
+      (index === null || waitingForRows),
+  );
+}
+
+function useFirstPageReport(index: SidebarIndexTree | null) {
+  const [presented, setPresented] = useState<
+    SidebarIndexTree["session"] | null
+  >(null);
+  const [unavailable, setUnavailable] = useState<
+    SidebarIndexTree["session"] | null
+  >(null);
+  const report = useCallback(
+    (
+      session: SidebarIndexTree["session"],
+      status: "presented" | "unavailable",
+    ) => {
+      if (status === "presented") setPresented(session);
+      else setUnavailable(session);
+    },
+    [],
+  );
+  return {
+    report,
+    presented: presented === index?.session,
+    unavailable: unavailable === index?.session,
+  };
+}
+
 function ArtifactSection(props: SectionProps) {
   const chatPending = useFirstChatPending(props.epicId, props.tabId);
   const index = useSidebarArtifactIndexTree();
@@ -1352,21 +1463,23 @@ function ArtifactSection(props: SectionProps) {
   const projected = useDrawsProjectedArtifacts(showEmptyOpening);
   const shown = useSnapshotShown();
   const { snapshotFetchError } = useSnapshotLoading();
-  const [presented, setPresented] = useState<
-    NonNullable<typeof index>["session"] | null
-  >(null);
+  const { report, presented, unavailable } = useFirstPageReport(index);
+  const waitingForRows =
+    index !== null &&
+    !props.collapsed &&
+    index.tree.rootTotal !== 0 &&
+    !(showEmptyOpening && index.tree.rootTotal === null) &&
+    index.pendingCreates.size === 0 &&
+    index.outstandingCreateCount === 0 &&
+    !presented;
+  useVisibleArtifactWait(props, index, projected, {
+    waitingForRows,
+    failed: snapshotFetchError !== null || unavailable,
+  });
   if (index !== null) {
-    const empty =
-      index.tree.rootTotal === 0 ||
-      (showEmptyOpening && index.tree.rootTotal === null);
-    const pending =
-      index.pendingCreates.size > 0 || index.outstandingCreateCount > 0;
-    // A folded section has no viewport to report its first page. Keep the
-    // header usable so Search can open it and start the page request.
-    const waiting =
-      !props.collapsed && !empty && !pending && presented !== index.session;
+    const waiting = waitingForRows;
     return (
-      <FirstArtifactPageContext value={waiting ? setPresented : null}>
+      <FirstArtifactPageContext value={waiting ? report : null}>
         <PanelSection {...props} waiting={chatPending || waiting} measure />
       </FirstArtifactPageContext>
     );

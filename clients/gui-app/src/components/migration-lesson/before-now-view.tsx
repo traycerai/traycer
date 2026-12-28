@@ -29,7 +29,8 @@ const PAIR =
   "grid grid-cols-[50cqw_minmax(0,1fr)] border-border/60 not-first:border-t";
 const HALF = "min-w-0 px-1 py-1.5 @2xl:px-3";
 const ROW =
-  "relative flex w-full min-w-0 items-center gap-2 rounded-md pr-2 text-left outline-none hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring";
+  "relative flex min-w-0 items-center gap-2 rounded-md pr-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring";
+const POINTED_ROW = "hover:bg-foreground/5";
 const TOP_ROW = "min-h-9";
 const LOWER_ROW = "min-h-7";
 const WORKERS_ROW = "pl-10.5 text-muted-foreground";
@@ -52,21 +53,22 @@ export function BeforeNowView(props: {
   readonly archived: { readonly before: number; readonly now: number } | null;
   /** What stands under the name of a chat not known yet, on the right. */
   readonly notKnownLine: ((chat: BeforeNowChat) => ReactNode) | null;
+  /** What stands at the end of a chat's row, on the right. */
+  readonly nowRowEnd: ((chat: BeforeNowChat) => ReactNode) | null;
 }): ReactNode {
   const { archived, showsNumbers } = props;
+  const groups = props.pairs.flatMap((pair) => pair.now);
   const list: List = {
-    ...listActions(props.pairs, props.state, props.onStateChange),
+    ...listActions(groups, props.state, props.onStateChange),
     notKnownLine: props.notKnownLine,
+    nowRowEnd: props.nowRowEnd,
     showsNumbers,
+    isSearched: false,
   };
   const chatCount = props.pairs.reduce((n, p) => n + countChats(p.before), 0);
   return (
     <BeforeNowHalves
-      spoken={
-        props.state.lit === null
-          ? null
-          : changeOf(props.pairs, props.state.lit.chatId)
-      }
+      spoken={changeOf(groups, props.state)}
       beforeCount={showsNumbers ? countOf(chatCount, "chat") : null}
       nowTitle="Now"
       nowCount={showsNumbers ? nowCounts(props.pairs) : null}
@@ -96,6 +98,55 @@ export function BeforeNowView(props: {
         </div>
       ) : null}
     </BeforeNowHalves>
+  );
+}
+
+/**
+ * The chats as they are now, alone and in the whole width. It fills the height
+ * its flex column leaves.
+ */
+export function NowView(props: {
+  readonly groups: readonly NowGroup[];
+  /** `groups` hold what was searched for: all of it is shown. */
+  readonly isSearched: boolean;
+  readonly state: BeforeNowState;
+  readonly onStateChange: (state: BeforeNowState) => void;
+  /** "5 bots, 2 threads", `null` while not every chat is there. */
+  readonly count: string | null;
+  /** What stands at the end of the heading. */
+  readonly slot: ReactNode;
+  readonly notKnownLine: (chat: BeforeNowChat) => ReactNode;
+  readonly nowRowEnd: (chat: BeforeNowChat) => ReactNode;
+  /** What stands under the last chat. */
+  readonly children: ReactNode;
+}): ReactNode {
+  const { groups, state } = props;
+  const list: List = {
+    ...listActions(groups, state, props.onStateChange),
+    notKnownLine: props.notKnownLine,
+    nowRowEnd: props.nowRowEnd,
+    showsNumbers: props.count !== null,
+    isSearched: props.isSearched,
+  };
+  return (
+    <div className="@container flex min-h-0 flex-1 flex-col">
+      <p role="status" className="sr-only">
+        {changeOf(groups, state)}
+      </p>
+      <div className="shrink-0 border-b border-border/60">
+        <Heading title={null} count={props.count}>
+          <HeadingEnd>{props.slot}</HeadingEnd>
+        </Heading>
+      </div>
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+        <div className={HALF}>
+          {groups.map((group) => (
+            <GroupRows key={group.top.id} group={group} list={list} />
+          ))}
+        </div>
+        {props.children}
+      </div>
+    </div>
   );
 }
 
@@ -130,9 +181,7 @@ function BeforeNowHalves(props: {
         <div className="relative grid shrink-0 grid-cols-2 border-b border-border/60">
           <Heading title="Before" count={props.beforeCount} />
           <Heading title={props.nowTitle} count={props.nowCount}>
-            <div className="min-w-0 text-muted-foreground @2xl:ml-auto">
-              {props.nowSlot}
-            </div>
+            <HeadingEnd>{props.nowSlot}</HeadingEnd>
           </Heading>
         </div>
         <div className="relative min-h-0 flex-1 overflow-y-auto">
@@ -176,6 +225,8 @@ const SHAPES = [
 
 /** The same view before anything is known of the chats: grey shapes. */
 export function BeforeNowShapes(props: {
+  /** What stands at the end of the heading of After. */
+  readonly nowSlot: ReactNode;
   readonly spoken: string | null;
 }): ReactNode {
   return (
@@ -184,7 +235,7 @@ export function BeforeNowShapes(props: {
       beforeCount={null}
       nowTitle="After"
       nowCount={null}
-      nowSlot={null}
+      nowSlot={props.nowSlot}
     >
       <div aria-hidden>
         {SHAPES.map(({ id, before, after }) => (
@@ -232,11 +283,14 @@ interface ListActions extends BeforeNowState {
 
 interface List extends ListActions {
   readonly notKnownLine: ((chat: BeforeNowChat) => ReactNode) | null;
+  readonly nowRowEnd: ((chat: BeforeNowChat) => ReactNode) | null;
   readonly showsNumbers: boolean;
+  /** It holds what was searched for, and shows all of it. */
+  readonly isSearched: boolean;
 }
 
 function listActions(
-  pairs: readonly BeforeNowPair[],
+  groups: readonly NowGroup[],
   state: BeforeNowState,
   onStateChange: (state: BeforeNowState) => void,
 ): ListActions {
@@ -249,9 +303,9 @@ function listActions(
         onStateChange({ lit: null, open });
         return;
       }
-      const above = pairs
-        .flatMap((pair) => pair.now)
-        .find(({ workers }) => workers.some(({ chat }) => chat.id === chatId));
+      const above = groups.find(({ workers }) =>
+        workers.some(({ chat }) => chat.id === chatId),
+      );
       onStateChange({
         lit: { chatId, from },
         open: above === undefined ? open : new Set(open).add(above.top.id),
@@ -279,12 +333,13 @@ function roleNow(chat: BeforeNowChat, top: BeforeNowChat): string | null {
 
 /** The sentence spoken for a pressed chat: its other row is lit unspoken. */
 function changeOf(
-  pairs: readonly BeforeNowPair[],
-  chatId: string,
+  groups: readonly NowGroup[],
+  { lit }: BeforeNowState,
 ): string | null {
-  for (const { top, threads, workers } of pairs.flatMap((pair) => pair.now)) {
+  if (lit === null) return null;
+  for (const { top, threads, workers } of groups) {
     const chat = [top, ...[...threads, ...workers].map((row) => row.chat)].find(
-      ({ id }) => id === chatId,
+      ({ id }) => id === lit.chatId,
     );
     if (chat === undefined) continue;
     const role = roleNow(chat, top);
@@ -314,35 +369,48 @@ function ChatRow(props: {
   const descriptionId = useId();
   const lit = list.lit?.chatId === chat.id;
   return (
-    <button
-      ref={lit && list.lit.from !== side ? scrollIntoSight : undefined}
-      type="button"
-      aria-pressed={lit}
-      aria-describedby={props.description === null ? undefined : descriptionId}
-      onClick={() => {
-        list.press(chat.id, side);
-      }}
-      style={{ paddingLeft: props.paddingLeft }}
+    <div
+      data-lit={lit || undefined}
       className={cn(
-        ROW,
-        props.className,
-        chat.isArchived && "opacity-50 grayscale",
-        lit && "bg-info/14 text-foreground hover:bg-info/14",
+        "group/chat-row relative flex flex-wrap items-center rounded-md",
+        POINTED_ROW,
+        lit && "bg-info/14 hover:bg-info/14",
       )}
     >
-      {props.children}
-      <span className="flex min-w-0 flex-col">
-        <TruncatedTextWithTooltip text={chat.name} className="truncate" />
-        {side === "now" && chat.kind === "not-known"
-          ? list.notKnownLine?.(chat)
-          : null}
-      </span>
-      {props.description === null ? null : (
-        <span id={descriptionId} hidden>
-          {props.description}
+      <button
+        ref={lit && list.lit.from !== side ? scrollIntoSight : undefined}
+        type="button"
+        aria-pressed={lit}
+        aria-describedby={
+          props.description === null ? undefined : descriptionId
+        }
+        onClick={() => {
+          list.press(chat.id, side);
+        }}
+        style={{ paddingLeft: props.paddingLeft }}
+        className={cn(
+          ROW,
+          "grow basis-56",
+          props.className,
+          chat.isArchived && "opacity-50 grayscale",
+          lit && "text-foreground",
+        )}
+      >
+        {props.children}
+        <span className="flex min-w-0 flex-col">
+          <TruncatedTextWithTooltip text={chat.name} className="truncate" />
+          {side === "now" && chat.kind === "not-known"
+            ? list.notKnownLine?.(chat)
+            : null}
         </span>
-      )}
-    </button>
+        {props.description === null ? null : (
+          <span id={descriptionId} hidden>
+            {props.description}
+          </span>
+        )}
+      </button>
+      {side === "now" ? list.nowRowEnd?.(chat) : null}
+    </div>
   );
 }
 
@@ -437,7 +505,7 @@ function GroupRows(props: {
 }): ReactNode {
   const { list } = props;
   const { top, threads, workers } = props.group;
-  const open = list.open.has(top.id);
+  const open = list.isSearched || list.open.has(top.id);
   return (
     <>
       <ChatRow
@@ -467,14 +535,20 @@ function GroupRows(props: {
           <ChatMark chat={chat} />
         </ChatRow>
       ))}
-      {workers.length > 0 ? (
+      {workers.length > 0 && !list.isSearched ? (
         <button
           type="button"
           aria-expanded={open}
           onClick={() => {
             list.toggle(top.id);
           }}
-          className={cn(ROW, LOWER_ROW, WORKERS_ROW, "hover:text-foreground")}
+          className={cn(
+            ROW,
+            POINTED_ROW,
+            LOWER_ROW,
+            WORKERS_ROW,
+            "w-full hover:text-foreground",
+          )}
         >
           <Elbow threads={threads} index={threads.length} depth={0} />
           <ChevronRight
@@ -561,8 +635,8 @@ function MovedLine(props: { readonly pair: BeforeNowPair }): ReactNode {
   );
 }
 
-/** The archived chats one side leaves out, at its end. */
-function ArchivedLine(props: { readonly count: number }): ReactNode {
+/** The archived chats a list leaves out, at its end. */
+export function ArchivedLine(props: { readonly count: number }): ReactNode {
   return (
     <p
       className={cn(
@@ -576,16 +650,26 @@ function ArchivedLine(props: { readonly count: number }): ReactNode {
 }
 
 function Heading(props: {
-  readonly title: string;
+  readonly title: string | null;
   readonly count: string | null;
   readonly children?: ReactNode;
 }): ReactNode {
   return (
     <div className="flex min-h-11 min-w-0 flex-wrap items-center gap-x-2.5 px-3 py-2 @2xl:px-5">
-      <h3 className="text-ui font-semibold">{props.title}</h3>
+      {props.title === null ? null : (
+        <h3 className="text-ui font-semibold">{props.title}</h3>
+      )}
       {props.count === null ? null : (
         <span className="text-muted-foreground">{props.count}</span>
       )}
+      {props.children}
+    </div>
+  );
+}
+
+function HeadingEnd(props: { readonly children: ReactNode }): ReactNode {
+  return (
+    <div className="min-w-0 text-muted-foreground @2xl:ml-auto">
       {props.children}
     </div>
   );

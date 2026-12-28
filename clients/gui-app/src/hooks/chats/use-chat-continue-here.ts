@@ -27,6 +27,7 @@ import {
   replaceMovedChatTabsInEpic,
   resolveCurrentChatOwnerHostId,
 } from "@/lib/chats/chat-tab-ownership";
+import { makeBoundChatTileRef } from "@/lib/chats/chat-open-tile-ref";
 import { transcriptIndexToOpen } from "@/lib/chats/transcript-index-to-open";
 import { TASK_UPDATING_MESSAGE } from "@/lib/chats/task-updating-copy";
 import { chatContinueMutationKeys, hostQueryKeys } from "@/lib/query-keys";
@@ -41,10 +42,7 @@ import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
 import { chatNoun } from "@/lib/display-title";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
-import {
-  makeOpenableNodeRef,
-  type EpicArtifactRef,
-} from "@/stores/epics/canvas/types";
+import type { EpicArtifactRef } from "@/stores/epics/canvas/types";
 
 /** The task lists that place a chat under its owning host. */
 const TASK_LIST_METHODS = ["epic.listCloudChats", "epic.listTaskHosts"];
@@ -90,24 +88,6 @@ export function invalidateTaskLists(
   void queryClient
     .cancelQueries(filters)
     .then(() => queryClient.invalidateQueries(filters));
-}
-
-function makeReplacedChatTileRef(input: {
-  readonly chatId: string;
-  readonly name: string;
-  readonly ownerHostId: string;
-  readonly ownerUserId: string | undefined;
-}): EpicArtifactRef {
-  const replacement = makeOpenableNodeRef({
-    id: input.chatId,
-    instanceId: crypto.randomUUID(),
-    type: "chat",
-    name: input.name,
-    hostId: input.ownerHostId,
-  });
-  return input.ownerUserId === undefined
-    ? replacement
-    : { ...replacement, ownerUserId: input.ownerUserId };
 }
 
 function shouldReplaceMovedChatTile(
@@ -178,11 +158,16 @@ export function replaceMovedChatTabs(args: {
           tab.tabId,
           pane.id,
           instanceId,
-          makeReplacedChatTileRef({
+          makeBoundChatTileRef({
+            type: "chat",
+            taskId: epicId,
             chatId,
             name,
-            ownerHostId,
-            ownerUserId: nextOwnerUserId ?? tile.ownerUserId,
+            hostId: ownerHostId,
+            ownerHostId: null,
+            ownerUserId: null,
+            ownerTag: nextOwnerUserId ?? tile.ownerUserId,
+            publicId: tile.publicId,
           }),
         );
         replaced = true;
@@ -211,6 +196,7 @@ export function useChatMove(args: {
   readonly epicId: string;
   readonly chatId: string;
   readonly sourceHostId: string;
+  readonly publicId?: string | null | undefined;
   readonly name: string;
   readonly target: HostScopeOption | null;
   /** A refusal's words, for a move whose dialog is gone when it is refused. */
@@ -226,6 +212,7 @@ export function useChatMove(args: {
     epicId,
     chatId,
     sourceHostId,
+    publicId: sourcePublicId,
     name,
     target,
     refusalMessage,
@@ -262,6 +249,7 @@ export function useChatMove(args: {
     mapVariables: (variables: {
       readonly operationId: string;
       readonly press: number;
+      readonly publicId: string | null;
     }) => ({
       epicId,
       chatId,
@@ -308,6 +296,7 @@ export function useChatMove(args: {
           chatId,
           staleHostId: sourceHostId,
           ownerUserId,
+          publicId: variables.publicId,
         });
         if (
           !recordNumberedChatAnswer({
@@ -344,6 +333,7 @@ export function useChatMove(args: {
           replaceMovedChatTabsInEpic({
             epicId,
             chatId,
+            publicId: variables.publicId,
             sourceHostId,
             ownerHostId,
             ownerUserId,
@@ -354,14 +344,17 @@ export function useChatMove(args: {
         }
         openTile(
           {
-            node: {
-              id: chatId,
-              instanceId: crypto.randomUUID(),
+            node: makeBoundChatTileRef({
+              taskId: epicId,
+              chatId,
+              publicId: variables.publicId,
               type: "chat",
               name,
               hostId: ownerHostId,
+              ownerHostId,
               ownerUserId,
-            },
+              ownerTag: ownerUserId,
+            }),
             target: { epicId },
             gesture: "explicit",
             modifiers: null,
@@ -465,14 +458,16 @@ export function useChatMove(args: {
       chatId,
       staleHostId: sourceHostId,
       ownerUserId: undefined,
+      publicId: sourcePublicId,
     });
-    mutate({ operationId, press });
+    mutate({ operationId, press, publicId: sourcePublicId ?? null });
   }, [
     chatId,
     epicId,
     mutate,
     queryClient,
     sourceHostId,
+    sourcePublicId,
     targetHostId,
     targetLabel,
   ]);

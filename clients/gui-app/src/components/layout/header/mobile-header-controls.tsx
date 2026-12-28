@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { useMobileQuestionEditingActive } from "@/hooks/ui/use-mobile-question-editing";
 import { useNativeKeyboardOpen } from "@/hooks/ui/use-native-keyboard-open";
 import { useStatusColumn } from "@/lib/layout/status-column";
 import { cn } from "@/lib/utils";
@@ -8,13 +9,15 @@ import "./mobile-header-controls.css";
 /**
  * The phone header's readings and, on the iPhone Duo's rail, the presented
  * task's own controls and New Task under them. The rail is mounted beside the
- * header, not in it, so it stays when the keyboard takes the header's row.
+ * header, not in it, so it stays when the keyboard takes the header's row. It
+ * hides only while a question's answer is typed, when just the card shows.
  */
 export function MobileHeaderControls(props: {
   readonly tabId: string | null;
   readonly children: ReactNode;
 }): ReactNode {
   const rail = useStatusColumn();
+  const questionEditing = useMobileQuestionEditingActive();
   const keyboard = useNativeKeyboardOpen();
   const setNewTaskSlot = useMobileHeaderStore((state) => state.setNewTaskSlot);
   const setSlot = useMobileHeaderStore((state) => state.setRailSlot);
@@ -24,6 +27,7 @@ export function MobileHeaderControls(props: {
   return (
     <>
       <div
+        hidden={questionEditing}
         data-mobile-status-rail={rail}
         data-mobile-shell-touch-scope=""
         className={cn(
@@ -45,6 +49,7 @@ export function MobileHeaderControls(props: {
       {keyboard ? null : (
         <div
           ref={setNewTaskSlot}
+          hidden={questionEditing}
           data-mobile-rail-new-task={rail}
           data-mobile-shell-touch-scope=""
           className={cn(
