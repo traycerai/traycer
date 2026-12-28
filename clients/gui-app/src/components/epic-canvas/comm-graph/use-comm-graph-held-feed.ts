@@ -3,6 +3,7 @@ import {
   useCommGraphComposition,
   type CommGraphComposition,
 } from "@/components/epic-canvas/comm-graph/use-comm-graph-snapshot";
+import type { CommGraphPairSource } from "@/components/epic-canvas/comm-graph/comm-graph-details-context";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import {
   mergeHeldRanges,
@@ -23,12 +24,17 @@ const EMPTY_RANGE: Pick<CommGraphHeldFeed, "events" | "older" | "newer"> = {
   newer: "end",
 };
 
+export interface CommGraphTileFeed
+  extends CommGraphHeldFeed, Pick<CommGraphComposition, "readDetails"> {
+  readonly pairSource: CommGraphPairSource | null;
+}
+
 /** The graph and office share one bounded person window and the team arms. */
 export function useCommGraphHeldFeed(
   epicId: string,
   hostIds: ReadonlyArray<string>,
   tabHostId: string | null,
-): CommGraphHeldFeed & Pick<CommGraphComposition, "readDetails"> {
+): CommGraphTileFeed {
   const {
     window,
     arms,
@@ -40,6 +46,8 @@ export function useCommGraphHeldFeed(
     asked,
     retry,
     readDetails,
+    readPairPage,
+    readScope,
   } = useCommGraphComposition(epicId, hostIds, tabHostId);
   const stretch = window?.stretch;
   const range = useMemo(() => {
@@ -85,6 +93,14 @@ export function useCommGraphHeldFeed(
     };
   }, [stretch]);
 
+  const pairSource = useMemo(
+    () =>
+      stretch === undefined || readScope === null
+        ? null
+        : { scope: readScope, read: readPairPage, own: stretch, team: arms },
+    [arms, readPairPage, readScope, stretch],
+  );
+
   return useMemo(
     () => ({
       position,
@@ -96,6 +112,7 @@ export function useCommGraphHeldFeed(
       hosts,
       retry,
       readDetails,
+      pairSource,
       ...attachments,
     }),
     [
@@ -104,6 +121,7 @@ export function useCommGraphHeldFeed(
       isMissingArms,
       lastArrival,
       onlyArms,
+      pairSource,
       position,
       range,
       readDetails,

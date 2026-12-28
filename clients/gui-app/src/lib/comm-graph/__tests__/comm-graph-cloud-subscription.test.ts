@@ -1381,8 +1381,11 @@ describe("CommGraphCloudSubscriptionManager", () => {
 
       feed.manager.reconcileRelays(withPool([A, B], [A]));
       expect(feed.requests[1].readSinceCursor()).toEqual(HEAD);
+      const { readScope } = feed.manager.getPublishedGraph();
       feed.requests[1].handlers.onSnapshot([], 900, 1);
       expect(feed.manager.getSnapshot().events).toHaveLength(1);
+      // A panel can hold a message that was deleted.
+      expect(feed.manager.getPublishedGraph().readScope).not.toBe(readScope);
 
       feed.manager.reconcileRelays(withPool([A_OF_A_TEAM, B], [B]));
       await vi.waitFor(() => expect(feed.requests).toHaveLength(3));

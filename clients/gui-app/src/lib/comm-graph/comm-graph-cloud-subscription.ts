@@ -124,6 +124,11 @@ export const EMPTY_PUBLISHED_CLOUD_GRAPH: PublishedGraph = {
 
 interface PagedHistory {
   readonly reader: HeldStretchReader;
+  /**
+   * Another object once some of what was read is deleted. A panel can hold
+   * messages from before the stretch, which nothing else tells of it.
+   */
+  readScope: object;
   window: CommGraphCloudWindow | null;
   requested: CommGraphTimeCursor | null;
   toward: StretchSide | null;
@@ -214,7 +219,7 @@ export class CommGraphCloudSubscriptionManager {
   }
 
   getReadScope(): object {
-    return this.paging.reader;
+    return this.paging.readScope;
   }
 
   retry(): void {
@@ -228,6 +233,7 @@ export class CommGraphCloudSubscriptionManager {
     toward: StretchSide | null,
   ): PagedHistory {
     return {
+      readScope: {},
       reader: new HeldStretchReader(
         stretchPosition(requested),
         {
@@ -512,7 +518,9 @@ export class CommGraphCloudSubscriptionManager {
       this.lastArrival = null;
     }
     const paging = this.paging;
-    if (paging.reader.deleteBelow(frontier)) {
+    const advanced = paging.reader.deleteBelow(frontier);
+    if (advanced) {
+      paging.readScope = {};
       this.readThrough.set(turn.hostId, turn.feed);
     }
     if (paging.window !== null) {
@@ -522,7 +530,7 @@ export class CommGraphCloudSubscriptionManager {
       };
     }
     this.onRowsPruned(prunedRowKeys);
-    return prunedRowKeys.size > 0;
+    return advanced || prunedRowKeys.size > 0;
   }
 
   private accept(event: HostCommunicationGraphCloudFeedEvent): boolean {
@@ -701,7 +709,7 @@ export class CommGraphCloudSubscriptionManager {
       window: this.paging.window,
       asked: this.paging.requested,
       settled,
-      readScope: this.paging.reader,
+      readScope: this.paging.readScope,
       relayHostId: this.relay.getRelayHostId(),
       relayStatus: this.publishedRelayStatus,
       exhausted: this.relay.isExhausted(),

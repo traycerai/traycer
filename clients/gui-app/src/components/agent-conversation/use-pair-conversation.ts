@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef } from "react";
-import { readCommunicationGraphPairPage } from "@traycer-clients/shared/host-client/communication-graph-reads";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { hostRefusalOf } from "@traycer-clients/shared/host-transport/host-door-state";
@@ -25,17 +24,13 @@ import {
 } from "@/components/agent-conversation/conversation-source";
 import type { CommGraphRelayTurn } from "@/lib/comm-graph/comm-graph-cloud-relay";
 import { readCommGraphEventDetails } from "@/lib/comm-graph/comm-graph-event-details";
+import { readCommGraphPairPage } from "@/lib/comm-graph/comm-graph-pair-page";
 import { readGraphPage } from "@/lib/comm-graph/held-stretch-page";
 import {
   isCursorAfter,
   type CommGraphCloudSubscriptionHandle,
   type CommGraphCloudSubscriptionOpener,
 } from "@/lib/comm-graph/comm-graph-cloud-subscription";
-
-const METHOD = "host.communicationGraph.readPairPage";
-/** One page: what a conversation shows at once, and what scrolling adds. */
-const PAGE_ROWS = 50;
-const PAGE_BYTES = 256 * 1024;
 
 export interface PairConversation {
   readonly drawn: DrawnMessages;
@@ -179,18 +174,13 @@ async function readPages(input: {
               signal: batch.signal,
             });
           }
-          const answer = await readCommunicationGraphPairPage(
+          const answer = await readCommGraphPairPage({
             client,
-            METHOD,
-            {
-              epicId,
-              sides: pair,
-              before,
-              maxRows: PAGE_ROWS,
-              maxBytes: PAGE_BYTES,
-            },
-            { responseTimeoutMs: null, signal: batch.signal },
-          );
+            epicId,
+            sides: pair,
+            before,
+            signal: batch.signal,
+          });
           return answer.result === "unavailable" ? "unserved" : answer;
         } catch (error) {
           const failure = readFailureOf(error);

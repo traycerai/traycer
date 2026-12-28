@@ -25,6 +25,7 @@ import {
   type CommGraphEvent,
 } from "@/lib/comm-graph/comm-graph-events";
 import { isPersonCommGraphFeed } from "@/lib/comm-graph/comm-graph-feed";
+import type { CommGraphPairSides } from "@/lib/comm-graph/comm-graph-pair-page";
 
 export type PairPageOf = Extract<
   HostCommunicationGraphPairPageResponseV20,
@@ -49,7 +50,7 @@ const MAX_READS = 4;
 /** What one request asks for: the whole conversation or a share of its chats. */
 export interface PairRead {
   /** Chats of a pair request, or `null` when reading the feed. */
-  readonly sides: { readonly a: string[]; readonly b: string[] } | null;
+  readonly sides: CommGraphPairSides | null;
   /** Where its next older page starts, `null` once its first message is in. */
   readonly before: PairPosition | null;
 }

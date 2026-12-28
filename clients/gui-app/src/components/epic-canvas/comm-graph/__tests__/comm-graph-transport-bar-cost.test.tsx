@@ -55,6 +55,8 @@ vi.mock(
         hosts: [],
         state: "ready",
         readDetails: null,
+        readPairPage: null,
+        readScope: null,
         retry: () => undefined,
       };
     },

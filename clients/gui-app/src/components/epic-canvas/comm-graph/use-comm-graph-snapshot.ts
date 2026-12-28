@@ -29,13 +29,18 @@ import type { CommGraphRelayReconciliation } from "@/lib/comm-graph/comm-graph-c
 import { createCommGraphCloudSubscriptionOpener } from "@/lib/comm-graph/comm-graph-cloud-stream-opener";
 import {
   EMPTY_PUBLISHED_CLOUD_GRAPH,
+  normalizeCloudEvent,
   type CommGraphCloudPorts,
   type CommGraphCloudSubscriptionManager,
   type CommGraphCloudWindow,
   type PublishedGraph,
 } from "@/lib/comm-graph/comm-graph-cloud-subscription";
-import type { CommGraphDetailsReader } from "@/components/epic-canvas/comm-graph/comm-graph-details-context";
+import type {
+  CommGraphDetailsReader,
+  CommGraphPairPageReader,
+} from "@/components/epic-canvas/comm-graph/comm-graph-details-context";
 import { readCommGraphEventDetails } from "@/lib/comm-graph/comm-graph-event-details";
+import { readCommGraphPairPage } from "@/lib/comm-graph/comm-graph-pair-page";
 import { readStretchPage } from "@/lib/comm-graph/held-stretch-page";
 import type { StretchRow } from "@/lib/comm-graph/held-stretch";
 import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
@@ -306,6 +311,9 @@ export interface CommGraphComposition {
   readonly state: CommGraphHeldState;
   readonly retry: () => void;
   readonly readDetails: CommGraphDetailsReader | null;
+  readonly readPairPage: CommGraphPairPageReader | null;
+  /** Another object once nothing counts that a panel read of the feed before. */
+  readonly readScope: object | null;
 }
 
 /** Claims the task's shared stretch. Environment arms retain their own history. */
@@ -472,7 +480,7 @@ export function useCommGraphComposition(
     settled,
   });
   const retry = useCallback(() => cloudManager.retry(), [cloudManager]);
-  const readDetails = useGraphDetailsReader({
+  const { readDetails, readPairPage } = useGraphPanelReaders({
     binding,
     cloudAuthorized,
     cloudManager,
@@ -491,6 +499,8 @@ export function useCommGraphComposition(
     state,
     retry,
     readDetails,
+    readPairPage,
+    readScope: cloud.readScope,
   };
 }
 
@@ -565,26 +575,51 @@ function useResolveGraphPlace(input: {
   ]);
 }
 
-function useGraphDetailsReader(input: {
+function useGraphPanelReaders(input: {
   readonly binding: HostRuntimeBinding<HostRpcRegistry> | null;
   readonly cloudAuthorized: boolean;
   readonly cloudManager: CommGraphCloudSubscriptionManager;
   readonly epicId: string;
   readonly relayHostId: string | null;
   readonly scope: object | null;
-}): CommGraphDetailsReader | null {
+}): Pick<CommGraphComposition, "readDetails" | "readPairPage"> {
   const { binding, cloudAuthorized, cloudManager, epicId, relayHostId, scope } =
     input;
   return useMemo(() => {
-    if (!cloudAuthorized || relayHostId === null || binding === null)
-      return null;
-    const client = resolveNamedHostClient(binding, relayHostId);
-    if (client === null) return null;
-    return (ids, signal) => {
+    const client =
+      !cloudAuthorized || relayHostId === null || binding === null
+        ? null
+        : resolveNamedHostClient(binding, relayHostId);
+    if (client === null) return { readDetails: null, readPairPage: null };
+    const checkFeed = (): void => {
       if (cloudManager.isDisposed() || cloudManager.getReadScope() !== scope) {
-        return Promise.reject(new Error("The graph feed changed"));
+        throw new Error("The graph feed changed");
       }
-      return readCommGraphEventDetails(client, epicId, ids, signal);
+    };
+    return {
+      readDetails: async (ids, signal) => {
+        checkFeed();
+        return readCommGraphEventDetails(client, epicId, ids, signal);
+      },
+      readPairPage: async (sides, before, signal) => {
+        checkFeed();
+        const answer = await readCommGraphPairPage({
+          client,
+          epicId,
+          sides,
+          before,
+          signal,
+        });
+        checkFeed();
+        if (answer.result === "unavailable") throw new Error(answer.reason);
+        return {
+          rows: answer.events.map((event) => ({
+            ...normalizeCloudEvent(event),
+            eventId: event.eventId,
+          })),
+          next: answer.next,
+        };
+      },
     };
   }, [binding, cloudAuthorized, cloudManager, epicId, relayHostId, scope]);
 }
