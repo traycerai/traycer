@@ -93,20 +93,23 @@ function markedRows(): (string | null)[] {
 }
 
 describe("opening Settings › Usage on a requested sandbox", () => {
-  it("marks the requested row in the installed mobile app, with no resource reads or charts", async () => {
+  const DAILY_CHART = "usage-selected-sandbox-cost-chart";
+
+  it("shows the requested sandbox's cost per day in the installed mobile app, with no resource reads or charts", async () => {
     setMobileApp(true);
     requestUsageSandboxesPage(REQUEST);
 
     renderPanel(null);
 
-    await waitFor(() => expect(markedRows()).toEqual(["sbx-1"]));
-    expect(screen.getByRole("row", { name: /Alpha/ })).toBeDefined();
+    expect(await screen.findByTestId(DAILY_CHART)).toBeDefined();
+    expect(markedRows()).toEqual(["sbx-1"]);
+    expect(screen.getByRole("heading", { name: "Alpha" })).toBeDefined();
     expect(fixture.resourceRequests).toHaveLength(0);
-    expect(screen.queryByRole("heading", { name: "Alpha" })).toBeNull();
+    expect(screen.queryByText("CPU")).toBeNull();
     expect(screen.queryByText(SELECT_PROMPT)).toBeNull();
   });
 
-  it("marks the requested row where resource charts are not offered", async () => {
+  it("shows the requested sandbox's cost per day where resource charts are not offered", async () => {
     // Only the roster says so, so nothing but its answer withholds the charts.
     fixture.resourceReply = (request) =>
       request.scope.kind === "owner"
@@ -116,12 +119,12 @@ describe("opening Settings › Usage on a requested sandbox", () => {
 
     renderPanel(null);
 
+    expect(await screen.findByTestId(DAILY_CHART)).toBeDefined();
     await waitFor(() => {
       expect(
         fixture.resourceRequests.map((request) => request.scope.kind),
       ).toContain("owner");
-      expect(screen.queryByRole("heading", { name: "Alpha" })).toBeNull();
-      expect(screen.queryByRole("button", { name: "Alpha" })).toBeNull();
+      expect(screen.queryByText("CPU")).toBeNull();
     });
     expect(markedRows()).toEqual(["sbx-1"]);
     expect(screen.queryByText(SELECT_PROMPT)).toBeNull();

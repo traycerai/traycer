@@ -4,8 +4,7 @@ import {
   canStartHostDraft,
   useStartHostLandingDraft,
 } from "@/hooks/host/use-start-host-landing-draft";
-import { useHostLeases } from "@/hooks/host/use-host-lease";
-import { useSelectionAuthorityAttached } from "@/hooks/host/use-selection-authority-attached";
+import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { simulatorSetupPromptContent } from "@/lib/simulator-view/simulator-setup-agent";
 
 /** Open a fresh unsent setup draft pinned to the computer Settings is showing. */
@@ -16,10 +15,10 @@ export function useStartSimulatorSetupAgent(hostId: string | null): {
     readonly status: SimulatorStatusResponse;
   }) => void;
 } {
-  const leases = useHostLeases();
-  const attached = useSelectionAuthorityAttached();
-  const hostReachable =
-    hostId !== null && canStartHostDraft(hostId, attached, leases, false);
+  const hostReachable = useSelectionAuthorityStore(
+    ({ attached, leases }) =>
+      hostId !== null && canStartHostDraft(hostId, attached, leases, false),
+  );
   const startDraft = useStartHostLandingDraft(hostId, false, undefined);
   const start = useCallback(
     (input: {

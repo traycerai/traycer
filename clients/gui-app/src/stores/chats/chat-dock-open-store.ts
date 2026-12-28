@@ -117,6 +117,8 @@ interface ChatDockOpenState {
    * closes it without disturbing another list.
    */
   readonly setRequestsList: (chatKey: string, open: boolean) => void;
+  /** Closes whichever list `chatKey` has open. */
+  readonly closeList: (chatKey: string) => void;
   /**
    * Host, task and chat keys (`queueFoldKey`) whose Message queue the user
    * folded; absent means open.
@@ -204,6 +206,14 @@ export const useChatDockOpenStore = create<ChatDockOpenState>((set) => ({
         };
       }
       if (!isRequestsListEntry(current)) return state;
+      const next = new Map(state.openByChat);
+      next.delete(chatKey);
+      return { openByChat: next };
+    });
+  },
+  closeList: (chatKey) => {
+    set((state) => {
+      if (!state.openByChat.has(chatKey)) return state;
       const next = new Map(state.openByChat);
       next.delete(chatKey);
       return { openByChat: next };

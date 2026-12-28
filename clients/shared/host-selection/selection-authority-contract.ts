@@ -292,6 +292,8 @@ export interface SelectionSessionEvidence {
   hostId: string;
   sessionId: string;
   transition: "established" | "lost";
+  /** The relay client retired its still-healthy socket after the last reader left. */
+  idleRetirement?: true;
   hostSignIn?: HostSignIn;
   transportKind: SelectionTransportKind;
   /** Null means a legacy host was authenticated. Absence is unscoped proof. */
@@ -443,6 +445,7 @@ export interface SelectionNobodySignedInEvidence {
  * is dropped with a debug log, never an error.
  */
 export type SelectionEvidenceReport =
+  | { kind: "relay-demand"; hostId: string; at: number }
   | SelectionDialEvidence
   | SelectionSessionEvidence
   | SelectionCompatEvidence
@@ -480,6 +483,8 @@ export function parseSelectionEvidenceReport(
   if (typeof hostId !== "string" || !isFiniteNumber(at)) return null;
   const transportKind = parseTransportKind(record["transportKind"]);
   switch (record["kind"]) {
+    case "relay-demand":
+      return { kind: "relay-demand", hostId, at };
     case "dial": {
       const attemptId = record["attemptId"];
       if (typeof attemptId !== "string") return null;
@@ -537,6 +542,11 @@ export function parseSelectionEvidenceReport(
         hostId,
         sessionId,
         transition,
+        ...(transition === "lost" &&
+        transportKind === "remote-relay" &&
+        record["idleRetirement"] === true
+          ? { idleRetirement: true as const }
+          : {}),
         transportKind,
         ...(transition === "established" &&
         (hostInstanceId === null || isHostInstanceId(hostInstanceId))

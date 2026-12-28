@@ -189,6 +189,8 @@ export function useComposerCompositionReport(editor: Editor | null): void {
     dom.addEventListener("compositionstart", start);
     dom.addEventListener("compositionend", end);
     dom.addEventListener("blur", leave);
+    // A first keystroke can mint a draft and rebind this same editor mid-word.
+    if (editor.view.composing) start();
     return () => {
       dom.removeEventListener("compositionstart", start);
       dom.removeEventListener("compositionend", end);

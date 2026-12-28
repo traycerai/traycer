@@ -31,6 +31,7 @@ export interface DraftRuntimeSourceDraft {
 }
 
 export interface DraftRuntimeSource {
+  readonly sendHeld?: (draftId: string) => boolean;
   readonly read: (draftId: string) => DraftRuntimeSourceDraft | null;
   readonly write: (
     draftId: string,
@@ -600,6 +601,7 @@ export class DraftRuntime {
     return (
       this.attempt === null &&
       !this.closed &&
+      !this.source()?.sendHeld?.(this.draftId) &&
       !this.hasInvalidatedSource() &&
       !this.guardedFlush
     );
@@ -637,6 +639,7 @@ export class DraftRuntime {
     const current = this.store.getState();
     return (
       this.attempt?.id === attempt.id &&
+      !this.source()?.sendHeld?.(this.draftId) &&
       !this.hasInvalidatedSource() &&
       !attempt.abortController.signal.aborted &&
       !this.closed &&

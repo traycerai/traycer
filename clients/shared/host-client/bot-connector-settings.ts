@@ -570,6 +570,8 @@ export const botConnectorSettingsRequestSchema = z.discriminatedUnion("op", [
   z.strictObject({
     op: z.literal("bots.telegram"),
     environmentId: z.string().min(1),
+    /** Also when each bot was last active there, which takes longer to read. */
+    activity: z.boolean(),
   }),
   z.strictObject({
     op: z.literal("descriptors.list"),
@@ -2453,6 +2455,8 @@ function capabilityOf(request: BotConnectorSettingsRequest): string | null {
           ? CONNECTOR_USAGE_ONLY_GITHUB_CAPABILITY
           : CONNECTOR_USAGE_WITHOUT_GITHUB_CAPABILITY,
       ].join(",");
+    case "bots.telegram":
+      return request.activity ? CONNECTOR_USAGE_ACTIVITY_CAPABILITY : null;
     case "bindings.list":
       return [
         CONNECTOR_USAGE_COMPUTER_CAPABILITY,

@@ -98,6 +98,7 @@ const INPUT: ArtifactRowMenuInput = {
   canMutate: true,
   renameBusy: false,
   exportPending: false,
+  deletePending: false,
   onExport: () => undefined,
   onShare: () => undefined,
   onStartRename: () => undefined,

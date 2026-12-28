@@ -472,6 +472,7 @@ export interface RemoteSessionEvidence<
     hostInstanceId: string | null | undefined,
   ): void;
   sessionLost(hostId: string, sessionId: string, transportKind: Kind): void;
+  relayRetired?(hostId: string, sessionId: string): void;
   reportDialSuccess(
     hostId: string,
     attemptId: string,
@@ -814,7 +815,7 @@ interface BoundSessionEvidence {
     sessionId: string,
     hostInstanceId: string | null | undefined,
   ): void;
-  lost(hostId: string, sessionId: string): void;
+  lost(hostId: string, sessionId: string, idle: boolean): void;
   dialSuccess(
     hostId: string,
     attemptId: string,
@@ -846,7 +847,11 @@ function bindSessionEvidence<Kind extends RemoteSessionTransportKind>(
   return {
     established: (hostId, sessionId, hostInstanceId) =>
       evidence.sessionEstablished(hostId, sessionId, kind, hostInstanceId),
-    lost: (hostId, sessionId) => evidence.sessionLost(hostId, sessionId, kind),
+    lost: (hostId, sessionId, idle) => {
+      if (idle && kind === "remote-relay" && evidence.relayRetired)
+        evidence.relayRetired(hostId, sessionId);
+      else evidence.sessionLost(hostId, sessionId, kind);
+    },
     dialSuccess: (hostId, attemptId, hostInstanceId) =>
       evidence.reportDialSuccess(hostId, attemptId, kind, hostInstanceId),
     dialRefusal: (hostId, attemptId, beforeRelayOpen) =>
@@ -1194,6 +1199,8 @@ export interface IRemoteSession<
    */
   subscribeMethodSupport(listener: () => void): () => void;
   close(): void;
+  /** Retire the pooled relay after its final reader's linger expires. */
+  closeAfterLinger?(): void;
 }
 
 type SessionPhase =
@@ -3358,9 +3365,24 @@ export class RemoteSession<
 
   /** Tears the session down permanently: closes the socket, fails everything. */
   close(): void {
+    this.finishClose(false);
+  }
+
+  closeAfterLinger(): void {
+    this.finishClose(true);
+  }
+
+  private finishClose(afterLinger: boolean): void {
     if (this.phase === "closed") {
       return;
     }
+    // A masked detach can still read ready. Only a physically attached
+    // session with no work left may retire without reporting an outage.
+    const idle =
+      afterLinger &&
+      this.isHostAttached() &&
+      this.pendingUnary.size === 0 &&
+      this.subscriptions.size === 0;
     this.dialFailures.recordAbandoned();
     this.phase = "closed";
     this.pendingForceGeneration = null;
@@ -3371,7 +3393,7 @@ export class RemoteSession<
     // a closed session the next time somebody's clock came right.
     this.clearClockPark();
     this.clearAllTimers();
-    this.teardownConnection("closed-by-caller", false);
+    this.teardownConnection("closed-by-caller", false, idle);
     for (const stream of this.subscriptions.values()) {
       this.traffic?.end(stream.streamId, true);
       stream.notifyStatus("closed", { kind: "caller" }, null);
@@ -6827,7 +6849,7 @@ export class RemoteSession<
    * {@link onResumableHostDetached}).
    */
   private takeHostDownEdge(): void {
-    this.retractSession();
+    this.retractSession(false);
     // A detach is a DOWN edge even though the socket survives, so the two
     // things every other loss edge does through `handleConnectionLost` have to
     // happen here too - this path does not reach that funnel.
@@ -7834,7 +7856,7 @@ export class RemoteSession<
     this.noteConnectionLost();
     this.phase = "reconnecting";
     this.restoredStreamIds.clear();
-    this.teardownConnection(cause, keepLeg);
+    this.teardownConnection(cause, keepLeg, false);
     // A pending per-stream reopen's job transfers to the next handshake: the
     // openAck replay re-subscribes every stream in `subscriptions`, so a timer
     // that survived the drop would only issue a DUPLICATE subscribe for a
@@ -8363,7 +8385,7 @@ export class RemoteSession<
     // See `close()`: not a timer, so not reachable by `clearAllTimers`.
     this.clearClockPark();
     this.clearAllTimers();
-    this.teardownConnection("session-fatal", false);
+    this.teardownConnection("session-fatal", false, false);
     for (const stream of this.subscriptions.values()) {
       this.traffic?.end(stream.streamId, true);
       if (signInVerdict === null) stream.goFatal(details);
@@ -10003,7 +10025,7 @@ export class RemoteSession<
     // A generation cannot reach its ready boundary twice, so an announcement
     // while one is outstanding would mean the retraction funnel was bypassed.
     // Retract first rather than leaking the previous id.
-    this.retractSession();
+    this.retractSession(false);
     this.announcedSessionId = sessionId;
     this.evidence?.established(
       this.options.hostId,
@@ -10012,11 +10034,11 @@ export class RemoteSession<
     );
   }
 
-  private retractSession(): void {
+  private retractSession(idle: boolean): void {
     const sessionId = this.announcedSessionId;
     if (sessionId === null) return;
     this.announcedSessionId = null;
-    this.evidence?.lost(this.options.hostId, sessionId);
+    this.evidence?.lost(this.options.hostId, sessionId, idle);
   }
 
   /**
@@ -10139,7 +10161,11 @@ export class RemoteSession<
     release?.();
   }
 
-  private teardownConnection(reason: string, keepLeg: boolean): void {
+  private teardownConnection(
+    reason: string,
+    keepLeg: boolean,
+    idle: boolean,
+  ): void {
     // THE retraction funnel. All three teardown paths pass through here -
     // `dropConnection` (a transport loss), `goTerminalFatal` (a revoked
     // credential, a mid-session plan downgrade, an incompatible handshake) and
@@ -10151,7 +10177,7 @@ export class RemoteSession<
     // session really has ended, and the authority's transitions are
     // idempotent, so a redundant retraction costs nothing while a missing one
     // is the defect.
-    this.retractSession();
+    this.retractSession(idle);
     this.endPark(this.takeReportedPark());
     this.releaseDoorAdmission();
     const connection = this.connection;
