@@ -10,6 +10,11 @@ import {
   queryClientWrapper,
   setupLandingComposerActions,
 } from "./use-landing-composer-actions.fixture";
+import { poolEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
+import * as routing from "@traycer-clients/shared/host-client/host-rpc-routing";
+import * as hostRuntime from "@/lib/host/runtime";
+import { rememberLandingSave } from "@/lib/drafts/landing-save-evidence";
+import { FakeDraftCloud } from "@/lib/drafts/__tests__/fake-draft-cloud";
 
 import { untilAborted } from "@traycer-clients/shared/auth/request-abort";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
@@ -48,6 +53,7 @@ import {
   type DraftSubmissionAttempt,
 } from "@/stores/home/draft-runtime-registry";
 import {
+  landingDraftRememberSynced,
   applyLandingHostDocument,
   flushLandingDraftProjection,
   resetLandingDraftsForTests,
@@ -894,17 +900,11 @@ describe("home Send across an account change", () => {
   it("settles an unadopted published Send after Clear and same-account retry", async () => {
     const createStarted = Promise.withResolvers<void>();
     const createReply = Promise.withResolvers<{ roomInfo: null; task: null }>();
-    const deleteStarted = Promise.withResolvers<void>();
     const host = createAccountHost({
       "epic.create": () => {
         createStarted.resolve();
         return createReply.promise;
       },
-      "drafts.delete": () => {
-        deleteStarted.resolve();
-        return { deleted: false };
-      },
-      "drafts.retract": () => ({ retracted: true }),
     });
     host.signIn("user-a");
     registerPersonalDraftComputers("user-a", [host.hostId]);
@@ -963,21 +963,26 @@ describe("home Send across an account change", () => {
 
       createReply.resolve({ roomInfo: null, task: null });
       await untilAborted(completion, testSignal);
-      expect(calls).toHaveBeenCalledWith(
-        expect.objectContaining({
-          kind: "retire-draft",
-          draftId,
-          confirmedAccountId: "user-a",
-          confirmedSource: {
-            kind: "after-clear",
-            submittedFingerprint,
-            clearRevision: admission.clearRevision ?? 0,
-            writeAdmissionId:
-              admission.writeAdmissionId ?? admission.admissionId,
-            ownershipEpoch: null,
-          },
-        }),
+      const retirement = calls.mock.calls.find(
+        ([input]) => input.kind === "retire-draft" && input.draftId === draftId,
       );
+      expect(retirement?.[0]).toMatchObject({
+        kind: "retire-draft",
+        draftId,
+        confirmedAccountId: "user-a",
+        confirmedSource: {
+          kind: "after-clear",
+          sentLanding: {
+            accountId: "user-a",
+            hostId: host.hostId,
+            landing: { storeId: null, expectedRevision: null },
+          },
+          submittedFingerprint,
+          clearRevision: admission.clearRevision ?? 0,
+          writeAdmissionId: admission.writeAdmissionId ?? admission.admissionId,
+          ownershipEpoch: null,
+        },
+      });
     } finally {
       testSignal.removeEventListener("abort", releaseCreate);
       releaseCreate();
@@ -1016,50 +1021,24 @@ describe("home Send across an account change", () => {
       deleteTarget: { hostId: host.hostId, accountId: "user-a" },
     });
 
-    const acknowledged = main.whenView((view) =>
-      view.deliveries.some(
-        (delivery) => delivery.draftId === draftId && delivery.final,
-      ),
-    );
-    const stopAcknowledgement = startHeldLandingSends({
-      clientFor: () => null,
-      deleteClientFor: () => null,
-    });
-    try {
-      await untilAborted(acknowledged, testSignal);
-      expect(
-        main.view().deliveries.find((delivery) => delivery.draftId === draftId),
-      ).toMatchObject({
-        final: true,
-        deleteTarget: { hostId: host.hostId, accountId: "user-a" },
-      });
-    } finally {
-      stopAcknowledgement();
-    }
-
     const stopSends = startHeldLandingSends({
-      clientFor: (hostId) => (hostId === host.hostId ? host.client : null),
-      deleteClientFor: (hostId) =>
-        hostId === host.hostId ? host.client : null,
+      clientFor: () => host.client,
+      deleteClientFor: () => host.client,
     });
     try {
-      await untilAborted(deleteStarted.promise, testSignal);
-      expect(host.sent()).toContainEqual({
-        method: "drafts.delete",
-        account: "user-a",
-      });
-      // Main announces no notice when the retracted delivery leaves its view.
-      await waitFor(() => {
-        expect(host.sent()).toContainEqual({
-          method: "drafts.retract",
-          account: "user-a",
-        });
+      // Clear left no submitted host revision. Only the local copy may go.
+      await waitFor(() =>
         expect(
-          main
-            .view()
-            .deliveries.some((delivery) => delivery.draftId === draftId),
-        ).toBe(false);
-      });
+          main.view().deliveries.find((item) => item.draftId === draftId),
+        ).toMatchObject({
+          final: true,
+          deleteTarget: null,
+          sentLanding: { landing: { expectedRevision: null } },
+        }),
+      );
+      expect(
+        host.sent().filter(({ method }) => method.startsWith("drafts.")),
+      ).toEqual([]);
     } finally {
       stopSends();
     }
@@ -1301,24 +1280,137 @@ describe("home Send across an account change", () => {
     expect(main.store.retiredState(draftId)).toBe("retired");
   });
 
-  it("routes an unchanged foreign Send receipt to its current placement host and retries it", async () => {
-    let retractCalls = 0;
-    const retractStarted = [
-      Promise.withResolvers<void>(),
-      Promise.withResolvers<void>(),
-    ];
-    // The placement host's own handler: each attempt reaching it names its draft.
-    const retractedDraftIds: string[] = [];
+  function bindCloud() {
+    vi.spyOn(routing, "readProcessHostRpcTierPlan").mockReturnValue(
+      routing.createHostRpcTierPlan(poolEntry),
+    );
+    const cloud = new FakeDraftCloud("user-a");
+    if (!signIn) throw new Error("missing account binding");
+    vi.spyOn(hostRuntime, "getHostBindingSnapshot").mockReturnValue({
+      ...signIn.binding,
+      hostClient: cloud.hostClient,
+    });
+    return cloud;
+  }
+  it.each(["checked", "rc1", "cloud"])(
+    "cleans up only the submitted revision after a desktop %s Send",
+    async (route) => {
+      const storeId = "7b1e74b5-7538-4ad8-b3af-c8905608523c";
+      const draftId = "sent-at-revision-four";
+      const editor = editorHandleForPrompt(PROMPT);
+      let rows: DraftDocument[] = [];
+      const host = createAccountHost({
+        "epic.create": () => ({ roomInfo: null, task: null }),
+        "drafts.list": () => ({
+          scopeId: null,
+          storeId,
+          drafts: rows,
+          tombstones: [],
+          snapshotSeq: 0,
+        }),
+        "drafts.delete": () => {
+          rows = [];
+          return { deleted: true };
+        },
+        "drafts.deleteChecked": (request) => {
+          if (
+            !("kind" in request) ||
+            request.expectedRevision !== 4 ||
+            request.storeId !== storeId ||
+            request.draftId !== draftId
+          )
+            throw new Error("wrong cleanup");
+          rows = [];
+          return { operationId: request.operationId, status: "deleted" };
+        },
+      });
+      host.signIn("user-a");
+      registerPersonalDraftComputers("user-a", [host.hostId]);
+      const bound = await installAccountLandingSendsMain(true);
+      setLandingPlacementHostReader(() => host.hostId);
+      const listed = landingHostDocument({
+        draftId,
+        ownerHostId: host.hostId,
+        origin: "own",
+        revision: 4,
+        content: editor.getJSON(),
+      });
+      expect(applyLandingHostDocument(listed, editor.getJSON())).toBe(true);
+      const { draftGeneration } = await editBoundDraftBeforeSubmit(
+        draftId,
+        editor.getJSON(),
+      );
+      const cloudRoute = route === "cloud";
+      landingDraftRememberSynced(draftId, 4, draftGeneration, {
+        ownerHostId: host.hostId,
+        numberedBy: cloudRoute ? "cloud" : undefined,
+      });
+      rememberLandingSave(listed, {
+        hostId: host.hostId,
+        owner: "user-a",
+        storeId,
+        generation: null,
+      });
+      const { send, settled } = mountLanding(host);
+      recordNegotiatedHostManifest(host.hostId, {
+        "epic.create": { major: 1, minor: 2 },
+        "drafts.list": { major: 2, minor: 2 },
+        "drafts.deleteChecked": { major: 1, minor: route === "rc1" ? 0 : 1 },
+        "drafts.delete": { major: 1, minor: 0 },
+      });
+      await untilAborted(
+        sendBoundDraft(bound, draftId, () => send(editor)),
+        testSignal,
+      );
+      expect(settled).toHaveBeenCalledWith(true);
+      expect(host.sent().map((item) => item.method)).toEqual(["epic.create"]);
+      expect(
+        bound.desktop.view().deliveries.find((item) => item.draftId === draftId)
+          ?.deleteTarget?.landing?.expectedRevision,
+      ).toBe(4);
+      const cloud = cloudRoute ? bindCloud() : null;
+      if (cloud) cloud.put(listed);
+      else rows = [listed];
+      const stop = startHeldLandingSends({
+        clientFor: () => host.client,
+        deleteClientFor: () => host.client,
+      });
+      try {
+        await waitFor(() =>
+          expect(
+            bound.desktop
+              .view()
+              .deliveries.find((item) => item.draftId === draftId),
+          ).toMatchObject({ deleteTarget: null, final: true }),
+        );
+        expect(rows).toEqual([]);
+        if (cloud) {
+          expect(cloud.deletes).toEqual([{ draftId, expectedRevision: 4 }]);
+          expect(cloud.document(draftId)).toBeNull();
+        } else {
+          expect(
+            host
+              .sent()
+              .slice(1)
+              .map((item) => item.method),
+          ).toEqual(
+            route === "rc1"
+              ? ["drafts.list", "drafts.delete"]
+              : ["drafts.deleteChecked"],
+          );
+        }
+        expect(
+          useLandingDraftStore.getState().drafts.map((row) => row.id),
+        ).not.toContain(draftId);
+      } finally {
+        stop();
+      }
+    },
+  );
+
+  it("removes a foreign Send through its original cloud revision and retries only that version", async () => {
     const host = createAccountHost({
       "epic.create": () => ({ roomInfo: null, task: null }),
-      "drafts.retract": ({ draftId: retracted }) => {
-        retractCalls += 1;
-        retractedDraftIds.push(retracted);
-        retractStarted[retractCalls - 1]?.resolve();
-        if (retractCalls === 1)
-          return Promise.reject(new Error("temporary retract failure"));
-        return { retracted: true };
-      },
     });
     host.signIn("user-a");
     registerPersonalDraftComputers("user-a", [host.hostId]);
@@ -1389,80 +1481,60 @@ describe("home Send across an account change", () => {
       method: "epic.create",
       account: "user-a",
     });
-    expect(retractCalls).toBe(0);
-
-    const acknowledged = main.whenView((view) =>
-      view.deliveries.some(
-        (delivery) => delivery.draftId === draftId && delivery.final,
-      ),
+    const cloud = bindCloud();
+    cloud.put(
+      landingHostDocument({
+        draftId,
+        ownerHostId: "offline-owner-a",
+        origin: "own",
+        revision: 6,
+        content: editor.getJSON(),
+      }),
     );
-    const stopAcknowledgement = startHeldLandingSends({
-      clientFor: () => null,
-      deleteClientFor: () => null,
-    });
+    const attempted = Promise.withResolvers<void>();
+    cloud.handlers.delete = (request) => {
+      if (cloud.deletes.length === 1) {
+        attempted.resolve();
+        throw new Error("temporary cloud failure");
+      }
+      return cloud.serve.delete(request);
+    };
+    const follow = () =>
+      startHeldLandingSends({
+        clientFor: () => null,
+        deleteClientFor: () => null,
+      });
+    const stop = follow();
     try {
-      await untilAborted(acknowledged, testSignal);
+      await waitFor(() => expect(cloud.deletes).toHaveLength(1));
+      await untilAborted(attempted.promise, testSignal);
       expect(
-        main.view().deliveries.find((delivery) => delivery.draftId === draftId),
+        main.view().deliveries.find((item) => item.draftId === draftId),
       ).toMatchObject({
         final: true,
-        deleteTarget: {
-          hostId: "offline-owner-a",
-          accountId: "user-a",
-        },
+        deleteTarget: { landing: { boundRevision: 6 } },
       });
     } finally {
-      stopAcknowledgement();
+      stop();
     }
-
-    const stopFirstAttempt = startHeldLandingSends({
-      clientFor: (hostId) => (hostId === host.hostId ? host.client : null),
-      deleteClientFor: (hostId) =>
-        hostId === host.hostId ? host.client : null,
-    });
+    const retry = follow();
     try {
-      await untilAborted(retractStarted[0].promise, testSignal);
-      expect(retractCalls).toBe(1);
-      expect(
-        main.view().deliveries.find((delivery) => delivery.draftId === draftId),
-      ).toMatchObject({
-        deleteTarget: {
-          hostId: "offline-owner-a",
-          accountId: "user-a",
-        },
-      });
-    } finally {
-      stopFirstAttempt();
-    }
-
-    const stopRetry = startHeldLandingSends({
-      clientFor: (hostId) => (hostId === host.hostId ? host.client : null),
-      deleteClientFor: (hostId) =>
-        hostId === host.hostId ? host.client : null,
-    });
-    try {
-      await untilAborted(retractStarted[1].promise, testSignal);
-      expect(retractCalls).toBe(2);
-      // Main announces no notice when the retracted delivery leaves its view.
-      await waitFor(() => {
+      await waitFor(() =>
         expect(
-          main
-            .view()
-            .deliveries.some((delivery) => delivery.draftId === draftId),
-        ).toBe(false);
-      });
+          main.view().deliveries.find((item) => item.draftId === draftId),
+        ).toMatchObject({ final: true, deleteTarget: null }),
+      );
+      expect(cloud.document(draftId)).toBeNull();
+      expect(cloud.deletes).toEqual([
+        { draftId, expectedRevision: 6 },
+        { draftId, expectedRevision: 6 },
+      ]);
+      expect(cloud.listings).toHaveLength(1);
+      expect(
+        host.sent().filter(({ method }) => method.startsWith("drafts.")),
+      ).toEqual([]);
     } finally {
-      stopRetry();
+      retry();
     }
-    expect(
-      host.sent().filter((request) => request.method === "drafts.retract"),
-    ).toEqual([
-      { method: "drafts.retract", account: "user-a" },
-      { method: "drafts.retract", account: "user-a" },
-    ]);
-    expect(retractedDraftIds).toEqual([draftId, draftId]);
-    expect(
-      host.sent().some((request) => request.method === "drafts.delete"),
-    ).toBe(false);
   });
 });

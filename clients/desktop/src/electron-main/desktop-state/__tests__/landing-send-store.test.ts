@@ -1042,6 +1042,93 @@ it("at the retention limit evicts the oldest eligible retirement and protects re
   store.dispose();
 });
 
+it("keeps the submitted landing version through restart and settles only its frozen operation", async () => {
+  const clock = new FakeClock(1000);
+  const logger = new LinesLogger();
+  const ledger = new DesktopStateService({
+    directory,
+    routes: DESKTOP_STATE_ROUTES,
+    fs: nodeDesktopStateFs,
+    clock,
+    logger,
+  });
+  service = ledger;
+  await ledger.load();
+  const open = () => {
+    const store = new LandingSendStore({
+      directory,
+      fs: nodeUndeliveredSendsFs,
+      clock,
+      logger,
+      ledger,
+    });
+    store.load();
+    store.attachWindows(() => ["w1"]);
+    return store;
+  };
+  const target = {
+    hostId: "host-a",
+    accountId: "account-a",
+    landing: {
+      storeId: crypto.randomUUID(),
+      expectedRevision: 2,
+      operationId: crypto.randomUUID(),
+      outstandingDigest: "a".repeat(64),
+      contentFingerprint: "submitted",
+    },
+  };
+  const draftId = "sent";
+  const first = open();
+  expect(
+    first.call(
+      {
+        kind: "retire-draft",
+        draftId,
+        clearRevision: 0,
+        deleteTarget: target,
+        hostDelivered: true,
+        hostDeleted: false,
+      },
+      "w1",
+      NO_COPIES,
+    ).response.kind,
+  ).toBe("draft-retired");
+  first.dispose();
+  const next = open();
+  expect(next.view()?.deliveries).toMatchObject([
+    { deleteTarget: target, sentLanding: target },
+  ]);
+  const revision = next.view()?.deliveryRevision;
+  if (!revision) throw new Error("missing retirement");
+  next.call({ kind: "ack", revision }, "w1", NO_COPIES);
+  const settle = {
+    kind: "confirm-delete" as const,
+    draftId,
+    revision,
+    ...target,
+  };
+  expect(
+    next.call(
+      {
+        ...settle,
+        landing: { ...target.landing, operationId: crypto.randomUUID() },
+      },
+      "w1",
+      NO_COPIES,
+    ).response.kind,
+  ).toBe("stale");
+  expect(next.call(settle, "w1", NO_COPIES).response.kind).toBe(
+    "delete-confirmed",
+  );
+  next.removalsWritten(revision);
+  next.dispose();
+  const last = open();
+  expect(last.view()?.deliveries).toMatchObject([
+    { deleteTarget: null, sentLanding: target },
+  ]);
+  last.dispose();
+});
+
 it("holds an ambiguous retirement until the directory sync makes it durable", async () => {
   const clock = new FakeClock(1_000);
   const options = {

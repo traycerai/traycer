@@ -45,7 +45,12 @@ import {
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { resetDraftBlobTransportForTests } from "@/lib/drafts/draft-blob-transport";
 import * as draftBlobTransport from "@/lib/drafts/draft-blob-transport";
-import { resetLandingDraftRetirementsForTests } from "@/lib/drafts/landing-draft-retirement";
+import { captureSentLanding } from "@/lib/persist/confirmed-landing-source";
+import {
+  sentLandingVersion,
+  retirePhoneLandingSend,
+  resetLandingDraftRetirementsForTests,
+} from "@/lib/drafts/landing-draft-retirement";
 import {
   draftKindRigs,
   RIG_ADDRESS,
@@ -135,6 +140,10 @@ class FakeComputer {
   readonly upserts: DraftWrite[] = [];
   readonly upsertAttempts: DraftWrite[] = [];
   readonly deletes: string[] = [];
+  readonly checkedOptions: unknown[] = [];
+  loseCheckedReply = false;
+  unavailable = false;
+  retracts = 0;
   readonly checkedDeletes: CheckedDraftCommand[] = [];
   refusesUpserts = false;
   loseNextUpsertReply = false;
@@ -177,6 +186,29 @@ class FakeComputer {
     }
     return this.answersAfter.then(() => ({ draft }));
   }
+  private removeChecked(params: unknown, options: unknown) {
+    if (!isCheckedDeleteParam(params))
+      return Promise.reject(new Error("invalid deleteChecked params"));
+    this.checkedDeletes.push(params);
+    this.checkedOptions.push(options);
+    if (this.unavailable)
+      return Promise.resolve({
+        operationId: params.operationId,
+        status: "unavailable",
+      });
+    const existing = this.rows.find((row) => row.draftId === params.draftId);
+    const status =
+      existing?.kind === "interview" ||
+      (existing?.kind === "landing" &&
+        existing.revision !== params.expectedRevision)
+        ? "conflict"
+        : "deleted";
+    if (status === "deleted") {
+      this.rows = this.rows.filter((row) => row.draftId !== params.draftId);
+    }
+    if (this.loseCheckedReply) throw new Error("lost checked reply");
+    return Promise.resolve({ operationId: params.operationId, status });
+  }
   readonly client = withDraftTestRequestMethods({
     getRequestContextUserId: () => "user-1",
     getActiveHostId: () => COMPUTER,
@@ -197,24 +229,9 @@ class FakeComputer {
       if (method === "drafts.upsert") {
         return this.save(params, options);
       }
-      if (method === "drafts.deleteChecked") {
-        if (!isCheckedDeleteParam(params))
-          return Promise.reject(new Error("invalid deleteChecked params"));
-        this.checkedDeletes.push(params);
-        const existing = this.rows.find(
-          (row) => row.draftId === params.draftId,
-        );
-        const status =
-          existing?.kind === "interview" ||
-          (existing?.kind === "landing" &&
-            existing.revision !== params.expectedRevision)
-            ? "conflict"
-            : "deleted";
-        if (status === "deleted") {
-          this.rows = this.rows.filter((row) => row.draftId !== params.draftId);
-        }
-        return Promise.resolve({ operationId: params.operationId, status });
-      }
+      if (method === "drafts.deleteChecked")
+        return this.removeChecked(params, options);
+      if (method === "drafts.retract") this.retracts++;
       if (method === "drafts.delete") {
         if (isDraftIdParam(params)) {
           this.deletes.push(params.draftId);
@@ -395,6 +412,165 @@ describe("two devices editing one Start draft", () => {
     });
   }
 
+  function captured() {
+    const tab = row(id);
+    if (!tab) throw new Error("missing Start draft");
+    const target = captureSentLanding(tab, "user-1");
+    if (!target) throw new Error("missing cleanup");
+    return target;
+  }
+  it.each(["rc1", "checked", "cloud", "foreign"])(
+    "retires a single-device %s Send without leaving a second draft",
+    async (route) => {
+      negotiate(route === "rc1" ? 0 : 1);
+      const initial = startDraft(id, 4, "first", 1);
+      if (route === "foreign" || route === "cloud") {
+        cloud.put(initial);
+        if (route === "foreign") {
+          const replica = {
+            ...initial,
+            origin: "replica" as const,
+            revision: 0,
+          };
+          if (replica.kind !== "landing")
+            throw new Error("expected Start draft");
+          applyLandingHostDocument(replica, replica.portable.content);
+        } else await openInCloud();
+      } else {
+        computer.rows = [initial];
+        await openOnComputer();
+      }
+      const target = captured();
+      retirePhoneLandingSend(id, target);
+      useLandingDraftStore.getState().deleteDraft(id);
+      await settle();
+      await vi.waitFor(() =>
+        expect([computer.rows, cloud.document(id)]).toEqual([[], null]),
+      );
+      expect(row(id)).toBeUndefined();
+      expect(computer.checkedDeletes).toHaveLength(route === "checked" ? 1 : 0);
+      expect(computer.deletes).toEqual(route === "rc1" ? [id] : []);
+      expect(computer.retracts).toBe(0);
+      expect(cloud.deletes).toEqual(
+        route === "foreign" || route === "cloud"
+          ? [{ draftId: id, expectedRevision: 4 }]
+          : [],
+      );
+    },
+  );
+  it.each(["rc1", "cloud", "foreign"])(
+    "preserves the newer %s row",
+    async (route) => {
+      negotiate(0);
+      const initial = startDraft(id, 4, "first", 1);
+      if (route === "rc1") {
+        computer.rows = [initial];
+        await openOnComputer();
+      } else if (route === "cloud") {
+        cloud.put(initial);
+        await openInCloud();
+      } else {
+        if (initial.kind !== "landing") throw new Error("expected Start draft");
+        applyLandingHostDocument(
+          { ...initial, origin: "replica", revision: 0 },
+          initial.portable.content,
+        );
+      }
+      const target = captured();
+      const newer = startDraft(id, 5, "second", 2);
+      if (route === "rc1") computer.rows = [newer];
+      else cloud.put(newer);
+      retirePhoneLandingSend(id, target);
+      expect(await deleteDeliveredLandingDraft(target, id, null)).toBe(
+        "conflict",
+      );
+      expect(route === "rc1" ? computer.rows[0] : cloud.document(id)).toEqual(
+        newer,
+      );
+      expect(computer.deletes).toEqual([]);
+      expect(cloud.deletes).toEqual(
+        route === "cloud" ? [{ draftId: id, expectedRevision: 4 }] : [],
+      );
+    },
+  );
+  function frozen() {
+    return {
+      hostId: COMPUTER,
+      accountId: "user-1",
+      landing: {
+        storeId: computer.storeId ?? null,
+        expectedRevision: 1,
+        operationId: crypto.randomUUID(),
+        contentFingerprint: "first",
+      },
+    };
+  }
+  it("keeps a single phone retirement through a lost answer and a new session", async () => {
+    negotiate(1);
+    computer.rows = [startDraft(id, 1, "first", 1)];
+    await openOnComputer();
+    const target = frozen();
+    computer.loseCheckedReply = true;
+    retirePhoneLandingSend(id, target);
+    useLandingDraftStore.getState().deleteDraft(id);
+    await settle();
+    expect(computer.checkedDeletes).toHaveLength(1);
+    expect(computer.rows).toEqual([]);
+    expect(row(id)).toBeUndefined();
+    releaseDraftMirrorSession(COMPUTER);
+    computer.loseCheckedReply = false;
+    await openOnComputer();
+    expect(computer.checkedDeletes).toEqual([
+      computer.checkedDeletes[0],
+      computer.checkedDeletes[0],
+    ]);
+    expect(sentLandingVersion(id)).toEqual(target);
+    expect(computer.deletes).toEqual([]);
+    expect(computer.retracts).toBe(0);
+    expect(computer.checkedOptions[0]).toMatchObject({
+      callerVersion: { major: 1, minor: 1 },
+      fallbackWireVersions: [],
+      requiredHostMethodVersion: {
+        method: "drafts.deleteChecked",
+        version: { major: 1, minor: 1 },
+      },
+    });
+  });
+  it.each([false, true])(
+    "verifies a late save without writing again, differing payload %s",
+    async (different) => {
+      negotiate(1);
+      const submitted = startDraft(id, 1, "first", 1);
+      if (submitted.kind !== "landing") throw new Error("expected Start draft");
+      computer.rows = [submitted];
+      await openOnComputer();
+      const target = frozen();
+      const pending = {
+        ...target,
+        landing: {
+          ...target.landing,
+          outstandingDigest: landingSaveDigest(submitted),
+        },
+      };
+      if (different) computer.rows = [{ ...submitted, lastTouchedAt: 2 }];
+      const result = await deleteDeliveredLandingDraft(pending, id, null);
+      expect(result).toBe(different ? "conflict" : "deleted");
+      expect(computer.checkedDeletes).toHaveLength(different ? 0 : 1);
+      expect(computer.rows).toHaveLength(different ? 1 : 0);
+      expect(computer.upsertRequests).toEqual([]);
+    },
+  );
+  it("does not downgrade an unavailable answer", async () => {
+    negotiate(1);
+    computer.rows = [startDraft(id, 1, "first", 1)];
+    await openOnComputer();
+    computer.unavailable = true;
+    await deleteDeliveredLandingDraft(frozen(), id, null);
+    expect(computer.checkedDeletes).toHaveLength(1);
+    expect(computer.deletes).toEqual([]);
+    expect(computer.retracts).toBe(0);
+    expect(computer.rows).toHaveLength(1);
+  });
   it("does not save over an unseen edit or rebase the next save on it", async () => {
     negotiate(1);
     computer.rows = [startDraft(id, 1, "first", 1)];
@@ -419,15 +595,7 @@ describe("two devices editing one Start draft", () => {
       negotiate(1);
       computer.rows = [startDraft(id, 1, "first", 1)];
       await openOnComputer();
-      const target = {
-        hostId: COMPUTER,
-        accountId: "user-1",
-        landing: {
-          storeId: computer.storeId,
-          expectedRevision: 1,
-          operationId: crypto.randomUUID(),
-        },
-      };
+      const target = frozen();
       const newer = startDraft(id, 2, "from phone", 2);
       computer.rows = [newer];
       negotiate(minor);
@@ -438,7 +606,9 @@ describe("two devices editing one Start draft", () => {
         minor === 1
           ? [
               {
-                ...target.landing,
+                expectedRevision: 1,
+                storeId: computer.storeId,
+                operationId: target.landing.operationId,
                 kind: "landing",
                 hostId: COMPUTER,
                 draftId: id,

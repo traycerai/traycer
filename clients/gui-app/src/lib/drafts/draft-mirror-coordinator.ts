@@ -1,6 +1,7 @@
+import { deleteSentLanding } from "./sent-landing-cleanup";
 import { waitForDraftWord } from "@/components/chat/composer/composer-composition";
 import type { DraftTarget } from "@traycer/protocol/persistence/draft/schemas";
-import type { DraftDeleteSelection } from "./checked-draft-delete";
+import { type DraftDeleteSelection } from "./checked-draft-delete";
 import {
   deleteCloudDraft,
   draftPlace,
@@ -236,6 +237,7 @@ import {
   landingDraftMayRestore,
   listedDraftsAllowedToRestore,
   landingDraftPresentation,
+  sentLandingVersion,
   pendingLandingDraftDeleteHostId,
   pendingLandingDraftDeletesForHost,
   pendingLandingDraftRetractHostId,
@@ -972,6 +974,7 @@ const sink: DraftMirrorSink = {
       composerDraftWriteIsRetired(draftId)
     );
   },
+  retryLandingSend,
   pendingDeletesForHost(hostId) {
     return [
       ...pendingLandingDraftDeletesForHost(hostId),
@@ -2494,7 +2497,32 @@ function deleteBoundNewChat(
       void session.deleteOnHostOutcome(draftId, press);
   });
 }
+async function retryLandingSend(draftId: string): Promise<void> {
+  const target = sentLandingVersion(draftId);
+  if (
+    !target ||
+    desktopLandingSends() ||
+    pendingLandingDraftDeleteHostId(draftId) !== target.hostId
+  )
+    return;
+  const lifetime = draftMirrorWriteSignal();
+  await sessions.get(target.hostId)?.session.drainWrites([draftId]);
+  if (!draftMirrorWriteIsCurrent(lifetime)) return;
+  const result = await deleteDeliveredLandingDraft(target, draftId, null);
+  if (
+    result !== "failed" &&
+    draftMirrorWriteIsCurrent(lifetime) &&
+    sentLandingVersion(draftId)?.landing.operationId ===
+      target.landing.operationId
+  )
+    completeLandingDraftDelete(draftId);
+}
+
 function routeLandingDelete(draftId: string, press: WritePress | null): void {
+  if (sentLandingVersion(draftId)) {
+    void retryLandingSend(draftId);
+    return;
+  }
   // A receipt that names a host is an explicit route (History deleting an
   // own row through the host that holds it, whichever host the landing
   // placement points at) and takes precedence over the placement rule.
@@ -2727,7 +2755,21 @@ export async function deleteDeliveredLandingDraft(
   target: LandingDraftDeleteTarget,
   draftId: string,
   place: DraftPlace | null,
-): Promise<DraftDeleteOutcome> {
+): Promise<DraftDeleteOutcome | "conflict"> {
+  if (target.landing) {
+    const result = await deleteSentLanding(
+      draftId,
+      {
+        accountId: target.accountId,
+        hostId: target.hostId,
+        landing: target.landing,
+      },
+      mirroredDraftPlace(target.hostId) ?? place,
+    );
+    if (result === "conflict")
+      void sessions.get(target.hostId)?.session.refresh();
+    return result;
+  }
   const session = sessions.get(target.hostId)?.session;
   if (session !== undefined)
     return session.deleteDeliveredOnHost(

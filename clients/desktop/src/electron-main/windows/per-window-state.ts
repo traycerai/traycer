@@ -1716,6 +1716,7 @@ export class PerWindowState {
     const current = () => bound() && owned();
     return {
       scopeHash,
+      ...(source.sentLanding ? { sentLanding: source.sentLanding } : {}),
       retryState: () => {
         if (!current()) return "stale";
         const row = this.lookupPendingLandingReturn(

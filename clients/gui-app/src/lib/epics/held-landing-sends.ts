@@ -136,6 +136,18 @@ function attemptDeliveryDelete(
   const placeFor = (hostId: string): DraftPlace | null =>
     draftPlace(hostId, deps.deleteClientFor?.(hostId) ?? null);
   const place = placeFor(deleteTarget.hostId);
+  if (deleteTarget.landing) {
+    return deleteDeliveredLandingDraft(deleteTarget, draftId, place).then(
+      (outcome) => {
+        if (
+          outcome !== "failed" &&
+          draftMirrorWriteIsCurrent(lifetime) &&
+          sendingAccount(deleteTarget) === "signed-in"
+        )
+          confirmDeliveredLandingDraftDelete(draftId, revision, deleteTarget);
+      },
+    );
+  }
   if (deps.deleteClientFor !== undefined && place === null) {
     const candidates = [
       deleteTarget.retract === true ? deleteTarget.hostId : null,

@@ -1,3 +1,4 @@
+import type { SentLanding } from "@traycer-clients/shared/landing-send-operations";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import {
   forgetLandingSave,
@@ -129,6 +130,7 @@ export interface HeldMirroredDraft extends DraftNumbering {
  * it does not, retried on the same schedule until the host answers.
  */
 export interface PendingHostDelete {
+  readonly sentLanding?: SentLanding;
   readonly draftId: string;
   readonly retract: boolean;
 }
@@ -221,6 +223,7 @@ export interface DraftMirrorSink {
   shareComposerEdits?(draftId: string): boolean;
   isDeletePending(draftId: string): boolean;
   pendingDeletesForHost(hostId: string): readonly PendingHostDelete[];
+  retryLandingSend?(draftId: string): Promise<void>;
   composerReceipt?(draftId: string): PendingSubmittedDraftDelete | null;
   dispatchPendingDelete?(
     draftId: string,
@@ -3074,6 +3077,10 @@ export class DraftMirrorSession {
             ));
       const retry = async () => {
         if (!current()) return;
+        if (pending.sentLanding) {
+          await this.sink.retryLandingSend?.(pending.draftId);
+          return;
+        }
         const outcome = pending.retract
           ? await this.retractOnHostOutcome(pending.draftId)
           : await this.deleteOnHostOutcome(pending.draftId, null);

@@ -106,6 +106,7 @@ import {
 } from "@/lib/persist";
 import {
   completeLandingDraftDelete,
+  sentLandingVersion,
   isLandingDraftRetirementKey,
   landingDraftIsRetired,
   landingDraftIsRetiredByList,
@@ -2520,7 +2521,7 @@ function retireRemovedLandingDraft(
     retired = retireDesktopDraftOnHost(draft, hostId);
   }
   if (!retired) return false;
-  if (!routeDelete && !desktopLandingSends())
+  if (!routeDelete && !desktopLandingSends() && !sentLandingVersion(draft.id))
     completeLandingDraftDelete(draft.id);
   if (routeHostDelete) retireDesktopDraftRunSelection(draft);
   return true;

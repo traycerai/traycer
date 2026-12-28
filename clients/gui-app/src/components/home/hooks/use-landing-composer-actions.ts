@@ -12,7 +12,10 @@ import {
   currentDesktopClearRevision,
   type AccountWriteLifetime,
 } from "@/lib/persist/preference-storage";
-import { captureConfirmedLandingSource } from "@/lib/persist/confirmed-landing-source";
+import {
+  captureSentLanding,
+  captureConfirmedLandingSource,
+} from "@/lib/persist/confirmed-landing-source";
 import {
   HELD_LANDING_SEND_DEADLINE_MS,
   type ConfirmedLandingDraftSource,
@@ -198,7 +201,10 @@ import {
 } from "@/lib/tab-recovery/history";
 import { draftImageByteTargetForHost } from "@/lib/drafts/draft-image-byte-target";
 import { openLandingDraft } from "@/lib/drafts/open-landing-draft";
-import { recordDesktopLandingDraftRetirement } from "@/lib/drafts/landing-draft-retirement";
+import {
+  retirePhoneLandingSend,
+  recordDesktopLandingDraftRetirement,
+} from "@/lib/drafts/landing-draft-retirement";
 import {
   draftImageByteWaitEnded,
   resolveDraftImageBytes,
@@ -777,6 +783,7 @@ function releaseConfirmedOpening(
     !sameDraftHostContent(runtime.store.getState().content, row.content)
   )
     return false;
+  retirePhoneLandingSend(draftId, opening.sentLanding);
   const owner = landingDraftOwner(draftId);
   if (
     confirmedSource !== undefined &&
@@ -1707,6 +1714,7 @@ export function useLandingComposerActions(
             currentDraftBlobOwnerId() === confirmedAccountId);
 
         let confirmedSource: ConfirmedLandingDraftSource | null = null;
+        let sentLanding: TaskOpening["sentLanding"];
         const ownsSubmittedRow = (): boolean => {
           if (
             args.originalEpoch === undefined ||
@@ -1860,6 +1868,8 @@ export function useLandingComposerActions(
             );
             return;
           }
+          if (asSent || settlement.kind === "closed")
+            retirePhoneLandingSend(attempt.draftId, sentLanding);
           args.onCreated?.(epicId);
           if (asSent) {
             placeCreatedDraftEpic({
@@ -2237,14 +2247,15 @@ export function useLandingComposerActions(
             }
             /** False when a confirmed desktop Send cannot capture main's exact source. */
             const captureDispatchSource = (): boolean => {
-              if (
-                (!args.desktopAtPress && !desktopClearRequired) ||
-                initialMessage === null
-              )
-                return true;
+              if (initialMessage === null) return true;
               const row = useLandingDraftStore
                 .getState()
                 .drafts.find((draft) => draft.id === attempt.draftId);
+              if (!args.desktopAtPress && !desktopClearRequired) {
+                if (row && userId)
+                  sentLanding = captureSentLanding(row, userId);
+                return true;
+              }
               if (confirmedAccountId === null || row === undefined)
                 return false;
               confirmedSource = captureConfirmedLandingSource({
@@ -2400,6 +2411,7 @@ export function useLandingComposerActions(
                             },
                           },
                     ...(confirmedSource === null ? {} : { confirmedSource }),
+                    ...(sentLanding ? { sentLanding } : {}),
                     request: {
                       ...request,
                       chat: {
@@ -4350,6 +4362,11 @@ function openEpicBeforeCreate(
     .drafts.find(({ id }) => id === input.draftId);
   const ownerHostId =
     draft?.adoption.state === "adopted" ? draft.adoption.hostId : null;
+  if (draft && lifetime.accountId && !desktopLandingSends())
+    retirePhoneLandingSend(
+      draft.id,
+      captureSentLanding(draft, lifetime.accountId),
+    );
   const recordRetirement = (retryMs: number): void => {
     if (draft === undefined) return;
     applyAccountWrite(lifetime, () => {
