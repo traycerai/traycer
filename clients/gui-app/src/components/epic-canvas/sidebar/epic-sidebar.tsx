@@ -204,6 +204,7 @@ import {
   type OwnerHostBatchWriteOutcome,
 } from "@/lib/owner-host-write-error-toast";
 import { toHostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { toastIndeterminateHostWrite } from "@/lib/host/host-write-notice";
 import { sidebarBulkDeleteCopy } from "./sidebar-bulk-delete-copy";
 
 import {
@@ -2774,6 +2775,11 @@ function SidebarBulkDeleteButton(props: {
         writeQueue: {
           isDeleted: (id) =>
             wholeListArtifactAnswer(handle.store.getState(), id) === "deleted",
+          acknowledgeInheritedDelete: (id) => {
+            const { markArtifactSelfDeleted } = useEpicCanvasStore.getState();
+            cards.get(id)?.acknowledge().forEach(markArtifactSelfDeleted);
+            cards.delete(id);
+          },
         },
         goesWith: (id, ancestor) => {
           const artifacts = handle.store.getState().artifacts;
@@ -2798,6 +2804,7 @@ function SidebarBulkDeleteButton(props: {
           const mark =
             cards.get(artifactId) ??
             beginArtifactDeletionCards(tabId, [artifactId], handle);
+          cards.delete(artifactId);
           try {
             const { deleted } = await deleteArtifact.mutateAsync({
               epicId,
@@ -2842,11 +2849,15 @@ function SidebarBulkDeleteButton(props: {
           error: result.outcome === "refused" ? result.error : null,
         });
       }
-      toastFromOwnerHostBatchWriteFailuresWithUnconfirmed(
-        definite,
-        { beforeDispatch: 0, afterDispatch: unknown },
-        sidebarBulkDeleteCopy,
-      );
+      if (unknown > 0 && definite.every(({ error }) => error === null)) {
+        toastIndeterminateHostWrite();
+      } else {
+        toastFromOwnerHostBatchWriteFailuresWithUnconfirmed(
+          definite,
+          { beforeDispatch: 0, afterDispatch: unknown },
+          sidebarBulkDeleteCopy,
+        );
+      }
       const live = handle.store.getState().artifacts.byId;
       applyDeleted(deleted.filter((id) => !Object.hasOwn(live, id)));
       selection.clearSelectedIds(deleted);

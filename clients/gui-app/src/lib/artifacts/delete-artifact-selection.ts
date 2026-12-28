@@ -52,7 +52,10 @@ export function deleteArtifactSelection<E>({
   readonly parents: ReadonlyMap<string, string | null>;
   readonly send: (id: string) => Promise<ArtifactDeleteOutcome<E>>;
   // The whole-list write queue controls dispatch. Admit its roots at the press.
-  readonly writeQueue: { readonly isDeleted: (id: string) => boolean } | null;
+  readonly writeQueue: {
+    readonly isDeleted: (id: string) => boolean;
+    readonly acknowledgeInheritedDelete: (id: string) => void;
+  } | null;
   readonly goesWith: (id: string, ancestor: string) => boolean;
 }): Promise<ReadonlyMap<string, ArtifactDeleteOutcome<E>>> {
   interface Ready {
@@ -60,6 +63,7 @@ export function deleteArtifactSelection<E>({
     readonly inherited: {
       readonly ancestor: string;
       readonly result: ArtifactDeleteOutcome<E>;
+      readonly acknowledged: boolean;
     } | null;
   }
   const selected = new Set(ids);
@@ -80,17 +84,26 @@ export function deleteArtifactSelection<E>({
   const answers = new Map<string, ArtifactDeleteOutcome<E>>();
   const settle = async ({ id, inherited }: Ready): Promise<void> => {
     const covered = inherited !== null && goesWith(id, inherited.ancestor);
+    const inheritedAcknowledgement = covered && inherited.acknowledged;
+    let acknowledged = inheritedAcknowledgement;
     let result: ArtifactDeleteOutcome<E> = deleted;
     if (writeQueue?.isDeleted(id) !== true) {
-      result = covered ? inherited.result : await send(id);
+      if (covered) {
+        result = inherited.result;
+      } else {
+        result = await send(id);
+        acknowledged = result.outcome === "deleted";
+      }
+      // Observing a tombstone can settle a row without acknowledging our Delete.
       if (result.outcome !== "deleted" && writeQueue?.isDeleted(id) === true)
         result = deleted;
     }
+    if (inheritedAcknowledgement) writeQueue?.acknowledgeInheritedDelete(id);
     answers.set(id, result);
     const next =
       result.outcome === "refused"
         ? null
-        : { ancestor: covered ? inherited.ancestor : id, result };
+        : { ancestor: covered ? inherited.ancestor : id, result, acknowledged };
     for (const child of children.get(id) ?? [])
       ready.push({ id: child, inherited: next });
   };

@@ -288,6 +288,9 @@ it("clears the phone row's Delete progress on a lost reply and a replaced sessio
   await pressDelete();
   await first.requested;
   await screen.findByTestId(indicator);
+  const status = screen.getByText("Deleting Parent");
+  expect(screen.getAllByRole("status")).toContain(status);
+  expect(status.closest('[role="menu"]')).toBeNull();
   expect(screen.getByTestId("switcher-artifact-row-p-1").textContent).toContain(
     "Parent",
   );
@@ -310,6 +313,8 @@ it("clears the phone row's Delete progress on a lost reply and a replaced sessio
   );
   await waitFor(() => expect(screen.queryByTestId(indicator)).toBeNull());
 
+  expect(status.isConnected).toBe(true);
+  expect(status.textContent).toBe("");
   const second = rig.questions.holdNext("deleteArtifact");
   expect(isDisabled(deleteItem)).toBe(false);
   expect(

@@ -393,6 +393,9 @@ describe("deleting an artifact row", () => {
     const actions = screen.getByTestId(`epic-sidebar-more-${TARGET}`);
     await screen.findByTestId(indicator);
     expect(actions.getAttribute("aria-busy")).toBe("true");
+    const status = screen.getByText(`Deleting Spec ${TARGET}`);
+    expect(screen.getAllByRole("status")).toContain(status);
+    expect(status.closest('[role="menu"]')).toBeNull();
     expect(
       screen.getByTestId(`epic-sidebar-item-${TARGET}`).textContent,
     ).toContain(`Spec ${TARGET}`);
@@ -412,6 +415,8 @@ describe("deleting an artifact row", () => {
 
     act(() => refusal.release({ deleted: false }));
     await waitFor(() => expect(screen.queryByTestId(indicator)).toBeNull());
+    expect(status.isConnected).toBe(true);
+    expect(status.textContent).toBe("");
     const deleteItem = screen.getByTestId(`epic-sidebar-delete-${TARGET}`);
     expect(isDisabled(deleteItem)).toBe(false);
     expect(

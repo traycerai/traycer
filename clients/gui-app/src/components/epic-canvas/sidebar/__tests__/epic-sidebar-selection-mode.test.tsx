@@ -28,6 +28,7 @@ import { type HostRpcRegistry } from "@traycer/protocol/host";
 import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
 import { toast } from "sonner";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { HOST_UNKNOWN_OUTCOME_NOTICE } from "@/lib/host/host-write-outcome";
 import { ExpiredEpicWriteOutcomeError } from "@/lib/local-epic-write-outcome";
 import { forwardRef, type ReactElement, type ReactNode } from "react";
 import { userEvent } from "@testing-library/user-event";
@@ -1773,6 +1774,156 @@ describe("epic sidebar selection mode", () => {
       ).toBeNull(),
     );
   });
+
+  it("keeps an inherited child Delete quiet after its original tab closes", async () => {
+    seedArtifactTree();
+    const { useEpicCanvasStore: canvas } = await vi.importActual<
+      typeof import("@/stores/epics/canvas/store")
+    >("@/stores/epics/canvas/store");
+    const readCanvas = vi
+      .spyOn(useEpicCanvasStore, "getState")
+      .mockImplementation(canvas.getState);
+    const tabId = canvas.getState().openEpicTab(EPIC_ID, "Task");
+    const child = {
+      id: "ticket-child",
+      instanceId: "child-at-press",
+      type: "ticket",
+      name: "Child ticket",
+      hostId: "computer",
+    } as const;
+    const reply = Promise.withResolvers<{ deleted: boolean }>();
+    testState.deleteArtifactMutateAsync.mockReturnValue(reply.promise);
+    const notify = vi.fn();
+    try {
+      canvas.getState().openTileInTab(tabId, child);
+      const paneId = canvas.getState().canvasByTabId[tabId]?.activePaneId;
+      if (!paneId) throw new Error("Expected the child tab");
+      render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={tabId} />);
+      fireEvent.click(
+        screen.getByRole("menuitem", { name: "Select artifacts" }),
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Select all" }));
+      const button = screen.getByTestId(
+        "epic-sidebar-delete-selected-artifacts",
+      );
+      fireEvent.click(button);
+      expect(testState.deleteArtifactMutateAsync.mock.calls).toEqual([
+        [{ epicId: EPIC_ID, artifactId: "spec-root" }],
+      ]);
+
+      act(() =>
+        canvas.getState().closeCanvasTab(tabId, paneId, child.instanceId),
+      );
+      act(() => reply.resolve({ deleted: true }));
+      await waitFor(() =>
+        expect(
+          screen.queryByTestId("epic-sidebar-delete-selection-progress"),
+        ).toBeNull(),
+      );
+
+      // The list still shows the child when the parent answers. A new
+      // occurrence can open before the tombstone reaches this window.
+      const reopened = { ...child, instanceId: "child-before-tombstone" };
+      canvas.getState().openTileInTab(tabId, reopened);
+      const current = canvas.getState();
+      const openCanvas = current.canvasByTabId[tabId];
+      if (!openCanvas) throw new Error("Expected the reopened child tab");
+      expect(openCanvas.tilesByInstanceId[reopened.instanceId]).toEqual(
+        reopened,
+      );
+      sweepRemovedCanvasTabs({
+        epicId: EPIC_ID,
+        tabId,
+        canvas: openCanvas,
+        indexSessionActive: false,
+        keepsTile: (tile) => tile.id !== child.id,
+        hasLiveRecord: () => false,
+        liveArtifactsById: {},
+        deletedById: {
+          [child.id]: {
+            id: child.id,
+            kind: child.type,
+            title: child.name,
+            status: 0,
+            parentId: "spec-root",
+            deletedAt: "2026-12-28T13:49:00.000Z",
+          },
+        },
+        selfDeletedIds: current.selfDeletedArtifactIds,
+        ownArtifactDeletionTabs: current.ownArtifactDeletionTabs,
+        removalNoticesSupported: true,
+        viewerUserId: "editor",
+        resolvePerson: () => null,
+        closeCanvasTab: current.closeCanvasTab,
+        replaceArtifactTileInTab: vi.fn(),
+        createInstanceId: () => "replacement",
+        notify,
+      });
+      expect(
+        canvas.getState().canvasByTabId[tabId]?.tilesByInstanceId[
+          reopened.instanceId
+        ],
+      ).toBeUndefined();
+      expect(notify).not.toHaveBeenCalled();
+    } finally {
+      canvas.getState().discardTabState(tabId);
+      canvas.getState().unmarkArtifactSelfDeleted(child.id);
+      canvas.getState().unmarkArtifactSelfDeleted("spec-root");
+      forgetNotifiedRemovedArtifacts(EPIC_ID, new Set([child.id]));
+      readCanvas.mockRestore();
+    }
+  });
+
+  it.each([
+    { label: "every Delete reply is lost", firstSucceeded: false },
+    {
+      label: "one Delete succeeds and the other reply is lost",
+      firstSucceeded: true,
+    },
+  ])(
+    "reports one unknown-result notice when $label",
+    async ({ firstSucceeded }) => {
+      const roots = [
+        treeNode("spec-confirmable", null, "First", "spec"),
+        treeNode("spec-lost", null, "Second", "spec"),
+      ];
+      testState.tree = {
+        rootIds: roots.map(({ id }) => id),
+        childrenByParent: {},
+        nodeById: Object.fromEntries(roots.map((node) => [node.id, node])),
+      };
+      testState.records = roots.map(recordFromNode);
+      const missing = Promise.withResolvers<{ deleted: boolean }>();
+      testState.deleteArtifactMutateAsync.mockImplementation(
+        ({ artifactId }: TestDeleteArtifactVariables) =>
+          firstSucceeded && artifactId === "spec-confirmable"
+            ? Promise.resolve({ deleted: true })
+            : missing.promise,
+      );
+      const before = toast.getToasts().length;
+      render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+      fireEvent.click(
+        screen.getByRole("menuitem", { name: "Select artifacts" }),
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Select all" }));
+      const button = screen.getByTestId(
+        "epic-sidebar-delete-selected-artifacts",
+      );
+      fireEvent.click(button);
+      expect(testState.deleteArtifactMutateAsync).toHaveBeenCalledTimes(2);
+      expect(button.getAttribute("aria-busy")).toBe("true");
+
+      act(() => missing.reject(new ExpiredEpicWriteOutcomeError()));
+      await waitFor(() =>
+        expect(
+          screen.queryByTestId("epic-sidebar-delete-selection-progress"),
+        ).toBeNull(),
+      );
+      expect(toast.getToasts().slice(before)).toEqual([
+        expect.objectContaining({ title: HOST_UNKNOWN_OUTCOME_NOTICE }),
+      ]);
+    },
+  );
 
   it("reports one notice for a bulk artifact delete in which every delete failed", async () => {
     const specA = treeNode("spec-a", null, "Spec A", "spec");

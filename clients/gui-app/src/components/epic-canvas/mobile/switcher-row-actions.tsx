@@ -454,20 +454,25 @@ function SwitcherArtifactMenuGate(
   const { children, ...gate } = props;
   const deleteBusy = useArtifactRowDeletePending(props.nodeId);
   return (
-    <SwitcherRowMenuGate
-      {...gate}
-      progress={
-        deleteBusy ? (
-          <AgentSpinningDots
-            className={undefined}
-            testId={`switcher-delete-progress-${props.nodeId}`}
-            variant={undefined}
-          />
-        ) : null
-      }
-    >
-      {(menu) => children(menu, deleteBusy)}
-    </SwitcherRowMenuGate>
+    <>
+      <SwitcherRowMenuGate
+        {...gate}
+        progress={
+          deleteBusy ? (
+            <AgentSpinningDots
+              className={undefined}
+              testId={`switcher-delete-progress-${props.nodeId}`}
+              variant={undefined}
+            />
+          ) : null
+        }
+      >
+        {(menu) => children(menu, deleteBusy)}
+      </SwitcherRowMenuGate>
+      <span className="sr-only" role="status">
+        {deleteBusy ? `Deleting ${props.name}` : null}
+      </span>
+    </>
   );
 }
 

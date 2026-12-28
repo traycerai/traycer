@@ -1851,11 +1851,13 @@ it.each([host, POOL_HOST_ID])(
         ]),
       );
       const parentDispatched = Promise.withResolvers<Sent["answer"]>();
+      const acknowledgeInheritedDelete = vi.fn();
       const result = deleteArtifactSelection({
         ids: [childId, rootId],
         parents,
         writeQueue: {
           isDeleted: (id) => wholeListArtifactAnswer(store(), id) === "deleted",
+          acknowledgeInheritedDelete,
         },
         goesWith: (id, ancestor) => hasArtifactAncestor(parents, id, ancestor),
         send: async (artifactId) => {
@@ -1884,6 +1886,7 @@ it.each([host, POOL_HOST_ID])(
         ]),
       );
       expect(rig.sends).toHaveLength(1);
+      expect(acknowledgeInheritedDelete.mock.calls).toEqual([[childId]]);
       expect(store().artifacts.allIds).toEqual([]);
     } finally {
       rig.handle.dispose();
@@ -1900,6 +1903,7 @@ function deleteWholeListSelection(rig: Rig, ids: readonly string[]) {
     parents,
     writeQueue: {
       isDeleted: (id) => wholeListArtifactAnswer(store(), id) === "deleted",
+      acknowledgeInheritedDelete: () => undefined,
     },
     goesWith: (id, ancestor) => hasArtifactAncestor(parents, id, ancestor),
     send: async (artifactId) => {
@@ -1960,15 +1964,44 @@ it("queues every unrelated Delete at the press and counts a peer's removal while
   }
 });
 
-it("counts a selected artifact that is already absent without sending Delete", async () => {
+it("counts a parent and child that are already gone without claiming their Delete", async () => {
   const rig = openRig(host, undefined);
   try {
-    await seed(rig, false, false, false);
-    await rig.delta(2, [], [deleted(olderArtifact(rootId, null, 2, {}))]);
-    await expect(deleteWholeListSelection(rig, [rootId])).resolves.toEqual(
-      new Map([[rootId, { outcome: "deleted" }]]),
+    await seed(rig, true, false, false);
+    const parents = new Map([
+      [rootId, null],
+      [childId, rootId],
+    ]);
+    await rig.delta(
+      2,
+      [],
+      [
+        deleted(olderArtifact(rootId, null, 2, {})),
+        deleted(olderArtifact(childId, rootId, 2, {})),
+      ],
     );
-    expect(rig.sends).toEqual([]);
+    const acknowledgeInheritedDelete = vi.fn();
+    const result = deleteArtifactSelection({
+      ids: [rootId, childId],
+      parents,
+      writeQueue: {
+        isDeleted: (id) =>
+          wholeListArtifactAnswer(rig.handle.store.getState(), id) ===
+          "deleted",
+        acknowledgeInheritedDelete,
+      },
+      goesWith: (id, ancestor) => hasArtifactAncestor(parents, id, ancestor),
+      send: () => {
+        throw new Error("An already removed artifact must not send Delete");
+      },
+    });
+    await expect(result).resolves.toEqual(
+      new Map([
+        [rootId, { outcome: "deleted" }],
+        [childId, { outcome: "deleted" }],
+      ]),
+    );
+    expect(acknowledgeInheritedDelete).not.toHaveBeenCalled();
   } finally {
     rig.handle.dispose();
   }

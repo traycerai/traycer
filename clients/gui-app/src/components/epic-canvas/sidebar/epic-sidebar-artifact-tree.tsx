@@ -2106,6 +2106,9 @@ function ArtifactMoreMenu(props: {
       >
         <ArtifactRowMenuItems input={menuInput} surface="dropdown" />
       </SidebarRowMoreMenuFrame>
+      <span className="sr-only" role="status">
+        {showDeleteProgress ? `Deleting ${nodeName}` : null}
+      </span>
       {!drawn && showDeleteProgress ? (
         <span
           className={cn(
