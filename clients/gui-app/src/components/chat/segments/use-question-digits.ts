@@ -1,4 +1,8 @@
-import { useEffect, useRef } from "react";
+import { use, useEffect, useRef } from "react";
+import {
+  currentPlace,
+  OpenRequestsShownContext,
+} from "@/components/chat/open-requests-shown";
 import { useTabBodySelected } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import {
   usePaneFocused,
@@ -15,6 +19,11 @@ const OVERLAY =
 // the same way. They are boxes around text, with no use for a digit.
 const TEXT_BOX =
   ':is(div, section, article, h2)[tabindex="-1"]:is(:not([role]), [role="group"])';
+
+// The "needs you" chip and the arrows beside it. An open list covers the
+// conversation, so a digit there is for no question.
+const REQUEST_CONTROLS = '[data-dock-focus-key="requests"]';
+const OPEN_LIST = "[data-dock-list-open]";
 
 /** Read the current bounds at keydown. A scroll may have just moved a mounted
  * card off the transcript before an intersection observer can report it. */
@@ -67,6 +76,7 @@ function mayAnswer(
   page: Element,
   card: Element,
   event: KeyboardEvent,
+  stepping: boolean,
 ): boolean {
   const active = document.activeElement;
   if (!ownsFocus(event.composedPath()[0], card) || !ownsFocus(active, card))
@@ -77,6 +87,15 @@ function mayAnswer(
     Array.from(document.querySelectorAll(OVERLAY)).some((overlay) =>
       onScreen(overlay, false),
     )
+  )
+    return false;
+  // From the arrows a digit is for the request they stand at or for none: its
+  // card may still be on its way in, or be a permission, with another question
+  // in view.
+  if (
+    stepping &&
+    active?.closest(REQUEST_CONTROLS) &&
+    !page.closest("[data-current-request]")
   )
     return false;
   // Clicking a question's text focuses its bubble. Keep the digit there
@@ -111,7 +130,13 @@ function ownsFocus(node: EventTarget | null, card: Element): boolean {
   )
     return false;
   if (card.contains(node) || node.contains(card)) return true;
-  return node.matches(TEXT_BOX) && card.closest(CHAT)?.contains(node) === true;
+  const chat = card.closest(CHAT);
+  if (chat?.contains(node) !== true) return false;
+  return (
+    node.matches(TEXT_BOX) ||
+    (node.closest(REQUEST_CONTROLS) !== null &&
+      chat.querySelector(OPEN_LIST) === null)
+  );
 }
 
 /** Only an explicit choice (including Other) may move focus. A digit activates
@@ -121,6 +146,7 @@ export function useQuestionDigits(open: boolean) {
   const focused = usePaneFocused();
   const selected = useTabBodySelected();
   const paneFocusedNow = usePaneFocusProbe();
+  const requests = use(OpenRequestsShownContext);
   useEffect(() => {
     if (!open || !selected) return;
     function keyDown(event: KeyboardEvent) {
@@ -128,7 +154,13 @@ export function useQuestionDigits(open: boolean) {
       const page = pageRef.current;
       const card = page?.closest("[data-request-card]");
       if (!page || !card) return;
-      if (!focused || !paneFocusedNow() || !mayAnswer(page, card, event))
+      const place = requests?.store.getState().place ?? null;
+      const stepping = currentPlace(place) !== null;
+      if (
+        !focused ||
+        !paneFocusedNow() ||
+        !mayAnswer(page, card, event, stepping)
+      )
         return;
       const button = page.querySelector<HTMLButtonElement>(
         `button[aria-keyshortcuts="${event.key}"]`,
@@ -142,6 +174,6 @@ export function useQuestionDigits(open: boolean) {
     }
     window.addEventListener("keydown", keyDown);
     return () => window.removeEventListener("keydown", keyDown);
-  }, [open, focused, selected, paneFocusedNow]);
+  }, [open, focused, selected, paneFocusedNow, requests]);
   return pageRef;
 }
