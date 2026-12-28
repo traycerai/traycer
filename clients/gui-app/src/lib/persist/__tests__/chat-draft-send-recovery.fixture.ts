@@ -72,7 +72,7 @@ export function sendFromWindow(renderer: Renderer) {
   confirmTaskMessage(renderer, dispatched.messageId);
 }
 
-export async function openChatWithMainAuth(harness: AuthRecoveryMain) {
+export async function openSignedInDraftMain(harness: RecoveryMain) {
   window.localStorage.clear();
   const session = new DesktopStateTestAuthSession();
   const main = await DesktopStateTestMain.createWithSession(session);
@@ -85,6 +85,11 @@ export async function openChatWithMainAuth(harness: AuthRecoveryMain) {
   );
   harness.retirements = ledger;
   main.setSignedIn("account-a", "a@example.test");
+  return { main, ledger, session };
+}
+
+export async function openChatWithMainAuth(harness: AuthRecoveryMain) {
+  const { main, ledger, session } = await openSignedInDraftMain(harness);
   const renderer = await harness.openRenderer(main, ledger, "w1");
   return { main, ledger, renderer, session };
 }
