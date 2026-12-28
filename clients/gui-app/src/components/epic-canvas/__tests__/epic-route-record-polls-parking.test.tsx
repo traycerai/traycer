@@ -487,45 +487,69 @@ describe("epic route record polls across a park (plan C, C1)", () => {
     expect(retry).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps a warm return until this connection answers for the open chat", async () => {
-    const { handle, retry } = buildParkableSession();
-    __getOpenEpicRegistryForTests().acquireMounted(EPIC_ID, () => handle);
-    handleHostIds.set(handle, CHAT_HOST_ID);
-    handle.store.setState({ chatMigration: finishedCheck() });
-    const chat = acquireChatLease(CHAT_ID);
-    const epoch = chat.store.getState().connectionEpoch;
-    chat.store.setState({
-      accessVerdictEpoch: epoch,
-      accessVerdict: { kind: "refused", code: "unchecked-unreachable" },
-      connectionEpoch: epoch + 1,
-    });
-    recordNegotiatedHostManifest(CHAT_HOST_ID, {
-      "epic.retryChatMigration": { major: 1, minor: 0 },
-    });
-    const body = (active: boolean) => (
-      <EpicSurfaceActiveContext value={active}>
-        <BodyHarness handle={handle} fixture={fixture} />
-      </EpicSurfaceActiveContext>
-    );
-    const view = render(body(true));
-    view.rerender(body(false));
-    view.rerender(body(true));
-    expect(retry).not.toHaveBeenCalled();
-
-    await act(async () => {
-      chat.store.setState({ accessVerdictEpoch: epoch + 1 });
-      await vi.advanceTimersByTimeAsync(0);
-    });
-    expect(retry).toHaveBeenCalledTimes(1);
-    view.rerender(body(true));
-    act(() =>
+  it.each([
+    ["done", "unchecked-unreachable", 1],
+    ["could-not-finish", "unchecked-unreachable", 1],
+    ["could-not-finish", "unchecked-no-evidence", 0],
+  ] as const)(
+    "keeps a warm return after %s until this connection answers %s",
+    async (outcome, code, expected) => {
+      const { handle, retry } = buildParkableSession();
+      __getOpenEpicRegistryForTests().acquireMounted(EPIC_ID, () => handle);
+      handleHostIds.set(handle, CHAT_HOST_ID);
+      const check = finishedCheck();
+      // A storage failure before listing any chat reports zero counts but
+      // keeps the last unreachable verdict on the chat stream.
+      const result =
+        outcome === "done"
+          ? check.result
+          : {
+              ...check.result,
+              runId: 2,
+              outcome,
+              reason: "storage" as const,
+              kindlessAreUpdating: true,
+              counts: { ...check.result.counts, unchecked: 0 },
+            };
+      handle.store.setState({
+        chatMigration: { ...check, result, lastFinished: result },
+      });
+      const chat = acquireChatLease(CHAT_ID);
+      const epoch = chat.store.getState().connectionEpoch;
       chat.store.setState({
+        accessVerdictEpoch: epoch,
         accessVerdict: { kind: "refused", code: "unchecked-unreachable" },
-      }),
-    );
-    expect(retry).toHaveBeenCalledTimes(1);
-    act(() => recordNegotiatedHostManifest(CHAT_HOST_ID, {}));
-  });
+        connectionEpoch: epoch + 1,
+      });
+      recordNegotiatedHostManifest(CHAT_HOST_ID, {
+        "epic.retryChatMigration": { major: 1, minor: 0 },
+      });
+      const body = (active: boolean) => (
+        <EpicSurfaceActiveContext value={active}>
+          <BodyHarness handle={handle} fixture={fixture} />
+        </EpicSurfaceActiveContext>
+      );
+      const view = render(body(true));
+      view.rerender(body(false));
+      view.rerender(body(true));
+      expect(retry).not.toHaveBeenCalled();
+
+      await act(async () => {
+        chat.store.setState({
+          accessVerdictEpoch: epoch + 1,
+          accessVerdict: { kind: "refused", code },
+        });
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(retry).toHaveBeenCalledTimes(expected);
+      view.rerender(body(true));
+      act(() =>
+        chat.store.setState({ accessVerdict: { kind: "refused", code } }),
+      );
+      expect(retry).toHaveBeenCalledTimes(expected);
+      act(() => recordNegotiatedHostManifest(CHAT_HOST_ID, {}));
+    },
+  );
 
   it("retries once on a warm tab or window return for unanswered open chats on the lane host", async () => {
     const { handle } = buildParkableSession();

@@ -1,6 +1,7 @@
 import type { ChatAccessVerdict } from "@traycer/protocol/host/agent/gui/chat-subscribe-access-publication";
 import { use, useEffect, useRef, useSyncExternalStore } from "react";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
+import type { ChatMigrationResult } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import { useEpicSurfaceActive } from "@/components/epic-tabs/epic-surface-route-context";
 import {
@@ -105,7 +106,7 @@ export function useRetryChatMigrationOnReturn(epicId: string): void {
       return;
     // The native task lane reports counts without individual chat IDs.
     // Only the chat's current connection can tell us which refusal it has.
-    if (result.counts.unchecked === 0) {
+    if (allChatsChecked(result)) {
       recovery.pending = false;
       return;
     }
@@ -130,6 +131,16 @@ export function useRetryChatMigrationOnReturn(epicId: string): void {
     result,
     bindingReady,
   ]);
+}
+
+// A pass that failed before listing the chats can report zero while the
+// chat stream still has the previous run's unreachable verdict.
+function allChatsChecked(result: ChatMigrationResult): boolean {
+  return (
+    result.outcome === "done" &&
+    !result.kindlessAreUpdating &&
+    result.counts.unchecked === 0
+  );
 }
 
 function awaitingVerdict(verdict: ChatAccessVerdict) {
