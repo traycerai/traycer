@@ -382,6 +382,7 @@ import {
   useChatById,
   useEpicPermissionRole,
   useEpicChatPendingMove,
+  useEpicChatRetraction,
   useOpenEpicId,
   useOwnerCheckedLiveChatTitle,
   type ChatTitleOwner,
@@ -6371,6 +6372,11 @@ function useChatTileSessionViewModel(
     [accessVerdict, chatHostId, laneHostId, taskMoving],
   );
   const readOnlyReason = closedInput.reason;
+  const retraction = useEpicChatRetraction(
+    readOnlyReason === "unchecked" ? node.id : null,
+    chatHostId,
+    sourceOwnerUserId,
+  );
   const inputClosed = closedInput.closed;
   // Read live: a send that waits for its files outlives the draw it began in.
   const taskMovingNow = useCallback(
@@ -10080,7 +10086,15 @@ function useChatTileSessionViewModel(
         backgroundStopPendingTaskIds.size > 0,
       backgroundSessionStopPending: state.pendingBackgroundSessionStop !== null,
       fallback: lowerProviderFallback,
-      readOnlyReason,
+      // The transcript can retain an old refusal after the task retracts
+      // the chat or its stream closes. Only offer retry on a current one.
+      readOnlyReason:
+        readOnlyReason === "unchecked" &&
+        (retraction !== null ||
+          state.fatalClose !== null ||
+          connectionAccessVerdict.kind === "pending")
+          ? "unchecked-elsewhere"
+          : readOnlyReason,
     },
     todo: pinnedTodo,
     revertOnEdit,
