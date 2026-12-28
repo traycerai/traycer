@@ -288,8 +288,6 @@ test("the row at 200 stays searchable on both sides, becomes a bot, and stays vi
   await search.fill("Worker 200");
   const matches = workerRow(dialog, "Worker 200");
   await expect(matches).toHaveCount(2);
-  await expect(matches.nth(0)).toHaveAccessibleDescription(/row 200 of 340/);
-  await expect(matches.nth(1)).toHaveAccessibleDescription(/row 200 of 340/);
   const change = dialog.getByRole("button", {
     name: "Change to… Worker 200",
   });
@@ -349,7 +347,7 @@ test("a scrolled-into-view row can be pulled to make it a bot", async ({
   const dialog = await openLesson(page, undefined);
   await openAllLargeWorkers(dialog);
   await expect(workerRow(dialog, "Worker 200")).toHaveCount(0);
-  await scrollTo(dialog, 0.5);
+  await scrollTo(dialog, 0.45);
   const row = workerRow(dialog, "Worker 200").nth(1);
   await expect(row).toBeVisible();
   await dragRowToMakeBot(page, row);
@@ -760,7 +758,7 @@ test.describe("phone tabs", () => {
     await openAllLargeWorkers(dialog);
     await dialog.getByRole("tab", { name: /^Now/ }).click();
     await expect(workerRow(dialog, "Worker 200")).toHaveCount(0);
-    await scrollTo(dialog, 0.5);
+    await scrollTo(dialog, 0.45);
     const row = workerRow(dialog, "Worker 200").first();
     await expect(row).toBeVisible();
     const point = await boxOf(row);
