@@ -139,6 +139,38 @@ describe("<BeforeNowView />", () => {
     );
   });
 
+  it.each([
+    { below: "none", workers: [], lines: [2, 1, 1, 0] },
+    {
+      below: "the workers",
+      workers: [chat("worker", "worker", "bot")],
+      lines: [2, 1, 2, 1],
+    },
+  ])(
+    "draws the lines beside a thread on to the rows below it, with $below under the last",
+    ({ workers, lines }) => {
+      const pairs = beforeNowPairs([
+        chat("bot", "bot", null),
+        chat("thread-a", "thread", "bot"),
+        chat("thread-b", "thread", "thread-a"),
+        chat("thread-c", "thread", "bot"),
+        chat("thread-d", "thread", "thread-c"),
+        ...workers,
+      ]);
+      render(<View pairs={pairs} nowSlot={null} />);
+      const now = screen.getByRole("group", { name: "Now" });
+      const linesBeside = (name: string): number | undefined =>
+        within(now)
+          .getByRole("button", { name })
+          .parentElement?.parentElement?.querySelectorAll(
+            ':scope > [aria-hidden="true"]',
+          ).length;
+      expect(
+        ["thread-a", "thread-b", "thread-c", "thread-d"].map(linesBeside),
+      ).toEqual(lines);
+    },
+  );
+
   it("keeps rows visible without chat counts or archived lines while numbers are hidden", () => {
     render(
       <View

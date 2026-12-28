@@ -5,6 +5,7 @@ import {
   type Refusal,
 } from "@/lib/chat-role-change/role-change-store";
 import { ownValue } from "@/lib/own-value";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
 const BOT_CANNOT = "that bot cannot take it";
 
@@ -12,6 +13,7 @@ const BOT_CANNOT = "that bot cannot take it";
 export interface RefusalSubject {
   /** The name of the computer that was asked. */
   readonly computer: string;
+  readonly chat: Pick<ChatProjection, "external">;
 }
 
 /** "Couldn't change: it is busy", or without a cause when none is known. */
@@ -40,16 +42,17 @@ const CAUSES: Readonly<Partial<Record<string, string>>> = {
 
 export function causeWords(
   { reason, connections }: Refusal,
-  { computer }: RefusalSubject,
+  { computer, chat }: RefusalSubject,
 ): string | null {
   switch (reason) {
     case COMPUTER_IS_OFF:
       return `${computer} is offline`;
     case "outside-conversation": {
       const provider = connections.at(0)?.provider;
-      return provider === undefined
-        ? null
-        : `it has conversations from ${connectorProviderLabel(provider)}`;
+      if (provider === undefined) return null;
+      // Else a thread below it is one.
+      const what = chat.external ? "is a conversation" : "has conversations";
+      return `it ${what} from ${connectorProviderLabel(provider)}`;
     }
     default:
       return ownValue(CAUSES, reason) ?? null;

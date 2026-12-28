@@ -125,7 +125,7 @@ function refusedChange(
   };
 }
 
-/** Another place in the app can send it: the list has no threads. */
+/** The change is sent from somewhere else in the app. */
 async function pressThreadPlace(
   reason: string,
   wholeStop: boolean,
@@ -162,7 +162,7 @@ async function pressThreadPlace(
 }
 
 describe("role change refusals", () => {
-  it("hides Change to when a computer supports only making a thread", async () => {
+  it("offers only Make thread when a computer names that change", async () => {
     const rig = await makeRoleChangeRig([parent, worker]);
     rig.host.setSupported(rig.epicId, {
       kind: "supported",
@@ -181,9 +181,12 @@ describe("role change refusals", () => {
         ),
       ).not.toBeNull(),
     );
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Change to… worker" }),
+    );
     expect(
-      screen.queryByRole("button", { name: "Change to… worker" }),
-    ).toBeNull();
+      screen.getAllByRole("option").map((option) => option.textContent),
+    ).toEqual(["Make thread…"]);
   });
 
   it.each(previewRefusals)(
@@ -231,11 +234,28 @@ describe("role change refusals", () => {
     },
   );
 
-  it("offers the list and no Try again after a refused place the list does not have", async () => {
-    await pressThreadPlace("busy", false);
+  it("offers the list and no Try again after a refused place it does not offer", async () => {
+    const rig = await pressThreadPlace("busy", false);
     expect(
       await screen.findByText("Couldn't change: it is busy"),
     ).not.toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Try again: worker" }),
+    ).not.toBeNull();
+    const supported = rig.host.previewRequests.filter(
+      ({ kind }) => kind === "supported",
+    ).length;
+    rig.host.setSupported(rig.epicId, {
+      kind: "supported",
+      changes: [{ from: "agent", to: "bot" }],
+      undo: false,
+    });
+    rig.reconnect(ROLE_CHANGE_HOST_ID);
+    await waitFor(() =>
+      expect(
+        rig.host.previewRequests.filter(({ kind }) => kind === "supported"),
+      ).toHaveLength(supported + 1),
+    );
     expect(
       screen.getByRole("button", { name: "Change to… worker" }),
     ).not.toBeNull();

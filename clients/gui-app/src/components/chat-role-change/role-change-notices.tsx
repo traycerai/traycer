@@ -101,7 +101,7 @@ function Refused(
       <AskWhatCanChange epicId={epicId} hostIds={[refusal.hostId]} />
       <Shown
         notice={notice}
-        cause={causeWords(refusal, { computer })}
+        cause={causeWords(refusal, { computer, chat: notice.chat })}
         tryAgain={tryAgain}
         onOver={onOver}
       />
