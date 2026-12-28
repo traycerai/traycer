@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { HostUpdateBusyDialog } from "@/components/host/host-update-busy-dialog";
 import { cn } from "@/lib/utils";
+import { useLocalUpdateCardDrawn } from "@/stores/host/drawn-door-cover-store";
 import { useRunnerHost } from "@/providers/use-runner-host";
 import { toastFromRunnerError } from "@/lib/runner-error-toast";
 import { useHostBinding } from "@/lib/host/runtime";
@@ -383,6 +384,10 @@ function HostUpdateBannerInner(props: HostUpdateBannerInnerProps) {
     dismissedAttemptIds,
   });
   const shouldShow = shouldShowUpdateBanner({
+    localCardDrawn: useLocalUpdateCardDrawn(),
+    showBannerUpdate,
+    busy,
+    forceRestartRequested,
     handoff,
     manualActivation: manualActivationTarget !== undefined,
     withdrewDisplayedActivation,
@@ -755,6 +760,10 @@ function shouldShowUpdateOperation(input: {
 }
 
 function shouldShowUpdateBanner(input: {
+  readonly localCardDrawn: boolean;
+  readonly showBannerUpdate: boolean;
+  readonly busy: BusyState | null;
+  readonly forceRestartRequested: boolean;
   readonly handoff: HostActivationDeferTarget | null;
   readonly manualActivation: boolean;
   readonly withdrewDisplayedActivation: boolean;
@@ -770,7 +779,15 @@ function shouldShowUpdateBanner(input: {
     input.withdrewDisplayedActivation ||
     input.showOperation ||
     input.terminalOutcome !== null ||
+    // Only the offer repeats the local window card. Keep ongoing
+    // confirmations, activation, failures and detailed progress.
     (input.hasControllerOffer &&
+      !(
+        input.localCardDrawn &&
+        input.showBannerUpdate &&
+        input.busy === null &&
+        !input.forceRestartRequested
+      ) &&
       input.offeredVersion !== null &&
       !input.snoozed)
   );

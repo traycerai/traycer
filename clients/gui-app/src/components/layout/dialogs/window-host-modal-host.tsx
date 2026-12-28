@@ -1,7 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useSignOutConfirmStore } from "@/stores/auth/sign-out-confirm-store";
 import { useHostBinding } from "@/lib/host/runtime";
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import {
   WindowHostModal,
   WindowHostStartupCard,
@@ -25,7 +25,14 @@ import { useWindowNarration } from "@/hooks/host/use-window-narration";
 import { useRunnerHost } from "@/providers/use-runner-host";
 import { retryHostDoor } from "@/lib/host/host-door-retry";
 import type { HostTokenSource } from "@traycer-clients/shared/auth/host-token-source";
-import { useMarkDrawnDoorCover } from "@/stores/host/drawn-door-cover-store";
+import { useDeadlineReached } from "@/hooks/use-deadline-reached";
+import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
+import { useRunnerHostControllerStatusQuery } from "@/hooks/runner/use-runner-host-controller-status-query";
+import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import {
+  useMarkDrawnDoorCover,
+  useMarkLocalUpdateCard,
+} from "@/stores/host/drawn-door-cover-store";
 import { useHoldNobodySignedInSession } from "@/hooks/host/use-hold-nobody-signed-in-session";
 import { useShellLocalPlaneAdmission } from "@/hooks/auth/use-shell-local-plane-admission";
 import { useWhatsNewStore } from "@/stores/onboarding/whats-new-store";
@@ -69,8 +76,7 @@ import {
  *     and the "where the install died" stage precisely when a wait resolves.
  *
  * So the lifecycle stays mounted above the router and this stays its reader.
- * A download or install in progress is not narrated here: it runs in the
- * background, and Settings ▸ Host shows it.
+ * A background download alone never opens a card.
  */
 export function WindowHostModalHost(props: {
   /**
@@ -137,6 +143,58 @@ function useSuppressionLog(
   }, [gateKind, cause, variant]);
 }
 
+type Narration = Extract<WindowNarrationState, { readonly kind: "narrating" }>;
+
+// A missed final desktop event must not leave the update card up forever.
+// Recheck a quiet operation, using the same cache and the same cancellation
+// on a newer push as HostControllerStatusListener. If even that read stalls,
+// stop trusting the old observation. A settled lane needs no timer.
+function useLocalUpdateRunning(watching: boolean): boolean {
+  const { data, dataUpdatedAt, isError, refetch } =
+    useRunnerHostControllerStatusQuery();
+  const kind = data?.mutation?.kind;
+  const running =
+    watching &&
+    !isError &&
+    (kind === "apply" ||
+      kind === "activate" ||
+      kind === "install" ||
+      kind === "respawn" ||
+      kind === "freePortAndRestart");
+  const quiet = useDeadlineReached(running ? dataUpdatedAt + 5_000 : null);
+  const expired = useDeadlineReached(running ? dataUpdatedAt + 15_000 : null);
+  useEffect(() => {
+    if (quiet) void refetch({ cancelRefetch: false });
+  }, [quiet, refetch]);
+  return running && !expired;
+}
+
+// The old process stops before the new one publishes its version. Only an
+// offline verdict can interrupt an update we have actually been showing.
+// As soon as the operation ends, use the live verdict without any grace.
+function useUpdatingHostCard(
+  current: Narration,
+  localHostId: string | null,
+): Narration {
+  const selected = useSelectionAuthorityStore(
+    (state) => state.effectiveHostId ?? state.targetHostId,
+  );
+  const [previous, setPrevious] = useState<Narration | null>(null);
+  const local =
+    current.variant.kind === "update-host" &&
+    current.variant.hostId === localHostId;
+  const gap =
+    current.variant.kind === "offline" &&
+    (selected === null || selected === localHostId) &&
+    previous?.variant.kind === "update-host" &&
+    previous.variant.hostId === localHostId;
+  const running = useLocalUpdateRunning(local || gap);
+  const shown = gap && running ? previous : current;
+  const next = local || (gap && running) ? shown : null;
+  if (previous !== next) setPrevious(next);
+  return shown;
+}
+
 /**
  * Everything the modal needs to DRAW, read only once it is actually drawing.
  *
@@ -156,7 +214,11 @@ function NarratingWindowHostModal(props: {
   >;
   readonly doorCoverHostId: string | null;
 }): ReactNode {
-  const { narration } = props;
+  const localHostId = useReactiveLocalHostId();
+  const narration = useUpdatingHostCard(props.narration, localHostId);
+  const localUpdate =
+    narration.variant.kind === "update-host" &&
+    narration.variant.hostId === localHostId;
   const hostBinding = useHostBinding();
   const queryClient = useQueryClient();
   const signOutQuestionOpen = useSignOutConfirmStore((state) => state.open);
@@ -240,7 +302,9 @@ function NarratingWindowHostModal(props: {
     gateDrawn === null &&
     !signOutQuestionOpen &&
     (showStartupCard || narration.cause !== "cold-start");
-  const drawnDoorCoverHostId = drawn ? props.doorCoverHostId : null;
+  useMarkLocalUpdateCard(drawn && localUpdate);
+  const coverHostId = localUpdate ? localHostId : props.doorCoverHostId;
+  const drawnDoorCoverHostId = drawn ? coverHostId : null;
   useMarkDrawnDoorCover(drawnDoorCoverHostId);
   // The window holds the computer it draws, which can be the target after
   // that computer lost effectiveness, where the app-wide stream no longer is.
