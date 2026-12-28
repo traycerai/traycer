@@ -213,9 +213,10 @@ function openInCopy(
 export function activitySiblings(
   line: ActivityLine,
   memberKey: string,
+  place: string | null,
 ): readonly string[] | undefined {
   if (!line.held) return undefined;
-  const selected = line.conversations.find((group) =>
+  const selected = line.conversations.some((group) =>
     group.parts.some(
       (part) =>
         part.row.kind === "hydrated" &&
@@ -226,7 +227,8 @@ export function activitySiblings(
   if (!selected) return undefined;
   const keys: string[] = [];
   for (const group of line.conversations) {
-    if (group.place !== selected.place) continue;
+    // Show all spans every place in this line, even when the first one disappears.
+    if (place !== null && group.place !== place) continue;
     for (const part of group.parts) {
       if (!part.arrival) continue;
       const key = activityPartTargetKey(part);
@@ -247,7 +249,7 @@ function activityMember(
   const part = group?.parts.find((item) => item.arrival) ?? group?.parts.at(0);
   if (!part) return {};
   const memberKey = activityPartTargetKey(part);
-  const siblingKeys = activitySiblings(line, memberKey);
+  const siblingKeys = activitySiblings(line, memberKey, place?.place ?? null);
   return siblingKeys ? { memberKey, siblingKeys } : { memberKey };
 }
 

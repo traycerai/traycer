@@ -199,7 +199,11 @@ function useActivitySelection(node: OutsideActivityTileRef) {
       : node;
   function remember(line: ActivityLine | undefined) {
     if (!line?.held || !selection.memberKey || selection.siblingKeys) return;
-    const siblingKeys = activitySiblings(line, selection.memberKey);
+    const siblingKeys = activitySiblings(
+      line,
+      selection.memberKey,
+      selection.place,
+    );
     if (siblingKeys) setSaved({ ...selection, siblingKeys });
   }
   return { selection, remember };
