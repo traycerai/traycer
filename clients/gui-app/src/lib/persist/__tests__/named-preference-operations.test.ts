@@ -15,6 +15,7 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", () => ({
   readCloudChatViewerId: () => viewer.id,
 }));
 
+const MOVE_KEY = "traycer-gui-app:task-moves-told";
 const MIRROR_KEY = "traycer-gui-app:composer-mirror-line-seen";
 const BOT_CONFIRMS_KEY = "traycer-gui-app:bot-rules-list-hidden";
 const FOLDERS_KEY = "traycer-gui-app:workspace-folders";
@@ -200,9 +201,7 @@ describe("named preference operations across windows", () => {
     await Promise.all(sentWrites);
 
     expect(told).toHaveBeenCalledTimes(1);
-    expect(
-      await reopenedState(main, "traycer-gui-app:task-moves-told"),
-    ).toMatchObject({
+    expect(await reopenedState(main, MOVE_KEY)).toMatchObject({
       seen: { "viewer\u0000task\nmove": 10_000 },
     });
   });
@@ -697,6 +696,13 @@ describe("a window whose first open is refused", () => {
       SETTINGS_KEY,
       JSON.stringify({ version: 1, state: { theme: "dark" } }),
     );
+    window.localStorage.setItem(
+      MOVE_KEY,
+      JSON.stringify({
+        version: 1,
+        state: { seen: { "viewer\u0000task\nold": 1 } },
+      }),
+    );
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     vi.resetModules();
     const storage = await import("@/lib/persist/preference-storage");
@@ -706,9 +712,15 @@ describe("a window whose first open is refused", () => {
       .mockRejectedValueOnce(new Error("main did not answer the open"))
       .mockImplementationOnce(async (request) => ({
         ...(await open(request)),
-        localStorageKeys: [SETTINGS_KEY, THEME_KEY],
+        localStorageKeys: [SETTINGS_KEY, THEME_KEY, MOVE_KEY],
       }));
     await storage.openDesktopPreferences(bridge);
+    const { tellMoveOnce } =
+      await import("@/stores/task-move/task-move-told-store");
+    const told = vi.fn<(move: string) => void>();
+    tellMoveOnce("viewer", "task", "old", () => told("old"));
+    tellMoveOnce("viewer", "task", "new", () => told("new"));
+    expect(told).not.toHaveBeenCalled();
     const settingsB = await import("@/stores/settings/settings-store");
     const themesB = await import("@/stores/settings/theme-library-store");
     const setItem = vi.spyOn(bridge, "setItem");
@@ -721,6 +733,7 @@ describe("a window whose first open is refused", () => {
     await vi.advanceTimersByTimeAsync(250);
 
     expect(await saving).toBe(true);
+    expect(told.mock.calls).toEqual([["new"]]);
     expect(setItem).not.toHaveBeenCalled();
     expect(saveConfirmed).not.toHaveBeenCalled();
     expect(settingsB.useSettingsStore.getState()).toMatchObject({

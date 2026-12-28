@@ -686,8 +686,10 @@ const localStorageBackend: PreferenceBackend = {
     window.localStorage.removeItem(key);
   },
   markSeen: (mark) => {
-    editLocalStorageRecord(mark.key, (record) => withSeenMark(record, mark));
-    mark.onOutcome?.({ outcome: "applied" });
+    const applied = editLocalStorageRecord(mark.key, (record) =>
+      withSeenMark(record, mark),
+    );
+    mark.onOutcome?.({ outcome: applied ? "applied" : "unchanged" });
   },
   setClearTime: (time) => {
     editLocalStorageRecord(time.key, (record) => withClearTime(record, time));
@@ -3468,11 +3470,13 @@ function scanLocalStorage(): PreferenceImportReport {
 function editLocalStorageRecord(
   key: string,
   edit: (record: PreferenceJson | null) => PreferenceJson | null,
-): void {
+): boolean {
   const raw = window.localStorage.getItem(key);
   const current = raw === null ? null : (parsePreferenceJson(raw) ?? null);
   const next = edit(current);
-  if (next !== null) window.localStorage.setItem(key, JSON.stringify(next));
+  if (next === null) return false;
+  window.localStorage.setItem(key, JSON.stringify(next));
+  return true;
 }
 
 /**
