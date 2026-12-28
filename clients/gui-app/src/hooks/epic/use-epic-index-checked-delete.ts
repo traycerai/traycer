@@ -91,6 +91,8 @@ interface DeleteBatch {
   readonly hostId: string;
   readonly requester: HostClient<HostRpcRegistry>;
   readonly isCurrent: () => boolean;
+  /** Only the notice may use a late reply, never a subsequent write or UI update. */
+  readonly acceptsLateReceipt: () => boolean;
   /** Read at each dispatch. A reply to a request already sent stands. */
   readonly mayEdit: () => boolean;
   readonly press: WritePress;
@@ -103,6 +105,7 @@ interface DeleteBatch {
 export type EpicIndexCheckedDeleteResult =
   | EpicIndexDeleteSubtreeResponse
   | { readonly outcome: "deleted" }
+  | { readonly outcome: "acknowledged" }
   | { readonly outcome: "refused"; readonly error: HostRpcError };
 
 function canSend(attempt: CheckedDelete): boolean {
@@ -197,7 +200,10 @@ async function sendCheckedDelete(
         write: batch.press,
         settings: null,
       });
-      if (!attempt.isCurrent()) return PENDING;
+      if (!attempt.isCurrent())
+        return response.outcome === "deleted" && batch.acceptsLateReceipt()
+          ? { outcome: "acknowledged" }
+          : PENDING;
       if (response.outcome !== "pending") return response;
     } catch (cause: unknown) {
       const terminal = checkedDeleteFailure(cause, batch.hostId, attempt);
@@ -255,7 +261,10 @@ async function sendLegacyDelete(
       { batch, artifactId, pinIsCurrent, idempotencyKey: crypto.randomUUID() },
       { write: batch.press, settings: null },
     );
-    if (!batch.isCurrent()) return PENDING;
+    if (!batch.isCurrent())
+      return response.deleted && batch.acceptsLateReceipt()
+        ? { outcome: "acknowledged" }
+        : PENDING;
     return response.deleted ? { outcome: "deleted" } : { outcome: "notLive" };
   } catch (cause: unknown) {
     if (!batch.isCurrent()) return PENDING;
@@ -328,7 +337,10 @@ export function useEpicIndexCheckedDelete(session: ArtifactIndexSession) {
     onSuccess: (results, batch) => {
       if (
         batch.route === "legacy" &&
-        results.some((result) => result.outcome === "deleted")
+        results.some(
+          (result) =>
+            result.outcome === "deleted" || result.outcome === "acknowledged",
+        )
       ) {
         void queryClient.invalidateQueries({
           queryKey: hostQueryKeys.methodScope(
@@ -361,6 +373,7 @@ export function useEpicIndexCheckedDelete(session: ArtifactIndexSession) {
     const selectionAllowsDispatch = () =>
       route === "checked" || legacySelectionIsCurrent();
     if (!selectionAllowsDispatch()) return null;
+    const authorityEpoch = session.store.getState().authorityEpoch;
     const press = takePress();
     const current = () =>
       !writePressEnded(press) &&
@@ -377,6 +390,21 @@ export function useEpicIndexCheckedDelete(session: ArtifactIndexSession) {
         hostId: authority.hostId,
         requester: client.createRequesterForHostId(authority.hostId),
         isCurrent: current,
+        // The delete can remove its own row and refresh the index before the reply.
+        // Accept only the receipt. Dispatch and UI effects still require the binding.
+        acceptsLateReceipt: () => {
+          const index = session.store.getState();
+          return (
+            (binding.current === null ||
+              (binding.current.session === session &&
+                binding.current.client === client)) &&
+            !writePressEnded(press) &&
+            client.getActiveHostId() === authority.hostId &&
+            index.indexConfirmed &&
+            index.authorityEpoch === authorityEpoch &&
+            deleteRoute(authority.hostId) === route
+          );
+        },
         mayEdit,
         press,
         targets: targets.map((target) => {

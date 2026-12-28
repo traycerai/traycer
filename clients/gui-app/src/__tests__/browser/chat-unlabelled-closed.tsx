@@ -40,6 +40,10 @@ import {
   readComposerDraftSnapshot,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
+import {
+  APP_FONT_WAIT_LIMIT_MS,
+  waitForAppFonts,
+} from "@/lib/wait-for-app-fonts";
 import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
 import {
   keepStartupKeys,
@@ -1460,7 +1464,11 @@ const router = createRouter({
     ? createPersistentMemoryHistory("/", null)
     : createMemoryHistory({ initialEntries: ["/"] }),
 });
-createRoot(container).render(<RouterProvider router={router} />);
+const root = createRoot(container);
+// The app renders only once its font is ready, so the fixture does too.
+void waitForAppFonts(document.fonts, APP_FONT_WAIT_LIMIT_MS).then(() => {
+  root.render(<RouterProvider router={router} />);
+});
 
 window.__unlabelledClosed = {
   ready: true,

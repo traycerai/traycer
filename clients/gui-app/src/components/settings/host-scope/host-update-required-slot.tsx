@@ -7,6 +7,7 @@ import {
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { hostAppVersionFromDirectoryEntry } from "@/lib/host/version-skew-copy";
 import { olderHostUpdateVariant } from "@/lib/host/window-narration";
+import { ClientUpdateRequiredAction } from "@/components/host/client-update-required-action";
 import { HostUpdateRequiredAction } from "@/components/settings/host-scope/host-update-required-action";
 import { useHostLease } from "@/hooks/host/use-host-lease";
 
@@ -18,6 +19,15 @@ export function HostUpdateRequiredSlot(props: {
   const entry = useHostDirectoryEntry(props.host.hostId);
   let detail =
     lease?.dead?.reason === "incompatible" ? lease.dead.detail : null;
+  if (
+    props.host.health.state === "update-required" &&
+    detail !== null &&
+    detail.clientCompatibility !== null
+  ) {
+    return (
+      <ClientUpdateRequiredAction requirement={detail.clientCompatibility} />
+    );
+  }
   if (
     entry !== null &&
     hostDirectoryEntryNeedsUpdate(entry, MINIMUM_HOST_VERSION)

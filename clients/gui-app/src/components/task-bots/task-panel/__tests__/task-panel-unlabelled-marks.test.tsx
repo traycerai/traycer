@@ -3,7 +3,7 @@
  * stated kind: a row is not open until its own host says so, a labelled bot
  * stays unmarked, another computer's chat is not ready or older by what that
  * computer is known to run, and a task whose own computer runs an older
- * Traycer marks every row and says so once at the top. The real bots model and
+ * Traycer marks its own rows and says so once at the top. The real bots model and
  * the real Bots tab over a real open-epic store.
  */
 import type { ReactNode } from "react";
@@ -17,6 +17,12 @@ import {
   recordNegotiatedHostMethods,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import {
+  mockLocalHostEntry,
+  mockRemoteHostEntry,
+} from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import { HostDirectoryReadingContext } from "@/hooks/host/use-host-directory-reading";
+import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
 import { ChatMigrationRow } from "@/components/epic-canvas/chat-migration-row";
 import {
   chatProjection,
@@ -137,6 +143,14 @@ function warmTask(): void {
     chatOf("labelled", { chatKind: "bot" }),
     chatOf("kindless-elsewhere", { hostId: OTHER }),
     chatOf("labelled-elsewhere", { hostId: OTHER, chatKind: "bot" }),
+    chatProjection("thread", {
+      title: "Check release",
+      userId: OWNER,
+      hostId: OTHER,
+      chatKind: "thread",
+      threadOf: "labelled-elsewhere",
+      parentId: "labelled-elsewhere",
+    }),
   ]);
   const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
   if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
@@ -191,12 +205,22 @@ function renderBotsTab(): void {
   });
   render(
     <QueryClientProvider client={queryClient}>
-      <TooltipProvider>
-        <EpicSessionContext
-          value={__getOpenEpicRegistryForTests().peek(EPIC_ID)}
+      <TooltipProvider delayDuration={0}>
+        <HostDirectoryReadingContext
+          value={{
+            loading: false,
+            entries: [
+              { ...mockLocalHostEntry, hostId: HOST, label: "Office PC" },
+              { ...mockRemoteHostEntry, hostId: OTHER, label: "Studio Mac" },
+            ],
+          }}
         >
-          <BotsTab />
-        </EpicSessionContext>
+          <EpicSessionContext
+            value={__getOpenEpicRegistryForTests().peek(EPIC_ID)}
+          >
+            <BotsTab />
+          </EpicSessionContext>
+        </HostDirectoryReadingContext>
       </TooltipProvider>
     </QueryClientProvider>,
   );
@@ -227,6 +251,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   coolAllEpics();
+  useTaskPanelStore.setState(useTaskPanelStore.getInitialState(), true);
   resetNegotiatedManifests();
 });
 
@@ -258,6 +283,62 @@ describe("a chat with no stated kind, in the task's own computer's list", () => 
     expect(
       within(rowOf("kindless")).getByText("Read-only until updated"),
     ).not.toBeNull();
+  });
+});
+
+describe("the older computer named by the row", () => {
+  it("explains the bot's own computer on hover and focus, and keeps focus through an update", async () => {
+    runsOlder(OTHER);
+    renderBotsTab();
+    const name = within(rowOf("labelled-elsewhere")).getByRole("button", {
+      name: "labelled-elsewhere",
+    });
+    const notice =
+      "This bot is on Studio Mac, which runs an older Traycer. Update Traycer there to use it from here.";
+    const user = userEvent.setup();
+    await user.hover(name);
+    expect((await screen.findByRole("tooltip")).textContent).toBe(notice);
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("tooltip")).toBeNull();
+
+    act(() => name.focus());
+    expect(screen.getByRole("tooltip").textContent).toBe(notice);
+    act(() => {
+      recordNegotiatedHostMethods(OTHER, LANE_METHODS);
+    });
+    expect(document.activeElement).toBe(name);
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    runsOlder(OTHER);
+    expect(document.activeElement).toBe(name);
+  });
+
+  it("names the task computer for its own bot and leaves a current computer's bot quiet", () => {
+    runsOlder(HOST);
+    renderBotsTab();
+    act(() =>
+      within(rowOf("labelled-elsewhere"))
+        .getByRole("button", { name: "labelled-elsewhere" })
+        .focus(),
+    );
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    act(() =>
+      within(rowOf("labelled"))
+        .getByRole("button", { name: "labelled" })
+        .focus(),
+    );
+    expect(screen.getByRole("tooltip").textContent).toBe(
+      "This bot is on Office PC, which runs an older Traycer. Update Traycer there to use it from here.",
+    );
+  });
+
+  it("names a thread's computer on its open button", () => {
+    useTaskPanelStore.getState().setThreadFilter("tab-1", "all");
+    runsOlder(OTHER);
+    renderBotsTab();
+    act(() => screen.getByTestId("task-panel-thread-row").focus());
+    expect(screen.getByRole("tooltip").textContent).toBe(
+      "This thread is on Studio Mac, which runs an older Traycer. Update Traycer there to use it from here.",
+    );
   });
 });
 
@@ -314,7 +395,7 @@ describe("a chat this window made onto another computer that runs an older Trayc
 });
 
 describe("a task whose own computer runs an older Traycer", () => {
-  it("marks every row older, a labelled bot's and another computer's included, with no result ever", () => {
+  it("marks only its own rows older, including a labelled bot, with no result ever", () => {
     renderBotsTab();
 
     runsOlder(HOST);
