@@ -5,6 +5,7 @@ import {
   cleanup,
   render,
   renderHook,
+  screen,
   waitFor,
   type RenderHookResult,
 } from "@testing-library/react";
@@ -15,7 +16,10 @@ import type {
   TelegramChannelResponse,
   TelegramState,
 } from "@traycer/protocol/environment/connector-telegram";
-import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
+import {
+  usageBotKey,
+  type ConnectorUsageBot,
+} from "@traycer/protocol/environment/connector-usage";
 import type {
   BotConnectorSettingsRequest,
   BotConnectorSettingsResult,
@@ -32,6 +36,7 @@ import {
 } from "@/hooks/bot-connectors/bot-connector-settings-client";
 import { useTelegramBotsQuery } from "@/hooks/bot-connectors/use-telegram-bots-query";
 import { createAppQueryClient } from "@/lib/query-client";
+import { openQuestion } from "./removal-question-support";
 import type { ServiceBulkRemoval } from "../types";
 import { useTelegramBulkRemoval } from "../use-telegram-bulk-removal";
 
@@ -170,14 +175,15 @@ interface Drawn {
   readonly removal: ServiceBulkRemoval;
 }
 
+const wrapper = (props: { readonly children: ReactNode }): ReactNode => (
+  <QueryClientProvider client={queryClient}>
+    <BotConnectorSettingsClientContext value={server.client}>
+      {props.children}
+    </BotConnectorSettingsClientContext>
+  </QueryClientProvider>
+);
+
 function mount(bots: readonly ConnectorUsageBot[], open: boolean): View {
-  const wrapper = (props: { readonly children: ReactNode }): ReactNode => (
-    <QueryClientProvider client={queryClient}>
-      <BotConnectorSettingsClientContext value={server.client}>
-        {props.children}
-      </BotConnectorSettingsClientContext>
-    </QueryClientProvider>
-  );
   return renderHook(
     (props: { readonly open: boolean }) => ({
       list: useTelegramBotsQuery(ENVIRONMENT).data,
@@ -355,22 +361,40 @@ describe("removing several Telegram bots", () => {
     expect(server.telegram.get("chat-b")?.state.kind).toBe("none");
   });
 
-  it("names the bot that took the place of the one on screen before a second try", async () => {
-    server.refusesRemove.set("chat-b", "stale");
-    const view = await mountRead([A, B]);
+  it("keeps the original Telegram question through a refresh and skips only the replacement", async () => {
+    const question = () =>
+      openQuestion(
+        "Telegram",
+        {
+          environmentId: ENVIRONMENT,
+          installKey: null,
+          connectedBy: null,
+          connected: true,
+          bots: [A, B],
+          more: 0,
+        },
+        useTelegramBulkRemoval,
+        wrapper,
+      );
+    const view = question();
+    await screen.findByText(/^@b_helper_bot stops answering/u);
     server.telegram.set(
       "chat-b",
       connected("b", { username: "new_bot", connectionId: connectionOf("c") }),
     );
-    expect(await removeAll(view, [B])).toEqual([
-      "Another Telegram bot is connected now.",
-    ]);
-    await waitFor(() =>
-      expect(linesOf(view)[1]).toMatch(/^@new_bot stops answering/u),
+    await act(() => queryClient.invalidateQueries());
+    expect(reads()).toBe(4);
+    view.refresh();
+    expect(screen.getByText(/^@b_helper_bot stops answering/u)).toBeDefined();
+    await view.confirm(
+      new Map([[usageBotKey(B), "Another Telegram bot is connected now."]]),
     );
-    server.refusesRemove.clear();
-    expect(await removeAll(view, [B])).toEqual([null]);
-    expect(removed().at(-1)).toMatchObject({ connectionId: connectionOf("c") });
+    expect(removed()).toEqual([
+      expect.objectContaining({ connectionId: connectionOf("a") }),
+    ]);
+    view.close();
+    question();
+    expect(await screen.findByText(/^@new_bot stops answering/u)).toBeDefined();
   });
 
   it("sends nothing for a bot this person can't edit, and says so", async () => {

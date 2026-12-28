@@ -161,6 +161,15 @@ export const useTelegramBulkRemoval: UseServiceBulkRemoval = ({
       throw new Error(telegramSetupStatus(state).text);
     const botKey = keyOf(bot);
     const telegramKey = botConnectorQueryKeys.telegram(viewer, botKey);
+    const latest =
+      queryClient.getQueryData<TelegramChannelResponse>(telegramKey);
+    if (!latest?.canEdit) throw new Error(COULD_NOT_REMOVE);
+    if (latest.state.kind === "none") return;
+    if (
+      latest.state.kind !== "connected" ||
+      latest.state.connectionId !== state.connectionId
+    )
+      throw new Error("Another Telegram bot is connected now.");
     setPressed((now) => new Map(now).set(key, one));
     try {
       const answer = await sendBotConnectorRead(viewer, {

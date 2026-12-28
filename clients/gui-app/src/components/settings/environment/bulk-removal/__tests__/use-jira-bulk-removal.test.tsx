@@ -34,6 +34,7 @@ import type { BotBindingsList } from "@/hooks/bot-triggers/use-bot-connector-bin
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { withJiraBots } from "../../connector-list-model";
 import type { ServiceBulkRemoval } from "../types";
+import { openQuestion } from "./removal-question-support";
 import { useJiraBulkRemoval } from "../use-jira-bulk-removal";
 
 const { openLink } = vi.hoisted(() => ({
@@ -152,7 +153,7 @@ function setup(world: JiraAppWorld) {
   };
   const sent = (op: BotConnectorSettingsRequest["op"]) =>
     requests.filter((request) => request.op === op);
-  return { server, ask, sent, queryClient };
+  return { server, ask, sent, queryClient, wrapper };
 }
 
 interface Asked {
@@ -184,6 +185,17 @@ async function remove(
 }
 
 describe("removing several bots from Jira", () => {
+  it("removes the Jira apps the first complete question showed", async () => {
+    const world = inJira();
+    const { wrapper, sent } = setup(world);
+    const usedBy = withJiraBots(null, "env-a", world.bots);
+    if (!usedBy) throw new Error("no bots in Jira");
+    const view = openQuestion("Jira", usedBy, useJiraBulkRemoval, wrapper);
+    await view.confirm(new Map());
+    expect(sent("jira-app.disconnect")).toHaveLength(usedBy.bots.length);
+    view.close();
+  });
+
   it("reads nothing before the question opens", async () => {
     const { ask, server } = setup(inJira());
     const asked = ask(["Reviewer", "Triage"], false);

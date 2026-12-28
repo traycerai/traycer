@@ -1491,15 +1491,17 @@ describe("chat service pause under a connector", () => {
     );
     const row = within(botRows()[0]);
     await row.findByText("Paused");
-    await userEvent.click(
-      row.getByRole("button", { name: "More for Build bot" }),
-    );
-    await userEvent.click(
-      await screen.findByRole("menuitem", { name: "Resume" }),
-    );
-    await waitFor(() =>
-      expect(row.queryByRole("menuitem", { name: "Resume" })).toBeNull(),
-    );
+    const more = row.getByRole("button", { name: "More for Build bot" });
+    await userEvent.click(more);
+    const resume = await screen.findByRole("menuitem", { name: "Resume" });
+    // The service label leaves. The independently paused triggers stay paused.
+    const serviceLabel = row.getByText("Paused");
+    await userEvent.click(resume);
+    await waitFor(() => expect(serviceLabel.isConnected).toBe(false));
+    await userEvent.click(more);
+    expect(
+      await screen.findByRole("menuitem", { name: "Pause" }),
+    ).toBeDefined();
     expect(row.getByText("web · Reviews · Paused")).toBeDefined();
     expect(server.sent("places.pause")).toMatchObject([
       { write: { provider: "github", paused: false } },

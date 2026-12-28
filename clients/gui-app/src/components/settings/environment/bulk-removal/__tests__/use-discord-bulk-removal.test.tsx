@@ -25,6 +25,7 @@ import {
 import { useDiscordServersQuery } from "@/hooks/bot-connectors/use-bot-discord";
 import type { ConnectorUse } from "../../connector-list-model";
 import type { ServiceBulkRemoval } from "../types";
+import { openQuestion } from "./removal-question-support";
 import { useDiscordBulkRemoval } from "../use-discord-bulk-removal";
 
 const ENVIRONMENT_ID = "env-a";
@@ -152,7 +153,7 @@ beforeEach(() => {
 afterEach(cleanup);
 
 /** The question over the row of Acme HQ, with that page's own list of servers. */
-function ask(bots: readonly ConnectorUsageBot[], open: boolean) {
+function setup(bots: readonly ConnectorUsageBot[]) {
   const harness = mountSignedInTeamPage(poolSource("editor"), {});
   // Else a failed read is tried again in real time.
   harness.queryClient.setQueryDefaults(["bot-connector-settings"], {
@@ -173,6 +174,11 @@ function ask(bots: readonly ConnectorUsageBot[], open: boolean) {
       </BotConnectorSettingsClientContext>
     </harness.Wrapper>
   );
+  return { usedBy, wrapper };
+}
+
+function ask(bots: readonly ConnectorUsageBot[], open: boolean) {
+  const { usedBy, wrapper } = setup(bots);
   return renderHook(
     (props: { readonly open: boolean }) => ({
       removal: useDiscordBulkRemoval({ usedBy, bots, open: props.open }),
@@ -199,6 +205,19 @@ function removeAll(
 }
 
 describe("removing several bots from one Discord server", () => {
+  it("removes the Discord memberships the first complete question showed", async () => {
+    const { usedBy, wrapper } = setup([member(1, 1), member(1, 2)]);
+    const view = openQuestion(
+      "Discord",
+      usedBy,
+      useDiscordBulkRemoval,
+      wrapper,
+    );
+    await view.confirm(new Map());
+    expect(cloud.removed.sort()).toEqual([uuid(1, 1), uuid(1, 2)]);
+    view.close();
+  });
+
   it("reads nothing before the question is open, then says what it does to them all", async () => {
     const view = ask([member(1, 1), member(1, 2)], false);
     // The page mounts once its sign-in is read.
