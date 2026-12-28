@@ -266,7 +266,7 @@ describe("<SandboxShapeSheet />", () => {
         document.getElementById(dialog.getAttribute("aria-describedby") ?? "")
           ?.textContent,
       ).toBe(
-        "Start the sandbox to choose a model, or send a message to start it. Remembered for your next sandbox.",
+        "Created when you start it or send a message. Remembered for your next sandbox.",
       );
       expect(screen.queryByText(/^Everyone in /)?.textContent ?? null).toBe(
         disclosure,
@@ -278,7 +278,7 @@ describe("<SandboxShapeSheet />", () => {
     },
   );
 
-  it("prompts to start the sandbox before choosing a model when the team needs credits", () => {
+  it("describes both ways to create the sandbox when the team needs credits", () => {
     state.teamBalancesMc.set("team-1", 0);
     renderWithQueryClient(
       <SandboxShapeSheet
@@ -295,7 +295,7 @@ describe("<SandboxShapeSheet />", () => {
 
     const dialog = screen.getByRole("dialog");
     expect(dialog.textContent).toContain(
-      "Start the sandbox to choose a model, or send a message to start it.",
+      "Created when you start it or send a message.",
     );
     expect(dialog.textContent).toContain("Remembered for your next sandbox.");
     expect(dialog.textContent).not.toContain(

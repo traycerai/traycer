@@ -556,7 +556,7 @@ export const SANDBOX_SIZES_NOT_LOADED = "Sizes and regions couldn't be loaded.";
 // ── Shape sheet ───────────────────────────────────────────────────────────
 
 export const SHAPE_SHEET_NOTE =
-  "Start the sandbox to choose a model, or send a message to start it. Remembered for your next sandbox.";
+  "Created when you start it or send a message. Remembered for your next sandbox.";
 export const USE_THESE_SETTINGS = "Use these settings";
 /** {@link WINDOWS_SANDBOX_LIMITATION}, under the switch that says Windows. */
 export const NO_DESKTOP_ON_WINDOWS = "No desktop or Computer Use on Windows.";
