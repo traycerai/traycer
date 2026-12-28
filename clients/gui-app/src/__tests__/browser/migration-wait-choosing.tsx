@@ -54,7 +54,7 @@ interface SeedChat {
 
 declare global {
   interface Window {
-    migrationWaitNames: {
+    migrationWaitChoosing: {
       answer: (
         chats: readonly SeedChat[],
         computerChats: readonly ChatDuringMigration[],
@@ -251,7 +251,7 @@ function answer(
 
 runningMigration();
 Object.assign(window, {
-  migrationWaitNames: {
+  migrationWaitChoosing: {
     answer,
     lesson: showLesson,
     kept,

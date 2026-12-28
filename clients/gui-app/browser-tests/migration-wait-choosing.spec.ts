@@ -21,7 +21,7 @@ interface ComputerChat {
 
 declare global {
   interface Window {
-    migrationWaitNames: {
+    migrationWaitChoosing: {
       answer: (
         chats: readonly SeedChat[],
         computerChats: readonly ComputerChat[],
@@ -51,7 +51,7 @@ async function open(page: Page): Promise<void> {
     role: { kind: "bot" },
   }));
   await page.evaluate(
-    ({ rows, local }) => window.migrationWaitNames.answer(rows, local),
+    ({ rows, local }) => window.migrationWaitChoosing.answer(rows, local),
     { rows: chats, local: computers },
   );
   await expect(page.getByText("Press Change to… on a chat")).toBeVisible();
