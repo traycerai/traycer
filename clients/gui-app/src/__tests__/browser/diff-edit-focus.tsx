@@ -16,12 +16,15 @@ import {
 import { FileDiffContent } from "@/components/epic-canvas/git-diff/file-diff-content";
 import { useGitDiffEditing } from "@/components/epic-canvas/git-diff/git-diff-editing";
 import { DiffWorkerPoolProvider } from "@/components/diff-worker-pool-provider";
+import { getRegisteredDiffEditor } from "@/components/diff/diff-click-to-edit";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { createAppQueryClient } from "@/lib/query-client";
+import { fileContentRevision } from "@/lib/workspace/file-content-revision";
 import { DEFAULT_THEME_PRESET } from "@/lib/theme-presets";
 import { ResolvedThemeContext } from "@/providers/use-resolved-theme";
 
-const FILE_NAME = "src/wrapped-lines.ts";
+const blankLineFixture = new URLSearchParams(location.search).has("blank");
+const FILE_NAME = blankLineFixture ? "notes.txt" : "src/wrapped-lines.ts";
 const RUNNING_DIR = "/work/repo";
 const OLD_CONTENT = createFileContents(false);
 const NEW_CONTENT = createFileContents(true);
@@ -58,6 +61,7 @@ const FILE: GitChangedFile = {
 };
 
 function createFileContents(changed: boolean): string {
+  if (blankLineFixture) return changed ? "alpha\n\nbeta" : "alpha\nold\nbeta";
   return Array.from({ length: 220 }, (_, index) => {
     const lineNumber = index + 1;
     if (lineNumber === 24) {
@@ -114,7 +118,7 @@ const spine = new HostClient({
         harness.notify();
         return response;
       },
-      "workspace.writeFile": (params) => {
+      "workspace.writeFile": async (params) => {
         harness.worktreeContent = params.content;
         harness.comparisonIdentity = "cmp-2";
         harness.writeCount += 1;
@@ -123,7 +127,7 @@ const spine = new HostClient({
           status: "saved" as const,
           workspacePath: params.workspacePath,
           filePath: params.filePath,
-          revision: `rev-${harness.writeCount}`,
+          revision: await fileContentRevision(params.content),
         };
       },
     },
@@ -140,6 +144,14 @@ recordNegotiatedHostMethods(mockLocalHostEntry.hostId, [
   "git.getFileContents",
   "workspace.writeFile",
 ]);
+
+if (blankLineFixture)
+  Object.assign(window, {
+    readPlainEdit: () => ({
+      saved: harness.worktreeContent,
+      model: getRegisteredDiffEditor("diff-edit-browser-regression")?.getText(),
+    }),
+  });
 
 export function DiffEditFocusFixture() {
   const harnessVersion = useSyncExternalStore(
@@ -261,7 +273,11 @@ export function DiffEditFocusFixture() {
             diff={DIFF}
             fileIdentity={null}
             isEmptyFile={false}
-            mode="split"
+            mode={
+              new URLSearchParams(location.search).has("unified")
+                ? "unified"
+                : "split"
+            }
             wordWrap
             backgrounds
             lineNumbers
