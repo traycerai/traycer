@@ -21,6 +21,7 @@ import {
 } from "./cloud-schemas";
 import {
   draftsDeleteCheckedRequestSchema,
+  draftsDeleteCheckedRequestSchemaV11,
   draftsDeleteCheckedResponseSchema,
   draftsDeleteRequestSchema,
   draftsDeleteResponseSchema,
@@ -215,6 +216,23 @@ export const draftsDeleteCheckedV10 = defineRpcContract({
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: draftsDeleteCheckedRequestSchema,
   responseSchema: draftsDeleteCheckedResponseSchema,
+});
+
+export const draftsDeleteCheckedV11 = defineRpcContract({
+  method: "drafts.deleteChecked",
+  schemaVersion: { major: 1, minor: 1 } as const,
+  requestSchema: draftsDeleteCheckedRequestSchemaV11,
+  responseSchema: draftsDeleteCheckedResponseSchema,
+});
+
+export const draftsDeleteCheckedUpgradeV10ToV11 = defineUpgradePath<
+  typeof draftsDeleteCheckedV10,
+  typeof draftsDeleteCheckedV11
+>({
+  from: draftsDeleteCheckedV10.schemaVersion,
+  to: draftsDeleteCheckedV11.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
 });
 
 export const draftsDeleteV10 = defineRpcContract({
