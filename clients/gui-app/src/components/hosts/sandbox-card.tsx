@@ -77,6 +77,7 @@ import { useRefreshSandboxCosts } from "@/hooks/sandboxes/use-refresh-sandbox-co
 import { useSandboxAutomation } from "@/hooks/sandboxes/use-sandbox-automation-query";
 import { useSandboxCatalogue } from "@/hooks/sandboxes/use-sandbox-catalogue-query";
 import { useSandboxCosts } from "@/hooks/sandboxes/use-sandbox-costs-query";
+import { useSandboxPatch } from "@/hooks/sandboxes/use-sandbox-patch-mutation";
 import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { useSandboxDetails } from "@/hooks/sandboxes/use-sandbox-details";
 import { useSandboxRunwayWarning } from "@/hooks/sandboxes/use-sandbox-runway-warning";
@@ -398,6 +399,9 @@ export function SandboxHeaderNotices(props: {
           />
           <SandboxWithdrawalNotice summary={summary} />
           <SandboxLowDiskNotice summary={summary} />
+          {summary.diskWritesUncertain === true ? (
+            <SandboxDiskWarning key={summary.id} summary={summary} />
+          ) : null}
           <SandboxGuestConfigFailure
             summary={summary}
             canStop={sandboxCardActions(
@@ -837,6 +841,45 @@ function SandboxWithdrawalNotice(props: {
     >
       {line}
     </p>
+  );
+}
+
+function SandboxDiskWarning({
+  summary,
+}: {
+  readonly summary: SandboxSummary;
+}): ReactNode {
+  const patch = useSandboxPatch(summary.id);
+  const stopId = summary.diskWarningStopId;
+  return (
+    <div
+      role="status"
+      className="mb-3 flex items-center gap-2.5 rounded-md border border-warning/30 bg-warning/10 px-2 py-1.5 text-ui-xs leading-snug text-warning-foreground"
+    >
+      <span className="min-w-0 flex-1">
+        A disk error may have damaged some files, so check them before
+        continuing.
+      </span>
+      {stopId === undefined ? null : (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="shrink-0 border-warning/40 text-inherit"
+          disabled={patch.isPending}
+          onClick={() =>
+            patch.mutate({
+              hideDiskWarningForStopId: stopId,
+              displayName: null,
+              idleMinutes: null,
+              destroyAfterRestingMinutes: null,
+            })
+          }
+        >
+          Hide
+        </Button>
+      )}
+    </div>
   );
 }
 

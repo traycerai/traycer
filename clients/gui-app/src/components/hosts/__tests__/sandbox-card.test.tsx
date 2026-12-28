@@ -16,6 +16,11 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+const hideWarning = vi.hoisted(() => vi.fn());
+vi.mock("@/hooks/sandboxes/use-sandbox-patch-mutation", () => ({
+  useSandboxPatch: () => ({ mutate: hideWarning, isPending: false }),
+}));
+
 import { formatSandboxDate } from "@/lib/sandboxes/sandbox-row-lines";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { HOST_SANDBOX_STATES } from "@traycer/protocol/host/host-status";
@@ -854,6 +859,37 @@ describe("per state", () => {
     expect(
       screen.queryByTestId("sandbox-card-guest-config-failure"),
     ).toBeNull();
+  });
+
+  it.each(["suspended", "stopped", "awake"] as const)(
+    "hides only the displayed Stop while %s",
+    (state) => {
+      renderCard(
+        sandboxOf(state, false, {
+          diskWritesUncertain: true,
+          diskWarningStopId: "stop-a",
+        }),
+      );
+      expect(
+        screen.getByText(
+          "A disk error may have damaged some files, so check them before continuing.",
+        ),
+      ).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Hide" }));
+      expect(hideWarning).toHaveBeenCalledWith({
+        hideDiskWarningForStopId: "stop-a",
+        displayName: null,
+        idleMinutes: null,
+        destroyAfterRestingMinutes: null,
+      });
+      expect(screen.getByRole("button", { name: "Hide" })).toBeTruthy();
+    },
+  );
+
+  it("shows the warning without a button to a reader", () => {
+    renderCard(sandboxOf("stopped", false, { diskWritesUncertain: true }));
+    expect(screen.getByText(/A disk error may have damaged/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Hide" })).toBeNull();
   });
 
   it.each([
