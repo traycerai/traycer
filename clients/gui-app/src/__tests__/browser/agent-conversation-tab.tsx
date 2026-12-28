@@ -489,7 +489,6 @@ function PairBrowserBody(props: {
       >
         <PairConversationView
           node={NODE}
-          sides={list.drawn.sides}
           active={selected}
           visible={selected}
           list={list}

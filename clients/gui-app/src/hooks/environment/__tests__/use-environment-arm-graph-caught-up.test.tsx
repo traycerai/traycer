@@ -14,11 +14,13 @@ import {
   useEnvironmentArmGraphEvents,
 } from "@/hooks/environment/use-environment-arms";
 import type { EnvironmentArmGraph } from "@/lib/comm-graph/compose-comm-graph-events";
+import { useAuthStore } from "@/stores/auth/auth-store";
 
 const EPIC_ID = "epic-test";
 const FIRST_ENVIRONMENT = "environment-first";
 const SECOND_ENVIRONMENT = "environment-second";
 const FIRST_TEAM = "team-first";
+const VIEWER_ID = "viewer-1";
 
 /** The messages of every environment, in the environments' order. */
 function eventIds({ histories }: EnvironmentArmGraph): ReadonlyArray<string> {
@@ -49,13 +51,19 @@ describe("useEnvironmentArmGraphEvents history gate", () => {
 
   beforeEach(() => {
     pool = new PoolArmClient();
+    useAuthStore.setState({
+      contextMetadata: { userId: VIEWER_ID, username: "Viewer" },
+    });
     publishEnvironmentArmScope(
       {
         poolHostId: "pool-host-id",
         client: pool,
-        viewerId: "viewer-1",
+        viewerId: VIEWER_ID,
         environmentIds: [FIRST_ENVIRONMENT, SECOND_ENVIRONMENT],
-        environmentIdByTeamId: new Map([[FIRST_TEAM, FIRST_ENVIRONMENT]]),
+        environmentIdByTeamId: new Map([
+          [FIRST_TEAM, FIRST_ENVIRONMENT],
+          ["team-second", SECOND_ENVIRONMENT],
+        ]),
         supported: new Set(["environment.communicationGraph.subscribe"]),
       },
       "ready",
@@ -65,6 +73,7 @@ describe("useEnvironmentArmGraphEvents history gate", () => {
 
   afterEach(() => {
     publishEnvironmentArmScope(null, "ready", false);
+    useAuthStore.getState().setSignedOut();
     resetHostConnectionRegistryForTest();
   });
 

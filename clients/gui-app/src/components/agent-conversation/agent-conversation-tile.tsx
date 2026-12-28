@@ -187,19 +187,23 @@ function AccountConversationTile(props: AgentConversationTileProps): ReactNode {
 /** What every way of reading the conversation is given to draw it. */
 interface ConversationBodyProps {
   readonly node: AgentConversationTileRef;
-  readonly sides: AgentConversationSides;
   readonly active: boolean;
   readonly visible: boolean;
   readonly onListed: (events: ReadonlyArray<CommGraphEvent>) => void;
 }
+
+/** What the conversation is made of, for what puts its list together. */
+type TeamsConversationProps = ConversationBodyProps & {
+  readonly sides: AgentConversationSides;
+  readonly teams: TeamFeeds;
+};
 
 /**
  * The conversation from its own pages (`usePairConversation`), or, while it has
  * read none and has nobody to ask, what the task's shared feed holds.
  */
 function PairConversationBody(
-  props: ConversationBodyProps & {
-    readonly teams: TeamFeeds;
+  props: TeamsConversationProps & {
     readonly source: PagedConversationSource;
     /** The computers that read its feed. */
     readonly computers: CommGraphRelays;
@@ -207,7 +211,8 @@ function PairConversationBody(
     readonly onRead: (environmentId: null, read: PersonRead) => void;
   },
 ): ReactNode {
-  const { source, computers, changeSource, onRead, teams, ...view } = props;
+  const { source, computers, changeSource, onRead, sides, teams, ...view } =
+    props;
   const { node, visible } = view;
   const { read, refused } = source;
   const { readId } = read;
@@ -261,13 +266,14 @@ function PairConversationBody(
     if (source.waits !== waits) changeSource({ type: "wait", waits });
   }, [changeSource, source.waits, waits]);
   const list = useConversationList(pair, teams);
-  if (source.waits) return <WaitingConversationBody {...view} teams={teams} />;
+  if (source.waits) {
+    return <WaitingConversationBody {...view} sides={sides} teams={teams} />;
+  }
   return (
     <PairConversationView
       // Another read's messages are another list.
       key={list.drawn.readId}
       {...view}
-      sides={list.drawn.sides}
       list={list}
       undeliverable={undeliverable || nobodyToAsk}
       retry={bothRetries(source.kind === "feed" ? retry : null, teams.retry)}
@@ -299,9 +305,9 @@ export function PairConversationView(
     readonly retry: (() => void) | null;
   },
 ): ReactNode {
-  const { node, sides, active, visible, list, undeliverable, onListed } = props;
+  const { node, active, visible, list, undeliverable, onListed } = props;
   const { opened } = list;
-  const { events } = list.drawn;
+  const { events, sides } = list.drawn;
   useLayoutEffect(() => {
     onListed(events);
   }, [events, onListed]);
@@ -536,10 +542,6 @@ function pairHistoryState(input: {
   return input.settled ? "complete" : "loading";
 }
 
-type TeamsConversationProps = ConversationBodyProps & {
-  readonly teams: TeamFeeds;
-};
-
 /**
  * The conversation from what the task's shared feed already holds, brought for
  * the graph, while there is nobody to ask. It opens nothing.
@@ -566,8 +568,7 @@ function UndeliveredConversationBody(
     readonly held: ReadonlyArray<CommGraphEvent>;
   },
 ): ReactNode {
-  const { held, teams, ...view } = props;
-  const { sides } = view;
+  const { held, sides, teams, ...view } = props;
   const person = useMemo(
     (): PairConversation => ({
       drawn: {

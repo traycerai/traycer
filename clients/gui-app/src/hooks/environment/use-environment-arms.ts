@@ -3,9 +3,9 @@ import {
   useEffect,
   useMemo,
   useRef,
-  useState,
   useSyncExternalStore,
 } from "react";
+import { useShallow } from "zustand/react/shallow";
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
 import type { CloudChatSummaryV17 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { retainKnownCloudChatPublicIds } from "@/lib/chats/compose-task-chat-list";
@@ -44,7 +44,11 @@ import {
   type EnvironmentGraphFrame,
 } from "@/lib/environment-arm/environment-graph-tail";
 
-import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  accountUserId,
+  useAuthStore,
+  type AuthState,
+} from "@/stores/auth/auth-store";
 
 export type EnvironmentArmMethod =
   | "environment.chats.subscribe"
@@ -79,11 +83,24 @@ export type ChatDiscovery = "directory" | "pending" | "failed" | "ready";
  */
 export type GraphArmsPending = boolean | "failed";
 
+/** Whose list of team environments it is, and each by the team that owns it. */
+type GraphDirectory = Pick<
+  EnvironmentArmScope,
+  "viewerId" | "environmentIdByTeamId"
+>;
+
 let publishedArmState: {
   readonly scope: EnvironmentArmScope | null;
   readonly discovery: ChatDiscovery;
   readonly graphPending: GraphArmsPending;
-} = { scope: null, discovery: "ready", graphPending: false };
+  /** The last one known, for as long as the arms are pending. */
+  readonly graphDirectory: GraphDirectory | null;
+} = {
+  scope: null,
+  discovery: "ready",
+  graphPending: false,
+  graphDirectory: null,
+};
 const scopeListeners = new Set<() => void>();
 
 export function publishEnvironmentArmScope(
@@ -117,8 +134,25 @@ export function publishEnvironmentArmScope(
         : null,
     );
   }
-  publishedArmState = { scope, discovery, graphPending };
+  publishedArmState = {
+    scope,
+    discovery,
+    graphPending,
+    graphDirectory: nextGraphDirectory(scope, graphPending),
+  };
   for (const listener of [...scopeListeners]) listener();
+  deliverAttachments(waitingAttachments);
+}
+
+function nextGraphDirectory(
+  scope: EnvironmentArmScope | null,
+  graphPending: GraphArmsPending,
+): GraphDirectory | null {
+  if (scope?.supported.has("environment.communicationGraph.subscribe")) {
+    const { viewerId, environmentIdByTeamId } = scope;
+    return { viewerId, environmentIdByTeamId };
+  }
+  return graphPending === false ? null : publishedArmState.graphDirectory;
 }
 
 function subscribeEnvironmentArmScope(listener: () => void): () => void {
@@ -213,30 +247,65 @@ function laneKey(
   ]);
 }
 
+interface TeamAttachment {
+  readonly viewerId: string;
+  readonly teamId: string;
+  readonly taskId: string;
+}
+
+/** Those made while it was not known which environment is the team's. */
+let waitingAttachments: readonly TeamAttachment[] = [];
+
 /**
  * Reopens the held arms of `teamId`'s environment in `taskId` once the task is
  * attached to that team. An arm opened before the attachment ends with
  * `FORBIDDEN` - possibly after the attachment has answered - and the
  * attachment changes none of the ids its holders key on, so they would hold
  * it ended until they remount.
+ *
+ * What was read of the graph's feed is kept while no scope is published, so an
+ * attachment made meanwhile waits for the next one.
  */
 export function reopenEnvironmentArms(teamId: string, taskId: string): void {
-  const { scope } = publishedArmState;
-  if (scope === null) return;
-  const environmentId = scope.environmentIdByTeamId.get(teamId);
-  if (environmentId === undefined) return;
-  chatLanes.reopen(
-    laneKey("environment.chats.subscribe", scope, environmentId, taskId),
-  );
-  terminalLanes.reopen(
-    laneKey(
-      "environment.plainTerminals.subscribe",
-      scope,
-      environmentId,
-      taskId,
+  const viewerId = accountUserId(useAuthStore.getState());
+  if (viewerId === null) return;
+  deliverAttachments([
+    ...waitingAttachments.filter(
+      (waiting) => waiting.teamId !== teamId || waiting.taskId !== taskId,
     ),
-  );
-  attachEnvironmentGraph({ epicId: taskId, environmentId });
+    { viewerId, teamId, taskId },
+  ]);
+}
+
+function deliverAttachments(attachments: readonly TeamAttachment[]): void {
+  const { scope, graphPending } = publishedArmState;
+  const viewerId = accountUserId(useAuthStore.getState());
+  const waiting: TeamAttachment[] = [];
+  for (const attachment of attachments) {
+    if (attachment.viewerId !== viewerId) continue;
+    const { teamId, taskId } = attachment;
+    const environmentId =
+      scope?.viewerId === viewerId
+        ? scope.environmentIdByTeamId.get(teamId)
+        : undefined;
+    if (scope === null || environmentId === undefined) {
+      if (graphPending !== false) waiting.push(attachment);
+      continue;
+    }
+    chatLanes.reopen(
+      laneKey("environment.chats.subscribe", scope, environmentId, taskId),
+    );
+    terminalLanes.reopen(
+      laneKey(
+        "environment.plainTerminals.subscribe",
+        scope,
+        environmentId,
+        taskId,
+      ),
+    );
+    attachEnvironmentGraph({ epicId: taskId, environmentId });
+  }
+  waitingAttachments = waiting;
 }
 
 // ---- chats ---------------------------------------------------------------- //
@@ -470,7 +539,7 @@ const graphLanes = createEnvironmentArmLanes<
 /** Where a task's team environments keep their graph feeds. */
 export type EnvironmentGraphScope = Pick<
   EnvironmentArmScope,
-  "poolHostId" | "client" | "viewerId" | "environmentIds"
+  "poolHostId" | "client" | "viewerId"
 >;
 
 function graphLaneSpec(
@@ -548,17 +617,36 @@ interface EnvironmentGraphFeeds {
   readonly scope: EnvironmentGraphScope | null;
   readonly pending: GraphArmsPending;
   /**
-   * The environments whose feeds may be kept. While it is not known which there
-   * are, they are those of the last answer, less each whose team the person has
-   * left since.
+   * The environments whose feeds may be read and kept. While it is not known
+   * which there are, they are those of the last answer. The same array for as
+   * long as they are the same.
    */
   readonly environmentIds: readonly string[];
 }
 
-const NO_TEAMS: ReadonlyMap<string, string> = new Map();
+/**
+ * The list of environments is read by itself, so it can name one whose team the
+ * person has left. Only a signed-in list of teams is the membership: another one
+ * is empty because no verdict is held.
+ */
+function readableEnvironmentIds(
+  directory: GraphDirectory | null,
+  auth: AuthState,
+): string[] {
+  if (directory === null || directory.viewerId !== accountUserId(auth)) {
+    return [];
+  }
+  return [...directory.environmentIdByTeamId].flatMap(
+    ([teamId, environmentId]) =>
+      auth.status !== "signed-in" ||
+      auth.shareableTeams.some((team) => team.teamId === teamId)
+        ? [environmentId]
+        : [],
+  );
+}
 
 export function useEnvironmentGraphFeeds(): EnvironmentGraphFeeds {
-  const { graphPending: pending } = useSyncExternalStore(
+  const { graphPending: pending, graphDirectory } = useSyncExternalStore(
     subscribeEnvironmentArmScope,
     readEnvironmentArmState,
     readEnvironmentArmState,
@@ -569,40 +657,17 @@ export function useEnvironmentGraphFeeds(): EnvironmentGraphFeeds {
   const poolHostId = published?.poolHostId;
   const client = published?.client;
   const viewerId = published?.viewerId;
-  const environmentIds = published?.environmentIds;
   const scope = useMemo(
     () =>
-      poolHostId === undefined ||
-      client === undefined ||
-      viewerId === undefined ||
-      environmentIds === undefined
+      poolHostId === undefined || client === undefined || viewerId === undefined
         ? null
-        : { poolHostId, client, viewerId, environmentIds },
-    [client, environmentIds, poolHostId, viewerId],
+        : { poolHostId, client, viewerId },
+    [client, poolHostId, viewerId],
   );
-  // `null` while it is not known.
-  const answer =
-    published?.environmentIdByTeamId ?? (pending === false ? NO_TEAMS : null);
-  const [lastAnswer, setLastAnswer] = useState(answer ?? NO_TEAMS);
-  if (answer !== null && answer !== lastAnswer) setLastAnswer(answer);
-  // Only a signed-in list is the membership: another one is empty because no
-  // verdict is held.
-  const memberships = useAuthStore((state) =>
-    state.status === "signed-in" ? state.shareableTeams : null,
+  const environmentIds = useAuthStore(
+    useShallow((auth) => readableEnvironmentIds(graphDirectory, auth)),
   );
-  const kept = useMemo(
-    () =>
-      answer !== null
-        ? [...answer.values()]
-        : [...lastAnswer].flatMap(([teamId, environmentId]) =>
-            memberships === null ||
-            memberships.some((team) => team.teamId === teamId)
-              ? [environmentId]
-              : [],
-          ),
-    [answer, lastAnswer, memberships],
-  );
-  return { scope, pending, environmentIds: kept };
+  return { scope, pending, environmentIds };
 }
 
 /**
@@ -613,17 +678,21 @@ export function useEnvironmentGraphFeeds(): EnvironmentGraphFeeds {
 export function useEnvironmentArmGraphEvents(
   epicId: string,
 ): EnvironmentArmGraph {
-  const { pending: graphPending, scope } = useEnvironmentGraphFeeds();
+  const {
+    environmentIds,
+    pending: graphPending,
+    scope,
+  } = useEnvironmentGraphFeeds();
   const pending = graphPending !== false;
   const specs = useMemo(
     () =>
       scope === null || epicId.length === 0
         ? []
-        : scope.environmentIds.map((environmentId) => ({
+        : environmentIds.map((environmentId) => ({
             environmentId,
             ...graphLaneSpec(scope, environmentId, epicId),
           })),
-    [scope, epicId],
+    [environmentIds, epicId, scope],
   );
   // While the pool's connection is made anew, an arm that was refused is let go:
   // it holds nothing to go on from, and the task can be the team's by the next.

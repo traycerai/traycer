@@ -3,7 +3,14 @@
  * held on a team environment's message outlasts every moment at which the app
  * does not know which arms there are.
  */
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetHostConnectionRegistryForTest } from "@traycer-clients/shared/host-client/host-connection-registry";
 import type { HostCommunicationGraphCloudFeedEvent } from "@traycer/protocol/host/epic/communication-graph";
@@ -21,7 +28,10 @@ import {
   armEvent,
   eventsFrame,
 } from "@/hooks/environment/__tests__/arm-pool-test-support";
-import { useEnvironmentArmGraphEvents } from "@/hooks/environment/use-environment-arms";
+import {
+  useEnvironmentArmGraphEvents,
+  useEnvironmentGraphFeeds,
+} from "@/hooks/environment/use-environment-arms";
 import { __resetCommGraphCloudRegistryForTests } from "@/lib/comm-graph/comm-graph-cloud-registry";
 import {
   normalizeCloudEvent,
@@ -665,6 +675,15 @@ describe("a position held on a team environment's message", () => {
           }),
       },
       {
+        event: "the person has left the team, which the list still names",
+        end: () =>
+          act(() =>
+            useAuthStore.setState({
+              shareableTeams: [{ ...TEAM, teamId: "team-2" }],
+            }),
+          ),
+      },
+      {
         event: "the sign-in lapses",
         end: () => act(() => useAuthStore.setState({ status: "unverified" })),
       },
@@ -688,6 +707,37 @@ describe("a position held on a team environment's message", () => {
 
       expect(app.eventIds).not.toContain(TEAM_ROW.eventId);
       expect(client.armSessions[0].closed).toBe(true);
+    });
+
+    it("stay on their stream when the same teams are read again", async () => {
+      const { app, client } = await holdOnTeamRow(true);
+
+      act(() => useAuthStore.setState({ shareableTeams: [{ ...TEAM }] }));
+
+      expect(app).toMatchObject({ eventIds: BOTH, history: "ready" });
+      expect(client.armSessions.map(({ closed }) => closed)).toEqual([false]);
+    });
+
+    it("are not to be kept by another account in the same team, while the list for it is out", async () => {
+      await holdOnTeamRow(true);
+      const feeds = renderHook(() => useEnvironmentGraphFeeds());
+      expect(feeds.result.current.environmentIds).toEqual(["environment-1"]);
+
+      act(() => {
+        edge.write({ ...edge.read(), environments: undefined });
+        useAuthStore
+          .getState()
+          .setSignedIn(
+            { userId: "user-2", userName: "V", email: "v@example.com" },
+            { userId: "user-2", username: "V" },
+            [TEAM],
+          );
+      });
+
+      expect(feeds.result.current).toMatchObject({
+        pending: true,
+        environmentIds: [],
+      });
     });
 
     it.each(["FORBIDDEN", "TEAM_MEMBER_REMOVED"])(

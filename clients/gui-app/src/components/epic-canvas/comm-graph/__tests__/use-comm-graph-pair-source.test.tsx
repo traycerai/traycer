@@ -69,14 +69,12 @@ const HEAD = {
   eventId: "ffffffff-ffff-7fff-bfff-ffffffffffff",
 };
 
-function signIn(userId: string): void {
-  useAuthStore
-    .getState()
-    .setSignedIn(
-      { userId, userName: userId, email: `${userId}@example.com` },
-      { userId, username: userId },
-      [],
-    );
+function signIn(userId: string, teamIds: ReadonlyArray<string>): void {
+  useAuthStore.getState().setSignedIn(
+    { userId, userName: userId, email: `${userId}@example.com` },
+    { userId, username: userId },
+    teamIds.map((teamId) => ({ teamId, slug: teamId, avatarUrl: null })),
+  );
 }
 
 const PAIR = {
@@ -106,7 +104,7 @@ describe("a pair panel's source of earlier messages", () => {
     teamPageHeld = Promise.resolve();
     teamRequests.length = 0;
     __setCommGraphDataCommitWindowMsForTests(0);
-    signIn("user-a");
+    signIn("user-a", ["team-1"]);
     useCommGraphTimelineStore.setState({ stateByEpicId: {} });
     __resetCommGraphCloudRegistryForTests();
     __resetCommGraphRegistryForTests();
@@ -211,7 +209,7 @@ describe("a pair panel's source of earlier messages", () => {
       next: pairPosition(4),
     });
 
-    act(() => signIn("user-b"));
+    act(() => signIn("user-b", []));
 
     await expect(readOlder()).rejects.toThrow("The graph feed changed");
     expect(requests).toHaveLength(1);
@@ -277,6 +275,16 @@ describe("a pair panel's source of earlier messages", () => {
 
     await expect(page).rejects.toThrow("The team's feed changed");
     expect((await readOlder()).rows).toHaveLength(1);
+  });
+
+  it("gives a team up once the person has left it, while the list still names it", async () => {
+    const { result } = await openWithTeam();
+
+    act(() => signIn("user-a", []));
+
+    await waitFor(() =>
+      expect(result.current.pairSource?.feeds).toEqual([null]),
+    );
   });
 
   it("asks the pool for a team's, and gives the team up once a page of it is refused", async () => {

@@ -44,6 +44,7 @@ import {
   publishEnvironmentArmScope,
   reopenEnvironmentArms,
 } from "@/hooks/environment/use-environment-arms";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   deferred,
   pairCursor,
@@ -479,6 +480,28 @@ describe("a conversation in a task of a team", () => {
     expect(screen.getByText(UNAVAILABLE_NOTICE)).toBeTruthy();
   });
 
+  it("reads a team from the start that the task was attached to while the list of teams was out", async () => {
+    pairReadFixture.pages = [onlyPage("Page row")];
+    teamGives(teamRows([40], null), {
+      ...pageAt([teamSent(3, "Team 3")], 3),
+      next: null,
+    });
+    setup(true, true);
+    await reads(1);
+    await teamReads(1);
+
+    act(() => publishEnvironmentArmScope(null, "ready", true));
+    act(() => reopenEnvironmentArms(TEAM, EPIC_ID));
+    listTeams([TEAM]);
+    await teamReads(2);
+
+    expect(screen.queryByText("Team 40")).toBeNull();
+    expect(screen.getByText("Page row")).toBeTruthy();
+    expect(teamStarts()).toEqual([null, null]);
+    expect(screen.getByText("Team 3")).toBeTruthy();
+    expect(streamStarts().at(-1)).toMatchObject({ sinceCursor: pairCursor(3) });
+  });
+
   it("starts a team over when its stream is of another feed", async () => {
     pairReadFixture.pages = [onlyPage("Page row")];
     teamGives(teamRows([40], null), {
@@ -513,12 +536,36 @@ describe("a conversation in a task of a team", () => {
     expect(teamStreams.client.armSessions[0].closed).toBe(true);
   });
 
-  it.each([
+  it("keeps a team's messages while the sign-in can't be confirmed, until the team has no environment", async () => {
+    pairReadFixture.pages = [onlyPage("Page row")];
+    teamGives(teamRows([40], null));
+    setup(true, true);
+    await reads(1);
+    await teamReads(1);
+
+    act(() => {
+      useAuthStore.setState({ status: "unverified", shareableTeams: [] });
+      publishEnvironmentArmScope(null, "ready", true);
+    });
+    await settleLegendList();
+    expect(screen.getByText("Team 40")).toBeTruthy();
+
+    act(() => {
+      useAuthStore.setState({ status: "signed-in" });
+      joinTeams([TEAM]);
+      publishEnvironmentArmScope(null, "ready", false);
+    });
+    await settleLegendList();
+    expect(screen.queryByText("Team 40")).toBeNull();
+    expect(screen.getByText("Page row")).toBeTruthy();
+  });
+
+  describe.each([
     { tab: "shown", isShown: true },
     { tab: "hidden", isShown: false },
-  ])(
-    "drops the messages of a team the person has left from a tab that is $tab, before the list for the others is in",
-    async ({ isShown }) => {
+  ])("of two teams, one of which the person leaves, $tab", ({ isShown }) => {
+    /** The tab with a message of each, then as `isShown` says. */
+    async function openOfTwo() {
       pairReadFixture.pages = [onlyPage("Page row")];
       teamReadFixture.pages.set(TEAM, [teamRows([40], null)]);
       teamReadFixture.pages.set(OTHER_TEAM, [
@@ -531,30 +578,47 @@ describe("a conversation in a task of a team", () => {
       await teamReads(2);
       expect(screen.getByText("Team 40")).toBeTruthy();
       view.rerender(tabTile(handle, isShown));
-      const expectOthersOnly = (): void => {
-        expect(screen.queryByText("Team 40")).toBeNull();
-        expect(screen.getByText("Of the other")).toBeTruthy();
-        expect(screen.getByText("Page row")).toBeTruthy();
+      await settleLegendList();
+      return {
+        show: () => view.rerender(tabTile(handle, true)),
+        expectOthersOnly: async (): Promise<void> => {
+          await settleLegendList();
+          expect(screen.queryByText("Team 40")).toBeNull();
+          expect(screen.getByText("Of the other")).toBeTruthy();
+          expect(screen.getByText("Page row")).toBeTruthy();
+          expect(teamReadFixture.requests).toHaveLength(2);
+        },
       };
+    }
+
+    it("drops its messages before the list for the others is in", async () => {
+      const { show, expectOthersOnly } = await openOfTwo();
 
       act(() => {
         joinTeams([OTHER_TEAM]);
         publishEnvironmentArmScope(null, "ready", true);
       });
-      await settleLegendList();
-      expectOthersOnly();
+      await expectOthersOnly();
 
       act(() => publishEnvironmentArmScope(null, "ready", "failed"));
-      view.rerender(tabTile(handle, true));
-      await settleLegendList();
-      expectOthersOnly();
+      show();
+      await expectOthersOnly();
 
       listTeams([OTHER_TEAM]);
-      await settleLegendList();
-      expectOthersOnly();
-      expect(teamReadFixture.requests).toHaveLength(2);
-    },
-  );
+      await expectOthersOnly();
+    });
+
+    it("drops its messages while the list there is still names it", async () => {
+      const { show, expectOthersOnly } = await openOfTwo();
+
+      act(() => joinTeams([OTHER_TEAM]));
+      await expectOthersOnly();
+      expect(teamStreams.client.armSessions[0].closed).toBe(true);
+
+      show();
+      await expectOthersOnly();
+    });
+  });
 
   it("draws a thread's message that a team brings before the person's own are read as far back", async () => {
     useAgentConversationFocus.getState().focus(NODE.id, null);
@@ -591,6 +655,36 @@ describe("a conversation in a task of a team", () => {
     expect(
       useAgentConversationFocus.getState().targets[NODE.id],
     ).toBeUndefined();
+  });
+
+  it("draws a team's message of a thread that has gone until the team is read without it, with the person's own refused", async () => {
+    pairReadFixture.pages = ["denied"];
+    teamGives(
+      {
+        ...teamRows([65], null),
+        events: [
+          teamSent(65, "Team 65"),
+          {
+            ...teamSent(75, "From the thread"),
+            senderAgentId: threadOf(CHAT_A, 0),
+          },
+        ],
+      },
+      deferred<PairReadPageFixture>().promise,
+    );
+    const handle = openTask(true);
+    const { chats } = handle.store.getState();
+    addThreads(handle, 1);
+    render(tabTile(handle, true));
+    await reads(1);
+    await teamReads(1);
+    expect(screen.getByText("From the thread")).toBeTruthy();
+
+    act(() => handle.store.setState({ chats }));
+    await teamReads(2);
+
+    expect(screen.getByText("Team 65")).toBeTruthy();
+    expect(screen.getByText("From the thread")).toBeTruthy();
   });
 
   describe("a message on the person's older pages, with a team's replay on its way", () => {

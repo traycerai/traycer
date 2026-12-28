@@ -288,7 +288,7 @@ describe("the graph's feed over the person's feed and a team's", () => {
       .setSignedIn(
         { userId: "user-1", userName: "U", email: "u@example.com" },
         { userId: "user-1", username: "U" },
-        [],
+        [{ teamId: "team-1", slug: "team", avatarUrl: null }],
       );
     useCommGraphTimelineStore.setState({ stateByEpicId: {} });
     __resetCommGraphCloudRegistryForTests();
