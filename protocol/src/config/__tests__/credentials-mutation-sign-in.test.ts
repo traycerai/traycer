@@ -679,7 +679,7 @@ describe("credentials mutation store", () => {
     it.skipIf(!canForceCommitFailure)(
       "overlays the minted pair over a matching legacy file until the first-write lands",
       async () => {
-        const store = makeStore(refreshStub(rotateOk).fn);
+        const store = makeStoreThatNeverRetries(refreshStub(rotateOk).fn);
         await writeCredentialsFile(credentialsPath, CREDS, 0); // legacy snapshot
         const migrated = {
           ...CREDS,
