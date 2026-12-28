@@ -3,6 +3,8 @@ import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import type { TreeSlice } from "@/stores/epics/open-epic/types";
 import type { EpicArtifactKind } from "@traycer/protocol/common/registry";
 
+export const ARTIFACT_DELETE_WAITING_FOR_LIST = "Reconnect to make changes.";
+
 /**
  * A selection's live artifact descendants by kind, every kind present, the
  * selected rows themselves not counted: what deleting it also deletes. Read

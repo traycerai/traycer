@@ -1,8 +1,8 @@
+import { sweepRemovedCanvasTabs } from "@/components/epic-canvas/hooks/removed-artifact-tab-notice";
 /**
- * Own removal of a folder with open children must mark the entire deleted
- * subtree in `selfDeletedArtifactIds` across sidebar single delete, sidebar
- * bulk delete, and mobile switcher delete - and clear those marks if the
- * delete fails - so a host sending no `removedBy` triggers no removal toast.
+ * An acknowledgement marks the deleted subtree for the local removal notice
+ * when the host's marker omits attribution. Pending and refused deletes leave
+ * the notice state empty.
  */
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -17,6 +17,7 @@ import {
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useArtifactRenameDelete } from "@/components/epic-canvas/sidebar/use-artifact-rename-delete";
+import { twoTabArtifactTiles } from "@/components/epic-canvas/sidebar/test-support/open-artifact-tiles-in-two-tabs";
 import { SwitcherRowActions } from "@/components/epic-canvas/mobile/switcher-row-actions";
 import { artifactSubtreeIds } from "@/stores/epics/open-epic/artifact-record";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -32,14 +33,21 @@ import {
   emptyWorkspaceContext,
   laneArtifactRecord,
   laneTask,
+  NO_LANE_STATE_CHANGES,
+  type LaneSessionDriver,
 } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import {
   openStoreForTest,
   type OpenedStoreForTest,
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 
+interface DeleteCallbacks {
+  onSuccess(): void;
+  onError?(error: Error): void;
+}
+
 const deleteState = vi.hoisted(() => ({
-  mutate: vi.fn(),
+  mutate: vi.fn<(request: object, callbacks: DeleteCallbacks) => void>(),
 }));
 
 vi.mock("sonner", () => ({
@@ -126,6 +134,7 @@ function buildFolderArtifacts(): ArtifactsSlice {
 describe("self-delete subtree marking", () => {
   let opened: OpenedStoreForTest | null = null;
   let queryClient: QueryClient;
+  let driver: LaneSessionDriver;
 
   beforeEach(() => {
     deleteState.mutate.mockReset();
@@ -133,7 +142,7 @@ describe("self-delete subtree marking", () => {
     queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     });
-    const driver = createLaneSessionDriver({
+    driver = createLaneSessionDriver({
       onLanesOpened: null,
       unaries: answeringWorkspaceContext(
         emptyWorkspaceContext({
@@ -215,79 +224,206 @@ describe("self-delete subtree marking", () => {
     expect([...ids].sort()).toEqual(["child-1", "folder-1", "grandchild-1"]);
   });
 
-  it("marks the whole subtree on sidebar single delete and unmarks it on refusal", () => {
-    const { result } = renderHook(
-      () =>
-        useArtifactRenameDelete({
+  function expectAcknowledgement(outcome: "acknowledged" | "refused") {
+    expect(deleteState.mutate).toHaveBeenCalledOnce();
+    expect([...useEpicCanvasStore.getState().selfDeletedArtifactIds]).toEqual(
+      [],
+    );
+    const [, callbacks] = deleteState.mutate.mock.calls[0];
+    act(() => {
+      if (outcome === "acknowledged") callbacks.onSuccess();
+      else callbacks.onError?.(new Error("Delete refused"));
+    });
+    expect(
+      [...useEpicCanvasStore.getState().selfDeletedArtifactIds].sort(),
+    ).toEqual(
+      outcome === "acknowledged" ? ["child-1", "folder-1", "grandchild-1"] : [],
+    );
+  }
+
+  it.each(["acknowledged", "refused"] as const)(
+    "attributes a sidebar subtree delete only when it is %s",
+    (outcome) => {
+      const { result } = renderHook(
+        () =>
+          useArtifactRenameDelete({
+            epicId: EPIC_ID,
+            tabId: TAB_ID,
+            nodeId: "folder-1",
+            nodeName: "Folder",
+            canMutate: true,
+          }),
+        { wrapper: Wrapper },
+      );
+
+      act(() => {
+        result.current.confirmDelete();
+      });
+
+      expectAcknowledgement(outcome);
+    },
+  );
+
+  it.each(["folder-1", "child-1"] as const)(
+    "silences the %s tab notice if the list shows our Delete before the reply",
+    async (artifactId) => {
+      const task = opened;
+      if (task === null) throw new Error("expected an open task");
+      await task.flush();
+      const tiles = twoTabArtifactTiles(EPIC_ID, TAB_ID, "other-tab");
+      tiles.open([artifactId]);
+      expect(tiles.stateOf(artifactId).openInActingTab).toBe(true);
+      const { result } = renderHook(
+        () =>
+          useArtifactRenameDelete({
+            epicId: EPIC_ID,
+            tabId: TAB_ID,
+            nodeId: "folder-1",
+            nodeName: "Folder",
+            canMutate: true,
+          }),
+        { wrapper: Wrapper },
+      );
+      act(() => result.current.confirmDelete());
+      expect(deleteState.mutate).toHaveBeenCalledOnce();
+
+      const artifacts = buildFolderArtifacts();
+      await act(async () => {
+        driver.deliverStateDelta({
+          ...NO_LANE_STATE_CHANGES,
+          artifactTombstones: artifactSubtreeIds(artifacts, "folder-1").map(
+            (id) => ({
+              id,
+              kind: "spec",
+              title: artifacts.byId[id].title,
+              deletedAt: "2026-12-27T15:00:00.000Z",
+              revision: 2,
+            }),
+          ),
+        });
+        await task.flush();
+      });
+
+      const { artifacts: live, deletedArtifacts } = task.store.getState();
+      expect(deletedArtifacts.allIds).toContain(artifactId);
+      const state = useEpicCanvasStore.getState();
+      expect(state.selfDeletedArtifactIds.has(artifactId)).toBe(false);
+      const canvas = state.canvasByTabId[TAB_ID];
+      if (!canvas) throw new Error("expected an open canvas");
+      const notify = vi.fn();
+      act(() =>
+        sweepRemovedCanvasTabs({
           epicId: EPIC_ID,
           tabId: TAB_ID,
-          nodeId: "folder-1",
-          nodeName: "Folder",
-          canMutate: true,
+          canvas,
+          indexSessionActive: false,
+          keepsTile: (tile) => Object.hasOwn(live.byId, tile.id),
+          hasLiveRecord: (id) => Object.hasOwn(live.byId, id),
+          liveArtifactsById: live.byId,
+          deletedById: deletedArtifacts.byId,
+          selfDeletedIds: state.selfDeletedArtifactIds,
+          ownArtifactDeletionTabs: state.ownArtifactDeletionTabs,
+          removalNoticesSupported: true,
+          viewerUserId: "user-viewer",
+          resolvePerson: () => null,
+          closeCanvasTab: state.closeCanvasTab,
+          replaceArtifactTileInTab: state.replaceArtifactTileInTab,
+          createInstanceId: () => "replacement",
+          notify,
         }),
-      { wrapper: Wrapper },
-    );
+      );
+      expect(notify).not.toHaveBeenCalled();
+      expect(tiles.stateOf(artifactId).openInActingTab).toBe(false);
+      expectAcknowledgement("acknowledged");
+    },
+  );
 
-    act(() => {
-      result.current.confirmDelete();
-    });
+  it.each(["restore", "eviction"] as const)(
+    "retires the deletion card mark on %s while the child remains open in the background",
+    (ending) => {
+      const task = opened;
+      if (task === null) throw new Error("expected an open task");
+      const childId = "child-1";
+      const tiles = twoTabArtifactTiles(EPIC_ID, TAB_ID, "other-tab");
+      tiles.open([childId]);
+      const canvas = useEpicCanvasStore.getState();
+      const child = Object.values(
+        canvas.canvasByTabId[TAB_ID]?.tilesByInstanceId ?? {},
+      ).find((tile) => tile?.id === childId);
+      if (!child) throw new Error("expected an open child tab");
 
-    const marked = useEpicCanvasStore.getState().selfDeletedArtifactIds;
-    expect(marked.has("folder-1")).toBe(true);
-    expect(marked.has("child-1")).toBe(true);
-    expect(marked.has("grandchild-1")).toBe(true);
-    expect(marked.has("sibling-1")).toBe(false);
+      const { result, unmount } = renderHook(
+        () =>
+          useArtifactRenameDelete({
+            epicId: EPIC_ID,
+            tabId: TAB_ID,
+            nodeId: "folder-1",
+            nodeName: "Folder",
+            canMutate: true,
+          }),
+        { wrapper: Wrapper },
+      );
+      act(() => result.current.confirmDelete());
+      // A draft takes the task off screen before the acknowledgement.
+      unmount();
+      expectAcknowledgement("acknowledged");
+      expect(
+        useEpicCanvasStore
+          .getState()
+          .ownArtifactDeletionTabs.has(child.instanceId),
+      ).toBe(true);
+      act(() => {
+        task.store.setState({
+          artifacts: { allIds: [], byId: {} },
+          artifactMembershipNeedsSnapshot: true,
+        });
+      });
+      expect(
+        useEpicCanvasStore
+          .getState()
+          .ownArtifactDeletionTabs.has(child.instanceId),
+      ).toBe(true);
 
-    const callbacks = deleteState.mutate.mock.calls[0]?.[1] as
-      | { readonly onError?: () => void }
-      | undefined;
-    act(() => {
-      callbacks?.onError?.();
-    });
-    const afterError = useEpicCanvasStore.getState().selfDeletedArtifactIds;
-    expect(afterError.has("folder-1")).toBe(false);
-    expect(afterError.has("child-1")).toBe(false);
-    expect(afterError.has("grandchild-1")).toBe(false);
-  });
+      act(() => {
+        if (ending === "restore")
+          task.store.setState({ artifacts: buildFolderArtifacts() });
+        else task.dispose();
+      });
+      expect(tiles.stateOf(childId).openInActingTab).toBe(true);
+      expect(
+        useEpicCanvasStore
+          .getState()
+          .ownArtifactDeletionTabs.has(child.instanceId),
+      ).toBe(false);
+    },
+  );
 
-  it("marks the whole subtree on mobile switcher delete and unmarks it on refusal", async () => {
-    render(
-      <SwitcherRowActions
-        epicId={EPIC_ID}
-        tabId={TAB_ID}
-        kind="artifact"
-        nodeId="folder-1"
-        name="Folder"
-        artifactType="spec"
-        pressHandle={null}
-      />,
-      { wrapper: Wrapper },
-    );
+  it.each(["acknowledged", "refused"] as const)(
+    "attributes a mobile switcher subtree delete only when it is %s",
+    async (outcome) => {
+      render(
+        <SwitcherRowActions
+          epicId={EPIC_ID}
+          tabId={TAB_ID}
+          kind="artifact"
+          nodeId="folder-1"
+          name="Folder"
+          artifactType="spec"
+          pressHandle={null}
+        />,
+        { wrapper: Wrapper },
+      );
 
-    fireEvent.pointerDown(screen.getByTestId("switcher-more-folder-1"), {
-      button: 0,
-    });
-    fireEvent.click(screen.getByTestId("switcher-delete-folder-1"));
-    fireEvent.click(screen.getByTestId("confirm-action"));
+      fireEvent.pointerDown(screen.getByTestId("switcher-more-folder-1"), {
+        button: 0,
+      });
+      fireEvent.click(screen.getByTestId("switcher-delete-folder-1"));
+      fireEvent.click(screen.getByTestId("confirm-action"));
 
-    await waitFor(() => {
-      expect(deleteState.mutate).toHaveBeenCalledTimes(1);
-    });
-    const marked = useEpicCanvasStore.getState().selfDeletedArtifactIds;
-    expect(marked.has("folder-1")).toBe(true);
-    expect(marked.has("child-1")).toBe(true);
-    expect(marked.has("grandchild-1")).toBe(true);
-    expect(marked.has("sibling-1")).toBe(false);
-
-    const callbacks = deleteState.mutate.mock.calls[0]?.[1] as
-      | { readonly onError?: () => void }
-      | undefined;
-    act(() => {
-      callbacks?.onError?.();
-    });
-    const afterError = useEpicCanvasStore.getState().selfDeletedArtifactIds;
-    expect(afterError.has("folder-1")).toBe(false);
-    expect(afterError.has("child-1")).toBe(false);
-    expect(afterError.has("grandchild-1")).toBe(false);
-  });
+      await waitFor(() => {
+        expect(deleteState.mutate).toHaveBeenCalledTimes(1);
+      });
+      expectAcknowledgement(outcome);
+    },
+  );
 });
