@@ -10,6 +10,11 @@ import {
   commGraphRowsAround,
   type CommGraphTimeCursor,
 } from "@/lib/comm-graph/comm-graph-timeline";
+import {
+  failedGraphFeed,
+  graphFeedRules,
+  type GraphFeedState,
+} from "@/lib/comm-graph/comm-graph-feed-state";
 import type { GraphArmRange } from "@/lib/comm-graph/comm-graph-environment-arm";
 import type { GraphArmRanges } from "@/lib/comm-graph/comm-graph-paged-arms";
 import {
@@ -87,7 +92,7 @@ interface Recovery {
   readonly window: HeldRange;
   readonly arms: ReadonlyArray<GraphArmRange>;
   readonly beforeFirst: boolean;
-  readonly armsSettled: boolean;
+  readonly canGiveUp: boolean;
 }
 
 export const UNDELIVERABLE_STATUSES: ReadonlySet<CommGraphHostStatus> = new Set(
@@ -184,30 +189,61 @@ function readinessOf(
   cloud: PublishedGraph,
   sources: CommGraphCompositionSources,
 ): { readonly state: CommGraphHeldState; readonly recovery: Recovery | null } {
-  const { authorized, arm, armsPending, unavailable } = sources;
+  const { authorized, arm, armsPending, unavailable, armsDiscoveryFailed } =
+    sources;
   const window = settledWindow(cloud);
+  const person = personFeedState(cloud, sources, window);
+  const personRules = graphFeedRules[person];
   const replayed = authorized && cloud.snapshot.initialHistoryCaughtUp;
   const armsReady = arm.ready && !armsPending;
-  const armsSettled = armsReady && arm.caughtUp && !sources.armsDiscoveryFailed;
+  const canGiveUp =
+    armsReady &&
+    arm.caughtUp &&
+    !arm.mayOwnMissingPlace &&
+    !armsDiscoveryFailed &&
+    !personRules.mayOwnMissingPlace;
   const place =
     window === null
       ? null
-      : knownPlace(cloud.asked, window, arm.ranges, armsSettled);
+      : knownPlace(cloud.asked, window, arm.ranges, canGiveUp);
   const recovery = replayed ? place : null;
-  if (arm.failedAfterPage) return { state: "failed", recovery };
+  if (arm.failedAfterPage || person === "failed-after-page")
+    return { state: "failed", recovery };
   if (!armsReady) {
     return { state: authorized ? "loading" : "unavailable", recovery };
   }
-  const canDraw =
-    sources.armsDiscoveryFailed ||
-    place?.beforeFirst !== true ||
-    (replayed && armsSettled);
+  if (personRules.waits)
+    return { state: stateOf(cloud, unavailable, false), recovery };
   const ready =
-    window === null ? canDrawOnlyArms(cloud, arm.ranges, unavailable) : canDraw;
-  return {
-    recovery,
-    state: stateOf(cloud, unavailable, ready),
-  };
+    person === "ready"
+      ? mayDrawBeforeFirst(place, sources, replayed, canGiveUp)
+      : arm.ranges.some(({ stretch }) => stretch.rows.length > 0);
+  return { recovery, state: stateOf(cloud, unavailable, ready) };
+}
+
+function personFeedState(
+  cloud: PublishedGraph,
+  sources: CommGraphCompositionSources,
+  window: HeldStretch | null,
+): GraphFeedState {
+  if (cloud.exhausted) return failedGraphFeed(cloud.supplied);
+  if (cloud.awaitingReplay && sources.authorized) return "loading";
+  if (window !== null) return "ready";
+  return sources.unavailable ? "withdrawn" : "loading";
+}
+
+function mayDrawBeforeFirst(
+  place: Recovery | null,
+  sources: CommGraphCompositionSources,
+  replayed: boolean,
+  canGiveUp: boolean,
+): boolean {
+  return (
+    place?.beforeFirst !== true ||
+    sources.armsDiscoveryFailed ||
+    sources.arm.failed ||
+    (replayed && canGiveUp)
+  );
 }
 
 /** A retained window may still belong to the position before the seek. */
@@ -222,30 +258,18 @@ function knownPlace(
   asked: CommGraphTimeCursor | null,
   window: HeldStretch,
   arms: ReadonlyArray<GraphArmRange>,
-  armsSettled: boolean,
+  canGiveUp: boolean,
 ): Recovery | null {
   if (asked === null || asked === COMM_GRAPH_FIRST_POSITION) return null;
   return {
     asked,
     window,
     arms,
-    armsSettled,
+    canGiveUp,
     beforeFirst:
       precedes(window, asked) &&
       arms.every(({ stretch }) => precedes(stretch, asked)),
   };
-}
-
-function canDrawOnlyArms(
-  cloud: PublishedGraph,
-  arms: ReadonlyArray<GraphArmRange>,
-  unavailable: boolean,
-): boolean {
-  return (
-    !cloud.supplied &&
-    (cloud.exhausted || unavailable) &&
-    arms.some(({ stretch }) => stretch.rows.length > 0)
-  );
 }
 
 function stableHosts(
@@ -276,6 +300,7 @@ function stateOf(
   if (ready) return "ready";
   if (unavailable) return "unavailable";
   if (cloud.exhausted) return cloud.unsupported ? "unsupported" : "failed";
+  if (cloud.awaitingReplay) return "loading";
   return UNDELIVERABLE_STATUSES.has(cloud.relayStatus)
     ? "unavailable"
     : "loading";

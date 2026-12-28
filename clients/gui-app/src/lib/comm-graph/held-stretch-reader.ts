@@ -371,8 +371,7 @@ export class HeldStretchReader {
     if (this.turn !== turn || this.failed) return;
     const holding = this.wanted();
     if (this.stateOf(holding) === "failed") {
-      this.failed = true;
-      turn.onReadFailed(null);
+      this.failRequiredRead(turn, null);
       return;
     }
     for (const read of stretchReads(holding.stretch, this.viewOf(holding))) {
@@ -477,18 +476,29 @@ export class HeldStretchReader {
     this.first.delete(out);
     const { holding, read } = out;
     holding.stretch = withReadFailed(holding.stretch, read);
-    if (this.takeOpeningPages()) this.onChange();
     const { turn } = this;
     if (turn === null) return;
+    // An opening with a required failure cannot publish the other direction
+    // by itself. Cancel it even if its answer is already waiting here.
+    if (this.cursor === null && this.stateOf(this.wanted()) === "failed") {
+      this.failRequiredRead(turn, error);
+      return;
+    }
+    if (this.takeOpeningPages()) this.onChange();
     this.joinLiveFeed(turn);
     if (this.turn !== turn) return;
     // Read ahead or for a chat's entry, and the picture still stands.
     if (!this.failed && this.stateOf(this.wanted()) === "failed") {
-      this.failed = true;
-      turn.onReadFailed(error);
+      this.failRequiredRead(turn, error);
       return;
     }
     this.readOn();
+  }
+
+  private failRequiredRead(turn: StretchReaderTurn, error: unknown): void {
+    this.failed = true;
+    if (this.cursor === null) this.endTurn();
+    turn.onReadFailed(error);
   }
 }
 

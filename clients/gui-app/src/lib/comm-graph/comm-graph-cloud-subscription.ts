@@ -109,6 +109,7 @@ export interface PublishedGraph {
   readonly window: CommGraphCloudWindow | null;
   readonly asked: CommGraphTimeCursor | null;
   readonly settled: boolean;
+  readonly awaitingReplay: boolean;
   readonly feedScope: object | null;
   readonly readScope: object | null;
   readonly supplied: boolean;
@@ -126,6 +127,7 @@ const EMPTY_PUBLISHED_CLOUD_GRAPH: PublishedGraph = {
   window: null,
   asked: null,
   settled: false,
+  awaitingReplay: false,
   feedScope: null,
   readScope: null,
   supplied: false,
@@ -186,6 +188,7 @@ export class CommGraphCloudSubscriptionManager {
   private historyBoundary: number | null = null;
   private historyBoundaryInitialized = false;
   private historyCaughtUp = false;
+  private awaitingReplay = false;
   private feed: string | null = null;
   private readScope = {};
   private deletedBelow = Number.NEGATIVE_INFINITY;
@@ -338,13 +341,10 @@ export class CommGraphCloudSubscriptionManager {
   }
 
   retry(): void {
-    if (this.arms.readRanges().failed) {
-      this.arms.retry();
-      return;
-    }
-    if (!this.isAttached()) return;
-    this.detach();
-    this.attach();
+    const retryPerson = this.relay.isExhausted();
+    this.arms.retry();
+    if (retryPerson) this.relay.retry();
+    else this.commit();
   }
 
   private pagedHistory(
@@ -507,6 +507,7 @@ export class CommGraphCloudSubscriptionManager {
     this.historyBoundary = null;
     this.historyBoundaryInitialized = false;
     this.historyCaughtUp = false;
+    this.awaitingReplay = false;
     this.feed = null;
     this.readScope = {};
     this.deletedBelow = Number.NEGATIVE_INFINITY;
@@ -520,13 +521,14 @@ export class CommGraphCloudSubscriptionManager {
   ): CommGraphCloudSubscriptionHandle {
     if (this.feed !== null && this.feed !== turn.feed) this.resetFeed();
     this.feed = turn.feed;
+    this.awaitingReplay ||= this.historyCaughtUp;
     const { reader } = this.paging;
     let stream: CommGraphCloudSubscriptionHandle | null = null;
     let generation = 0;
     const fail = (error: unknown): void => {
       const unsupported =
         error instanceof HostRpcError && isUnservedMethodCode(error.code);
-      turn.report(unsupported ? "unsupported" : "unreachable");
+      this.applyStatus(turn, unsupported ? "unsupported" : "unreachable");
     };
     const endTurn = reader.beginTurn({
       read: (request, signal) => this.ports.read(turn.hostId, request, signal),
@@ -673,6 +675,7 @@ export class CommGraphCloudSubscriptionManager {
     const boundary = this.historyBoundary;
     if (this.historyBoundaryInitialized && headVersion >= (boundary ?? 0)) {
       this.historyCaughtUp = true;
+      this.awaitingReplay = false;
     }
     this.commit();
   }
@@ -714,7 +717,19 @@ export class CommGraphCloudSubscriptionManager {
     ) {
       return;
     }
+    if (
+      this.readThrough.size > 0 &&
+      (status === "reconnecting" ||
+        status === "unreachable" ||
+        status === "unsupported")
+    ) {
+      this.awaitingReplay = true;
+      this.historyCaughtUp = false;
+    }
     turn.report(status);
+    // A replacement may be waiting for its first callback. Stop playback now.
+    if (this.awaitingReplay && !this.publishedGraph.awaitingReplay)
+      this.commit();
   }
 
   /** The hosts the feed's status is reported on - see `originHostIds`. */
@@ -818,6 +833,7 @@ export class CommGraphCloudSubscriptionManager {
       window: this.paging.window,
       asked: this.paging.requested,
       settled,
+      awaitingReplay: this.awaitingReplay,
       feedScope: this.paging.reader,
       readScope: this.readScope,
       supplied: this.readThrough.size > 0,

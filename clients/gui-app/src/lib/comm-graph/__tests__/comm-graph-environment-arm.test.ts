@@ -252,6 +252,40 @@ it("opens only after the newest page and resumes from its exact applied pair", a
   });
 });
 
+it("cancels the other half of a failed opening before it can establish a lifetime", async () => {
+  const before =
+    Promise.withResolvers<HostCommunicationGraphFeedPageResponseV10>();
+  const after =
+    Promise.withResolvers<HostCommunicationGraphFeedPageResponseV10>();
+  const view = open(
+    {
+      [PAGE]: ({ direction }) =>
+        direction === "before" ? before.promise : after.promise,
+    },
+    { kind: "at", place: pairPosition(10) },
+  );
+  await vi.waitFor(() => expect(view.messenger.calls).toHaveLength(2));
+  const pending = view.messenger.calls.find(
+    ({ params }) =>
+      typeof params === "object" &&
+      params !== null &&
+      "direction" in params &&
+      params.direction === "after",
+  );
+  before.reject(new Error("Team opening unavailable"));
+  await view.when(({ state }) => state === "failed");
+  expect(pending?.authority.abortSignal?.aborted).toBe(true);
+  after.resolve(page(20, 20));
+  await after.promise;
+  expect(view.arm.getSnapshot()).toMatchObject({
+    window: null,
+    lifetime: null,
+  });
+  expect(view.streams.sessions).toHaveLength(0);
+  view.arm.retry();
+  await vi.waitFor(() => expect(view.messenger.calls).toHaveLength(4));
+});
+
 it("retains the ready window after a failed seek and retries that arm", async () => {
   const needed =
     Promise.withResolvers<HostCommunicationGraphFeedPageResponseV10>();

@@ -173,6 +173,15 @@ export class CommGraphCloudRelay {
     this.openNextRelay();
   }
 
+  /** Starts a new dial cycle after exhaustion without publishing a detach. */
+  retry(): void {
+    if (!this.isExhausted()) return;
+    this.rejectedRelayHostIds.clear();
+    this.unsupportedRelayHostIds.clear();
+    this.openNextRelay();
+    this.onChange();
+  }
+
   /** Ends the turn and tells nobody: the owner has its own state to reset first. */
   detach(): void {
     if (!this.attached) return;

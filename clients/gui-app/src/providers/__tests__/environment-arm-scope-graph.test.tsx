@@ -6,6 +6,7 @@
 import {
   act,
   cleanup,
+  fireEvent,
   render,
   renderHook,
   screen,
@@ -14,7 +15,10 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetHostConnectionRegistryForTest } from "@traycer-clients/shared/host-client/host-connection-registry";
 import type { HostCommunicationGraphCloudFeedEvent } from "@traycer/protocol/host/epic/communication-graph";
-import { setPagedGraphOpenerForTests } from "@/lib/comm-graph/__tests__/cloud-page-ports";
+import {
+  cloudPagePorts,
+  setPagedGraphOpenerForTests,
+} from "@/lib/comm-graph/__tests__/cloud-page-ports";
 import {
   COMM_GRAPH_FIRST_POSITION,
   type CommGraphHeldState,
@@ -270,16 +274,22 @@ function openApp(mountFirst: boolean) {
 
 async function catchUpCloud(): Promise<void> {
   await waitFor(() => expect(requests).toHaveLength(1));
-  const { handlers } = requests[0];
+  catchUp(requests[0], [CLOUD_ROW]);
+}
+
+function catchUp(
+  request: CommGraphCloudSubscriptionRequest,
+  rows: ReadonlyArray<HostCommunicationGraphCloudFeedEvent>,
+): void {
+  const { handlers } = request;
+  const last = rows.at(-1);
+  if (last === undefined) throw new Error("Expected a nonempty feed");
   act(() => {
     handlers.onAvailability("available");
-    handlers.onSnapshot([CLOUD_ROW], CLOUD_ROW.ingestVersion, null);
+    handlers.onSnapshot(rows, last.ingestVersion, null);
     handlers.onCaughtUp(
-      {
-        ingestVersion: CLOUD_ROW.ingestVersion,
-        eventId: CLOUD_ROW.eventId,
-      },
-      CLOUD_ROW.ingestVersion,
+      { ingestVersion: last.ingestVersion, eventId: last.eventId },
+      last.ingestVersion,
     );
   });
 }
@@ -666,68 +676,80 @@ describe("a position held on a team environment's message", () => {
   describe("a team's messages, once they are in", () => {
     const BOTH = [TEAM_ROW.eventId, CLOUD_ROW.eventId];
 
-    it("drops a departed team's rows and closes its tail while the replacement directory fails", async () => {
-      const remaining = { teamId: "team-2", slug: "second", avatarUrl: null };
-      const secondRow = teamEvent(2);
-      const client = new PoolArmClient();
-      const signIn = (teams: ReadonlyArray<typeof TEAM>) =>
-        useAuthStore
-          .getState()
-          .setSignedIn(
-            { userId: "user-1", userName: "U", email: "u@example.com" },
-            { userId: "user-1", username: "U" },
-            teams,
-          );
-      signIn([TEAM, remaining]);
-      binding.current = testGraphPool({
-        "environment.communicationGraph.readPage": (request) =>
-          graphPageFrom(
-            [request.environmentId === "environment-1" ? TEAM_ROW : secondRow],
-            request,
-          ),
-      });
-      change({
-        client,
-        support: "supported",
-        environments: {
-          environments: [
-            ...TEAM_ENVIRONMENTS.environments,
-            {
-              environmentId: "environment-2",
-              ownerKind: "organization",
-              ownerId: remaining.teamId,
-            },
-          ],
-        },
-      });
-      const app = openApp(true);
-      await catchUpCloud();
-      await waitFor(() =>
-        expect(app.eventIds).toEqual([
-          TEAM_ROW.eventId,
+    it.each(["cached", "loading"] as const)(
+      "drops a departed team's rows and closes its tail with a %s directory",
+      async (directory) => {
+        const remaining = { teamId: "team-2", slug: "second", avatarUrl: null };
+        const secondRow = teamEvent(2);
+        const client = new PoolArmClient();
+        const signIn = (teams: ReadonlyArray<typeof TEAM>) =>
+          useAuthStore
+            .getState()
+            .setSignedIn(
+              { userId: "user-1", userName: "U", email: "u@example.com" },
+              { userId: "user-1", username: "U" },
+              teams,
+            );
+        signIn([TEAM, remaining]);
+        binding.current = testGraphPool({
+          "environment.communicationGraph.readPage": (request) =>
+            graphPageFrom(
+              [
+                request.environmentId === "environment-1"
+                  ? TEAM_ROW
+                  : secondRow,
+              ],
+              request,
+            ),
+        });
+        change({
+          client,
+          support: "supported",
+          environments: {
+            environments: [
+              ...TEAM_ENVIRONMENTS.environments,
+              {
+                environmentId: "environment-2",
+                ownerKind: "organization",
+                ownerId: remaining.teamId,
+              },
+            ],
+          },
+        });
+        const app = openApp(true);
+        await catchUpCloud();
+        await waitFor(() =>
+          expect(app.eventIds).toEqual([
+            TEAM_ROW.eventId,
+            secondRow.eventId,
+            CLOUD_ROW.eventId,
+          ]),
+        );
+        act(() => {
+          if (directory === "loading")
+            edge.write({ ...edge.read(), environments: undefined });
+          signIn([remaining]);
+        });
+
+        expect(app.eventIds).toEqual([secondRow.eventId, CLOUD_ROW.eventId]);
+        expect(client.armSessions.map((session) => session.closed)).toEqual([
+          true,
+          false,
+        ]);
+        expect(app.pending).toBe(directory === "loading");
+        change({ environments: undefined, listFailed: true });
+        expect(app.eventIds).toEqual([secondRow.eventId, CLOUD_ROW.eventId]);
+        const another = openApp(false);
+        expect(another.eventIds).toEqual([
           secondRow.eventId,
           CLOUD_ROW.eventId,
-        ]),
-      );
-      act(() => {
-        edge.write({ ...edge.read(), environments: undefined });
-        signIn([remaining]);
-      });
-
-      expect(app.eventIds).toEqual([secondRow.eventId, CLOUD_ROW.eventId]);
-      expect(client.armSessions.map((session) => session.closed)).toEqual([
-        true,
-        false,
-      ]);
-      change({ listFailed: true });
-      expect(app.eventIds).toEqual([secondRow.eventId, CLOUD_ROW.eventId]);
-      const another = openApp(false);
-      expect(another.eventIds).toEqual([secondRow.eventId, CLOUD_ROW.eventId]);
-      expect(client.armSessions.map((session) => session.closed)).toEqual([
-        true,
-        false,
-      ]);
-    });
+        ]);
+        expect(client.armSessions.map((session) => session.closed)).toEqual([
+          true,
+          false,
+        ]);
+      },
+    );
 
     it("blocks playback immediately on interruption, inside the live commit window", async () => {
       __setCommGraphDataCommitWindowMsForTests(80);
@@ -770,6 +792,125 @@ describe("a position held on a team environment's message", () => {
       await waitFor(() => expect(app.eventIds).toEqual([CLOUD_ROW.eventId]));
       expect(app.isComplete).toBe(true);
       expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+    });
+
+    it("keeps a saved position when a team fails before supplying its first page", async () => {
+      binding.current = testGraphPool({
+        "environment.communicationGraph.readPage": () => {
+          throw new Error("Team opening unavailable");
+        },
+      });
+      change({
+        client: new PoolArmClient(),
+        support: "supported",
+        environments: TEAM_ENVIRONMENTS,
+      });
+      useCommGraphTimelineStore.getState().setCursor(EPIC, ON_TEAM_ROW);
+      const app = openApp(true);
+
+      await catchUpCloud();
+      await waitFor(() => {
+        expect(app.eventIds).toEqual([CLOUD_ROW.eventId]);
+        expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+      });
+      expect(app.isComplete).toBe(true);
+      expect(cursor()).toEqual(ON_TEAM_ROW);
+    });
+
+    it("retries both failed feeds with one press", async () => {
+      let personUnavailable = true;
+      const read = cloudPagePorts(() => ({ close: () => undefined })).read;
+      const personPage = vi.fn<CommGraphCloudPageReader>(
+        (hostId, params, signal) =>
+          personUnavailable
+            ? Promise.reject(new Error("Person opening unavailable"))
+            : read(hostId, params, signal),
+      );
+      __setCommGraphCloudPageReaderForTests(personPage);
+      const teamPage = vi
+        .fn((request: Parameters<typeof graphPageFrom>[1]) =>
+          graphPageFrom([TEAM_ROW], request),
+        )
+        .mockImplementationOnce(() => {
+          throw new Error("Team opening unavailable");
+        });
+      binding.current = testGraphPool({
+        "environment.communicationGraph.readPage": teamPage,
+      });
+      change({
+        client: new PoolArmClient(),
+        support: "supported",
+        environments: TEAM_ENVIRONMENTS,
+      });
+      openApp(true);
+      await screen.findByRole("button", { name: "Try again" });
+
+      personUnavailable = false;
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+      await waitFor(() => expect(teamPage).toHaveBeenCalledTimes(2));
+      await waitFor(() => expect(requests).toHaveLength(1));
+    });
+
+    it("queues a step while an exhausted personal feed opens again", async () => {
+      const first = cursorOn(CLOUD_ROW);
+      const next = { ...armEvent("cloud-2", 201), originHostId: "origin-a" };
+      const openAgain = Promise.withResolvers<void>();
+      const read = cloudPagePorts(() => ({ close: () => undefined })).read;
+      let unavailable = true;
+      __setCommGraphCloudPageReaderForTests(async (hostId, params, signal) => {
+        if (unavailable) throw new Error("Person opening unavailable");
+        await openAgain.promise;
+        return read(hostId, params, signal);
+      });
+      change({ environments: { environments: [] } });
+      useCommGraphTimelineStore.getState().setCursor(EPIC, first);
+      const app = openApp(true);
+      await screen.findByRole("button", { name: "Try again" });
+
+      unavailable = false;
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+      act(() => app.step());
+      expect(readCommGraphTimelineEpicState(EPIC)).toMatchObject({
+        cursor: first,
+        pendingSteps: [1],
+      });
+      openAgain.resolve();
+      await waitFor(() => expect(requests).toHaveLength(1));
+      catchUp(requests[0], [CLOUD_ROW, next]);
+      expect(cursor()).toEqual(cursorOn(next));
+    });
+
+    it("does not step off an exhausted personal feed until it has caught up again", async () => {
+      const last = { ...armEvent("cloud-3", 203), originHostId: "origin-a" };
+      const inBetween = {
+        ...armEvent("cloud-2", 204),
+        originHostId: "origin-a",
+        capturedAt: 2010,
+      };
+      const first = cursorOn(CLOUD_ROW);
+      change({ environments: { environments: [] } });
+      const app = openApp(true);
+      await waitFor(() => expect(requests).toHaveLength(1));
+      catchUp(requests[0], [CLOUD_ROW, last]);
+      act(() => useCommGraphTimelineStore.getState().setCursor(EPIC, first));
+      act(() => requests[0].handlers.onStatus("unreachable"));
+      act(() => app.step());
+      expect(cursor()).toEqual(first);
+
+      await waitFor(() => expect(requests).toHaveLength(2));
+      act(() => requests[1].handlers.onStatus("unreachable"));
+      act(() => app.step());
+      expect(cursor()).toEqual(first);
+      expect(app.eventIds).toEqual([CLOUD_ROW.eventId, last.eventId]);
+
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+      await waitFor(() => expect(requests).toHaveLength(3));
+      act(() => requests[2].handlers.onStatus("live"));
+      act(() => app.step());
+      expect(cursor()).toEqual(first);
+
+      catchUp(requests[2], [inBetween]);
+      expect(cursor()).toEqual(cursorOn(inBetween));
     });
 
     it("begins a team feed at the saved position", async () => {

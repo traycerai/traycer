@@ -3,7 +3,13 @@ import {
   PagedEnvironmentGraphArm,
   type PagedArmConnection,
   type GraphArmRange,
+  type PagedArmSnapshot,
 } from "@/lib/comm-graph/comm-graph-environment-arm";
+import {
+  failedGraphFeed,
+  graphFeedRules,
+  type GraphFeedState,
+} from "@/lib/comm-graph/comm-graph-feed-state";
 import type { CommGraphArrival } from "@/lib/comm-graph/comm-graph-events";
 import type { StretchRow, StretchSide } from "@/lib/comm-graph/held-stretch";
 import type { StretchPosition } from "@/lib/comm-graph/held-stretch-reader";
@@ -20,6 +26,7 @@ export interface GraphArmRanges {
   readonly failed: boolean;
   readonly failedAfterPage: boolean;
   readonly caughtUp: boolean;
+  readonly mayOwnMissingPlace: boolean;
   readonly arrivals: ReadonlyArray<CommGraphArrival>;
 }
 
@@ -89,8 +96,14 @@ export class CommGraphPagedArmSet {
   }
 
   retry(): void {
-    for (const arm of this.entries.values()) {
-      if (arm.getSnapshot().state === "failed") arm.retry();
+    const failed = [...this.entries.values()].filter(
+      (arm) => graphFeedRules[armFeedState(arm.getSnapshot())].retry,
+    );
+    this.reconciling = true;
+    try {
+      for (const arm of failed) arm.retry();
+    } finally {
+      this.reconciling = false;
     }
   }
 
@@ -128,20 +141,28 @@ export class CommGraphPagedArmSet {
     let failed = false;
     let failedAfterPage = false;
     let caughtUp = true;
+    let mayOwnMissingPlace = false;
     for (const arm of this.entries.values()) {
       const snapshot = arm.getSnapshot();
-      if (snapshot.state === "withdrawn") continue;
-      if (snapshot.state === "failed") {
-        failed = true;
-        if (snapshot.lifetime === null) continue;
-        failedAfterPage = true;
-      }
-      if (snapshot.state !== "ready") ready = false;
-      if (!snapshot.caughtUp) caughtUp = false;
+      const state = armFeedState(snapshot);
+      const rule = graphFeedRules[state];
+      ready &&= !rule.waits;
+      failed ||= rule.retry;
+      failedAfterPage ||= state === "failed-after-page";
+      mayOwnMissingPlace ||= rule.mayOwnMissingPlace;
+      if (state === "ready") caughtUp &&= snapshot.caughtUp;
       if (snapshot.window !== null) ranges.push(snapshot.window);
       if (snapshot.arrival !== null) arrivals.push(snapshot.arrival);
     }
-    return { ranges, ready, failed, failedAfterPage, caughtUp, arrivals };
+    return {
+      ranges,
+      ready,
+      failed,
+      failedAfterPage,
+      caughtUp,
+      mayOwnMissingPlace,
+      arrivals,
+    };
   }
 
   private bind(directory: GraphArmDirectory, environmentId: string): void {
@@ -168,4 +189,10 @@ export class CommGraphPagedArmSet {
     this.entries.set(environmentId, arm);
     arm.ask(this.position, this.toward);
   }
+}
+
+function armFeedState(snapshot: PagedArmSnapshot): GraphFeedState {
+  return snapshot.state === "failed"
+    ? failedGraphFeed(snapshot.lifetime !== null)
+    : snapshot.state;
 }

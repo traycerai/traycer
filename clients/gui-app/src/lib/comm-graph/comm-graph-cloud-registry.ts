@@ -170,10 +170,10 @@ function recoverGraphPlace(
 ): void {
   const place = manager.composeRecovery;
   if (place === null) return;
-  const { asked, window, arms, beforeFirst, armsSettled } = place;
+  const { asked, window, arms, beforeFirst, canGiveUp } = place;
   const current = readCommGraphTimelineEpicState(epicId);
   if (current.cursor !== asked) return;
-  const canFallback = armsSettled && current.pendingSteps.length === 0;
+  const canFallback = canGiveUp && current.pendingSteps.length === 0;
   if (asked.eventId === undefined) {
     reconcileCommGraphCloudAuthorityCursor(epicId, window.rows, false);
     if (readCommGraphTimelineEpicState(epicId).cursor === asked) {
