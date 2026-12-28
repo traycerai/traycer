@@ -832,9 +832,9 @@ async function openWait(page: Page, extra: string) {
       "?restore&typed&holdReads&known" +
       extra,
   );
+  await page.evaluate(() => document.fonts.ready);
   await page.clock.runFor(160);
   await page.evaluate(() => window.__mountTask?.());
-  await page.evaluate(() => document.fonts.ready);
 }
 
 async function waitFrame(page: Page, text: string) {
