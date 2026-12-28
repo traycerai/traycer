@@ -14,7 +14,7 @@ diff --git a/dist/editor/editor.js b/dist/editor/editor.js
  	#selections;
  	#matches;
  	#scrollingToLine;
-@@ -217,6 +219,46 @@
+@@ -217,6 +219,50 @@
  	}
  	getText() {
  		return this.#textDocument?.getText() ?? "";
@@ -52,6 +52,10 @@ diff --git a/dist/editor/editor.js b/dist/editor/editor.js
 +			try {
 +				paint(rollback, before);
 +			} catch {
++				// A half-applied cache must never be synced back into the restored file.
++				const renderer = this.#fileInstance.fileRenderer;
++				renderer.lineCache = void 0;
++				renderer.clearRenderCache();
 +				this.#fileInstance.rerender();
 +			}
 +			return "failed";
@@ -61,7 +65,7 @@ diff --git a/dist/editor/editor.js b/dist/editor/editor.js
  	}
  	getState() {
  		const fileInstance = this.#fileInstance;
-@@ -1527,7 +1569,8 @@
+@@ -1527,7 +1573,8 @@
  		}
  		if (this.#selections !== void 0 || this.#matches !== void 0 || this.#markerRenderer !== void 0) {
  			this.#updateSelections(this.#selections ?? []);
@@ -71,7 +75,7 @@ diff --git a/dist/editor/editor.js b/dist/editor/editor.js
  		}
  		this.#markerRenderer?.removePopover();
  		this.#computeContentOffset(this.#contentElement);
-@@ -2562,7 +2605,7 @@
+@@ -2562,7 +2609,7 @@
  	}
  	#applyChange(change, newSelections, newLineAnnotations, options) {
  		const fileRef = this.getFile();
@@ -80,7 +84,7 @@ diff --git a/dist/editor/editor.js b/dist/editor/editor.js
  		if (fileRef !== void 0 && onChange !== void 0) {
  			const lineAnnotations = newLineAnnotations ?? this.#lineAnnotations;
  			onChange(fileRef, lineAnnotations, {
-@@ -2597,8 +2640,19 @@
+@@ -2597,8 +2644,19 @@
  				} else shouldUpdateBuffer = true;
  			}
  		}
@@ -102,7 +106,7 @@ diff --git a/dist/editor/editor.js b/dist/editor/editor.js
  		if (newSelections !== void 0) {
  			this.#updateSelections(newSelections);
  			if (options?.skipFocus !== true) {
-@@ -2691,8 +2745,7 @@
+@@ -2691,8 +2749,7 @@
  		if (cachedY !== void 0) return cachedY;
  		const lineElement = this.#getLineElement(line);
  		if (lineElement === void 0) return -1;

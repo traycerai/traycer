@@ -224,30 +224,37 @@ for (const { revert, undo, failures } of [
   { revert: true, undo: false, failures: 1 },
   { revert: true, undo: true, failures: 1 },
   { revert: true, undo: false, failures: 2 },
+  { revert: false, undo: false, failures: "cache" as const },
 ]) {
   test(`failed reread (${failures} paint failures) keeps the original ${undo ? "undo" : "caret"} and revision when disk ${revert ? "reverts" : "stays changed"}`, async ({
     page,
   }) => {
-    await start(page, "plain");
+    await start(page, failures === "cache" ? "interrupt-cache" : "plain");
     const state = page.locator("#test-state");
     const saved = "a" + original;
     await page.keyboard.type("a");
     await checkFile(page, saved);
     const revision = await state.getAttribute("data-revision");
     if (!revision) throw new Error("Missing saved revision");
-    // Fail after the first row has already changed.
-    await lines(page)
-      .last()
-      .evaluate((row, remaining) => {
-        Object.defineProperty(row, "replaceChildren", {
-          configurable: true,
-          value() {
-            if (--remaining === 0)
-              Reflect.deleteProperty(row, "replaceChildren");
-            throw new Error("interrupted file refresh");
-          },
-        });
-      }, failures);
+    if (failures === "cache") {
+      await expect(
+        lines(page).first().locator("span[style]").first(),
+      ).toBeAttached();
+    } else {
+      // Fail after the first row has already changed.
+      await lines(page)
+        .last()
+        .evaluate((row, remaining) => {
+          Object.defineProperty(row, "replaceChildren", {
+            configurable: true,
+            value() {
+              if (--remaining === 0)
+                Reflect.deleteProperty(row, "replaceChildren");
+              throw new Error("interrupted file refresh");
+            },
+          });
+        }, failures);
+    }
     const failure = page.waitForEvent("console", (message) =>
       message.text().includes("interrupted file refresh"),
     );

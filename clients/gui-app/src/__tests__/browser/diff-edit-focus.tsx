@@ -20,7 +20,7 @@ import {
   type GitGetFileDiffResponse,
 } from "@traycer/protocol/host";
 import { fileContentRevision } from "@/lib/workspace/file-content-revision";
-import { getSharedHighlighter } from "@pierre/diffs";
+import { File as FileView, getSharedHighlighter } from "@pierre/diffs";
 import { useDiffClickToEdit } from "@/components/diff/use-diff-click-to-edit";
 import { WorkspaceFileRenderer } from "@/components/epic-canvas/workspace-file/workspace-file-renderer";
 import { useFileEditSession } from "@/hooks/workspace/use-file-edit-session";
@@ -335,6 +335,23 @@ const initialText = "const first = 1;\nconst second = 2;";
 
 if (params.has("file")) harness.worktreeContent = initialText;
 
+// Leave the formatted rows in the cache and interrupt rollback before it can replace them.
+function interruptCacheUpdates() {
+  const prototype = FileView.prototype;
+  const method = "updateRenderCache";
+  const original = Object.getOwnPropertyDescriptor(prototype, method);
+  if (!original) throw new Error("Missing file render cache updater");
+  prototype.updateRenderCache = function (...args) {
+    Object.defineProperty(prototype, method, original);
+    this.updateRenderCache(...args);
+    prototype.updateRenderCache = function () {
+      Object.defineProperty(prototype, method, original);
+      throw new Error("interrupted cache rollback");
+    };
+    throw new Error("interrupted file refresh");
+  };
+}
+
 function FileEditorFixture() {
   const [wrap, setWrap] = useState(false);
   const [disk, setDisk] = useState(initialText);
@@ -387,6 +404,7 @@ function FileEditorFixture() {
         <button
           id="format"
           onClick={() => {
+            if (params.has("interrupt-cache")) interruptCacheUpdates();
             const prefix = params.has("multiline") ? "header\n" : "agent-";
             harness.worktreeContent =
               params.get("rewrite") ?? prefix + harness.worktreeContent;
