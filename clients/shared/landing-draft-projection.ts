@@ -1,5 +1,53 @@
 import type { DisplacedDraftRecovery } from "./landing-send-operations";
 
+export type LandingMirrorSave = {
+  readonly storeId: string;
+  readonly revision: number;
+  readonly scope: string;
+  readonly digest: string;
+  readonly outstandingDigest?: string;
+};
+
+function mirrorSave(value: unknown): LandingMirrorSave | null {
+  if (
+    !value ||
+    typeof value !== "object" ||
+    !("revision" in value) ||
+    !("storeId" in value) ||
+    !("scope" in value) ||
+    !("digest" in value)
+  )
+    return null;
+  const { revision, storeId, scope, digest } = value;
+  if (
+    typeof revision !== "number" ||
+    !Number.isSafeInteger(revision) ||
+    revision <= 0 ||
+    typeof storeId !== "string" ||
+    typeof scope !== "string" ||
+    typeof digest !== "string"
+  )
+    return null;
+  const outstandingDigest =
+    "outstandingDigest" in value ? value.outstandingDigest : null;
+  return {
+    revision,
+    storeId,
+    scope,
+    digest,
+    ...(typeof outstandingDigest === "string" ? { outstandingDigest } : {}),
+  };
+}
+
+export function parseLandingMirrorSaves(row: Record<string, unknown>) {
+  const mirrorBase = mirrorSave(row.mirrorBase);
+  const mirrorOutstanding = mirrorSave(row.mirrorOutstanding);
+  return {
+    ...(mirrorBase && !mirrorBase.outstandingDigest ? { mirrorBase } : {}),
+    ...(mirrorOutstanding?.outstandingDigest ? { mirrorOutstanding } : {}),
+  };
+}
+
 export interface LandingRecoveryUpgrade {
   readonly token: string;
   readonly previousFingerprint: string;

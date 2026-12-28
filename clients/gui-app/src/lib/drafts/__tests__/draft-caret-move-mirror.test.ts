@@ -1,3 +1,4 @@
+import { checkedLandingHost } from "@/lib/drafts/__tests__/checked-landing-host";
 /**
  * A caret move on a mirrored draft is not an edit: it never outranks the
  * host's delete, survives the host listing the same content again, and
@@ -398,6 +399,7 @@ const STORES: ReadonlyArray<MirroredStore> = [
 
 /** A host holding one draft, and the session mirroring it. */
 function mirror(list: () => Promise<DraftDocument | DraftListTombstone>) {
+  const storeId = checkedLandingHost(HOST_ID);
   const upserts: DraftWrite[] = [];
   // Listed rows and tombstones are applied before the stream is opened.
   const listingApplied = Promise.withResolvers<void>();
@@ -426,6 +428,7 @@ function mirror(list: () => Promise<DraftDocument | DraftListTombstone>) {
           return {
             drafts: "kind" in held ? [held] : [],
             tombstones: "kind" in held ? [] : [held],
+            storeId,
             snapshotSeq: 1,
             scopeId: null,
           };
@@ -729,7 +732,7 @@ describe("restored landing drafts before their first host listing", () => {
     expect(host.upserts).toEqual([]);
   });
 
-  it("keeps a genuinely newer imported content edit over an older host copy", async () => {
+  it("keeps an imported edit separately from a different nonempty host copy", async () => {
     setLandingDraftDesktopProjectionBridge({
       update: () => Promise.resolve(),
       flush: () => Promise.resolve(),
@@ -769,11 +772,21 @@ describe("restored landing drafts before their first host listing", () => {
     await host.listingApplied;
     await host.session.flush([DRAFT_ID]);
 
-    expect(landingDraft()?.content).toEqual(typed("local edit"));
+    const local = useLandingDraftStore
+      .getState()
+      .drafts.find((draft) => draft.id !== DRAFT_ID);
+    if (!local) throw new Error("missing independent draft");
+    expect(local.content).toEqual(typed("local edit"));
+    await host.session.flush([local.id]);
     expect(host.upserts).toHaveLength(1);
     const write = host.upserts[0];
     if (write.kind !== "landing") throw new Error("expected a landing write");
-    expect(write.portable.content).toEqual(typed("local edit"));
+    expect(write).toMatchObject({
+      draftId: local.id,
+      revision: 0,
+      supersedes: null,
+      portable: { content: typed("local edit") },
+    });
   });
 });
 

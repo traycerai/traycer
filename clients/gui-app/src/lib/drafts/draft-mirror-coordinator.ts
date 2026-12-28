@@ -8,7 +8,7 @@ import {
   listCloudDrafts,
   type DraftPlace,
 } from "./draft-place";
-import { landingBaseScope, landingSaveFor } from "./landing-save-evidence";
+import { landingSaveFor } from "./landing-save-evidence";
 import { draftPlaceKind, rememberDraftPlace } from "./draft-place-kind";
 import { sameDraftNumbering, type DraftNumbering } from "./draft-numbering";
 import { cloudDraftChanges } from "./cloud-draft-changes";
@@ -1301,10 +1301,9 @@ function rememberDraftSynced(sync: DraftSync): void {
 // alone, exactly as its own fence does.
 function rememberSyncedOutsideComposer(sync: DraftSync): void {
   const { draftId, hostRevision, collectedGeneration, numberedBy } = sync;
-  const saved =
-    sync.ownerHostId && numberedBy !== "cloud"
-      ? landingSaveFor(draftId, sync.ownerHostId)
-      : undefined;
+  const saved = sync.ownerHostId
+    ? landingSaveFor(draftId, sync.ownerHostId)
+    : undefined;
   landingDraftRememberSynced(
     draftId,
     hostRevision,
@@ -1312,13 +1311,7 @@ function rememberSyncedOutsideComposer(sync: DraftSync): void {
     saved && !saved.outstandingDigest && saved.expectedRevision === hostRevision
       ? {
           ...sync,
-          mirrorBase: {
-            revision: hostRevision,
-            scope: landingBaseScope(draftId, saved.hostId, saved.storeId, {
-              revision: hostRevision,
-              owner: saved.lifetime.owner,
-            }),
-          },
+          mirrorBase: saved.proof,
         }
       : sync,
   );
@@ -2291,7 +2284,7 @@ function collectAllDirtyWrites(hostId: string): readonly DraftDirtyWrite[] {
       generation: draft.generation,
       supersedesRevision: draft.supersedesRevision,
       write: landingComposerWrite(hostId, draft),
-      landingBase: draft.mirrorBase,
+      landingRow: draft,
       separateLandingEdit: () => {
         const live = useLandingDraftStore
           .getState()

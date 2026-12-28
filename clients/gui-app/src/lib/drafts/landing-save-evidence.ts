@@ -1,3 +1,4 @@
+import { CLOUD_DRAFT_STORE_ID } from "./draft-numbering";
 import { canonicalJsonSha256 } from "@traycer/protocol/environment/canonical-sha256";
 import type { DraftDocument, DraftWrite } from "@traycer/protocol/host";
 import {
@@ -5,11 +6,14 @@ import {
   type DraftOwnerLifetime,
 } from "@/lib/persist/draft-owner";
 import {
-  emptyLandingDraftWorkspaceSnapshot,
-  landingDocumentWorkspace,
+  useLandingDraftStore,
   type LandingDraftTab,
 } from "@/stores/home/landing-draft-store";
-import { strictRunSettingsOrNull } from "./draft-write-codec";
+import {
+  landingAuthoredDigest,
+  localLandingAuthoredDigest,
+} from "./landing-authored-digest";
+import type { LandingMirrorSave } from "@traycer-clients/shared/landing-draft-projection";
 
 type LandingDocument = Extract<DraftDocument, { kind: "landing" }>;
 type LandingWrite = Extract<DraftWrite, { kind: "landing" }>;
@@ -23,7 +27,7 @@ interface LandingSave {
 interface Evidence extends LandingSave {
   readonly lifetime: DraftOwnerLifetime;
   readonly hostId: string;
-  readonly body: string;
+  readonly proof: LandingMirrorSave;
   readonly generation?: number;
 }
 
@@ -73,29 +77,73 @@ export function rememberLandingSave(
     (row.origin !== "own" || row.ownerHostId !== hostId || row.revision <= 0)
   )
     return;
-  saves.set(row.draftId, {
-    hostId,
+  const draftId = row.draftId;
+  const revision = generation === null ? row.revision : row.revision + 1;
+  const proof: LandingMirrorSave = {
     storeId,
-    lifetime,
-    body: canonicalJsonSha256([
-      row.portable.content,
-      row.portable.runSettings,
-      row.workspace ?? emptyLandingDraftWorkspaceSnapshot(),
-    ]),
-    expectedRevision: generation === null ? row.revision : row.revision + 1,
+    revision,
+    scope: canonicalJsonSha256([draftId, hostId, storeId, revision, owner]),
+    digest: landingAuthoredDigest(row),
     ...(generation === null
       ? {}
-      : { generation, outstandingDigest: landingSaveDigest(row) }),
+      : { outstandingDigest: landingSaveDigest(row) }),
+  };
+  saves.set(draftId, {
+    hostId,
+    lifetime,
+    proof,
+    storeId,
+    expectedRevision: revision,
+    ...(generation === null || !proof.outstandingDigest
+      ? {}
+      : { generation, outstandingDigest: proof.outstandingDigest }),
   });
+  if (generation !== null)
+    useLandingDraftStore.setState((state) => ({
+      drafts: state.drafts.map((draft) =>
+        draft.id === draftId &&
+        draft.adoption.state === "adopted" &&
+        draft.adoption.hostId === hostId
+          ? { ...draft, mirrorOutstanding: proof }
+          : draft,
+      ),
+    }));
 }
 
-export function landingBaseScope(
-  draftId: string,
+function scoped(
+  row: LandingDraftTab,
+  proof: LandingMirrorSave | undefined,
   hostId: string,
-  storeId: string,
-  { revision, owner }: { revision: number; owner: string },
-): string {
-  return canonicalJsonSha256([draftId, hostId, storeId, revision, owner]);
+  owner: string,
+) {
+  if (!proof) return;
+  return proof.scope ===
+    canonicalJsonSha256([row.id, hostId, proof.storeId, proof.revision, owner])
+    ? proof
+    : undefined;
+}
+
+export function restoredLandingSave(
+  row: LandingDraftTab,
+  hostId: string,
+): Evidence | undefined {
+  const lifetime = readDraftOwnerLifetimeSnapshot();
+  if (!lifetime) return;
+  const proof =
+    scoped(row, row.mirrorOutstanding, hostId, lifetime.owner) ??
+    scoped(row, row.mirrorBase, hostId, lifetime.owner);
+  if (!proof) return;
+  const { storeId, revision: expectedRevision, outstandingDigest } = proof;
+  const saved = { hostId, lifetime, proof, storeId, expectedRevision };
+  if (!outstandingDigest) return saved;
+  // Generations restart with the renderer. Never acknowledge later offline
+  // typing when only an earlier write can be proved on the computer.
+  return {
+    ...saved,
+    outstandingDigest,
+    generation:
+      proof.digest === localLandingAuthoredDigest(row) ? row.generation : 0,
+  };
 }
 
 export function landingSaveFor(
@@ -122,15 +170,12 @@ export function captureLandingSave(row: LandingDraftTab): LandingSave | null {
     return null;
   const hostId = row.adoption.hostId;
   if (row.ownerHostId !== null && row.ownerHostId !== hostId) return null;
-  const saved = landingSaveFor(row.id, hostId);
+  const saved =
+    landingSaveFor(row.id, hostId) ?? restoredLandingSave(row, hostId);
   if (
     !saved ||
-    saved.body !==
-      canonicalJsonSha256([
-        row.content,
-        strictRunSettingsOrNull(row.settings),
-        landingDocumentWorkspace(row),
-      ])
+    saved.storeId === CLOUD_DRAFT_STORE_ID ||
+    saved.proof.digest !== localLandingAuthoredDigest(row)
   )
     return null;
   const { storeId, expectedRevision, outstandingDigest } = saved;
@@ -144,4 +189,32 @@ export function captureLandingSave(row: LandingDraftTab): LandingSave | null {
     row.generation === row.syncedGeneration
     ? { storeId, expectedRevision }
     : null;
+}
+
+// A Send may overtake the acknowledgement for an earlier body. Cleanup
+// must prove which of the two known writes is still present before deleting.
+export function captureSupersededLandingSave(
+  row: LandingDraftTab,
+): (LandingSave & { baseRevision?: number; baseDigest?: string }) | null {
+  if (row.origin === "replica" || row.adoption.state !== "adopted") return null;
+  const hostId = row.adoption.hostId;
+  if (row.ownerHostId !== null && row.ownerHostId !== hostId) return null;
+  const saved =
+    landingSaveFor(row.id, hostId) ?? restoredLandingSave(row, hostId);
+  if (!saved) return null;
+  const { storeId, expectedRevision, outstandingDigest } = saved;
+  const base = outstandingDigest
+    ? scoped(row, row.mirrorBase, hostId, saved.lifetime.owner)
+    : saved.proof;
+  return {
+    storeId,
+    expectedRevision,
+    ...(outstandingDigest ? { outstandingDigest } : {}),
+    ...(base &&
+    base.storeId === storeId &&
+    base.revision ===
+      (outstandingDigest ? expectedRevision - 1 : expectedRevision)
+      ? { baseRevision: base.revision, baseDigest: base.digest }
+      : {}),
+  };
 }

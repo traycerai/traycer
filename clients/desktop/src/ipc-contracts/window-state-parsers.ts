@@ -1,3 +1,4 @@
+import { parseLandingMirrorSaves } from "@traycer-clients/shared/landing-draft-projection";
 /**
  * Pure parsers for the per-window state shapes in `window-types.ts`. They
  * live with the contracts (no electron imports) so the IPC boundary
@@ -183,21 +184,7 @@ export function parseLandingDraft(
     ...(typeof obj.mirrorHostId === "string" && obj.mirrorHostId.length > 0
       ? { mirrorHostId: obj.mirrorHostId }
       : {}),
-    ...(obj.mirrorBase &&
-    typeof obj.mirrorBase === "object" &&
-    "revision" in obj.mirrorBase &&
-    typeof obj.mirrorBase.revision === "number" &&
-    Number.isSafeInteger(obj.mirrorBase.revision) &&
-    obj.mirrorBase.revision > 0 &&
-    "scope" in obj.mirrorBase &&
-    typeof obj.mirrorBase.scope === "string"
-      ? {
-          mirrorBase: {
-            revision: obj.mirrorBase.revision,
-            scope: obj.mirrorBase.scope,
-          },
-        }
-      : {}),
+    ...parseLandingMirrorSaves(obj),
     ...(obj.closedOnThisDevice === true ? { closedOnThisDevice: true } : {}),
     ...(obj.localContentEdit === true ? { localContentEdit: true } : {}),
     ...(typeof obj.localContentEditId === "string" &&
