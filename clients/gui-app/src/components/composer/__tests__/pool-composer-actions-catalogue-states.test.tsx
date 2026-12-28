@@ -218,7 +218,7 @@ describe("PoolComposerActions while the sandbox catalogue has not answered", () 
     if (wrapper === null) throw new Error("Expected the tooltip wrapper");
     fireEvent.focus(wrapper);
     expect(
-      (await screen.findAllByText("Sandboxes aren't available right now."))
+      (await screen.findAllByText("New sandboxes aren't available right now."))
         .length,
     ).toBeGreaterThan(0);
   });
