@@ -855,24 +855,30 @@ for (const { number, moved, replaceFirstAt } of [
   });
 }
 
-test("a CRLF change with tabs and trailing spaces accepts the first click", async ({
-  page,
-}) => {
-  await page.goto(fixture("diff-edit-focus") + "?crlf");
-  const root = diffRoot(page);
-  const line = root.locator(
-    '[data-additions] [data-content] > [data-line="24"]',
-  );
-  const original = await testState(page).getAttribute("data-saved");
-  if (!original) throw new Error("Missing worktree contents");
-  await line.click({ position: { x: 1, y: 8 } });
-  await expect(root.locator("[data-caret]")).toBeAttached();
-  await page.keyboard.type("h");
-  await expect(testState(page)).toHaveAttribute(
-    "data-saved",
-    original.replace("\tconst 日本語", "h\tconst 日本語"),
-  );
-});
+for (const [query, description, text] of [
+  ["crlf", "CRLF with tabs and trailing spaces", "\tconst 日本語 = 24;  "],
+  ["progress", "a literal carriage return", "Progress 5%\rProgress 20%"],
+]) {
+  test(`a change containing ${description} accepts the first click`, async ({
+    page,
+  }) => {
+    await page.goto(fixture("diff-edit-focus") + "?" + query);
+    const root = diffRoot(page);
+    const line = root.locator(
+      '[data-additions] [data-content] > [data-line="24"]',
+    );
+    const original = await testState(page).getAttribute("data-saved");
+    if (!original) throw new Error("Missing worktree contents");
+    expect(original).toContain(text);
+    await line.click({ position: { x: 1, y: 8 } });
+    await expect(root.locator("[data-caret]")).toBeAttached();
+    await page.keyboard.type("h");
+    await expect(testState(page)).toHaveAttribute(
+      "data-saved",
+      original.replace(text, "h" + text),
+    );
+  });
+}
 
 test("an outside insertion with identical text at the click keeps the numbered line", async ({
   page,

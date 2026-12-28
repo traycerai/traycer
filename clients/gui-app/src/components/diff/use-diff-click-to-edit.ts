@@ -295,10 +295,9 @@ export function useDiffClickToEdit(props: {
               instance instanceof FileDiff ? instance.fileDiff : undefined;
             if (
               (diff?.type === "change" || diff?.type === "rename-changed") &&
-              diff.additionLines[pending.caret.lineNumber - 1]?.replace(
-                /\r?\n$/,
-                "",
-              ) !== pending.caret.clickedText
+              diff.additionLines[pending.caret.lineNumber - 1]
+                ?.replace(/\r?\n$/, "")
+                .replaceAll("\r", "\n") !== pending.caret.clickedText
             ) {
               awaitingFreshClick.current = true;
               return;

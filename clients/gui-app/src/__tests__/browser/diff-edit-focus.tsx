@@ -84,6 +84,8 @@ function createFileContents(changed: boolean): string {
       return "const edited138 = 138;";
     if (params.has("duplicate") && lineNumber === 23)
       return "const editedValue = 'new value';";
+    if (params.has("progress") && lineNumber === 24 && changed)
+      return "Progress 5%\rProgress 20%";
     if (params.has("crlf") && lineNumber === 24 && changed)
       return "\tconst 日本語 = 24;  ";
     if (lineNumber === 24) {
