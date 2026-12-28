@@ -2326,6 +2326,7 @@ function AgentChatReasonActions(props: {
       );
     case "unchecked-elsewhere":
       return <UncheckedChatReport />;
+    case "checking":
     case "updating":
     case "task-moving":
       return null;
@@ -2417,6 +2418,8 @@ function readOnlyChatNotice(
   chatKind: ChatTitleKind,
 ): ReactNode {
   if (reason === null) return AGENT_CHAT_NOTICE;
+  if (reason === "checking")
+    return `Traycer is checking this ${chatNoun(chatKind)}. It's read-only for now.`;
   if (reason === "unchecked" || reason === "unchecked-elsewhere")
     return chatPowersNotice("unchecked", chatKind);
   if (reason === "updating" || reason === "set-aside")

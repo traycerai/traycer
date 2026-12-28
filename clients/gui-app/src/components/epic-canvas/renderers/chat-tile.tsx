@@ -993,6 +993,7 @@ function personWriteRefusalNotice(
   if (verdict.kind === "refused" && verdict.code === "agent")
     return AGENT_CHAT_NOTICE;
   if (reason !== null) {
+    if (reason === "checking") return chatPowersNotice("unknown", chatKind);
     if (reason === "unchecked" || reason === "unchecked-elsewhere")
       return chatPowersNotice("unchecked", chatKind);
     if (reason === "updating" || reason === "set-aside")
@@ -6449,7 +6450,19 @@ function useChatTileSessionViewModel(
       }),
     [accessVerdict, chatHostId, laneHostId, taskMoving],
   );
-  const readOnlyReason = closedInput.reason;
+  // Keep the refusal in force while this connection replaces a retained
+  // answer, or while the owning computer checks the old chat again.
+  const checking = useMaybeEpicStore(
+    (s) =>
+      s.chatMigrationRetryPending ||
+      s.chatMigration.running?.outcome === "updating",
+    false,
+  );
+  const readOnlyReason =
+    closedInput.reason === "unchecked" &&
+    (connectionAccessVerdict.kind === "pending" || checking)
+      ? "checking"
+      : closedInput.reason;
   const inputClosed = closedInput.closed;
   // Read live: a send that waits for its files outlives the draw it began in.
   const taskMovingNow = useCallback(
