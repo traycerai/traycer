@@ -5810,13 +5810,14 @@ export class HostController {
               .comparable &&
             !isHostVersionBelow(this.latestVersionCache, MINIMUM_HOST_VERSION)
           ) {
-            await this.runDownloadLane(this.latestVersionCache);
+            const requestedVersion = this.latestVersionCache;
+            await this.runDownloadLane(requestedVersion);
             await this.awaitDownloadLaneIdle();
             staged = await readDesktopHostStagedRecord(this.layout, null);
             if (
               staged !== null &&
               staged.stageId !== null &&
-              staged.version === this.latestVersionCache
+              staged.version === requestedVersion
             ) {
               this.eligibleStage = {
                 version: staged.version,

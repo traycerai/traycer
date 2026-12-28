@@ -299,6 +299,73 @@ describe("createReleaseFetch", () => {
     expect(grantLookups).toBe(1);
   });
 
+  it("starts a fresh staging CDN grant refresh when a prior in-flight refresh was cancelled", async () => {
+    const expires = inAnHour();
+    const cookie = grantCookie(expires);
+    let grantLookups = 0;
+    const firstGrantStarted = Promise.withResolvers<void>();
+    const firstGrantRelease = Promise.withResolvers<void>();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init: RequestInit) => {
+        const headers = new Headers(init.headers);
+        if (url === GRANT_URL) {
+          grantLookups += 1;
+          if (grantLookups === 1) {
+            firstGrantStarted.resolve();
+            await firstGrantRelease.promise;
+            throw new DOMException("The operation was aborted.", "AbortError");
+          }
+          return Response.json({ expires, cookie });
+        }
+        if (headers.get("cookie") === cookie) {
+          return new Response("ok", { status: 200 });
+        }
+        return new Response(null, { status: 403 });
+      }),
+    );
+    const { releaseFetch } = staging("managed", FAKE_HOST_TOKEN, REPO);
+    const firstAbort = new AbortController();
+    const firstReq = releaseFetch(`${CDN_URL}/first`, {
+      signal: firstAbort.signal,
+    });
+    await firstGrantStarted.promise;
+    firstAbort.abort(new Error("caller-1 cancelled"));
+    await expect(firstReq).rejects.toThrow("caller-1 cancelled");
+
+    // First grant promise has NOT settled yet, but its controller is aborted.
+    // A second live caller must start a fresh grant lookup instead of joining the aborted one.
+    const secondRes = await releaseFetch(`${CDN_URL}/second`, {});
+    firstGrantRelease.resolve();
+    expect(secondRes.status).toBe(200);
+    expect(grantLookups).toBe(2);
+  });
+
+  it("rejects an already-aborted caller before starting a shared grant refresh", async () => {
+    let grantLookups = 0;
+    const abortController = new AbortController();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        if (url === GRANT_URL) {
+          grantLookups += 1;
+          return Response.json({
+            expires: inAnHour(),
+            cookie: grantCookie(inAnHour()),
+          });
+        }
+        // Abort right as the 403 response is returned, before grant refresh starts.
+        abortController.abort(new Error("aborted before grant"));
+        return new Response(null, { status: 403 });
+      }),
+    );
+    const { releaseFetch } = staging("managed", FAKE_HOST_TOKEN, REPO);
+    await expect(
+      releaseFetch(`${CDN_URL}/aborted`, { signal: abortController.signal }),
+    ).rejects.toThrow("aborted before grant");
+    expect(grantLookups).toBe(0);
+  });
+
   it("rethrows any other error as it is", async () => {
     process.env[STAGING_RELEASE_TOKEN_ENV] = FAKE_GITHUB_TOKEN;
     stubFetch((url) =>

@@ -260,12 +260,17 @@ async function acquireStagingCdnGrant(
     cached = null;
   }
   let inFlight = refreshInFlight;
-  if (inFlight === null) {
+  if (inFlight === null || inFlight.controller.signal.aborted) {
+    if (signal?.aborted) {
+      throw signal.reason instanceof Error
+        ? signal.reason
+        : new DOMException("The operation was aborted.", "AbortError");
+    }
     const generation = grantGeneration;
     const controller = new AbortController();
     const promise = grants(controller.signal)
       .then((grant) => {
-        if (grantGeneration === generation) {
+        if (grantGeneration === generation && !controller.signal.aborted) {
           cached = grant;
         }
         return grant;
