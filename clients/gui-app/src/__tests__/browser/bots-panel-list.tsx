@@ -101,8 +101,8 @@ interface BotsPanelProbe {
   readonly reveal: (chatId: string) => void;
   /** The chats open as tiles on the task's canvas. */
   readonly openedChatIds: () => ReadonlyArray<string>;
-  /** The names of every tile open there. */
-  readonly openedNames: () => ReadonlyArray<string>;
+  /** The names of the tiles in each of the canvas's panes, left to right. */
+  readonly paneTiles: () => ReadonlyArray<ReadonlyArray<string>>;
 }
 
 declare global {
@@ -768,11 +768,15 @@ export function Column(): ReactNode {
           useEpicCanvasStore.getState().canvasByTabId[VIEW_TAB_ID]
             ?.tilesByInstanceId ?? {},
         ).flatMap((tile) => (tile === undefined ? [] : [tile.id])),
-      openedNames: () =>
-        Object.values(
-          useEpicCanvasStore.getState().canvasByTabId[VIEW_TAB_ID]
-            ?.tilesByInstanceId ?? {},
-        ).flatMap((tile) => (tile === undefined ? [] : [tile.name])),
+      paneTiles: () => {
+        const canvas = useEpicCanvasStore.getState().canvasByTabId[VIEW_TAB_ID];
+        if (canvas === undefined) return [];
+        return collectPanes(canvas.root).map((shown) =>
+          shown.tabInstanceIds.map(
+            (id) => canvas.tilesByInstanceId[id]?.name ?? id,
+          ),
+        );
+      },
     };
     return () => {
       window.__botsPanelProbe = undefined;

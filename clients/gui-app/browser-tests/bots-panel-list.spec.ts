@@ -22,7 +22,7 @@ declare global {
       readonly failed: (chatIds: ReadonlyArray<string>) => void;
       readonly reveal: (chatId: string) => void;
       readonly openedChatIds: () => ReadonlyArray<string>;
-      readonly openedNames: () => ReadonlyArray<string>;
+      readonly paneTiles: () => ReadonlyArray<ReadonlyArray<string>>;
     };
   }
 }
