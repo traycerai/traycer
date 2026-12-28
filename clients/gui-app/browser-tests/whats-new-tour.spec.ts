@@ -379,7 +379,9 @@ test("the message on the Sandboxes floor sends the work", async ({
   await expect(work).toBeHidden();
   await expect(reply).toBeHidden();
   await page.locator(".whats-new-send").click();
-  await expect(work).toBeVisible();
+  await expect(work.locator("li > span").last()).toHaveCSS("opacity", "1", {
+    timeout: 10_000,
+  });
   await expect(reply).toHaveCSS("opacity", "1", { timeout: 10_000 });
   await expectPictureFits(page);
   await picture(page, info, "sent");

@@ -39,7 +39,7 @@ const ENVIRONMENT_WORDS: FloorWords = {
   heading: "Set up once. Use everywhere.",
   text: "Your agent accounts, connectors and skills live in Personal, which is yours alone. Every computer in it shares them.",
   start:
-    "On the computer you want to add, open Settings, press Manage next to Environment, then “Move to Personal…”.",
+    "On the computer you want to add, open Settings › Getting started and press “Move to Personal”.",
 };
 const SANDBOX_WORDS: FloorWords = {
   heading: "Send the heavy work to the cloud.",
@@ -78,11 +78,12 @@ export const FLOORS: Readonly<Record<FloorIndex, Floor>> = {
     upgraded: {
       ...CONNECTOR_WORDS,
       start:
-        "Connect Slack in Settings › Connectors, then add it to a bot. Your MCP servers keep working.",
+        "In Settings, pick Personal, connect Slack under Connectors, then add it to a bot. Your MCP servers keep working.",
     },
     fresh: {
       ...CONNECTOR_WORDS,
-      start: "Connect Slack in Settings › Connectors, then add it to a bot.",
+      start:
+        "In Settings, pick Personal, connect Slack under Connectors, then add it to a bot.",
     },
   },
   [FLOOR.factories]: {
@@ -111,7 +112,7 @@ export const FLOORS: Readonly<Record<FloorIndex, Floor>> = {
   },
   [FLOOR.sandboxes]: {
     label: "Sandboxes",
-    before: "Every build and test ran on your own computers.",
+    before: "Big builds and tests tied up your computer.",
     upgraded: SANDBOX_WORDS,
     fresh: SANDBOX_WORDS,
   },
