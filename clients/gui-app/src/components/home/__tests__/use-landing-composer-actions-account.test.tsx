@@ -1,3 +1,4 @@
+import { landingSiblingFingerprint } from "@traycer-clients/shared/landing-send-operations";
 import "../../../../__tests__/test-browser-apis";
 import {
   defaultToolbar,
@@ -947,6 +948,11 @@ describe("home Send across an account change", () => {
         { method: "epic.create", account: "user-a" },
       ]);
 
+      const submittedFingerprint = landingSiblingFingerprint(
+        main.windows
+          .landingProjection("account-switch")
+          .landingDrafts.find((row) => row.id === draftId),
+      );
       const clearing = requestDesktopClear();
       bound.track(clearing.then(() => undefined));
       const clear = await untilAborted(clearing, testSignal);
@@ -964,6 +970,7 @@ describe("home Send across an account change", () => {
           confirmedAccountId: "user-a",
           confirmedSource: {
             kind: "after-clear",
+            submittedFingerprint,
             clearRevision: admission.clearRevision ?? 0,
             writeAdmissionId:
               admission.writeAdmissionId ?? admission.admissionId,
