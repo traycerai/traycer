@@ -28,6 +28,8 @@ type DispatchSite = {
 
 type SourceFile = { readonly path: string; readonly contents: string };
 const appRoot = resolve(import.meta.dirname, "../../../../");
+const sidebarDeleteMarker = "deleteArtifact.mutateAsync({";
+const sidebarDeleteCall = /\bdeleteArtifact\s*\.\s*mutateAsync\s*\(\s*\{/g;
 const floatingCreateMarker = "createThread.mutateAsync(submission)";
 const floatingCreateCall =
   /\bcreateThread\s*\.\s*mutateAsync\s*\(\s*submission\s*,?\s*\)/g;
@@ -387,7 +389,7 @@ const censusRows: ReadonlyArray<{
       {
         name: "Sidebar batch artifact Delete",
         source: "src/components/epic-canvas/sidebar/epic-sidebar.tsx",
-        evidence: "deleteArtifact.mutateAsync({",
+        evidence: sidebarDeleteMarker,
       },
       {
         name: "Phone switcher artifact Delete",
@@ -834,6 +836,8 @@ function readProductionSourceFiles(clientsRoot: string): SourceFile[] {
 }
 
 function markerCounts(source: string, marker: string): number {
+  if (marker === sidebarDeleteMarker)
+    return [...source.matchAll(sidebarDeleteCall)].length;
   if (marker === floatingCreateMarker)
     return [...source.matchAll(floatingCreateCall)].length;
   let count = 0;
@@ -1104,8 +1108,8 @@ describe("T7 task-write dispatch census", () => {
     );
 
     for (const site of dispatchSites) {
-      const source = inventory.sources.get(site.source)?.contents;
-      expect(source, `${site.name} source`).toContain(site.evidence);
+      const source = inventory.sources.get(site.source);
+      expect(source?.markers.get(site.evidence), `${site.name} source`).toBe(1);
       if (
         [
           "history-row-requester",
@@ -1145,6 +1149,22 @@ describe("T7 task-write dispatch census", () => {
         }),
       ),
     ).toThrow(/Unclassified T7 dispatch source markers/);
+  });
+
+  it.each([
+    { count: 0, replacement: "otherDelete.mutateAsync({" },
+    { count: 2, replacement: "deleteArtifact.mutateAsync({});\n$&" },
+  ])("rejects $count sidebar batch deletes", ({ count, replacement }) => {
+    const path = "src/components/epic-canvas/sidebar/epic-sidebar.tsx";
+    const contents = inventory.sources.get(path)?.contents;
+    if (contents === undefined) throw new Error("Missing sidebar source");
+    const changed = contents.replace(sidebarDeleteCall, replacement);
+    expect(changed).not.toBe(contents);
+    expect(() =>
+      assertCompleteSourceCensus(
+        injectSource(inventory, { path, contents: changed }),
+      ),
+    ).toThrow(`${path}: "${sidebarDeleteMarker}" (expected 1, found ${count})`);
   });
 
   it.each(["void submission", "createThread.mutateAsync(otherSubmission)"])(
