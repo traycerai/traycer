@@ -18,6 +18,7 @@ import {
   entryFrame,
   PLAN_EPOCH,
   stampIndexExportStream,
+  type FakeIndexExportStreamClient,
 } from "@/lib/host/test-support/fake-index-export-stream-client";
 import {
   EpicSessionContext,
@@ -425,20 +426,11 @@ it.each(["whole", "paged"] as const)(
   },
 );
 
-it("exports later readable entries and recovers all five bodies that start unavailable", async () => {
-  const rig = await exportRig("paged", {
-    includeNested: true,
-    hostHasNested: true,
-  });
-  const entries = [
-    { id: ROOT, title: "Plan" },
-    ...Array.from({ length: 4 }, (_, index) => ({
-      id: `section-${index + 1}`,
-      title: `Section ${index + 1}`,
-    })),
-    { id: "appendix", title: "Appendix" },
-  ];
-  rig.stream.servePlan([
+function serveArchivePlan(
+  stream: FakeIndexExportStreamClient,
+  entries: readonly { id: string; title: string }[],
+): void {
+  stream.servePlan([
     ...entries.map(({ id, title }) =>
       entryFrame({
         id,
@@ -453,6 +445,22 @@ it("exports later readable entries and recovers all five bodies that start unava
       authorityEpoch: PLAN_EPOCH,
     }),
   ]);
+}
+
+it("exports later readable entries and recovers all five bodies that start unavailable", async () => {
+  const rig = await exportRig("paged", {
+    includeNested: true,
+    hostHasNested: true,
+  });
+  const entries = [
+    { id: ROOT, title: "Plan" },
+    ...Array.from({ length: 4 }, (_, index) => ({
+      id: `section-${index + 1}`,
+      title: `Section ${index + 1}`,
+    })),
+    { id: "appendix", title: "Appendix" },
+  ];
+  serveArchivePlan(rig.stream, entries);
   let bodiesReady = false;
   rig.stream.serveBodies((body) => {
     if (bodiesReady || body.artifactId === "appendix") {
@@ -491,6 +499,99 @@ it("exports later readable entries and recovers all five bodies that start unava
   }
   expect(rig.stream.bodies.every((body) => body.closed)).toBe(true);
   expect(notify).not.toHaveBeenCalled();
+});
+
+it("exports recovered overflow bodies while the first two waits stay parked", async () => {
+  const rig = await exportRig("paged", {
+    includeNested: true,
+    hostHasNested: true,
+  });
+  const stuck = ["stuck-1", "stuck-2"];
+  const late = ["late-1", "late-2", "late-3"];
+  serveArchivePlan(
+    rig.stream,
+    [ROOT, ...stuck, ...late].map((id) => ({
+      id,
+      title: id === ROOT ? "Plan" : id,
+    })),
+  );
+  let recovered = false;
+  rig.stream.serveBodies((body) => {
+    if (
+      body.artifactId === ROOT ||
+      (recovered && late.includes(body.artifactId))
+    )
+      body.emitDoc(`Body of ${body.artifactId}`);
+    else body.emitUnavailable("bodyUnavailable", false);
+  });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  await act(async () => {
+    rig.start();
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  const opened = rig.stream.bodies.length;
+  await act(async () => {
+    recovered = true;
+    await vi.advanceTimersByTimeAsync(1000);
+  });
+  expect(
+    rig.stream.bodies.slice(opened).map((body) => body.artifactId),
+  ).toEqual(late);
+  expect(
+    rig.stream.bodies
+      .filter((body) => !body.closed)
+      .map((body) => body.artifactId),
+  ).toEqual(stuck);
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(UNARY_RESPONSE_TIMEOUT_MS - 1000);
+  });
+  vi.useRealTimers();
+
+  expect(await savedText(true)).toContain("Body of late-3");
+  const paths = Object.keys(
+    unzipSync(new Uint8Array(await saves[0].arrayBuffer())),
+  );
+  expect(paths).toHaveLength(4);
+  expect(paths).toEqual(
+    expect.arrayContaining(late.map((id) => `Plan/${id}.md`)),
+  );
+  expect(rig.stream.bodies.every((body) => body.closed)).toBe(true);
+});
+
+it("reopens only enough waiting bodies to refill each freed place", async () => {
+  const rig = await exportRig("paged", {
+    includeNested: true,
+    hostHasNested: true,
+  });
+  const entries = [
+    { id: ROOT, title: "Plan" },
+    ...Array.from({ length: 19 }, (_, i) => ({
+      id: `child-${i}`,
+      title: `Child ${i}`,
+    })),
+  ];
+  serveArchivePlan(rig.stream, entries);
+  rig.stream.serveBodies((body) =>
+    body.emitUnavailable("bodyUnavailable", false),
+  );
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  await act(async () => {
+    rig.start();
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  for (const entry of entries) {
+    const waiting = rig.stream.bodies.find((body) => !body.closed);
+    if (waiting === undefined) throw new Error("Expected a parked body");
+    expect(waiting.artifactId).toBe(entry.id);
+    await act(async () => {
+      waiting.emitDoc(`Body of ${entry.id}`);
+      await vi.advanceTimersByTimeAsync(0);
+    });
+  }
+  vi.useRealTimers();
+
+  expect(await savedText(true)).toContain("Body of child-18");
+  expect(rig.stream.bodies).toHaveLength(2 * entries.length - 2);
 });
 
 it.each(["whole", "paged"] as const)(

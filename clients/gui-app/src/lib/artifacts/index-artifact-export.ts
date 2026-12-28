@@ -20,6 +20,7 @@ import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/art
 import * as Y from "yjs";
 import { displayTitle } from "@/lib/display-title";
 import { mapWithConcurrency } from "@/lib/map-with-concurrency";
+import { waitUnlessAborted } from "@/lib/wait-unless-aborted";
 import {
   serializeArtifactMarkdown,
   type ArtifactExportSource,
@@ -361,61 +362,85 @@ export async function readArtifactExportBodies({
   const abort = new AbortController();
   const bodySignal = AbortSignal.any([signal, abort.signal]);
   const parked = new Set<Promise<void>>();
-  let pending = sources.map((source, index) => ({ source, index }));
+  const entries = sources.map((source, index) => ({ source, index }));
+  const pending = new Set<(typeof entries)[number]>();
 
-  const readRound = async () => {
-    const round = pending;
-    pending = [];
-    await mapWithConcurrency(
-      round,
-      PARALLEL_BODY_READS,
-      ({ source, index }) => {
-        const slot = Promise.withResolvers<void>();
-        const task: Promise<void> = (async () => {
-          bodySignal.throwIfAborted();
-          // This await also lets the callback capture the task before it opens
-          // a stream, whose first frame may arrive as soon as we subscribe.
-          await beforeBody?.(source.id, bodySignal);
-          const markdown = await readBody(
-            client,
-            { epicId, artifactId: source.id, authorityEpoch },
-            bodySignal,
-            () => {
-              if (parked.has(task)) return true;
-              if (parked.size >= PARALLEL_BODY_READS) return false;
-              parked.add(task);
-              slot.resolve();
-              return true;
-            },
-          );
-          bodySignal.throwIfAborted();
-          if (markdown === BODY_RETRY) {
-            pending.push({ source, index });
-          } else if (markdown !== null) {
-            artifacts[index] = { ...source, markdown };
-            read += 1;
-          }
-        })()
-          .catch((error: unknown) => abort.abort(error))
-          .finally(() => {
-            parked.delete(task);
-          });
-        return Promise.race([task, slot.promise]);
-      },
-    );
-    bodySignal.throwIfAborted();
+  const readEntry = (entry: (typeof entries)[number]): Promise<boolean> => {
+    const { source, index } = entry;
+    const slot = Promise.withResolvers<boolean>();
+    const task: Promise<void> = (async () => {
+      bodySignal.throwIfAborted();
+      // Let the park callback capture the task before the first stream frame.
+      await beforeBody?.(source.id, bodySignal);
+      const markdown = await readBody(
+        client,
+        { epicId, artifactId: source.id, authorityEpoch },
+        bodySignal,
+        () => {
+          if (parked.has(task)) return true;
+          if (parked.size >= PARALLEL_BODY_READS) return false;
+          parked.add(task);
+          slot.resolve(true);
+          return true;
+        },
+      );
+      bodySignal.throwIfAborted();
+      if (markdown === BODY_RETRY) {
+        pending.add(entry);
+      } else if (markdown !== null) {
+        artifacts[index] = { ...source, markdown };
+        read += 1;
+      }
+    })()
+      .catch((error: unknown) => abort.abort(error))
+      .finally(() => {
+        parked.delete(task);
+      });
+    return Promise.race([task.then(() => false), slot.promise]);
+  };
+
+  const waitForRetry = async (delayMs: number): Promise<boolean> => {
+    const pause = new AbortController();
+    try {
+      return await Promise.race([
+        Promise.race(parked).then(() => false),
+        waitUnlessAborted(
+          delayMs,
+          AbortSignal.any([bodySignal, pause.signal]),
+          "The export was interrupted.",
+        ).then(() => true),
+      ]);
+    } finally {
+      pause.abort();
+    }
   };
 
   try {
-    await readRound();
-    while (pending.length > 0) {
-      // Try the overflow after visiting every unread entry. If they are still
-      // unavailable, let one of the two parked subscriptions finish before
-      // reopening them again.
-      await readRound();
-      if (pending.length > 0 && parked.size >= PARALLEL_BODY_READS)
-        await Promise.race(parked);
+    await mapWithConcurrency(entries, PARALLEL_BODY_READS, readEntry);
+    let retryDelayMs = 1_000;
+    while (pending.size > 0) {
       bodySignal.throwIfAborted();
+      const retryWhileFull =
+        parked.size >= PARALLEL_BODY_READS &&
+        (await waitForRetry(retryDelayMs));
+      bodySignal.throwIfAborted();
+      if (retryWhileFull) retryDelayMs = Math.min(retryDelayMs * 2, 4_000);
+      // An overflow stream cannot signal readiness after it closes. Revisit
+      // it on the backoff, but only refill freed places when a parked read
+      // finishes first.
+      let remaining = pending.size;
+      for (const entry of pending) {
+        if (
+          remaining === 0 ||
+          (!retryWhileFull && parked.size >= PARALLEL_BODY_READS)
+        )
+          break;
+        remaining--;
+        pending.delete(entry);
+        const parkedEntry = await readEntry(entry);
+        bodySignal.throwIfAborted();
+        if (retryWhileFull && parkedEntry) break;
+      }
     }
     await Promise.all(parked);
     bodySignal.throwIfAborted();
