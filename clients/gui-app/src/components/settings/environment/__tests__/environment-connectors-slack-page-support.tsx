@@ -152,6 +152,8 @@ export class SlackServer implements BotConnectorSettingsClient {
    * "unread": the read fails.
    */
   waiting: readonly WaitingBot[] | null | "unread" = [];
+  replaced = new Set<string>();
+  removed: string[] = [];
   refuseWrites = false;
   /** Bots whose write is refused at once, ahead of any held one. */
   refusedAtOnce: readonly string[] = [];
@@ -171,6 +173,23 @@ export class SlackServer implements BotConnectorSettingsClient {
     return () => undefined;
   }
 
+  private async disconnect(
+    request: Extract<
+      BotConnectorSettingsRequest,
+      { op: "slack-app.disconnect" }
+    >,
+  ): Promise<BotConnectorSettingsResult> {
+    this.removed.push(request.write.installKey);
+    const id = request.write.botChatId;
+    if (id === TRIAGE.botChatId) await this.held;
+    if (this.refusedAtOnce.includes(id)) return { kind: "not_found" };
+    this.slackBots =
+      this.slackBots?.filter((bot) => bot.botChatId !== id) ?? null;
+    return {
+      kind: "ok",
+      answer: { op: request.op, slackApp: { state: "none", refusal: null } },
+    };
+  }
   async send(
     request: BotConnectorSettingsRequest,
   ): Promise<BotConnectorSettingsResult> {
@@ -182,6 +201,27 @@ export class SlackServer implements BotConnectorSettingsClient {
       return this.waiting === "unread"
         ? { kind: "not_found" }
         : { kind: "ok", answer: { op: request.op, bots: this.waiting } };
+    if (request.op === "chat-services.list")
+      return {
+        kind: "ok",
+        answer: { op: request.op, services: [SLACK_SERVICE] },
+      };
+    if (request.op === "slack-app.get")
+      return {
+        kind: "ok",
+        answer: {
+          op: request.op,
+          slackApp: {
+            state: "connected",
+            name: "Slack bot",
+            installKey:
+              request.bot.botChatId +
+              (this.replaced.has(request.bot.botChatId) ? "-new" : "-install"),
+            openUrl: "https://slack.com",
+          },
+        },
+      };
+    if (request.op === "slack-app.disconnect") return this.disconnect(request);
     if (request.op !== "chat-services.update") return { kind: "not_found" };
     const { botChatId, provider, action } = request.write;
     this.writes.push({ botChatId, provider, action });

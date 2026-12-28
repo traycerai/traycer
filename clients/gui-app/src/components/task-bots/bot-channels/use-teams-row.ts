@@ -2,7 +2,11 @@ import { useEffect, useEffectEvent, useRef, useState } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { toast } from "sonner";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
-import type { TeamsAppChoices } from "@traycer/protocol/environment/connector-teams-app";
+import type {
+  TeamsAppChoices,
+  TeamsAppState,
+  TeamsConnection,
+} from "@traycer/protocol/environment/connector-teams-app";
 import { attemptPhase } from "@/components/settings/environment/connector-attempt-status";
 import {
   dismissFailedReturn,
@@ -183,6 +187,18 @@ function useBotEnvironment(args: TeamsRowControlArgs) {
   };
 }
 
+export function teamsAppStays(
+  app: TeamsAppState | null,
+  connection: TeamsConnection | undefined,
+): boolean {
+  if (app?.state !== "connected") return false;
+  return (
+    app.access === "each" ||
+    connection?.state === "unavailable" ||
+    (connection?.state === "connected" && connection.signIn !== null)
+  );
+}
+
 /** The last answer holds during a refresh and after a failed read. */
 export function useTeamsAppReach(teamsApp: BotTeamsApp): TeamsAppReach {
   const app = ownState(teamsApp);
@@ -192,14 +208,10 @@ export function useTeamsAppReach(teamsApp: BotTeamsApp): TeamsAppReach {
     held ? environmentId : null,
   );
   const makerMissing = held && data?.state === "unavailable";
-  const access = app?.state === "connected" ? app.access : null;
-  const signInMissing = data?.state === "connected" && data.signIn !== null;
   return {
     reading: held && isFetching,
     makerMissing,
-    appStays:
-      access === "each" ||
-      (access === "full" && (makerMissing || signInMissing)),
+    appStays: teamsAppStays(app, data),
   };
 }
 

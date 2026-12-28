@@ -161,7 +161,7 @@ describe("botConnectorSettingsViaHttp routes", () => {
       Authorization: `Bearer ${BEARER}`,
       Accept: "application/json",
       "x-traycer-host-capabilities":
-        "connector-usage-appearance,connector-usage-more,connector-usage-unnamed,connector-usage-webhooks,connector-usage-jira-disconnect-triggers,connector-usage-triggers,connector-usage-paused,connector-usage-github-bots,connector-usage-computer,connector-trigger-answers,connector-usage-without-github",
+        "connector-usage-appearance,connector-usage-more,connector-usage-unnamed,connector-usage-webhooks,connector-usage-jira-disconnect-triggers,connector-usage-triggers,connector-usage-paused,connector-usage-activity,connector-usage-github-bots,connector-usage-computer,connector-trigger-answers,connector-usage-without-github",
     });
   });
 
@@ -202,6 +202,7 @@ describe("botConnectorSettingsViaHttp routes", () => {
     const names =
       sent[0]?.request.headers["x-traycer-host-capabilities"]?.split(",");
     expect(names).toContain("connector-usage-only-github");
+    expect(names).toContain("connector-usage-activity");
     expect(names).not.toContain("connector-usage-without-github");
   });
 
