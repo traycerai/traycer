@@ -163,7 +163,7 @@ test.describe("on a phone", () => {
       await expect(earlier).toBeVisible();
 
       if (question === "choice") {
-        await page.getByRole("button", { name: "Other" }).tap();
+        await page.getByRole("button", { name: "Type your answer" }).tap();
       } else {
         await page.locator(`${CARD} [role="textbox"]`).tap();
       }
@@ -267,7 +267,7 @@ test.describe("on a phone", () => {
     page,
   }) => {
     await openQuestion(page, "choice");
-    await page.getByRole("button", { name: "Other" }).tap();
+    await page.getByRole("button", { name: "Type your answer" }).tap();
     const editor = page.locator(EDITOR);
     await expect(editor).toBeFocused();
     await page.keyboard.insertText("After lunch");

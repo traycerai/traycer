@@ -51,8 +51,13 @@ async function ask(page: Page, requestId: string): Promise<void> {
 
 async function focusAnswer(page: Page, choice: boolean): Promise<void> {
   if (choice) {
-    const other = page.getByRole("button", { name: /^Other/ }).last();
-    const point = await centreOf(other);
+    const typedAnswer = page
+      .getByRole("button", {
+        name: "Type your answer",
+        exact: true,
+      })
+      .last();
+    const point = await centreOf(typedAnswer);
     await page.mouse.click(point.x, point.y);
   } else {
     const textbox = page.locator(`${SCROLL} [role="textbox"]`).last();
@@ -1115,7 +1120,7 @@ test.describe("numbered question rows", () => {
     await open(page, "view=detailed&question=choice");
   });
 
-  test("a new question leaves an empty composer alone, and Other takes its own digits", async ({
+  test("a new question leaves an empty composer alone, and Type your answer takes its own digits", async ({
     page,
   }) => {
     await page.evaluate(() => {
@@ -1132,10 +1137,12 @@ test.describe("numbered question rows", () => {
     await expect(composer).toHaveText("1");
     await page.getByRole("button", { name: "Option A" }).focus();
     await page.keyboard.press("3");
-    const other = page.getByRole("textbox", { name: "Other answer" });
-    await expect(other).toBeFocused();
+    const typedAnswer = page.getByRole("textbox", {
+      name: "Type your answer",
+    });
+    await expect(typedAnswer).toBeFocused();
     await page.keyboard.press("2");
-    await expect(other).toHaveText("2");
+    await expect(typedAnswer).toHaveText("2");
     await expect(page.locator("[data-settled]")).toHaveCount(0);
   });
 

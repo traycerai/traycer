@@ -151,8 +151,27 @@ function press(name: string): HTMLElement {
   return screen.getByRole("button", { name });
 }
 
+function expectDots2Frames(control: HTMLElement | null): void {
+  if (control === null) throw new Error("the sending control has no frame");
+  expect(control.textContent).toContain("⣾");
+  expect(control.textContent).not.toContain("⠋");
+}
+
 describe("RequestQuestionCard open", () => {
-  it("tags the recommended option without choosing it and keeps the send arrow out until Other is picked", () => {
+  it.each(["choice", "multiChoice"] as const)(
+    'shows the words "Type your answer" on a %s question before the row is picked',
+    (type) => {
+      const input = questionInput("Colors", [
+        choiceField("colors", { label: "Colors", type }),
+      ]);
+      renderCard(`typed-row-${type}`, input, "open");
+
+      expect(screen.getByText("Type your answer")).toBeTruthy();
+      expect(screen.queryByText("Other")).toBeNull();
+    },
+  );
+
+  it("tags the recommended option without choosing it and keeps the send arrow out until the typed-answer row is picked", () => {
     const request = inputRequest("open-pick", CURRENCY, {});
     seatRequests(session, OWNER_ACCESS, [request]);
     render(
@@ -216,7 +235,7 @@ describe("RequestQuestionCard open", () => {
     ).toBeTruthy();
   });
 
-  it("offers Skip without a send arrow before Other is picked, and Skip sends no answers", () => {
+  it("offers Skip without a send arrow before the typed-answer row is picked, and Skip sends no answers", () => {
     const bare = questionInput("Region", [
       choiceField("region", { label: "Region", pick: null }),
     ]);
@@ -1080,6 +1099,7 @@ describe("RequestQuestionCard typed answers", () => {
       [{ fieldId: "name", value: { optionIds: [], text: "Zeus" } }],
     ]);
     expect(send.getAttribute("aria-busy")).toBe("true");
+    expectDots2Frames(send);
   });
 
   it("goes live and focused on focus, takes typing, sends on Enter, and ignores Enter while Send is off", () => {
@@ -1102,14 +1122,14 @@ describe("RequestQuestionCard typed answers", () => {
     expect(answersSent()).toHaveLength(1);
   });
 
-  it("mounts the Other editor live and focused the moment Other is picked", () => {
+  it("mounts the typed-answer editor live and focused the moment its row is picked", () => {
     const account = questionInput("Account", [
       choiceField("account", { label: "Account" }),
     ]);
     renderCard("pick-other", account, "open");
     expect(liveEditor()).toBeNull();
 
-    fireEvent.click(press("Other"));
+    fireEvent.click(press("Type your answer"));
 
     expect(document.activeElement).toBe(theLiveEditor().dom);
     act(() => {
@@ -1365,6 +1385,7 @@ describe("Answering a numbered question", () => {
     fireEvent.click(press("US dollars"));
     finishHighlight();
     expect(first.getAttribute("aria-busy")).toBe("true");
+    expectDots2Frames(first.parentElement);
     fireEvent.click(press("US dollars"));
     finishHighlight();
     expect(answersSent()).toEqual([
@@ -1390,9 +1411,10 @@ describe("Answering a numbered question", () => {
     fireEvent.click(press("Send answers"));
 
     expect(answersSent()).toEqual([[]]);
+    expectDots2Frames(press("Send answers"));
   });
 
-  it("shows only the nine single-digit shortcuts, even with ten options and Other", () => {
+  it("shows only the nine single-digit shortcuts, even with ten options and a typed-answer row", () => {
     const options = Array.from({ length: 10 }, (_, index) =>
       plainOption(String(index), "Item " + String(index + 1)),
     );
@@ -1403,7 +1425,9 @@ describe("Answering a numbered question", () => {
     );
     expect(press("Item 9").getAttribute("aria-keyshortcuts")).toBe("9");
     expect(press("Item 10").hasAttribute("aria-keyshortcuts")).toBe(false);
-    expect(press("Other").hasAttribute("aria-keyshortcuts")).toBe(false);
+    expect(press("Type your answer").hasAttribute("aria-keyshortcuts")).toBe(
+      false,
+    );
     expect(screen.queryByText("10")).toBeNull();
     expect(screen.queryByText("11")).toBeNull();
     fireEvent.click(press("Item 10"));
@@ -1422,7 +1446,7 @@ describe("Answering a numbered question", () => {
     expect(press("Option A").getAttribute("aria-keyshortcuts")).toBe("1");
     fireEvent.click(press("Option A"));
     fireEvent.click(press("Option B"));
-    fireEvent.click(press("Other"));
+    fireEvent.click(press("Type your answer"));
     act(() => {
       theLiveEditor().editor.commands.setContent(
         paragraphOf({ type: "text", text: "Custom color" }),
@@ -1443,11 +1467,16 @@ describe("Answering a numbered question", () => {
     ]);
   });
 
-  it("retains Other and its typed text after the host refuses the send", () => {
+  it("retains the typed-answer row and its text after the host refuses the send", () => {
     renderCard("other-retry", CURRENCY, "open");
     expect(screen.queryByRole("button", { name: "Send answer" })).toBeNull();
-    expect(press("Other").getAttribute("aria-keyshortcuts")).toBe("3");
-    fireEvent.click(press("Other"));
+    expect(press("Type your answer").getAttribute("aria-keyshortcuts")).toBe(
+      "3",
+    );
+    fireEvent.click(press("Type your answer"));
+    expect(
+      screen.getByRole("textbox", { name: "Type your answer" }),
+    ).toBeTruthy();
     act(() => {
       theLiveEditor().editor.commands.setContent(
         paragraphOf({ type: "text", text: "Euros" }),
@@ -1459,12 +1488,14 @@ describe("Answering a numbered question", () => {
     expect(
       send
         .closest("[role=presentation]")
-        ?.contains(screen.getByRole("textbox")),
+        ?.contains(screen.getByRole("textbox", { name: "Type your answer" })),
     ).toBe(true);
     fireEvent.click(send);
     rejectAnswer();
     expect(hasUnsentRequestAnswer(SCOPE)).toBe(true);
-    expect(screen.getByRole("textbox").textContent).toBe("Euros");
+    expect(
+      screen.getByRole("textbox", { name: "Type your answer" }).textContent,
+    ).toBe("Euros");
     fireEvent.click(press("Send answer"));
     expect(answersSent()).toHaveLength(2);
     expect(answersSent()[1]).toEqual([
