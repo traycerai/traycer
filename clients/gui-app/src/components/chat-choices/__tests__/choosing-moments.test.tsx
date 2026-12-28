@@ -66,10 +66,16 @@ it("shows in-a-moment until the first answer, then enables choices", async () =>
     chatChoicesAnswer: answer,
   });
   expect(choosingLine()).toContain("You can change chats in a moment");
+  expect(screen.getByRole("dialog").textContent).not.toContain(
+    "You can already make any chat a bot, a thread or a worker.",
+  );
   expect(screen.queryByRole("button", { name: /Change to…/ })).toBeNull();
   act(() => resolveRead(choicesAnswer("m1", [], true)));
   await screen.findByRole("button", { name: "Change to… Load test" });
   expect(choosingLine()).toContain("Press Change to… on a chat");
+  expect(screen.getByRole("dialog").textContent).toContain(
+    "You can already make any chat a bot, a thread or a worker.",
+  );
   expect(task.chatChoiceRequests().some(({ kind }) => kind === "save")).toBe(
     false,
   );
@@ -82,6 +88,9 @@ it("uses the wait line when choices close or no chat can be chosen", async () =>
   });
   await waitFor(() =>
     expect(choosingLine()).toContain("You can change chats in a moment"),
+  );
+  expect(screen.getByRole("dialog").textContent).not.toContain(
+    "You can already make any chat a bot, a thread or a worker.",
   );
   expect(screen.queryByRole("button", { name: /Change to…/ })).toBeNull();
 
