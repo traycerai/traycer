@@ -198,6 +198,7 @@ import {
   aggregateUnsyncedSnapshots,
   registerLifecycleIpc,
 } from "./lifecycle-ipc";
+import type { HostStartStatus } from "../../ipc-contracts/host-management-types";
 import type {
   ActivateInstalledOk,
   ApplyStagedOutcome,
@@ -654,6 +655,7 @@ export interface IpcHostController {
    */
   readonly lifecycleAdmissionBlock: LifecycleAdmissionBlock | null;
   getStatus(): Promise<HostControllerStatus>;
+  getHostStartStatus?(): Promise<HostStartStatus | null>;
   /** `getStatus`, plus the instant the clock alone would change it. */
   readTimedStatus(): Promise<TimedHostControllerStatus>;
   /** Every file whose change can change `getStatus`'s answer. */

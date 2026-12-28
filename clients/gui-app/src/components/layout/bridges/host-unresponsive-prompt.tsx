@@ -4,6 +4,7 @@ import type {
   LocalHostUnresponsive,
   LocalHostUnresponsiveOffer,
 } from "@traycer-clients/shared/platform/runner-host";
+import { HostStartFailureDialog } from "@/components/host/local-host-start-dialog";
 import { ActionToastContent } from "@/components/layout/bridges/action-toast-content";
 import { useRunnerForceRestartUnresponsiveHost } from "@/hooks/runner/use-runner-force-restart-unresponsive-host-mutation";
 import { useRunnerHost } from "@/providers/use-runner-host";
@@ -86,5 +87,8 @@ export function HostUnresponsivePrompt() {
     };
   }, [forceRestart, runnerHost]);
 
-  return null;
+  return runnerHost.hostManagement?.getHostStartStatus &&
+    runnerHost.hostManagement.startStoppedHost ? (
+    <HostStartFailureDialog />
+  ) : null;
 }
