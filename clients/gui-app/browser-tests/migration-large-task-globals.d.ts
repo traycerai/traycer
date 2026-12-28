@@ -10,6 +10,7 @@ declare global {
       readonly updateTitle: (chatId: string, title: string) => void;
       readonly markDone: (chatId: string) => void;
       readonly refuse: (chatId: string) => void;
+      readonly turnIntoWait: () => void;
       readonly turnIntoLesson: () => void;
     };
   }

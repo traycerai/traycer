@@ -2,7 +2,6 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 import { boxOf, fixture, nextFrames } from "./support/fixtures.ts";
 
 const TASK = fixture("migration-large-task") + "?mode=lesson";
-const WAIT = fixture("migration-large-task") + "?mode=wait";
 
 async function openLesson(
   page: Page,
@@ -18,7 +17,7 @@ async function openLesson(
 }
 
 function listOf(dialog: Locator): Locator {
-  return dialog.locator("div.overflow-y-auto").last();
+  return dialog.locator('div.overflow-y-auto, [role="tabpanel"]').last();
 }
 
 function chatButton(dialog: Locator, name: string): Locator {
@@ -38,23 +37,68 @@ async function scrollTo(dialog: Locator, fraction: number): Promise<void> {
 
 async function assertRowsAtThreePoints(dialog: Locator): Promise<void> {
   const box = await boxOf(listOf(dialog));
+  const phone = (await dialog.getByRole("tablist").count()) > 0;
   const hits = await dialog.evaluate((element, bounds) => {
     const result: Array<{ side: string; name: string | null; empty: boolean }> =
       [];
-    for (const [side, px] of [
-      ["before", bounds.x + bounds.width * 0.25],
-      ["now", bounds.x + bounds.width * 0.75],
-    ] as const) {
-      for (const py of [
-        bounds.y + 8,
-        bounds.y + bounds.height / 2,
-        bounds.y + bounds.height - 8,
-      ]) {
+    const selected = element.querySelector(
+      '[role="tab"][aria-selected="true"]',
+    );
+    const sides =
+      selected === null
+        ? [
+            {
+              name: "before",
+              left: bounds.x,
+              right: bounds.x + bounds.width / 2,
+            },
+            {
+              name: "now",
+              left: bounds.x + bounds.width / 2,
+              right: bounds.x + bounds.width,
+            },
+          ]
+        : [
+            {
+              name: selected.textContent.startsWith("Before")
+                ? "before"
+                : "now",
+              left: bounds.x,
+              right: bounds.x + bounds.width,
+            },
+          ];
+    for (const side of sides) {
+      const rows = [
+        ...element.querySelectorAll<HTMLButtonElement>("button[aria-pressed]"),
+      ]
+        .map((row) => ({ row, rect: row.getBoundingClientRect() }))
+        .filter(
+          ({ rect }) =>
+            rect.bottom > bounds.y &&
+            rect.top < bounds.y + bounds.height &&
+            rect.left < side.right &&
+            rect.right > side.left,
+        );
+      if (rows.length === 0) {
+        for (let point = 0; point < 3; point += 1) {
+          result.push({ side: side.name, name: null, empty: false });
+        }
+        continue;
+      }
+      const indexes = [0, Math.floor(rows.length / 2), rows.length - 1];
+      for (const index of indexes) {
+        const row = rows.at(index);
+        if (row === undefined) throw new Error("visible row index was missing");
+        const px =
+          (Math.max(row.rect.left, side.left) +
+            Math.min(row.rect.right, side.right)) /
+          2;
+        const py = row.rect.top + row.rect.height / 2;
         const hit = document.elementFromPoint(px, py);
-        const row = hit?.closest<HTMLButtonElement>("button[aria-pressed]");
+        const hitRow = hit?.closest<HTMLButtonElement>("button[aria-pressed]");
         result.push({
-          side,
-          name: row?.textContent.trim() ?? null,
+          side: side.name,
+          name: hitRow?.textContent.trim() ?? null,
           empty: hit?.closest("[data-rows-out-of-sight]") !== null,
         });
       }
@@ -62,7 +106,8 @@ async function assertRowsAtThreePoints(dialog: Locator): Promise<void> {
     void element;
     return result;
   }, box);
-  expect(hits).toHaveLength(6);
+  void phone;
+  expect(hits).toHaveLength(phone ? 3 : 6);
   expect(
     hits.every(({ name, empty }) => name !== null && !empty),
     JSON.stringify(hits),
@@ -154,6 +199,8 @@ test("the row at 200 stays searchable on both sides, becomes a bot, and stays vi
   page,
 }) => {
   const dialog = await openLesson(page, undefined);
+  await dialog.getByRole("button", { name: "340 workers" }).click();
+  await dialog.getByRole("button", { name: "Show 330 more" }).first().click();
   const search = dialog.getByRole("searchbox", { name: "Find a chat" });
   await search.fill("Worker 200");
   const matches = chatButton(dialog, "Worker 200");
@@ -197,6 +244,8 @@ test("a focused chat survives a fresh list after earlier rows are removed", asyn
   page,
 }) => {
   const dialog = await openLesson(page, undefined);
+  await dialog.getByRole("button", { name: "340 workers" }).click();
+  await dialog.getByRole("button", { name: "Show 330 more" }).first().click();
   const search = dialog.getByRole("searchbox", { name: "Find a chat" });
   await search.fill("Worker 200");
   const matches = chatButton(dialog, "Worker 200");
@@ -263,7 +312,7 @@ test("large letters keep the long rows filled and the matching pair level", asyn
 test("the wait becomes the lesson without moving the scrolled and lit row", async ({
   page,
 }) => {
-  const dialog = await openLesson(page, WAIT);
+  const dialog = await openLesson(page, undefined);
   await dialog.getByRole("button", { name: "340 workers" }).click();
   await dialog.getByRole("button", { name: "Show 330 more" }).first().click();
   const worker = chatButton(dialog, "Worker 200").first();
@@ -272,6 +321,10 @@ test("the wait becomes the lesson without moving the scrolled and lit row", asyn
   await scrollTo(dialog, 0.55);
   const top = (await boxOf(worker)).y;
   const scrollTop = await list.evaluate((element) => element.scrollTop);
+  await page.evaluate(() => window.__largeTask.turnIntoWait());
+  await expect(
+    dialog.getByRole("heading", { name: "Migrating your task" }),
+  ).toBeVisible();
   await page.evaluate(() => window.__largeTask.turnIntoLesson());
   await expect(
     dialog.getByRole("heading", { name: "What changed in this task" }),

@@ -353,6 +353,12 @@ window.__largeTask = {
       isListLate: false,
     });
   },
+  turnIntoWait() {
+    handle.store.setState({
+      migration: WAIT,
+      lesson: { state: "expected" },
+    });
+  },
   turnIntoLesson() {
     handle.store.setState({
       migration: { ...NOT_RUNNING, status: "idle" },
