@@ -351,12 +351,6 @@ describe("startSystemGestureInsets", () => {
   });
 
   it("leaves a platform that never starts the bridge on the original band", async () => {
-    vi.stubGlobal(
-      "ResizeObserver",
-      class {
-        observe(): void {}
-      },
-    );
     vi.resetModules();
     ({ edgeSwipeDirectionAt } =
       await import("@traycer-clients/gui-app/src/lib/edge-swipe-zones"));

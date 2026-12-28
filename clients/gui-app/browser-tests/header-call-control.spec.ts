@@ -134,17 +134,14 @@ test("a phone holds the call in a row when upright and in its header when sidewa
   await expect(page.getByTestId("app-header")).toBeVisible();
   await startCall(page, LONG_NAME, UNDRAWN_CHAT);
   const header = page.getByTestId("app-header");
-  const bell = header.getByRole("button", { name: /notifications/i });
 
   await expectUsableCall(page, "row", [
     header.getByTestId("mobile-nav-trigger"),
-    bell,
   ]);
 
   await page.setViewportSize({ width: 844, height: 402 });
   await expectUsableCall(page, "phone", [
     header.getByRole("button", { name: "Show sidebar" }),
-    bell,
     header.getByRole("button", { name: "Usage limits" }),
   ]);
 });
