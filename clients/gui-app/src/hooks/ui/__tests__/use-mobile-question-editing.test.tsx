@@ -385,18 +385,25 @@ describe("mobile question editing of a transcript question", () => {
     ).toBe("at rest");
   });
 
-  it("hides the iPhone Duo's rail with the header, and brings it back after", async () => {
-    duo.column = "open";
-    await openTextQuestion(<button type="button">Outside</button>);
-    settle();
-    expect(screen.queryByRole("button", { name: "Usage limits" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Notifications" })).toBeNull();
+  it.each(["open", "open-upright"] as const)(
+    "hides the iPhone Duo's rail (%s) with the header, and brings it back after",
+    async (column) => {
+      duo.column = column;
+      await openTextQuestion(<button type="button">Outside</button>);
+      settle();
+      expect(screen.queryByRole("button", { name: "Usage limits" })).toBeNull();
+      expect(
+        screen.queryByRole("button", { name: "Notifications" }),
+      ).toBeNull();
 
-    focus(screen.getByRole("button", { name: "Outside" }));
-    settle();
-    expect(screen.getByRole("button", { name: "Usage limits" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Notifications" })).toBeTruthy();
-  });
+      focus(screen.getByRole("button", { name: "Outside" }));
+      settle();
+      expect(screen.getByRole("button", { name: "Usage limits" })).toBeTruthy();
+      expect(
+        screen.getByRole("button", { name: "Notifications" }),
+      ).toBeTruthy();
+    },
+  );
 
   it("never drops the layout while the static answer box becomes the editor", async () => {
     seat([{ id: "q1", input: TEXT_QUESTION }]);
