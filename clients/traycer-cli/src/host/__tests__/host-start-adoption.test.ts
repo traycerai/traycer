@@ -2353,6 +2353,9 @@ describe("host start (real child process)", () => {
       executableSha256: null,
     });
 
+    const sandboxServicePath = fileURLToPath(
+      new URL("../sandbox-service-cgroup.ts", import.meta.url),
+    );
     const adoptionModulePath = fileURLToPath(
       new URL("../host-start-adoption.ts", import.meta.url),
     );
@@ -2371,6 +2374,11 @@ describe("host start (real child process)", () => {
         'import { appendFileSync } from "node:fs";',
         `import * as adoptionMod from ${JSON.stringify(adoptionModulePath)};`,
         `import * as hostStartMod from ${JSON.stringify(hostStartModulePath)};`,
+        // This fixture starts its stub directly. A bare start outside the
+        // sandbox service would otherwise ask the machine's service manager.
+        `mock.module(${JSON.stringify(sandboxServicePath)}, () => ({`,
+        "  startsOutsideSandboxService: () => false,",
+        "}));",
         "const realAdoption = { ...adoptionMod };",
         "const realHostStart = { ...hostStartMod };",
         `mock.module(${JSON.stringify(adoptionModulePath)}, () => ({`,

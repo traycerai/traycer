@@ -35,7 +35,6 @@ import {
   InputGroupButton,
   InputGroupInput,
 } from "@/components/ui/input-group";
-import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useOpenLink } from "@/lib/links/open-link";
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
@@ -458,11 +457,6 @@ function BrowserTileToolbarTrailing(props: {
 }) {
   const controller = props.controller;
   const capabilities = controller.capabilities;
-  // The confirm dialog lives here, not inside the menu: selecting the item
-  // closes the dropdown, which would unmount a dialog rendered under it before
-  // it could ever open.
-  const [clearSiteConfirmOpen, setClearSiteConfirmOpen] = useState(false);
-  const clearSite = browserClearSiteAction(controller);
   const responsive = useRef<HTMLDivElement>(null);
   const tools = useRef<HTMLDivElement>(null);
   return (
@@ -496,26 +490,8 @@ function BrowserTileToolbarTrailing(props: {
           loading={props.loading}
           pictureInPicture={props.pictureInPicture}
           controller={controller}
-          clearSite={clearSite}
-          onRequestClearSite={() => setClearSiteConfirmOpen(true)}
         />
       ) : null}
-      {clearSite === null || clearSite.site === null ? null : (
-        <ConfirmDestructiveDialog
-          open={clearSiteConfirmOpen}
-          onOpenChange={setClearSiteConfirmOpen}
-          title={`Clear cookies for ${clearSite.site}?`}
-          description={`You will be signed out of ${clearSite.site} in Traycer, everywhere this account is signed in. Other sites are untouched.`}
-          cascadeSummary={null}
-          actionLabel="Clear cookies"
-          isPending={false}
-          blockedReason={null}
-          onConfirm={() => {
-            setClearSiteConfirmOpen(false);
-            clearSite.clear();
-          }}
-        />
-      )}
     </div>
   );
 }
@@ -596,12 +572,10 @@ function BrowserMoreMenu(props: {
   readonly loading: boolean;
   readonly pictureInPicture: BrowserPictureInPictureControl | null;
   readonly controller: TileController;
-  readonly clearSite: { readonly site: string | null } | null;
-  readonly onRequestClearSite: () => void;
 }) {
   const controller = props.controller;
   const capabilities = controller.capabilities;
-  const clearSite = props.clearSite;
+  const clearSite = browserClearSiteAction(controller);
   const { moreTrigger, addressFolded } = props;
   const choseAddress = useRef(false);
   const canOpenExternally = useCanOpenExternally(controller.url);
@@ -719,7 +693,7 @@ function BrowserMoreMenu(props: {
           <DropdownMenuItem
             aria-label={browserClearSiteLabel(clearSite.site)}
             disabled={controller.disabled || clearSite.site === null}
-            onSelect={props.onRequestClearSite}
+            onSelect={clearSite.clear}
           >
             <Cookie aria-hidden />
             {browserClearSiteLabel(clearSite.site)}
