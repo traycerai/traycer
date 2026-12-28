@@ -1847,7 +1847,7 @@ it.each(["reconnect and restart", "close and reopen"])(
   },
 );
 
-it("keeps the saved conflict copy focused when an earlier listing arrives", async () => {
+async function conflictCopyDuringListing() {
   const computer = bindCheckedComputer();
   computer.rows.set(OLD_ID, landingDocument(OLD_ID, 1, "base"));
   mirror.bindLandingAdoptionHost(HOST);
@@ -1867,8 +1867,14 @@ it("keeps the saved conflict copy focused when an earlier listing arrives", asyn
   await live.session.flush([OLD_ID]);
   await captured.promise;
   const [copy] = stripIds();
+  expect(copy).not.toBe(OLD_ID);
+  onTestFinished(() => release.resolve());
+  return { computer, live, release, copy };
+}
+
+it("keeps the saved conflict copy focused when an earlier listing arrives", async () => {
+  const { computer, live, release, copy } = await conflictCopyDuringListing();
   try {
-    expect(copy).not.toBe(OLD_ID);
     await live.session.flush([copy]);
     await live.session.drainWrites([copy]);
     expect(computer.rows.get(copy)).toMatchObject({
@@ -1890,3 +1896,80 @@ it("keeps the saved conflict copy focused when an earlier listing arrives", asyn
     portable: { content: typed("other") },
   });
 });
+
+it.each([
+  "before reply",
+  "after reply",
+  "after listing",
+  "later typing",
+  "no delete",
+])(
+  "orders a peer deletion of a newly saved copy against a stale listing (%s)",
+  async (order) => {
+    const { computer, live, release, copy } = await conflictCopyDuringListing();
+    const stored = Promise.withResolvers<void>();
+    const answer = Promise.withResolvers<void>();
+    onTestFinished(() => answer.resolve());
+    computer.onStored = () => stored.resolve();
+    computer.answers = answer.promise;
+    const erase = () => {
+      expect(computer.rows.delete(copy)).toBe(true);
+      live.emitFrame({
+        kind: "delete",
+        draftId: copy,
+        revision: 2,
+        storeSeq: 3,
+        hasBinaryPayload: false,
+      });
+    };
+    const writing = live.session.flush([copy]);
+    await stored.promise;
+    const saved = computer.rows.get(copy);
+    if (!saved) throw new Error("missing saved copy");
+    live.emitFrame({
+      kind: "upsert",
+      draftId: copy,
+      revision: 1,
+      storeSeq: 2,
+      draft: saved,
+      hasBinaryPayload: false,
+    });
+    if (order === "before reply" || order === "later typing") erase();
+    if (order === "later typing")
+      useLandingDraftStore
+        .getState()
+        .setDraftContent(copy, typed("more typing"), null);
+    answer.resolve();
+    await writing;
+    await live.session.drainWrites([copy]);
+    if (order === "after reply") erase();
+    const seen = Promise.withResolvers<void>();
+    const stop = mirror.subscribeDraftMirrorSessions(() => seen.resolve());
+    release.resolve();
+    await seen.promise;
+    stop();
+    if (order === "after listing") erase();
+    await settleLandingAppliesForTests();
+    const { drafts, activeDraftId } = useLandingDraftStore.getState();
+    if (order === "later typing") {
+      expect(drafts.find((d) => d.id === activeDraftId)?.content).toEqual(
+        typed("more typing"),
+      );
+      await live.session.flush(null);
+      await live.session.drainWrites([copy]);
+      await live.session.flush(null);
+      const focused = useLandingDraftStore.getState().activeDraftId;
+      expect(computer.rows.has(copy)).toBe(false);
+      expect(computer.rows.get(focused ?? "")).toMatchObject({
+        kind: "landing",
+        portable: { content: typed("more typing") },
+      });
+    } else if (order === "no delete") {
+      expect(stripIds()).toEqual([copy]);
+      expect(activeDraftId).toBe(copy);
+    } else {
+      expect(drafts.some((d) => d.id === copy)).toBe(false);
+      expect(stripIds()).not.toContain(copy);
+    }
+  },
+);

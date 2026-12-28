@@ -377,6 +377,7 @@ type PendingFlush = {
 /** One active write and at most one latest, not-yet-started snapshot. */
 type CollectedWrite = DraftDirtyWrite & { readonly changed: Set<string> };
 type PendingSend = {
+  readonly landing: boolean;
   promise: Promise<void>;
   highestGeneration: number;
   signal: AbortSignal;
@@ -1971,6 +1972,7 @@ export class DraftMirrorSession {
         frame.kind === "upsert"
           ? frame.draft
           : { draftId: frame.draftId, revision: frame.revision },
+        frame.storeSeq,
         signal,
       );
       return;
@@ -1991,10 +1993,17 @@ export class DraftMirrorSession {
 
   private async receiveWhileDirty(
     draft: DraftDocument | DraftListTombstone,
+    storeSeq: number,
     signal: AbortSignal,
   ): Promise<void> {
-    const { draftId } = draft;
-    if ("kind" in draft) this.seenWhileUnsaved.set(draftId, draft.revision);
+    const { draftId, revision } = draft;
+    if ("kind" in draft) this.seenWhileUnsaved.set(draftId, revision);
+    else if (this.sendChain.get(draftId)?.landing) {
+      // The write may already have committed. Preserve the delete's order
+      // while its answer or a conflict's image read is still outstanding.
+      this.held.set(draftId, { kind: "tombstone", revision, storeSeq });
+      return;
+    }
     this.keepComposer(draft);
     // Show a change or deletion before a sibling can send the old text.
     // An in-flight save handles its own echo on acknowledgement.
@@ -2222,6 +2231,7 @@ export class DraftMirrorSession {
       return outstanding.promise;
     }
     const pending: PendingSend = {
+      landing: entry.write.kind === "landing",
       promise: Promise.resolve(),
       highestGeneration: entry.generation,
       signal,
@@ -2426,7 +2436,7 @@ export class DraftMirrorSession {
     }
     const local = entry.readLanding?.();
     if (!local) return null;
-    const held = this.held.get(draftId);
+    const held: HeldDraft = this.held.get(draftId) ?? { kind: "absent" };
     const saved =
       landingSaveFor(draftId, this.hostId) ??
       restoredLandingSave(local, this.hostId);
@@ -2438,9 +2448,9 @@ export class DraftMirrorSession {
       hostId: this.hostId,
       storeId: this.listedStoreId,
       checked: this.keptInCloud() || !!this.checkedStoreFor(entry),
-      held: !!held,
+      held: held.kind,
       proof: saved?.proof,
-      incoming: refusal ? conflict : held?.competingLanding,
+      incoming: refusal ? conflict : held.competingLanding,
     };
     return { facts, attempted: saved?.generation ?? 0 };
   }
@@ -3107,6 +3117,15 @@ export class DraftMirrorSession {
     this.clearTimer(draftId);
     if (this.sink.isDirty(draftId)) {
       this.schedule(draftId);
+      return;
+    }
+    const held = this.held.get(draftId);
+    if (
+      document.kind === "landing" &&
+      held?.kind === "tombstone" &&
+      held.revision > document.revision
+    ) {
+      this.applyTombstone({ draftId, revision: held.revision }, held.storeSeq);
     }
   }
 

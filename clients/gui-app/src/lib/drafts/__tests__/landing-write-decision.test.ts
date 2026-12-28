@@ -43,7 +43,7 @@ const facts: LandingWriteFacts = {
   write: base,
   hostId: OWNER_HOST_ID,
   storeId: "original",
-  held: true,
+  held: "row",
   checked: true,
   incoming: other,
 };
@@ -87,6 +87,19 @@ it.each(
     expect(
       decideLandingWrite({ phase: "install", local: current, incoming }),
     ).toEqual(expected);
+  },
+);
+
+it.each([true, false])(
+  "prepares work after a newer deletion (authored=%s)",
+  (authored) => {
+    const decision = decideLandingWrite({
+      ...facts,
+      held: "tombstone",
+      incoming: undefined,
+      local: { ...local, localContentGeneration: authored ? 2 : 0 },
+    });
+    expect(decision.kind).toBe(authored ? "separate" : "take");
   },
 );
 

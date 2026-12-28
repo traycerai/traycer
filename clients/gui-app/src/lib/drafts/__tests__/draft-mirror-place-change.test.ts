@@ -2001,6 +2001,76 @@ describe("an open composer while its draft is being listed", () => {
     },
   );
 
+  it.each(["close", "text edit"])(
+    "honors a deletion during a conflict image read after a %s",
+    async (action) => {
+      negotiateComputerDraftMethods(1);
+      bindLandingAdoptionHost(COMPUTER);
+      const id = "deleted-during-image-read";
+      computer.rows = [startDraft(id, 1, "base", 10)];
+      const { session, emitFrame } = await openOnStreamingComputer({
+        debounceMs: 100,
+        maxWaitMs: 500,
+      });
+      const state = useLandingDraftStore.getState;
+      state().openDraft(id);
+      state().closeDraft(id);
+      const incoming = startDraft(id, 2, "peer", 20);
+      if (incoming.kind !== "landing") throw new Error("fixture kind");
+      computer.rows = [
+        {
+          ...incoming,
+          portable: { ...incoming.portable, blobHashes: ["a".repeat(64)] },
+        },
+      ];
+      const images = Promise.withResolvers<void>();
+      const prefetch = vi
+        .spyOn(draftBlobTransport, "readDraftBlobsIntoLocalStore")
+        .mockImplementationOnce(async () => {
+          await images.promise;
+          return new Map();
+        });
+      try {
+        const writing = session.flush([id]);
+        await settle();
+        expect(prefetch).toHaveBeenCalledOnce();
+        if (action === "text edit") {
+          state().openDraft(id);
+          state().setDraftContent(id, typed("new typing"), null);
+        }
+        computer.rows = [];
+        computer.tombstones.set(id, 3);
+        emitFrame({
+          kind: "delete",
+          draftId: id,
+          revision: 3,
+          storeSeq: 3,
+          hasBinaryPayload: false,
+        });
+        await settle();
+        images.resolve();
+        await writing;
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(row(id)).toBeUndefined();
+        if (action === "close") {
+          expect(state().drafts).toEqual([]);
+          expect(computer.rows).toEqual([]);
+        } else {
+          expect(state().drafts).toMatchObject([
+            { content: typed("new typing"), closed: false },
+          ]);
+          expect(computer.rows).toMatchObject([
+            { revision: 1, portable: { content: typed("new typing") } },
+          ]);
+          expect(computer.rows[0].draftId).not.toBe(id);
+        }
+      } finally {
+        images.resolve();
+        prefetch.mockRestore();
+      }
+    },
+  );
+
   it.each(["listed deletion", "queued close", "deleted close"])(
     "settles a conflict overtaken by a %s without another gesture",
     async (order) => {

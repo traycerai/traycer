@@ -1,4 +1,8 @@
-import type { DraftDocument, DraftWrite } from "@traycer/protocol/host";
+import type {
+  DraftDocument,
+  DraftHeldRevisionState,
+  DraftWrite,
+} from "@traycer/protocol/host";
 import type { LandingMirrorSave } from "@traycer-clients/shared/landing-draft-projection";
 import type { LandingDraftTab } from "@/stores/home/landing-draft-store";
 import { isEmptyLandingDraftContent } from "@/lib/composer/landing-draft-empty";
@@ -23,7 +27,7 @@ export type LandingWriteFacts = {
   hostId: string;
   storeId: string | null;
   checked: boolean;
-  held: boolean;
+  held: DraftHeldRevisionState["kind"];
   // The session has already scoped the proof to this owner, host and ID.
   proof: LandingMirrorSave | undefined;
   incoming: DraftDocument | undefined;
@@ -107,8 +111,10 @@ function onPrepare(
   const { proof, storeId, local, write } = facts;
   const { revision } = write;
   if (!storeId) return { kind: "hold" };
+  // An edit after the deleted save needs a fresh ID. A view alone can go.
+  if (facts.held === "tombstone") return onDivergence(local, undefined);
   if (!facts.checked)
-    return facts.held ? onDivergence(local, row) : { kind: "hold" };
+    return facts.held === "row" ? onDivergence(local, row) : { kind: "hold" };
   if (proof?.storeId === storeId && proof.outstandingDigest)
     return { kind: "read" };
   if (storeId === CLOUD_DRAFT_STORE_ID) return { kind: "save", revision };
