@@ -157,13 +157,13 @@ describe("A key in a connector's address", () => {
       host: "tools.acme.example",
     },
     {
-      line: "GitHub's hand-added line",
+      line: "GitHub's menu",
       url: `https://api.githubcopilot.com/mcp/${KEY}`,
       row: "GitHub",
-      host: "api.githubcopilot.com",
+      host: null,
     },
   ])(
-    "leaves only the host of an address in $line",
+    "never shows the private path of an address in $line",
     async ({ url, row, host }) => {
       const server = serverDeclaration(
         SELECTED_TOOLS_SERVER_ID,
@@ -177,10 +177,16 @@ describe("A key in a connector's address", () => {
         services: () => [],
         role: "editor",
       });
-      await waitFor(() =>
-        expect(connectorNamed(row).textContent).toContain("acme-tools"),
-      );
-      expect(connectorNamed(row).textContent).toContain(host);
+      await waitFor(() => expect(connectorNamed(row)).toBeTruthy());
+      if (host === null) {
+        expect(connectorNamed(row).textContent).not.toContain("acme-tools");
+        expect(connectorNamed(row).textContent).not.toContain(
+          "api.githubcopilot.com",
+        );
+      } else {
+        expect(connectorNamed(row).textContent).toContain("acme-tools");
+        expect(connectorNamed(row).textContent).toContain(host);
+      }
       expectKeyNowhere();
 
       search(KEY);

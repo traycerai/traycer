@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import type { ConfigurationConnectorServer } from "@traycer-clients/shared/environment/configuration-settings";
 import {
   GITHUB_ACCOUNT_COPY as COPY,
@@ -38,7 +38,6 @@ import {
   canToggleConnector,
   type ConnectorBots,
   connectorBots,
-  connectorConfigured,
   connectorSwitchedOff,
   githubToolsAlone,
   hasGithubTools,
@@ -47,6 +46,7 @@ import {
   usageForRow,
 } from "./connector-list-model";
 import {
+  type ConnectorMenuGroup,
   type ConnectorMenuItem,
   ConnectorMenu,
   ConnectorRowHead,
@@ -68,9 +68,16 @@ import { OnGithub } from "./github-dialog";
 import { UNLINK_MY_ACCOUNT, useNewBotItem } from "./connector-row-actions";
 import { GithubUnlinkQuestion } from "./github-questions";
 import { RemoveServerDialog } from "./remove-server-dialog";
-import { focusConnectorMenu } from "./use-connector-focus";
+import {
+  DropdownMenuItem,
+  DropdownMenuLabel,
+} from "@/components/ui/dropdown-menu";
 import { useLastUsage, useRowPanel } from "./use-row-panel";
-import { useServerRemoval, useServerSwitch } from "./use-server-writes";
+import {
+  useAnyServerWritePending,
+  useServerRemoval,
+  useServerSwitch,
+} from "./use-server-writes";
 
 interface GithubRowProps {
   readonly page: ConnectorRowPage;
@@ -107,7 +114,7 @@ export function GithubListRow(
   const alone = githubToolsAlone(connection, managed);
   const single = singleAccount(connection);
   const separate = single === null ? accounts : [];
-  const lines = separate.length + added.length + alone.length + legacy.length;
+  const lines = separate.length + added.length + alone.length;
   return (
     <>
       <GithubHead
@@ -124,7 +131,7 @@ export function GithubListRow(
         page={page}
         connection={connection}
         connecting={connection.connects.length > 0}
-        configured={legacy.some(connectorConfigured)}
+        legacy={legacy}
       />
       {lines === 0 ? null : (
         <ul className="ml-15 flex min-w-0 flex-col pb-1 @max-[420px]:ml-3">
@@ -156,14 +163,6 @@ export function GithubListRow(
               busy={connection.busy}
             />
           ))}
-          {legacy.map((server) => (
-            <HandAddedLine
-              key={server.serverId}
-              page={page}
-              server={server}
-              busy={connection.busy}
-            />
-          ))}
         </ul>
       )}
     </>
@@ -180,8 +179,7 @@ interface GithubHeadProps extends GithubRowProps {
   readonly single: SingleAccount | null;
   /** A line below connects without a browser, or says why it couldn't. */
   readonly connecting: boolean;
-  /** A server added by hand works. */
-  readonly configured: boolean;
+  readonly legacy: readonly ConfigurationConnectorServer[];
 }
 
 function GithubHead(props: GithubHeadProps): ReactNode {
@@ -246,6 +244,52 @@ function GithubHead(props: GithubHeadProps): ReactNode {
   );
 }
 
+function activeServer(server: ConfigurationConnectorServer): boolean {
+  return (
+    server.item !== null &&
+    (server.authType === "OAUTH" ? server.oauthConnected : server.ownCredential)
+  );
+}
+
+function serverStanding(
+  servers: readonly ConfigurationConnectorServer[],
+): GithubHeadView {
+  const active = servers.filter(activeServer);
+  if (active.length > 1)
+    return {
+      tone: "done",
+      line: LIST_COPY.connected(`${active.length} MCP servers`),
+      signsInFor: null,
+    };
+  if (active.length === 1)
+    return active[0].authType === "OAUTH"
+      ? {
+          tone: "done",
+          line: LIST_COPY.connected("MCP server"),
+          signsInFor: null,
+        }
+      : { tone: "plain", line: "On · API key", signsInFor: null };
+  const ended = servers.find(
+    (server) => server.item !== null && server.authType === "OAUTH",
+  );
+  return ended
+    ? {
+        tone: "waiting",
+        line: LIST_COPY.notLoggedIn(connectorAddress(ended)),
+        signsInFor: null,
+      }
+    : { tone: "plain", line: LIST_COPY.off(null), signsInFor: null };
+}
+
+function headView(
+  standing: Parameters<typeof githubHeadView>[0],
+  legacy: readonly ConfigurationConnectorServer[],
+) {
+  if (legacy.length && standing.accounts.length === 0)
+    return serverStanding(legacy);
+  return githubHeadView(standing);
+}
+
 function GithubSettledHead(
   props: GithubHeadProps & {
     readonly accountLine: ReactNode;
@@ -264,9 +308,9 @@ function GithubSettledHead(
   const listed = open === "bots" ? listedBots(usedBy) : null;
   const github = connection.row?.github;
   const standing = github ?? { accounts: [] };
-  const view: GithubHeadView = props.configured
-    ? { tone: "done", line: COPY.connected, signsInFor: null }
-    : githubHeadView(standing);
+  const hasServers = props.legacy.length > 0;
+  const view = headView(standing, props.legacy);
+  const unavailable = github === undefined && !hasServers;
   const moving =
     props.connecting ||
     standing.accounts.some(
@@ -280,13 +324,13 @@ function GithubSettledHead(
         catalogueId="github"
         wraps={false}
         status={
-          github === undefined && connection.isFetching ? (
+          unavailable && connection.isFetching ? (
             <MutedAgentSpinner />
           ) : (
             <ConnectorStatus
               name="GitHub"
-              tone={github === undefined ? "plain" : view.tone}
-              line={github === undefined ? COPY.unavailable : view.line}
+              tone={unavailable ? "plain" : view.tone}
+              line={unavailable ? COPY.unavailable : view.line}
             >
               {props.accountLine}
             </ConnectorStatus>
@@ -310,8 +354,10 @@ function GithubSettledHead(
               usedBy={usedBy}
               moving={moving}
             />
-            {page.canEdit && github !== undefined && !moving ? (
+            {page.canEdit && !unavailable && !moving ? (
               <GithubHeadActions
+                page={page}
+                servers={props.legacy}
                 connection={connection}
                 view={view}
                 accountItems={props.accountItems}
@@ -368,7 +414,95 @@ function GithubAddBot({
   );
 }
 
+interface ServerQuestion {
+  readonly name: string;
+  readonly id: string;
+  readonly opener: HTMLButtonElement;
+}
+
+function lastActiveServer(
+  selected: ConfigurationConnectorServer,
+  servers: readonly ConfigurationConnectorServer[],
+  connection: GithubConnection,
+): boolean {
+  return (
+    activeServer(selected) &&
+    !connection.row?.github.accounts.some(
+      (account) => account.status === "connected",
+    ) &&
+    !servers.some((server) => server !== selected && activeServer(server))
+  );
+}
+
+function useServerMenu(
+  servers: readonly ConfigurationConnectorServer[],
+  page: ConnectorRowPage,
+  connection: GithubConnection,
+) {
+  const [question, ask] = useState<ServerQuestion | null>(null);
+  const [failure, setFailure] = useState<string | null>(null);
+  const selected = servers.find((server) => server.serverId === question?.id);
+  if (question && !selected) ask(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const extraItems: ConnectorMenuGroup | undefined =
+    servers.length === 0
+      ? undefined
+      : {
+          triggerRef,
+          items: (
+            <>
+              {servers.length > 1 ? (
+                <DropdownMenuLabel>MCP servers</DropdownMenuLabel>
+              ) : null}
+              {servers.map((server) => {
+                const sameName = servers.filter(
+                  (other) => other.name === server.name,
+                );
+                const label =
+                  sameName.length > 1
+                    ? `${server.name} ${sameName.indexOf(server) + 1}`
+                    : server.name;
+                return (
+                  <ServerMenuItems
+                    key={server.serverId}
+                    page={page}
+                    server={server}
+                    name={servers.length === 1 ? null : label}
+                    triggerRef={triggerRef}
+                    ask={ask}
+                  />
+                );
+              })}
+            </>
+          ),
+        };
+  const dialogs = (
+    <>
+      {failure && servers.some((server) => server.serverId === failure) ? (
+        <span role="alert" className="text-ui-xs text-destructive">
+          Couldn't remove this server.
+        </span>
+      ) : null}
+      {question && selected ? (
+        <ServerQuestionDialog
+          key={selected.serverId}
+          server={selected}
+          name={question.name}
+          stopsBots={lastActiveServer(selected, servers, connection)}
+          setFailure={setFailure}
+          page={page}
+          opener={question.opener}
+          close={() => ask(null)}
+        />
+      ) : null}
+    </>
+  );
+  return { extraItems, dialogs };
+}
+
 function GithubHeadActions(props: {
+  readonly page: ConnectorRowPage;
+  readonly servers: readonly ConfigurationConnectorServer[];
   readonly connection: GithubConnection;
   readonly view: GithubHeadView;
   readonly accountItems: readonly ConnectorMenuItem[];
@@ -376,10 +510,17 @@ function GithubHeadActions(props: {
   const { connection, view } = props;
   const { scope } = connection;
   const signsIn = view.signsInFor !== null;
-  const connected = view.tone === "done";
+  const { servers, page } = props;
+  const choose =
+    servers.length > 0 && connection.row?.github.accounts.length === 0;
+  const connected =
+    view.tone === "done" || (choose && servers.some(activeServer));
+  const pending = useAnyServerWritePending(servers);
+  const { extraItems, dialogs } = useServerMenu(servers, page, connection);
+  const accountAction = signsIn ? COPY.signIn : COPY.addAccount;
   return (
     <>
-      {connected ? null : (
+      {!connection.row || (connected && !choose) ? null : (
         <Button
           type="button"
           variant={view.tone === "failed" ? "default" : "outline"}
@@ -387,12 +528,22 @@ function GithubHeadActions(props: {
           disabled={connection.busy}
           onClick={connection.connect}
         >
-          {signsIn ? COPY.signIn : COPY.addAccount}
+          {choose ? COPY.chooseAccount : accountAction}
           {signsIn ? <OnGithub /> : null}
         </Button>
       )}
-      {scope === null ? null : (
+      {scope === null ? (
+        <ConnectorMenu
+          name="GitHub"
+          pending={pending}
+          held={connection.busy || page.held}
+          items={[]}
+          extraItems={extraItems}
+        />
+      ) : (
         <GithubUserMenu
+          pending={pending}
+          extraItems={extraItems}
           key={JSON.stringify([scope.environmentId, scope.viewerId])}
           connection={connection}
           scope={scope}
@@ -400,11 +551,14 @@ function GithubHeadActions(props: {
           accountItems={props.accountItems}
         />
       )}
+      {dialogs}
     </>
   );
 }
 
 function GithubUserMenu(props: {
+  readonly pending: boolean;
+  readonly extraItems: ConnectorMenuGroup | undefined;
   readonly accountItems: readonly ConnectorMenuItem[];
   readonly connection: GithubConnection;
   readonly scope: GithubOperationScope;
@@ -460,7 +614,8 @@ function GithubUserMenu(props: {
     <>
       <ConnectorMenu
         name="GitHub"
-        pending={cost.isPending}
+        pending={cost.isPending || props.pending}
+        extraItems={props.extraItems}
         held={connection.busy}
         items={items}
       />
@@ -565,104 +720,105 @@ function GithubToolsLine(props: {
   );
 }
 
-/** A GitHub server somebody added by hand, before accounts had lines. */
-function HandAddedLine(props: {
+function ServerMenuItems(props: {
   readonly page: ConnectorRowPage;
   readonly server: ConfigurationConnectorServer;
-  readonly busy: boolean;
+  readonly name: string | null;
+  readonly triggerRef: ConnectorMenuGroup["triggerRef"];
+  readonly ask: (question: ServerQuestion) => void;
 }): ReactNode {
-  const { page, server, busy } = props;
-  const writes = {
+  const { server, page } = props;
+  const { switching, shown, setServerEnabled } = useServerSwitch({
     server,
     displayName: server.name,
     fence: null,
     onIssue: page.onIssue,
-  };
-  const { switching, shown, setServerEnabled } = useServerSwitch(writes);
-  const { removing, removeServer } = useServerRemoval(writes);
-  const [opener, setOpener] = useState<HTMLElement | null>(null);
-  // A right that returns must not bring back a question its loss took away.
-  if (opener !== null && !page.canEdit) setOpener(null);
+  });
   const effectiveServer = serverWithEnabled(server, shown);
-  const off = connectorSwitchedOff(effectiveServer);
-  const address = connectorAddress(server);
+  const name = props.name ?? "MCP server";
   const difference = page.differences.get(server.serverId);
   return (
-    <GithubLine
-      id={server.serverId}
-      nameId={undefined}
-      name={server.name}
-      picture={null}
-      tone="plain"
-      line={off ? LIST_COPY.off(address) : address}
-      wraps={false}
-      buttons={
-        <>
-          {difference === undefined ? null : (
-            <DiffersOnLink
-              hosts={page.overrideHosts}
-              diffingHostIds={[...difference.keys()]}
-              filteredProviderTargets={difference}
-              tab="providers"
-              providerId={null}
-              segment="connectors"
-              focusKey={server.serverId}
-              returnTo={{ section: "mcp-servers", label: LIST_COPY.title }}
-              hostFilterLabel={server.name}
-              className={undefined}
-            />
-          )}
-          {page.canEdit && off ? (
-            <Button
-              type="button"
-              variant="outline"
-              size="default-touch"
-              aria-label={`${LIST_COPY.turnOn} ${server.name}`}
-              disabled={
-                switching ||
-                removing ||
-                !canToggleConnector(effectiveServer, page.held || busy)
-              }
-              onClick={(event) => {
-                focusConnectorMenu(event.currentTarget);
-                setServerEnabled(true);
-              }}
-            >
-              {LIST_COPY.turnOn}
-            </Button>
-          ) : null}
-          {page.canEdit ? (
-            <ConnectorMenu
-              name={server.name}
-              items={[
-                {
-                  label: COPY.disconnect,
-                  opensPanel: false,
-                  destructive: true,
-                  onSelect: setOpener,
-                },
-              ]}
-              pending={switching || removing}
-              held={page.held || busy}
-            />
-          ) : null}
-        </>
-      }
-    >
-      {opener === null ? null : (
-        <RemoveServerDialog
-          server={server}
-          displayName={server.name}
-          disconnects
-          linear={false}
-          bots={null}
-          effect={null}
-          pending={removing}
-          returnFocusTo={opener}
-          onOpenChange={() => setOpener(null)}
-          onConfirm={() => removeServer(true, () => setOpener(null))}
+    <>
+      {difference === undefined ? null : (
+        <DiffersOnLink
+          inMenu
+          hosts={page.overrideHosts}
+          diffingHostIds={[...difference.keys()]}
+          filteredProviderTargets={difference}
+          tab="providers"
+          providerId={null}
+          segment="connectors"
+          focusKey={server.serverId}
+          returnTo={{ section: "mcp-servers", label: LIST_COPY.title }}
+          hostFilterLabel={server.name}
+          className={undefined}
         />
       )}
-    </GithubLine>
+
+      {connectorSwitchedOff(effectiveServer) ? (
+        <DropdownMenuItem
+          disabled={
+            !canToggleConnector(effectiveServer, switching || page.held)
+          }
+          onSelect={() => setServerEnabled(true)}
+        >
+          <span className="min-w-0 wrap-anywhere">
+            {props.name === null
+              ? LIST_COPY.turnOn
+              : `${LIST_COPY.turnOn} ${name}`}
+          </span>
+        </DropdownMenuItem>
+      ) : null}
+      <DropdownMenuItem
+        variant="destructive"
+        disabled={switching || page.held}
+        onSelect={() => {
+          const opener = props.triggerRef.current;
+          if (opener) props.ask({ id: server.serverId, name, opener });
+        }}
+      >
+        <span className="min-w-0 wrap-anywhere">{`${LIST_COPY.remove} ${name}`}</span>
+      </DropdownMenuItem>
+    </>
+  );
+}
+
+function ServerQuestionDialog(props: {
+  readonly name: string;
+  readonly stopsBots: boolean;
+  readonly setFailure: (id: string | null) => void;
+  readonly page: ConnectorRowPage;
+  readonly server: ConfigurationConnectorServer;
+  readonly opener: HTMLButtonElement;
+  readonly close: () => void;
+}): ReactNode {
+  const { server, page, opener, close } = props;
+  const { removing, removeServer } = useServerRemoval({
+    server,
+    displayName: server.name,
+    fence: null,
+    onIssue: (issue) => {
+      props.setFailure(issue ? server.serverId : null);
+      if (issue?.kind !== "refused") page.onIssue(issue);
+    },
+    onRemoveError: () => props.setFailure(server.serverId),
+  });
+  return (
+    <RemoveServerDialog
+      server={server}
+      displayName={props.name}
+      githubServer={{ stopsBots: props.stopsBots }}
+      disconnects={false}
+      linear={false}
+      bots={null}
+      effect={null}
+      pending={removing}
+      returnFocusTo={opener}
+      onOpenChange={close}
+      onConfirm={() => {
+        props.setFailure(null);
+        removeServer(false, close);
+      }}
+    />
   );
 }
