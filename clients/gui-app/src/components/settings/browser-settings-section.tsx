@@ -255,7 +255,7 @@ function BrowserSavedLoginsRows(props: {
             }}
             onRefresh={refresh}
             readBeforeRemoval={
-              !sites.isFetching && sites.data?.removal === undefined
+              sites.data?.removal === undefined
                 ? null
                 : async () => {
                     // Join a mount refresh instead of treating its late reply as
@@ -373,7 +373,14 @@ const REMOVAL_INCOMPLETE =
   "Some saved login data couldn’t be removed on this computer. Try Remove all again.";
 const REMOVAL_SENT = "Removal requested. This computer can’t confirm removal.";
 const REMOVAL_CHECK_DELAYS_MS = [500, 1000, 2000, 4000, 8000];
-const REMOVE_ALL_FAILED = "Not removed on every computer. Try again.";
+type RemoveAllResult = "sent" | "cancelled" | "readFailed" | "dispatchFailed";
+const REMOVE_ALL_ERRORS: Record<RemoveAllResult, string> = {
+  sent: "",
+  cancelled: "",
+  readFailed:
+    "Couldn’t read saved website sessions on this computer. Try Remove all again.",
+  dispatchFailed: "Not removed on every computer. Try again.",
+};
 
 /** Main owns the native confirmation. Keep cancellation (false) distinct from failure (null). */
 async function confirmedByMain(
@@ -398,20 +405,18 @@ function useRemovalCheck(
 ) {
   const [sent, setSent] = useState(false);
   const [check, setCheck] = useState<{
-    // Null means the pre-dispatch read failed. A terminal reply alone
-    // then says nothing about when its attempt began.
-    readonly previous: readonly string[] | null;
+    readonly previous: readonly string[];
     readonly warning: boolean;
     readonly expired: boolean;
   } | null>(null);
   // The native dialog acknowledges dispatch. The first read can still
   // describe the previous attempt, even when that attempt succeeded.
-  if (removal?.state === "working") {
-    if (!check) setCheck({ previous: [], warning: false, expired: false });
-    else if (check.previous === null) setCheck({ ...check, previous: [] });
+  if (!check && removal?.state === "working") {
+    setCheck({ previous: [], warning: false, expired: false });
   } else if (
+    check &&
     removal &&
-    check?.previous &&
+    removal.state !== "working" &&
     !check.previous.includes(removal.attemptId)
   ) {
     setCheck(null);
@@ -459,25 +464,23 @@ function useRemovalCheck(
     },
     isCurrent: () => latest.current !== null,
     requested: (
-      baseline: BrowserSavedLoginSitesResponse | null,
+      baseline: BrowserSavedLoginSitesResponse,
     ): "sent" | "checking" | null => {
       // The dialog may outlive the account or computer it was opened for.
       const current = latest.current;
       if (current === null) return null;
-      if (current.removal === undefined && baseline?.removal === undefined) {
+      if (baseline.removal === undefined) {
         setSent(true);
         return "sent";
       }
       setCheck({
         // Query observers may render after the read promise settles. Neither
         // that read nor an update during the dialog proves a new attempt.
-        previous:
-          baseline === null
-            ? null
-            : [baseline.removal?.attemptId, current.removal?.attemptId].filter(
-                (id) => id !== undefined,
-              ),
-        warning: current.warning || baseline?.removal?.state === "incomplete",
+        previous: [
+          baseline.removal?.attemptId,
+          current.removal?.attemptId,
+        ].filter((id) => id !== undefined),
+        warning: current.warning || baseline.removal?.state === "incomplete",
         expired: false,
       });
       return "checking";
@@ -489,7 +492,7 @@ function RemovalStatus(props: {
   readonly warning: boolean;
   readonly expired: boolean;
   readonly onRetry: () => void;
-  readonly onRemoveAll: () => Promise<boolean | null>;
+  readonly onRemoveAll: () => Promise<RemoveAllResult>;
 }): ReactNode {
   let status = "Removing…";
   if (props.expired) status = "Removal unconfirmed";
@@ -546,28 +549,30 @@ function SavedWebsiteSessionsRow(props: {
   );
   if (activeCleared.length !== cleared.length) setCleared(activeCleared);
 
-  const confirming = useRef<Promise<boolean | null> | null>(null);
-  const confirmRemoval = async (): Promise<boolean | null> => {
+  const confirming = useRef<Promise<RemoveAllResult> | null>(null);
+  const confirmRemoval = async (): Promise<RemoveAllResult> => {
     const baseline = props.readBeforeRemoval
       ? await props.readBeforeRemoval()
       : data;
-    if (!removalCheck.isCurrent()) return false;
+    if (!removalCheck.isCurrent()) return "cancelled";
+    if (baseline === null) return "readFailed";
     const confirmed = await confirmedByMain(
       props.browserView.forgetLogins(),
       "[browser] clearing the browser partition failed",
     );
-    if (!confirmed) return confirmed;
+    if (confirmed === null) return "dispatchFailed";
+    if (!confirmed) return "cancelled";
     const status = removalCheck.requested(baseline);
-    if (status === null) return false;
+    if (status === null) return "cancelled";
     if (status === "sent") {
       setCleared((current) => [
         ...new Set([...current, ...sites.map((site) => site.domain)]),
       ]);
     }
     props.onRefresh();
-    return true;
+    return "sent";
   };
-  const removeAll = (): Promise<boolean | null> => {
+  const removeAll = (): Promise<RemoveAllResult> => {
     if (confirming.current !== null) return confirming.current;
     confirming.current = confirmRemoval().finally(() => {
       confirming.current = null;
@@ -684,9 +689,9 @@ function SavedWebsiteSessionsState(props: {
   readonly status: string;
   readonly message: ReactNode;
   readonly onRetry: (() => void) | null;
-  readonly onRemoveAll: (() => Promise<boolean | null>) | null;
+  readonly onRemoveAll: (() => Promise<RemoveAllResult>) | null;
 }): ReactNode {
-  const [removeFailed, setRemoveFailed] = useState(false);
+  const [removeError, setRemoveError] = useState("");
   return (
     <div className="border-b border-border/40">
       <SettingsRow
@@ -718,15 +723,15 @@ function SavedWebsiteSessionsState(props: {
               onClick={() => {
                 void props
                   .onRemoveAll?.()
-                  .then((result) => setRemoveFailed(result === null));
+                  .then((result) => setRemoveError(REMOVE_ALL_ERRORS[result]));
               }}
             >
               Remove all…
             </Button>
           )}
-          {props.onRemoveAll !== null && removeFailed ? (
+          {props.onRemoveAll !== null && removeError ? (
             <p className="w-full" role="alert">
-              {REMOVE_ALL_FAILED}
+              {removeError}
             </p>
           ) : null}
         </div>
@@ -741,7 +746,7 @@ function SavedWebsiteSessionsManager(props: {
   readonly importTriggerRef: RefObject<HTMLButtonElement | null>;
   readonly onImport: () => void;
   readonly onRemove: (domain: string) => Promise<boolean>;
-  readonly onRemoveAll: () => Promise<boolean | null>;
+  readonly onRemoveAll: () => Promise<RemoveAllResult>;
 }): ReactNode {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -961,8 +966,8 @@ function SavedWebsiteSessionsManager(props: {
               disabled={props.sites.length === 0}
               onClick={() => {
                 void props.onRemoveAll().then((removed) => {
-                  if (!removed) {
-                    setStatus(removed === null ? REMOVE_ALL_FAILED : "");
+                  if (removed !== "sent") {
+                    setStatus(REMOVE_ALL_ERRORS[removed]);
                     return;
                   }
                   setStatus(REMOVAL_SENT);

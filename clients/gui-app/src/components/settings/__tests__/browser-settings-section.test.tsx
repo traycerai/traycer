@@ -174,6 +174,9 @@ function openManager(): HTMLElement {
 
 describe("<BrowserSettingsSection /> website sessions", () => {
   beforeEach(() => {
+    refetch.mockImplementation(() =>
+      Promise.resolve({ isSuccess: true, data: sites.current }),
+    );
     browserViewState.current = browserView;
     hostBinding.current = {};
   });
@@ -183,9 +186,6 @@ describe("<BrowserSettingsSection /> website sessions", () => {
     browserView.forgetLogins.mockClear();
     browserView.clearSavedLoginSite.mockClear();
     refetch.mockClear();
-    refetch.mockImplementation(() =>
-      Promise.resolve({ isSuccess: true, data: sites.current }),
-    );
     sites.current = null;
     queryState.isLoading = false;
     queryState.isError = false;
@@ -727,6 +727,22 @@ describe("<BrowserSettingsSection /> website sessions", () => {
     });
     expect(remove()).not.toBeNull();
     expect(refetch).not.toHaveBeenCalled();
+  });
+
+  it("shows a read error in the open sheet without sending Remove all", async () => {
+    renderSection(controller({}), {
+      kind: "sites",
+      sites: [savedSite("example.com", null)],
+      removal: null,
+    });
+    const sheet = within(openManager());
+    refetch.mockResolvedValueOnce({ isSuccess: false });
+    fireEvent.click(sheet.getByRole("button", { name: "Remove all…" }));
+    expect(
+      await sheet.findByText(/Couldn’t read saved website sessions/),
+    ).not.toBeNull();
+    expect(browserView.forgetLogins).not.toHaveBeenCalled();
+    expect(sheet.getByText("example.com")).not.toBeNull();
   });
 
   it("keeps the sheet open on remove all and reveals the import next step", async () => {

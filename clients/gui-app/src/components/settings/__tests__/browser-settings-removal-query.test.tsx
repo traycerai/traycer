@@ -79,7 +79,7 @@ describe("Remove all with the saved-sites query", () => {
     readSites.mockReset();
     forgetLogins.mockReset();
   });
-  it.each(["before", "after"])(
+  it.each(["before", "after", "after with a stale first poll"])(
     "waits for a mount refresh resolved %s the native answer",
     async (when) => {
       const client = createAppQueryClient();
@@ -89,7 +89,7 @@ describe("Remove all with the saved-sites query", () => {
       readSites
         .mockResolvedValueOnce(cached)
         .mockReturnValueOnce(refresh.promise)
-        .mockResolvedValueOnce(when === "before" ? previous : failed)
+        .mockResolvedValueOnce(when === "after" ? failed : previous)
         .mockResolvedValue(failed);
       const first = mount(client);
       await tick(25);
@@ -104,7 +104,7 @@ describe("Remove all with the saved-sites query", () => {
       }
       dialog.resolve(true);
       await tick(25);
-      if (when === "after") {
+      if (when !== "before") {
         expect(forgetLogins).not.toHaveBeenCalled();
         refresh.resolve(previous);
         await tick(25);
@@ -153,39 +153,44 @@ describe("Remove all with the saved-sites query", () => {
     client.clear();
   });
 
-  it.each(["stale", "working"])(
-    "keeps a failed baseline unconfirmed until work is observed (%s)",
-    async (next) => {
-      const client = createAppQueryClient();
-      client.setDefaultOptions({ queries: { retry: false } });
-      forgetLogins.mockResolvedValue(true);
-      readSites
-        .mockResolvedValueOnce(cached)
-        .mockRejectedValueOnce(new Error("Read failed"))
-        .mockResolvedValue(previous);
-      mount(client);
-      await tick(25);
+  it("keeps a timed-out removal retryable after a failed read and ignores the previous finish on retry", async () => {
+    const client = createAppQueryClient();
+    client.setDefaultOptions({ queries: { retry: false } });
+    const working: BrowserSavedLoginSitesResponse = {
+      kind: "sealed",
+      removal: { state: "working", attemptId: "previous" },
+    };
+    readSites.mockResolvedValue(working);
+    forgetLogins.mockResolvedValue(true);
+    mount(client);
+    await tick(25);
+    await tick(16_000);
+    const remove = () =>
       fireEvent.click(screen.getByRole("button", { name: "Remove all…" }));
-      await tick(25);
-      expect(forgetLogins).toHaveBeenCalledTimes(1);
-      expect(screen.getByText("Removing…")).not.toBeNull();
-      if (next === "working") {
-        readSites
-          .mockResolvedValueOnce({
-            kind: "sealed",
-            removal: { state: "working", attemptId: "new" },
-          })
-          .mockResolvedValue(failed);
-        await tick(600);
-        await tick(1100);
-        expect(
-          screen.getByText(/Some saved login data couldn’t/),
-        ).not.toBeNull();
-      } else {
-        await tick(16_000);
-        expect(screen.getByText(/Couldn’t confirm removal/)).not.toBeNull();
-      }
-      client.clear();
-    },
-  );
+    readSites.mockRejectedValueOnce(new Error("Read failed"));
+    remove();
+    await tick(25);
+    expect(forgetLogins).not.toHaveBeenCalled();
+    expect(
+      screen.getByText(/Couldn’t read saved website sessions/),
+    ).not.toBeNull();
+
+    const held = Promise.withResolvers<BrowserSavedLoginSitesResponse>();
+    readSites
+      .mockResolvedValueOnce(working)
+      .mockReturnValueOnce(held.promise)
+      .mockResolvedValue(failed);
+    remove();
+    await tick(25);
+    expect(forgetLogins).toHaveBeenCalledTimes(1);
+    expect(
+      screen.queryByText(/Couldn’t read saved website sessions/),
+    ).toBeNull();
+    held.resolve(previous);
+    await tick(25);
+    expect(screen.getByText("Removing…")).not.toBeNull();
+    await tick(600);
+    expect(screen.getByText(/Some saved login data couldn’t/)).not.toBeNull();
+    client.clear();
+  });
 });
