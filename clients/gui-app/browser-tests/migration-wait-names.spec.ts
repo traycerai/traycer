@@ -457,6 +457,84 @@ test("The first visible chat stays put when a hidden row is added above it", asy
   await expectSamePlace(list, outer, initial);
 });
 
+test("The first visible chat stays put when the list cannot scroll back far enough", async ({
+  page,
+}) => {
+  const chats = chatsForCount(48).map((chat) => ({ ...chat, parentId: null }));
+  await open(page, chats, 1024, 240);
+  const list = await listFor(page);
+  const outer = outerFor(list);
+  await scrollTo(list, 40);
+  const outerMax = await outer.evaluate(
+    (element) => element.scrollHeight - element.clientHeight,
+  );
+  await scrollTo(outer, outerMax);
+
+  const outerTop = await outer.evaluate(
+    (element) => element.getBoundingClientRect().top,
+  );
+  const place = await list.evaluate((element, outerTopOfView) => {
+    const listTop = element.getBoundingClientRect().top;
+    const visibleTop = Math.max(listTop, outerTopOfView);
+    const rows = [...element.querySelectorAll<HTMLElement>("[data-old-row]")];
+    const firstVisibleIndex = rows.findIndex(
+      (row) => row.getBoundingClientRect().bottom > visibleTop + 0.5,
+    );
+    const hidden = rows.at(firstVisibleIndex - 1);
+    const next = rows.at(firstVisibleIndex);
+    if (hidden === undefined || next === undefined) {
+      throw new Error(
+        "expected a whole hidden row before the first visible row",
+      );
+    }
+    const hiddenBox = hidden.getBoundingClientRect();
+    const layoutTop = (row: HTMLElement): number => {
+      let top = 0;
+      let current: Element | null = row;
+      while (current instanceof HTMLElement && current !== element) {
+        top += current.offsetTop;
+        current = current.offsetParent;
+      }
+      return top;
+    };
+    return {
+      hiddenId: hidden.dataset.oldRow ?? "",
+      pairDistance: layoutTop(next) - layoutTop(hidden),
+      hiddenBottom: hiddenBox.bottom,
+      visibleTop,
+      listTop,
+      outerTopOfView,
+      listScrollTop: element.scrollTop,
+    };
+  }, outerTop);
+  expect(
+    place.hiddenBottom,
+    JSON.stringify({ ...place, outerMax }),
+  ).toBeLessThanOrEqual(place.visibleTop);
+  expect(place.pairDistance).toBeGreaterThan(place.listScrollTop);
+  const rest = place.pairDistance - place.listScrollTop;
+  expect(rest).toBeGreaterThan(1);
+  expect(rest).toBeLessThanOrEqual(place.outerTopOfView - place.listTop);
+
+  const initial = await firstVisibleRow(list, outer);
+  const hidden = chats.find((chat) => chat.id === place.hiddenId);
+  if (hidden === undefined)
+    throw new Error("hidden row must belong to the answer");
+  await answer(
+    page,
+    chats.filter((chat) => chat.id !== hidden.id),
+  );
+  await expect(
+    page
+      .getByRole("group", { name: "Before" })
+      .getByRole("button", { name: hidden.name, exact: true }),
+  ).toHaveCount(0);
+  await expectSamePlace(list, outer, initial);
+  await expect
+    .poll(() => list.evaluate((element) => element.scrollTop))
+    .toBe(0);
+});
+
 test("The lesson does not scroll back to a chat that was lit earlier", async ({
   page,
 }) => {
