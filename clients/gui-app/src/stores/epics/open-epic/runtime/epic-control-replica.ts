@@ -248,6 +248,8 @@ export interface EpicControlReplica extends Replica<
   settleChatMigrationRetry(binding: number): void;
   /** The transport leg, published so `isClean()` can read it after a detach. */
   noteTransportDetached(): void;
+  /** Counts a lane `permission-changed` event that left a role. */
+  notePermissionChange(): void;
 }
 
 /**
@@ -398,6 +400,7 @@ export function createEpicControlReplica(
   let hasFreshRootSnapshotForOpenCycle = false;
   let hasOpenedOnce = false;
   let statusCycle = 0;
+  let permissionRevision = 0;
   let observedAtMs: number | null = null;
 
   function syncCurrentConnectionStatus(): void {
@@ -819,9 +822,11 @@ export function createEpicControlReplica(
     // keeps every local write path valid. Losing the role entirely is the only
     // downgrade left, and it returned above.
     currentRole = role;
+    permissionRevision += 1;
     publish({
       permissionRole: role,
       confirmedPermissionRole: role,
+      permissionRevision,
       accessLost: false,
     });
   }
@@ -964,6 +969,7 @@ export function createEpicControlReplica(
       sink.publish({
         ...INITIAL_CONTROL_PROJECTION,
         statusCycle,
+        permissionRevision,
         accessLost: held.accessLost,
         epicDeleted: held.epicDeleted,
       });
@@ -975,6 +981,11 @@ export function createEpicControlReplica(
 
     adoptSnapshotRole,
     noteControlSnapshot,
+    notePermissionChange(): void {
+      if (isDisposed()) return;
+      permissionRevision += 1;
+      publish({ permissionRevision });
+    },
 
     noteSnapshotLanded(role: PermissionRole | null): void {
       const state = sink.read();

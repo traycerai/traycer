@@ -18,6 +18,7 @@ import type { HostRpcRegistry } from "@/lib/host";
 import { useHostAsleep } from "@/lib/host/asleep-sandbox-context";
 import { cloudVerdictPreflight } from "@/lib/host/cloud-verdict-preflight";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type { ComposerPickerStore } from "./composer-picker-store";
 import { tracyMentionEntry } from "./task-bot-mention-entries";
 
@@ -109,6 +110,7 @@ interface TracyMentionEntryArgs {
   readonly active: boolean;
   readonly step: MentionFlowStep;
   readonly currentEpicId: string | null;
+  readonly handle: OpenEpicStoreHandle | null;
   readonly personalTask: boolean;
   readonly tracyEnabled: boolean;
   readonly refetchCollaborators:
@@ -182,6 +184,27 @@ function useTracyConfirmPick(
   ]);
 }
 
+function usePermissionRevisionRefetch(args: TracyMentionEntryArgs): void {
+  const { handle, refetchCollaborators } = args;
+  const openHandle =
+    args.active &&
+    args.tracyEnabled &&
+    args.cloudAuthorized &&
+    handle !== null &&
+    handle.epicId === args.currentEpicId
+      ? handle
+      : null;
+  useEffect(() => {
+    if (openHandle === null || refetchCollaborators === null) return;
+    let seen = openHandle.store.getState().permissionRevision;
+    return openHandle.store.subscribe((state) => {
+      if (state.permissionRevision === seen) return;
+      seen = state.permissionRevision;
+      void refetchCollaborators();
+    });
+  }, [openHandle, refetchCollaborators]);
+}
+
 /**
  * Resolves the signed-in person's Tracy as an `@`-menu Bots entry without ever
  * creating her or showing an error toast: reads existence first via
@@ -193,6 +216,7 @@ export function useTracyMentionEntry(
   const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
   const assistantTaskId = useAssistantTaskId();
   useTracyConfirmPick(args, assistantTaskId);
+  usePermissionRevisionRefetch(args);
   const target = useActiveTracyTarget(args, userId, assistantTaskId);
   const targetTaskId = target?.assistantTaskId ?? null;
   const targetUserId = target?.userId ?? null;

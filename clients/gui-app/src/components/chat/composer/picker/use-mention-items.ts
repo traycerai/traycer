@@ -568,6 +568,7 @@ export function useMentionItems(params: UseMentionItemsParams): void {
     active,
     step,
     currentEpicId,
+    handle,
     personalTask: isPersonalTaskCollaborators(collaborators),
     tracyEnabled: collaborators.tracyEnabled,
     refetchCollaborators: collaborators.refetch,

@@ -785,6 +785,8 @@ export interface OpenEpicState {
   readonly permissionRole: PermissionRole | null;
   /** See `EpicControlProjection.confirmedPermissionRole`. */
   readonly confirmedPermissionRole: PermissionRole | null;
+  /** See `EpicControlProjection.permissionRevision`. */
+  readonly permissionRevision: number;
   /** See `EpicControlProjection.statusAuthorityEpoch`. */
   readonly statusAuthorityEpoch: string | null;
   /**
