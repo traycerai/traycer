@@ -32,6 +32,7 @@ export {
 export type { EpicSessionTransportCloseTrigger } from "@/stores/epics/open-epic/session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { taskAsDrawn } from "@/stores/epics/open-epic/chats-ahead";
+import type { ClientCompatibilityRequirement } from "@traycer/protocol/framework/index";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type { ArtifactIndexAccount } from "@/stores/epics/open-epic/runtime/process-backed-accounting-port";
 import type { ChatsSlice } from "@/stores/epics/open-epic/types";
@@ -74,6 +75,8 @@ export type EpicSessionPresentationState =
        * Such a failure is never shown with Retry, and clears by itself.
        */
       readonly unserved?: EpicSessionUnserved;
+      /** The replacement computer's refusal, while the previous task stays mounted. */
+      readonly clientCompatibilityRequirement?: ClientCompatibilityRequirement;
     };
 
 /**
