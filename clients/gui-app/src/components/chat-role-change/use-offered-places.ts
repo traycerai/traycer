@@ -14,6 +14,13 @@ import { isEditableRole } from "@/lib/epic-permissions";
 import { useEpicPermissionRole } from "@/lib/epic-selectors";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
+/** A chat as the task's list has it, and the computer it is on. */
+export interface ChatOnComputer {
+  readonly epicId: string;
+  readonly chat: ChatProjection;
+  readonly hostId: string;
+}
+
 /**
  * What the list of the chat offers, `null` where it has no button. Nothing yet
  * for a computer that is off and was not asked before.
@@ -22,11 +29,7 @@ export function useOfferedPlaces({
   epicId,
   chat,
   hostId,
-}: {
-  readonly epicId: string;
-  readonly chat: ChatProjection;
-  readonly hostId: string;
-}): readonly OfferedPlace[] | null {
+}: ChatOnComputer): readonly OfferedPlace[] | null {
   const supported = useSupportedChanges(epicId, hostId);
   const isOff = useComputerIsOff(hostId);
   const lacksChange = useLacksRoleChange(hostId);

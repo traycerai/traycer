@@ -23,7 +23,7 @@ import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport
 import { invalidateEpicChatRecords } from "@/hooks/chats/use-epic-chat-records";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 
-const own = "A bot of its own";
+const own = "Make bot…";
 const parent = roleChangeChat("parent", { createdAt: 1, chatKind: "bot" });
 const worker = roleChangeChat("worker", {
   createdAt: 2,
@@ -105,6 +105,7 @@ describe("Change to…", () => {
 
     rig.host.respondNext(previewChange(rig.epicId, ["worker"]));
     fireEvent.click(screen.getByRole("option", { name: own }));
+    fireEvent.click(await screen.findByRole("button", { name: "Make bot" }));
     await waitFor(() => expect(rig.host.changeRequests).toHaveLength(1));
     expect(rig.host.asked).toHaveLength(1);
     expect(rig.host.asked[0].place).toEqual({ kind: "bot" });
@@ -295,13 +296,13 @@ describe("Change to…", () => {
       await screen.findByRole("button", { name: "Change to… worker" }),
     );
     expect(
-      screen.getByRole("dialog", { name: "Change worker to" }),
+      screen.getByRole("dialog", { name: "Change to… worker" }),
     ).not.toBeNull();
     rig.host.setListChats(next);
     act(() => invalidateEpicChatRecords(rig.queryClient, ROLE_CHANGE_HOST_ID));
     await waitFor(() =>
       expect(
-        screen.queryByRole("dialog", { name: "Change worker to" }),
+        screen.queryByRole("dialog", { name: "Change to… worker" }),
       ).toBeNull(),
     );
     expect(rig.host.changeRequests).toHaveLength(0);
@@ -314,12 +315,12 @@ describe("Change to…", () => {
       await screen.findByRole("button", { name: "Change to… worker" }),
     );
     expect(
-      screen.getByRole("dialog", { name: "Change worker to" }),
+      screen.getByRole("dialog", { name: "Change to… worker" }),
     ).not.toBeNull();
     rig.turnComputerOff();
     await waitFor(() =>
       expect(
-        screen.queryByRole("dialog", { name: "Change worker to" }),
+        screen.queryByRole("dialog", { name: "Change to… worker" }),
       ).toBeNull(),
     );
     expect(rig.host.changeRequests).toHaveLength(0);
@@ -332,12 +333,12 @@ describe("Change to…", () => {
       await screen.findByRole("button", { name: "Change to… worker" }),
     );
     expect(
-      screen.getByRole("dialog", { name: "Change worker to" }),
+      screen.getByRole("dialog", { name: "Change to… worker" }),
     ).not.toBeNull();
     rig.reconnect(ROLE_CHANGE_HOST_ID);
     await waitFor(() =>
       expect(
-        screen.queryByRole("dialog", { name: "Change worker to" }),
+        screen.queryByRole("dialog", { name: "Change to… worker" }),
       ).toBeNull(),
     );
     expect(rig.host.changeRequests).toHaveLength(0);
