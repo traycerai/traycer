@@ -75,7 +75,10 @@ export function followPress(
     end();
   });
   on("pointercancel", end);
-  on("lostpointercapture", end);
+  on("lostpointercapture", ({ target }) => {
+    // A row that a pen pressed can hold the pointer until `area` takes it.
+    if (target === area) end();
+  });
   // Without `capture`, which would also hear each field that loses the focus.
   window.addEventListener("blur", end, { signal });
   window.addEventListener(
