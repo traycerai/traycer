@@ -1,6 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
-import { renderHook } from "@testing-library/react";
+import { PLAIN_FIND_RENDERING } from "@/components/chat/__tests__/chat-find-rendering-fixture";
+import { buildChatFindRows } from "@/components/chat/chat-find-projection";
+import { useChatAnnouncements } from "@/stores/chats/chat-announcements";
+import { act, renderHook } from "@testing-library/react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ToolCallFeedbackDraftStamp } from "@traycer/protocol/persistence/epic/content-blocks";
 import type {
@@ -5805,7 +5808,11 @@ describe("Session ended after a later turn", () => {
   const waiting =
     "Stopped when Traycer closed. It continues when Traycer opens again.";
 
-  function cutTurn(turnId: string, code: string, message: string): Message {
+  function cutTurn(
+    turnId: string,
+    code: string,
+    message: string,
+  ): Extract<Message, { role: "assistant" }> {
     return {
       ...assistantMessage(turnId, 2000),
       blocks: [
@@ -5823,6 +5830,116 @@ describe("Session ended after a later turn", () => {
     };
   }
 
+  const start: ChatEvent = {
+    eventId: "start",
+    type: "turn.started",
+    turnId: "another",
+    timestamp: 1000,
+    actor: null,
+    clientActionId: null,
+    message: null,
+    messageId: null,
+    queueItemId: null,
+    approvalId: null,
+    blockId: null,
+    severity: "info",
+    metadata: null,
+  };
+  const moved = "This answer stopped when the chat moved to another computer.";
+
+  it("hides a moved ending from the first Working row and restores it if stopped before start", () => {
+    const cut = cutTurn("cut", "HOST_SHUTDOWN", moved);
+    const hook = renderRenderedMessages({ messages: [cut] });
+    const found = () =>
+      buildChatFindRows(
+        hook.result.current,
+        "tile",
+        new Set(),
+        PLAIN_FIND_RENDERING,
+      )
+        .flatMap((row) => row.units.map((unit) => unit.text))
+        .join(" ");
+    expect(found()).toContain("Session ended");
+    hook.patch({ runStatus: "running" });
+    expect(hook.result.current).toMatchObject([{ runState: "running" }]);
+    expect(found()).toBe("");
+    hook.patch({ activeTurn: RUNNING_ACTIVE_TURN });
+    expect(hook.result.current).toMatchObject([{ runState: "running" }]);
+    hook.patch({
+      activeTurn: null,
+      runStatus: "idle",
+      events: [
+        {
+          ...start,
+          eventId: "stop",
+          type: "turn.stopped",
+          timestamp: 3000,
+          turnId: RUNNING_ACTIVE_TURN.turnId,
+          message: "Stop requested by owner.",
+          severity: "warning",
+        },
+      ],
+    });
+    expect(found()).toContain("Session ended");
+  });
+
+  it("keeps words before the move without a divider and leaves other endings alone", () => {
+    const cut = cutTurn("cut", "HOST_SHUTDOWN", moved);
+    const { result } = renderRenderedMessages({
+      messages: [
+        {
+          ...cut,
+          blocks: [
+            plainTextBlock("draft", 1900, "Partial answer"),
+            ...cut.blocks,
+          ],
+        },
+        cutTurn("failed", "CHAT_MOVE_INTERRUPTED", moved),
+        cutTurn("other", "HOST_SHUTDOWN", moved + " More."),
+        assistantMessage("next", 3000),
+      ],
+    });
+    expect(result.current.map((row) => row.segments)).toMatchObject([
+      [{ kind: "text", markdown: "Partial answer" }],
+      [{ kind: "error", code: "CHAT_MOVE_INTERRUPTED" }],
+      [{ kind: "error", message: moved + " More." }],
+      [],
+    ]);
+  });
+
+  it("does not announce a blank cut turn when its continuation has already started and finished", ({
+    onTestFinished,
+  }) => {
+    vi.useFakeTimers({ toFake: ["queueMicrotask"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const hook = renderRenderedMessages({});
+    const listener = renderHook(
+      ({ messages }) =>
+        useChatAnnouncements({
+          messages,
+          baselineEpoch: 1,
+          hydrationSequence: 0,
+          coldRewrittenMessageIds: new Set(),
+        }),
+      { initialProps: { messages: hook.result.current } },
+    );
+    hook.patch({
+      messages: [cutTurn("cut", "HOST_SHUTDOWN", moved)],
+      events: [
+        { ...start, timestamp: 3000 },
+        { ...start, type: "turn.completed", timestamp: 4000, eventId: "done" },
+      ],
+    });
+    listener.rerender({ messages: hook.result.current });
+    act(() => {
+      vi.runAllTicks();
+    });
+    expect(listener.result.current).toBeNull();
+    expect(hook.result.current).toEqual([]);
+  });
+
   it.each(["HOST_SHUTDOWN", "TURN_ENDING_UNRECORDED"])(
     "keeps %s until the next turn starts, including before its first token",
     (code) => {
@@ -5831,7 +5948,10 @@ describe("Session ended after a later turn", () => {
       const hook = renderRenderedMessages({ messages });
       const ending = () => hook.result.current[0]?.segments[0];
       expect(ending()).toMatchObject({ message: waiting });
+      hook.patch({ runStatus: "running" });
+      expect(ending()).toMatchObject({ message: waiting });
       hook.patch({
+        runStatus: "idle",
         activeTurn: {
           ...RUNNING_ACTIVE_TURN,
           turnId: "next-turn",
@@ -5875,21 +5995,6 @@ describe("Session ended after a later turn", () => {
   });
 
   it("uses a later turn.started even without an answer record", () => {
-    const start: ChatEvent = {
-      eventId: "start",
-      type: "turn.started",
-      turnId: "another",
-      timestamp: 1000,
-      actor: null,
-      clientActionId: null,
-      message: null,
-      messageId: null,
-      queueItemId: null,
-      approvalId: null,
-      blockId: null,
-      severity: "info",
-      metadata: null,
-    };
     const hook = renderRenderedMessages({
       messages: [cutTurn("cut", "HOST_SHUTDOWN", waiting)],
       events: [start],

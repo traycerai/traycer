@@ -1,3 +1,4 @@
+import { unpostedOutsideTexts } from "../outside-events";
 import { renderHook } from "@testing-library/react";
 import { useRenderedMessages } from "@/stores/chats/rendered-messages";
 import { projectActivityTranscript } from "../courier-transcript-projection";
@@ -376,6 +377,45 @@ describe("outside activity intervals", () => {
 
     for (const id of ["failed", "checking", "unmatched"])
       expect(drawn.targets.get(id)?.line).toBe(lineAt(drawn, 1).id);
+  });
+
+  it("keeps the Slack draft without a moved ending when the continuation stops before more words", () => {
+    const drawn = drawRun(
+      [
+        outsideRow(priya("ask", DAY_ONE)),
+        turn("cut", DAY_ONE + 1, [
+          words("draft", DAY_ONE + 1, "ask"),
+          {
+            type: "error",
+            blockId: "cut-error",
+            status: "errored",
+            timestamp: DAY_ONE + 2,
+            message:
+              "This answer stopped when the chat moved to another computer.",
+            code: "HOST_SHUTDOWN",
+            failure: null,
+            recoverable: true,
+          },
+        ]),
+      ],
+      {
+        activeTurn: null,
+        events: [
+          event("turn.started", "cut", "ask", DAY_ONE + 1),
+          event("turn.interrupted", "cut", "ask", DAY_ONE + 2),
+          event("turn.started", "next", "ask", DAY_ONE + 3),
+          event("turn.stopped", "next", "ask", DAY_ONE + 4),
+        ],
+      },
+      [],
+      asListed,
+    );
+    expect([...unpostedOutsideTexts(drawn.rendered)]).toMatchObject([
+      { id: "draft" },
+    ]);
+    expect(
+      drawn.rendered.find((row) => row.turnId === "cut")?.segments,
+    ).toMatchObject([{ id: "draft" }]);
   });
 
   it("folds an unposted assistant note only when outside-only provenance is proven", () => {

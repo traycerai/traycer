@@ -435,6 +435,56 @@ describe("a jump in the Focused view over the Focused index", () => {
     expect(readCourierDetailedView(CHAT_ARTIFACT.id, "new")).toBe(false);
   });
 
+  const movedCut = assistantRecord("cut", 129, [
+    {
+      type: "error",
+      blockId: "cut-block",
+      timestamp: 129,
+      status: "errored",
+      message: "This answer stopped when the chat moved to another computer.",
+      code: "HOST_SHUTDOWN",
+      recoverable: true,
+      failure: null,
+    },
+  ]);
+
+  it("hides the moved warning when the bot says Working before a turn id arrives", async () => {
+    const { session } = await openDense(allLoaded([opening(), movedCut]));
+    expect(rowOf("assistant:turn-cut").textContent).toContain("Session ended");
+    act(() =>
+      session.callbacks.onTurnStateChanged({
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ARTIFACT.id,
+        kind: "turnStateChanged",
+        activeTurn: null,
+        runStatus: "running",
+        turnInProgress: true,
+      }),
+    );
+    await settleLegendList();
+    expect(document.body.textContent).toContain("Working");
+    expect(document.body.textContent).not.toContain("Session ended");
+    expect(mountedRow("assistant:turn-cut")).toBeNull();
+  });
+
+  it("omits the moved warning in Focused and Detailed even when only Detailed has the next turn", async () => {
+    await openDense({
+      ...allLoaded([opening(), ...sends(24, 2), movedCut, silentTurn()]),
+      latestForkableAssistantMessageId: "message-silent",
+    });
+    const check = async () => {
+      jumpTo({ kind: "message", messageId: "message-send-25" });
+      await settleLegendList();
+      expect(mountedRow("assistant:turn-message-send-25")).not.toBeNull();
+      expect(document.body.textContent).not.toContain("Session ended");
+      expect(mountedRow("assistant:turn-cut")).toBeNull();
+    };
+    await check();
+    await showDetailed();
+    await check();
+  });
+
   it.each([
     {
       scenario: "a hidden Read",
