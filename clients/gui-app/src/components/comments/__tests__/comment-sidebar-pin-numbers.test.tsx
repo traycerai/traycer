@@ -252,6 +252,34 @@ describe("pin numbers in the HTML comment list", () => {
   });
 });
 
+describe("a comment that was never put at a place", () => {
+  // As a reader of the shared page writes it.
+  it.each([
+    { kind: "html" as const, quotedText: "Launch in May", missing: false },
+    { kind: "html" as const, quotedText: "", missing: false },
+    { kind: "canvas" as const, quotedText: "", missing: false },
+    { kind: "file" as const, quotedText: "", missing: false },
+    { kind: "spec" as const, quotedText: "Launch in May", missing: true },
+  ])(
+    "is said to have lost its place on $kind quoting '$quotedText': $missing",
+    ({ kind, quotedText, missing }) => {
+      renderSidebar(kind, [thread("reader", 1, { quotedText })], new Map());
+
+      expect(screen.queryByText("Anchor missing") !== null).toBe(missing);
+    },
+  );
+
+  it("is listed under the whole canvas", () => {
+    renderSidebar(
+      "canvas",
+      [thread("reader", 1, { quotedText: "" })],
+      new Map(),
+    );
+
+    expectListed([openCard("Whole canvas", null)]);
+  });
+});
+
 describe("pin numbers across the Open, Resolved and All tabs", () => {
   it("keeps the number a thread was created with when a tab hides its neighbours", () => {
     const threads = [
