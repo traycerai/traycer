@@ -86,11 +86,7 @@ export function MigrationLessonContent(props: {
   return (
     <>
       <AskWhatCanChange epicId={epicId} hostIds={hostIds} />
-      <DialogHeader
-        className={
-          canSearch ? "flex-row flex-wrap items-start gap-x-6" : undefined
-        }
-      >
+      <DialogHeader className="flex-row flex-wrap items-start gap-x-6">
         <div className="flex min-w-0 grow basis-80 flex-col gap-2">
           <DialogTitle size="lg">What changed in this task</DialogTitle>
           <DialogDescription>
