@@ -1,4 +1,13 @@
-import { use, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  use,
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+} from "react";
 import type { HostCommunicationGraphEventDetailsV10 } from "@traycer/protocol/host/epic/communication-graph";
 import {
   CommGraphDetailsContext,
@@ -8,6 +17,7 @@ import {
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 
 const MAX_DETAILS = 3_000;
+const MAX_READS_PER_RELAY = 2;
 type PanelEntries = ReadonlyMap<
   string,
   HostCommunicationGraphEventDetailsV10 | null
@@ -21,6 +31,7 @@ interface PanelDetails {
 
 interface DetailBatch {
   readonly scope: object;
+  readonly read: CommGraphDetailsReader;
   readonly ids: ReadonlyArray<string>;
 }
 
@@ -44,6 +55,8 @@ export function useCommGraphPanelDetails(
   const scope = source?.scope ?? null;
   const { entries, setDetails } = useScopedDetails(scope, rows);
   const [failed, setFailed] = useState<MissingDetails | null>(null);
+  // A released slot can have work waiting even when no cache entry changes.
+  const [finished, noteFinished] = useReducer((count: number) => count + 1, 0);
   const runs = useRef(new Map<AbortController, DetailBatch>());
   const missing = useMemo(
     () => new Set(missingDetails(rows, entries)),
@@ -62,6 +75,38 @@ export function useCommGraphPanelDetails(
     }
   }
 
+  const finishBatch = useEffectEvent(
+    (batch: DetailBatch, found: PanelEntries | null) => {
+      noteFinished();
+      if (scope !== batch.scope) return;
+      const { scope: batchScope, read, ids } = batch;
+
+      if (found !== null) {
+        setDetails((previous) => {
+          const kept = new Map(
+            previous?.scope === batchScope ? previous.entries : NO_ENTRIES,
+          );
+          for (const id of ids) kept.set(id, found.get(id) ?? null);
+          return { scope: batchScope, entries: kept };
+        });
+        return;
+      }
+
+      if (source?.read !== read) return;
+      const needed = ids.filter((id) => missing.has(id));
+      if (needed.length === 0) return;
+      setFailed((previous) => ({
+        scope: batchScope,
+        read,
+        ids: new Set(
+          previous?.scope === batchScope && previous.read === read
+            ? [...previous.ids, ...needed]
+            : needed,
+        ),
+      }));
+    },
+  );
+
   useEffect(() => {
     const active = runs.current;
     return () => {
@@ -73,6 +118,8 @@ export function useCommGraphPanelDetails(
   useEffect(() => {
     const active = runs.current;
     const pending = new Set<string>();
+    const read = source?.read;
+    let readsForRelay = 0;
     for (const [abort, batch] of active) {
       if (
         !visible ||
@@ -82,11 +129,17 @@ export function useCommGraphPanelDetails(
         abort.abort();
         active.delete(abort);
       } else {
+        if (batch.read === read) readsForRelay += 1;
         for (const id of batch.ids) pending.add(id);
       }
     }
-    const read = source?.read;
-    if (!visible || scope === null || read === undefined || read === null)
+    if (
+      !visible ||
+      scope === null ||
+      read === undefined ||
+      read === null ||
+      readsForRelay >= MAX_READS_PER_RELAY
+    )
       return;
     const ids = [...missing].filter(
       (id) => !pending.has(id) && !failures?.has(id),
@@ -94,32 +147,17 @@ export function useCommGraphPanelDetails(
     if (ids.length === 0) return;
 
     const abort = new AbortController();
-    active.set(abort, { scope, ids });
+    const batch = { scope, read, ids };
+    active.set(abort, batch);
     void read(ids, abort.signal).then(
       (found) => {
-        if (!active.delete(abort)) return;
-        setDetails((previous) => {
-          const kept = new Map(
-            previous?.scope === scope ? previous.entries : NO_ENTRIES,
-          );
-          for (const id of ids) kept.set(id, found.get(id) ?? null);
-          return { scope, entries: kept };
-        });
+        if (active.delete(abort)) finishBatch(batch, found);
       },
       () => {
-        if (!active.delete(abort)) return;
-        setFailed((previous) => ({
-          scope,
-          read,
-          ids: new Set(
-            previous?.scope === scope && previous.read === read
-              ? [...previous.ids, ...ids]
-              : ids,
-          ),
-        }));
+        if (active.delete(abort)) finishBatch(batch, null);
       },
     );
-  }, [failures, missing, scope, setDetails, source, visible]);
+  }, [failures, finished, missing, scope, source, visible]);
 
   const events = useMemo(() => {
     if (entries.size === 0) return rows;
