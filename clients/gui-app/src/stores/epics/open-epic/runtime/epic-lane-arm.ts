@@ -159,6 +159,7 @@ export interface EpicLaneArmSources {
   readonly onProbeSucceeded: () => void;
   /** The current selection cannot reopen its records lane at this epoch. */
   readonly onArtifactMembershipLaneEnded?: (code: string) => void;
+  readonly onArtifactMembershipReadClosed?: () => void;
   /** A required status, records or body lane was refused by the host. */
   readonly onRequiredLaneUnsupported: (
     lane: "status" | "other",
@@ -536,8 +537,14 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
   function closeSelectedRecords(): void {
     activeTaskSelection = null;
     recordsOpen = false;
+    const interruptedMembership = readingArtifactMembership;
+    if (interruptedMembership) {
+      readingArtifactMembership = false;
+      needsFreshRecordsLead = true;
+    }
     stateAdapter.closeTransport();
     forgetRecordsLead();
+    if (interruptedMembership) sources.onArtifactMembershipReadClosed?.();
   }
 
   /**
