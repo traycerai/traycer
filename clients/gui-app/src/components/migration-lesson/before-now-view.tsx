@@ -29,10 +29,7 @@ import { TruncatedTextWithTooltip } from "@/components/settings/truncated-text-w
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { ThreadMark } from "@/components/task-bots/thread-mark";
 import { WorkerMark } from "@/components/task-bots/worker-mark";
-import {
-  useListPlace,
-  useWindowPlace,
-} from "@/components/migration-lesson/list-place";
+import { useListPlace } from "@/components/migration-lesson/list-place";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { countOf } from "@/lib/task-bots/bot-rules-copy";
 import { cn } from "@/lib/utils";
@@ -147,7 +144,6 @@ export function BeforeNowView(props: {
           />
         }
         nowSlot={props.nowSlot}
-        waitPairs={null}
       />
     );
   }
@@ -190,12 +186,6 @@ export function BeforeNowWait(props: {
 }): ReactNode {
   const { pairs, shown } = props;
   const isPhone = useIsMobileViewport();
-  const lastShown = useRef<Lit | null>(null);
-  const showOnce = useCallback((row: HTMLButtonElement, lit: Lit) => {
-    if (lastShown.current === lit) return;
-    lastShown.current = lit;
-    scrollIntoSight(row);
-  }, []);
   const groups = pairs.flatMap((pair) => pair.now);
   const list: List = {
     ...listActions(groups, props.state, props.onStateChange),
@@ -205,15 +195,13 @@ export function BeforeNowWait(props: {
     showsNumbers: false,
     isSearched: false,
     isPhone,
-    showOtherRow: isPhone ? showOnce : null,
+    showOtherRow: isPhone ? scrollIntoSight : null,
     keptSide: isPhone ? shown.side : "before",
   };
   if (isPhone) {
     const isEmpty = pairs.length === 0;
     return (
       <PhoneSides
-        // The first names start at the first chat, not where the shapes were left.
-        key={isEmpty ? "shapes" : "names"}
         spoken={props.spoken}
         shown={shown}
         beforeCount={null}
@@ -247,7 +235,6 @@ export function BeforeNowWait(props: {
           )
         }
         nowSlot={props.nowSlot}
-        waitPairs={pairs}
       />
     );
   }
@@ -503,12 +490,9 @@ function PhoneSides(props: {
   readonly nowCount: string | null;
   readonly nowRows: ReactNode;
   readonly nowSlot: ReactNode;
-  /** What the wait draws, `null` in the lesson. */
-  readonly waitPairs: readonly BeforeNowPair[] | null;
 }): ReactNode {
-  const ref = useWindowPlace(props.waitPairs, props.shown.side);
   return (
-    <div ref={ref} className="@container flex shrink-0 grow flex-col">
+    <div className="@container flex shrink-0 grow flex-col">
       <p role="status" className="sr-only">
         {props.spoken}
       </p>
@@ -625,8 +609,6 @@ function rowHeight(isPhone: boolean, isTop: boolean): string {
   return isTop ? TOP_ROW : LOWER_ROW;
 }
 
-type Lit = NonNullable<BeforeNowState["lit"]>;
-
 interface ListActions extends BeforeNowState {
   readonly light: (chatId: string, from: BeforeNowSide) => void;
   /** Lights the chat, or puts it out again. */
@@ -647,11 +629,11 @@ interface List extends ListActions {
   readonly isSearched: boolean;
   readonly isPhone: boolean;
   /**
-   * Brings the other row of the pressed chat into sight, `lit` by that press. Not
-   * in the wait of a wide window: it stands beside it there, and drawn anew it
-   * would scroll the list back to it.
+   * Brings the other row of the pressed chat into sight. Not in the wait of a wide
+   * window: it stands beside it there, and drawn anew it would scroll the list
+   * back to it.
    */
-  readonly showOtherRow: ((row: HTMLButtonElement, lit: Lit) => void) | null;
+  readonly showOtherRow: ((row: HTMLButtonElement) => void) | null;
   /** Whose rows stay where they are as the list changes. */
   readonly keptSide: BeforeNowSide;
 }
@@ -717,6 +699,10 @@ function changeOf(
 
 function scrollIntoSight(row: HTMLButtonElement): void {
   row.scrollIntoView({ block: "nearest" });
+  // A phone hides the row that was pressed: the focus goes on to this one.
+  if (document.activeElement?.closest("[hidden]")) {
+    row.focus({ preventScroll: true });
+  }
 }
 
 /** The ref of a chat's row on `side`, for a press on its other row. */
@@ -729,7 +715,7 @@ function useShowsOtherRow(
   const pressed = lit?.chatId === chatId && lit.from !== side ? lit : null;
   return useCallback(
     (row) => {
-      if (row !== null && pressed !== null) showOtherRow?.(row, pressed);
+      if (row !== null && pressed !== null) showOtherRow?.(row);
     },
     [pressed, showOtherRow],
   );

@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import type { BeforeNowSide } from "@/components/migration-lesson/before-now-state";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
@@ -49,34 +49,9 @@ function Bar(props: {
   readonly nowSlot: ReactNode;
 }): ReactNode {
   const { side } = props;
-  const bar = useRef<HTMLDivElement>(null);
-  const places = useRef<Record<BeforeNowSide, number>>({ before: 0, now: 0 });
-  // Each side comes back where it was left. The bar stands before the rows, so
-  // this runs before a chat that is lit from the other side scrolls into sight.
-  useLayoutEffect(() => {
-    const tabs = bar.current?.parentElement;
-    const scroller = tabs?.closest('[data-slot="dialog-content"]');
-    if (!tabs || !scroller) return;
-    const top =
-      scroller.scrollTop +
-      tabs.getBoundingClientRect().top -
-      scroller.getBoundingClientRect().top;
-    // Tabs that are at the top stay there.
-    scroller.scrollTop = Math.max(
-      places.current[side],
-      Math.min(scroller.scrollTop, top),
-    );
-    const keep = (): void => {
-      places.current[side] = scroller.scrollTop;
-    };
-    scroller.addEventListener("scroll", keep, { passive: true });
-    return () => {
-      scroller.removeEventListener("scroll", keep);
-    };
-  }, [side]);
   return (
     <div
-      ref={bar}
+      data-tabs-bar
       className="sticky top-0 z-10 border-b border-border/60 bg-popover px-3 pt-1 pb-2 @2xl:px-5"
     >
       <TabsList className="w-full group-data-[orientation=horizontal]/tabs:h-10">

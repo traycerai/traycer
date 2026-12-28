@@ -1,4 +1,4 @@
-import { use, useEffect, useRef, useState, type ReactNode } from "react";
+import { use, useEffect, useState, type ReactNode } from "react";
 import { Dialog as DialogPrimitive } from "radix-ui";
 import { Check } from "lucide-react";
 import type { EpicMigrationPhase } from "@traycer/protocol/host/epic/subscribe";
@@ -8,10 +8,6 @@ import { ChangeWhenDone } from "@/components/chat-role-change/change-when-done";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
 import type { BeforeNowSide } from "@/components/migration-lesson/before-now-state";
 import type { ShownSide } from "@/components/migration-lesson/before-now-view";
-import {
-  ListPlaceContext,
-  type ListPlace,
-} from "@/components/migration-lesson/list-place";
 import { MigrationLessonContent } from "@/components/migration-lesson/migration-lesson-window";
 import {
   MigrationProgress,
@@ -27,6 +23,7 @@ import {
   progressOf,
   STEP_LABELS,
 } from "@/components/migration-lesson/wait-progress";
+import { WindowPlaces } from "@/components/migration-lesson/window-places";
 import { createReportIssueContext } from "@/lib/report-issue-context";
 import { WAITING_FOR_CONNECTION } from "@/lib/connection-copy";
 import { ownValue } from "@/lib/own-value";
@@ -139,7 +136,10 @@ export function EpicMigrationModal(props: EpicMigrationModalProps): ReactNode {
           "inset-0 size-full max-h-none translate-none overscroll-contain rounded-none shadow-none ring-0",
       )}
     >
-      <OneListPlace>
+      <WindowPlaces
+        side={side}
+        lit={(isLesson ? big.visit : big.list).view.lit}
+      >
         {isLesson ? (
           <MigrationLessonContent shown={shown} lesson={big} />
         ) : (
@@ -152,15 +152,9 @@ export function EpicMigrationModal(props: EpicMigrationModalProps): ReactNode {
             list={big.list}
           />
         )}
-      </OneListPlace>
+      </WindowPlaces>
     </TaskWindowFrame>
   );
-}
-
-/** Kept while the window is open, so a lesson that opens later starts at its top. */
-function OneListPlace(props: { readonly children: ReactNode }): ReactNode {
-  const placeRef = useRef<ListPlace | null>(null);
-  return <ListPlaceContext value={placeRef}>{props.children}</ListPlaceContext>;
 }
 
 interface MigrationProps {

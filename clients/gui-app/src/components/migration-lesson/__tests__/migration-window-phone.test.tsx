@@ -8,10 +8,13 @@ import {
   within,
 } from "@testing-library/react";
 import type { ChatRecordSummaryV116 } from "@traycer/protocol/host/epic/chat-records";
+import { listCloudChatsResponseV17Schema } from "@traycer/protocol/host/epic/cloud-chat-kind";
+import { cloudRowOwnedBy } from "@/lib/chats/__tests__/cloud-row-fixtures";
 import {
   defaultTask,
   listOf,
   openTask,
+  type CloudListResponse,
   type WindowTaskOptions,
 } from "@/components/migration-lesson/test-support/lesson-task-rig";
 import { useWhatsNewStore } from "@/stores/onboarding/whats-new-store";
@@ -226,7 +229,7 @@ describe("the migration window on a phone", () => {
     },
   );
 
-  it("keeps the chosen tab and window from the wait through the lesson and a failure", async () => {
+  it("keeps the chosen tab and window from the wait through a failure and the lesson", async () => {
     act(() => {
       viewport.phone = true;
     });
@@ -241,6 +244,22 @@ describe("the migration window on a phone", () => {
     fireEvent.keyDown(windowNode, { key: "Escape", code: "Escape" });
     expect(task.windowNode()).toBe(windowNode);
     screen.getByRole("button", { name: "Close" });
+
+    await task.sendFrame(
+      parsed({
+        kind: "migrationFailed",
+        authorityEpoch: EPOCH,
+        epicId: task.epicId,
+        reason: "SOURCE",
+      }),
+    );
+    expect(task.windowNode()).toBe(windowNode);
+    const failedBefore = screen.getByRole("tab", { name: /^Before/ });
+    expect(failedBefore.getAttribute("aria-selected")).toBe("true");
+    screen.getByRole("button", { name: "Retry" });
+    screen.getByRole("button", { name: "Close" });
+    fireEvent.keyDown(windowNode, { key: "Escape", code: "Escape" });
+    expect(task.windowNode()).toBe(windowNode);
 
     await task.say(
       { state: "due", migratedAt: nextMigration, hideForOtherTasks: "off" },
@@ -261,21 +280,55 @@ describe("the migration window on a phone", () => {
     expect(task.windowNode()).toBe(windowNode);
     const lessonBefore = screen.getByRole("tab", { name: /^Before/ });
     expect(lessonBefore.getAttribute("aria-selected")).toBe("true");
+  });
 
-    await task.sendFrame(
-      parsed({
-        kind: "migrationFailed",
-        authorityEpoch: EPOCH,
-        epicId: task.epicId,
-        reason: "SOURCE",
+  it("keeps the focused Before tab node when the first wait names arrive", async () => {
+    act(() => {
+      viewport.phone = true;
+    });
+    let resolveCloudList: (answer: CloudListResponse) => void = () => {
+      throw new Error("cloud list answer was not initialized");
+    };
+    const pendingCloudList = new Promise<CloudListResponse>((resolve) => {
+      resolveCloudList = resolve;
+    });
+    const task = await openTask({
+      ...defaultTask(),
+      firstFrameIsMigration: true,
+      cloudListAnswer: () => pendingCloudList,
+    });
+    leaveTask = task.leave;
+    await task.waitForWholeList();
+    await task.saySnapshot({ state: "expected" }, EPOCH, {
+      state: "running",
+      progress: { phase: "upload", chunksDone: 1, chunksTotal: 3 },
+    });
+    const before = screen.getByRole("tab", { name: /^Before/ });
+    before.focus();
+    expect(document.activeElement).toBe(before);
+
+    resolveCloudList(
+      listCloudChatsResponseV17Schema.parse({
+        chats: [
+          {
+            ...cloudRowOwnedBy({
+              taskId: task.epicId,
+              chatId: "first-arriving-chat",
+              ownerUserId: "lesson-viewer",
+              isOwnedByViewer: true,
+              ownerHostId: "mock-local-host",
+            }),
+            title: "First arriving chat",
+            parentChatId: null,
+            createdAt: 1,
+            publicId: null,
+          },
+        ],
       }),
     );
-    expect(task.windowNode()).toBe(windowNode);
-    expect(before.getAttribute("aria-selected")).toBe("true");
-    screen.getByRole("button", { name: "Retry" });
-    screen.getByRole("button", { name: "Close" });
-    fireEvent.keyDown(windowNode, { key: "Escape", code: "Escape" });
-    expect(task.windowNode()).toBe(windowNode);
+    await screen.findByRole("button", { name: "First arriving chat" });
+    expect(screen.getByRole("tab", { name: /^Before/ })).toBe(before);
+    expect(document.activeElement).toBe(before);
   });
 
   it("shows Close and no Retry for a final migration failure", async () => {
