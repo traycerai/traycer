@@ -51,12 +51,10 @@ import {
   PlayIcon,
   RadioIcon,
 } from "lucide-react";
-import { cn, formatSingleLine } from "@/lib/utils";
+import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { ButtonGroup } from "@/components/ui/button-group";
 import { LivePulse } from "@/components/ui/live-pulse";
-import { markdownToPlainText } from "@/lib/markdown/markdown-to-plain-text";
-import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import type { CommGraphHeldFeed } from "@/lib/comm-graph/held-feed";
 import {
   commGraphCursorIndex,
@@ -76,8 +74,6 @@ import {
   type CommGraphTransport,
 } from "@/components/epic-canvas/comm-graph/use-comm-graph-transport";
 
-const MARKER_PREVIEW_MAX_CHARS = 120;
-
 /**
  * How far from a tick the pointer may be and still be on it, in pixels. A tick
  * is one pixel wide, which nobody can hold a pointer on; this is the reach the
@@ -95,20 +91,6 @@ const MARKER_HOVER_REACH_PX = 4;
  * what Radix's skip-delay gave the per-tick tooltips.
  */
 const MARKER_HOVER_DELAY_MS = 500;
-
-/**
- * Marker titles, by the row they describe.
- *
- * A title is a markdown parse and a single-line format. It is built when a
- * tick is first HOVERED and never before: the track draws one tick per row, so
- * building titles at render parsed every message in the epic to label ticks
- * nobody had pointed at. The text is a pure function of a row and a row never
- * changes, so it is kept for as long as the row is reachable, and a tick
- * hovered twice is parsed once. A `WeakMap` rather than a bounded cache because
- * the key IS the lifetime: rows the log has dropped take their titles with
- * them.
- */
-const markerTitles = new WeakMap<CommGraphEvent, string>();
 
 export interface CommGraphTransportBarProps {
   readonly epicId: string;
@@ -151,29 +133,9 @@ interface CommGraphDrag {
   readonly widths: CommGraphKeptWidths;
 }
 
-function markerTitle(event: CommGraphEvent): string {
-  const cached = markerTitles.get(event);
-  if (cached !== undefined) return cached;
-  const title = buildMarkerTitle(event);
-  markerTitles.set(event, title);
-  return title;
-}
-
-function buildMarkerTitle(event: CommGraphEvent): string {
-  const when = cursorTimeText(event.timestamp);
-  const text = event.messageText;
-  if (text === null || text.length === 0) return when;
-  const preview = formatSingleLine(markdownToPlainText(text), {
-    maxLength: MARKER_PREVIEW_MAX_CHARS,
-    ellipsis: "…",
-  });
-  if (preview.length === 0) return when;
-  return `${when} — ${preview}`;
-}
-
 export function CommGraphTransportBar(props: CommGraphTransportBarProps) {
   const { epicId, held } = props;
-  const { events, newer, older, opened, wholeSnapshot } = held;
+  const { events, newer, older, opened } = held;
   const transport = useCommGraphTransport(epicId, held);
 
   // ONE MEMO, from the same array: the markers index into the track's own
@@ -187,8 +149,8 @@ export function CommGraphTransportBar(props: CommGraphTransportBarProps) {
     return { events, track, markers };
   }, [events]);
   const current = useMemo(
-    (): CommGraphBar => ({ ...drawn, older, newer, opened, wholeSnapshot }),
-    [drawn, newer, older, opened, wholeSnapshot],
+    (): CommGraphBar => ({ ...drawn, older, newer, opened }),
+    [drawn, newer, older, opened],
   );
 
   // A DRAG KEEPS THE BAR IT BEGAN ON. Reaching for a message can bring a page
@@ -850,8 +812,6 @@ function markerUnderPointer(
  * `instant-open`, which the tooltip's entry classes do not match. For a label
  * that follows the pointer from tick to tick that is the right reading: it
  * moves, it does not keep arriving.
- *
- * This is also the only place a title is built - see `markerTitles`.
  */
 function CommGraphMarkerHover(props: {
   readonly marker: CommGraphTransportMarker;
@@ -860,7 +820,7 @@ function CommGraphMarkerHover(props: {
   return (
     <TooltipWrapper
       open
-      label={markerTitle(marker.event)}
+      label={cursorTimeText(marker.event.timestamp)}
       side="top"
       sideOffset={4}
       align="center"

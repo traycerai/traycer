@@ -390,11 +390,12 @@ describe("LegendList estimate recovery", () => {
    * paints inside the grown row's band.
    *
    * The two cases below are the same sequence under the two MVCP
-   * configurations. The first pins the channel the transcript selects for a
-   * same-key token. In the second the data change arms the anchor lock, under
-   * which a size pass can wait for a frame: a row in view may not. The
-   * parked-anchor describe that follows is why the channel is chosen per
-   * commit instead of being turned off outright.
+   * configurations. They pin the channel the transcript selects for a
+   * same-key token and, in the second case, hold the reproduction that made
+   * it necessary - so this stays a regression suite rather than a description
+   * of current behavior. The parked-anchor describe that follows pins the
+   * other arm, and the two together are why the channel is chosen per commit
+   * instead of being turned off outright.
    */
   describe("streaming growth after a data change", () => {
     async function streamTokenThenGrowRow(
@@ -431,11 +432,15 @@ describe("LegendList estimate recovery", () => {
       expect(gaps).toEqual(sizes);
     });
 
-    it("rewrites the positions after a row in view in the same commit under the anchor lock", async () => {
+    it("leaves positions a frame stale once the data channel arms the MVCP anchor lock", async () => {
       const list = await streamTokenThenGrowRow({ data: true, size: true });
 
-      const { gaps, sizes } = positionGapsAndSizes(list);
-      expect(gaps).toEqual(sizes);
+      // The lock is armed by the data change and holds for 300ms, re-armed by
+      // every further token. While it is held the library stops recalculating
+      // positions inline and defers the pass to an animation frame, so the row
+      // after the grown one still carries its previous offset.
+      const stale = positionGapsAndSizes(list);
+      expect(stale.gaps).not.toEqual(stale.sizes);
 
       await advanceLegendListFrames(1);
 

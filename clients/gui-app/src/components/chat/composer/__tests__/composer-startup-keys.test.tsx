@@ -19,8 +19,7 @@ vi.mock("@/lib/keybindings/platform", async (importOriginal) => ({
   isMac: vi.fn(() => false),
 }));
 
-// The keeper, the bridge and the stores they read keep module state: all are
-// imported fresh per test so each test starts with a keeper of its own.
+// Each test needs its own keeper. Only the bridge tests need the stores.
 type StartupKeys = typeof import("@/lib/composer/startup-keys");
 type Bridge = typeof import("@/components/layout/bridges/startup-keys-bridge");
 type CanvasStoreModule = typeof import("@/stores/epics/canvas/store");
@@ -59,10 +58,6 @@ const noteKey = (event: KeyboardEvent): void => {
 beforeEach(async () => {
   vi.resetModules();
   keys = await import("@/lib/composer/startup-keys");
-  ({ StartupKeysBridge } =
-    await import("@/components/layout/bridges/startup-keys-bridge"));
-  ({ useEpicCanvasStore } = await import("@/stores/epics/canvas/store"));
-  ({ useTabsStore } = await import("@/stores/tabs/store"));
   keys.keepStartupKeys(window);
   seen = [];
   // Registered after the keeper's own, so it sees only what the keeper lets by.
@@ -674,6 +669,13 @@ describe("text typed while the window starts", () => {
   });
 
   describe("StartupKeysBridge with the real tab and canvas stores", () => {
+    beforeEach(async () => {
+      ({ StartupKeysBridge } =
+        await import("@/components/layout/bridges/startup-keys-bridge"));
+      ({ useEpicCanvasStore } = await import("@/stores/epics/canvas/store"));
+      ({ useTabsStore } = await import("@/stores/tabs/store"));
+    });
+
     /** The tile the window restored, as the real stores name it. */
     let restored: StartupChatTile = CHAT;
 

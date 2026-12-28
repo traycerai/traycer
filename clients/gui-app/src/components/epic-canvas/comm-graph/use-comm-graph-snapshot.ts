@@ -1,3 +1,4 @@
+import { changedRows } from "@/stores/epics/open-epic/runtime/changed-rows";
 /**
  * Shared cloud history for the Communication panel and graph/office tiles.
  *
@@ -12,21 +13,39 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   useSyncExternalStore,
 } from "react";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { admittedHostKeyIdentity } from "@traycer-clients/shared/host-client/host-key-pin";
 import { useDurableStreamTransportFactory } from "@/lib/host/use-durable-stream-transport";
 import {
   EMPTY_COMM_GRAPH_SNAPSHOT,
   type CommGraphEvent,
-  type CommGraphHostStatus,
-  type CommGraphSnapshot,
 } from "@/lib/comm-graph/comm-graph-events";
 import type { CommGraphRelayReconciliation } from "@/lib/comm-graph/comm-graph-cloud-relay";
 import { createCommGraphCloudSubscriptionOpener } from "@/lib/comm-graph/comm-graph-cloud-stream-opener";
+import {
+  type CommGraphCloudPorts,
+  type CommGraphCloudSubscriptionManager,
+} from "@/lib/comm-graph/comm-graph-cloud-subscription";
+import type {
+  CommGraphDetailsSource,
+  CommGraphPairSource,
+} from "@/components/epic-canvas/comm-graph/comm-graph-details-context";
+import { useCommGraphPairSource } from "@/components/epic-canvas/comm-graph/use-comm-graph-pair-source";
+import {
+  EMPTY_COMPOSED_GRAPH,
+  type ComposedGraph,
+} from "@/lib/comm-graph/comm-graph-composition";
+import { readCommGraphEventDetails } from "@/lib/comm-graph/comm-graph-event-details";
+import { readStretchPage } from "@/lib/comm-graph/held-stretch-page";
+import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
+import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
+import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import {
   commGraphFeedsOf,
   isPersonCommGraphFeed,
@@ -44,7 +63,10 @@ import {
   authorizesCloudCapability,
   useAuthStore,
 } from "@/stores/auth/auth-store";
-import { getCommGraphCloudSubscriptionOpenerOverride } from "@/lib/comm-graph/comm-graph-opener-override";
+import {
+  getCommGraphCloudPageReaderOverride,
+  getCommGraphCloudSubscriptionOpenerOverride,
+} from "@/lib/comm-graph/comm-graph-opener-override";
 import {
   dialableHostEndpointFor,
   hostTransportKeyFor,
@@ -58,32 +80,17 @@ import { readProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/
 import { useHostDiscoveryFailed } from "@/hooks/host/use-host-discovery-concluded";
 import { useListedHosts } from "@/hooks/host/use-listed-hosts";
 import { useRemoteSessionsPollReadiness } from "@/hooks/host/use-remote-sessions-poll-readiness";
-import {
-  readCommGraphTimelineEpicState,
-  reconcileCommGraphCloudAuthorityCursor,
-  returnCommGraphToLive,
-  useCommGraphCursor,
-  useCommGraphHasPendingSteps,
-} from "@/stores/epics/comm-graph-timeline-store";
-import { commGraphRowsAround } from "@/lib/comm-graph/comm-graph-timeline";
-import { COMM_GRAPH_FIRST_POSITION } from "@/lib/comm-graph/held-feed";
-import { withEnvironmentArmGraphEvents } from "@/lib/comm-graph/compose-comm-graph-events";
+export { UNDELIVERABLE_STATUSES } from "@/lib/comm-graph/comm-graph-composition";
 import { useEnvironmentArmGraphEvents } from "@/hooks/environment/use-environment-arms";
 
 /**
  * Where the task's history stands for a reader that must not draw from part
  * of it: `unavailable` while the viewer feed cannot deliver (no cloud
  * verdict, no host to relay it, or its relay down), whatever it already
- * holds; `loading` until the viewer feed's initial history and each team
- * environment arm's are in; then `complete`, or `unavailable` where the list of
- * those environments could not be read.
+ * holds; otherwise `complete` once the viewer feed's initial history and each
+ * team environment arm's are in, `loading` before.
  */
 export type CommGraphHistoryState = "loading" | "complete" | "unavailable";
-
-/** Relay statuses under which the feed delivers nothing until it recovers. */
-export const UNDELIVERABLE_STATUSES: ReadonlySet<CommGraphHostStatus> = new Set(
-  ["reconnecting", "unreachable", "failed", "unsupported"],
-);
 
 /** Who can relay a task's cloud graph feed. */
 export interface CommGraphRelays {
@@ -230,7 +237,7 @@ export function useCommGraphRelays(
  * the pool behind them where it does not lead. A team's computer would bring
  * another feed, in which the cursor of this one means nothing.
  */
-function sharedGraphRelays(
+export function sharedGraphRelays(
   relays: CommGraphRelayReconciliation,
   awaitsList: boolean,
 ): CommGraphRelayReconciliation {
@@ -245,53 +252,14 @@ function sharedGraphRelays(
   };
 }
 
-/**
- * The newest of `arrivals`, each the last of one feed, by when it got here. When
- * it was sent does not say: a message can be brought after a later one of
- * another feed. One that goes with its feed leaves none, as an older one of
- * another feed would read as having just happened.
- */
-function useNewestArrival(
-  arrivals: ReadonlyArray<CommGraphEvent | null>,
-): CommGraphEvent | null {
-  const [known, setKnown] = useState(() => ({
-    arrivals,
-    newest: arrivals.find((arrival) => arrival !== null) ?? null,
-  }));
-  if (
-    known.arrivals.length === arrivals.length &&
-    known.arrivals.every((arrival, index) => arrival === arrivals[index])
-  ) {
-    return known.newest;
-  }
-  const newest =
-    arrivals.find(
-      (arrival) => arrival !== null && !known.arrivals.includes(arrival),
-    ) ?? (arrivals.includes(known.newest) ? known.newest : null);
-  setKnown({ arrivals, newest });
-  return newest;
-}
-
 export interface CommGraphComposition {
-  readonly snapshot: CommGraphSnapshot;
-  readonly history: CommGraphHistoryState;
-  /**
-   * The snapshot's events run to the end of the history, as it was last read:
-   * also while nobody can bring what has come since. With `isMissingArms`, to
-   * the end of the rest.
-   */
-  readonly isWhole: boolean;
-  /** No event is on its way that is not here yet. */
-  readonly isComplete: boolean;
-  /** The team environments' events are not in it, and nobody is asking. */
-  readonly isMissingArms: boolean;
+  readonly graph: ComposedGraph;
+  readonly retry: () => void;
+  readonly readDetails: CommGraphDetailsSource | null;
+  readonly pairSource: CommGraphPairSource | null;
 }
 
-/**
- * The task's graph, and where its history stands (`CommGraphHistoryState`).
- * The graph's own readiness is the viewer feed's alone, so an arm that never
- * answers cannot hold it.
- */
+/** Claims the task's shared stretch. Environment arms retain their own history. */
 export function useCommGraphComposition(
   epicId: string,
   hostIds: ReadonlyArray<string>,
@@ -308,6 +276,26 @@ export function useCommGraphComposition(
       cloudOpenerOverride ??
       createCommGraphCloudSubscriptionOpener(openTransport),
     [cloudOpenerOverride, openTransport],
+  );
+  const binding = useHostBinding();
+  const session = useMaybeOpenEpicHandle();
+  const pageOverride = getCommGraphCloudPageReaderOverride();
+  const ports = useMemo(
+    (): CommGraphCloudPorts => ({
+      open: cloudOpener,
+      read:
+        pageOverride ??
+        ((hostId, request, signal) => {
+          const client = resolveNamedHostClient(binding, hostId);
+          if (client === null)
+            return Promise.reject(new Error("No graph relay client"));
+          return readStretchPage(client, epicId, request, signal);
+        }),
+      isKnownChat: (id) =>
+        session !== null &&
+        Object.hasOwn(session.store.getState().chats.byId, id),
+    }),
+    [binding, cloudOpener, epicId, pageOverride, session],
   );
 
   // This surface's claim identity, stable for its lifetime. An object rather
@@ -379,107 +367,110 @@ export function useCommGraphComposition(
     acquireCommGraphCloudSubscription(
       cloudTask,
       cloudClaim,
-      cloudOpener,
+      ports,
       relayHostIdsRef.current,
     );
+    const stopWatching = session?.store.subscribe((state, previous) => {
+      const current = state.chats.byId;
+      const prior = previous.chats.byId;
+      if (changedRows(prior, current) !== null) return;
+      cloudManager.refreshKnownChats(
+        (chatId) =>
+          Object.hasOwn(current, chatId) !== Object.hasOwn(prior, chatId),
+      );
+    });
     return () => {
+      stopWatching?.();
       releaseCommGraphCloudSubscription(cloudTask, cloudClaim);
     };
-  }, [cloudAuthorized, cloudClaim, cloudManager, cloudOpener, cloudTask]);
+  }, [cloudAuthorized, cloudClaim, cloudManager, ports, cloudTask, session]);
 
   useEffect(() => {
     cloudManager.setOriginHostIds(hostIds);
   }, [cloudManager, hostIds]);
 
-  const cloudSnapshot = useSyncExternalStore(
-    (listener) => cloudManager.subscribe(listener),
-    () => cloudManager.getSnapshot(),
-    () => EMPTY_COMM_GRAPH_SNAPSHOT,
-  );
-  const relayStatus = useSyncExternalStore(
-    (listener) => cloudManager.subscribe(listener),
-    () => cloudManager.getPublishedRelayStatus(),
-    (): CommGraphHostStatus => "connecting",
-  );
-  const historyRead = useSyncExternalStore(
-    (listener) => cloudManager.subscribe(listener),
-    () => cloudManager.isHistoryRead(),
-    () => false,
-  );
-
-  // The task's team environments' events, which only the pool serves to a
-  // member (`COMM_GRAPH_COMPOSED_VIEW`).
   const arm = useEnvironmentArmGraphEvents(epicId);
-  const lastArrival = useNewestArrival([
-    cloudSnapshot.lastArrival,
-    ...arm.arrivals,
-  ]);
-  const snapshot = useMemo(
-    () => ({
-      ...withEnvironmentArmGraphEvents(cloudSnapshot, arm.events),
-      lastArrival,
-    }),
-    [arm.events, cloudSnapshot, lastArrival],
+  const unavailable =
+    !cloudAuthorized || (!awaitsList && relays.hostIds.length === 0);
+  useLayoutEffect(
+    () => () => cloudManager.releaseCompositionSources(cloudClaim),
+    [cloudClaim, cloudManager],
   );
-  const caughtUp = snapshot.initialHistoryCaughtUp && arm.historySettled;
-  const awaitsArms = arm.pending && !arm.failed;
-  const isComplete = caughtUp && !awaitsArms;
-  const isWhole = historyRead && arm.historyRead && !awaitsArms;
-  // A position can be on a message of an arm that nobody asks for now.
-  const isEveryRowIn = caughtUp && !arm.pending;
-  useEffect(() => {
-    // Old persisted local cursors may still exist after upgrading. Reconcile
-    // them only after the cloud relay has accounted for its initial history;
-    // never reinterpret a local row id as a cloud cursor. Its row can also be
-    // an environment's, whose history may still be loading.
-    if (!cloudAuthorized || !snapshot.initialHistoryCaughtUp) return;
-    reconcileCommGraphCloudAuthorityCursor(
-      epicId,
-      snapshot.events,
-      isEveryRowIn,
-    );
-  }, [
+  useLayoutEffect(() => {
+    cloudManager.setCompositionSources(cloudClaim, {
+      arm,
+      unavailable,
+      authorized: cloudAuthorized,
+    });
+  }, [arm, cloudAuthorized, cloudClaim, cloudManager, unavailable]);
+
+  const graph = useSyncExternalStore(
+    (listener) => cloudManager.subscribe(listener),
+    () => cloudManager.getComposedGraph(),
+    () => EMPTY_COMPOSED_GRAPH,
+  );
+  const retry = useCallback(() => cloudManager.retry(), [cloudManager]);
+  const { picture, readScope, relayHostId } = graph;
+  const client = useMemo(
+    () =>
+      relayHostId !== null && binding !== null
+        ? resolveNamedHostClient(binding, relayHostId)
+        : null,
+    [binding, relayHostId],
+  );
+  const readDetails = useGraphDetailsReader({
+    client,
     cloudAuthorized,
+    cloudManager,
     epicId,
-    isEveryRowIn,
-    snapshot.events,
-    snapshot.initialHistoryCaughtUp,
-  ]);
-  const cursor = useCommGraphCursor(epicId);
-  const hasPendingSteps = useCommGraphHasPendingSteps(epicId);
-  // Its row is gone and so is every one before it. Until the whole history is
-  // in, one may still come. Steps that waited for it are taken from it first.
-  const lost =
-    isEveryRowIn &&
-    !hasPendingSteps &&
-    cursor !== null &&
-    cursor !== COMM_GRAPH_FIRST_POSITION &&
-    commGraphRowsAround(snapshot.events, cursor).after === 0;
-  useEffect(() => {
-    if (!lost) return;
-    // The cloud's history may just have given it the place of its cloud row.
-    if (readCommGraphTimelineEpicState(epicId).cursor !== cursor) return;
-    returnCommGraphToLive(epicId);
-  }, [cursor, epicId, lost]);
-  // A list still loading has not yet said which hosts can relay.
-  const noRelay = !awaitsList && relays.hostIds.length === 0;
-  const history = commGraphHistoryState(
-    isComplete,
-    !cloudAuthorized ||
-      noRelay ||
-      UNDELIVERABLE_STATUSES.has(relayStatus) ||
-      (isComplete && arm.failed),
-  );
-  return useMemo(
-    () => ({
-      snapshot,
-      history,
-      isComplete,
-      isWhole,
-      isMissingArms: arm.failed,
-    }),
-    [arm.failed, history, isComplete, isWhole, snapshot],
-  );
+    relayHostId,
+    scope: readScope,
+  });
+  const pairSource = useCommGraphPairSource({
+    client,
+    cloudManager,
+    epicId,
+    picture,
+  });
+  return { graph, retry, readDetails, pairSource };
+}
+
+function useGraphDetailsReader(input: {
+  readonly client: HostClient<HostRpcRegistry> | null;
+  readonly cloudAuthorized: boolean;
+  readonly cloudManager: CommGraphCloudSubscriptionManager;
+  readonly epicId: string;
+  readonly relayHostId: string | null;
+  readonly scope: object | null;
+}): CommGraphDetailsSource | null {
+  const { client, cloudAuthorized, cloudManager, epicId, relayHostId, scope } =
+    input;
+  return useMemo((): CommGraphDetailsSource | null => {
+    if (!cloudAuthorized || scope === null) return null;
+    const checkScope = (): void => {
+      if (cloudManager.isDisposed() || cloudManager.getReadScope() !== scope) {
+        throw new Error("The graph feed changed");
+      }
+    };
+    return {
+      scope,
+      relayHostId,
+      read:
+        client === null
+          ? null
+          : async (ids, signal) => {
+              checkScope();
+              const details = await readCommGraphEventDetails(
+                client,
+                epicId,
+                ids,
+                signal,
+              );
+              checkScope();
+              return details;
+            },
+    };
+  }, [client, cloudAuthorized, cloudManager, epicId, relayHostId, scope]);
 }
 
 /**
@@ -506,18 +497,6 @@ export function useHeldCommGraphEvents(
     () => getCommGraphCloudSubscriptionManager(cloudTask).getSnapshot().events,
     () => EMPTY_COMM_GRAPH_SNAPSHOT.events,
   );
-}
-
-/**
- * A feed that cannot deliver says so even over history it already holds: its
- * rows stay, but nothing new reaches them until it recovers.
- */
-function commGraphHistoryState(
-  isComplete: boolean,
-  undeliverable: boolean,
-): CommGraphHistoryState {
-  if (undeliverable) return "unavailable";
-  return isComplete ? "complete" : "loading";
 }
 
 function dialableHostIdsOf(

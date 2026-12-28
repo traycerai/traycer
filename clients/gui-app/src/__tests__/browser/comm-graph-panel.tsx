@@ -26,6 +26,8 @@ import "@/index.css";
 const ROW_COUNT = 250;
 /** One more than the panel draws at a step. */
 const NEWER_ROWS = 101;
+/** Messages that come late, all sent just after row 245. */
+const LATE_ROWS = 1_000;
 /** Takes the oldest drawn rows too, from well above the middle of the list. */
 const DROPPED_ROWS = 170;
 const PHRASE = "The notes say what changes for each package.";
@@ -54,6 +56,15 @@ function numberedEvents(from: number, to: number): CommGraphEvent[] {
   });
 }
 
+function withLateRows(held: CommGraphEvent[]): CommGraphEvent[] {
+  const place = held.findIndex((row) => row.id === 245) + 1;
+  const late = numberedEvents(1_001, 1_000 + LATE_ROWS).map((row) => ({
+    ...row,
+    timestamp: 245_500,
+  }));
+  return [...held.slice(0, place), ...late, ...held.slice(place)];
+}
+
 const AGENT_NAMES: ReadonlyMap<string, string> = new Map([
   ["a", "Orchestrator"],
   ["b", "Reviewer"],
@@ -69,7 +80,13 @@ const messengerFactory = createFixtureMessengerFactory({
 });
 
 export function CommGraphPanelFixture(): ReactNode {
-  const [events, setEvents] = useState(() => numberedEvents(1, ROW_COUNT));
+  const [held, setEvents] = useState(() => numberedEvents(1, ROW_COUNT));
+  const [hasTexts, setHasTexts] = useState(true);
+  const events = useMemo(
+    () =>
+      hasTexts ? held : held.map((row) => ({ ...row, messageText: null })),
+    [hasTexts, held],
+  );
   const pair = useMemo(
     () =>
       commGraphPairRows(
@@ -91,8 +108,8 @@ export function CommGraphPanelFixture(): ReactNode {
           <button
             type="button"
             onClick={() => {
-              setEvents((held) => [
-                ...held,
+              setEvents((before) => [
+                ...before,
                 ...numberedEvents(ROW_COUNT + 1, ROW_COUNT + NEWER_ROWS),
               ]);
             }}
@@ -102,7 +119,23 @@ export function CommGraphPanelFixture(): ReactNode {
           <button
             type="button"
             onClick={() => {
-              setEvents((held) => held.slice(DROPPED_ROWS));
+              setEvents(withLateRows);
+            }}
+          >
+            Add late messages
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setHasTexts((before) => !before);
+            }}
+          >
+            Texts
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setEvents((before) => before.slice(DROPPED_ROWS));
             }}
           >
             Drop the oldest rows

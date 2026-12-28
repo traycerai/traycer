@@ -24,9 +24,11 @@ type ParentReaderClass =
   | "privacy-ancestry"
   | "task-move-plan"
   | "worker-only"
+  | "old-tree"
   | "place-request"
   | "card-agent"
   | "card-contract"
+  | "held-cards"
   | "routed";
 
 const classMeaning: Record<ParentReaderClass, string> = {
@@ -45,11 +47,15 @@ const classMeaning: Record<ParentReaderClass, string> = {
   "task-move-plan":
     "mirrors the server task-move plan's stored-parent tree selection",
   "worker-only": "reads the parent only to place workers",
+  "old-tree":
+    "draws a task that still migrates as it was, each chat under its stored parent",
   "place-request":
     "names the parent a role change asks for; reads the operational parent and origin of rows",
   "card-agent":
     "gives an agent known only by its card the operational parent: a thread is followed to its bot",
   "card-contract": "declares the card's stored parent in the shared feed type",
+  "held-cards":
+    "follows a card's stored parent only to keep the cards above it held",
   routed: "routes a thread fork under its bot; other chats use session parent",
 };
 const classGuide = Object.entries(classMeaning)
@@ -60,6 +66,7 @@ const expectedReaders: Record<string, ParentReaderClass> = {
   "components/chat-role-change/make-role-dialog.tsx": "place-request",
   "components/epic-canvas/renderers/chat-draft-tile.tsx": "pending",
   "components/layout/tabs/side-strip/task-hover-card.tsx": "worker-only",
+  "components/migration-lesson/wait-pairs.ts": "old-tree",
   "components/task-bots/task-panel/cloud-chat-roles.ts": "teammate",
   "components/task-bots/task-panel/teammate-task-chats.ts": "teammate",
   "components/task-bots/use-task-chat-mark.ts": "exists-only",
@@ -74,6 +81,7 @@ const expectedReaders: Record<string, ParentReaderClass> = {
   "lib/chats/unified-chat-list.ts": "exists-only",
   "lib/comm-graph/comm-graph-cards.ts": "card-agent",
   "lib/comm-graph/held-feed.ts": "card-contract",
+  "lib/comm-graph/held-stretch.ts": "held-cards",
   "lib/task-move/task-move-overview.ts": "task-move-plan",
   "stores/epics/open-epic/pending-chat-creations.ts": "pending",
   "stores/epics/open-epic/projection-helpers.ts": "projection",

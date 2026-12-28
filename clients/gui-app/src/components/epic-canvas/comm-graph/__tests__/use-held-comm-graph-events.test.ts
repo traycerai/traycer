@@ -1,9 +1,9 @@
+import { acquirePagedCloudSubscription } from "@/lib/comm-graph/__tests__/cloud-registry-fixtures";
 import { renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { useHeldCommGraphEvents } from "@/components/epic-canvas/comm-graph/use-comm-graph-snapshot";
 import {
   __resetCommGraphCloudRegistryForTests,
-  acquireCommGraphCloudSubscription,
   getCommGraphCloudSubscriptionManager,
   releaseCommGraphCloudSubscription,
   useCommGraphCloudTask,
@@ -19,7 +19,7 @@ function openAndClose(epicId: string): void {
   const claim = {};
   const task = taskOf(epicId);
   getCommGraphCloudSubscriptionManager(task);
-  acquireCommGraphCloudSubscription(
+  acquirePagedCloudSubscription(
     task,
     claim,
     () => ({ close: () => undefined }),

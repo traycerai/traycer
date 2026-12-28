@@ -27,6 +27,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
 import type { EpicMigrationSlice } from "@/stores/epics/open-epic/store";
+import { PENDING_CLOUD_CHATS } from "@/components/migration-lesson/test-support/pending-cloud-chat-answer";
 
 const IDLE_MIGRATION: EpicMigrationSlice = {
   status: "idle",
@@ -77,7 +78,7 @@ function SwipesUnderMigration() {
   return (
     <div data-testid="epic-pane" className="relative">
       <div data-testid="epic-shell" data-epic-shell-root="true" />
-      <EpicMigrationModal tabId="tab-a" />
+      <EpicMigrationModal tabId="tab-a" cloudChats={PENDING_CLOUD_CHATS} />
     </div>
   );
 }

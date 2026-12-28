@@ -1035,10 +1035,14 @@ export const ChatTimeline = memo(function ChatTimeline({
             // tell apart arrive on the same signal. The library treats any row
             // object it cannot prove equal as a structural data change, and while
             // that channel is on it arms an MVCP anchor lock on every such pass.
-            // A held lock anchors every pass on one row for 300ms and leaves the
-            // new sizes of rows out of view to an animation frame. A streaming
-            // reply hands over a changed array on every token, well inside that
-            // time, so leaving DATA on would hold the lock for the whole stream.
+            // A held lock stops the library recalculating item positions inline
+            // and defers them to an animation frame; a row that grows is laid out
+            // by the browser immediately while the offsets of the rows after it
+            // are only rewritten a frame later, so the frame in between paints
+            // those rows inside the grown row's band. A streaming reply hands over
+            // a changed array on every token, well inside the lock's 300ms expiry,
+            // so leaving DATA on holds that lock - and that overlap - for the
+            // whole stream.
             //
             // The rows themselves distinguish the two: a streaming token changes a
             // row's CONTENT in place, while an insert, a removal, a move, or a

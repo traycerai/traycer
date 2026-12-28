@@ -53,7 +53,7 @@ describe("CommGraphThreadPanel jumps and late rows in long threads", () => {
 
     jumpTo(null);
 
-    expectDrawn(151, 251);
+    expectDrawn(151, 250);
     expect(placeOf(180)).toBe(0);
   });
 
@@ -67,7 +67,7 @@ describe("CommGraphThreadPanel jumps and late rows in long threads", () => {
     jumpTo(null);
     rerender(<ReplayedPanel events={numberedEvents(1, 351)} />);
 
-    expectDrawn(151, 350);
+    expectDrawn(151, 250);
     expect(placeOf(180)).toBe(0);
   });
 
@@ -77,10 +77,10 @@ describe("CommGraphThreadPanel jumps and late rows in long threads", () => {
     );
     readAt(180);
     rerender(<ReplayedPanel events={numberedEvents(1, 700)} />);
-    expectDrawn(151, 350);
+    expectDrawn(151, 250);
     expect(placeOf(180)).toBe(0);
 
-    // 310 past the last drawn row, so the panel opens at it.
+    // 410 past the last drawn row, so the panel opens at it.
     jumpTo(cursorOn(660));
     expectDrawn(561, 660);
     expect(eventList().scrollTop).toBe(bottomScrollTop());
@@ -99,7 +99,7 @@ describe("CommGraphThreadPanel jumps and late rows in long threads", () => {
 
     jumpTo(cursorOn(350));
 
-    expectDrawn(151, 350);
+    expectDrawn(151, 250);
     expect(placeOf(180)).toBe(0);
   });
 
@@ -110,9 +110,9 @@ describe("CommGraphThreadPanel jumps and late rows in long threads", () => {
     readAt(180);
     rerender(<ReplayedPanel events={numberedEvents(1, 700)} />);
 
-    jumpTo(cursorOn(451));
+    jumpTo(cursorOn(351));
 
-    expectDrawn(352, 451);
+    expectDrawn(252, 351);
     expect(eventList().scrollTop).toBe(bottomScrollTop());
   });
 
@@ -131,19 +131,19 @@ describe("CommGraphThreadPanel jumps and late rows in long threads", () => {
     const { rerender } = render(<ReplayedPanel events={feed(250)} />);
     readAt(180);
     rerender(<ReplayedPanel events={feed(700)} />);
-    expectDrawn(151, 350);
+    expectDrawn(151, 250);
     const scrollTop = eventList().scrollTop;
 
     // A later step that is none of this panel's rows.
     jumpTo(cursorOn(900));
 
-    expectDrawn(151, 350);
+    expectDrawn(151, 250);
     expect(eventList().scrollTop).toBe(scrollTop);
 
     // Nor is the move held against the rows that arrive after it.
     rerender(<ReplayedPanel events={feed(701)} />);
 
-    expectDrawn(151, 350);
+    expectDrawn(151, 250);
     expect(eventList().scrollTop).toBe(scrollTop);
   });
 

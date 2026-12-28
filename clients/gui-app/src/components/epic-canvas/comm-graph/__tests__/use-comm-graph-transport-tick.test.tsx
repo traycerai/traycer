@@ -418,17 +418,25 @@ describe("comm-graph playback over a held part of the messages", () => {
     expect(cursorId()).toBe(2);
   });
 
-  it("counts every press from the asked position while it loads", () => {
-    const { result } = mountTransport(
-      heldFeedOf({ events: EVENTS, position: at(1), state: "loading" }),
-    );
+  it("takes every queued press once the asked picture is ready", () => {
+    const waiting = heldFeedOf({
+      events: EVENTS,
+      position: at(1),
+      state: "loading",
+    });
+    const { result, rerender } = mountTransport(waiting);
     act(() => result.current.moveTo(at(2)));
 
     act(() => result.current.stepForward());
     act(() => result.current.stepForward());
     act(() => result.current.stepForward());
 
+    expect(cursorId()).toBe(2);
+    expect(readCommGraphTimelineEpicState(EPIC).pendingSteps).toEqual([3]);
+
+    rerender({ ...waiting, position: at(2), state: "ready" });
     expect(cursorId()).toBe(5);
+    expect(readCommGraphTimelineEpicState(EPIC).pendingSteps).toEqual([]);
   });
 
   it("waits under a ready feed until it draws the asked position", () => {
@@ -725,13 +733,14 @@ describe("comm-graph steps that wait for messages", () => {
     expect(asked()).toEqual(at(3));
   });
 
-  it("steps onto a held message while the load is failed", () => {
+  it("leaves the asked position for retry after the load fails", () => {
     const { result } = mountTransport({ ...MIDDLE, state: "failed" });
     act(() => result.current.moveTo(at(6)));
 
     act(() => result.current.stepForward());
 
-    expect(asked()).toEqual(at(7));
+    expect(asked()).toEqual(at(6));
+    expect(readCommGraphTimelineEpicState(EPIC).pendingSteps).toEqual([]);
   });
 
   it.each([

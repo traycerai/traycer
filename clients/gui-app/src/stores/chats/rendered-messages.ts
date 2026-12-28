@@ -2089,12 +2089,13 @@ export function useRenderedMessages(
     // the moment the host's delivery view says so. The host's own removal
     // follows (on the windowed line, a reindex and a resnapshot later); this is
     // the one place that gap is closed, and every row below reads these.
+    const requeued = waitingDeliveries(waiting);
     const shownPersisted = withoutWithdrawnUserRow(
-      persisted,
+      withoutRequeued(persisted, requeued),
       hiddenWithdrawnMessageId,
     );
     const shownActiveTurn = withoutWithdrawnUserRow(
-      activeTurn,
+      withoutRequeued(activeTurn, requeued),
       hiddenWithdrawnMessageId,
     );
     const shownPending = withoutWithdrawnUserRow(
@@ -2461,6 +2462,31 @@ function withOwedAutonomousResume(
     return rows;
   }
   return [...rows.slice(0, -1), { ...last, autonomousResumeOwed: true }];
+}
+
+// A stopped steer can return to the queue under a new prompt id before its
+// old transcript row disappears. The service delivery survives that change.
+function waitingDeliveries(waiting: readonly ChatMessageModel[]) {
+  const deliveries = new Map<string, ChatMessageModel>();
+  for (const row of waiting) {
+    const delivery = row.externalMessage?.deliveryId;
+    if (delivery) deliveries.set(delivery, row);
+  }
+  return deliveries;
+}
+
+function withoutRequeued(
+  rows: readonly ChatMessageModel[],
+  deliveries: ReadonlyMap<string, ChatMessageModel>,
+) {
+  if (!deliveries.size) return rows;
+  return rows.filter((row) => {
+    const delivery = row.externalMessage?.deliveryId;
+    if (!delivery) return true;
+    const queued = deliveries.get(delivery);
+    // On resume the new transcript row can arrive before the queue clears.
+    return !queued || (queued.id === row.id && !queued.heldOutside);
+  });
 }
 
 /**
@@ -5458,6 +5484,27 @@ function renderWaitingPersonSend(
   ctx: RenderedMessagesDisplayContext,
 ): ChatMessageModel[] {
   const message = item.message;
+  if (message.kind === "external") {
+    const row = renderUserMessage(
+      {
+        role: "user",
+        messageId: item.messageId,
+        sender: item.sender,
+        message,
+        timestamp: item.createdAt,
+        sessionAnchor: null,
+      },
+      ctx,
+      null,
+    );
+    return [
+      {
+        ...row,
+        persistentMessageId: null,
+        ...(item.status === "paused" ? { heldOutside: true } : {}),
+      },
+    ];
+  }
   if (message.kind !== "user") return [];
   const row = renderUnstoredUserRow(
     {

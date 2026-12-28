@@ -154,6 +154,7 @@ export function CommGraphAgentDetailPanel(
       olderNote={
         held.older === "more" ? "Earlier messages are not loaded" : null
       }
+      olderPages={null}
       canJump={canJump}
       onJump={onJump}
       canJumpToSender={canJumpToSender}
