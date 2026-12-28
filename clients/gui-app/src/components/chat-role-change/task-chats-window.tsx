@@ -57,7 +57,7 @@ import {
 } from "@/lib/chat-role-change/role-change-store";
 import {
   canChangeAny,
-  isOwnWorker,
+  isOwnWorkerOrThread,
   useSupportedChanges,
 } from "@/lib/chat-role-change/supported-changes";
 import { isEditableRole } from "@/lib/epic-permissions";
@@ -80,7 +80,7 @@ export function TaskChatsMenuItem(props: {
   readonly onSelect: () => void;
 }): ReactNode {
   const { epicId, onSelect } = props;
-  const hostIds = useHostIdsOfWorkers(epicId);
+  const hostIds = useHostIdsOfOwnChats(epicId);
   const done = useDoneChange(epicId);
   return hostIds.length === 0 ? null : (
     <>
@@ -102,7 +102,7 @@ export function TaskChatsMenuItem(props: {
   );
 }
 
-/** Shows `children` once a computer has said that it can change a worker. */
+/** Shows `children` once a computer has said that it can change a chat. */
 function OnceOneCanChange(props: {
   readonly epicId: string;
   readonly hostIds: readonly string[];
@@ -119,19 +119,19 @@ function OnceOneCanChange(props: {
   );
 }
 
-/** The computers of the workers that can have a button in the window. */
-function useHostIdsOfWorkers(epicId: string): readonly string[] {
+/** The computers of the chats that can have a button in the window. */
+function useHostIdsOfOwnChats(epicId: string): readonly string[] {
   const laneHostId = useEpicSessionHostId();
   const mayEdit = isEditableRole(useEpicPermissionRole());
   const isAssistants = useIsAssistantTask(epicId);
   const hostIds = useEpicStore(
     useShallow((state) => {
       const { allIds, byId } = wholeChatList(state) ?? EMPTY_CHATS_SLICE;
-      const workers = allIds
+      const chats = allIds
         .map((id) => byId[id])
         .filter(
           (chat) =>
-            isOwnWorker(chat) &&
+            isOwnWorkerOrThread(chat) &&
             chatPowersIn(
               state,
               { chatId: chat.id, hostId: chat.hostId },
@@ -139,7 +139,7 @@ function useHostIdsOfWorkers(epicId: string): readonly string[] {
               ON_A_COMPUTER_THAT_ANSWERS,
             ) === "full",
         );
-      return [...new Set(workers.flatMap(({ hostId }) => hostId ?? []))];
+      return [...new Set(chats.flatMap(({ hostId }) => hostId ?? []))];
     }),
   );
   return mayEdit && !isAssistants ? hostIds : [];
