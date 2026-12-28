@@ -4,6 +4,7 @@ import type { CloudChatSummaryV17 } from "@traycer/protocol/host/epic/cloud-chat
 import { listCloudChatsResponseV17Schema } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { EpicMigrationModal } from "@/components/epic-canvas/dialogs/epic-migration-modal";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { PENDING_CLOUD_CHATS } from "@/components/migration-lesson/test-support/pending-cloud-chat-answer";
 import type { CloudChatListAnswer } from "@/hooks/chats/use-cloud-chat-queries";
 import { cloudRowOwnedBy } from "@/lib/chats/__tests__/cloud-row-fixtures";
 import {
@@ -151,6 +152,7 @@ function answer(chats: readonly SeedChat[]): void {
   });
   setAnswer({
     errorUpdateCount: 0,
+    refetch: PENDING_CLOUD_CHATS.refetch,
     data: {
       ...response,
       lastRead: {
@@ -180,6 +182,7 @@ const messengerFactory = createFixtureMessengerFactory({
 export function Page(): ReactNode {
   const [cloudChats, setCloudChats] = useState<CloudChatListAnswer>({
     errorUpdateCount: 0,
+    refetch: PENDING_CLOUD_CHATS.refetch,
     data: {
       chats: [],
       lastRead: {

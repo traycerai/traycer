@@ -279,7 +279,7 @@ function useWaitList(
   const beganIn = wait?.beganIn ?? session;
   return {
     beganIn,
-    rows: useWaitRows(cloudChats, beganIn),
+    rows: useWaitRows(cloudChats, beganIn, wait !== null),
     view: wait?.view ?? NOTHING_LIT_OR_OPEN,
     onViewChange: (view) => {
       if (place !== null) changeWait(place, view);

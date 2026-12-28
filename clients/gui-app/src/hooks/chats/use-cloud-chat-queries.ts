@@ -134,7 +134,7 @@ export function useCloudChatHasCloudAuthorization(): boolean {
 /** What {@link useCloudChatList} has of the list, for a reader it is handed to. */
 export type CloudChatListAnswer = Pick<
   UseQueryResult<CachedCloudChatList, HostRpcError>,
-  "data" | "errorUpdateCount"
+  "data" | "errorUpdateCount" | "refetch"
 >;
 
 export interface UseCloudChatListArgs {

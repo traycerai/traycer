@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useEffect, useMemo } from "react";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import {
   useCloudChatHasCloudAuthorization,
@@ -17,10 +17,13 @@ const NO_CHATS: readonly CloudChatSummary[] = [];
  * The person's own chats for the wait that began in the session `beganIn`, as
  * the last read of the list answered them, and none once a read has failed. An
  * answer asked for before that session can be of a task that had this id earlier.
+ * While the wait `isOn` the list is read once for such an answer: nothing else
+ * may read it before the wait ends.
  */
 export function useWaitRows(
   list: CloudChatListAnswer,
   beganIn: number,
+  isOn: boolean,
 ): readonly CloudChatSummary[] {
   const { epicId } = useOpenEpicHandle();
   const personId = useCloudChatViewerId();
@@ -34,6 +37,12 @@ export function useWaitRows(
     list.errorUpdateCount === read.failuresBefore &&
     read.askedIn >= beganIn;
   const answered = isAnswered ? read.chats : NO_CHATS;
+  const askedIn = read?.askedIn ?? beganIn;
+  const askedBefore = isOn && mayUseCloud && askedIn < beganIn ? askedIn : null;
+  const { refetch } = list;
+  useEffect(() => {
+    if (askedBefore !== null) void refetch({ cancelRefetch: false });
+  }, [askedBefore, refetch]);
   return useMemo(
     () =>
       filterDeletedCloudChats(
