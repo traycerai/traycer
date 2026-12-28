@@ -58,16 +58,19 @@ for (const mode of ["cold", "missing", "plain"]) {
         await page.evaluate(() =>
           window.dispatchEvent(new Event("release-grammar")),
         );
+        await page.keyboard.type("def");
         await expect(page.locator("html")).toHaveAttribute(
           "data-grammar-loaded",
           "true",
         );
+        const complete = "abcdef" + original;
+        await checkFile(page, complete);
         // Full-file views pick up deferred tokens on the next redraw.
         await page.locator("#wrap").dispatchEvent("click");
         await expect(
           lines(page).first().locator("span[style]").first(),
         ).toBeAttached();
-        await checkFile(page, edited);
+        await checkFile(page, complete);
       }
       expect(failures).toHaveLength(mode === "missing" ? 1 : 0);
       expect(errors).toEqual([]);
