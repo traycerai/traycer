@@ -131,6 +131,7 @@ function open(
   client.setRequestContext(
     createRequestContextFixture({ origin: "renderer", bearerToken: "viewer" }),
   );
+  const request = vi.spyOn(client, "requestForWithOptions");
   const streams = new Streams(true);
   const listeners = new Set<(snapshot: PagedArmSnapshot) => void>();
   const snapshots: PagedArmSnapshot[] = [];
@@ -159,6 +160,10 @@ function open(
     streams,
     onRows,
     snapshots,
+    request,
+    observe(listener: (snapshot: PagedArmSnapshot) => void): void {
+      listeners.add(listener);
+    },
     when(
       wanted: (snapshot: PagedArmSnapshot) => boolean,
     ): Promise<PagedArmSnapshot> {
@@ -266,6 +271,39 @@ it("retains the ready window after a failed seek and retries that arm", async ()
   expect(ready.lifetime).toBe(shown.lifetime);
 });
 
+it("publishes the recovered stretch after an overflow restarts a failed page", async () => {
+  const view = open(
+    {
+      [PAGE]: vi
+        .fn(() => page(4001, 4001))
+        .mockImplementationOnce(openingAtFirst)
+        .mockImplementationOnce(() => {
+          throw new Error("Page timed out");
+        }),
+    },
+    FIRST,
+  );
+  await view.when((snapshot) => snapshot.state === "ready");
+  view.arm.ask(LIVE, null);
+  await view.when((snapshot) => snapshot.state === "failed");
+
+  for (let first = 1001; first <= 4001; first += 1000) {
+    const count = Math.min(1000, 4002 - first);
+    view.streams.frame({
+      headVersion: 4001,
+      generation: 0,
+      events: Array.from({ length: count }, (_, at) => message(first + at)),
+      caughtUp: first === 4001,
+    });
+  }
+
+  await vi.waitFor(() => expect(view.streams.subscribes).toHaveLength(2));
+  const recovered = view.arm.getSnapshot();
+  expect(recovered.state).toBe("ready");
+  expect(recovered.window?.position).toBe(LIVE);
+  expect(recovered.window?.stretch.rows.map((row) => row.id)).toEqual([4001]);
+});
+
 it("clears the old feed before starting over on a lower head", async () => {
   const newPage =
     Promise.withResolvers<HostCommunicationGraphFeedPageResponseV10>();
@@ -300,6 +338,32 @@ it("clears the old feed before starting over on a lower head", async () => {
     sinceCursor: { ingestVersion: 3, eventId: HEAD },
   });
 });
+
+it.each(["change", "rows"])(
+  "does not read again when the last claim is released by %s during a reset",
+  async (callback) => {
+    const view = open({ [PAGE]: () => page(10, 10) }, LIVE);
+    await view.when((snapshot) => snapshot.state === "ready");
+    if (callback === "change") {
+      view.observe(({ lifetime }) => {
+        if (lifetime === null) view.arm.dispose();
+      });
+    } else {
+      view.onRows.mockImplementation((rows) => {
+        if (rows === null) view.arm.dispose();
+      });
+    }
+    view.streams.frame({
+      headVersion: 3,
+      generation: 0,
+      events: [],
+      caughtUp: true,
+    });
+
+    expect(view.request).toHaveBeenCalledTimes(1);
+    expect(view.streams.sessions[0].closed).toBe(true);
+  },
+);
 
 it("leaves a refused first arm out and rereads it after attachment", async () => {
   const read = vi
@@ -354,15 +418,14 @@ it("keeps rows across generations and withdraws them when membership ends", asyn
   });
   expect(view.arm.getSnapshot().window).toBe(shown.window);
 
+  const closing = view.snapshots.length;
   view.streams.sessions[0].emitFatalWithCode(
     "TEAM_MEMBER_REMOVED",
     "Left the team",
   );
-  expect(view.arm.getSnapshot()).toMatchObject({
-    state: "withdrawn",
-    window: null,
-    lifetime: null,
-  });
+  expect(view.snapshots.slice(closing)).toMatchObject([
+    { state: "withdrawn", window: null, lifetime: null },
+  ]);
   expect(view.streams.sessions[0].closed).toBe(true);
   expect(view.onRows).toHaveBeenCalledWith(null);
 });
@@ -413,7 +476,10 @@ it("closes the tail and ignores an outstanding seek when released", async () => 
   await view.when((snapshot) => snapshot.state === "ready");
   view.arm.ask(LIVE, null);
   await asked.promise;
+  const signal = view.messenger.calls.at(-1)?.authority.abortSignal;
+  expect(signal?.aborted).toBe(false);
   view.arm.dispose();
+  expect(signal?.aborted).toBe(true);
   expect(view.streams.sessions[0].closed).toBe(true);
   pending.resolve(page(1000, 1000));
   await pending.promise;

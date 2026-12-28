@@ -130,6 +130,11 @@ export class HeldStretchReader {
     return this.asOf;
   }
 
+  /** A required page in this turn failed. Starting over clears it. */
+  get pageFailed(): boolean {
+    return this.failed;
+  }
+
   /** The stretch last settled on. */
   get stretch(): HeldStretch {
     return this.held.stretch;

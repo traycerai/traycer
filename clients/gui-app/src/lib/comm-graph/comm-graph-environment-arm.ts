@@ -89,7 +89,7 @@ export class PagedEnvironmentGraphArm {
   private readonly releaseConnection: () => void;
   private lifetime: object | null = null;
   private caughtUp = false;
-  private failure: "page" | "tail" | null = null;
+  private tailFailed = false;
   private withdrawn = false;
   private disposed = false;
   private arrival: CommGraphArrival | null = null;
@@ -136,7 +136,7 @@ export class PagedEnvironmentGraphArm {
 
   retry(): void {
     if (this.disposed || this.withdrawn) return;
-    this.failure = null;
+    this.tailFailed = false;
     this.closeTail();
     this.begin();
     this.publish();
@@ -170,6 +170,7 @@ export class PagedEnvironmentGraphArm {
   }
 
   private begin(): void {
+    if (this.disposed) return;
     const { reader } = this;
     reader.ask(this.position, this.toward);
     const { client, epicId, environmentId } = this.ports;
@@ -194,10 +195,7 @@ export class PagedEnvironmentGraphArm {
       onPageAccepted: () => {
         this.lifetime ??= {};
       },
-      onReadFailed: () => {
-        this.failure = "page";
-        this.publish();
-      },
+      onReadFailed: () => this.publish(),
     });
   }
 
@@ -237,7 +235,7 @@ export class PagedEnvironmentGraphArm {
       if (frame.kind === "pong" || frame.generation < generation) return;
       generation = frame.generation;
       this.reopen.resetBackoff();
-      if (this.failure === "tail") this.failure = null;
+      this.tailFailed = false;
       this.takeFrame(frame);
     });
     session.onStatusChange((status, reason, _retry, continuity) => {
@@ -246,11 +244,14 @@ export class PagedEnvironmentGraphArm {
         if (continuity !== "continued") generation = -1;
         return;
       }
+      if (status === "closed") {
+        this.tailClosed(reason);
+        return;
+      }
       if (continuity !== "held" && this.caughtUp) {
         this.caughtUp = false;
         this.publish();
       }
-      if (status === "closed") this.tailClosed(reason);
     });
   }
 
@@ -259,11 +260,10 @@ export class PagedEnvironmentGraphArm {
       this.withdraw();
       return;
     }
+    this.caughtUp = false;
     this.reopen.scheduleAfterClose(reason);
-    if (!isReopenableHostStreamClose(reason)) {
-      this.failure ??= "tail";
-      this.publish();
-    }
+    this.tailFailed = !isReopenableHostStreamClose(reason);
+    this.publish();
   }
 
   private takeFrame(frame: ArmFrame): void {
@@ -305,11 +305,13 @@ export class PagedEnvironmentGraphArm {
   private restartFeed(): void {
     const supplied = this.lifetime !== null;
     this.clearFeed();
-    this.failure = null;
+    const { reader } = this;
+    this.tailFailed = false;
     this.withdrawn = false;
     this.publish();
+    if (this.disposed || this.reader !== reader) return;
     if (supplied) this.ports.onRows(null);
-    this.begin();
+    if (this.reader === reader) this.begin();
   }
 
   private withdraw(): void {
@@ -337,8 +339,10 @@ export class PagedEnvironmentGraphArm {
   }
 
   private publish(): void {
+    if (this.disposed) return;
     const previous = this.snapshot;
-    const ready = this.failure === null && this.reader.isReady();
+    const failed = this.tailFailed || this.reader.pageFailed;
+    const ready = !failed && this.reader.isReady();
     let window = previous.lifetime === this.lifetime ? previous.window : null;
     if (ready) {
       this.reader.settle();
@@ -351,7 +355,7 @@ export class PagedEnvironmentGraphArm {
         window = { position: this.position, stretch };
       }
     }
-    const state = armState(this.withdrawn, this.failure !== null, ready);
+    const state = armState(this.withdrawn, failed, ready);
     if (
       previous.window === window &&
       previous.state === state &&
