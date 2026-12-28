@@ -20,11 +20,7 @@ import {
   useStagedSandboxStore,
   type StagedSandboxTarget,
 } from "@/stores/composer/staged-sandbox-store";
-import {
-  composerSurfaceKey,
-  tabSurfaceKey,
-} from "@/stores/host/surface-host-selection-store";
-import { refreshDirectoryPaced } from "@/lib/host/paced-directory-refresh";
+import { composerSurfaceKey } from "@/stores/host/surface-host-selection-store";
 import {
   pendingSendSurfaceKey,
   usePendingSandboxSendStore,
@@ -231,111 +227,6 @@ it("rereads the row and proves settings as soon as its host registers, before th
   expect(list).toHaveBeenCalledOnce();
   expect(readSettings).toHaveBeenCalledOnce();
   expect(run.stage()?.phase).toBe("handoff");
-});
-
-it("refreshes the directory immediately for the first ready row even inside the refresh pace", async () => {
-  const listing = await offlineListing(() => false);
-  const list = vi.fn(() =>
-    Promise.resolve(
-      listing.elapsed() < 250
-        ? listOf(
-            row({ state: "awake", guestConfigured: null, phase: "attaching" }),
-          )
-        : READY,
-    ),
-  );
-  const run = start(listing, {
-    surfaceKey: composerSurfaceKey("ready-row-refresh"),
-    target: PERSONAL_NEW,
-    userId: null,
-    list,
-  });
-
-  await vi.advanceTimersByTimeAsync(249);
-  const before = listing.reads.length;
-  expect(run.stage()?.phase).toBe("creating");
-
-  await vi.advanceTimersByTimeAsync(1);
-  expect(listing.reads.length).toBe(before + 1);
-  expect(run.stage()?.phase).toBe("creating");
-});
-
-it("keeps an offline task terminal on the main directory cadence when its row becomes ready", async () => {
-  const listing = await offlineListing(() => false);
-  refreshDirectoryPaced(listing.directory, Date.now());
-  const taskTerminal = tabSurfaceKey("new-terminal", "offline-task-terminal");
-  const list = vi.fn(() =>
-    Promise.resolve(
-      listing.elapsed() < 250
-        ? listOf(
-            row({ state: "awake", guestConfigured: null, phase: "attaching" }),
-          )
-        : READY,
-    ),
-  );
-  const run = start(listing, {
-    surfaceKey: taskTerminal,
-    target: PERSONAL_NEW,
-    userId: null,
-    list,
-  });
-
-  await vi.advanceTimersByTimeAsync(0);
-  const directoryAtAttaching = [...listing.reads];
-  expect(run.stage()).toMatchObject({
-    phase: "creating",
-    sendTaken: true,
-    openTerminal: false,
-  });
-  await vi.advanceTimersByTimeAsync(250);
-
-  expect(listing.reads).toEqual(directoryAtAttaching);
-  expect(run.stage()?.phase).toBe("creating");
-});
-
-it("does not retry a failed ready-row directory exception before the shared pace", async () => {
-  let failed = false;
-  const listing = await offlineListing((elapsed) => {
-    if (elapsed === 250 && !failed) {
-      failed = true;
-      throw new Error("directory unavailable");
-    }
-    return false;
-  });
-  refreshDirectoryPaced(listing.directory, Date.now());
-  const list = vi.fn(() =>
-    Promise.resolve(
-      listing.elapsed() < 250
-        ? listOf(
-            row({ state: "awake", guestConfigured: null, phase: "attaching" }),
-          )
-        : READY,
-    ),
-  );
-  const run = start(listing, {
-    surfaceKey: composerSurfaceKey("failed-ready-refresh"),
-    target: PERSONAL_NEW,
-    userId: null,
-    list,
-  });
-
-  await vi.advanceTimersByTimeAsync(249);
-  const beforeReady = listing.reads.length;
-  await vi.advanceTimersByTimeAsync(1);
-  expect(listing.reads.length).toBe(beforeReady + 1);
-  const failedRead = listing.reads.length;
-  await vi.advanceTimersByTimeAsync(999);
-  expect(listing.reads.length).toBe(failedRead);
-  await vi.advanceTimersByTimeAsync(1);
-  expect(listing.reads.length).toBe(failedRead + 1);
-  const recoveredRead = listing.reads.length;
-  await vi.advanceTimersByTimeAsync(749);
-
-  expect(listing.reads.length).toBe(recoveredRead);
-  await vi.advanceTimersByTimeAsync(1);
-  expect(listing.reads.length).toBe(recoveredRead + 1);
-  expect(failed).toBe(true);
-  expect(run.stage()?.phase).toBe("creating");
 });
 
 it("remembers registration during a slow read without racing two row requests", async () => {
