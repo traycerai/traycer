@@ -287,6 +287,31 @@ describe("removing several bots from Linear", () => {
     expect(changes()).toEqual([disconnect("a", 2)]);
   });
 
+  it("fails a bot whose app was replaced while its removal was on the way", async () => {
+    const replaced: Row = {
+      ...appOf("a", 2),
+      ref: refOf("d", 2),
+    };
+    onRemove.set("chat-a", () => {
+      rows.set("chat-a", replaced);
+      return {
+        kind: "ok",
+        answer: { op: "linear-app.change", linearApp: replaced },
+      };
+    });
+    const view = await mountRead([A, B]);
+    expect(await removeAll(view, [A, B])).toEqual([DISCONNECT_FAILED, null]);
+    expect(rows.get("chat-a")).toEqual(replaced);
+    expect(rows.get("chat-b")).toEqual(NONE);
+    expect(queryClient.getQueriesData({ queryKey: [] })).toContainEqual([
+      expect.anything(),
+      replaced,
+    ]);
+    onRemove.clear();
+    expect(await removeAll(view, [A])).toEqual([DISCONNECT_FAILED]);
+    expect(changes()).toHaveLength(2);
+  });
+
   it("leaves a bot this person can't edit", async () => {
     const locked = { ...A, canEdit: false };
     readFailure.set("chat-b", "forbidden");

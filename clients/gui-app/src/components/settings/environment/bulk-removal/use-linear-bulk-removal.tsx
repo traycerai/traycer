@@ -99,20 +99,22 @@ export const useLinearBulkRemoval: UseServiceBulkRemoval = ({
       bot: key,
     });
     let after = linearApp;
-    // It can be gone already: removed elsewhere, or by a try whose answer was lost.
-    if (linearApp.state !== "none") {
-      const ref = removableRef(linearApp);
-      if (
-        ref?.installKey !== app.installKey ||
-        ref.ownershipGeneration !== app.ownershipGeneration
-      )
-        throw new Error(DISCONNECT_FAILED);
+    // It can be gone already: removed elsewhere, or by a try whose answer was
+    // lost.
+    let gone = linearApp.ref === null && linearApp.state !== "unavailable";
+    const ref = removableRef(linearApp);
+    if (
+      ref?.installKey === app.installKey &&
+      ref.ownershipGeneration === app.ownershipGeneration
+    ) {
       const reply = await sendBotConnectorRead(viewer, {
         op: "linear-app.change",
         action: "disconnect",
         write: { ...key, ...ref },
       });
       after = reply.linearApp;
+      // Where the app was replaced meanwhile, the answer is the new one.
+      gone = after.ref === null;
     }
     const queryKey = botConnectorQueryKeys.linearApp(viewer, key);
     // A read that left before the removal would put the app back.
@@ -127,6 +129,7 @@ export const useLinearBulkRemoval: UseServiceBulkRemoval = ({
         query.queryKey[1] !== "linear-app" &&
         isBotConnectorRead(query.queryKey, viewer, key),
     });
+    if (!gone) throw new Error(DISCONNECT_FAILED);
   };
 
   return {
