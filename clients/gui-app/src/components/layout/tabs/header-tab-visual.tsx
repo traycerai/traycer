@@ -1,3 +1,4 @@
+import { HeaderTabLabel } from "./header-tab-label";
 import type { CSSProperties } from "react";
 import { useDraftTaskReservation } from "@/stores/home/pending-task";
 import type { ReactNode } from "react";
@@ -136,9 +137,7 @@ export function HeaderTabVisual(props: HeaderTabVisualProps) {
                       data-testid={`tab-title-${props.tab.kind}-${props.tab.id}`}
                       className="header-tab-title block"
                     >
-                      <span className="header-tab-title-text">
-                        {props.displayName}
-                      </span>
+                      <HeaderTabLabel title={props.displayName} />
                     </span>
                   </span>
                 }

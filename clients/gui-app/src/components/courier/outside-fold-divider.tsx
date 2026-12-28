@@ -30,13 +30,14 @@ import { CourierCardRunTime } from "./courier-bubble-stamp";
 import { courierClockLabel } from "./courier-time-label";
 import { OutsideConversationContext } from "./outside-conversation-context";
 import { conversationId } from "./outside-fold-open";
-import type {
-  ActivityItem,
-  ActivityCard,
-  ActivityLine,
-  ActivityPreview,
-  Conversation,
-  OutsidePart,
+import {
+  conversationPreviewParts,
+  type ActivityItem,
+  type ActivityCard,
+  type ActivityLine,
+  type ActivityPreview,
+  type Conversation,
+  type OutsidePart,
 } from "./outside-activity";
 import {
   useOpenActivityTab,
@@ -49,7 +50,8 @@ function isFailure(count: string): boolean {
 
 function phoneCountOrder(count: string): string {
   if (isFailure(count)) return "@max-md/activity:order-first";
-  if (count.endsWith("in progress")) return "@max-md/activity:order-1";
+  if (count.endsWith("in progress") || count.endsWith(" held"))
+    return "@max-md/activity:order-1";
   if (count.endsWith("answered") || count.endsWith("resolved"))
     return "@max-md/activity:order-2";
   return "@max-md/activity:order-3";
@@ -183,11 +185,15 @@ function previewText(
   return model?.content;
 }
 
+function conversationStatus(group: Conversation, answer: string | undefined) {
+  if (group.held) return "Held";
+  return group.active ? "In progress" : answer;
+}
+
 function preview(group: Conversation) {
-  const first = group.parts.find((part) => part.arrival) ?? group.parts[0];
+  const { first, reply } = conversationPreviewParts(group);
   const model = first.row.kind === "hydrated" ? first.row.model : null;
-  const sent = group.parts.findLast((part) => part.post?.status === "posted");
-  const answer = sent && sent !== first ? postOf(sent) : null;
+  const answer = reply && postOf(reply);
   return {
     writer: writerOf(model, group.name),
     text: previewText(first, model),
@@ -290,14 +296,14 @@ export function ConversationPreview(props: {
           <ActivityClock at={at} />
           <Chevron aria-hidden className="size-3" />
         </span>
-        {answer || group.active ? (
+        {answer || group.active || group.held ? (
           <span
             className={cn(
               "col-start-2 truncate @max-xs/preview:-col-end-1",
               group.active ? "text-info-foreground" : "text-muted-foreground",
             )}
           >
-            {group.active ? "In progress" : answer}
+            {conversationStatus(group, answer)}
           </span>
         ) : null}
       </button>
@@ -495,7 +501,7 @@ function ConversationCardRow({
         ) : (
           <>
             <CardMessage part={latest} single />
-            {group.active || group.answered ? (
+            {group.held || group.active || group.answered ? (
               <span
                 className={cn(
                   "shrink-0 text-ui-xs @max-sm:sr-only",
@@ -504,7 +510,7 @@ function ConversationCardRow({
                     : "text-muted-foreground",
                 )}
               >
-                {group.active ? "In progress" : "Answered"}
+                {conversationStatus(group, "Answered")}
               </span>
             ) : null}
             <ActivityClock

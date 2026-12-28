@@ -52,6 +52,8 @@ export interface RefusedChange {
   readonly refusal: Refusal;
   /** Where it was to go, `null` when that was not chosen. */
   readonly place: ChatRolePlace | null;
+  /** Where the chat stood at the press, `null` like `place`. */
+  readonly stoodAtPress: string | null;
   /** Where the chat stood then, `null` when no list could tell. */
   readonly stood: string | null;
   /** The list did not show the reason yet, so its next move ends nothing. */
@@ -117,7 +119,19 @@ export function isAtPlace(
   chat: ChatProjection,
   { hostId, place }: Pick<RoleChange, "hostId" | "place">,
 ): boolean {
-  return chat.hostId === hostId && chat.chatKind === place.kind;
+  if (chat.hostId !== hostId || chat.chatKind !== place.kind) return false;
+  switch (place.kind) {
+    case "bot":
+      return true;
+    case "agent":
+      return chat.parentId === place.botChatId;
+    case "thread":
+      return (
+        chat.threadOf === place.botChatId &&
+        // Directly under its bot a thread has no origin.
+        (chat.originThreadId ?? place.botChatId) === place.parentChatId
+      );
+  }
 }
 
 /** What the row of `chat` says. A refusal ends when the chat goes elsewhere. */

@@ -178,7 +178,9 @@ describe("the role-change heading", () => {
       parentKind: "chat",
     });
     const rig = await openRoleChangeWindow([parent, other, worker]);
-    render(<ChatChangeRowEnd chatId="worker" />, { wrapper: rig.wrapper });
+    render(<ChatChangeRowEnd chatId="worker" phone={null} onSay={null} />, {
+      wrapper: rig.wrapper,
+    });
     const started = startWorkerChange(rig, "worker");
     await waitFor(() => expect(rig.host.asked).toHaveLength(1));
     rig.host.respondNext(previewChange(rig.epicId, ["worker"]));

@@ -1,6 +1,12 @@
 import { installFrameReader } from "./support/painted-frames";
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { centreOf, fixture, nextFrames, type Point } from "./support/fixtures";
+import {
+  boxOf,
+  centreOf,
+  fixture,
+  nextFrames,
+  type Point,
+} from "./support/fixtures";
 import { settle } from "./support/chat-scroll-oracle";
 
 const SCROLL = '[data-testid="chat-messages-scroll"]';
@@ -45,12 +51,19 @@ async function ask(page: Page, requestId: string): Promise<void> {
 
 async function focusAnswer(page: Page, choice: boolean): Promise<void> {
   if (choice) {
-    const other = page.getByRole("button", { name: /^Other/ }).last();
-    const point = await centreOf(other);
+    const typedAnswer = page
+      .getByRole("button", {
+        name: "Something else",
+        exact: true,
+      })
+      .last();
+    const point = await centreOf(typedAnswer);
     await page.mouse.click(point.x, point.y);
   } else {
     const textbox = page.locator(`${SCROLL} [role="textbox"]`).last();
-    const point = await centreOf(textbox);
+    const box = await boxOf(textbox);
+    // The floating jump control can cover the middle of the field.
+    const point = { x: box.x + 10, y: box.y + box.height / 2 };
     await page.mouse.click(point.x, point.y);
   }
   await expect(page.locator(FIELD).last()).toBeFocused();
@@ -94,17 +107,31 @@ async function startSampling(
 }
 
 async function streamUntilGrowth(page: Page): Promise<void> {
-  const before = await page
-    .locator(SCROLL)
-    .evaluate((node) => node.scrollHeight);
-  await page.evaluate(() => window.__chatScrollProbe.startParagraphStream(18));
-  await page.waitForFunction(
-    ({ selector, beforeHeight }) => {
-      const node = document.querySelector<HTMLElement>(selector);
-      return node !== null && node.scrollHeight > beforeHeight + 80;
-    },
-    { selector: SCROLL, beforeHeight: before },
-  );
+  // Older rows can finish loading above a newly focused card while the
+  // first paragraph is still in flight. Only growth below it tests the hold.
+  const measure = await page.locator(SCROLL).evaluateHandle((node) => {
+    const card = document.activeElement?.closest("[data-request-card]");
+    if (!card || !node.contains(card)) return () => node.scrollHeight;
+    return () => {
+      if (!card.isConnected || !node.contains(card))
+        throw new Error("The active question was removed during the stream");
+      const bottom =
+        card.getBoundingClientRect().bottom - node.getBoundingClientRect().top;
+      return node.scrollHeight - node.scrollTop - bottom;
+    };
+  });
+  const heightBelow = (): Promise<number> => measure.evaluate((read) => read());
+  try {
+    const before = await heightBelow();
+    await page.evaluate(() =>
+      window.__chatScrollProbe.startParagraphStream(18),
+    );
+    await expect
+      .poll(heightBelow, { intervals: [16, 32, 64] })
+      .toBeGreaterThan(before + 80);
+  } finally {
+    await measure.dispose();
+  }
 }
 
 async function stopStream(page: Page): Promise<void> {
@@ -1093,7 +1120,7 @@ test.describe("numbered question rows", () => {
     await open(page, "view=detailed&question=choice");
   });
 
-  test("a new question leaves an empty composer alone, and Other takes its own digits", async ({
+  test("a new question leaves an empty composer alone, and Something else takes its own digits", async ({
     page,
   }) => {
     await page.evaluate(() => {
@@ -1110,10 +1137,12 @@ test.describe("numbered question rows", () => {
     await expect(composer).toHaveText("1");
     await page.getByRole("button", { name: "Option A" }).focus();
     await page.keyboard.press("3");
-    const other = page.getByRole("textbox", { name: "Other answer" });
-    await expect(other).toBeFocused();
+    const typedAnswer = page.getByRole("textbox", {
+      name: "Type your answer",
+    });
+    await expect(typedAnswer).toBeFocused();
     await page.keyboard.press("2");
-    await expect(other).toHaveText("2");
+    await expect(typedAnswer).toHaveText("2");
     await expect(page.locator("[data-settled]")).toHaveCount(0);
   });
 

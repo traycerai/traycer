@@ -22,6 +22,7 @@ import {
 } from "./mirrored-draft-delivery-test-support";
 import {
   openChatWithMainAuth,
+  openSignedInDraftMain,
   sendFromWindow,
 } from "./chat-draft-send-recovery.fixture";
 
@@ -37,6 +38,11 @@ vi.mock("@/lib/composer/strip-base64-image-nodes", async (importOriginal) => {
     ),
   };
 });
+
+// Transform the chat and editor at collection. Each window still imports its
+// own instances after launchDesktopDraftWindow resets the module graph.
+await import("@/stores/chats/__tests__/chat-session-test-support");
+await import("@/components/chat/composer/__tests__/composer-draft-test-support");
 
 const COMPOSER_KEY = "traycer-gui-app:composer-drafts-by-task";
 const TYPING_WINDOW = "w2";
@@ -138,7 +144,7 @@ async function openTypingWindow(
 }
 
 async function openAuthedTypingWindow() {
-  const opened = await openChatWithMainAuth(harness);
+  const opened = await openSignedInDraftMain(harness);
   return {
     ...opened,
     ...(await openTypingWindow(opened.main, opened.ledger)),

@@ -67,17 +67,21 @@ function openCommGraphCloudSubscription(
         handlers.onStatus("reconnecting");
       }
     });
-    session.onStatusChange((status, reason) => {
+    session.onStatusChange((status, reason, _retryCause, continuity) => {
       if (closed) return;
       if (status === "connecting") handlers.onStatus("connecting");
-      else if (status === "open") handlers.onStatus("live");
-      else if (status === "reconnecting") handlers.onStatus("reconnecting");
-      else if (reason !== null && reason.kind !== "caller") {
+      else if (status === "open")
+        handlers.onStatus(continuity === "continued" ? "continued" : "live");
+      else if (status === "reconnecting")
+        handlers.onStatus(continuity === "held" ? "held" : "reconnecting");
+      else {
         handlers.onStatus(
-          classifyCloudStreamClose(
-            client.getMethodSupport(COMM_GRAPH_CLOUD_METHOD),
-            reason,
-          ),
+          reason === null
+            ? "unreachable"
+            : classifyCloudStreamClose(
+                client.getMethodSupport(COMM_GRAPH_CLOUD_METHOD),
+                reason,
+              ),
         );
       }
     });

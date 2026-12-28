@@ -3,6 +3,25 @@ import { shouldPreserveClosedWindowSnapshot } from "../../ipc/windows-ipc";
 import { ShellQuitState } from "../shell-quit-state";
 
 describe("ShellQuitState", () => {
+  it("coalesces reopen requests and forgets a cancelled one before the next quit", () => {
+    const state = new ShellQuitState();
+    let quits = 0;
+    const quit = () => {
+      quits++;
+      state.markQuitting();
+    };
+    state.requestHostUpdateReopen(quit);
+    state.requestHostUpdateReopen(quit);
+    expect(quits).toBe(1);
+    state.resetQuitting();
+    state.markQuitting();
+    expect(state.consumeHostUpdateReopen()).toBe(false);
+    state.resetQuitting();
+    state.requestHostUpdateReopen(quit);
+    expect(state.consumeHostUpdateReopen()).toBe(true);
+    expect(state.consumeHostUpdateReopen()).toBe(false);
+  });
+
   it("starts not quitting", () => {
     expect(new ShellQuitState().isQuitting()).toBe(false);
   });

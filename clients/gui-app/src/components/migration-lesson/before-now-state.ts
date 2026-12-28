@@ -1,3 +1,5 @@
+import type { NowGroup } from "@/components/migration-lesson/before-now-pairs";
+
 export type BeforeNowSide = "before" | "now";
 
 /** What is lit and what is open, by chat id and once for both sides. */
@@ -8,6 +10,20 @@ export interface BeforeNowState {
   } | null;
   /** The chats at the top of Now whose workers are shown. */
   readonly open: ReadonlySet<string>;
+}
+
+/** `open`, and with it the bot whose workers `chatId` is one of. */
+export function openWithChat(
+  open: ReadonlySet<string>,
+  groups: readonly NowGroup[],
+  chatId: string,
+): ReadonlySet<string> {
+  const above = groups.find(({ workers }) =>
+    workers.some(({ chat }) => chat.id === chatId),
+  );
+  return above === undefined || open.has(above.top.id)
+    ? open
+    : new Set(open).add(above.top.id);
 }
 
 export const NOTHING_LIT_OR_OPEN: BeforeNowState = {

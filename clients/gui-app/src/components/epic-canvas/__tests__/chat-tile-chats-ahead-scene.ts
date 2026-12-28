@@ -49,6 +49,18 @@ export const asBot = (): ChatRowsAhead => [
   row(CHAT_ARTIFACT.id, CHAT_ARTIFACT.name, {}),
 ];
 
+/** The tile's chat as a thread of a bot's, begun from `anchorMessageId`. */
+export const asThread = (
+  anchorMessageId: string | undefined,
+): ChatRowsAhead => [
+  row("bot-7", "Release bot", {}),
+  row(CHAT_ARTIFACT.id, "Dates of the release", {
+    parentChatId: "bot-7",
+    threadOf: "bot-7",
+    anchorMessageId,
+  }),
+];
+
 export const chatsShown = (): readonly string[] =>
   task()
     .store.getState()

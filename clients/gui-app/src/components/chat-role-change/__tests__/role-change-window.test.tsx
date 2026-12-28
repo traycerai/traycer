@@ -28,7 +28,7 @@ import {
   useRoleChangeStore,
 } from "@/lib/chat-role-change/role-change-store";
 
-const own = "A bot of its own";
+const own = "Make bot…";
 const bot = roleChangeChat("parent", { createdAt: 1, chatKind: "bot" });
 const worker = roleChangeChat("worker", {
   createdAt: 2,
@@ -245,16 +245,13 @@ describe("the role change in the migration window", () => {
     });
     await screen.findByText("Couldn't change: it was changed somewhere else");
     await openWorkers(1);
-    expect(
-      screen.getByRole("button", { name: "Try again: worker" }),
-    ).not.toBeNull();
     await act(() => vi.advanceTimersByTimeAsync(10_000));
     expect(rig.host.changeRequests).toHaveLength(2);
     expect(
       rig.host.previewRequests.filter(({ kind }) => kind === "change"),
     ).toHaveLength(1);
 
-    fireEvent.click(screen.getByRole("button", { name: "Try again: worker" }));
+    await chooseFor("worker", own);
     await waitFor(() => expect(rig.host.asked).toHaveLength(2));
     rig.host.respondNext(previewChange(rig.epicId, ["worker"]));
     await waitFor(() => expect(rig.host.changeRequests).toHaveLength(3));

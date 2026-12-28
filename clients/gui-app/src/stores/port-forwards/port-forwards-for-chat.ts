@@ -40,7 +40,7 @@ function comparePortForwards(a: ChatPortForward, b: ChatPortForward): number {
 export function usePortForwardsForChat(options: {
   readonly epicId: string;
   readonly chatId: string;
-  readonly hostId: string;
+  readonly hostId: string | null;
 }): readonly ChatPortForward[] {
   const handle = useExistingChatSessionHandle(
     options.epicId,

@@ -27,6 +27,7 @@ import {
 } from "@/components/layout/bridges/soundtrack-signals-bridge";
 import { NotificationEmissionController } from "@/components/layout/bridges/notification-emission-controller";
 import { NotificationFocusBridge } from "@/components/layout/bridges/notification-focus-bridge";
+import { OffersBehindSettingsBridge } from "@/components/layout/bridges/offers-behind-settings-bridge";
 import { useAppIconBadge } from "@/hooks/notifications/use-app-icon-badge";
 import { useSkillReviewReader } from "@/hooks/skill-store/use-skill-review-reader";
 import { useDeliveredNotificationsFeedTrigger } from "@/hooks/notifications/use-delivered-notifications-feed-trigger";
@@ -223,6 +224,7 @@ export function RootComponent() {
       <RootHostGate>
         <OrganizationProvider>
           <FirstTaskImportBridge />
+          <OffersBehindSettingsBridge />
           <ConnectorLinkBridge />
           <HostScopeReady scope="default-host">
             <PreventSleepController />

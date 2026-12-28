@@ -28,6 +28,7 @@ export type { OutsideArrival, OutsidePost, OutsideRow } from "./row-skeleton";
 type Arrival = Pick<
   ExternalUserMessage,
   | "workerAnswer"
+  | "deliveryId"
   | "sender"
   | "replyable"
   | "place"
@@ -91,6 +92,20 @@ function endsLine({ webhook, note }: Arrival): boolean {
   );
 }
 
+/** A retried place message has a new row id but still receives replies by delivery. */
+export function retryDeliveryId(
+  message: Arrival,
+  messageId: string,
+): string | undefined {
+  return message.place &&
+    !message.note &&
+    !message.event &&
+    !message.webhook &&
+    message.deliveryId !== messageId
+    ? message.deliveryId
+    : undefined;
+}
+
 /** Null means a service or account notice that must stay in the transcript. */
 export function outsideArrival(
   message: Arrival,
@@ -105,6 +120,7 @@ export function outsideArrival(
     sender: { provider },
   } = message;
   if (endsLine(message)) return null;
+  const deliveryId = retryDeliveryId(message, messageId);
   const category = categoryOf(message);
   const incident = category === "incident";
   const service =
@@ -143,6 +159,7 @@ export function outsideArrival(
     kind: "arrival",
     ...(message.workerAnswer && { workerAnswer: message.workerAnswer }),
     messageId,
+    ...(deliveryId && { deliveryId }),
     provider,
     placeId: webhook?.bindingId ?? issue ?? place?.id ?? (service || provider),
     name: shortName(
@@ -502,6 +519,7 @@ function workOf(
   let time = rowTime;
   let mixed = turn.homed;
   let nonPost = false;
+  let foldedTargets: Set<string> | undefined;
   let spansBoundary = false;
   for (const id of source.blockIds) {
     const block = blocks.get(id);
@@ -533,8 +551,14 @@ function workOf(
       } else if (focusedWorkDraws(block)) visibleInFocused = true;
       at ??= time;
       // The reader's local midnight can fall on any quarter hour in UTC.
-      if (block.type !== "tool_call" || block.connectorPost === undefined)
+      if (block.type !== "tool_call" || block.connectorPost === undefined) {
         nonPost = true;
+        if (
+          (block.type === "tool_call" || block.type === "text") &&
+          block.answersEvent
+        )
+          (foldedTargets ??= new Set()).add(block.answersEvent.messageId);
+      }
       if (Math.floor(time / 900_000) !== Math.floor(at / 900_000))
         spansBoundary = true;
     }
@@ -569,6 +593,12 @@ function workOf(
           ),
         );
     }
+  }
+  // The compact row only represents posts. A folded reply to a different
+  // question needs its own position, even when it precedes the first post.
+  if (posts.length && foldedTargets) {
+    for (const target of foldedTargets)
+      if (target !== posts[0].answers) mixed = true;
   }
   if (mixed || (nonPost && spansBoundary) || (fold && (end || quiet)))
     return { kind: "mixed", ...inputs };

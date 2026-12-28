@@ -1,3 +1,4 @@
+import { PackProgressRing } from "./pack-progress-ring";
 import type { ButtonHTMLAttributes, Ref } from "react";
 import { ChevronDown, Network, Zap } from "lucide-react";
 import { ToolbarPillButton } from "@/components/home/toolbar/toolbar-buttons";
@@ -47,6 +48,7 @@ interface HarnessModelTriggerProps extends Omit<
   profileAccentDot: ProfileAccentDotInput | null;
   lastSignIn?: LastSignIn | null;
   isLoading: boolean;
+  packStatus?: "downloading" | "error" | null;
   disabled: boolean;
   /**
    * `"responsive"` is the desktop toolbar: the full pill (model, thinking
@@ -101,6 +103,21 @@ function triggerAccount(
   };
 }
 
+function TriggerGlyph({
+  isLoading,
+  packStatus,
+  selection,
+}: Pick<HarnessModelTriggerProps, "isLoading" | "packStatus" | "selection">) {
+  const icon = <HarnessIcon harnessId={selection.harnessId} />;
+  if (packStatus)
+    return (
+      <PackProgressRing compact percent={null} failed={packStatus === "error"}>
+        {icon}
+      </PackProgressRing>
+    );
+  return isLoading ? <MutedAgentSpinner /> : icon;
+}
+
 export function HarnessModelTrigger(props: HarnessModelTriggerProps) {
   const {
     selection,
@@ -116,6 +133,7 @@ export function HarnessModelTrigger(props: HarnessModelTriggerProps) {
     profileAccentDot,
     lastSignIn,
     isLoading,
+    packStatus,
     disabled,
     labelDisplay,
     ref,
@@ -150,7 +168,9 @@ export function HarnessModelTrigger(props: HarnessModelTriggerProps) {
   return (
     <ToolbarPillButton
       ref={ref}
-      aria-label={summary}
+      aria-label={
+        packStatus === "downloading" ? summary + ", Preparing" : summary
+      }
       disabled={disabled}
       // The narrow collapse is a SQUARE of the chip's own height, so the
       // harness glyph sits in the same box attach and the access shield do.
@@ -188,11 +208,11 @@ export function HarnessModelTrigger(props: HarnessModelTriggerProps) {
         </span>
       ) : null}
       <span className="relative shrink-0">
-        {isLoading ? (
-          <MutedAgentSpinner />
-        ) : (
-          <HarnessIcon harnessId={selection.harnessId} />
-        )}
+        <TriggerGlyph
+          packStatus={packStatus ?? null}
+          selection={selection}
+          isLoading={isLoading}
+        />
         {dot === null ? null : (
           <AccentDot
             profileId={dot.profileId}

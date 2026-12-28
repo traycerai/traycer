@@ -1164,7 +1164,7 @@ describe("hasReadyRemoteSession", () => {
       expect(
         readyRemoteSessionServes(identity.hostId, identity.userId, []),
       ).toBe(false);
-      expect(liveRemoteSessionHostIds(identity.userId)).toEqual([]);
+      expect(liveRemoteSessionHostIds(identity.userId, "presence")).toEqual([]);
 
       wakeHeldRemoteSessions("process-wake", {
         probeFirst: true,

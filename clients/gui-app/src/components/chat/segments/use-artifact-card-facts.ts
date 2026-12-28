@@ -6,7 +6,7 @@ import {
   useEpicFileArtifactViewer,
 } from "@/lib/epic-selectors";
 import type { ArtifactFileViewer } from "@/lib/files/artifact-file-viewer";
-import { projectionDisplaysArtifactRecords } from "@/lib/registries/artifact-index-seam";
+import { wholeListArtifactAnswer } from "@/lib/registries/artifact-index-seam";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import {
   useArtifactIndexDisplaySession,
@@ -57,7 +57,7 @@ export interface ArtifactCardFacts {
   /** The viewer a file opens in, for its glyph; `null` for another kind. */
   readonly fileViewer: ArtifactFileViewer | null;
   /**
-   * Whether an artifact neither live nor deleted reads as deleted. A whole
+   * Whether an artifact neither live nor deleted reads as deleted. A current whole
    * list holds every artifact, so there it does. Anywhere else such an
    * artifact is unanswered or unknown, and the card keeps its label.
    */
@@ -95,9 +95,11 @@ export function useArtifactCardFacts(
   const projected = useArtifactById(legacyId);
   const projectedTombstone = useEpicDeletedArtifact(legacyId);
   const projectedViewer = useEpicFileArtifactViewer(legacyId);
-  const holdsWholeList = useMaybeEpicStore(
-    projectionDisplaysArtifactRecords,
-    projectionDisplaysArtifactRecords(null),
+  const wholeListSaysDeleted = useMaybeEpicStore(
+    (state) =>
+      legacyId !== null &&
+      wholeListArtifactAnswer(state, legacyId) === "deleted",
+    false,
   );
   const view = artifactPinView(pin, "row");
   const shown = useDrawnIndexArtifact(
@@ -109,7 +111,7 @@ export function useArtifactCardFacts(
       shown: projected,
       tombstone: projectedTombstone,
       fileViewer: projectedViewer,
-      absenceIsDeletion: holdsWholeList,
+      absenceIsDeletion: wholeListSaysDeleted,
     };
   }
   // While the pin waits, the last answer this device heard draws it.

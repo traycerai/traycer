@@ -59,7 +59,7 @@ import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
-import { HostUpdateRequiredSlot } from "@/components/settings/panels/host-overview-panel";
+import { HostUpdateRequiredSlot } from "@/components/settings/host-scope/host-update-required-slot";
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
 import type { HostHealthState } from "@/components/settings/host-scope/host-health";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";

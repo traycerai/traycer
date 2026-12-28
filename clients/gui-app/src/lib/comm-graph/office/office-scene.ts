@@ -1711,6 +1711,7 @@ export class OfficeScene {
   private reducedMotion = false;
   private stepMs = 0;
   private cursorMs: number | null = null;
+  private cursorEventId: string | null = null;
   private clockMs = 0;
   private nowMs = 0;
   private synced = false;
@@ -1913,6 +1914,7 @@ export class OfficeScene {
     this.reducedMotion = input.reducedMotion;
     this.stepMs = input.stepMs;
     this.cursorMs = input.cursorMs;
+    this.cursorEventId = input.cursorEventId ?? null;
     this.clockMs = input.clockMs;
     this.pulse = input.pulse;
     this.partition = input.partition;
@@ -1951,13 +1953,7 @@ export class OfficeScene {
     // agent no longer holds.
     this.rehomeCharacters([...unclaimed, ...reclaimed]);
     this.settleSeats();
-    // An errand ends on the sync that ends it, not on the tick after: playback
-    // starting or an agent picking work back up are both seen here first.
-    for (const character of this.characters.values()) {
-      if (!this.onCancellableErrand(character)) continue;
-      if (!this.errandMustEnd(character.agentId)) continue;
-      this.returnToDesk(character);
-    }
+    this.endCancelledErrands();
     // NO CIVIC WALK SURVIVES A SUPPRESSED SYNC, whichever pass made it.
     //
     // The settlement at the top of this method only ever catches walks
@@ -2015,6 +2011,15 @@ export class OfficeScene {
       // A first sync MATERIALIZES the floor as of the cursor; it does not
       // replay the row the cursor happens to be sitting on.
       if (!firstSync) this.applyPulse(input.pulse);
+    }
+  }
+
+  /** Ends errands on the sync that cancels them, before the next tick. */
+  private endCancelledErrands(): void {
+    for (const character of this.characters.values()) {
+      if (!this.onCancellableErrand(character)) continue;
+      if (!this.errandMustEnd(character.agentId)) continue;
+      this.returnToDesk(character);
     }
   }
 
@@ -3478,19 +3483,18 @@ export class OfficeScene {
    * whatever was mid-flight has not happened yet: an envelope from a later row
    * must not keep flying over the earlier floor, let alone land there.
    *
-   * Two rows can share a millisecond, and a step between them moves the cursor
-   * without moving `cursorMs`. The pulse key names the row, so a key change at
-   * an equal time is a move too - taken as a rewind either way, because
-   * dropping a flight the next row would restart costs nothing and keeping one
-   * from a later row costs the truth of the earlier prefix.
+   * At equal timestamps the cloud event id gives their order. When either
+   * cursor has no such id, a changed pulse can still identify an unsafe flight.
    */
   private cursorRewoundBy(input: OfficeSceneInput): boolean {
     if (input.cursorMs === null) return false;
     if (this.cursorMs === null) return true;
-    if (input.cursorMs < this.cursorMs) return true;
-    return (
-      input.cursorMs === this.cursorMs && input.pulseKey !== this.lastPulseKey
-    );
+    if (input.cursorMs !== this.cursorMs) return input.cursorMs < this.cursorMs;
+    const nextEventId = input.cursorEventId ?? null;
+    if (nextEventId !== null && this.cursorEventId !== null) {
+      return nextEventId < this.cursorEventId;
+    }
+    return input.pulseKey !== this.lastPulseKey;
   }
 
   /**

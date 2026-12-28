@@ -10,9 +10,12 @@ import type { EpicConversionLoss } from "@traycer/protocol/host/epic/status-subs
 import type { ChatRecordSummaryV116 } from "@traycer/protocol/host/epic/chat-records";
 import type { ChatMigrationSlice } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import type { StreamFrameEnvelope } from "@traycer/protocol/host-transport/stream-session";
+import { useLocalUpdateCardDrawn } from "@/stores/host/drawn-door-cover-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useWhatsNewStore } from "@/stores/onboarding/whats-new-store";
 import {
+  HIDDEN_LESSONS,
   lessonSnapshot,
   lessonSync,
   openRigWithoutRecordsOfTask,
@@ -32,7 +35,8 @@ const FIRST_EPOCH = "lesson-epoch-1";
 const NEXT_EPOCH = "lesson-epoch-2";
 const MIGRATED_AT = 42;
 const NEXT_MIGRATED_AT = 43;
-const UNDER_A_MINUTE = "This usually takes under a minute.";
+const UNDER_A_MINUTE =
+  "This usually takes under a minute. Your chats still run on the same computers.";
 const TAKES_LONG = /^This is taking longer than usual\./;
 
 const navigateMock = vi.hoisted(() => vi.fn());
@@ -120,6 +124,35 @@ async function pass(ms: number): Promise<void> {
   await act(async () => {
     await vi.advanceTimersByTimeAsync(ms);
   });
+}
+
+/** Starts an update of the task's old chats, and lets it go on for a second. */
+async function updateChatsForASecond(task: OpenedTask): Promise<void> {
+  const update = {
+    runId: 901,
+    quiet: false,
+    outcome: "updating",
+    reason: null,
+    kindlessAreUpdating: true,
+    chatCreateReadiness: "ready",
+    uncheckedChatIds: [],
+    setAsideChatIds: [],
+    counts: { labelled: 0, unchecked: 0, setAside: 0, waiting: 0 },
+    progress: { done: 1, total: 2 },
+  } satisfies NonNullable<ChatMigrationSlice["running"]>;
+  vi.useFakeTimers();
+  act(() => {
+    task.rig.handle.store.setState({
+      chatMigration: {
+        generation: "chat-generation",
+        seq: 1,
+        result: update,
+        lastFinished: null,
+        running: update,
+      },
+    });
+  });
+  await pass(1_001);
 }
 
 function listAnswers(task: OpenedTask): number {
@@ -215,6 +248,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  useLocalUpdateCardDrawn.setState(false);
   window.localStorage.clear();
   navigateMock.mockReset();
   vi.restoreAllMocks();
@@ -224,6 +258,61 @@ afterEach(() => {
 });
 
 describe("the migration wait window", () => {
+  it("keeps the small wait and task through update-card suppression", async () => {
+    const task = await openTask({
+      ...defaultTask(),
+      firstFrameIsMigration: true,
+    });
+    await task.saySnapshot(undefined, FIRST_EPOCH, running("upload"));
+    const smallWait = task.windowNode();
+    expect(smallWait).not.toBeNull();
+    expect(smallWait?.getAttribute("data-layout")).toBeNull();
+    expect(
+      screen.getByRole("heading", { name: "Migrating your task" }),
+    ).not.toBeNull();
+    expect(screen.getByText("33%")).not.toBeNull();
+
+    act(() => useLocalUpdateCardDrawn.setState(true));
+    expect(task.windowNode()).toBeNull();
+    fireEvent.keyDown(window, { key: "Escape" });
+    fireEvent.click(screen.getByTestId("outside-app-control"));
+    expect(useEpicCanvasStore.getState().tabsById["lesson-tab"]).toBeDefined();
+    expect(task.rig.handle.store.getState().migration.status).toBe("running");
+
+    act(() => useLocalUpdateCardDrawn.setState(false));
+    const restoredWait = task.windowNode();
+    expect(restoredWait).not.toBeNull();
+    expect(restoredWait?.getAttribute("data-layout")).toBeNull();
+    expect(
+      screen.getByRole("heading", { name: "Migrating your task" }),
+    ).not.toBeNull();
+    expect(screen.getByText("33%")).not.toBeNull();
+  });
+
+  it("keeps a running wait through update-card suppression and Escape", async () => {
+    const task = await openTask({
+      ...defaultTask(),
+      firstFrameIsMigration: true,
+    });
+    await task.saySnapshot(
+      { state: "expected" },
+      FIRST_EPOCH,
+      running("upload"),
+    );
+    expect(task.windowNode()).not.toBeNull();
+
+    act(() => useLocalUpdateCardDrawn.setState(true));
+    expect(task.windowNode()).toBeNull();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(task.rig.handle.store.getState().migration.status).toBe("running");
+
+    act(() => useLocalUpdateCardDrawn.setState(false));
+    expect(task.windowNode()).not.toBeNull();
+    expect(
+      screen.getByRole("heading", { name: "Migrating your task" }),
+    ).not.toBeNull();
+  });
+
   it("closes the small window when a migration settles without a word", async () => {
     const task = await openTask({
       ...defaultTask(),
@@ -260,6 +349,73 @@ describe("the migration wait window", () => {
     expect(screen.getByRole("progressbar").getAttribute("aria-valuetext")).toBe(
       "Upload data 33%",
     );
+  });
+
+  it("keeps the migration window small through hidden words and closes after the move", async () => {
+    const task = await openTask({
+      ...defaultTask(),
+      firstFrameIsMigration: true,
+    });
+    await task.saySnapshot(
+      { state: "hidden", lesson: { state: "expected" } },
+      FIRST_EPOCH,
+      running("upload"),
+    );
+    const window = task.windowNode();
+    expect(window).not.toBeNull();
+    expect(window?.getAttribute("data-layout")).not.toBe("banded");
+
+    await task.saySnapshot(
+      { state: "hidden", lesson: { state: "pending" } },
+      NEXT_EPOCH,
+      null,
+    );
+    await task.deliverStateSnapshot(NEXT_EPOCH, "authorityEpochChanged", 1);
+    expect(task.windowNode()).toBeNull();
+    await task.saySnapshot(
+      { state: "hidden", lesson: { state: "due", migratedAt: MIGRATED_AT } },
+      NEXT_EPOCH,
+      null,
+    );
+    await task.refreshList();
+    expect(task.windowNode()).toBeNull();
+  });
+
+  it("keeps the big wait through a hidden expected word and closes when it settles", async () => {
+    const task = await openTask({
+      ...defaultTask(),
+      firstFrameIsMigration: true,
+    });
+    await task.saySnapshot(
+      { state: "expected" },
+      FIRST_EPOCH,
+      running("upload"),
+    );
+    const window = task.windowNode();
+    expect(window?.getAttribute("data-layout")).toBe("banded");
+    await task.saySnapshot(
+      { state: "hidden", lesson: { state: "expected" } },
+      FIRST_EPOCH,
+      running("upload"),
+    );
+    expect(task.windowNode()).toBe(window);
+    expect(window?.getAttribute("data-layout")).toBe("banded");
+
+    await task.saySnapshot(
+      { state: "hidden", lesson: { state: "pending" } },
+      NEXT_EPOCH,
+      null,
+    );
+    await task.deliverStateSnapshot(NEXT_EPOCH, "authorityEpochChanged", 1);
+    expect(task.windowNode()).toBeNull();
+    await task.saySnapshot(
+      { state: "hidden", lesson: { state: "due", migratedAt: MIGRATED_AT } },
+      NEXT_EPOCH,
+      null,
+    );
+    await task.refreshList();
+    expect(task.windowNode()).toBeNull();
+    expect(task.closeCalls()).toHaveLength(0);
   });
 
   it("stays small until the first-launch window closes during upload", async () => {
@@ -935,37 +1091,7 @@ describe("the migration wait window", () => {
     expect(screen.getByRole("progressbar").getAttribute("aria-valuetext")).toBe(
       "Upload data 33%",
     );
-    const progress = {
-      done: 1,
-      total: 2,
-    };
-    const activeRun = {
-      runId: 901,
-      quiet: false,
-      outcome: "updating",
-      reason: null,
-      kindlessAreUpdating: true,
-      chatCreateReadiness: "ready",
-      uncheckedChatIds: [],
-      setAsideChatIds: [],
-      counts: { labelled: 0, unchecked: 0, setAside: 0, waiting: 0 },
-      progress,
-    } satisfies NonNullable<ChatMigrationSlice["running"]>;
-    vi.useFakeTimers();
-    act(() => {
-      task.rig.handle.store.setState({
-        chatMigration: {
-          generation: "pending-chat-generation",
-          seq: 1,
-          result: activeRun,
-          lastFinished: null,
-          running: activeRun,
-        },
-      });
-    });
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(1_001);
-    });
+    await updateChatsForASecond(task);
     expect(task.windowNode()).toBe(waitWindow);
     expect(screen.queryByTestId("chat-migration-progress-window")).toBeNull();
 
@@ -985,6 +1111,23 @@ describe("the migration wait window", () => {
       nowHeading.parentElement?.textContent.endsWith("1 not updated yet"),
     ).toBe(true);
   });
+
+  it.each(HIDDEN_LESSONS)(
+    "shows the chat migration window for hidden $lesson.state",
+    async (hidden) => {
+      const chat = ownChat("hidden-chat-progress", 1);
+      const task = await openTask({
+        ...defaultTask(),
+        listAnswer: () => Promise.resolve(listOf([chat])),
+      });
+      await task.waitForWholeList();
+      await task.say(hidden, FIRST_EPOCH);
+      await updateChatsForASecond(task);
+      expect(
+        screen.getByTestId("chat-migration-progress-window"),
+      ).not.toBeNull();
+    },
+  );
 
   it("keeps the other mounted window from returning to the wait", async () => {
     const task = await openTask({

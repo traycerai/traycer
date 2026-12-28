@@ -745,11 +745,10 @@ export interface InterviewSegment {
   error: string | null;
   delivery: InterviewDeliveryProjection | null;
   /**
-   * True when this question was carried into a Cross Question fork without
-   * being answered (the host settles the copied block with a
-   * `forkedWithoutAnswer` marker). Rendered as inline reference — expanded,
-   * with carried-from-the-original copy — instead of a misleading
-   * "Answered 0 of N" summary.
+   * True when this question was carried into a fork without being answered
+   * (the host settles the copied block with a `forkedWithoutAnswer` marker).
+   * Rendered as inline reference — expanded, with carried-from-the-original
+   * copy — instead of a misleading "Answered 0 of N" summary.
    */
   forkedWithoutAnswer: boolean;
   /** The outside message it is asked for, which it folds with. */
@@ -869,11 +868,13 @@ export interface ChatMessageStoppedInfo {
    * boundary, not a response. A split turn's stamped row is sometimes a
    * content-less boundary marker synthesized after a trailing steer bubble -
    * its own `segments` are empty even though an earlier row in the same turn
-   * has real content. `false` drives "Stopped before responding"; `true`
+   * has real content. `false` drives a short Stop note; `true`
    * drives the full "Stopped · Nm Xs" footer even on a row with no segments
    * of its own.
    */
   readonly turnHadOutput: boolean;
+  /** A previous, interrupted part of the same answer already said something. */
+  readonly earlierReply?: true;
   /**
    * Every assistant segment in the turn, in order and BY REFERENCE. A
    * content-less boundary row's own segments can never supply copyable text,
@@ -964,6 +965,8 @@ export interface ChatMessage {
   };
   joiningOutside?: boolean;
   excludedOutside?: true;
+  /** A service message waiting for this bot's paused queue to resume. */
+  heldOutside?: true;
   /** Attributed vendor sender, present only on an external message. */
   externalMessage?: Pick<
     ExternalUserMessage,

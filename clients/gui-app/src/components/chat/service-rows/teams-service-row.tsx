@@ -78,7 +78,7 @@ export function TeamsRowInChat(props: ServiceRowProps): ReactNode {
   });
   const code = useCodeEntry(teams.trip);
   const added = addedView(teams);
-  const readOnly = isSetupCard(teams, look);
+  const readOnly = showsProgressOnly(teams, look);
   if (!read && !readOnly)
     return children({ added, standing: null, add: null, leave: null });
   const parts = partsInChat({ teams, code, added, locked, look });
@@ -124,11 +124,12 @@ export function TeamsRowInChat(props: ServiceRowProps): ReactNode {
   });
 }
 
-/** While only Teams has work to do, dismissing could hide a later failure. */
-function isSetupCard(
+/** During setup or cancellation, dismissing could hide a later failure. */
+function showsProgressOnly(
   { trip, connectedApp, row }: TeamsRowControl,
   look: ServiceRowProps["look"],
 ): boolean {
+  if (row?.cancelling) return true;
   return (
     look === "card" &&
     trip === null &&

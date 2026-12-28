@@ -106,7 +106,6 @@ function assistantToolTree(client: QueryClient, segment: ToolSegment) {
         segment={segment}
         backgroundToolBlockIds={new Set()}
         nextStepActions={null}
-        forkAction={null}
         interviewDeliveryRetry={null}
         harnessId={null}
         turnId={null}
@@ -708,7 +707,6 @@ describe("sandbox setup Settings boundary", () => {
           segment={proposeTool}
           backgroundToolBlockIds={new Set()}
           nextStepActions={null}
-          forkAction={null}
           interviewDeliveryRetry={null}
           harnessId={null}
           turnId={null}

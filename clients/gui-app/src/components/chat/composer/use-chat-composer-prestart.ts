@@ -21,7 +21,12 @@ export function prestartCatalogReady(
 ): boolean {
   const { catalog, selection } = toolbar;
   // The host cannot start an agent that is still downloading there.
-  if (toolbar.pickDownloading) return false;
+  if (
+    toolbar.pickDownloading ||
+    toolbar.checkingNewBot ||
+    catalog.waitingForPack
+  )
+    return false;
   return (
     catalog.defaultsSignedOutAccount !== true ||
     catalogSettledFor(toolbar, hostId) ||

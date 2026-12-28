@@ -82,7 +82,10 @@ type ChangeAsked = Extract<
 type RowOfChange = Pick<RoleChange, "epicId" | "hostId" | "place"> & {
   readonly personId: string;
   readonly chatId: string;
+  readonly stoodAtPress: string | null;
 };
+
+type ChatInTask = Pick<RowOfChange, "epicId" | "chatId">;
 
 /** It outlives the window and the task, and ends with the person's session. */
 interface Press extends RoleChangeWay, RowOfChange {
@@ -120,6 +123,7 @@ export function refuseWhileOff(
     kind: "refused",
     refusal: { hostId, ...causeOf(COMPUTER_IS_OFF) },
     place: null,
+    stoodAtPress: null,
     stood: standingOf(chat),
     isListLate: false,
   });
@@ -136,7 +140,10 @@ export async function changeChatRole(
   const { epicId, hostId, chats, place } = change;
   const personId = readCloudChatViewerId();
   const rows = chats
-    .map(({ id }) => ({ epicId, hostId, place, personId, chatId: id }))
+    .map(({ id }) => {
+      const stoodAtPress = standingNow({ epicId, chatId: id });
+      return { epicId, hostId, place, personId, chatId: id, stoodAtPress };
+    })
     .filter((row) => !isOnItsWay(row));
   if (chats.length > 1)
     for (const row of rows) refuse(row, causeOf(ONE_AT_A_TIME), false);
@@ -152,7 +159,7 @@ export async function changeChatRole(
     ...rows[0],
     order: presses,
     chatKind: chats[0].kind,
-    stood: standingNow(rows[0]),
+    stood: rows[0].stoodAtPress,
     over: over.signal,
   };
   try {
@@ -404,8 +411,10 @@ async function waitForList(press: Press): Promise<void> {
   }, SHOWN_WITHIN_MS);
   try {
     while (!waiting.aborted) {
-      await readListsAgain(press, waiting);
+      const reading = readListsAgain(press, waiting);
+      // The list can show it already, and a read can hang.
       look();
+      await reading;
       await pause(waiting);
     }
   } finally {
@@ -440,11 +449,12 @@ function refuse(
   { reason, connections }: RefusalCause,
   isListLate: boolean,
 ): void {
-  const { hostId, place } = row;
+  const { hostId, place, stoodAtPress } = row;
   putChange(rowKey(row), {
     kind: "refused",
     refusal: { hostId, reason, connections },
     place,
+    stoodAtPress,
     stood: standingNow(row),
     isListLate,
   });
@@ -460,13 +470,13 @@ function putHeading(key: string, order: number, done: DoneChange | null): void {
 }
 
 /** The chat in the task's list, `null` when it is in none. */
-function chatNow({ epicId, chatId }: RowOfChange): ChatProjection | null {
+function chatNow({ epicId, chatId }: ChatInTask): ChatProjection | null {
   const task = getOpenEpicRegistry().peek(epicId);
   return chatRow(task?.store.getState().chats.byId ?? {}, chatId);
 }
 
-function standingNow(row: RowOfChange): string | null {
-  const chat = chatNow(row);
+function standingNow(where: ChatInTask): string | null {
+  const chat = chatNow(where);
   return chat === null ? null : standingOf(chat);
 }
 

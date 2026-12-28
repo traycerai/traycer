@@ -1,3 +1,4 @@
+import type { ProviderUsage } from "@traycer/protocol/host/agent/gui/agent-runtime";
 import { updateRequestDraft } from "@/stores/composer/request-drafts";
 import { activityReplyReads } from "./activity-reply-reads";
 import { getEpicSessionHostId } from "@/lib/registries/epic-session-registry";
@@ -83,7 +84,11 @@ import {
   type PoolChatStreamHandshake,
 } from "@/lib/chats/pool-chat-copy-fallback";
 import { profileBindingsEqual } from "@traycer/protocol/host/provider-profile-inheritance";
-import { CHAT_SUBSCRIBE_OUTSIDE_ACTIVITY_MINOR } from "@traycer/protocol/host/agent/gui/chat-subscribe-connector-minors";
+import { HeldTurnRanges } from "./held-turn-ranges";
+import {
+  CHAT_SUBSCRIBE_HELD_TURN_MINOR,
+  CHAT_SUBSCRIBE_OUTSIDE_ACTIVITY_MINOR,
+} from "@traycer/protocol/host/agent/gui/chat-subscribe-connector-minors";
 import { SendTimings } from "@traycer/protocol/host/agent/gui/send-timing";
 import {
   sendPlacement,
@@ -175,6 +180,7 @@ import {
 } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import type {
   ChatAccumulatedFileChangeSummary,
+  HeldTurnOffer,
   OpenChatRangeResponse,
   ChatTranscriptDerived,
   InterviewAnswerability,
@@ -455,6 +461,7 @@ import {
   type JsonContent,
 } from "@traycer/protocol/common/registry";
 import { buildAttachmentsFromJSONContent } from "@/lib/composer/tiptap-json-content";
+import { UnsentMessageChecks } from "./unsent-message-checks";
 import { createMessageRecovery } from "./unsent-message-recovery";
 import {
   beginUnsentEdit,
@@ -677,6 +684,7 @@ export type ChatStreamClientHandle = Pick<
       | "managedCommandsOpenOnlyProtocolSupported"
       | "historyFactProtocolSupported"
       | "queuedWorktreeIntentProtocolSupported"
+      | "sendCheckProtocolSupported"
       | "accessPublicationProtocolSupported"
       | "focusedIndexProtocolSupported"
     >
@@ -920,6 +928,22 @@ export function effectiveChatRole(
   return state.accessVerdictEpoch === null
     ? PENDING_CHAT_ROLE_FACT
     : state.chatRole;
+}
+
+/**
+ * Whether the history that a change of role writes is still to come once
+ * `next` is in force. The computer keeps the text of a former worker by
+ * stating it `unfolded`, in a word of its own that can follow the role's.
+ */
+function historyIsDueWith(
+  next: ChatRoleFact,
+  before: Pick<ChatSessionState, "chatRole" | "history" | "historyIsDue">,
+): boolean {
+  return (
+    (next.kind === "bot" || next.kind === "thread") &&
+    before.history?.value.state === "new" &&
+    (before.historyIsDue || before.chatRole.kind === "agent")
+  );
 }
 
 /**
@@ -2590,6 +2614,13 @@ export interface ChatSessionState {
    */
   readonly history: ChatRevisionedHistoryFact | null;
   /**
+   * The chat stopped being a worker on this connection, and the history of
+   * that change has not come yet. Until it has, `history` says nothing of
+   * whether the text of the worker stays on the screen. Over with the next
+   * word on the history, a snapshot's too.
+   */
+  readonly historyIsDue: boolean;
+  /**
    * The `history.revision` a person's `retryHistoryBackfill` press was sent
    * from, until an advanced revision arrives or the connection drops; `null`
    * when no retry is in flight.
@@ -2696,6 +2727,9 @@ export interface ChatSessionState {
   readonly settledRestoreCompletions: ReadonlyArray<SettledRestoreCompletion>;
   readonly pendingActions: Readonly<Record<string, PendingChatAction>>;
   readonly acceptedActions: Readonly<Record<string, AcceptedChatAction>>;
+  /** A press waiting behind Stop can outlive the bounded action history.
+   * Only the matching press on this connection may use this acknowledgement. */
+  readonly lastAcceptedStopId?: string | null;
   readonly pendingUserMessages: ReadonlyArray<PendingUserMessage>;
   readonly errorNotices: ReadonlyArray<ChatErrorNotice>;
   /** Last evicted-send refusal, independent of the prompt restoration slot. */
@@ -2889,6 +2923,8 @@ export interface ChatSessionState {
    * message.updated, Cursor via SendOptions.onDelta.
    */
   readonly liveTurnUsage: TokenUsage | null;
+  /** Undefined uses the transcript. Null is a newer turn's explicit clear. */
+  readonly liveProviderUsage?: ProviderUsage | null | undefined;
   /**
    * Local-only worktree binding projected from the host's SQLite layer.
    * `null` until the host decides a binding for this owner. Populated by
@@ -3586,6 +3622,10 @@ interface StreamNotificationAttempt {
 }
 
 export interface ChatSessionStoreHandle {
+  readonly sendChecks?: Pick<
+    UnsentMessageChecks,
+    "checkRows" | "beginPress" | "supported"
+  >;
   /** Live streams only. A previous refusal is history once another try starts. */
   readonly awaitingRetryAfterRefusal?: () => boolean;
   readonly waitingTriggers?: WaitingTriggers;
@@ -5920,6 +5960,7 @@ function buildChatSessionStore(
     savedSecrets.paused(false);
     connectionEpoch += 1;
     // No answer crosses a connection.
+    sendChecks.reset();
     retiredReads.clear();
     captureOwnerRefusalAtRead();
     if (!storeReady) return;
@@ -6117,6 +6158,46 @@ function buildChatSessionStore(
       else waitingTriggers.reset();
     }
   };
+
+  const matchesReceiptOwner = (message: UnsentMessage) =>
+    namedOwner &&
+    message.hostId === servingHostId &&
+    message.chatId === options.chatId &&
+    message.epicId === options.epicId &&
+    message.userId === ownerUserId &&
+    message.sender.type === "user" &&
+    message.sender.userId === ownerUserId;
+  const sendChecks = new UnsentMessageChecks(
+    () => streamClient?.sendCheckProtocolSupported?.() === true,
+    (message): ChatStreamClientHandle | null => {
+      const state = store.getState();
+      if (
+        !matchesReceiptOwner(message) ||
+        !canSendAction(store.getState) ||
+        state.transcriptBaselineEpoch !== connectionEpoch ||
+        connectionChatAccessVerdict(state).kind !== "allowed" ||
+        !state.chat ||
+        state.chat.userId !== state.access?.ownerUserId ||
+        state.chat.hostId !== servingHostId
+      )
+        return null;
+      return streamClient;
+    },
+    // A range can add the message to history without retiring its saved row.
+    // Only an active delivery or recovery should prevent starting the check.
+    (messageId) => {
+      const state = store.getState();
+      return (
+        !messageDeliveryNames(state.messageDelivery, messageId) &&
+        !Object.values(state.pendingActions).some(
+          (row) => row.messageId === messageId,
+        ) &&
+        !Object.values(state.hashOnlyRecoveries).some(
+          (row) => row.messageId === messageId,
+        )
+      );
+    },
+  );
 
   const canSendAction = (get: () => ChatSessionState): boolean => {
     if (disposed) return false;
@@ -7270,6 +7351,7 @@ function buildChatSessionStore(
     // instead of one `set()` per token. Each entry records the writing turn
     // active on arrival so a deferred snapshot's pending turn can never fold
     // into an older published turn.
+    const heldTurns = new HeldTurnRanges();
     let bufferedDeltas: BufferedBlockDelta[] = [];
 
     // `providers.list` nudge driven by the DURABLE auth-failure signal: an
@@ -9765,14 +9847,18 @@ function buildChatSessionStore(
 
     const nextSnapshotHistory = (snapshot: {
       readonly history?: ChatRevisionedHistoryFact;
-    }): {
-      readonly history: ChatRevisionedHistoryFact | null;
-      readonly retryingHistoryFromRevision: number | null;
-    } => {
+    }): Pick<
+      ChatSessionState,
+      "history" | "historyIsDue" | "retryingHistoryFromRevision"
+    > => {
       const incoming = snapshot.history ?? null;
       if (historyConnectionEpoch !== connectionEpoch) {
         historyConnectionEpoch = connectionEpoch;
-        return { history: incoming, retryingHistoryFromRevision: null };
+        return {
+          history: incoming,
+          historyIsDue: false,
+          retryingHistoryFromRevision: null,
+        };
       }
       const current = get().history;
       const retrying = get().retryingHistoryFromRevision;
@@ -9781,10 +9867,15 @@ function buildChatSessionStore(
         incoming !== null &&
         incoming.revision < current.revision
       ) {
-        return { history: current, retryingHistoryFromRevision: retrying };
+        return {
+          history: current,
+          historyIsDue: get().historyIsDue,
+          retryingHistoryFromRevision: retrying,
+        };
       }
       return {
         history: incoming,
+        historyIsDue: false,
         retryingHistoryFromRevision:
           incoming === null ||
           (retrying !== null && incoming.revision > retrying)
@@ -10046,6 +10137,7 @@ function buildChatSessionStore(
       readonly sentAt: number;
       readonly connectionEpoch: number;
       readonly viewportRead: boolean;
+      readonly offeredTurn?: HeldTurnOffer;
       backgroundAnswer: boolean;
       readonly answerSearchEnd: number | null;
       /**
@@ -11075,6 +11167,7 @@ function buildChatSessionStore(
       interviewEpoch: number | null,
       keep: ReadonlySet<string>,
     ): void => {
+      heldTurns.clear();
       clearViewportSettle();
       viewportDemandAt = 0;
       clearUpcomingRead();
@@ -11228,6 +11321,11 @@ function buildChatSessionStore(
       hydrationRequestTimer = window.setTimeout(
         () => {
           if (disposed || inFlightHydrationRequest !== request) return;
+          // An unchanged reply belongs only to its original wait. If the
+          // network is consistently slower than this deadline, repeated
+          // offers would reject every answer. A late ordinary body can seat.
+          if (hydrationRequestMarks.get(request.requestId)?.offeredTurn)
+            heldTurns.clear();
           endHydrationWait(request);
           if (request.foldedOpening) releaseExpiredOpening(request);
           requestPlannedHydration();
@@ -11991,12 +12089,30 @@ function buildChatSessionStore(
             turnsReachedBy(get().transcriptWindow, range),
           );
 
+    const heldTurnWriter = (): string | null =>
+      (streamClient?.heldRecordsLine() ?? 0) >=
+        CHAT_SUBSCRIBE_HELD_TURN_MINOR &&
+      heldRecordsStoppedAt !== connectionEpoch &&
+      pendingCatchUp === null &&
+      !catchUpBudget?.unsound &&
+      unconfirmedColdTurns.size === 0 &&
+      unconfirmedColdMessages.size === 0 &&
+      deferredWindowedSnapshot === null &&
+      !waitingTriggers.hasObservedProposals &&
+      get().pendingInterviews.length === 0 &&
+      bufferedDeltas.length === 0 &&
+      !hasPendingPassiveFollowDemand()
+        ? writingTurnId()
+        : null;
+
     const sendLoadRange = (
       client: ChatStreamClientHandle,
       request: HydrationRequest,
       declaration: RangeDeclaration | null,
+      heldTurn: HeldTurnOffer | undefined,
     ): void => {
       client.requestTranscriptRange({
+        ...(heldTurn ? { heldTurn } : {}),
         requestId: request.requestId,
         epoch: request.epoch,
         fromOrdinal: request.range.fromOrdinal,
@@ -12033,6 +12149,36 @@ function buildChatSessionStore(
       writingTurnId() === null
         ? request
         : null;
+
+    const markAndOffer = (
+      request: HydrationRequest,
+      mark: HydrationRequestMark,
+      declaration: RangeDeclaration | null,
+      passive: PlannedPassiveRead | null,
+    ): HeldTurnOffer | undefined => {
+      const { requestId, range: next } = request;
+      const offer =
+        (mark.viewportRead || olderPage?.request.requestId === requestId) &&
+        !mark.chargedTurnRounds &&
+        passive === null &&
+        !request.foldedOpening &&
+        !request.backgroundAnswer &&
+        mark.answerSearchEnd === null &&
+        !mark.followsRunningTurn &&
+        declaration === null
+          ? heldTurns.offer(
+              get().transcriptWindow,
+              requestId,
+              next,
+              heldTurnWriter(),
+            )
+          : undefined;
+      hydrationRequestMarks.set(
+        requestId,
+        offer ? { ...mark, offeredTurn: offer } : mark,
+      );
+      return offer;
+    };
 
     const sendHydrationRequest = (
       client: ChatStreamClientHandle,
@@ -12106,8 +12252,8 @@ function buildChatSessionStore(
         chargedTurnRounds,
         wait: reusableHydrationWait(request),
       };
-      hydrationRequestMarks.set(requestId, mark);
-      sendLoadRange(client, request, declaration);
+      const offer = markAndOffer(request, mark, declaration, passive);
+      sendLoadRange(client, request, declaration, offer);
       // The cap binding is a SUPERSEDE-AND-REPLAN, never silent trust: the
       // evicted oldest entries are replaced by one NEW wider request covering
       // their rows, whose own entry carries the obligation. A response to an
@@ -12182,6 +12328,7 @@ function buildChatSessionStore(
             speculative: false,
           },
           widerDeclaration,
+          undefined,
         );
       }
     };
@@ -13120,6 +13267,10 @@ function buildChatSessionStore(
     const admitRangeAnswer = (
       range: OpenChatRangeResponse,
     ): OpenChatRangeResponse | null => {
+      if (range.heldTurn?.kind === "unchanged") {
+        takeHeldTurnConfirmation(range);
+        return null;
+      }
       const read =
         recovery.range(range.requestId) ?? retiredReads.get(range.requestId);
       const complete = validateRangeAnswer(
@@ -14684,7 +14835,10 @@ function buildChatSessionStore(
       focusedIndex: ChatWindowedSnapshotFrame["snapshot"]["focusedIndex"],
     ): void => {
       const held = get().transcriptWindow;
-      if (windowInIndex(held, focusedIndex) !== held) rangeRecordCache.clear();
+      if (windowInIndex(held, focusedIndex) !== held) {
+        heldTurns.clear();
+        rangeRecordCache.clear();
+      }
     };
 
     /** The held window as a snapshot of the index `focusedIndex` is to find it. */
@@ -14781,7 +14935,7 @@ function buildChatSessionStore(
           .slice(range.fromOrdinal, range.toOrdinal)
           .some((entry) => entry?.outside?.kind === "mixed");
       if (mixed) sendHydrationRequest(streamClient, openingRead, null, false);
-      else sendLoadRange(streamClient, openingRead, null);
+      else sendLoadRange(streamClient, openingRead, null, undefined);
     };
 
     const takeOpeningRows = (
@@ -15159,6 +15313,138 @@ function buildChatSessionStore(
       commitChatWindowBudget(window);
     };
 
+    const certifyHeldTurn = ({
+      beforeWindow,
+      original,
+      current,
+      tracked,
+      answered,
+      sentUnderMark,
+    }: {
+      beforeWindow: TranscriptWindow;
+      original: OpenChatRangeResponse;
+      current: OpenChatRangeResponse;
+      tracked: HydrationRequest | null;
+      answered: RecoveryRangeEntry | undefined;
+      sentUnderMark: HydrationRequestMark | undefined;
+    }): void => {
+      if (
+        current === original &&
+        current.heldTurn?.kind === "coverage" &&
+        tracked &&
+        answered?.epoch === beforeWindow.epoch &&
+        answered.requestedEpoch === undefined &&
+        sentUnderMark?.connectionEpoch === connectionEpoch &&
+        !sentUnderMark.chargedTurnRounds &&
+        sentUnderMark.body === bodyWriteMark &&
+        sentUnderMark.write === activeTurnWriteMark
+      ) {
+        // The range can be what finally publishes a deferred snapshot.
+        // Only the ledger that actually won that publication can certify.
+        heldTurns.certify(
+          beforeWindow,
+          get().transcriptWindow,
+          current,
+          heldTurnWriter(),
+        );
+      }
+    };
+
+    // A confirmation belongs to the original request only, before any epoch bridge.
+    const takeHeldTurnConfirmation = (range: OpenChatRangeResponse): void => {
+      const id = range.requestId;
+      if (!hydrationRequestMarks.get(id)?.offeredTurn) return;
+      // A delta ahead of the answer may still be buffered for a paint.
+      // Fold it before checking the installed writer and the requested rows.
+      if (inFlightHydrationRequest?.requestId === id) flushBlockDeltas();
+      const tracked = inFlightHydrationRequest;
+      const { current, sentUnderMark } = retireRangeAnswerMark(range);
+      const answered = recovery.closeRange(id);
+      if (tracked?.requestId !== id || !answered || !sentUnderMark) {
+        retireObservedTurnWrites();
+        publishReadsSettled();
+        return;
+      }
+      clearInFlightHydration();
+      settleHeldTurn({
+        tracked,
+        answered,
+        sentUnderMark,
+        range,
+        accepted: current === range,
+      });
+    };
+
+    const heldWriterMatches = (
+      sentUnderMark: HydrationRequestMark,
+      range: OpenChatRangeResponse,
+    ): boolean =>
+      (sentUnderMark.body === bodyWriteMark &&
+        sentUnderMark.write === activeTurnWriteMark) ||
+      (range.heldTurn?.kind === "unchanged" &&
+        sentUnderMark.offeredTurn !== undefined &&
+        range.heldTurn.blocksVersion >
+          sentUnderMark.offeredTurn.blocksVersion &&
+        activeTurnWriteMark === bodyWriteMark);
+
+    // A confirmation can place new aliases only. It must never settle a
+    // pending body repair or reinstall the answer that certified the group.
+    const settleHeldTurn = ({
+      tracked,
+      answered,
+      sentUnderMark,
+      range,
+      accepted,
+    }: {
+      tracked: HydrationRequest;
+      answered: RecoveryRangeEntry;
+      sentUnderMark: HydrationRequestMark;
+      range: OpenChatRangeResponse;
+      accepted: boolean;
+    }): void => {
+      const before = get().transcriptWindow;
+      const sameRead =
+        accepted &&
+        sentUnderMark.connectionEpoch === connectionEpoch &&
+        answered.requestedEpoch === undefined &&
+        answered.epoch === before.epoch &&
+        heldWriterMatches(sentUnderMark, range) &&
+        !sentUnderMark.chargedTurnRounds;
+      const next = sameRead
+        ? heldTurns.seat(before, range, heldTurnWriter())
+        : null;
+      retireObservedTurnWrites();
+      if (next) {
+        const window = evictAroundReader(next);
+        rememberRangePrefix(range, window);
+        publishSeatedRange(window);
+      } else {
+        heldTurns.clear();
+        // Retain the idle Focused reader's wait across its one native retry.
+        const client = hydrationClient();
+        if (
+          client &&
+          tracked.epoch === before.epoch &&
+          sentUnderMark.connectionEpoch === connectionEpoch &&
+          !readsResting &&
+          transcriptHydrationGaps(before, tracked.range).length
+        ) {
+          const retry = {
+            ...tracked,
+            requestId: uuidv4(),
+            deadline: performance.now() + HYDRATION_REQUEST_TIMEOUT_MS,
+          };
+          if (olderPage?.request.requestId === tracked.requestId)
+            olderPage = { ...olderPage, request: retry };
+          awaitHydration(retry);
+          sendHydrationRequest(client, retry, null, sentUnderMark.viewportRead);
+          return;
+        }
+        tellRefusedOlderPage(tracked.requestId);
+      }
+      requestPlannedHydration();
+    };
+
     const heldAnswerLogFields = (answer: HeldRangeAnswer) => ({
       ...rangeAnswerLogFields(answer.range),
       awaited: answer.awaited,
@@ -15419,6 +15705,7 @@ function buildChatSessionStore(
           frame,
           // The host's answer to a person's write lands with the transcript.
           {
+            liveProviderUsage: undefined,
             personWrite: personWriteOf(frame.snapshot),
             ...accessPublicationFromSnapshot(frame.snapshot),
             ...nextSnapshotHistory(frame.snapshot),
@@ -15448,6 +15735,7 @@ function buildChatSessionStore(
       windowedLine = false;
       suffixStream = null;
       resetHydration(null, new Set());
+      heldTurns.clear();
       rangeRecordCache.clear();
       clearStreamCompletionWatchdog();
       clearPictureTimers();
@@ -15486,6 +15774,7 @@ function buildChatSessionStore(
           codexGoal: frame.snapshot.codexGoal ?? null,
           transcriptWindow: emptyTranscriptWindow(),
           transcriptDerived: null,
+          liveProviderUsage: undefined,
           // The rest of the windowed line's aux state, back to its initial
           // values: nothing reads either once `transcriptDerived` is null,
           // but a LATER re-upgrade must start from the same blank state a
@@ -17126,8 +17415,10 @@ function buildChatSessionStore(
         ) {
           return;
         }
+        if (frame.accessVerdict.kind !== "allowed") sendChecks.revoke();
         set((state) => ({
           chatRole: frame.chatRole,
+          historyIsDue: historyIsDueWith(frame.chatRole, state),
           accessVerdict: frame.accessVerdict,
           publication: frame.publication,
           // The frame carries no `access`: an `unavailable` verdict here
@@ -17156,6 +17447,7 @@ function buildChatSessionStore(
         historyConnectionEpoch = connectionEpoch;
         set((state) => ({
           history: frame.history,
+          historyIsDue: false,
           retryingHistoryFromRevision:
             state.retryingHistoryFromRevision !== null &&
             frame.history.revision > state.retryingHistoryFromRevision
@@ -17393,6 +17685,7 @@ function buildChatSessionStore(
           ...nextSnapshotHistory(frame.snapshot),
           ...acceptedWindowedSnapshotState(frame.snapshot, snapshotAccepted),
           transcriptDerived: frame.snapshot.derived,
+          liveProviderUsage: undefined,
           // Seated at arrival on both paths: a card reads its block from the
           // transcript, so an entry ahead of its row draws nothing.
           pendingRequests: frame.snapshot.pendingRequests,
@@ -17462,7 +17755,7 @@ function buildChatSessionStore(
           takeOpeningRows((window) =>
             applySkeletonChunk(
               window,
-              skeletonResumeOffers.resolveChunk(
+              skeletonResumeOffers.resolveOpeningChunk(
                 frame.chunk,
                 frame.retainedRows,
               ),
@@ -17585,8 +17878,10 @@ function buildChatSessionStore(
                 withoutClassedOnlyRows(beforeFold, frame.changes),
                 activeTurnId,
               );
-        if (window !== beforeFold)
+        if (window !== beforeFold) {
+          heldTurns.invalidate(frame.changes);
           supersedeRewrittenRows(frame.epoch, rewritten, window);
+        }
         if (
           window !== beforeFold &&
           activeTurnId !== null &&
@@ -17623,7 +17918,14 @@ function buildChatSessionStore(
         const derived = window === beforeFold ? undefined : frame.derived;
         const changedPoolWindow = advancePoolWindow(beforeFold, window);
         publishPlacedRows(window, {
-          ...(derived === undefined ? {} : { transcriptDerived: derived }),
+          ...(derived === undefined
+            ? {}
+            : {
+                transcriptDerived: derived,
+                ...(activeTurnId === null
+                  ? { liveProviderUsage: undefined }
+                  : {}),
+              }),
           ...(changedPoolWindow
             ? { poolSnapshotSubscriptionId: poolWindowId() }
             : {}),
@@ -17691,7 +17993,8 @@ function buildChatSessionStore(
             return;
           }
           if (takeBackgroundAnswer(sentUnderMark, current)) return;
-          const beforeClock = get().transcriptWindow.clock;
+          const beforeWindow = get().transcriptWindow;
+          const beforeClock = beforeWindow.clock;
           const unconfirmedInterviewRows = new Set<number>();
           if (current !== frame.range) {
             appLogger.info(
@@ -17748,6 +18051,14 @@ function buildChatSessionStore(
           waitingTriggers.observe(current.messages, false);
           rememberRangePrefix(frame.range, window);
           publishSeatedRange(window);
+          certifyHeldTurn({
+            beforeWindow,
+            original: frame.range,
+            current,
+            tracked,
+            answered,
+            sentUnderMark,
+          });
           keepServedRecords(
             frame.range,
             acceptedWholePage(frame.range, current, seated, beforeClock),
@@ -18223,6 +18534,9 @@ function buildChatSessionStore(
               queueEditRecords: nextQueueEditRecords,
               unconfirmedSendActionIds: nextUnconfirmedSends,
               pendingActions: nextPending,
+              ...(pending.action === "stop"
+                ? { lastAcceptedStopId: pending.clientActionId }
+                : {}),
               acceptedActions: addAcceptedAction(
                 state.acceptedActions,
                 pending,
@@ -18699,7 +19013,7 @@ function buildChatSessionStore(
               activeTurn: frame.activeTurn,
               messages: nextMessages,
             }),
-            ...(turnIdChanged ? { liveTurnUsage: null } : {}),
+            ...usageAfterTransition(turnIdChanged, nextTurnId),
           };
         });
         returnReconciledDraftSends(returnedDraftSends);
@@ -19731,6 +20045,9 @@ function buildChatSessionStore(
             callbacks.openingTranscript?.onState(frame),
           ),
         },
+        onSendStatus: guarded((frame) =>
+          sendChecks.receive(frame, withRecovery),
+        ),
         onActionAck: guarded(callbacks.onActionAck),
         onMessageAccepted: guarded((frame) => {
           transcripts?.acceptMessage(frame);
@@ -20125,6 +20442,7 @@ function buildChatSessionStore(
       accessVerdictEpoch: null,
       subscriberMayAct: null,
       history: null,
+      historyIsDue: false,
       retryingHistoryFromRevision: null,
       codexGoal: null,
       fallbackChoiceLease: null,
@@ -20137,6 +20455,7 @@ function buildChatSessionStore(
       settledRestoreCompletions: [],
       pendingActions: {},
       acceptedActions: {},
+      lastAcceptedStopId: null,
       pendingUserMessages: [],
       errorNotices: [],
       evictedSendRefusal: null,
@@ -20152,6 +20471,7 @@ function buildChatSessionStore(
       hashOnlyRecoveries: {},
       currentComposerSettings: null,
       liveAssistantMessage: null,
+      liveProviderUsage: undefined,
       liveTurnUsage: null,
       worktreeBinding: null,
       missingWorktreePaths: [],
@@ -22263,6 +22583,7 @@ function buildChatSessionStore(
         lease.unregister();
         clearBufferedDeltas();
         resetHydration(null, new Set());
+        heldTurns.clear();
         rangeRecordCache.clear();
         recovery.dropAll();
         forgetCatchUpBudget();
@@ -22454,6 +22775,7 @@ function buildChatSessionStore(
     );
   }
   const handle: ChatSessionStoreHandle = {
+    sendChecks,
     awaitingRetryAfterRefusal: () => awaitingRetryAfterRefusal,
     transcripts: transcripts?.views,
     setExchangePeers: (peers) => {
@@ -25371,6 +25693,18 @@ function usageUpdateMatchesTurn(
   return true;
 }
 
+// Keep completed credits through the idle transition until the next
+// authoritative reading arrives. A new turn supersedes both live values.
+function usageAfterTransition(
+  changed: boolean,
+  nextTurnId: string | null,
+): Partial<ChatSessionState> {
+  if (!changed) return {};
+  return nextTurnId === null
+    ? { liveTurnUsage: null }
+    : { liveTurnUsage: null, liveProviderUsage: null };
+}
+
 function applyContentDelta(
   state: ChatSessionState,
   event: Exclude<OpenRuntimeEvent, { type: "image_resolution.updated" }>,
@@ -25386,7 +25720,7 @@ function applyContentDelta(
   // pollute the new turn's chip.
   if (event.type === "usage.updated") {
     return usageUpdateMatchesTurn(state, event.turnId, targetTurnId)
-      ? { liveTurnUsage: event.usage }
+      ? { liveTurnUsage: event.usage, liveProviderUsage: null }
       : {};
   }
   // `turn.started` opens a new turn - drop the previous turn's live
@@ -25401,12 +25735,12 @@ function applyContentDelta(
       targetTurnId,
     );
     if (
-      state.liveTurnUsage === null ||
+      (state.liveTurnUsage === null && state.liveProviderUsage === null) ||
       !usageUpdateMatchesTurn(state, event.turnId, targetTurnId)
     ) {
       return partial;
     }
-    return { ...partial, liveTurnUsage: null };
+    return { ...partial, liveProviderUsage: null, liveTurnUsage: null };
   }
   // `turn.completed` / `turn.stopped` / `turn.interrupted` / `error`:
   // CARRY the final usage forward instead of clearing. The persisted
@@ -25430,15 +25764,16 @@ function applyContentDelta(
       witnesses,
       targetTurnId,
     );
-    const finalUsage =
-      event.type === "turn.completed" &&
-      event.usage !== undefined &&
-      usageUpdateMatchesTurn(state, event.turnId, targetTurnId)
-        ? event.usage
-        : state.liveTurnUsage;
-    return finalUsage === state.liveTurnUsage
-      ? partial
-      : { ...partial, liveTurnUsage: finalUsage };
+    if (
+      event.type !== "turn.completed" ||
+      !usageUpdateMatchesTurn(state, event.turnId, targetTurnId)
+    )
+      return partial;
+    return {
+      ...partial,
+      liveTurnUsage: event.usage ?? state.liveTurnUsage,
+      liveProviderUsage: event.providerUsage ?? null,
+    };
   }
   return applyContentBlockDelta(state, event, witnesses, targetTurnId);
 }

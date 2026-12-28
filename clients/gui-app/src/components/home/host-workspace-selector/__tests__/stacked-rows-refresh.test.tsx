@@ -497,7 +497,6 @@ function renderStackedStaging(surfaceKey: string): void {
           }}
           workspaceSeed={null}
           seedIntent={null}
-          seedIntentOverride={null}
           layout="stacked"
           hostScope={{ kind: "active" }}
         />
@@ -538,7 +537,6 @@ function renderControls(layout: "inline" | "stacked"): {
           }}
           workspaceSeed={null}
           seedIntent={null}
-          seedIntentOverride={null}
           layout={layout}
           hostScope={{ kind: "active" }}
         />

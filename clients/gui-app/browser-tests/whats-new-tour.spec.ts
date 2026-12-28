@@ -337,6 +337,26 @@ for (const size of ["phone", "small-phone", "phone-on-its-side"] as const) {
   });
 }
 
+for (const size of ["phone", "small-phone"] as const) {
+  test(`the Sandboxes floor fits when creation is unavailable: ${size}`, async ({
+    page,
+  }, info) => {
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await open(page, size, "?opening=new&sandboxes=closed");
+    await page.getByRole("button", { name: "Show me around" }).click();
+    await page.getByRole("button", { name: "All floors" }).click();
+    await page.getByRole("button", { name: "Floor 6, Sandboxes" }).click();
+    await expect(page.locator(".whats-new-start-here")).toContainText(
+      "New sandboxes aren’t available right now.",
+    );
+    await page.getByRole("button", { name: "Wake the bot" }).click();
+    await nextFrames(page, 3);
+    await expectFits(page);
+    await expectPictureFits(page);
+    await picture(page, info, "sandboxes-closed");
+  });
+}
+
 test("the message on the Sandboxes floor wakes its bot", async ({
   page,
 }, info) => {

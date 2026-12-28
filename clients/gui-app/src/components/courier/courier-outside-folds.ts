@@ -2,6 +2,7 @@ import { shallow } from "zustand/shallow";
 import { isTranscriptListRowUnchanged } from "@/components/chat/chat-stable-rows";
 import {
   outsideArrival,
+  retryDeliveryId,
   outsidePost,
   outsidePartTime,
   outsideBlockDisposition,
@@ -39,6 +40,8 @@ import {
   activityLine,
   canHaveActivityReply,
   deliveries,
+  groupPostedAnswers,
+  hasReplyFor,
   previewConversations,
   recordDelivery,
   type Delivery,
@@ -252,8 +255,13 @@ function addPart(walk: Walk, part: OutsidePart): void {
   )
     walk.current.replySearchAfter = part.row.ordinal;
   walk.current.parts.push(part);
-  if (part.arrival) walk.index.arrivals.set(part.arrival.messageId, part);
+  if (part.arrival) {
+    walk.index.arrivals.set(part.arrival.messageId, part);
+    if (part.arrival.deliveryId)
+      walk.index.arrivals.set(part.arrival.deliveryId, part);
+  }
   if (part.post) recordDelivery(walk.index, part.post);
+  if (part.stampedAnswer) walk.index.stampedAnswers.add(part.stampedAnswer);
 }
 
 function noteMixedGap(
@@ -350,7 +358,13 @@ function incoming(
   fact: OutsideRow | undefined,
 ): OutsideArrival | null {
   const { externalMessage, id } = row.model;
-  if (fact?.kind === "arrival") return fact;
+  if (fact?.kind === "arrival") {
+    // Older indexes only know the row id. The loaded body still knows the delivery.
+    if (fact.deliveryId || !externalMessage || fact.messageId !== id)
+      return fact;
+    const deliveryId = retryDeliveryId(externalMessage, fact.messageId);
+    return deliveryId ? { ...fact, deliveryId } : fact;
+  }
   if (
     !externalMessage ||
     row.model.excludedOutside ||
@@ -394,25 +408,55 @@ function inputsAt(
 
 interface SegmentPart {
   readonly segment: MessageSegment;
+  readonly stamped: string | null;
   readonly kind: Disposition;
   readonly post: OutsidePart["post"];
   readonly answers: string | undefined;
   readonly at: number;
 }
 
+// A compact index supplies the first post directly. A mixed or unindexed
+// row may be split into several list parts, all sharing one source model.
+function firstPost(
+  row: Loaded,
+  fact: OutsideRow | undefined,
+  input: Inputs,
+  parts: readonly SegmentPart[],
+): OutsidePart["post"] {
+  if (fact?.kind === "work") return fact.posts?.[0] ?? null;
+  if (!row.part) return parts.find((part) => part.post)?.post ?? null;
+  const first = row.model.segments.find(
+    (segment) =>
+      (segment.kind === "text" || segment.kind === "tool") &&
+      segment.connectorPost,
+  );
+  if (!first) return null;
+  const target =
+    courierAnsweredEvent(first) ?? inputsAt(input, row, first, fact).target;
+  return postAt(first, fact, courierRowTime(row.model), target);
+}
+
 function segmentAction(
   row: Loaded,
   part: SegmentPart,
   originalKey: string,
+  placementPost: OutsidePart["post"],
 ): Action {
   const { kind, segment, answers, at, post } = part;
   if (kind !== "fold") return { kind, row };
   const sent = courierReplyTime(segment, row.model);
+  const stampedAnswer =
+    !post &&
+    placementPost &&
+    part.stamped !== placementPost.answers &&
+    part.stamped;
   return {
     row,
     at,
     answers,
     post,
+    ...(!post && placementPost ? { placementPost } : {}),
+    ...(stampedAnswer ? { stampedAnswer } : {}),
     arrival: null,
     send:
       sent === null
@@ -506,6 +550,7 @@ function assistant(
     const post = postAt(segment, fact, at, answers);
     return {
       segment,
+      stamped,
       at: post?.at ?? at,
       answers: post ? post.answers : answers,
       post,
@@ -520,12 +565,13 @@ function assistant(
       model.manualRungAnchorId;
     return { row, kind: end ? "end" : "quiet", copies, personReplies };
   }
+  const placementPost = firstPost(row, fact, input, parts);
   const pieces: Loaded[] = [];
   const actions: Action[] = [];
   for (const [i, part] of parts.entries()) {
     const item = piece(row, [part.segment], i);
     pieces.push(item);
-    actions.push(segmentAction(item, part, row.key));
+    actions.push(segmentAction(item, part, row.key, placementPost));
   }
   if (model.stopped && (!row.part || row.part.index === row.part.count - 1)) {
     const stop = {
@@ -641,7 +687,15 @@ function linkPart(
   if (!targets.has(row.key)) targets.set(row.key, target);
   targets.set(partKey, target);
   if (part.post) targets.set(part.post.blockId, target);
-  if (part.arrival) targets.set(part.arrival.messageId, target);
+  if (part.arrival) {
+    targets.set(part.arrival.messageId, target);
+    const delivery =
+      part.arrival.deliveryId ??
+      (row.kind === "hydrated"
+        ? row.model.externalMessage?.deliveryId
+        : undefined);
+    if (delivery && !targets.has(delivery)) targets.set(delivery, target);
+  }
   if (row.kind === "hydrated") {
     if (!targets.has(row.model.id)) targets.set(row.model.id, target);
     for (const segment of assistantTurnPartSegments(
@@ -783,6 +837,20 @@ function supersededDrafts(decisions: readonly Decision[]): ReadonlySet<string> {
   return answers;
 }
 
+// A stopped steer comes back with a fresh message id but keeps the same
+// delivery. Its first arrival used the delivery id as its message id, which
+// the transcript index still has even when the body is outside the window.
+function waitingServiceDeliveries(decisions: readonly Decision[]) {
+  const ids = new Set<string>();
+  for (const { row } of decisions) {
+    if (row.kind !== "hydrated" || row.model.persistentMessageId !== null)
+      continue;
+    const delivery = row.model.externalMessage?.deliveryId;
+    if (delivery) ids.add(delivery);
+  }
+  return ids;
+}
+
 function groupRows(input: Inputs, decisions: readonly Decision[]): Walk {
   const walk: Walk = {
     activityReplies: input.activityReplies,
@@ -795,16 +863,29 @@ function groupRows(input: Inputs, decisions: readonly Decision[]): Walk {
     uncertain: false,
     lastMixedGap: -1,
   };
-  let superseded: ReadonlySet<string> | undefined;
+  function superseded(
+    decision: Extract<Decision, { kind: "activity" }>,
+  ): boolean {
+    if (!input.focused) return false;
+    if (decision.row.kind === "placeholder") {
+      const arrival = decision.row.entry?.outside;
+      if (arrival?.kind === "arrival") {
+        waiting ??= waitingServiceDeliveries(decisions);
+        return waiting.has(arrival.deliveryId ?? arrival.messageId);
+      }
+    }
+    if (!decision.proseFor) return false;
+    drafts ??= supersededDrafts(decisions);
+    return drafts.has(decision.proseFor);
+  }
+  let drafts: ReadonlySet<string> | undefined;
+  let waiting: ReadonlySet<string> | undefined;
   for (const decision of decisions) {
     decision.copies?.forEach((copy) => {
       if (copy.confirmed) walk.index.posted.add(copy.target);
     });
     if (decision.kind === "activity") {
-      if (input.focused && decision.proseFor) {
-        superseded ??= supersededDrafts(decisions);
-        if (superseded.has(decision.proseFor)) continue;
-      }
+      if (superseded(decision)) continue;
       if (decision.pieces) walk.pieces.set(decision.row.key, decision.pieces);
       for (const action of decision.actions) applyAction(walk, action);
     } else applyAction(walk, decision);
@@ -822,11 +903,16 @@ interface CachedInterval {
   readonly opened: readonly string[];
 }
 
-function sameDelivery(id: string, before: Delivery, now: Delivery): boolean {
+function sameDelivery(
+  arrival: OutsideArrival,
+  before: Delivery,
+  now: Delivery,
+): boolean {
   return (
-    before.posted.has(id) === now.posted.has(id) &&
-    before.checking.has(id) === now.checking.has(id) &&
-    before.failed.has(id) === now.failed.has(id)
+    hasReplyFor(before.posted, arrival) === hasReplyFor(now.posted, arrival) &&
+    hasReplyFor(before.checking, arrival) ===
+      hasReplyFor(now.checking, arrival) &&
+    hasReplyFor(before.failed, arrival) === hasReplyFor(now.failed, arrival)
   );
 }
 
@@ -859,8 +945,7 @@ function samePart(
   )
     return false;
   if (!shallow(a.post, b.post) || !shallow(a.arrival, b.arrival)) return false;
-  if (a.arrival && !sameDelivery(a.arrival.messageId, before, now))
-    return false;
+  if (a.arrival && !sameDelivery(a.arrival, before, now)) return false;
   return sameAnswerTarget(a, before, now);
 }
 
@@ -1123,12 +1208,14 @@ function assemble(next: Revision, prior: Projection | null): Projection {
     };
   }
   const walk = groupRows(input, decisions);
+  groupPostedAnswers(walk.order, walk.index);
   for (const item of walk.order) {
     if ("kind" in item) {
       positions.set(item.key, output.rows.length);
       output.rows.push(item);
       continue;
     }
+    if (!item.parts.length) continue;
     if (
       item.replySearchAfter !== null &&
       item.replySearchAfter >= walk.lastMixedGap

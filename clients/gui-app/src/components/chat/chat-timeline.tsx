@@ -425,7 +425,7 @@ export const ChatTimeline = memo(function ChatTimeline({
 }: ChatTimelineProps) {
   const drawDistance = useOpeningDrawDistance(openingTail);
   const [mount] = useState(() => ({}));
-  const rows = useMemo(() => {
+  const { result: rows, byKey } = useMemo(() => {
     const previous =
       stableRows.get(mount) ?? EMPTY_STABLE_TRANSCRIPT_LIST_ROWS_STATE;
     const next = computeStableTranscriptListRows(
@@ -433,7 +433,7 @@ export const ChatTimeline = memo(function ChatTimeline({
       previous,
     );
     stableRows.set(mount, next);
-    return next.result;
+    return next;
   }, [inputRows, mount, rowIndex]);
   // A bot's conversation adds no footer of its own: what is docked under the
   // transcript stands apart from its last row by itself.
@@ -453,6 +453,7 @@ export const ChatTimeline = memo(function ChatTimeline({
   const { keySequenceChanged, retainedTail } = useCommittedRowChange(
     mount,
     rows,
+    byKey,
   );
 
   // Set from a row-shape-changing commit until its layout has settled; see
@@ -876,9 +877,9 @@ export const ChatTimeline = memo(function ChatTimeline({
   // changes no key and no kind leaves it running.
   //
   // Hold end writes during a void and while a new tail stands at estimates
-  // that WebKit can revert or clamp. If the same hydrated row still ends the
-  // list, inserting rows above it must be followed before the first paint or
-  // the virtualizer can unmount that row for a frame.
+  // that WebKit can revert or clamp. Follow insertions above the old end
+  // before paint, even when a newer reply arrived in the same snapshot.
+  // Otherwise the virtualizer can unmount the old last row for a frame.
   // The first requested frame runs before this commit paints; the hold closes
   // in the second, after the replacement has rendered.
   const structuralSettleFrameRef = useRef<number | null>(null);
@@ -1034,14 +1035,11 @@ export const ChatTimeline = memo(function ChatTimeline({
             // tell apart arrive on the same signal. The library treats any row
             // object it cannot prove equal as a structural data change, and while
             // that channel is on it arms an MVCP anchor lock on every such pass.
-            // A held lock stops the library recalculating item positions inline
-            // and defers them to an animation frame; a row that grows is laid out
-            // by the browser immediately while the offsets of the rows after it
-            // are only rewritten a frame later, so the frame in between paints
-            // those rows inside the grown row's band. A streaming reply hands over
-            // a changed array on every token, well inside the lock's 300ms expiry,
-            // so leaving DATA on holds that lock - and that overlap - for the
-            // whole stream.
+            // A held lock anchors every pass on one row and leaves new sizes to
+            // an animation frame; until it runs, the patched library only draws
+            // the rows in their new places. A streaming reply hands over a changed
+            // array on every token, well inside the lock's 300ms expiry, so
+            // leaving DATA on would hold that lock for the whole stream.
             //
             // The rows themselves distinguish the two: a streaming token changes a
             // row's CONTENT in place, while an insert, a removal, a move, or a
@@ -1302,19 +1300,27 @@ const committedRows = new WeakMap<object, readonly TranscriptListRow[]>();
 function useCommittedRowChange(
   mount: object,
   rows: readonly TranscriptListRow[],
+  byKey: ReadonlyMap<string, number>,
 ): { readonly keySequenceChanged: boolean; readonly retainedTail: boolean } {
   const change = useMemo(() => {
     const previous = committedRows.get(mount);
     const last = rows.at(-1);
     const before = previous?.at(-1);
+    const position = before && byKey.get(before.key);
+    // A plain append leaves the old end at its original index.
+    const pushedDown =
+      position !== undefined &&
+      previous !== undefined &&
+      position >= previous.length &&
+      rows[position].kind === "hydrated";
     return {
       keySequenceChanged: didTranscriptListKeySequenceChange(previous, rows),
       retainedTail:
         last?.kind === "hydrated" &&
         before?.kind === "hydrated" &&
-        last.key === before.key,
+        (last.key === before.key || pushedDown),
     };
-  }, [mount, rows]);
+  }, [byKey, mount, rows]);
   useLayoutEffect(() => {
     committedRows.set(mount, rows);
   }, [mount, rows]);

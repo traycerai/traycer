@@ -13,6 +13,7 @@ import {
 import type { HostRpcRegistry } from "@traycer/protocol/host";
 import type {
   ProviderManagedInstallState,
+  ProviderManagedLine,
   ProviderManagedVersions,
 } from "@traycer/protocol/host/provider-schemas";
 import { chatPublicationDefinitiveReason } from "@/lib/chats/chat-publication-definitive";
@@ -221,6 +222,7 @@ function isRetryWorthWatching(
  * this predicate only inspects `downloading` (including `percent: null`).
  */
 function providerHasManagedInstallInFlight(provider: {
+  readonly managedLines?: ReadonlyArray<ProviderManagedLine>;
   readonly managedInstallState?: ProviderManagedInstallState | null;
   // The protocol type, not a structural stand-in. The row shape used to be
   // spelled out with `status: string`, which widened the wire union to any
@@ -230,6 +232,12 @@ function providerHasManagedInstallInFlight(provider: {
   readonly managedVersions?: Pick<ProviderManagedVersions, "available"> | null;
 }): boolean {
   if (provider.managedInstallState?.status === "downloading") return true;
+  if (
+    provider.managedLines?.some(
+      (line) => line.managedInstallState?.status === "downloading",
+    )
+  )
+    return true;
   const managedVersions = provider.managedVersions;
   if (managedVersions === null || managedVersions === undefined) return false;
   return managedVersions.available.some(
@@ -1291,6 +1299,8 @@ export const HOST_METHOD_POLL_TABLE = {
   "epic.mentionArtifacts": { ...LATEST_SCHEDULING, poll: null },
   "epic.listCollaborators": {
     ...LATEST_SCHEDULING,
+    // An ownership change can supersede a read already on the wire.
+    releaseCancelledLatestRead: true,
     poll: { kind: "fixed", intervalMs: 5 * MINUTE_MS },
   },
   // Creating an artifact persists a new document node.
@@ -2149,8 +2159,12 @@ export const HOST_METHOD_POLL_TABLE = {
         // After the probe lane, which is faster off the mark and caps at the
         // same 30s, and before the rate-limit lane, which starts there.
         const nowMs = Date.now();
-        const hasScheduledRetry = data.providers.some((provider) =>
-          isRetryWorthWatching(provider.managedInstallState, nowMs),
+        const hasScheduledRetry = data.providers.some(
+          (provider) =>
+            isRetryWorthWatching(provider.managedInstallState, nowMs) ||
+            provider.managedLines?.some((line) =>
+              isRetryWorthWatching(line.managedInstallState, nowMs),
+            ),
         );
         if (hasScheduledRetry) return PROVIDERS_RETRY_SCHEDULED_POLL_LANE;
         const hasLimitedProfile = data.providers.some((provider) =>
