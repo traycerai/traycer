@@ -571,7 +571,8 @@ for (const litWorker of [false, true] as const) {
       ? "Roles arriving keep a lit worker visible and the first Before row in place"
       : "Roles arriving in the middle of sixty chats keep the first visible Before row in place",
     async ({ page }) => {
-      const chats = chatsForCount(60);
+      // More than fifty are folded under Before, and the lit worker with them.
+      const chats = chatsForCount(litWorker ? 48 : 60);
       const uncertain = chats.map((chat) => ({
         chatId: chat.id,
         title: chat.name,
@@ -634,7 +635,12 @@ for (const litWorker of [false, true] as const) {
         }),
       );
       await expect(
-        page.getByText("6 bots, 4 threads, 50 workers", { exact: true }),
+        page.getByText(
+          litWorker
+            ? "4 bots, 4 threads, 40 workers"
+            : "6 bots, 4 threads, 50 workers",
+          { exact: true },
+        ),
       ).toBeVisible();
       await expectSamePlace(list, outer, initial);
       if (litWorker) {
@@ -860,7 +866,7 @@ async function holdNoPlace(page: Page): Promise<void> {
 }
 
 async function placeChatUnderTabs(row: Locator): Promise<void> {
-  const dialog = row.locator('xpath=ancestor::*[@data-slot="dialog-content"]');
+  const dialog = row.page().getByRole("dialog");
   // The tabs are at the top of the window only once it is scrolled.
   await scrollTo(
     dialog,
@@ -868,6 +874,14 @@ async function placeChatUnderTabs(row: Locator): Promise<void> {
       (element) => element.scrollHeight - element.clientHeight,
     ),
   );
+  // A long list draws only the rows in sight.
+  while ((await row.count()) === 0) {
+    const top = await dialog.evaluate(
+      (element) => element.scrollTop - element.clientHeight,
+    );
+    if (top < 0) throw new Error("the chat is nowhere in the list");
+    await scrollTo(dialog, top);
+  }
   const current = await dialog.evaluate((element) => element.scrollTop);
   await scrollTo(
     dialog,
@@ -1524,7 +1538,8 @@ test.describe("phone wait names", () => {
           createdAt: 3,
           archived: false,
         },
-        ...chatsWithoutParents(9).map((chat, index) => ({
+        // Ten chats in all: with more, "Find a chat" stands before the tabs.
+        ...chatsWithoutParents(7).map((chat, index) => ({
           ...chat,
           id: `extra-${String(index)}`,
           createdAt: index + 10,
