@@ -295,6 +295,13 @@ import { selectHostFocusedRef } from "@/stores/tabs/selectors";
 import { getSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 import { toast } from "sonner";
 import { isSandboxHostId } from "@/lib/sandboxes/sandbox-host-directory";
+import { pendingSandboxSendChatId } from "@traycer-clients/shared/sandboxes/pending-sandbox-send-ids";
+import { readOpeningSend } from "@/stores/sandboxes/opening-send-store";
+import {
+  afterOpeningComposed,
+  openingTilePlace,
+  retireOpeningTile,
+} from "@/lib/sandboxes/opening-tile-place";
 import { showNewTaskOpening } from "@/lib/sandboxes/opening-send-start";
 import { returnedSandboxMessageLine } from "@/lib/sandboxes/sandbox-strings";
 import {
@@ -3516,7 +3523,12 @@ export function useLandingComposerActions(
       const reportHeld = (reason: string): void => {
         const shown = authorized();
         logLandingSendStop("report-held", { reason, authorized: shown });
-        if (shown) toast.error("Couldn't finish sending this message.");
+        if (!shown) return;
+        toast.error(
+          reason === "launch-not-ready" || reason === "place-task-no-create"
+            ? "Your message wasn't sent. It's waiting in this app. Check Drafts before sending again."
+            : "Couldn't finish sending this message.",
+        );
       };
       /** The first placement check that refused, for the log line. */
       const placementStop = (): string => {
@@ -3713,6 +3725,24 @@ export function useLandingComposerActions(
             if (authorized()) toast(returnedSandboxMessageLine(!reopened));
           }
         });
+      const showKeptDraft = (draftId: string): void => {
+        const chatId = pendingSandboxSendChatId(handed.sendId);
+        afterOpeningComposed(chatId, () => {
+          if (!authorized()) return;
+          // Only the untouched opening belongs to this refusal. A moved
+          // tile or text typed for the next message stays with its tab.
+          const opening = readOpeningSend(chatId);
+          if (
+            opening?.typed === null &&
+            opening.ended === null &&
+            ownsTaskSync()
+          ) {
+            const tile = openingTilePlace(opening);
+            if (tile?.tabId === tabId) retireOpeningTile(tile);
+          }
+          presentReturn(draftId);
+        });
+      };
       /** The team sandbox to attach after create, unless the created task already has that team. */
       const attachTeamAfterCreate = (
         createdOwner: EpicCreateOwner | null,
@@ -3876,6 +3906,7 @@ export function useLandingComposerActions(
         if (desktop !== undefined) {
           let ready = false;
           let step = "before-flush";
+          let kept = false;
           try {
             if (
               !originCurrent() ||
@@ -3889,22 +3920,23 @@ export function useLandingComposerActions(
             step = "remove-source";
             // Grant-time hydration may replace equivalent stage objects while
             // we wait. removeSource validates them under the original reservation.
-            if (
-              !authorized() ||
-              !sourceStillGone() ||
-              !(await desktop.removeSource())
-            )
+            if (!authorized() || !sourceStillGone()) return;
+            const removal = await desktop.removeSource();
+            if (removal !== "removed") {
+              kept = removal === "kept";
               return;
+            }
             markSandboxCreate(handed.sendId, "sourceRemoved");
             step = "issue";
             ready = currentDesktopIssue();
             if (!ready) return;
           } finally {
-            // A missing receipt can follow a successful save. Leave the
-            // pending operation and its tab in place for reconciliation.
+            // Only a proven saved source can replace the task tab. A lost
+            // reply leaves the pending operation to the existing driver.
             if (!ready) {
               logLandingSendStop("launch-gate", launchChecks(step));
-              reportHeld("launch-not-ready");
+              if (kept) showKeptDraft(desktop.draftId);
+              else reportHeld("launch-not-ready");
             }
           }
         }

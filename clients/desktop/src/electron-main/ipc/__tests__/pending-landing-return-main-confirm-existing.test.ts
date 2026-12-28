@@ -130,6 +130,7 @@ beforeEach(async () => {
       pendingLandingReturnDraftExists: notReached,
       insertPendingLandingReturn: notReached,
       removeStagedLandingDraft: notReached,
+      restoreKeptStagedDraft: notReached,
       restorePendingLandingReturn: notReached,
       stagedSourceRemovalInstalled: notReached,
     },

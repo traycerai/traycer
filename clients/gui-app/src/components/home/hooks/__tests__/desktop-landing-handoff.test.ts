@@ -181,7 +181,7 @@ describe("desktop landing handoff source proof", () => {
       throw new Error("desktop landing handoff was refused");
     try {
       expect(handoff.consume()).toBe("consumed");
-      expect(await handoff.removeSource()).toBe(true);
+      expect(await handoff.removeSource()).toBe("removed");
 
       getReads = 0;
       sourceCurrentChecks = 0;

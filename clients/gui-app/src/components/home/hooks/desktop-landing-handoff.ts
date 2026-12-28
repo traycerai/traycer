@@ -70,13 +70,15 @@ export interface PreparedDesktopLandingSource {
   readonly postConsumeCurrent: () => boolean;
 }
 
+type SourceRemoval = "removed" | "kept" | "held";
+
 export interface DesktopLandingHandoff {
   readonly draftId: string;
   readonly current: () => boolean;
   readonly consume: () => "consumed" | "veto" | "uncertain";
   readonly consumptionState: () => "pre" | "consumed" | "uncertain";
   readonly postConsumeCurrent: () => boolean;
-  readonly removeSource: () => Promise<boolean>;
+  readonly removeSource: () => Promise<SourceRemoval>;
   readonly issueCurrent: () => boolean;
   readonly unwindBeforeConsume: () => boolean;
   /** Gives the message back; the draft that holds it, or `null` when it is held. */
@@ -270,7 +272,7 @@ export function createDesktopLandingHandoff(
   let sourceToken: string | null = null;
   let sourceRetired = false;
   let finished = false;
-  let removal: Promise<boolean> | null = null;
+  let removal: Promise<SourceRemoval> | null = null;
   let confirmation: Promise<boolean> | null = null;
   let releaseConfirmation: (() => void) | null = null;
   const stable = (): boolean =>
@@ -413,13 +415,13 @@ export function createDesktopLandingHandoff(
   };
   const issueCurrent = (): boolean => checkIssue(sourceToken);
   const scopeStable = (): boolean => !finished && witness.consumed && stable();
-  const refuseRemoval = (check: number): false => {
+  const refuseRemoval = (check: number): "held" => {
     logLandingSendStop("remove-source-refused", { pendingId: id, check });
-    return false;
+    return "held";
   };
-  const removeSource = (): Promise<boolean> => {
+  const removeSource = (): Promise<SourceRemoval> => {
     if (removal !== null) return removal;
-    removal = (async () => {
+    removal = (async (): Promise<SourceRemoval> => {
       try {
         if (!scopeStable()) return refuseRemoval(1);
         const exclusive = await waitPendingSandboxSendReservation(id);
@@ -442,15 +444,24 @@ export function createDesktopLandingHandoff(
           writeAdmissionId: source.writeAdmissionId,
           expectedStageRaw: storedStageRaw,
           expectedSource: expected,
+          restoreIfKept: true,
           command: source.command,
         });
-        if (answer.kind !== "source-removed") return refuseRemoval(4);
+        if (answer.kind !== "source-removed") {
+          if (
+            answer.kind === "source-kept" &&
+            localIssueCurrent() &&
+            currentDesktopClearRevision() === revision
+          )
+            return "kept";
+          return refuseRemoval(4);
+        }
         if (!checkIssue(answer.token)) {
           port.finish({ kind: "cancel", pendingId: id, token: answer.token });
           return refuseRemoval(5);
         }
         sourceToken = answer.token;
-        return true;
+        return "removed";
       } catch {
         return refuseRemoval(6);
       }

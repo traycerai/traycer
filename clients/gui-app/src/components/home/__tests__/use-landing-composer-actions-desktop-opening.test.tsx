@@ -62,7 +62,7 @@ function desktopHandoff() {
     },
     consumptionState: () => state,
     postConsumeCurrent: () => true,
-    removeSource: () => Promise.resolve(true),
+    removeSource: () => Promise.resolve("removed" as const),
     issueCurrent: () => true,
     unwindBeforeConsume: () => true,
     recoverUnissued: vi.fn(() => {

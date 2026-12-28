@@ -34,6 +34,7 @@ export const pendingLandingSourceRemoveSchema = z.strictObject({
   writeAdmissionId: z.number().int().positive().safe(),
   expectedStageRaw: z.string().max(64 * 1024 * 1024),
   expectedSource: z.unknown(),
+  restoreIfKept: z.literal(true).optional(),
   command: submittedCommandWitnessSchema.nullable(),
 });
 export type PendingLandingSourceRemoveRequest = z.infer<
@@ -56,6 +57,7 @@ export const pendingLandingSourceRemoveResultSchema = z.discriminatedUnion(
   "kind",
   [
     z.strictObject({ kind: z.literal("source-removed"), token }),
+    z.strictObject({ kind: z.literal("source-kept") }),
     z.strictObject({ kind: z.literal("held") }),
   ],
 );

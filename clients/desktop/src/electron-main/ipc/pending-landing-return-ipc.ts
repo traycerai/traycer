@@ -74,15 +74,12 @@ export function registerPendingLandingReturnIpc(
         return { kind: "held" };
       const removal = pendingLandingSourceRemoveSchema.safeParse(raw);
       if (removal.success) {
-        const token = await returns.removeSource(
+        return await returns.removeSource(
           event.sender,
           frame,
           windowId,
           removal.data,
         );
-        return token === null
-          ? { kind: "held" }
-          : { kind: "source-removed", token };
       }
       const existing = pendingLandingConfirmExistingSchema.safeParse(raw);
       if (existing.success)

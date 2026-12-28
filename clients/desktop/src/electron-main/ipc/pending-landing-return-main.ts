@@ -15,6 +15,7 @@ import type {
   PendingLandingReturnRequest,
   PendingLandingReturnFinish,
   PendingLandingSourceRemoveRequest,
+  PendingLandingSourceRemoveResult,
   PendingLandingSourceRetireRequest,
   PendingLandingReturnSync,
   PendingLandingConfirmSourceResult,
@@ -160,6 +161,7 @@ type ReturnWindows = Pick<
   | "landingMoveLifetime"
   | "pendingLandingReturnDraftExists"
   | "removeStagedLandingDraft"
+  | "restoreKeptStagedDraft"
   | "restorePendingLandingReturn"
   | "retireStagedLandingSource"
   | "stagedLandingSourceAbsent"
@@ -1918,28 +1920,28 @@ export class PendingLandingReturnMain {
     frame: object,
     windowId: string,
     request: PendingLandingSourceRemoveRequest,
-  ): Promise<string | null> {
+  ): Promise<PendingLandingSourceRemoveResult> {
     if (
       document.isDestroyed() ||
       document.mainFrame !== frame ||
       this.windowFor(document) !== windowId
     )
-      return null;
+      return { kind: "held" };
     const admission = this.admit(windowId, request);
     if (admission === null || admission.writeId !== request.writeAdmissionId)
-      return null;
+      return { kind: "held" };
     const key = undeliveredSendRecordKey(
       UNDELIVERED_SEND_STORE_NAMES[2],
       request.pendingId,
     );
-    if (key.length > 1024) return null;
+    if (key.length > 1024) return { kind: "held" };
     const read = this.sends.call({ kind: "get", key }, { windowId }).response;
     if (
       read.kind !== "value" ||
       read.revision !== admission.clearRevision ||
       read.value !== request.expectedRaw
     )
-      return null;
+      return { kind: "held" };
     const record = pendingLandingIssueRecord(
       request.expectedRaw,
       request.pendingId,
@@ -1958,7 +1960,7 @@ export class PendingLandingReturnMain {
       !pendingLandingIntroAdmitted(record.raw.intro, admission.accountId) ||
       pendingLandingRunExpectation(record.raw) === null
     )
-      return null;
+      return { kind: "held" };
     const future = pendingLandingDriverRecord(
       JSON.stringify({ ...record.raw, epicConfirmed: true }),
       request.expectedStageRaw,
@@ -1967,25 +1969,25 @@ export class PendingLandingReturnMain {
       admission.clearRevision,
       false,
     );
-    if (future?.state !== "unclaimed") return null;
+    if (future?.state !== "unclaimed") return { kind: "held" };
     const images = pendingLandingSourceMatch(
       record.raw,
       admission.accountId,
       expected,
       request.command,
     );
-    if (images === null) return null;
+    if (images === null) return { kind: "held" };
     const roots = undeliveredSendImageHashes(
       new Map([[key, request.expectedRaw]]),
     );
-    if (images.some((image) => !roots.has(image.hash))) return null;
+    if (images.some((image) => !roots.has(image.hash))) return { kind: "held" };
     if (
       !this.admitted(admission) ||
       document.isDestroyed() ||
       document.mainFrame !== frame ||
       this.windowFor(document) !== windowId
     )
-      return null;
+      return { kind: "held" };
     const stageKey = undeliveredSendRecordKey(
       UNDELIVERED_SEND_STORE_NAMES[1],
       `${PENDING_SEND_SURFACE_PREFIX}${request.pendingId}`,
@@ -1998,7 +2000,7 @@ export class PendingLandingReturnMain {
         admission.clearRevision,
       )
     )
-      return null;
+      return { kind: "held" };
     const slot = this.slots.beginPairIfAbsent(
       document,
       frame,
@@ -2006,7 +2008,7 @@ export class PendingLandingReturnMain {
       key,
       stageKey,
     );
-    if (slot === null) return null;
+    if (slot === null) return { kind: "held" };
     let published = false;
     const storeIdentity = this.sends.dispatchProofIdentity();
     try {
@@ -2046,19 +2048,31 @@ export class PendingLandingReturnMain {
         )) ||
         !current()
       )
-        return null;
-      if (
-        !(await this.windows.removeStagedLandingDraft(
-          windowId,
-          admission.accountId,
-          admission.writeId,
-          admission.clearRevision,
-          expected,
-          current,
-        )) ||
-        !current()
-      )
-        return null;
+        return { kind: "held" };
+      const removed = await this.windows.removeStagedLandingDraft(
+        windowId,
+        admission.accountId,
+        admission.writeId,
+        admission.clearRevision,
+        expected,
+        current,
+      );
+      if (!current()) return { kind: "held" };
+      if (!removed) {
+        if (
+          request.restoreIfKept &&
+          this.windows.restoreKeptStagedDraft(
+            windowId,
+            admission.accountId,
+            admission.writeId,
+            admission.clearRevision,
+            expected,
+          ) &&
+          current()
+        )
+          return { kind: "source-kept" };
+        return { kind: "held" };
+      }
       const evidence: SourceEvidence = {
         kind: "source",
         admission,
@@ -2074,11 +2088,11 @@ export class PendingLandingReturnMain {
         retiring: false,
       };
       const token = slot.publish(evidence);
-      if (token === null || !current()) return null;
+      if (token === null || !current()) return { kind: "held" };
       published = true;
-      return token;
+      return { kind: "source-removed", token };
     } catch {
-      return null;
+      return { kind: "held" };
     } finally {
       if (!published) slot.cancel();
     }

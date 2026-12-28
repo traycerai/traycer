@@ -1830,6 +1830,40 @@ export class PerWindowState {
     return stillCurrent() && bound();
   }
 
+  /** A sibling can block removal while this window still has its exact draft. */
+  restoreKeptStagedDraft(
+    windowId: string,
+    accountId: string,
+    writeAdmissionId: number,
+    clearRevision: number,
+    expected: PerWindowLandingDraft,
+  ): boolean {
+    if (
+      !isLandingDraftOpenHere(expected) ||
+      this.readAcceptedClear() !== clearRevision
+    )
+      return false;
+    // Ignore other windows only for display in this one. This proof cannot
+    // authorize removal, retirement or a create.
+    const proof = this.checkLandingSource(
+      windowId,
+      accountId,
+      clearRevision,
+      expected.id,
+      (saved, live) =>
+        isDeepStrictEqual(saved, expected) && isDeepStrictEqual(live, expected),
+      (id) => id !== windowId,
+    );
+    if (
+      proof.kind !== "match" ||
+      proof.windowId !== windowId ||
+      this.landingBindings.get(windowId)?.writeAdmissionId !== writeAdmissionId
+    )
+      return false;
+    this.publishRestoredDraft(windowId, expected.id);
+    return true;
+  }
+
   /**
    * An earlier save may have been hidden by a concurrent window write.
    * Announce only the exact closed row the caller proved. An archived
@@ -1853,17 +1887,21 @@ export class PerWindowState {
     );
     if (proof.kind !== "match" || proof.windowId !== ownerWindowId)
       return false;
-    if (!this.isLandingBound(ownerWindowId)) return true;
+    if (this.isLandingBound(ownerWindowId))
+      this.publishRestoredDraft(ownerWindowId, expected.id);
+    return true;
+  }
+
+  private publishRestoredDraft(windowId: string, draftId: string): void {
     this.events.emit("change", {
-      windowId: ownerWindowId,
+      windowId,
       snapshot: {
-        ...this.landingProjection(ownerWindowId),
-        landingDraftsRestored: [expected.id],
+        ...this.landingProjection(windowId),
+        landingDraftsRestored: [draftId],
         landingDraftsRestoredIfMissing: true,
       },
       origin: "landing-restore",
     });
-    return true;
   }
 
   /**

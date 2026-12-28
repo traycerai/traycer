@@ -189,13 +189,26 @@ function repeatedEpicCreate(requester: QueuedEpicRequester): boolean {
 // staged main-clear case on a loaded machine. The budget covers it, not a wait.
 vi.setConfig({ testTimeout: 60_000 });
 
+type StagedSendScenario =
+  | keyof typeof CREATE_ANSWERS
+  | { readonly beforeCreate: "kept" | "uncertain" }
+  | { readonly reloadAfterRetirement: "exists" | "absent" };
+
+function startConditions(scenario: StagedSendScenario) {
+  return {
+    outcome: typeof scenario === "string" ? scenario : ("accepted" as const),
+    beforeCreate:
+      typeof scenario === "object" && "beforeCreate" in scenario
+        ? scenario.beforeCreate
+        : null,
+  };
+}
+
 export const stagedSend = async (
-  scenario:
-    | keyof typeof CREATE_ANSWERS
-    | { readonly reloadAfterRetirement: "exists" | "absent" },
+  scenario: StagedSendScenario,
   signal: AbortSignal,
 ): Promise<void> => {
-  const outcome = typeof scenario === "string" ? scenario : "accepted";
+  const { outcome, beforeCreate } = startConditions(scenario);
   // Each case loads its own bridges, stores and harness.
   vi.resetModules();
   const originalFetch = Object.getOwnPropertyDescriptor(globalThis, "fetch");
@@ -548,12 +561,28 @@ export const stagedSend = async (
     );
     preMainCloseDisposers.push(() => sendsPort.resetUndeliveredSendsForTests());
     signal.throwIfAborted();
+    let removalReply: unknown;
     let absenceWhileHeld: unknown;
     let staleConfirmation: unknown;
     sendsPort.installDesktopUndeliveredSends({
       ...pendingBridge,
+      async prepareLandingReturn(request) {
+        if (!pendingBridge.prepareLandingReturn)
+          throw new Error("missing prepare IPC");
+        const result = await pendingBridge.prepareLandingReturn(request);
+        if ("kind" in request && request.kind === "remove-source") {
+          removalReply = result;
+          if (beforeCreate === "uncertain")
+            throw new Error("lost removal reply");
+        }
+        return result;
+      },
       finishLandingReturn(request) {
-        if (typeof scenario === "string" || request.kind !== "confirm-source")
+        if (
+          typeof scenario === "string" ||
+          !("reloadAfterRetirement" in scenario) ||
+          request.kind !== "confirm-source"
+        )
           return finishPendingReturn(request);
         // Retirement has committed, but the original frame still holds the proof.
         absenceWhileHeld = finishPendingReturn({
@@ -1035,6 +1064,42 @@ export const stagedSend = async (
       .get("window-1")
       .landingDrafts.find((draft) => draft.id === draftId);
     expect(saved?.content).toEqual(TYPED);
+    const prepareRefusal = async (): Promise<void> => {
+      if (beforeCreate === null) return;
+      tabs.useTabsStore.getState().focusRef({ kind: "draft", id: draftId });
+      if (beforeCreate !== "kept") return;
+      // Another open window prevents removal after the source tab is replaced.
+      if (saved === undefined) throw new Error("missing source draft");
+      const sibling = activeLedger.openWindow("window-2");
+      expect(
+        mainForWindows.admissions.bind(
+          "window-2",
+          admission.admissionId,
+          "user-a",
+          0,
+        ),
+      ).toBe(true);
+      expect(
+        await wait(
+          activeLedger.windows.bindLandingAccount(
+            "window-2",
+            "user-a",
+            admission.admissionId,
+          ),
+        ),
+      ).toBe(true);
+      await wait(
+        sibling.updateWindowState({
+          landingAdmissionId:
+            admission.writeAdmissionId ?? admission.admissionId,
+          landingDraftEdits: [
+            { kind: "create", draft: saved, clearRevision: 0 },
+          ],
+        }),
+      );
+      expect(sibling.firstSnapshot().landingDrafts).toContainEqual(saved);
+    };
+    await prepareRefusal();
     const ready = waitFor(
       () => {
         const button = screen.getByRole("button", { name: "Submit landing" });
@@ -1341,6 +1406,9 @@ export const stagedSend = async (
     };
     // Teardown runs when the test finishes.
     if (outcome === "restingThenDeleted") return;
+    const { toast } = await load(import("sonner"));
+    const failureToast = vi.spyOn(toast, "error");
+    testSpies.push(() => failureToast.mockRestore());
     await pressAgain();
     mark("observe-submit-terminal");
     const terminal = await observe(submitTerminal.promise);
@@ -1370,6 +1438,76 @@ export const stagedSend = async (
     );
     expect(readStagedSandbox(SURFACE)).toBeNull();
 
+    const expectUnissued = async (): Promise<void> => {
+      await wait(launch.promise);
+      expect(
+        requester
+          .requestCompletions()
+          .filter(({ method }) => method === "epic.create"),
+      ).toEqual([]);
+      expect(requester.sockets()).toHaveLength(0);
+      const source = activeLedger.windows
+        .get("window-1")
+        .landingDrafts.find((row) => row.id === draftId);
+      const state = useLandingDraftStore.getState();
+      if (beforeCreate === "kept") {
+        expect(removalReply).toEqual({ kind: "source-kept" });
+        expect(source).toEqual(saved);
+        expect(state.drafts.filter((row) => row.id === draftId)).toEqual([
+          expect.objectContaining({ content: TYPED }),
+        ]);
+        expect(state.activeDraftId).toBe(draftId);
+        expect(tabs.useTabsStore.getState().stripOrder).toEqual([
+          { kind: "draft", id: draftId },
+        ]);
+        expect(failureToast).not.toHaveBeenCalled();
+      } else {
+        expect(removalReply).toMatchObject({ kind: "source-removed" });
+        expect(source).toBeUndefined();
+        expect(state.drafts.some((row) => row.id === draftId)).toBe(false);
+        expect(
+          JSON.parse(
+            sendsPort.listUndeliveredSends(pendingName).entries[pendingKey],
+          ),
+        ).toMatchObject({
+          content: TYPED,
+          epicConfirmed: false,
+          dispatch: null,
+        });
+        expect(failureToast).toHaveBeenCalledWith(
+          "Your message wasn't sent. It's waiting in this app. Check Drafts before sending again.",
+        );
+      }
+      const driven = await mountDriver(() =>
+        Promise.resolve({ kind: "unauthorized" }),
+      );
+      mark("reconcile-unissued-send");
+      await wait(
+        waitFor(() => {
+          expect(
+            pendingStore.usePendingSandboxSendStore.getState().sends[pendingId],
+          ).toBeUndefined();
+          expect(
+            useLandingDraftStore
+              .getState()
+              .drafts.filter((row) => isDeepStrictEqual(row.content, TYPED)),
+          ).toHaveLength(1);
+        }),
+      );
+      expect(driven.calls()).toBe(0);
+      expect(requester.sockets()).toHaveLength(0);
+      if (beforeCreate === "kept") {
+        expect(useLandingDraftStore.getState().activeDraftId).toBe(draftId);
+        expect(tabs.useTabsStore.getState().stripOrder).toEqual([
+          { kind: "draft", id: draftId },
+        ]);
+      }
+    };
+    if (beforeCreate !== null) {
+      await expectUnissued();
+      return;
+    }
+
     // Main removes the source, then exactly one create goes to the host.
     mark("observe-create");
     const create = await wait(requester.nextRequest("epic.create"));
@@ -1392,9 +1530,6 @@ export const stagedSend = async (
     const frame = await readCreateFrame();
     const { epicId } =
       pendingStore.usePendingSandboxSendStore.getState().sends[pendingId];
-    const { toast } = await load(import("sonner"));
-    const failureToast = vi.spyOn(toast, "error");
-    testSpies.push(() => failureToast.mockRestore());
     // Cancel, as the sending row's Cancel runs it: main takes the record back.
     const cancelWhileCreating = async (): Promise<void> => {
       const sendModule = await load(
@@ -1542,12 +1677,12 @@ export const stagedSend = async (
         ),
     ).toHaveLength(1);
     /** Mount the app's driver over the record the real landing wrote to the real main. */
-    const mountDriver = async (
+    async function mountDriver(
       create: () => Promise<SandboxCreateFetchResult>,
     ): Promise<{
       readonly created: Promise<void>;
       readonly calls: () => number;
-    }> => {
+    }> {
       const drivers = await load(
         import("@/components/sandboxes/pending-sandbox-sends"),
       );
@@ -1576,7 +1711,7 @@ export const stagedSend = async (
         created: created.promise,
         calls: () => createSpy.mock.calls.length,
       };
-    };
+    }
     // The send's stage run reaches the cloud once.
     const expectDrivenCreate = async (): Promise<void> => {
       const driven = await mountDriver(() =>
@@ -1624,7 +1759,11 @@ export const stagedSend = async (
       );
     };
     const recoverRetiredSend = async (): Promise<void> => {
-      if (typeof scenario === "string") return;
+      if (
+        typeof scenario === "string" ||
+        !("reloadAfterRetirement" in scenario)
+      )
+        return;
       expect(absenceWhileHeld).toBe("held");
       expect(staleConfirmation).toBe("held");
       const ownership = await load(

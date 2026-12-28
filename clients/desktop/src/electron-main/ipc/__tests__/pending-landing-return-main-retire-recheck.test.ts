@@ -189,7 +189,7 @@ interface World {
   /** The renderer asking whether the unclaimed source is absent, with the same record. */
   absence(): unknown;
   /** The landing handoff through main's removal of its source: the renderer holds its token. */
-  tryRemove(): Promise<unknown>;
+  tryRemove(restoreSource: PerWindowLandingDraft | null): Promise<unknown>;
   writeThird(row: PerWindowLandingDraft): Promise<void>;
   thirdDrafts(): readonly PerWindowLandingDraft[];
   openSibling(): Promise<void>;
@@ -385,7 +385,9 @@ async function loadWorld(
     await bind(THIRD);
     await write(THIRD, row);
   };
-  const tryRemove = async (): Promise<unknown> => {
+  const tryRemove = async (
+    restoreSource: PerWindowLandingDraft | null,
+  ): Promise<unknown> => {
     const savingOwner = windows.update(WRITER, {
       landingAdmissionId: admission(),
       landingDraftEdits: [
@@ -426,14 +428,15 @@ async function loadWorld(
     return send(invokes, RunnerHostInvoke.pendingLandingReturnPrepare, {
       kind: "remove-source",
       ...guarded(),
-      expectedSource: windows
-        .get(WRITER)
-        .landingDrafts.find(({ id }) => id === draft.id),
+      ...(restoreSource && { restoreIfKept: true }),
+      expectedSource:
+        restoreSource ??
+        windows.get(WRITER).landingDrafts.find(({ id }) => id === draft.id),
       command: null,
     });
   };
   const remove = async (): Promise<string> => {
-    const removed = await tryRemove();
+    const removed = await tryRemove(null);
     expect(removed).toEqual({
       kind: "source-removed",
       token: expect.any(String),
@@ -667,11 +670,23 @@ describe("a new sandbox send in two windows", () => {
       await w.close();
     }
   });
+  it("does not offer an edited source as the submitted draft", async () => {
+    const edited = { ...draft, content: lagging.content };
+    const w = await openWorld(draft, edited);
+    try {
+      expect(await w.tryRemove(draft)).toEqual({ kind: "held" });
+      expect(w.drafts()).toMatchObject([edited]);
+      expect(w.siblingDrafts()).toMatchObject([draft]);
+      expect(w.served(pendingKey)).toBe(unconfirmedRaw);
+    } finally {
+      await w.close();
+    }
+  });
   it("leaves all three rows if a second sibling is open", async () => {
     const w = await openWorld(lagging, draft);
     try {
       await w.writeThird(draft);
-      expect(await w.tryRemove()).toEqual({ kind: "held" });
+      expect(await w.tryRemove(null)).toEqual({ kind: "held" });
       expect(w.siblingDrafts()).toMatchObject([lagging]);
       expect(w.thirdDrafts()).toMatchObject([draft]);
       expect(w.drafts()).toMatchObject([draft]);
@@ -683,7 +698,7 @@ describe("a new sandbox send in two windows", () => {
   it("preserves an acknowledged edit handed to the sibling by a closing window", async () => {
     const w = await openWorld("handoff", draft);
     try {
-      expect(await w.tryRemove()).toEqual({ kind: "held" });
+      expect(await w.tryRemove(null)).toEqual({ kind: "held" });
       expect(w.siblingDrafts()).toMatchObject([
         { localContentEditId: "synced-edit", content: lagging.content },
       ]);
@@ -730,7 +745,7 @@ describe("a new sandbox send in two windows", () => {
     async (_, copy, owner) => {
       const world = await openWorld(copy, owner);
       try {
-        expect(await world.tryRemove()).toEqual({ kind: "held" });
+        expect(await world.tryRemove(null)).toEqual({ kind: "held" });
         expect(world.drafts()).toMatchObject([owner]);
         expect(world.siblingDrafts()).toMatchObject([copy]);
         expect(world.served(pendingKey)).toBe(unconfirmedRaw);

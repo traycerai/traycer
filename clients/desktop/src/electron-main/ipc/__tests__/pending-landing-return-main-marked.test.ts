@@ -123,6 +123,7 @@ beforeEach(async () => {
       ) => recoveryDraftSaved && draftId === pendingSandboxRecoveryDraftId(id),
       insertPendingLandingReturn: notReached,
       removeStagedLandingDraft: notReached,
+      restoreKeptStagedDraft: notReached,
       restorePendingLandingReturn: notReached,
       retireStagedLandingSource: notReached,
       stagedSourceRemovalInstalled: notReached,
