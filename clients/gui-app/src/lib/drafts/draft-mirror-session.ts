@@ -1,4 +1,14 @@
+import type { LandingDraftTab } from "@/stores/home/landing-draft-store";
+import type { SentLanding } from "@traycer-clients/shared/landing-send-operations";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import {
+  forgetLandingSave,
+  landingSaveDigest,
+  restoredLandingSave,
+  landingSaveFor,
+  rememberLandingSave,
+} from "./landing-save-evidence";
+import { isEmptyLandingDraftContent } from "@/lib/composer/landing-draft-empty";
 import { sameDraftHostContent } from "@/stores/home/landing-draft-content";
 import {
   composerDraftIsDirty,
@@ -89,6 +99,11 @@ export interface DraftDirtyWrite {
   readonly supersedesRevision?: number | undefined;
   /** The draft's chat or dialog is not open on this device. */
   readonly notOpenHere?: boolean;
+  readonly landingRow?: LandingDraftTab;
+  /** Re-key this open landing editor only while it still belongs to this mirror. */
+  readonly separateLandingEdit?: () => string | null;
+  /** Send already chose the last version it can retire. Resume only on refusal. */
+  readonly landingSubmitting?: () => boolean;
   readonly composerGeneration?: () => number | null;
   readonly composerEditId?: string | undefined;
   readonly claimComposerSave?: (
@@ -117,6 +132,7 @@ export interface HeldMirroredDraft extends DraftNumbering {
  * it does not, retried on the same schedule until the host answers.
  */
 export interface PendingHostDelete {
+  readonly sentLanding?: SentLanding;
   readonly draftId: string;
   readonly retract: boolean;
 }
@@ -209,6 +225,7 @@ export interface DraftMirrorSink {
   shareComposerEdits?(draftId: string): boolean;
   isDeletePending(draftId: string): boolean;
   pendingDeletesForHost(hostId: string): readonly PendingHostDelete[];
+  retryLandingSend?(draftId: string): Promise<void>;
   composerReceipt?(draftId: string): PendingSubmittedDraftDelete | null;
   dispatchPendingDelete?(
     draftId: string,
@@ -332,6 +349,7 @@ export interface DraftMirrorSessionOptions extends DraftNumbering {
 // The highest observed revision orders frames even when its install fails.
 // A pending install belongs to the write lifetime that admitted it.
 type HeldDraft = DraftHeldRevisionState & {
+  emptyLanding?: true;
   deleteWitness?: DraftDeleteWitness;
   unlistedStoreId?: string;
   readonly storeSeq?: number;
@@ -1353,6 +1371,7 @@ export class DraftMirrorSession {
   }
 
   private forgetDraftRevisionState(draftId: string): void {
+    forgetLandingSave(draftId, this.hostId);
     this.installedRevisions.delete(draftId);
     this.rebasedDraftIds.delete(draftId);
   }
@@ -1769,10 +1788,12 @@ export class DraftMirrorSession {
   }
 
   private listingEnded(complete: boolean): void {
-    if (complete) {
-      this.listingFailures = 0;
-      return;
-    }
+    if (!complete) this.retryListing();
+    else if (this.listingRetry === null) this.listingFailures = 0;
+  }
+
+  /** A host list may finish while main still owes a local retirement read. */
+  retryListing(): void {
     if (this.isAbandoned() || this.listingRetry !== null) return;
     const wait = this.retryWait(this.listingFailures);
     this.listingFailures += 1;
@@ -2061,6 +2082,7 @@ export class DraftMirrorSession {
       this.sink.isDirty(document.draftId)
     )
       return null;
+    this.rememberLanding(document);
     return {
       draftId: document.draftId,
       hostRevision: document.revision,
@@ -2146,8 +2168,12 @@ export class DraftMirrorSession {
   ): Promise<void> {
     const draftId = entry.write.draftId;
     if (this.writeIsRetired(draftId)) return Promise.resolve();
+    if (entry.landingSubmitting?.()) {
+      this.scheduleRetry(draftId);
+      return Promise.resolve();
+    }
     if (
-      entry.composerGeneration &&
+      (entry.composerGeneration || entry.write.kind === "landing") &&
       entry.write.revision > 0 &&
       (this.readingComputer || this.touchedSinceListing !== null)
     ) {
@@ -2323,17 +2349,169 @@ export class DraftMirrorSession {
     this.scheduleRetry(draftId);
   }
 
-  private async prepareAndSend(entry: CollectedWrite, signal: AbortSignal) {
-    const checkedStoreId =
-      entry.composerGeneration &&
+  private rememberLanding(document: DraftDocument): void {
+    if (document.kind === "landing" && this.listedStoreId)
+      rememberLandingSave(document, {
+        hostId: this.hostId,
+        storeId: this.listedStoreId,
+        owner: this.sessionOwner,
+        generation: null,
+      });
+  }
+
+  private separateLandingEdit(entry: CollectedWrite): void {
+    const { draftId } = entry.write;
+    this.clearTimer(draftId);
+    const pending = this.sendChain.get(draftId);
+    if (pending) pending.next = null;
+    const copy = entry.separateLandingEdit?.();
+    if (copy) {
+      forgetLandingSave(draftId, this.hostId);
+      this.noteDirty(copy);
+      // The listing skipped this ID while its editor was dirty. Once the
+      // edit has its own ID, list again. The cloud stream ignores our
+      // own writes, so saving the copy won't announce the surviving row.
+      void this.refresh();
+    }
+  }
+
+  private async reconcileLandingReply(
+    entry: CollectedWrite,
+    signal: AbortSignal,
+    saved: {
+      storeId: string;
+      expectedRevision: number;
+      generation: number;
+      outstandingDigest: string;
+    },
+  ) {
+    const { storeId } = saved;
+    const { draftId, revision } = entry.write;
+    // A reply was lost. A later keystroke belongs on that save only if the
+    // computer holds exactly its immediate successor, including its body.
+    const listed = await this.rpc.list(new Set([draftId]));
+    if (!this.isCurrentWrite(signal) || this.writeIsRetired(draftId))
+      return false;
+    if (storeId !== this.listedStoreId || listed.storeId !== storeId) {
+      void this.refresh();
+      return false;
+    }
+    const row = listed.drafts.find((draft) => draft.draftId === draftId);
+    if (
+      row?.kind === "landing" &&
+      row.origin === "own" &&
+      row.ownerHostId === this.hostId &&
+      row.revision === saved.expectedRevision &&
+      landingSaveDigest(row) === saved.outstandingDigest
+    ) {
+      await this.acceptUpsert(
+        { ...entry, generation: saved.generation },
+        { draft: row },
+        signal,
+        storeId,
+      );
+      return false;
+    }
+    if (
+      revision === saved.expectedRevision - 1 &&
+      (row?.revision ?? 0) === revision
+    )
+      return true;
+    this.separateLandingEdit(entry);
+    return false;
+  }
+
+  private isBlankLandingBase(document: DraftDocument) {
+    return (
+      document.kind === "landing" &&
+      document.origin === "own" &&
+      document.ownerHostId === this.hostId &&
+      document.portable.blobHashes.length === 0 &&
+      isEmptyLandingDraftContent(document.portable.content)
+    );
+  }
+
+  private async prepareLandingWrite(
+    entry: CollectedWrite,
+    storeId: string | null,
+    signal: AbortSignal,
+  ): Promise<CollectedWrite | null> {
+    const { draftId } = entry.write;
+    if (!storeId) {
+      // Legacy computers cannot guard a replacement. Keep independent
+      // edits local until a checked save becomes available.
+      if (this.held.has(draftId)) this.separateLandingEdit(entry);
+      return null;
+    }
+    const saved =
+      landingSaveFor(draftId, this.hostId) ??
+      (entry.landingRow && restoredLandingSave(entry.landingRow, this.hostId));
+    if (
+      saved?.storeId === storeId &&
+      saved.outstandingDigest &&
+      saved.generation !== undefined
+    )
+      return (await this.reconcileLandingReply(entry, signal, {
+        storeId,
+        expectedRevision: saved.expectedRevision,
+        generation: saved.generation,
+        outstandingDigest: saved.outstandingDigest,
+      }))
+        ? entry
+        : null;
+    if (this.keptInCloud()) return entry;
+    return this.checkedLandingBase(entry, storeId, saved);
+  }
+
+  private checkedLandingBase(
+    entry: CollectedWrite,
+    storeId: string,
+    saved:
+      | { readonly storeId: string; readonly expectedRevision: number }
+      | undefined,
+  ): CollectedWrite | null {
+    const { draftId, revision } = entry.write;
+    // A pre-upgrade draft knows no revision. Fill a listed blank only
+    // under its exact store and revision, never after a conflicting save.
+    const held = this.held.get(draftId);
+    if (
+      !saved &&
+      !entry.landingRow?.mirrorBase &&
+      held?.kind === "row" &&
+      held.emptyLanding
+    )
+      return { ...entry, write: { ...entry.write, revision: held.revision } };
+    if (
+      revision === 0 ||
+      (saved?.storeId === storeId && saved.expectedRevision === revision)
+    )
+      return entry;
+    this.separateLandingEdit(entry);
+    return null;
+  }
+
+  private checkedStoreFor(entry: CollectedWrite) {
+    return (entry.composerGeneration || entry.write.kind === "landing") &&
       !this.keptInCloud() &&
       supportsCheckedDraftSave(this.hostId)
-        ? this.listedStoreId
-        : null;
+      ? this.listedStoreId
+      : null;
+  }
+
+  private async prepareAndSend(entry: CollectedWrite, signal: AbortSignal) {
+    const checkedStoreId = this.checkedStoreFor(entry);
     const draftId = entry.write.draftId;
     if (!this.isCurrentWrite(signal) || this.writeIsRetired(draftId))
       return null;
     if (entry.changed.has(draftId)) return "refresh";
+    if (entry.separateLandingEdit) {
+      const ready = await this.prepareLandingWrite(
+        entry,
+        this.keptInCloud() ? CLOUD_DRAFT_STORE_ID : checkedStoreId,
+        signal,
+      );
+      return ready ? this.dispatchWrite(ready, signal, checkedStoreId) : null;
+    }
     if (
       entry.composerGeneration &&
       (this.unavailableComposers.has(draftId) ||
@@ -2368,7 +2546,10 @@ export class DraftMirrorSession {
     // this write is waiting there, so gate again at actual RPC dispatch.
     if (!this.isCurrentWrite(signal) || this.writeIsRetired(draftId))
       return null;
-    if (pendingPhoneDraftWrite(draftId) !== null) {
+    if (
+      entry.landingSubmitting?.() ||
+      pendingPhoneDraftWrite(draftId) !== null
+    ) {
       this.scheduleRetry(draftId);
       return null;
     }
@@ -2454,6 +2635,13 @@ export class DraftMirrorSession {
     const { draftId } = prepared;
     const storeId = this.listedStoreId;
     try {
+      if (prepared.kind === "landing" && storeId)
+        rememberLandingSave(prepared, {
+          hostId: this.hostId,
+          storeId,
+          owner: this.sessionOwner,
+          generation: entry.generation,
+        });
       const response = await this.rpc.upsert(
         prepared,
         signal,
@@ -2678,6 +2866,39 @@ export class DraftMirrorSession {
     if (copy !== null) this.noteDirty(copy);
   }
 
+  private async refusedLandingSave(
+    entry: CollectedWrite,
+    refusal: DraftSaveRefusal,
+    signal: AbortSignal,
+  ) {
+    const { draftId } = entry.write;
+    // A previous app can have persisted the edit before receiving its
+    // acknowledgement. An identical host write already satisfies that edit.
+    if (
+      refusal.kind === "conflict" &&
+      entry.write.kind === "landing" &&
+      entry.write.revision === 0 &&
+      !entry.landingRow?.mirrorBase &&
+      refusal.stored.kind === "landing" &&
+      refusal.stored.origin === "own" &&
+      refusal.stored.ownerHostId === this.hostId &&
+      landingSaveDigest(refusal.stored) === landingSaveDigest(entry.write)
+    ) {
+      await this.acceptUpsert(
+        entry,
+        { draft: refusal.stored },
+        signal,
+        this.listedStoreId,
+      );
+      return;
+    }
+    if (refusal.kind === "unavailable") {
+      this.scheduleRetry(draftId);
+      return;
+    }
+    this.separateLandingEdit(entry);
+  }
+
   private async acceptSaveRefusal(
     entry: CollectedWrite,
     refusal: DraftSaveRefusal,
@@ -2685,6 +2906,12 @@ export class DraftMirrorSession {
   ): Promise<void> {
     const { draftId } = entry.write;
     if (this.writeIsRetired(draftId) || !this.sink.isDirty(draftId)) return;
+    if (
+      entry.separateLandingEdit &&
+      (!this.keptInCloud() || refusal.kind === "conflict")
+    ) {
+      return this.refusedLandingSave(entry, refusal, signal);
+    }
     switch (refusal.kind) {
       case "conflict": {
         await this.acceptConflict(draftId, refusal.stored, signal);
@@ -2731,6 +2958,7 @@ export class DraftMirrorSession {
     // stream alone cannot tell us that another device hasn't just saved.
     if (ready.composerGeneration?.() === ready.generation)
       this.checkedComposers.delete(draftId);
+    this.rememberLanding(response.draft);
     this.savedHere.set(draftId, response.draft.revision);
     if (
       (this.waitingComposers.get(draftId)?.revision ?? 0) <=
@@ -2750,7 +2978,7 @@ export class DraftMirrorSession {
     if (this.writeIsRetired(draftId)) return;
     if (
       this.keptInCloud() ||
-      (ready.composerGeneration &&
+      ((ready.composerGeneration || ready.write.kind === "landing") &&
         storeId &&
         supportsCheckedDraftSave(this.hostId))
     )
@@ -2776,7 +3004,8 @@ export class DraftMirrorSession {
       // it. Acknowledging its generation leaves that later edit dirty.
       if (
         storeId === this.listedStoreId &&
-        (ready.composerGeneration?.() ?? 0) > ready.generation
+        (ready.separateLandingEdit ||
+          (ready.composerGeneration?.() ?? 0) > ready.generation)
       )
         this.rememberUpsert(ready, response.draft, storeId);
       this.noteDirty(draftId);
@@ -2893,6 +3122,10 @@ export class DraftMirrorSession {
             ));
       const retry = async () => {
         if (!current()) return;
+        if (pending.sentLanding) {
+          await this.sink.retryLandingSend?.(pending.draftId);
+          return;
+        }
         const outcome = pending.retract
           ? await this.retractOnHostOutcome(pending.draftId)
           : await this.deleteOnHostOutcome(pending.draftId, null);
@@ -3035,6 +3268,7 @@ export class DraftMirrorSession {
         )
           continue;
         const row = this.holdRow(document, this.snapshotSeq);
+        if (this.isBlankLandingBase(document)) row.emptyLanding = true;
         if (this.sink.isDirty(document.draftId)) {
           this.keepComposer(document);
           if (document.kind === "chat-composer")

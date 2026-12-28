@@ -13,7 +13,47 @@ import {
 
 const idSchema = z.string().min(1).max(256);
 const landingFingerprintSchema = z.string().min(1).max(64);
+export const landingDeleteProofSchema = z.strictObject({
+  // A legacy owner may upgrade. An outstanding save can leave either its
+  // exact successor or the last acknowledged base on the server.
+  baseRevision: z.int().positive().optional(),
+  baseDigest: z.string().length(64).optional(),
+  route: z.enum(["legacy", "foreign", "cloud"]).optional(),
+  boundRevision: z.int().positive().optional(),
+  contentDigest: z.string().length(64).optional(),
+  storeId: z.uuid().nullable(),
+  expectedRevision: z.int().positive().nullable(),
+  operationId: z.uuid(),
+  outstandingDigest: z.string().min(1).max(128).optional(),
+  contentFingerprint: landingFingerprintSchema,
+});
+export type LandingDeleteProof = z.infer<typeof landingDeleteProofSchema>;
+
+/** Only an unnumbered replica needs to learn a new revision from a read.
+ * Otherwise the choice is limited to the versions saved with this Send. */
+export function canBindLandingRevision(
+  proof: LandingDeleteProof,
+  revision: number,
+): boolean {
+  if (proof.boundRevision !== undefined) return false;
+  if (proof.route === "foreign")
+    return proof.expectedRevision === null && !!proof.baseDigest;
+  if (proof.outstandingDigest)
+    return (
+      revision === proof.expectedRevision || revision === proof.baseRevision
+    );
+  return proof.route === "legacy" && revision === proof.expectedRevision;
+}
+
+export const sentLandingSchema = z.strictObject({
+  hostId: idSchema,
+  accountId: idSchema,
+  landing: landingDeleteProofSchema,
+});
+export type SentLanding = z.infer<typeof sentLandingSchema>;
+
 const deleteTargetSchema = z.strictObject({
+  landing: landingDeleteProofSchema.optional(),
   hostId: idSchema,
   accountId: idSchema,
   retract: z.literal(true).optional(),
@@ -231,6 +271,9 @@ export function closingDraftContent(row: unknown) {
     localContentEditId: _editId,
     localContentEdit: _dirty,
     retainedEdit: _retained,
+    authoredDigest: _digest,
+    keptSource: _source,
+    keepSubmittedContent: _returned,
     workspaceSeedPending: _seed,
     sendDuringEdit: _send,
     ...projected
@@ -257,6 +300,7 @@ export function landingSiblingFingerprint(row: unknown): string {
 
 /** Captured at Start dispatch. A move or rollback changes the owning incarnation. */
 const confirmedLandingDraftSourceSchema = z.strictObject({
+  sentLanding: sentLandingSchema.optional(),
   kind: z.enum(["row", "after-clear"]),
   submittedFingerprint: landingFingerprintSchema.optional(),
   ownershipEpoch: idSchema.nullable(),
@@ -432,6 +476,9 @@ export const landingSendsRequestSchema = z.discriminatedUnion("kind", [
   /** Bind a legacy delivery to the owner that offered back its draft. */
   z.strictObject({
     kind: z.literal("resolve-delete-target"),
+    bind: z
+      .strictObject({ operationId: z.uuid(), revision: z.int().positive() })
+      .optional(),
     draftId: idSchema,
     hostId: idSchema,
     accountId: idSchema,
@@ -446,6 +493,7 @@ export const landingSendsRequestSchema = z.discriminatedUnion("kind", [
   }),
   z.strictObject({
     kind: z.literal("confirm-delete"),
+    landing: landingDeleteProofSchema.optional(),
     draftId: idSchema,
     hostId: idSchema,
     accountId: idSchema,
@@ -458,6 +506,13 @@ export type LandingSendsRequest = z.infer<typeof landingSendsRequestSchema>;
 
 /** A draft delivery main still keeps evidence of. */
 export interface LandingDelivery {
+  /** Retain the submitted version even when cleanup has settled. */
+  readonly keptEdits?: readonly {
+    readonly successorId: string;
+    readonly digest: string;
+    readonly retired: boolean;
+  }[];
+  readonly sentLanding?: SentLanding;
   readonly draftId: string;
   readonly revision: number;
   /** Null until the draft owner is known, or after confirmation. */
@@ -469,6 +524,7 @@ export interface LandingDelivery {
 }
 
 export interface LandingDraftDeleteTarget {
+  readonly landing?: LandingDeleteProof | undefined;
   readonly hostId: string;
   readonly accountId: string;
   /** Retract a superseded cloud row when its owner is unknown. */

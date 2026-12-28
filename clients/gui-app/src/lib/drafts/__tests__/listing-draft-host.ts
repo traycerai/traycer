@@ -196,6 +196,17 @@ export function mirrorComputer(
       return { deleted: rows.delete(draftId) };
     },
   );
+  messenger.setHandlerAtVersion(
+    "drafts.deleteChecked",
+    { major: 1, minor: 1 },
+    ({ draftId, expectedRevision, operationId }) => {
+      if (rows.get(draftId)?.revision !== expectedRevision)
+        return { operationId, status: "conflict" as const };
+      computer.deletes.push(draftId);
+      rows.delete(draftId);
+      return { operationId, status: "deleted" as const };
+    },
+  );
   const entry = { ...mockLocalHostEntry, hostId };
   const host = new HostClient({
     registry: hostRpcRegistry,
@@ -231,6 +242,7 @@ export function mirrorComputer(
   return {
     session,
     listed: listed.promise,
+    calls: messenger.calls,
     release,
     emitFrame: stream.emitFrame,
   };

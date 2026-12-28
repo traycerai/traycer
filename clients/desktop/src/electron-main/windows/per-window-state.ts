@@ -1,3 +1,4 @@
+import { MAX_EARLIER_KEPT_EDITS } from "../../ipc-contracts/window-types";
 import { isFieldRecord } from "@traycer-clients/shared/preference-field-edits";
 import type { LandingRecoveryUpgrade } from "@traycer-clients/shared/landing-draft-projection";
 import { isDeepStrictEqual } from "node:util";
@@ -160,6 +161,9 @@ function closingDraftFields({
   localContentEditId: _editId,
   localContentEdit: _dirty,
   retainedEdit: _retained,
+  authoredDigest: _digest,
+  keptSource: _source,
+  keepSubmittedContent: _returned,
   sendDuringEdit: _send,
   ...fields
 }: PerWindowLandingDraft) {
@@ -280,6 +284,24 @@ function keepSibling(row: PerWindowLandingDraft, plan: SiblingPlan) {
     (!row.localContentEditId || siblingVersion(row) !== plan.witnessed)
   );
 }
+// Only edits redirected from the retired draft extend its history. Edits
+// addressed directly to the successor leave this evidence unchanged.
+function redirectedSource(
+  source: PerWindowLandingDraft["keptSource"],
+  next: PerWindowLandingDraft,
+) {
+  const digest = next.authoredDigest;
+  if (!source || source.draftId !== next.id) return {};
+  if (!digest || source.digest === digest || source.earlier?.[0] === digest)
+    return { keptSource: source };
+  const earlier = [...(source.earlier ?? []), source.digest].filter(
+    (value) => value !== digest,
+  );
+  // The first copy may still be the published version after many local edits.
+  if (earlier.length > MAX_EARLIER_KEPT_EDITS) earlier.splice(1, 1);
+  return { keptSource: { draftId: next.id, digest, earlier } };
+}
+
 function independentCopy(
   row: PerWindowLandingDraft,
   id: string,
@@ -287,6 +309,11 @@ function independentCopy(
 ): PerWindowLandingDraft {
   return {
     ...closingDraftFields(row),
+    // Stamp the edit actually copied, including cold replay and a peer
+    // first seen while the retirement ledger was waiting for a retry.
+    ...(row.authoredDigest
+      ? { keptSource: { draftId: row.id, digest: row.authoredDigest } }
+      : {}),
     id,
     runSettingsKey: row.runSettingsKey ?? row.id,
     lastTouchedAt: row.lastTouchedAt,
@@ -1775,6 +1802,7 @@ export class PerWindowState {
     const current = () => bound() && owned();
     return {
       scopeHash,
+      ...(source.sentLanding ? { sentLanding: source.sentLanding } : {}),
       retryState: () => {
         if (!current()) return "stale";
         const row = this.lookupPendingLandingReturn(
@@ -2856,14 +2884,14 @@ export class PerWindowState {
       current = undefined;
     }
     if (!repeat || diverged) {
-      rows.set(
-        successorId,
-        independentCopy(
+      rows.set(successorId, {
+        ...independentCopy(
           { ...next, settings: current?.settings ?? null },
           successorId,
           editId,
         ),
-      );
+        ...redirectedSource(current?.keptSource, next),
+      });
       slot.savedEditId = editId;
       slot.savedFingerprint = fingerprint;
       if (!slot.kept || diverged) {
@@ -2879,6 +2907,14 @@ export class PerWindowState {
   bindDeliveredLandingDrafts(delivered: DeliveredLandingDrafts): void {
     this.delivered = delivered;
     delivered.bindLandingSiblings?.({
+      kept: () =>
+        new Map(
+          [...this.savedLandingSnapshots().values()].flatMap((snapshot) =>
+            snapshot.landingDrafts.flatMap((row) =>
+              row.keptSource ? [[row.id, row.keptSource] as const] : [],
+            ),
+          ),
+        ),
       plan: (writer, id, source) => this.planSiblings(writer, id, source),
       read: (windowId, id) => this.siblingRecovery(windowId, id),
     });

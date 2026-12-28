@@ -1,5 +1,10 @@
 import {
+  landingAuthoredDigest,
+  localLandingAuthoredDigest,
+} from "@/lib/drafts/landing-authored-digest";
+import {
   allocateLandingDraftId,
+  currentDesktopLandingDelivery,
   desktopLandingDraftIsDelivered,
   desktopLandingSibling,
   useLandingDraftRetirements,
@@ -10,6 +15,7 @@ import {
 } from "@/lib/persist/landing-sends-port";
 import { loggableDesktopStateIpcError } from "@traycer-clients/shared/platform/desktop-state-fault";
 import {
+  closingDraftCopyId,
   landingDraftContentFingerprint,
   landingSiblingFingerprint,
   type ConfirmedLandingDraftSource,
@@ -88,7 +94,10 @@ import {
   subscribeDraftsClear,
 } from "@/lib/persist/preference-storage";
 import type { WorkspaceFolderInfo } from "@/stores/workspace/workspace-folders-store";
-import type { LandingRecoveryUpgrade } from "@traycer-clients/shared/landing-draft-projection";
+import {
+  parseLandingMirrorSaves,
+  type LandingRecoveryUpgrade,
+} from "@traycer-clients/shared/landing-draft-projection";
 import type {
   DesktopJsonValue,
   DesktopMarkedDraftMove,
@@ -106,6 +115,7 @@ import {
 } from "@/lib/persist";
 import {
   completeLandingDraftDelete,
+  sentLandingVersion,
   isLandingDraftRetirementKey,
   landingDraftIsRetired,
   landingDraftIsRetiredByList,
@@ -172,6 +182,7 @@ import { isEmptyLandingDraftContent } from "@/lib/composer/landing-draft-empty";
 import { landingImagePartition } from "@/lib/composer/landing-image-store";
 import { currentDraftBlobOwnerId } from "@/lib/drafts/draft-blob-transport";
 import {
+  CLOUD_DRAFT_STORE_ID,
   continuesDraftNumbering,
   heldCloudRevision,
   parseDraftNumbering,
@@ -220,11 +231,16 @@ export interface LandingDraftTab {
   readonly runSettingsKey?: string;
   readonly adoption: LandingDraftAdoption;
   readonly hostRevision: number;
+  /** Only an unredacted replica can prove the original folders without a revision. */
+  readonly replicaAuthoredDigest?: string;
+  readonly mirrorBase?: DesktopPerWindowLandingDraft["mirrorBase"];
+  readonly mirrorOutstanding?: DesktopPerWindowLandingDraft["mirrorOutstanding"];
   /** Who counts `hostRevision` ({@link DraftNumbering}). */
   readonly numberedBy?: "cloud" | undefined;
   /** The last content edit made locally, compared with the host's write ACK. */
   readonly localContentGeneration?: number | undefined;
   readonly localContentEditId?: string | undefined;
+  readonly keepSubmittedContent?: true | undefined;
   /** The edit received from main before this replacement was edited locally. */
   readonly retainedContentEditId?: string | null | undefined;
   readonly generation: number;
@@ -503,13 +519,17 @@ interface LandingDraftStoreState {
   seedUnseededDraft: (id: string, hostId: string | null) => boolean;
   /**
    * Mint `nextId` as a fresh, unadopted draft carrying `sourceId`'s content,
-   * caret, settings, mode and workspace, with `supersedes` naming the
+   * caret, settings, mode and workspace. A conflict copy keeps its source
+   * independent. A foreign copy sets `supersedes` naming the
    * source. The fork rule for a foreign row: the copy adopts and publishes
    * through the normal path as this host's own row, and the source is
    * retired locally afterwards. False when the source is missing or
    * `nextId` already exists.
    */
-  forkDraft: (sourceId: string, nextId: string) => boolean;
+  forkDraft: (
+    source: string | { readonly preserve: string },
+    nextId: string,
+  ) => boolean;
   /**
    * Insert a start-task row for `id` carrying the given snapshot verbatim,
    * dirty (so the mirror adopts and publishes it) and unadopted, WITHOUT
@@ -1441,6 +1461,7 @@ function hydrateLandingDraftDesktopProjection(
   } finally {
     applyingDesktopProjection = false;
   }
+  if (!hasAppliedDesktopProjection) reconcileKeptLandingCopies();
   hasAppliedDesktopProjection = true;
   // A draft MOVED here from another window arrives with hash-only content
   // whose bytes live in the SOURCE window's partition; the source staged them
@@ -2172,6 +2193,7 @@ function readProjectedDrafts(
           : { workspaceSeedPending: draft.workspaceSeedPending }),
         ...mirrorFieldsFromExisting(draft),
         localContentEditId: draft.localContentEditId,
+        keepSubmittedContent: draft.keepSubmittedContent,
         ...(draft.retainedEdit === true
           ? { retainedContentEditId: draft.localContentEditId ?? null }
           : {}),
@@ -2570,7 +2592,7 @@ function retireRemovedLandingDraft(
     retired = retireDesktopDraftOnHost(draft, hostId);
   }
   if (!retired) return false;
-  if (!routeDelete && !desktopLandingSends())
+  if (!routeDelete && !desktopLandingSends() && !sentLandingVersion(draft.id))
     completeLandingDraftDelete(draft.id);
   if (routeHostDelete) retireDesktopDraftRunSelection(draft);
   return true;
@@ -2980,7 +3002,9 @@ export const useLandingDraftStore = createKeepingOneOpenDraft(
         return true;
       },
 
-      forkDraft: (sourceId, nextId) => {
+      forkDraft: (from, nextId) => {
+        const independent = typeof from !== "string";
+        const sourceId = independent ? from.preserve : from;
         if (!landingDraftMayRestore(nextId)) return false;
         if (get().drafts.some((draft) => draft.id === nextId)) return false;
         // The runtime debounces edits; the copy must carry the keystroke
@@ -3010,8 +3034,10 @@ export const useLandingDraftStore = createKeepingOneOpenDraft(
           // One-shot pointer for that first publish: the host retracts the
           // ancestor's cloud row, and the ancestor's own host tombstones
           // (or re-mints) its local row from there.
-          supersedes: sourceId,
-          supersedesRevision: heldCloudRevision(source),
+          ...(!independent && {
+            supersedes: sourceId,
+            supersedesRevision: heldCloudRevision(source),
+          }),
           returnedSandbox: source.returnedSandbox,
           accountFollowsDefault: source.accountFollowsDefault,
           // The fork is the same draft to the person: a host its opener
@@ -4254,12 +4280,16 @@ function landingContentEdit(
   draft: LandingDraftTab,
 ): Pick<
   LandingDraftTab,
-  "generation" | "localContentGeneration" | "localContentEditId"
+  | "generation"
+  | "localContentGeneration"
+  | "localContentEditId"
+  | "keepSubmittedContent"
 > {
   const generation = draft.generation + 1;
   return {
     generation,
     localContentGeneration: generation,
+    keepSubmittedContent: undefined,
     localContentEditId:
       desktopProjectionBridge === null ? draft.localContentEditId : uuidv4(),
   };
@@ -4269,7 +4299,13 @@ function projectLandingMirrorState(
   draft: LandingDraftTab,
 ): Pick<
   DesktopPerWindowLandingDraft,
-  "mirrorHostId" | "localContentEdit" | "localContentEditId"
+  | "mirrorHostId"
+  | "authoredDigest"
+  | "mirrorBase"
+  | "mirrorOutstanding"
+  | "keepSubmittedContent"
+  | "localContentEdit"
+  | "localContentEditId"
 > {
   const mirrorHostId =
     draft.ownerHostId ??
@@ -4279,6 +4315,14 @@ function projectLandingMirrorState(
       ? {}
       : { localContentEditId: draft.localContentEditId }),
     ...(mirrorHostId === null ? {} : { mirrorHostId }),
+    ...(draft.localContentEditId && draft.adoption.state === "adopted"
+      ? { authoredDigest: localLandingAuthoredDigest(draft) }
+      : {}),
+    ...(draft.mirrorOutstanding
+      ? { mirrorOutstanding: draft.mirrorOutstanding }
+      : {}),
+    ...(draft.mirrorBase ? { mirrorBase: draft.mirrorBase } : {}),
+    ...(draft.keepSubmittedContent ? { keepSubmittedContent: true } : {}),
     ...((draft.localContentGeneration ?? 0) > draft.syncedGeneration
       ? { localContentEdit: true }
       : {}),
@@ -4978,6 +5022,8 @@ type DesktopLandingMirrorFields = Pick<
   LandingDraftTab,
   | "adoption"
   | "hostRevision"
+  | "mirrorBase"
+  | "mirrorOutstanding"
   | "numberedBy"
   | "generation"
   | "localContentGeneration"
@@ -5028,6 +5074,9 @@ function parseLandingMirrorFields(
   LandingDraftTab,
   | "adoption"
   | "hostRevision"
+  | "mirrorBase"
+  | "mirrorOutstanding"
+  | "keepSubmittedContent"
   | "numberedBy"
   | "generation"
   | "syncedGeneration"
@@ -5052,6 +5101,10 @@ function parseLandingMirrorFields(
   return {
     adoption: parseLandingAdoption(raw.adoption),
     hostRevision: nonNegativeNumber(raw.hostRevision),
+    ...parseLandingMirrorSaves(raw),
+    ...(raw.keepSubmittedContent === true
+      ? { keepSubmittedContent: true }
+      : {}),
     ...parseDraftNumbering(raw.numberedBy),
     ...generations,
     ownerHostId: parseNullableId(raw.ownerHostId),
@@ -5075,7 +5128,11 @@ function parseLandingAdoption(value: unknown): LandingDraftAdoption {
 function restoreDesktopLandingMirrorFields(
   saved: Pick<
     DesktopPerWindowLandingDraft,
-    "mirrorHostId" | "localContentEdit" | "retainedEdit"
+    | "mirrorHostId"
+    | "mirrorBase"
+    | "mirrorOutstanding"
+    | "localContentEdit"
+    | "retainedEdit"
   >,
 ): DesktopLandingMirrorFields {
   const { mirrorHostId } = saved;
@@ -5092,6 +5149,17 @@ function restoreDesktopLandingMirrorFields(
         ...mirror,
         adoption: { state: "adopted", hostId: mirrorHostId },
         ownerHostId: mirrorHostId,
+        mirrorOutstanding: saved.mirrorOutstanding,
+        ...(saved.mirrorBase
+          ? {
+              mirrorBase: saved.mirrorBase,
+              hostRevision: saved.mirrorBase.revision,
+              numberedBy:
+                saved.mirrorBase.storeId === CLOUD_DRAFT_STORE_ID
+                  ? "cloud"
+                  : undefined,
+            }
+          : {}),
       };
 }
 
@@ -5107,6 +5175,8 @@ function mirrorFieldsFromExisting(
   return {
     adoption: existing.adoption,
     hostRevision: existing.hostRevision,
+    mirrorBase: existing.mirrorBase,
+    mirrorOutstanding: existing.mirrorOutstanding,
     numberedBy: existing.numberedBy,
     generation: existing.generation,
     localContentGeneration: existing.localContentGeneration,
@@ -5244,11 +5314,25 @@ export function restoreLandingMirrorsAfterAccountChange(): void {
   }
 }
 
+function changedMirrorBase(
+  draft: LandingDraftTab,
+  mirrorBase: LandingDraftTab["mirrorBase"],
+) {
+  return mirrorBase &&
+    (draft.mirrorBase?.scope !== mirrorBase.scope || draft.mirrorOutstanding)
+    ? { mirrorBase, mirrorOutstanding: undefined }
+    : {};
+}
+
 export function landingDraftRememberSynced(
   draftId: string,
   hostRevision: number,
   collectedGeneration: number,
-  { ownerHostId, numberedBy }: DraftNumberingLine,
+  {
+    ownerHostId,
+    numberedBy,
+    mirrorBase,
+  }: DraftNumberingLine & Pick<LandingDraftTab, "mirrorBase">,
 ): void {
   // A drafts listing calls this once per row and per tombstone, and every
   // `setState` here re-renders every reader of the drafts and writes the whole
@@ -5273,6 +5357,7 @@ export function landingDraftRememberSynced(
       draft.ownerHostId === null ||
       draft.ownerHostId === ownerHostId);
   const synced = {
+    ...changedMirrorBase(draft, mirrorBase),
     hostRevision: sameLine
       ? Math.max(draft.hostRevision, hostRevision)
       : hostRevision,
@@ -5738,6 +5823,14 @@ function closeHereForHostDocument(
   );
 }
 
+function replicaEvidence(document: LandingHostDocument) {
+  return document.origin === "replica" &&
+    document.workspace !== null &&
+    !document.publication.publishedRevision
+    ? { replicaAuthoredDigest: landingAuthoredDigest(document) }
+    : {};
+}
+
 /** The row a host document makes, over this window's row of its id. */
 function landingRowFromHostDocument({
   document,
@@ -5783,6 +5876,9 @@ function landingRowFromHostDocument({
       ...folders,
       adoption: { state: "adopted", hostId: document.adoption.hostId },
       localContentEditId: sameBody ? existing?.localContentEditId : undefined,
+      keepSubmittedContent: sameBody
+        ? existing?.keepSubmittedContent
+        : undefined,
       retainedContentEditId: existing?.retainedContentEditId,
       ...landingHostRevision(document, existing),
       generation: existing?.generation ?? 0,
@@ -5794,6 +5890,7 @@ function landingRowFromHostDocument({
       // onto the successor is the coordinator's job before the apply.
       supersedes: null,
       publication: document.publication,
+      ...replicaEvidence(document),
       ...view,
       returnedSandbox: keptReturnedSandbox(existing),
       namedHostId: keptNamedHostId(existing),
@@ -5801,6 +5898,97 @@ function landingRowFromHostDocument({
       ...closeHereForHostDocument(view.closed, existing, omitted),
     },
   };
+}
+
+function reconcileKeptLandingCopies(): void {
+  const view = useLandingSendStamps.getState().view;
+  if (view?.coverage !== "complete") return;
+  for (const delivery of view.deliveries)
+    if (delivery.keptEdits?.length) dropKeptLandingCopy(delivery.draftId);
+}
+
+/** Another window can delete the source before this one sees its last version. */
+export function dropKeptLandingCopy(draftId: string): void {
+  if (!desktopLandingSends()) return;
+  const sent = sentLandingVersion(draftId);
+  if (!sent) return;
+  const id = closingDraftCopyId(
+    sent.accountId,
+    draftId,
+    sent.landing.operationId,
+    "listed",
+  );
+  if (!useLandingDraftStore.getState().drafts.some((row) => row.id === id))
+    return;
+  const delivery = currentDesktopLandingDelivery(draftId);
+  if (
+    delivery?.sentLanding?.landing.operationId === sent.landing.operationId &&
+    delivery.keptEdits
+  )
+    dropUntouchedLandingCopy(id, delivery.keptEdits);
+}
+
+/** A listing can beat the projection that proves main kept the same edit. */
+export function dropUntouchedLandingCopy(
+  id: string,
+  edits: readonly { readonly digest: string }[],
+): void {
+  const row = useLandingDraftStore.getState().drafts.find((d) => d.id === id);
+  if (
+    row &&
+    row.adoption.state === "unadopted" &&
+    !landingDraftOpenHere(row) &&
+    row.generation === 0 &&
+    row.localContentEditId === undefined &&
+    !draftRuntimeRegistry.hasRuntime(id)
+  ) {
+    const digest = localLandingAuthoredDigest(row);
+    if (edits.some((edit) => edit.digest === digest)) discardProjectedDraft(id);
+  }
+}
+
+/** The sent ID stays retired. Keep an independent, initially clean draft
+ * in Drafts so listing the same document cannot publish it to another host. */
+export function installSurvivingLandingDraft(
+  id: string,
+  document: LandingHostDocument,
+): boolean {
+  if (!landingDraftMayRestore(id)) return false;
+  const state = useLandingDraftStore.getState();
+  const existing = state.drafts.find((row) => row.id === id);
+  if (state.omittedDrafts.has(id)) return false;
+  // Repeated listings never take over an opened editor or a local edit.
+  if (
+    existing &&
+    (landingDraftOpenHere(existing) ||
+      existing.generation > 0 ||
+      existing.localContentEditId !== undefined)
+  )
+    return true;
+  const { next, takesHostSelection } = landingRowFromHostDocument({
+    document: { ...document, draftId: id, supersedes: null },
+    content: document.portable.content,
+    existing,
+    omitted: undefined,
+    sameBody:
+      existing !== undefined &&
+      sameJsonContent(existing.content, document.portable.content),
+  });
+  if (!takesHostSelection) return true;
+  const copy: LandingDraftTab = {
+    ...next,
+    ...freshLandingMirrorFields(),
+    numberedBy: undefined,
+    closed: false,
+    closedOnThisDevice: true,
+  };
+  useLandingDraftStore.setState({
+    drafts: existing
+      ? state.drafts.map((row) => (row === existing ? copy : row))
+      : [...state.drafts, copy],
+  });
+  scheduleLandingImageReconcile();
+  return true;
 }
 
 /** A cloud head has no revision and cannot erase an owner's known frontier. */
@@ -5852,6 +6040,37 @@ type LandingHostDocumentPlan =
       readonly takesHostSelection: boolean;
     };
 
+// The first differing listing can arrive after the refusal, even after a
+// restart. Keep the returned revision with its own row, without making an
+// ordinary refusal a new save. A real edit takes over through the dirty path.
+export function keepUnsentLandingContent(
+  attempt: DraftSubmissionAttempt,
+): void {
+  if (draftRuntimeRegistry.settlement(attempt).kind !== "current") return;
+  const row = useLandingDraftStore
+    .getState()
+    .drafts.find((draft) => draft.id === attempt.draftId);
+  if (
+    !row ||
+    row.keepSubmittedContent ||
+    !sameDraftHostContent(row.content, attempt.content)
+  )
+    return;
+  try {
+    useLandingDraftStore.setState((state) => ({
+      drafts: state.drafts.map((draft) =>
+        draft === row
+          ? { ...draft, keepSubmittedContent: true as const }
+          : draft,
+      ),
+    }));
+  } catch (error: unknown) {
+    // A full origin still has the returned text in the running app.
+    if (!(error instanceof DOMException && error.name === "QuotaExceededError"))
+      throw error;
+  }
+}
+
 function planLandingHostDocument(
   document: LandingHostDocument,
   content: JsonContent,
@@ -5862,11 +6081,9 @@ function planLandingHostDocument(
     return { kind: "merge", existing, importedEdit: false };
   const sameBody =
     existing !== undefined && sameDraftHostContent(existing.content, content);
-  const importedEdit = importedLandingEditWins(
-    existing,
-    document.lastTouchedAt,
-    sameBody,
-  );
+  const importedEdit =
+    (!sameBody && existing?.keepSubmittedContent === true) ||
+    importedLandingEditWins(existing, document.lastTouchedAt, sameBody);
   if (existing !== undefined && importedEdit)
     return { kind: "merge", existing, importedEdit };
   const row = landingRowFromHostDocument({
@@ -5887,6 +6104,10 @@ function landingHostDocumentIsStale(
   existing: LandingDraftTab | undefined,
   admitted: ReadonlySet<string> | null,
 ): boolean {
+  // A stream update or a queued listing must not replace the submitting
+  // editor before its tab can become the task. After delivery a conflict
+  // lists the other version as a separate, closed draft.
+  if (draftRuntimeRegistry.isSubmitting(document.draftId)) return true;
   // The host's copy of a draft whose row a Send took is that Send's message
   // until the Send ends: main retires the draft only once the task has it.
   if (existing === undefined && landingDraftHeldBySend(document.draftId))
@@ -5921,17 +6142,9 @@ function mergeLandingHostDocument(
       ),
     }));
   }
-  // A local edit in flight wins on content; the host wins on placement.
+  // Placement follows the listing. Its content was never installed, so
+  // its revision cannot become the base for saving or retiring this edit.
   adoptLandingDraft(document.draftId, document.adoption.hostId);
-  const { hostRevision, numberedBy } = landingHostRevision(document, existing);
-  // The document's OWNER, not its adoption host: this records whose
-  // revision `hostRevision` is, and the two differ on a replica.
-  landingDraftRememberSynced(
-    document.draftId,
-    hostRevision,
-    existing.syncedGeneration,
-    { ownerHostId: document.ownerHostId, numberedBy },
-  );
   if (importedEdit) notifyDraftLocalEdit(document.draftId);
 }
 
