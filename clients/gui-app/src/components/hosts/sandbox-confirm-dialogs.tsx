@@ -567,7 +567,7 @@ export function SandboxDestroyDialog(
       onOpenChange={props.onOpenChange}
       onCloseAutoFocus={props.onCloseAutoFocus}
       title={`Destroy ${name}?`}
-      description={`${destroyWarning(props.sandbox, report, runsNothing)} The disk is not recoverable; files on it were never synced anywhere. Published conversations stay readable.`}
+      description={`${destroyWarning(props.sandbox, report, runsNothing)} Any bots on it stop. The disk and its files are lost. Published chat history stays readable.`}
       cascadeSummary={null}
       actionLabel="Destroy"
       isPending={operation?.kind === "pending" && operation.verb === "destroy"}

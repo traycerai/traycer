@@ -5314,7 +5314,7 @@ describe("<SandboxesSettingsPanel />", () => {
     it("says nothing runs on a released pod's Destroy when the registry also has it released (V8)", async () => {
       const dialog = await releasedPodDestroy("released");
       expect(dialog.textContent).toContain(
-        "Nothing is running on it. The disk is not recoverable; files on it were never synced anywhere. Published conversations stay readable.",
+        "Nothing is running on it. Any bots on it stop. The disk and its files are lost. Published chat history stays readable.",
       );
     });
 

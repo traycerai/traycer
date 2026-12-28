@@ -238,6 +238,17 @@ describe("<DeleteBotDialog /> what goes with the bot", () => {
     expect(screen.queryByText(/Comment naming the bot|@traycerai/u)).toBeNull();
   });
 
+  it("says the bot's chats and history are deleted while its shared connection stays", async () => {
+    mountDialog([BOT], createRulesServer([]), () => undefined);
+    const dialog = screen.getByTestId("confirm-destructive-dialog");
+
+    await waitFor(() => expect(confirmButton().disabled).toBe(false));
+    expect(dialog.textContent).toMatch(/chats?.*history|history.*chats?/iu);
+    expect(dialog.textContent).toMatch(
+      /shared connection.*(stay|remain)|connection.*stay/iu,
+    );
+  });
+
   it("counts its thread and its worker, and lists what is removed", async () => {
     mountDialog(
       [BOT, THREAD, WORKER],

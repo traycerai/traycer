@@ -596,7 +596,7 @@ describe("team destroy", () => {
 
     const dialog = await screen.findByTestId("confirm-destructive-dialog");
     expect(dialog.textContent).toContain(
-      "Destroying ends every running session. The disk",
+      "Destroying ends every running session. Any bots on it stop. The disk",
     );
     expect(dialog.textContent).not.toContain("told who destroyed it");
     expect(screen.getByTestId("sandbox-confirm-destroy-typed")).toBeDefined();
@@ -877,7 +877,7 @@ describe("a team pod's stale Try again and confirmations on its own page", () =>
   it("says nothing runs in a released pod's Destroy when the registry also has it released (V8)", async () => {
     const dialog = await openHeaderDestroy(releasedPodRow("released"));
     expect(dialog.textContent).toContain(
-      "Nothing is running on it. The disk is not recoverable; files on it were never synced anywhere. Published conversations stay readable.",
+      "Nothing is running on it. Any bots on it stop. The disk and its files are lost. Published chat history stays readable.",
     );
     expect(screen.queryByTestId("sandbox-confirm-sessions")).toBeNull();
   });
