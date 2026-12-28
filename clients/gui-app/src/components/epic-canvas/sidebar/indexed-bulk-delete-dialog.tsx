@@ -90,6 +90,8 @@ function reportBatch(
   const definite: OwnerHostBatchWriteOutcome[] = [];
   for (const { subtree, result } of settled) {
     const { outcome } = result;
+    // A late confirmation settles the notice only. Never act on a replacement row.
+    if (outcome === "acknowledged") continue;
     if (outcome === "notLive" && checked) {
       alreadyGone.push(subtree.artifactId);
       continue;
@@ -118,7 +120,7 @@ function reportBatch(
     });
   }
   toastFromOwnerHostBatchWriteFailuresWithUnconfirmed(
-    definite,
+    unconfirmed > 0 ? definite.filter((row) => row.error !== null) : definite,
     {
       beforeDispatch: 0,
       afterDispatch: unconfirmed,
@@ -386,7 +388,7 @@ export function IndexedBulkDeleteDialog(props: IndexedBulkDeleteDialogProps) {
     canDelete,
     requiresCurrentSelection,
     isPending: deleting,
-  } = useEpicIndexCheckedDelete(session, "selection");
+  } = useEpicIndexCheckedDelete(session);
   const { known, answer, unavailable, reopened, refresh } = useSelectionOpening(
     props,
     deleting,

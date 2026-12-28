@@ -391,11 +391,9 @@ describe("IndexedBulkDeleteDialog on a multi-page selection", () => {
     act(() => held.release(DELETE_OK));
     await waitFor(() => expect(rig.queryClient.isMutating()).toBe(0));
 
-    await waitFor(() =>
-      expect(toasts.messages).toEqual([
-        "Couldn't confirm all 1 selected artifacts were deleted. Check them and delete any that weren't.",
-      ]),
-    );
+    expect(toasts.messages).toEqual([]);
+    expect(onRootsDeleted).not.toHaveBeenCalled();
+    expect(onRootsEnded).not.toHaveBeenCalled();
     expect(tiles.stateOf("a-1")).toEqual(TILES_UNTOUCHED);
     expect(onDeletedSelection).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();
