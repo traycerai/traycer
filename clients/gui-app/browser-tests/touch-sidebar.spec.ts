@@ -314,15 +314,13 @@ test("the open Duo held upright keeps its buttons in the strip across the top, c
   for (const [x, y] of [
     [2, toggle.y + 4],
     [toggle.x + toggle.width - 2, 60],
-    [toggle.x + toggle.width / 2, toggle.y + toggle.height - 2],
+    [toggle.x + toggle.width / 2, toggle.y + toggle.height - 4],
   ]) {
-    expect(
-      await showButton(page).evaluate(
-        (node, [left, top]) =>
-          node.contains(document.elementFromPoint(left, top)),
-        [x, y],
-      ),
-    ).toBe(true);
+    await page.touchscreen.tap(x, y);
+    await expect(hideButton(page)).toBeInViewport();
+    await hideButton(page).tap();
+    await expect(showButton(page)).toBeVisible();
+    await expect(strip(page)).not.toBeInViewport();
   }
 
   await bell(page).tap();
