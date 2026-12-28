@@ -6088,6 +6088,16 @@ export function keepUnsentLandingContent(
 // A refused close or reopen may follow a save on another device. Check
 // again after image reads and the editor flush. Only the tab gesture can
 // move to that revision, never words typed on top of the older document.
+export function onlyLandingViewChanged(draft: LandingDraftTab): boolean {
+  return (
+    !draft.keepSubmittedContent &&
+    !draft.mirrorOutstanding &&
+    (draft.localContentGeneration ?? 0) <= draft.syncedGeneration &&
+    draft.mirrorBase !== undefined &&
+    draft.mirrorBase.digest === localLandingAuthoredDigest(draft)
+  );
+}
+
 function planLandingViewConflict(
   document: LandingHostDocument,
   content: JsonContent,
@@ -6103,10 +6113,9 @@ function planLandingViewConflict(
     existing.generation <= existing.syncedGeneration
   )
     return null;
-  const digest = localLandingAuthoredDigest(existing);
   if (
-    digest !== existing.mirrorBase?.digest &&
-    digest !== landingAuthoredDigest(document)
+    !onlyLandingViewChanged(existing) &&
+    localLandingAuthoredDigest(existing) !== landingAuthoredDigest(document)
   )
     return null;
   const row = landingRowFromHostDocument({
@@ -6116,7 +6125,11 @@ function planLandingViewConflict(
     omitted: undefined,
     sameBody: sameDraftHostContent(existing.content, content),
   });
-  const pending = existing.closed !== document.portable.closed;
+  // A close made before the store was identified stays local when the
+  // newly identified store holds a different edit.
+  const pending =
+    existing.mirrorBase?.storeId !== "" &&
+    existing.closed !== document.portable.closed;
   return {
     kind: "row",
     ...row,

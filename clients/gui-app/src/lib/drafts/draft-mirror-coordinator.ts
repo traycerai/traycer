@@ -35,10 +35,7 @@ import {
   endDraftMirrorWrites,
   mirroredDraftWriteSignal,
 } from "./draft-mirror-write-lifetime";
-import {
-  landingAuthoredDigest,
-  localLandingAuthoredDigest,
-} from "./landing-authored-digest";
+import { landingAuthoredDigest } from "./landing-authored-digest";
 import {
   closingDraftCopyId,
   landingDraftContentFingerprint,
@@ -138,6 +135,7 @@ import {
   applyLandingHostDocument,
   applyLandingHostDocuments,
   applyLandingViewConflict,
+  onlyLandingViewChanged,
   collectLandingDirtyWrites,
   collectUnadoptedLandingDrafts,
   deleteLandingDraftOnHost,
@@ -2532,18 +2530,20 @@ function collectAllDirtyWrites(hostId: string): readonly DraftDirtyWrite[] {
       landingRow: draft,
       landingSubmitting: () => draftRuntimeRegistry.isSubmitting(draft.id),
       separateLandingEdit: () => {
+        draftRuntimeRegistry.flush(draft.id);
         const live = useLandingDraftStore
           .getState()
           .drafts.find((row) => row.id === draft.id);
-        return live?.adoption.state === "adopted" &&
-          live.adoption.hostId === hostId &&
-          live.origin !== "replica" &&
-          landingDraftIsDirty(draft.id) &&
-          // A tab gesture also increments generation. It is not a second edit.
-          (!live.mirrorBase ||
-            live.mirrorBase.digest !== localLandingAuthoredDigest(live))
-          ? copyConflictingLandingDraft(draft.id)
-          : null;
+        if (
+          live?.adoption.state !== "adopted" ||
+          live.adoption.hostId !== hostId ||
+          live.origin === "replica" ||
+          !landingDraftIsDirty(draft.id)
+        )
+          return null;
+        if (onlyLandingViewChanged(live) && !draftHasWorkInFlight(live))
+          return { viewOnly: true };
+        return copyConflictingLandingDraft(draft.id);
       },
     });
   }

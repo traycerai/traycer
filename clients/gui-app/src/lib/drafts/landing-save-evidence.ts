@@ -71,7 +71,7 @@ export function rememberLandingSave(
     owner: string | null;
     generation: number | null;
   },
-): void {
+): LandingMirrorSave | undefined {
   const lifetime = readDraftOwnerLifetimeSnapshot();
   if (!lifetime || lifetime.owner !== owner) return;
   if (
@@ -110,6 +110,24 @@ export function rememberLandingSave(
           : draft,
       ),
     }));
+  return proof;
+}
+
+// A definitive refusal ends only the attempt that received it. A transport
+// failure instead leaves its evidence for reconciliation on the next read.
+export function rejectLandingSave(
+  draftId: string,
+  hostId: string,
+  proof: LandingMirrorSave,
+) {
+  if (landingSaveFor(draftId, hostId)?.proof === proof) saves.delete(draftId);
+  useLandingDraftStore.setState((state) => ({
+    drafts: state.drafts.map((row) =>
+      row.id === draftId && row.mirrorOutstanding === proof
+        ? { ...row, mirrorOutstanding: undefined }
+        : row,
+    ),
+  }));
 }
 
 function scoped(
@@ -175,7 +193,7 @@ export function captureLandingSave(row: LandingDraftTab): LandingSave | null {
   const saved =
     landingSaveFor(row.id, hostId) ?? restoredLandingSave(row, hostId);
   if (
-    !saved ||
+    !saved?.storeId ||
     saved.storeId === CLOUD_DRAFT_STORE_ID ||
     saved.proof.digest !== localLandingAuthoredDigest(row)
   )
@@ -203,7 +221,7 @@ export function captureSupersededLandingSave(
   if (row.ownerHostId !== null && row.ownerHostId !== hostId) return null;
   const saved =
     landingSaveFor(row.id, hostId) ?? restoredLandingSave(row, hostId);
-  if (!saved) return null;
+  if (!saved?.storeId) return null;
   const { storeId, expectedRevision, outstandingDigest } = saved;
   const base = outstandingDigest
     ? scoped(row, row.mirrorBase, hostId, saved.lifetime.owner)
