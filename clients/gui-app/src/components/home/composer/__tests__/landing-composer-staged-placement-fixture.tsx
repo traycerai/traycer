@@ -191,11 +191,18 @@ vi.setConfig({ testTimeout: 60_000 });
 
 type StagedSendScenario =
   | keyof typeof CREATE_ANSWERS
-  | { readonly beforeCreate: "kept" | "uncertain" }
+  | {
+      readonly beforeCreate: "kept" | "uncertain";
+      readonly challenge?: "press" | "ipc" | "split" | "peer" | "unavailable";
+    }
   | { readonly reloadAfterRetirement: "exists" | "absent" };
 
 function startConditions(scenario: StagedSendScenario) {
   return {
+    challenge:
+      typeof scenario === "object" && "beforeCreate" in scenario
+        ? scenario.challenge
+        : undefined,
     outcome: typeof scenario === "string" ? scenario : ("accepted" as const),
     beforeCreate:
       typeof scenario === "object" && "beforeCreate" in scenario
@@ -208,9 +215,10 @@ export const stagedSend = async (
   scenario: StagedSendScenario,
   signal: AbortSignal,
 ): Promise<void> => {
-  const { outcome, beforeCreate } = startConditions(scenario);
+  const { outcome, beforeCreate, challenge } = startConditions(scenario);
   // Each case loads its own bridges, stores and harness.
   vi.resetModules();
+  localStorage.clear();
   const originalFetch = Object.getOwnPropertyDescriptor(globalThis, "fetch");
   const unfinished: Array<Promise<unknown>> = [];
   const releaseBeforeDrain: Array<() => void> = [];
@@ -561,6 +569,7 @@ export const stagedSend = async (
     );
     preMainCloseDisposers.push(() => sendsPort.resetUndeliveredSendsForTests());
     signal.throwIfAborted();
+    let beforeRemoval = (): void => undefined;
     let removalReply: unknown;
     let absenceWhileHeld: unknown;
     let staleConfirmation: unknown;
@@ -569,6 +578,8 @@ export const stagedSend = async (
       async prepareLandingReturn(request) {
         if (!pendingBridge.prepareLandingReturn)
           throw new Error("missing prepare IPC");
+        if ("kind" in request && request.kind === "remove-source")
+          beforeRemoval();
         const result = await pendingBridge.prepareLandingReturn(request);
         if ("kind" in request && request.kind === "remove-source") {
           removalReply = result;
@@ -722,6 +733,19 @@ export const stagedSend = async (
     );
     cleanupHarness = () => harness.cleanupComposerHarness();
     harness.setupComposerHarness();
+    const configureProvider = () => {
+      if (challenge === "press") {
+        host.providers = host.providers?.map((provider) => ({
+          ...provider,
+          auth: { ...provider.auth, status: "authenticated" },
+          profiles: provider.profiles.map((profile) => ({
+            ...profile,
+            auth: { ...profile.auth, status: "authenticated" },
+          })),
+        }));
+      }
+    };
+    configureProvider();
     const activeLedger = ledger;
     const preferenceBridge = main.bridge;
     installDesktopLandingSends(window.landingSends);
@@ -768,7 +792,32 @@ export const stagedSend = async (
     projection.setLandingAdmission(
       admission.writeAdmissionId ?? admission.admissionId,
     );
-    window.onSnapshot(applyLandingDraftDesktopProjection);
+    let lostChecks = 0;
+    window.onSnapshot((snapshot) => {
+      if (
+        (challenge !== "ipc" && challenge !== "unavailable") ||
+        !snapshot.landingDraftsRestored
+      )
+        return applyLandingDraftDesktopProjection(snapshot);
+      const call = window.landingSends.call.bind(window.landingSends);
+      const spy = vi
+        .spyOn(window.landingSends, "call")
+        .mockImplementation((request) => {
+          if (
+            request.kind === "check-draft" &&
+            (lostChecks === 0 || challenge === "unavailable")
+          ) {
+            lostChecks++;
+            throw new Error("IPC lost");
+          }
+          return call(request);
+        });
+      try {
+        applyLandingDraftDesktopProjection(snapshot);
+      } finally {
+        spy.mockRestore();
+      }
+    });
 
     mark("acquire-auth");
     signIn = await acquire(
@@ -912,7 +961,11 @@ export const stagedSend = async (
     let submitTerminal = Promise.withResolvers<SubmitTerminal>();
     host.observeSubmit = (observation) => {
       submitCalls += 1;
-      if (submitCalls > presses || cleanupStarted) duplicateActivity = true;
+      if (
+        submitCalls > presses + Number(challenge === "press") ||
+        cleanupStarted
+      )
+        duplicateActivity = true;
       if (observation.kind === "threw") {
         submitTerminal.resolve({ kind: "threw", error: observation.error });
       } else if (observation.value instanceof Promise) {
@@ -1100,6 +1153,60 @@ export const stagedSend = async (
       expect(sibling.firstSnapshot().landingDrafts).toContainEqual(saved);
     };
     await prepareRefusal();
+    const prepareSplit = () => {
+      if (challenge !== "split" && challenge !== "peer") return null;
+      const peer = {
+        kind: "draft" as const,
+        id: useLandingDraftStore.getState().createDraft(EMPTY_TERMINAL),
+      };
+      const source = { kind: "draft" as const, id: draftId };
+      const otherFocused = challenge === "peer";
+      const left = otherFocused ? peer : source;
+      const right = otherFocused ? source : peer;
+      const side = otherFocused ? "right" : "left";
+      const pair = {
+        kind: "split",
+        id: "pair",
+        left: { kind: "tab", ref: left },
+        right: { kind: "tab", ref: right },
+        focusedSide: side,
+        routeBackingSide: side,
+        leftRatio: 0.4,
+      } as const;
+      tabs.useTabsStore.setState({
+        items: [pair],
+        activeItemId: pair.id,
+        stripOrder: [left, right],
+      });
+      useLandingDraftStore.getState().setActiveDraft(draftId);
+      if (otherFocused) {
+        beforeRemoval = () => {
+          coordinator.tabCommandCoordinator.activateTab({
+            kind: "ref",
+            ref: peer,
+          });
+          useLandingDraftStore.getState().setActiveDraft(peer.id);
+        };
+      }
+      return {
+        ...pair,
+        focusedSide: "left",
+        routeBackingSide: "left",
+      } as const;
+    };
+    const expectedPair = prepareSplit();
+    const expectReturnedLayout = () => {
+      const layout = tabs.useTabsStore.getState();
+      if (expectedPair !== null) {
+        expect(layout.items).toEqual([expectedPair]);
+        expect(layout.activeItemId).toBe(expectedPair.id);
+      } else {
+        expect(layout.stripOrder).toEqual([{ kind: "draft", id: draftId }]);
+      }
+      expect(useLandingDraftStore.getState().activeDraftId).toBe(
+        expectedPair?.left.ref.id ?? draftId,
+      );
+    };
     const ready = waitFor(
       () => {
         const button = screen.getByRole("button", { name: "Submit landing" });
@@ -1438,6 +1545,92 @@ export const stagedSend = async (
     );
     expect(readStagedSandbox(SURFACE)).toBeNull();
 
+    const checkSecondPress = async (): Promise<void> => {
+      const write = sendsPort.writeUndeliveredSends;
+      const paused = Promise.withResolvers<void>();
+      const spy = vi
+        .spyOn(sendsPort, "writeUndeliveredSends")
+        .mockImplementation((writes, revision) => {
+          if (
+            writes.some(
+              (w) =>
+                w.kind === "put" && w.key === pendingKey && w.value === "null",
+            )
+          ) {
+            paused.resolve();
+            return {
+              kind: "written",
+              revision,
+              outcomes: writes.map(() => "conflict" as const),
+            };
+          }
+          return write(writes, revision);
+        });
+      testSpies.push(() => spy.mockRestore());
+      const driver = await mountDriver(() =>
+        Promise.resolve({ kind: "unauthorized" }),
+      );
+      await wait(paused.promise);
+      view?.unmount();
+      view = mountComposerWithDraftSurface(draftId, null, binding);
+      act(() => host.installEditor?.());
+      const button = screen.getByRole<HTMLButtonElement>("button", {
+        name: "Submit landing",
+      });
+      await wait(waitFor(() => expect(button.disabled).toBe(false)));
+      submitTerminal = Promise.withResolvers<SubmitTerminal>();
+      fireEvent.click(button);
+      expect(await observe(submitTerminal.promise)).toEqual({
+        kind: "resolved",
+        value: false,
+      });
+      expect(submitCalls).toBe(2);
+      expect(driver.calls()).toBe(0);
+      expect(requester.sockets()).toHaveLength(0);
+      expect(
+        requester
+          .requestCompletions()
+          .filter(({ method }) => method === "epic.create"),
+      ).toEqual([]);
+      expect(
+        useLandingDraftStore.getState().drafts.find((row) => row.id === draftId)
+          ?.content,
+      ).toEqual(TYPED);
+      // Pick a different sandbox while the first reconciliation is still held.
+      const { supersedeReturnedSandbox } = await load(
+        import("@/lib/sandboxes/returned-sandbox"),
+      );
+      const { dropSourcePresentMarkedSend } = await load(
+        import("@/lib/sandboxes/pending-sandbox-send"),
+      );
+      const alternate = { ...NEW_STAGE, name: "other-work" };
+      act(() => {
+        supersedeReturnedSandbox(SURFACE);
+        useStagedSandboxStore.getState().stage(SURFACE, alternate);
+      });
+      // A cross-window refresh can replace the in-memory send before the write.
+      const held = pendingStore.readPendingSandboxSend(pendingId);
+      await act(async () => {
+        await pendingStore.usePendingSandboxSendStore.persist.rehydrate();
+      });
+      expect(pendingStore.readPendingSandboxSend(pendingId)).not.toBe(held);
+      spy.mockRestore();
+      await act(async () => {
+        expect(await dropSourcePresentMarkedSend(pendingId, () => true)).toBe(
+          true,
+        );
+      });
+      expect(pendingStore.readPendingSandboxSend(pendingId)).toBeNull();
+      expect(readStagedSandbox(SURFACE)?.target).toEqual(alternate);
+      expect(
+        useLandingDraftStore
+          .getState()
+          .drafts.find((row) => row.id === draftId),
+      ).toMatchObject({ content: TYPED, returnedSandbox: null });
+      expect(driver.calls()).toBe(0);
+      expect(requester.sockets()).toHaveLength(0);
+    };
+
     const expectUnissued = async (): Promise<void> => {
       await wait(launch.promise);
       expect(
@@ -1453,13 +1646,19 @@ export const stagedSend = async (
       if (beforeCreate === "kept") {
         expect(removalReply).toEqual({ kind: "source-kept" });
         expect(source).toEqual(saved);
+        if (challenge === "unavailable") {
+          expect(lostChecks).toBe(2);
+          expect(state.drafts.some((row) => row.id === draftId)).toBe(false);
+          expect(failureToast).toHaveBeenCalledWith(
+            "Your message wasn't sent. Reopen this window and check Drafts.",
+          );
+          return;
+        }
+        if (challenge === "ipc") expect(lostChecks).toBe(1);
         expect(state.drafts.filter((row) => row.id === draftId)).toEqual([
           expect.objectContaining({ content: TYPED }),
         ]);
-        expect(state.activeDraftId).toBe(draftId);
-        expect(tabs.useTabsStore.getState().stripOrder).toEqual([
-          { kind: "draft", id: draftId },
-        ]);
+        expectReturnedLayout();
         expect(failureToast).not.toHaveBeenCalled();
       } else {
         expect(removalReply).toMatchObject({ kind: "source-removed" });
@@ -1478,6 +1677,7 @@ export const stagedSend = async (
           "Your message wasn't sent. It's waiting in this app. Check Drafts before sending again.",
         );
       }
+      if (challenge === "press") return checkSecondPress();
       const driven = await mountDriver(() =>
         Promise.resolve({ kind: "unauthorized" }),
       );
@@ -1497,10 +1697,12 @@ export const stagedSend = async (
       expect(driven.calls()).toBe(0);
       expect(requester.sockets()).toHaveLength(0);
       if (beforeCreate === "kept") {
-        expect(useLandingDraftStore.getState().activeDraftId).toBe(draftId);
-        expect(tabs.useTabsStore.getState().stripOrder).toEqual([
-          { kind: "draft", id: draftId },
-        ]);
+        expectReturnedLayout();
+        expect(
+          useLandingDraftStore
+            .getState()
+            .drafts.find((row) => row.id === draftId)?.returnedSandbox?.target,
+        ).toEqual(NEW_STAGE);
       }
     };
     if (beforeCreate !== null) {

@@ -3539,7 +3539,7 @@ export function useLandingComposerActions(
         return "issue-not-current";
       };
       let finishLaunch: (() => void) | null = null;
-      let discardUnissued: (() => boolean) | null = null;
+      let discardUnissued: ((returnedDraftId: string) => boolean) | null = null;
       /** Opens the task's tab, or on desktop hands the source to main; false when it cannot. */
       const placeTask = (): boolean => {
         if (!desktopAtPress && desktop === undefined) {
@@ -3707,7 +3707,7 @@ export function useLandingComposerActions(
             // A moved or edited tab keeps its session and placement metadata.
             if (
               ownsTaskSync() &&
-              discardUnissued?.() &&
+              discardUnissued?.(draftId) &&
               originCurrent() &&
               ownsTaskSync()
             ) {
@@ -3729,6 +3729,15 @@ export function useLandingComposerActions(
         const chatId = pendingSandboxSendChatId(handed.sendId);
         afterOpeningComposed(chatId, () => {
           if (!authorized()) return;
+          if (
+            !useLandingDraftStore
+              .getState()
+              .drafts.some((row) => row.id === draftId)
+          ) {
+            toast.error(
+              "Your message wasn't sent. Reopen this window and check Drafts.",
+            );
+          }
           // Only the untouched opening belongs to this refusal. A moved
           // tile or text typed for the next message stays with its tab.
           const opening = readOpeningSend(chatId);
@@ -4314,7 +4323,7 @@ function placeStagedDesktopTask(input: {
   readonly current: () => boolean;
   readonly originCurrent: () => boolean;
   readonly publish: () => void;
-}): (() => boolean) | null {
+}): ((returnedDraftId: string) => boolean) | null {
   const { desktop, accountId, epicId, tabId, epicTitle, navigate } = input;
   const { draftId } = desktop;
   const current = (): boolean =>
@@ -4360,7 +4369,7 @@ function placeStagedDesktopTask(input: {
       undefined,
     );
   if (!owned()) return null;
-  return () => placed.discardUnissued(input.originCurrent);
+  return (draftId) => placed.discardUnissued(input.originCurrent, draftId);
 }
 
 /**

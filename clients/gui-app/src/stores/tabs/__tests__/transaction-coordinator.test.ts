@@ -705,12 +705,46 @@ describe("tab command coordinator transactions", () => {
       retireOpening();
       expect(tilesOfTab()).toEqual([]);
 
-      expect(placed.discardUnissued(() => true)).toBe(true);
+      expect(placed.discardUnissued(() => true, null)).toBe(true);
 
       expect(flattenLayoutRefs(layoutFromTabsState())).toEqual([]);
       const canvas = useEpicCanvasStore.getState();
       expect(canvas.openTabOrder).not.toContain(TAB_ID);
       expect(canvas.tabsById[TAB_ID]).toBeUndefined();
+    });
+
+    it("never restores a retired draft into a split even if its row reappears", () => {
+      const peer = openEpicSource("peer", "Peer").ref;
+      const draft = openDraftSource();
+      const saved = useLandingDraftStore.getState().drafts;
+      const pair = {
+        kind: "split",
+        id: "return-to-right",
+        left: { kind: "tab", ref: peer },
+        right: { kind: "tab", ref: draft },
+        focusedSide: "right",
+        routeBackingSide: "right",
+        leftRatio: 0.4,
+      } as const;
+      seedCommittedLayout({
+        ...layoutFromTabsState(),
+        items: [pair],
+        activeItemId: pair.id,
+      });
+      const placed = replaceGuarded(
+        draft.id,
+        { epicId: EPIC_ID, tabId: TAB_ID },
+        null,
+        true,
+      );
+      if (placed.kind !== "replaced") throw new Error("the tab was not placed");
+      tabCommandCoordinator.activateTab({ kind: "ref", ref: peer });
+      useLandingDraftStore.setState({ drafts: saved });
+
+      expect(landingDraftIsRetired(draft.id)).toBe(true);
+      const layout = layoutFromTabsState();
+      expect(placed.discardUnissued(() => true, draft.id)).toBe(false);
+      expect(layoutFromTabsState()).toEqual(layout);
     });
 
     /** The strip's refs, in order, as keys. */
@@ -754,7 +788,7 @@ describe("tab command coordinator transactions", () => {
         openTile(OPENING);
         retireOpening();
 
-        expect(placed.discardUnissued(() => true)).toBe(true);
+        expect(placed.discardUnissued(() => true, null)).toBe(true);
 
         expect(stripKeys()).toEqual(
           [...ahead, ...behind].map(({ ref }) => tabRefKey(ref)),
@@ -770,7 +804,7 @@ describe("tab command coordinator transactions", () => {
       if (closed === undefined) throw new Error("no tab behind");
       expect(tabCommandCoordinator.closeRef(closed.ref)).toBe(true);
 
-      expect(placed.discardUnissued(() => true)).toBe(true);
+      expect(placed.discardUnissued(() => true, null)).toBe(true);
 
       expect(stripKeys()).toEqual(
         [...ahead.map(({ ref }) => ref), opened.ref].map(tabRefKey),
@@ -821,7 +855,7 @@ describe("tab command coordinator transactions", () => {
       expect(change(ref, other.ref)).toBe(true);
       const before = stripKeys();
 
-      expect(placed.discardUnissued(() => true)).toBe(false);
+      expect(placed.discardUnissued(() => true, null)).toBe(false);
 
       expect(stripKeys()).toEqual(before);
       expect(stripKeys()).toContain(tabRefKey(ref));
@@ -834,7 +868,7 @@ describe("tab command coordinator transactions", () => {
       openTile(BESIDE);
       retireOpening();
 
-      expect(placed.discardUnissued(() => true)).toBe(false);
+      expect(placed.discardUnissued(() => true, null)).toBe(false);
 
       expectTabKept();
       expect(tilesOfTab()).toEqual([BESIDE.instanceId]);
@@ -844,7 +878,7 @@ describe("tab command coordinator transactions", () => {
       const placed = place("reserved");
       openTile(BESIDE);
 
-      expect(placed.discardUnissued(() => true)).toBe(false);
+      expect(placed.discardUnissued(() => true, null)).toBe(false);
 
       expectTabKept();
       expect(tilesOfTab()).toEqual([BESIDE.instanceId]);

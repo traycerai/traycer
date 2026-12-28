@@ -162,7 +162,10 @@ export type GuardedDraftEpicResult =
       readonly kind: "replaced";
       readonly ref: TabRef;
       readonly activate: boolean;
-      readonly discardUnissued: (current: () => boolean) => boolean;
+      readonly discardUnissued: (
+        current: () => boolean,
+        returnedDraftId: string | null,
+      ) => boolean;
     };
 
 export interface ReplaceDraftWithDraftCommand {
@@ -467,6 +470,30 @@ function focusedRef(layout: PersistedTabStripLayout): TabRef | null {
   if (active.kind === "tab") return active.ref;
   const side = active.focusedSide === "left" ? active.left : active.right;
   return side.kind === "tab" ? side.ref : null;
+}
+
+/** Undo just the original side. The restore may already have appended the draft. */
+function restoreSplitDraft(
+  layout: PersistedTabStripLayout,
+  placed: StripItem | null,
+  task: TabRef,
+  draft: TabRef,
+): PersistedTabStripLayout | null {
+  if (placed?.kind !== "split" || !sourceHasRef(draft)) return null;
+  const live = findStripItemForRef(layout, task);
+  if (live?.kind !== "split" || live.id !== placed.id) return null;
+  const side = (item: typeof live) =>
+    item.left.kind === "tab" && tabRefKey(item.left.ref) === tabRefKey(task)
+      ? "left"
+      : "right";
+  if (side(live) !== side(placed) || isTabStructurallyLocked(draft))
+    return null;
+  const restored = findStripItemForRef(layout, draft);
+  if (restored?.kind === "split") return null;
+  return replaceLayoutRef(removeLayoutRef(layout, draft), {
+    previous: task,
+    next: draft,
+  });
 }
 
 /**
@@ -1687,13 +1714,23 @@ export class TabCommandCoordinator {
       // tile in it, then let the current strip reconcile around any
       // intervening edits. A tile that came and went leaves another canvas
       // object, so the canvas is judged by what it holds.
-      discardUnissued: (authorized) => {
+      discardUnissued: (authorized, returnedDraftId) => {
+        const restoreSide = () =>
+          returnedDraftId === command.draftId
+            ? restoreSplitDraft(
+                currentLayout(),
+                result.normalized,
+                nextRef,
+                previous,
+              )
+            : null;
         const unusedCanvas = (): EpicCanvasState | null => {
           const canvas =
             useEpicCanvasStore.getState().canvasByTabId[command.epicTabId];
           return canvas !== undefined &&
             Object.keys(canvas.tilesByInstanceId).length === 0 &&
-            tabLeftInPlace(nextRef, original.items, originalIndex) &&
+            (tabLeftInPlace(nextRef, original.items, originalIndex) ||
+              restoreSide() !== null) &&
             sourceOpen() &&
             authorized()
             ? canvas
@@ -1719,8 +1756,12 @@ export class TabCommandCoordinator {
             removed.exact = useEpicCanvasStore
               .getState()
               .discardGuardedEpicTab({ tab: sourceTab, canvas });
-            if (removed.exact)
+            if (removed.exact) {
+              const restored = restoreSide();
+              if (restored !== null)
+                useTabsStore.getState().replaceLayoutForTransaction(restored);
               this.ledger = { ...this.ledger, reconciliationDirty: true };
+            }
           },
         });
         const canvas = useEpicCanvasStore.getState();

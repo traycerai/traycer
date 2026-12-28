@@ -102,6 +102,7 @@ import {
 import {
   completeLandingDraftDelete,
   isLandingDraftRetirementKey,
+  landingDraftAdmission,
   landingDraftIsRetired,
   landingDraftIsRetiredByList,
   landingDraftMayRestore,
@@ -1806,8 +1807,17 @@ function readProjectedDrafts(
   const allowed = listedDraftsAllowedToRestore(
     snapshot.landingDrafts.map(({ id }) => id),
   );
-  const mayRestore = (draftId: string): boolean =>
-    allowed?.has(draftId) ?? landingDraftMayRestore(draftId);
+  const mayRestore = (draftId: string): boolean => {
+    if (allowed !== null) return allowed.has(draftId);
+    const admission = landingDraftAdmission(draftId);
+    // Main may send the restore only once. Ask again only for a missing reply.
+    if (
+      snapshot.landingDraftsRestoredIfMissing === true &&
+      admission === "unavailable"
+    )
+      return landingDraftMayRestore(draftId);
+    return admission === "allowed";
+  };
   return snapshot.landingDrafts.flatMap((draft) => {
     if (!mayRestore(draft.id)) return [];
     // T6: the desktop payload now carries real rich content (hash-only image
