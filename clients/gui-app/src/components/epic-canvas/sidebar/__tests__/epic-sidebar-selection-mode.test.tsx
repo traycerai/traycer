@@ -834,58 +834,66 @@ function recordPreparedOpen(
   return null;
 }
 
-vi.mock("@/stores/epics/canvas/store", () => ({
-  findOpenArtifactInTab: (_tabId: string, nodeId: string) =>
-    testState.openArtifactById[nodeId] ?? null,
-  // Keyed by id AND host, like the real selector: a same-id tile on another
-  // host is a different identity and must never be returned for a lookup
-  // naming this one.
-  findOpenTileInTab: (
-    _tabId: string,
-    node: { readonly id: string; readonly hostId?: string | null },
-  ) => testState.openTileByIdentity[`${node.id}::${node.hostId ?? ""}`] ?? null,
-  useActiveEpicArtifactId: () => testState.activeArtifactId,
-  useActiveEpicArtifactRef: () =>
-    testState.activeArtifactId === null
-      ? null
-      : { id: testState.activeArtifactId, type: "spec" },
-  useEpicCanvasStore: Object.assign(
-    (selector: (state: unknown) => unknown) =>
-      selector({
-        // No tile is in front for the panel's follow rule to read.
-        canvasByTabId: {},
-        closeCanvasTab: testState.closeCanvasTab,
-        markArtifactSelfDeleted: testState.markArtifactSelfDeleted,
-        openTilePreviewInTab: vi.fn(),
-        pendingRootCreatesByEpic: {},
-        preAckRootCreatesByEpic: {},
-        promotePreviewInTab: vi.fn(),
-        renameArtifactInTab: vi.fn(),
-        unmarkArtifactSelfDeleted: testState.unmarkArtifactSelfDeleted,
-      }),
-    {
-      // `openTileWithNavigation` reads the store imperatively: `canvasByTabId`
-      // for the resolver, `tabsById[tabId].epicId` to decide whether to wrap
-      // the prepare in `navigateNested`, and the `*FromSource` actions the
-      // executor dispatches into. Only the boundary functions are exposed -
-      // never a raw `openTileInTab` - so a regression to a direct canvas
-      // mutation throws instead of silently passing.
-      getState: () => ({
-        canvasByTabId: {},
-        tabsById: { [TAB_ID]: { epicId: EPIC_ID } },
-        prepareOpenTileInTabFocusTargetFromSource: recordPreparedOpen,
-        prepareOpenTilePreviewInTabFocusTargetFromSource: recordPreparedOpen,
-        prepareOpenTileInBackgroundTabFocusTargetFromSource: recordPreparedOpen,
-        closedTilePayloadsByTabId: {},
-        discardClosedTilePayload: vi.fn(),
-        markArtifactSelfDeleted: testState.markArtifactSelfDeleted,
-        unmarkArtifactSelfDeleted: testState.unmarkArtifactSelfDeleted,
-      }),
-    },
-  ),
-  useIsActiveEpicArtifact: () => false,
-  useOpenTileContentIds: () => testState.openTileContentIds,
-}));
+vi.mock("@/stores/epics/canvas/store", async (importOriginal) => {
+  const { useEpicCanvasStore: realCanvas } =
+    await importOriginal<typeof import("@/stores/epics/canvas/store")>();
+  return {
+    findOpenArtifactInTab: (_tabId: string, nodeId: string) =>
+      testState.openArtifactById[nodeId] ?? null,
+    // Keyed by id AND host, like the real selector: a same-id tile on another
+    // host is a different identity and must never be returned for a lookup
+    // naming this one.
+    findOpenTileInTab: (
+      _tabId: string,
+      node: { readonly id: string; readonly hostId?: string | null },
+    ) =>
+      testState.openTileByIdentity[`${node.id}::${node.hostId ?? ""}`] ?? null,
+    useActiveEpicArtifactId: () => testState.activeArtifactId,
+    useActiveEpicArtifactRef: () =>
+      testState.activeArtifactId === null
+        ? null
+        : { id: testState.activeArtifactId, type: "spec" },
+    useEpicCanvasStore: Object.assign(
+      (selector: (state: unknown) => unknown) =>
+        selector({
+          // No tile is in front for the panel's follow rule to read.
+          canvasByTabId: {},
+          closeCanvasTab: testState.closeCanvasTab,
+          markArtifactSelfDeleted: testState.markArtifactSelfDeleted,
+          openTilePreviewInTab: vi.fn(),
+          pendingRootCreatesByEpic: {},
+          preAckRootCreatesByEpic: {},
+          promotePreviewInTab: vi.fn(),
+          renameArtifactInTab: vi.fn(),
+          unmarkArtifactSelfDeleted: testState.unmarkArtifactSelfDeleted,
+        }),
+      {
+        // `openTileWithNavigation` reads the store imperatively: `canvasByTabId`
+        // for the resolver, `tabsById[tabId].epicId` to decide whether to wrap
+        // the prepare in `navigateNested`, and the `*FromSource` actions the
+        // executor dispatches into. Only the boundary functions are exposed -
+        // never a raw `openTileInTab` - so a regression to a direct canvas
+        // mutation throws instead of silently passing.
+        setState: realCanvas.setState.bind(realCanvas),
+        subscribe: realCanvas.subscribe.bind(realCanvas),
+        getState: () => ({
+          canvasByTabId: {},
+          tabsById: { [TAB_ID]: { epicId: EPIC_ID } },
+          prepareOpenTileInTabFocusTargetFromSource: recordPreparedOpen,
+          prepareOpenTilePreviewInTabFocusTargetFromSource: recordPreparedOpen,
+          prepareOpenTileInBackgroundTabFocusTargetFromSource:
+            recordPreparedOpen,
+          closedTilePayloadsByTabId: {},
+          discardClosedTilePayload: vi.fn(),
+          markArtifactSelfDeleted: testState.markArtifactSelfDeleted,
+          unmarkArtifactSelfDeleted: testState.unmarkArtifactSelfDeleted,
+        }),
+      },
+    ),
+    useIsActiveEpicArtifact: () => false,
+    useOpenTileContentIds: () => testState.openTileContentIds,
+  };
+});
 
 // Most cases rely on every row re-rendering with the panel, so they read the
 // `testState` they mutate. A case that counts row renders turns `stable` on, so
@@ -2292,7 +2300,7 @@ describe("epic sidebar selection mode", () => {
     {
       restore: "notice",
       title:
-        "keeps a completed own Delete silent while the next target is pending",
+        "keeps the group Delete silent when the list changes before either reply",
     },
   ] as const)("$title", async ({ restore }) => {
     const first = {
@@ -2432,7 +2440,6 @@ describe("epic sidebar selection mode", () => {
           ],
         });
         await handle.flush();
-        firstReply.resolve({ deleted: true });
       });
       expect(handle.store.getState().deletedArtifacts.allIds).toContain(
         first.id,
@@ -2444,6 +2451,8 @@ describe("epic sidebar selection mode", () => {
         const openCanvas = state.canvasByTabId[tabId];
         if (!openCanvas) throw new Error("Expected an open task canvas");
         const notify = vi.fn();
+        const close = vi.fn(state.closeCanvasTab);
+        expect(state.selfDeletedArtifactIds.has(first.id)).toBe(false);
         sweepRemovedCanvasTabs({
           epicId: EPIC_ID,
           tabId,
@@ -2454,16 +2463,23 @@ describe("epic sidebar selection mode", () => {
           liveArtifactsById: handle.store.getState().artifacts.byId,
           deletedById: handle.store.getState().deletedArtifacts.byId,
           selfDeletedIds: state.selfDeletedArtifactIds,
+          ownArtifactDeletionTabs: state.ownArtifactDeletionTabs,
           removalNoticesSupported: true,
           viewerUserId: "editor",
           resolvePerson: () => null,
-          closeCanvasTab: vi.fn(),
+          closeCanvasTab: close,
           replaceArtifactTileInTab: vi.fn(),
           createInstanceId: () => "replacement",
           notify,
         });
+        expect(close).toHaveBeenCalledWith(
+          tabId,
+          expect.any(String),
+          oldTile.instanceId,
+        );
         expect(notify).not.toHaveBeenCalled();
         await act(async () => {
+          firstReply.resolve({ deleted: true });
           secondReply.resolve({ deleted: false });
           await handle.flush();
         });
@@ -2472,6 +2488,11 @@ describe("epic sidebar selection mode", () => {
         );
         return;
       }
+
+      await act(async () => {
+        firstReply.resolve({ deleted: true });
+        await handle.flush();
+      });
 
       const restoreFirst = () =>
         act(async () => {

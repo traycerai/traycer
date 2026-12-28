@@ -1,3 +1,4 @@
+import { beginArtifactDeletionCards } from "@/lib/artifacts/own-artifact-deletion-cards";
 import { useFirstArtifactPage } from "../first-artifacts";
 import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
 import {
@@ -2135,7 +2136,12 @@ function SidebarBulkDeleteController(props: {
     void Promise.allSettled(
       targets.map((target, index) => {
         switch (target.kind) {
-          case "artifact":
+          case "artifact": {
+            const cards = beginArtifactDeletionCards(
+              props.tabId,
+              markedIdsByTarget[index],
+              epicHandle,
+            );
             return deleteArtifact
               .mutateAsync({
                 epicId: props.epicId,
@@ -2146,13 +2152,23 @@ function SidebarBulkDeleteController(props: {
                   artifacts: confirmedArtifacts,
                 }),
               })
-              .then((reply) => {
-                if (reply.deleted) {
-                  for (const id of markedIdsByTarget[index])
-                    useEpicCanvasStore.getState().markArtifactSelfDeleted(id);
-                }
-                return reply;
-              });
+              .then(
+                (reply) => {
+                  if (reply.deleted) {
+                    cards.acknowledge();
+                    const { markArtifactSelfDeleted } =
+                      useEpicCanvasStore.getState();
+                    for (const id of markedIdsByTarget[index])
+                      markArtifactSelfDeleted(id);
+                  } else cards.release();
+                  return reply;
+                },
+                (error: unknown) => {
+                  cards.release();
+                  throw error;
+                },
+              );
+          }
           case "chat":
             return deleteChat.mutateAsync({
               epicId: props.epicId,

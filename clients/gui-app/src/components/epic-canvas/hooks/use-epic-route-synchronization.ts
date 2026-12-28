@@ -1520,6 +1520,7 @@ export function useEpicRouteSynchronization(
       liveArtifactsById: handle.store.getState().artifacts.byId,
       deletedById: deletedArtifacts.byId,
       selfDeletedIds: canvasState.selfDeletedArtifactIds,
+      ownArtifactDeletionTabs: canvasState.ownArtifactDeletionTabs,
       removalNoticesSupported,
       viewerUserId,
       resolvePerson,

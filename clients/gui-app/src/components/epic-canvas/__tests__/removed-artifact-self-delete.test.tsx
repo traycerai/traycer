@@ -1,3 +1,4 @@
+import { sweepRemovedCanvasTabs } from "@/components/epic-canvas/hooks/removed-artifact-tab-notice";
 /**
  * An acknowledgement marks the deleted subtree for the local removal notice
  * when the host's marker omits attribution. Pending and refused deletes leave
@@ -32,6 +33,8 @@ import {
   emptyWorkspaceContext,
   laneArtifactRecord,
   laneTask,
+  NO_LANE_STATE_CHANGES,
+  type LaneSessionDriver,
 } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import {
   openStoreForTest,
@@ -131,6 +134,7 @@ function buildFolderArtifacts(): ArtifactsSlice {
 describe("self-delete subtree marking", () => {
   let opened: OpenedStoreForTest | null = null;
   let queryClient: QueryClient;
+  let driver: LaneSessionDriver;
 
   beforeEach(() => {
     deleteState.mutate.mockReset();
@@ -138,7 +142,7 @@ describe("self-delete subtree marking", () => {
     queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     });
-    const driver = createLaneSessionDriver({
+    driver = createLaneSessionDriver({
       onLanesOpened: null,
       unaries: answeringWorkspaceContext(
         emptyWorkspaceContext({
@@ -257,6 +261,80 @@ describe("self-delete subtree marking", () => {
       });
 
       expectAcknowledgement(outcome);
+    },
+  );
+
+  it.each(["folder-1", "child-1"] as const)(
+    "silences the %s tab notice if the list shows our Delete before the reply",
+    async (artifactId) => {
+      const task = opened;
+      if (task === null) throw new Error("expected an open task");
+      await task.flush();
+      const tiles = twoTabArtifactTiles(EPIC_ID, TAB_ID, "other-tab");
+      tiles.open([artifactId]);
+      expect(tiles.stateOf(artifactId).openInActingTab).toBe(true);
+      const { result } = renderHook(
+        () =>
+          useArtifactRenameDelete({
+            epicId: EPIC_ID,
+            tabId: TAB_ID,
+            nodeId: "folder-1",
+            nodeName: "Folder",
+            canMutate: true,
+          }),
+        { wrapper: Wrapper },
+      );
+      act(() => result.current.confirmDelete());
+      expect(deleteState.mutate).toHaveBeenCalledOnce();
+
+      const artifacts = buildFolderArtifacts();
+      await act(async () => {
+        driver.deliverStateDelta({
+          ...NO_LANE_STATE_CHANGES,
+          artifactTombstones: artifactSubtreeIds(artifacts, "folder-1").map(
+            (id) => ({
+              id,
+              kind: "spec",
+              title: artifacts.byId[id].title,
+              deletedAt: "2026-12-27T15:00:00.000Z",
+              revision: 2,
+            }),
+          ),
+        });
+        await task.flush();
+      });
+
+      const { artifacts: live, deletedArtifacts } = task.store.getState();
+      expect(deletedArtifacts.allIds).toContain(artifactId);
+      const state = useEpicCanvasStore.getState();
+      expect(state.selfDeletedArtifactIds.has(artifactId)).toBe(false);
+      const canvas = state.canvasByTabId[TAB_ID];
+      if (!canvas) throw new Error("expected an open canvas");
+      const notify = vi.fn();
+      act(() =>
+        sweepRemovedCanvasTabs({
+          epicId: EPIC_ID,
+          tabId: TAB_ID,
+          canvas,
+          indexSessionActive: false,
+          keepsTile: (tile) => Object.hasOwn(live.byId, tile.id),
+          hasLiveRecord: (id) => Object.hasOwn(live.byId, id),
+          liveArtifactsById: live.byId,
+          deletedById: deletedArtifacts.byId,
+          selfDeletedIds: state.selfDeletedArtifactIds,
+          ownArtifactDeletionTabs: state.ownArtifactDeletionTabs,
+          removalNoticesSupported: true,
+          viewerUserId: "user-viewer",
+          resolvePerson: () => null,
+          closeCanvasTab: state.closeCanvasTab,
+          replaceArtifactTileInTab: state.replaceArtifactTileInTab,
+          createInstanceId: () => "replacement",
+          notify,
+        }),
+      );
+      expect(notify).not.toHaveBeenCalled();
+      expect(tiles.stateOf(artifactId).openInActingTab).toBe(false);
+      expectAcknowledgement("acknowledged");
     },
   );
 
