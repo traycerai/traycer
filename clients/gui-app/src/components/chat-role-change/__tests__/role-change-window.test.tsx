@@ -28,7 +28,7 @@ import {
   useRoleChangeStore,
 } from "@/lib/chat-role-change/role-change-store";
 
-const own = "A bot of its own";
+const own = "Make bot…";
 const bot = roleChangeChat("parent", { createdAt: 1, chatKind: "bot" });
 const worker = roleChangeChat("worker", {
   createdAt: 2,
