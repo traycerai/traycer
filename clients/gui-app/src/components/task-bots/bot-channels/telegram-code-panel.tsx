@@ -10,6 +10,7 @@ import type {
 } from "@/hooks/bot-connectors/use-bot-telegram";
 import { useCopyTelegramLink } from "@/hooks/bot-connectors/use-copy-telegram-link";
 import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
+import type { LinkKind } from "@/lib/links/link-kind";
 import { useOpenLink } from "@/lib/links/open-link";
 import { BotEditorOverlay } from "../bot-editor-overlay";
 import { ChannelTitle } from "./channel-row";
@@ -55,10 +56,11 @@ export function TelegramPanel(props: {
 export function TelegramScan(props: {
   readonly title: string;
   readonly url: string | null;
+  readonly kind: LinkKind;
   /** What stands beside the button that opens the link. */
   readonly children: ReactNode;
 }): ReactNode {
-  const { url } = props;
+  const { kind, url } = props;
   const openLink = useOpenLink();
   return (
     <div className="flex flex-col items-center gap-4 py-2">
@@ -71,7 +73,7 @@ export function TelegramScan(props: {
           size="sm"
           disabled={url === null}
           onClick={() => {
-            if (url !== null) void openLink(url, "auth", null);
+            if (url !== null) void openLink(url, kind, null);
           }}
         >
           Open Telegram
@@ -143,6 +145,7 @@ export function TelegramCodePanel(props: {
       <TelegramScan
         title="Create your Telegram bot"
         url={code === null ? null : code.url}
+        kind="auth"
       >
         <Button
           type="button"

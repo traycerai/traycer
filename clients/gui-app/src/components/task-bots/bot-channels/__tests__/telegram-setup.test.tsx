@@ -43,7 +43,8 @@ describe("setting Telegram up on a computer", () => {
 
     const panel = screen.getByRole("dialog", { name: "Telegram" });
     expect(within(panel).getByText(SCAN)).not.toBeNull();
-    expect(button("Open Telegram").hasAttribute("disabled")).toBe(true);
+    expect(button("Open Telegram").disabled).toBe(true);
+    expect(button("Copy link").disabled).toBe(true);
     expect(screen.queryByRole("img", { name: SCAN })).toBeNull();
     expect(screen.getByRole("status").textContent).toContain(
       "Waiting for Telegram",
@@ -83,8 +84,9 @@ describe("setting Telegram up on a computer", () => {
   it("copies a link that records nobody from beside the code", async () => {
     const server = createTelegramServer({});
     const user = setupConnectorUser();
-    mountTelegram(server, DESKTOP_EDITOR);
+    const { runnerHost } = mountTelegram(server, DESKTOP_EDITOR);
     await pressTelegram(user);
+    const code = screen.getByRole("img", { name: SCAN }).outerHTML;
 
     await user.click(button("Copy link"));
 
@@ -92,7 +94,73 @@ describe("setting Telegram up on a computer", () => {
       expect(await navigator.clipboard.readText()).toBe(telegramCodeUrl(2)),
     );
     expect(claims(server).at(-1)).toMatchObject({ kind: "plain" });
-    expect(screen.getByRole("img", { name: SCAN })).not.toBeNull();
+    expect(screen.getByRole("img", { name: SCAN }).outerHTML).toBe(code);
+    await user.click(button("Open Telegram"));
+    await waitFor(() =>
+      expect(runnerHost.openedExternalLinks).toEqual([telegramCodeUrl(1)]),
+    );
+  });
+
+  it("ends the setup of a link that was still being made at Cancel", async () => {
+    const server = createTelegramServer({});
+    const user = setupConnectorUser();
+    const { queryClient } = mountTelegram(server, DESKTOP_EDITOR);
+    await pressTelegram(user);
+    const copied = await navigator.clipboard.readText();
+    const gate = Promise.withResolvers<void>();
+    server.state.telegramClaimGate = gate.promise;
+    await user.click(button("Copy link"));
+    await user.click(button("Cancel"));
+    await waitFor(() =>
+      expect(opsOf(server, "telegram.cancel")).toHaveLength(1),
+    );
+
+    await act(async () => {
+      gate.resolve();
+      await gate.promise;
+    });
+
+    await waitFor(() =>
+      expect(opsOf(server, "telegram.cancel")).toHaveLength(2),
+    );
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(server.state.telegram.state.kind).toBe("none");
+    expect(await navigator.clipboard.readText()).toBe(copied);
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("starts again only once a link cancelled in the making has ended", async () => {
+    const server = createTelegramServer({});
+    const user = setupConnectorUser();
+    mountTelegram(server, DESKTOP_EDITOR);
+    await pressTelegram(user);
+    const gate = Promise.withResolvers<void>();
+    server.state.telegramClaimGate = gate.promise;
+    await user.click(button("Copy link"));
+    await user.click(button("Cancel"));
+    await user.click(await screen.findByRole("button", { name: "Telegram" }));
+    await waitFor(() =>
+      expect(opsOf(server, "telegram.cancel")).toHaveLength(1),
+    );
+    expect(claims(server)).toHaveLength(2);
+
+    await act(async () => {
+      gate.resolve();
+      await gate.promise;
+    });
+
+    await screen.findByRole("img", { name: SCAN });
+    expect(
+      server.requests
+        .map((request) => request.op)
+        .filter((op) => op === "telegram.claim" || op === "telegram.cancel"),
+    ).toEqual([
+      "telegram.claim",
+      "telegram.claim",
+      "telegram.cancel",
+      "telegram.cancel",
+      "telegram.claim",
+    ]);
   });
 
   it("keeps the row when the panel closes, and Cancel takes both away", async () => {

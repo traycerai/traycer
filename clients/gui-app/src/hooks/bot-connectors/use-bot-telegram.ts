@@ -526,6 +526,14 @@ interface ClaimPress {
   done: Promise<unknown> | null;
 }
 
+/** A link to copy that is being made. */
+interface PlainPress {
+  readonly stamp: string;
+  cancelled: boolean;
+  /** Settles once the claim, and the cancel it ends with, are over. */
+  done: Promise<unknown>;
+}
+
 export interface BotTelegram {
   /** Null until the first read answers, and where Telegram isn't offered. */
   readonly standing: TelegramStanding | null;
@@ -610,6 +618,7 @@ export function useBotTelegram(args: {
   } | null>(null);
   const [claimsOut, setClaimsOut] = useState(0);
   const claiming = useRef<ClaimPress | null>(null);
+  const copying = useRef<PlainPress | null>(null);
   /** Settles once the write that is out has answered. */
   const out = useRef<Promise<void> | null>(null);
   const queuedRemove = useRef<{
@@ -670,6 +679,7 @@ export function useBotTelegram(args: {
   ): Promise<TelegramCode | null> => {
     // A cancelled claim still ends its setup, which this one could join.
     await press.done;
+    if (copying.current?.cancelled === true) await copying.current.done;
     const wanted = (): boolean => !press.cancelled && mayWrite();
     // The Telegram bot is made with the picture the server holds by then.
     if (press.meanwhile !== null)
@@ -861,10 +871,20 @@ export function useBotTelegram(args: {
       void claim(false, null);
     },
     plainLink: async () => {
-      const made = await claims.mutateAsync({
+      const press: PlainPress = {
+        stamp,
+        cancelled: false,
+        done: Promise.resolve(),
+      };
+      const claimed = claims.mutateAsync({
         kind: "plain",
         overLimit: false,
-        cancelled: () => false,
+        cancelled: () => press.cancelled,
+      });
+      press.done = claimed.catch(() => null);
+      copying.current = press;
+      const made = await claimed.finally(() => {
+        if (copying.current === press) copying.current = null;
       });
       if (made === null)
         throw new BotConnectorSettingsError({ kind: "unavailable" });
@@ -873,6 +893,7 @@ export function useBotTelegram(args: {
     needApp: () => hold({ kind: "no_app" }),
     cancel: () => {
       if (claiming.current?.stamp === stamp) claiming.current.cancelled = true;
+      if (copying.current?.stamp === stamp) copying.current.cancelled = true;
       const state = answer?.state;
       const setupId =
         code?.setupId ?? (state?.kind === "waiting" ? state.setupId : null);
