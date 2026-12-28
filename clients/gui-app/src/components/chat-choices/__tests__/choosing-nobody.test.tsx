@@ -51,7 +51,7 @@ it("shows the choosing controls before a permission role is known, then sends on
     chats,
     chatChoicesAnswer: keepsChoices({ initial: [] }),
   });
-  await screen.findByText("9 chats");
+  await screen.findAllByText("Plan the Stripe move", { exact: true });
   expect(task.rig.handle.store.getState()).toMatchObject({
     permissionRole: null,
     confirmedPermissionRole: null,
@@ -87,21 +87,45 @@ it("does not ask the choices method when the computer does not support it", asyn
     supportsChoices: false,
     chatChoicesAnswer: keepsChoices({ initial: [] }),
   });
-  await screen.findByText("9 chats");
+  await screen.findAllByText("Plan the Stripe move", { exact: true });
   await waitFor(() => expect(task.chatChoicesCalls()).toBe(0));
   expect(screen.queryByText(/Change to…/)).toBeNull();
   expect(task.chatChoicesCalls()).toBe(0);
 });
 
-it("draws no change button when the computer answers none", async () => {
-  const task = await openChoosingTask({
-    chats: choosingChats(),
-    chatChoicesAnswer: () =>
-      Promise.resolve({ kind: "none", reason: "not available" }),
+it("keeps both sides and their counts unchanged when no choices are saved", async () => {
+  const chats = choosingChats();
+  const supported = await openChoosingTask({
+    chats,
+    chatChoicesAnswer: keepsChoices({ initial: [] }),
   });
-  await screen.findByText("You can change chats when this finishes");
-  expect(screen.queryByText(/Change to…/)).toBeNull();
-  expect(task.chatChoiceRequests().some(({ kind }) => kind === "save")).toBe(
-    false,
-  );
+  await screen.findAllByText("Plan the Stripe move", { exact: true });
+  const rows = (side: "Before" | "After") =>
+    screen
+      .getAllByRole("group", { name: side })
+      .map((group) => group.textContent.replace(/Change to…/g, ""));
+  const supportedRows = { before: rows("Before"), after: rows("After") };
+  const supportedBottom = screen.getByText(
+    /This usually takes under a minute\./,
+  ).textContent;
+  expect(
+    supported.chatChoiceRequests().filter(({ kind }) => kind === "save"),
+  ).toEqual([]);
+
+  cleanup();
+  useChatChoicesStore.setState({ tasks: new Map() });
+  const unsupported = await openChoosingTask({
+    chats,
+    supportsChoices: false,
+    chatChoicesAnswer: keepsChoices({ initial: [] }),
+  });
+  await screen.findAllByText("Plan the Stripe move", { exact: true });
+  expect(rows("Before")).toEqual(supportedRows.before);
+  expect(rows("After")).toEqual(supportedRows.after);
+  expect(
+    screen.getByText(/This usually takes under a minute\./).textContent,
+  ).toBe(supportedBottom);
+  expect(
+    unsupported.chatChoiceRequests().filter(({ kind }) => kind === "save"),
+  ).toEqual([]);
 });
