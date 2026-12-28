@@ -322,13 +322,11 @@ export function useEpicIndexCheckedDelete(
       binding.current = null;
     };
   }, [session, client]);
-  const sameAuthority = (authority: EpicIndexSummaryAuthority): boolean =>
-    client?.getActiveHostId() === authority.hostId &&
-    epicIndexConfirmationOf(session) === authority.confirmation;
   const isCurrent = (authority: EpicIndexSummaryAuthority): boolean =>
     binding.current?.session === session &&
     binding.current.client === client &&
-    sameAuthority(authority);
+    client?.getActiveHostId() === authority.hostId &&
+    epicIndexConfirmationOf(session) === authority.confirmation;
   const mutation = useMutation({
     mutationFn: (batch: DeleteBatch) =>
       mapWithConcurrency(batch.targets, 3, ({ target, pinIsCurrent }) =>
@@ -388,13 +386,14 @@ export function useEpicIndexCheckedDelete(
         hostId: authority.hostId,
         requester: client.createRequesterForHostId(authority.hostId),
         isCurrent: current,
-        // The index can remove the row and its dialog before the RPC answers.
+        // The delete can remove its own row and refresh the index before the reply.
         // Accept only the receipt. Dispatch and UI effects still require the binding.
         acceptsDetachedReceipt: () =>
           source === "row" &&
           binding.current === null &&
           !writePressEnded(press) &&
-          sameAuthority(authority) &&
+          client.getActiveHostId() === authority.hostId &&
+          session.store.getState().indexConfirmed &&
           deleteRoute(authority.hostId) === route,
         mayEdit,
         press,

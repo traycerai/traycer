@@ -339,10 +339,17 @@ describe("an artifact row's Delete dialog across a loss of the index's standing"
     expect(second.actionId).not.toBe(first.actionId);
   });
 
-  it.each(["checked", "legacy", "pending", "lost confirmation"] as const)(
+  it.each([
+    "checked",
+    "legacy",
+    "checked refreshed",
+    "legacy refreshed",
+    "pending",
+    "lost confirmation",
+  ] as const)(
     "handles a %s delete reply after the row leaves the tree",
     async (route) => {
-      const legacy = route === "legacy";
+      const legacy = route === "legacy" || route === "legacy refreshed";
       if (legacy)
         act(() =>
           recordNegotiatedHostMethods(
@@ -366,6 +373,10 @@ describe("an artifact row's Delete dialog across a loss of the index's standing"
       expect(toasts.messages).toEqual([]);
 
       if (route === "lost confirmation") loseStanding(rig);
+      if (route === "legacy refreshed" || route === "checked refreshed") {
+        loseStanding(rig);
+        regainStanding(rig);
+      }
       act(() => {
         if (legacy) held.release({ deleted: true });
         else if (route === "pending") held.release({ outcome: "pending" });
