@@ -772,7 +772,12 @@ const modelKey = hostQueryKeys.method(HOST_ID, "agent.gui.listModels", {
   harnessId: "claude",
   workingDirectory: null,
 });
-const catalog = { harnessId: "claude" as const, models: [MODEL] };
+const catalog = {
+  harnessId: "claude" as const,
+  models: options.has("twoModels")
+    ? [{ ...MODEL, slug: "claude-opus-4-5", label: "Opus" }, MODEL]
+    : [MODEL],
+};
 if (!holdReads) queryClient.setQueryData(modelKey, catalog);
 
 const runnerHost = new MockRunnerHost({
