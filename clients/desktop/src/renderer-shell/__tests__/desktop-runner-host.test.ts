@@ -823,6 +823,7 @@ function buildFakeBridge(
           shouldUseHighContrastColors: false,
           shouldUseDarkColors: true,
           shouldUseInvertedColorScheme: false,
+          softwareCompositing: false,
         }),
         onAccessibilityThemeChange: () => ({ dispose: () => undefined }),
       },

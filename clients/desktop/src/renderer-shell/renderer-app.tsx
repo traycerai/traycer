@@ -14,6 +14,7 @@ import {
 import * as Sentry from "@sentry/electron/renderer";
 import { makeFetchTransport } from "@sentry/browser";
 import "./index.css";
+import { followSoftwareCompositing } from "./software-compositing";
 import {
   DesktopRunnerHost,
   type DesktopPreloadBridge,
@@ -41,6 +42,7 @@ export function bootstrap(): void {
   }
   // Started first so the load runs beside the rest of the start.
   const fontsReady = waitForAppFonts(document.fonts, APP_FONT_WAIT_LIMIT_MS);
+  followSoftwareCompositing(bridge.platform.systemPreferences);
   initializeWindowLineage(true);
   installLaunchGroundMemory();
   setArtifactSharingDogfoodEnvironment(config.environment);

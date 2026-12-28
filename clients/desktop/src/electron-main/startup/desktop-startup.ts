@@ -685,6 +685,9 @@ export function runPreReady(state: BootState): void {
   // `traycer-host`'s `BROWSER_CAPTURE_HELPER_PERMISSIONS`
   // (browser-capture-helper.ts).
   applyHardwareAccelerationPreference();
+  installAccessibilityThemeForwarder((snapshot) => {
+    state.bridge?.fanOut(RunnerHostEvent.accessibilityThemeChange, snapshot);
+  });
   applyRemoteDebuggingPortPreference(state.config.environment);
   suppressWslKernelCoreDumps();
   // `initCrashReporter()` must run before `registerAppScheme()`. When a
@@ -1431,9 +1434,6 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
   });
   bridge.disposeFns.push(() => voiceTrayItems.dispose());
 
-  installAccessibilityThemeForwarder((snapshot) => {
-    bridge.fanOut(RunnerHostEvent.accessibilityThemeChange, snapshot);
-  });
   setPendingCertificateEmitter((entry) => {
     bridge.fanOut(RunnerHostEvent.certificateErrorPending, entry);
   });

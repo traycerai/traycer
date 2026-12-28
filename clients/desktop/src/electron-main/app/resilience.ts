@@ -1,33 +1,19 @@
-import { nativeTheme, session } from "electron";
+import { app, nativeTheme, session } from "electron";
+import type { AccessibilityThemeSnapshot } from "../../ipc-contracts/platform-types";
 import { log } from "./logger";
 
-export interface AccessibilityThemeSnapshot {
-  readonly prefersReducedTransparency: boolean;
-  readonly shouldUseHighContrastColors: boolean;
-  readonly shouldUseDarkColors: boolean;
-  readonly shouldUseInvertedColorScheme: boolean;
-}
+let gpuInfoReady = false;
 
-/**
- * Subscribes to OS-level theme/accessibility changes. The renderer already
- * follows `prefers-color-scheme` via CSS, but `prefersReducedTransparency`
- * (macOS Reduce Transparency, Windows Transparency Effects) and
- * `shouldUseHighContrastColors` aren't exposed to CSS - we surface them
- * here so the renderer can opt out of vibrancy/blur and bump contrast.
- */
+/** Install before ready so the first GPU report cannot precede the listener. */
 export function installAccessibilityThemeForwarder(
   onUpdate: (snapshot: AccessibilityThemeSnapshot) => void,
 ): void {
   let last: AccessibilityThemeSnapshot | null = null;
   const emit = (): void => {
-    const next: AccessibilityThemeSnapshot = {
-      prefersReducedTransparency: nativeTheme.prefersReducedTransparency,
-      shouldUseHighContrastColors: nativeTheme.shouldUseHighContrastColors,
-      shouldUseDarkColors: nativeTheme.shouldUseDarkColors,
-      shouldUseInvertedColorScheme: nativeTheme.shouldUseInvertedColorScheme,
-    };
+    const next = readAccessibilityTheme();
     if (
       last !== null &&
+      last.softwareCompositing === next.softwareCompositing &&
       last.prefersReducedTransparency === next.prefersReducedTransparency &&
       last.shouldUseHighContrastColors === next.shouldUseHighContrastColors &&
       last.shouldUseDarkColors === next.shouldUseDarkColors &&
@@ -38,14 +24,20 @@ export function installAccessibilityThemeForwarder(
     last = next;
     onUpdate(next);
   };
-  nativeTheme.on("updated", emit);
-  // Emit once at install so the renderer hydrates without an extra
-  // request/response round-trip.
-  emit();
+  app.on("gpu-info-update", () => {
+    gpuInfoReady = true;
+    if (app.isReady()) emit();
+  });
+  app.once("ready", () => nativeTheme.on("updated", emit));
 }
 
 export function readAccessibilityTheme(): AccessibilityThemeSnapshot {
   return {
+    // Before gpu-info-update even an accelerated window can report disabled_software.
+    softwareCompositing:
+      gpuInfoReady &&
+      app.getGPUFeatureStatus().gpu_compositing === "disabled_software" &&
+      app.isHardwareAccelerationEnabled() === false,
     prefersReducedTransparency: nativeTheme.prefersReducedTransparency,
     shouldUseHighContrastColors: nativeTheme.shouldUseHighContrastColors,
     shouldUseDarkColors: nativeTheme.shouldUseDarkColors,

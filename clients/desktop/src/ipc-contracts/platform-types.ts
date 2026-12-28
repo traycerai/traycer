@@ -6,6 +6,7 @@ export type { LogLevel };
 export type { HostPqKeySignal } from "@traycer-clients/shared/host-client/host-key-pin";
 
 export interface AccessibilityThemeSnapshot {
+  readonly softwareCompositing: boolean;
   readonly prefersReducedTransparency: boolean;
   readonly shouldUseHighContrastColors: boolean;
   readonly shouldUseDarkColors: boolean;

@@ -26,6 +26,13 @@ vi.mock("../../config", async (importOriginal) => {
 it("hands the build's environment to the gate on artifact sharing", async () => {
   vi.stubGlobal("runnerHost", {
     menu: { platform: "darwin" },
+    platform: {
+      systemPreferences: {
+        getAccessibilityTheme: () =>
+          Promise.resolve({ softwareCompositing: false }),
+        onAccessibilityThemeChange: vi.fn(),
+      },
+    },
     sentryRendererDsn: "",
     authRedirectUri: "",
     initialRoute: null,
