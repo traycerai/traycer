@@ -824,6 +824,17 @@ test("Tab skips the list to the checkbox and reaches Continue without rows", asy
   await expect(dialog.getByRole("button", { name: "Continue" })).toBeFocused();
 });
 
+/** With "Now" shown. */
+async function openAllOnPhone(page: Page): Promise<Locator> {
+  const dialog = await openLesson(page, undefined);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await nextFrames(page, 2);
+  await dialog.getByRole("tab", { name: /^Before/ }).click();
+  await openAllLargeWorkers(dialog);
+  await dialog.getByRole("tab", { name: /^Now/ }).click();
+  return dialog;
+}
+
 test.describe("phone tabs", () => {
   test.use({ hasTouch: true });
 
@@ -871,9 +882,7 @@ test.describe("phone tabs", () => {
   test("a far jump in the list stays where it went, with its rows", async ({
     page,
   }) => {
-    const dialog = await openLesson(page, undefined);
-    await page.setViewportSize({ width: 390, height: 844 });
-    await openAllLargeWorkers(dialog);
+    const dialog = await openAllOnPhone(page);
     for (const fraction of [0.5, 0.2, 0.7, 0.3]) {
       await scrollTo(dialog, fraction);
       const place = await dialog.evaluate((element) => element.scrollTop);
@@ -896,9 +905,8 @@ test.describe("phone tabs", () => {
   test("a screen that grows, as when the keyboard closes, has its rows without a scroll", async ({
     page,
   }) => {
-    const dialog = await openLesson(page, undefined);
+    const dialog = await openAllOnPhone(page);
     await page.setViewportSize({ width: 390, height: 420 });
-    await openAllLargeWorkers(dialog);
     await scrollTo(dialog, 0.5);
     const place = await dialog.evaluate((element) => element.scrollTop);
     await page.setViewportSize({ width: 390, height: 844 });
@@ -910,12 +918,7 @@ test.describe("phone tabs", () => {
   test("a scrolled-into-view row opens its phone menu and Cancel returns focus", async ({
     page,
   }) => {
-    const dialog = await openLesson(page, undefined);
-    await page.setViewportSize({ width: 390, height: 844 });
-    await nextFrames(page, 2);
-    await dialog.getByRole("tab", { name: /^Before/ }).click();
-    await openAllLargeWorkers(dialog);
-    await dialog.getByRole("tab", { name: /^Now/ }).click();
+    const dialog = await openAllOnPhone(page);
     await expect(workerRow(dialog, "Worker 200")).toHaveCount(0);
     const row = (
       await scrollUntilRowsAreVisible(dialog, "Worker 200", 1)
