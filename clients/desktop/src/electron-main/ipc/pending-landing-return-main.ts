@@ -244,15 +244,14 @@ export class PendingLandingReturnMain {
     admission: Admission,
     pendingId: string,
     source: PendingLandingSourceRef,
+    mirrorHostId: string | null,
   ): boolean {
     const { windowId, accountId, writeId } = admission;
     return (
-      this.windows.stagedLandingSourceAbsent(
-        windowId,
-        accountId,
-        writeId,
-        source,
-      ) ||
+      this.windows.stagedLandingSourceAbsent(windowId, accountId, writeId, {
+        ...source,
+        mirrorHostId,
+      }) ||
       this.windows.stagedLandingSourceRetired(
         windowId,
         accountId,
@@ -314,6 +313,9 @@ export class PendingLandingReturnMain {
               admission,
               pendingId,
               record.landingSource,
+              typeof record.raw.sourceMirrorHostId === "string"
+                ? record.raw.sourceMirrorHostId
+                : null,
             )))
     )
       return null;
@@ -465,6 +467,10 @@ export class PendingLandingReturnMain {
       )
         return false;
       const source = record.landingSource;
+      const mirrorHostId =
+        typeof record.raw.sourceMirrorHostId === "string"
+          ? record.raw.sourceMirrorHostId
+          : null;
       // The originating landing also asks before issue, while its removal proof still holds the key.
       const recovering =
         record.raw.epicConfirmed === false && this.slots.holders(key) === 0;
@@ -472,12 +478,17 @@ export class PendingLandingReturnMain {
         source.clearRevision === admission.clearRevision &&
         this.admitted(admission) &&
         (recovering
-          ? this.sourceAbsentAfterHandoff(admission, request.pendingId, source)
+          ? this.sourceAbsentAfterHandoff(
+              admission,
+              request.pendingId,
+              source,
+              mirrorHostId,
+            )
           : this.windows.stagedLandingSourceAbsent(
               windowId,
               admission.accountId,
               admission.writeId,
-              source,
+              { ...source, mirrorHostId },
             )) &&
         this.sends.matchesServedRecord(
           key,
@@ -813,7 +824,7 @@ export class PendingLandingReturnMain {
               windowId,
               admission.accountId,
               admission.writeId,
-              source,
+              { ...source, mirrorHostId: sourceMirrorHostId },
             ) ||
             !(await this.windows.retireStagedLandingSource(
               windowId,

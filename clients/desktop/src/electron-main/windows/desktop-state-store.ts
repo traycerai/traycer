@@ -163,6 +163,11 @@ type LandingRows = Pick<
   "landingDrafts" | "activeLandingDraftId"
 >;
 
+export type StagedLandingMirror = (
+  windowId: string,
+  draft: PerWindowLandingDraft,
+) => boolean;
+
 interface LocatedLandingDraft {
   readonly windowId: string;
   readonly draft: PerWindowLandingDraft;
@@ -315,7 +320,7 @@ export class DesktopStateStore {
   private readonly savedListeners = new Set<
     (changeCount: number, sweepReady: boolean) => void
   >();
-  private readonly stagedRemovals = new Map<string, symbol>();
+  private readonly stagedRemovals = new Map<string, StagedLandingMirror>();
   private durableRecoveryWrites: ReadonlySet<string> = new Set();
   private durableWindows: DesktopStatePayload["windows"] = {};
   private readonly offeredRecoveryUpgrades = new Set<string>();
@@ -1206,9 +1211,9 @@ export class DesktopStateStore {
   /** Only this removal may account for the absence checked after the save. */
   async saveStagedLandingRemoval(
     draftId: string,
+    proof: StagedLandingMirror,
     remove: () => Promise<PerWindowStateUpdateAcknowledgement>,
   ): Promise<boolean> {
-    const proof = Symbol();
     this.stagedRemovals.set(draftId, proof);
     try {
       const receipt = await remove();
@@ -1246,8 +1251,9 @@ export class DesktopStateStore {
     accountId: string,
     draftId: string,
     file: LandingReturnFile,
+    mirror: StagedLandingMirror | null,
   ): PendingLandingReturnLookup {
-    const row = this.lookupPendingLandingReturn(accountId, draftId);
+    const row = this.lookupLandingSource(accountId, draftId, mirror);
     if (this.durableWindowSnapshots() !== null) return row;
     if (file === "settled-file" || row.kind !== "absent")
       return { kind: "held" };
@@ -1267,6 +1273,14 @@ export class DesktopStateStore {
     accountId: string,
     draftId: string,
   ): PendingLandingReturnLookup {
+    return this.lookupLandingSource(accountId, draftId, null);
+  }
+
+  lookupLandingSource(
+    accountId: string,
+    draftId: string,
+    mirror: StagedLandingMirror | null,
+  ): PendingLandingReturnLookup {
     const owner = credentialAccountHash(accountId);
     const busy = this.durableWindowSnapshots() === null;
     const fence = this.clearFence?.clearFence();
@@ -1285,23 +1299,24 @@ export class DesktopStateStore {
     if (
       Object.hasOwn(this.payload.pendingLandingWrites ?? {}, draftId) ||
       Object.hasOwn(section?.pendingLandingWrites ?? {}, draftId) ||
-      locateLandingDraft(this.unclaimedLanding, draftId) !== null ||
+      locateLandingDraft(this.unclaimedLanding, draftId, null) !== null ||
       this.pendingLandingClaims.some(
         (claim) =>
           claim.owner === owner &&
-          locateLandingDraft(claim.windows, draftId) !== null,
+          locateLandingDraft(claim.windows, draftId, null) !== null,
       )
     )
       return { kind: "held" };
 
-    const saved = locateLandingDraft(section?.windows ?? {}, draftId);
-    const live = locateLandingDraft(this.payload.windows, draftId);
+    const saved = locateLandingDraft(section?.windows ?? {}, draftId, mirror);
+    const live = locateLandingDraft(this.payload.windows, draftId, mirror);
     if (
       this.writingLanding !== null &&
       !isDeepStrictEqual(
         locateLandingDraft(
           this.writingLanding.sections?.[owner]?.windows ?? {},
           draftId,
+          mirror,
         ),
         live,
       )
@@ -1671,7 +1686,8 @@ export class DesktopStateStore {
           }
         : {}),
     };
-    return this.answerWrite([incoming], null);
+    for (const { id } of rows) this.stagedRemovals.delete(id);
+    return this.answerWrite({ [windowId]: incoming }, null);
   }
 
   getLegacyLandingAccount(): string | null {
@@ -1693,7 +1709,7 @@ export class DesktopStateStore {
       windows: { ...this.payload.windows, [windowId]: snapshot },
     };
     this.unread?.windows.set(windowId, snapshot);
-    return this.answerWrite([snapshot], null);
+    return this.answerWrite({ [windowId]: snapshot }, null);
   }
 
   setWindowSnapshots(
@@ -1768,7 +1784,7 @@ export class DesktopStateStore {
         this.unread.windows.set(windowId, snapshot);
       this.unread.landingLineageEdits.push(...lineageEdits);
     }
-    return this.answerWrite(Object.values(entries), publication);
+    return this.answerWrite(entries, publication);
   }
 
   /**
@@ -1776,14 +1792,19 @@ export class DesktopStateStore {
    * An unproven Clear still prevents a durable acknowledgement.
    */
   private answerWrite(
-    written: readonly PerWindowSnapshot[],
+    written: Readonly<Record<string, PerWindowSnapshot>>,
     publication: WindowSnapshotPublication | null,
   ): Promise<void> {
     // Invalidate synchronously. A later edit can remove a replacement again
     // before either snapshot reaches disk, even within the same write batch.
     if (this.stagedRemovals.size > 0)
-      for (const { landingDrafts } of written)
-        for (const { id } of landingDrafts) this.stagedRemovals.delete(id);
+      for (const [windowId, { landingDrafts }] of Object.entries(written)) {
+        for (const row of landingDrafts) {
+          const mirror = this.stagedRemovals.get(row.id);
+          if (mirror && !mirror(windowId, row))
+            this.stagedRemovals.delete(row.id);
+        }
+      }
     if (publication !== null)
       this.owedPublications.set(publication.draftId, publication);
     const pending = this.scheduleWrite();
@@ -1794,7 +1815,7 @@ export class DesktopStateStore {
     if (
       this.clearFence === null ||
       this.clearFence.clearFence() !== null ||
-      !written.some(hasLandingRows)
+      !Object.values(written).some(hasLandingRows)
     )
       return pending;
     return pending.then(() => {
@@ -3330,11 +3351,12 @@ export class DesktopStateStore {
 function locateLandingDraft(
   windows: Readonly<Record<string, LandingRows>>,
   draftId: string,
+  mirror: StagedLandingMirror | null,
 ): LocatedLandingDraft | "duplicate" | null {
   let found: LocatedLandingDraft | null = null;
   for (const [windowId, snapshot] of Object.entries(windows)) {
     for (const draft of snapshot.landingDrafts) {
-      if (draft.id !== draftId) continue;
+      if (draft.id !== draftId || mirror?.(windowId, draft)) continue;
       if (found !== null) return "duplicate";
       found = { windowId, draft };
     }

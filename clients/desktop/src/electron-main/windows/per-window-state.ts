@@ -45,6 +45,7 @@ import type {
   LandingRecoveryReceiptCandidate,
   LandingReturnFile,
   PendingLandingReturnLookup,
+  StagedLandingMirror,
 } from "./desktop-state-store";
 
 export interface PerWindowStateChange {
@@ -122,6 +123,24 @@ function stagedScopeHash(
       ]),
     )
     .digest("hex");
+}
+
+// The host can echo an older or newer document into a sibling window.
+// Only the submitted row proves the message. Leave passive copies in place
+// until acceptance, when writeStagedLineage removes and notifies every copy.
+function stagedLandingMirror(
+  owner: string,
+  hostId: string | null,
+): StagedLandingMirror {
+  return (windowId, row) =>
+    windowId !== owner &&
+    hostId !== null &&
+    row.mirrorHostId === hostId &&
+    row.closedOnThisDevice === true &&
+    row.ownershipEpoch === undefined &&
+    row.localContentEdit !== true &&
+    row.retainedEdit !== true &&
+    row.deviceOnly === undefined;
 }
 
 export type PendingLandingReturnProof =
@@ -1266,6 +1285,7 @@ export class PerWindowState {
       readonly ownershipEpoch: string | null;
       readonly file: LandingReturnFile;
     } | null,
+    mirror: StagedLandingMirror | null,
   ): PendingLandingReturnLookup {
     if (removed === null) this.followClear();
     else if (this.readAcceptedClear() !== clearRevision)
@@ -1293,8 +1313,9 @@ export class PerWindowState {
             accountId,
             draftId,
             removed.file,
+            mirror,
           )
-        : this.store.lookupPendingLandingReturn(accountId, draftId);
+        : this.store.lookupLandingSource(accountId, draftId, mirror);
     if (row.kind === "absent") {
       // Removal leaves a moved row's epoch in memory to fence stale writers.
       // After restart a missing epoch cannot prove a previously moved source.
@@ -1307,12 +1328,24 @@ export class PerWindowState {
         )
       )
         return { kind: "held" };
-      for (const snapshot of this.snapshots.values()) {
-        if (snapshot.landingDrafts.some(({ id }) => id === draftId))
-          return { kind: "held" };
-      }
+      if (this.hasLandingHolder(draftId, mirror)) return { kind: "held" };
     }
     return row;
+  }
+
+  private hasLandingHolder(
+    draftId: string,
+    mirror: StagedLandingMirror | null,
+  ): boolean {
+    for (const [id, snapshot] of this.snapshots) {
+      if (
+        snapshot.landingDrafts.some(
+          (row) => row.id === draftId && !mirror?.(id, row),
+        )
+      )
+        return true;
+    }
+    return false;
   }
 
   /**
@@ -1324,7 +1357,7 @@ export class PerWindowState {
     requesterWindowId: string,
     accountId: string,
     writeAdmissionId: number,
-    source: PendingLandingSourceRef,
+    source: PendingLandingSourceRef & { readonly mirrorHostId?: string | null },
   ): boolean {
     return (
       this.landingBindings.get(requesterWindowId)?.writeAdmissionId ===
@@ -1335,6 +1368,7 @@ export class PerWindowState {
         source.clearRevision,
         source.draftId,
         { ...source, retirement: "live", file: "settled-file" },
+        stagedLandingMirror(source.windowId, source.mirrorHostId ?? null),
       ).kind === "absent"
     );
   }
@@ -1365,6 +1399,7 @@ export class PerWindowState {
         clearRevision,
         draftId,
         { ...source, retirement: "retired", file },
+        null,
       ).kind === "absent" &&
       this.store?.getLandingDraftLineage()[draftId]?.status === "retired" &&
       this.store.getDurableLandingDraftLineage(accountId)[draftId]?.status ===
@@ -1406,11 +1441,13 @@ export class PerWindowState {
     )
       return false;
     const bound = this.landingMoveLifetime(windowId, writeAdmissionId);
+    const mirror = stagedLandingMirror(windowId, mirrorHostId);
     const staged = this.stagedRetirement(
       accountId,
       stagedScopeHash(accountId, pendingId, source),
       { ...source },
       bound,
+      mirror,
     );
     const saved = await sends.retireStagedSource(
       windowId,
@@ -1422,12 +1459,10 @@ export class PerWindowState {
       () =>
         stillCurrent() &&
         bound() &&
-        this.stagedLandingSourceAbsent(
-          windowId,
-          accountId,
-          writeAdmissionId,
-          source,
-        ),
+        this.stagedLandingSourceAbsent(windowId, accountId, writeAdmissionId, {
+          ...source,
+          mirrorHostId,
+        }),
     );
     return (
       saved &&
@@ -1451,6 +1486,7 @@ export class PerWindowState {
     scopeHash: string,
     source: PendingLandingSourceRef,
     bound: () => boolean,
+    mirror: StagedLandingMirror,
   ): StagedLandingRetirement {
     const { windowId, draftId, clearRevision, ownershipEpoch } = source;
     const clearRevisions = () => [
@@ -1462,9 +1498,7 @@ export class PerWindowState {
       clearRevisions().every((revision) => revision === clearRevision) &&
       this.ownsLandingIncarnation(windowId, draftId, ownershipEpoch) &&
       ![...this.pendingLandingMoves.values()].includes(draftId) &&
-      ![...this.snapshots.values()].some((snapshot) =>
-        snapshot.landingDrafts.some((draft) => draft.id === draftId),
-      );
+      !this.hasLandingHolder(draftId, mirror);
     // An unsaved retirement stays its admission's.
     const owned = () =>
       this.landingBindings.get(windowId)?.accountId === accountId && held();
@@ -1479,6 +1513,7 @@ export class PerWindowState {
           clearRevision,
           draftId,
           { ...source, retirement: "pending", file: "settled-file" },
+          mirror,
         );
         if (row.kind === "saved") return "stale";
         return row.kind === "absent" ? "ready" : "held";
@@ -1612,26 +1647,32 @@ export class PerWindowState {
       await pending;
       if (!current()) return false;
     }
-    const source = this.checkPendingLandingReturn(
+    if (expected.closedOnThisDevice) return false;
+    const mirror = stagedLandingMirror(windowId, expected.mirrorHostId ?? null);
+    const source = this.checkLandingSource(
       windowId,
       accountId,
       clearRevision,
       expected.id,
       (saved, live) =>
         isDeepStrictEqual(saved, expected) && isDeepStrictEqual(live, expected),
+      mirror,
     );
     if (source.kind !== "match" || source.windowId !== windowId) return false;
 
     const draftId = expected.id;
     const { ownershipEpoch } = source;
-    const removed = await this.store.saveStagedLandingRemoval(draftId, () =>
-      this.update(windowId, {
-        landingAdmissionId: writeAdmissionId,
-        landingDraftEdits: [{ kind: "remove", draftId, ownershipEpoch }],
-        ...(this.mountedSnapshot(windowId).activeLandingDraftId === draftId
-          ? { activeLandingDraftId: null }
-          : {}),
-      }),
+    const removed = await this.store.saveStagedLandingRemoval(
+      draftId,
+      mirror,
+      () =>
+        this.update(windowId, {
+          landingAdmissionId: writeAdmissionId,
+          landingDraftEdits: [{ kind: "remove", draftId, ownershipEpoch }],
+          ...(this.mountedSnapshot(windowId).activeLandingDraftId === draftId
+            ? { activeLandingDraftId: null }
+            : {}),
+        }),
     );
     return (
       removed &&
@@ -1641,6 +1682,7 @@ export class PerWindowState {
         draftId,
         ownershipEpoch,
         clearRevision,
+        mirrorHostId: expected.mirrorHostId ?? null,
       })
     );
   }
@@ -1674,6 +1716,7 @@ export class PerWindowState {
         accountId,
         clearRevision,
         draft.id,
+        null,
         null,
       ).kind !== "absent"
     )
@@ -1758,12 +1801,34 @@ export class PerWindowState {
       live: PerWindowLandingDraft,
     ) => boolean,
   ): PendingLandingReturnProof {
+    return this.checkLandingSource(
+      windowId,
+      accountId,
+      clearRevision,
+      draftId,
+      matches,
+      null,
+    );
+  }
+
+  private checkLandingSource(
+    windowId: string,
+    accountId: string,
+    clearRevision: number,
+    draftId: string,
+    matches: (
+      saved: PerWindowLandingDraft,
+      live: PerWindowLandingDraft,
+    ) => boolean,
+    mirror: StagedLandingMirror | null,
+  ): PendingLandingReturnProof {
     const row = this.lookupPendingLandingReturn(
       windowId,
       accountId,
       clearRevision,
       draftId,
       null,
+      mirror,
     );
     if (row.kind !== "saved") return row;
 
@@ -1799,6 +1864,7 @@ export class PerWindowState {
         accountId,
         clearRevision,
         draftId,
+        null,
         null,
       ).kind === "saved"
     )
@@ -2536,6 +2602,7 @@ export class PerWindowState {
           binding.accountId,
           clearRevision,
           recoveryDraftId,
+          null,
           null,
         ).kind !== "absent" ||
         !stillBound()
