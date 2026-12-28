@@ -82,6 +82,10 @@ const runnerHost = new MockRunnerHost({
   hasLocalHost: undefined,
   traycerCli: undefined,
 });
+const roleRequests: Array<{
+  method: "preview" | "change";
+  chatIds: readonly string[];
+}> = [];
 const handlers: MockHandlerMap<HostRpcRegistry> = {
   "epic.listChatsDuringMigration": () => ({
     kind: "chats",
@@ -89,11 +93,40 @@ const handlers: MockHandlerMap<HostRpcRegistry> = {
     ownerUserId: ME,
     chats: duringMigration(currentChats),
   }),
-  "epic.previewChatRoleChange": () => ({
-    kind: "supported",
-    changes: [{ from: "agent", to: "bot" }],
-    undo: false,
-  }),
+  "epic.previewChatRoleChange": (params) => {
+    if (params.kind === "supported") {
+      return {
+        kind: "supported",
+        changes: [{ from: "agent", to: "bot" }],
+        undo: false,
+      };
+    }
+    roleRequests.push({ method: "preview", chatIds: [...params.chatIds] });
+    return {
+      kind: "change",
+      epicId: params.epicId,
+      mark: "migration-large-task-mark",
+      maxChats: 200,
+      stopped: null,
+      chats: params.chatIds.map((chatId) => ({
+        chatId,
+        status: "can-change",
+        workers: 0,
+        threadsToBots: 0,
+        archivedThreadsToBots: 0,
+        threadsMovedUp: 0,
+      })),
+    };
+  },
+  "epic.changeChatRole": (params) => {
+    const chatIds = params.kind === "change" ? [...params.chatIds] : [];
+    roleRequests.push({ method: "change", chatIds });
+    return {
+      results: chatIds.map((chatId) => ({ chatId, status: "changed" })),
+      stopped: null,
+      undo: null,
+    };
+  },
 };
 const messengerFactory = createFixtureMessengerFactory({
   requestIdPrefix: "migration-large-task",
@@ -276,6 +309,9 @@ handle.store.setState({
 });
 
 window.__largeTask = {
+  roleRequests() {
+    return [...roleRequests];
+  },
   replace: publish,
   onlyLargeBot() {
     publish(

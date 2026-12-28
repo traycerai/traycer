@@ -1,6 +1,10 @@
 declare global {
   interface Window {
     readonly __largeTask: {
+      readonly roleRequests: () => readonly {
+        method: "preview" | "change";
+        chatIds: readonly string[];
+      }[];
       readonly onlyLargeBot: () => void;
       readonly makeBot: (chatId: string) => void;
       readonly makeManyBots: (count: number) => void;

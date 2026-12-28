@@ -3,6 +3,10 @@ import type { ChatProjection } from "@/stores/epics/open-epic/types";
 declare global {
   interface Window {
     __largeTask: {
+      readonly roleRequests: () => readonly {
+        method: "preview" | "change";
+        chatIds: readonly string[];
+      }[];
       readonly replace: (chats: readonly ChatProjection[]) => void;
       readonly onlyLargeBot: () => void;
       readonly makeBot: (chatId: string) => void;
