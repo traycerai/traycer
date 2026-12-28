@@ -4169,14 +4169,12 @@ export function useChatTimelineFollowLatch(
   );
 
   // Puts a field the person types in back where it was shown with the view at
-  // the end and nothing yet come in below it. The browser rounds the offset, so
-  // whole pixels are all a write can put right.
+  // the end and nothing yet come in below it.
   const keepTypedFieldInPlace = useCallback(
     (typed: TypedField, field: HTMLElement, node: HTMLElement): void => {
-      const moved = Math.round(
-        fieldFootFromEdge(field, node) + typed.shownBelowPx - node.clientHeight,
-      );
-      if (moved === 0) return;
+      const moved =
+        fieldFootFromEdge(field, node) + typed.shownBelowPx - node.clientHeight;
+      if (Math.abs(moved) <= CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX) return;
       const top = node.scrollTop + moved;
       moveChatTimelineScroller(node, top, () => {
         node.scrollTop = top;

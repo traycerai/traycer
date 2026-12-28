@@ -5654,27 +5654,6 @@ describe("useChatTimelineFollowLatch", () => {
       expect(onFollowIntentChange).toHaveBeenLastCalledWith(false);
     });
 
-    it.each([
-      { name: "puts back a whole pixel", offBy: 0.75, left: -0.25 },
-      { name: "leaves what the browser rounds off", offBy: 0.375, left: 0.375 },
-    ])(
-      "$name when a reply comes in under a focused answer",
-      ({ offBy, left }) => {
-        const { node, listRef, result } = mountHeldFollowing();
-        const { content, place } = installContentLayout(node);
-        const field = content.appendChild(document.createElement("textarea"));
-        place(field, { offset: 1400, height: 40 });
-        listRef.setContentLength(1500);
-        field.focus();
-
-        place(field, { offset: 1600 + offBy, height: 40 });
-        shim.setGeometry(node, { scrollTop: 1200, scrollHeight: 2446 });
-        result.current.followEndIfPermitted();
-
-        expect(1600 + offBy - node.scrollTop).toBe(400 + left);
-      },
-    );
-
     /** A followed chat at its end, 500 px high of 1500, with the caret in the
      *  answer of its last row: 150 px of it, and nothing below. The list places
      *  its rows from the foot of its header. */
