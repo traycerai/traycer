@@ -22,6 +22,7 @@ import {
 import {
   UPDATING_NOTICE,
   UNCHECKED_NOTICE,
+  setResult,
   waitForOpenConversation,
   liveHandle,
   emitHostVerdict,
@@ -103,6 +104,36 @@ describe("a chat with a reason while the task's chats are updated", () => {
       expect(retry).not.toHaveBeenCalled();
     },
   );
+
+  it("shows checking through the retry and its run, then restores Try again", async () => {
+    const retry = await renderUncheckedWithRetry();
+    emitHostVerdict(
+      {
+        kind: "historical",
+        historical: { state: "unchecked", reason: "unreachable" },
+      },
+      { kind: "refused", code: "unchecked-unreachable" },
+    );
+    const { store } = liveHandle();
+    act(() => store.setState({ chatMigrationRetryPending: true }));
+    const checking = "Traycer is checking this bot. It's read-only for now.";
+    expect(screen.getByText(checking)).not.toBeNull();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    setResult({ outcome: "updating" });
+    const migration = store.getState().chatMigration;
+    act(() =>
+      store.setState({
+        chatMigrationRetryPending: false,
+        chatMigration: { ...migration, running: migration.result },
+      }),
+    );
+    expect(screen.getByText(checking)).not.toBeNull();
+    expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
+    expect(retry).not.toHaveBeenCalled();
+    setResult({ outcome: "done" });
+    expect(screen.getByText(UNCHECKED_NOTICE)).not.toBeNull();
+    expect(screen.getByRole("button", { name: "Try again" })).not.toBeNull();
+  });
 
   it("offers Try again and Report on unchecked-unreachable, and Try again asks the task's host", async () => {
     const retry = await renderUncheckedWithRetry();
