@@ -633,14 +633,25 @@ export async function fetchTraycerModelsViaHttp(
   return { kind: "ok", models };
 }
 
+function costUrlWithTimezone(
+  serverBaseUrl: string,
+  suffix: string,
+  timezone: string | null,
+): string {
+  const url = sandboxesUrl(serverBaseUrl, suffix);
+  if (timezone === null || timezone.trim() === "") return url;
+  return `${url}?timezone=${encodeURIComponent(timezone)}`;
+}
+
 /** `GET /api/sandboxes/cost`: the listed rows and the user's awake burn. */
 export async function fetchSandboxCostsViaHttp(
   serverBaseUrl: string,
   bearerToken: string,
   proxyToken: string | null,
+  timezone: string | null,
 ): Promise<SandboxCostsFetchResult> {
   const raw = await call(
-    sandboxesUrl(serverBaseUrl, "/cost"),
+    costUrlWithTimezone(serverBaseUrl, "/cost", timezone),
     { method: "GET", body: null, timeoutMs: SANDBOX_CONTROL_FETCH_TIMEOUT_MS },
     bearerToken,
     proxyToken,
@@ -663,10 +674,11 @@ export async function fetchSandboxCostViaHttp(
   bearerToken: string,
   proxyToken: string | null,
   sandboxId: string,
+  timezone: string | null,
 ): Promise<SandboxCostFetchResult> {
   if (!SANDBOX_ID_PATTERN.test(sandboxId)) return INVALID_SANDBOX_ID;
   const raw = await call(
-    sandboxesUrl(serverBaseUrl, `/${sandboxId}/cost`),
+    costUrlWithTimezone(serverBaseUrl, `/${sandboxId}/cost`, timezone),
     { method: "GET", body: null, timeoutMs: SANDBOX_CONTROL_FETCH_TIMEOUT_MS },
     bearerToken,
     proxyToken,

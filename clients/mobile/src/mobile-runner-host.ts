@@ -1527,7 +1527,10 @@ export class MobileRunnerHost implements IRunnerHost {
     );
   }
 
-  async getSandboxCosts(bearerToken: string): Promise<SandboxCostsFetchResult> {
+  async getSandboxCosts(
+    bearerToken: string,
+    timezone: string | null,
+  ): Promise<SandboxCostsFetchResult> {
     const stored = await this.tokenStore.get();
     if (stored === null || stored.token !== bearerToken)
       return { kind: "unauthorized" };
@@ -1545,19 +1548,26 @@ export class MobileRunnerHost implements IRunnerHost {
           this.serverBaseUrl,
           await this.iapProxyToken(),
           principal,
+          timezone,
         )
-      : readBrowserSandboxCostsForAccount(this.serverBaseUrl, principal);
+      : readBrowserSandboxCostsForAccount(
+          this.serverBaseUrl,
+          principal,
+          timezone,
+        );
   }
 
   async getSandboxCost(
     bearerToken: string,
     sandboxId: string,
+    timezone: string | null,
   ): Promise<SandboxCostFetchResult> {
     return fetchSandboxCostViaHttp(
       this.serverBaseUrl,
       bearerToken,
       await this.iapProxyToken(),
       sandboxId,
+      timezone,
     );
   }
 
