@@ -590,7 +590,10 @@ import {
 } from "../../startup/host-launch-converge";
 import { MINIMUM_HOST_VERSION } from "@traycer/protocol/host/minimum-host-version";
 import { probeHostActivityBusy } from "@traycer-clients/shared/host-client/host-activity-probe";
-import type { OlderHostActivity } from "@traycer-clients/shared/platform/runner-host";
+import type {
+  HostStartStatus,
+  OlderHostActivity,
+} from "@traycer-clients/shared/platform/runner-host";
 import { ownProcessStartIdentity } from "@traycer-clients/shared/host-lock/process-identity";
 import { encodeInstallGeneration } from "@traycer-clients/shared/host-version/install-generation";
 import {
@@ -17634,6 +17637,12 @@ describe("restart with no launchd job to restart (packaged macOS, neither host l
       guard: async () => ({ kind: "proceed" as const }),
     } as const;
 
+    function generation(status: HostStartStatus | null): string {
+      if (!status?.installGeneration)
+        throw new Error("Expected an installed host generation");
+      return status.installGeneration;
+    }
+
     it("starts through guarded registration without a restart or force", async () => {
       const { controller } = stageNoLaunchdJobWorld();
       const status = await controller.getHostStartStatus();
@@ -17643,13 +17652,10 @@ describe("restart with no launchd job to restart (packaged macOS, neither host l
         reason: null,
         fallbackDisabled: false,
       });
-      if (status === null || status.installGeneration === null) {
-        throw new Error("Expected an installed host generation");
-      }
       expect(
         await controller.respawn(intent, {
           kind: "start",
-          expectedInstallGeneration: status.installGeneration,
+          expectedInstallGeneration: generation(status),
         }),
       ).toEqual({
         kind: "ok",
@@ -17713,7 +17719,7 @@ describe("restart with no launchd job to restart (packaged macOS, neither host l
       }
       const result = await controller.respawn(intent, {
         kind: condition === "unconfirmed repair" ? "enable-fallback" : "start",
-        expectedInstallGeneration: status?.installGeneration ?? "missing",
+        expectedInstallGeneration: generation(status),
       });
       expect(result.kind).toBe("deferred");
       expect(registerHostLoginItem).not.toHaveBeenCalled();
@@ -17731,32 +17737,11 @@ describe("restart with no launchd job to restart (packaged macOS, neither host l
         (
           await controller.respawn(intent, {
             kind: "start",
-            expectedInstallGeneration: status?.installGeneration ?? "missing",
+            expectedInstallGeneration: generation(status),
           })
         ).kind,
       ).toBe("deferred");
       expect(registerHostLoginItem).not.toHaveBeenCalled();
-      expect(streamBundledTraycerCliJson).not.toHaveBeenCalled();
-    });
-
-    it("respects approval that became necessary during the job poll", async () => {
-      const { controller } = stageNoLaunchdJobWorld();
-      vi.mocked(registerHostLoginItem).mockImplementation(async () => {
-        vi.mocked(readHostStartLoginItemStatus).mockReturnValue(
-          "requires-approval",
-        );
-        return "enabled-without-job";
-      });
-      const status = await controller.getHostStartStatus();
-      await expect(
-        controller.respawn(intent, {
-          kind: "start",
-          expectedInstallGeneration: status?.installGeneration ?? "missing",
-        }),
-      ).resolves.toMatchObject({
-        kind: "failed",
-        errorCode: "E_HOST_LOGIN_ITEM_APPROVAL_REQUIRED",
-      });
       expect(streamBundledTraycerCliJson).not.toHaveBeenCalled();
     });
 
@@ -17771,7 +17756,7 @@ describe("restart with no launchd job to restart (packaged macOS, neither host l
         const status = await controller.getHostStartStatus();
         const result = await controller.respawn(intent, {
           kind: "start",
-          expectedInstallGeneration: status?.installGeneration ?? "missing",
+          expectedInstallGeneration: generation(status),
         });
         expect(result.kind).toBe("deferred");
         expect(streamBundledTraycerCliJson).not.toHaveBeenCalled();
@@ -17785,7 +17770,7 @@ describe("restart with no launchd job to restart (packaged macOS, neither host l
         });
         const approval = await controller.respawn(intent, {
           kind: "start",
-          expectedInstallGeneration: status?.installGeneration ?? "missing",
+          expectedInstallGeneration: generation(status),
         });
         expect(approval).toMatchObject({
           kind: "failed",
@@ -17810,19 +17795,17 @@ describe("restart with no launchd job to restart (packaged macOS, neither host l
         errorCode: "E_HOST_FALLBACK_DISABLED",
       });
       expect(JSON.stringify(outcome)).not.toContain("sudo");
-      expect(await controller.getHostStartStatus()).toMatchObject({
+      const status = await controller.getHostStartStatus();
+      expect(status).toMatchObject({
         state: "stopped",
         reason: "enabled-without-job",
         fallbackDisabled: true,
       });
-      const status = await controller.getHostStartStatus();
-      if (status?.installGeneration === null || status === null) {
-        throw new Error("Expected a generation after fallback failure");
-      }
+      const confirmed = generation(status);
       expect(
         await controller.respawn(intent, {
           kind: "enable-fallback",
-          expectedInstallGeneration: status?.installGeneration ?? "missing",
+          expectedInstallGeneration: confirmed,
         }),
       ).toEqual({
         kind: "ok",
@@ -17849,7 +17832,7 @@ describe("restart with no launchd job to restart (packaged macOS, neither host l
           "--only-if-host-down",
           "--enable-disabled-fallback",
           "--expect-install-generation",
-          status.installGeneration,
+          confirmed,
           "--lifecycle-origin",
           "desktop",
         ],
@@ -17894,36 +17877,25 @@ describe("restart with no launchd job to restart (packaged macOS, neither host l
         kind: "failed",
         errorCode: "E_HOST_FALLBACK_DISABLED",
       });
-      expect(await controller.getHostStartStatus()).toMatchObject({
+      const status = await controller.getHostStartStatus();
+      expect(status).toMatchObject({
         installedVersion: record.version,
         fallbackDisabled: true,
       });
-      const generation =
-        (await controller.getHostStartStatus())?.installGeneration ?? "missing";
+      const consent = {
+        kind: "enable-fallback",
+        expectedInstallGeneration: generation(status),
+      } as const;
       vi.mocked(readHostStartLoginItemStatus).mockReturnValueOnce(
         "requires-approval",
       );
-      expect(
-        (
-          await controller.respawn(intent, {
-            kind: "enable-fallback",
-            expectedInstallGeneration: generation,
-          })
-        ).kind,
-      ).toBe("deferred");
+      expect((await controller.respawn(intent, consent)).kind).toBe("deferred");
       writeNonterminalAttemptRecord({
         phase: "applying",
         execution: "active",
         continuation: null,
       });
-      expect(
-        (
-          await controller.respawn(intent, {
-            kind: "enable-fallback",
-            expectedInstallGeneration: generation,
-          })
-        ).kind,
-      ).toBe("deferred");
+      expect((await controller.respawn(intent, consent)).kind).toBe("deferred");
       writeInstallRecord("production", {
         ...record,
         installId: "another-install",
@@ -17942,20 +17914,19 @@ describe("restart with no launchd job to restart (packaged macOS, neither host l
 
     it("rejects consent for generation A after the installed generation changes to B", async () => {
       const { controller } = stageNoLaunchdJobWorld();
-      const generationA = (await controller.getHostStartStatus())
-        ?.installGeneration;
-      if (generationA === null || generationA === undefined) {
-        throw new Error("Expected generation A");
-      }
-      writeInstallRecord("production", {
-        version: "1.8.0",
-        runtimeVersion: "1.8.0",
-        installId: "generation-b",
-      });
       vi.mocked(registerHostLoginItem).mockResolvedValue("enabled-without-job");
-      vi.mocked(streamBundledTraycerCliJson).mockRejectedValueOnce(
+      vi.mocked(streamBundledTraycerCliJson).mockRejectedValue(
         new TraycerCliError("E_HOST_FALLBACK_DISABLED", "disabled"),
       );
+      await controller.activateInstalled(false, true);
+      const offer = await controller.getHostStartStatus();
+      expect(offer?.fallbackDisabled).toBe(true);
+      const generationA = generation(offer);
+      writeInstallRecord("production", {
+        version: "1.7.0",
+        runtimeVersion: "1.7.0",
+        installId: "generation-b",
+      });
       await controller.activateInstalled(false, true);
       vi.mocked(registerHostLoginItem).mockClear();
       const generationB = await controller.getHostStartStatus();
@@ -17966,12 +17937,7 @@ describe("restart with no launchd job to restart (packaged macOS, neither host l
         kind: "enable-fallback",
         expectedInstallGeneration: generationA,
       });
-      const staleStart = await controller.respawn(intent, {
-        kind: "start",
-        expectedInstallGeneration: generationA,
-      });
       expect(staleConsent.kind).toBe("deferred");
-      expect(staleStart.kind).toBe("deferred");
       expect(registerHostLoginItem).not.toHaveBeenCalled();
       expect(
         vi
@@ -17985,27 +17951,21 @@ describe("restart with no launchd job to restart (packaged macOS, neither host l
     it("does not deduplicate stale generation A with a fresh generation B Start", async () => {
       const { controller } = stageNoLaunchdJobWorld();
       const statusA = await controller.getHostStartStatus();
-      if (statusA?.installGeneration === null || statusA === null) {
-        throw new Error("Expected generation A");
-      }
       writeInstallRecord("production", {
-        version: "1.8.0",
-        runtimeVersion: "1.8.0",
+        version: "1.7.0",
+        runtimeVersion: "1.7.0",
         installId: "generation-b",
       });
       const statusB = await controller.getHostStartStatus();
-      if (statusB?.installGeneration === null || statusB === null) {
-        throw new Error("Expected generation B");
-      }
-      expect(statusB.installGeneration).not.toBe(statusA.installGeneration);
+      expect(generation(statusB)).not.toBe(generation(statusA));
       const [startA, startB] = await Promise.all([
         controller.respawn(intent, {
           kind: "start",
-          expectedInstallGeneration: statusA.installGeneration,
+          expectedInstallGeneration: generation(statusA),
         }),
         controller.respawn(intent, {
           kind: "start",
-          expectedInstallGeneration: statusB.installGeneration,
+          expectedInstallGeneration: generation(statusB),
         }),
       ]);
       expect(startA.kind).toBe("deferred");
@@ -18013,38 +17973,65 @@ describe("restart with no launchd job to restart (packaged macOS, neither host l
       expect(registerHostLoginItem).toHaveBeenCalledTimes(1);
     });
 
-    it("never diagnoses a disabled label from a generic bootstrap failure on Start", async () => {
+    it.each(["enabled-without-job", "parked"] as const)(
+      "binds the %s Start takeover to the installation without enabling the fallback",
+      async (registration) => {
+        const { controller } = stageNoLaunchdJobWorld();
+        vi.mocked(registerHostLoginItem).mockResolvedValue(registration);
+        if (registration === "parked") {
+          vi.mocked(readHostLoginItemStatus).mockReturnValue("not-found");
+          vi.mocked(readHostStartLoginItemStatus).mockReturnValue("not-found");
+          vi.mocked(readParkedRegistrationTakeover).mockResolvedValue({
+            kind: "takeover",
+            status: "not-found",
+          });
+        }
+        vi.mocked(streamBundledTraycerCliJson).mockRejectedValue(
+          new TraycerCliError("E_SERVICE_CONTROL_FAILED", "bootstrap exited 5"),
+        );
+        const expectedInstallGeneration = generation(
+          await controller.getHostStartStatus(),
+        );
+        const outcome = await controller.respawn(intent, {
+          kind: "start",
+          expectedInstallGeneration,
+        });
+        expect(outcome.kind).toBe("failed");
+        expect(await controller.getHostStartStatus()).toMatchObject({
+          reason:
+            registration === "parked" ? "registration-failed" : registration,
+          fallbackDisabled: false,
+        });
+        expect(streamBundledTraycerCliJson).toHaveBeenCalledWith(
+          expect.objectContaining({
+            args: [
+              "host",
+              "service",
+              "install",
+              "--takeover",
+              "--only-if-host-down",
+              "--expect-install-generation",
+              expectedInstallGeneration,
+              "--lifecycle-origin",
+              "desktop",
+            ],
+          }),
+        );
+      },
+    );
+
+    it("defers a parked Start when the login item remains enabled", async () => {
       const { controller } = stageNoLaunchdJobWorld();
-      vi.mocked(registerHostLoginItem).mockResolvedValue("enabled-without-job");
-      vi.mocked(streamBundledTraycerCliJson).mockRejectedValue(
-        new TraycerCliError("E_SERVICE_CONTROL_FAILED", "bootstrap exited 5"),
-      );
+      vi.mocked(registerHostLoginItem).mockResolvedValue("parked");
       const status = await controller.getHostStartStatus();
-      expect(
-        (
-          await controller.respawn(intent, {
-            kind: "start",
-            expectedInstallGeneration: status?.installGeneration ?? "missing",
-          })
-        ).kind,
-      ).toBe("failed");
-      expect(await controller.getHostStartStatus()).toMatchObject({
-        reason: "enabled-without-job",
-        fallbackDisabled: false,
+      const outcome = await controller.respawn(intent, {
+        kind: "start",
+        expectedInstallGeneration: generation(status),
       });
-      expect(streamBundledTraycerCliJson).toHaveBeenCalledWith(
-        expect.objectContaining({
-          args: [
-            "host",
-            "service",
-            "install",
-            "--takeover",
-            "--only-if-host-down",
-            "--lifecycle-origin",
-            "desktop",
-          ],
-        }),
-      );
+
+      expect(outcome.kind).toBe("deferred");
+      expect(streamBundledTraycerCliJson).not.toHaveBeenCalled();
+      expect(spawnedRestarts()).toEqual([]);
     });
   });
 

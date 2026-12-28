@@ -93,6 +93,16 @@ const fallbackDisabled: HostStartStatus = {
   fallbackDisabled: true,
 };
 
+function launchFailure() {
+  return Promise.resolve({
+    ...NOT_INSTALLED_CONTROLLER_STATUS,
+    lastEnsureFailure: {
+      code: "E_HOST_FALLBACK_DISABLED",
+      message: "Cannot start",
+    },
+  });
+}
+
 function Controls({ update }: { readonly update: boolean }) {
   const [requested, setRequested] = useState(false);
   const convergeReady = useRunnerConvergeReady();
@@ -393,14 +403,7 @@ it("shows and clears the same recovery UI for an offline launch failure", async 
   const { startStoppedHost } = mountWithSnapshot(
     {
       getHostStartStatus: () => Promise.resolve(fallbackDisabled),
-      getHostControllerStatus: () =>
-        Promise.resolve({
-          ...NOT_INSTALLED_CONTROLLER_STATUS,
-          lastEnsureFailure: {
-            code: "E_HOST_FALLBACK_DISABLED",
-            message: "Cannot start",
-          },
-        }),
+      getHostControllerStatus: launchFailure,
     },
     (handler) => {
       onLocalHostChange = handler;
@@ -428,6 +431,45 @@ it("shows and clears the same recovery UI for an offline launch failure", async 
   await waitFor(() => expect(useHostStartFailure.getState()).toBeNull());
   expect(startStoppedHost).not.toHaveBeenCalled();
 });
+
+it.each([
+  { installedVersion: "1.5.5", installedCopy: "Version 1.5.5 is installed." },
+  { installedVersion: null, installedCopy: "Installed version unknown." },
+  {
+    installedVersion: "unknown-version",
+    installedCopy: "Installed version unknown.",
+  },
+])(
+  "keeps Update available after dismissing launch recovery when installed version is $installedVersion",
+  async ({ installedVersion, installedCopy }) => {
+    const applyStaged = vi.fn(() =>
+      Promise.resolve({
+        kind: "failed" as const,
+        message: "Update did not converge",
+        errorCode: "E_DOWNLOAD_FAILED",
+      }),
+    );
+    mount({
+      applyStaged,
+      getHostStartStatus: () =>
+        Promise.resolve({ ...fallbackDisabled, installedVersion }),
+      getHostControllerStatus: launchFailure,
+    });
+
+    await screen.findByRole("heading", { name: "Traycer Host couldn’t start" });
+    fireEvent.click(screen.getByRole("button", { name: "Not now" }));
+    const narrator = screen.getByTestId("window-host-modal");
+    await waitFor(() => expect(screen.getByRole("dialog")).toBe(narrator));
+    expect(narrator.textContent).toContain("Traycer Host is stopped");
+    expect(narrator.textContent).toContain("Last reported version: 1.5.5");
+    expect(narrator.textContent).toContain(installedCopy);
+    expect(screen.queryByRole("button", { name: "Start host" })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Update now" }));
+    await screen.findByText("Update did not converge");
+    expect(applyStaged).toHaveBeenCalledWith("manual", false);
+  },
+);
 
 it("drops the enable offer and refreshes the diagnosis when Desktop declines a stale repair", async () => {
   const read = vi

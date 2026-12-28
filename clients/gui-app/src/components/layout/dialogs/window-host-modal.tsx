@@ -1,4 +1,6 @@
 import { type ReactNode } from "react";
+import { isValidHostVersion } from "@traycer/protocol/host/version-order";
+import { MINIMUM_HOST_VERSION } from "@traycer-clients/shared/host-client/minimum-host-version";
 import {
   useHostStartFailure,
   reopenHostStart,
@@ -30,7 +32,10 @@ import {
 } from "@/lib/host/window-narration";
 import { BackdropDimSource } from "@/components/ui/backdrop-dim-source";
 import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
-import { REMOTE_HOST_UPDATE_DESCRIPTION } from "@/lib/host/version-skew-copy";
+import {
+  hostIsNotBehindClient,
+  REMOTE_HOST_UPDATE_DESCRIPTION,
+} from "@/lib/host/version-skew-copy";
 
 /**
  * THE window narrator (M5): one global surface for the two facts that
@@ -366,7 +371,7 @@ function WindowHostUpdateAction({
   >;
   readonly stopped: StoppedHost | undefined;
 }) {
-  if (!stopped)
+  if (!stopped?.canStart)
     return (
       <HostUpdateRequiredAction
         hostId={variant.hostId}
@@ -402,7 +407,11 @@ function WindowHostModalBody(props: {
     const { installedVersion, lastVersion } = props.stopped;
     return (
       <div className="flex flex-col gap-1 text-ui-sm">
-        <span>Version {installedVersion} is installed.</span>
+        <span>
+          {installedVersion && isValidHostVersion(installedVersion)
+            ? `Version ${installedVersion} is installed.`
+            : "Installed version unknown."}
+        </span>
         {lastVersion ? (
           <span className="text-muted-foreground">
             Last reported version: {lastVersion}
@@ -510,8 +519,9 @@ function ClientCompatibilityDetail(props: {
 }
 
 interface StoppedHost {
-  readonly installedVersion: string;
+  readonly installedVersion: string | null;
   readonly lastVersion: string | null;
+  readonly canStart: boolean;
   readonly checking: boolean;
 }
 
@@ -528,15 +538,24 @@ function useWindowHostCopy({
     variant.hostId === localHostId &&
     failure?.hostId === localHostId &&
     failure.mode !== "offer" &&
-    failure.status.state === "stopped" &&
-    failure.status.installedVersion
+    failure.status.state === "stopped"
   ) {
+    // A failed launch can predate the update. Only replace Update when the
+    // installation itself meets this app's minimum host release line.
+    const { installedVersion } = failure.status;
+    const canStart = hostIsNotBehindClient({
+      hostAppVersion: installedVersion,
+      clientAppVersion: MINIMUM_HOST_VERSION,
+    });
     return {
       title: "Traycer Host is stopped",
-      description: "Start the host on this Mac to reconnect to your tasks.",
+      description: canStart
+        ? "Start the host on this Mac to reconnect to your tasks."
+        : "Update the host on this Mac to reconnect to your tasks.",
       report: null,
       stopped: {
-        installedVersion: failure.status.installedVersion,
+        installedVersion,
+        canStart,
         lastVersion: failure.lastVersion ?? variant.detail.hostVersion,
         checking: failure.mode === "recheck",
       },

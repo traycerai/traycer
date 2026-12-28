@@ -1030,11 +1030,17 @@ type MacActivationCycleAttempt =
       readonly expectedRuntimeVersion: string | null;
     };
 
+interface ManualMacStart {
+  readonly kind: "manual-start";
+  readonly expectedInstallGeneration: string;
+}
+
+// Automatic starts need an empty slot. A manual Start also names the
+// installation the person saw before the registration lock was acquired.
+type MacActivationTarget = RestartTargetHost | "down" | ManualMacStart | null;
+
 type DownOnlyMacStart =
-  | {
-      readonly kind: "manual-start";
-      readonly expectedInstallGeneration: string;
-    }
+  | ManualMacStart
   // Once the registration step returns, the bytes check overlaps readiness.
   | {
       readonly kind: "start-installed";
@@ -2726,10 +2732,11 @@ export class HostController {
      * its own lock before a takeover can boot out a registration.
      */
     readonly target:
-      | RestartTargetHost
-      | "down"
-      | { readonly enableFallbackFor: string }
-      | null;
+      | MacActivationTarget
+      | {
+          readonly kind: "enable-fallback";
+          readonly expectedInstallGeneration: string;
+        };
   }): Promise<
     | { readonly recovered: true; readonly version: string | null }
     | {
@@ -2748,17 +2755,22 @@ export class HostController {
       { status: args.failedStatus },
     );
     const { target } = args;
-    const enableFallback =
-      target !== null && target !== "down" && "enableFallbackFor" in target;
-    const downOnly = target === "down" || enableFallback;
+    const confirmedStart =
+      target !== null &&
+      target !== "down" &&
+      "expectedInstallGeneration" in target;
+    const enableFallback = confirmedStart && target.kind === "enable-fallback";
+    const downOnly = target === "down" || confirmedStart;
     const installed = await readDesktopHostInstallRecord(this.layout, null);
     if (
-      enableFallback &&
+      confirmedStart &&
       (installed === null ||
-        this.failedTakeover?.disabled !== true ||
-        this.failedTakeover.generation !== target.enableFallbackFor ||
         attestedInstallGenerationFromDisk(installed) !==
-          target.enableFallbackFor ||
+          target.expectedInstallGeneration ||
+        (enableFallback &&
+          (this.failedTakeover?.disabled !== true ||
+            this.failedTakeover.generation !==
+              target.expectedInstallGeneration)) ||
         (await isHostRemovedByUser()))
     ) {
       return { recovered: false, outcome: START_REFUSED };
@@ -2794,12 +2806,9 @@ export class HostController {
           "--takeover",
           ...args.adoptionArgs,
           ...(downOnly ? ["--only-if-host-down"] : restartTargetArgs(target)),
-          ...(enableFallback
-            ? [
-                "--enable-disabled-fallback",
-                "--expect-install-generation",
-                target.enableFallbackFor,
-              ]
+          ...(enableFallback ? ["--enable-disabled-fallback"] : []),
+          ...(confirmedStart
+            ? ["--expect-install-generation", target.expectedInstallGeneration]
             : []),
           ...this.devServiceInstallExtras(),
         ],
@@ -3349,7 +3358,7 @@ export class HostController {
   private async activateAroundParkedRegistration(
     step: Extract<LockedMacActivationStep, { phase: "parked" }>,
     force: boolean,
-    target: RestartTargetHost | "down" | null,
+    target: MacActivationTarget,
   ): Promise<MutationOutcome<{ readonly activated: boolean }>> {
     if (step.prePid === null) {
       // A host that is DOWN because its login item is toggled off reads as
@@ -3389,6 +3398,17 @@ export class HostController {
           }),
         );
       }
+    }
+    // Only a takeover can check the install generation under the CLI lock.
+    // A parked manual Start cannot become a plain service start or restart.
+    if (
+      target !== null &&
+      target !== "down" &&
+      "expectedInstallGeneration" in target
+    ) {
+      return START_REFUSED;
+    }
+    if (step.prePid === null) {
       // ENABLED and down - the ordinary startup / crash window, or a park on
       // legacy evidence alone. An enabled launchd agent does not need a live
       // pid to be restarted: the CLI's stop half reports `no-host` and its
@@ -3502,7 +3522,7 @@ export class HostController {
   private async takeOverParkedRegistrationIfDown(
     prePid: number | null,
     expectedRuntimeVersion: string | null,
-    target: RestartTargetHost | "down" | null,
+    target: MacActivationTarget,
     explicitRegistration: boolean,
   ): Promise<ParkedTakeoverAttempt> {
     const takeover = await this.parkedTakeoverVerdict(prePid);
@@ -3686,7 +3706,11 @@ export class HostController {
       outcome.result,
       force,
       true,
-      downOnlyStart === null ? target : "down",
+      downOnlyStart === null
+        ? target
+        : downOnlyStart.kind === "manual-start"
+          ? downOnlyStart
+          : "down",
     );
   }
 
@@ -3704,9 +3728,9 @@ export class HostController {
     stampRuntime: boolean,
     /**
      * A fallback runs after the lock is released. Carry the confirmed process
-     * or required empty slot into its CLI command.
+     * or required empty slot and any confirmed installation into the CLI.
      */
-    target: RestartTargetHost | "down" | null,
+    target: MacActivationTarget,
   ): Promise<MacActivationCycleAttempt> {
     if (step.phase === "terminal") {
       return step.outcome;
@@ -8352,7 +8376,7 @@ export class HostController {
     }
     const recovery = await this.recoverRegistrationViaCliTakeover({
       failedStatus: failure.status,
-      target: { enableFallbackFor: expectedInstallGeneration },
+      target: { kind: "enable-fallback", expectedInstallGeneration },
       adoptionArgs: [],
       prePid: null,
       expectedRuntimeVersion: null,

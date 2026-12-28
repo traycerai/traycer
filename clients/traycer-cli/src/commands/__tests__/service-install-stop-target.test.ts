@@ -285,6 +285,7 @@ describe.skipIf(process.platform === "win32")(
         stderr: "Could not find specified service",
         exitCode: 113,
       };
+      let confirmedStart: Pick<ServiceInstallArgs, "expectedInstallGeneration">;
       let confirmedRepair: Pick<
         ServiceInstallArgs,
         "enableDisabledFallback" | "expectedInstallGeneration"
@@ -302,10 +303,10 @@ describe.skipIf(process.platform === "win32")(
         const installed = await readHostInstallRecord("production");
         if (installed === null)
           throw new Error("missing installed host fixture");
-        confirmedRepair = {
-          enableDisabledFallback: true,
+        confirmedStart = {
           expectedInstallGeneration: encodeInstallGeneration(installed),
         };
+        confirmedRepair = { ...confirmedStart, enableDisabledFallback: true };
       });
 
       async function install(
@@ -472,13 +473,37 @@ describe.skipIf(process.platform === "win32")(
         ]);
       });
 
-      it("rejects an install generation without one-shot fallback consent", async () => {
+      it("starts the confirmed installation through an enabled fallback", async () => {
+        const { runner, mutations } = launchd("already-enabled");
+        await expect(install(confirmedStart, runner)).resolves.toMatchObject({
+          exitCode: 0,
+        });
+        expect(mutations.map((call) => call[1])).toEqual([
+          "bootstrap",
+          "kickstart",
+        ]);
+      });
+
+      it("reports a disabled fallback even when the installation matches", async () => {
         const { runner, mutations } = launchd("unloaded");
+        await expect(install(confirmedStart, runner)).rejects.toMatchObject({
+          code: "E_HOST_FALLBACK_DISABLED",
+        });
+        expect(mutations).toEqual([]);
+      });
+
+      it("rejects a blank generation on manual start", async () => {
+        const { runner, mutations } = launchd("already-enabled");
         await expect(
-          install(
-            { expectedInstallGeneration: "id:repair-generation" },
-            runner,
-          ),
+          install({ expectedInstallGeneration: "   " }, runner),
+        ).rejects.toMatchObject({ code: "E_INVALID_ARGUMENT" });
+        expect(mutations).toEqual([]);
+      });
+
+      it("rejects a generation outside a down-only takeover", async () => {
+        const { runner, mutations } = launchd("already-enabled");
+        await expect(
+          install({ ...confirmedStart, takeover: false }, runner),
         ).rejects.toMatchObject({ code: "E_INVALID_ARGUMENT" });
         expect(mutations).toEqual([]);
       });
@@ -494,30 +519,35 @@ describe.skipIf(process.platform === "win32")(
         },
       );
 
-      it("refuses fallback consent when the installed host changes before the locked action", async () => {
-        const { runner, mutations } = launchd("unloaded");
-        const { hostInstallRecordPath } = await import("../../store/paths");
-        const recordPath = hostInstallRecordPath("production");
-        const installed = JSON.parse(readFileSync(recordPath, "utf8")) as {
-          installedAt: string;
-          [key: string]: unknown;
-        };
-        mocks.atContenderCallback = () => {
-          writeFileSync(
-            recordPath,
-            JSON.stringify({
-              ...installed,
-              installedAt: "2026-09-02T00:00:00.000Z",
-            }),
-            "utf8",
+      it.each([false, true])(
+        "refuses takeover if the installation changed while waiting for the lock (explicit repair: %s)",
+        async (explicitRepair) => {
+          const { runner, mutations } = launchd(
+            explicitRepair ? "unloaded" : "already-enabled",
           );
-        };
-        await expect(install(confirmedRepair, runner)).rejects.toMatchObject({
-          code: "E_SERVICE_INSTALL_FAILED",
-        });
-        expect(mutations).toEqual([]);
-        expect(mocks.takeoverMock).not.toHaveBeenCalled();
-      });
+          const { hostInstallRecordPath } = await import("../../store/paths");
+          const recordPath = hostInstallRecordPath("production");
+          const installed = JSON.parse(readFileSync(recordPath, "utf8")) as {
+            installedAt: string;
+            [key: string]: unknown;
+          };
+          mocks.atContenderCallback = () => {
+            writeFileSync(
+              recordPath,
+              JSON.stringify({
+                ...installed,
+                installedAt: "2026-09-02T00:00:00.000Z",
+              }),
+              "utf8",
+            );
+          };
+          await expect(
+            install(explicitRepair ? confirmedRepair : confirmedStart, runner),
+          ).rejects.toMatchObject({ code: "E_SERVICE_INSTALL_FAILED" });
+          expect(mutations).toEqual([]);
+          expect(mocks.takeoverMock).not.toHaveBeenCalled();
+        },
+      );
 
       it.each([
         "loaded",

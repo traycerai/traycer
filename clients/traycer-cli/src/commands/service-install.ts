@@ -94,17 +94,15 @@ export function buildServiceInstallCommand(
         : undefined;
     const expectedGeneration = args.expectedInstallGeneration ?? null;
     if (
-      args.enableDisabledFallback === true
-        ? !removalPath ||
-          args.attemptAdoption !== null ||
-          expectedGeneration === null ||
-          expectedGeneration.trim() === ""
-        : expectedGeneration !== null
+      (args.enableDisabledFallback === true || expectedGeneration !== null) &&
+      (!removalPath ||
+        args.attemptAdoption !== null ||
+        !expectedGeneration?.trim())
     ) {
       throw cliError({
         code: CLI_ERROR_CODES.INVALID_ARGUMENT,
         message:
-          "--enable-disabled-fallback and --expect-install-generation must be used together for a confirmed macOS Desktop repair with --takeover and --only-if-host-down.",
+          "Use --expect-install-generation with a macOS Desktop --takeover --only-if-host-down request. It is required for --enable-disabled-fallback.",
         details: null,
         exitCode: 1,
       });
