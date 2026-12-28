@@ -65,6 +65,7 @@ interface AccountSandboxUsageProps extends SandboxUsageReportProps {
   readonly todayDate: string;
   readonly selectedSandboxId: string | null;
   readonly onSelectSandboxId: (sandboxId: string | null) => void;
+  readonly summaryRefreshing: boolean;
   readonly onRefreshSummary: (() => Promise<unknown>) | null;
 }
 
@@ -217,6 +218,7 @@ function AccountSandboxUsageBody(
       paging={props.paging}
       selectedSandboxId={props.selectedSandboxId}
       onSelectSandboxId={props.onSelectSandboxId}
+      summaryRefreshing={props.summaryRefreshing}
       onRefreshSummary={props.onRefreshSummary}
       live={props.live}
       charted={charted}
@@ -339,6 +341,7 @@ function AccountSandboxReportBody(props: {
   readonly paging: SandboxUsagePaging;
   readonly selectedSandboxId: string | null;
   readonly onSelectSandboxId: (sandboxId: string | null) => void;
+  readonly summaryRefreshing: boolean;
   readonly onRefreshSummary: (() => Promise<unknown>) | null;
   readonly live: UsageSandboxLiveFigures | null;
   readonly charted: boolean;
@@ -384,6 +387,7 @@ function AccountSandboxReportBody(props: {
         <AccountSandboxHighestChargesCard
           rows={view.rows}
           paging={props.paging}
+          pagingDisabled={props.summaryRefreshing}
           selectedId={view.selected?.sandboxId ?? null}
           onSelect={
             view.rowSelectable
@@ -560,6 +564,7 @@ function AccountSandboxDailyCostCard(props: {
 function AccountSandboxHighestChargesCard(props: {
   readonly rows: readonly SandboxUsageRow[];
   readonly paging: SandboxUsagePaging;
+  readonly pagingDisabled: boolean;
   readonly selectedId: string | null;
   readonly onSelect: OnSelectSandbox | null;
   readonly rosterFailed: boolean;
@@ -582,7 +587,11 @@ function AccountSandboxHighestChargesCard(props: {
           onSelect={props.onSelect}
         />
       )}
-      <MoreSandboxes paging={props.paging} offered disabled={false} />
+      <MoreSandboxes
+        paging={props.paging}
+        offered
+        disabled={props.pagingDisabled}
+      />
       <SandboxNamesFailed
         rows={props.rows}
         failed={props.rosterFailed}

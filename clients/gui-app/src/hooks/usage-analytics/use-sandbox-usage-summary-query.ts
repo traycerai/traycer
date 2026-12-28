@@ -27,6 +27,8 @@ import { cloudVerdictPreflight } from "@/lib/host/cloud-verdict-preflight";
 const METHOD = "host.usage.sandboxSummary";
 /** How many sandboxes a list reads at a time by default. */
 export const SANDBOX_USAGE_PAGE_ROWS = 10;
+export const LATER_PAGE_UNAVAILABLE_MESSAGE =
+  "The next page of sandbox usage is unavailable.";
 
 type SandboxUsageRequest = RequestOfMethod<HostRpcRegistry, typeof METHOD>;
 
@@ -200,7 +202,10 @@ export function useSandboxUsagePages(input: {
       hasMore: isEnabled && query.hasNextPage,
       loadingMore: query.isFetchingNextPage,
       failed: isFetchNextPageError,
-      onMore: () => void query.fetchNextPage(),
+      onMore: () => {
+        if (query.isFetching) return;
+        void query.fetchNextPage({ cancelRefetch: false });
+      },
     },
   };
 }
@@ -221,7 +226,7 @@ function refuseUnavailableLaterPage(
   if (cursor === null || page.coverage !== "unavailable") return;
   throw new HostRpcError({
     code: "RPC_ERROR",
-    message: "The next page of sandbox usage is unavailable.",
+    message: LATER_PAGE_UNAVAILABLE_MESSAGE,
     requestId: "sandbox-usage-page",
     method: METHOD,
     fatalDetails: null,

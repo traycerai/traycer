@@ -160,6 +160,7 @@ function renderReport(owner: UsageOwnerScope): () => void {
       todayDate="1970-01-01"
       selectedSandboxId={null}
       onSelectSandboxId={() => undefined}
+      summaryRefreshing={false}
       onRefreshSummary={null}
     />
   );

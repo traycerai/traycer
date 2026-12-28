@@ -13,6 +13,7 @@ import { SandboxUsageSummary } from "@/components/usage-analytics/sandbox-usage-
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import {
+  LATER_PAGE_UNAVAILABLE_MESSAGE,
   SANDBOX_USAGE_PAGE_ROWS,
   useSandboxUsagePages,
 } from "@/hooks/usage-analytics/use-sandbox-usage-summary-query";
@@ -682,6 +683,7 @@ function AccountSandboxUsage(props: AccountSandboxUsageProps): ReactNode {
   const error = unread ? query.error : null;
   const transportError = error !== null && isTransientHostRpcFailure(error);
   const retryable = sandboxUsageRetryable(error, transportError);
+  const summaryRefreshing = query.isFetching && !paging.loadingMore;
   return (
     <>
       <SandboxUsageSummary
@@ -698,7 +700,8 @@ function AccountSandboxUsage(props: AccountSandboxUsageProps): ReactNode {
         todayDate={todayDate}
         selectedSandboxId={props.selectedSandboxId}
         onSelectSandboxId={props.onSelectSandboxId}
-        onRefreshSummary={() => query.refetch({ cancelRefetch: false })}
+        summaryRefreshing={summaryRefreshing}
+        onRefreshSummary={() => query.refetch({ cancelRefetch: true })}
       />
       {query.isEnabled && (retryable || retrying) ? (
         <Button
@@ -739,7 +742,8 @@ function sandboxUsageRetryable(
   return (
     transportError ||
     (error?.code === "RPC_ERROR" &&
-      error.message === "Sandbox usage is unavailable")
+      (error.message === "Sandbox usage is unavailable" ||
+        error.message === LATER_PAGE_UNAVAILABLE_MESSAGE))
   );
 }
 

@@ -71,6 +71,7 @@ function AccountReport(props: {
       todayDate="1970-01-01"
       selectedSandboxId={selectedSandboxId}
       onSelectSandboxId={setSelectedSandboxId}
+      summaryRefreshing={false}
       onRefreshSummary={null}
     />
   );
