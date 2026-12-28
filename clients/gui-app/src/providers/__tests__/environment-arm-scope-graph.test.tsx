@@ -721,6 +721,12 @@ describe("a position held on a team environment's message", () => {
       ]);
       change({ listFailed: true });
       expect(app.eventIds).toEqual([secondRow.eventId, CLOUD_ROW.eventId]);
+      const another = openApp(false);
+      expect(another.eventIds).toEqual([secondRow.eventId, CLOUD_ROW.eventId]);
+      expect(client.armSessions.map((session) => session.closed)).toEqual([
+        true,
+        false,
+      ]);
     });
 
     it("blocks playback immediately on interruption, inside the live commit window", async () => {
