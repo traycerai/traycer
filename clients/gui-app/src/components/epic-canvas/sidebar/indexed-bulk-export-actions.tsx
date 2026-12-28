@@ -1,7 +1,4 @@
-import {
-  useArtifactIndexDisplaySession,
-  useArtifactIndexSession,
-} from "@/stores/epics/artifact-index/artifact-index-session-context";
+import { useArtifactIndexDisplaySession } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import type { ArtifactIndexSelectionState } from "@/stores/epics/artifact-index/artifact-index-selection";
 import { useState } from "react";
 import { Download } from "lucide-react";
@@ -52,17 +49,15 @@ export function IndexedBulkExportActions({
 }) {
   const { session, sort, tree, state } = index;
   const meta = useEpicSnapshotMeta();
-  const active = useArtifactIndexSession() === session;
   const shown = useArtifactIndexDisplaySession() === session;
   const supported = useIndexArtifactExportAvailable(session);
-  const enabled = active && supported;
   const exporter = useIndexArtifactExport(session);
   const eligibility = useIndexExportEligibility({
     session,
     selection: state,
     sort,
     layout: tree.servedLayout,
-    enabled,
+    enabled: shown && supported,
   });
   const placement = useColumnOverlayPlacement("row");
   const [opening, setOpening] = useState<ExportMenuOpening | null>(null);
@@ -70,18 +65,14 @@ export function IndexedBulkExportActions({
   const menu = currentOpening(
     shown ? opening : null,
     state.selection,
-    active,
+    !eligibility.reconnecting,
     canExport ? eligibility.passId : null,
   );
   if (menu !== opening) setOpening(menu);
-  const menuCanExport =
-    menu !== null &&
-    supported &&
-    !exporter.isPending &&
-    (menu.held || canExport);
+  const menuCanExport = menu !== null && canExport;
 
   const select = (format: ArtifactExportFormat): void => {
-    if (!menuCanExport || (active && !eligibility.isCurrent())) return;
+    if (!menuCanExport || !eligibility.isCurrent()) return;
     exporter.start({
       request: {
         epicId: session.epicId,
@@ -109,7 +100,7 @@ export function IndexedBulkExportActions({
             ? {
                 passId: eligibility.passId,
                 selection: state.selection,
-                held: false,
+                held: eligibility.reconnecting,
               }
             : null,
         );

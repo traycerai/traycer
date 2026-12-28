@@ -56,7 +56,17 @@ import {
   type FakeIndexExportStreamClient,
 } from "@/lib/host/test-support/fake-index-export-stream-client";
 import { useArtifactRenameDelete } from "@/components/epic-canvas/sidebar/use-artifact-rename-delete";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { RowMenuOpenContext } from "@/components/epic-canvas/sidebar/row-menu-open-context";
 import { ArtifactRowDeleteDialog } from "@/components/epic-canvas/sidebar/artifact-row-delete-dialog";
+import {
+  ArtifactRowMenuItems,
+  type ArtifactRowMenuInput,
+} from "@/components/epic-canvas/sidebar/artifact-row-menu-items";
 import { ArtifactTreePanelBody } from "@/components/epic-canvas/sidebar/epic-sidebar-artifact-tree";
 import {
   openSeededArtifactStore,
@@ -377,7 +387,9 @@ function isDisabled(element: HTMLElement): boolean {
 }
 
 const NESTED_MARKDOWN = `epic-sidebar-export-nested-markdown-${TARGET}`;
+const NESTED_PDF = `epic-sidebar-export-nested-pdf-${TARGET}`;
 const CONTEXT_NESTED_MARKDOWN = `epic-sidebar-context-export-nested-markdown-${TARGET}`;
+const CONTEXT_NESTED_PDF = `epic-sidebar-context-export-nested-pdf-${TARGET}`;
 
 /** The lane's dialog is up once its Delete reports itself blocked. */
 function waitForLaneDialog(): Promise<void> {
@@ -1182,16 +1194,63 @@ describe("the nested export entries of an artifact row on the index lane", () =>
   );
 
   it.each([
-    { menu: "the “…” menu", open: openMoreMenu, nested: NESTED_MARKDOWN },
+    { desc: "without a descendant answer", nest: true },
+    { desc: "for a known leaf", nest: false },
+  ])(
+    "decides the first menu opened during a reconnect $desc",
+    async ({ nest }) => {
+      if (!nest) rig?.lane.remove([markerOf("p-child")]);
+      renderOnLane();
+      await screen.findByRole("button", {
+        name: `Artifact actions for Spec ${TARGET}`,
+      });
+
+      act(() => rig?.lane.setIndexConfirmed(false));
+      openMoreMenu();
+      await screen.findByTestId(`epic-sidebar-export-markdown-${TARGET}`);
+
+      for (const id of [NESTED_MARKDOWN, NESTED_PDF]) {
+        if (nest) expect(isDisabled(screen.getByTestId(id))).toBe(false);
+        else expect(screen.queryByTestId(id)).toBeNull();
+      }
+      expect(summaryRequests()).toBe(0);
+    },
+  );
+
+  it("asks nothing while the tree is drawn, and asks for the row once a menu opens", async () => {
+    rig?.questions.answer(
+      "summarizeSubtrees",
+      answerOf({ ...NONE, spec: 1 }, TARGET),
+    );
+    renderOnLane();
+    await screen.findByRole("button", {
+      name: `Artifact actions for Spec ${TARGET}`,
+    });
+    expect(summaryRequests()).toBe(0);
+
+    openMoreMenu();
+
+    await waitFor(() => expect(summaryRequests()).toBe(1));
+    expect(rig?.questions.requests("summarizeSubtrees")).toEqual([
+      requestFor(TARGET),
+    ]);
+  });
+
+  it.each([
+    {
+      menu: "the “…” menu",
+      open: openMoreMenu,
+      nestedIds: [NESTED_MARKDOWN, NESTED_PDF],
+    },
     {
       menu: "the context menu",
       open: openContextMenu,
-      nested: CONTEXT_NESTED_MARKDOWN,
+      nestedIds: [CONTEXT_NESTED_MARKDOWN, CONTEXT_NESTED_PDF],
     },
   ])(
-    "keeps nested export disabled and opens no plan, on a computer that does not serve the plan ($menu)",
-    async ({ open, nested }) => {
-      exportStream?.setSupport("epic.index.exportSelection", "unsupported");
+    "are present and disabled while the answer is awaited, and enabled for a markdown descendant ($menu)",
+    async ({ open, nestedIds }) => {
+      const held = rig?.questions.holdNext("summarizeSubtrees");
       renderOnLane();
       await screen.findByRole("button", {
         name: `Artifact actions for Spec ${TARGET}`,
@@ -1199,12 +1258,100 @@ describe("the nested export entries of an artifact row on the index lane", () =>
 
       open();
 
-      expect(isDisabled(await screen.findByTestId(nested))).toBe(true);
+      for (const id of nestedIds) {
+        expect(isDisabled(await screen.findByTestId(id))).toBe(true);
+      }
+
+      held?.release(answerOf({ ...NONE, spec: 1 }, TARGET));
+
+      await waitFor(() => {
+        for (const id of nestedIds) {
+          expect(isDisabled(screen.getByTestId(id))).toBe(false);
+        }
+      });
+    },
+  );
+
+  it.each([
+    { menu: "the “…” menu", open: openMoreMenu, nested: NESTED_MARKDOWN },
+    {
+      menu: "the context menu",
+      open: openContextMenu,
+      nested: CONTEXT_NESTED_MARKDOWN,
+    },
+  ])(
+    "are removed after an answer with only pages below the row ($menu)",
+    async ({ open, nested }) => {
+      const held = rig?.questions.holdNext("summarizeSubtrees");
+      renderOnLane();
+      await screen.findByRole("button", {
+        name: `Artifact actions for Spec ${TARGET}`,
+      });
+      open();
+      await screen.findByTestId(nested);
+
+      held?.release(answerOf({ ...NONE, html: 3 }, TARGET));
+
+      await waitFor(() => expect(screen.queryByTestId(nested)).toBeNull());
+      expect(
+        screen.getByTestId(
+          nested.replace("nested-markdown", "markdown").replace("-nested", ""),
+        ),
+      ).toBeTruthy();
+    },
+  );
+
+  it.each([
+    { menu: "the “…” menu", open: openMoreMenu, nested: NESTED_MARKDOWN },
+    {
+      menu: "the context menu",
+      open: openContextMenu,
+      nested: CONTEXT_NESTED_MARKDOWN,
+    },
+  ])(
+    "keep a markdown descendant's nested entry disabled, and open no plan, on a computer that does not serve the plan ($menu)",
+    async ({ open, nested }) => {
+      exportStream?.setSupport("epic.index.exportSelection", "unsupported");
+      rig?.questions.answer(
+        "summarizeSubtrees",
+        answerOf({ ...NONE, spec: 1 }, TARGET),
+      );
+      renderOnLane();
+      await screen.findByRole("button", {
+        name: `Artifact actions for Spec ${TARGET}`,
+      });
+
+      open();
+      await waitFor(() => expect(summaryRequests()).toBe(1));
+      await waitFor(() => expect(rig?.queryClient.isFetching()).toBe(0));
+
+      expect(isDisabled(screen.getByTestId(nested))).toBe(true);
       fireEvent.click(screen.getByTestId(nested));
       expect(exportStream?.plans).toHaveLength(0);
       expect(exportStream?.opened).toEqual([]);
     },
   );
+
+  it("keeps the nested entries out of the open menu after an answer without a markdown descendant, whatever the lane does next", async () => {
+    rig?.questions.answer("summarizeSubtrees", answerOf(NONE, TARGET));
+    renderOnLane();
+    await screen.findByRole("button", {
+      name: `Artifact actions for Spec ${TARGET}`,
+    });
+    openMoreMenu();
+    await screen.findByTestId(`epic-sidebar-export-markdown-${TARGET}`);
+    await waitFor(() =>
+      expect(screen.queryByTestId(NESTED_MARKDOWN)).toBeNull(),
+    );
+
+    act(() => {
+      rig?.lane.setIndexConfirmed(false);
+    });
+    await waitFor(() => expect(rig?.queryClient.isFetching()).toBe(0));
+
+    expect(screen.queryByTestId(NESTED_MARKDOWN)).toBeNull();
+    expect(screen.queryByTestId(NESTED_PDF)).toBeNull();
+  });
 
   it.each([
     {
@@ -1275,6 +1422,70 @@ describe("the nested export entries of an artifact row on the index lane", () =>
     act(() => lane.setIndexConfirmed(true));
     expect(input.hasAttribute("readonly")).toBe(false);
     expect(input).toHaveProperty("value", "Local draft");
+  });
+
+  it("decides a reopened “…” menu from a fresh cached answer at once, with no new request", async () => {
+    rig?.questions.answer("summarizeSubtrees", answerOf(NONE, TARGET));
+    renderOnLane();
+    await screen.findByRole("button", {
+      name: `Artifact actions for Spec ${TARGET}`,
+    });
+    openMoreMenu();
+    await screen.findByTestId(`epic-sidebar-export-markdown-${TARGET}`);
+    await waitFor(() =>
+      expect(screen.queryByTestId(NESTED_MARKDOWN)).toBeNull(),
+    );
+    closeMenu();
+    await waitFor(() =>
+      expect(
+        screen.queryByTestId(`epic-sidebar-export-markdown-${TARGET}`),
+      ).toBeNull(),
+    );
+
+    openMoreMenu();
+
+    await screen.findByTestId(`epic-sidebar-export-markdown-${TARGET}`);
+    expect(screen.queryByTestId(NESTED_MARKDOWN)).toBeNull();
+    expect(summaryRequests()).toBe(1);
+  });
+
+  it("does not let a stale cached answer decide a reopened “…” menu: the nested entries wait for the read that asks again", async () => {
+    rig?.questions.answer("summarizeSubtrees", answerOf(NONE, TARGET));
+    renderOnLane();
+    await screen.findByRole("button", {
+      name: `Artifact actions for Spec ${TARGET}`,
+    });
+    openMoreMenu();
+    await screen.findByTestId(`epic-sidebar-export-markdown-${TARGET}`);
+    await waitFor(() =>
+      expect(screen.queryByTestId(NESTED_MARKDOWN)).toBeNull(),
+    );
+    closeMenu();
+    await waitFor(() =>
+      expect(
+        screen.queryByTestId(`epic-sidebar-export-markdown-${TARGET}`),
+      ).toBeNull(),
+    );
+    // The query is idle, so its data stays and it is only marked stale.
+    await act(async () => {
+      await rig?.queryClient.invalidateQueries({
+        predicate: (query) =>
+          JSON.stringify(query.queryKey).includes("summarizeSubtrees"),
+        refetchType: "none",
+      });
+    });
+    const held = rig?.questions.holdNext("summarizeSubtrees");
+
+    openMoreMenu();
+
+    expect(await screen.findByTestId(NESTED_MARKDOWN)).toBeTruthy();
+    expect(isDisabled(screen.getByTestId(NESTED_MARKDOWN))).toBe(true);
+
+    held?.release(answerOf({ ...NONE, spec: 1 }, TARGET));
+
+    await waitFor(() =>
+      expect(isDisabled(screen.getByTestId(NESTED_MARKDOWN))).toBe(false),
+    );
   });
 
   it("keep a running export's entries disabled when the menu is closed and opened again", async () => {
@@ -1385,6 +1596,110 @@ describe("an artifact row's Delete dialog without an index session, mounted with
 
     await waitFor(() =>
       expect(within(dialog()).getByText(/1 spec/)).toBeTruthy(),
+    );
+  });
+});
+
+describe("a lane row menu whose content stays mounted after it closes", () => {
+  const INPUT: ArtifactRowMenuInput = {
+    epicId: EPIC_ID,
+    nodeId: TARGET,
+    nodeName: "Spec row",
+    markdown: true,
+    artifactType: "spec",
+    canMutate: true,
+    renameBusy: false,
+    exportPending: false,
+    onExport: () => undefined,
+    onShare: () => undefined,
+    onStartRename: () => undefined,
+    onPerformDelete: () => undefined,
+  };
+
+  beforeEach(() => {
+    rig = openPagedRig("spec");
+  });
+
+  /** The content stays mounted; `open` is what the menu around it says. */
+  function Menu(props: { readonly open: boolean }): ReactNode {
+    return (
+      <ExportTransport>
+        <DropdownMenu open modal={false}>
+          <DropdownMenuTrigger>menu</DropdownMenuTrigger>
+          <DropdownMenuContent>
+            <RowMenuOpenContext.Provider value={props.open}>
+              <ArtifactRowMenuItems input={INPUT} surface="dropdown" />
+            </RowMenuOpenContext.Provider>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </ExportTransport>
+    );
+  }
+
+  function renderMenu(open: boolean) {
+    if (rig === null) throw new Error("no rig");
+    return render(<Menu open={open} />, { wrapper: rig.Wrapper });
+  }
+
+  it("asks nothing while it is closed, whatever the lane's confirmation does", async () => {
+    rig?.questions.answer(
+      "summarizeSubtrees",
+      answerOf({ ...NONE, spec: 1 }, TARGET),
+    );
+    const view = renderMenu(true);
+    await waitFor(() =>
+      expect(isDisabled(screen.getByTestId(NESTED_MARKDOWN))).toBe(false),
+    );
+    expect(summaryRequests()).toBe(1);
+
+    view.rerender(<Menu open={false} />);
+    act(() => {
+      rig?.lane.setIndexConfirmed(false);
+      rig?.lane.setIndexConfirmed(true);
+    });
+    await waitFor(() => expect(rig?.queryClient.isFetching()).toBe(0));
+
+    expect(summaryRequests()).toBe(1);
+  });
+
+  it("keeps the entries it left out out while closed", async () => {
+    rig?.questions.answer("summarizeSubtrees", answerOf(NONE, TARGET));
+    const view = renderMenu(true);
+    await screen.findByTestId(`epic-sidebar-export-markdown-${TARGET}`);
+    await waitFor(() =>
+      expect(screen.queryByTestId(NESTED_MARKDOWN)).toBeNull(),
+    );
+
+    view.rerender(<Menu open={false} />);
+    act(() => {
+      rig?.lane.setIndexConfirmed(false);
+    });
+    await waitFor(() => expect(rig?.queryClient.isFetching()).toBe(0));
+
+    expect(screen.queryByTestId(NESTED_MARKDOWN)).toBeNull();
+  });
+
+  it("starts the latch afresh when it reopens before its content unmounts", async () => {
+    rig?.questions.answer("summarizeSubtrees", answerOf(NONE, TARGET));
+    const view = renderMenu(true);
+    await screen.findByTestId(`epic-sidebar-export-markdown-${TARGET}`);
+    await waitFor(() =>
+      expect(screen.queryByTestId(NESTED_MARKDOWN)).toBeNull(),
+    );
+    view.rerender(<Menu open={false} />);
+    rig?.queryClient.removeQueries({
+      predicate: (query) =>
+        JSON.stringify(query.queryKey).includes("summarizeSubtrees"),
+    });
+    rig?.questions.answer(
+      "summarizeSubtrees",
+      answerOf({ ...NONE, spec: 1 }, TARGET),
+    );
+
+    view.rerender(<Menu open />);
+
+    await waitFor(() =>
+      expect(isDisabled(screen.getByTestId(NESTED_MARKDOWN))).toBe(false),
     );
   });
 });
