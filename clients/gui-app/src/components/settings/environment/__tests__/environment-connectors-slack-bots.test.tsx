@@ -255,6 +255,19 @@ describe("the bots that use Slack", () => {
       await act(() => refreshConnectorUsage(harness.queryClient));
       await openBots("Slack", "2 bots");
       const remove = screen.getByTestId("service-bot-list-delete-selected");
+      expect(
+        screen.getByTestId("select-visible-bots").hasAttribute("disabled"),
+      ).toBe(true);
+      for (const title of ["Triage", "Helper"]) {
+        expect(
+          screen
+            .getByLabelText("Select " + title)
+            .getAttribute("aria-disabled"),
+        ).toBe("true");
+        expect(
+          screen.queryByLabelText("Toggle selection for " + title),
+        ).toBeNull();
+      }
       expect(remove.hasAttribute("disabled")).toBe(true);
       fireEvent.click(remove);
       expect(screen.queryByText("Remove 1 bot from Slack?")).toBeNull();
@@ -269,6 +282,15 @@ describe("the bots that use Slack", () => {
         .getByTestId("service-bot-list-delete-selected")
         .hasAttribute("disabled"),
     ).toBe(false);
+    expect(
+      screen.getByTestId("select-visible-bots").hasAttribute("disabled"),
+    ).toBe(false);
+    expect(
+      screen.getByLabelText("Select Triage").getAttribute("aria-disabled"),
+    ).toBe("false");
+    expect(
+      screen.getByLabelText("Select Triage").getAttribute("aria-checked"),
+    ).toBe("true");
     expect(server.removed).toHaveLength(2);
   });
 

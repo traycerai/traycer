@@ -50,6 +50,7 @@ interface Selection {
   readonly hover: boolean;
   readonly tasks: ReadonlyMap<string, string>;
   readonly selecting: boolean;
+  readonly removing: boolean;
   readonly selected: ReadonlySet<string>;
   readonly failures: ReadonlyMap<string, string>;
   readonly editable: (bot: ConnectorUsageBot) => boolean;
@@ -145,6 +146,7 @@ function BotList({
     tasks,
     hover,
     selecting,
+    removing,
     selected: checked,
     failures,
     editable,
@@ -181,7 +183,7 @@ function BotList({
           <SelectAllToggle
             selectableCount={visible.length}
             selectedCount={visible.filter((k) => checked.has(k)).length}
-            disabled={false}
+            disabled={removing}
             accessibleLabel="Select all"
             testId="select-visible-bots"
             onToggle={() => toggle(visible)}
@@ -265,7 +267,8 @@ export function ServiceBotRow(props: {
   const selected = selectable && state.selected.has(key);
   const toggle = () => state.toggle([key]);
 
-  const actions = menuActions(hover, selectable, toggle);
+  const canSelect = selectable && !state.removing;
+  const actions = menuActions(hover, canSelect, toggle);
   const menu = editable ? renderMenu(actions) : props.readOnlyMenu;
   const task = state.tasks.get(bot.taskId);
   const failed = selectable ? state.failures.get(key) : undefined;
@@ -289,7 +292,7 @@ export function ServiceBotRow(props: {
             label={"Select " + bot.title}
             description={null}
             checked={selected}
-            canSelect
+            canSelect={canSelect}
             atRest={selecting ? "shown" : "hidden"}
             onToggle={toggle}
             testId="service-bot-select"
@@ -308,7 +311,10 @@ export function ServiceBotRow(props: {
         />
         <BotTime bot={bot} now={state.now} />
       </div>
-      <RowButton {...{ bot, selectable, editable, selecting, toggle }} />
+      <RowButton
+        {...{ bot, editable, selecting, toggle }}
+        selectable={canSelect}
+      />
       <div
         className={cn(
           "relative ml-auto flex min-w-8 shrink-0 justify-center [&>button]:mr-0",
