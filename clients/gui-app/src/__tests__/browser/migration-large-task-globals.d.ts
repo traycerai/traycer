@@ -4,7 +4,7 @@ declare global {
   interface Window {
     __largeTask: {
       readonly roleRequests: () => readonly {
-        method: "preview" | "change";
+        method: "supported" | "preview" | "change";
         chatIds: readonly string[];
       }[];
       readonly replace: (chats: readonly ChatProjection[]) => void;

@@ -81,8 +81,9 @@ describe("beforeNowPairs", () => {
       "new-chat",
     );
 
-    expect(found.flatMap(({ before }) => before.map(({ chat: row }) => row.id)))
-      .toEqual([]);
+    expect(
+      found.flatMap(({ before }) => before.map(({ chat: row }) => row.id)),
+    ).toEqual([]);
     expect(found.flatMap(({ now }) => now.map(({ top }) => top.id))).toEqual([
       "new-chat",
     ]);
