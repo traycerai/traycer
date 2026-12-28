@@ -60,7 +60,7 @@ export async function choose(
 ): Promise<void> {
   const list = await openList(chatName);
   if (tabName !== undefined)
-    fireEvent.click(within(list).getByRole("tab", { name: tabName }));
+    fireEvent.mouseDown(within(list).getByRole("tab", { name: tabName }));
   fireEvent.click(within(list).getByRole("option", { name: optionName }));
 }
 
