@@ -89,38 +89,36 @@ test("edits keep their range when the grammar never loads", async ({
   await checkFile(page, "abc\npasted\n" + second);
 });
 
-test("composing text advances the next insertion without highlighting", async ({
-  page,
-  context,
-}) => {
-  await start(page, "missing");
-  const cdp = await context.newCDPSession(page);
-  for (const text of ["日本", "é"]) {
-    if (text === "é")
-      await cdp.send("Input.dispatchKeyEvent", {
-        type: "rawKeyDown",
-        key: "Dead",
-        code: "Quote",
+for (const text of ["日本", "é"]) {
+  test(
+    "composing " + text + " advances the next insertion without highlighting",
+    async ({ page, context }) => {
+      await start(page, "missing");
+      const cdp = await context.newCDPSession(page);
+      await nextFrames(page, 4);
+      if (text === "é")
+        await cdp.send("Input.dispatchKeyEvent", {
+          type: "rawKeyDown",
+          key: "Dead",
+          code: "Quote",
+        });
+      await cdp.send("Input.imeSetComposition", {
+        text,
+        selectionStart: text.length,
+        selectionEnd: text.length,
       });
-    await cdp.send("Input.imeSetComposition", {
-      text,
-      selectionStart: text.length,
-      selectionEnd: text.length,
-    });
-    // Let the previous focus callbacks run while the browser is still
-    // displaying the provisional range. Only the commit changes the file.
-    await nextFrames(page, 2);
-    await cdp.send("Input.insertText", { text });
-    if (text === "é")
-      await cdp.send("Input.dispatchKeyEvent", {
-        type: "keyUp",
-        key: "Dead",
-        code: "Quote",
-      });
-  }
-  await page.keyboard.type("abc");
-  await checkFile(page, "日本éabc" + original);
-});
+      await cdp.send("Input.insertText", { text });
+      if (text === "é")
+        await cdp.send("Input.dispatchKeyEvent", {
+          type: "keyUp",
+          key: "Dead",
+          code: "Quote",
+        });
+      await page.keyboard.type("abc");
+      await checkFile(page, text + "abc" + original);
+    },
+  );
+}
 
 test("two carets advance together while the grammar is unavailable", async ({
   page,

@@ -9,15 +9,6 @@ diff --git a/dist/editor/editor.js b/dist/editor/editor.js
  	#selections;
  	#matches;
  	#scrollingToLine;
-@@ -752,7 +753,7 @@
- 			}),
- 			addEventListener(document, "selectionchange", () => {
- 				const shadowRoot = this.#fileContainer?.shadowRoot;
--				if (this.#shouldIgnoreSelectionChange || this.#suppressNativeSelectionSync || shadowRoot == null || !this.#contentHasFocus) return;
-+				if (this.#isComposing || this.#shouldIgnoreSelectionChange || this.#suppressNativeSelectionSync || shadowRoot == null || !this.#contentHasFocus) return;
- 				if (this.#selections !== void 0 && this.#selections.length > 1 && !this.#isContentMouseDown) return;
- 				const selectionRaw = document.getSelection();
- 				if (selectionRaw == null) return;
 @@ -1527,7 +1528,8 @@ class Editor {
  		}
  		if (this.#selections !== void 0 || this.#matches !== void 0 || this.#markerRenderer !== void 0) {
