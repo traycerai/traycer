@@ -4,10 +4,11 @@ import {
   boxOf,
   centreOf,
   fixture,
+  isHitAtCentre,
   nextFrames,
   type Point,
 } from "./support/fixtures";
-import { settle } from "./support/chat-scroll-oracle";
+import { settle, STRICT_BOTTOM_PX } from "./support/chat-scroll-oracle";
 
 const SCROLL = '[data-testid="chat-messages-scroll"]';
 const FIELD = `${SCROLL} [contenteditable="true"]`;
@@ -1373,3 +1374,50 @@ test.describe("when a card leaves the transcript viewport", () => {
     ).toHaveAttribute("aria-pressed", "false");
   });
 });
+
+// Pane widths for the inline and stacked permission actions. An outside
+// request puts the open approval in the transcript in both views.
+for (const view of ["bots", "detailed"]) {
+  for (const width of [790, 460]) {
+    test(`Deny shows the whole form in ${view} at ${width}px`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width, height: width === 790 ? 820 : 680 });
+      await open(
+        page,
+        `view=${view}&botSends=2&unseenSends=1&foldFirstUnread=1&question=permission&questionSession`,
+      );
+      await ask(page, "q1");
+      const card = page.locator("[data-request-card]");
+      const start = await settle(page, 8);
+      expect(start.fromEnd).toBeLessThanOrEqual(STRICT_BOTTOM_PX);
+      await card.getByRole("button", { name: "Deny…", exact: true }).click();
+      const reason = card.getByLabel("Tell the agent why (optional)");
+      await expect(reason).toBeFocused();
+      const end = await settle(page, 8);
+      expect(end.scrollHeight).toBeGreaterThan(start.scrollHeight);
+      expect(end.fromEnd).toBeLessThanOrEqual(STRICT_BOTTOM_PX);
+      expect(end.pill).toBe(false);
+      const dockTop = await page
+        .locator(SCROLL)
+        .evaluate(
+          (node) =>
+            node.getBoundingClientRect().bottom -
+            Number.parseFloat(getComputedStyle(node).scrollPaddingBottom),
+        );
+      const deny = card.getByRole("button", { name: "Deny", exact: true });
+      const cancel = card.getByRole("button", { name: "Cancel", exact: true });
+      for (const control of [reason, deny, cancel]) {
+        const box = await boxOf(control);
+        expect(box.y + box.height).toBeLessThanOrEqual(dockTop);
+        expect(await isHitAtCentre(control)).toBe(true);
+      }
+      // A locator click could scroll the hidden button into view for us.
+      const point = await centreOf(deny);
+      await page.mouse.click(point.x, point.y);
+      await expect
+        .poll(() => page.evaluate(() => window.__chatScrollProbe.frameLog()))
+        .toContain("requestDecide q1 deny");
+    });
+  }
+}
