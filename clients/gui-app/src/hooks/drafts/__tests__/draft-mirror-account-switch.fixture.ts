@@ -9,11 +9,8 @@ import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/moc
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { FakeStreamClient } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
-import {
-  draftsUpsertRequestSchema,
-  hostRpcRegistry,
-  type DraftDocument,
-} from "@traycer/protocol/host";
+import { hostRpcRegistry, type DraftDocument } from "@traycer/protocol/host";
+import { draftsUpsertRequestSchemaV21 } from "@traycer/protocol/host/drafts/schemas";
 import type { DraftHeadReaderRecord } from "@traycer/protocol/persistence/draft/schemas";
 import { DRAFT_HEAD_DIALECT } from "@traycer/protocol/persistence/draft/version";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
@@ -22,10 +19,8 @@ import type {
   DesktopPerWindowStatePatch,
 } from "@/lib/windows/types";
 import type { HostStreamClientBinding } from "@/hooks/host/use-host-stream-client-for";
-import {
-  DRAFT_LIST_OPTIONS,
-  RELEASED_DRAFT_UPSERT_OPTIONS,
-} from "@/lib/drafts/draft-capability";
+import { CHECKED_DRAFT_MANIFEST } from "@/lib/drafts/__tests__/listing-draft-host";
+import { DRAFT_LIST_OPTIONS } from "@/lib/drafts/draft-capability";
 import { remoteAwareOwnerIdentity } from "@/lib/host/transport-key";
 import { landingDraftKey } from "@/lib/persist";
 
@@ -297,10 +292,15 @@ export function distinctListing(owner: string | null): DraftDocument[] {
 
 export const acknowledgedProjection = { update: () => Promise.resolve(true) };
 
+// Every renderer and relaunch sees the same computer store.
+const storeId = crypto.randomUUID();
+
+type Listing = (account: string | null) => DraftDocument[];
+
 export async function openWindow(
   accountId: string,
   projection: DesktopPerWindowSnapshot,
-  listing: (account: string | null) => DraftDocument[],
+  source: Listing | { checked: Listing },
   projectionTarget: {
     update: (patch: DesktopPerWindowStatePatch) => Promise<unknown>;
     flushDisk?: () => Promise<void>;
@@ -309,6 +309,8 @@ export async function openWindow(
   // Each desktop renderer has its own store and session registry. Drive only
   // the transport selection seam, where a committed render can still receive
   // its prior binding even after the unary context has moved.
+  const checked = typeof source !== "function";
+  const listing = checked ? source.checked : source;
   vi.resetModules();
   const { useAuthStore } = await import("@/stores/auth/auth-store");
   const { draftQueryWrapper, registerPersonalDraftComputers } =
@@ -321,6 +323,10 @@ export async function openWindow(
     requestId: () => crypto.randomUUID(),
     handlers: {},
   });
+  const { recordNegotiatedHostManifest } =
+    await import("@traycer-clients/shared/host-transport/negotiated-manifest-registry");
+  if (checked)
+    recordNegotiatedHostManifest(host.hostId, CHECKED_DRAFT_MANIFEST);
   const spine = new HostClient({
     registry: hostRpcRegistry,
     invalidator: { invalidateHostScope: () => undefined },
@@ -338,7 +344,12 @@ export async function openWindow(
       try {
         const drafts = listing(owner);
         successfulListings.push(owner);
-        return { drafts, tombstones: [], snapshotSeq: 1 };
+        return {
+          drafts,
+          tombstones: [],
+          snapshotSeq: 1,
+          ...(checked && { storeId }),
+        };
       } catch (error) {
         failedListings.push(owner);
         throw error;
@@ -348,10 +359,16 @@ export async function openWindow(
   const oldWrite = Promise.withResolvers<void>();
   messenger.setHandlerAtVersion(
     "drafts.upsert",
-    RELEASED_DRAFT_UPSERT_OPTIONS.callerVersion,
-    async ({ draft }) => {
+    CHECKED_DRAFT_MANIFEST["drafts.upsert"],
+    async ({ draft, expectedRevision, storeId: requestedStore }) => {
       const owner = client.getRequestContextUserId();
+      if (requestedStore !== storeId) throw new Error("Expected checked store");
+      const current = listing(owner).find(
+        (row) => row.draftId === draft.draftId,
+      );
       if (owner === previous) await oldWrite.promise;
+      if (current && current.revision !== expectedRevision)
+        return { outcome: "conflict" as const, draft: current };
       if (draft.kind !== "landing") throw new Error("Expected a landing draft");
       return {
         draft: {
@@ -451,7 +468,7 @@ export async function openWindow(
     messenger.calls
       .filter(({ method }) => method === "drafts.upsert")
       .map(({ params, authority }) => ({
-        draft: draftsUpsertRequestSchema.parse(params).draft,
+        draft: draftsUpsertRequestSchemaV21.parse(params).draft,
         owner: authority.bearer.identity.userId,
       }));
   const hostCalls = () =>
