@@ -382,6 +382,7 @@ import {
   pendingProbePauseMs,
   settleVerdict,
   stagedRunActive,
+  stagedRowPollDue,
   stagedWakeRefusalMessage,
   wakeRefusalMessage,
 } from "@/lib/sandboxes/staged-sandbox-run";
@@ -1500,11 +1501,23 @@ function PendingSendDelivery(
   const { agentsAnswered, providersAnswered } = requested;
   useEffect(() => {
     if (delivering)
-      markSandboxDeliveryReadiness(send.id, environment, {
-        agents: agentsAnswered,
-        providers: providersAnswered,
-      });
-  }, [delivering, send.id, environment, agentsAnswered, providersAnswered]);
+      markSandboxDeliveryReadiness(
+        send.id,
+        environment,
+        {
+          agents: agentsAnswered,
+          providers: providersAnswered,
+        },
+        stage,
+      );
+  }, [
+    delivering,
+    send.id,
+    environment,
+    agentsAnswered,
+    providersAnswered,
+    stage,
+  ]);
   const waitingForEarlierRequest = usePreparingDeliveries((running) => {
     const earlier = running.get(send.id);
     return earlier !== undefined && !sameHandoffTarget(earlier, stage);
@@ -1532,12 +1545,12 @@ function PendingSendDelivery(
     return startVisibleInterval({
       tick: () => {
         refetchAgent();
-        void refetchSandboxes();
+        if (stagedRowPollDue(surfaceKey)) void refetchSandboxes();
       },
       intervalMs: READINESS_POLL_MS,
       fireOnShow: true,
     });
-  }, [polling, refetchAgent, refetchSandboxes]);
+  }, [polling, refetchAgent, refetchSandboxes, surfaceKey]);
   const waitingSince =
     delivering && plan.effects.includes("report-provider")
       ? stage.stepAt

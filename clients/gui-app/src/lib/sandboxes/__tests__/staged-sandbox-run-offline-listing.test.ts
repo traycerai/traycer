@@ -229,6 +229,33 @@ it("rereads the row and proves settings as soon as its host registers, before th
   expect(run.stage()?.phase).toBe("handoff");
 });
 
+it("refreshes the directory immediately for the first ready row even inside the refresh pace", async () => {
+  const listing = await offlineListing(() => false);
+  const list = vi.fn(() =>
+    Promise.resolve(
+      listing.elapsed() < 250
+        ? listOf(
+            row({ state: "awake", guestConfigured: null, phase: "attaching" }),
+          )
+        : READY,
+    ),
+  );
+  const run = start(listing, {
+    surfaceKey: composerSurfaceKey("ready-row-refresh"),
+    target: PERSONAL_NEW,
+    userId: null,
+    list,
+  });
+
+  await vi.advanceTimersByTimeAsync(249);
+  const before = listing.reads.length;
+  expect(run.stage()?.phase).toBe("creating");
+
+  await vi.advanceTimersByTimeAsync(1);
+  expect(listing.reads.length).toBe(before + 1);
+  expect(run.stage()?.phase).toBe("creating");
+});
+
 it("remembers registration during a slow read without racing two row requests", async () => {
   let registered = false;
   const listing = await offlineListing(() => registered);
