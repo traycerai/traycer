@@ -1498,25 +1498,82 @@ it("names alerts and comments on their cards and combines them as events", () =>
   ]);
 });
 
-it("uses a general count until the post id is loaded", () => {
-  const post = priya("issue-42", DAY_ONE);
-  const messages = [
-    outsideRow({
-      ...post,
-      provider: "github",
-      place: { ...post.place, thread: "#42" },
-    }),
-  ];
-  const skeleton = buildRowSkeleton(
-    { messages, events: [], activeTurnId: null, chatId: "chat" },
-    transcriptPreviewProjection,
-    null,
+describe("indexed service counts", () => {
+  function indexedCounts(messages: Message[], loadLast: boolean) {
+    const skeleton = buildRowSkeleton(
+      { messages, events: [], activeTurnId: null, chatId: "chat" },
+      transcriptPreviewProjection,
+      null,
+    );
+    const rows = coldRows(skeleton);
+    const listed = loadLast
+      ? [...rows.slice(0, -1), ...draw(messages.slice(-1)).listed]
+      : rows;
+    const { lines } = foldOutsideActivity({
+      rows: listed,
+      skeleton,
+      turnEvents: new Map(),
+      opened: new Set(),
+    });
+    return [...lines.values()].map((line) => line.counts);
+  }
+
+  it.each([
+    ["github", "#42", "issuecomment-123", "1 comment"],
+    ["github", "#42", "issue-42", "1 comment"],
+    ["jira", "42", "comment:123", "1 comment"],
+    ["linear", "issue/session", "session", "1 event"],
+  ])(
+    "counts an unloaded %s post in %s (%s)",
+    (provider, thread, id, expected) => {
+      const post = priya(id, DAY_ONE);
+      const message = outsideRow({
+        ...post,
+        provider,
+        place: { ...post.place, thread },
+      });
+      expect(indexedCounts([message], false)).toEqual([[expected]]);
+    },
   );
-  const { lines } = foldOutsideActivity({
-    rows: coldRows(skeleton),
-    skeleton,
-    turnEvents: new Map(),
-    opened: new Set(),
+
+  it.each(["github", "jira"])(
+    "keeps 100 %s comments when only the last is loaded",
+    (provider) => {
+      const messages = Array.from({ length: 100 }, (_, index) => {
+        const post = priya(
+          provider === "github"
+            ? `issuecomment-${String(index + 1)}`
+            : `comment:${String(index + 1)}`,
+          DAY_ONE + index,
+        );
+        return outsideRow({
+          ...post,
+          provider,
+          place: {
+            ...post.place,
+            thread: provider === "github" ? "#42" : "42",
+          },
+        });
+      });
+      expect(indexedCounts(messages, true)).toEqual([["100 comments"]]);
+    },
+  );
+
+  it("keeps the indexed issue count until the alert kind loads", () => {
+    const sentry = eventRow("alert", DAY_ONE, {
+      title: "Error rate above 2%",
+      reference: "WEB-152",
+    });
+    const { message } = sentry;
+    if (message.kind !== "external" || !message.event)
+      throw new Error("Expected an event");
+    const alert = {
+      ...sentry,
+      message: {
+        ...message,
+        event: { ...message.event, facts: ["Alert triggered"] },
+      },
+    };
+    expect(indexedCounts([alert], false)).toEqual([["1 issue"]]);
   });
-  expect([...lines.values()]).toMatchObject([{ counts: ["1 event"] }]);
 });

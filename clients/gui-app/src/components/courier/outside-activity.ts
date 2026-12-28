@@ -157,21 +157,15 @@ function lineName(
 
 type CountKind = OutsideArrival["category"] | "alert";
 
-function postCountKind(
-  { provider, conversation }: OutsideArrival,
-  id: string | null | undefined,
-): CountKind {
-  // Linear's issue/session thread can start with an assignment or mention.
-  // Ordinary comment threads use issue#comment.
-  if (provider === "linear" && conversation.includes("/")) return "event";
+function postCountKind(provider: string, id: string): CountKind {
   if (provider === "jira") {
-    if (!id || id.startsWith("asked:")) return "event";
+    if (id.startsWith("asked:")) return "event";
     if (id.startsWith("issue:") || id.startsWith("assigned:")) return "issue";
   }
   // Descriptions and review bodies have different anchors from comments.
   if (
     provider === "github" &&
-    (!id || /^(?:issue-|discussion-|#\d+\/pullrequestreview-)/.test(id))
+    /^(?:issue-|discussion-|#\d+\/pullrequestreview-)/.test(id)
   )
     return "event";
   return "comment";
@@ -186,17 +180,22 @@ function cardCountKind(provider: string, kind: string | undefined): CountKind {
 
 /** Refine the count without changing the category used to track replies. */
 function countKind(part: OutsidePart, arrival: OutsideArrival): CountKind {
-  const { category, provider } = arrival;
-  const external =
-    part.row.kind === "hydrated" ? part.row.model.externalMessage : undefined;
-  if (category === "comment")
-    return postCountKind(arrival, external?.place?.message);
-  if (category !== "issue") return category;
-  // The index alone has neither the post id nor the event card's facts.
-  if (!external && (provider === "jira" || provider === "sentry"))
+  const { category, provider, conversation } = arrival;
+  // Linear's indexed issue/session thread can start with an assignment or
+  // mention. Ordinary comment threads use issue#comment.
+  if (
+    category === "comment" &&
+    provider === "linear" &&
+    conversation.includes("/")
+  )
     return "event";
-  const kind = external?.event?.facts[0];
-  return cardCountKind(provider, kind);
+  if (part.row.kind === "placeholder") return category;
+  const external = part.row.model.externalMessage;
+  if (category === "comment" && external?.place?.message)
+    return postCountKind(provider, external.place.message);
+  if (category === "issue")
+    return cardCountKind(provider, external?.event?.facts[0]);
+  return category;
 }
 
 function noun(kinds: ReadonlySet<CountKind>, count: number): string {
