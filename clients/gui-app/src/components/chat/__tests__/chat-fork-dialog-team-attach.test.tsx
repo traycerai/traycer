@@ -1133,7 +1133,7 @@ describe("ChatForkDialog continuing a personal task on a team host", () => {
       {
         poolHostId: "pool-host-id",
         client: pool,
-        viewerId: "viewer-1",
+        viewerId: "user-a",
         environmentIds: [TEAM_ENVIRONMENT_ID],
         environmentIdByTeamId: new Map([[TEAM_ID, TEAM_ENVIRONMENT_ID]]),
         supported: new Set(["environment.chats.subscribe"]),
@@ -1181,7 +1181,7 @@ describe("ChatForkDialog continuing a personal task on a team host", () => {
       {
         poolHostId: "pool-host-id",
         client: pool,
-        viewerId: "viewer-1",
+        viewerId: "user-a",
         environmentIds: [TEAM_ENVIRONMENT_ID],
         environmentIdByTeamId: new Map([[TEAM_ID, TEAM_ENVIRONMENT_ID]]),
         supported: new Set(["environment.chats.subscribe"]),

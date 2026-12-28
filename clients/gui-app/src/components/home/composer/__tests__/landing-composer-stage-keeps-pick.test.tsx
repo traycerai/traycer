@@ -149,7 +149,10 @@ const host = vi.hoisted(() => ({
   environments: null as ReadonlyArray<SetupOriginEnvironment> | null,
 }));
 
-const PLACEMENT_CLIENT = vi.hoisted(() => ({ hostId: "host-test" }));
+const PLACEMENT_CLIENT = vi.hoisted(() => ({
+  hostId: "host-test",
+  onChange: () => () => undefined,
+}));
 const actualActionHook = vi.hoisted(() => ({
   current: null as
     | ((target: LandingPlacementTarget) => LandingComposerActions)
@@ -921,7 +924,7 @@ beforeEach(() => {
   host.traycerHostModels = [
     { slug: "traycer-default", label: "traycer-default" },
   ];
-  host.providers = undefined;
+  host.providers = [];
   host.providersStatus = "success";
   host.providersStale = false;
   host.providersFetchStatus = "idle";

@@ -439,8 +439,7 @@ describe("the bots, threads and workers task window", () => {
     expect(restoredWindow.hasAttribute("data-fills-screen")).toBe(true);
   });
 
-  it("does not offer the window without an own worker, then offers it when one arrives", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
+  it("offers the window for a thread when the computer makes bots of threads", async () => {
     const thread = roleChangeChat("thread", {
       chatKind: "thread",
       parentChatId: "parent",
@@ -448,7 +447,21 @@ describe("the bots, threads and workers task window", () => {
       threadOf: "parent",
       createdAt: 2,
     });
-    const rig = await openRoleChangeWindow([parent, thread]);
+    const rig = await makeRoleChangeRig([parent, thread]);
+    rig.host.setSupported(rig.epicId, {
+      kind: "supported",
+      changes: [{ from: "thread", to: "bot" }],
+      undo: false,
+    });
+    await rig.render();
+    await closeLessonWindow();
+    renderMenu(rig, taskTab(rig));
+    await screen.findByRole("menuitem", { name: "Bots, threads and workers" });
+  });
+
+  it("does not offer the window for bots alone, then offers it when a worker arrives", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const rig = await openRoleChangeWindow([parent]);
     await closeLessonWindow();
     renderMenu(rig, taskTab(rig));
     await waitPastAnyAnswer(rig);
@@ -466,7 +479,7 @@ describe("the bots, threads and workers task window", () => {
       parentKind: "chat",
       createdAt: 21,
     });
-    rig.host.setListChats([parent, thread, ownBot, ownWorker]);
+    rig.host.setListChats([parent, ownBot, ownWorker]);
     act(() => invalidateEpicChatRecords(rig.queryClient, ROLE_CHANGE_HOST_ID));
     await screen.findByRole("menuitem", { name: "Bots, threads and workers" });
   });

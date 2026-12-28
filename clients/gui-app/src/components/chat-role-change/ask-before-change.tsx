@@ -16,8 +16,8 @@ import { displayTitle } from "@/lib/display-title";
 import { useEpicAwaitsConversion } from "@/lib/epic-selectors";
 
 /**
- * Asks before a worker is changed to what was chosen, and changes it. How that
- * goes, its row says. It closes by itself, and nothing is sent, when the worker
+ * Asks before a chat is changed to what was chosen, and changes it. How that
+ * goes, its row says. It closes by itself, and nothing is sent, when the chat
  * moves or cannot be changed to that any more.
  */
 export function AskBeforeChange(
@@ -25,6 +25,8 @@ export function AskBeforeChange(
     readonly place: ChatRolePlace;
     /** The control it was chosen with, `null` for what had the focus. */
     readonly returnFocusTo: OverlayActivation | null;
+    /** The row is about to say how the change goes. */
+    readonly onSay: (() => void) | null;
     readonly onClose: () => void;
   },
 ): ReactNode {
@@ -42,6 +44,7 @@ export function AskBeforeChange(
     isOnItsWay ||
     migrates ||
     standingOf(chat) !== stood;
+  const from = chat.chatKind === "thread" ? "thread" : "agent";
   const close = useEffectEvent(onClose);
   useEffect(() => {
     if (isOver) close();
@@ -49,8 +52,8 @@ export function AskBeforeChange(
   return isOver ? null : (
     <MakeRoleQuestion
       chatId={chat.id}
-      title={displayTitle(chat.title, "agent")}
-      from="agent"
+      title={displayTitle(chat.title, from)}
+      from={from}
       place={place}
       isPending={false}
       cannotMake={false}
@@ -58,6 +61,7 @@ export function AskBeforeChange(
       close={onClose}
       onMake={() => {
         onClose();
+        props.onSay?.();
         changeTo(place);
       }}
     />

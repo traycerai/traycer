@@ -1119,6 +1119,7 @@ function groupRows(
   const hasFold = workers.length > 0 && !list.isSearched;
   const depths = threads.map(({ depth }) => depth);
   if (hasFold) depths.push(0);
+  const steps = stepsBelow(depths);
   const drawn = [
     chatRow(list, "now", {
       chat: top,
@@ -1145,7 +1146,11 @@ function groupRows(
         height: lower,
         draw: () => (
           <div className="relative">
-            <LinesBelow depth={row.depth} steps={stepsBelow(depths, index)} />
+            <LinesBelow
+              depth={row.depth}
+              steps={steps[index]}
+              isPhone={list.isPhone}
+            />
             <ChatRow
               chat={row.chat}
               side="now"
@@ -1323,23 +1328,25 @@ function Elbow(props: { readonly isFirst: boolean }): ReactNode {
   );
 }
 
-/** The steps whose line goes on below the row at `index`. */
-function stepsBelow(
-  depths: readonly number[],
-  index: number,
-): readonly number[] {
-  const below = depths.slice(index + 1);
-  return below.filter((depth, at) =>
-    below.slice(0, at).every((each) => each > depth),
-  );
+/** For each row, the steps whose line goes on below it. */
+function stepsBelow(depths: readonly number[]): readonly (readonly number[])[] {
+  const all: (readonly number[])[] = [];
+  let below: readonly number[] = [];
+  for (const depth of depths.toReversed()) {
+    all.push(below);
+    // The line of a step further in ends above this row.
+    below = [depth, ...below.filter((step) => step < depth)];
+  }
+  return all.reverse();
 }
 
 /** Lines to the rows below, however high this row at `depth` is. */
 function LinesBelow(props: {
   readonly depth: number;
   readonly steps: readonly number[];
+  readonly isPhone: boolean;
 }): ReactNode {
-  const { depth, steps } = props;
+  const { depth, steps, isPhone } = props;
   return steps.map((step) => (
     <span
       key={step}
@@ -1350,9 +1357,9 @@ function LinesBelow(props: {
         "bottom-0 border-l-[1.5px]",
         step < depth && "top-0",
         // On from the bend.
-        step === depth && "top-2",
+        step === depth && (isPhone ? "top-3.5" : "top-2"),
         // From under the mark.
-        step > depth && "top-6",
+        step > depth && (isPhone ? "top-7.5" : "top-6"),
       )}
     />
   ));

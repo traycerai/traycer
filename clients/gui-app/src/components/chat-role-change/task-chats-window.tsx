@@ -6,7 +6,7 @@ import { ChatPullArea } from "@/components/chat-role-change/chat-pull-area";
 import { OnceOneCanChange } from "@/components/chat-role-change/once-one-can-change";
 import { PullLine } from "@/components/chat-role-change/pull-line";
 import { RoleChangeLine } from "@/components/chat-role-change/role-change-line";
-import { useHostIdsOfWorkers } from "@/components/chat-role-change/use-host-ids-of-workers";
+import { useHostIdsOfOwnChats } from "@/components/chat-role-change/use-host-ids-of-own-chats";
 import { useLightDoneChange } from "@/components/chat-role-change/use-light-done-change";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import {
@@ -69,7 +69,7 @@ export function TaskChatsMenuItem(props: {
   readonly onSelect: () => void;
 }): ReactNode {
   const { epicId, onSelect } = props;
-  const hostIds = useHostIdsOfWorkers(epicId);
+  const hostIds = useHostIdsOfOwnChats(epicId);
   const done = useDoneChange(epicId);
   return hostIds.length === 0 ? null : (
     <>
@@ -208,7 +208,7 @@ function Content(props: {
         </div>
         <FindAChat value={search} onChange={setSearch} />
       </DialogHeader>
-      <ChatPullArea groups={groups}>
+      <ChatPullArea groups={groups} onSay={null}>
         {(pull) => (
           <NowView
             groups={found}

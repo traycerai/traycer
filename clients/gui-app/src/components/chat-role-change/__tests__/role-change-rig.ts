@@ -47,6 +47,7 @@ import { hostRpcRegistry, type HostRpcRegistry } from "@traycer/protocol/host";
 import { EpicMigrationModal } from "@/components/epic-canvas/dialogs/epic-migration-modal";
 import { PENDING_CLOUD_CHATS } from "@/components/migration-lesson/test-support/pending-cloud-chat-answer";
 import { TaskChatsWindow } from "@/components/chat-role-change/task-chats-window";
+import { ThemeProvider } from "@/providers/theme-provider";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   lessonSnapshot,
@@ -306,11 +307,15 @@ export async function renderTaskWindow(
   tabId: string,
 ): Promise<void> {
   const view = render(
-    createElement(TaskChatsWindow, {
-      epicId: rig.epicId,
-      tabId,
-      onClose: () => view.unmount(),
-    }),
+    createElement(
+      ThemeProvider,
+      null,
+      createElement(TaskChatsWindow, {
+        epicId: rig.epicId,
+        tabId,
+        onClose: () => view.unmount(),
+      }),
+    ),
     { wrapper: rig.wrapper },
   );
   await screen.findByRole("dialog", { name: "Bots, threads and workers" });
@@ -1002,7 +1007,9 @@ export async function chooseFor(chat: string, place: string): Promise<void> {
     await screen.findByRole("button", { name: `Change to… ${chat}` }),
   );
   fireEvent.click(await screen.findByRole("option", { name: place }));
-  fireEvent.click(await screen.findByRole("button", { name: "Make bot" }));
+  fireEvent.click(
+    await screen.findByRole("button", { name: place.replace("…", "") }),
+  );
 }
 
 /** Opens the line the workers of a bot are folded under. */

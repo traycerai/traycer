@@ -52,6 +52,8 @@ interface ShownPull {
 export function ChatPullArea(props: {
   /** All that stands under Now. */
   readonly groups: readonly NowGroup[];
+  /** Runs when the change of a drop is sent. `null` where nothing waits for it. */
+  readonly onSay: (() => void) | null;
   readonly children: (pull: NowPull) => ReactNode;
 }): ReactNode {
   const [pull, setPull] = useState<Pull | null>(null);
@@ -121,6 +123,7 @@ export function ChatPullArea(props: {
       {droppedId === null ? null : (
         <DroppedChat
           chatId={droppedId}
+          onSay={props.onSay}
           onEnd={() => {
             setDroppedId(null);
           }}
@@ -256,6 +259,7 @@ function PulledRow(
 /** The question before the chat is changed. */
 function DroppedChat(props: {
   readonly chatId: string;
+  readonly onSay: (() => void) | null;
   readonly onEnd: () => void;
 }): ReactNode {
   const row = useChatOnComputer(props.chatId);
@@ -266,6 +270,7 @@ function DroppedChat(props: {
       {...row}
       place={{ kind: "bot" }}
       returnFocusTo={null}
+      onSay={props.onSay}
       onClose={props.onEnd}
     />
   );

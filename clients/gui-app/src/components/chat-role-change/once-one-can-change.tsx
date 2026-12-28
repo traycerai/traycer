@@ -4,7 +4,7 @@ import {
   useSupportedChanges,
 } from "@/lib/chat-role-change/supported-changes";
 
-/** Shows `children` once a computer has said that it can change a worker. */
+/** Shows `children` once a computer has said that it can change a chat. */
 export function OnceOneCanChange(props: {
   readonly epicId: string;
   readonly hostIds: readonly string[];

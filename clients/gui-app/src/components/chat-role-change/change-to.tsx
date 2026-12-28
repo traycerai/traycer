@@ -5,12 +5,12 @@ import {
   type ReactNode,
 } from "react";
 import { Bot } from "lucide-react";
-import type { ChatRolePlace } from "@traycer/protocol/host/epic/chat-role-change";
 import type {
   PhoneRow,
   PhoneTap,
 } from "@/components/migration-lesson/before-now-view";
 import { TruncatedTextWithTooltip } from "@/components/settings/truncated-text-with-tooltip";
+import { ThreadMark } from "@/components/task-bots/thread-mark";
 import {
   Command,
   CommandGroup,
@@ -28,6 +28,7 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
+import type { OfferedPlace } from "@/lib/chat-role-change/supported-changes";
 import { displayTitle } from "@/lib/display-title";
 import { cn } from "@/lib/utils";
 import { useResolvedTheme } from "@/providers/use-resolved-theme";
@@ -36,17 +37,22 @@ import type { ChatProjection } from "@/stores/epics/open-epic/types";
 /** A button and its list of what the chat can become. */
 export function ChangeTo(props: {
   readonly chat: ChatProjection;
-  readonly onChoose: (place: ChatRolePlace) => void;
+  readonly offered: readonly OfferedPlace[];
+  readonly onChoose: (to: OfferedPlace) => void;
   /** Takes the press instead of the list, `null` when the list opens. */
   readonly onPressInstead: (() => void) | null;
   /** The button. */
   readonly children: ReactNode;
 }): ReactNode {
-  const { onPressInstead } = props;
+  const { offered, onPressInstead } = props;
   const [open, setOpen] = useState(false);
   // The button stays, because a question gives the focus back to it.
   if (open && onPressInstead !== null) setOpen(false);
   const name = displayTitle(props.chat.title, props.chat.chatKind ?? "chat");
+  const choose = (to: OfferedPlace): void => {
+    setOpen(false);
+    props.onChoose(to);
+  };
   return (
     <Popover
       open={open}
@@ -63,12 +69,7 @@ export function ChangeTo(props: {
         className="w-fit"
         onOpenAutoFocus={focusList}
       >
-        <Places
-          onChoose={(place) => {
-            setOpen(false);
-            props.onChoose(place);
-          }}
-        />
+        <Places offered={offered} onChoose={choose} />
       </PopoverContent>
     </Popover>
   );
@@ -77,11 +78,12 @@ export function ChangeTo(props: {
 /** The same list on a phone: a tap on the chat's row brings it up from below. */
 export function ChangeToSheet(props: {
   readonly chat: ChatProjection;
+  readonly offered: readonly OfferedPlace[];
   readonly tap: PhoneRow["opens"];
   /** `false` while the chat is being changed. */
   readonly canOpen: boolean;
   /** `opener` is what was tapped. */
-  readonly onChoose: (place: ChatRolePlace, opener: HTMLElement) => void;
+  readonly onChoose: (to: OfferedPlace, opener: HTMLElement) => void;
   /** Takes the tap instead of the list, `null` when the list opens. */
   readonly onPressInstead: (() => void) | null;
 }): ReactNode {
@@ -134,9 +136,10 @@ export function ChangeToSheet(props: {
         </DrawerHeader>
         <div className="min-h-0 overflow-y-auto px-1 pb-3">
           <Places
-            onChoose={(place) => {
+            offered={props.offered}
+            onChoose={(to) => {
               setOpener(null);
-              if (opener !== null) props.onChoose(place, opener);
+              if (opener !== null) props.onChoose(to, opener);
             }}
           />
         </div>
@@ -146,21 +149,26 @@ export function ChangeToSheet(props: {
 }
 
 function Places(props: {
-  readonly onChoose: (place: ChatRolePlace) => void;
+  readonly offered: readonly OfferedPlace[];
+  readonly onChoose: (to: OfferedPlace) => void;
 }): ReactNode {
+  const { offered, onChoose } = props;
   return (
     <Command variant="embedded" selection="flat">
       <CommandList label="Change to">
         <CommandGroup>
-          <CommandItem
-            value="bot"
-            onSelect={() => {
-              props.onChoose({ kind: "bot" });
-            }}
-          >
-            <Bot aria-hidden className="text-muted-foreground" />
-            Make bot…
-          </CommandItem>
+          {offered.includes("thread") ? (
+            <CommandItem value="thread" onSelect={() => onChoose("thread")}>
+              <ThreadMark className="size-4" />
+              Make thread…
+            </CommandItem>
+          ) : null}
+          {offered.includes("bot") ? (
+            <CommandItem value="bot" onSelect={() => onChoose("bot")}>
+              <Bot aria-hidden className="text-muted-foreground" />
+              Make bot…
+            </CommandItem>
+          ) : null}
         </CommandGroup>
       </CommandList>
     </Command>

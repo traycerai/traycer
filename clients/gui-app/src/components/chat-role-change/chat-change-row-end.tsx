@@ -4,23 +4,20 @@ import {
   ChangeTo,
   ChangeToSheet,
 } from "@/components/chat-role-change/change-to";
-import { useChangeTo } from "@/components/chat-role-change/use-change-to";
 import { useComputerName } from "@/components/chat-role-change/use-computer-name";
 import {
   useChatOnComputer,
   useOfferedPlaces,
   type ChatOnComputer,
 } from "@/components/chat-role-change/use-offered-places";
+import { useSameChangeAgain } from "@/components/chat-role-change/use-same-change-again";
 import type { PhoneRow } from "@/components/migration-lesson/before-now-view";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import type { OverlayActivation } from "@/components/ui/overlay-focus-return";
 import { useDeadlineReached } from "@/hooks/use-deadline-reached";
 import { refuseWhileOff } from "@/lib/chat-role-change/change-chat-role";
-import {
-  canTryAgain,
-  refusalWords,
-} from "@/lib/chat-role-change/refusal-words";
+import { refusalWords } from "@/lib/chat-role-change/refusal-words";
 import {
   standingOf,
   useChatChange,
@@ -28,11 +25,17 @@ import {
   type Refusal,
   type RefusedChange,
 } from "@/lib/chat-role-change/role-change-store";
-import { useComputerIsOff } from "@/lib/chat-role-change/supported-changes";
+import {
+  useComputerIsOff,
+  type OfferedPlace,
+} from "@/lib/chat-role-change/supported-changes";
+import { workerThreadPlace } from "@/lib/chat-role-change/worker-thread-place";
 import { displayTitle } from "@/lib/display-title";
 import { hostLabelAtSentenceStart } from "@/lib/host/host-name";
 import { cn } from "@/lib/utils";
+import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import type { ChatRolePlace } from "@traycer/protocol/host/epic/chat-role-change";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
 /** A change that was sent takes long after this. */
 const LONG_AFTER_MS = 10_000;
@@ -96,7 +99,9 @@ function RowEnd(props: RowEndProps): ReactNode {
       {onItsWay === null ? null : (
         <OnItsWay takesLong={takesLong} hostId={hostId} />
       )}
-      {refused === null ? null : <RefusalNote refusal={refused.refusal} />}
+      {refused === null ? null : (
+        <RefusalNote chat={chat} refusal={refused.refusal} />
+      )}
       {onItsWay !== null && phone === null ? null : (
         <ChangeButton
           {...props}
@@ -128,9 +133,13 @@ function useTakesLong(change: ChangeOnItsWay | null): boolean {
   return useDeadlineReached(sentAt === null ? null : sentAt + LONG_AFTER_MS);
 }
 
-function RefusalNote({ refusal }: { readonly refusal: Refusal }): ReactNode {
+function RefusalNote(props: {
+  readonly chat: ChatProjection;
+  readonly refusal: Refusal;
+}): ReactNode {
+  const { chat, refusal } = props;
   const computer = useComputerName(refusal.hostId);
-  return <Note>{refusalWords(refusal, { computer })}</Note>;
+  return <Note>{refusalWords(refusal, { computer, chat })}</Note>;
 }
 
 function OnItsWay(props: {
@@ -165,10 +174,6 @@ function Note(props: { readonly children: ReactNode }): ReactNode {
   );
 }
 
-function withAnotherTry(refused: RefusedChange | null): RefusedChange | null {
-  return refused !== null && canTryAgain(refused.refusal) ? refused : null;
-}
-
 function ChangeButton(
   props: RowEndProps & {
     readonly isChanging: boolean;
@@ -180,33 +185,33 @@ function ChangeButton(
   const { epicId, chat, hostId, phone, refused, onSay } = props;
   const offered = useOfferedPlaces(props);
   const isOff = useComputerIsOff(hostId);
-  const changeTo = useChangeTo(props);
+  const again = useSameChangeAgain(props, refused);
+  const task = useOpenEpicHandle();
   const button = useRef<HTMLButtonElement>(null);
   if (offered === null || chat.chatKind === undefined) return null;
-  // This list has no thread to choose.
-  if (!isOff && !offered.includes("bot")) return null;
   const name = displayTitle(chat.title, chat.chatKind);
-  const again = withAnotherTry(refused);
-  const place = again?.place ?? null;
   const tryAgain =
-    place?.kind === "bot" ? (
+    again === null ? null : (
       <TryAgain
         name={name}
-        // Asked when it was pressed first, and this is the same change.
         onClick={() => {
           props.onTryAgain();
           onSay?.();
-          changeTo(place);
+          again();
         }}
       />
-    ) : null;
-  const choose = (chosen: ChatRolePlace, opener: HTMLElement | null): void => {
+    );
+  const choose = (to: OfferedPlace, opener: HTMLElement | null): void => {
+    const place =
+      to === "thread"
+        ? workerThreadPlace(task.store.getState(), chat.id)
+        : { kind: to };
+    if (place === null) return;
     // Only a focus that is seen brings the button into view again.
     const focusVisible =
       document.activeElement?.matches(":focus-visible") ?? false;
-    onSay?.();
     props.onChoose({
-      place: chosen,
+      place,
       button: opener === null ? null : { opener, focusVisible },
     });
   };
@@ -220,11 +225,12 @@ function ChangeButton(
     return (
       <>
         {tryAgain}
-        <ChooseAgain name={name} refused={again} tap={phone.opens} />
+        <ChooseAgain name={name} refused={refused} tap={phone.opens} />
         <ChangeToSheet
           // An open list closes when the chat moves or its computer goes off.
           key={JSON.stringify([standingOf(chat), isOff])}
           chat={chat}
+          offered={offered}
           tap={phone.opens}
           canOpen={!props.isChanging}
           onChoose={choose}
@@ -237,12 +243,13 @@ function ChangeButton(
       // An open list closes when the chat moves.
       key={standingOf(chat)}
       chat={chat}
-      onChoose={(chosen) => {
-        choose(chosen, button.current);
+      offered={offered}
+      onChoose={(to) => {
+        choose(to, button.current);
       }}
       onPressInstead={pressInstead}
     >
-      {again === null || place !== null ? (
+      {refused === null || refused.place !== null ? (
         <Button
           ref={button}
           type="button"

@@ -52,6 +52,8 @@ export interface RefusedChange {
   readonly refusal: Refusal;
   /** Where it was to go, `null` when that was not chosen. */
   readonly place: ChatRolePlace | null;
+  /** Where the chat stood at the press, `null` like `place`. */
+  readonly stoodAtPress: string | null;
   /** Where the chat stood then, `null` when no list could tell. */
   readonly stood: string | null;
   /** The list did not show the reason yet, so its next move ends nothing. */
