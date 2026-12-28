@@ -121,3 +121,6 @@ export const CHAT_SUBSCRIBE_OPENING_ELSEWHERE_MINOR = 77;
 
 /** A worker’s confirmed service answer on the receiving chat’s row. */
 export const CHAT_SUBSCRIBE_WORKER_ANSWER_MINOR = 78;
+
+/** A read-only check for a send whose acceptance was lost on disconnect. */
+export const CHAT_SUBSCRIBE_SEND_CHECK_MINOR = 79;

@@ -25,6 +25,7 @@ import {
   CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR,
   CHAT_SUBSCRIBE_OUTSIDE_ACTIVITY_MINOR,
   CHAT_SUBSCRIBE_OPENING_ELSEWHERE_MINOR,
+  CHAT_SUBSCRIBE_SEND_CHECK_MINOR,
   CHAT_SUBSCRIBE_WORKER_ANSWER_MINOR,
 } from "./chat-subscribe-connector-minors";
 import { CHAT_SUBSCRIBE_HELD_RECORDS_MINOR } from "./chat-subscribe-held-records";
@@ -9806,6 +9807,65 @@ export const openChatSnapshotSchema = lazySchema(() =>
     ...environmentSecretsFieldsV170,
   }),
 );
+
+/** A top-level clientActionId would make the host record the check as a mutation. */
+export const chatSendTargetSchema = lazySchema(() =>
+  z.strictObject({
+    messageId: z.string().min(1),
+    clientActionId: z.string().min(1),
+  }),
+);
+export type ChatSendTarget = z.infer<typeof chatSendTargetSchema>;
+
+const sendCheckFields = {
+  ...textFrameFields,
+  epicId: lazySchema(() => z.string().min(1)),
+  chatId: lazySchema(() => z.string().min(1)),
+  requestId: lazySchema(() => z.string().min(1)),
+  target: chatSendTargetSchema,
+};
+
+/** Read a receipt without admitting a send or reserving the IDs. */
+export const chatCheckSendSchema = lazySchema(() =>
+  z.strictObject({
+    kind: z.literal("checkSend"),
+    ...sendCheckFields,
+  }),
+);
+export type ChatCheckSend = z.infer<typeof chatCheckSendSchema>;
+
+/**
+ * Reply only to the requesting subscriber while authorized. Accepted includes
+ * queued sends. Changed means accepted before an edit, cancellation or deletion.
+ * Absence and incomplete evidence both mean unknown.
+ */
+export const chatSendStatusSchema = lazySchema(() =>
+  z.strictObject({
+    kind: z.literal("sendStatus"),
+    ...sendCheckFields,
+    status: z.enum(["accepted", "changed", "unknown"]),
+  }),
+);
+export type ChatSendStatus = z.infer<typeof chatSendStatusSchema>;
+
+/**
+ * Issue a fresh requestId per check. Retire it on resubscription, authority
+ * or epoch change, editing or withdrawal before matching a parsed reply.
+ */
+export function matchesChatSendCheck(
+  pending: ChatCheckSend | null,
+  reply: ChatSendStatus,
+): boolean {
+  return (
+    pending !== null &&
+    pending.requestId === reply.requestId &&
+    pending.epicId === reply.epicId &&
+    pending.chatId === reply.chatId &&
+    pending.target.messageId === reply.target.messageId &&
+    pending.target.clientActionId === reply.target.clientActionId
+  );
+}
+
 export const chatWindowedSnapshotSchema = lazySchema(() =>
   chatWindowedSnapshotSchemaPreUltracode
     .extend({
@@ -11146,6 +11206,13 @@ const openChatSubscribeWindowedServerFrameSchemaV176 = lazySchema(() =>
   ]),
 );
 
+const openChatSubscribeWindowedServerFrameSchemaV179 = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...openChatSubscribeWindowedServerFrameSchemaV176.options,
+    chatSendStatusSchema,
+  ]),
+);
+
 export const openChatSubscribeWindowedServerFrameSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...composeOpenChatWindowedServerFrameSchema({
@@ -11172,6 +11239,7 @@ export const openChatSubscribeWindowedServerFrameSchema = lazySchema(() =>
     waitingTriggerStatusServerFrameSchema,
     openChatSubscribeOpeningTranscriptServerFrameSchema,
     chatSubscribeOpeningTranscriptStateServerFrameSchema,
+    chatSendStatusSchema,
   ]),
 );
 export const chatSubscribeServerFrameSchema = lazySchema(() =>
@@ -11490,8 +11558,13 @@ const chatSubscribeClientFrameSchemaOptionsV171 = [
   ...afterSendV170,
 ] as const;
 
+const chatSubscribeClientFrameSchemaOptionsV179 = [
+  ...chatSubscribeClientFrameSchemaOptionsV171,
+  chatCheckSendSchema,
+] as const;
+
 export const chatSubscribeClientFrameSchema = lazySchema(() =>
-  z.discriminatedUnion("kind", chatSubscribeClientFrameSchemaOptionsV171),
+  z.discriminatedUnion("kind", chatSubscribeClientFrameSchemaOptionsV179),
 );
 /** The windowed client union `chat.subscribe@1.54` through `@1.59` ship. */
 export const chatSubscribeWindowedClientFrameSchemaPreHeldRecords = lazySchema(
@@ -11532,9 +11605,16 @@ const chatSubscribeWindowedClientFrameSchemaV170 = lazySchema(() =>
     resnapshotClientFrameSchema,
   ]),
 );
-export const chatSubscribeWindowedClientFrameSchema = lazySchema(() =>
+const chatSubscribeWindowedClientFrameSchemaV171 = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...chatSubscribeClientFrameSchemaOptionsV171,
+    loadRangeClientFrameSchema,
+    resnapshotClientFrameSchema,
+  ]),
+);
+export const chatSubscribeWindowedClientFrameSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...chatSubscribeClientFrameSchemaOptionsV179,
     loadRangeClientFrameSchema,
     resnapshotClientFrameSchema,
   ]),
@@ -12061,7 +12141,7 @@ export const chatSubscribeV171 = defineStreamRpcContract({
   } as const,
   openRequestSchema: chatSubscribeV170.openRequestSchema,
   serverFrameSchema: openChatSubscribeWindowedServerFrameSchemaV171,
-  clientFrameSchema: chatSubscribeWindowedClientFrameSchema,
+  clientFrameSchema: chatSubscribeWindowedClientFrameSchemaV171,
 });
 
 /**
@@ -12175,6 +12255,18 @@ export const chatSubscribeV178 = defineStreamRpcContract({
   clientFrameSchema: chatSubscribeV177.clientFrameSchema,
 });
 
+/** Read the outcome of a send on the resubscribed chat. */
+export const chatSubscribeV179 = defineStreamRpcContract({
+  method: "chat.subscribe",
+  schemaVersion: {
+    major: 1,
+    minor: CHAT_SUBSCRIBE_SEND_CHECK_MINOR,
+  } as const,
+  openRequestSchema: chatSubscribeV178.openRequestSchema,
+  serverFrameSchema: openChatSubscribeWindowedServerFrameSchemaV179,
+  clientFrameSchema: chatSubscribeWindowedClientFrameSchema,
+});
+
 const chatSubscribeCommonServerFrameSchemasLive = [
   ...buildChatSubscribeCommonServerFrameSchemas({
     message: userMessageSchema,
@@ -12220,6 +12312,7 @@ export const chatSubscribeWindowedServerFrameSchema = lazySchema(() =>
     waitingTriggerStatusServerFrameSchema,
     chatSubscribeOpeningTranscriptServerFrameSchema,
     chatSubscribeOpeningTranscriptStateServerFrameSchema,
+    chatSendStatusSchema,
     ...chatSubscribeCommonServerFrameSchemasLive,
     blockDeltaServerFrameSchema(runtimeEventSchema),
   ]),
