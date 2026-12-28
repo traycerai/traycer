@@ -88,6 +88,23 @@ it("lights Load test at its old bot place after Undo", async () => {
   expect(movedRow("Load test").textContent).toContain("Load test");
 });
 
+it("moves focus into the moved row after choice and Undo", async () => {
+  await openChoosingTask({
+    chats: choosingChats(),
+    chatChoicesAnswer: keepsChoices({ initial: [] }),
+  });
+  await choose("Load test", "Checkout page redesign", "A worker of");
+  await waitFor(() => {
+    const row = movedRow("Load test");
+    expect(row.contains(document.activeElement)).toBe(true);
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
+  await waitFor(() => {
+    const row = movedRow("Load test");
+    expect(row.contains(document.activeElement)).toBe(true);
+  });
+});
+
 it("draws a refused chat without lighting it", async () => {
   const answer = (request: { readonly kind: string }) =>
     Promise.resolve(
