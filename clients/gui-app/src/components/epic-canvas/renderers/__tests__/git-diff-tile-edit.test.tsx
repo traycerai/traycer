@@ -40,6 +40,7 @@ interface EditTestState {
   readonly writeFile: Mock;
   stage: GitStage;
   supportsEditing: boolean;
+  statusFailed: boolean;
   diffPending: boolean;
   worktreeOid: string;
   worktreeContent: string;
@@ -53,6 +54,7 @@ const state = vi.hoisted((): EditTestState => ({
   writeFile: vi.fn(),
   stage: "unstaged",
   supportsEditing: true,
+  statusFailed: false,
   diffPending: false,
   worktreeOid: "worktree-1",
   worktreeContent: "const value = 1;\n",
@@ -146,7 +148,13 @@ vi.mock("@/hooks/git/use-git-list-changed-files-subscription", () => ({
       headSha: "head-1",
       files: [changedFile(state.stage)],
     },
-    error: null,
+    error: state.statusFailed
+      ? {
+          type: "error",
+          isFatal: false,
+          message: "Could not refresh git changes",
+        }
+      : null,
     isPending: false,
     repoState: null,
     repoMode: "normal",
@@ -385,6 +393,7 @@ describe("<GitDiffTile /> editing", () => {
     preloadState.preload.mockImplementation(() => Promise.resolve());
     state.stage = "unstaged";
     state.supportsEditing = true;
+    state.statusFailed = false;
     state.diffPending = false;
     state.worktreeOid = "worktree-1";
     state.worktreeContent = "const value = 1;\n";
@@ -471,6 +480,21 @@ describe("<GitDiffTile /> editing", () => {
         content: "const value = 2;\n",
       });
     });
+  });
+
+  it("keeps the active editor mounted when a shared Git status poll fails", async () => {
+    const rendered = renderTile(NODE, true);
+    fireEvent.click(screen.getByRole("button", { name: "Click code" }));
+    const draft = await screen.findByRole("button", { name: "Change draft" });
+    state.statusFailed = true;
+    rendered.rerender(tileElement(NODE, true));
+    expect(screen.getByRole("button", { name: "Change draft" })).toBe(draft);
+    fireEvent.click(draft);
+    await waitFor(() =>
+      expect(state.writeFile).toHaveBeenCalledWith(
+        expect.objectContaining({ content: state.nextDraftContent }),
+      ),
+    );
   });
 
   it("finishes Open in editor before an inactive pane remounts", () => {

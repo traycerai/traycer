@@ -200,12 +200,20 @@ function GitDiffTileLive(props: GitDiffTileLiveProps): ReactNode {
   // replays its cached snapshot immediately; if this tile was the sole
   // consumer, a fresh poller computes its first snapshot while the TanStack
   // cache keeps the previous data rendered - no blank frame either way.
-  const subscription = useGitListChangedFilesSubscription({
+  const status = useGitListChangedFilesSubscription({
     hostId: props.node.hostId,
     runningDir: props.node.diff.runningDir,
     ignoreWhitespace,
     enabled: props.isActive,
   });
+
+  // A failed poll leaves the cached diff usable. Keep the editor mounted while Git retries.
+  const subscription =
+    status.data !== null &&
+    status.error?.type === "error" &&
+    !status.error.isFatal
+      ? { ...status, error: null }
+      : status;
 
   const bundleFileCount = bundleChangedFileCount(
     props.node,

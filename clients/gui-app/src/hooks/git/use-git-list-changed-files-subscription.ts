@@ -727,6 +727,7 @@ function replaceStreamSession(opts: ReplaceStreamSessionArgs): void {
     sessionClosed = true;
     session.close();
     shared.lastEvent = event;
+    shared.lastPollStartedAtMs = null;
     // Terminal teardown DROPS watcher health, unlike a non-fatal error frame
     // which preserves it. The distinction is whether anything is still
     // arriving: a failing git compute keeps polling, so "refreshing on a
@@ -936,8 +937,7 @@ function handleNonceCorrelatedFrame(
     args.markTerminal(event);
     return;
   }
-  // A failed check can warn while the refresh still awaits its matching snapshot.
-  if (args.awaitingFreshNonce.current !== null && event.type !== "error") {
+  if (args.awaitingFreshNonce.current !== null) {
     if (
       event.type !== "snapshot" ||
       event.freshNonce !== args.awaitingFreshNonce.current
