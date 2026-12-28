@@ -1573,7 +1573,7 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
   }
 
   async function mountReceivingTile(
-    args: PreparedHandover,
+    args: Pick<PreparedHandover, "queryClient" | "receivingClient">,
     seed: HostBodySeed,
   ): Promise<{ readonly rig: BodyRig; readonly view: RenderResult }> {
     const rig = rigUnderTestWithSeeds(new Map([[NODE_A.id, seed]]));
@@ -2371,6 +2371,72 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
     fireEvent.click(button);
     expect(submitted).toEqual([]);
   }
+
+  it("keeps a blocked comment across a fresh editor and further typing", async () => {
+    const args = await prepareBoundDraft("quoted words");
+    act(() => {
+      args.editor.commands.deleteRange({
+        from: args.rangeStart,
+        to: args.rangeEnd,
+      });
+    });
+    expectCopyOnly(args.submitted);
+    args.view.unmount();
+    const next = await mountReceivingTile(
+      { queryClient: args.queryClient, receivingClient: args.client },
+      makeBodySeed("fresh-editor", "other plans"),
+    );
+    expectCopyOnly(args.submitted);
+    const editor = latestBodyEditor();
+    if (!editor || editor === args.editor)
+      throw new Error("missing fresh editor");
+    act(() => {
+      editor.commands.insertContentAt(1, "!");
+    });
+    expectCopyOnly(args.submitted);
+    next.view.unmount();
+  });
+
+  it("keeps a blocked comment in view when the window shrinks", async ({
+    onTestFinished,
+  }) => {
+    const height = vi
+      .spyOn(Element.prototype, "clientHeight", "get")
+      .mockReturnValue(900);
+    const width = vi
+      .spyOn(Element.prototype, "clientWidth", "get")
+      .mockReturnValue(900);
+    onTestFinished(() => {
+      height.mockRestore();
+      width.mockRestore();
+    });
+    const args = await prepareBoundDraft("quoted words");
+    const box = screen.getByRole("dialog", { name: "New comment" });
+    Object.defineProperty(box, "offsetHeight", { value: 120 });
+    vi.spyOn(args.editor.view, "coordsAtPos").mockReturnValue({
+      top: 550,
+      bottom: 572,
+      left: 20,
+      right: 20,
+    });
+    const top = () => Number(/, (-?\d+)px,/.exec(box.style.transform)?.[1]);
+    fireEvent(window, new Event("resize"));
+    await waitFor(() => expect(top()).toBeGreaterThan(350));
+    act(() => {
+      args.editor.commands.deleteRange({
+        from: args.rangeStart,
+        to: args.rangeEnd,
+      });
+    });
+    expectCopyOnly(args.submitted);
+    height.mockReturnValue(350);
+    fireEvent(window, new Event("resize"));
+    await waitFor(() =>
+      expect(top() + box.offsetHeight).toBeLessThanOrEqual(350),
+    );
+    expect(top()).toBeGreaterThanOrEqual(0);
+    args.view.unmount();
+  });
 
   it.each(["inside", "whole quote", "word by word"])(
     "keeps the comment for copying after local changes (%s)",

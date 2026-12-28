@@ -183,6 +183,7 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
   const setDraft = useCommentThreadsStore((s) => s.setDraft);
   const createThread = useCreateCommentThreadForClient(hostClient);
   const session = useMaybeOpenEpicHandle();
+  const lastSelection = useRef<DOMRect | null>(null);
   const floatingRef = useRef<HTMLDialogElement | null>(null);
   const composer = useRef<CommentComposerHandle | null>(null);
   const attachment = useEditorOverlayAttachment(editor);
@@ -265,13 +266,16 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
       floating.open = true;
       return;
     }
-    if (ownedDraft.lostAnchor && floating.style.transform) return;
     const virtualReference = {
       contextElement,
-      getBoundingClientRect: () =>
-        attachment.read((view) =>
-          coordsRectFor(view, ownedDraft.from, ownedDraft.to),
-        ) ?? new DOMRect(),
+      getBoundingClientRect: () => {
+        if (!ownedDraft.lostAnchor) {
+          lastSelection.current = attachment.read((view) =>
+            coordsRectFor(view, ownedDraft.from, ownedDraft.to),
+          );
+        }
+        return lastSelection.current ?? contextElement.getBoundingClientRect();
+      },
     };
     let active = true;
     let positioning = 0;
@@ -478,10 +482,7 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
             editor,
             submitted.anchor,
             transaction,
-            {
-              anchorKey: undefined,
-              appendedTransactions: [],
-            },
+            { anchorKey: undefined, appendedTransactions: [] },
           );
         }
       };
