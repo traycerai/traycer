@@ -449,6 +449,7 @@ test("pulling Worker 340 keeps going while the list scrolls away from it", async
   page,
 }) => {
   const dialog = await openLesson(page, undefined);
+  await page.evaluate(() => window.__largeTask.onlyLargeBot());
   await openAllLargeWorkers(dialog);
   await scrollTo(dialog, 1);
   const list = await listOf(dialog);
@@ -502,15 +503,15 @@ test("a focused chat survives a fresh list after earlier rows are removed", asyn
   await expect(matches.first()).toBeFocused();
   await search.fill("");
   await scrollTo(dialog, 1);
-  await expect(matches).toHaveCount(2);
+  await expect(matches).toHaveCount(1);
   await expect(matches.first()).not.toBeInViewport();
 
   await page.evaluate(() => window.__largeTask.removeFirstWorkers(199));
 
-  await expect(matches).toHaveCount(2);
+  await expect(matches).toHaveCount(1);
   await expect(matches.first()).toBeFocused();
   await page.keyboard.press("Tab");
-  await expect(matches.nth(1)).toBeFocused();
+  await expect(chatButton(dialog, "Worker 201").first()).toBeFocused();
 });
 
 test("a typed search stays in place for a list update", async ({ page }) => {
