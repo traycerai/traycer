@@ -32,11 +32,16 @@ export function UsageTurnDrilldown(props: UsageTurnDrilldownProps): ReactNode {
       </p>
     );
   }
+  const timestamp = turnTimestampFormatter();
   return (
     <div className="flex flex-col gap-1.5">
       <ul className="flex flex-col gap-1" data-testid="usage-turn-drilldown">
         {props.rows.map((row) => (
-          <UsageTurnRowItem key={row.factId} row={row} />
+          <UsageTurnRowItem
+            key={row.factId}
+            row={row}
+            time={timestamp.format(row.occurredAt)}
+          />
         ))}
       </ul>
       {props.truncated ? (
@@ -52,7 +57,10 @@ export function UsageTurnDrilldown(props: UsageTurnDrilldownProps): ReactNode {
   );
 }
 
-function UsageTurnRowItem(props: { readonly row: UsageTurnRow }): ReactNode {
+function UsageTurnRowItem(props: {
+  readonly row: UsageTurnRow;
+  readonly time: string;
+}): ReactNode {
   const { row } = props;
   const tokens = sumTokenTotals(row.tokens);
   return (
@@ -67,7 +75,7 @@ function UsageTurnRowItem(props: { readonly row: UsageTurnRow }): ReactNode {
       data-testid={`usage-turn-drilldown-row-${row.factId}`}
     >
       <span className="w-32 min-w-0 shrink truncate text-muted-foreground">
-        {formatTurnTimestamp(row.occurredAt)}
+        {props.time}
       </span>
       <span className="min-w-0 flex-1 truncate text-foreground">
         {row.model}
@@ -99,11 +107,11 @@ function OutcomeBadge(props: {
   }
 }
 
-function formatTurnTimestamp(occurredAtMs: number): string {
+function turnTimestampFormatter(): Intl.DateTimeFormat {
   return new Intl.DateTimeFormat("en-US", {
     month: "short",
     day: "numeric",
     hour: "numeric",
     minute: "2-digit",
-  }).format(new Date(occurredAtMs));
+  });
 }
