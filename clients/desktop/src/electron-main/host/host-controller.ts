@@ -1513,6 +1513,9 @@ export class HostController {
   // reachable. `ensureFailureCode` carries the CLI's error code from
   // `classifyEnsureLikeError` to that record within ONE lane job - the lane
   // runs a job at a time, and `convergeReady` resets it before its body runs.
+  // A successful keep-installed ensure can confirm a live host without
+  // completing a refused manual update, even on the same release line.
+  private windowsReopenTarget: string | null = null;
   private lastEnsureFailure: HostEnsureFailure | null = null;
   private ensureFailureCode: string | null = null;
 
@@ -1815,16 +1818,7 @@ export class HostController {
         appliedLocalHostCapability() === "none",
       ).then(({ reachable, endpoint }) => {
         const version = reachable?.version ?? null;
-        // A reachable 1.x host still needs the update that Windows refused.
-        if (
-          version !== null &&
-          this.lastEnsureFailure !== null &&
-          (this.lastEnsureFailure.code !== WINDOWS_HOST_REOPEN_REQUIRED.code ||
-            !isHostVersionBelow(version, MINIMUM_HOST_VERSION))
-        ) {
-          this.lastEnsureFailure = null;
-          this.notifyStatusInputsChanged();
-        }
+        if (version !== null) this.observeRunningHostVersion(version);
         return { runningRuntimeVersion: version, hostEndpoint: endpoint };
       }),
       installedWithGenerationRead.then(({ generation }) =>
@@ -1862,7 +1856,10 @@ export class HostController {
       reachable: runningRuntimeVersion !== null,
       removedByUser: removed,
       checkedAt: new Date().toISOString(),
-      lastEnsureFailure: this.lastEnsureFailure,
+      lastEnsureFailure:
+        this.windowsReopenTarget === null
+          ? this.lastEnsureFailure
+          : WINDOWS_HOST_REOPEN_REQUIRED,
       updateDeferral: updateDeferral.value,
       olderHostUpdate: this.olderHostUpdate.current,
     };
@@ -4647,11 +4644,27 @@ export class HostController {
         this.ensureFailureCode = null;
         const outcome = (await this.isPackagedMacOwned())
           ? await this.convergeReadyPackagedMac(force, keepInstalled)
-          : await this.convergeReadyCliOwned(force, keepInstalled);
+          : await this.convergeReadyCliOwned(force, keepInstalled, null);
         this.recordEnsureOutcome(outcome);
         return outcome;
       },
     );
+  }
+
+  private observeRunningHostVersion(version: string): void {
+    const target = this.windowsReopenTarget;
+    if (target !== null && !isStrictlyNewerHostVersion(target, version)) {
+      this.windowsReopenTarget = null;
+      this.notifyStatusInputsChanged();
+    }
+    if (
+      this.lastEnsureFailure !== null &&
+      (this.lastEnsureFailure.code !== WINDOWS_HOST_REOPEN_REQUIRED.code ||
+        !isHostVersionBelow(version, MINIMUM_HOST_VERSION))
+    ) {
+      this.lastEnsureFailure = null;
+      this.notifyStatusInputsChanged();
+    }
   }
 
   /**
@@ -4804,6 +4817,7 @@ export class HostController {
   private async convergeReadyCliOwned(
     force: boolean,
     keepInstalled: boolean,
+    carriedTarget: string | null,
   ): Promise<MutationOutcome<ConvergeReadyOk>> {
     const prePid = (await readRunningHostIdentity(this.layout))?.pid ?? null;
     const bundledHostArchive = await resolveWindowsBundledHostArchive();
@@ -4822,7 +4836,9 @@ export class HostController {
       raw = await this.streamBundled<unknown>(args);
     } catch (err) {
       await this.reloadAfterServiceCycleFailure();
-      return this.classifyEnsureLikeError(err);
+      return carriedTarget === null
+        ? this.classifyEnsureLikeError(err)
+        : this.classifyApplyLikeError(err, "retry-with-force", carriedTarget);
     }
     const result = parseEnsureResult(raw);
     // Fixup B7: a non-throwing result can still carry a post-swap start
@@ -5147,7 +5163,11 @@ export class HostController {
 
   private classifyEnsureLikeError<T>(err: unknown): MutationOutcome<T> {
     // For `recordEnsureOutcome`, which runs once this ensure's job returns.
-    const outcome = this.classifyApplyLikeError<T>(err, "retry-with-force");
+    const outcome = this.classifyApplyLikeError<T>(
+      err,
+      "retry-with-force",
+      null,
+    );
     this.ensureFailureCode =
       outcome.kind === "failed"
         ? outcome.errorCode
@@ -5802,7 +5822,11 @@ export class HostController {
                 // Explicit update: no --keep-installed or --respect-hold.
                 const outcome = (await this.isPackagedMacOwned())
                   ? await this.convergeReadyPackagedMac(force, false)
-                  : await this.convergeReadyCliOwned(force, false);
+                  : await this.convergeReadyCliOwned(
+                      force,
+                      false,
+                      carriedVersion,
+                    );
                 if (outcome.kind !== "ok") return outcome;
                 return {
                   kind: "ok",
@@ -6008,11 +6032,16 @@ export class HostController {
         outcome: this.classifyApplyLikeError<ApplyStagedOk>(
           err,
           "retry-with-force",
+          stageVersion,
         ),
       };
     }
     await this.recordSilentCliFailure("host apply", stageVersion, err);
-    return this.classifyApplyLikeError<ApplyStagedOk>(err, "retry-with-force");
+    return this.classifyApplyLikeError<ApplyStagedOk>(
+      err,
+      "retry-with-force",
+      stageVersion,
+    );
   }
 
   private async applyStagedCliOwned(
@@ -6391,12 +6420,15 @@ export class HostController {
   private classifyApplyLikeError<T>(
     err: unknown,
     continuation: BusyContinuation,
+    targetVersion: string | null,
   ): MutationOutcome<T> {
     // Manual Update now can run either a carried ensure or staged apply
     // without going through convergeReady's recordEnsureOutcome. Publish
     // the same evidence for status subscribers and the guarded reopen IPC.
     if (isWindowsHandoffRefusal(err)) {
-      this.lastEnsureFailure = WINDOWS_HOST_REOPEN_REQUIRED;
+      if (targetVersion === null)
+        this.lastEnsureFailure = WINDOWS_HOST_REOPEN_REQUIRED;
+      else this.windowsReopenTarget = targetVersion;
       this.notifyStatusInputsChanged();
       return {
         kind: "failed",
@@ -6656,7 +6688,7 @@ export class HostController {
       ) {
         return null;
       }
-      return this.classifyApplyLikeError(err, "activate");
+      return this.classifyApplyLikeError(err, "activate", null);
     }
   }
 
@@ -6824,7 +6856,7 @@ export class HostController {
           ) {
             return { kind: "ok", value: { activated: false } };
           }
-          return this.classifyApplyLikeError(err, "activate");
+          return this.classifyApplyLikeError(err, "activate", null);
         }
       },
     );
@@ -7076,7 +7108,7 @@ export class HostController {
       );
     } catch (err) {
       await this.reloadAfterServiceCycleFailure();
-      return this.classifyApplyLikeError(err, "retry-with-force");
+      return this.classifyApplyLikeError(err, "retry-with-force", pin);
     }
     const result = parseInstallResult(raw);
     if (result.postSwapAction !== null && result.postSwapAction !== "none") {

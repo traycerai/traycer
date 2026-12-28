@@ -21674,18 +21674,23 @@ describe("manual Update now selects the carried archive", () => {
     action: "installed" as const,
   };
 
-  it.each(["ensure", "apply"] as const)(
-    "publishes a refused manual %s even without a prior failed ensure",
-    async (command) => {
+  it.each([
+    ["ensure", "1.5.4", "2.0.0-rc.1"],
+    ["apply", "1.5.4", "2.0.0-rc.1"],
+    ["ensure", "2.0.0-rc.1", "2.0.0-rc.2"],
+    ["apply", "2.0.0-rc.1", "2.0.0-rc.2"],
+  ] as const)(
+    "keeps a refused manual %s on %s actionable until %s is running",
+    async (command, current, target) => {
       const controller = newController("production");
       writeInstallRecord("production", {
-        version: "1.5.4",
-        runtimeVersion: "1.5.4",
+        version: current,
+        runtimeVersion: current,
       });
-      writePidMetadata("production", { version: "1.5.4", pid: process.pid });
-      if (command === "ensure") writeCarriedDescriptor("2.0.0-rc.1");
-      else writeStagedRecord("production", "1.8.0", "1.8.0");
-      const latest = command === "ensure" ? "1.5.4" : "1.8.0";
+      writePidMetadata("production", { version: current, pid: process.pid });
+      if (command === "ensure") writeCarriedDescriptor(target);
+      else writeStagedRecord("production", target, target);
+      const latest = command === "ensure" ? current : target;
       vi.mocked(runBundledTraycerCliJson).mockResolvedValue(
         availableSnapshotFixture(latest, [latest]),
       );
@@ -21706,6 +21711,8 @@ describe("manual Update now selects the carried archive", () => {
         message: reopenMessage,
         errorCode: "E_WINDOWS_HOST_REOPEN_REQUIRED",
       });
+      writePidMetadata("production", { version: target, pid: process.pid });
+      expect((await controller.getStatus()).lastEnsureFailure).toBeNull();
     },
   );
 
