@@ -22,6 +22,7 @@ import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
 import { installDraftStorageLock } from "@/lib/persist/test-support/draft-storage-lock";
 import {
   acquireDraftMirrorSession,
+  deleteDeliveredLandingDraft,
   subscribeDraftMirrorSessions,
   bindComposerDraftHost,
   draftMirrorSessionCountForTests,
@@ -193,7 +194,12 @@ class FakeComputer {
         const existing = this.rows.find(
           (row) => row.draftId === params.draftId,
         );
-        const status = existing?.kind === "interview" ? "conflict" : "deleted";
+        const status =
+          existing?.kind === "interview" ||
+          (existing?.kind === "landing" &&
+            existing.revision !== params.expectedRevision)
+            ? "conflict"
+            : "deleted";
         if (status === "deleted") {
           this.rows = this.rows.filter((row) => row.draftId !== params.draftId);
         }
@@ -360,6 +366,71 @@ async function mountComposer(): Promise<Editor> {
   await ready.promise;
   return editorOf(screen.getByRole("textbox", { name: "test" }));
 }
+
+describe("two devices editing one Start draft", () => {
+  const id = "shared-start";
+  function negotiate(minor: number) {
+    recordNegotiatedHostManifest(COMPUTER, {
+      "drafts.list": { major: 2, minor: 2 },
+      "drafts.upsert": { major: 2, minor: 1 },
+      "drafts.deleteChecked": { major: 1, minor },
+    });
+  }
+
+  it("does not save over an unseen edit or rebase the next save on it", async () => {
+    negotiate(1);
+    computer.rows = [startDraft(id, 1, "first", 1)];
+    const session = await openOnComputer();
+    const newer = startDraft(id, 2, "from phone", 2);
+    computer.rows = [newer];
+    useLandingDraftStore
+      .getState()
+      .setDraftContent(id, typed("from laptop"), null);
+    await session.flush([id]);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(computer.rows.find((row) => row.draftId === id)).toEqual(newer);
+    expect(computer.upsertRequests[0]).toMatchObject({
+      storeId: computer.storeId,
+      expectedRevision: 1,
+    });
+  });
+
+  it.each([0, 1])(
+    "preserves the unseen edit on a delivery with active delete minor %i",
+    async (minor) => {
+      negotiate(1);
+      computer.rows = [startDraft(id, 1, "first", 1)];
+      await openOnComputer();
+      const target = {
+        hostId: COMPUTER,
+        accountId: "user-1",
+        landing: {
+          storeId: computer.storeId,
+          expectedRevision: 1,
+          operationId: crypto.randomUUID(),
+        },
+      };
+      const newer = startDraft(id, 2, "from phone", 2);
+      computer.rows = [newer];
+      negotiate(minor);
+      await deleteDeliveredLandingDraft(target, id, null);
+      expect(computer.rows).toEqual([newer]);
+      expect(computer.deletes).toEqual([]);
+      expect(computer.checkedDeletes).toEqual(
+        minor === 1
+          ? [
+              {
+                ...target.landing,
+                kind: "landing",
+                hostId: COMPUTER,
+                draftId: id,
+              },
+            ]
+          : [],
+      );
+    },
+  );
+});
 
 describe("a change of the place a computer's drafts are kept", () => {
   it.each(RIGS)(
