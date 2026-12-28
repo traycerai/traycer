@@ -487,6 +487,72 @@ describe("migration wait names", () => {
     expect(task.cloudListCalls()).toBe(2);
   });
 
+  it("reads the list again when a read of the earlier session ends during the wait", async () => {
+    const rows = ownNineForTask(TASK_ID);
+    const task = await openSmallMigrationTask(() =>
+      Promise.resolve(parsedCloudList(rows)),
+    );
+    await waitForCachedCloudRows(task, 9);
+    await waitForRows(9);
+    const queryKey = cloudChatListQueryKey({
+      hostId: HOST_ID,
+      viewerUserId: "lesson-viewer",
+      taskId: TASK_ID,
+    });
+    const callsBeforeOldRead = task.cloudListCalls();
+    const oldAnswer = deferredCloudList();
+    const currentAnswer = deferredCloudList();
+    task.setCloudListAnswer(() => oldAnswer.promise);
+    const oldRead = task.queryClient.invalidateQueries({ queryKey });
+    await waitFor(() =>
+      expect(task.cloudListCalls()).toBe(callsBeforeOldRead + 1),
+    );
+
+    const observed = observeAddedName("Conversation 0");
+    observed.start();
+    await replaceWithExpectedSession(task);
+    await waitForRows(0);
+    expect(task.cloudListCalls()).toBe(callsBeforeOldRead + 1);
+
+    task.setCloudListAnswer(() => currentAnswer.promise);
+    oldAnswer.resolve(parsedCloudList(rows));
+    await oldRead;
+    await waitFor(() =>
+      expect(task.cloudListCalls()).toBe(callsBeforeOldRead + 2),
+    );
+    await waitForRows(0);
+    expect(observed.stop()).toBe(false);
+
+    currentAnswer.resolve(parsedCloudList(rows));
+    await waitForCachedCloudRows(task, 9);
+    await waitForRows(9);
+    expect(task.cloudListCalls()).toBe(callsBeforeOldRead + 2);
+  });
+
+  it("asks for nothing more when this session's own read is on its way", async () => {
+    const rows = ownNineForTask(TASK_ID);
+    const task = await openSmallMigrationTask(() =>
+      Promise.resolve(parsedCloudList(rows)),
+    );
+    await waitForCachedCloudRows(task, 9);
+    await waitForRows(9);
+    const callsBeforeReplacement = task.cloudListCalls();
+    const currentAnswer = deferredCloudList();
+    task.setCloudListAnswer(() => currentAnswer.promise);
+
+    await replaceWithExpectedSession(task);
+    await waitFor(() =>
+      expect(task.cloudListCalls()).toBe(callsBeforeReplacement + 1),
+    );
+    await waitForRows(0);
+    expect(task.cloudListCalls()).toBe(callsBeforeReplacement + 1);
+
+    currentAnswer.resolve(parsedCloudList(rows));
+    await waitForCachedCloudRows(task, 9);
+    await waitForRows(9);
+    expect(task.cloudListCalls()).toBe(callsBeforeReplacement + 1);
+  });
+
   it.each([
     "held",
     "empty",
