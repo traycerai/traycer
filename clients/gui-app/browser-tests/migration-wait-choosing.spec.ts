@@ -164,7 +164,13 @@ test("keeps search at the same height while filtering the choice list", async ({
   expect(after?.y).toBeCloseTo(stableY, 0);
 });
 
-test("Tab reaches a moved bot's action after choice and Undo", async ({
+/** Tab alone tells nothing: Chrome goes on from where the lost focus was. */
+function hasFocusInRow(button: Element): boolean {
+  const row = button.closest("[data-lit]");
+  return row !== null && row.contains(document.activeElement);
+}
+
+test("the focus goes with a moved bot after a choice and Undo", async ({
   page,
 }) => {
   await open(page, 1280, 800);
@@ -190,18 +196,28 @@ test("Tab reaches a moved bot's action after choice and Undo", async ({
     [...data.chats, worker],
     [...data.computers, workerComputer],
   );
+  // The list is gone long before the answer, and its button with it.
+  await page.evaluate(() => {
+    window.migrationWaitChoosing.kept.delayMs = 400;
+  });
   const change = page.getByRole("button", { name: "Change to… Bot 1" });
+  const undo = page.getByRole("button", { name: "Undo" });
   await change.focus();
   await page.keyboard.press("Enter");
-  await page.getByRole("tab", { name: "A worker of" }).click();
-  await page.getByRole("option", { name: "Bot 0" }).click();
-  await page.keyboard.press("Tab");
-  const movedAction = page.getByRole("button", { name: "Change to… Bot 1" });
-  await expect(movedAction).toBeFocused();
-  await page.getByRole("button", { name: "Undo" }).focus();
+  await expect(page.getByRole("option", { name: "Bot 0" })).toBeVisible();
+  await page.keyboard.press("ArrowDown");
   await page.keyboard.press("Enter");
+  await expect(undo).toBeVisible();
+  await expect.poll(() => change.evaluate(hasFocusInRow)).toBe(true);
   await page.keyboard.press("Tab");
-  await expect(movedAction).toBeFocused();
+  await expect(change).toBeFocused();
+  await undo.focus();
+  await page.keyboard.press("Enter");
+  await expect(undo).toHaveCount(0);
+  await expect(page.getByText("Changing")).toHaveCount(0);
+  await expect.poll(() => change.evaluate(hasFocusInRow)).toBe(true);
+  await page.keyboard.press("Tab");
+  await expect(change).toBeFocused();
 });
 
 test.describe("phone touch", () => {
@@ -336,21 +352,25 @@ test("keeps close and progress inside a narrow pane with a long name", async ({
   const data = bots(3, true);
   await answer(page, data.chats, data.computers);
   await page.locator("[data-epic-shell-root]").evaluate((element) => {
-    (element as HTMLElement).style.width = "560px";
+    if (element.parentElement !== null)
+      element.parentElement.style.width = "560px";
   });
   const close = page.getByRole("button", { name: "Close" });
   await expect(close).toBeVisible();
-  const longName = data.chats[0]?.name;
-  await hoverRow(page, longName);
-  await page.getByRole("button", { name: `Change to… ${longName}` }).click();
-  await page.getByRole("tab", { name: "A worker of" }).click();
-  await page.getByRole("option", { name: "Bot 1" }).click();
-  await expect(page.getByRole("listbox", { name: "Change to" })).toHaveCount(0);
-  await hoverRow(page, "Bot 2");
-  await page.getByRole("button", { name: "Change to… Bot 2" }).click();
-  await page.getByRole("tab", { name: "A worker of" }).click();
-  await page.getByRole("option", { name: "Bot 1" }).click();
-  await expect(page.getByRole("listbox", { name: "Change to" })).toHaveCount(0);
+  // With so little room a row shows its button once it is pressed.
+  const longName = data.chats[0].name;
+  for (const name of ["Bot 2", longName]) {
+    await page
+      .getByRole("group", { name: "After" })
+      .getByRole("button", { name })
+      .first()
+      .click();
+    await page.getByRole("button", { name: `Change to… ${name}` }).click();
+    await page.getByRole("option", { name: "Bot 1" }).click();
+    await expect(
+      page.getByRole("status").filter({ hasText: `${name} will be a worker` }),
+    ).toBeVisible();
+  }
   const dialog = page.getByTestId("epic-migration-modal");
   await expectInsideDialog(dialog, close);
   await expectInsideDialog(
@@ -368,19 +388,14 @@ test("keeps close and progress inside a narrow pane with a long name", async ({
       (element) => element.scrollWidth <= element.clientWidth,
     ),
   ).toBe(true);
-  const status = dialog
-    .getByRole("status")
-    .filter({ hasText: "will be a worker" });
-  const undo = dialog.getByRole("button", { name: "Undo" });
-  const [statusBounds, undoBounds] = await Promise.all([
-    status.boundingBox(),
-    undo.boundingBox(),
-  ]);
-  expect(statusBounds).not.toBeNull();
-  expect(undoBounds).not.toBeNull();
-  expect(
-    Math.abs((statusBounds?.y ?? 0) - (undoBounds?.y ?? 0)),
-  ).toBeLessThanOrEqual(1);
+  // The long name has a line of its own, and "Undo" stands behind the words.
+  const words = await dialog
+    .getByText("will be a worker", { exact: true })
+    .boundingBox();
+  const undo = await dialog.getByRole("button", { name: "Undo" }).boundingBox();
+  expect(words).not.toBeNull();
+  expect(undo).not.toBeNull();
+  expect(Math.abs((words?.y ?? 0) - (undo?.y ?? 100))).toBeLessThanOrEqual(1);
 });
 
 test("brings a moved and a late-refused chat into the visible rows", async ({
