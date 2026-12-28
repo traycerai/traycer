@@ -275,6 +275,116 @@ describe("an idle cost read across local midnight", () => {
   });
 });
 
+describe("a failed midnight refresh of one idle sandbox", () => {
+  const failed: SandboxCostFetchResult = {
+    kind: "network-error",
+    detail: "boom",
+  };
+
+  /** Signs in, reads 400 before midnight, then fails the rollover read. */
+  async function failAcrossMidnight(userId: string) {
+    vi.setSystemTime(BEFORE_LOCAL_MIDNIGHT);
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId, username: "Retry" },
+    });
+    mocks.auth.getSandboxCost.mockReset();
+    mocks.auth.getSandboxCost.mockResolvedValue(failed);
+    mocks.auth.getSandboxCost.mockResolvedValueOnce({
+      kind: "ok",
+      cost: releasedCost(400),
+    });
+    const summary = sandboxSummaryFixture({ id: "sbx-1" });
+    const { result } = renderHook(() => useSandboxCost(summary, false), {
+      wrapper: wrapper(null),
+    });
+
+    await advance(10);
+    expect(result.current.data?.todayMillicredits).toBe(400);
+    await advance(60_000);
+    expect(mocks.auth.getSandboxCost).toHaveBeenCalledTimes(2);
+    expect(result.current.data).toBeNull();
+    return result;
+  }
+
+  it("retries a minute later and shows the new day's cost", async () => {
+    const result = await failAcrossMidnight("midnight-single-retry");
+    mocks.auth.getSandboxCost.mockResolvedValueOnce({
+      kind: "ok",
+      cost: releasedCost(0),
+    });
+
+    await advance(60_000);
+
+    expect(mocks.auth.getSandboxCost).toHaveBeenCalledTimes(3);
+    expect(result.current.data?.todayMillicredits).toBe(0);
+  });
+
+  it("gives up after three retries", async () => {
+    const result = await failAcrossMidnight("midnight-single-retry-cap");
+
+    await advance(60_000);
+    await advance(60_000);
+    await advance(60_000);
+    // The read before midnight, the rollover read and its three retries.
+    expect(mocks.auth.getSandboxCost).toHaveBeenCalledTimes(5);
+
+    await advance(60_000);
+
+    expect(mocks.auth.getSandboxCost).toHaveBeenCalledTimes(5);
+    expect(result.current.data).toBeNull();
+  });
+});
+
+describe("observers mounted at different times across local midnight", () => {
+  it("roll over together on one read", async () => {
+    // 23:59:10, so the two mounts are not a whole minute apart.
+    vi.setSystemTime(BEFORE_LOCAL_MIDNIGHT - 20_000);
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "midnight-staggered", username: "Staggered" },
+    });
+    const listOf = (todayMillicredits: number): SandboxCostsFetchResult => ({
+      kind: "ok",
+      costs: {
+        ...IDLE_COSTS,
+        sandboxes: [releasedCost(todayMillicredits)],
+      },
+    });
+    const next = Promise.withResolvers<SandboxCostsFetchResult>();
+    mocks.getSandboxCosts?.mockResolvedValue(listOf(0));
+    mocks.getSandboxCosts?.mockResolvedValueOnce(listOf(400));
+    mocks.getSandboxCosts?.mockReturnValueOnce(next.promise);
+    // Fresh answers stay fresh, so the second mount reads nothing itself.
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+    });
+    const first = renderHook(() => useSandboxCosts(), {
+      wrapper: wrapper(queryClient),
+    });
+    await advance(10);
+    await advance(30_000);
+    const second = renderHook(() => useSandboxCosts(), {
+      wrapper: wrapper(queryClient),
+    });
+    const today = () =>
+      [first, second].map(
+        ({ result }) => result.current.data?.sandboxes[0].todayMillicredits,
+      );
+    await advance(10);
+    expect(today()).toEqual([400, 400]);
+    expect(mocks.getSandboxCosts).toHaveBeenCalledTimes(1);
+
+    await advance(30_000);
+    next.resolve(listOf(0));
+    await advance(10);
+    await advance(30_000);
+
+    expect(today()).toEqual([0, 0]);
+    expect(mocks.getSandboxCosts).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe("the viewer's timezone on cost reads", () => {
   it("sends it with the list read", async () => {
     mocks.getSandboxCosts?.mockResolvedValue(IDLE);

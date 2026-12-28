@@ -29,6 +29,8 @@ import { sandboxQueryKeys } from "@/lib/query-keys";
 import { getViewerTimeZone } from "@/lib/usage-analytics/viewer-timezone";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
+const MIDNIGHT_REFRESH_MAX_RETRIES = 3;
+
 function singleCostDayScope(userId: string | null, sandboxId: string): string {
   return `cost:${userId ?? ""}:${sandboxId}`;
 }
@@ -120,12 +122,7 @@ export function useSandboxCost(
     answeredDay !== undefined
       ? answeredDay !== localDayKey
       : rolledOverTo === localDayKey;
-  useEffect(() => {
-    if (!enabled || !stale) return;
-    if (!claimSandboxCostDayRefresh(client, auth, scope, localDayKey)) return;
-    refreshSandboxCostQueries(client, sandboxQueryKeys.cost(auth, userId, id));
-  }, [auth, enabled, stale, scope, userId, id, localDayKey, client]);
-  return useQuery<SandboxCost | null>(
+  const result = useQuery<SandboxCost | null>(
     auth === null
       ? {
           queryKey: sandboxQueryKeys.costMissing(),
@@ -138,7 +135,18 @@ export function useSandboxCost(
           refetchOnMount: "always",
           refetchInterval: accruing ? SANDBOX_COST_REFRESH_MS : false,
           refetchIntervalInBackground: false,
+          retry: (failureCount) =>
+            stale && failureCount < MIDNIGHT_REFRESH_MAX_RETRIES,
+          retryDelay: SANDBOX_COST_REFRESH_MS,
           select: (value) => (stale ? null : value),
         },
   );
+  // Declared after `useQuery` so TanStack updates the observer's `retry`
+  // option with `stale = true` before the rollover invalidation fetches.
+  useEffect(() => {
+    if (!enabled || !stale) return;
+    if (!claimSandboxCostDayRefresh(client, auth, scope, localDayKey)) return;
+    refreshSandboxCostQueries(client, sandboxQueryKeys.cost(auth, userId, id));
+  }, [auth, enabled, stale, scope, userId, id, localDayKey, client]);
+  return result;
 }

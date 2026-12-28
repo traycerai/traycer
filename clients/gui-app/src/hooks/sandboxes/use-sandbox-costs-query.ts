@@ -177,6 +177,10 @@ export function useSandboxCosts(): UseQueryResult<UserSandboxCost | null> {
     answeredDay !== undefined
       ? answeredDay !== localDayKey
       : rolledOverTo === localDayKey;
+  const result = useQuery({
+    ...sandboxCostsQueryOptions(auth, userId, signedIn),
+    select: (value) => (stale ? null : value),
+  });
   useEffect(() => {
     if (auth === null || !signedIn || !stale) return;
     if (!claimSandboxCostDayRefresh(queryClient, auth, scope, localDayKey)) {
@@ -187,10 +191,7 @@ export function useSandboxCosts(): UseQueryResult<UserSandboxCost | null> {
       sandboxQueryKeys.costs(auth, userId),
     );
   }, [auth, signedIn, stale, scope, userId, localDayKey, queryClient]);
-  return useQuery({
-    ...sandboxCostsQueryOptions(auth, userId, signedIn),
-    select: (value) => (stale ? null : value),
-  });
+  return result;
 }
 
 /**
