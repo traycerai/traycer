@@ -11,18 +11,13 @@ function useLocalChatTitles() {
   const canvases = useEpicCanvasStore((state) => state.canvasByTabId);
   const tabs = useEpicCanvasStore((state) => state.tabsById);
   const titles = new Map<string, string>();
-  if (signedIn && hostId !== null) {
-    for (const [tabId, canvas] of Object.entries(canvases)) {
-      const epicId = tabs[tabId]?.epicId;
-      if (!canvas || !epicId) continue;
-      for (const tile of Object.values(canvas.tilesByInstanceId)) {
-        if (
-          tile?.type === "chat" &&
-          tile.hostId === hostId &&
-          tile.name.trim()
-        ) {
-          titles.set(JSON.stringify([epicId, tile.id]), tile.name);
-        }
+  if (!signedIn || hostId === null) return titles;
+  for (const [tabId, canvas] of Object.entries(canvases)) {
+    const epicId = tabs[tabId]?.epicId;
+    if (!canvas || !epicId) continue;
+    for (const tile of Object.values(canvas.tilesByInstanceId)) {
+      if (tile?.type === "chat" && tile.hostId === hostId && tile.name.trim()) {
+        titles.set(JSON.stringify([epicId, tile.id]), tile.name);
       }
     }
   }
