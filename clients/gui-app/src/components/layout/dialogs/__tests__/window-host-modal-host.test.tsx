@@ -5142,6 +5142,42 @@ describe("<WindowHostModalHost />", () => {
       expect(screen.getByRole("button", updateButton)).toBeTruthy();
     });
 
+    it("keeps the local offer when the card asks for an app update and lets that card go when the host stops", async () => {
+      const { begin, redraw } = await startUpdating();
+      controllerStatus.data = {
+        ...controllerDataWithMutation(null),
+        installedVersion: "2.0.0",
+        latestVersion: "2.0.1",
+        stagedVersion: "2.0.1",
+        updateReady: true,
+      };
+      applySnapshot({
+        targetHostId: LOCAL_HOST_ID,
+        leases: [
+          deadLease(LOCAL_HOST_ID, {
+            reason: "incompatible",
+            detail: {
+              code: "protocol-major-ahead",
+              hostVersion: "2.0.0",
+              minSupportedVersion: "2.0.0",
+              clientCompatibility: null,
+            },
+          }),
+        ],
+      });
+      redraw();
+
+      expect(card().getAttribute("data-variant")).toBe("update-host");
+      expect(screen.queryByTestId("window-host-modal-update-host")).toBeNull();
+      expect(screen.getByText(/2\.0\.1/)).toBeTruthy();
+      expect(screen.getByRole("button", updateButton)).toBeTruthy();
+
+      begin("apply");
+      expect(screen.getByText("No host is available")).toBeTruthy();
+      expect(card().getAttribute("data-variant")).toBe("offline");
+      expect(screen.queryByTestId("window-host-modal-update-host")).toBeNull();
+    });
+
     it("keeps the apply heading through the gap and takes a fresh refusal from a still too old host", async () => {
       const { begin, redraw } = await startUpdating();
       begin("apply");

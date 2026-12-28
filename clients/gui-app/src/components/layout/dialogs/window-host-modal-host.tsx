@@ -36,9 +36,11 @@ import {
 import { useHoldNobodySignedInSession } from "@/hooks/host/use-hold-nobody-signed-in-session";
 import { useShellLocalPlaneAdmission } from "@/hooks/auth/use-shell-local-plane-admission";
 import { useWhatsNewStore } from "@/stores/onboarding/whats-new-store";
+import { getClientAppVersion } from "@/lib/app-version";
 import { isMobileApp } from "@/lib/mobile-app";
 import { appLogger } from "@/lib/logger";
 import {
+  hostUpdateActionApplies,
   offersDoorRetry,
   type WindowNarrationState,
   type WindowNarrationVariant,
@@ -145,6 +147,19 @@ function useSuppressionLog(
 
 type Narration = Extract<WindowNarrationState, { readonly kind: "narrating" }>;
 
+// The same variant also covers an outdated app. Only a card that offers
+// the host update itself can replace the local banner or carry its progress.
+function offersLocalHostUpdate(
+  variant: WindowNarrationVariant,
+  localHostId: string | null,
+): boolean {
+  return (
+    variant.kind === "update-host" &&
+    variant.hostId === localHostId &&
+    hostUpdateActionApplies(variant.detail, getClientAppVersion())
+  );
+}
+
 // A missed final desktop event must not leave the update card up forever.
 // Recheck a quiet operation, using the same cache and the same cancellation
 // on a newer push as HostControllerStatusListener. If even that read stalls,
@@ -180,14 +195,12 @@ function useUpdatingHostCard(
     (state) => state.effectiveHostId ?? state.targetHostId,
   );
   const [previous, setPrevious] = useState<Narration | null>(null);
-  const local =
-    current.variant.kind === "update-host" &&
-    current.variant.hostId === localHostId;
+  const local = offersLocalHostUpdate(current.variant, localHostId);
   const gap =
     current.variant.kind === "offline" &&
     (selected === null || selected === localHostId) &&
-    previous?.variant.kind === "update-host" &&
-    previous.variant.hostId === localHostId;
+    previous !== null &&
+    offersLocalHostUpdate(previous.variant, localHostId);
   const running = useLocalUpdateRunning(local || gap);
   const shown = gap && running ? previous : current;
   const next = local || (gap && running) ? shown : null;
@@ -216,9 +229,7 @@ function NarratingWindowHostModal(props: {
 }): ReactNode {
   const localHostId = useReactiveLocalHostId();
   const narration = useUpdatingHostCard(props.narration, localHostId);
-  const localUpdate =
-    narration.variant.kind === "update-host" &&
-    narration.variant.hostId === localHostId;
+  const localUpdate = offersLocalHostUpdate(narration.variant, localHostId);
   const hostBinding = useHostBinding();
   const queryClient = useQueryClient();
   const signOutQuestionOpen = useSignOutConfirmStore((state) => state.open);
