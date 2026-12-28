@@ -44,7 +44,10 @@ import {
 } from "@/lib/registries/epic-session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { makeBotsDepthTileRef } from "@/stores/epics/canvas/tile-schema/bots-depth-tile";
-import { collectPanes } from "@/stores/epics/canvas/tile-tree";
+import {
+  collectPanes,
+  type TileLayoutNode,
+} from "@/stores/epics/canvas/tile-tree";
 import { registerInitialChatHandoff } from "@/stores/epics/initial-chat-handoff-store";
 import {
   chatRecordsSlice,
@@ -101,8 +104,11 @@ interface BotsPanelProbe {
   readonly reveal: (chatId: string) => void;
   /** The chats open as tiles on the task's canvas. */
   readonly openedChatIds: () => ReadonlyArray<string>;
-  /** The names of the tiles in each of the canvas's panes, left to right. */
-  readonly paneTiles: () => ReadonlyArray<ReadonlyArray<string>>;
+  /**
+   * The canvas's layout, by its tiles' names: a pane as `[a, b]`, a split as
+   * `horizontal([a] [b])`.
+   */
+  readonly layout: () => string;
 }
 
 declare global {
@@ -767,15 +773,17 @@ export function Column(): ReactNode {
         Object.values(
           useEpicCanvasStore.getState().canvasByTabId[VIEW_TAB_ID]
             ?.tilesByInstanceId ?? {},
-        ).flatMap((tile) => (tile === undefined ? [] : [tile.id])),
-      paneTiles: () => {
+        ).flatMap((tile) => (tile?.type === "chat" ? [tile.id] : [])),
+      layout: () => {
         const canvas = useEpicCanvasStore.getState().canvasByTabId[VIEW_TAB_ID];
-        if (canvas === undefined) return [];
-        return collectPanes(canvas.root).map((shown) =>
-          shown.tabInstanceIds.map(
-            (id) => canvas.tilesByInstanceId[id]?.name ?? id,
-          ),
-        );
+        if (canvas === undefined || canvas.root === null) return "";
+        const described = (node: TileLayoutNode): string =>
+          node.kind === "pane"
+            ? `[${node.tabInstanceIds
+                .map((id) => canvas.tilesByInstanceId[id]?.name ?? id)
+                .join(", ")}]`
+            : `${node.direction}(${node.children.map(described).join(" ")})`;
+        return described(canvas.root);
       },
     };
     return () => {

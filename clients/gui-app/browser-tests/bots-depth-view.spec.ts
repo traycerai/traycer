@@ -229,7 +229,7 @@ for (const from of ["the drawing", "the list"] as const) {
     await worker.scrollIntoViewIfNeeded();
     const name = (await worker.locator("span").first().textContent()) ?? "";
     expect(name).not.toBe("");
-    const [[drawing]] = await paneTiles(page);
+    const before = await layout(page);
 
     const start = await centreOf(worker);
     await page.mouse.move(start.x, start.y);
@@ -246,15 +246,17 @@ for (const from of ["the drawing", "the list"] as const) {
     );
     await page.screenshot({ path: testInfo.outputPath("dragging.png") });
     // Nothing opens until the release: the press that began the drag is no click.
-    expect(await paneTiles(page)).toEqual([[drawing]]);
+    expect(await layout(page)).toBe(before);
     await page.mouse.up();
 
-    await expect.poll(() => paneTiles(page)).toEqual([[drawing], [name]]);
+    await expect
+      .poll(() => layout(page))
+      .toBe(`horizontal(${before} [${name}])`);
   });
 }
 
-function paneTiles(page: Page): Promise<ReadonlyArray<ReadonlyArray<string>>> {
-  return page.evaluate(() => window.__botsPanelProbe?.paneTiles() ?? []);
+function layout(page: Page): Promise<string> {
+  return page.evaluate(() => window.__botsPanelProbe?.layout() ?? "");
 }
 
 function openedChatIds(page: Page): Promise<ReadonlyArray<string>> {
