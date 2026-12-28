@@ -1,3 +1,4 @@
+import { useChatRowMove } from "@/hooks/chats/use-chat-row-move";
 import type { ReactNode } from "react";
 import { ChevronDown } from "lucide-react";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
@@ -73,7 +74,11 @@ export function AgentPicker(props: {
               )}
               <span className="min-w-0 flex-1 truncate">{recipient.title}</span>
               <span className="shrink-0 text-ui-xs text-muted-foreground">
-                {isWorking(recipient.chatId) ? "Working" : "Idle"}
+                <RecipientActivity
+                  epicId={props.epicId}
+                  chatId={recipient.chatId}
+                  working={isWorking(recipient.chatId)}
+                />
               </span>
             </DropdownMenuItem>
           ))}
@@ -87,4 +92,13 @@ export function AgentPicker(props: {
       </DropdownMenuContent>
     </DropdownMenu>
   );
+}
+
+function RecipientActivity(props: {
+  readonly epicId: string;
+  readonly chatId: string;
+  readonly working: boolean;
+}): ReactNode {
+  const move = useChatRowMove(props.epicId, props.chatId);
+  return move?.activity.word ?? (props.working ? "Working" : "Idle");
 }
