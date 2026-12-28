@@ -1,7 +1,16 @@
+import {
+  readDraftOwnerLifetimeSnapshot,
+  type DraftOwnerLifetime,
+} from "@/lib/persist/draft-owner";
+import { onWindowGoing } from "@/lib/windows/window-going";
+import { useSignOutConfirmStore } from "@/stores/auth/sign-out-confirm-store";
+import { isEmptyLandingDraftContent } from "@/lib/composer/landing-draft-empty";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import {
   useCallback,
   useEffect,
+  useEffectEvent,
+  type RefObject,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -355,6 +364,8 @@ const EDITED_ROW_REMOVED_NOTICE =
   "This message was removed before your edit was saved. Your changes are in the composer.";
 
 interface QueuedEditDraftSnapshot {
+  readonly owner: DraftOwnerLifetime | null;
+  readonly holder: string;
   readonly hadDraft: boolean;
   readonly content: JsonContent;
   readonly selection: { readonly from: number; readonly to: number } | null;
@@ -365,6 +376,38 @@ interface QueuedEditDraftSnapshot {
     /** The reply quote held out of `content`, put back with kept text. */
     readonly replyQuote: HeldReplyQuote | null;
   };
+}
+
+function releaseAside(snapshot: QueuedEditDraftSnapshot): void {
+  releaseComposerContentImageRoots(snapshot.holder);
+  endDraftAside(snapshot.holder);
+}
+
+// Only a flag crosses a restart. Text and attachments stay in the draft store.
+function interruptedNotice(address: ChatDraftAddress, leave: boolean): void {
+  const key = JSON.stringify([
+    "queue-edit-interrupted",
+    readDraftOwnerLifetimeSnapshot()?.owner,
+    address.epicId,
+    address.chatId,
+  ]);
+  try {
+    if (leave) window.localStorage.setItem(key, "1");
+    else if (window.localStorage.getItem(key)) {
+      window.localStorage.removeItem(key);
+      toast(
+        "Your interrupted edit is in the message box. Check the queue before sending again.",
+      );
+    }
+  } catch {
+    // Storage can be disabled.
+  }
+}
+
+export interface SubmittedQueueEdit {
+  readonly actionId: string;
+  readonly answer: Promise<boolean | null>;
+  readonly content: JsonContent;
 }
 
 export interface ChatQueueActionsInput {
@@ -381,6 +424,7 @@ export interface ChatQueueActionsInput {
    * hashes are the CHAT's.
    */
   readonly tileInstanceId: string;
+  readonly submittedEditRef?: RefObject<SubmittedQueueEdit | null>;
   readonly replaceDraftContent: (
     address: ChatDraftAddress,
     content: JsonContent,
@@ -491,6 +535,7 @@ export function useChatQueueActions(
     handle,
     nodeId,
     tileInstanceId,
+    submittedEditRef,
     replaceDraftContent,
     clearDraftContent,
     currentComposerSettings,
@@ -610,42 +655,13 @@ export function useChatQueueActions(
   const queuedEditRestoreDraftRef = useRef<QueuedEditDraftSnapshot | null>(
     null,
   );
-  /**
-   * The composer draft saved underneath a queue edit is held ONLY by the ref
-   * above: `editQueuedItem` replaces the persisted row with the queued content,
-   * so from that moment no root source names the saved document's images. A
-   * reconcile in that window reaps their bytes, and the cancel that restores the
-   * document hands back a hash-only draft that can no longer be resolved.
-   */
-  const savedDraftHolderId = `queue-edit-saved-draft:${tileInstanceId}`;
-  // Released on unmount too - a tile closed mid-queue-edit would otherwise pin
-  // those bytes for the life of the renderer.
-  useEffect(
-    () => () => {
-      releaseComposerContentImageRoots(savedDraftHolderId);
-      endDraftAside(savedDraftHolderId);
-    },
-    [savedDraftHolderId],
-  );
-
-  /**
-   * The ONLY place the saved-draft ref is dropped, and it always releases the
-   * root with it.
-   *
-   * Written as one function on purpose. The two were separate, and the discard
-   * effect below cleared the ref without releasing - so a SUCCESSFUL queue-edit
-   * save left the discarded draft's image hashes rooted for the life of the
-   * mounted tile. Any future path that drops this snapshot has to come through
-   * here, which is what stops the next one from forgetting.
-   */
-  const dropQueuedEditSnapshot =
-    useCallback((): QueuedEditDraftSnapshot | null => {
-      const snapshot = queuedEditRestoreDraftRef.current;
-      queuedEditRestoreDraftRef.current = null;
-      releaseComposerContentImageRoots(savedDraftHolderId);
-      endDraftAside(savedDraftHolderId);
-      return snapshot;
-    }, [savedDraftHolderId]);
+  // Once the queue replaces the persisted row, this hold alone protects
+  // the earlier pictures until the row owns them again.
+  const dropQueuedEditSnapshot = useCallback((): void => {
+    const snapshot = queuedEditRestoreDraftRef.current;
+    queuedEditRestoreDraftRef.current = null;
+    if (snapshot !== null) releaseAside(snapshot);
+  }, []);
 
   const restoreQueuedEditDraft = useCallback((): void => {
     // Peek at the snapshot WITHOUT dropping it. Both branches below do their
@@ -655,6 +671,8 @@ export function useChatQueueActions(
     // would release before either branch had written anything.
     const snapshot = queuedEditRestoreDraftRef.current;
     if (snapshot === null) return;
+    if (snapshot.owner !== readDraftOwnerLifetimeSnapshot())
+      return dropQueuedEditSnapshot();
     // The inherited document is being put back, so its host-custody claim goes
     // with it. Cleared unconditionally rather than per branch: whichever way
     // the restore goes, the queued prompt's images are no longer in this
@@ -729,6 +747,8 @@ export function useChatQueueActions(
           draftAddress,
         );
         const snapshot = {
+          owner: readDraftOwnerLifetimeSnapshot(),
+          holder: `queue-edit-saved-draft:${tileInstanceId}:${uuidv4()}`,
           hadDraft: draft !== undefined,
           content: draft?.content ?? EMPTY_COMPOSER_DRAFT.content,
           selection: draft?.selection ?? null,
@@ -737,8 +757,8 @@ export function useChatQueueActions(
         queuedEditRestoreDraftRef.current = snapshot;
         // Held from capture until restored or discarded. The row this content
         // came from is about to be overwritten by the queued prompt.
-        holdComposerContentImageRoots(savedDraftHolderId, snapshot.content);
-        setDraftAside(savedDraftHolderId, {
+        holdComposerContentImageRoots(snapshot.holder, snapshot.content);
+        setDraftAside(snapshot.holder, {
           address: draftAddress,
           content: snapshot.content,
         });
@@ -763,22 +783,25 @@ export function useChatQueueActions(
       draftAddress,
       inheritQueuedItemImageCustody,
       replaceDraftContent,
-      savedDraftHolderId,
+      tileInstanceId,
     ],
   );
 
   /**
-   * The edited row has left the queue, so nothing can save this edit: it
-   * began, or another window removed it. Changed text is never dropped. It
+   * Either the row left the queue or this tile is leaving (null). Changed text is never dropped. It
    * stays in the composer as an ordinary draft, above the draft saved under
    * the edit, and one notice says so. Text the edit left as loaded restores
    * the saved draft, as Cancel does, with no notice.
    */
-  const settleEditOfDepartedRow = useCallback(
-    (queueItemId: string): void => {
+  const settleUnsubmittedEdit = useCallback(
+    (queueItemId: string | null): void => {
       const snapshot = queuedEditRestoreDraftRef.current;
       if (snapshot === null) return;
-      onEditedRowLeftQueue(queueItemId);
+      if (snapshot.owner !== readDraftOwnerLifetimeSnapshot()) {
+        dropQueuedEditSnapshot();
+        return;
+      }
+      if (queueItemId !== null) onEditedRowLeftQueue(queueItemId);
       const edited =
         selectComposerDraft(
           useComposerDraftStore.getState().drafts,
@@ -805,6 +828,10 @@ export function useChatQueueActions(
         replaceDraftContent(draftAddress, kept, null);
       }
       dropQueuedEditSnapshot();
+      if (queueItemId === null) {
+        interruptedNotice(draftAddress, true);
+        return;
+      }
       toast(
         queuedPromptHasBegun(handle.store.getState(), snapshot.loaded.messageId)
           ? EDITED_ROW_STARTED_NOTICE
@@ -821,25 +848,96 @@ export function useChatQueueActions(
     ],
   );
 
+  const waiting = useRef(new Set<() => void>());
+  const interrupt = useEffectEvent(() => {
+    if (queuedEditRestoreDraftRef.current) {
+      settleUnsubmittedEdit(null);
+      dispatchUi({ type: "endQueueEdit" });
+    }
+    for (const save of waiting.current) save();
+  });
+  useEffect(() => {
+    interruptedNotice(draftAddress, false);
+    const leave = onWindowGoing(() => interrupt());
+    const stop = useSignOutConfirmStore.subscribe(({ status }) => {
+      if (status === "pending") interrupt();
+    });
+    return () => {
+      leave();
+      stop();
+      interrupt();
+    };
+  }, [draftAddress]);
+
   useEffect(() => {
     if (editingQueueItemId === null) {
-      // The SUCCESSFUL-SAVE path (and the switch into the `same_turn` branch).
-      // The saved draft is deliberately discarded here - the queued item took
-      // its place and the composer has already been cleared - but the discard
-      // still has to release the root, or those hashes stay live for the life
-      // of this tile with nothing able to restore them.
-      dropQueuedEditSnapshot();
+      // Dispatch clears the composer before the host answers. Keep this
+      // hold independent of any new edit or typing while the answer travels.
+      const snapshot = queuedEditRestoreDraftRef.current;
+      if (snapshot === null) return;
+      queuedEditRestoreDraftRef.current = null;
+      const pending = submittedEditRef?.current;
+      if (submittedEditRef) submittedEditRef.current = null;
+      let stop: (() => void) | undefined;
+      const leave = (): void => restore(null);
+      const restore = (accepted: boolean | null): void => {
+        if (!waiting.current.delete(leave)) return;
+        stop?.();
+        if (snapshot.owner === readDraftOwnerLifetimeSnapshot()) {
+          const current = selectComposerDraft(
+            useComposerDraftStore.getState().drafts,
+            draftAddress,
+          );
+          let content = snapshot.content;
+          if (accepted === null && pending) {
+            content = snapshot.hadDraft
+              ? appendBelow(pending.content, content.content ?? [])
+              : pending.content;
+            interruptedNotice(draftAddress, true);
+          }
+          if (snapshot.hadDraft || accepted === null) {
+            if (current && !isEmptyLandingDraftContent(current.content)) {
+              content = appendBelow(current.content, content.content ?? []);
+              replaceDraftContent(draftAddress, content, current.selection);
+            } else
+              replaceDraftContent(
+                draftAddress,
+                content,
+                accepted ? snapshot.selection : null,
+              );
+          }
+        }
+        releaseAside(snapshot);
+      };
+      waiting.current.add(leave);
+      if (pending)
+        void pending.answer.then((accepted) => {
+          if (!waiting.current.has(leave)) return;
+          // Let the hand-back take the empty box before appending the earlier draft.
+          const returning = () =>
+            handle.store.getState().failedSendRestoration?.clientActionId ===
+            pending.actionId;
+          if (accepted === false && returning()) {
+            stop = handle.store.subscribe(() => {
+              if (!returning()) restore(false);
+            });
+          } else restore(accepted);
+        });
+      else restore(true); // A same-turn switch has already filled the box.
       return;
     }
     if (activeEditingQueueItemId !== null) return;
-    settleEditOfDepartedRow(editingQueueItemId);
+    settleUnsubmittedEdit(editingQueueItemId);
     dispatchUi({ type: "endQueueEdit" });
   }, [
     activeEditingQueueItemId,
     dispatchUi,
-    dropQueuedEditSnapshot,
+    draftAddress,
+    handle.store,
+    submittedEditRef,
+    replaceDraftContent,
     editingQueueItemId,
-    settleEditOfDepartedRow,
+    settleUnsubmittedEdit,
   ]);
 
   const cancelQueuedItem = useCallback(

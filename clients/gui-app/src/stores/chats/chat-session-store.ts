@@ -1304,6 +1304,7 @@ export interface PendingCancelRestoration {
 
 /** One edited queued prompt, as the composer submitted it. */
 export interface SubmitQueueEditInput {
+  readonly answerText?: (accepted: boolean | null) => void;
   readonly queueItemId: string;
   /** The editing session whose picked folders the edit carries. */
   readonly editSessionId: string;
@@ -21228,6 +21229,7 @@ function buildChatSessionStore(
         // name yet.
         set((state) => ({
           queueEditRecords: withQueueEditRecord(state.queueEditRecords, {
+            answerText: input.answerText,
             queueItemId: input.queueItemId,
             messageId: row.messageId,
             intent,
@@ -22292,6 +22294,8 @@ function buildChatSessionStore(
         stickySweptByAction.clear();
         steersAwaitingAck.clear();
         savedSecrets.dispose();
+        for (const record of Object.values(get().queueEditRecords))
+          record?.answerText?.(null);
         disposed = true;
         liveChatSessionStores.delete(store);
         unsubscribeLiveCompletionAcknowledgements();

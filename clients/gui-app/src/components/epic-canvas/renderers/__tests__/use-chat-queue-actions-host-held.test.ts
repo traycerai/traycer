@@ -1,3 +1,5 @@
+import { useSignOutConfirmStore } from "@/stores/auth/sign-out-confirm-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
 /**
  * `use-chat-queue-actions.ts`'s custody-seeding half: `editQueuedItem` puts a
  * re-opened queued prompt's image hashes into the host-held set (against the
@@ -6,7 +8,7 @@
  * `restoreQueuedEditDraft` (reachable via `cancelQueueEditMode`) is the other
  * half: it must clear that claim when the queue-edit is abandoned.
  */
-import { renderHook } from "@testing-library/react";
+import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
@@ -193,6 +195,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  cleanup();
+  window.localStorage.clear();
   useComposerDraftStore.setState({ drafts: {} });
   __resetComposerContentImageRootsForTests();
 });
@@ -241,7 +245,7 @@ describe("editQueuedItem seeds host-held custody", () => {
   });
 });
 
-it("a draft a queue edit has set aside still holds its dashboard request, until the edit's tile is gone", () => {
+it("a draft a queue edit has set aside still holds its dashboard request, even after the edit's tile is gone", () => {
   vi.useFakeTimers();
   const drafts = useComposerDraftStore.getState();
   drafts.replaceDraft(
@@ -265,7 +269,7 @@ it("a draft a queue edit has set aside still holds its dashboard request, until 
 
   unmount();
   vi.advanceTimersByTime(EMPTIED_DRAFT_SETTLE_MS);
-  expect(removed.mock.calls).toEqual([["request-1", "draft"]]);
+  expect(removed).not.toHaveBeenCalled();
   stop();
   vi.useRealTimers();
 });
@@ -381,7 +385,7 @@ describe("the saved draft snapshot underneath a queue edit is a GC root", () => 
     ).toEqual(savedDraftContent());
   });
 
-  it("releases the hold on unmount, so a tile closed mid-queue-edit does not pin the bytes forever", () => {
+  it("transfers the image hold to the restored draft on unmount", () => {
     useComposerDraftStore
       .getState()
       .replaceDraft(epic1Chat(NODE_ID), savedDraftContent(), null);
@@ -398,53 +402,11 @@ describe("the saved draft snapshot underneath a queue edit is a GC root", () => 
     result.current.editQueuedItem(item);
     expect(landingLiveImageRootHashes().has(SAVED_HASH)).toBe(true);
 
-    // Closed with the edit still open and never restored - nothing else
-    // names the saved hash once the hold is gone (the row now holds the
-    // queued content, which carries no hash of its own).
     unmount();
-
+    expect(landingLiveImageRootHashes().has(SAVED_HASH)).toBe(true);
+    useComposerDraftStore.getState().clearDraft(epic1Chat(NODE_ID));
     expect(landingLiveImageRootHashes().has(SAVED_HASH)).toBe(false);
   });
-});
-
-/**
- * R1: a SUCCESSFUL queue-edit save left the saved draft's root
- * installed forever. The discard effect (triggered when `editingQueueItemId`
- * goes back to `null`) used to clear `queuedEditRestoreDraftRef` directly,
- * without releasing `queue-edit-saved-draft:<nodeId>` - so the ref-clear and
- * the release could disagree, and a clean save (never restored, never
- * unmounted) left the discarded draft's hashes rooted for the tile's life.
- * The fix, `dropQueuedEditSnapshot`, is the ONLY place the ref is dropped and
- * always releases with it.
- */
-describe("R1: a successful save (or a switch into same_turn) releases the saved-draft root", () => {
-  const SAVED_HASH = "d".repeat(64);
-
-  function savedDraftContent(): JsonContent {
-    return {
-      type: "doc",
-      content: [
-        {
-          type: "imageAttachment",
-          attrs: {
-            id: "img-saved",
-            fileName: "screenshot.png",
-            mimeType: "image/png",
-            size: 128,
-            hash: SAVED_HASH,
-          },
-        },
-      ],
-    };
-  }
-
-  function realReplaceDraftContent(
-    address: ChatDraftAddress,
-    content: JsonContent,
-    selection: { readonly from: number; readonly to: number } | null,
-  ): void {
-    useComposerDraftStore.getState().replaceDraft(address, content, selection);
-  }
 
   function mountQueueActionsWithProps(
     initialProps: Pick<
@@ -471,12 +433,13 @@ describe("R1: a successful save (or a switch into same_turn) releases the saved-
     );
   }
 
-  it("a successful save (editingQueueItemId -> null) releases the root, not just the ref", () => {
+  it("hands the exact saved selection and image back to an empty box and releases its hold", () => {
     useComposerDraftStore
       .getState()
-      .replaceDraft(epic1Chat(NODE_ID), savedDraftContent(), null);
-    // Already mid-edit at mount, so the mount-time effect does not discard
-    // anything yet.
+      .replaceDraft(epic1Chat(NODE_ID), savedDraftContent(), {
+        from: 1,
+        to: 1,
+      });
     const { result, rerender } = mountQueueActionsWithProps({
       editingQueueItemId: "queue-1",
       activeEditingQueueItemId: null,
@@ -490,10 +453,13 @@ describe("R1: a successful save (or a switch into same_turn) releases the saved-
     );
     expect(landingLiveImageRootHashes().has(SAVED_HASH)).toBe(true);
 
-    // The successful-send transition: the tile clears editing mode and the
-    // send has already gone out - this draft is not coming back.
     rerender({ editingQueueItemId: null, activeEditingQueueItemId: null });
-
+    expect(landingLiveImageRootHashes().has(SAVED_HASH)).toBe(true);
+    expect(
+      useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat(NODE_ID))]
+        ?.selection,
+    ).toEqual({ from: 1, to: 1 });
+    useComposerDraftStore.getState().clearDraft(epic1Chat(NODE_ID));
     expect(landingLiveImageRootHashes().has(SAVED_HASH)).toBe(false);
   });
 
@@ -514,9 +480,6 @@ describe("R1: a successful save (or a switch into same_turn) releases the saved-
     );
     expect(landingLiveImageRootHashes().has(SAVED_HASH)).toBe(true);
 
-    // The same_turn branch never touches the saved-draft ref itself; it only
-    // ends the edit via `dispatchUi`, which the discard
-    // effect is what actually has to act on.
     result.current.editQueuedItem(
       queuedPromptItem("same_turn", {
         type: "doc",
@@ -524,7 +487,67 @@ describe("R1: a successful save (or a switch into same_turn) releases the saved-
       }),
     );
     rerender({ editingQueueItemId: null, activeEditingQueueItemId: null });
-
+    expect(landingLiveImageRootHashes().has(SAVED_HASH)).toBe(true);
+    useComposerDraftStore.getState().clearDraft(epic1Chat(NODE_ID));
     expect(landingLiveImageRootHashes().has(SAVED_HASH)).toBe(false);
   });
+});
+
+it("keeps a sibling's newer picture and the earlier picture on page hide", () => {
+  const other = "b".repeat(64);
+  const row = epic1Chat(NODE_ID);
+  const replaceDraftContent = useComposerDraftStore.getState().replaceDraft;
+  replaceDraftContent(row, docWithImageHash(IMAGE_HASH), null);
+  const { result } = renderHook(() =>
+    useChatQueueActions(baseInput({ replaceDraftContent })),
+  );
+  result.current.editQueuedItem(
+    queuedPromptItem("next_turn", { type: "doc", content: [] }),
+  );
+  replaceDraftContent(row, docWithImageHash(other), null);
+  act(() => {
+    window.dispatchEvent(new Event("pagehide"));
+  });
+  const restored = useComposerDraftStore.getState().drafts[chatDraftKey(row)];
+  expect(
+    restored?.content.content
+      ?.filter((node) => node.type === "imageAttachment")
+      .map((node) => node.attrs?.hash),
+  ).toEqual([other, IMAGE_HASH]);
+});
+
+it("puts the draft back before sign-out and cannot restore it over another account", () => {
+  const row = epic1Chat(NODE_ID);
+  const replaceDraftContent = useComposerDraftStore.getState().replaceDraft;
+  const auth = useAuthStore.getState();
+  const signOut = useSignOutConfirmStore.getState();
+  try {
+    useAuthStore.setState({
+      contextMetadata: { userId: "first", username: "first" },
+    });
+    replaceDraftContent(row, docWithImageHash(IMAGE_HASH), null);
+    const { result, unmount } = renderHook(() =>
+      useChatQueueActions(baseInput({ replaceDraftContent })),
+    );
+    result.current.editQueuedItem(
+      queuedPromptItem("next_turn", { type: "doc", content: [] }),
+    );
+    act(() => useSignOutConfirmStore.setState({ status: "pending" }));
+    expect(
+      useComposerDraftStore.getState().drafts[chatDraftKey(row)]?.content,
+    ).toEqual(docWithImageHash(IMAGE_HASH));
+    result.current.editQueuedItem(
+      queuedPromptItem("next_turn", { type: "doc", content: [] }),
+    );
+    useAuthStore.setState({
+      contextMetadata: { userId: "second", username: "second" },
+    });
+    unmount();
+    expect(
+      useComposerDraftStore.getState().drafts[chatDraftKey(row)],
+    ).toBeUndefined();
+  } finally {
+    useAuthStore.setState(auth);
+    useSignOutConfirmStore.setState(signOut);
+  }
 });

@@ -1,6 +1,13 @@
 import "./chat-tile-queue-edit-stubs";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { saveBeforeQuit } from "@/lib/windows/window-going";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import {
   BEGUN_NOTICE,
@@ -21,6 +28,7 @@ import {
   toastTitles,
   waitForChatTileLoaded,
 } from "./chat-tile-queue-edit-harness";
+import { __getChatSessionRegistryForTests } from "@/lib/registries/chat-session-registry";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 import {
   CHAT_ADDRESS,
@@ -38,14 +46,12 @@ import {
 beforeEach(resetQueueEditRowTile);
 afterEach(cleanUpQueueEditTileTest);
 
-function seedEarlierDraft(): void {
+function seedEarlierDraft(text: string): void {
   useComposerDraftStore.getState().replaceDraft(
     CHAT_ADDRESS,
     {
       type: "doc",
-      content: [
-        { type: "paragraph", content: [{ type: "text", text: "earlier" }] },
-      ],
+      content: [{ type: "paragraph", content: [{ type: "text", text }] }],
     },
     null,
   );
@@ -71,7 +77,7 @@ describe("chat-tile: a queued message leaves the queue while its edit is open", 
   });
 
   it("puts the edited text above the earlier draft when the row begins", async () => {
-    seedEarlierDraft();
+    seedEarlierDraft("earlier");
     await renderRow(LOCAL_FOLDER, null, []);
     await beginEdit();
     await typeAtEnd(", and more");
@@ -99,7 +105,7 @@ describe("chat-tile: a queued message leaves the queue while its edit is open", 
   });
 
   it("restores the earlier draft without a notice when the row begins with the text unchanged", async () => {
-    seedEarlierDraft();
+    seedEarlierDraft("earlier");
     await renderRow(LOCAL_FOLDER, null, []);
     await beginEdit();
 
@@ -112,7 +118,7 @@ describe("chat-tile: a queued message leaves the queue while its edit is open", 
   });
 
   it("judges the row the edit switched to, so that row beginning unchanged restores the earlier draft", async () => {
-    seedEarlierDraft();
+    seedEarlierDraft("earlier");
     const firstRow = queuedPromptItem("queue-first", {
       type: "doc",
       content: [
@@ -151,7 +157,7 @@ describe("chat-tile: a queued message leaves the queue while its edit is open", 
   });
 
   it("keeps the earlier draft untouched when the caret moves and the row then begins", async () => {
-    seedEarlierDraft();
+    seedEarlierDraft("earlier");
     await renderRow(LOCAL_FOLDER, null, []);
     await beginEdit();
     const selectionWhenOpened =
@@ -220,4 +226,90 @@ describe("chat-tile: a queued message leaves the queue while its edit is open", 
     expect(composerText()).toBe("edited queue item, and more");
     expect(toastTitles()).toEqual([BEGUN_NOTICE]);
   });
+});
+
+describe("the draft put aside during a queue edit", () => {
+  it.each([20, 200])(
+    "keeps both texts on eviction after %i ms and warns once",
+    async (ms) => {
+      seedEarlierDraft("earlier");
+      await renderRow(LOCAL_FOLDER, null, []);
+      await beginEdit();
+      await typeAtEnd(", revised");
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(ms);
+      });
+      cleanup();
+      await renderRow(LOCAL_FOLDER, null, []);
+      expect(composerText()).toBe("edited queue item, revisedearlier");
+      expect(screen.queryByTestId("queue-edit-draft-pill")).toBeNull();
+      cleanup();
+      await renderRow(LOCAL_FOLDER, null, []);
+      expect(toastTitles()).toEqual([
+        expect.stringContaining("Check the queue before sending again"),
+      ]);
+      expect(chatHarness.sent).toEqual([]);
+    },
+  );
+
+  it("restores an untouched edit on quit before the page goes away", async () => {
+    seedEarlierDraft("earlier");
+    await renderRow(LOCAL_FOLDER, null, []);
+    await beginEdit();
+    act(() => saveBeforeQuit());
+    expect(draftText()).toBe("earlier");
+    expect(toastTitles()).toEqual([]);
+  });
+
+  it.each(["accepted", "typing", "rejected", "quit", "dispose"])(
+    "waits for the text answer after Enter — %s",
+    async (answer) => {
+      seedEarlierDraft("earlier");
+      await renderRow(LOCAL_FOLDER, null, []);
+      await beginEdit();
+      await typeAtEnd(", revised");
+      fireEvent.keyDown(screen.getByTestId("composer-editor"), {
+        key: "Enter",
+        code: "Enter",
+        keyCode: 13,
+      });
+      await editEnded();
+      const frame = chatHarness.sent.find((item) => item.kind === "queueEdit");
+      if (!frame) throw new Error("expected the queue edit");
+      expect(draftText()).toBe("");
+      if (answer === "dispose") {
+        const session = __getChatSessionRegistryForTests().listHandles().at(0);
+        if (!session) throw new Error("no session");
+        act(() => session.dispose());
+        await waitFor(() => expect(draftText()).toContain("earlier"));
+        expect(composerText()).toBe("edited queue item, revisedearlier");
+        return;
+      }
+      if (answer === "quit") act(() => saveBeforeQuit());
+      if (answer === "typing") act(() => seedEarlierDraft("new"));
+      act(() => {
+        chatHarness.callbacks().onActionAck({
+          kind: "actionAck",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ARTIFACT.id,
+          clientActionId: frame.clientActionId,
+          action: frame.kind,
+          status: answer === "rejected" ? "rejected" : "accepted",
+          reason: null,
+          code: null,
+          backgroundStopTaskIds: [],
+          token: null,
+        });
+      });
+      await waitFor(() => {
+        if (answer === "quit" || answer === "rejected")
+          expect(composerText()).toBe("edited queue item, revisedearlier");
+        else
+          expect(composerText()).toBe(
+            answer === "typing" ? "newearlier" : "earlier",
+          );
+      });
+    },
+  );
 });

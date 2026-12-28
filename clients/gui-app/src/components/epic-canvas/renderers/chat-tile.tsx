@@ -207,6 +207,7 @@ import {
   type ChatForkParent,
 } from "./use-chat-message-actions";
 import {
+  type SubmittedQueueEdit,
   useChatQueueActions,
   type ChatQueueActionsResult,
 } from "./use-chat-queue-actions";
@@ -8720,6 +8721,7 @@ function useChatTileSessionViewModel(
     ],
   );
 
+  const submittedEditRef = useRef<SubmittedQueueEdit | null>(null);
   const submitMessage = useCallback(
     (input: ChatComposerSubmitInput): boolean | Promise<boolean> => {
       if (profile === null) return false;
@@ -8771,7 +8773,9 @@ function useChatTileSessionViewModel(
               message.files,
             );
             if (content === null) return false;
+            const result = Promise.withResolvers<boolean | null>();
             const actionId = chatActions.submitQueueEdit({
+              answerText: result.resolve,
               queueItemId,
               editSessionId,
               content,
@@ -8802,6 +8806,11 @@ function useChatTileSessionViewModel(
               steerInitiatorId: node.instanceId,
             });
             if (actionId === null) return false;
+            submittedEditRef.current = {
+              actionId,
+              answer: result.promise,
+              content: message.restore.content,
+            };
             dispatchUi({ type: "endQueueEdit" });
             return true;
           },
@@ -9278,6 +9287,7 @@ function useChatTileSessionViewModel(
     handleComposerSettingsChange,
     steerRestart,
   } = useChatQueueActions({
+    submittedEditRef,
     chatActions,
     handle,
     nodeId: node.id,
