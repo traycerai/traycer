@@ -50,7 +50,7 @@ export class WindowPlaces extends Component<Shown, unknown, number> {
     const { side, view: shown } = this.props;
     const { lit, sought } = shown;
     const showsRow =
-      (lit !== null && lit !== prev.view.lit && lit.from !== side) ||
+      (lit !== null && lit !== prev.view.lit) ||
       (sought !== null && sought !== prev.view.sought);
     const phone = phoneAround(this.mark.current);
     // The other form starts at its beginning, each time.

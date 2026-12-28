@@ -277,6 +277,40 @@ function madeChats(): ChatProjection[] {
   return [...bots, ...workers, ...archived];
 }
 
+function botZero(): ChatProjection {
+  return makeChat({
+    id: "bot-0",
+    title: "Bot 0",
+    chatKind: "bot",
+    parentId: null,
+    archived: false,
+    isNew: false,
+  });
+}
+
+function oldChild(
+  number: number,
+  parentId: string,
+  chatKind: ChatKind,
+): ChatProjection {
+  const id = `worker-${String(number)}`;
+  return {
+    ...makeChat({
+      id,
+      title: `Worker ${String(number)}`,
+      chatKind,
+      parentId,
+      archived: false,
+      isNew: false,
+    }),
+    oldHistory: {
+      version: 1,
+      state: "unfolded",
+      parentBefore: "bot-0",
+    },
+  };
+}
+
 function selectedChats(): ChatProjection[] {
   if (setName === "threads") {
     const bot = makeChat({
@@ -332,6 +366,61 @@ function selectedChats(): ChatProjection[] {
         }),
       ),
     ];
+  }
+  if (setName === "three-bots") {
+    return [
+      botZero(),
+      ...Array.from({ length: 179 }, (_, index) => {
+        const number = index + 1;
+        let parentId = "bot-0";
+        if (number >= 2 && number <= 61) parentId = "worker-1";
+        else if (number >= 63 && number <= 121) parentId = "worker-62";
+        return oldChild(
+          number,
+          parentId,
+          number === 1 || number === 62 ? "bot" : "agent",
+        );
+      }),
+    ];
+  }
+  if (setName === "second-bot") {
+    return [
+      botZero(),
+      ...Array.from({ length: 55 }, (_, index) => {
+        const number = index + 1;
+        return oldChild(
+          number,
+          number >= 36 && number <= 55 ? "worker-35" : "bot-0",
+          number === 35 ? "bot" : "agent",
+        );
+      }),
+    ];
+  }
+  if (setName === "mixed") {
+    const threads = Array.from({ length: 60 }, (_, index) => {
+      const id = `thread-${String(index + 1)}`;
+      return {
+        ...makeChat({
+          id,
+          title: `Thread ${String(index + 1)}`,
+          chatKind: "thread",
+          parentId: "bot-0",
+          archived: false,
+          isNew: false,
+        }),
+        parentKind: "chat" as const,
+        threadOf: "bot-0",
+        oldHistory: {
+          version: 1,
+          state: "unfolded",
+          parentBefore: "bot-0",
+        } as const,
+      };
+    });
+    const workers = Array.from({ length: 110 }, (_, index) =>
+      oldChild(index + 1, "bot-0", "agent"),
+    );
+    return [botZero(), ...threads, ...workers];
   }
   if (setName === "promotion") {
     const bot = makeChat({
@@ -525,7 +614,7 @@ window.__largeTask = {
     let view = NOTHING_LIT_OR_OPEN;
     const pair = pairs.find(({ id }) => id === "bot-0");
     const group = pair?.now.find(({ top }) => top.id === "bot-0");
-    if (group !== undefined) view = withToggled(view, pairs, workersOf(group));
+    if (group !== undefined) view = withToggled(view, workersOf(group));
     const place = JSON.stringify([ME, hostId, handle.epicId]);
     openLessonVisit(
       { place, migratedAt: 2, hideForOthers: false },

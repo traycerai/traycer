@@ -7,21 +7,39 @@ import {
 
 export type BeforeNowSide = "before" | "now";
 
-/** What is lit and what is open, by chat id and once for both sides. */
+/** What an open list has shown so far. No answer takes one of its chats away. */
+interface ShownSoFar {
+  readonly chats: ReadonlySet<string>;
+  /** The sides on which it showed all: there it goes on to. */
+  readonly whole: ReadonlySet<BeforeNowSide>;
+}
+
+/** A list that was opened just now: it shows its first chats. */
+export const JUST_OPENED: ShownSoFar = { chats: new Set(), whole: new Set() };
+
+/**
+ * What is lit and what is open, by chat id and once for both sides.
+ *
+ * An old top chat with what stood under it, and the bot it became with its
+ * workers, are one list that is drawn on both sides: it has one fold, and what one
+ * side has shown stands on the other too. So the two stay level, and a pressed
+ * chat has its other row beside it. A chat that became a bot of its own has a list
+ * of its own, which moves nothing under Before.
+ */
 export interface BeforeNowState {
   readonly lit: {
     readonly chatId: string;
     readonly from: BeforeNowSide;
   } | null;
+  /** The open lists, by the chat at their top. */
+  readonly open: ReadonlyMap<string, ShownSoFar>;
   /**
-   * The chats at the top of a side whose list is open, by {@link onSide}: what is
-   * inside an old top chat, and the workers under Now.
+   * Whether the lists under Before have a fold, `null` while that can change. It is
+   * told once: one chat more or less later would fold what the person has open, or
+   * open all of it. The wait gets its chats from two places, so there a task is not
+   * a small one before all of them have come.
    */
-  readonly open: ReadonlySet<string>;
-  /** Those of them whose list showed all: so it goes on. */
-  readonly whole: ReadonlySet<string>;
-  /** The chats an open list has shown, by side too: no answer takes one away. */
-  readonly seen: ReadonlySet<string>;
+  readonly foldsBefore: boolean | null;
   /** The chats that were changed, or should have been: they are always shown. */
   readonly changed: ReadonlySet<string>;
   /** Its row under Now is brought into sight, once for each new object. */
@@ -30,16 +48,11 @@ export interface BeforeNowState {
 
 export const NOTHING_LIT_OR_OPEN: BeforeNowState = {
   lit: null,
-  open: new Set(),
-  whole: new Set(),
-  seen: new Set(),
+  open: new Map(),
+  foldsBefore: null,
   changed: new Set(),
   sought: null,
 };
-
-export function onSide(side: BeforeNowSide, chatId: string): string {
-  return `${side} ${chatId}`;
-}
 
 /** A task with more chats than this is folded under Before too. */
 const MOST_UNFOLDED = 50;
@@ -61,8 +74,11 @@ export function countOld(pairs: readonly BeforeNowPair[]): number {
 }
 
 /** Whether the chats inside an old top chat are folded away until it is opened. */
-export function foldsBefore(pairs: readonly BeforeNowPair[]): boolean {
-  return isLarge(countOld(pairs));
+export function foldsBefore(
+  state: BeforeNowState,
+  pairs: readonly BeforeNowPair[],
+): boolean {
+  return state.foldsBefore ?? isLarge(countOld(pairs));
 }
 
 /** Whether an open list shows only its first chats until it is asked for more. */
@@ -70,34 +86,33 @@ export function isListOfMany(rows: readonly BeforeNowRow[]): boolean {
   return countChats(rows) > MOST_SHOWN_AT_ONCE;
 }
 
-/** What opens below a chat at the top of a side. */
+/** What one side draws below a chat that opens. */
 export interface OpenableList {
   readonly side: BeforeNowSide;
+  /** The chat it opens with: the same on both sides for the bot it became. */
   readonly topId: string;
-  /** Its place in {@link BeforeNowState.open}. */
-  readonly key: string;
   readonly rows: readonly BeforeNowRow[];
 }
 
 /** The chats inside the old top chat of a pair. */
-export function oldChatsInside(pair: BeforeNowPair): OpenableList {
-  return listOf("before", pair.id, pair.before.slice(1));
+export function oldChatsInside({ id, before }: BeforeNowPair): OpenableList {
+  return { side: "before", topId: id, rows: before.slice(1) };
 }
 
 export function workersOf({ top, workers }: NowGroup): OpenableList {
-  return listOf("now", top.id, workers);
+  return { side: "now", topId: top.id, rows: workers };
 }
 
-function listOf(
-  side: BeforeNowSide,
-  topId: string,
-  rows: readonly BeforeNowRow[],
-): OpenableList {
-  return { side, topId, key: onSide(side, topId), rows };
-}
-
-function listsOf(pair: BeforeNowPair): readonly OpenableList[] {
-  return [oldChatsInside(pair), ...pair.now.map(workersOf)];
+/** All that opens in the window. */
+function listsOf(
+  state: BeforeNowState,
+  pairs: readonly BeforeNowPair[],
+): readonly OpenableList[] {
+  const hasFolds = foldsBefore(state, pairs);
+  return pairs.flatMap((pair) => [
+    ...(hasFolds ? [oldChatsInside(pair)] : []),
+    ...pair.now.map(workersOf),
+  ]);
 }
 
 /** What an open list shows of its rows. */
@@ -105,24 +120,25 @@ export interface ShownRows {
   readonly rows: readonly BeforeNowRow[];
   /** How many chats it leaves out. */
   readonly more: number;
-  /** How many of `rows` stand after the first one that is left out. */
-  readonly further: number;
+  /** The chat before the first one it leaves out. */
+  readonly last: string | null;
 }
 
 export function allOf(rows: readonly BeforeNowRow[]): ShownRows {
-  return { rows, more: 0, further: 0 };
+  return { rows, more: 0, last: null };
 }
 
 export function shownRows(
-  { lit, seen, whole, changed }: BeforeNowState,
-  { side, key, rows }: OpenableList,
+  { lit, open, changed }: BeforeNowState,
+  { side, topId, rows }: OpenableList,
 ): ShownRows {
-  if (whole.has(key) || !isListOfMany(rows)) return allOf(rows);
+  const soFar = open.get(topId) ?? JUST_OPENED;
+  if (soFar.whole.has(side) || !isListOfMany(rows)) return allOf(rows);
   const first = firstOf(rows, FIRST_SHOWN);
   const shown = rows.filter(
     ({ chat: { id } }) =>
       first.has(id) ||
-      seen.has(onSide(side, id)) ||
+      soFar.chats.has(id) ||
       changed.has(id) ||
       lit?.chatId === id,
   );
@@ -132,7 +148,7 @@ export function shownRows(
     : {
         rows: shown,
         more: countChats(rows) - countChats(shown),
-        further: shown.length - together,
+        last: shown[together - 1].chat.id,
       };
 }
 
@@ -157,23 +173,14 @@ export function withOpen(
   pairs: readonly BeforeNowPair[],
   chatId: string,
 ): BeforeNowState {
-  const isFolded = foldsBefore(pairs);
-  const lists = pairs.flatMap(listsOf);
-  const topIds = new Set(
-    lists
-      .filter(
-        ({ side, rows }) =>
-          (side === "now" || isFolded) &&
-          rows.some(({ chat }) => chat.id === chatId),
-      )
-      .map(({ topId }) => topId),
+  const closed = listsOf(state, pairs).filter(
+    ({ topId, rows }) =>
+      !state.open.has(topId) && rows.some(({ chat }) => chat.id === chatId),
   );
-  const keys = lists
-    .filter(({ topId }) => topIds.has(topId))
-    .map(({ key }) => key);
-  return keys.every((key) => state.open.has(key))
-    ? state
-    : { ...state, open: new Set([...state.open, ...keys]) };
+  if (closed.length === 0) return state;
+  const open = new Map(state.open);
+  for (const { topId } of closed) open.set(topId, JUST_OPENED);
+  return { ...state, open };
 }
 
 /** `state` with a chat lit that was pressed. */
@@ -202,80 +209,62 @@ export function withChanged(
   };
 }
 
-/** `state` that holds on to what its open lists show of `pairs`. */
+/**
+ * `state` that holds on to what `pairs` shows: whether Before has folds, and the
+ * chats of each open list. `areWhole` says that no chat is still to come.
+ */
 export function withSeen(
   state: BeforeNowState,
   pairs: readonly BeforeNowPair[],
+  areWhole: boolean,
 ): BeforeNowState {
-  const seen = new Set(state.seen);
-  const whole = new Set(state.whole);
-  for (const list of pairs.flatMap(listsOf)) {
+  if (pairs.length === 0) return state;
+  const folds = foldsBefore(state, pairs);
+  const told = folds || areWhole ? folds : state.foldsBefore;
+  const open = new Map(state.open);
+  let isNew = told !== state.foldsBefore;
+  for (const list of listsOf(state, pairs)) {
+    const soFar = open.get(list.topId);
     // One without a chat can get its first ones later: it has shown nothing yet.
-    if (!state.open.has(list.key) || list.rows.length === 0) continue;
+    if (soFar === undefined || list.rows.length === 0) continue;
     const { rows, more } = shownRows(state, list);
-    if (more === 0) whole.add(list.key);
-    for (const { chat } of rows) {
-      seen.add(onSide(list.side, chat.id));
-      // While it is not known what a chat is, it stands on both sides.
-      if (chat.kind === "not-known") seen.add(onSide("now", chat.id));
-    }
+    const chats = new Set([...soFar.chats, ...rows.map(({ chat }) => chat.id)]);
+    const whole = new Set(soFar.whole);
+    if (more === 0) whole.add(list.side);
+    if (chats.size === soFar.chats.size && whole.size === soFar.whole.size)
+      continue;
+    open.set(list.topId, { chats, whole });
+    isNew = true;
   }
-  return seen.size === state.seen.size && whole.size === state.whole.size
-    ? state
-    : { ...state, whole, seen };
+  return isNew ? { ...state, open, foldsBefore: told } : state;
 }
 
-/** Opens or folds a list, on both sides. One that is opened again shows its first. */
+/** Opens or folds a list. One that is opened again shows its first chats. */
 export function withToggled(
   state: BeforeNowState,
-  pairs: readonly BeforeNowPair[],
-  pressed: OpenableList,
+  { topId }: OpenableList,
 ): BeforeNowState {
-  const open = new Set(state.open);
-  const whole = new Set(state.whole);
-  const seen = new Set<string>();
-  for (const list of pairs.flatMap(listsOf)) {
-    const { side, topId, key } = list;
-    if (topId === pressed.topId) {
-      whole.delete(key);
-      if (state.open.has(pressed.key)) open.delete(key);
-      else open.add(key);
-    } else if (open.has(key)) {
-      for (const { chat } of shownRows(state, list).rows)
-        seen.add(onSide(side, chat.id));
-    }
-  }
-  return { ...state, open, whole, seen };
+  const open = new Map(state.open);
+  if (!open.delete(topId)) open.set(topId, JUST_OPENED);
+  return { ...state, open };
 }
 
-/**
- * Shows more chats of an open list. The other side of its pair shows all that
- * this one shows then, and with its last ones its own last ones too.
- */
+/** Shows the next chats of an open list. */
 export function withMoreShown(
   state: BeforeNowState,
-  pairs: readonly BeforeNowPair[],
   asked: OpenableList,
 ): BeforeNowState {
-  const pair = pairs.find((each) =>
-    listsOf(each).some(({ key }) => key === asked.key),
+  const soFar = state.open.get(asked.topId) ?? JUST_OPENED;
+  const shown = new Set(shownRows(state, asked).rows);
+  const next = firstOf(
+    asked.rows.filter((row) => !shown.has(row)),
+    MORE_AT_ONCE,
   );
-  if (pair === undefined) return state;
-  const open = new Set(state.open).add(oldChatsInside(pair).key);
-  const seen = new Set(state.seen);
-  const next = { ...state, open, seen };
-  const showNextOf = (list: OpenableList): void => {
-    const { rows } = shownRows(next, list);
-    const shown = new Set(rows.map(({ chat }) => chat.id));
-    const rest = list.rows.filter(({ chat }) => !shown.has(chat.id));
-    for (const id of [...shown, ...firstOf(rest, MORE_AT_ONCE)])
-      seen.add(onSide("before", id)).add(onSide("now", id));
+  return {
+    ...state,
+    open: new Map(state.open).set(asked.topId, {
+      ...soFar,
+      chats: new Set([...soFar.chats, ...next]),
+    }),
   };
-  showNextOf(asked);
-  if (shownRows(next, asked).more === 0)
-    listsOf(pair)
-      .filter(({ key }) => open.has(key))
-      .filter((list) => shownRows(next, list).more <= MORE_AT_ONCE)
-      .forEach(showNextOf);
-  return next;
 }
