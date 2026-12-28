@@ -23,6 +23,7 @@ import { applyHostWithAttempt } from "../host/update-mutation";
 import type { HostStartOrigin } from "../host/lifecycle-origin";
 import { readHostHeldVersion } from "@traycer/protocol/config/installation";
 import { readHostInstallRecord } from "../manifest/host-install";
+import { readHostStagedRecord } from "../manifest/host-staged";
 import { createRegistryYankLookup } from "../registry/client";
 import { CLI_ERROR_CODES, CliError, cliError } from "../runner/errors";
 import type { UpdateMutationCapability } from "@traycer-clients/shared/host-update";
@@ -238,12 +239,29 @@ export function buildHostApplyCommand(args: HostApplyArgs): CommandFn {
         exitCode: 0,
       };
     } catch (err) {
+      let targetVersion: string | null =
+        args.desktopStagedTarget !== undefined &&
+        args.desktopStagedTarget !== ""
+          ? args.desktopStagedTarget
+          : null;
+      if (
+        targetVersion === null &&
+        !(
+          err instanceof CliError &&
+          err.code === CLI_ERROR_CODES.INVALID_ARGUMENT
+        )
+      ) {
+        const staged = await readHostStagedRecord(
+          ctx.runtime.environment,
+        ).catch(() => null);
+        targetVersion = staged?.version ?? null;
+      }
       await writeHostUpdateLastAttempt(
         home,
         {
           ...facts,
           outcome: outcomeOfThrow(err, progress.disturbed),
-          targetVersion: null,
+          targetVersion,
           ...errorFacts(err),
         },
         ctx.runtime.logger,
