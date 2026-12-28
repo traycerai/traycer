@@ -935,6 +935,37 @@ describe("the migration lesson window", () => {
     );
   });
 
+  it("keeps a search match that exists only on Now", async () => {
+    const oldBots = Array.from({ length: 10 }, (_, index) => ({
+      ...unknownChat(`old bot ${String(index)}`, HOST_ID, index + 1),
+      chatKind: "bot" as const,
+      oldHistory: { version: 1 as const, state: "unfolded" as const },
+    }));
+    const newBot = {
+      ...unknownChat("new needle", HOST_ID, FIRST_MIGRATED_AT + 100),
+      chatKind: "bot" as const,
+    };
+    const task = await openTask(taskWithChats([...oldBots, newBot]));
+    await task.waitForWholeList();
+    await task.say(dueLesson(FIRST_MIGRATED_AT + 64, "off"), EPOCH_ONE);
+    await waitFor(() => expect(task.windowNode()).not.toBeNull());
+
+    fireEvent.change(screen.getByRole("searchbox", { name: "Find a chat" }), {
+      target: { value: "new needle" },
+    });
+    expect(
+      within(screen.getByRole("group", { name: "Before" })).queryByRole(
+        "button",
+        { name: "new needle" },
+      ),
+    ).toBeNull();
+    expect(
+      within(screen.getByRole("group", { name: "Now" })).getByRole("button", {
+        name: "new needle",
+      }),
+    ).toBeTruthy();
+  });
+
   it("works out Before once when ten identical list answers arrive", async () => {
     const pairs = vi.spyOn(beforeNowPairModule, "beforeNowPairs");
     const bot = {
