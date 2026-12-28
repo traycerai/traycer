@@ -68,6 +68,73 @@ for (const phone of [false, true]) {
         else await page.mouse.click(point.x, point.y);
         await expect(page).toHaveTitle("Move selected");
       });
+
+      test(`the invitation waits behind Settings (${order})`, async ({
+        page,
+      }) => {
+        await openFixture(page, order, phone);
+        const settings = page.getByRole("button", { name: "Settings" });
+        const invitation = page
+          .locator(TOAST)
+          .filter({ hasText: INVITATION_TITLE });
+        const covered = await centreOf(invitation);
+
+        await settings.click();
+        await expect(invitation).toBeHidden();
+        await expect(
+          page.getByText(NOTICE_TEXT, { exact: true }),
+        ).toBeVisible();
+        expect(
+          await page.evaluate(
+            ({ x, y }) =>
+              document.elementFromPoint(x, y)?.closest("[data-sonner-toast]") ??
+              null,
+            covered,
+          ),
+        ).toBeNull();
+
+        await settings.click();
+        await expect(invitation).toBeVisible();
+      });
     }
   });
 }
+
+test("an import offer waits behind Settings and leaves an earlier update readable", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1200, height: 800 });
+  await page.goto(
+    `${fixture("toast-access-notice-invitation")}?order=update-then-import`,
+  );
+  const offer = page.locator(TOAST).filter({ hasText: "Import sessions" });
+  await expect(offer).toBeVisible();
+  await page.waitForFunction("document.getAnimations().length === 0");
+  const control = await centreOf(
+    page.getByRole("button", { name: "Covered control" }),
+  );
+  expect(
+    await offer.evaluate(
+      (card, { x, y }) => card.contains(document.elementFromPoint(x, y)),
+      control,
+    ),
+  ).toBe(true);
+
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await expect(offer).toBeHidden();
+  const update = page.getByText("Update ready", { exact: true });
+  await expect
+    .poll(() =>
+      update.evaluate((node) =>
+        node.checkVisibility({ opacityProperty: true }),
+      ),
+    )
+    .toBe(true);
+  // The update slides up from behind the offer, over the control.
+  await page.waitForFunction("document.getAnimations().length === 0");
+  await page.mouse.click(control.x, control.y);
+  await expect(page).toHaveTitle("Control pressed");
+
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await expect(offer).toBeVisible();
+});

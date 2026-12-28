@@ -2010,7 +2010,7 @@ export const providerUsageSchema = lazySchema(() =>
 );
 export type ProviderUsage = z.infer<typeof providerUsageSchema>;
 
-/** Completion shape on chat.subscribe through 1.78. */
+/** Completion shape on chat.subscribe through 1.80. */
 export const turnCompletedEventSchemaPreProviderUsage = lazySchema(() =>
   z.object({
     ...baseRuntimeEventFields,

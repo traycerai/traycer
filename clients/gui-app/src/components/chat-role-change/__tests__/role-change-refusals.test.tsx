@@ -12,10 +12,12 @@ import {
   roleChangeChat,
   ROLE_CHANGE_HOST_ID,
   ROLE_CHANGE_OFFICE_HOST_ID,
+  ROLE_CHANGE_VIEWER,
   type RoleChangeRig,
 } from "./role-change-rig";
 import { invalidateEpicChatRecords } from "@/hooks/chats/use-epic-chat-records";
 import { canTryAgain } from "@/lib/chat-role-change/refusal-words";
+import { readSupportedChanges } from "@/lib/chat-role-change/supported-changes";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import type {
   ChangeChatRoleResponse,
@@ -80,7 +82,15 @@ const previewRefusals: readonly PreviewRefusalCase[] = [
     reason: "changed-since-asked",
     connections: [],
     words: "Couldn't change: it was changed somewhere else",
-    tryAgain: true,
+    tryAgain: false,
+    wholeStop: false,
+  },
+  {
+    label: "thread stays in bot",
+    reason: "thread-stays-in-bot",
+    connections: [],
+    words: "Couldn't change",
+    tryAgain: false,
     wholeStop: false,
   },
   {
@@ -123,13 +133,12 @@ function refusedChange(
   };
 }
 
-/** Another place in the app can send it: the list has no threads. */
+/** The change is sent from somewhere else in the app. */
 async function pressThreadPlace(
   reason: string,
   wholeStop: boolean,
 ): Promise<RoleChangeRig> {
-  const target = roleChangeChat("target", { createdAt: 3, chatKind: "bot" });
-  const rig = await makeRoleChangeRig([parent, worker, target]);
+  const rig = await makeRoleChangeRig([parent, worker]);
   rig.host.setSupported(rig.epicId, {
     kind: "supported",
     changes: [
@@ -154,12 +163,39 @@ async function pressThreadPlace(
     epicId: rig.epicId,
     hostId: ROLE_CHANGE_HOST_ID,
     chats: [{ id: "worker", kind: "agent" }],
-    place: { kind: "thread", botChatId: "target", parentChatId: "target" },
+    place: { kind: "thread", botChatId: "parent", parentChatId: "parent" },
   });
   return rig;
 }
 
 describe("role change refusals", () => {
+  it("offers only Make thread when a computer names that change", async () => {
+    const rig = await makeRoleChangeRig([parent, worker]);
+    rig.host.setSupported(rig.epicId, {
+      kind: "supported",
+      changes: [{ from: "agent", to: "thread" }],
+      undo: false,
+    });
+    await rig.render();
+    await openWorkers(1);
+    await waitFor(() =>
+      expect(
+        readSupportedChanges(
+          rig.queryClient,
+          ROLE_CHANGE_VIEWER,
+          rig.epicId,
+          ROLE_CHANGE_HOST_ID,
+        ),
+      ).not.toBeNull(),
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Change to… worker" }),
+    );
+    expect(
+      screen.getAllByRole("option").map((option) => option.textContent),
+    ).toEqual(["Make thread…"]);
+  });
+
   it.each(previewRefusals)(
     "$label in the preview shows its words and retry rule",
     async ({ reason, connections, words, tryAgain, wholeStop }) => {
@@ -174,13 +210,14 @@ describe("role change refusals", () => {
         }),
       );
       await openWorkers(1);
-      await chooseFor("worker", "A bot of its own");
+      await chooseFor("worker", "Make bot…");
       expect(await screen.findByText(words, { exact: true })).not.toBeNull();
       expect(
-        screen.getByRole("button", {
-          name: tryAgain ? "Try again: worker" : "Change to… worker",
-        }),
+        screen.getByRole("button", { name: "Change to… worker" }),
       ).not.toBeNull();
+      expect(
+        screen.queryAllByRole("button", { name: "Try again: worker" }),
+      ).toHaveLength(tryAgain ? 1 : 0);
       expect(rig.host.changeRequests).toHaveLength(0);
     },
   );
@@ -205,11 +242,28 @@ describe("role change refusals", () => {
     },
   );
 
-  it("offers the list and no Try again after a refused place the list does not have", async () => {
-    await pressThreadPlace("busy", false);
+  it("offers the list and no Try again after a refused place it does not offer", async () => {
+    const rig = await pressThreadPlace("busy", false);
     expect(
       await screen.findByText("Couldn't change: it is busy"),
     ).not.toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Try again: worker" }),
+    ).not.toBeNull();
+    const supported = rig.host.previewRequests.filter(
+      ({ kind }) => kind === "supported",
+    ).length;
+    rig.host.setSupported(rig.epicId, {
+      kind: "supported",
+      changes: [{ from: "agent", to: "bot" }],
+      undo: false,
+    });
+    rig.reconnect(ROLE_CHANGE_HOST_ID);
+    await waitFor(() =>
+      expect(
+        rig.host.previewRequests.filter(({ kind }) => kind === "supported"),
+      ).toHaveLength(supported + 1),
+    );
     expect(
       screen.getByRole("button", { name: "Change to… worker" }),
     ).not.toBeNull();
@@ -232,13 +286,14 @@ describe("role change refusals", () => {
       rig.host.respondNext(previewChange(rig.epicId, ["worker"]));
       rig.host.respondNext(refusedChange(reason, [], !tryAgain));
       await openWorkers(1);
-      await chooseFor("worker", "A bot of its own");
+      await chooseFor("worker", "Make bot…");
       expect(await screen.findByText(words, { exact: true })).not.toBeNull();
       expect(
-        screen.getByRole("button", {
-          name: tryAgain ? "Try again: worker" : "Change to… worker",
-        }),
+        screen.getByRole("button", { name: "Change to… worker" }),
       ).not.toBeNull();
+      expect(
+        screen.queryAllByRole("button", { name: "Try again: worker" }),
+      ).toHaveLength(tryAgain ? 1 : 0);
       expect(rig.host.changeRequests).toHaveLength(1);
     },
   );
@@ -247,7 +302,7 @@ describe("role change refusals", () => {
     const rig = await openRoleChangeWindow([parent, worker]);
     rig.host.respondNext(previewChange(rig.epicId, ["worker"]));
     await openWorkers(1);
-    await chooseFor("worker", "A bot of its own");
+    await chooseFor("worker", "Make bot…");
     await waitFor(() => expect(rig.host.changeRequests).toHaveLength(1));
     rig.host.respondNext({
       results: [],
@@ -268,7 +323,7 @@ describe("role change refusals", () => {
       { ...worker, originHostId: "office-pc", revision: worker.revision + 1 },
     ]);
     await openWorkers(1);
-    await chooseFor("worker", "A bot of its own");
+    await chooseFor("worker", "Make bot…");
     await waitFor(() => expect(rig.host.asked).toHaveLength(1));
     rig.host.respondNext(
       refusedPreview({
@@ -305,7 +360,7 @@ describe("role change refusals", () => {
       }),
     );
     await openWorkers(1);
-    await chooseFor("worker", "A bot of its own");
+    await chooseFor("worker", "Make bot…");
     await waitFor(() =>
       expect(rig.host.listRequests).toBeGreaterThan(listReads),
     );
@@ -338,7 +393,7 @@ describe("role change refusals", () => {
       }),
     );
     await openWorkers(1);
-    await chooseFor("worker", "A bot of its own");
+    await chooseFor("worker", "Make bot…");
     await waitFor(() =>
       expect(rig.host.listRequests).toBeGreaterThan(listReads),
     );
@@ -371,7 +426,7 @@ describe("role change refusals", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "Try again: worker" }));
     expect(
-      await screen.findByRole("option", { name: "A bot of its own" }),
+      await screen.findByRole("option", { name: "Make bot…" }),
     ).not.toBeNull();
     expect(rig.host.changeRequests).toHaveLength(0);
   });
@@ -387,13 +442,16 @@ describe("role change refusals", () => {
     rig.host.respondNext(previewChange(rig.epicId, ["worker"]));
     rig.host.respondNext(refusedChange("changed-since-asked", [], false));
     await openWorkers(1);
-    await chooseFor("worker", "A bot of its own");
+    await chooseFor("worker", "Make bot…");
     expect(
       await screen.findByText("Couldn't change: it was changed somewhere else"),
     ).not.toBeNull();
     expect(
-      screen.getByRole("button", { name: "Try again: worker" }),
+      screen.getByRole("button", { name: "Change to… worker" }),
     ).not.toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Try again: worker" }),
+    ).toBeNull();
 
     const movedElsewhere = asWorkerOf(worker, "other-bot");
     const readsBeforeCatchUp = rig.host.listRequests;
@@ -404,8 +462,11 @@ describe("role change refusals", () => {
     );
     await openWorkers(1);
     expect(
-      screen.getByRole("button", { name: "Try again: worker" }),
+      screen.getByText("Couldn't change: it was changed somewhere else"),
     ).not.toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Try again: worker" }),
+    ).toBeNull();
 
     const readsBeforeSecondChange = rig.host.listRequests;
     const movedBack = asWorkerOf(movedElsewhere, "parent");
@@ -429,7 +490,7 @@ describe("role change refusals", () => {
     rig.host.respondNext(previewChange(rig.epicId, ["worker"]));
     rig.host.respondNext(refusedChange("busy", [], false));
     await openWorkers(1);
-    await chooseFor("worker", "A bot of its own");
+    await chooseFor("worker", "Make bot…");
     await screen.findByText("Couldn't change: it is busy");
     rig.host.setListChats([parent, asBot(worker)]);
     rig.host.respondNext(previewChange(rig.epicId, ["worker"]));
@@ -453,7 +514,7 @@ describe("role change refusals", () => {
     rig.host.respondNext(previewChange(rig.epicId, ["worker"]));
     rig.host.respondNext(refusedChange("busy", [], false));
     await openWorkers(1);
-    await chooseFor("worker", "A bot of its own");
+    await chooseFor("worker", "Make bot…");
     await screen.findByText("Couldn't change: it is busy");
     rig.host.setListChats([parent, otherBot, asWorkerOf(worker, "other-bot")]);
     act(() => invalidateEpicChatRecords(rig.queryClient, ROLE_CHANGE_HOST_ID));
@@ -478,7 +539,7 @@ describe("role change refusals", () => {
       }),
     );
     await openWorkers(1);
-    await chooseFor("worker", "A bot of its own");
+    await chooseFor("worker", "Make bot…");
     expect(
       await screen.findByText("Couldn't change: it is busy"),
     ).not.toBeNull();
@@ -488,7 +549,7 @@ describe("role change refusals", () => {
     ).not.toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Change to… worker" }));
     expect(
-      screen.getByRole("dialog", { name: "Change worker to" }),
+      screen.getByRole("dialog", { name: "Change to… worker" }),
     ).not.toBeNull();
   });
 });

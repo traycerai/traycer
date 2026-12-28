@@ -6,6 +6,7 @@ import {
   render,
   screen,
 } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import type { ManagedCommand } from "@traycer/protocol/host/managed-command/unary-schemas";
 import type {
@@ -15,7 +16,10 @@ import type {
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
-import { ChatTranscriptProvider } from "@/components/chat/chat-transcript-context";
+import {
+  ChatHostContext,
+  ChatTranscriptProvider,
+} from "@/components/chat/chat-transcript-context";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import {
   openStoreForTest,
@@ -61,6 +65,7 @@ const COMMAND_ID = "cmd-1";
 const COMMAND_LINE = "tail -f deploy.log";
 
 let epicHandle: OpenedStoreForTest;
+let queryClient: QueryClient;
 let session: ManagedCommandChatSessionStub;
 
 function shell(over: Partial<ManagedCommand>): ManagedCommand {
@@ -99,15 +104,19 @@ function restartPayload(
 
 function tree(node: ReactNode): ReactNode {
   return (
-    <ChatTranscriptProvider
-      value={{ chatId: CHAT_ID, hostId: "host-1", payerHostId: "host-1" }}
-    >
-      <EpicSessionContext.Provider value={epicHandle}>
-        <TabHostProvider hostId="host-1">
-          <TooltipProvider>{node}</TooltipProvider>
-        </TabHostProvider>
-      </EpicSessionContext.Provider>
-    </ChatTranscriptProvider>
+    <ChatHostContext value="host-1">
+      <ChatTranscriptProvider
+        value={{ chatId: CHAT_ID, hostId: "host-1", payerHostId: "host-1" }}
+      >
+        <QueryClientProvider client={queryClient}>
+          <EpicSessionContext.Provider value={epicHandle}>
+            <TabHostProvider hostId="host-1">
+              <TooltipProvider>{node}</TooltipProvider>
+            </TabHostProvider>
+          </EpicSessionContext.Provider>
+        </QueryClientProvider>
+      </ChatTranscriptProvider>
+    </ChatHostContext>
   );
 }
 
@@ -150,6 +159,7 @@ function renderCall(input: {
 }
 
 beforeEach(() => {
+  queryClient = new QueryClient();
   epicHandle = openStoreForTest({
     epicId: EPIC_ID,
     userId: null,

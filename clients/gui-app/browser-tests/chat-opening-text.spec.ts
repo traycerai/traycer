@@ -42,9 +42,10 @@ const CHATS = [
 
 /** Opens the tile on a chat whose host has sent nothing yet. */
 async function openTile(page: Page, query: string): Promise<void> {
-  await page.goto(
-    `${fixture("courier-old-chat-eye")}?uneven=60&held&ahead=24${query}`,
-  );
+  const rows = query.includes("&resumeNotices")
+    ? "uneven=116&held&ahead=126"
+    : "uneven=60&held&ahead=24";
+  await page.goto(`${fixture("courier-old-chat-eye")}?${rows}${query}`);
   await page.waitForFunction(() => window.__eyeProbe?.ready === true);
   await expect(page.getByTestId("chat-tile")).toBeAttached();
   await fontsLoaded(page);
@@ -66,6 +67,41 @@ async function answer(page: Page): Promise<void> {
   await page.evaluate(() => window.__eyeProbe?.answer());
   await nextFrames(page, 2 * WATCHED_FRAMES);
 }
+
+test("resuming the index keeps the last reply after a Traycer notice still in every frame", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 777 });
+  await openTile(page, "&detailed&history=unfolded&resumeNotices");
+  const frames = await framesOfOpening(page, TILE, async () => {
+    await sendText(page);
+    await expect(
+      page.getByRole("button", {
+        name: /From Traycer The reader did not see reply 115/,
+      }),
+    ).toBeInViewport();
+    await expect(
+      page.getByText("The final reply after the notice."),
+    ).toBeInViewport();
+    await nextFrames(page, WATCHED_FRAMES);
+    await answer(page);
+    await page.evaluate(() => window.__eyeProbe?.finishResume());
+    await nextFrames(page, WATCHED_FRAMES);
+    await page.evaluate(() => window.__eyeProbe?.finishResume());
+    await nextFrames(page, WATCHED_FRAMES);
+  });
+  expectNoBlankFrame(frames);
+  const seen = frames.filter((frame) => frame.seen);
+  expect(seen[0].inView).toContain("assistant:message-new-reply-turn");
+  expect
+    .soft(await page.evaluate(() => window.__eyeProbe?.resumeCounts()))
+    .toEqual({
+      snapshots: 1,
+      resnapshots: 0,
+      resumed: 1,
+    });
+  expectTextStays(frames);
+});
 
 /** Scrolls the rows by `deltaY`, and waits for those that come into view. */
 async function scrollRows(page: Page, deltaY: number): Promise<void> {

@@ -131,7 +131,7 @@ export const sandboxQueryKeys = {
     authService: object,
     userId: string | null,
   ): readonly unknown[] => ["auth", "traycer-models", authService, userId],
-  /** Not under `registeredHostsAll`: it refreshes on mount and focus only. */
+  teamBalances: (): readonly unknown[] => ["auth", "team-balance"],
   teamBalance: (
     authService: object | null,
     userId: string | null,

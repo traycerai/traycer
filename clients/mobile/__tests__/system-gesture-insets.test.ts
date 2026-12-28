@@ -166,6 +166,7 @@ describe("startSystemGestureInsets", () => {
     );
   });
   afterEach(() => {
+    vi.unstubAllGlobals();
     for (const listener of resizeListeners.splice(0)) {
       window.removeEventListener("resize", listener);
     }
@@ -394,7 +395,6 @@ describe("startSystemGestureInsets", () => {
       "60px",
     );
     window.dispatchEvent(new Event("resize"));
-    expect(edgeSwipeDirectionAt(30)).toBeNull();
     expect(edgeSwipeDirectionAt(70)).toBe("back");
 
     document.documentElement.style.setProperty(

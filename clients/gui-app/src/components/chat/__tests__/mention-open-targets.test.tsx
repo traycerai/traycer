@@ -1216,6 +1216,16 @@ it("renders the factory icon in an epic reference", () => {
   ).not.toBeNull();
 });
 
+function signInAs(userId: string): void {
+  useAuthStore
+    .getState()
+    .setSignedIn(
+      { userId, userName: "V", email: "v@example.com" },
+      { userId, username: "V" },
+      [],
+    );
+}
+
 describe("Tracy chat mention chip", () => {
   const TRACY_CHAT = { ...chat(TRACY_TASK, "tracy-bot"), label: "Tracy" };
 
@@ -1253,17 +1263,25 @@ describe("Tracy chat mention chip", () => {
       );
     });
 
+    it("stops and starts being hers as the account changes under it", async () => {
+      drawnInComposer();
+      drawn(draw, TRACY_CHAT, true);
+      await readsAnswered("epic.getTaskContexts");
+      expect(screen.getAllByTestId("tracy-glyph")).toHaveLength(2);
+
+      act(() => signInAs("user-2"));
+      expect(screen.getAllByText("Tracy")).toHaveLength(2);
+      expect(screen.queryByTestId("tracy-glyph")).toBeNull();
+      expect(screen.queryByRole("button")).toBeNull();
+
+      act(() => signInAs("user-1"));
+      expect(screen.getAllByTestId("tracy-glyph")).toHaveLength(2);
+    });
+
     it.each([
       {
         viewer: "another member",
-        become: () =>
-          useAuthStore
-            .getState()
-            .setSignedIn(
-              { userId: "user-2", userName: "V", email: "v@example.com" },
-              { userId: "user-2", username: "V" },
-              [],
-            ),
+        become: () => signInAs("user-2"),
       },
       {
         viewer: "a signed-out viewer",

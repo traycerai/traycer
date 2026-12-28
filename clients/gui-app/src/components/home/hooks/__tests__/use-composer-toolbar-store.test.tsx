@@ -552,7 +552,7 @@ describe("useComposerToolbarStore selection reconciliation", () => {
     ).toBe("visible-model");
   });
 
-  it("does not wait for providers.list on a host below 10.10", async () => {
+  it("does not wait for providers.list on a host without managed lines", async () => {
     seedDefault("opencode");
     harnessesData.value = { harnesses: [{ id: "opencode", available: true }] };
     modelsData.value = {
@@ -565,7 +565,7 @@ describe("useComposerToolbarStore selection reconciliation", () => {
       ],
     };
     recordNegotiatedHostManifest(TEST_HOST_ID, {
-      "providers.list": { major: 10, minor: 9 },
+      "providers.list": { major: 10, minor: 5 },
     });
 
     const { result } = renderHook(() =>
@@ -636,6 +636,7 @@ describe("useComposerToolbarStore selection reconciliation", () => {
   });
 
   it("falls back by provider order when the default is unavailable", async () => {
+    providerListData.value = { providers: [] };
     seedDefault("opencode");
     harnessesData.value = {
       harnesses: [

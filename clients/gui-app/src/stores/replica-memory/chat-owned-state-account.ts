@@ -225,6 +225,7 @@ export const CHAT_STATE_FIELD_ACCOUNTING = {
   settledRestoreCompletions: true,
   pendingActions: true,
   acceptedActions: true,
+  lastAcceptedStopId: "short key included in the fixed store charge",
   pendingUserMessages: true,
   errorNotices: true,
   evictedSendRefusal: true,

@@ -4,6 +4,7 @@ import {
   sideChatCommandName,
   sideChatSlashCommands,
   sideChatTitle,
+  startsSidePrompt,
   splitLeadingSideChatCommand,
 } from "../side-chat-command";
 
@@ -318,3 +319,26 @@ describe("sideChatTitle", () => {
     }
   });
 });
+
+it.each(["btw", "side"])(
+  "uses new-chat readiness only with an initial prompt for /%s",
+  (command) => {
+    for (const leading of [
+      { type: "text", text: "/" + command },
+      { type: "slashCommand", attrs: { commandName: command } },
+    ]) {
+      const doc = (rest: string): JsonContent => ({
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [leading, { type: "text", text: rest }],
+          },
+        ],
+      });
+      expect(startsSidePrompt(doc(" "), false)).toBe(false);
+      expect(startsSidePrompt(doc(" "), true)).toBe(true);
+      expect(startsSidePrompt(doc(" a question"), false)).toBe(true);
+    }
+  },
+);

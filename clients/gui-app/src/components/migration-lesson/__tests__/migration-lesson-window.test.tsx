@@ -131,10 +131,12 @@ function taskWithChats(
   chats: readonly ChatRecordSummaryV116[],
 ): WindowTaskOptions {
   return {
+    ...defaultTask(),
     ignoreCloseAbort: false,
     epicId: undefined,
     firstFrameIsMigration: false,
     listAnswer: () => Promise.resolve(listOf(chats)),
+    cloudListAnswer: () => Promise.resolve({ chats: [] }),
     closeAnswer: () => Promise.resolve(saved()),
   };
 }

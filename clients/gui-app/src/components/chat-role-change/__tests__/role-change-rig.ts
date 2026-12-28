@@ -45,6 +45,9 @@ import {
 import type { EpicMigrationLesson } from "@traycer/protocol/host/epic/migration-lesson";
 import { hostRpcRegistry, type HostRpcRegistry } from "@traycer/protocol/host";
 import { EpicMigrationModal } from "@/components/epic-canvas/dialogs/epic-migration-modal";
+import { PENDING_CLOUD_CHATS } from "@/components/migration-lesson/test-support/pending-cloud-chat-answer";
+import { TaskChatsWindow } from "@/components/chat-role-change/task-chats-window";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   lessonSnapshot,
   makeRig,
@@ -159,10 +162,12 @@ export interface RoleChangeRig {
   readonly epicId: string;
   readonly chatRecord: (chatId: string) => ChatProjection | undefined;
   readonly sayNextLesson: () => Promise<void>;
+  readonly startTaskMigration: () => Promise<void>;
   readonly queryClient: QueryClient;
   readonly host: RoleChangeHostDouble;
   readonly office: RoleChangeHostDouble;
   readonly render: () => Promise<RenderResult>;
+  readonly renderWithoutSupported: () => Promise<RenderResult>;
   readonly reconnect: (hostId: string) => void;
   readonly startChange: (change: RoleChange) => Promise<void>;
   readonly officeStartChange: (change: RoleChange) => Promise<void>;
@@ -174,6 +179,7 @@ export interface RoleChangeRig {
   ) => void;
   readonly turnComputerOff: () => void;
   readonly turnComputerOn: () => void;
+  readonly setPermissionRole: (role: "owner" | "editor" | null) => void;
   /** What stands around the window, to render something else in the task. */
   readonly wrapper: (props: { readonly children: ReactNode }) => ReactNode;
   readonly dispose: () => void;
@@ -268,6 +274,46 @@ export async function openRoleChangeWindow(
   const rig = await makeRoleChangeRig(chats);
   await rig.render();
   return rig;
+}
+
+/** "Bots, threads and workers", open over a task with `chats`. */
+export async function openTaskChatsWindow(
+  chats: readonly ChatRecordSummaryV116[],
+): Promise<RoleChangeRig> {
+  const rig = await openRoleChangeWindow(chats);
+  await closeLessonWindow();
+  await renderTaskWindow(rig, taskTab(rig));
+  return rig;
+}
+
+export async function closeLessonWindow(): Promise<void> {
+  fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("dialog", { name: "What changed in this task" }),
+    ).toBeNull(),
+  );
+}
+
+export function taskTab(rig: RoleChangeRig): string {
+  return useEpicCanvasStore
+    .getState()
+    .openEpicTabInBackground(rig.epicId, undefined);
+}
+
+export async function renderTaskWindow(
+  rig: RoleChangeRig,
+  tabId: string,
+): Promise<void> {
+  const view = render(
+    createElement(TaskChatsWindow, {
+      epicId: rig.epicId,
+      tabId,
+      onClose: () => view.unmount(),
+    }),
+    { wrapper: rig.wrapper },
+  );
+  await screen.findByRole("dialog", { name: "Bots, threads and workers" });
 }
 
 export async function makeRoleChangeRig(
@@ -670,7 +716,9 @@ export async function makeRoleChangeRig(
         ),
       ),
     );
-  async function renderWindow(): Promise<RenderResult> {
+  async function renderWindow(
+    waitForSupported: boolean,
+  ): Promise<RenderResult> {
     // The window does not open while the tour can still come first.
     useWhatsNewStore.getState().close();
     renderHook(() => useEpicSyncChatRecords(epicId), { wrapper });
@@ -679,7 +727,10 @@ export async function makeRoleChangeRig(
         "div",
         { "data-testid": "epic-pane" },
         createElement("div", { "data-epic-shell-root": "true" }),
-        createElement(EpicMigrationModal, { tabId: "role-change-tab" }),
+        createElement(EpicMigrationModal, {
+          tabId: "role-change-tab",
+          cloudChats: PENDING_CLOUD_CHATS,
+        }),
       ),
       { wrapper },
     );
@@ -702,7 +753,7 @@ export async function makeRoleChangeRig(
       (method) =>
         getNegotiatedHostMethodVersion(ROLE_CHANGE_HOST_ID, method) !== null,
     );
-    if (servesBoth) {
+    if (servesBoth && waitForSupported) {
       await waitFor(() =>
         expect(
           queryClient
@@ -743,10 +794,23 @@ export async function makeRoleChangeRig(
         await opened.handle.flush();
       });
     },
+    startTaskMigration: async () => {
+      await act(async () => {
+        transport.send({
+          ...lessonSnapshot(lesson, "role-change-window-epoch", null),
+          migration: {
+            state: "running",
+            progress: { phase: "upload", chunksDone: 1, chunksTotal: 2 },
+          },
+        });
+        await opened.handle.flush();
+      });
+    },
     queryClient,
     host: studio.double,
     office: office.double,
-    render: renderWindow,
+    render: () => renderWindow(true),
+    renderWithoutSupported: () => renderWindow(false),
     reconnect: (hostId) => {
       if (
         hostId !== ROLE_CHANGE_HOST_ID &&
@@ -775,6 +839,9 @@ export async function makeRoleChangeRig(
     },
     turnComputerOn: () => {
       studio.double.turnOn();
+    },
+    setPermissionRole: (role) => {
+      opened.handle.store.setState({ confirmedPermissionRole: role });
     },
     wrapper,
     dispose: () => {
@@ -902,6 +969,21 @@ export function asWorkerOf(
   };
 }
 
+/** The chat as its computer lists it once it is a thread of `botId`. */
+export function asThreadUnder(
+  chat: ChatRecordSummaryV116,
+  botId: string,
+  parentId: string,
+): ChatRecordSummaryV116 {
+  return {
+    ...movedOn(chat),
+    chatKind: "thread",
+    parentChatId: parentId,
+    parentKind: "chat",
+    threadOf: botId,
+  };
+}
+
 function movedOn(chat: ChatRecordSummaryV116): ChatRecordSummaryV116 {
   return {
     ...chat,
@@ -920,6 +1002,9 @@ export async function chooseFor(chat: string, place: string): Promise<void> {
     await screen.findByRole("button", { name: `Change to… ${chat}` }),
   );
   fireEvent.click(await screen.findByRole("option", { name: place }));
+  fireEvent.click(
+    await screen.findByRole("button", { name: place.replace("…", "") }),
+  );
 }
 
 /** Opens the line the workers of a bot are folded under. */

@@ -48,6 +48,7 @@ export const runnerMutationKeys = {
   // Host-management mutations consumed by the host gate, update banner,
   // Settings → Host, and the Doctor failure card.
   hostInstallVersion: () => ["runner.host.installVersion"] as const,
+  reopenForHostUpdate: () => ["runner.host.reopenForUpdate"] as const,
   hostConvergeReady: () => ["runner.host.convergeReady"] as const,
   hostApplyStaged: () => ["runner.host.applyStaged"] as const,
   hostActivateInstalled: () => ["runner.host.activateInstalled"] as const,

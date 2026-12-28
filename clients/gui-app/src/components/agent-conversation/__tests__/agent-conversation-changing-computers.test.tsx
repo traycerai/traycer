@@ -86,7 +86,7 @@ describe("a conversation read through changing computers", () => {
     expect(pairReadFixture.askedHosts).toEqual(["host-a", "host-b"]);
   });
 
-  it("draws the whole feed alone after every host's feed has failed", async () => {
+  it("draws the fallback feed page after every pair relay has failed", async () => {
     configureFeed(["host-a", "host-b"], ["host-a", "host-b"], "host-a", false);
     pairReadFixture.pages = [onlyPage("Drawn row")];
     setup(true, true);
@@ -100,7 +100,7 @@ describe("a conversation read through changing computers", () => {
     act(() => second.handlers.onStatus("unreachable"));
     const whole = await wholeFeed(2);
     await publish();
-    expectNotice("Loading this task's messages…");
+    expectNotice("No messages between them yet.");
     expect(screen.queryByText("Drawn row")).toBeNull();
 
     await deliver(whole, [liveMessage("Whole feed row")]);

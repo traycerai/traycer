@@ -232,6 +232,62 @@ describe("outside activity index records", () => {
     ).toBe("Mia Chen");
   });
 
+  it("indexes retried delivery ids and includes them in the resume digest", () => {
+    const { note: _note, event: _event, ...arrival } = EXTERNAL_MESSAGE;
+    const retried = messageSchema.parse(
+      externalRow({
+        ...arrival,
+        deliveryId: "delivery-original",
+        ended: true,
+      }),
+    );
+    const [row] = buildRowSkeleton(
+      {
+        messages: [{ ...retried, messageId: "retry-row" }],
+        events: [],
+        activeTurnId: null,
+        chatId: "chat-1",
+      },
+      transcriptPreviewProjection,
+      null,
+    );
+    if (!row) throw new Error("Missing retried row skeleton entry");
+    const outside = row?.outside;
+    expect(outside).toMatchObject({
+      kind: "arrival",
+      messageId: "retry-row",
+      deliveryId: "delivery-original",
+      activity: "ended",
+    });
+    if (!outside || outside.kind !== "arrival")
+      throw new Error("Missing retried arrival in row skeleton");
+    const parsed = rowSkeletonEntrySchemaV176.parse(row);
+    expect(parsed.outside).toEqual(outside);
+
+    const withoutDelivery = {
+      ...row,
+      outside: { ...outside, deliveryId: undefined },
+    };
+    expect(skeletonResumeBlockDigest([row])).not.toBe(
+      skeletonResumeBlockDigest([withoutDelivery]),
+    );
+
+    const ordinary = messageSchema.parse(
+      externalRow({ ...arrival, deliveryId: "ordinary-row" }),
+    );
+    const [ordinaryRow] = buildRowSkeleton(
+      {
+        messages: [{ ...ordinary, messageId: "ordinary-row" }],
+        events: [],
+        activeTurnId: null,
+        chatId: "chat-1",
+      },
+      transcriptPreviewProjection,
+      null,
+    );
+    expect(ordinaryRow?.outside).not.toHaveProperty("deliveryId");
+  });
+
   it("measures the serialized size of 20,000 outside rows", () => {
     const { note: _note, event: _event, ...arrival } = EXTERNAL_MESSAGE;
     const base = messageSchema.parse(externalRow(arrival));

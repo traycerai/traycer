@@ -16,12 +16,14 @@ import {
   useRestartHighlightPulse,
 } from "@/components/chat/chat-navigation-highlight";
 import {
+  InterviewProgress,
   InterviewQuestionHeader,
   InterviewQuestionPager,
 } from "@/components/chat/segments/interview-visuals";
 import { interviewChoiceModeHint } from "./interview-choice-mode";
 import { QuestionPage } from "./question-page";
 import { QUESTION_TRANSITION, useInterviewCard } from "./use-interview-card";
+import { useMobileQuestionCardCleanup } from "@/hooks/ui/use-mobile-question-editing";
 import { cn } from "@/lib/utils";
 
 interface PendingInterviewCardProps {
@@ -101,6 +103,7 @@ export function PendingInterviewCard(props: PendingInterviewCardProps) {
     props.highlightGeneration ?? 0,
     containerRef,
   );
+  useMobileQuestionCardCleanup(containerRef, !props.isBusy);
   // The scroll container below outlives the question inside it, so an offset
   // left by a long question would open the next one below its header.
   const questionScrollRef = useRef<HTMLDivElement | null>(null);
@@ -146,6 +149,7 @@ export function PendingInterviewCard(props: PendingInterviewCardProps) {
         // and scrolls while the pager and Skip/Submit row below stay put.
         <div
           ref={questionScrollRef}
+          data-interview-scroll=""
           data-native-scrollbar="true"
           className="min-h-0 max-h-[min(55dvh,36rem)] overflow-y-auto overscroll-contain"
         >
@@ -246,19 +250,5 @@ export function PendingInterviewCard(props: PendingInterviewCardProps) {
         </div>
       </div>
     </section>
-  );
-}
-
-interface InterviewProgressProps {
-  readonly answeredCount: number;
-  readonly total: number;
-}
-
-function InterviewProgress(props: InterviewProgressProps) {
-  if (props.total === 0) return null;
-  return (
-    <div className="text-ui-xs text-muted-foreground">
-      Answered {props.answeredCount}/{props.total}
-    </div>
   );
 }

@@ -51,3 +51,15 @@ function feedOfListed({ owner }: HostDirectoryEntry): string {
 export function isPersonCommGraphFeed(feed: string): boolean {
   return feed === PERSON_FEED;
 }
+
+/** A listed supplier's cursor and rows belong to the feed it spoke for. */
+export function hasReclassifiedCommGraphSupplier(
+  suppliers: ReadonlyMap<string, string>,
+  listedFeeds: ReadonlyMap<string, string>,
+): boolean {
+  for (const [hostId, feed] of suppliers) {
+    const listed = listedFeeds.get(hostId);
+    if (listed !== undefined && listed !== feed) return true;
+  }
+  return false;
+}

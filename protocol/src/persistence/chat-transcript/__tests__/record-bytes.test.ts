@@ -3,7 +3,10 @@ import {
   chatEventSchema,
   type ChatEvent,
 } from "@traycer/protocol/persistence/epic/chat-events";
-import { recordByteLength } from "@traycer/protocol/persistence/chat-transcript/record-bytes";
+import {
+  RecordFingerprintMemo,
+  recordByteLength,
+} from "@traycer/protocol/persistence/chat-transcript/record-bytes";
 
 /**
  * These pin `recordByteLength`, which is the only thing this module adds: the
@@ -83,5 +86,18 @@ describe("recordByteLength", () => {
     const delta = byteDelta("\uD800");
 
     expect(delta).toBe(6);
+  });
+});
+
+describe("RecordFingerprintMemo.cachedByteLength", () => {
+  it("returns a cold miss, then the exact warm byte length only for the same record identity", () => {
+    const memo = new RecordFingerprintMemo();
+    const original = makeEvent("memo fixture");
+    const clone = { ...original };
+
+    expect(memo.cachedByteLength(original)).toBeUndefined();
+    expect(memo.lookup(original).byteLength).toBe(recordByteLength(original));
+    expect(memo.cachedByteLength(original)).toBe(recordByteLength(original));
+    expect(memo.cachedByteLength(clone)).toBeUndefined();
   });
 });

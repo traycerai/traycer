@@ -64,6 +64,15 @@ vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async (importOriginal) => ({
 vi.mock("@/hooks/sandboxes/use-sandbox-costs-query", () => ({
   useSandboxCosts: () => ({ data: null }),
 }));
+vi.mock("@/hooks/usage-analytics/use-account-usage-client", () => ({
+  useAccountUsageClient: () => ({
+    client: null,
+    activeHostId: null,
+    viaPool: false,
+    cloudAuthorized: false,
+    needsPool: false,
+  }),
+}));
 vi.mock("@/hooks/sandboxes/use-refresh-sandbox-costs", () => ({
   useRefreshSandboxCosts: () => undefined,
 }));

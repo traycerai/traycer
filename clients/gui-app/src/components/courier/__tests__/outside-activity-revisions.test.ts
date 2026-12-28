@@ -108,6 +108,57 @@ function counts(result: FoldedOutsideRows) {
 }
 
 describe("incremental outside activity revisions", () => {
+  it("answers a retried arrival by delivery id across hydration states", () => {
+    const retrySource = priya("retry-row", DAY_ONE);
+    const retry = outsideRow({
+      ...retrySource,
+      place: { ...retrySource.place, answerIn: "shared-thread" },
+    });
+    if (retry.message.kind !== "external")
+      throw new Error("Expected external retry message");
+    const retried: Message = {
+      ...retry,
+      message: {
+        ...retry.message,
+        deliveryId: "delivery-original",
+        ended: true,
+      },
+    };
+    const otherSource = priya("other-row", DAY_ONE + 1);
+    const sameThread = outsideRow({
+      ...otherSource,
+      place: { ...otherSource.place, answerIn: "shared-thread" },
+    });
+    const messages = [
+      retried,
+      sameThread,
+      turn("answer", DAY_ONE + 2, [
+        posted("answer-delivery", DAY_ONE + 2, "delivery-original"),
+      ]),
+    ];
+    const input = inputFor(messages);
+    const withoutDeliveryId = input.skeleton.map((entry) =>
+      entry?.rowId === "retry-row" && entry.outside?.kind === "arrival"
+        ? { ...entry, outside: { ...entry.outside, deliveryId: undefined } }
+        : entry,
+    );
+    const states: readonly [ActivityInput, number][] = [
+      [{ ...input, skeleton: withoutDeliveryId }, 1],
+      [withMissingRows(input, [0]), 1],
+      [withMissingRows({ ...input, skeleton: withoutDeliveryId }, [0]), 0],
+    ];
+
+    for (const [state, expectedAnswered] of states) {
+      const result = foldOutsideActivity(state);
+      expect(
+        [...result.lines.values()].reduce(
+          (total, line) => total + line.answered,
+          0,
+        ),
+      ).toBe(expectedAnswered);
+    }
+  });
+
   it("matches a fresh fold through row and index changes without mutating earlier results", () => {
     const project = createActivityProjection();
     const ask = outsideRow(priya("ask", DAY_ONE));

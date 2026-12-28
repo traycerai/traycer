@@ -2508,9 +2508,8 @@ function toBrowserViewWindow(
 const FORGET_ALL_LOGINS_CONFIRMATION: MainConfirmation = {
   title: "Remove all website sessions?",
   message:
-    "Remove your saved website sessions here, on your personal computers and sandboxes, and on the team computers you are connected to?",
-  detail:
-    "Open Traycer browser tabs reload signed out, and agent sessions using them may be interrupted.",
+    "Remove all your saved website sessions here and request removal on your personal computers, sandboxes and connected team computers?",
+  detail: "Tabs may reload and interrupt bots.",
   confirmLabel: "Remove all",
 };
 

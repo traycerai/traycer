@@ -502,6 +502,17 @@ describe("desktop app updater", () => {
     });
   });
 
+  it("disarms a downloaded Windows installer for an authorized host reopen", async () => {
+    setPlatform("win32");
+    const { autoUpdater, updater } = await loadUpdater(NOT_LINUX_GUIDANCE);
+    await updater.installAutoUpdater(true, makeDeps(true));
+    autoUpdater.emit("update-downloaded", { version: "2.0.0" });
+    expect(updater.isInstallingUpdate()).toBe(false);
+    expect(autoUpdater.autoInstallOnAppQuit).toBe(true);
+    updater.disarmQuitInstall();
+    expect(autoUpdater.autoInstallOnAppQuit).toBe(false);
+  });
+
   it("does not flag an update install before the user requests a restart", async () => {
     const { updater } = await loadUpdater(NOT_LINUX_GUIDANCE);
     await updater.installAutoUpdater(true, makeDeps(true));

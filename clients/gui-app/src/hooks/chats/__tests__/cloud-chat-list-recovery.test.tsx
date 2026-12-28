@@ -5,15 +5,23 @@ import { createElement, type ReactNode } from "react";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
-import { HostTransportFailureError } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  HostTransportFailureError,
+  type ResponseOfMethod,
+} from "@traycer-clients/shared/host-transport/host-messenger";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { useCloudChatList } from "@/hooks/chats/use-cloud-chat-queries";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { createAppQueryClient } from "@/lib/query-client";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { mintIngestFenceIdentity } from "@/stores/epics/open-epic/ingest-fence-identity";
 
 const TASK_ID = "epic-restart";
+type CloudListResponse = ResponseOfMethod<
+  HostRpcRegistry,
+  "epic.listCloudChats"
+>;
 
 interface Fixture {
   readonly client: HostClient<HostRpcRegistry>;
@@ -32,7 +40,10 @@ function transientListError(requestId: string): HostTransportFailureError {
   });
 }
 
-function createFixture(succeedsOnRequest: number): Fixture {
+function createFixture(
+  succeedsOnRequest: number,
+  successfulAnswer: () => Promise<CloudListResponse>,
+): Fixture {
   const requests = { value: 0 };
   const queryClient = createAppQueryClient();
   const spine = new HostClient<HostRpcRegistry>({
@@ -51,7 +62,7 @@ function createFixture(succeedsOnRequest: number): Fixture {
               transientListError(`cloud-list-${String(requests.value)}`),
             );
           }
-          return Promise.resolve({ chats: [] });
+          return successfulAnswer();
         },
       },
     }),
@@ -84,7 +95,7 @@ describe("useCloudChatList recovery", () => {
   });
 
   it("recovers from a transient startup failure without reopening the tab", async () => {
-    const fixture = createFixture(4);
+    const fixture = createFixture(4, () => Promise.resolve({ chats: [] }));
     const rendered = renderHook(
       () =>
         useCloudChatList({
@@ -101,11 +112,11 @@ describe("useCloudChatList recovery", () => {
     }
 
     expect(fixture.requests.value).toBe(4);
-    expect(rendered.result.current.data).toEqual({ chats: [] });
+    expect(rendered.result.current.data?.chats).toEqual([]);
   });
 
   it("refetches immediately when the host transport reports recovery", async () => {
-    const fixture = createFixture(2);
+    const fixture = createFixture(2, () => Promise.resolve({ chats: [] }));
     // `data` is read DURING render: the hook's own reads narrow the query's
     // tracked props (`isError`, and `data` while errored), so a result that
     // nothing reads in render is not re-rendered when the refetch succeeds.
@@ -133,7 +144,44 @@ describe("useCloudChatList recovery", () => {
     await flushTimers(0);
 
     expect(fixture.requests.value).toBe(2);
-    expect(rendered.result.current.data).toEqual({ chats: [] });
+    expect(rendered.result.current.data?.chats).toEqual([]);
+  });
+
+  it("keeps the identity captured when a successful retry was sent", async () => {
+    let resolveAnswer = (): void => {
+      throw new Error("the successful retry was not held");
+    };
+    const answer = new Promise<CloudListResponse>((resolve) => {
+      resolveAnswer = () => resolve({ chats: [] });
+    });
+    const fixture = createFixture(2, () => answer);
+    const askedIn = mintIngestFenceIdentity();
+    const rendered = renderHook(
+      () =>
+        useCloudChatList({
+          client: fixture.client,
+          taskId: TASK_ID,
+          enabled: true,
+        }),
+      { wrapper: fixture.Wrapper },
+    );
+
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      if (fixture.requests.value === 2) break;
+      await flushTimers(30_000);
+    }
+    expect(fixture.requests.value).toBe(2);
+    expect(rendered.result.current.isFetching).toBe(true);
+
+    await act(async () => {
+      mintIngestFenceIdentity();
+      resolveAnswer();
+      await answer;
+    });
+    await flushTimers(0);
+
+    expect(rendered.result.current.data?.lastRead?.askedIn).toBe(askedIn);
+    expect(rendered.result.current.data?.chats).toEqual([]);
   });
 });
 

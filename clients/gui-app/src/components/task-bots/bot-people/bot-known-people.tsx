@@ -15,7 +15,7 @@ import { useWriteSlot } from "@/hooks/use-write-slot";
 
 const ANSWER_LABELS: Readonly<Record<BotPerson["answer"], string>> = {
   yes: "Yes",
-  yes_here: "Yes, this time",
+  yes_here: "Yes, in this conversation",
   no: "No",
 };
 

@@ -18,8 +18,8 @@ const STEPS = {
   },
   workspace: {
     progress: { step: 2, total: 3 },
-    title: "Choose where it runs",
-    content: "Local, a new worktree, or an existing one.",
+    title: "Choose where it works",
+    content: "The folder itself, or a worktree if it uses Git.",
     action: "Choose location",
   },
   prompt: {

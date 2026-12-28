@@ -75,6 +75,7 @@ import {
   type PaneActivationFocusIntent,
 } from "@/components/epic-canvas/pane-activation";
 import { MessageBotButton } from "./message-bot-button";
+import { WorkerRoleMenu } from "@/components/chat-role-change/worker-role-menu";
 import {
   ChatReadOnlyReasonContext,
   type ChatReadOnlyReason,
@@ -805,11 +806,13 @@ const ChatLowerInteractionSurfacesBody = memo(
     // Read here rather than inside the dock: the same counts decide the dock's
     // Background section and the spacing of everything below it. Scoped to the
     // tile's bound host - that is the host the tile opened the session under,
-    // and a same-id chat on another machine is a different agent.
+    // and a same-id chat on another machine is a different agent. A copy opened
+    // no session, so one held there under its id is not this chat's.
+    const sessionHostId = props.access.isCopy ? null : props.hostId;
     const runningManagedCommands = useRunningManagedCommandsForChat({
       epicId: props.epicId,
       chatId: props.chatId,
-      hostId: props.hostId,
+      hostId: sessionHostId,
     });
     const runningManagedCommandCount = runningManagedCommands.length;
     // A second read rather than a bigger first one: the sets overlap, so this is
@@ -820,7 +823,7 @@ const ChatLowerInteractionSurfacesBody = memo(
     const heldManagedCommands = useHeldManagedCommandsForChat({
       epicId: props.epicId,
       chatId: props.chatId,
-      hostId: props.hostId,
+      hostId: sessionHostId,
     });
     const heldManagedCommandCount = heldManagedCommands.length;
     // A third read of the same slice, for the one thing the running list cannot
@@ -831,7 +834,7 @@ const ChatLowerInteractionSurfacesBody = memo(
     const managedCommands = useManagedCommandsForChat(
       props.epicId,
       props.chatId,
-      props.hostId,
+      sessionHostId,
     );
     const backgroundFailureToken = useMemo(
       () => failedManagedCommandPulseToken(managedCommands),
@@ -842,7 +845,7 @@ const ChatLowerInteractionSurfacesBody = memo(
     const portForwards = usePortForwardsForChat({
       epicId: props.epicId,
       chatId: props.chatId,
-      hostId: props.hostId,
+      hostId: sessionHostId,
     });
     const portForwardCount = portForwards.length;
     const backgroundVisible = chatBackgroundSectionVisible({
@@ -2289,7 +2292,13 @@ function AgentChatReasonActions(props: {
     return (
       <>
         <OlderComputerClone chat={chat} hostId={null} />
-        <MessageBotButton epicId={chat.epicId} chatId={chat.chatId} />
+        {/* On a phone, or in a bar narrower than 36rem (a split pane), the
+            sentence keeps the bar's width and these take a line of their own
+            under it, at the right. */}
+        <div className="flex shrink-0 justify-end gap-2 empty:hidden max-md:basis-full @max-[36rem]/read-only-notice:basis-full">
+          <MessageBotButton epicId={chat.epicId} chatId={chat.chatId} />
+          <WorkerRoleMenu chatId={chat.chatId} />
+        </div>
       </>
     );
   }
