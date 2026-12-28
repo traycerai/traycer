@@ -1438,7 +1438,12 @@ for (const view of ["bots", "detailed"]) {
       }
       await expect(cards).toHaveCount(3);
       await settle(page, 8);
-      const first = cards.first();
+      // In the bots view each request has a row of its own, and the virtual
+      // list can mount those rows in any DOM order.
+      const first =
+        view === "bots"
+          ? page.locator('[data-row-key*="block-q1"] [data-request-card]')
+          : cards.first();
       const openDeny = first.getByRole("button", {
         name: "Deny…",
         exact: true,
