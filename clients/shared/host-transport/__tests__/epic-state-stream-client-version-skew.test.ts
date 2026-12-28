@@ -77,6 +77,15 @@ const THREAD_ON_ITEM = {
   artifactId: "canvas-1",
   revision: 1,
 };
+const PAGE_DATA = {
+  createdByUserId: "user-1",
+  anchorKind: "artifact",
+  artboard: "pricing.html",
+};
+const THREAD_ON_QUOTE = {
+  ...THREAD_ON_ITEM,
+  data: { ...PAGE_DATA, before: "Plans start at ", after: " a month" },
+};
 
 function open(): {
   readonly emit: (frame: StreamFrameEnvelope) => void;
@@ -554,5 +563,60 @@ describe("the epic state stream client across host minors", () => {
     expect(
       "takenOverByArtifactId" in (deltas[1]?.artifactTombstones[0] ?? {}),
     ).toBe(false);
+  });
+
+  it("keeps the words beside a quote on a task-bound @1.10 stream, and the page alone at @1.9", () => {
+    const transport = new FakeStreamClient(true);
+    const snapshots: EpicStateSnapshotFrame[] = [];
+    const deltas: EpicStateDeltaFrame[] = [];
+    new EpicStateStreamClient({
+      wsStreamClient: transport,
+      epicId: "epic-1",
+      resumeProvider: () => null,
+      taskSelection: { pair: "state1", authorityEpoch: "epoch-1" },
+      callbacks: {
+        onSnapshot: (frame) => snapshots.push(frame),
+        onResumed: () => {},
+        onDelta: (frame) => deltas.push(frame),
+        onTrustChanged: () => {},
+        onConnectionStatus: () => {},
+      },
+    });
+    const session = transport.sessions[0];
+    if (session === undefined) throw new Error("nothing subscribed");
+
+    for (const minor of [10, 9]) {
+      session.negotiatedSchemaVersion = { major: 1, minor };
+      session.emit(
+        { ...SNAPSHOT_V11, commentThreads: [THREAD_ON_QUOTE] },
+        null,
+      );
+      session.emit(
+        { ...DELTA_V11, commentThreadUpserts: [THREAD_ON_QUOTE] },
+        null,
+      );
+    }
+
+    const quotedThenPage = [THREAD_ON_QUOTE.data, PAGE_DATA];
+    expect(snapshots.map((frame) => frame.commentThreads[0]?.data)).toEqual(
+      quotedThenPage,
+    );
+    expect(deltas.map((frame) => frame.commentThreadUpserts[0]?.data)).toEqual(
+      quotedThenPage,
+    );
+  });
+
+  it("keeps the words beside a quote a @1.10 host sends on a stream with no task", () => {
+    const client = open();
+    client.setVersion({ major: 1, minor: 10 });
+    client.emit({ ...SNAPSHOT_V11, commentThreads: [THREAD_ON_QUOTE] });
+    client.emit({ ...DELTA_V11, commentThreadUpserts: [THREAD_ON_QUOTE] });
+
+    expect(client.snapshots[0]?.commentThreads[0]?.data).toEqual(
+      THREAD_ON_QUOTE.data,
+    );
+    expect(client.deltas[0]?.commentThreadUpserts[0]?.data).toEqual(
+      THREAD_ON_QUOTE.data,
+    );
   });
 });

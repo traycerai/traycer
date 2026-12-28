@@ -408,6 +408,61 @@ describe("<FrameCommentPins />", () => {
     bridge.dispose();
   });
 
+  it("measures a reader's quote by its text, and never asks for one with no place", async () => {
+    const quoted = (
+      threadId: string,
+      quotedText: string,
+    ): CommentThreadWire => ({
+      threadId,
+      resolved: false,
+      createdAt: 1,
+      comments: [],
+      data: {
+        createdByUserId: "user-1",
+        anchorKind: "artifact",
+        artboard: "index.html",
+        quotedText,
+        before: "Plans start at ",
+        after: " a month",
+      },
+    });
+    const placed = quoted("placed", "$10");
+    const gone = quoted("gone", "$99");
+    const place = {
+      marker: 0,
+      range: { start: 15, end: 18, quotedText: "$10" },
+    };
+    const locate = vi.fn((_threadId: string) => place);
+    const bridge = createBridge(ON_SCREEN_BOX);
+    const textRangeRect = vi
+      .spyOn(bridge, "textRangeRect")
+      .mockResolvedValue(ON_SCREEN_BOX);
+    const elementBox = vi.spyOn(bridge, "elementBox");
+    render(
+      <FrameCommentPins
+        epicId={EPIC_ID}
+        artifactId={ARTIFACT_ID}
+        artifactType="html"
+        ordered={[
+          { thread: placed, number: 1 },
+          { thread: gone, number: 2 },
+        ]}
+        threads={[placed, gone]}
+        source={new HtmlSource("<p>Plans start at $10 a month</p>")}
+        bridge={bridge}
+        frame={document.createElement("iframe")}
+        locateWithoutId={locate}
+        onUnplaced={() => undefined}
+        onActivate={() => undefined}
+      />,
+    );
+
+    await screen.findByRole("button", { name: "Open comment 1" });
+    expect(textRangeRect).toHaveBeenCalledWith({ marker: 0, ...place.range });
+    expect(new Set(locate.mock.calls.flat())).toEqual(new Set(["placed"]));
+    expect(elementBox).not.toHaveBeenCalled();
+  });
+
   // Pins step down only from a pin already on their spot: threads on two
   // different elements keep their own corners.
   it("leaves pins on different elements where their elements are", async () => {

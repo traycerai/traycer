@@ -142,6 +142,55 @@ describe("deriveFrameCommentPositions", () => {
     );
     expect(positions.size).toBe(0);
   });
+
+  it("positions a reader's quote at the quoted element of its page", () => {
+    const { positions } = deriveFrameCommentPositions(
+      [
+        frameThread("quote", {
+          anchorKind: "artifact",
+          artboard: "about.html",
+          quotedText: "Ship it",
+          before: "Launch plan",
+          after: "",
+        }),
+      ],
+      boards,
+      new Set(),
+    );
+    expect(positions.get("quote")).toBe(10_000_000 + BOARD.indexOf("<p"));
+  });
+
+  it.each([
+    {
+      why: "whose words the page no longer has",
+      data: {
+        artboard: "index.html",
+        quotedText: "Retire plan",
+        before: "",
+        after: "",
+      },
+    },
+    {
+      why: "on a page that is gone",
+      data: {
+        artboard: "elsewhere.html",
+        quotedText: "Ship it",
+        before: "",
+        after: "",
+      },
+    },
+    {
+      why: "that names only its page",
+      data: { artboard: "index.html", quotedText: "Ship it" },
+    },
+  ])("gives no position to a reader's quote $why", ({ data }) => {
+    const { positions } = deriveFrameCommentPositions(
+      [frameThread("quote", { anchorKind: "artifact", ...data })],
+      boards,
+      new Set(),
+    );
+    expect(positions.size).toBe(0);
+  });
 });
 
 interface BoardText {

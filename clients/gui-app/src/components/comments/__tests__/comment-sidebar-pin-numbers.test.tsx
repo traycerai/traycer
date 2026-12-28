@@ -287,6 +287,32 @@ describe("a comment that was never put at a place", () => {
   );
 });
 
+describe("comments a reader of the shared page wrote on page text", () => {
+  it("numbers only the quote with a place, names the page of each, and calls neither lost", () => {
+    const onPage = (quotedText: string) => ({
+      anchorKind: "artifact" as const,
+      artboard: "pricing.html",
+      quotedText,
+    });
+    const threads = [
+      thread("placed", 1, onPage("ten dollars")),
+      thread("gone", 2, onPage("free forever")),
+      thread("whole", 3, { anchorKind: "artifact", quotedText: "" }),
+    ];
+    const pin = pageNumbers("html", threads);
+
+    renderSidebar("html", threads, new Map([["placed", 1]]));
+
+    expectListed([
+      openCard("ten dollars", pin("placed")),
+      openCard("free forever", null),
+      openCard("Whole page", null),
+    ]);
+    expect(screen.queryAllByText("pricing.html")).toHaveLength(2);
+    expect(screen.queryByText("Anchor missing")).toBeNull();
+  });
+});
+
 describe("pin numbers across the Open, Resolved and All tabs", () => {
   it("keeps the number a thread was created with when a tab hides its neighbours", () => {
     const threads = [

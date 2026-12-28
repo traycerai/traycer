@@ -7,7 +7,7 @@
  * the thread data seam is faked.
  */
 import { QueryClientProvider } from "@tanstack/react-query";
-import type { ReactNode } from "react";
+import type { ComponentProps, ReactNode } from "react";
 import {
   act,
   cleanup,
@@ -47,6 +47,8 @@ import {
   CanvasCommentPointPins,
   CanvasCommentsControl,
 } from "@/components/canvas-artifact/canvas-comments";
+import type { FrameCommentPins } from "@/components/comments/frame-comment-pins";
+import { canvasSourceAuthority } from "@/lib/query-keys/canvas-query-keys";
 import {
   CanvasFrameRegistry,
   type CanvasCommentView,
@@ -89,11 +91,20 @@ vi.mock("@/lib/comments/open-frame-comment-draft", () => ({
 // Whether a board's pins are drawn is the gate under test; where each lands
 // needs real layout and is held by the browser spec.
 vi.mock("@/components/comments/frame-comment-pins", () => ({
-  FrameCommentPins: () => <div data-testid="board-pins" />,
+  FrameCommentPins: (props: PinsGiven) => {
+    mocks.pins = props;
+    return <div data-testid="board-pins" />;
+  },
 }));
+
+type PinsGiven = Pick<
+  ComponentProps<typeof FrameCommentPins>,
+  "source" | "locateWithoutId"
+>;
 
 const mocks = vi.hoisted(() => ({
   threads: null as ReadonlyArray<CommentThreadWire> | null,
+  pins: null as PinsGiven | null,
 }));
 
 vi.mock("@/hooks/comments/use-frame-comment-threads", () => ({
@@ -713,6 +724,92 @@ describe("<CanvasCommentPins /> revealing an opened thread's element", () => {
       [{ tid: "cta" }],
     ]);
     expect(selected()).toBe("cta");
+  });
+
+  describe("on text a reader of the shared page quoted", () => {
+    const READ = "1".repeat(64);
+    const ADOPTED = "2".repeat(64);
+    const HTML = `<main><h2>Plans</h2><p>Plans start at $10 a month</p></main>`;
+    const MARKER = HTML.indexOf("<p>");
+    const PLACE = {
+      marker: MARKER,
+      range: { start: 15, end: 18, quotedText: "$10" },
+    };
+
+    /** The open quote's board, its file read at `READ`, its page at `shown`. */
+    function boardShowing(shown: string) {
+      const board = answeringBoard(BOARD, registry);
+      const { source } = boardSource({
+        artifactId: ARTIFACT_ID,
+        path: BOARD,
+        html: HTML,
+        sha256: READ,
+        deferred: false,
+      });
+      registry.update(BOARD, { source, sha256: shown });
+      registry.setView(viewOf(() => true, false, {}));
+      return { ...board, source };
+    }
+
+    beforeEach(() => {
+      mocks.pins = null;
+      mocks.threads = [
+        {
+          ...boardThread,
+          data: {
+            createdByUserId: "user-1",
+            anchorKind: "artifact",
+            artboard: BOARD,
+            quotedText: "$10",
+            before: "Plans start at ",
+            after: " a month",
+          },
+        },
+      ];
+    });
+
+    it("brings the quoted element into view, and not again when an id moves it", async () => {
+      const board = boardShowing(READ);
+      render(wrap(pinsFor(BOARD, registry)));
+
+      openThread(THREAD_ID);
+
+      await waitFor(() =>
+        expect(board.revealElement).toHaveBeenCalledExactlyOnceWith({
+          marker: MARKER,
+        }),
+      );
+
+      const text = HTML.replace("<main>", `<main data-tid="root">`);
+      act(() =>
+        registry.update(BOARD, {
+          sha256: ADOPTED,
+          adoptedText: {
+            sha256: ADOPTED,
+            text,
+            authority: canvasSourceAuthority(board.source),
+          },
+        }),
+      );
+
+      expect(mocks.pins?.locateWithoutId(THREAD_ID)?.marker).toBe(
+        text.indexOf("<p>"),
+      );
+      expect(board.revealElement).toHaveBeenCalledTimes(1);
+    });
+
+    it("gives no place while the page on show is not the revision that was read", async () => {
+      const board = boardShowing(ADOPTED);
+      render(wrap(pinsFor(BOARD, registry)));
+      openThread(THREAD_ID);
+      await waitFor(() => expect(mocks.pins?.source).toBeTruthy());
+
+      expect(mocks.pins?.locateWithoutId(THREAD_ID)).toBeNull();
+      expect(board.revealElement).not.toHaveBeenCalled();
+
+      act(() => registry.update(BOARD, { sha256: READ }));
+      expect(mocks.pins?.locateWithoutId(THREAD_ID)).toEqual(PLACE);
+    });
   });
 
   it("in board full view shows and reveals only the played board's pins", async () => {
