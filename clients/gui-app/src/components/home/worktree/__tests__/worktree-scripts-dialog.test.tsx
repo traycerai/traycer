@@ -317,7 +317,7 @@ function renderDialog(
   summary: WorktreeWorkspaceSummaryV14,
 ) {
   const onOpenChange = vi.fn();
-  render(
+  const dialog = () => (
     <TooltipProvider>
       <WorktreeScriptsDialog
         open
@@ -325,9 +325,10 @@ function renderDialog(
         target={{ workspacePath: WORKSPACE, summary }}
         context={context}
       />
-    </TooltipProvider>,
+    </TooltipProvider>
   );
-  return { onOpenChange };
+  const view = render(dialog());
+  return { onOpenChange, refresh: () => view.rerender(dialog()) };
 }
 
 function applyRepoPrefixOverride(): void {
@@ -486,6 +487,63 @@ describe("<WorktreeScriptsDialog />", () => {
     });
     expect(screen.queryByRole("button", { name: "Saved" })).toBeNull();
     expect(screen.getByRole("button", { name: "Save" })).toBeTruthy();
+  });
+
+  it("keeps typed setup and fills untouched scripts when the worktree listing arrives", () => {
+    const { refresh } = renderDialog(IN_EPIC_CONTEXT, summaryWith(null));
+    const setup = setupDefaultField();
+    setup.focus();
+    fireEvent.change(setup, { target: { value: "make build" } });
+    mocks.listAllForHost.mockReturnValue({
+      data: {
+        worktrees: [
+          {
+            worktreePath: "/wt/a",
+            scripts: {
+              setup: { ...osScript("other"), linux: "linux only" },
+              teardown: osScript("make clean"),
+            },
+          },
+        ],
+      },
+      isSuccess: true,
+    });
+    refresh();
+
+    expect(setupDefaultField().value).toBe("make build");
+    expect(document.activeElement).toBe(setup);
+    fireEvent.click(saveScriptsButton());
+    expect(mocks.setRepoScriptsMutate.mock.calls[0][0]).toMatchObject({
+      workspacePath: "/wt/a",
+      setup: { default: "make build", linux: "linux only" },
+      teardown: { default: "make clean" },
+    });
+  });
+
+  it("keeps an intentional deletion in staged scripts when the branch read finishes", () => {
+    useWorktreeIntentStagingStore.getState().setIntent(
+      STAGING_KEY,
+      stagedWorktreeIntent({
+        setup: osScript("echo staged"),
+        teardown: osScript(""),
+      }),
+    );
+    mocks.readScriptsAtRef.mockReturnValue({
+      data: undefined,
+      isSuccess: false,
+      isError: false,
+    });
+    const { refresh } = renderDialog(PRE_CREATE_CONTEXT, summaryWith(null));
+    fireEvent.change(setupDefaultField(), { target: { value: "" } });
+    mocks.readScriptsAtRef.mockReturnValue({
+      data: { scripts: null },
+      isSuccess: true,
+      isError: false,
+    });
+    refresh();
+
+    expect(setupDefaultField().value).toBe("");
+    expect(saveScriptsButton().hasAttribute("disabled")).toBe(false);
   });
 
   it("prefills from the staged override for a new worktree", () => {

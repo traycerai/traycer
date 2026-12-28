@@ -7,6 +7,12 @@ import type {
 } from "@/components/workspaces/repo-scripts-form";
 import { ScriptOsTabs } from "@/components/workspaces/script-os-tabs";
 
+type ChangeScript = (
+  type: keyof RepoScriptsValue,
+  os: keyof OsForm,
+  text: string,
+) => void;
+
 /**
  * Controlled per-OS setup/teardown field group. Hosts own persistence - this
  * carries no save button or mutation. Pure helpers/types live in
@@ -18,7 +24,7 @@ import { ScriptOsTabs } from "@/components/workspaces/script-os-tabs";
  */
 export function RepoScriptsFields(props: {
   readonly value: RepoScriptsValue;
-  readonly onChange: (next: RepoScriptsValue) => void;
+  readonly onChange: ChangeScript;
 }) {
   const { value, onChange } = props;
   return (
@@ -28,14 +34,14 @@ export function RepoScriptsFields(props: {
         type="setup"
         description="At the project root when a worktree is created."
         form={value.setup}
-        onChange={(setup) => onChange({ ...value, setup })}
+        onChange={onChange}
       />
       <ScriptField
         label="Teardown script"
         type="teardown"
         description="At the project root before a worktree is removed."
         form={value.teardown}
-        onChange={(teardown) => onChange({ ...value, teardown })}
+        onChange={onChange}
       />
       <p className="text-ui-xs text-muted-foreground md:col-span-2">
         Platform scripts override Default. Leave blank to use Default.
@@ -64,7 +70,7 @@ function ScriptField(props: {
   readonly type: "setup" | "teardown";
   readonly description: string;
   readonly form: OsForm;
-  readonly onChange: (next: OsForm) => void;
+  readonly onChange: ChangeScript;
 }) {
   const { label, type, description, form, onChange } = props;
   const descriptionId = useId();
@@ -101,9 +107,7 @@ function ScriptField(props: {
               aria-label={`${label} (${tab.label})`}
               aria-describedby={descriptionId}
               className="field-sizing-fixed resize-y px-3 py-3 leading-relaxed placeholder:text-muted-foreground/50 focus-visible:ring-inset"
-              onChange={(event) =>
-                onChange({ ...form, [tab.key]: event.target.value })
-              }
+              onChange={(event) => onChange(type, tab.key, event.target.value)}
               variant="bare"
               font="mono"
               size="xs"

@@ -1,7 +1,6 @@
 import {
   useCallback,
   useEffect,
-  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -24,6 +23,7 @@ import { RepoScriptsFields } from "@/components/workspaces/repo-scripts-fields";
 import {
   repoScriptsRequestPayload,
   repoScriptsValueFromScripts,
+  type OsForm,
   type RepoScriptsSeed,
   type RepoScriptsValue,
 } from "@/components/workspaces/repo-scripts-form";
@@ -56,8 +56,7 @@ export function ScriptsReviewDialog(props: {
   readonly scriptSeed: RepoScriptsSeed | null;
   // `true` while the seed is still being fetched (e.g. reading a source branch's
   // committed scripts). The fields are replaced by a spinner so the editor never
-  // flashes a stale seed before the real one resolves; the caller remounts (via
-  // `key`) with the resolved seed once it lands.
+  // flashes a stale seed before the real one resolves.
   readonly seedPending: boolean;
   // A non-blocking warning rendered above the fields (e.g. the source-branch
   // scripts read failed, so the editor starts blank). `null` when there's none.
@@ -93,13 +92,20 @@ export function ScriptsReviewDialog(props: {
   readonly onEscapeKeyDown: (event: KeyboardEvent) => void;
   readonly onOpenChange: (open: boolean) => void;
 }): ReactNode {
-  const [scripts, setScripts] = useState<RepoScriptsValue>(() =>
-    repoScriptsValueFromScripts(props.scriptSeed),
-  );
+  // Keep even a deliberate empty string. A late answer can still fill
+  // untouched fields, including scripts on other platforms.
+  const [edits, setEdits] = useState<
+    Record<keyof RepoScriptsValue, Partial<OsForm>>
+  >({ setup: {}, teardown: {} });
+  const initialScripts = repoScriptsValueFromScripts(props.scriptSeed);
+  const scripts = {
+    setup: { ...initialScripts.setup, ...edits.setup },
+    teardown: { ...initialScripts.teardown, ...edits.teardown },
+  };
   const { saveState, saveBusy, canSave, handleSave, handleOpenChange } =
     useScriptsReviewSave({
       scripts,
-      scriptSeed: props.scriptSeed,
+      initialScripts,
       seedPending: props.seedPending,
       onSave: props.onSave,
       onOpenChange: props.onOpenChange,
@@ -150,7 +156,15 @@ export function ScriptsReviewDialog(props: {
                 <span className="sr-only">Loading scripts…</span>
               </div>
             ) : (
-              <RepoScriptsFields value={scripts} onChange={setScripts} />
+              <RepoScriptsFields
+                value={scripts}
+                onChange={(type, os, text) =>
+                  setEdits((current) => ({
+                    ...current,
+                    [type]: { ...current[type], [os]: text },
+                  }))
+                }
+              />
             )}
             {props.inUseNote !== null ? (
               <p className="text-ui-xs text-muted-foreground">
@@ -201,7 +215,7 @@ export function ScriptsReviewDialog(props: {
 /** Holds the edit lock until all writes settle, then closes after confirmation. */
 function useScriptsReviewSave(props: {
   readonly scripts: RepoScriptsValue;
-  readonly scriptSeed: RepoScriptsSeed | null;
+  readonly initialScripts: RepoScriptsValue;
   readonly seedPending: boolean;
   readonly onSave: (scripts: WorktreeEntryScripts) => Promise<unknown>;
   readonly onOpenChange: (open: boolean) => void;
@@ -217,17 +231,9 @@ function useScriptsReviewSave(props: {
     }
   }, []);
 
-  const initialScripts = useMemo(
-    () => repoScriptsValueFromScripts(props.scriptSeed),
-    [props.scriptSeed],
-  );
-  const scriptsChanged = useMemo(
-    () =>
-      !worktreeScriptsEqual(
-        repoScriptsRequestPayload(scripts),
-        repoScriptsRequestPayload(initialScripts),
-      ),
-    [initialScripts, scripts],
+  const scriptsChanged = !worktreeScriptsEqual(
+    repoScriptsRequestPayload(scripts),
+    repoScriptsRequestPayload(props.initialScripts),
   );
 
   useEffect(() => {

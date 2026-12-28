@@ -264,15 +264,12 @@ function WorktreeScriptsDialogBody(props: {
     });
   };
 
-  // Re-seed when the async source for this target resolves (cold cache only;
-  // the picker usually warms these queries before the footer is clicked).
-  const seedKey = resolveSeedKey({
-    resolved,
-    workspacePath,
-    sourceRef,
-    worktreeScriptsResolved: hostWorktrees.isSuccess,
-    branchScriptsResolved: branchReadSettled,
-  });
+  // Only a different target should start a fresh form. The listing or
+  // branch read can finish after the person has already started typing.
+  const seedKey =
+    resolved.kind === "existing-worktree"
+      ? `existing:${resolved.worktreePath}`
+      : JSON.stringify([resolved.kind, workspacePath, sourceRef]);
 
   return (
     <ScriptsReviewDialog
@@ -614,38 +611,6 @@ function sourceRefForStagedEntry(
   return stagedEntry.branch.type === "new"
     ? stagedEntry.branch.source
     : stagedEntry.branch.name;
-}
-
-/**
- * React `key` for the seeded form, bumped when the async seed source for this
- * target resolves so the form re-seeds on a cold cache. A staged edit still
- * wins in `resolveScriptSeed`, so a remount is a no-op re-seed to the same
- * value.
- */
-function resolveSeedKey(input: {
-  readonly resolved: ResolvedScriptsTarget;
-  readonly workspacePath: string;
-  readonly sourceRef: string | null;
-  readonly worktreeScriptsResolved: boolean;
-  readonly branchScriptsResolved: boolean;
-}): string {
-  const {
-    resolved,
-    workspacePath,
-    sourceRef,
-    worktreeScriptsResolved,
-    branchScriptsResolved,
-  } = input;
-  if (resolved.kind === "existing-worktree") {
-    return `existing:${resolved.worktreePath}:${worktreeScriptsResolved ? "1" : "0"}`;
-  }
-  if (
-    resolved.kind === "new-branch-worktree" ||
-    resolved.kind === "checkout-branch-worktree"
-  ) {
-    return `${resolved.kind}:${workspacePath}:${sourceRef ?? ""}:${branchScriptsResolved ? "1" : "0"}`;
-  }
-  return `${resolved.kind}:${workspacePath}`;
 }
 
 function resolveScriptSeed(input: {
