@@ -155,6 +155,22 @@ test("letting go just outside the strip asks nothing", async ({ page }) => {
   }
 });
 
+test("the lesson's list stays in reach in a narrow pane", async ({ page }) => {
+  await page.setViewportSize({ width: 800, height: 900 });
+  await page.goto(`${fixture("chat-pull")}?lesson=160`);
+  const lesson = page.getByRole("dialog", {
+    name: "What changed in this task",
+  });
+  await expect(lesson.getByText("Drag a worker to change it")).toBeAttached();
+  const first = lesson
+    .getByRole("group", { name: "Now" })
+    .getByRole("button", { name: "pull-bot" });
+  await first.scrollIntoViewIfNeeded();
+  await expect(first).toBeInViewport({ ratio: 1 });
+  await first.click();
+  await expect(first).toHaveAttribute("aria-pressed", "true");
+});
+
 test("a drag goes on when the pressed row held the pointer first", async ({
   page,
 }) => {

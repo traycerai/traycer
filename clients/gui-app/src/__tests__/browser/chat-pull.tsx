@@ -6,8 +6,10 @@ import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-ru
 import { createRendererContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { useWhatsNewStore } from "@/stores/onboarding/whats-new-store";
 import { useTabsStore } from "@/stores/tabs/store";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
+import { EpicMigrationModal } from "@/components/epic-canvas/dialogs/epic-migration-modal";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { TaskChatsWindow } from "@/components/chat-role-change/task-chats-window";
 import { ThemeProvider } from "@/providers/theme-provider";
@@ -31,6 +33,7 @@ import {
 } from "./chat-tree-fixture-session";
 import type { ChatRecordSummaryV116 } from "@traycer/protocol/host/epic/chat-records";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
+import { PENDING_CLOUD_CHATS } from "@/components/migration-lesson/test-support/pending-cloud-chat-answer";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { createPageQueryClient } from "./page-query-client";
 import type { RoleChangesSent } from "../../../browser-tests/support/chat-pull-globals";
@@ -54,11 +57,12 @@ const chatRows: ReadonlyArray<ChatRecordSummaryV116> = [
   record("pull-bot", "bot", null),
   record("pull-worker-one", "agent", "pull-bot"),
   record("pull-worker-two", "agent", "pull-bot"),
+  { ...record("pull-thread", "thread", "pull-bot"), threadOf: "pull-bot" },
 ];
 
 function record(
   chatId: string,
-  chatKind: "bot" | "agent",
+  chatKind: "bot" | "agent" | "thread",
   parentChatId: string | null,
 ): ChatRecordSummaryV116 {
   return {
@@ -206,6 +210,8 @@ const projections: ReadonlyArray<ChatProjection> = chatRows.map((chat) =>
     userId: OWNER_ID,
     chatKind: chat.chatKind,
     parentId: chat.parentChatId,
+    threadOf: chat.threadOf,
+    createdAt: chat.createdAt,
   }),
 );
 SESSION.store.setState({
@@ -230,6 +236,16 @@ function Ready(props: { readonly children: ReactNode }): ReactNode {
   return props.children;
 }
 
+/** The lesson of a migrated task in a pane of that many pixels, if asked for. */
+const lessonPane = new URLSearchParams(window.location.search).get("lesson");
+if (lessonPane !== null) {
+  useWhatsNewStore.setState({ phase: "closed" });
+  SESSION.store.setState({
+    hasCurrentStatusSnapshot: true,
+    lesson: { state: "due", migratedAt: 20000, hideForOtherTasks: "off" },
+  });
+}
+
 export function ChatPullFixture(): ReactNode {
   return (
     <FixtureProviders
@@ -243,11 +259,23 @@ export function ChatPullFixture(): ReactNode {
             <EpicViewTabContext value={tabId}>
               <TabHostContext value={HOST_ID}>
                 <Ready>
-                  <TaskChatsWindow
-                    epicId={EPIC_ID}
-                    tabId={tabId}
-                    onClose={() => undefined}
-                  />
+                  {lessonPane === null ? (
+                    <TaskChatsWindow
+                      epicId={EPIC_ID}
+                      tabId={tabId}
+                      onClose={() => undefined}
+                    />
+                  ) : (
+                    <div
+                      style={{ width: Number(lessonPane) }}
+                      className="relative h-safe-dvh"
+                    >
+                      <EpicMigrationModal
+                        tabId={tabId}
+                        cloudChats={PENDING_CLOUD_CHATS}
+                      />
+                    </div>
+                  )}
                 </Ready>
               </TabHostContext>
             </EpicViewTabContext>
