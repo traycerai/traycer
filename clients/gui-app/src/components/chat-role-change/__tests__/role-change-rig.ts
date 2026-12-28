@@ -162,10 +162,12 @@ export interface RoleChangeRig {
   readonly epicId: string;
   readonly chatRecord: (chatId: string) => ChatProjection | undefined;
   readonly sayNextLesson: () => Promise<void>;
+  readonly startTaskMigration: () => Promise<void>;
   readonly queryClient: QueryClient;
   readonly host: RoleChangeHostDouble;
   readonly office: RoleChangeHostDouble;
   readonly render: () => Promise<RenderResult>;
+  readonly renderWithoutSupported: () => Promise<RenderResult>;
   readonly reconnect: (hostId: string) => void;
   readonly startChange: (change: RoleChange) => Promise<void>;
   readonly officeStartChange: (change: RoleChange) => Promise<void>;
@@ -177,6 +179,7 @@ export interface RoleChangeRig {
   ) => void;
   readonly turnComputerOff: () => void;
   readonly turnComputerOn: () => void;
+  readonly setPermissionRole: (role: "owner" | "editor" | null) => void;
   /** What stands around the window, to render something else in the task. */
   readonly wrapper: (props: { readonly children: ReactNode }) => ReactNode;
   readonly dispose: () => void;
@@ -713,7 +716,9 @@ export async function makeRoleChangeRig(
         ),
       ),
     );
-  async function renderWindow(): Promise<RenderResult> {
+  async function renderWindow(
+    waitForSupported: boolean,
+  ): Promise<RenderResult> {
     // The window does not open while the tour can still come first.
     useWhatsNewStore.getState().close();
     renderHook(() => useEpicSyncChatRecords(epicId), { wrapper });
@@ -748,7 +753,7 @@ export async function makeRoleChangeRig(
       (method) =>
         getNegotiatedHostMethodVersion(ROLE_CHANGE_HOST_ID, method) !== null,
     );
-    if (servesBoth) {
+    if (servesBoth && waitForSupported) {
       await waitFor(() =>
         expect(
           queryClient
@@ -789,10 +794,23 @@ export async function makeRoleChangeRig(
         await opened.handle.flush();
       });
     },
+    startTaskMigration: async () => {
+      await act(async () => {
+        transport.send({
+          ...lessonSnapshot(lesson, "role-change-window-epoch", null),
+          migration: {
+            state: "running",
+            progress: { phase: "upload", chunksDone: 1, chunksTotal: 2 },
+          },
+        });
+        await opened.handle.flush();
+      });
+    },
     queryClient,
     host: studio.double,
     office: office.double,
-    render: renderWindow,
+    render: () => renderWindow(true),
+    renderWithoutSupported: () => renderWindow(false),
     reconnect: (hostId) => {
       if (
         hostId !== ROLE_CHANGE_HOST_ID &&
@@ -821,6 +839,9 @@ export async function makeRoleChangeRig(
     },
     turnComputerOn: () => {
       studio.double.turnOn();
+    },
+    setPermissionRole: (role) => {
+      opened.handle.store.setState({ confirmedPermissionRole: role });
     },
     wrapper,
     dispose: () => {

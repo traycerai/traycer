@@ -4,15 +4,14 @@ import { ChangeTo } from "@/components/chat-role-change/change-to";
 import { useChangeTo } from "@/components/chat-role-change/use-change-to";
 import { useComputerName } from "@/components/chat-role-change/use-computer-name";
 import {
+  useChatOnComputer,
   useOfferedPlaces,
   type ChatOnComputer,
 } from "@/components/chat-role-change/use-offered-places";
-import { chatRow } from "@/components/task-bots/chat-rows";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import type { OverlayActivation } from "@/components/ui/overlay-focus-return";
 import { useDeadlineReached } from "@/hooks/use-deadline-reached";
-import { useEpicStore } from "@/hooks/use-epic-store";
 import { refuseWhileOff } from "@/lib/chat-role-change/change-chat-role";
 import {
   canTryAgain,
@@ -48,11 +47,8 @@ const UNSEEN_UNTIL_LIT = "not-group-data-lit/chat-row:hidden";
 export function ChatChangeRowEnd(props: {
   readonly chatId: string;
 }): ReactNode {
-  const epicId = useEpicStore((state) => state.epicId);
-  const chat = useEpicStore((state) => chatRow(state.chats.byId, props.chatId));
-  return chat === null || chat.hostId === null ? null : (
-    <RowEnd epicId={epicId} chat={chat} hostId={chat.hostId} />
-  );
+  const row = useChatOnComputer(props.chatId);
+  return row === null ? null : <RowEnd {...row} />;
 }
 
 /** What was chosen from the list, and the button that opened the list. */
