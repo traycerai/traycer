@@ -128,9 +128,15 @@ describe("account sandbox usage scope", () => {
         ).toBeNull();
       }
       if (expected === "unavailable") {
-        expect(
-          screen.queryByRole("button", { name: "Retry sandbox usage" }),
-        ).toBeNull();
+        if (failed) {
+          expect(
+            screen.queryByRole("button", { name: "Retry sandbox usage" }),
+          ).toBeNull();
+        } else {
+          expect(
+            screen.getByRole("button", { name: "Retry sandbox usage" }),
+          ).toBeDefined();
+        }
       }
       if (expected === "empty") {
         expect(

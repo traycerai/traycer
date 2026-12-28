@@ -7,7 +7,6 @@ import {
   type HostRpcError,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
-import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { SandboxUsageSummary } from "@/components/usage-analytics/sandbox-usage-summary";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
@@ -682,56 +681,44 @@ function AccountSandboxUsage(props: AccountSandboxUsageProps): ReactNode {
   // A later page that failed is retried by its own "Show more".
   const error = unread ? query.error : null;
   const transportError = error !== null && isTransientHostRpcFailure(error);
-  const retryable = sandboxUsageRetryable(error, transportError);
+  const coverageUnavailable = !unread && query.data?.coverage === "unavailable";
+  const retryable =
+    sandboxUsageRetryable(error, transportError) || coverageUnavailable;
+  const summaryLoading = loading && !retrying;
   const summaryRefreshing = query.isFetching && !paging.loadingMore;
-  return (
-    <>
-      <SandboxUsageSummary
-        // One owner's selection is not another's.
-        key={ownerScope}
-        scope="account"
-        summary={query.isEnabled && !unread ? (query.data ?? null) : null}
-        loading={loading}
-        paging={paging}
-        client={props.client}
-        owner={props.owner}
-        windowDays={props.windowDays}
-        timezone={timezone}
-        todayDate={todayDate}
-        selectedSandboxId={props.selectedSandboxId}
-        onSelectSandboxId={props.onSelectSandboxId}
-        summaryRefreshing={summaryRefreshing}
-        onRefreshSummary={() => query.refetch({ cancelRefetch: true })}
-      />
-      {query.isEnabled && (retryable || retrying) ? (
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          className="self-start"
-          aria-label="Retry sandbox usage"
-          disabled={query.isFetching}
-          aria-busy={query.isFetching}
-          onClick={() => {
+  const unavailableRetry =
+    query.isEnabled && (retryable || retrying)
+      ? {
+          retrying: query.isFetching,
+          onRetry: () => {
             if (transportError && targetHostId !== null)
               redialHostForRetry(targetHostId);
             setPending(scope);
             void query.refetch({ cancelRefetch: false }).finally(() => {
               setPending((current) => (current === scope ? null : current));
             });
-          }}
-        >
-          {query.isFetching ? (
-            <AgentSpinningDots
-              className={undefined}
-              testId={undefined}
-              variant={undefined}
-            />
-          ) : null}
-          Retry
-        </Button>
-      ) : null}
-    </>
+          },
+        }
+      : null;
+  return (
+    <SandboxUsageSummary
+      // One owner's selection is not another's.
+      key={ownerScope}
+      scope="account"
+      summary={query.isEnabled && !unread ? (query.data ?? null) : null}
+      loading={summaryLoading}
+      paging={paging}
+      client={props.client}
+      owner={props.owner}
+      windowDays={props.windowDays}
+      timezone={timezone}
+      todayDate={todayDate}
+      selectedSandboxId={props.selectedSandboxId}
+      onSelectSandboxId={props.onSelectSandboxId}
+      summaryRefreshing={summaryRefreshing}
+      onRefreshSummary={() => query.refetch({ cancelRefetch: true })}
+      unavailableRetry={unavailableRetry}
+    />
   );
 }
 

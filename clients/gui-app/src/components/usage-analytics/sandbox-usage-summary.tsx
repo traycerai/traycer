@@ -56,6 +56,11 @@ interface SandboxUsageReportProps {
   readonly paging: SandboxUsagePaging;
 }
 
+interface SandboxUsageUnavailableRetry {
+  readonly onRetry: () => void;
+  readonly retrying: boolean;
+}
+
 interface AccountSandboxUsageProps extends SandboxUsageReportProps {
   readonly scope: "account";
   readonly client: HostClient<HostRpcRegistry> | null;
@@ -67,6 +72,7 @@ interface AccountSandboxUsageProps extends SandboxUsageReportProps {
   readonly onSelectSandboxId: (sandboxId: string | null) => void;
   readonly summaryRefreshing: boolean;
   readonly onRefreshSummary: (() => Promise<unknown>) | null;
+  readonly unavailableRetry: SandboxUsageUnavailableRetry | null;
 }
 
 type OnSelectSandbox = (sandboxId: string, name: string) => void;
@@ -198,11 +204,15 @@ function AccountSandboxUsageBody(
     return (
       <div className="@container/usage-sandboxes flex flex-col gap-5">
         <UsageSandboxFiguresStrip
-          charged={null}
-          sandboxesCharged={null}
+          charged={loading ? null : "—"}
+          sandboxesCharged={loading ? null : "—"}
           live={props.live}
         />
-        <SandboxUsageStatus loading={loading} unavailable={!loading} />
+        <SandboxUsageStatus
+          loading={loading}
+          unavailable={!loading}
+          retry={props.unavailableRetry}
+        />
       </div>
     );
   }
@@ -1038,6 +1048,7 @@ function TaskSandboxSection(props: {
       <SandboxUsageStatus
         loading={props.loading}
         unavailable={props.unavailable}
+        retry={null}
       />
       {props.catchingUp ? <SandboxChargesCatchingUp /> : null}
       {rows.length === 0 ? null : (
@@ -1115,13 +1126,37 @@ function sandboxHeading(
 function SandboxUsageStatus(props: {
   readonly loading: boolean;
   readonly unavailable: boolean;
+  readonly retry: SandboxUsageUnavailableRetry | null;
 }): ReactNode {
   if (!props.loading) {
-    return props.unavailable ? (
-      <p className="text-ui-sm text-muted-foreground">
-        Sandbox usage unavailable.
-      </p>
-    ) : null;
+    if (!props.unavailable) return null;
+    return (
+      <div className="flex flex-wrap items-center gap-2">
+        <p className="text-ui-sm text-muted-foreground">
+          Sandbox usage unavailable.
+        </p>
+        {props.retry === null ? null : (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            aria-label="Retry sandbox usage"
+            disabled={props.retry.retrying}
+            aria-busy={props.retry.retrying}
+            onClick={props.retry.onRetry}
+          >
+            {props.retry.retrying ? (
+              <AgentSpinningDots
+                className={undefined}
+                testId={undefined}
+                variant={undefined}
+              />
+            ) : null}
+            Retry
+          </Button>
+        )}
+      </div>
+    );
   }
   return (
     <div

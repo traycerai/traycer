@@ -162,6 +162,7 @@ function renderReport(owner: UsageOwnerScope): () => void {
       onSelectSandboxId={() => undefined}
       summaryRefreshing={false}
       onRefreshSummary={null}
+      unavailableRetry={null}
     />
   );
   const view = render(report(), {

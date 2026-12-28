@@ -73,6 +73,7 @@ function AccountReport(props: {
       onSelectSandboxId={setSelectedSandboxId}
       summaryRefreshing={false}
       onRefreshSummary={null}
+      unavailableRetry={null}
     />
   );
 }
@@ -249,6 +250,8 @@ describe("SandboxUsageSummary", () => {
       sandboxSummaryFixture({ id: "sandbox-a", displayName: "Alpha" }),
     ];
     renderAccount(firstPage({ coverage: "unavailable", sandboxes: [row] }));
+    expect(chargesTotal()).toBe("—");
+    expect(sandboxesCharged()).toBe("—");
     expect(screen.getByText("Sandbox usage unavailable.")).toBeDefined();
     expect(screen.queryByText("$0.00")).toBeNull();
     expect(screen.queryByText("Alpha")).toBeNull();

@@ -660,6 +660,47 @@ describe("usage panel panes", () => {
     expect(await screen.findByRole("button", { name: "Beta" })).toBeDefined();
   });
 
+  it("shows dashes and a busy Retry beside Sandbox usage unavailable when coverage is unavailable", async () => {
+    fixture.initialSandboxReply = accountAnswer({
+      coverage: "unavailable",
+      sandboxes: [],
+    });
+    const user = userEvent.setup();
+    const { sandboxRequests, setSandboxReply } = await renderSandboxes();
+
+    const status = await screen.findByText("Sandbox usage unavailable.");
+    expect(chargesTotal()).toBe("—");
+    expect(screen.getByTestId("usage-sandboxes-count").textContent).toBe("—");
+    const retry = screen.getByRole("button", { name: "Retry sandbox usage" });
+    expect(retry.parentElement?.contains(status)).toBe(true);
+
+    const pending = Promise.withResolvers<SandboxResponse>();
+    fixture.initialSandboxReply = null;
+    setSandboxReply(() => pending.promise);
+    const before = sandboxRequests.length;
+    await user.click(retry);
+    await waitFor(() => expect(sandboxRequests).toHaveLength(before + 1));
+
+    expect(screen.getByRole("button", { name: "Retry sandbox usage" })).toBe(
+      retry,
+    );
+    expect(retry.hasAttribute("disabled")).toBe(true);
+    expect(retry.getAttribute("aria-busy")).toBe("true");
+    expect(retry.querySelector('[aria-hidden="true"]')).not.toBeNull();
+
+    await act(async () => {
+      pending.resolve(completeReport([chargedRow("sandbox-a", 1250)]));
+      await pending.promise;
+    });
+
+    await findChargesTotal("$1.25");
+    expect(screen.getByTestId("usage-sandboxes-count").textContent).toBe("1");
+    expect(screen.queryByText("Sandbox usage unavailable.")).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Retry sandbox usage" }),
+    ).toBeNull();
+  });
+
   it("draws the picked sandbox's charts, and only after one is picked", async () => {
     fixture.initialSandboxReply = completeReport([
       chargedRow("sandbox-a", 1250),
