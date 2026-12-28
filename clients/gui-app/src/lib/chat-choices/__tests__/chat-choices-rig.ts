@@ -59,6 +59,23 @@ export function chatsOf(
   return new Map(chats.map((entry) => [entry.chatId, entry]));
 }
 
+export function answerFrom(
+  mark: string,
+  pairs: readonly (readonly [string, ChatChoicePlace])[],
+  open: boolean,
+): ChatChoicesResponse {
+  return choicesAnswer(
+    mark,
+    pairs.map(([chatId, place]) => ({
+      chatId,
+      place,
+      parentChatId: place.kind === "bot" ? null : place.botChatId,
+      status: "waiting" as const,
+    })),
+    open,
+  );
+}
+
 export function choicesAnswer(
   mark: string,
   choices: readonly {
@@ -120,6 +137,7 @@ export interface ChatChoicesRig {
   readonly way: ChoicesWay;
   readonly requests: ChoicesRequest[];
   readonly pending: Pending[];
+  next(): Promise<Pending>;
   respond(index: number, answer: ChatChoicesResponse): void;
   fail(index: number): void;
   connect(): void;
@@ -133,6 +151,8 @@ export function makeRig(epicId: string): ChatChoicesRig {
   resetStores();
   const requests: ChoicesRequest[] = [];
   const pending: Pending[] = [];
+  const nextWaiters: Array<(request: Pending) => void> = [];
+  let nextUnread = 0;
   const queryClient = new QueryClient();
   let stopWatching: (() => void) | null = null;
   resetFakeDurableStreamTransports();
@@ -161,7 +181,13 @@ export function makeRig(epicId: string): ChatChoicesRig {
       [CHOICES_METHOD]: (request) => {
         requests.push(request);
         return new Promise<ChatChoicesResponse>((resolve, reject) => {
-          pending.push({ request, resolve, reject });
+          const scripted = { request, resolve, reject };
+          pending.push(scripted);
+          const waiter = nextWaiters.shift();
+          if (waiter !== undefined) {
+            nextUnread += 1;
+            waiter(scripted);
+          }
         });
       },
     },
@@ -183,6 +209,14 @@ export function makeRig(epicId: string): ChatChoicesRig {
     way: { epicId, hostId: HOST_ID, client },
     requests,
     pending,
+    next: () => {
+      const request = pending.at(nextUnread);
+      if (request !== undefined) {
+        nextUnread += 1;
+        return Promise.resolve(request);
+      }
+      return new Promise((resolve) => nextWaiters.push(resolve));
+    },
     respond: (index, answer) => {
       const request = pending.slice(index, index + 1).at(0);
       if (request === undefined) throw new Error(`no request ${String(index)}`);

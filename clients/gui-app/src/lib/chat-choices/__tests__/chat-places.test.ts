@@ -18,8 +18,49 @@ const WORKER_A: ChatChoicePlace = { kind: "agent", botChatId: "a" };
 const WORKER_B: ChatChoicePlace = { kind: "agent", botChatId: "b" };
 const THREAD_A: ChatChoicePlace = { kind: "thread", botChatId: "a" };
 const THREAD_B: ChatChoicePlace = { kind: "thread", botChatId: "b" };
+const WORKER_X: ChatChoicePlace = { kind: "agent", botChatId: "x" };
+const WORKER_Z: ChatChoicePlace = { kind: "agent", botChatId: "z" };
+const WORKER_Q: ChatChoicePlace = { kind: "agent", botChatId: "q" };
+const THREAD_X: ChatChoicePlace = { kind: "thread", botChatId: "x" };
+const THREAD_Z: ChatChoicePlace = { kind: "thread", botChatId: "z" };
+
+const matrixChats = chatsOf([
+  chat("x", { role: BOT }),
+  chat("w", { parentChatId: "x", role: { kind: "agent" } }),
+  chat("ww", { parentChatId: "w", role: { kind: "agent" } }),
+  chat("z", { role: BOT }),
+  chat("g", { role: null }),
+]);
 
 describe("where chats will be during migration", () => {
+  it.each([
+    ["x", BOT, []],
+    ["x", WORKER_Z, [["x", WORKER_Z]]],
+    ["x", THREAD_Z, [["x", THREAD_Z]]],
+    ["w", BOT, [["w", BOT]]],
+    ["w", WORKER_X, []],
+    ["w", WORKER_Z, [["w", WORKER_Z]]],
+    ["w", THREAD_X, [["w", THREAD_X]]],
+    ["w", THREAD_Z, [["w", THREAD_Z]]],
+    ["ww", BOT, [["ww", BOT]]],
+    ["ww", WORKER_X, []],
+    ["ww", WORKER_Z, [["ww", WORKER_Z]]],
+    ["ww", THREAD_X, [["ww", THREAD_X]]],
+    ["ww", THREAD_Z, [["ww", THREAD_Z]]],
+    ["g", BOT, [["g", BOT]]],
+    ["g", WORKER_X, [["g", WORKER_X]]],
+    ["g", WORKER_Z, [["g", WORKER_Z]]],
+    ["g", THREAD_X, [["g", THREAD_X]]],
+    ["g", THREAD_Z, [["g", THREAD_Z]]],
+  ] as const)(
+    "choicesWith leaves only the needed choice for %s as %s",
+    (chatId, place, expected) => {
+      expect(
+        choicesWith(new Map(), new Map([[chatId, place]]), matrixChats),
+      ).toEqual(new Map<string, ChatChoicePlace>(expected));
+    },
+  );
+
   it("prefers a choice, and resolves a certain worker through its chat ancestry", () => {
     const chats = chatsOf([
       chat("a", { role: BOT }),
@@ -165,6 +206,164 @@ describe("where chats will be during migration", () => {
     expect(choicesWith(new Map(), new Map([["a", THREAD_B]]), chats)).toEqual(
       new Map([["a", THREAD_B]]),
     );
+  });
+
+  it("carries a thread and worker when x becomes a worker of z", () => {
+    const chats = chatsOf([
+      chat("x", { role: BOT }),
+      chat("w", { parentChatId: "x", role: { kind: "agent" } }),
+      chat("z", { role: BOT }),
+      chat("g", { role: null }),
+      chat("v", { parentChatId: "z", role: { kind: "agent" } }),
+    ]);
+    const before = new Map<string, ChatChoicePlace>([
+      ["g", THREAD_X],
+      ["v", WORKER_X],
+    ]);
+    const after = choicesWith(before, new Map([["x", WORKER_Z]]), chats);
+
+    expect(after).toEqual(
+      new Map<string, ChatChoicePlace>([
+        ["x", WORKER_Z],
+        ["g", BOT],
+      ]),
+    );
+    expect(placeOf("w", chats, after)).toEqual(WORKER_Z);
+    expect(after.has("w")).toBe(false);
+  });
+
+  it("keeps a carried worker choice when its migration suggestion differs", () => {
+    const chats = chatsOf([
+      chat("x", { role: BOT }),
+      chat("w", { parentChatId: "x", role: { kind: "agent" } }),
+      chat("z", { role: BOT }),
+      chat("q", { role: BOT }),
+      chat("v", { parentChatId: "q", role: { kind: "agent" } }),
+    ]);
+    const before = new Map<string, ChatChoicePlace>([["v", WORKER_X]]);
+
+    expect(choicesWith(before, new Map([["x", WORKER_Z]]), chats)).toEqual(
+      new Map([
+        ["x", WORKER_Z],
+        ["v", WORKER_Z],
+      ]),
+    );
+  });
+
+  it("turns a chosen thread into a bot when its bot returns to its suggested worker place", () => {
+    const chats = chatsOf([
+      chat("x", { role: BOT }),
+      chat("w", { parentChatId: "x", role: { kind: "agent" } }),
+      chat("g", { role: null }),
+    ]);
+    const before = new Map<string, ChatChoicePlace>([
+      ["w", BOT],
+      ["g", { kind: "thread", botChatId: "w" }],
+    ]);
+
+    expect(choicesWith(before, new Map([["w", WORKER_X]]), chats)).toEqual(
+      new Map([["g", BOT]]),
+    );
+  });
+
+  it("keeps an old worker place as a choice when its parent is chosen as a bot", () => {
+    const chats = chatsOf([
+      chat("x", { role: BOT }),
+      chat("w", { parentChatId: "x", role: { kind: "agent" } }),
+      chat("ww", { parentChatId: "w", role: { kind: "agent" } }),
+    ]);
+    const choices = new Map<string, ChatChoicePlace>([["w", BOT]]);
+
+    expect(placeOf("ww", chats, choices)).toEqual({
+      kind: "agent",
+      botChatId: "w",
+    });
+    expect(choicesWith(choices, new Map([["ww", WORKER_X]]), chats)).toEqual(
+      new Map<string, ChatChoicePlace>([
+        ["w", BOT],
+        ["ww", WORKER_X],
+      ]),
+    );
+  });
+
+  it("carries choices through two presses that move x and then z", () => {
+    const chats = chatsOf([
+      chat("x", { role: BOT }),
+      chat("w", { parentChatId: "x", role: { kind: "agent" } }),
+      chat("ww", { parentChatId: "w", role: { kind: "agent" } }),
+      chat("z", { role: BOT }),
+      chat("q", { role: BOT }),
+      chat("h", { role: BOT }),
+      chat("g", { role: null }),
+      chat("v", { parentChatId: "h", role: { kind: "agent" } }),
+    ]);
+    const initial = new Map<string, ChatChoicePlace>([
+      ["g", THREAD_Z],
+      ["v", WORKER_X],
+    ]);
+    const first = choicesWith(initial, new Map([["x", WORKER_Z]]), chats);
+    const second = choicesWith(first, new Map([["z", WORKER_Q]]), chats);
+
+    expect(first).toEqual(
+      new Map<string, ChatChoicePlace>([
+        ["g", THREAD_Z],
+        ["x", WORKER_Z],
+        ["v", WORKER_Z],
+      ]),
+    );
+    expect(second).toEqual(
+      new Map<string, ChatChoicePlace>([
+        ["z", WORKER_Q],
+        ["x", WORKER_Q],
+        ["v", WORKER_Q],
+        ["g", BOT],
+      ]),
+    );
+    expect(placeOf("w", chats, second)).toEqual(WORKER_Q);
+    expect(
+      choicesWith(
+        second,
+        new Map<string, ChatChoicePlace>([
+          ["z", BOT],
+          ["x", WORKER_Z],
+          ["v", WORKER_Z],
+          ["g", THREAD_Z],
+        ]),
+        chats,
+      ),
+    ).toEqual(first);
+  });
+
+  it("offers a chosen worker as a bot and excludes a bot chosen elsewhere", () => {
+    const chats = chatsOf([
+      chat("x", { role: BOT }),
+      chat("w", { parentChatId: "x", role: { kind: "agent" } }),
+      chat("g", { role: null }),
+      chat("thread", {
+        parentChatId: "x",
+        role: { kind: "thread", botChatId: "x" },
+        canChoose: false,
+      }),
+    ]);
+    expect(
+      botsToChoose(
+        ["g"],
+        chats,
+        new Map<string, ChatChoicePlace>([
+          ["w", BOT],
+          ["x", THREAD_Z],
+        ]),
+        [],
+      ).map(({ chatId }) => chatId),
+    ).toEqual(["w"]);
+    expect(
+      botsToChoose(["g"], chats, new Map(), []).map(({ chatId }) => chatId),
+    ).toContain("x");
+    expect(
+      botsToChoose(["g"], chats, new Map<string, ChatChoicePlace>(), []).map(
+        ({ chatId }) => chatId,
+      ),
+    ).not.toContain("w");
   });
   it("offers only editable chats when the answer remains open", () => {
     const chats = chatsOf([

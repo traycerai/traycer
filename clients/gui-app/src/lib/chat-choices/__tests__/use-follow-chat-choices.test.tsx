@@ -30,11 +30,12 @@ const hooks = vi.hoisted(() => ({
   epicId: "",
   supports: false,
   session: "session-1",
+  person: "choices-person",
 }));
 
 vi.mock("@/hooks/chats/use-cloud-chat-queries", () => ({
-  useCloudChatViewerId: () => "choices-person",
-  readCloudChatViewerId: () => "choices-person",
+  useCloudChatViewerId: () => hooks.person,
+  readCloudChatViewerId: () => hooks.person,
 }));
 vi.mock("@/hooks/epic/use-epic-session-host-client", () => ({
   useEpicSessionHostClient: () => hooks.client,
@@ -95,6 +96,7 @@ function setup(rig: ChatChoicesRig): QueryClient {
   hooks.supports = true;
   hooks.binding = null;
   hooks.session = "session-1";
+  hooks.person = "choices-person";
   return new QueryClient();
 }
 
@@ -110,6 +112,7 @@ afterEach(() => {
   hooks.hostId = "";
   hooks.epicId = "";
   hooks.supports = false;
+  hooks.person = "choices-person";
   useChatChoicesStore.setState({ tasks: new Map() });
 });
 
@@ -165,5 +168,58 @@ describe("useFollowChatChoices", () => {
     await waitFor(() => expect(rig.requests).toHaveLength(1));
     rig.respond(0, choicesAnswer("supported", [], true));
     view.unmount();
+  });
+
+  it("reads once when the task session changes and once when the person changes", async () => {
+    const rig = makeRig("hook-identity-changes");
+    const queryClient = setup(rig);
+    hooks.binding = makeBinding().binding;
+    const view = renderHook(() => useFollowChatChoices(false), {
+      wrapper: wrapper(queryClient),
+    });
+    await letHookEffectsRun();
+    await rig.next();
+    rig.respond(0, choicesAnswer("r1", [], true));
+
+    act(() => {
+      hooks.session = "session-2";
+      view.rerender();
+    });
+    await rig.next();
+    rig.respond(1, choicesAnswer("r2", [], true));
+
+    act(() => {
+      hooks.person = "another-person";
+      view.rerender();
+    });
+    await rig.next();
+    rig.respond(2, choicesAnswer("r3", [], true));
+    expect(rig.requests).toEqual([
+      { kind: "read", epicId: rig.way.epicId },
+      { kind: "read", epicId: rig.way.epicId },
+      { kind: "read", epicId: rig.way.epicId },
+    ]);
+    view.unmount();
+  });
+
+  it("polls every five seconds when often and stops polling after unmount", async () => {
+    const rig = makeRig("hook-often-polls");
+    const queryClient = setup(rig);
+    hooks.binding = makeBinding().binding;
+    vi.useFakeTimers();
+    const view = renderHook(() => useFollowChatChoices(true), {
+      wrapper: wrapper(queryClient),
+    });
+    await rig.next();
+    rig.respond(0, choicesAnswer("r1", [], true));
+    await vi.advanceTimersByTimeAsync(5_000);
+    await rig.next();
+    rig.respond(1, choicesAnswer("r2", [], true));
+    view.unmount();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(rig.requests).toEqual([
+      { kind: "read", epicId: rig.way.epicId },
+      { kind: "read", epicId: rig.way.epicId },
+    ]);
   });
 });
