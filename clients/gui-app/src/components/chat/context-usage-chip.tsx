@@ -23,6 +23,7 @@ import { useMotionEnabled } from "@/lib/animation/use-motion-enabled";
 import {
   buildContextUsageRows,
   computeEffectiveContextUsage,
+  providerReading,
   contextUsageTone,
   DESTRUCTIVE_PERCENT_LEFT,
   formatContextWindowTokens,
@@ -114,7 +115,10 @@ export function ContextUsageChip(props: ContextUsageChipProps) {
   // chip hides itself outside an editing session when no turn has carried a
   // usable rollup, and a `display: contents` trigger around nothing would
   // still answer a press landing on whatever is behind it.
-  if (!props.providerUsage && !contextUsageChipDraws(props.usage, editing))
+  if (
+    !providerReading(props.providerUsage) &&
+    !contextUsageChipDraws(props.usage, editing)
+  )
     return chip;
   return (
     <LayoutRegionContextMenu regionId="contextUsage">
@@ -136,41 +140,37 @@ function ProviderUsageChip({
   // Neither reading implies a token count or a currency conversion.
   const percentUsed = providerUsage.contextUsedPercent;
   const credits = providerUsage.sessionCredits;
-  if (percentUsed !== undefined || credits !== undefined) {
-    const label = [
-      percentUsed === undefined ? null : `${percentUsed}% context used`,
-      credits === undefined
-        ? null
-        : `${credits} session ${credits === 1 ? "credit" : "credits"}`,
-    ]
-      .filter(Boolean)
-      .join(" · ");
-    return (
-      <TooltipWrapper label={label} side="top" sideOffset={6} align={undefined}>
-        <span
-          ref={contextHotspotRef}
-          data-testid="context-usage-chip"
-          className="inline-flex min-w-0 items-center gap-1 text-ui-sm tabular-nums text-muted-foreground"
-          aria-label={label}
-        >
-          {percentUsed !== undefined && indicatorStyle !== "text" && (
-            <ContextUsageRing
-              percent={Math.round(100 - percentUsed)}
-              style={indicatorStyle}
-            />
-          )}
-          <span className="truncate">{label}</span>
-        </span>
-      </TooltipWrapper>
-    );
-  }
-
-  return null;
+  const label = [
+    percentUsed === undefined ? null : `${percentUsed}% context used`,
+    credits === undefined
+      ? null
+      : `${credits} session ${credits === 1 ? "credit" : "credits"}`,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  return (
+    <TooltipWrapper label={label} side="top" sideOffset={6} align={undefined}>
+      <span
+        ref={contextHotspotRef}
+        data-testid="context-usage-chip"
+        className="inline-flex min-w-0 items-center gap-1 text-ui-sm tabular-nums text-muted-foreground"
+        aria-label={label}
+      >
+        {percentUsed !== undefined && indicatorStyle !== "text" && (
+          <ContextUsageRing
+            percent={Math.round(100 - percentUsed)}
+            style={indicatorStyle}
+          />
+        )}
+        <span className="truncate">{label}</span>
+      </span>
+    </TooltipWrapper>
+  );
 }
 
 export function ContextUsageChipView({
   usage,
-  providerUsage,
+  providerUsage: reading,
   awaitingFirstUsage,
   ref: contextHotspotRef,
   contextEditing,
@@ -208,6 +208,7 @@ export function ContextUsageChipView({
     }
   }, [pinContextUsageBreakdown]);
 
+  const providerUsage = providerReading(reading);
   if (providerUsage)
     return (
       <ProviderUsageChip

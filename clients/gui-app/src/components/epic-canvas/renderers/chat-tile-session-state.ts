@@ -1,3 +1,4 @@
+import { providerReading } from "@/components/chat/context-usage";
 import type { ChatLiveMoveState } from "@/lib/chats/chat-live-move-state";
 import { createElement } from "react";
 import { toast } from "sonner";
@@ -996,9 +997,11 @@ export function selectProviderUsage(
 ) {
   // A turn can clear its predecessor before the host publishes new derived
   // state. Only an untouched live value falls back to the drawn transcript.
-  return state.liveProviderUsage === undefined
-    ? state.transcriptDerived?.latestProviderUsage
-    : (state.liveProviderUsage ?? undefined);
+  return providerReading(
+    state.liveProviderUsage === undefined
+      ? state.transcriptDerived?.latestProviderUsage
+      : state.liveProviderUsage,
+  );
 }
 
 /**
