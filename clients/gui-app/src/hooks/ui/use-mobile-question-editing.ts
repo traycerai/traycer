@@ -1,5 +1,8 @@
 import * as React from "react";
-import { moveChatTimelineScroller } from "@/components/chat/chat-timeline-follow-latch";
+import {
+  moveChatTimelineScroller,
+  revealChatTimelineAnswer,
+} from "@/components/chat/chat-timeline-follow-latch";
 import { HOSTED_TILE_RECORD_SELECTOR } from "@/components/epic-canvas/surface-host/hosted-tile-dom";
 import { resolveHostedTileOwnership } from "@/components/epic-canvas/surface-host/hosted-tile-resolver";
 import { isWithinTextEntryPopup } from "@/components/layout/shell/shell-gestures";
@@ -365,9 +368,7 @@ function revealQuestionCardInScroller(
     Math.min(maxScrollTop, scroller.scrollTop + delta),
   );
   if (Math.abs(nextTop - scroller.scrollTop) <= 1) return;
-  moveChatTimelineScroller(scroller, nextTop, () => {
-    scroller.scrollTop = nextTop;
-  });
+  revealChatTimelineAnswer(scroller, nextTop);
 }
 
 /**
@@ -380,8 +381,14 @@ export function useMobileTranscriptQuestionView(args: {
   readonly session: MobileQuestionEditingSession | null;
   readonly getScroller: () => HTMLElement | null;
   readonly isFollowingEndRef: React.RefObject<boolean>;
+  readonly readerPositionGenerationRef: React.RefObject<number>;
 }): void {
-  const { session, getScroller, isFollowingEndRef } = args;
+  const {
+    session,
+    getScroller,
+    isFollowingEndRef,
+    readerPositionGenerationRef,
+  } = args;
   const card = session?.kind === "transcript" ? session.cardElement : null;
 
   React.useLayoutEffect(() => {
@@ -389,45 +396,33 @@ export function useMobileTranscriptQuestionView(args: {
     const scroller = getScroller();
     if (scroller === null || !scroller.contains(card)) return undefined;
 
-    const savedScrollTop = scroller.scrollTop;
+    // Older history may load above the card while the keyboard is up.
+    // Preserve the position of the same card in the reader's view.
+    const cardOffset = (): number =>
+      card.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+    const savedOffset = cardOffset();
     const wasFollowingEnd = isFollowingEndRef.current;
-    let userScrolledManually = false;
-    let touchStartY: number | null = null;
+    const initialGeneration = readerPositionGenerationRef.current;
+    let focusGeneration = initialGeneration;
+    const readerMoved = (since: number): boolean =>
+      readerPositionGenerationRef.current !== since;
     let revealFrame: number | null = null;
 
     const scheduleReveal = (): void => {
-      if (userScrolledManually) return;
+      if (readerMoved(focusGeneration)) return;
       if (revealFrame !== null) window.cancelAnimationFrame(revealFrame);
       revealFrame = window.requestAnimationFrame(() => {
         revealFrame = null;
-        if (userScrolledManually || !card.isConnected) return;
+        if (readerMoved(focusGeneration) || !card.isConnected) return;
         revealQuestionCardInScroller(scroller, card);
       });
     };
 
-    const handleTouchStart = (event: TouchEvent): void => {
-      touchStartY = event.touches.item(0)?.clientY ?? null;
-    };
-    const handleTouchMove = (event: TouchEvent): void => {
-      if (touchStartY === null) return;
-      const y = event.touches.item(0)?.clientY ?? touchStartY;
-      if (Math.abs(y - touchStartY) > 8) {
-        userScrolledManually = true;
-      }
-    };
-    const handleWheel = (): void => {
-      userScrolledManually = true;
-    };
     const handleCardFocusIn = (): void => {
-      userScrolledManually = false;
+      focusGeneration = readerPositionGenerationRef.current;
       scheduleReveal();
     };
 
-    scroller.addEventListener("touchstart", handleTouchStart, {
-      passive: true,
-    });
-    scroller.addEventListener("touchmove", handleTouchMove, { passive: true });
-    scroller.addEventListener("wheel", handleWheel, { passive: true });
     card.addEventListener("focusin", handleCardFocusIn, true);
 
     const observer =
@@ -439,17 +434,25 @@ export function useMobileTranscriptQuestionView(args: {
     observer?.observe(scroller);
     observer?.observe(card);
 
-    // If the reader scrolls past the card, show the surrounding messages
-    // again instead of leaving a blank viewport until the row recycles.
+    // Loading history can move the card without resizing it or the viewport.
+    // Bring it back unless the reader deliberately scrolled away.
     const visibility =
       typeof IntersectionObserver === "undefined"
         ? null
         : new IntersectionObserver(
             ([entry]) => {
-              if (userScrolledManually && !entry.isIntersecting)
+              if (
+                !hasMobileQuestionEditingCard(card) ||
+                entry.intersectionRatio === 1
+              )
+                return;
+              if (!readerMoved(focusGeneration)) {
+                revealQuestionCardInScroller(scroller, card);
+              } else if (!entry.isIntersecting) {
                 dismissCard(card);
+              }
             },
-            { root: scroller },
+            { root: scroller, threshold: [0, 1] },
           );
     visibility?.observe(card);
 
@@ -459,23 +462,22 @@ export function useMobileTranscriptQuestionView(args: {
 
     return () => {
       if (revealFrame !== null) window.cancelAnimationFrame(revealFrame);
-      scroller.removeEventListener("touchstart", handleTouchStart);
-      scroller.removeEventListener("touchmove", handleTouchMove);
-      scroller.removeEventListener("wheel", handleWheel);
       card.removeEventListener("focusin", handleCardFocusIn, true);
       observer?.disconnect();
       visibility?.disconnect();
 
       if (
         !wasFollowingEnd &&
-        !userScrolledManually &&
+        !readerMoved(initialGeneration) &&
         !card.hasAttribute("data-settled")
       ) {
         window.requestAnimationFrame(() => {
           const currentScroller = getScroller();
           if (
             activeSession !== null ||
+            readerMoved(initialGeneration) ||
             currentScroller !== scroller ||
+            !scroller.contains(card) ||
             !scroller.isConnected
           )
             return;
@@ -483,7 +485,13 @@ export function useMobileTranscriptQuestionView(args: {
             0,
             currentScroller.scrollHeight - currentScroller.clientHeight,
           );
-          const targetTop = Math.max(0, Math.min(maxScrollTop, savedScrollTop));
+          const targetTop = Math.max(
+            0,
+            Math.min(
+              maxScrollTop,
+              scroller.scrollTop + cardOffset() - savedOffset,
+            ),
+          );
           if (Math.abs(currentScroller.scrollTop - targetTop) <= 1) return;
           moveChatTimelineScroller(currentScroller, targetTop, () => {
             currentScroller.scrollTop = targetTop;
@@ -491,5 +499,5 @@ export function useMobileTranscriptQuestionView(args: {
         });
       }
     };
-  }, [card, getScroller, isFollowingEndRef]);
+  }, [card, getScroller, isFollowingEndRef, readerPositionGenerationRef]);
 }

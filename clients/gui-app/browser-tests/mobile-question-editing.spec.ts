@@ -184,6 +184,24 @@ test.describe("on a phone", () => {
     await expect(page.locator(EDITING)).toHaveCount(0);
   });
 
+  test("paging away with a hardware keyboard reveals the chosen messages", async ({
+    page,
+  }) => {
+    await openQuestion(page, "text");
+    await page.locator(`${CARD} [role="textbox"]`).tap();
+    await expect(page.locator(EDITOR)).toBeFocused();
+    await expect(page.locator(EDITING)).toHaveCount(1);
+    const before = await settle(page, STILL_FRAMES);
+    await page.keyboard.press("PageUp");
+    await expect(page.locator(EDITING)).toHaveCount(0);
+    const after = await settle(page, STILL_FRAMES);
+    expect(after.mode).toBe("free-scrolling");
+    expect(after.scrollTop).toBeLessThan(
+      before.scrollTop - before.clientHeight / 2,
+    );
+    await expect(earlierMessage(page)).toBeVisible();
+  });
+
   test("a reader who had scrolled up gets the same place back after leaving the card", async ({
     page,
   }) => {

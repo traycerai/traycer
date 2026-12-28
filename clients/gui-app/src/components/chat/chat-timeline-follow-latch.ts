@@ -199,9 +199,8 @@ interface ChatTimelineScrollerMove {
   readonly to: number;
   readonly intended: number;
   readonly cause: ChatTimelineScrollerMoveCause;
-  /** Whether the app made the write (`moveChatTimelineScroller`) or the
-   *  list did. */
-  readonly source: "app" | "list";
+  /** Revealing an answer is a layout adjustment within a held editor. */
+  readonly source: "app" | "answer" | "list";
 }
 
 /** Dispatched on the scroll node for every write the app or the list makes to
@@ -216,6 +215,26 @@ export function moveChatTimelineScroller(
   intendedTop: number,
   move: () => void,
 ): void {
+  announceScrollerWrite(node, intendedTop, move, "app");
+}
+
+export function revealChatTimelineAnswer(node: HTMLElement, top: number): void {
+  announceScrollerWrite(
+    node,
+    top,
+    () => {
+      node.scrollTop = top;
+    },
+    "answer",
+  );
+}
+
+function announceScrollerWrite(
+  node: HTMLElement,
+  intendedTop: number,
+  move: () => void,
+  source: "app" | "answer",
+): void {
   const from = node.scrollTop;
   const fromEnd = node.scrollHeight - node.clientHeight;
   move();
@@ -227,7 +246,7 @@ export function moveChatTimelineScroller(
     // The app writes the offset; only the list changes the range under the
     // view (its end pad), and it says so itself.
     cause: "offset",
-    source: "app",
+    source,
   };
   node.dispatchEvent(
     new CustomEvent(CHAT_TIMELINE_SCROLLER_MOVED_EVENT, { detail }),
@@ -403,6 +422,16 @@ function isEndAtOrBelowLanding(
   );
 }
 
+function scrollerMoveSource(
+  detail: object,
+): ChatTimelineScrollerMove["source"] {
+  // The list's own announcements name no source.
+  if (!("source" in detail)) return "list";
+  return detail.source === "app" || detail.source === "answer"
+    ? detail.source
+    : "list";
+}
+
 function scrollerMoveOf(event: Event): ChatTimelineScrollerMove | null {
   if (!(event instanceof CustomEvent)) return null;
   const detail: unknown = event.detail;
@@ -430,8 +459,7 @@ function scrollerMoveOf(event: Event): ChatTimelineScrollerMove | null {
   // announcing the clamp its end pad's restore causes.
   const cause: ChatTimelineScrollerMoveCause =
     "cause" in detail && detail.cause === "range" ? "range" : "offset";
-  // The list's own announcements name no source.
-  const source = "source" in detail && detail.source === "app" ? "app" : "list";
+  const source = scrollerMoveSource(detail);
   return { from, fromEnd, to, intended, cause, source };
 }
 
@@ -3097,7 +3125,7 @@ export function useChatTimelineFollowLatch(
   // is retired before anything can hold the view against it, and a new one is
   // taken where the view settles.
   const retireReaderAnchorForMove = useCallback(
-    (reason: "move" | "touch-contact"): boolean => {
+    (reason: "move" | "answer" | "touch-contact"): boolean => {
       const keepLanding =
         reason === "touch-contact" ? readerLandingOffsetRef.current : null;
       if (permissionRef.current) return false;
@@ -3144,9 +3172,11 @@ export function useChatTimelineFollowLatch(
       geometry: ChatTimelineScrollGeometry | null,
       droppedEndWrite: boolean,
     ): void => {
-      if (move.source === "app") {
+      if (move.source !== "list") {
         readerAnchorTravelRef.current = null;
-        retireReaderAnchorForMove("move");
+        // A resize or history load can displace the sole visible card.
+        // Revealing it must not cancel the hold that resumes follow on exit.
+        retireReaderAnchorForMove(move.source === "answer" ? "answer" : "move");
         return;
       }
       const travel = readerAnchorTravelRef.current;

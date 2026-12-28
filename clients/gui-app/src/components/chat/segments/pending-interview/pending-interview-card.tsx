@@ -115,10 +115,7 @@ export function PendingInterviewCard(props: PendingInterviewCardProps) {
     props.highlightGeneration ?? 0,
     containerRef,
   );
-  useMobileQuestionCardCleanup(
-    containerRef,
-    !props.isBusy && props.onSubmit !== null,
-  );
+  useMobileQuestionCardCleanup(containerRef, !props.isBusy);
   // The scroll container below outlives the question inside it, so an offset
   // left by a long question would open the next one below its header.
   const questionScrollRef = useRef<HTMLDivElement | null>(null);

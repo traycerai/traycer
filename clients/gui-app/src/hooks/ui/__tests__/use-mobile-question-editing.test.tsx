@@ -717,6 +717,34 @@ function interviewQuestion(
 }
 
 describe("mobile question editing of an interview", () => {
+  it("ends editing when an offline interview unmounts", () => {
+    const view = render(
+      wrap(
+        <>
+          <TileProbe chatId="chat-front" />
+          <Tile name="Front" chatId="chat-front">
+            <PendingInterviewCard
+              epicId={REQUEST_IDS.epicId}
+              chatId={REQUEST_IDS.chatId}
+              blockId="offline"
+              questions={[interviewQuestion([])]}
+              isActive
+              isBusy={false}
+              onSubmit={null}
+              onSkip={null}
+              onFork={null}
+              navigationHighlighted={false}
+            />
+          </Tile>
+        </>,
+      ),
+    );
+    focus(screen.getByRole("textbox"));
+    expect(screen.getByRole("status").textContent).toBe("interview");
+    view.rerender(wrap(<TileProbe chatId="chat-front" />));
+    expect(screen.getByRole("status").textContent).toBe("at rest");
+  });
+
   it.each([
     { field: "free-text", options: [] },
     {
@@ -775,12 +803,14 @@ function rect(top: number, height: number): DOMRect {
 function ScrollerFixture(props: { readonly followingEnd: boolean }): ReactNode {
   const scrollerRef = useRef<HTMLDivElement | null>(null);
   const followingRef = useRef(props.followingEnd);
+  const readerPositionGenerationRef = useRef(0);
   const editing = useMobileTranscriptQuestionEditing("tile-1", "chat-front");
   const getScroller = useCallback(() => scrollerRef.current, []);
   useMobileTranscriptQuestionView({
     session: editing,
     getScroller,
     isFollowingEndRef: followingRef,
+    readerPositionGenerationRef,
   });
   const attachScroller = useCallback((node: HTMLDivElement | null) => {
     scrollerRef.current = node;
@@ -799,7 +829,14 @@ function ScrollerFixture(props: { readonly followingEnd: boolean }): ReactNode {
   }, []);
   return (
     <section data-testid="chat-tile" data-node-id="chat-front">
-      <div ref={attachScroller} aria-label="Transcript" role="log">
+      <div
+        ref={attachScroller}
+        aria-label="Transcript"
+        role="log"
+        onWheel={() => {
+          readerPositionGenerationRef.current += 1;
+        }}
+      >
         <div ref={attachCard} data-request-card="">
           <textarea
             aria-label="Answer"
@@ -834,6 +871,18 @@ describe("useMobileTranscriptQuestionView", () => {
     leave();
 
     expect(scroller.scrollTop).toBe(SAVED_TOP);
+  });
+
+  it("keeps the same question offset when earlier history grows", () => {
+    const scroller = openCard(false);
+    const card = screen.getByRole("textbox").closest("[data-request-card]");
+    if (!card) throw new Error("question missing");
+    const added = 320;
+    card.getBoundingClientRect = () =>
+      rect(CARD_TOP + added - scroller.scrollTop, CARD_HEIGHT);
+    scroller.scrollTop += added;
+    leave();
+    expect(scroller.scrollTop).toBe(SAVED_TOP + added);
   });
 
   it("leaves the view at the end for a reader who was following it", () => {

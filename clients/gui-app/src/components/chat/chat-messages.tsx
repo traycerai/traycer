@@ -4875,11 +4875,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     () => chatTimelineRef.current?.getScrollableNode() ?? null,
     [],
   );
-  useMobileTranscriptQuestionView({
-    session: activeTranscriptQuestion,
-    getScroller: getTimelineScroller,
-    isFollowingEndRef: isAtEndRef,
-  });
   // A generation bump marks any in-flight settle/navigation loop (explicit
   // navigation, restoration convergence) superseded - decoupled from follow
   // ownership, which no longer exists as a separate concept.
@@ -4890,6 +4885,15 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // restore it would abort is the only release of the persistence gate: the
   // view would stay on the mount's bootstrap frame with nothing saved after.
   const readerPositionGenerationRef = useRef(0);
+  // A tap's indeterminate touch report can include the card's own reveal.
+  // Only directional input (a key, wheel, or drag) replaces its saved view.
+  const questionScrollGenerationRef = useRef(0);
+  useMobileTranscriptQuestionView({
+    session: activeTranscriptQuestion,
+    getScroller: getTimelineScroller,
+    isFollowingEndRef: isAtEndRef,
+    readerPositionGenerationRef: questionScrollGenerationRef,
+  });
   // Persistence is a publication step, not an unmount side effect that may
   // sample arbitrary bootstrap geometry. Until a saved pixel restore
   // validates, the cache entry read at mount remains the authoritative reader
@@ -5686,6 +5690,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // input publish, so their subsequent scroll report may detach the latch.
   const handleTimelineReaderGesture = useCallback(
     ({
+      direction,
       freezeInFlightScroll,
       publishesReaderPosition,
       viewportCanAnswer,
@@ -5719,6 +5724,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         // estimate-driven bootstrap that clamps to an estimated end.
         if (viewportCanAnswer) {
           readerPositionGenerationRef.current += 1;
+          if (direction !== "indeterminate")
+            questionScrollGenerationRef.current += 1;
           if (heldScreenRef.current) movingInPicture.current = true;
           navigationRestoreRecoveryRef.current = null;
           noteReaderIntent();
