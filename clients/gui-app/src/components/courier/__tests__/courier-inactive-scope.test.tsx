@@ -21,7 +21,8 @@ import {
 } from "../courier-thread-provider";
 import { DetailedBotScope } from "../detailed-bot-scope";
 
-const task = "task-view";
+// Shaped as an assistant task: only such a task asks who is signed in.
+const task = "3f0c6a52-7d1e-8b44-9a60-2c5e8f7b1d03";
 const chat = "chat-view";
 const host = "host-view";
 
