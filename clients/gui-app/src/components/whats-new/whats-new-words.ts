@@ -29,18 +29,27 @@ const CALL_WORDS: FloorWords = {
   text: "Talk to it like a colleague. It answers out loud, with live captions, and you can still type.",
   start: "Press the phone in a bot’s message box.",
 };
+const CONNECTOR_WORDS: Words = {
+  heading: "Ask in Slack. Get a pull request.",
+  text: "A teammate mentions your bot. It does the work and posts the result in the thread. It’s the same bot you use in Traycer, and it works in GitHub, Linear and more.",
+};
 const FACTORY_TEXT =
-  "A factory is a task with one job. Its bot can review every new pull request as it opens. A Sentry issue or a webhook can start it too.";
+  "Give a bot one job and what starts it: a new pull request, a Sentry issue or a webhook. It follows the skills your team shares and stays within the permissions you set.";
 const ENVIRONMENT_WORDS: FloorWords = {
   heading: "Set up once. Use everywhere.",
   text: "Your agent accounts, connectors and skills live in Personal, which is yours alone. Every computer in it shares them.",
   start:
     "On the computer you want to add, open Settings › Environments and press “Move to Personal…”.",
 };
-const SANDBOX_TEXT =
-  "A sandbox is a computer in the cloud. It keeps working while your laptop is shut, sleeps when idle, and wakes when you message its bot.";
-/** What the bot answers once the person's message woke its sandbox. */
-export const SANDBOX_REPLY = "Passed. You can retry without reloading.";
+const SANDBOX_WORDS: FloorWords = {
+  heading: "Send the heavy work to the cloud.",
+  text: "That’s Cloud Burst. Your bot stays on your laptop and runs big builds and tests in a sandbox, a computer in the cloud. Or run the whole bot there and close the laptop.",
+  start:
+    "Ask your bot to run the tests in a sandbox, or choose one as a new task’s computer.",
+};
+/** What the person asks for on the Sandboxes floor, and what comes back. */
+export const SANDBOX_REQUEST = "Run every test before we ship.";
+export const SANDBOX_REPLY = "All passed. Your laptop stayed free.";
 
 export const FLOORS: Readonly<Record<FloorIndex, Floor>> = {
   [FLOOR.bots]: {
@@ -67,14 +76,12 @@ export const FLOORS: Readonly<Record<FloorIndex, Floor>> = {
     label: "Connectors",
     before: "An agent read Slack only when you asked it in Traycer.",
     upgraded: {
-      heading: "Now your bot answers in Slack.",
-      text: "Teammates mention it and it answers there. It works in GitHub, Linear and more.",
+      ...CONNECTOR_WORDS,
       start:
         "Connect Slack in Settings › Connectors, then add it to a bot. Your MCP servers keep working.",
     },
     fresh: {
-      heading: "Mention your bot in Slack.",
-      text: "It answers right there, from the computer you choose. You decide who can message it. It works in GitHub, Linear and more.",
+      ...CONNECTOR_WORDS,
       start: "Connect Slack in Settings › Connectors, then add it to a bot.",
     },
   },
@@ -104,45 +111,34 @@ export const FLOORS: Readonly<Record<FloorIndex, Floor>> = {
   },
   [FLOOR.sandboxes]: {
     label: "Sandboxes",
-    before: "One of your computers had to stay on.",
-    upgraded: {
-      heading: "Now you can close the laptop.",
-      text: SANDBOX_TEXT,
-      start:
-        "When you start a task, choose a sandbox as its computer. Running tasks stay where they are.",
-    },
-    fresh: {
-      heading: "Close the laptop.",
-      text: SANDBOX_TEXT,
-      start:
-        "When you start a task, choose a sandbox as its computer. Your accounts and settings are on it.",
-    },
+    before: "Every build and test ran on your own computers.",
+    upgraded: SANDBOX_WORDS,
+    fresh: SANDBOX_WORDS,
   },
 };
 
 /** The Sandboxes floor while the server offers none. */
 export const SANDBOXES_CLOSED: FloorWords = {
-  heading: "Close the laptop.",
-  text: SANDBOX_TEXT,
+  ...SANDBOX_WORDS,
   start:
-    "New sandboxes aren’t available right now. When they are, choose one as a new task’s computer.",
+    "New sandboxes aren’t available right now. When they are, ask your bot to run the tests in one.",
 };
 
 export const INTRO: Readonly<Record<WhatsNewOpening, Words>> = {
   "from-v1": {
     heading: "Traycer 2.0",
-    text: "Your tasks, chats and history came with you. Turn on the lights to see what changed on each floor.",
+    text: "Your tasks, chats and history came with you. Turn on the lights to see what changed.",
   },
   new: {
     heading: "Hello from Traycer",
-    text: "Bots live here: AI teammates that build, fix and review your code, on your computer or in the cloud. Ride up to see what they do.",
+    text: "Bots live here: AI teammates that build, fix and review your code, on your computer or in the cloud. See what they can do.",
   },
 };
 
 /** The first screen for somebody new who sets this computer up first. */
 export const COMING_IN: Words = {
   heading: "Hello from Traycer",
-  text: "Bots live here: AI teammates that build, fix and review your code, on your computer or in the cloud. Set yours up, then ride up to see what they do.",
+  text: "Bots live here: AI teammates that build, fix and review your code, on your computer or in the cloud. Set yours up, then see what they can do.",
 };
 
 interface SetupWords extends Words {

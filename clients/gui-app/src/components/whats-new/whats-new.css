@@ -520,6 +520,28 @@
   font-weight: 600;
 }
 
+.whats-new-extras {
+  display: grid;
+  gap: 10px;
+}
+
+.whats-new-extras li {
+  padding-top: 8px;
+  border-top: 1px solid #9eebf221;
+}
+
+.whats-new-extras small {
+  margin-left: 6px;
+  color: #9eebf2;
+  font-size: 13px;
+}
+
+.whats-new-extras p {
+  color: var(--tour-soft);
+  font-size: 14px;
+  line-height: 1.4;
+}
+
 /* Shown only where the billboard fits, at the end of this file. */
 .whats-new-board {
   display: none;
@@ -1723,12 +1745,12 @@
 .whats-new-calls {
   display: grid;
   width: 100%;
-  max-width: 34em;
+  max-width: 36em;
   gap: 1em;
 }
 
 .whats-new-asked,
-.whats-new-slack {
+.whats-new-shared {
   grid-area: 1 / 1;
   align-self: center;
   transition:
@@ -1769,30 +1791,146 @@
   scale: 0.9;
 }
 
+/* Slack, where it was asked, beside Traycer, where it is done. */
+.whats-new-shared {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  font-size: 0.88em;
+}
+
+.whats-new-window[data-lamp="off"] .whats-new-shared {
+  opacity: 0;
+  translate: 4em 0;
+}
+
 .whats-new-slack {
-  overflow: hidden;
   background: #1b1d21;
 }
 
-.whats-new-slack > header {
+.whats-new-same {
+  border-left: 1px solid #ffffff1a;
+  font-size: 0.92em;
+}
+
+.whats-new-shared header {
+  display: flex;
+  gap: 0.5em;
+  align-items: center;
+  height: 2.6em;
+  padding-inline: 0.9em;
   border-bottom: 1px solid #ffffff1a;
   color: #fff;
   font-weight: 700;
 }
 
-.whats-new-window[data-lamp="off"] .whats-new-slack {
-  opacity: 0;
-  translate: 4em 0;
+/* As tall as the one beside it, whose letters are larger. */
+.whats-new-same > header {
+  height: calc(2.6em / 0.92);
+}
+
+.whats-new-asks-there {
+  margin: 0.8em 0.9em 0.5em;
+  padding: 0.5em 0.8em;
+  border-radius: 0.6em;
+  background: #22343a;
+}
+
+.whats-new-asks-there small {
+  display: block;
+}
+
+.whats-new-same li {
+  display: flex;
+  gap: 0.6em;
+  align-items: center;
+  padding: 0.25em 0.9em;
+}
+
+.whats-new-scene :is(.whats-new-same li, .whats-new-opened) svg,
+.whats-new-opened span {
+  color: #63e0a4;
+}
+
+.whats-new-shots {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.6em;
+  margin-top: 0.5em;
+}
+
+/* A phone's page, with a button that runs off it before the fix. */
+.whats-new-shot {
+  display: grid;
+  gap: 0.35em;
+  overflow: hidden;
+  border-radius: 0.4em;
+  background: #eef3f4;
+}
+
+.whats-new-shot i {
+  width: 75%;
+  height: 0.35em;
+  margin-left: 0.6em;
+  background: #c3cfd2;
+}
+
+.whats-new-shot i:first-child {
+  width: 50%;
+  margin-top: 0.6em;
+}
+
+.whats-new-shot b {
+  margin-inline: 0.6em;
+  padding: 0.3em 0;
+  border-radius: 0.3em;
+  background: #5a43d6;
+  color: #fff;
+  font-size: 0.72em;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.whats-new-shot[data-cut] b {
+  width: 130%;
+  margin-left: 35%;
+}
+
+.whats-new-scene .whats-new-shot small {
+  padding: 0.05em 0.7em;
+  background: #0b1518;
+  color: #dbe8ea;
+  font-size: 0.72em;
+}
+
+.whats-new-opened {
+  display: flex;
+  gap: 0.5em;
+  align-items: center;
+  margin-top: 0.6em;
+  padding: 0.35em 0.6em;
+  border: 1px solid #ffffff24;
+  border-radius: 0.4em;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.whats-new-opened span {
+  margin-left: auto;
 }
 
 .whats-new-post {
   display: flex;
   gap: 0.8em;
   align-items: flex-start;
-  padding: 0.8em 1em;
+  padding: 0.6em 0.9em;
 }
 
-.whats-new-post b {
+.whats-new-post > :last-child {
+  flex: 1;
+  min-width: 0;
+}
+
+.whats-new-post p > b {
   display: block;
 }
 
@@ -1815,12 +1953,23 @@
   place-items: center;
 }
 
-.whats-new-window[data-lamp="on"] .whats-new-post {
-  animation: whats-new-come 0.5s 0.6s backwards;
-}
+/* Asked in Slack, done in Traycer step by step, answered in Slack. */
+.whats-new-window[data-lamp="on"] {
+  :is(.whats-new-post, .whats-new-asks-there, .whats-new-same li) {
+    animation: whats-new-come 0.5s 0.6s backwards;
+  }
 
-.whats-new-window[data-lamp="on"] .whats-new-answer {
-  animation-delay: 1.8s;
+  .whats-new-asks-there {
+    animation-delay: 1.2s;
+  }
+
+  .whats-new-same li {
+    animation-delay: calc(1.7s + var(--nth) * 0.45s);
+  }
+
+  .whats-new-answer {
+    animation-delay: 3.6s;
+  }
 }
 
 @keyframes whats-new-come {
@@ -1841,6 +1990,31 @@
   color: var(--tour-ink);
   font-size: 1em;
   font-weight: 650;
+}
+
+/* What starts it, what it follows, and what it may do. */
+.whats-new-rules {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.6em;
+  padding: 0 0.9em 0.8em;
+}
+
+.whats-new-rules li {
+  padding: 0.45em 0.6em;
+  border: 1px solid #ffd98a55;
+  background: #2a2416;
+  font-size: 0.9em;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.whats-new-scene .whats-new-rules small {
+  display: flex;
+  gap: 0.35em;
+  align-items: center;
+  color: var(--tour-lamp);
+  white-space: nowrap;
 }
 
 .whats-new-job {
@@ -2127,6 +2301,25 @@
   background: #aebcc2;
 }
 
+/* The front of a Mac mini: its ports and its light under what it runs. */
+.whats-new-computer[data-shape="mini"] {
+  .whats-new-screen {
+    border: 0.28em solid #dfe6e9;
+    border-bottom: 0.95em solid #bcc8ce;
+    border-radius: 0.8em;
+  }
+
+  .whats-new-keys {
+    width: 5em;
+    height: 0.28em;
+    margin: -0.62em 0 0.6em;
+    background:
+      linear-gradient(#3d4a51, #3d4a51) 0 / 0.8em 100% no-repeat,
+      linear-gradient(#3d4a51, #3d4a51) 1.2em / 0.8em 100% no-repeat,
+      linear-gradient(#fff, #fff) 100% / 0.28em 100% no-repeat;
+  }
+}
+
 .whats-new-scene .whats-new-screen svg {
   width: 1.4em;
   height: 1.4em;
@@ -2234,12 +2427,12 @@
 
 /* Sandboxes */
 
-.whats-new-night {
+.whats-new-burst {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 1fr) 3.2em minmax(0, 1.5fr);
   max-width: 34em;
   padding: 0.8em 1em;
-  gap: 0 1em;
+  gap: 0 0.8em;
   align-items: end;
 }
 
@@ -2247,232 +2440,195 @@
 .whats-new-cloud {
   display: grid;
   justify-items: center;
-  gap: 0;
 }
 
 .whats-new-laptop {
-  position: relative;
-  transition: translate 0.7s 0.4s;
+  transition: translate 0.6s 0.2s;
 }
 
-/* Night falls over the shut laptop. */
-.whats-new-scene .whats-new-moon {
-  position: absolute;
-  top: 1.2em;
-  width: 2.4em;
-  height: 2.4em;
-  fill: var(--tour-lamp);
-  color: var(--tour-lamp);
-  transition:
-    opacity 0.6s 1.2s,
-    translate 0.8s 1.2s;
-}
-
-.whats-new-window[data-lamp="off"] .whats-new-moon {
-  opacity: 0;
-  translate: 0 1.6em;
-  transition: none;
-}
-
+/* In version 1 there was only the laptop, in the middle. */
 .whats-new-window[data-lamp="off"] .whats-new-laptop {
-  translate: calc(50% + 0.5em) 0;
+  translate: calc(75% + 2.4em) 0;
 }
 
 .whats-new-lid {
   display: grid;
-  align-items: end;
-  width: 9.6em;
-  height: 5.4em;
-}
-
-.whats-new-lid > span {
-  display: flex;
-  gap: 0.8em;
-  align-items: center;
-  justify-content: center;
-  height: 5.4em;
-  overflow: hidden;
+  place-items: center;
+  width: min(9.6em, 90%);
+  height: 6em;
   border: 0.28em solid #8b9aa3;
   border-bottom: 0;
   background: #0f2a31;
-  transition: height 0.5s 0.5s cubic-bezier(0.6, 0, 0.9, 0.6);
 }
 
-.whats-new-lid > span > * {
-  transition: opacity 0.2s;
-}
-
-/* A shut laptop, from the front: a slab with the notch its lid opens by. */
 .whats-new-laptop .whats-new-keys {
-  position: relative;
+  width: min(11.4em, 100%);
+  height: 0.6em;
 }
 
 .whats-new-laptop .whats-new-swap-words {
   place-items: center;
 }
 
-.whats-new-laptop .whats-new-keys::after {
-  content: "";
-  position: absolute;
-  top: 0;
-  left: calc(50% - 1.2em);
-  width: 2.4em;
-  height: 0.2em;
-  background: #5a6a6e;
-}
-
-/* Its screen goes black before it shuts. */
-.whats-new-window[data-lamp="on"] .whats-new-lid > span {
-  height: 0.4em;
-}
-
-.whats-new-window[data-lamp="on"] .whats-new-lid > span > * {
-  opacity: 0;
-  transition-delay: 0.3s;
-}
-
-.whats-new-window[data-lamp="on"] .whats-new-laptop .whats-new-fresh {
-  transition-delay: 1.1s;
-}
-
-.whats-new-laptop .whats-new-keys {
-  width: min(12em, 100%);
-  height: 0.7em;
-}
-
 .whats-new-scene .whats-new-lid .whats-new-mascot svg {
-  width: 3em;
-  height: 3em;
+  width: 3.8em;
+  height: 3.8em;
 }
 
-.whats-new-box {
-  display: flex;
-  gap: 1em;
-  align-items: center;
-  justify-content: center;
-  width: min(12em, 100%);
-  height: 5.8em;
-  margin-bottom: 0.5em;
-  border: 0.22em solid var(--tour-lamp);
-  background: #ffd98a1c;
-  box-shadow: 0 0 2.4em #ffd98a40;
-}
-
-.whats-new-scene .whats-new-box .whats-new-mascot svg {
-  width: 4em;
-  height: 4em;
-}
-
-.whats-new-work {
+/* The work on its way up, once it is sent. */
+.whats-new-stream {
   display: grid;
-  gap: 0.45em;
+  gap: 0.6em;
+  align-self: center;
 }
 
-.whats-new-work b {
-  width: 3.4em;
-  height: 0.35em;
-  background: #9eebf2;
-  animation: whats-new-type 2.4s infinite;
-  transform-origin: left;
+.whats-new-stream i {
+  height: 0.4em;
+  background: repeating-linear-gradient(
+    90deg,
+    #2f464c 0 0.4em,
+    transparent 0.4em 0.8em
+  );
 }
 
-.whats-new-work b:nth-child(2) {
-  width: 2.3em;
-  animation-delay: 0.4s;
+.whats-new-stream i:nth-child(2) {
+  translate: -0.4em 0;
 }
 
-.whats-new-work b:nth-child(3) {
-  width: 2.9em;
-  animation-delay: 0.8s;
+.whats-new-burst[data-sent] .whats-new-stream i {
+  background-image: repeating-linear-gradient(
+    90deg,
+    #9eebf2 0 0.4em,
+    transparent 0.4em 0.8em
+  );
+  animation: whats-new-flow 0.5s 6 linear;
 }
 
-@keyframes whats-new-type {
-  0% {
-    scale: 0 1;
+@keyframes whats-new-flow {
+  to {
+    background-position-x: 0.8em;
   }
-
-  40%,
-  100% {
-    scale: 1 1;
-  }
 }
 
-.whats-new-cloud {
+.whats-new-cloud,
+.whats-new-stream {
   transition:
-    opacity 0.5s 1.1s,
-    translate 0.6s 1.1s;
+    opacity 0.5s 0.5s,
+    translate 0.6s 0.5s;
 }
 
-.whats-new-window[data-lamp="off"] .whats-new-cloud {
+.whats-new-window[data-lamp="off"] :is(.whats-new-cloud, .whats-new-stream) {
   opacity: 0;
-  translate: -5em 0;
+  translate: -3em 0;
 }
 
-/* Working, then asleep once the work is done, until the person's message. */
-.whats-new-states {
-  display: grid;
-  grid-template-columns: auto auto;
+.whats-new-cloud > span {
+  display: flex;
   gap: 0.4em;
   align-items: center;
 }
 
-.whats-new-states > span {
-  grid-area: 1 / 2;
+.whats-new-puff {
+  display: grid;
+  width: 100%;
+  height: 7.6em;
+  padding: 2.2em 1.9em 0;
+  background: #2b3f45;
+  clip-path: polygon(
+    63.33% 0%,
+    63.33% 6.67%,
+    76.67% 6.67%,
+    76.67% 13.33%,
+    83.33% 13.33%,
+    83.33% 20%,
+    93.33% 20%,
+    93.33% 26.67%,
+    96.67% 26.67%,
+    96.67% 33.33%,
+    100% 33.33%,
+    100% 80%,
+    96.67% 80%,
+    96.67% 86.67%,
+    93.33% 86.67%,
+    93.33% 93.33%,
+    86.67% 93.33%,
+    86.67% 100%,
+    13.33% 100%,
+    13.33% 93.33%,
+    6.67% 93.33%,
+    6.67% 86.67%,
+    3.33% 86.67%,
+    3.33% 80%,
+    0% 80%,
+    0% 33.33%,
+    3.33% 33.33%,
+    3.33% 26.67%,
+    6.67% 26.67%,
+    6.67% 20%,
+    13.33% 20%,
+    13.33% 13.33%,
+    20% 13.33%,
+    20% 6.67%,
+    30% 6.67%,
+    30% 0%
+  );
+  transition: background-color 0.4s;
 }
 
-.whats-new-working,
-.whats-new-night[data-woken] .whats-new-asleep,
-.whats-new-night:not([data-woken]) .whats-new-awake {
-  opacity: 0;
+.whats-new-puff > * {
+  grid-area: 1 / 1;
 }
 
-.whats-new-window[data-lamp="on"]
-  .whats-new-night:not([data-woken])
-  .whats-new-working {
-  animation: whats-new-while 2.8s linear;
+.whats-new-idle {
+  justify-self: center;
+  margin-top: 1em;
+  color: #c3d6d9;
 }
 
-.whats-new-window[data-lamp="on"] .whats-new-asleep {
-  animation: whats-new-show 0.3s 2.9s backwards;
+.whats-new-puff ul {
+  color: #08262b;
+  font-size: 0.92em;
+  font-weight: 600;
 }
 
-.whats-new-window[data-lamp="on"]
-  .whats-new-night:not([data-woken])
-  .whats-new-box {
-  border-color: #5a6a6e;
-  box-shadow: none;
-  filter: brightness(0.35) saturate(0.4);
-  animation: whats-new-doze 0.4s 2.8s backwards;
+.whats-new-puff li,
+.whats-new-puff li > span {
+  display: flex;
+  gap: 0.3em;
+  align-items: center;
+  justify-content: space-between;
+  white-space: nowrap;
 }
 
-.whats-new-night[data-woken] .whats-new-box {
-  animation: whats-new-wake 0.6s;
+.whats-new-puff li > span {
+  color: #0a6b42;
+}
+
+.whats-new-puff em {
+  font-style: normal;
+}
+
+.whats-new-burst[data-sent] .whats-new-puff {
+  background: #d9f5f7;
+}
+
+.whats-new-burst[data-sent] .whats-new-idle,
+.whats-new-burst:not([data-sent]) .whats-new-puff ul {
+  visibility: hidden;
+}
+
+.whats-new-burst[data-sent] .whats-new-puff li {
+  animation: whats-new-come 0.4s calc(0.4s + var(--nth) * 0.25s) backwards;
+}
+
+.whats-new-burst[data-sent] .whats-new-puff li > span {
+  animation: whats-new-show 0.3s calc(1.5s + var(--nth) * 0.5s) backwards;
 }
 
 @keyframes whats-new-while {
   from,
   95% {
     opacity: 1;
-  }
-}
-
-@keyframes whats-new-doze {
-  from {
-    border-color: var(--tour-lamp);
-    box-shadow: 0 0 2.4em #ffd98a40;
-    filter: none;
-  }
-}
-
-@keyframes whats-new-wake {
-  from {
-    border-color: #5a6a6e;
-    box-shadow: none;
-    filter: brightness(0.35) saturate(0.4);
-  }
-
-  60% {
-    box-shadow: 0 0 3.6em #ffd98aa0;
   }
 }
 
@@ -2494,17 +2650,13 @@
 }
 
 /* Inside, so that it folds away with them. */
-.whats-new-news p:first-child {
+.whats-new-news button {
   margin-top: 0.7em;
 }
 
 .whats-new-from-bot {
   border-radius: 0.6em;
   background: #ffffff0f;
-}
-
-.whats-new-window[data-lamp="on"] .whats-new-from-bot {
-  animation: whats-new-come 0.5s 2.1s backwards;
 }
 
 /* The message is written, and waits for the person to send it. */
@@ -2523,7 +2675,7 @@
 }
 
 .whats-new-window[data-lamp="on"] .whats-new-send {
-  animation: whats-new-offer 0.5s 3.6s backwards;
+  animation: whats-new-offer 0.5s 1.2s backwards;
 }
 
 .whats-new-send:enabled {
@@ -2531,7 +2683,7 @@
 }
 
 .whats-new-send:enabled i {
-  animation: whats-new-press-me 1.6s 4.4s infinite;
+  animation: whats-new-press-me 1.6s 2s infinite;
 }
 
 .whats-new-send:disabled i {
@@ -2553,19 +2705,16 @@
   }
 }
 
-/* Woken early, the bot answers a chat that is all there. */
-.whats-new-window
-  .whats-new-night[data-woken]
-  :is(.whats-new-from-bot, .whats-new-send) {
+.whats-new-window .whats-new-burst[data-sent] .whats-new-send {
   animation: none;
 }
 
-.whats-new-night:not([data-woken]) .whats-new-reply {
+.whats-new-burst:not([data-sent]) .whats-new-reply {
   visibility: hidden;
 }
 
-.whats-new-window .whats-new-night[data-woken] .whats-new-reply {
-  animation: whats-new-come 0.5s 1.6s backwards;
+.whats-new-burst[data-sent] .whats-new-reply {
+  animation: whats-new-come 0.5s 3s backwards;
 }
 
 .whats-new-scene .whats-new-reply > svg:last-child {
@@ -2871,17 +3020,38 @@
     }
   }
 
-  .whats-new-night {
-    padding: 0.7em;
+  .whats-new-burst {
+    padding: 0.5em 0.7em;
   }
 
-  .whats-new-lid,
-  .whats-new-lid > span {
-    height: 4.5em;
+  .whats-new-lid {
+    height: 4.6em;
   }
 
-  .whats-new-box {
-    height: 5em;
+  .whats-new-scene .whats-new-lid .whats-new-mascot svg {
+    width: 3em;
+    height: 3em;
+  }
+
+  .whats-new-puff {
+    height: 6.4em;
+    padding-top: 1.7em;
+  }
+
+  .whats-new-shots {
+    display: none;
+  }
+
+  .whats-new-post {
+    padding-block: 0.5em;
+  }
+
+  .whats-new-rules {
+    padding-bottom: 0.5em;
+  }
+
+  .whats-new-job {
+    min-height: 2.7em;
   }
 
   .whats-new-news > div {
@@ -2893,8 +3063,46 @@
     padding: 0.2em 0.6em;
   }
 
-  .whats-new-news p:first-child {
+  .whats-new-news button {
     margin-top: 0.4em;
+  }
+}
+
+/* Too narrow for Slack and Traycer side by side. */
+@container (max-width: 480px) {
+  .whats-new-shared {
+    grid-template-columns: 1fr;
+    font-size: 0.94em;
+  }
+
+  .whats-new-same {
+    display: none;
+  }
+
+  .whats-new-rules {
+    gap: 0.35em;
+    padding-inline: 0.6em;
+  }
+
+  .whats-new-rules li {
+    padding: 0.35em 0.45em;
+    font-size: 0.85em;
+  }
+
+  .whats-new-burst {
+    grid-template-columns: minmax(0, 1fr) 2em minmax(0, 1.8fr);
+    padding-inline: 0.6em;
+    gap: 0 0.4em;
+  }
+
+  .whats-new-puff {
+    padding-inline: 1.3em;
+  }
+}
+
+@container (max-height: 220px) {
+  .whats-new-job:last-child {
+    display: none;
   }
 }
 

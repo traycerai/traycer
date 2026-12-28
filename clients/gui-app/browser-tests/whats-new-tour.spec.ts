@@ -148,7 +148,9 @@ for (const opening of ["from-v1", "new"] as const) {
           "on",
         );
         if (floor === 5) {
-          await page.getByRole("button", { name: "Wake the bot" }).click();
+          await page
+            .getByRole("button", { name: "Send it to the cloud" })
+            .click();
         }
         await nextFrames(page, 3);
         await expectFits(page);
@@ -257,8 +259,8 @@ test("covers the window from inside another dialog, and gives it back", async ({
     .getByRole("button", { name: /^Floor 6/ })
     .click({ timeout: 10_000 });
   await page.getByRole("button", { name: "Turn on the light" }).click();
-  await page.getByRole("button", { name: "Wake the bot" }).click();
-  await page.getByRole("button", { name: "Light it all up" }).click();
+  await page.getByRole("button", { name: "Send it to the cloud" }).click();
+  await page.getByRole("button", { name: "Finish" }).click();
   await page
     .getByRole("button", { name: "Make a new bot" })
     .click({ timeout: 10_000 });
@@ -349,7 +351,7 @@ for (const size of ["phone", "small-phone"] as const) {
     await expect(page.locator(".whats-new-start-here")).toContainText(
       "New sandboxes aren’t available right now.",
     );
-    await page.getByRole("button", { name: "Wake the bot" }).click();
+    await page.getByRole("button", { name: "Send it to the cloud" }).click();
     await nextFrames(page, 3);
     await expectFits(page);
     await expectPictureFits(page);
@@ -357,7 +359,7 @@ for (const size of ["phone", "small-phone"] as const) {
   });
 }
 
-test("the message on the Sandboxes floor wakes its bot", async ({
+test("the message on the Sandboxes floor sends the work", async ({
   page,
 }, info) => {
   await open(page, "phone", "?opening=new");
@@ -365,23 +367,22 @@ test("the message on the Sandboxes floor wakes its bot", async ({
   await page.getByRole("button", { name: "All floors" }).click();
   await page.getByRole("button", { name: "Floor 6, Sandboxes" }).click();
   const reply = page.locator(".whats-new-reply");
-  // Woken at once, the sandbox has one state at a time.
-  await page.getByRole("button", { name: "Wake the bot" }).click();
-  await expect(page.locator(".whats-new-awake")).toHaveCSS("opacity", "1");
-  await expect(page.locator(".whats-new-working")).toHaveCSS("opacity", "0");
+  const work = page.locator(".whats-new-puff ul");
+  await page.getByRole("button", { name: "Send it to the cloud" }).click();
+  await expect(work).toBeVisible();
   await page.getByRole("button", { name: "Play again" }).click();
   await expect(page.locator(".whats-new-window")).toHaveAttribute(
     "data-lamp",
     "on",
   );
   await endPicture(page);
-  await expect(page.locator(".whats-new-asleep")).toHaveCSS("opacity", "1");
+  await expect(work).toBeHidden();
   await expect(reply).toBeHidden();
   await page.locator(".whats-new-send").click();
-  await expect(page.locator(".whats-new-awake")).toHaveCSS("opacity", "1");
+  await expect(work).toBeVisible();
   await expect(reply).toHaveCSS("opacity", "1", { timeout: 10_000 });
   await expectPictureFits(page);
-  await picture(page, info, "awake");
+  await picture(page, info, "sent");
 });
 
 test("the telephones on the Calls floor play the call again", async ({

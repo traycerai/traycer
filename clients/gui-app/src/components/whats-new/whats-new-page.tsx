@@ -45,6 +45,7 @@ import {
   INTRO,
   MAKING,
   SANDBOX_REPLY,
+  SANDBOX_REQUEST,
   SANDBOXES_CLOSED,
   type FloorWords,
   type Words,
@@ -130,11 +131,11 @@ interface Visit {
   /** The floor in view is playing again. */
   readonly again: boolean;
   readonly playAgain: () => void;
-  /** Whether the message that wakes the sandbox's bot was sent. */
-  readonly woken: boolean;
-  readonly wake: () => void;
-  /** The way on wakes that bot first. */
-  readonly wakesNext: boolean;
+  /** Whether the message on the Sandboxes floor was sent. */
+  readonly sent: boolean;
+  readonly send: () => void;
+  /** The way on sends that message first. */
+  readonly sendsNext: boolean;
   /** The floor in view still shows version 1. */
   readonly inVersion1: boolean;
   readonly setLamp: (lamp: boolean) => void;
@@ -173,23 +174,23 @@ function useVisit(
   const [round, setRound] = useState(0);
   const [again, setAgain] = useState(false);
   /** Done for whoever comes back from past that floor, as its light is. */
-  const [woken, setWoken] = useState(() => lit.has(FLOOR.sandboxes));
+  const [sent, setSent] = useState(() => lit.has(FLOOR.sandboxes));
   const lamp = floor !== null && lit.has(floor);
   const inVersion1 = floor !== null && opening === "from-v1" && !lamp;
-  const wakesNext = floor === FLOOR.sandboxes && !inVersion1 && !woken;
+  const sendsNext = floor === FLOOR.sandboxes && !inVersion1 && !sent;
 
   const setLamp = (on: boolean): void => {
     if (floor === null) return;
-    if (floor === FLOOR.sandboxes) setWoken(false);
+    if (floor === FLOOR.sandboxes) setSent(false);
     const next = new Set(lit);
     if (on) next.add(floor);
     else next.delete(floor);
     setLit(next);
   };
   /** The message can be sent before the floor's light has come on by itself. */
-  const wake = (): void => {
+  const send = (): void => {
     if (!lamp) setLamp(true);
-    setWoken(true);
+    setSent(true);
   };
   const close = (): void => {
     // Whoever only set up a computer has been on the tour before.
@@ -217,8 +218,8 @@ function useVisit(
       setLamp(true);
       return;
     }
-    if (wakesNext) {
-      wake();
+    if (sendsNext) {
+      send();
       return;
     }
     if (at < stops.length - 1) {
@@ -253,9 +254,9 @@ function useVisit(
     lit,
     round,
     again,
-    woken,
-    wake,
-    wakesNext,
+    sent,
+    send,
+    sendsNext,
     playAgain: () => {
       setLamp(true);
       setAgain(true);
@@ -455,7 +456,7 @@ export function WhatsNewPage(props: TourInput): ReactNode {
 
 /** What the building shows of a visit. */
 function sceneOf(
-  { step, lamp, round, woken }: Visit,
+  { step, lamp, round, sent }: Visit,
   setup: TourSetup | null,
   shown: Pick<TourScene, "opening" | "look" | "friends" | "making">,
 ): TourScene {
@@ -466,7 +467,7 @@ function sceneOf(
     // The agents that are on light the ground floor.
     lamp: isSetupStep(step) ? crew.length > 0 : lamp,
     round,
-    woken,
+    sent,
     crew,
     boxes: setup?.boxes ?? 0,
   };
@@ -493,8 +494,8 @@ function FloorPicture(props: {
       onLamp={opening === "from-v1" ? visit.setLamp : null}
       played={played}
       onReplay={calm ? null : visit.playAgain}
-      woken={visit.woken}
-      onWake={visit.wake}
+      sent={visit.sent}
+      onSend={visit.send}
     />
   );
 }
@@ -722,19 +723,19 @@ function WayUp(props: {
   readonly setsUp: boolean;
 }): ReactNode {
   const { visit, opening, setsUp } = props;
-  const { step, floor, inVersion1, wakesNext } = visit;
+  const { step, floor, inVersion1, sendsNext } = visit;
   return (
     <div className="whats-new-way">
       <WhatsNewGo
-        label={goLabel(step, { inVersion1, wakesNext, setsUp })}
+        label={goLabel(step, { inVersion1, sendsNext, setsUp })}
         passes={false}
         onGo={visit.goOn}
       />
       {floor === null ? null : props.where}
       {floor === FLOOR.sandboxes ? (
         <p role="status" className="sr-only">
-          {visit.woken
-            ? `You asked it to test a wrong password. ${SANDBOX_REPLY}`
+          {visit.sent
+            ? `You: ${SANDBOX_REQUEST} Your bot: ${SANDBOX_REPLY}`
             : null}
         </p>
       ) : null}
@@ -760,15 +761,15 @@ function goLabel(
   step: TourStep,
   way: {
     readonly inVersion1: boolean;
-    readonly wakesNext: boolean;
+    readonly sendsNext: boolean;
     readonly setsUp: boolean;
   },
 ): string {
-  const { inVersion1, wakesNext, setsUp } = way;
+  const { inVersion1, sendsNext, setsUp } = way;
   if (inVersion1) return "Turn on the light";
-  if (wakesNext) return "Wake the bot";
+  if (sendsNext) return "Send it to the cloud";
   if (step === "intro") return setsUp ? "Come in" : "Show me around";
-  return step === FLOOR.sandboxes ? "Light it all up" : "Next floor";
+  return step === FLOOR.sandboxes ? "Finish" : "Next";
 }
 
 type Row = readonly [subject: string, now: string];
@@ -787,17 +788,44 @@ const PERMISSIONS_REMOVED: Row = [
   "Replaced by Auto",
 ];
 
-const ALSO: readonly Row[] = [
-  ["Dashboard", "What each task delivered"],
-  ["Move a task", "Hand it to a team"],
+interface Extra {
+  readonly name: string;
+  readonly what: string;
+  /** Where the person finds it in the app. */
+  readonly where: string;
+}
+
+const ALSO: readonly Extra[] = [
+  {
+    name: "Dashboard",
+    what: "See the pull requests, reviews and answers a task has delivered.",
+    where: "Task menu › Dashboard",
+  },
+  {
+    name: "Move a task",
+    what: "Give a task to your team, with its bots and history.",
+    where: "Task menu › Move to…",
+  },
 ];
 
 /** Changes to what somebody upgrading knows. */
-const ALSO_NEW: readonly Row[] = [
+const ALSO_NEW: readonly Extra[] = [
   ...ALSO,
-  ["Focused view", "Just the messages meant for you"],
-  ["Workers", "Your bots in 3D, workers behind each"],
-  ["Side tab view", "Bots listed under each task"],
+  {
+    name: "Focused view",
+    what: "Read what your bot says to you. Its steps stay one press away.",
+    where: "The eye in a chat",
+  },
+  {
+    name: "Workers",
+    what: "Bots can start helpers of their own. See who is working for whom, in 3D.",
+    where: "Task menu › Workers",
+  },
+  {
+    name: "Side tab view",
+    what: "See every open task’s bots beside your tabs, and which ones need you.",
+    where: "Settings › Appearance › Layout",
+  },
 ];
 
 function useMovedRows(): readonly Row[] {
@@ -931,7 +959,14 @@ function End(props: {
         ) : null}
         <section>
           <h2>More to try</h2>
-          <Rows rows={opening === "new" ? ALSO : ALSO_NEW} />
+          <ul className="whats-new-extras">
+            {(opening === "new" ? ALSO : ALSO_NEW).map((extra) => (
+              <li key={extra.name}>
+                <b>{extra.name}</b> <small>{extra.where}</small>
+                <p>{extra.what}</p>
+              </li>
+            ))}
+          </ul>
         </section>
       </div>
     </>
