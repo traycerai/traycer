@@ -149,6 +149,52 @@ test("Settings can be promoted to a tab on desktop and closed from the strip", a
   await expect(row).toHaveCount(0);
 });
 
+test("a resized Settings modal gives the section the full width until the list is requested", async ({
+  page,
+}) => {
+  await openSettings(page, 1280, true);
+  const dialog = page.getByRole("dialog");
+  const sidebar = dialog.locator("[data-settings-sidebar]");
+  const pane = dialog.locator("[data-settings-panel-pane]");
+  const back = dialog.getByRole("button", { name: "Settings", exact: true });
+  await expect(sidebar).toBeVisible();
+  for (const width of [640, 500, 390, 320]) {
+    await page.setViewportSize({ width, height: 800 });
+    await expect(sidebar).toHaveCount(0);
+    await expect(back).toBeVisible();
+    await expect
+      .poll(() => pane.evaluate((element) => element.clientWidth))
+      .toBeGreaterThanOrEqual(width - 2);
+  }
+
+  await back.click();
+  const last = sidebar.getByTestId(/^settings-sidebar-item-/).last();
+  await last.scrollIntoViewIfNeeded();
+  await expect(last).toBeInViewport();
+  await expect
+    .poll(() => sidebar.evaluate((list) => list.scrollTop))
+    .toBeGreaterThan(0);
+  await sidebar
+    .getByRole("button", { name: "Appearance", exact: true })
+    .click();
+  await expect(
+    pane.getByRole("heading", { name: "Appearance", exact: true }),
+  ).toBeVisible();
+  await back.click();
+  const search = sidebar.getByRole("combobox", { name: "Search settings" });
+  await search.fill("Appearance");
+  await search.press("Enter");
+  await expect(back).toBeVisible();
+  await expect(sidebar).toHaveCount(0);
+  await back.click();
+  for (const width of [768, 1280]) {
+    await page.setViewportSize({ width, height: 800 });
+    await expect(sidebar).toBeVisible();
+    await expect(pane).toBeVisible();
+    await expect(back).toHaveCount(0);
+  }
+});
+
 test("the open Settings modal becomes a phone sheet without promotion", async ({
   page,
 }) => {
