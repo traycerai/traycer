@@ -14,9 +14,13 @@ export interface RetainedValueSize {
 }
 
 const textEncoder = new TextEncoder();
+const LONG_STRING_LENGTH = 64 * 1024;
 
 export function v8StringWidth(value: string): 1 | 2 {
   // V8 uses one-byte strings when every UTF-16 code unit fits in Latin-1.
+  if (value.length >= LONG_STRING_LENGTH) {
+    return /[\u0100-\uffff]/.test(value) ? 2 : 1;
+  }
   for (let index = 0; index < value.length; index += 1) {
     if (value.charCodeAt(index) > 0xff) return 2;
   }
@@ -89,13 +93,25 @@ export function estimatedHeapBytes(value: unknown): number {
 }
 
 export function retainedValueSize(value: unknown): RetainedValueSize {
+  let omittedBytes = 0;
   const json = JSON.stringify(value, (_key, entry: unknown): unknown => {
+    // For large strings such as inline images, leave both quotes in JSON
+    // and count unescaped printable ASCII separately. Exclude double
+    // quotes (0x22) and backslashes (0x5c), which need escaping.
+    if (
+      typeof entry === "string" &&
+      entry.length >= LONG_STRING_LENGTH &&
+      !/[^\x20-\x21\x23-\x5b\x5d-\x7e]/.test(entry)
+    ) {
+      omittedBytes += entry.length;
+      return "";
+    }
     if (entry instanceof Set) return [...entry];
     if (entry instanceof Map) return [...entry.entries()];
     return entry;
   });
   return {
-    rawBytes: textEncoder.encode(json).byteLength,
+    rawBytes: textEncoder.encode(json).byteLength + omittedBytes,
     estimatedHeapBytes: estimatedHeapBytes(value),
   };
 }
