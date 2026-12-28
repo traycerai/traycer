@@ -561,6 +561,7 @@ interface FakeBridge {
       readonly pidMetadataFile: string;
     };
     readonly hostController: FakeHostController;
+    readonly reopenForHostUpdate: Mock;
   };
   handleInvoke(
     environment: string,
@@ -591,12 +592,50 @@ function makeBridgeWithHostController(
         pidMetadataFile: join(workHome, "pid.json"),
       },
       hostController,
+      reopenForHostUpdate: vi.fn(),
     },
     handleInvoke(environment, handler) {
       handlers.set(environment, async (event, raw) => handler(event, raw));
     },
   };
 }
+
+it("checks the current Windows refusal again before reopening", async () => {
+  installFakeCli({ runResult: {}, streamResult: {} });
+  const mgmt = await import("../host-management-ipc");
+  const { RunnerHostInvoke } =
+    await import("../../../ipc-contracts/ipc-channels");
+  const bridge = makeBridge();
+  mgmt.registerHostManagementIpc(bridge as never);
+  const reopen = bridge.handlers.get(
+    RunnerHostInvoke.traycerHostReopenForUpdate,
+  );
+  if (!reopen) throw new Error("Missing reopen handler");
+  const controller = bridge.options.hostController;
+  const initial = controller.getStatusResult;
+  const saved = Object.getOwnPropertyDescriptor(process, "platform");
+  try {
+    Object.defineProperty(process, "platform", {
+      configurable: true,
+      value: "win32",
+    });
+    await reopen(null, { code: "E_WINDOWS_HOST_REOPEN_REQUIRED" });
+    expect(bridge.options.reopenForHostUpdate).not.toHaveBeenCalled();
+    controller.getStatusResult = {
+      ...initial,
+      lastEnsureFailure: {
+        code: "E_WINDOWS_HOST_REOPEN_REQUIRED",
+        message: "Update blocked",
+      },
+    };
+    await reopen(null, null);
+    expect(
+      bridge.options.reopenForHostUpdate,
+    ).toHaveBeenCalledExactlyOnceWith();
+  } finally {
+    if (saved) Object.defineProperty(process, "platform", saved);
+  }
+});
 
 describe("host-management IPC - configurable host name", () => {
   it("persists a custom host name in the active host layout and reloads the snapshot", async () => {
