@@ -358,6 +358,7 @@ test("the wait becomes the lesson without moving the scrolled and lit row", asyn
   const dialog = await openLesson(page, undefined);
   await dialog.getByRole("button", { name: "340 workers" }).click();
   await dialog.getByRole("button", { name: "Show 330 more" }).first().click();
+  await scrollTo(dialog, 0.5);
   const worker = workerRow(dialog, "Worker 200").first();
   await worker.click();
   const list = await listOf(dialog);
