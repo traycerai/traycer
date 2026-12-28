@@ -978,7 +978,7 @@ test.describe("on a phone", () => {
             { once: true, capture: true },
           ),
         );
-        await retry.click();
+        await retry.click({ scroll: "none" });
       } else {
         await page.evaluate(() =>
           document.body.setAttribute("data-arrived", ""),
