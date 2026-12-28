@@ -14,14 +14,17 @@ interface TranscriptShell {
   readonly shellHostId: string | null;
 }
 
+const UNKNOWN_PRESENCE: ManagedCommandPresence = { kind: "unknown" };
+
 /**
  * The shell a transcript card names, as the serving host's live sessions know
  * it. A live entry settles its host: one that names none runs on the host whose
  * session holds it.
  *
  * A copy served by another host than its chat's own keeps the host its card was
- * stamped with, and reads no deletion from that host: the session there is
- * another chat's, even under the same id.
+ * stamped with. A live entry there that runs elsewhere is another shell, and
+ * its absence there is no deletion: the session is another chat's, even under
+ * the same id.
  */
 export function useTranscriptShell(stamp: {
   readonly commandId: string;
@@ -39,16 +42,18 @@ export function useTranscriptShell(stamp: {
     return {
       presence:
         servedElsewhere && presence.kind === "absent"
-          ? { kind: "unknown" }
+          ? UNKNOWN_PRESENCE
           : presence,
       shellHostId: stampedHostId,
     };
   }
-  return {
-    presence,
-    shellHostId:
-      servedElsewhere && stampedHostId !== null
-        ? stampedHostId
-        : (presence.command.hostId ?? owner?.hostId ?? null),
-  };
+  const liveHostId = presence.command.hostId ?? owner?.hostId ?? null;
+  if (
+    servedElsewhere &&
+    stampedHostId !== null &&
+    stampedHostId !== liveHostId
+  ) {
+    return { presence: UNKNOWN_PRESENCE, shellHostId: stampedHostId };
+  }
+  return { presence, shellHostId: liveHostId };
 }

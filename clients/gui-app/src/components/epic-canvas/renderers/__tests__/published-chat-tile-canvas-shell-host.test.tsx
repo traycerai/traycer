@@ -19,6 +19,7 @@ import type {
 } from "@traycer/protocol/host/managed-command/unary-schemas";
 import type { ChatPortForward } from "@traycer/protocol/host/port-forward";
 import { advanceLegendListTime } from "@/components/chat/__tests__/legend-list-test-environment";
+import { cardTitle } from "@/components/chat/segments/__tests__/managed-command-card-title";
 import { clearChatPartCache } from "@/lib/chats/cloud-chat-part-cache";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
@@ -115,6 +116,18 @@ function liveShell(description: string): ChatManagedCommand {
   };
 }
 
+/** The same shell, ended: facts a card shows only if it reads this row. */
+function endedShell(
+  description: string,
+  monitoring: boolean,
+): ChatManagedCommand {
+  return {
+    ...liveShell(description),
+    monitoring,
+    status: { state: "exited", exitCode: 1, signal: null, exitedAtMs: 90 },
+  };
+}
+
 describe("shell cards on a published copy", () => {
   const canvas = mountPublishedChatCanvas();
   const {
@@ -164,13 +177,14 @@ describe("shell cards on a published copy", () => {
       await showCopy([shellCall(event, SERVING_HOST)]);
       expect(labels(SERVING_HOST)).toBe(1);
 
-      act(() => session.setCommands([liveShell("live watcher")]));
+      act(() => session.setCommands([endedShell("live watcher", true)]));
 
-      // The start card reads the live entry's name, so the row reached it.
+      // The start card reads the live entry, so the row reached it.
       if (event === "started") {
         expect(
           screen.getByText("live watcher", { exact: false }),
         ).not.toBeNull();
+        expect(screen.getByText("Exited · code 1")).not.toBeNull();
       }
       expect(labels(SERVING_HOST)).toBe(1);
     },
@@ -186,42 +200,60 @@ describe("shell cards on a published copy", () => {
       act(() => session.setCommands([liveShell("deploy watcher")]));
 
       expect(labels(SERVING_HOST)).toBe(1);
+      fireEvent.click(screen.getByRole("button", { name: DOOR_NAME }));
+      expect(openedOutputHosts()).toEqual([SERVING_HOST]);
     },
   );
 
-  it.each([
-    { event: "started", serving: "lacks that shell", held: [] },
-    { event: "restarted", serving: "lacks that shell", held: [] },
-    {
-      event: "started",
-      serving: "has a shell of the same id",
-      held: [liveShell("deploy watcher")],
-    },
-    {
-      event: "restarted",
-      serving: "has a shell of the same id",
-      held: [liveShell("deploy watcher")],
-    },
-  ] as const)(
-    "keeps a $event card on the chat's host when the serving host's same-id chat $serving",
-    async ({ event, held }) => {
+  /** The hosts of the output tiles a door has opened. */
+  function openedOutputHosts(): readonly string[] {
+    const tiles =
+      useEpicCanvasStore.getState().canvasByTabId[TAB_ID]?.tilesByInstanceId ??
+      {};
+    return Object.values(tiles).flatMap((tile) =>
+      tile?.type === "managed-command-output" ? [tile.hostId] : [],
+    );
+  }
+
+  /** Its host is the chat's: unlabelled, and its door opens there. */
+  function expectShellOnChatHost(): void {
+    expect(labels(SERVING_HOST)).toBe(0);
+    const door = screen.getByRole("button", { name: DOOR_NAME });
+    expect(door.getAttribute("aria-disabled")).toBeNull();
+    fireEvent.click(door);
+    expect(openedOutputHosts()).toEqual([OWNER_NODE.hostId]);
+  }
+
+  it.each(["started", "restarted"] as const)(
+    "keeps a %s card on the chat's host when the serving host's same-id chat lacks that shell",
+    async (event) => {
       const session = sameIdSessionOnServingHost();
-      act(() => session.setCommands(held));
+      act(() => session.setCommands([]));
       await showCopy([shellCall(event, OWNER_NODE.hostId)]);
 
-      expect(labels(SERVING_HOST)).toBe(0);
-      const door = screen.getByRole("button", { name: DOOR_NAME });
-      expect(door.getAttribute("aria-disabled")).toBeNull();
-      fireEvent.click(door);
+      expectShellOnChatHost();
+    },
+  );
 
-      const tiles =
-        useEpicCanvasStore.getState().canvasByTabId[TAB_ID]?.tilesByInstanceId;
-      expect(Object.values(tiles ?? {})).toContainEqual(
-        expect.objectContaining({
-          type: "managed-command-output",
-          hostId: OWNER_NODE.hostId,
-        }),
-      );
+  it.each(["started", "restarted"] as const)(
+    "keeps a %s card's own facts over a same-id row on the serving host",
+    async (event) => {
+      const session = sameIdSessionOnServingHost();
+      act(() => session.setCommands([endedShell("local job", false)]));
+      await showCopy([shellCall(event, OWNER_NODE.hostId)]);
+
+      expect(screen.queryByText("local job", { exact: false })).toBeNull();
+      if (event === "started") {
+        expect(
+          screen.getByText(cardTitle("Monitor · deploy watcher")),
+        ).not.toBeNull();
+        expect(
+          document.querySelector('[data-monitor-icon="on"]'),
+        ).not.toBeNull();
+        expect(document.querySelector('[data-monitor-icon="off"]')).toBeNull();
+        expect(screen.queryByText("Exited · code 1")).toBeNull();
+      }
+      expectShellOnChatHost();
     },
   );
 

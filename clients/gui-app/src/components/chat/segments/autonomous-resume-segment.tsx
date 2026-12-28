@@ -24,6 +24,7 @@ import {
   useMaybeChatTranscript,
 } from "@/components/chat/chat-transcript-context";
 import { managedCommandNoun } from "@/lib/managed-commands/managed-command-copy";
+import { isConcreteChatHostId } from "@/lib/chats/chat-tab-ownership";
 import { useManagedCommandDoor } from "@/lib/managed-commands/use-managed-command-door";
 import { useChatContainerId } from "@/components/chat/chat-container-context";
 import { useManagedCommandPresence } from "@/stores/managed-commands/managed-commands-for-chat";
@@ -560,8 +561,9 @@ function ResumeCompletionCardBody(props: {
 
 /**
  * Opens the output window for the command whose delivery woke this turn.
- * Absent on an older trigger that carries no command id - there
- * is nothing to open, and a dead button would be worse than none.
+ * Absent on an older trigger that carries no command id, and on a copy that
+ * does not know its chat's host - there is nothing to open, and a dead button
+ * would be worse than none.
  *
  * The same door the start and restart cards use, presence gate included: this
  * card outlives its shell too, and a live button on a deleted one would open -
@@ -588,24 +590,28 @@ function ResumeManagedCommandDoor(props: {
   // host is the only one that could answer, and the door stays open - the
   // output window it opens gives its own account of what it finds, exactly
   // the `unknown` contract. Only a null-origin digest, which the chat's own
-  // host wrote for its own shell, takes the deletion gate.
+  // host wrote for its own shell, takes the deletion gate, and only where that
+  // host serves the chat.
+  const servedElsewhere = useChatServedElsewhere();
   const presence = useManagedCommandPresence({
     epicId,
     commandId: managedCommand?.commandId ?? "",
-    owner: originHostId === null ? transcript : null,
+    owner: originHostId === null && !servedElsewhere ? transcript : null,
   });
   const chatHostId = use(ChatHostContext);
-  const servedElsewhere = useChatServedElsewhere();
   const openOutput = useManagedCommandDoor();
   if (managedCommand === null || openOutput === null) return null;
+  // The door reads `null` as the tab's host, which on a copy is not the chat's.
+  const shellHostId = originHostId ?? (servedElsewhere ? chatHostId : null);
+  if (servedElsewhere && !isConcreteChatHostId(shellHostId)) return null;
   const door = (
     <ManagedCommandTranscriptDoor
       commandId={managedCommand.commandId}
-      hostId={originHostId}
+      hostId={shellHostId}
       chatHostId={chatHostId}
-      gone={presence.kind === "absent" && !servedElsewhere}
+      gone={presence.kind === "absent"}
       onOpen={(commandId) => {
-        openOutput(commandId, originHostId);
+        openOutput(commandId, shellHostId);
       }}
       testId={`resume-managed-command-door-${props.trigger.blockId}`}
     />

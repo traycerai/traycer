@@ -772,25 +772,94 @@ describe.each([
   });
 });
 
-describe("the resume card of a chat served from another host, with a same-id chat there", () => {
-  it("keeps its door, whatever that chat's shells are", async () => {
-    await mountDirectory([computer(CHAT_HOST, "Chat Mac")], VIEWER_HOST);
-    const session = installManagedCommandChatSession({
-      epicId: EPIC_ID,
-      chatId: CHAT_ID,
-      hostId: SHELL_HOST,
-    });
-    act(() => {
-      session.setConnectionStatus("open");
-      session.setCommands([]);
-    });
-    mountServed(resumeCard(null), SHELL_HOST, CHAT_HOST);
+function resumeDoor(): HTMLElement | null {
+  return screen.queryByTestId("resume-managed-command-door-block-1");
+}
 
-    expect(
-      screen
-        .getByRole("button", { name: /^Open in tab/ })
-        .getAttribute("aria-disabled"),
-    ).toBeNull();
+/** A session on `hostId` under the chat's id, holding `commands`. */
+function sameIdChatOn(
+  hostId: string,
+  commands: readonly ChatManagedCommand[],
+): void {
+  const session = installManagedCommandChatSession({
+    epicId: EPIC_ID,
+    chatId: CHAT_ID,
+    hostId,
+  });
+  act(() => {
+    session.setConnectionStatus("open");
+    session.setCommands(commands);
+  });
+}
+
+/** A digest naming no host means the chat's own, not the copy's serving one. */
+describe("the resume card of a chat served from another host", () => {
+  beforeEach(async () => {
+    await mountDirectory([computer(CHAT_HOST, "Chat Mac")], VIEWER_HOST);
+  });
+
+  it.each([
+    { serving: "holds that command", commands: [shell(SHELL_HOST)] },
+    { serving: "has no command", commands: [] },
+  ])(
+    "opens a hostless digest on the chat's host when the serving host's same-id chat $serving",
+    ({ commands }) => {
+      sameIdChatOn(SHELL_HOST, commands);
+      mountServed(resumeCard(null), SHELL_HOST, CHAT_HOST);
+
+      fireEvent.click(screen.getByRole("button", { name: "Open in tab" }));
+
+      expect(openedOutputHost()).toBe(CHAT_HOST);
+    },
+  );
+
+  it.each([
+    { owner: "empty", chatHostId: "" },
+    { owner: "the pool", chatHostId: POOL_HOST_ID },
+  ])(
+    "has no door for a hostless digest when the owner is $owner",
+    ({ chatHostId }) => {
+      mountServed(resumeCard(null), SHELL_HOST, chatHostId);
+
+      expect(screen.getByText("deploy watcher")).not.toBeNull();
+      expect(resumeDoor()).toBeNull();
+    },
+  );
+
+  it.each([
+    { owner: "empty", chatHostId: "" },
+    { owner: "the pool", chatHostId: POOL_HOST_ID },
+  ])(
+    "still opens a digest's named host when the owner is $owner",
+    ({ chatHostId }) => {
+      mountServed(resumeCard("host-far"), SHELL_HOST, chatHostId);
+
+      fireEvent.click(screen.getByRole("button", { name: "Open in tab" }));
+
+      expect(openedOutputHost()).toBe("host-far");
+    },
+  );
+});
+
+describe("the resume card of an ordinary chat, for a digest naming no host", () => {
+  beforeEach(async () => {
+    await mountDirectory([computer(CHAT_HOST, "Chat Mac")], VIEWER_HOST);
+  });
+
+  it("opens on the chat's host", () => {
+    sameIdChatOn(CHAT_HOST, [shell(CHAT_HOST)]);
+    mount(resumeCard(null), CHAT_HOST);
+
+    fireEvent.click(screen.getByRole("button", { name: "Open in tab" }));
+
+    expect(openedOutputHost()).toBe(CHAT_HOST);
+  });
+
+  it("shows the deleted door once the chat's host lacks the shell", () => {
+    sameIdChatOn(CHAT_HOST, []);
+    mount(resumeCard(null), CHAT_HOST);
+
+    expect(resumeDoor()?.getAttribute("aria-disabled")).toBe("true");
   });
 });
 
