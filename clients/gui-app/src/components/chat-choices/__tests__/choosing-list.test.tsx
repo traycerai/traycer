@@ -75,7 +75,7 @@ it("offers only eligible bots, opens at the suggested place, and ticks the choic
   expect(entries).toContain("Checkout page redesign");
   expect(entries).not.toContain("Load test");
   expect(entries).not.toContain("BTW - what is an idempotency key");
-  fireEvent.click(within(list).getByRole("tab", { name: "A thread of" }));
+  fireEvent.mouseDown(within(list).getByRole("tab", { name: "A thread of" }));
   fireEvent.click(
     within(list).getByRole("option", { name: "Checkout page redesign" }),
   );
@@ -84,6 +84,13 @@ it("offers only eligible bots, opens at the suggested place, and ticks the choic
       task.chatChoiceRequests().filter(({ kind }) => kind === "save"),
     ).toHaveLength(1),
   );
+  expect(
+    task.chatChoiceRequests().find(({ kind }) => kind === "save"),
+  ).toMatchObject({
+    choices: [
+      { chatId: "load", place: { kind: "thread", botChatId: "checkout" } },
+    ],
+  });
   expect(screen.queryByRole("listbox", { name: "Change to" })).toBeNull();
 });
 
@@ -125,6 +132,7 @@ it("does not save when the already ticked option is pressed again", async () => 
   const ownBot = within(list).getByRole("option", { name: "A bot of its own" });
   expect(ownBot.getAttribute("data-checked")).toBe("true");
   fireEvent.click(ownBot);
+  expect(screen.queryByRole("listbox", { name: "Change to" })).toBeNull();
   expect(
     task.chatChoiceRequests().filter(({ kind }) => kind === "save"),
   ).toEqual([]);
