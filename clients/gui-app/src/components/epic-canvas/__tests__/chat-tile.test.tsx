@@ -148,7 +148,6 @@ import {
   setLegendListScrollContainerScrollHeightOverride,
   settleLegendList,
 } from "@/components/chat/__tests__/legend-list-test-environment";
-import { modLabel } from "@/lib/keybindings/platform";
 import { appLogger } from "@/lib/logger";
 import type { ImageBytes } from "@/lib/attachments/image-bytes";
 import {
@@ -209,6 +208,7 @@ interface ForkCreateRequest {
   readonly forkSource: {
     readonly sourceChatId: string;
     readonly interviewBlockId: string | null;
+    readonly carriedInterviews: "pending" | "settled" | null;
   };
 }
 
@@ -3747,79 +3747,6 @@ function streamingInterviewAssistantMessage(): Message {
     serviceTier: null,
     envCredentialVar: null,
     imageResolutions: [],
-  };
-}
-
-function answeredInterviewAssistantMessage(): Message {
-  const message = streamingInterviewAssistantMessage();
-  if (message.role !== "assistant") {
-    throw new Error("expected assistant interview fixture");
-  }
-  return {
-    ...message,
-    blocks: [
-      {
-        type: "interview",
-        blockId: "question-1",
-        status: "completed",
-        timestamp: 4,
-        toolName: "AskUserQuestion",
-        title: "Need input",
-        description: "One decision is required.",
-        questions: [
-          {
-            questionId: null,
-            question: "Which path should we take?",
-            header: null,
-            options: [
-              { label: "Option A", description: null, preview: null },
-              { label: "Option B", description: null, preview: null },
-            ],
-            multiSelect: false,
-            allowsCustomAnswer: null,
-          },
-        ],
-        answers: [
-          {
-            questionId: null,
-            question: "Which path should we take?",
-            values: ["Option A"],
-            notes: null,
-            selection: null,
-          },
-        ],
-        error: null,
-        metadata: null,
-        outcome: null,
-        draftAnswers: [],
-        settlement: null,
-        diagnostics: [],
-        delivery: null,
-        settlementExtensions: {},
-      },
-    ],
-    timestamp: 4,
-    turnId: "turn-active",
-  };
-}
-
-function skippedInterviewAssistantMessage(): Message {
-  const message = answeredInterviewAssistantMessage();
-  if (message.role !== "assistant") {
-    throw new Error("expected assistant interview fixture");
-  }
-  return {
-    ...message,
-    blocks: message.blocks.map((block) =>
-      block.type === "interview"
-        ? {
-            ...block,
-            status: "errored" as const,
-            answers: [],
-            error: "Skipped by user",
-          }
-        : block,
-    ),
   };
 }
 
@@ -15124,7 +15051,11 @@ describe("<ChatTile />", () => {
       });
       expect(forkCreateTestState.mutate.mock.calls[0]?.[0]).toMatchObject({
         parentId: threadOf ?? parentChatId,
-        forkSource: { sourceChatId: chatId },
+        forkSource: {
+          sourceChatId: chatId,
+          interviewBlockId: null,
+          carriedInterviews: "settled",
+        },
       });
     },
   );
@@ -15288,50 +15219,6 @@ describe("<ChatTile />", () => {
       expect(screen.queryByTestId("assistant-fork-chat") !== null).toBe(
         !assistantTask,
       );
-    },
-  );
-
-  it.each(
-    [
-      {
-        card: "a pending question",
-        message: streamingInterviewAssistantMessage,
-        drawn: "Which path should we take?",
-        pendingInterviews: [{ blockId: "question-1", requestedAt: 3 }],
-      },
-      {
-        card: "an answered question",
-        message: answeredInterviewAssistantMessage,
-        drawn: "Answered 1 question",
-        pendingInterviews: [],
-      },
-    ].flatMap((question) => TASKS.map((row) => ({ ...row, ...question }))),
-  )(
-    "offers Cross Question and A/B Fork on $card outside the assistant task alone: $task",
-    async ({ assistantTask, message, drawn, pendingInterviews }) => {
-      assistant.task = assistantTask;
-      setCourierDetailedView(CHAT_ARTIFACT.id, true);
-      renderChatTile();
-      await waitForChatTileLoaded();
-
-      act(() => {
-        emitChatSnapshotWithMessages({
-          callbacks: chatHarness.callbacks(),
-          access: "owner",
-          queueItems: [],
-          settings: SESSION_SETTINGS,
-          messages: [hostUserMessage(), message()],
-          activeTurn: runningActiveTurn(),
-          pendingInterviews,
-        });
-      });
-      await screen.findAllByText(drawn);
-
-      expect(
-        ["Cross Question", "A/B Fork"].map(
-          (name) => screen.queryByRole("button", { name }) !== null,
-        ),
-      ).toEqual([!assistantTask, !assistantTask]);
     },
   );
 
@@ -16266,79 +16153,6 @@ describe("<ChatTile />", () => {
     } finally {
       vi.useRealTimers();
     }
-  });
-
-  it("shows resolved Q&A fork actions while the assistant turn continues", async () => {
-    directoryListTestState.entries = [remoteEntry(HOST_ID, null)];
-    setCourierDetailedView(CHAT_ARTIFACT.id, true);
-    renderChatTile();
-
-    await waitForChatTileLoaded();
-
-    const handle = __getOpenEpicRegistryForTests().get(EPIC_ID);
-    if (handle === null) {
-      throw new Error("expected live epic handle");
-    }
-
-    act(() => {
-      listChatRecords(
-        handle,
-        SEED.chats.map((row) => ({ ...row, chatKind: "agent" })),
-      );
-      emitChatSnapshotWithMessages({
-        callbacks: chatHarness.callbacks(),
-        access: "owner",
-        queueItems: [],
-        settings: SESSION_SETTINGS,
-        messages: [hostUserMessage(), answeredInterviewAssistantMessage()],
-        activeTurn: runningActiveTurn(),
-      });
-    });
-
-    expect(
-      await screen.findByRole("button", { name: "Cross Question" }),
-    ).not.toBeNull();
-    expect(screen.getByRole("button", { name: "A/B Fork" })).not.toBeNull();
-
-    fireEvent.click(screen.getByRole("button", { name: "Cross Question" }));
-
-    const titleInput = await screen.findByLabelText("Fork worker title");
-    if (!(titleInput instanceof HTMLInputElement)) {
-      throw new Error("expected fork title input");
-    }
-    expect(titleInput.value).toBe("Cross Question - Chat 1");
-
-    const forkButton = screen.getByRole("button", { name: "Fork" });
-    expect(within(forkButton).getByText(modLabel())).not.toBeNull();
-    expect(within(forkButton).getByText("↵")).not.toBeNull();
-
-    fireEvent.keyDown(window, { key: "Enter", metaKey: true });
-
-    const [forkCall] = forkCreateTestState.mutate.mock.calls;
-    expect(forkCall[0].forkSource.interviewBlockId).toBe("question-1");
-  });
-
-  it("shows Q&A fork actions after the question is skipped", async () => {
-    setCourierDetailedView(CHAT_ARTIFACT.id, true);
-    renderChatTile();
-
-    await waitForChatTileLoaded();
-
-    act(() => {
-      emitChatSnapshotWithMessages({
-        callbacks: chatHarness.callbacks(),
-        access: "owner",
-        queueItems: [],
-        settings: SESSION_SETTINGS,
-        messages: [hostUserMessage(), skippedInterviewAssistantMessage()],
-        activeTurn: runningActiveTurn(),
-      });
-    });
-
-    expect(
-      await screen.findByRole("button", { name: "Cross Question" }),
-    ).not.toBeNull();
-    expect(screen.getByRole("button", { name: "A/B Fork" })).not.toBeNull();
   });
 
   it("falls back to client-local last-used settings when the chat has no session settings", async () => {

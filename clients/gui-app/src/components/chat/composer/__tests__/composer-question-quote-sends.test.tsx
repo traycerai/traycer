@@ -23,8 +23,8 @@ import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import type { ChatComposerSubmitInput } from "@/components/chat/composer/chat-composer";
 
 const address: ChatDraftAddress = {
-  epicId: "cross-question-send-task",
-  chatId: "cross-question-send-chat",
+  epicId: "question-quote-send-task",
+  chatId: "question-quote-send-chat",
 };
 const quote = buildQuoteBlockquote({
   text: "Question: Enable caching?",
@@ -46,7 +46,7 @@ function setup() {
   const toolbarStore = createComposerToolbarStore({
     purpose: "run",
     reasoningFallback: "model-default",
-    seedKey: "cross-question-submit",
+    seedKey: "question-quote-submit",
     values: {
       ultracode: false,
       permission: "supervised",

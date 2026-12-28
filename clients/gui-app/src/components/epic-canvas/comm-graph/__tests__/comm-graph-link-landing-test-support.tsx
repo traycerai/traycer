@@ -39,6 +39,7 @@ import {
 import { handleHostIds } from "@/lib/registries/epic-session-registry";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import type { CommGraphAgentNode } from "@/lib/comm-graph/comm-graph-model";
+import { chatListRow } from "@/lib/registries/test-support/record-list-rows";
 import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
@@ -268,6 +269,27 @@ export function mountGraphCanvas() {
     };
   }
 
+  /**
+   * A published copy shows once its digests are checked, and the browser
+   * computes those off this thread, in real time. The clock here is a fake
+   * one: its frames can all pass before a digest is back on a busy machine.
+   */
+  function digestInTurn(): void {
+    const digest = vi
+      .spyOn(crypto.subtle, "digest")
+      .mockImplementation((algorithm, data) => {
+        if (algorithm !== "SHA-256") {
+          throw new Error("expected a SHA-256 digest");
+        }
+        const bytes = ArrayBuffer.isView(data)
+          ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+          : new Uint8Array(data);
+        const hash = createHash("sha256").update(bytes).digest();
+        return Promise.resolve(new Uint8Array(hash).buffer);
+      });
+    onTestFinished(() => digest.mockRestore());
+  }
+
   beforeEach(() => {
     // A jump no tab took stays parked, and the next case opens the same tab.
     useChatTranscriptJumpStore.setState(
@@ -275,6 +297,7 @@ export function mountGraphCanvas() {
       true,
     );
     publishForEveryOwner();
+    digestInTurn();
     useGraph.setState({ agents: [AGENT, SENDER], events: [], panel: "agent" });
     offline.clear();
     const binding = fixtureState.accountBinding;
@@ -510,6 +533,30 @@ export function mountGraphCanvas() {
       .splitPaneWithNode(TAB_ID, paneId, "right", second);
   }
 
+  /** A tab of the same chat that names another owner. */
+  const othersTab = {
+    ...canvas.OWNER_NODE,
+    ownerUserId: "u-2",
+    instanceId: "others-tab",
+  };
+
+  /** The task holds the chat as its owner's, and its creation from `hostId`. */
+  function recordOwnersChat(hostId: string): void {
+    act(() => {
+      canvas.session.store.getState().applyChatRecords(
+        [
+          {
+            ...chatListRow(canvas.OWNER_NODE.id, canvas.OWNER_NODE.name, 1),
+            ownerUserId: "u-1",
+            originHostId: canvas.OWNER_NODE.hostId,
+          },
+        ],
+        null,
+      );
+    });
+    act(() => useGraph.setState({ events: [{ ...created(1), hostId }] }));
+  }
+
   return {
     canvas,
     AGENT,
@@ -522,7 +569,9 @@ export function mountGraphCanvas() {
     goOffline,
     openSideBySide,
     otherOwnersCopy,
+    othersTab,
     readTaskElsewhere,
+    recordOwnersChat,
     refuseLiveStream,
     refuseOwnerStore,
     renderTask,

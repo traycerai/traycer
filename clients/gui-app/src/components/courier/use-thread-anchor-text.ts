@@ -75,13 +75,3 @@ function holdsAnchor(message: OpenMessage, anchorMessageId: string): boolean {
     message.blocks.some((block) => block.blockId === anchorMessageId)
   );
 }
-
-/** A question card's questions, one line each; `null` when none has text. */
-export function interviewAnchorText(
-  questions: ReadonlyArray<{ readonly question: string }>,
-): string | null {
-  const lines = questions
-    .map((question) => question.question.replace(/\s+/g, " ").trim())
-    .filter((line) => line.length > 0);
-  return lines.length === 0 ? null : lines.join("\n");
-}

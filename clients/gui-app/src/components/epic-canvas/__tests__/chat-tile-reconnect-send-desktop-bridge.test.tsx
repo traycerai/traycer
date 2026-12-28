@@ -1,70 +1,47 @@
 import {
-  closeReconnectDesktopBridge,
   desktopMain,
   landingMain,
   landingRequests,
   landingSends,
-} from "./chat-tile-reconnect-send-desktop-bridge-setup";
-import "./chat-tile-evicted-send-stubs";
-import {
-  afterAll,
-  afterEach,
-  beforeAll,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  vi,
-} from "vitest";
+  WINDOW_ID,
+  flushDesktop,
+  draftParagraphText,
+  parkFromEnter,
+  trackedDrafts,
+  installDesktopFixture,
+  mainDraftContent,
+  putText,
+  rowFor,
+  waitingRows,
+} from "./chat-tile-reconnect-send-desktop-controls";
+import { describe, expect, it, vi } from "vitest";
 import {
   act,
   cleanup,
   fireEvent,
-  screen,
   waitFor,
   within,
 } from "@testing-library/react";
-import {
-  parseMirroredDraftRow,
-  type LandingSendsRequest,
-} from "@traycer-clients/shared/landing-send-operations";
+import { type LandingSendsRequest } from "@traycer-clients/shared/landing-send-operations";
 import { settleLegendList } from "@/components/chat/__tests__/legend-list-test-environment";
 import {
   ADMITTED_SAVED_CREATOR_ACCESS,
   CHAT_ADDRESS,
   FIRST_TEXT,
   SECOND_TEXT,
-  TEAM_CREATOR_CHAT_SOURCE,
-  mountOnItsHost,
   openStream,
-  resetEvictedSendFixture,
   sendFramesOf,
-  settleEvictedSendHostTier,
   streams,
-  teardownEvictedSendFixture,
-  textInContent,
   textOnlyDraftOf,
 } from "./chat-tile-evicted-send-support";
 import { TEAM_ENVIRONMENT_OWNER_ID } from "./chat-tile-evicted-send-mock-state";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 
-const WINDOW_ID = "chat-reconnect-window";
-type TrackChatDraft = Extract<
-  LandingSendsRequest,
-  { readonly kind: "track-chat-draft-send" }
->;
 type RefuseChatDraft = Extract<
   LandingSendsRequest,
   { readonly kind: "refuse-chat-draft-send" }
 >;
-
-function trackedDrafts(): TrackChatDraft[] {
-  return landingRequests.filter(
-    (request): request is TrackChatDraft =>
-      request.kind === "track-chat-draft-send",
-  );
-}
 
 function refusedDrafts(): RefuseChatDraft[] {
   return landingRequests.filter(
@@ -73,68 +50,7 @@ function refusedDrafts(): RefuseChatDraft[] {
   );
 }
 
-function waitingRows(): HTMLElement[] {
-  return screen.queryAllByText("Sends when reconnected");
-}
-
-function mainDraftContent(tracked: TrackChatDraft): unknown {
-  const address = tracked.send.drafts[0]?.source?.address;
-  if (!address) throw new Error("expected a desktop draft address");
-  const id = desktopMain.service.currentDraftSlotId(address);
-  if (id === null) return null;
-  return parseMirroredDraftRow(desktopMain.service.composerSlotRow(address, id))
-    ?.content;
-}
-
-function draftParagraphText(
-  content: Parameters<typeof textInContent>[0],
-): string {
-  return content.content?.map(textInContent).join("\n") ?? "";
-}
-
-function putText(text: string): void {
-  act(() => {
-    useComposerDraftStore
-      .getState()
-      .replaceDraft(CHAT_ADDRESS, textOnlyDraftOf(text), null);
-  });
-}
-
-function rowFor(text: string): HTMLElement {
-  const row = screen.getByText(text).closest<HTMLElement>("[data-row-key]");
-  if (row === null) throw new Error(`expected a transcript row for ${text}`);
-  return row;
-}
-
-async function parkFromEnter(text: string): Promise<TrackChatDraft> {
-  await mountOnItsHost(ADMITTED_SAVED_CREATOR_ACCESS, TEAM_CREATOR_CHAT_SOURCE);
-  act(() => {
-    streams[0].callbacks.onConnectionStatus("reconnecting", null, null, null);
-  });
-  putText(text);
-  fireEvent.keyDown(screen.getByTestId("composer-editor"), { key: "Enter" });
-  await waitFor(() => expect(waitingRows()).toHaveLength(1));
-  const tracked = trackedDrafts();
-  expect(tracked).toHaveLength(1);
-  expect(tracked[0].send.drafts).toHaveLength(1);
-  expect(tracked[0].send.drafts[0]?.source).toBeDefined();
-  expect(sendFramesOf(streams[0])).toEqual([]);
-  return tracked[0];
-}
-
-beforeAll(settleEvictedSendHostTier);
-
-beforeEach(() => {
-  landingRequests.splice(0);
-  resetEvictedSendFixture();
-});
-
-afterEach(teardownEvictedSendFixture);
-
-afterAll(async () => {
-  cleanup();
-  await closeReconnectDesktopBridge();
-});
+installDesktopFixture();
 
 describe("a reconnecting send backed by the desktop draft bridge", () => {
   it("tracks the stored draft at Enter and dispatches without taking it a second time", async () => {
@@ -178,6 +94,7 @@ describe("a reconnecting send backed by the desktop draft bridge", () => {
     fireEvent.click(
       within(rowFor(FIRST_TEXT)).getByRole("button", { name: "Edit" }),
     );
+    await flushDesktop();
     await waitFor(() => {
       const draft =
         useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)];
@@ -228,6 +145,7 @@ describe("a reconnecting send backed by the desktop draft bridge", () => {
     act(() => {
       window.dispatchEvent(new Event("pagehide"));
     });
+    await flushDesktop();
     await waitFor(() => {
       const draft =
         useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)];
@@ -254,6 +172,7 @@ describe("a reconnecting send backed by the desktop draft bridge", () => {
     act(() => {
       window.dispatchEvent(new Event("pagehide"));
     });
+    await flushDesktop();
     await waitFor(() => {
       const draft =
         useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)];

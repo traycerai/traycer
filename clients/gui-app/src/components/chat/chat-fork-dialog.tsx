@@ -79,10 +79,7 @@ import { buildChatRunSettings } from "@/lib/composer/chat-run-settings";
 import { fallbackSeedSource } from "@/lib/composer/composer-seed-source";
 import { capturedTaskPin } from "@/lib/composer/new-bot-pick";
 import { openCreatedChatWhenProjectedWithNavigation } from "@/lib/commands/actions/new-chat";
-import {
-  chatForkSource,
-  forkModeTitlePrefix,
-} from "@/lib/chats/chat-fork-source";
+import { chatForkSource } from "@/lib/chats/chat-fork-source";
 import {
   forkDestinationOf,
   openForkedThread,
@@ -91,7 +88,6 @@ import {
   pendingForkChatStagingKey,
   applyWorktreeStagingWrite,
   type WorktreeStagingKey,
-  useWorktreeIntentStagingStore,
   worktreeStagingKeyString,
 } from "@/stores/worktree/worktree-intent-staging-store";
 import { clearChatForkWorkspace } from "@/lib/worktree/chat-fork-workspace-staging";
@@ -101,7 +97,6 @@ import {
   chipModelName,
   type ComposerToolbarStore,
 } from "@/stores/composer/composer-toolbar-store";
-import type { ChatForkMode } from "@/components/chat/chat-message";
 import {
   CHAT_FORK_NEEDS_UPDATE_WORD,
   chatForkCrossHostExplanations,
@@ -119,7 +114,6 @@ import {
   type ChatForkTargetSupport,
 } from "@/components/chat/chat-fork-target";
 import type { ForkWorkspaceSeed } from "@/lib/worktree/fork-workspace-seed";
-import type { SeedIntentOverride } from "@/lib/worktree/worktree-intent-seeding";
 import { readSeededLaunchWorkspace } from "@/lib/worktree/seeded-launch-worktree-intent";
 import {
   emptyLandingDraftWorkspaceSnapshot,
@@ -185,36 +179,12 @@ export interface ChatForkDialogTarget {
   readonly sourceChatTitle: string;
   // null asks the destination to choose its latest available checkpoint on submit.
   readonly assistantMessageId: string | null;
-  // Q&A forks identify the exact interview block within an assistant row;
-  // ordinary message-level forks leave this null and retain the whole row.
-  readonly interviewBlockId: string | null;
   readonly parentId: string | null;
   readonly settingsSeed: ChatRunSettings;
   // The full seed (intent + folder snapshot) projected from the source chat's
   // visible workspace. The dialog applies it through the shared seedIntent ->
   // seedEntryForFolder path.
   readonly workspaceSeed: ForkWorkspaceSeed;
-  /**
-   * Pre-selection applied on top of the seed's folders: `"worktree-carry"`
-   * for an A/B fork (new worktrees off each folder's working tree, carrying
-   * uncommitted + staged changes). `null` seeds the source binding verbatim —
-   * a Cross Question fork uses this so the fork lands on the chat's own
-   * working copy (local folders stay local, an existing worktree is adopted).
-   */
-  readonly seedIntentOverride: SeedIntentOverride | null;
-  /**
-   * What the fork does with questions still pending at the boundary:
-   * `"settled"` (Cross Question) closes them as inline reference so the
-   * fork's composer is immediately free; `"pending"` (A/B Fork) re-opens them
-   * as an answerable card. Sent to the host in `forkSource`.
-   */
-  readonly carriedInterviews: "pending" | "settled";
-  /**
-   * The fork mode the user chose; drives presentation defaults (the "Cross
-   * Question - …" / "A/B Fork - …" title prefix). The workspace and
-   * carried-question behavior ride the dedicated fields above.
-   */
-  readonly forkMode: ChatForkMode;
   /**
    * The host the picker starts on when the dialog opens: the host the user
    * picked in the gesture that opened it (the composer's host switcher), or
@@ -372,7 +342,7 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
   const defaultTitle =
     target === null || sourceUntitled
       ? ""
-      : `${forkModeTitlePrefix(target.forkMode)} - ${displayChatTitle(target.sourceChatTitle)}`;
+      : `Fork - ${displayChatTitle(target.sourceChatTitle)}`;
 
   // Opening resets BOTH the title and the target host: a dialog reopened on a
   // different message must not inherit the last fork's machine any more than it
@@ -765,9 +735,6 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
       ? "fork-dialog-closed"
       : forkDialogModelPickerKey(target, selectedHostId);
   const trimmedTitle = title.trim();
-  const stagedIntentForKey = useWorktreeIntentStagingStore(
-    (state) => state.intentByKey[worktreeStagingKeyString(stagingKey)] ?? null,
-  );
   // The owner this dialog is RENDERING for the source chat - the host's
   // anti-squatting expectation when it holds no registry facts of its own,
   // which is exactly the cross-host case. Read through the app-wide client so
@@ -861,17 +828,11 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
   const seedIntent = isCrossHost
     ? null
     : (target?.workspaceSeed.intent ?? null);
-  // "Carry changes" is withdrawn cross-host rather than reinterpreted: the
-  // uncommitted work it forks off lives on the source machine's disk.
-  const seedIntentOverride = isCrossHost
-    ? null
-    : (target?.seedIntentOverride ?? null);
   const canSubmit = canSubmitFork({
     target,
     trimmedTitle,
     sourceUntitled,
     modelResolved,
-    hasStagedPreselection: stagedIntentForKey !== null,
     createPending: createChat.isPending || attachEnvironment.isPending,
     // An unlisted computer still gets a client, but one that names no host, so
     // the press would send nothing. A staged sandbox is not listed yet.
@@ -887,11 +848,6 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
     // second of them transiently and with a poll lane behind it that reopens
     // the button on its own.
     verdictAllowsSubmit: verdictAllowsSubmit(targetVerdict),
-    // The A/B pre-selection gate waits for a staging round-trip that only
-    // happens when there IS a seed to override. Cross-host there is none, so
-    // keeping the gate would leave Fork permanently disabled.
-    requiresStagedPreselection:
-      target !== null && target.seedIntentOverride !== null && !isCrossHost,
   });
 
   // A new fork target is a new question, so it must not inherit the previous
@@ -1484,7 +1440,6 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
             layout="stacked"
             workspaceSeed={workspaceSeed}
             seedIntent={seedIntent}
-            seedIntentOverride={seedIntentOverride}
             hostScope={workspaceHostScope}
           />
           <ComposerHostNotice
@@ -1494,9 +1449,6 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
           <ChatForkTargetNotices
             isCrossHost={isCrossHost}
             emptySandbox={forkStage !== null && forkStage.target.kind === "new"}
-            carriesChanges={
-              target !== null && target.seedIntentOverride !== null
-            }
             support={selectedHostSupport}
             agentHint={packGate.hint}
             boundaryNotPublished={boundaryNotPublished}
@@ -1584,7 +1536,6 @@ function forkHistoryRefusal(
 function ChatForkTargetNotices(props: {
   readonly isCrossHost: boolean;
   readonly emptySandbox: boolean;
-  readonly carriesChanges: boolean;
   /**
    * The Layer-1 sentence about the SOURCE CHAT, rendered once for the whole
    * dialog rather than per host row — see `chatForkTargetVerdict`.
@@ -1601,7 +1552,6 @@ function ChatForkTargetNotices(props: {
   const explanations = chatForkCrossHostExplanations({
     isCrossHost: props.isCrossHost,
     emptySandbox: props.emptySandbox,
-    carriesChanges: props.carriesChanges,
   });
   if (
     !props.isCrossHost &&
@@ -1709,15 +1659,6 @@ function displayChatTitle(title: string): string {
   return trimmed.length === 0 ? "Untitled agent" : trimmed;
 }
 
-// Whether the Fork dialog can submit. Extracted from the component to keep its
-// cyclomatic complexity down. An A/B fork's workspace pre-selection is staged
-// asynchronously by the picker (it needs the folder summaries round-trip);
-// submitting before it lands would fall back to the source binding verbatim —
-// silently adopting the origin worktree instead of creating a new one (wrong
-// working copy, no setup script). So an override fork waits for the staged
-// pre-selection; verbatim (plain / cross-question) forks need no gate, and
-// neither does a cross-host fork, which has no seed to override in the first
-// place (see `requiresStagedPreselection`).
 /**
  * One mounted capability probe for one host the dialog cannot select.
  *
@@ -1757,7 +1698,6 @@ function canSubmitFork(input: {
    *  send, instead of freezing the "Untitled agent" render fallback. */
   readonly sourceUntitled: boolean;
   readonly modelResolved: boolean;
-  readonly hasStagedPreselection: boolean;
   readonly createPending: boolean;
   /** The selected host resolved to a client this app can actually dial. */
   readonly hostClientResolved: boolean;
@@ -1772,7 +1712,6 @@ function canSubmitFork(input: {
    * chosen boundary).
    */
   readonly verdictAllowsSubmit: boolean;
-  readonly requiresStagedPreselection: boolean;
 }): boolean {
   if (input.target === null) return false;
   if (input.trimmedTitle.length === 0 && !input.sourceUntitled) return false;
@@ -1782,9 +1721,6 @@ function canSubmitFork(input: {
   if (input.forkProfileRemoved || input.forkAccountUnresolved) return false;
   if (input.agentBlocked) return false;
   if (!input.verdictAllowsSubmit) return false;
-  if (input.requiresStagedPreselection && !input.hasStagedPreselection) {
-    return false;
-  }
   return true;
 }
 

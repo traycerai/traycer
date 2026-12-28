@@ -90,18 +90,6 @@ describe("a chat draft", () => {
     ).toBe(6);
   });
 
-  it("holds a quote before an empty paragraph", async () => {
-    const { createChatDraft } = await loadStore();
-    const quote: JsonContent = {
-      type: "blockquote",
-      content: [{ type: "paragraph" }],
-    };
-
-    const draft = await createChatDraft(TARGET, quote);
-
-    expect(draft.content.content).toEqual([quote, { type: "paragraph" }]);
-  });
-
   it("holds a begun paragraph with no empty one after it", async () => {
     const { createChatDraft } = await loadStore();
     const begun: JsonContent = {
@@ -533,7 +521,6 @@ describe("a draft's task folders", () => {
             sourceOwnerUserId: null,
           },
           worktreeIntent: null,
-          titlePrefix: null,
         },
       }),
       editedOn: TARGET.hostId,
