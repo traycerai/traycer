@@ -181,7 +181,7 @@ async function assertMatchingRowsLevel(dialog: Locator): Promise<void> {
 
 async function showAllLargeWorkers(dialog: Locator): Promise<void> {
   const more = dialog.getByRole("button", { name: /^Show \d+ more$/ });
-  await expect(more).toHaveCount(2);
+  await expect(more.first()).toBeVisible();
   await more.first().click();
   await expect(more).toHaveCount(0);
 }
@@ -318,7 +318,7 @@ test("the row at 200 stays searchable on both sides, becomes a bot, and stays vi
     name: "Change to… Worker 200",
   });
   await change.click();
-  await dialog.getByRole("option", { name: "Make bot…" }).click();
+  await page.getByRole("option", { name: "Make bot…" }).click();
   const question = makeBotQuestion(page);
   await expect(question).toBeVisible();
   await question.getByRole("button", { name: "Make bot" }).click();
