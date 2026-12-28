@@ -55,7 +55,10 @@ function UpdateControls(props: HostUpdateActionProps): ReactNode {
       ? (progress?.heading ?? update.localStatus)
       : null;
   return (
-    <div className="flex w-full flex-col items-start gap-2">
+    <div
+      data-host-update-group=""
+      className="flex w-full flex-col items-start gap-2"
+    >
       {update.remotePending ? (
         <div role="status">
           <p className="text-ui-sm text-muted-foreground">
@@ -64,7 +67,7 @@ function UpdateControls(props: HostUpdateActionProps): ReactNode {
           <HostUpdateCheckInLine />
         </div>
       ) : (
-        <div className="flex flex-wrap gap-2">
+        <div data-host-update-group="" className="flex flex-wrap gap-2">
           <Button
             type="button"
             variant={props.buttonVariant ?? "default"}
