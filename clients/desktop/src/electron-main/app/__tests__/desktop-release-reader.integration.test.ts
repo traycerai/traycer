@@ -183,6 +183,7 @@ describe("desktop release reader against electron-updater 6.8.9", () => {
   async function prepareInstaller(
     multiple: boolean,
     status: FixtureState["lastRangeStatus"],
+    checksum: "sha512" | "sha512-hex" | "sha2",
   ) {
     const block = (letter: string) => Buffer.alloc(blockSize, letter);
     const previous = makeRelease(
@@ -203,6 +204,19 @@ describe("desktop release reader against electron-updater 6.8.9", () => {
       "stable",
     );
     state.lastRangeStatus = status;
+    if (checksum !== "sha512") {
+      const digest = createHash(checksum === "sha2" ? "sha256" : "sha512")
+        .update(selected.installer)
+        .digest("hex");
+      const manifest = manifestYaml(selected, selected.assetName).replaceAll(
+        /sha512: \S+/g,
+        `${checksum === "sha2" ? "sha2" : "sha512"}: ${digest}`,
+      );
+      state.assets.set(
+        `/desktop/${selected.version}/latest.yml`,
+        Buffer.from(manifest),
+      );
+    }
     const { serverUrl } = await startFixtureServer(state);
     const { autoUpdater } = await loadRealUpdater(serverUrl, previous.version, {
       environment: "production",
@@ -225,12 +239,34 @@ describe("desktop release reader against electron-updater 6.8.9", () => {
     return { state, autoUpdater, selected, cache };
   }
 
-  it.each([true, false])(
-    "rejects a damaged file on disk and retries cleanly (full=%s)",
-    async (full) => {
+  it.each(["sha2", "sha512-hex"] as const)(
+    "accepts a full download with a %s manifest",
+    async (checksum) => {
+      const { autoUpdater, selected } = await prepareInstaller(
+        false,
+        null,
+        checksum,
+      );
+      autoUpdater.disableDifferentialDownload = true;
+      const ready = vi.fn();
+      autoUpdater.on("update-downloaded", ready);
+      const [file] = await autoUpdater.downloadUpdate();
+      expect(readFileSync(file).equals(selected.installer)).toBe(true);
+      expect(ready).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each([
+    { full: true, checksum: "sha512" },
+    { full: false, checksum: "sha512" },
+    { full: true, checksum: "sha2" },
+  ] as const)(
+    "rejects a damaged file on disk and retries cleanly (full=$full, $checksum)",
+    async ({ full, checksum }) => {
       const { autoUpdater, cache, selected } = await prepareInstaller(
         false,
         null,
+        checksum,
       );
       autoUpdater.disableDifferentialDownload = full;
       const ready = vi.fn();
@@ -246,7 +282,7 @@ describe("desktop release reader against electron-updater 6.8.9", () => {
           return stream;
         });
       await expect(autoUpdater.downloadUpdate()).rejects.toThrow(
-        "SHA512 checksum mismatch on disk",
+        "checksum mismatch on disk",
       );
       expect(ready).not.toHaveBeenCalled();
       expect(fs.readdirSync(join(cache, "pending"))).toEqual([]);
@@ -267,6 +303,7 @@ describe("desktop release reader against electron-updater 6.8.9", () => {
       const { state, autoUpdater, selected } = await prepareInstaller(
         multiple,
         status,
+        "sha512",
       );
       // Hold the first write callback while the copy queues and the last range fails.
       const create = fs.createWriteStream;

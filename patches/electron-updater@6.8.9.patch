@@ -1,14 +1,19 @@
 diff --git a/out/AppUpdater.js b/out/AppUpdater.js
-index d6d5debc79..183b1553de 100644
+index d6d5debc79..34e960944c 100644
 --- a/out/AppUpdater.js
 +++ b/out/AppUpdater.js
-@@ -617,6 +617,10 @@
+@@ -617,6 +617,15 @@
          const tempUpdateFile = await (0, DownloadedUpdateHelper_1.createTempUpdateFile)(`temp-${updateFileName}`, cacheDir, log);
          try {
              await taskOptions.task(tempUpdateFile, downloadOptions, packageFile, removeFileIfAny);
 +            // A transport digest covers incoming bytes. Verify the closed file before publishing it.
-+            if (await (0, DownloadedUpdateHelper_1.hashFile)(tempUpdateFile) !== downloadOptions.sha512) {
-+                throw new Error("SHA512 checksum mismatch on disk");
++            // Match builder-util-runtime's digest selection in httpExecutor.configurePipes.
++            const { sha512, sha2 } = downloadOptions;
++            const actual = sha512 == null
++                ? await (0, DownloadedUpdateHelper_1.hashFile)(tempUpdateFile, "sha256", "hex")
++                : await (0, DownloadedUpdateHelper_1.hashFile)(tempUpdateFile, "sha512", sha512.length === 128 && !sha512.includes("+") && !sha512.includes("Z") && !sha512.includes("=") ? "hex" : "base64");
++            if (actual !== (sha512 ?? sha2)) {
++                throw new Error("Installer checksum mismatch on disk");
 +            }
              await (0, builder_util_runtime_1.retry)(() => (0, fs_extra_1.rename)(tempUpdateFile, updateFile), {
                  retries: 60,
