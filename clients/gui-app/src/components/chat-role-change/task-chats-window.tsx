@@ -1,5 +1,5 @@
 import { useMemo, useState, type ReactNode } from "react";
-import { BotMessageSquare, Search } from "lucide-react";
+import { BotMessageSquare } from "lucide-react";
 import { AskWhatCanChange } from "@/components/chat-role-change/ask-what-can-change";
 import { ChatChangeRowEnd } from "@/components/chat-role-change/chat-change-row-end";
 import { ChatPullArea } from "@/components/chat-role-change/chat-pull-area";
@@ -22,9 +22,14 @@ import {
 } from "@/components/migration-lesson/before-now-state";
 import {
   ArchivedLine,
+  NoneFound,
   NowView,
 } from "@/components/migration-lesson/before-now-view";
-import { lessonChats } from "@/components/migration-lesson/lesson-chats";
+import { FindAChat } from "@/components/migration-lesson/find-a-chat";
+import {
+  isSameChat,
+  lessonChats,
+} from "@/components/migration-lesson/lesson-chats";
 import { NotKnownChatLine } from "@/components/migration-lesson/not-known-chat-line";
 import { useLessonRows } from "@/components/migration-lesson/use-lesson-rows";
 import { taskChatIdentity } from "@/components/task-bots/chat-authority";
@@ -40,13 +45,9 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
-import {
-  InputGroup,
-  InputGroupAddon,
-  InputGroupInput,
-} from "@/components/ui/input-group";
 import { keepNoticesAbove } from "@/components/ui/notice-clearance";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
+import { useStableItems } from "@/hooks/ui/use-stable-items";
 import { useTaskBotOrder } from "@/hooks/organization/organization-bot-orders";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { ownBotsInOrder } from "@/lib/bots-in-tasks/bot-order";
@@ -61,7 +62,6 @@ import {
 } from "@/stores/task-bots/task-chats-window-store";
 
 const TITLE = "Bots, threads and workers";
-const FIND_A_CHAT = "Find a chat";
 
 /** The entry of the task's menu. It asks the computers while the menu is open. */
 export function TaskChatsMenuItem(props: {
@@ -134,9 +134,12 @@ function Content(props: {
   const { epicId, onClose } = props;
   const { rows, areWhole } = useLessonRows();
   const order = useTaskBotOrder(epicId);
+  const chats = useStableItems(
+    useMemo(() => lessonChats(rows, 0), [rows]),
+    isSameChat,
+  );
   const { pairs, groups, archived } = useMemo(() => {
-    const list = lessonChats(rows, 0);
-    const all = beforeNowPairs(list);
+    const all = beforeNowPairs(chats);
     return {
       pairs: all,
       groups: ownBotsInOrder(
@@ -144,9 +147,9 @@ function Content(props: {
         ({ top }) => top.id,
         order,
       ),
-      archived: archivedChats(list, all).now,
+      archived: archivedChats(chats, all).now,
     };
-  }, [rows, order]);
+  }, [chats, order]);
   const hostIds = useMemo(
     () => [...new Set(rows.allIds.flatMap((id) => rows.byId[id].hostId ?? []))],
     [rows],
@@ -155,7 +158,7 @@ function Content(props: {
   const inFront = useChatInActivePane(
     rows.allIds.map((id) => taskChatIdentity(rows.byId[id], hostId)),
   );
-  const [view, setView] = useState((): BeforeNowState => {
+  const [visit, setView] = useState((): BeforeNowState => {
     const group = groups.find(({ top, threads, workers }) =>
       [{ chat: top }, ...threads, ...workers].some(
         ({ chat }) => chat.id === inFront,
@@ -164,14 +167,18 @@ function Content(props: {
     return inFront === null || group === undefined
       ? NOTHING_LIT_OR_OPEN
       : {
+          ...NOTHING_LIT_OR_OPEN,
           lit: { chatId: inFront, from: "before" },
           open: new Set([group.top.id]),
         };
   });
-  useLightDoneChange(epicId, view, setView);
+  const view = useLightDoneChange(epicId, rows.allIds, pairs, visit, setView);
   const [search, setSearch] = useState("");
   const wanted = search.trim();
-  const found = wanted === "" ? groups : groupsWithName(groups, wanted);
+  const found = useMemo(
+    () => (wanted === "" ? groups : groupsWithName(groups, wanted)),
+    [groups, wanted],
+  );
   const isPhone = useIsMobileViewport();
   // The list from below takes the page's barrier with it when it closes.
   useBlockingLayerClaim(isPhone);
@@ -193,27 +200,7 @@ function Content(props: {
           <DialogTitle size="lg">{TITLE}</DialogTitle>
           <PullLine groups={found} />
         </div>
-        {/* The header keeps room for a close button, which is not here. */}
-        <InputGroup
-          className={
-            isPhone
-              ? "-mr-7 grow basis-full short-landscape:basis-0"
-              : "-mr-7 grow max-sm:basis-full sm:max-w-60 sm:basis-0"
-          }
-        >
-          <InputGroupAddon align="inline-start">
-            <Search className="size-4" aria-hidden />
-          </InputGroupAddon>
-          <InputGroupInput
-            type="search"
-            aria-label={FIND_A_CHAT}
-            placeholder={FIND_A_CHAT}
-            value={search}
-            onChange={(event) => {
-              setSearch(event.target.value);
-            }}
-          />
-        </InputGroup>
+        <FindAChat value={search} onChange={setSearch} />
       </DialogHeader>
       <ChatPullArea groups={groups}>
         {(pull) => (
@@ -231,14 +218,7 @@ function Content(props: {
             {wanted === "" && areWhole && archived > 0 ? (
               <ArchivedLine count={archived} />
             ) : null}
-            {found.length === 0 && wanted !== "" ? (
-              <p
-                role="status"
-                className="px-3 py-2 text-muted-foreground @2xl:px-5"
-              >
-                No chat with that name.
-              </p>
-            ) : null}
+            {found.length === 0 && wanted !== "" ? <NoneFound /> : null}
           </NowView>
         )}
       </ChatPullArea>

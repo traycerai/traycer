@@ -39,6 +39,7 @@ function View(props: {
     <BeforeNowView
       shown={{ side: "now", onSideChange: () => undefined }}
       pairs={props.pairs}
+      found={null}
       state={state}
       onStateChange={setState}
       nowSlot={props.nowSlot}

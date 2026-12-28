@@ -20,7 +20,14 @@ import {
   type NowGroup,
 } from "@/components/migration-lesson/before-now-pairs";
 import {
-  openWithChat,
+  countOld,
+  foldsBefore,
+  oldChatsInside,
+  isListOfMany,
+  shownRows,
+  withAllShown,
+  withLit,
+  withToggled,
   type BeforeNowSide,
   type BeforeNowState,
 } from "@/components/migration-lesson/before-now-state";
@@ -34,6 +41,13 @@ import {
   type DrawnWait,
 } from "@/components/migration-lesson/list-place";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
+import {
+  isLongList,
+  LongList,
+  RowsInSight,
+  SkipList,
+  type ListRow,
+} from "@/components/migration-lesson/rows-in-sight";
 import { countOf } from "@/lib/task-bots/bot-rules-copy";
 import { cn } from "@/lib/utils";
 
@@ -60,12 +74,11 @@ const POINTED_ROW = "hover:bg-foreground/5";
 const LIT_ROW = "bg-info/14 hover:bg-info/14";
 const TOP_ROW = "min-h-9";
 const LOWER_ROW = "min-h-7";
-/** In rem. */
-const LOWER_ROW_HEIGHT = 1.75;
 // As high as a finger needs. Scrolled into sight it is clear of the tabs above
 // and the buttons below.
 const PHONE_ROW = "min-h-10 scroll-mt-24 scroll-mb-32";
-const PHONE_ROW_HEIGHT = 2.5;
+/** What each of them gives, in rem. */
+const HEIGHTS = { [TOP_ROW]: 2.25, [LOWER_ROW]: 1.75, [PHONE_ROW]: 2.5 };
 const WORKERS_ROW = "pl-10.5 text-muted-foreground";
 const PULLING = "cursor-grabbing";
 /** The list still scrolls, and no row is pointed at. */
@@ -113,6 +126,8 @@ interface Archived {
 export function BeforeNowView(props: {
   readonly shown: ShownSide;
   readonly pairs: readonly BeforeNowPair[];
+  /** What a search left of them, `null` without one. */
+  readonly found: readonly BeforeNowPair[] | null;
   readonly state: BeforeNowState;
   readonly onStateChange: (state: BeforeNowState) => void;
   /** What stands at the end of the heading of Now. */
@@ -128,11 +143,11 @@ export function BeforeNowView(props: {
   /** `null` where no chat can be pulled. */
   readonly pull: NowPull | null;
 }): ReactNode {
-  const { shown, showsNumbers } = props;
+  const { pairs, found, shown, showsNumbers } = props;
   const isPhone = useIsMobileViewport();
-  const groups = props.pairs.flatMap((pair) => pair.now);
+  const groups = pairs.flatMap((pair) => pair.now);
   const list: List = {
-    ...listActions(groups, props.state, props.onStateChange),
+    ...listActions(pairs, props.state, props.onStateChange),
     notKnownLine: props.notKnownLine,
     nowRowEnd: props.nowRowEnd,
     pull: props.pull,
@@ -140,7 +155,8 @@ export function BeforeNowView(props: {
       shown.onSideChange("now");
     },
     showsNumbers,
-    isSearched: false,
+    foldsBefore: foldsBefore(pairs),
+    isSearched: found !== null,
     isPhone,
     showOtherRow: scrollIntoSight,
     keptSide: isPhone ? shown.side : "before",
@@ -150,7 +166,8 @@ export function BeforeNowView(props: {
       <PhoneSides
         spoken={changeOf(groups, props.state)}
         shown={shown}
-        pairs={props.pairs}
+        pairs={pairs}
+        found={found}
         nowTitle="Now"
         nowSlot={props.nowSlot}
         showsNumbers={showsNumbers}
@@ -161,17 +178,18 @@ export function BeforeNowView(props: {
   return (
     <BeforeNowHalves
       spoken={changeOf(groups, props.state)}
-      beforeCount={showsNumbers ? beforeCounts(props.pairs) : null}
+      beforeCount={showsNumbers ? beforeCounts(pairs) : null}
       nowTitle="Now"
-      nowCount={showsNumbers ? nowCounts(props.pairs) : null}
+      nowCount={showsNumbers ? nowCounts(pairs) : null}
       nowSlot={props.nowSlot}
       pull={props.pull}
       wait={null}
+      pairs={rowsOfPairs(found ?? pairs, "Now", list)}
     >
-      {props.pairs.map((pair) => (
-        <PairRows key={pair.id} pair={pair} nowTitle="Now" list={list} />
-      ))}
-      {showsNumbers ? <ArchivedPair archived={props.archived} /> : null}
+      {found?.length === 0 ? <NoneFound /> : null}
+      {showsNumbers && found === null ? (
+        <ArchivedPair archived={props.archived} />
+      ) : null}
     </BeforeNowHalves>
   );
 }
@@ -194,15 +212,15 @@ export function BeforeNowWait(props: {
 }): ReactNode {
   const { pairs, shown, state, showsNumbers } = props;
   const isPhone = useIsMobileViewport();
-  const groups = pairs.flatMap((pair) => pair.now);
   const list: List = {
-    ...listActions(groups, state, props.onStateChange),
+    ...listActions(pairs, state, props.onStateChange),
     notKnownLine: null,
     nowRowEnd: null,
     pull: null,
     onSay: null,
     // The workers of a bot are told from its roles alone.
     showsNumbers: true,
+    foldsBefore: foldsBefore(pairs),
     isSearched: false,
     isPhone,
     showOtherRow: isPhone ? scrollIntoSight : null,
@@ -213,7 +231,8 @@ export function BeforeNowWait(props: {
       <PhoneSides
         spoken={props.spoken}
         shown={shown}
-        pairs={props.pairs}
+        pairs={pairs}
+        found={null}
         nowTitle="After"
         nowSlot={props.nowSlot}
         showsNumbers={showsNumbers}
@@ -230,108 +249,85 @@ export function BeforeNowWait(props: {
       nowSlot={props.nowSlot}
       pull={null}
       wait={{ pairs, state }}
+      pairs={rowsOfPairs(pairs, "After", list)}
     >
-      {pairs.length === 0 && !showsNumbers ? (
-        <GreyShapes />
-      ) : (
-        pairs.map((pair) => (
-          <PairRows key={pair.id} pair={pair} nowTitle="After" list={list} />
-        ))
-      )}
+      {pairs.length === 0 && !showsNumbers ? <GreyShapes /> : null}
       {showsNumbers ? <ArchivedPair archived={props.archived} /> : null}
     </BeforeNowHalves>
   );
 }
 
-function PairRows(props: {
-  readonly pair: BeforeNowPair;
-  readonly nowTitle: NowTitle;
-  readonly list: List;
-}): ReactNode {
-  const { pair, nowTitle, list } = props;
-  // In the wait a chat not known yet is as high as its old row, so the two are
-  // level while nothing is known of the pair.
-  const lowerRows = new Set(
-    nowTitle === "After"
-      ? pair.before.flatMap(({ chat, depth }) =>
-          depth > 0 && chat.kind === "not-known" ? [chat] : [],
-        )
-      : [],
+/** The rows of both sides of a pair. */
+interface PairOfRows {
+  readonly id: string;
+  readonly before: readonly ListRow[];
+  readonly now: readonly ListRow[];
+}
+
+function rowsOfPairs(
+  pairs: readonly BeforeNowPair[],
+  nowTitle: NowTitle,
+  list: List,
+): readonly PairOfRows[] {
+  return pairs.map((pair) => ({
+    id: pair.id,
+    before: oldRows(pair, list),
+    now: [...nowRows(pair, nowTitle, list), ...movedRow(pair, nowTitle)],
+  }));
+}
+
+function rowCount(pairs: readonly PairOfRows[]): number {
+  return pairs.reduce(
+    (n, { before, now }) => n + before.length + now.length,
+    0,
   );
+}
+
+function PairRows(props: {
+  readonly pair: PairOfRows;
+  readonly nowTitle: NowTitle;
+}): ReactNode {
+  const { before, now } = props.pair;
   return (
     <div className={PAIR}>
-      <div role="group" aria-label="Before" className={HALF}>
-        {pair.before.map((row) => (
-          <OldRow key={row.chat.id} row={row} list={list} />
-        ))}
-      </div>
-      <div role="group" aria-label={nowTitle} className={HALF}>
-        {pair.now.map((group) => (
-          <GroupRows
-            key={group.top.id}
-            group={group}
-            topRow={lowerRows.has(group.top) ? LOWER_ROW : TOP_ROW}
-            list={list}
-          />
-        ))}
-        <MovedLine pair={pair} nowTitle={nowTitle} />
-      </div>
+      <RowsInSight group="Before" className={HALF} rows={before} />
+      <RowsInSight group={props.nowTitle} className={HALF} rows={now} />
     </div>
   );
 }
 
-function PhoneOldRows(props: {
-  readonly pairs: readonly BeforeNowPair[];
+/** One side of a phone: each pair with rows on it, and what stands at its end. */
+function PhoneRows(props: {
+  readonly pairs: readonly PairOfRows[];
+  readonly side: BeforeNowSide;
   readonly archived: number;
-  readonly shown: ShownSide;
-  readonly list: List;
+  readonly isSearched: boolean;
 }): ReactNode {
-  const list: List = {
-    ...props.list,
-    press: (chatId, from) => {
-      props.list.light(chatId, from);
-      props.shown.onSideChange("now");
-    },
-  };
+  const pairs = props.pairs.filter((pair) => pair[props.side].length > 0);
   return (
     <>
-      {props.pairs.map(({ id, before }) =>
-        before.length === 0 ? null : (
-          <div key={id} className={PHONE_PAIR}>
-            {before.map((row) => (
-              <OldRow key={row.chat.id} row={row} list={list} />
-            ))}
-          </div>
-        ),
-      )}
-      {props.archived > 0 ? <ArchivedLine count={props.archived} /> : null}
+      {pairs.map((pair) => (
+        <RowsInSight
+          key={pair.id}
+          group={null}
+          className={PHONE_PAIR}
+          rows={pair[props.side]}
+        />
+      ))}
+      {props.isSearched && pairs.length === 0 ? <NoneFound /> : null}
+      {props.archived > 0 && !props.isSearched ? (
+        <ArchivedLine count={props.archived} />
+      ) : null}
     </>
   );
 }
 
-function PhoneNowRows(props: {
-  readonly pairs: readonly BeforeNowPair[];
-  readonly archived: number;
-  readonly list: List;
-}): ReactNode {
+/** What stands in a list where no chat has the name that was searched for. */
+export function NoneFound(): ReactNode {
   return (
-    <>
-      {props.pairs.map(({ id, now }) =>
-        now.length === 0 ? null : (
-          <div key={id} className={PHONE_PAIR}>
-            {now.map((group) => (
-              <GroupRows
-                key={group.top.id}
-                group={group}
-                topRow={PHONE_ROW}
-                list={props.list}
-              />
-            ))}
-          </div>
-        ),
-      )}
-      {props.archived > 0 ? <ArchivedLine count={props.archived} /> : null}
-    </>
+    <p role="status" className="px-3 py-2 text-muted-foreground @2xl:px-5">
+      No chat with that name.
+    </p>
   );
 }
 
@@ -358,18 +354,29 @@ export function NowView(props: {
   const { groups, state, pull } = props;
   const isPhone = useIsMobileViewport();
   const isPulling = pull.overHeading !== null;
+  const pairs = groups.map((group) => ({
+    id: group.top.id,
+    before: [],
+    now: [group],
+    movedUnder: null,
+  }));
   const list: List = {
-    ...listActions(groups, state, props.onStateChange),
+    ...listActions(pairs, state, props.onStateChange),
     notKnownLine: props.notKnownLine,
     nowRowEnd: props.nowRowEnd,
     pull,
     onSay: null,
     showsNumbers: props.count !== null,
+    foldsBefore: false,
     isSearched: props.isSearched,
     isPhone,
     showOtherRow: scrollIntoSight,
     keptSide: "before",
   };
+  const rows = groups.flatMap((group) =>
+    groupRows(group, rowHeight(isPhone, true), list),
+  );
+  const isLong = isLongList(rows.length);
   return (
     <div
       className={cn(
@@ -393,6 +400,7 @@ export function NowView(props: {
         </Heading>
         {pull.overHeading}
       </div>
+      {isLong ? <SkipList /> : null}
       <div
         className={cn(
           "min-h-0 flex-1 overflow-y-auto overscroll-contain",
@@ -401,16 +409,9 @@ export function NowView(props: {
             "short-landscape:flex-none short-landscape:overflow-visible",
         )}
       >
-        <div className={HALF}>
-          {groups.map((group) => (
-            <GroupRows
-              key={group.top.id}
-              group={group}
-              topRow={rowHeight(isPhone, true)}
-              list={list}
-            />
-          ))}
-        </div>
+        <LongList isLong={isLong}>
+          <RowsInSight group={null} className={HALF} rows={rows} />
+        </LongList>
         {props.children}
       </div>
     </div>
@@ -435,8 +436,12 @@ function BeforeNowHalves(props: {
   readonly pull: NowPull | null;
   /** What the wait draws, `null` in the lesson. */
   readonly wait: DrawnWait | null;
+  readonly pairs: readonly PairOfRows[];
+  /** What stands under them. */
   readonly children: ReactNode;
 }): ReactNode {
+  const { nowTitle, pairs } = props;
+  const isLong = isLongList(rowCount(pairs));
   const { viewRef, listRef, onScroll } = useListPlace(props.wait);
   const overHeading = props.pull?.overHeading ?? null;
   const isPulling = overHeading !== null;
@@ -474,12 +479,13 @@ function BeforeNowHalves(props: {
             <Heading title="Before" count={props.beforeCount} />
           </div>
           <div className="relative grid min-w-0">
-            <Heading title={props.nowTitle} count={props.nowCount}>
+            <Heading title={nowTitle} count={props.nowCount}>
               <HeadingEnd isPhone={false}>{props.nowSlot}</HeadingEnd>
             </Heading>
             {overHeading}
           </div>
         </div>
+        {isLong ? <SkipList /> : null}
         <div
           ref={listRef}
           onScroll={onScroll}
@@ -489,6 +495,11 @@ function BeforeNowHalves(props: {
             isPulling && ROWS_WHILE_PULLING,
           )}
         >
+          <LongList isLong={isLong}>
+            {pairs.map((pair) => (
+              <PairRows key={pair.id} pair={pair} nowTitle={nowTitle} />
+            ))}
+          </LongList>
           {props.children}
         </div>
       </div>
@@ -501,6 +512,7 @@ function PhoneSides(props: {
   readonly spoken: string | null;
   readonly shown: ShownSide;
   readonly pairs: readonly BeforeNowPair[];
+  readonly found: readonly BeforeNowPair[] | null;
   readonly nowTitle: NowTitle;
   readonly nowSlot: ReactNode;
   readonly showsNumbers: boolean;
@@ -508,6 +520,20 @@ function PhoneSides(props: {
   readonly list: List;
 }): ReactNode {
   const { shown, pairs, nowTitle, showsNumbers, list } = props;
+  const { isSearched } = list;
+  const oldList: List = {
+    ...list,
+    press: (chatId, from) => {
+      list.light(chatId, from);
+      shown.onSideChange("now");
+    },
+  };
+  const rows = (props.found ?? pairs).map((pair) => ({
+    id: pair.id,
+    before: oldRows(pair, oldList),
+    now: nowRows(pair, nowTitle, list),
+  }));
+  const isLong = isLongList(rowCount(rows));
   const archived = (showsNumbers ? props.archived : null) ?? NONE_ARCHIVED;
   const bots = pairs.flatMap(({ now }) =>
     now.flatMap(({ top }) => (top.kind === "bot" ? [top] : [])),
@@ -521,42 +547,50 @@ function PhoneSides(props: {
       {/* One that was on its way in a wide window ends here. */}
       {list.pull?.overHeading}
       <ThreeWords />
-      <BeforeNowTabs
-        side={shown.side}
-        onSideChange={shown.onSideChange}
-        before={{
-          title: "Before",
-          count: showsNumbers ? beforeCounts(pairs) : null,
-          rows: isGrey ? (
-            SHAPES.map(({ id, before }) => (
-              <div key={id} aria-hidden className={PHONE_PAIR}>
-                <OldShapes rows={before} isPhone />
-              </div>
-            ))
-          ) : (
-            <PhoneOldRows
-              pairs={pairs}
-              archived={archived.before}
-              shown={shown}
-              list={list}
-            />
-          ),
-        }}
-        now={{
-          title: nowTitle,
-          count: showsNumbers && bots.length > 0 ? countsByKind(bots) : null,
-          rows: isGrey ? (
-            SHAPES.map(({ id, after }) => (
-              <div key={id} aria-hidden className={PHONE_PAIR}>
-                <NewShapes groups={after} isPhone />
-              </div>
-            ))
-          ) : (
-            <PhoneNowRows pairs={pairs} archived={archived.now} list={list} />
-          ),
-        }}
-        nowSlot={props.nowSlot}
-      />
+      {isLong ? <SkipList /> : null}
+      <LongList isLong={isLong}>
+        <BeforeNowTabs
+          side={shown.side}
+          onSideChange={shown.onSideChange}
+          before={{
+            title: "Before",
+            count: showsNumbers ? beforeCounts(pairs) : null,
+            rows: isGrey ? (
+              SHAPES.map(({ id, before }) => (
+                <div key={id} aria-hidden className={PHONE_PAIR}>
+                  <OldShapes rows={before} isPhone />
+                </div>
+              ))
+            ) : (
+              <PhoneRows
+                pairs={rows}
+                side="before"
+                archived={archived.before}
+                isSearched={isSearched}
+              />
+            ),
+          }}
+          now={{
+            title: nowTitle,
+            count: showsNumbers && bots.length > 0 ? countsByKind(bots) : null,
+            rows: isGrey ? (
+              SHAPES.map(({ id, after }) => (
+                <div key={id} aria-hidden className={PHONE_PAIR}>
+                  <NewShapes groups={after} isPhone />
+                </div>
+              ))
+            ) : (
+              <PhoneRows
+                pairs={rows}
+                side="now"
+                archived={archived.now}
+                isSearched={isSearched}
+              />
+            ),
+          }}
+          nowSlot={props.nowSlot}
+        />
+      </LongList>
     </div>
   );
 }
@@ -649,7 +683,9 @@ function NewShapes(props: {
   ));
 }
 
-function rowHeight(isPhone: boolean, isTop: boolean): string {
+type RowHeight = keyof typeof HEIGHTS;
+
+function rowHeight(isPhone: boolean, isTop: boolean): RowHeight {
   if (isPhone) return PHONE_ROW;
   return isTop ? TOP_ROW : LOWER_ROW;
 }
@@ -658,7 +694,10 @@ interface ListActions extends BeforeNowState {
   readonly light: (chatId: string, from: BeforeNowSide) => void;
   /** Lights the chat, or puts it out again. */
   readonly press: (chatId: string, from: BeforeNowSide) => void;
+  /** Opens or folds what stands under a chat, on both sides. */
   readonly toggle: (topId: string) => void;
+  /** Shows every chat of an open list, on both sides. */
+  readonly showAll: (topId: string) => void;
 }
 
 interface List extends ListActions {
@@ -671,6 +710,8 @@ interface List extends ListActions {
    */
   readonly onSay: (() => void) | null;
   readonly showsNumbers: boolean;
+  /** The chats inside an old top chat are folded away until it is opened. */
+  readonly foldsBefore: boolean;
   /** It holds what was searched for, and shows all of it. */
   readonly isSearched: boolean;
   readonly isPhone: boolean;
@@ -685,29 +726,26 @@ interface List extends ListActions {
 }
 
 function listActions(
-  groups: readonly NowGroup[],
+  pairs: readonly BeforeNowPair[],
   state: BeforeNowState,
   onStateChange: (state: BeforeNowState) => void,
 ): ListActions {
-  const { lit, open } = state;
+  const { lit } = state;
   const light = (chatId: string, from: BeforeNowSide): void => {
-    onStateChange({
-      lit: { chatId, from },
-      open: openWithChat(open, groups, chatId),
-    });
+    onStateChange(withLit(state, pairs, { chatId, from }));
   };
   return {
-    lit,
-    open,
+    ...state,
     light,
     press: (chatId, from) => {
-      if (lit?.chatId === chatId) onStateChange({ lit: null, open });
+      if (lit?.chatId === chatId) onStateChange({ ...state, lit: null });
       else light(chatId, from);
     },
     toggle: (topId) => {
-      const next = new Set(open);
-      if (!next.delete(topId)) next.add(topId);
-      onStateChange({ lit, open: next });
+      onStateChange(withToggled(state, topId));
+    },
+    showAll: (topId) => {
+      onStateChange(withAllShown(state, pairs, topId));
     },
   };
 }
@@ -880,8 +918,89 @@ function rowStart(first: number, step: number, depth: number): string {
   return `calc(${String(first)}rem + min(${String(depth * step)}rem, ${room}))`;
 }
 
+/** "row 200 of 340", in a list long enough to lose one's place in it. */
+function placeAmong(
+  rows: readonly BeforeNowRow[],
+  row: BeforeNowRow,
+): string | null {
+  return isListOfMany(rows)
+    ? `row ${String(rows.indexOf(row) + 1)} of ${String(rows.length)}`
+    : null;
+}
+
+/** The row of a chat, as the list around needs it. */
+function chatRow(
+  chat: BeforeNowChat,
+  side: BeforeNowSide,
+  list: List,
+  height: RowHeight,
+  draw: ListRow["draw"],
+): ListRow {
+  return {
+    key: chat.id,
+    placeOf: side === list.keptSide ? chat.id : null,
+    height: HEIGHTS[height],
+    isKept: list.lit?.chatId === chat.id,
+    draw,
+  };
+}
+
+/** What is shown of the chats inside an old top chat. */
+function shownInside(
+  pair: BeforeNowPair,
+  list: List,
+): ReturnType<typeof shownRows> {
+  const rows = oldChatsInside(pair);
+  if (!list.foldsBefore || list.isSearched) return { rows, more: 0 };
+  return list.open.has(pair.id)
+    ? shownRows(list, pair.id, rows)
+    : { rows: [], more: 0 };
+}
+
+function oldRows(pair: BeforeNowPair, list: List): readonly ListRow[] {
+  const inside = oldChatsInside(pair);
+  const { rows, more } = shownInside(pair, list);
+  const lower = rowHeight(list.isPhone, false);
+  const rowOf = (row: BeforeNowRow, among: readonly BeforeNowRow[]) => {
+    const height = rowHeight(list.isPhone, row.depth === 0);
+    return chatRow(row.chat, "before", list, height, () => (
+      <OldRow
+        row={row}
+        height={height}
+        description={placeAmong(among, row)}
+        list={list}
+      />
+    ));
+  };
+  return [
+    ...pair.before.slice(0, 1).map((row) => rowOf(row, [])),
+    ...(list.foldsBefore && !list.isSearched && inside.length > 0
+      ? [
+          betweenRow(`inside ${pair.id}`, lower, () => (
+            <FoldRow
+              isOpen={list.open.has(pair.id)}
+              onToggle={() => {
+                list.toggle(pair.id);
+              }}
+              className={cn(lower, "pl-7")}
+              mark={<MessageSquare aria-hidden className="size-3.5 shrink-0" />}
+            >
+              {list.showsNumbers
+                ? `${countOf(countChats(inside), "chat")} inside`
+                : "Chats inside"}
+            </FoldRow>
+          )),
+        ]
+      : []),
+    ...rows.map((row) => rowOf(row, inside)),
+    ...moreRows(pair.id, more, cn(lower, "pl-7"), lower, list),
+  ];
+}
+
 function OldRow(props: {
   readonly row: BeforeNowRow;
+  readonly height: RowHeight;
+  readonly description: string | null;
   readonly list: List;
 }): ReactNode {
   const { chat, depth } = props.row;
@@ -891,11 +1010,8 @@ function OldRow(props: {
       chat={chat}
       side="before"
       list={props.list}
-      description={null}
-      className={cn(
-        "text-foreground/75",
-        rowHeight(props.list.isPhone, depth === 0),
-      )}
+      description={props.description}
+      className={cn("text-foreground/75", props.height)}
       paddingLeft={start}
     >
       <span
@@ -959,170 +1075,296 @@ function threadStart(depth: number): string {
   return rowStart(2.625, 1.8125, depth);
 }
 
-function GroupRows(props: {
-  readonly group: NowGroup;
-  readonly topRow: string;
-  readonly list: List;
-}): ReactNode {
-  const { list } = props;
-  const { top, threads, workers } = props.group;
-  const open = list.isSearched || list.open.has(top.id);
-  const lowerRow = rowHeight(list.isPhone, false);
-  const lowerRowHeight = list.isPhone ? PHONE_ROW_HEIGHT : LOWER_ROW_HEIGHT;
-  return (
-    <>
+function nowRows(
+  pair: BeforeNowPair,
+  nowTitle: NowTitle,
+  list: List,
+): readonly ListRow[] {
+  // A chat not known yet stands there as it stood before, so it is folded away
+  // with its old row. In the wait it is as high as that one too, so the two are
+  // level while nothing is known of the pair.
+  const inside = new Set(oldChatsInside(pair).map(({ chat }) => chat));
+  const shown = new Set(shownInside(pair, list).rows.map(({ chat }) => chat));
+  return pair.now.flatMap((group) => {
+    const { top } = group;
+    const isAsBefore = top.kind === "not-known" && inside.has(top);
+    if (isAsBefore && !shown.has(top)) return [];
+    const isLower = isAsBefore && nowTitle === "After";
+    return groupRows(group, rowHeight(list.isPhone, !isLower), list);
+  });
+}
+
+function groupRows(
+  group: NowGroup,
+  topRow: RowHeight,
+  list: List,
+): readonly ListRow[] {
+  const { top, threads, workers, archivedWorkers } = group;
+  const lower = rowHeight(list.isPhone, false);
+  const isOpen = list.isSearched || list.open.has(top.id);
+  const hasFold = workers.length > 0 && !list.isSearched;
+  const { rows, more } = list.isSearched
+    ? { rows: workers, more: 0 }
+    : shownRows(list, top.id, workers);
+  const depths = threads.map(({ depth }) => depth);
+  if (hasFold) depths.push(0);
+  const describe = (row: BeforeNowRow, among: readonly BeforeNowRow[]) =>
+    [roleNow(row.chat, top), placeAmong(among, row)]
+      .filter((words) => words !== null)
+      .join(", ") || null;
+  return [
+    chatRow(top, "now", list, topRow, () => (
       <ChatRow
         chat={top}
         side="now"
         list={list}
         description={roleNow(top, top)}
         className={cn(
-          props.topRow,
+          topRow,
           top.kind === "not-known" ? "text-muted-foreground" : "font-medium",
         )}
         paddingLeft="0.5rem"
       >
         <ChatMark chat={top} />
       </ChatRow>
-      {threads.map(({ chat, depth }, index) => (
-        <ChatRow
-          key={chat.id}
-          chat={chat}
-          side="now"
-          list={list}
-          description={roleNow(chat, top)}
-          className={lowerRow}
-          paddingLeft={threadStart(depth)}
-        >
-          <Elbow
-            threads={threads}
-            index={index}
-            depth={depth}
-            rowHeight={lowerRowHeight}
-          />
-          <ChatMark chat={chat} />
-        </ChatRow>
-      ))}
-      {workers.length > 0 && !list.isSearched ? (
-        <button
-          type="button"
-          aria-expanded={open}
-          onClick={() => {
-            list.toggle(top.id);
-          }}
-          className={cn(
-            ROW,
-            POINTED_ROW,
-            lowerRow,
-            WORKERS_ROW,
-            "w-full hover:text-foreground",
-          )}
-        >
-          <Elbow
-            threads={threads}
-            index={threads.length}
-            depth={0}
-            rowHeight={lowerRowHeight}
-          />
-          <ChevronRight
-            aria-hidden
-            className={cn(
-              "size-3 shrink-0 transition-transform motion-reduce:transition-none",
-              open && "rotate-90",
-            )}
-          />
-          <WorkerMark className="size-3.5" />
-          <span className="truncate">
-            {list.showsNumbers
-              ? countsByKind(workers.map(({ chat }) => chat))
-              : "Workers"}
-          </span>
-        </button>
-      ) : null}
-      {open
-        ? workers.map(({ chat, depth }) => (
-            <ChatRow
-              key={chat.id}
-              chat={chat}
-              side="now"
-              list={list}
-              description={roleNow(chat, top)}
-              className={cn(lowerRow, "text-foreground/75")}
-              paddingLeft={rowStart(3.75, 1.375, depth)}
+    )),
+    ...threads.map((row, index) =>
+      chatRow(row.chat, "now", list, lower, () => (
+        <div className="relative">
+          <LinesBelow depth={row.depth} steps={stepsBelow(depths, index)} />
+          <ChatRow
+            chat={row.chat}
+            side="now"
+            list={list}
+            description={describe(row, threads)}
+            className={lower}
+            paddingLeft={threadStart(row.depth)}
+          >
+            <Elbow isFirst={index === 0} />
+            <ChatMark chat={row.chat} />
+          </ChatRow>
+        </div>
+      )),
+    ),
+    ...(hasFold
+      ? [
+          betweenRow(`workers of ${top.id}`, lower, () => (
+            <FoldRow
+              isOpen={isOpen}
+              onToggle={() => {
+                list.toggle(top.id);
+              }}
+              className={cn(lower, WORKERS_ROW)}
+              mark={<WorkerMark className="size-3.5" />}
+              elbow={<Elbow isFirst={threads.length === 0} />}
             >
-              <ChatMark chat={chat} />
-            </ChatRow>
-          ))
-        : null}
-    </>
+              {list.showsNumbers
+                ? countsByKind(workers.map(({ chat }) => chat))
+                : "Workers"}
+            </FoldRow>
+          )),
+        ]
+      : []),
+    ...(isOpen
+      ? [
+          ...rows.map((row) =>
+            chatRow(row.chat, "now", list, lower, () => (
+              <ChatRow
+                chat={row.chat}
+                side="now"
+                list={list}
+                description={describe(row, workers)}
+                className={cn(lower, "text-foreground/75")}
+                paddingLeft={rowStart(3.75, 1.375, row.depth)}
+              >
+                <ChatMark chat={row.chat} />
+              </ChatRow>
+            )),
+          ),
+          ...moreRows(top.id, more, cn(lower, "pl-15"), lower, list),
+        ]
+      : []),
+    ...(isOpen && hasFold && list.showsNumbers && archivedWorkers > 0
+      ? [
+          betweenRow(`archived of ${top.id}`, lower, () => (
+            <p
+              className={cn(
+                "flex items-center pl-15 text-muted-foreground",
+                lower,
+              )}
+            >
+              {`${String(archivedWorkers)} archived`}
+            </p>
+          )),
+        ]
+      : []),
+  ];
+}
+
+/** A row that is no chat's. */
+function betweenRow(
+  key: string,
+  height: RowHeight,
+  draw: ListRow["draw"],
+): ListRow {
+  return { key, placeOf: null, height: HEIGHTS[height], isKept: false, draw };
+}
+
+/** Opens and folds what stands under a chat. */
+function FoldRow(props: {
+  readonly isOpen: boolean;
+  readonly onToggle: () => void;
+  readonly className: string;
+  readonly mark: ReactNode;
+  /** The line that leads to it. */
+  readonly elbow?: ReactNode;
+  readonly children: string;
+}): ReactNode {
+  return (
+    <button
+      type="button"
+      aria-expanded={props.isOpen}
+      onClick={props.onToggle}
+      className={cn(
+        ROW,
+        POINTED_ROW,
+        "w-full text-muted-foreground hover:text-foreground",
+        props.className,
+      )}
+    >
+      {props.elbow}
+      <ChevronRight
+        aria-hidden
+        className={cn(
+          "size-3 shrink-0 transition-transform motion-reduce:transition-none",
+          props.isOpen && "rotate-90",
+        )}
+      />
+      {props.mark}
+      <span className="truncate">{props.children}</span>
+    </button>
   );
 }
 
-/** The line that leads from the chat above to the row at `index`. */
-function Elbow(props: {
-  readonly threads: readonly BeforeNowRow[];
-  readonly index: number;
-  readonly depth: number;
-  /** In rem. */
-  readonly rowHeight: number;
-}): ReactNode {
-  const { threads, index, depth } = props;
-  // It goes on from the bend of the row before it on the same step. The first
-  // row of a step hangs right under its chat.
-  let up = 0.25;
-  for (let at = index - 1; at >= 0 && threads[at].depth >= depth; at--) {
-    if (threads[at].depth > depth) continue;
-    up = (index - at) * props.rowHeight - 0.5;
-    break;
-  }
+/** "Show 330 more", nothing where the list shows all. */
+function moreRows(
+  id: string,
+  more: number,
+  className: string,
+  height: RowHeight,
+  list: List,
+): readonly ListRow[] {
+  if (more === 0) return [];
+  return [
+    betweenRow(`more of ${id}`, height, () => (
+      <button
+        type="button"
+        onClick={(event) => {
+          // It goes, so the focus waits on the row above the first new one.
+          event.currentTarget.previousElementSibling
+            ?.querySelector("button")
+            ?.focus({ preventScroll: true });
+          list.showAll(id);
+        }}
+        className={cn(
+          ROW,
+          "w-full text-ui-xs text-muted-foreground underline decoration-foreground/30 underline-offset-3 hover:decoration-current",
+          className,
+        )}
+      >
+        {list.showsNumbers ? `Show ${String(more)} more` : "Show more"}
+      </button>
+    )),
+  ];
+}
+
+/** Where the line of a step stands. */
+function lineStart(depth: number): string {
+  return `calc(${threadStart(depth)} - 1.375rem)`;
+}
+
+/**
+ * The line that leads to a row's mark. The first hangs under the bot. It has no
+ * `left`: the row's button is narrower than what {@link lineStart} counts with.
+ */
+function Elbow(props: { readonly isFirst: boolean }): ReactNode {
   return (
     <span
       aria-hidden
-      style={{
-        left: `calc(${threadStart(depth)} - 1.375rem)`,
-        top: `-${String(up)}rem`,
-        height: `calc(50% + ${String(up)}rem)`,
-      }}
       className={cn(
         LINE,
-        "w-4 rounded-bl-md border-b-[1.5px] border-l-[1.5px]",
+        "-ml-5.5 bottom-1/2 w-4 rounded-bl-md border-b-[1.5px] border-l-[1.5px]",
+        props.isFirst ? "-top-1" : "top-0",
       )}
     />
   );
 }
 
-/** Where the chats of a pair went that has none left of its own. */
-function MovedLine(props: {
-  readonly pair: BeforeNowPair;
-  readonly nowTitle: NowTitle;
+/** The steps whose line goes on below the row at `index`. */
+function stepsBelow(
+  depths: readonly number[],
+  index: number,
+): readonly number[] {
+  const below = depths.slice(index + 1);
+  return below.filter((depth, at) =>
+    below.slice(0, at).every((each) => each > depth),
+  );
+}
+
+/** Lines to the rows below, however high this row at `depth` is. */
+function LinesBelow(props: {
+  readonly depth: number;
+  readonly steps: readonly number[];
 }): ReactNode {
-  const { before, movedUnder } = props.pair;
-  if (movedUnder === null) return null;
+  const { depth, steps } = props;
+  return steps.map((step) => (
+    <span
+      key={step}
+      aria-hidden
+      style={{ left: lineStart(step) }}
+      className={cn(
+        LINE,
+        "bottom-0 border-l-[1.5px]",
+        step < depth && "top-0",
+        // On from the bend.
+        step === depth && "top-2",
+        // From under the mark.
+        step > depth && "top-6",
+      )}
+    />
+  ));
+}
+
+/** Where the chats of a pair went that has none left of its own. */
+function movedRow(pair: BeforeNowPair, nowTitle: NowTitle): readonly ListRow[] {
+  const { id, before, movedUnder } = pair;
+  if (movedUnder === null) return [];
   const { name } = movedUnder;
   const isThread = firstCounted(before)?.kind === "thread";
   const words =
-    props.nowTitle === "After"
+    nowTitle === "After"
       ? {
           thread: `Will be a thread of ${name}`,
           worker: `Will work for ${name}`,
         }
       : { thread: `A thread of ${name} now`, worker: `Works for ${name} now` };
-  return (
-    <p className={cn("flex items-center px-2 text-muted-foreground", TOP_ROW)}>
-      <TruncatedTextWithTooltip
-        text={isThread ? words.thread : words.worker}
-        className="truncate"
-      />
-    </p>
-  );
+  return [
+    betweenRow(`moved ${id}`, TOP_ROW, () => (
+      <p
+        className={cn("flex items-center px-2 text-muted-foreground", TOP_ROW)}
+      >
+        <TruncatedTextWithTooltip
+          text={isThread ? words.thread : words.worker}
+          className="truncate"
+        />
+      </p>
+    )),
+  ];
 }
 
 /** How many chats stood there before. */
 function beforeCounts(pairs: readonly BeforeNowPair[]): string {
-  return countOf(
-    pairs.reduce((n, pair) => n + countChats(pair.before), 0),
-    "chat",
-  );
+  return countOf(countOld(pairs), "chat");
 }
 
 /** The last line, with the archived chats that are left out. */

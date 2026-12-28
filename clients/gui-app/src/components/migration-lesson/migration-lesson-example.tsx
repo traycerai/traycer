@@ -66,6 +66,7 @@ function ExampleList(): ReactNode {
       <BeforeNowView
         shown={{ side, onSideChange: setSide }}
         pairs={EXAMPLE_PAIRS}
+        found={null}
         state={state}
         onStateChange={setState}
         nowSlot="An example task"

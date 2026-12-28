@@ -1,4 +1,4 @@
-import { useMemo, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { AskWhatCanChange } from "@/components/chat-role-change/ask-what-can-change";
 import { ChatChangeRowEnd } from "@/components/chat-role-change/chat-change-row-end";
 import { ChatPullArea } from "@/components/chat-role-change/chat-pull-area";
@@ -8,6 +8,7 @@ import { useLightDoneChange } from "@/components/chat-role-change/use-light-done
 import {
   archivedChats,
   beforeNowPairs,
+  pairsWithName,
   type BeforeNowChat,
 } from "@/components/migration-lesson/before-now-pairs";
 import type { BeforeNowState } from "@/components/migration-lesson/before-now-state";
@@ -15,8 +16,12 @@ import {
   BeforeNowView,
   type ShownSide,
 } from "@/components/migration-lesson/before-now-view";
+import { FindAChat } from "@/components/migration-lesson/find-a-chat";
 import { LessonBottomLine } from "@/components/migration-lesson/lesson-bottom-line";
-import { lessonChats } from "@/components/migration-lesson/lesson-chats";
+import {
+  isSameChat,
+  lessonChats,
+} from "@/components/migration-lesson/lesson-chats";
 import { changeLesson } from "@/components/migration-lesson/lesson-visits";
 import { NotKnownChatLine } from "@/components/migration-lesson/not-known-chat-line";
 import { useLessonRows } from "@/components/migration-lesson/use-lesson-rows";
@@ -26,7 +31,11 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { useStableItems } from "@/hooks/ui/use-stable-items";
 import { useEpicStore } from "@/hooks/use-epic-store";
+
+/** With more chats than this they can be searched. */
+const MOST_WITHOUT_SEARCH = 10;
 
 /** What the migration made of the person's own chats of the task around. */
 export function MigrationLessonContent(props: {
@@ -36,15 +45,21 @@ export function MigrationLessonContent(props: {
   const { visit, proceed, close } = props.lesson;
   const epicId = useEpicStore((state) => state.epicId);
   const { rows, areWhole } = useLessonRows();
+  const chats = useStableItems(
+    useMemo(
+      () => lessonChats(rows, visit.migratedAt),
+      [rows, visit.migratedAt],
+    ),
+    isSameChat,
+  );
   const { pairs, groups, archived } = useMemo(() => {
-    const list = lessonChats(rows, visit.migratedAt);
-    const sides = beforeNowPairs(list);
+    const sides = beforeNowPairs(chats);
     return {
       pairs: sides,
       groups: sides.flatMap((pair) => pair.now),
-      archived: archivedChats(list, sides),
+      archived: archivedChats(chats, sides),
     };
-  }, [rows, visit.migratedAt]);
+  }, [chats]);
   const hostIds = useMemo(
     () => [...new Set(rows.allIds.flatMap((id) => rows.byId[id].hostId ?? []))],
     [rows],
@@ -52,24 +67,46 @@ export function MigrationLessonContent(props: {
   const changeView = (view: BeforeNowState): void => {
     changeLesson(visit, { view });
   };
-  useLightDoneChange(epicId, visit.view, changeView);
+  const view = useLightDoneChange(
+    epicId,
+    rows.allIds,
+    pairs,
+    visit.view,
+    changeView,
+  );
+  const [search, setSearch] = useState("");
+  const canSearch =
+    chats.filter((chat) => !chat.isArchived).length > MOST_WITHOUT_SEARCH;
+  const wanted = canSearch ? search.trim() : "";
+  const found = useMemo(
+    () => (wanted === "" ? null : pairsWithName(pairs, wanted)),
+    [pairs, wanted],
+  );
   const failed = visit.save === "failed";
   return (
     <>
       <AskWhatCanChange epicId={epicId} hostIds={hostIds} />
-      <DialogHeader>
-        <DialogTitle size="lg">What changed in this task</DialogTitle>
-        <DialogDescription>
-          Chats an agent started inside another chat are workers now. All others
-          are bots.
-        </DialogDescription>
+      <DialogHeader
+        className={
+          canSearch ? "flex-row flex-wrap items-start gap-x-6" : undefined
+        }
+      >
+        <div className="flex min-w-0 grow basis-80 flex-col gap-2">
+          <DialogTitle size="lg">What changed in this task</DialogTitle>
+          <DialogDescription>
+            Chats an agent started inside another chat are workers now. All
+            others are bots.
+          </DialogDescription>
+        </div>
+        {canSearch ? <FindAChat value={search} onChange={setSearch} /> : null}
       </DialogHeader>
       <ChatPullArea groups={groups}>
         {(pull) => (
           <BeforeNowView
             shown={props.shown}
             pairs={pairs}
-            state={visit.view}
+            found={found}
+            state={view}
             onStateChange={changeView}
             nowSlot={
               <RoleChangeLine

@@ -15,7 +15,7 @@ import {
 } from "@/components/migration-lesson/before-now-pairs";
 import {
   NOTHING_LIT_OR_OPEN,
-  openWithChat,
+  withLit,
   type BeforeNowState,
 } from "@/components/migration-lesson/before-now-state";
 import { lessonChats } from "@/components/migration-lesson/lesson-chats";
@@ -558,10 +558,7 @@ function withLitInSight(
   view: BeforeNowState,
   pairs: readonly BeforeNowPair[],
 ): BeforeNowState {
-  if (view.lit === null) return view;
-  const groups = pairs.flatMap((pair) => pair.now);
-  const open = openWithChat(view.open, groups, view.lit.chatId);
-  return open === view.open ? view : { ...view, open };
+  return view.lit === null ? view : withLit(view, pairs, view.lit);
 }
 
 function useOtherWindowIsOpen(): boolean {

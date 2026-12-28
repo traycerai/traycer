@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useMemo } from "react";
 import { create } from "zustand";
 import type {
   ChatRolePlace,
@@ -158,6 +158,24 @@ export function useChatChange(
     );
   }, [key, moved, stands]);
   return moved === null || moved.isListLate ? change : null;
+}
+
+/** Those of the chats whose row says how their last press went. */
+export function useChatsWithChange(
+  epicId: string,
+  chatIds: readonly string[],
+): readonly string[] {
+  const personId = useCloudChatViewerId();
+  const changes = useRoleChangeStore((state) => state.changes);
+  return useMemo(
+    () =>
+      changes.size === 0
+        ? []
+        : chatIds.filter((id) =>
+            changes.has(roleChangeKey(personId, epicId, id)),
+          ),
+    [personId, epicId, chatIds, changes],
+  );
 }
 
 export function useDoneChange(epicId: string): DoneChange | null {
