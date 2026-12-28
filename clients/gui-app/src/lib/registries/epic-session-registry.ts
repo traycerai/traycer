@@ -76,7 +76,7 @@ export type EpicSessionPresentationState =
        */
       readonly unserved?: EpicSessionUnserved;
       /** The replacement computer's refusal, while the previous task stays mounted. */
-      readonly clientCompatibilityRequirement?: ClientCompatibilityRequirement;
+      readonly clientUpdate?: ClientCompatibilityRequirement | "no-floor";
     };
 
 /**

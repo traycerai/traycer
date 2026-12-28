@@ -833,8 +833,7 @@ function presentationEquals(
       right.kind !== "failed" ||
       (left.successorPending === right.successorPending &&
         left.retryAtCapacity === right.retryAtCapacity &&
-        left.clientCompatibilityRequirement ===
-          right.clientCompatibilityRequirement &&
+        left.clientUpdate === right.clientUpdate &&
         left.unserved === right.unserved))
   );
 }
@@ -4083,16 +4082,18 @@ function createEpicSessionController(): EpicSessionController {
         if (!presentOnPool()) {
           // The displayed session still belongs to the previous computer.
           // Only the candidate can say which app update would unblock it.
-          const requirement =
-            nextHandle.store.getState().snapshotFetchError
-              ?.clientCompatibilityRequirement;
+          const refusal = nextHandle.store.getState().snapshotFetchError;
+          const guidance = refusal?.upgradeGuidance;
+          const clientUpdate =
+            refusal?.clientCompatibilityRequirement ??
+            (guidance?.clientShouldUpgrade && !guidance.hostShouldUpgrade
+              ? "no-floor"
+              : undefined);
           publishPresentation(entry, {
             kind: "failed",
             targetHostId,
             originalHostId: entry.originalHostId,
-            ...(requirement === undefined
-              ? {}
-              : { clientCompatibilityRequirement: requirement }),
+            ...(clientUpdate === undefined ? {} : { clientUpdate }),
           });
         }
         return false;

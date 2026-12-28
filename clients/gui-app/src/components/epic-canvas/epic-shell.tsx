@@ -470,12 +470,12 @@ function EpicRepointFailureCard(props: {
       />
     );
   }
-  const requirement =
+  const clientUpdate =
     props.presentation.kind === "failed"
-      ? props.presentation.clientCompatibilityRequirement
+      ? props.presentation.clientUpdate
       : undefined;
   if (
-    requirement === undefined &&
+    clientUpdate === undefined &&
     targetHostId !== null &&
     targetEntry !== null &&
     hostDirectoryEntryNeedsUpdate(targetEntry, MINIMUM_HOST_VERSION)
@@ -489,6 +489,15 @@ function EpicRepointFailureCard(props: {
       />
     );
   }
+  let action = null;
+  if (clientUpdate !== undefined) {
+    action =
+      clientUpdate === "no-floor" ? (
+        <ClientUpdateAction />
+      ) : (
+        <ClientUpdateRequiredAction requirement={clientUpdate} />
+      );
+  }
   const hostLabel = repointTargetLabel(
     targetHostId,
     targetEntry?.label ?? null,
@@ -499,14 +508,12 @@ function EpicRepointFailureCard(props: {
       className="pointer-events-auto flex max-w-md flex-col gap-3 rounded-lg border border-border bg-card p-5 text-card-foreground shadow-sm"
     >
       <p className="text-ui-sm font-medium">
-        {requirement === undefined
+        {clientUpdate === undefined
           ? `Couldn't load this task from ${hostLabel}.`
           : CLIENT_UPDATE_SKEW_COPY.title}
       </p>
-      {requirement === undefined ? null : (
-        <div className="flex flex-wrap gap-2">
-          <ClientUpdateRequiredAction requirement={requirement} />
-        </div>
+      {action === null ? null : (
+        <div className="flex flex-wrap gap-2">{action}</div>
       )}
       <RepointActions presentation={props.presentation} />
     </div>
@@ -562,7 +569,7 @@ function RepointActions(props: {
         size="sm"
         variant={
           props.presentation.kind === "failed" &&
-          props.presentation.clientCompatibilityRequirement !== undefined
+          props.presentation.clientUpdate !== undefined
             ? "outline"
             : "default"
         }
