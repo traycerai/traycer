@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import type { DraftDocument } from "@traycer/protocol/host";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import { chatRunSettingsSchemaPreUltracode } from "@traycer/protocol/persistence/epic/foundation";
@@ -1089,7 +1090,14 @@ describe("landing draft store: closeDraft on empty content routes host delete on
     expect(deleted).toEqual([]);
   });
 
-  it("destroys an empty own adopted row locally and routes a host delete", () => {
+  it("destroys an empty own adopted row locally and routes a host delete", ({
+    onTestFinished,
+  }) => {
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "user-1", username: "user-1" },
+    });
+    onTestFinished(() => useAuthStore.getState().setSignedOut());
     const deleted: string[] = [];
     setDraftLocalDeleteListener((id) => deleted.push(id));
 

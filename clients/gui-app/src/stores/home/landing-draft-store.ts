@@ -1,3 +1,5 @@
+import { getNegotiatedHostMethodVersion } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { installedLandingBase } from "@/lib/drafts/landing-save-evidence";
 import {
   landingAuthoredDigest,
   localLandingAuthoredDigest,
@@ -11,6 +13,7 @@ import {
   desktopLandingSends,
   landingDraftClearApplied,
   recordConfirmedLandingDraftDelivery,
+  retireDesktopLandingDraft,
   useLandingSendStamps,
 } from "@/lib/persist/landing-sends-port";
 import { loggableDesktopStateIpcError } from "@traycer-clients/shared/platform/desktop-state-fault";
@@ -20,6 +23,7 @@ import {
   landingSiblingFingerprint,
   type ConfirmedLandingDraftSource,
   type DisplacedDraftRecovery,
+  type SentLanding,
 } from "@traycer-clients/shared/landing-send-operations";
 import {
   applyLandingDraftLineageEdits,
@@ -124,6 +128,7 @@ import {
   listedDraftsAllowedToRestore,
   recordDesktopLandingDraftRetirement,
   retireLandingDraft,
+  retirePhoneLandingSend,
 } from "@/lib/drafts/landing-draft-retirement";
 import {
   resolvePrimaryPath,
@@ -2567,9 +2572,50 @@ export function consumeConfirmedLandingDraft(input: {
   }
 }
 
+function retireEmptyLandingDraft(
+  draft: LandingDraftTab,
+  hostId: string | null,
+): boolean {
+  const accountId = currentDraftBlobOwnerId();
+  if (!accountId || !hostId) {
+    if (desktopLandingSends())
+      return retireDesktopLandingDraft(draft.id, null, true);
+    retirePhoneLandingSend(draft.id, undefined);
+    return true;
+  }
+  const base = installedLandingBase(draft, hostId);
+  const version = getNegotiatedHostMethodVersion(
+    hostId,
+    "drafts.deleteChecked",
+  );
+  let route: SentLanding["landing"]["route"];
+  if (base?.storeId === CLOUD_DRAFT_STORE_ID) route = "cloud";
+  else if (version?.major === 1 && version.minor === 0) route = "legacy";
+  // The installed revision is the only one the editor can discard. Leave
+  // outstanding saves and later rows with identical contents untouched.
+  const target: SentLanding = {
+    accountId,
+    hostId,
+    landing: {
+      operationId: crypto.randomUUID(),
+      storeId: base?.storeId ?? null,
+      expectedRevision: base?.revision ?? null,
+      baseRevision: base?.revision,
+      baseDigest: base?.digest,
+      contentFingerprint: landingDraftContentFingerprint(draft.content),
+      route,
+    },
+  };
+  if (desktopLandingSends())
+    return retireDesktopLandingDraft(draft.id, target, false);
+  retirePhoneLandingSend(draft.id, target);
+  return true;
+}
+
 function retireRemovedLandingDraft(
   draft: LandingDraftTab,
   routeHostDelete: boolean,
+  emptyClose: boolean,
 ): boolean {
   const foreign = routeHostDelete && landingRowIsForeign(draft);
   const routeDelete = routeHostDelete && !foreign;
@@ -2578,7 +2624,9 @@ function retireRemovedLandingDraft(
       ? draft.adoption.hostId
       : null;
   let retired: boolean;
-  if (!desktopLandingSends()) {
+  if (emptyClose) {
+    retired = retireEmptyLandingDraft(draft, hostId);
+  } else if (!desktopLandingSends()) {
     retired = retireLandingDraft(draft.id, hostId);
   } else if (foreign) {
     if (currentDraftBlobOwnerId() === null) return false;
@@ -2598,11 +2646,17 @@ function retireRemovedLandingDraft(
   return true;
 }
 
+// Desktop retries the versioned removal from its ledger. On the phone
+// the local notice can start that retry only after the receipt is visible.
+function notifyEmptyCloseOnPhone(id: string): boolean {
+  return !desktopLandingSends() && sentLandingVersion(id) !== null;
+}
+
 function destroyLandingDraft(
   get: () => LandingDraftStoreState,
   set: (partial: Partial<LandingDraftStoreState>) => void,
   id: string,
-  cause: "discard" | "host-delete" | "pending-launch",
+  cause: "empty-close" | "discard" | "host-delete" | "pending-launch",
 ): void {
   const { drafts, activeDraftId, omittedDrafts } = get();
   const closing = drafts.find((d) => d.id === id);
@@ -2625,7 +2679,11 @@ function destroyLandingDraft(
   const routeHostDelete = cause !== "host-delete";
   if (
     !retireAfterLaunch &&
-    !retireRemovedLandingDraft(closing, routeHostDelete)
+    !retireRemovedLandingDraft(
+      closing,
+      routeHostDelete,
+      cause === "empty-close",
+    )
   )
     return;
   pruneRecoveryDraft(id);
@@ -2636,6 +2694,7 @@ function destroyLandingDraft(
     routeHostDelete &&
     !retireAfterLaunch &&
     closing.adoption.state === "adopted" &&
+    (cause !== "empty-close" || notifyEmptyCloseOnPhone(id)) &&
     !desktopRetractionPending(id)
   ) {
     notifyDraftLocalDelete(id, null);
@@ -3169,7 +3228,7 @@ export const useLandingDraftStore = createKeepingOneOpenDraft(
             get,
             set,
             id,
-            landingRowIsForeign(closing) ? "host-delete" : "discard",
+            landingRowIsForeign(closing) ? "host-delete" : "empty-close",
           );
           return;
         }

@@ -1554,3 +1554,48 @@ it.each(
     } else expect(computer.rows.get(OLD_ID)).toEqual(peer);
   },
 );
+it.each(["peer-first", "clear-first"])(
+  "preserves an unseen save on empty close (%s)",
+  async (order) => {
+    registerPersonalDraftComputers(ACCOUNT_A, [HOST]);
+    recordNegotiatedHostManifest(HOST, CHECKED_DRAFT_MANIFEST);
+    onTestFinished(() => {
+      resetNegotiatedManifests();
+      forgetDraftComputers();
+    });
+    const computer = checkedComputerDrafts(HOST, ACCOUNT_A);
+    computer.rows.set(OLD_ID, landingDocument(OLD_ID, 1, "base"));
+    mirror.bindLandingAdoptionHost(HOST);
+    const live = mirrorComputer(mirror, computer);
+    await live.listed;
+    await settleLandingAppliesForTests();
+    expect(
+      useLandingDraftStore.getState().drafts.find((d) => d.id === OLD_ID)
+        ?.hostRevision,
+    ).toBe(1);
+    openTab(OLD_ID, "base");
+    const newer = landingDocument(OLD_ID, 2, "other");
+    if (order === "peer-first") computer.rows.set(OLD_ID, newer);
+    useLandingDraftStore
+      .getState()
+      .setDraftContent(
+        OLD_ID,
+        { type: "doc", content: [{ type: "paragraph" }] },
+        null,
+      );
+    if (order === "clear-first") computer.rows.set(OLD_ID, newer);
+    selectRef(addTaskTab("task"));
+    tabCommandCoordinator.closeRef({ kind: "draft", id: OLD_ID });
+    await live.session.flush(null);
+    await live.session.drainWrites([OLD_ID]);
+    await live.session.refresh();
+    await settleLandingAppliesForTests();
+    await live.session.flush(null);
+    await live.session.drainWrites([OLD_ID]);
+    expect(stripIds()).toEqual([]);
+    expect(computer.rows.get(OLD_ID)).toEqual(newer);
+    expect(useLandingDraftStore.getState().drafts).toMatchObject([
+      { closedOnThisDevice: true, content: typed("other") },
+    ]);
+  },
+);
