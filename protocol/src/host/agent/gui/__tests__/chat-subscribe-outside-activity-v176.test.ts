@@ -299,11 +299,12 @@ it("keeps a worker answer off older indexes, resume digests and message bodies",
   if (ROW.outside?.kind !== "arrival") throw new Error("expected arrival");
   const workerAnswer = { chatId: "jo", sendId: "send" };
   const credited = { ...ROW, outside: { ...ROW.outside, workerAnswer } };
-  const now = chatSubscribeV178.schemaVersion;
   for (const [version, expected] of [
     [chatSubscribeV176.schemaVersion, ROW],
     [chatSubscribeV177.schemaVersion, ROW],
-    [now, credited],
+    [chatSubscribeV178.schemaVersion, credited],
+    [chatSubscribeV179.schemaVersion, credited],
+    [chatSubscribeV180.schemaVersion, credited],
   ] as const) {
     expect(
       indexFrames(credited).map((frame) =>
@@ -319,7 +320,7 @@ it("keeps a worker answer off older indexes, resume digests and message bodies",
       events: [],
     };
     const projected =
-      version === now
+      version.minor >= 78
         ? window
         : {
             ...window,

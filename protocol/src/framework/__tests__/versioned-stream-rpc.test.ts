@@ -166,7 +166,7 @@ describe("validateVersionedStreamRpcRegistry", () => {
     // @1.76 outside activity in the index and reading on replies.
     // @1.77 opening rows from the owner’s other computers.
     // @1.78 worker answers on the original arrival.
-    // @1.79 confirms a held range in a running turn.
+    // @1.79 confirms unchanged ranges of a running turn.
     // @1.80 reads the outcome of an earlier send.
     expect(hostStreamRpcRegistry["chat.subscribe"][1].latestMinor).toBe(80);
     // @1.6 added the `viewer` intent on the open request; @1.7 added the

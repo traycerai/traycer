@@ -1,4 +1,5 @@
 import { useEffect, useMemo } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { OpenAssistantResponse } from "@traycer/protocol/host/epic/open-assistant";
 import {
@@ -6,11 +7,15 @@ import {
   type GetTaskContextsResponse,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import { useAssistantTaskId } from "@/hooks/epic/use-is-assistant-task";
+import { epicCollaboratorsQueryScope } from "@/hooks/epics/epic-collaborators-query-key";
 import {
   projectCollaborators,
   type UseEpicCollaboratorsQueryResult,
 } from "@/hooks/epics/use-epic-collaborators-query";
-import { useHostQuery } from "@/hooks/host/use-host-query";
+import {
+  useHostQuery,
+  useHostQueryEntryHash,
+} from "@/hooks/host/use-host-query";
 import { useHostOwnerTeamId } from "@/hooks/sandboxes/use-on-team-sandbox";
 import type { MentionFlowStep } from "@/lib/composer/mentions";
 import type { EpicChatMentionEntry } from "@/lib/composer/types";
@@ -184,7 +189,10 @@ function useTracyConfirmPick(
   ]);
 }
 
-function usePermissionRevisionRefetch(args: TracyMentionEntryArgs): void {
+function usePermissionRevisionRefetch(
+  args: TracyMentionEntryArgs,
+  userId: string | null,
+): void {
   const { handle, refetchCollaborators } = args;
   const openHandle =
     args.active &&
@@ -194,15 +202,24 @@ function usePermissionRevisionRefetch(args: TracyMentionEntryArgs): void {
     handle.epicId === args.currentEpicId
       ? handle
       : null;
+  const queryClient = useQueryClient();
+  const collaboratorsHash = useHostQueryEntryHash({
+    client: openHandle !== null ? args.hostClient : null,
+    ...epicCollaboratorsQueryScope(openHandle?.epicId ?? "", userId ?? ""),
+  });
   useEffect(() => {
     if (openHandle === null || refetchCollaborators === null) return;
     let seen = openHandle.store.getState().permissionRevision;
     return openHandle.store.subscribe((state) => {
       if (state.permissionRevision === seen) return;
       seen = state.permissionRevision;
+      void queryClient
+        .getQueryCache()
+        .get(collaboratorsHash)
+        ?.cancel({ silent: true });
       void refetchCollaborators();
     });
-  }, [openHandle, refetchCollaborators]);
+  }, [openHandle, refetchCollaborators, queryClient, collaboratorsHash]);
 }
 
 /**
@@ -216,7 +233,7 @@ export function useTracyMentionEntry(
   const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
   const assistantTaskId = useAssistantTaskId();
   useTracyConfirmPick(args, assistantTaskId);
-  usePermissionRevisionRefetch(args);
+  usePermissionRevisionRefetch(args, userId);
   const target = useActiveTracyTarget(args, userId, assistantTaskId);
   const targetTaskId = target?.assistantTaskId ?? null;
   const targetUserId = target?.userId ?? null;
