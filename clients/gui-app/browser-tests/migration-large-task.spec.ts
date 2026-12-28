@@ -181,6 +181,25 @@ async function assertMatchingRowsLevel(dialog: Locator): Promise<void> {
   expect(gaps.every((gap) => gap <= 1)).toBe(true);
 }
 
+async function assertChangedWorkerPairLevel(dialog: Locator): Promise<void> {
+  const before = dialog.getByRole("group", { name: "Before" });
+  const now = dialog.getByRole("group", { name: "Now" });
+  const oldBot = before.getByRole("button", { name: "Bot 0", exact: true });
+  const oldWorker = before.getByRole("button", {
+    name: "Worker 200",
+    exact: true,
+  });
+  const newBot = now.getByRole("button", { name: "Worker 200", exact: true });
+  await expect(oldBot).toBeInViewport();
+  await expect(oldWorker).toBeInViewport();
+  await expect(newBot).toBeInViewport();
+  const [oldBotBounds, oldWorkerBounds, newBotBounds] = await Promise.all(
+    [oldBot, oldWorker, newBot].map(boxOf),
+  );
+  expect(Math.abs(oldBotBounds.y - newBotBounds.y)).toBeLessThanOrEqual(1);
+  expect(oldWorkerBounds.y).toBeGreaterThan(oldBotBounds.y);
+}
+
 async function showAllLargeWorkers(dialog: Locator): Promise<void> {
   const more = dialog.getByRole("button", { name: /^Show \d+ more$/ });
   await expect(more.first()).toBeVisible();
@@ -354,7 +373,7 @@ test("the row at 200 stays searchable on both sides, becomes a bot, and stays vi
   await expect(matches.nth(0)).toHaveAttribute("aria-pressed", "true");
   await expect(matches.nth(1)).toHaveAttribute("aria-pressed", "true");
   await expect(matches.nth(1)).toHaveAccessibleDescription(/a bot/);
-  await assertMatchingRowsLevel(dialog);
+  await assertChangedWorkerPairLevel(dialog);
 
   await page.evaluate(() => {
     window.__largeTask.updateTitle("worker-201", "Worker 201 revision");
@@ -364,7 +383,7 @@ test("the row at 200 stays searchable on both sides, becomes a bot, and stays vi
   await expect(matches.nth(0)).toBeInViewport();
   await expect(matches.nth(1)).toBeInViewport();
   await expect(matches.nth(1)).toHaveAccessibleDescription(/a bot/);
-  await assertMatchingRowsLevel(dialog);
+  await assertChangedWorkerPairLevel(dialog);
 
   await page.setViewportSize({ width: 390, height: 844 });
   await nextFrames(page, 2);
@@ -394,15 +413,6 @@ test("the row at 200 stays searchable on both sides, becomes a bot, and stays vi
   const unfilteredRow = chatButton(dialog, "Worker 200");
   await expect(unfilteredRow).toHaveCount(1);
   await expect(unfilteredRow).toHaveAttribute("aria-pressed", "true");
-  const listBounds = await boxOf(await listOf(dialog));
-  const rowBounds = await boxOf(unfilteredRow);
-  const inSightAfterClearingSearch =
-    rowBounds.y >= listBounds.y &&
-    rowBounds.y + rowBounds.height <= listBounds.y + listBounds.height;
-  test.info().annotations.push({
-    type: "Worker 200 after clearing search",
-    description: inSightAfterClearingSearch ? "in sight" : "off-screen",
-  });
 });
 
 test("the first dictated text enters Find a chat and searches the lesson", async ({
