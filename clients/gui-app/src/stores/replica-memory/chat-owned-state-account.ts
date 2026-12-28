@@ -237,6 +237,7 @@ export const CHAT_STATE_FIELD_ACCOUNTING = {
   queueEditRecords: true,
   steerRestartRefusals: true,
   unconfirmedSendActionIds: true,
+  checkingOffers: true,
   refusedInterruptRequestIds: true,
   hashOnlyRecoveries: true,
   currentComposerSettings: true,

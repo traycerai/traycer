@@ -130,10 +130,14 @@ export function useUnsentMessages(
   ]);
 }
 
+type RecoveryActions = UnsentSend & {
+  readonly editWaiting: () => Promise<boolean>;
+};
+
 /** What each unsent message offers, by message id. */
 export function useUnsentSends(
   input: UnsentSendsInput,
-): ReadonlyMap<string, UnsentSend> | null {
+): ReadonlyMap<string, RecoveryActions> | null {
   const { messages, handle, hostId, epicId, chatId, canAct } = input;
   const { draftTarget, isQueueEditOpen, supplyFiles, send } = input;
   const [retrying, setRetrying] = useState<ReadonlySet<string>>(new Set());
@@ -262,14 +266,17 @@ export function useUnsentSends(
 
   const withdraw = useCallback(
     (messageId: string, kind: "edit" | "remove") => {
-      if (pressed.current.has(messageId)) return;
-      void handle.store
+      if (pressed.current.has(messageId)) return Promise.resolve(false);
+      return handle.store
         .getState()
         .recoverUnsentMessage(
           messageId,
           kind === "edit" ? { kind, prepareRestore } : { kind },
         )
-        .catch(() => toast("Couldn't change this message. Try again."));
+        .catch(() => {
+          toast("Couldn't change this message. Try again.");
+          return false;
+        });
     },
     [handle.store, prepareRestore],
   );
@@ -277,15 +284,20 @@ export function useUnsentSends(
   return useMemo(() => {
     if (messages.length === 0) return null;
     return new Map(
-      messages.map((message): [string, UnsentSend] => [
+      messages.map((message): [string, RecoveryActions] => [
         message.messageId,
         {
           deliveryUnknown: message.reason === null && !message.spoken,
           reason: message.reason,
           retry: canAct && !message.editing ? () => retry(message) : null,
           retrying: retrying.has(message.messageId),
-          edit: () => withdraw(message.messageId, "edit"),
-          remove: () => withdraw(message.messageId, "remove"),
+          edit: () => {
+            void withdraw(message.messageId, "edit");
+          },
+          editWaiting: () => withdraw(message.messageId, "edit"),
+          remove: () => {
+            void withdraw(message.messageId, "remove");
+          },
         },
       ]),
     );
