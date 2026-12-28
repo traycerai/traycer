@@ -14,7 +14,10 @@ import { Button } from "@/components/ui/button";
 import type { HostRpcRegistry } from "@/lib/host";
 import { cn } from "@/lib/utils";
 import { useMaybeChatTranscript } from "@/components/chat/chat-transcript-context";
-import { useRunIsSignedOut } from "@/components/chat/composer/use-provider-reauth-gate";
+import {
+  useRunReauthGate,
+  type ProviderReauthReason,
+} from "@/components/chat/composer/use-provider-reauth-gate";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useExistingChatSessionHandle } from "@/lib/registries/chat-session-registry";
@@ -429,7 +432,7 @@ function ManualRungAffordances({
   });
   // Retry runs the failed account again, so only that account's sign-out
   // counts: the chat's own settings may name another one by now.
-  const signedOut = useRunIsSignedOut(client, attempt.failedTuple);
+  const { signedOut, reason } = useRunReauthGate(client, attempt.failedTuple);
   // Any rung in flight for this chat - a bare button here or a pick in the
   // picker - quiets every control, so one press cannot race another.
   const rungsInFlight =
@@ -552,7 +555,7 @@ function ManualRungAffordances({
     <div className="mt-3 flex flex-col gap-2.5">
       <CodexRetryHint
         attempt={attempt}
-        signedOut={signedOut}
+        reason={reason}
         retryEligible={retryEligible}
       />
       {waitExplanation === null ? null : (
@@ -580,15 +583,16 @@ function ManualRungAffordances({
 
 function CodexRetryHint({
   attempt,
-  signedOut,
+  reason,
   retryEligible,
 }: {
   readonly attempt: LastFailedAttempt;
-  readonly signedOut: boolean;
+  readonly reason: ProviderReauthReason | null;
   readonly retryEligible: boolean;
 }) {
   if (
-    !signedOut ||
+    (reason !== "provider_unauthenticated" &&
+      reason !== "profile_unauthenticated") ||
     !retryEligible ||
     attempt.failure.reason !== "auth" ||
     attempt.failedTuple?.harnessId !== "codex"

@@ -135,11 +135,14 @@ vi.mock("@/components/chat/fallback/use-fallback-targets", () => ({
 
 const useCodexLogin = await vi.hoisted(async () => {
   const { create } = await import("zustand");
-  return create<{ signedIn: boolean | null }>(() => ({ signedIn: null }));
+  return create<{
+    signedIn: boolean | null;
+    oldProfileRemoved: boolean;
+  }>(() => ({ signedIn: null, oldProfileRemoved: false }));
 });
 vi.mock("@/hooks/providers/use-providers-list-query", () => ({
   useProvidersListForClient: () => {
-    const signedIn = useCodexLogin((state) => state.signedIn);
+    const { signedIn, oldProfileRemoved } = useCodexLogin();
     if (signedIn === null) return { data: undefined };
     return {
       data: {
@@ -147,12 +150,23 @@ vi.mock("@/hooks/providers/use-providers-list-query", () => ({
           provider("codex", [
             providerProfile({
               kind: "managed",
-              profileId: "target01-profile",
-              label: "Work",
+              profileId: oldProfileRemoved
+                ? "replacement-profile"
+                : "target01-profile",
+              label: oldProfileRemoved ? "Personal" : "Work",
               authenticated: signedIn,
             }),
           ]),
         ],
+        removedProfiles: oldProfileRemoved
+          ? [
+              {
+                providerId: "codex",
+                profileId: "target01-profile",
+                aliases: [],
+              },
+            ]
+          : [],
       },
     };
   },
@@ -507,12 +521,12 @@ function renderErrorRowWithFallbackAttempt(row: ErrorRowShape) {
 describe("ErrorSegment's durable Codex sign-out notice after recovery", () => {
   afterEach(() => {
     fallbackSessionHarness.reset();
-    useCodexLogin.setState({ signedIn: null });
+    useCodexLogin.setState({ signedIn: null, oldProfileRemoved: false });
     useDesktopDialogStore.setState({ reportIssueAvailable: false });
     cleanup();
   });
 
-  it("offers Retry after sign-in and keeps only the record when recovery ends", () => {
+  function renderSignedOutAttempt() {
     fallbackSessionHarness.store.setState({
       lastFailedAttempt: lastFailedAttempt({
         userMessageId: "user-msg-fallback-live-gate",
@@ -523,7 +537,6 @@ describe("ErrorSegment's durable Codex sign-out notice after recovery", () => {
         switchDisposition: "eligible",
         failedTuple: TARGET_CODEX_TUPLE,
       }),
-      pendingFallback: undefined,
     });
     useCodexLogin.setState({ signedIn: false });
     useDesktopDialogStore.setState({ reportIssueAvailable: true });
@@ -533,7 +546,10 @@ describe("ErrorSegment's durable Codex sign-out notice after recovery", () => {
       failure: { reason: "auth" },
       message: providerSignedOutMessage("codex"),
     });
+  }
 
+  it("offers Retry after sign-in and keeps only the record when recovery ends", () => {
+    renderSignedOutAttempt();
     expect(screen.getByText("Sign in to Codex to retry.")).toBeDefined();
     expect(screen.getByRole("button", { name: "Switch to…" })).toBeDefined();
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
@@ -564,6 +580,17 @@ describe("ErrorSegment's durable Codex sign-out notice after recovery", () => {
       message: diagnostic,
     });
     expect(screen.getByText(diagnostic)).toBeDefined();
+  });
+
+  it("keeps Switch and clears sign-in advice when the failed account is removed", () => {
+    renderSignedOutAttempt();
+    expect(screen.getByText("Sign in to Codex to retry.")).toBeDefined();
+    act(() =>
+      useCodexLogin.setState({ signedIn: true, oldProfileRemoved: true }),
+    );
+    expect(screen.getByRole("button", { name: "Switch to…" })).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(screen.queryByText("Sign in to Codex to retry.")).toBeNull();
   });
 });
 

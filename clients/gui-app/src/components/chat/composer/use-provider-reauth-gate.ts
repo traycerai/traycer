@@ -242,11 +242,11 @@ export function useLandingProviderReauthGate(
   });
 }
 
-/** Whether a turn on these settings would fail for a sign-in. */
-export function useRunIsSignedOut(
+/** The failed account can need sign-in or have been removed altogether. */
+export function useRunReauthGate(
   client: HostClient<HostRpcRegistry> | null,
   run: Pick<ChatRunSettings, "harnessId" | "profileId"> | null,
-): boolean {
+): ProviderReauthGate {
   const providerId =
     run === null ? null : providerCliIdForHarness(run.harnessId);
   const enabled = providerId !== null;
@@ -260,7 +260,7 @@ export function useRunIsSignedOut(
     profileId: run?.profileId ?? null,
     enabled,
     authoritative: false,
-  }).signedOut;
+  });
 }
 
 export function useProviderReauthGate(
