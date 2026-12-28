@@ -190,6 +190,8 @@ export interface DesktopPerWindowSnapshot {
    * and changes nothing else.
    */
   readonly landingDraftsRestored?: readonly string[];
+  /** The sole restored draft continues this editor. Only present on a live handoff. */
+  readonly landingSiblingSourceId?: string;
   readonly landingDraftsRestoredIfMissing?: boolean;
   /** Content the existing fallback must still have for a recovery upgrade. */
   readonly landingRecoveryUpgrades?: Readonly<

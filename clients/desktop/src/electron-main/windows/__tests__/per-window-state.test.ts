@@ -889,7 +889,11 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
         if (late) {
           // Both notifications are still in transit. The normal set is all
           // that reaches main before the renderer reloads.
-          const paste = (siblingSequence: number, editId: string) =>
+          const paste = (
+            siblingSequence: number,
+            editId: string,
+            content: typeof edited.content,
+          ) =>
             windows.update(
               "peer",
               parsePerWindowStatePatch({
@@ -903,20 +907,21 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
                     siblingSequence,
                     siblingDraft: {
                       ...edited,
+                      content,
                       localContentEditId: editId,
                       localContentEdit: true,
                     },
                     fields: {
                       localContentEditId: editId,
                       localContentEdit: true,
-                      content: edited.content,
+                      content,
                     },
                   },
                 ],
               }),
             );
           // Set 1 never arrived, then the first answer for 2 is lost.
-          const receipt = await paste(2, "pasted");
+          const receipt = await paste(2, "pasted", edited.content);
           const copy = windows.get("peer").landingDrafts[0];
           expect(copy?.content).toEqual(edited.content);
           expect(copy?.id).not.toBe(id);
@@ -928,12 +933,15 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
               sequence: 2,
             },
           ]);
-          expect((await paste(2, "pasted")).landingSiblingSaves).toEqual(
-            receipt.landingSiblingSaves,
-          );
-          expect((await paste(1, "stale")).landingSiblingSaves).toBeUndefined();
           expect(
-            (await paste(2, "same-number-different-edit")).landingSiblingSaves,
+            (await paste(2, "pasted", edited.content)).landingSiblingSaves,
+          ).toEqual(receipt.landingSiblingSaves);
+          expect(
+            (await paste(1, "stale", edited.content)).landingSiblingSaves,
+          ).toBeUndefined();
+          expect(
+            (await paste(2, "same-number-different-edit", edited.content))
+              .landingSiblingSaves,
           ).toBeUndefined();
           expect(windows.get("peer").landingDrafts).toEqual([copy]);
           expect(
@@ -948,6 +956,25 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
             },
           });
           if (!copy) throw new Error("missing successor");
+          if (lane === "late ordinary") {
+            await windows.update("peer", {
+              landingAdmissionId: admission,
+              landingDraftEdits: [
+                { kind: "remove", draftId: copy.id, ownershipEpoch: null },
+              ],
+            });
+            expect(windows.get("peer").landingDrafts).toEqual([]);
+            expect(
+              (await paste(2, "pasted", edited.content)).landingSiblingSaves,
+            ).toBeUndefined();
+            expect(
+              (await paste(3, "same body", edited.content)).landingSiblingSaves,
+            ).toBeUndefined();
+            expect(windows.get("peer").landingDrafts).toEqual([]);
+            expect(
+              (await paste(4, "later", text("later edit"))).landingSiblingSaves,
+            ).toHaveLength(1);
+          }
           if (lane === "late sandbox") {
             // A higher old-ID sequence must not overwrite a direct successor edit.
             await windows.update("peer", {
@@ -965,21 +992,23 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
                 },
               ],
             });
-            const diverted = (await paste(3, "delayed")).landingSiblingSaves;
+            const diverted = (await paste(3, "delayed", text("later edit")))
+              .landingSiblingSaves;
             expect(diverted).toMatchObject([
               { draftId: id, editId: "delayed", sequence: 3 },
             ]);
             expect(diverted?.[0]?.successorId).not.toBe(copy.id);
-            expect((await paste(3, "delayed")).landingSiblingSaves).toEqual(
-              diverted,
-            );
+            expect(
+              (await paste(3, "delayed", text("later edit")))
+                .landingSiblingSaves,
+            ).toEqual(diverted);
             expect(windows.get("peer").landingDrafts).toMatchObject([
               {
                 id: copy.id,
                 localContentEditId: "direct",
                 content: original.content,
               },
-              { id: diverted?.[0]?.successorId, content: edited.content },
+              { id: diverted?.[0]?.successorId, content: text("later edit") },
             ]);
           }
         }
@@ -996,9 +1025,9 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
           cold.windows.get("peer").landingDrafts.map((row) => row.content),
         ).toEqual(
           lane === "late sandbox"
-            ? [original.content, edited.content]
+            ? [original.content, text("later edit")]
             : late
-              ? [edited.content]
+              ? [text("later edit")]
               : keep
                 ? [sibling.content]
                 : [],
