@@ -113,7 +113,12 @@ export function useFileEditSession(props: {
             if (!props.autoAttach || owner !== props.surfaceId) return false;
             const editor = getRegisteredDiffEditor(owner);
             if (!editor) return false;
-            if (editor.refreshCleanFile(previous, diskContent)) return true;
+            const result = editor.refreshCleanFile(previous, diskContent);
+            if (result === "failed") {
+              controller.abort();
+              return false;
+            }
+            if (result) return true;
             // A selection or composition still belongs to the old document. If
             // typing wins the race, its write keeps the old revision and conflicts.
             for (const event of [

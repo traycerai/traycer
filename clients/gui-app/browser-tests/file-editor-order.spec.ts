@@ -25,7 +25,7 @@ async function checkFile(page: Page, content: string) {
   await expect(state).toHaveAttribute("data-model", content);
   await expect
     .poll(() => lines(page).allTextContents())
-    .toEqual(content.split("\n"));
+    .toEqual(content.split(/\r?\n/));
   await expect(state).toHaveAttribute("data-saved", content);
   await expect(state).toHaveAttribute("data-status", "clean");
 }
@@ -205,6 +205,81 @@ for (const mode of ["selection", "composition"]) {
       await expect(state).toHaveAttribute("data-model", local);
       expect(await lines(page).allTextContents()).toEqual(local.split("\n"));
       await expect(state).toHaveAttribute("data-saved", "agent-x" + original);
+    },
+  );
+}
+
+for (const { revert, undo, failures } of [
+  { revert: false, undo: false, failures: 1 },
+  { revert: false, undo: true, failures: 1 },
+  { revert: true, undo: false, failures: 1 },
+  { revert: true, undo: true, failures: 1 },
+  { revert: true, undo: false, failures: 2 },
+]) {
+  test(`failed reread (${failures} paint failures) keeps the original ${undo ? "undo" : "caret"} and revision when disk ${revert ? "reverts" : "stays changed"}`, async ({
+    page,
+  }) => {
+    await start(page, "plain");
+    const state = page.locator("#test-state");
+    const saved = "a" + original;
+    await page.keyboard.type("a");
+    await checkFile(page, saved);
+    const revision = await state.getAttribute("data-revision");
+    if (!revision) throw new Error("Missing saved revision");
+    // Fail after the first row has already changed.
+    await lines(page)
+      .last()
+      .evaluate((row, remaining) => {
+        Object.defineProperty(row, "replaceChildren", {
+          configurable: true,
+          value() {
+            if (--remaining === 0)
+              Reflect.deleteProperty(row, "replaceChildren");
+            throw new Error("interrupted file refresh");
+          },
+        });
+      }, failures);
+    const failure = page.waitForEvent("console", (message) =>
+      message.text().includes("interrupted file refresh"),
+    );
+    await page.locator("#format").dispatchEvent("click");
+    await failure;
+    if (revert) {
+      await page.locator("#revert-format").dispatchEvent("click");
+      await expect(state).toHaveAttribute("data-read", saved);
+    }
+    await expect(state).toHaveAttribute("data-revision", revision);
+    await expect(state).toHaveAttribute("data-model", saved);
+    expect(await lines(page).allTextContents()).toEqual(saved.split("\n"));
+    if (undo) await page.keyboard.press("ControlOrMeta+z");
+    else await page.keyboard.type("b");
+    const edited = undo ? original : "ab" + original;
+    if (revert) {
+      await checkFile(page, edited);
+      await expect(state).not.toHaveAttribute("data-revision", revision);
+    } else {
+      await expect(state).toHaveAttribute("data-status", "conflict");
+      await expect(state).toHaveAttribute("data-model", edited);
+      expect(await lines(page).allTextContents()).toEqual(edited.split("\n"));
+      await expect(state).toHaveAttribute("data-saved", "agent-" + saved);
+      await expect(state).toHaveAttribute("data-revision", revision);
+    }
+  });
+}
+
+for (const cluster of ["😀", "👨‍👩‍👧‍👦", "👍🏽", "e\u0301", "\r\n"]) {
+  test(
+    "a reread snaps the caret to the edge of " + JSON.stringify(cluster),
+    async ({ page }) => {
+      await start(page, "plain&rewrite=" + encodeURIComponent(cluster + "xyz"));
+      await page.keyboard.type("a");
+      await checkFile(page, "a" + original);
+      await page.locator("#format").dispatchEvent("click");
+      await checkFile(page, cluster + "xyz");
+      await page.keyboard.type("bc");
+      await page.keyboard.press("Backspace");
+      const expected = cluster === "\r\n" ? "b\r\nxyz" : cluster + "bxyz";
+      await checkFile(page, expected);
     },
   );
 }

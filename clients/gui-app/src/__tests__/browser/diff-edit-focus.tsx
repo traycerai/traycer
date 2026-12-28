@@ -360,6 +360,7 @@ function FileEditorFixture() {
           id="test-state"
           data-status={session.state?.status}
           data-model={content}
+          data-revision={session.state?.baselineRevision}
           data-saved={saved}
           data-read={disk}
           data-attached={String(adapter.attached)}
@@ -368,12 +369,25 @@ function FileEditorFixture() {
           id="format"
           onClick={() => {
             const prefix = params.has("multiline") ? "header\n" : "agent-";
-            harness.worktreeContent = prefix + harness.worktreeContent;
+            harness.worktreeContent =
+              params.get("rewrite") ?? prefix + harness.worktreeContent;
             harness.notify();
             setDisk(harness.worktreeContent);
           }}
         >
           Format and reread
+        </button>
+        <button
+          id="revert-format"
+          onClick={() => {
+            harness.worktreeContent = harness.worktreeContent.slice(
+              "agent-".length,
+            );
+            harness.notify();
+            setDisk(harness.worktreeContent);
+          }}
+        >
+          Revert format and reread
         </button>
         <div id="tile">
           <WorkspaceFileRenderer
