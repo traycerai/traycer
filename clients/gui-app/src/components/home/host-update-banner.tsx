@@ -383,9 +383,14 @@ function HostUpdateBannerInner(props: HostUpdateBannerInnerProps) {
     hasControllerOffer,
     dismissedAttemptIds,
   });
+  const updateDeferral = readyUpdateDeferral(showUpdate, status);
   const shouldShow = shouldShowUpdateBanner({
     localCardDrawn: useLocalUpdateCardDrawn(),
     showBannerUpdate,
+    updateDeferral,
+    foregroundUpdateLine,
+    applying: applyStagedMutation.isPending,
+    activating: activateInstalledMutation.isPending,
     busy,
     forceRestartRequested,
     handoff,
@@ -464,7 +469,6 @@ function HostUpdateBannerInner(props: HostUpdateBannerInnerProps) {
     branch === "operation"
       ? localUpdate.view.kind === "failed"
       : branch === "terminal-outcome";
-  const updateDeferral = readyUpdateDeferral(showUpdate, status);
   const bannerAriaLabel = updateBannerAriaLabel({
     automatic: handoff !== null,
     branch,
@@ -759,9 +763,13 @@ function shouldShowUpdateOperation(input: {
   );
 }
 
-function shouldShowUpdateBanner(input: {
+interface UpdateBannerState {
   readonly localCardDrawn: boolean;
   readonly showBannerUpdate: boolean;
+  readonly updateDeferral: HostUpdateDeferral | null;
+  readonly foregroundUpdateLine: string | null;
+  readonly applying: boolean;
+  readonly activating: boolean;
   readonly busy: BusyState | null;
   readonly forceRestartRequested: boolean;
   readonly handoff: HostActivationDeferTarget | null;
@@ -772,22 +780,32 @@ function shouldShowUpdateBanner(input: {
   readonly hasControllerOffer: boolean;
   readonly offeredVersion: string | null;
   readonly snoozed: boolean;
-}): boolean {
+}
+
+// The card repeats a plain offer. It cannot enable the service, explain a
+// foreground run or show progress for a request started on the strip.
+function repeatsCardOffer(input: UpdateBannerState): boolean {
+  return (
+    input.localCardDrawn &&
+    input.showBannerUpdate &&
+    input.updateDeferral === null &&
+    input.foregroundUpdateLine === null &&
+    !input.applying &&
+    !input.activating &&
+    input.busy === null &&
+    !input.forceRestartRequested
+  );
+}
+
+function shouldShowUpdateBanner(input: UpdateBannerState): boolean {
   return (
     input.handoff !== null ||
     input.manualActivation ||
     input.withdrewDisplayedActivation ||
     input.showOperation ||
     input.terminalOutcome !== null ||
-    // Only the offer repeats the local window card. Keep ongoing
-    // confirmations, activation, failures and detailed progress.
     (input.hasControllerOffer &&
-      !(
-        input.localCardDrawn &&
-        input.showBannerUpdate &&
-        input.busy === null &&
-        !input.forceRestartRequested
-      ) &&
+      !repeatsCardOffer(input) &&
       input.offeredVersion !== null &&
       !input.snoozed)
   );

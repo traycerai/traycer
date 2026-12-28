@@ -28,6 +28,10 @@ import { useEffect, useRef, type ReactNode } from "react";
 import { toast } from "sonner";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  HOST_UPDATE_SERVICE_DISABLED_MESSAGE,
+  SERVICE_TASK_NOT_OWNED_MESSAGE,
+} from "@traycer-clients/shared/platform/host-service-notices";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { StreamAuthRevalidator } from "@traycer-clients/shared/auth/bearer-revalidator";
@@ -5127,11 +5131,54 @@ describe("<WindowHostModalHost />", () => {
         controllerStatus.dataUpdatedAt = Date.now();
         offline();
       };
-      return { begin, redraw, offline };
+      return { begin, redraw, offline, fixture };
     }
 
     const card = () => screen.getByTestId("window-host-startup-card");
     const updateButton = { name: "Update now" };
+
+    it("keeps Enable background service beside the local update card before a press", async () => {
+      const { fixture, redraw, offline } = await startUpdating();
+      await act(async () => {
+        fixture.runnerHost.setLocalHost({
+          hostId: LOCAL_HOST_ID,
+          websocketUrl: "ws://127.0.0.1:43210/rpc",
+          version: "1.5.4",
+          pid: 4242,
+          systemHostName: "Test computer",
+          displayName: "Test computer",
+          availability: "available",
+        });
+        await fixture.directory.refresh();
+      });
+      controllerStatus.data = {
+        ...controllerDataWithMutation(null),
+        updateDeferral: {
+          code: "E_SERVICE_REGISTRATION_DISABLED",
+          message: HOST_UPDATE_SERVICE_DISABLED_MESSAGE,
+        },
+      };
+      redraw();
+      expect(within(card()).getByRole("button", updateButton)).toBeTruthy();
+      const enable = { name: "Enable background service" };
+      expect(screen.getByRole("button", enable)).toBeTruthy();
+      offline();
+      expect(screen.getByRole("button", enable)).toBeTruthy();
+    });
+
+    it("keeps the reason an update must wait for another account", async () => {
+      const { redraw } = await startUpdating();
+      controllerStatus.data = {
+        ...controllerDataWithMutation(null),
+        updateDeferral: {
+          code: "E_SERVICE_TASK_NOT_OWNED",
+          message: SERVICE_TASK_NOT_OWNED_MESSAGE,
+        },
+      };
+      redraw();
+      expect(within(card()).getByRole("button", updateButton)).toBeTruthy();
+      expect(screen.getByText(SERVICE_TASK_NOT_OWNED_MESSAGE)).toBeTruthy();
+    });
 
     it("hides only the duplicate local offer and restores it when the card goes away", async () => {
       const { offline } = await startUpdating();
