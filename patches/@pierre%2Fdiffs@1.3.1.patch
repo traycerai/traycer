@@ -183,15 +183,16 @@ diff --git a/dist/editor/editor.js b/dist/editor/editor.js
  			addEventListener(contentEl, "compositionstart", (e) => {
  				if (!targetIsContentElement(e)) return;
  				this.#isComposing = true;
-@@ -968,6 +1053,7 @@
+@@ -968,6 +1053,6 @@
  				this.#shouldIgnoreSelectionChange = false;
- 				const wasComposing = this.#isComposing;
+-				const wasComposing = this.#isComposing;
  				this.#isComposing = false;
 +				this.#tokenizer?.resumeBackgroundTokenize();
- 				if (e.data !== "" || !wasComposing) this.#handleInput("insertText", e.data);
+-				if (e.data !== "" || !wasComposing) this.#handleInput("insertText", e.data);
++				if (e.data !== "") this.#handleInput("insertText", e.data);
  			}, { passive: true })
  		];
-@@ -1527,7 +1613,8 @@
+@@ -1527,7 +1612,8 @@
  		}
  		if (this.#selections !== void 0 || this.#matches !== void 0 || this.#markerRenderer !== void 0) {
  			this.#updateSelections(this.#selections ?? []);
@@ -201,7 +202,7 @@ diff --git a/dist/editor/editor.js b/dist/editor/editor.js
  		}
  		this.#markerRenderer?.removePopover();
  		this.#computeContentOffset(this.#contentElement);
-@@ -1642,6 +1729,7 @@
+@@ -1642,6 +1728,7 @@
  			renderLineAnnotations(newLineAnnotations, contentEl, gutterEl);
  		}
  		if (this.#options.__debug === true) console.log(`[diffs/editor] re-render in: ${round(performance.now() - t2)}ms,`, `tokenize in: ${round(t2 - t)}ms (${dirtyLines.size} dirty lines)`);
@@ -209,14 +210,14 @@ diff --git a/dist/editor/editor.js b/dist/editor/editor.js
  	}
  	#handleInput(inputType, data) {
  		switch (inputType) {
-@@ -1696,5 +1784,5 @@
+@@ -1696,5 +1783,5 @@
  				this.#contentElement?.focus({ preventScroll });
  				queueRender(() => {
 -					this.#shouldIgnoreSelectionChange = false;
 +					if (!this.#isComposing) this.#shouldIgnoreSelectionChange = false;
  				});
  			});
-@@ -2562,7 +2650,7 @@
+@@ -2562,7 +2649,7 @@
  	}
  	#applyChange(change, newSelections, newLineAnnotations, options) {
  		const fileRef = this.getFile();
@@ -225,7 +226,7 @@ diff --git a/dist/editor/editor.js b/dist/editor/editor.js
  		if (fileRef !== void 0 && onChange !== void 0) {
  			const lineAnnotations = newLineAnnotations ?? this.#lineAnnotations;
  			onChange(fileRef, lineAnnotations, {
-@@ -2597,8 +2685,27 @@
+@@ -2597,8 +2684,27 @@
  				} else shouldUpdateBuffer = true;
  			}
  		}
@@ -255,7 +256,7 @@ diff --git a/dist/editor/editor.js b/dist/editor/editor.js
  		if (newSelections !== void 0) {
  			this.#updateSelections(newSelections);
  			if (options?.skipFocus !== true) {
-@@ -2691,8 +2798,7 @@
+@@ -2691,8 +2797,7 @@
  		if (cachedY !== void 0) return cachedY;
  		const lineElement = this.#getLineElement(line);
  		if (lineElement === void 0) return -1;

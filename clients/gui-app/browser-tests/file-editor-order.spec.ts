@@ -719,3 +719,46 @@ test("an ordinary key after a dropped composition end unlocks the next click", a
     /\nzx?const second = 2;$/,
   );
 });
+
+for (const data of ["", "あ"]) {
+  test(
+    "a late composition end after Wrap " +
+      (data ? "replaces the selection once" : "leaves the selection intact"),
+    async ({ page }) => {
+      await start(page, "plain");
+      await page.keyboard.press("Shift+End");
+      const cdp = await page.context().newCDPSession(page);
+      await cdp.send("Input.imeSetComposition", {
+        text: "あ",
+        selectionStart: 1,
+        selectionEnd: 1,
+      });
+      await nextFrames(page, 2);
+      const editable = await page
+        .locator("diffs-container [data-content]")
+        .elementHandle();
+      await page.locator("#wrap").dispatchEvent("click");
+      await nextFrames(page, 4);
+      // Chromium drops the end here. Other input methods can still deliver it.
+      await editable.evaluate(
+        (el, text) =>
+          el.dispatchEvent(
+            new CompositionEvent("compositionend", {
+              data: text,
+              bubbles: true,
+            }),
+          ),
+        data,
+      );
+      if (data) {
+        await checkFile(page, data + "\n" + second);
+      } else {
+        const state = page.locator("#test-state");
+        await expect(state).toHaveAttribute("data-model", original);
+        await expect(lines(page)).toHaveText([first, second]);
+        await expect(state).toHaveAttribute("data-status", "clean");
+        await expect(state).toHaveAttribute("data-saved", "");
+      }
+    },
+  );
+}
