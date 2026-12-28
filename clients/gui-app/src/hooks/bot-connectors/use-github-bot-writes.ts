@@ -269,27 +269,37 @@ async function addToGithub(pressed: Pressed): Promise<void> {
   });
 }
 
-/** Takes the bot off GitHub, with its triggers there. */
-export function useGithubBotRemove(
+/** Channels and Connectors share the same queue, checks and refresh. */
+export function githubBotRemoveOptions(
+  viewer: BotConnectorViewer,
   bot: ConnectorBotKey,
-): UseMutationResult<void, Error, void> {
-  const viewer = useBotConnectorViewer();
-  return usePressCapturedMutation<void, Error, void, Pressed>(useCapture(bot), {
+) {
+  return {
     mutationKey: botConnectorMutationKeys.githubRemove(viewer, bot),
     scope: inPressOrder(viewer, bot),
-    mutationFn: async (_none, pressed) => {
+    mutationFn: async (_none: void, { client }: Pick<Pressed, "client">) => {
+      const pressed = { client, viewer, bot };
       await settleGithubReads(pressed);
       requireGithub(pressed, []);
       try {
-        await sendBotConnectorRead(pressed.viewer, {
-          op: "github.remove",
-          bot: pressed.bot,
-        });
+        await sendBotConnectorRead(viewer, { op: "github.remove", bot });
       } finally {
         await reread(pressed);
       }
     },
-  });
+  };
+}
+
+/** Takes the bot off GitHub, with its triggers there. */
+export function useGithubBotRemove(
+  bot: ConnectorBotKey,
+): UseMutationResult<void, Error, void> {
+  const client = useQueryClient();
+  const viewer = useBotConnectorViewer();
+  return usePressCapturedMutation(
+    () => ({ client }),
+    githubBotRemoveOptions(viewer, bot),
+  );
 }
 
 /** One account to change the bot's name in. */
