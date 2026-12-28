@@ -370,6 +370,24 @@ describe("<BeforeNowView />", () => {
     expect(screen.getAllByRole("button", { name: "thread" })).toHaveLength(2);
   });
 
+  it("says under an open bot how many of its workers are archived, without a grey one", () => {
+    const pairs = beforeNowPairs([
+      chat("bot", "bot", null),
+      chat("live", "worker", "bot"),
+      { ...chat("gone-1", "worker", "bot"), isArchived: true },
+      { ...chat("gone-2", "worker", "bot"), isArchived: true },
+      { ...chat("grey", "worker", "bot"), isArchived: true },
+      chat("under-grey", "worker", "grey"),
+    ]);
+    render(<View pairs={pairs} nowSlot={null} />);
+    expect(screen.queryByText(/archived$/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "2 workers" }));
+    const now = screen.getByRole("group", { name: "Now" });
+    expect(within(now).getByRole("button", { name: "grey" })).toBeTruthy();
+    expect(within(now).getByText("2 archived")).toBeTruthy();
+    expect(screen.getAllByText(/archived$/)).toHaveLength(1);
+  });
+
   it("shows one moved line for a pair with no chats left on Now", () => {
     const pairs = beforeNowPairs([
       { ...chat("moved-worker", "worker", null), isUnder: "target-bot" },
