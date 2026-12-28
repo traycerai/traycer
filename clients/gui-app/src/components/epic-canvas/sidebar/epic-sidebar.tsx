@@ -2142,30 +2142,29 @@ function SidebarBulkDeleteController(props: {
               markedIdsByTarget[index],
               epicHandle,
             );
-            return deleteArtifact
-              .mutateAsync({
-                epicId: props.epicId,
+            const deletion = deleteArtifact.mutateAsync({
+              epicId: props.epicId,
+              artifactId: target.id,
+              ...captureDeleteConfirmation({
+                taskId: props.epicId,
                 artifactId: target.id,
-                ...captureDeleteConfirmation({
-                  taskId: props.epicId,
-                  artifactId: target.id,
-                  artifacts: confirmedArtifacts,
-                }),
-              })
-              .then(
-                (reply) => {
-                  if (reply.deleted) {
-                    const { markArtifactSelfDeleted } =
-                      useEpicCanvasStore.getState();
-                    cards.acknowledge().forEach(markArtifactSelfDeleted);
-                  } else cards.release();
-                  return reply;
-                },
-                (error: unknown) => {
-                  cards.release();
-                  throw error;
-                },
-              );
+                artifacts: confirmedArtifacts,
+              }),
+            });
+            return deletion.then(
+              (reply) => {
+                if (reply.deleted) {
+                  const { markArtifactSelfDeleted } =
+                    useEpicCanvasStore.getState();
+                  cards.acknowledge().forEach(markArtifactSelfDeleted);
+                } else cards.release();
+                return reply;
+              },
+              (error: unknown) => {
+                cards.release();
+                throw error;
+              },
+            );
           }
           case "chat":
             return deleteChat.mutateAsync({
