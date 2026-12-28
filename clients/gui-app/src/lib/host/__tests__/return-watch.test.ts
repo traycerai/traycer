@@ -1,3 +1,6 @@
+import { createHostReconnectEngine } from "@traycer-clients/shared/host-client/host-connection-reconnect-engine";
+import { RemoteStreamClient } from "@traycer-clients/shared/host-transport/remote/remote-stream-client";
+import { openHostNotificationsStream } from "@/stores/notifications/host-notifications-store";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createHostTokenSource,
@@ -25,6 +28,19 @@ import { SelectionEvidenceKernel } from "@traycer-clients/shared/host-selection/
 import { silentAuthorityLog } from "@traycer-clients/shared/host-selection/selection-authority-engine";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import { TransportEvidenceRelay } from "@traycer-clients/shared/host-selection/transport-evidence";
+import {
+  acquireRemoteSession,
+  retireAllRemoteSessions,
+} from "@traycer-clients/shared/host-transport/remote/active-remote-sessions";
+import { FakeRelayHost } from "@traycer-clients/shared/host-transport/remote/__tests__/fake-relay-host";
+import { RemoteSession } from "@traycer-clients/shared/host-transport/remote/remote-session";
+import { TEST_CLIENT_IDENTITY } from "@traycer-clients/shared/test-fixtures/client-identity";
+import { defineVersionedRpcRegistry } from "@traycer/protocol/framework/index";
+import { SERVES_EVERY_INSTALLED_MAJOR } from "@traycer/protocol/framework/capability-manifest";
+import { buildStreamManifest } from "@traycer/protocol/framework/stream-compat";
+import { hostStreamRpcRegistry } from "@traycer/protocol/host/registry";
+import { OtherOriginDial } from "@/providers/other-origin-feed-admission";
 import { hostRpcRegistry } from "@traycer/protocol/host";
 import type { AwakeChatSandboxes } from "@/lib/host/awake-chat-sandboxes";
 import { HostDirectoryService } from "@/lib/host/host-directory-service";
@@ -433,6 +449,147 @@ describe("an idle, reachable fleet", () => {
         establish(id, "back");
         expect(sessions.released).toEqual([id]);
       } finally {
+        dispose();
+      }
+    },
+  );
+
+  it.each(["cloud returns", "binding closes first"])(
+    "ends five startup copy feeds when %s",
+    async (order) => {
+      const { ids, clock, kernel, dispose } = await fleetWithOwners(5, 0);
+      const evidence = new TransportEvidenceRelay();
+      const unbind = evidence.bind(kernel);
+      const retired = vi.spyOn(kernel, "relayRetired");
+      const lost = vi.spyOn(kernel, "sessionLost");
+      const listeners = new Set<() => void>();
+      let copyVersion: number | null = 7;
+      const feeds = ids.map((hostId) => {
+        const relay = new FakeRelayHost();
+        relay.streamManifest = buildStreamManifest(
+          hostStreamRpcRegistry,
+          SERVES_EVERY_INSTALLED_MAJOR,
+        );
+        const demand = new OtherOriginDial(hostId, () => copyVersion !== null);
+        const unmount = demand.mount();
+        const attachBaseUrl = "wss://relay.test/attach";
+        const view = acquireRemoteSession(
+          {
+            hostId,
+            userId: "user-1",
+            authEpoch: "lease",
+            hostPublicKey: Buffer.from(relay.hostStaticPublicKey).toString(
+              "hex",
+            ),
+            hostPqPublicKey: relay.hostPqPublicKeyWire,
+            relayAttachUrl: attachBaseUrl,
+            authRecovery: "revalidate",
+            openAuth: "session-grant-or-sign-in",
+            localGeneration: "",
+          },
+          { proactiveWakeEligible: false, dialDemand: demand },
+          (hasObserver, _identityCurrent, dialDemand) =>
+            new RemoteSession({
+              hostId,
+              attachBaseUrl,
+              hasObserver,
+              dialDemand,
+              hostStaticPublicKey: relay.hostStaticPublicKey,
+              hostStaticPqPublicKey: relay.hostPqPublicKeyBytes,
+              grantProvider: () =>
+                Promise.resolve({
+                  kind: "ok",
+                  grant: { grant: "test-grant", expiresInSeconds: 300 },
+                }),
+              releasedSignOn: null,
+              hostToken: () => "test-host",
+              auth: null,
+              door: null,
+              showsNobodySignedIn: false,
+              clock: null,
+              rpcRegistry: defineVersionedRpcRegistry({}),
+              streamRegistry: hostStreamRpcRegistry,
+              webSocketFactory: relay.factory,
+              requestId: () => "request",
+              clientIdentity: TEST_CLIENT_IDENTITY,
+              livenessProbe: null,
+              evidence,
+            }),
+        );
+        const ready = new Promise<void>((resolve) => {
+          const off = view.subscribeAvailabilityRecovered(() => {
+            off();
+            resolve();
+          });
+        });
+        demand.start(false);
+        const closeFeed = openHostNotificationsStream(
+          createHostReconnectEngine(),
+          new RemoteStreamClient(view),
+          null,
+          {
+            windowId: "",
+            now: () => clock.now(),
+            displayChannelEmission: () => undefined,
+            onFeedFrame: () => undefined,
+            onPresenceChanged: () => undefined,
+            onStreamOpened: () => undefined,
+            cloudLane: {
+              serving: () => false,
+              copyVersion: () => copyVersion,
+              subscribe: (listener) => {
+                listeners.add(listener);
+                return () => listeners.delete(listener);
+              },
+            },
+            role: {
+              kind: "otherOrigin",
+              hostId,
+              onNotServed: () => {
+                throw new Error("Expected a copy feed");
+              },
+            },
+          },
+        );
+        return { view, closeFeed, ready, unmount, demand };
+      });
+      try {
+        await Promise.all(feeds.map((feed) => feed.ready));
+        clock.advance(4500);
+        // When cloud delivery returns the store withdraws the copy report
+        // before React releases the binding. Plain unmount reverses the order.
+        const withdrawn = order === "cloud returns";
+        if (withdrawn) {
+          copyVersion = null;
+          for (const notify of listeners) notify();
+        }
+        for (const { view, closeFeed, demand, unmount } of feeds) {
+          expect(view.isHostAttached()).toBe(true);
+          unmount();
+          expect(demand.read()).toBe("waiting");
+          view.close();
+          expect(view.isClosed()).toBe(true);
+          closeFeed();
+        }
+        clock.advance(89_999);
+        expect(sessions.acquired).toEqual([]);
+        clock.advance(1);
+        expect.soft(sessions.acquired).toEqual(withdrawn ? [] : ids);
+        expect
+          .soft(
+            kernel
+              .snapshot()
+              .leases.filter((l) => l.dead?.reason === "offline"),
+          )
+          .toHaveLength(withdrawn ? 0 : 5);
+        expect(retired).toHaveBeenCalledTimes(withdrawn ? 5 : 0);
+        expect(lost).toHaveBeenCalledTimes(withdrawn ? 0 : 5);
+        clock.advance(90_000);
+        expect(sessions.acquired).toEqual(withdrawn ? [] : ids);
+      } finally {
+        for (const feed of feeds) feed.unmount();
+        unbind();
+        retireAllRemoteSessions();
         dispose();
       }
     },
