@@ -11,18 +11,21 @@ import { EditorView } from "@uiw/react-codemirror";
 import { expect, it, vi } from "vitest";
 import { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
+import type { CollaborationBinding } from "@/editor-core/prepare-collaboration-transaction";
 import { readArtifactDocument } from "@/editor-core/read-artifact-document";
 import {
   useCollabTileEditor,
   type EditorHandoff,
 } from "@/components/epic-canvas/renderers/use-collab-tile-editor";
 
+import { renderMermaidSvg } from "../mermaid-service";
+
 vi.mock("@/editor-core/nodes/mermaid/mermaid-service", () => ({
   deriveMermaidAriaLabel: () => "Diagram",
   deriveMermaidErrorMessage: () => "Error",
   ensureMermaidReady: () => Promise.resolve(),
   parseMermaid: () => Promise.resolve(),
-  renderMermaidSvg: () => Promise.resolve({ svg: "" }),
+  renderMermaidSvg: vi.fn(() => Promise.resolve({ svg: "<svg/>" })),
   subscribeMermaidTheme: () => () => {},
 }));
 
@@ -45,11 +48,7 @@ function body(codes: string[]) {
   return { doc, fragment, awareness: new Awareness(doc) };
 }
 
-async function open(first: {
-  doc: Y.Doc;
-  fragment: Y.XmlFragment;
-  awareness: Awareness;
-}) {
+async function mount(first: CollaborationBinding, clock: "real" | "fake") {
   const user = { name: "Synthetic", color: "#112233" };
   const handoff: { current: EditorHandoff | null } = { current: null };
   const registerHandoff = (value: EditorHandoff) => {
@@ -74,6 +73,15 @@ async function open(first: {
   const editor = hook.result.current;
   if (editor === null || handoff.current === null)
     throw new Error("Missing editor");
+  if (clock === "fake")
+    vi.useFakeTimers({
+      toFake: [
+        "requestAnimationFrame",
+        "cancelAnimationFrame",
+        "setTimeout",
+        "clearTimeout",
+      ],
+    });
   const view = render(
     <QueryClientProvider client={new QueryClient()}>
       <EditorContext.Provider value={{ editor }}>
@@ -81,6 +89,12 @@ async function open(first: {
       </EditorContext.Provider>
     </QueryClientProvider>,
   );
+  if (clock === "fake") await act(() => vi.advanceTimersByTimeAsync(0));
+  return { hook, editor, view, handoff: handoff.current };
+}
+
+async function open(first: CollaborationBinding) {
+  const { hook, editor, view, handoff } = await mount(first, "real");
   const trigger = await view.findByRole("button", { name: "Edit source" });
   fireEvent.click(trigger);
   const content = await waitFor(() => {
@@ -90,13 +104,13 @@ async function open(first: {
   });
   const source = EditorView.findFromDOM(content);
   if (source === null) throw new Error("Missing source view");
-  return { hook, editor, source, view, handoff: handoff.current };
+  return { hook, editor, source, view, handoff };
 }
 
 it("cancels an already drained source timer when ordinary reconciliation reuses the node view", async () => {
   const first = body(["graph OLD"]);
   const next = body(["graph NEW", "graph OLD!"]);
-  const { hook, source, editor, handoff } = await open(first);
+  const { hook, source, editor, handoff, view } = await open(first);
   try {
     vi.useFakeTimers();
     act(() => {
@@ -141,9 +155,95 @@ it("cancels an already drained source timer when ordinary reconciliation reuses 
       ),
     ).toBe(true);
   } finally {
-    vi.useRealTimers();
+    view.unmount();
     hook.unmount();
+    vi.useRealTimers();
     first.doc.destroy();
     next.doc.destroy();
+  }
+});
+
+it("draws saved code on mount and discards a late picture when the next edit is waiting", async () => {
+  const first = body(["graph TD; A-->B"]);
+  const node = first.fragment.get(0);
+  if (!(node instanceof Y.XmlElement)) throw new Error("Missing graph");
+  const draw = vi.mocked(renderMermaidSvg);
+  draw.mockClear();
+  const pending = Promise.withResolvers<{ svg: string }>();
+  draw
+    .mockReturnValueOnce(pending.promise)
+    .mockResolvedValueOnce({ svg: "<svg><text>latest</text></svg>" });
+  const { hook, view } = await mount(first, "fake");
+  try {
+    await act(() => vi.advanceTimersByTimeAsync(16));
+    expect(draw).toHaveBeenCalledWith("graph TD; A-->B");
+    act(() => node.setAttribute("code", "graph TD; B-->C"));
+    await act(async () => {
+      pending.resolve({ svg: "<svg><text>stale</text></svg>" });
+      await vi.advanceTimersByTimeAsync(200);
+    });
+    expect(view.queryByText("stale")).toBeNull();
+    act(() => node.setAttribute("code", "graph TD; B-->D"));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(499);
+    });
+    expect(draw).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(draw).toHaveBeenLastCalledWith("graph TD; B-->D");
+    expect(view.queryByText("latest")).not.toBeNull();
+  } finally {
+    view.unmount();
+    hook.unmount();
+    vi.useRealTimers();
+    first.doc.destroy();
+  }
+});
+
+it("debounces a new empty diagram even though the editor seeds a placeholder", async () => {
+  const first = body([""]);
+  const draw = vi.mocked(renderMermaidSvg);
+  draw.mockClear();
+  const { hook, view } = await mount(first, "fake");
+  try {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(499);
+    });
+    expect(draw).not.toHaveBeenCalled();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(draw).toHaveBeenCalledWith("graph TD\n  A --> B");
+  } finally {
+    view.unmount();
+    hook.unmount();
+    vi.useRealTimers();
+    first.doc.destroy();
+  }
+});
+
+it("starts one saved diagram per frame and removes a superseded draw before its first frame", async () => {
+  const first = body(["graph TD; A-->B", "graph TD; C-->D", "graph TD; E-->F"]);
+  const middle = first.fragment.get(1);
+  if (!(middle instanceof Y.XmlElement)) throw new Error("Missing graph");
+  const draw = vi.mocked(renderMermaidSvg);
+  draw.mockClear();
+  const { hook, view } = await mount(first, "fake");
+  try {
+    act(() => middle.setAttribute("code", "graph TD; C-->X"));
+    await act(() => vi.advanceTimersByTimeAsync(16));
+    expect(draw.mock.calls).toEqual([["graph TD; A-->B"]]);
+    await act(() => vi.advanceTimersByTimeAsync(16));
+    expect(draw.mock.calls).toEqual([["graph TD; A-->B"], ["graph TD; E-->F"]]);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+    });
+    expect(draw).toHaveBeenLastCalledWith("graph TD; C-->X");
+  } finally {
+    view.unmount();
+    hook.unmount();
+    vi.useRealTimers();
+    first.doc.destroy();
   }
 });
