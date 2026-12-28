@@ -571,7 +571,10 @@ import {
   ChatTileSessionContext,
   type ChatTileSessionValue,
 } from "@/components/chat/chat-tile-session-context";
-import { ChatOwnerContext } from "@/components/chat/chat-transcript-context";
+import {
+  ChatHostContext,
+  ChatOwnerContext,
+} from "@/components/chat/chat-transcript-context";
 import { useCanvasHostId } from "@/components/epic-canvas/hooks/use-canvas-host-id";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import {
@@ -3959,6 +3962,7 @@ function ChatTileTranscriptView(props: ChatTileSessionViewProps) {
     openingText === null
       ? null
       : transcriptIndexOf(openingText.transcriptWindow);
+  const tabHostId = useTabHostId();
   const tileRef = useRef<HTMLDivElement | null>(null);
   useShowChatsAhead(props.handle, visible ? openingText : null, tileRef);
   const {
@@ -4001,26 +4005,28 @@ function ChatTileTranscriptView(props: ChatTileSessionViewProps) {
   });
   return (
     <ChatOwnerContext value={chatTileOwnerUserId(props)}>
-      <TranscriptOnScreenContext
-        value={
-          props.handle.transcripts === undefined ? null : transcriptSession
-        }
-      >
-        <ChatTileSessionViewBody
-          {...props}
-          courierSkin={index === "focused"}
-          transcriptSession={transcriptSession}
-          sessionTranscript={sessionTranscript}
-          opening={courierSkin === (index === "focused") ? opening : null}
-          openingText={openingText}
-          opensLoaded={opensLoaded}
-          issuedScrollRequest={issuedScrollRequest}
-          setIssuedScrollRequest={setIssuedScrollRequest}
-          transcriptLayoutHandleRef={transcriptLayoutHandleRef}
-          tileRef={tileRef}
-          shownOnce={shownOnce}
-        />
-      </TranscriptOnScreenContext>
+      <ChatHostContext value={props.ownerHostId ?? tabHostId}>
+        <TranscriptOnScreenContext
+          value={
+            props.handle.transcripts === undefined ? null : transcriptSession
+          }
+        >
+          <ChatTileSessionViewBody
+            {...props}
+            courierSkin={index === "focused"}
+            transcriptSession={transcriptSession}
+            sessionTranscript={sessionTranscript}
+            opening={courierSkin === (index === "focused") ? opening : null}
+            openingText={openingText}
+            opensLoaded={opensLoaded}
+            issuedScrollRequest={issuedScrollRequest}
+            setIssuedScrollRequest={setIssuedScrollRequest}
+            transcriptLayoutHandleRef={transcriptLayoutHandleRef}
+            tileRef={tileRef}
+            shownOnce={shownOnce}
+          />
+        </TranscriptOnScreenContext>
+      </ChatHostContext>
     </ChatOwnerContext>
   );
 }

@@ -797,6 +797,7 @@ function QueuedMessageRowContent(props: {
           // what it did.
           "-my-0.5 py-0.5 pr-1 wrap-break-word",
           compact ? CONTENT_SCROLL_COMPACT : CONTENT_SCROLL_FULL,
+          item.kind === "managed-command" && CONTENT_SCROLL_SHELL_TOUCH,
           CHAT_DOCK_PANEL_ROW_TEXT,
         )}
         data-testid="queued-message-content-scroll"
@@ -860,6 +861,13 @@ function QueuedMessageRowContent(props: {
 
 /** A row's text at its usual three-line cap. */
 const CONTENT_SCROLL_FULL = "max-h-[calc(3lh+--spacing(1))] overflow-y-auto";
+/**
+ * Added for a shell's row on touch, where its host's name wraps in the chip
+ * instead of being cut: three lines would leave the text and Cancel below the
+ * fold.
+ */
+const CONTENT_SCROLL_SHELL_TOUCH =
+  "pointer-coarse:max-h-[calc(6lh+--spacing(1))]";
 /**
  * A folded agent row's box. NOT clipped (#2441): the sender chip
  * and the status toolbar float in this box and are taller than a text line,
@@ -1194,7 +1202,7 @@ export function ManagedCommandBadge(props: {
           shellHostId={props.hostId}
           chatHostId={chatHostId}
           showTooltip={false}
-          className="max-w-40 shrink"
+          className="max-w-40 shrink text-start pointer-coarse:max-w-full"
         />
       </button>
     </TooltipWrapper>

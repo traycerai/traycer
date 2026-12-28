@@ -3,9 +3,10 @@ import { Badge } from "@/components/ui/badge";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useSandboxRow } from "@/hooks/sandboxes/use-sandbox-list-query";
-import { isUnknownHost } from "@/lib/host/constants";
+import { isConcreteChatHostId } from "@/lib/chats/chat-tab-ownership";
 import { hostNameFromLabel, UNNAMED_HOST_LABEL } from "@/lib/host/host-name";
 import { cn } from "@/lib/utils";
+import { useEndedSandboxHost } from "@/stores/sandboxes/ended-sandbox-hosts-store";
 
 interface ShellAndChatHosts {
   readonly shellHostId: string | null;
@@ -19,20 +20,23 @@ interface ShellAndChatHosts {
  */
 function otherHostId(hosts: ShellAndChatHosts): string | null {
   const { shellHostId, chatHostId } = hosts;
-  if (shellHostId === null || chatHostId === null) return null;
-  if (isUnknownHost(shellHostId) || isUnknownHost(chatHostId)) return null;
+  if (!isConcreteChatHostId(shellHostId) || !isConcreteChatHostId(chatHostId)) {
+    return null;
+  }
   return shellHostId === chatHostId ? null : shellHostId;
 }
 
 /**
  * A host's name, or `null` when nothing names it; never its id. The sandbox
  * list can name a new sandbox before the directory does, so its last answer is
- * the fallback. It is only read here, never fetched.
+ * the fallback; it is only read here, never fetched. A destroyed sandbox leaves
+ * both, and keeps the name it was destroyed under.
  */
 function useHostName(hostId: string): string | null {
   const entry = useHostDirectoryEntry(hostId);
   const sandbox = useSandboxRow("hostId", hostId, false);
-  for (const label of [entry?.label, sandbox?.displayName]) {
+  const ended = useEndedSandboxHost(hostId);
+  for (const label of [entry?.label, sandbox?.displayName, ended?.name]) {
     const name = hostNameFromLabel(label ?? null, hostId);
     if (name !== UNNAMED_HOST_LABEL) return name;
   }
@@ -79,8 +83,8 @@ export function ManagedCommandHostPill(
 
 /**
  * A shell's title, then its host when that is not the chat's own. The title is
- * cut first, so the host stays in view. On touch, which has no tooltip to read a
- * cut name in, the host takes a line of its own, as a worker's does.
+ * cut first, so the host stays in view. On touch the host takes a line of its
+ * own, as a worker's does.
  */
 export function ManagedCommandTitleWithHost(
   props: ShellAndChatHosts & {
@@ -124,7 +128,10 @@ function OtherHostPill(props: {
         <span aria-hidden className="shrink-0 text-muted-foreground/40">
           ·
         </span>
-        <span className="min-w-0 truncate">{name ?? "Another computer"}</span>
+        {/* Touch opens no tooltip, so there the name wraps rather than cuts. */}
+        <span className="min-w-0 truncate pointer-coarse:wrap-anywhere pointer-coarse:whitespace-normal">
+          {name ?? "Another computer"}
+        </span>
       </span>
     </TooltipWrapper>
   );

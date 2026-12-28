@@ -1,12 +1,15 @@
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { LazyMotion, domMax } from "motion/react";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { createRendererContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import type { ChatManagedCommand } from "@traycer/protocol/host/managed-command/unary-schemas";
 import { BackgroundItemsPanel } from "@/components/chat/chat-background-items-panel";
-import { ChatTranscriptProvider } from "@/components/chat/chat-transcript-context";
-import { ManagedCommandBadge } from "@/components/chat/queued-message-surface";
+import {
+  ChatHostContext,
+  ChatTranscriptProvider,
+} from "@/components/chat/chat-transcript-context";
+import { QueuedMessagePanel } from "@/components/chat/queued-message-surface";
 import { ManagedCommandStartSegment } from "@/components/chat/segments/managed-command-start-segment";
 import { courierWorker } from "@/components/courier/__tests__/courier-workers-fixture";
 import { CourierWorkerList } from "@/components/courier/courier-working-line";
@@ -95,21 +98,15 @@ function command(overrides: Partial<ChatManagedCommand>): ChatManagedCommand {
   };
 }
 
+function shell(overrides: Partial<ChatManagedCommand>): ChatManagedCommand {
+  return command({ monitoring: false, cadence: null, ...overrides });
+}
+
 const MONITOR = command({});
 const COMMANDS = [
   MONITOR,
-  command({
-    id: "shell-mini",
-    monitoring: false,
-    description: "dev server",
-    hostId: MINI,
-  }),
-  command({
-    id: "shell-laptop",
-    monitoring: false,
-    description: "type watcher",
-    hostId: LAPTOP,
-  }),
+  shell({ id: "shell-mini", description: "dev server", hostId: MINI }),
+  shell({ id: "shell-laptop", description: "type watcher", hostId: LAPTOP }),
 ];
 
 const queryClient = createPageQueryClient();
@@ -162,7 +159,7 @@ const chatSession = installManagedCommandChatSession({
 chatSession.setConnectionStatus("open");
 chatSession.setCommands(COMMANDS);
 
-const OUTPUT_COMMAND = command({ monitoring: query.get("shell") !== "1" });
+const OUTPUT_COMMAND = query.get("shell") === "1" ? shell({}) : MONITOR;
 __setManagedCommandOutputStreamClientFactoryForTests(
   (_epicId, _commandId, callbacks) => {
     queueMicrotask(() => {
@@ -205,33 +202,80 @@ useSettingsStore
 
 const noop = (): null => null;
 
+function StartCard(props: {
+  readonly commandId: string;
+  readonly deleted: boolean;
+}): ReactNode {
+  return (
+    <div data-testid={`start-card-${props.commandId}`}>
+      <ManagedCommandStartSegment
+        id={`start-card-${props.commandId}`}
+        managedCommand={{
+          event: "started",
+          commandId: props.commandId,
+          description: MONITOR.description,
+          monitoring: true,
+          cwd: MONITOR.cwd,
+          hostId: SANDBOX,
+          deleted: props.deleted,
+        }}
+        command={MONITOR.command}
+        variant="card"
+        headerFindUnitId={null}
+      />
+    </div>
+  );
+}
+
+function Queue(): ReactNode {
+  const [open, setOpen] = useState(true);
+  return (
+    <QueuedMessagePanel
+      queue={{
+        status: "running",
+        items: [
+          {
+            kind: "managed-command",
+            queueItemId: "queued-monitor",
+            commandId: MONITOR.id,
+            hostId: SANDBOX,
+            description: MONITOR.description,
+            monitoring: true,
+            delivery: "next_turn",
+            targetTurnId: null,
+            status: "pending",
+            createdAt: NOW,
+            updatedAt: NOW,
+          },
+        ],
+      }}
+      activeTurnStatus="running"
+      canAct
+      readOnly={false}
+      editingQueueItemId={null}
+      scrollRegionMaxHeightClass="max-h-96"
+      separated={false}
+      open={open}
+      onOpenChange={setOpen}
+      onEdit={noop}
+      onCancel={noop}
+      onAbortSteer={noop}
+      onReorder={noop}
+      onLegacyResume={null}
+      onSteerNow={noop}
+    />
+  );
+}
+
 function ChatSurfaces(): ReactNode {
   return (
     <ChatTranscriptProvider
       value={{ chatId: CHAT_ID, hostId: LAPTOP, payerHostId: LAPTOP }}
     >
       <div className="mx-auto flex w-full max-w-4xl flex-col gap-4 p-4">
-        <ManagedCommandStartSegment
-          id="start-card"
-          managedCommand={{
-            event: "started",
-            commandId: MONITOR.id,
-            description: MONITOR.description,
-            monitoring: true,
-            cwd: MONITOR.cwd,
-            hostId: SANDBOX,
-          }}
-          command={MONITOR.command}
-          variant="card"
-          headerFindUnitId={null}
-        />
-        <div className="flex">
-          <ManagedCommandBadge
-            commandId={MONITOR.id}
-            monitoring
-            hostId={SANDBOX}
-          />
-        </div>
+        <StartCard commandId={MONITOR.id} deleted={false} />
+        <StartCard commandId="monitor-deleted" deleted />
+        <Queue />
         <CourierWorkerList
           epicId={EPIC_ID}
           chatId={CHAT_ID}
@@ -299,7 +343,13 @@ export function HostLabelFixture(): ReactNode {
   return (
     <TabHostProvider hostId={LAPTOP}>
       <div className="min-h-safe-svh w-full bg-canvas text-foreground">
-        {query.get("view") === "output" ? <OutputTile /> : <ChatSurfaces />}
+        {query.get("view") === "output" ? (
+          <OutputTile />
+        ) : (
+          <ChatHostContext value={LAPTOP}>
+            <ChatSurfaces />
+          </ChatHostContext>
+        )}
       </div>
     </TabHostProvider>
   );

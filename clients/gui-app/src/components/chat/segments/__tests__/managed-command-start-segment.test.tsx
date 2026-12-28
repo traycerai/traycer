@@ -13,7 +13,10 @@ import type { ChatManagedCommand } from "@traycer/protocol/host/managed-command/
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
-import { ChatTranscriptProvider } from "@/components/chat/chat-transcript-context";
+import {
+  ChatHostContext,
+  ChatTranscriptProvider,
+} from "@/components/chat/chat-transcript-context";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import {
   openStoreForTest,
@@ -97,11 +100,13 @@ function treeWithoutTranscript(node: ReactNode): ReactNode {
 
 function tree(node: ReactNode): ReactNode {
   return (
-    <ChatTranscriptProvider
-      value={{ chatId: CHAT_ID, hostId: "host-1", payerHostId: "host-1" }}
-    >
-      {treeWithoutTranscript(node)}
-    </ChatTranscriptProvider>
+    <ChatHostContext value="host-1">
+      <ChatTranscriptProvider
+        value={{ chatId: CHAT_ID, hostId: "host-1", payerHostId: "host-1" }}
+      >
+        {treeWithoutTranscript(node)}
+      </ChatTranscriptProvider>
+    </ChatHostContext>
   );
 }
 

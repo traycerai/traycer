@@ -523,7 +523,7 @@ describe("managed-command output window", () => {
     { kind: "monitor", monitoring: true },
     { kind: "shell", monitoring: false },
   ])(
-    "leads a $kind's details with its host's full name, above the command",
+    "leads a $kind's details with its host's full name, and gives a cadence to a monitor only",
     ({ monitoring }) => {
       const name =
         "Ada's build computer in the second floor server room by the window";
@@ -538,7 +538,11 @@ describe("managed-command output window", () => {
       renderTile();
       openAtTail(stub.emit, [line("stdout", "watching src/")]);
       act(() => {
-        stub.emit().onStatus({ ...COMMAND, monitoring });
+        stub.emit().onStatus({
+          ...COMMAND,
+          monitoring,
+          cadence: monitoring ? COMMAND.cadence : null,
+        });
       });
 
       fireEvent.click(screen.getByTestId("managed-command-output-details"));
@@ -552,6 +556,7 @@ describe("managed-command output window", () => {
       expect(
         screen.getByTestId("managed-command-output-details-host").textContent,
       ).toBe(name);
+      expect(screen.queryByText("Notifies") !== null).toBe(monitoring);
     },
   );
 

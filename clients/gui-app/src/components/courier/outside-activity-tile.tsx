@@ -20,6 +20,7 @@ import { oldHistoryCut } from "@/lib/chat/old-history-cut";
 import { ChatAttachmentScopeContext } from "@/components/chat/chat-attachment-scope-context";
 import { ChatTileSessionContext } from "@/components/chat/chat-tile-session-context";
 import {
+  ChatHostContext,
   ChatOwnerContext,
   ChatTranscriptProvider,
 } from "@/components/chat/chat-transcript-context";
@@ -242,40 +243,44 @@ function ActivitySession(
   return (
     <ChatTileSessionContext value={{ epicId, address, hostId }}>
       <ChatOwnerContext value={ownerUserId ?? null}>
-        <ChatTranscriptProvider value={{ chatId, hostId, payerHostId: hostId }}>
-          <TranscriptOnScreenContext value={store}>
-            <ChatAttachmentScopeContext value={attachmentScope}>
-              <ProposalEditContext value={hostLetsAct ? canEdit : false}>
-                <CourierSkinContext value={courier}>
-                  <CourierChatScopeContext value={courier ? scope : null}>
-                    <ActivityGroupOpenStoreProvider
-                      key={node.filter}
-                      store={null}
-                    >
-                      {published &&
-                      (published.complete || legacyMember === undefined) ? (
-                        <OutsideActivityView
-                          node={node}
-                          onDemand={store.getState().holdTranscriptOrdinals}
-                          onFilter={(filter) =>
-                            setFilter(viewTabId, node.instanceId, filter)
-                          }
-                          line={published}
-                        />
-                      ) : (
-                        <RestoredActivity
-                          {...props}
-                          store={store}
-                          legacyMember={legacyMember}
-                        />
-                      )}
-                    </ActivityGroupOpenStoreProvider>
-                  </CourierChatScopeContext>
-                </CourierSkinContext>
-              </ProposalEditContext>
-            </ChatAttachmentScopeContext>
-          </TranscriptOnScreenContext>
-        </ChatTranscriptProvider>
+        <ChatHostContext value={chat?.hostId ?? null}>
+          <ChatTranscriptProvider
+            value={{ chatId, hostId, payerHostId: hostId }}
+          >
+            <TranscriptOnScreenContext value={store}>
+              <ChatAttachmentScopeContext value={attachmentScope}>
+                <ProposalEditContext value={hostLetsAct ? canEdit : false}>
+                  <CourierSkinContext value={courier}>
+                    <CourierChatScopeContext value={courier ? scope : null}>
+                      <ActivityGroupOpenStoreProvider
+                        key={node.filter}
+                        store={null}
+                      >
+                        {published &&
+                        (published.complete || legacyMember === undefined) ? (
+                          <OutsideActivityView
+                            node={node}
+                            onDemand={store.getState().holdTranscriptOrdinals}
+                            onFilter={(filter) =>
+                              setFilter(viewTabId, node.instanceId, filter)
+                            }
+                            line={published}
+                          />
+                        ) : (
+                          <RestoredActivity
+                            {...props}
+                            store={store}
+                            legacyMember={legacyMember}
+                          />
+                        )}
+                      </ActivityGroupOpenStoreProvider>
+                    </CourierChatScopeContext>
+                  </CourierSkinContext>
+                </ProposalEditContext>
+              </ChatAttachmentScopeContext>
+            </TranscriptOnScreenContext>
+          </ChatTranscriptProvider>
+        </ChatHostContext>
       </ChatOwnerContext>
     </ChatTileSessionContext>
   );

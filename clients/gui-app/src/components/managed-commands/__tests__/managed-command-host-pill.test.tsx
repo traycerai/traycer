@@ -28,6 +28,8 @@ const mocks = vi.hoisted<{
   } | null;
 }>(() => ({ binding: null }));
 
+const stopAll = vi.hoisted(() => vi.fn());
+
 vi.mock("@/lib/host/runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host/runtime")>()),
   useHostBinding: () => mocks.binding,
@@ -41,7 +43,7 @@ vi.mock(
     return {
       useManagedCommandStart: idle,
       useManagedCommandStop: idle,
-      useManagedCommandStopAll: idle,
+      useManagedCommandStopAll: () => ({ mutate: stopAll, isPending: false }),
       useManagedCommandDelete: idle,
       useManagedCommandConfigure: idle,
       useManagedCommandDeliverHeld: idle,
@@ -62,7 +64,10 @@ vi.mock("@/lib/host/stream-runtime-context", async (importOriginal) => ({
 }));
 
 import { BackgroundItemsPanel } from "@/components/chat/chat-background-items-panel";
-import { ChatTranscriptProvider } from "@/components/chat/chat-transcript-context";
+import {
+  ChatHostContext,
+  ChatTranscriptProvider,
+} from "@/components/chat/chat-transcript-context";
 import { ManagedCommandBadge } from "@/components/chat/queued-message-surface";
 import { AutonomousResumeSegment } from "@/components/chat/segments/autonomous-resume-segment";
 import { ToolSegment } from "@/components/chat/segments/tool-segment";
@@ -74,11 +79,16 @@ import {
   sandboxSummaryFixture,
 } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { HostDirectoryService as RealHostDirectoryService } from "@/lib/host/host-directory-service";
 import { listedComputerEntry } from "@/lib/host/test-support/listed-computer-entries";
 import { sandboxQueryKeys } from "@/lib/query-keys";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  recordEndedSandboxHost,
+  useEndedSandboxHostsStore,
+} from "@/stores/sandboxes/ended-sandbox-hosts-store";
 import { useToolOpenStore } from "@/stores/chats/tool-open-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
@@ -152,24 +162,36 @@ function cacheSandboxList(rows: SandboxSummary[]): void {
   });
 }
 
-function mount(node: ReactNode, chatHostId: string): void {
+/** `tabHostId` serves the tab; `chatHostId` is where the chat itself runs. */
+function mountServed(
+  node: ReactNode,
+  tabHostId: string,
+  chatHostId: string,
+): void {
   render(
     <QueryClientProvider client={queryClient}>
       <ChatTranscriptProvider
         value={{
           chatId: CHAT_ID,
-          hostId: chatHostId,
-          payerHostId: chatHostId,
+          hostId: tabHostId,
+          payerHostId: tabHostId,
         }}
       >
         <EpicSessionContext.Provider value={epicHandle}>
-          <TabHostContext.Provider value={chatHostId}>
-            <TooltipProvider>{node}</TooltipProvider>
+          <TabHostContext.Provider value={tabHostId}>
+            <ChatHostContext value={chatHostId}>
+              <TooltipProvider>{node}</TooltipProvider>
+            </ChatHostContext>
           </TabHostContext.Provider>
         </EpicSessionContext.Provider>
       </ChatTranscriptProvider>
     </QueryClientProvider>,
   );
+}
+
+/** The ordinary case: the chat runs on the host that serves its tab. */
+function mount(node: ReactNode, chatHostId: string): void {
+  mountServed(node, chatHostId, chatHostId);
 }
 
 function shell(hostId: string): ChatManagedCommand {
@@ -189,13 +211,8 @@ function shell(hostId: string): ChatManagedCommand {
   };
 }
 
-function mountPanel(shellHostId: string, held: boolean): void {
-  const session = installManagedCommandChatSession({
-    epicId: EPIC_ID,
-    chatId: CHAT_ID,
-    hostId: CHAT_HOST,
-  });
-  mount(
+function panel(): ReactNode {
+  return (
     <BackgroundItemsPanel
       items={[]}
       epicId={EPIC_ID}
@@ -213,9 +230,17 @@ function mountPanel(shellHostId: string, held: boolean): void {
       onStopItem={() => null}
       onStopAll={() => null}
       onStopSession={() => null}
-    />,
-    CHAT_HOST,
+    />
   );
+}
+
+function mountPanel(shellHostId: string, held: boolean): void {
+  const session = installManagedCommandChatSession({
+    epicId: EPIC_ID,
+    chatId: CHAT_ID,
+    hostId: CHAT_HOST,
+  });
+  mount(panel(), CHAT_HOST);
   act(() => {
     session.setCommands([shell(shellHostId)]);
     if (held) {
@@ -306,6 +331,12 @@ beforeEach(() => {
     writeCommand: null,
   });
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+  useEpicCanvasStore.setState({
+    tabsById: { [TAB_ID]: { tabId: TAB_ID, epicId: EPIC_ID, name: "Epic 1" } },
+    openTabOrder: [TAB_ID],
+    activeTabId: TAB_ID,
+  });
+  stopAll.mockClear();
 });
 
 afterEach(() => {
@@ -317,6 +348,10 @@ afterEach(() => {
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useToolOpenStore.setState(useToolOpenStore.getInitialState(), true);
   useAuthStore.setState(useAuthStore.getInitialState(), true);
+  useEndedSandboxHostsStore.setState(
+    useEndedSandboxHostsStore.getInitialState(),
+    true,
+  );
 });
 
 describe("which shells are labelled with their host", () => {
@@ -345,9 +380,11 @@ describe("which shells are labelled with their host", () => {
 
   it.each([
     { side: "shell", shellHostId: UNKNOWN_HOST_PLACEHOLDER, chat: CHAT_HOST },
+    { side: "shell", shellHostId: "", chat: CHAT_HOST },
+    { side: "shell", shellHostId: POOL_HOST_ID, chat: CHAT_HOST },
     { side: "chat", shellHostId: SHELL_HOST, chat: UNKNOWN_HOST_PLACEHOLDER },
   ])(
-    "claims no other host while the $side host is unknown",
+    "claims no other host while the $side host is unknown ($shellHostId in a chat on $chat)",
     async ({ shellHostId, chat }) => {
       await mountDirectory([computer(SHELL_HOST, "Build Mac")], VIEWER_HOST);
       mount(badge(shellHostId), chat);
@@ -482,6 +519,61 @@ function pillTrigger(shellHostId: string): HTMLElement {
   return screen.getByTestId(`managed-command-host-pill-${shellHostId}`);
 }
 
+function startCard(shellHostId: string): ReactNode {
+  return toolCard({
+    event: "started",
+    commandId: COMMAND_ID,
+    description: "deploy watcher",
+    monitoring: true,
+    cwd: "/work/repo",
+    hostId: shellHostId,
+  });
+}
+
+/** `shellHostId` null is a card stamped before hosts were recorded. */
+function restartCard(shellHostId: string | null): ReactNode {
+  return toolCard({
+    event: "restarted",
+    commandId: COMMAND_ID,
+    description: "deploy watcher",
+    monitoring: true,
+    effectiveCommand: "tail -f deploy.log",
+    effectiveCwd: "/work/repo",
+    commandChanged: false,
+    cwdChanged: false,
+    outcome: { state: "running", pid: 4410, startedAtMs: 10 },
+    ...(shellHostId === null ? {} : { hostId: shellHostId }),
+  });
+}
+
+function resumeCard(shellHostId: string): ReactNode {
+  return (
+    <AutonomousResumeSegment
+      variant="card"
+      ending={null}
+      folded={[]}
+      triggers={[
+        {
+          kind: "monitor",
+          blockId: "block-1",
+          title: "deploy watcher",
+          status: "completed",
+          summary: "",
+          live: false,
+          outputFile: null,
+          mcp: null,
+          managedCommand: {
+            commandId: COMMAND_ID,
+            monitoring: true,
+            hostId: shellHostId,
+          },
+          conversationMessage: null,
+        },
+      ]}
+    />
+  );
+}
+
 const SURFACES: readonly Surface[] = [
   {
     surface: "held row",
@@ -491,53 +583,12 @@ const SURFACES: readonly Surface[] = [
   },
   {
     surface: "restart card",
-    show: (shellHostId) =>
-      mount(
-        toolCard({
-          event: "restarted",
-          commandId: COMMAND_ID,
-          description: "deploy watcher",
-          monitoring: true,
-          effectiveCommand: "tail -f deploy.log",
-          effectiveCwd: "/work/repo",
-          commandChanged: false,
-          cwdChanged: false,
-          outcome: { state: "running", pid: 4410, startedAtMs: 10 },
-          hostId: shellHostId,
-        }),
-        CHAT_HOST,
-      ),
+    show: (shellHostId) => mount(restartCard(shellHostId), CHAT_HOST),
     tooltipTrigger: pillTrigger,
   },
   {
     surface: "resume card",
-    show: (shellHostId) =>
-      mount(
-        <AutonomousResumeSegment
-          variant="card"
-          ending={null}
-          folded={[]}
-          triggers={[
-            {
-              kind: "monitor",
-              blockId: "block-1",
-              title: "deploy watcher",
-              status: "completed",
-              summary: "",
-              live: false,
-              outputFile: null,
-              mcp: null,
-              managedCommand: {
-                commandId: COMMAND_ID,
-                monitoring: true,
-                hostId: shellHostId,
-              },
-              conversationMessage: null,
-            },
-          ]}
-        />,
-        CHAT_HOST,
-      ),
+    show: (shellHostId) => mount(resumeCard(shellHostId), CHAT_HOST),
     tooltipTrigger: pillTrigger,
   },
   {
@@ -567,4 +618,168 @@ describe.each(SURFACES)("the $surface", ({ show, tooltipTrigger }) => {
 
     expect(anyLabel()).toBeNull();
   });
+});
+
+/** The host the opened output window is pinned to. */
+function openedOutputHost(): string | null {
+  const tiles =
+    useEpicCanvasStore.getState().canvasByTabId[TAB_ID]?.tilesByInstanceId ??
+    {};
+  const [ref] = Object.values(tiles);
+  return ref?.type === "managed-command-output" ? ref.hostId : null;
+}
+
+/**
+ * A published copy: the chat runs on `CHAT_HOST` and its tab is served by
+ * `SHELL_HOST`.
+ */
+describe.each([
+  { card: "start card", show: startCard },
+  { card: "restart card", show: restartCard },
+  { card: "resume card", show: resumeCard },
+])("the $card of a chat served from another host", ({ show }) => {
+  beforeEach(async () => {
+    await mountDirectory(
+      [computer(CHAT_HOST, "Chat Mac"), computer(SHELL_HOST, "Build Mac")],
+      VIEWER_HOST,
+    );
+  });
+
+  it("leaves a shell on the chat's own host unlabelled", () => {
+    mountServed(show(CHAT_HOST), SHELL_HOST, CHAT_HOST);
+
+    expect(anyLabel()).toBeNull();
+  });
+
+  it("labels a shell on the serving host", () => {
+    mountServed(show(SHELL_HOST), SHELL_HOST, CHAT_HOST);
+
+    expect(label(SHELL_HOST)?.textContent).toContain("Build Mac");
+  });
+
+  it.each([
+    { owner: "empty", chatHostId: "" },
+    { owner: "the pool", chatHostId: POOL_HOST_ID },
+  ])("claims no other host when the owner is $owner", ({ chatHostId }) => {
+    mountServed(show(SHELL_HOST), SHELL_HOST, chatHostId);
+
+    expect(anyLabel()).toBeNull();
+  });
+});
+
+describe.each([
+  { card: "start card", element: () => startCard(CHAT_HOST) },
+  { card: "restart card", element: () => restartCard(null) },
+])("the $card of a live shell that names no host", ({ element }) => {
+  it("claims no host, and opens the output on the serving host", async () => {
+    await mountDirectory([computer(SHELL_HOST, "Build Mac")], VIEWER_HOST);
+    const session = installManagedCommandChatSession({
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+      hostId: SHELL_HOST,
+    });
+    mountServed(element(), SHELL_HOST, CHAT_HOST);
+    act(() => {
+      session.setConnectionStatus("open");
+      session.setCommands([{ ...shell(SHELL_HOST), hostId: undefined }]);
+    });
+
+    expect(anyLabel()).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Open in tab" }));
+    expect(openedOutputHost()).toBe(SHELL_HOST);
+  });
+});
+
+describe("a held shell that has ended", () => {
+  it("keeps its host on the row and its door, and stays out of Stop all", async () => {
+    await mountDirectory([computer(SHELL_HOST, "Build Mac")], VIEWER_HOST);
+    const session = installManagedCommandChatSession({
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+      hostId: CHAT_HOST,
+    });
+    mount(panel(), CHAT_HOST);
+    act(() => {
+      session.setCommands([
+        {
+          ...shell(SHELL_HOST),
+          status: {
+            state: "exited",
+            exitCode: 1,
+            signal: null,
+            exitedAtMs: 90,
+          },
+        },
+        { ...shell(CHAT_HOST), id: "cmd-running" },
+      ]);
+      session.setHeldUpdates([
+        { commandId: COMMAND_ID, description: "deploy watcher", heldAtMs: 10 },
+      ]);
+    });
+
+    expect(screen.getByTestId("background-header-summary").textContent).toBe(
+      "1 running · 1 held",
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Background/ }));
+    expect(label(SHELL_HOST)?.textContent).toContain("Build Mac");
+    expect(
+      screen.queryByTestId(`managed-command-stop-${COMMAND_ID}`),
+    ).toBeNull();
+
+    fireEvent.click(screen.getByTestId("background-stop-all"));
+    expect(stopAll).toHaveBeenCalledExactlyOnceWith({
+      epicId: EPIC_ID,
+      chatHostId: CHAT_HOST,
+      targets: [{ hostId: CHAT_HOST, commandId: "cmd-running" }],
+    });
+
+    fireEvent.click(
+      screen.getByTestId(`held-managed-command-row-${COMMAND_ID}`),
+    );
+    expect(openedOutputHost()).toBe(SHELL_HOST);
+  });
+});
+
+describe("a destroyed sandbox", () => {
+  function destroyed(name: string): void {
+    recordEndedSandboxHost(SHELL_HOST, {
+      name,
+      at: 1_791_000_020_000,
+      actor: { userId: USER_ID, displayName: "Ada" },
+    });
+  }
+
+  it("keeps its name on a mounted label once the directory and list drop it", async () => {
+    const service = await mountDirectory(
+      [sandboxHostEntryFixture(SHELL_HOST, "awake", false)],
+      VIEWER_HOST,
+    );
+    cacheSandboxList([sandboxSummaryFixture({ hostId: SHELL_HOST })]);
+    mountPanel(SHELL_HOST, false);
+
+    listed = [];
+    await act(async () => {
+      destroyed("build-box");
+      cacheSandboxList([]);
+      await service.refresh();
+    });
+
+    expect(service.findById(SHELL_HOST)).toBeNull();
+    expect(label(SHELL_HOST)?.textContent).toContain("build-box");
+  });
+
+  it.each([
+    { recorded: "blank", name: "  " },
+    { recorded: "its own id", name: SHELL_HOST },
+  ])(
+    "is Another computer when the name it was destroyed under is $recorded",
+    async ({ name }) => {
+      await mountDirectory([], VIEWER_HOST);
+      destroyed(name);
+      mountPanel(SHELL_HOST, false);
+
+      expect(label(SHELL_HOST)?.textContent).toContain("Another computer");
+      expect(label(SHELL_HOST)?.textContent).not.toContain(SHELL_HOST);
+    },
+  );
 });

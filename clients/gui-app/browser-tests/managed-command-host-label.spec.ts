@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { boxOf, fixture, nextFrames } from "./support/fixtures.ts";
 
@@ -12,6 +12,31 @@ async function openBackground(page: Page): Promise<void> {
   await page.goto(fixture("managed-command-host-label"));
   await page.getByRole("button", { name: /^Background/ }).click();
   await nextFrames(page, 2);
+}
+
+/** Every character of the host's name is inside the box that shows it. */
+async function expectUncutHost(surface: Locator): Promise<void> {
+  const name = surface.getByText(SANDBOX_NAME, { exact: true });
+  await expect(name).toBeVisible();
+  const cut = await name.evaluate((node) => {
+    const text = document.createRange();
+    text.selectNodeContents(node);
+    const drawn = text.getBoundingClientRect();
+    let box: Element | null = node;
+    while (box !== null) {
+      const edge = box.getBoundingClientRect();
+      const clips = getComputedStyle(box).overflowX !== "visible";
+      if (
+        clips &&
+        (drawn.right > edge.right + 0.5 || drawn.bottom > edge.bottom + 0.5)
+      ) {
+        return box.className;
+      }
+      box = box.parentElement;
+    }
+    return null;
+  });
+  expect(cut).toBeNull();
 }
 
 async function openDetails(page: Page): Promise<void> {
@@ -66,9 +91,31 @@ test.describe("a phone", () => {
     expect(
       await title.evaluate((node) => node.scrollWidth > node.clientWidth),
     ).toBe(true);
+    await expectUncutHost(row);
+  });
+
+  // A tooltip needs a pointer that hovers, and a deleted shell opens nothing.
+  for (const surface of [
+    "start-card-monitor-sandbox",
+    "start-card-monitor-deleted",
+    "queued-message-row",
+  ]) {
+    test(`the shell's host is uncut in ${surface}`, async ({ page }) => {
+      await page.goto(fixture("managed-command-host-label"));
+      await expectUncutHost(page.getByTestId(surface));
+    });
+  }
+
+  test("a wrapped host leaves the queued text and Cancel in view", async ({
+    page,
+  }) => {
+    await page.goto(fixture("managed-command-host-label"));
+    const row = page.getByTestId("queued-message-row");
+    await expectUncutHost(row);
+    const box = row.getByTestId("queued-message-content-scroll");
     expect(
-      await name.evaluate((node) => node.scrollWidth <= node.clientWidth),
-    ).toBe(true);
+      await box.evaluate((node) => node.scrollHeight - node.clientHeight),
+    ).toBeLessThanOrEqual(0);
   });
 });
 

@@ -66,6 +66,7 @@ import { useDragSourceDisabled } from "@/components/epic-canvas/dnd/use-drag-sou
 import { makeManagedCommandOutputTileRef } from "@/stores/epics/canvas/tile-schema/managed-command-output-tile";
 import {
   useHeldManagedCommandsForChat,
+  useManagedCommandsForChat,
   useRunningManagedCommandsForChat,
 } from "@/stores/managed-commands/managed-commands-for-chat";
 import { usePortForwardsForChat } from "@/stores/port-forwards/port-forwards-for-chat";
@@ -112,12 +113,14 @@ function useFreshChatBackgroundState(
 ) {
   const identity = { epicId, chatId, hostId };
   const commands = useRunningManagedCommandsForChat(identity);
+  const allCommands = useManagedCommandsForChat(epicId, chatId, hostId);
   const held = useHeldManagedCommandsForChat(identity);
   // Forwards are scoped like shells, but have their own Stop rather than
   // participating in Stop all.
   const forwards = usePortForwardsForChat(identity);
   return {
     commands: fresh ? commands : NO_MANAGED_COMMANDS,
+    allCommands: fresh ? allCommands : NO_MANAGED_COMMANDS,
     held: fresh ? held : NO_HELD_COMMANDS,
     forwards: fresh ? forwards : NO_PORT_FORWARDS,
   };
@@ -353,7 +356,7 @@ function BackgroundStopButton(props: {
  */
 function HeldManagedCommandRow(props: {
   readonly held: HeldManagedCommandUpdate;
-  /** The live record when this shell is ALSO still running; null otherwise. */
+  /** The shell's record, ended or not; null when the chat's set omits it. */
   readonly command: ChatManagedCommand | null;
   readonly epicId: string;
   readonly hostId: string;
@@ -1002,6 +1005,7 @@ export function BackgroundItemsPanel(props: {
   // which is the host this panel's chat session was opened under.
   const {
     commands: managedCommands,
+    allCommands: allManagedCommands,
     held: heldManagedCommands,
     forwards: portForwards,
   } = useFreshChatBackgroundState(props.epicId, props.chatId, hostId, fresh);
@@ -1026,9 +1030,11 @@ export function BackgroundItemsPanel(props: {
     () => new Set(heldManagedCommands.map((held) => held.commandId)),
     [heldManagedCommands],
   );
-  const runningManagedCommandById = useMemo(
-    () => new Map(managedCommands.map((command) => [command.id, command])),
-    [managedCommands],
+  // Most held shells have ended, so a held row reads its shell from the whole
+  // set: the running list would lose the host its label and its door need.
+  const managedCommandById = useMemo(
+    () => new Map(allManagedCommands.map((command) => [command.id, command])),
+    [allManagedCommands],
   );
   const runningOnlyManagedCommands = useMemo(
     () => managedCommands.filter((command) => !heldCommandIds.has(command.id)),
@@ -1168,7 +1174,7 @@ export function BackgroundItemsPanel(props: {
         <HeldManagedCommandRow
           key={`held-${held.commandId}`}
           held={held}
-          command={runningManagedCommandById.get(held.commandId) ?? null}
+          command={managedCommandById.get(held.commandId) ?? null}
           epicId={props.epicId}
           hostId={hostId}
           stoppable={managedStoppable}

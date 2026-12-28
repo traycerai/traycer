@@ -16,7 +16,10 @@ import type {
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
-import { ChatTranscriptProvider } from "@/components/chat/chat-transcript-context";
+import {
+  ChatHostContext,
+  ChatTranscriptProvider,
+} from "@/components/chat/chat-transcript-context";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import {
   openStoreForTest,
@@ -101,17 +104,19 @@ function restartPayload(
 
 function tree(node: ReactNode): ReactNode {
   return (
-    <ChatTranscriptProvider
-      value={{ chatId: CHAT_ID, hostId: "host-1", payerHostId: "host-1" }}
-    >
-      <QueryClientProvider client={queryClient}>
-        <EpicSessionContext.Provider value={epicHandle}>
-          <TabHostProvider hostId="host-1">
-            <TooltipProvider>{node}</TooltipProvider>
-          </TabHostProvider>
-        </EpicSessionContext.Provider>
-      </QueryClientProvider>
-    </ChatTranscriptProvider>
+    <ChatHostContext value="host-1">
+      <ChatTranscriptProvider
+        value={{ chatId: CHAT_ID, hostId: "host-1", payerHostId: "host-1" }}
+      >
+        <QueryClientProvider client={queryClient}>
+          <EpicSessionContext.Provider value={epicHandle}>
+            <TabHostProvider hostId="host-1">
+              <TooltipProvider>{node}</TooltipProvider>
+            </TabHostProvider>
+          </EpicSessionContext.Provider>
+        </QueryClientProvider>
+      </ChatTranscriptProvider>
+    </ChatHostContext>
   );
 }
 

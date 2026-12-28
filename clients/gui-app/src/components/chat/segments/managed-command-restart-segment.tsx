@@ -1,3 +1,4 @@
+import { use } from "react";
 import { RotateCw } from "lucide-react";
 import type { ToolCallManagedCommandRestarted } from "@traycer/protocol/persistence/epic/content-blocks";
 import { ManagedCommandTitleWithHost } from "@/components/managed-commands/managed-command-host-pill";
@@ -11,7 +12,10 @@ import {
 import { useManagedCommandDoor } from "@/lib/managed-commands/use-managed-command-door";
 import { useChatContainerId } from "@/components/chat/chat-container-context";
 import { useManagedCommandPresence } from "@/stores/managed-commands/managed-commands-for-chat";
-import { useMaybeChatTranscript } from "@/components/chat/chat-transcript-context";
+import {
+  ChatHostContext,
+  useMaybeChatTranscript,
+} from "@/components/chat/chat-transcript-context";
 import { SegmentCard, SegmentCardHeaderActionCell } from "./segment-card";
 import { ManagedCommandName } from "./managed-command-name";
 import { ManagedCommandPanel } from "./managed-command-panel";
@@ -50,7 +54,7 @@ export function ManagedCommandRestartSegment(
   const { restart, variant } = props;
   const epicId = useChatContainerId();
   const owner = useMaybeChatTranscript();
-  const chatHostId = owner?.hostId ?? null;
+  const chatHostId = use(ChatHostContext);
   const presence = useManagedCommandPresence({
     epicId,
     commandId: restart.commandId,
@@ -62,8 +66,7 @@ export function ManagedCommandRestartSegment(
       : null;
   // Same host rule as the start card: the live entry settles it, else the
   // card's own stamp, else unknown.
-  const shellHostId =
-    known === null ? (restart.hostId ?? null) : (known.hostId ?? chatHostId);
+  const shellHostId = (known ?? restart).hostId ?? null;
   const door = useManagedCommandDoor();
   const [open, setOpen] = useManagedCommandOpen(props.id);
 

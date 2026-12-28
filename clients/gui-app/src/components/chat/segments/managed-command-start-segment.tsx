@@ -1,3 +1,4 @@
+import { use } from "react";
 import type { ToolCallManagedCommandStarted } from "@traycer/protocol/persistence/epic/content-blocks";
 import type {
   ChatManagedCommand,
@@ -21,7 +22,10 @@ import {
   useManagedCommandPresence,
   type ManagedCommandPresence,
 } from "@/stores/managed-commands/managed-commands-for-chat";
-import { useMaybeChatTranscript } from "@/components/chat/chat-transcript-context";
+import {
+  ChatHostContext,
+  useMaybeChatTranscript,
+} from "@/components/chat/chat-transcript-context";
 import { LiveElapsed } from "./segment-elapsed";
 import { SegmentCard, SegmentCardHeaderActionCell } from "./segment-card";
 import { ManagedCommandName } from "./managed-command-name";
@@ -199,13 +203,12 @@ interface StartCardReading {
  * is not something this card can know.
  *
  * An unstamped card says nothing about where its shell ran. A live entry
- * settles it (a null host there is the chat's own); without one the host is
+ * settles it (a null host there is the tab's own); without one the host is
  * unknown, and the output window is left to report what it finds.
  */
 function readStartCard(
   card: ToolCallManagedCommandStarted,
   presence: ManagedCommandPresence,
-  chatHostId: string | null,
 ): StartCardReading {
   const gone = card.deleted === true || presence.kind === "absent";
   const stamped = card.lastStatus ?? null;
@@ -226,7 +229,7 @@ function readStartCard(
     live: presence.kind === "present" ? known : null,
     gone,
     stampedStatus,
-    shellHostId: known.hostId ?? chatHostId,
+    shellHostId: known.hostId ?? null,
     monitoring: known.monitoring,
     description: known.description,
   };
@@ -238,14 +241,14 @@ export function ManagedCommandStartSegment(
   const { managedCommand, command, variant } = props;
   const epicId = useChatContainerId();
   const owner = useMaybeChatTranscript();
-  const chatHostId = owner?.hostId ?? null;
+  const chatHostId = use(ChatHostContext);
   const presence = useManagedCommandPresence({
     epicId,
     commandId: managedCommand.commandId,
     owner,
   });
   const { live, gone, stampedStatus, shellHostId, monitoring, description } =
-    readStartCard(managedCommand, presence, chatHostId);
+    readStartCard(managedCommand, presence);
   const door = useManagedCommandDoor();
   const [open, setOpen] = useManagedCommandOpen(props.id);
 

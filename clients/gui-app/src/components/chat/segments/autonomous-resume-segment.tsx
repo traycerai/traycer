@@ -6,7 +6,7 @@ import {
   Target,
   XCircle,
 } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { use, useState, type ReactNode } from "react";
 import type { AutonomousResumeTrigger } from "@traycer/protocol/persistence/epic/content-blocks";
 import { formatWorkedFor } from "@/lib/format-duration";
 import type {
@@ -18,7 +18,10 @@ import { ManagedCommandTitleWithHost } from "@/components/managed-commands/manag
 import { ManagedCommandTranscriptDoor } from "@/components/managed-commands/managed-command-transcript-door";
 import { ManagedCommandMonitorIcon } from "@/components/managed-commands/managed-command-monitor-icon";
 import { chatFindGoalUnitId } from "@/components/chat/chat-find";
-import { useMaybeChatTranscript } from "@/components/chat/chat-transcript-context";
+import {
+  ChatHostContext,
+  useMaybeChatTranscript,
+} from "@/components/chat/chat-transcript-context";
 import { managedCommandNoun } from "@/lib/managed-commands/managed-command-copy";
 import { useManagedCommandDoor } from "@/lib/managed-commands/use-managed-command-door";
 import { useChatContainerId } from "@/components/chat/chat-container-context";
@@ -137,7 +140,7 @@ function ResumeCompletionCard(props: {
 }) {
   const { trigger, folded } = props;
   const [open, setOpen] = useState(false);
-  const chatHostId = useMaybeChatTranscript()?.hostId ?? null;
+  const chatHostId = use(ChatHostContext);
   const shellHostId = trigger.managedCommand?.hostId ?? null;
   const compact = isShellDelivery(trigger);
   // Every line in this header is uncapped: each span below `truncate`s itself
