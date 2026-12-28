@@ -1,6 +1,7 @@
 import { hostRowDemotion } from "../host-scope-status";
 import { hostSwitcherChoices } from "../host-switcher-choices";
-import { describe, expect, it } from "vitest";
+import * as versions from "@traycer-clients/shared/host-client/minimum-host-version";
+import { describe, expect, it, vi } from "vitest";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type {
   HostConnectivity,
@@ -260,6 +261,42 @@ describe("buildHostScopeOptions connectable — composed against real mapped ent
     });
     return option;
   }
+
+  it.each([true, false])(
+    "uses the directory version when only one source reports 1.x (directory old = %s)",
+    (old) => {
+      const current = mappedItem("Computer", "connectable");
+      const older = {
+        ...current,
+        status: { ...current.status, appVersion: "1.5.5" },
+      };
+      const directory = hostListItemToDirectoryEntry(
+        old ? older : current,
+        "wss://relay.example.test/attach",
+      );
+      const option = buildOne({
+        entry: directory,
+        item: old ? current : older,
+        localHostId: null,
+      });
+      expect(option.connectable).toBe(!old);
+      expect(option.health.state === "update-required").toBe(old);
+      expect(
+        buildOne({ entry: null, item: older, localHostId: null }).health.state,
+      ).toBe("update-required");
+    },
+  );
+
+  it("checks the version once for both the route and the label", () => {
+    const item = mappedItem("Computer", "connectable");
+    const check = vi.spyOn(versions, "hostDirectoryEntryNeedsUpdate");
+    try {
+      expect(buildMapped(item, false).connectable).toBe(true);
+      expect(check).toHaveBeenCalledTimes(1);
+    } finally {
+      check.mockRestore();
+    }
+  });
 
   it.each([
     ["connectable", "Update required", "needs-update"],
