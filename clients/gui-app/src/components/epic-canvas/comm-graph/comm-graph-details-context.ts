@@ -7,5 +7,10 @@ export type CommGraphDetailsReader = (
 ) => Promise<ReadonlyMap<string, HostCommunicationGraphEventDetailsV10>>;
 
 /** The person-feed relay for the graph surface that contains this panel. */
+export interface CommGraphDetailsSource {
+  readonly scope: object;
+  readonly read: CommGraphDetailsReader | null;
+}
+
 export const CommGraphDetailsContext =
-  createContext<CommGraphDetailsReader | null>(null);
+  createContext<CommGraphDetailsSource | null>(null);

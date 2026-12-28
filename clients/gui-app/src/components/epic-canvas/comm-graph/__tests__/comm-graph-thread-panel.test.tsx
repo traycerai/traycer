@@ -5,6 +5,7 @@ import {
   render as renderUi,
   type RenderResult,
   screen,
+  waitFor,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import {
@@ -20,6 +21,7 @@ import { CommGraphReaderPlace } from "@/components/epic-canvas/comm-graph/comm-g
 import {
   CommGraphDetailsContext,
   type CommGraphDetailsReader,
+  type CommGraphDetailsSource,
 } from "@/components/epic-canvas/comm-graph/comm-graph-details-context";
 import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import type { CommGraphAgentOpener } from "@/components/epic-canvas/comm-graph/use-comm-graph-jump";
@@ -50,6 +52,7 @@ import {
   useCommGraphPanelStore,
 } from "@/stores/epics/comm-graph-panel-store";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import type { HostCommunicationGraphEventDetailsV10 } from "@traycer/protocol/host/epic/communication-graph";
 import { useMemo, useRef, type ReactNode } from "react";
 import { WithTestQueryClient } from "@/__tests__/with-test-query-client";
 
@@ -1091,9 +1094,10 @@ describe("CommGraphThreadPanel long threads", () => {
         ]),
       ),
     );
+    const source = { scope: {}, read };
     const panel = (shown: boolean): ReactNode => (
       <TabBodySelectedContext value={shown}>
-        <CommGraphDetailsContext value={read}>
+        <CommGraphDetailsContext value={source}>
           {longPanel(events, true)}
         </CommGraphDetailsContext>
       </TabBodySelectedContext>
@@ -1106,6 +1110,58 @@ describe("CommGraphThreadPanel long threads", () => {
       await screen.findByText("Fetched for the open pair panel"),
     ).toBeTruthy();
     expect(read).toHaveBeenCalledExactlyOnceWith([newest], expect.anything());
+  });
+
+  it("finishes a detail batch during playback and keeps its text through a relay change", async () => {
+    const first = "00000000-0000-7000-8000-000000000001";
+    const second = "00000000-0000-7000-8000-000000000002";
+    const [a, b] = numberedEvents(1, 2);
+    const before = [
+      { ...a, eventId: first, detailsMissing: true, messageText: null },
+    ];
+    const after = [
+      ...before,
+      { ...b, eventId: second, detailsMissing: true, messageText: null },
+    ];
+    const pending =
+      Promise.withResolvers<
+        ReadonlyMap<string, HostCommunicationGraphEventDetailsV10>
+      >();
+    const read = vi.fn<CommGraphDetailsReader>(() => pending.promise);
+    const detail = (
+      eventId: string,
+      messageText: string,
+    ): HostCommunicationGraphEventDetailsV10 => ({
+      eventId,
+      messageText,
+      originKind: null,
+      originChatId: null,
+      originRefId: null,
+    });
+    const pool = vi
+      .fn<CommGraphDetailsReader>()
+      .mockResolvedValue(new Map([[second, detail(second, "Second detail")]]));
+    const scope = {};
+    const panel = (
+      source: CommGraphDetailsSource,
+      rows: ReadonlyArray<CommGraphEvent>,
+    ) => (
+      <CommGraphDetailsContext value={source}>
+        {longPanel(rows, true)}
+      </CommGraphDetailsContext>
+    );
+    const { rerender } = render(panel({ scope, read }, before));
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+
+    rerender(panel({ scope, read: pool }, after));
+
+    expect(read.mock.calls[0][1].aborted).toBe(false);
+    expect(pool).not.toHaveBeenCalled();
+    pending.resolve(new Map([[first, detail(first, "First detail")]]));
+
+    expect(await screen.findByText("Second detail")).toBeTruthy();
+    expect(screen.getByText("First detail")).toBeTruthy();
+    expect(pool).toHaveBeenCalledExactlyOnceWith([second], expect.anything());
   });
 
   it("retries failed details and clears them when the feed changes", async () => {
@@ -1131,12 +1187,12 @@ describe("CommGraphThreadPanel long threads", () => {
           ],
         ]),
       );
-    const panel = (reader: CommGraphDetailsReader | null): ReactNode => (
-      <CommGraphDetailsContext value={reader}>
+    const panel = (source: CommGraphDetailsSource | null): ReactNode => (
+      <CommGraphDetailsContext value={source}>
         {longPanel(events, true)}
       </CommGraphDetailsContext>
     );
-    const { rerender } = render(panel(read));
+    const { rerender } = render(panel({ scope: {}, read }));
 
     fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
     expect(await screen.findByText("Message after retry")).toBeTruthy();

@@ -34,7 +34,7 @@ import {
   type CommGraphCloudWindow,
   type PublishedGraph,
 } from "@/lib/comm-graph/comm-graph-cloud-subscription";
-import type { CommGraphDetailsReader } from "@/components/epic-canvas/comm-graph/comm-graph-details-context";
+import type { CommGraphDetailsSource } from "@/components/epic-canvas/comm-graph/comm-graph-details-context";
 import { readCommGraphEventDetails } from "@/lib/comm-graph/comm-graph-event-details";
 import { readStretchPage } from "@/lib/comm-graph/held-stretch-page";
 import {
@@ -318,7 +318,7 @@ export interface CommGraphComposition {
   readonly hosts: ReadonlyArray<CommGraphHostState>;
   readonly state: CommGraphHeldState;
   readonly retry: () => void;
-  readonly readDetails: CommGraphDetailsReader | null;
+  readonly readDetails: CommGraphDetailsSource | null;
 }
 
 /** Claims the task's shared stretch. Environment arms retain their own history. */
@@ -601,19 +601,34 @@ function useGraphDetailsReader(input: {
   readonly epicId: string;
   readonly relayHostId: string | null;
   readonly scope: object | null;
-}): CommGraphDetailsReader | null {
+}): CommGraphDetailsSource | null {
   const { binding, cloudAuthorized, cloudManager, epicId, relayHostId, scope } =
     input;
-  return useMemo(() => {
-    if (!cloudAuthorized || relayHostId === null || binding === null)
-      return null;
-    const client = resolveNamedHostClient(binding, relayHostId);
-    if (client === null) return null;
-    return (ids, signal) => {
+  return useMemo<CommGraphDetailsSource | null>(() => {
+    if (!cloudAuthorized || scope === null) return null;
+    const client =
+      relayHostId !== null && binding !== null
+        ? resolveNamedHostClient(binding, relayHostId)
+        : null;
+    if (client === null) return { scope, read: null };
+    const checkScope = (): void => {
       if (cloudManager.isDisposed() || cloudManager.getReadScope() !== scope) {
-        return Promise.reject(new Error("The graph feed changed"));
+        throw new Error("The graph feed changed");
       }
-      return readCommGraphEventDetails(client, epicId, ids, signal);
+    };
+    return {
+      scope,
+      read: async (ids, signal) => {
+        checkScope();
+        const details = await readCommGraphEventDetails(
+          client,
+          epicId,
+          ids,
+          signal,
+        );
+        checkScope();
+        return details;
+      },
     };
   }, [binding, cloudAuthorized, cloudManager, epicId, relayHostId, scope]);
 }
