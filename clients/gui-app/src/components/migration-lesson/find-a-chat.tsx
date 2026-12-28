@@ -31,7 +31,10 @@ export function FindAChat(props: {
         type="search"
         aria-label={FIND_A_CHAT}
         placeholder={FIND_A_CHAT}
-        value={props.value}
+        // The field holds its text itself. The first word that comes without a key,
+        // a dictated one, makes the window draw anew before it says so, and that
+        // would put the text from before back.
+        defaultValue={props.value}
         onChange={(event) => {
           props.onChange(event.target.value);
         }}
