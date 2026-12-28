@@ -105,7 +105,7 @@ function chat(
   };
 }
 
-function oldGroup(size: number, promoted = 0): readonly BeforeNowChat[] {
+function oldGroup(size: number, promoted: number): readonly BeforeNowChat[] {
   return [
     chat("parent", "bot", null),
     ...Array.from({ length: size }, (_, index) => {
@@ -164,7 +164,9 @@ describe("<BeforeNowView />", () => {
   ])(
     "shows Before folded only above fifty old chats ($old)",
     ({ old, folded }) => {
-      render(<View pairs={beforeNowPairs(oldGroup(old - 1))} nowSlot={null} />);
+      render(
+        <View pairs={beforeNowPairs(oldGroup(old - 1, 0))} nowSlot={null} />,
+      );
       const before = screen.getAllByRole("group", { name: "Before" })[0];
       expect(
         within(before).queryByRole("button", { name: /chats inside/i }) !==
@@ -177,7 +179,9 @@ describe("<BeforeNowView />", () => {
     { children: 12, more: null },
     { children: 13, more: "Show 3 more" },
   ])("opens $children workers with the right fold", ({ children, more }) => {
-    render(<View pairs={beforeNowPairs(oldGroup(children))} nowSlot={null} />);
+    render(
+      <View pairs={beforeNowPairs(oldGroup(children, 0))} nowSlot={null} />,
+    );
     const fold = screen.getByRole("button", {
       name: `${String(children)} workers`,
     });
@@ -220,7 +224,10 @@ describe("<BeforeNowView />", () => {
 
   it("offers Skip the list only while a list is long", () => {
     const mounted = render(
-      <View pairs={beforeNowPairs(oldGroup(130))} nowSlot={"After the list"} />,
+      <View
+        pairs={beforeNowPairs(oldGroup(130, 0))}
+        nowSlot={"After the list"}
+      />,
     );
     expect(screen.queryByRole("button", { name: "Skip the list" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "130 workers" }));
@@ -235,7 +242,7 @@ describe("<BeforeNowView />", () => {
   it("keeps a changed row behind Show more on both sides", () => {
     render(
       <View
-        pairs={beforeNowPairs(oldGroup(55))}
+        pairs={beforeNowPairs(oldGroup(55, 0))}
         nowSlot={null}
         initialState={{
           ...NOTHING_LIT_OR_OPEN,

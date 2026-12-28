@@ -131,8 +131,7 @@ function makeChat(
   title: string,
   chatKind: ChatKind,
   parentId: string | null,
-  archived = false,
-  isNew = false,
+  options: { readonly archived: boolean; readonly isNew: boolean },
 ): ChatProjection {
   return chatProjection(id, {
     title,
@@ -141,10 +140,10 @@ function makeChat(
     hostId,
     userId: ME,
     createdAt: 1,
-    archivedAt: archived ? 2 : null,
+    archivedAt: options.archived ? 2 : null,
     oldHistory: {
       version: 1,
-      state: isNew ? "new" : "unfolded",
+      state: options.isNew ? "new" : "unfolded",
       ...(parentId === null ? {} : { parentBefore: parentId }),
     },
   });
@@ -152,14 +151,10 @@ function makeChat(
 
 function madeChats(): ChatProjection[] {
   const bots = Array.from({ length: 100 }, (_, i) =>
-    makeChat(
-      `bot-${String(i)}`,
-      `Bot ${String(i)}`,
-      "bot",
-      null,
-      false,
-      i >= 94,
-    ),
+    makeChat(`bot-${String(i)}`, `Bot ${String(i)}`, "bot", null, {
+      archived: false,
+      isNew: i >= 94,
+    }),
   );
   const workers = Array.from({ length: 596 }, (_, i) => {
     const parent = i < 340 ? "bot-0" : `bot-${String(1 + ((i - 340) % 93))}`;
@@ -168,6 +163,7 @@ function madeChats(): ChatProjection[] {
       `Worker ${String(i + 1)}`,
       "agent",
       parent,
+      { archived: false, isNew: false },
     );
   });
   const archived = Array.from({ length: 850 }, (_, i) =>
@@ -176,7 +172,7 @@ function madeChats(): ChatProjection[] {
       `Archived ${String(i + 1)}`,
       "agent",
       "bot-0",
-      true,
+      { archived: true, isNew: false },
     ),
   );
   return [...bots, ...workers, ...archived];
@@ -289,7 +285,7 @@ window.__largeTask = {
   },
 };
 
-function LargeTaskWindow(): ReactNode {
+export function LargeTaskWindow(): ReactNode {
   const binding = useHostBinding();
   useEffect(() => {
     binding?.hostClient.setRequestContext(
