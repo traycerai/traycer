@@ -15,6 +15,7 @@ import {
 } from "@testing-library/react";
 import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import { HOST_OLDER_THAN_DATA_FATAL_CODE } from "@traycer/protocol/host/store-formats";
+import { hostControllerStatusQueryOptions } from "@/hooks/runner/use-runner-host-controller-status-query";
 import { MINIMUM_HOST_VERSION } from "@traycer-clients/shared/host-client/minimum-host-version";
 import type { HostReachability } from "@/hooks/agent/use-host-reachability";
 import {
@@ -276,49 +277,67 @@ afterEach(() => {
   forgetEndedSandboxHost(HOST_ID);
 });
 
-it("offers reopen only for the local owner of a chat waiting on the cloud", async () => {
-  vi.mocked(useReactiveLocalHostId).mockReturnValue(HOST_ID);
-  const reopenForHostUpdate = vi.fn(() => Promise.resolve());
-  const hostManagement = buildOverviewManagement({
-    reopenForHostUpdate,
-    getHostControllerStatus: () =>
-      Promise.resolve({
-        ...NOT_INSTALLED_CONTROLLER_STATUS,
-        runningRuntimeVersion: "1.5.4",
-        reachable: true,
-        lastEnsureFailure: {
-          code: "E_WINDOWS_HOST_REOPEN_REQUIRED",
-          message: "Update blocked",
-        },
-      }),
-  });
-  const runner = createFakeRunnerHost({ hostManagement });
-  const frame = frameForHostKind(
-    firstRenderWait(),
-    "checking",
-    vi.fn(),
-    "pool",
-  );
-  const tile = () => (
-    <RunnerHostContext value={runner}>
-      <ChatTilePreContent
-        calmWait="body"
-        chatId="chat-1"
-        testId={TEST_ID}
-        frame={frame}
-        session={session({})}
-      />
-    </RunnerHostContext>
-  );
-  const mounted = render(tile(), { wrapper: WithQueryClient });
-  fireEvent.click(
-    await screen.findByRole("button", { name: "Reopen Traycer" }),
-  );
-  await vi.waitFor(() => expect(reopenForHostUpdate).toHaveBeenCalledTimes(1));
-  vi.mocked(useReactiveLocalHostId).mockReturnValue("another-host");
-  mounted.rerender(tile());
-  expect(screen.queryByRole("button", { name: "Reopen Traycer" })).toBeNull();
-});
+it.each(["1.2.0", "2.0.0-rc.1"])(
+  "offers reopen only for an incompatible local owner of a chat waiting on the cloud (%s)",
+  async (runningRuntimeVersion) => {
+    vi.mocked(useReactiveLocalHostId).mockReturnValue(HOST_ID);
+    const reopenForHostUpdate = vi.fn(() => Promise.resolve());
+    const hostManagement = buildOverviewManagement({
+      reopenForHostUpdate,
+      getHostControllerStatus: () =>
+        Promise.resolve({
+          ...NOT_INSTALLED_CONTROLLER_STATUS,
+          runningRuntimeVersion,
+          reachable: true,
+          lastEnsureFailure: {
+            code: "E_WINDOWS_HOST_REOPEN_REQUIRED",
+            message: "Update blocked",
+          },
+        }),
+    });
+    const runner = createFakeRunnerHost({ hostManagement });
+    const frame = frameForHostKind(
+      firstRenderWait(),
+      "checking",
+      vi.fn(),
+      "pool",
+    );
+    const tile = () => (
+      <RunnerHostContext value={runner}>
+        <ChatTilePreContent
+          calmWait="body"
+          chatId="chat-1"
+          testId={TEST_ID}
+          frame={frame}
+          session={session({})}
+        />
+      </RunnerHostContext>
+    );
+    const client = new QueryClient();
+    await client.fetchQuery(hostControllerStatusQueryOptions(hostManagement));
+    const mounted = render(tile(), {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ),
+    });
+    if (runningRuntimeVersion === "2.0.0-rc.1") {
+      expect(
+        screen.queryByRole("button", { name: "Reopen Traycer" }),
+      ).toBeNull();
+      expect(body()).toBeTruthy();
+      return;
+    }
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Reopen Traycer" }),
+    );
+    await vi.waitFor(() =>
+      expect(reopenForHostUpdate).toHaveBeenCalledTimes(1),
+    );
+    vi.mocked(useReactiveLocalHostId).mockReturnValue("another-host");
+    mounted.rerender(tile());
+    expect(screen.queryByRole("button", { name: "Reopen Traycer" })).toBeNull();
+  },
+);
 
 describe("<ChatTilePreContent />: a sandbox a member destroyed", () => {
   const FATAL = {

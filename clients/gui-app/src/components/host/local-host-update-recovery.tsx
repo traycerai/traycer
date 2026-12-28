@@ -4,6 +4,10 @@ import {
   WINDOWS_HOST_REOPEN_REQUIRED,
   type IHostManagement,
 } from "@traycer-clients/shared/platform/runner-host";
+import {
+  hostVersionNeedsUpdate,
+  MINIMUM_HOST_VERSION,
+} from "@traycer-clients/shared/host-client/minimum-host-version";
 import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
 import { hostControllerStatusQueryOptions } from "@/hooks/runner/use-runner-host-controller-status-query";
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
@@ -36,7 +40,11 @@ function RecoveryStatus(props: {
   const { data } = useQuery(hostControllerStatusQueryOptions(props.management));
   if (
     data?.lastEnsureFailure?.code !== WINDOWS_HOST_REOPEN_REQUIRED.code ||
-    data.removedByUser
+    data.removedByUser ||
+    // An optional update belongs on the banner. A compatible local host
+    // leaves chat retry and reporting actions available.
+    (data.runningRuntimeVersion !== null &&
+      !hostVersionNeedsUpdate(data.runningRuntimeVersion, MINIMUM_HOST_VERSION))
   )
     return props.children;
   return (

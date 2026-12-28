@@ -1857,9 +1857,10 @@ export class HostController {
       removedByUser: removed,
       checkedAt: new Date().toISOString(),
       lastEnsureFailure:
-        this.windowsReopenTarget === null
-          ? this.lastEnsureFailure
-          : WINDOWS_HOST_REOPEN_REQUIRED,
+        this.lastEnsureFailure ??
+        (this.windowsReopenTarget === null
+          ? null
+          : WINDOWS_HOST_REOPEN_REQUIRED),
       updateDeferral: updateDeferral.value,
       olderHostUpdate: this.olderHostUpdate.current,
     };
@@ -6426,9 +6427,9 @@ export class HostController {
     // without going through convergeReady's recordEnsureOutcome. Publish
     // the same evidence for status subscribers and the guarded reopen IPC.
     if (isWindowsHandoffRefusal(err)) {
-      if (targetVersion === null)
-        this.lastEnsureFailure = WINDOWS_HOST_REOPEN_REQUIRED;
-      else this.windowsReopenTarget = targetVersion;
+      this.lastEnsureFailure =
+        targetVersion === null ? WINDOWS_HOST_REOPEN_REQUIRED : null;
+      if (targetVersion !== null) this.windowsReopenTarget = targetVersion;
       this.notifyStatusInputsChanged();
       return {
         kind: "failed",

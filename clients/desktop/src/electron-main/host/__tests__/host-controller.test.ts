@@ -21716,6 +21716,39 @@ describe("manual Update now selects the carried archive", () => {
     },
   );
 
+  it("shows a later startup failure ahead of a refused update while down", async () => {
+    const controller = newController("production");
+    writeInstallRecord("production", {
+      version: "1.5.4",
+      runtimeVersion: "1.5.4",
+    });
+    writeCarriedDescriptor("2.0.0-rc.1");
+    vi.mocked(runBundledTraycerCliJson).mockResolvedValue(
+      availableSnapshotFixture("1.5.4", ["1.5.4"]),
+    );
+    vi.mocked(streamBundledTraycerCliJson).mockRejectedValueOnce(
+      windowsHandoffRefusal(),
+    );
+    await controller.applyStaged("manual", false);
+    expect((await controller.getStatus()).lastEnsureFailure?.code).toBe(
+      "E_WINDOWS_HOST_REOPEN_REQUIRED",
+    );
+    vi.mocked(streamBundledTraycerCliJson).mockRejectedValueOnce(
+      new TraycerCliError(
+        "E_SERVICE_REGISTRATION_DISABLED",
+        "service registration is disabled",
+      ),
+    );
+    await controller.convergeReady(
+      false,
+      { kind: "background" },
+      "keep-installed",
+    );
+    expect((await controller.getStatus()).lastEnsureFailure?.code).toBe(
+      "E_SERVICE_REGISTRATION_DISABLED",
+    );
+  });
+
   it("installs the carried 1.6.0 while the registry latest is still 1.5.4, and launch does not", async () => {
     writeInstallRecord("production", {
       version: "1.5.4",
