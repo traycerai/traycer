@@ -418,8 +418,8 @@ export function publishedChatSessionState(
     // A published copy is static: nothing evicts, nothing jumps, and there is
     // no stream to request hydration from. All are the inert values.
     coldRewrittenMessageIds: new Set(),
-    jumpTargetOrdinal: null,
-    requestTranscriptOrdinal: () => undefined,
+    heldJumpOrdinals: [],
+    holdJumpTranscriptOrdinal: () => () => undefined,
     requestPassiveFollowBodyProof: () => undefined,
     completePassiveFollowBodyProof: () => undefined,
     findReadOrdinal: null,

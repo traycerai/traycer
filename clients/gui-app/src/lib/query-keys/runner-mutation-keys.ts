@@ -48,6 +48,7 @@ export const runnerMutationKeys = {
   // Host-management mutations consumed by the host gate, update banner,
   // Settings → Host, and the Doctor failure card.
   hostInstallVersion: () => ["runner.host.installVersion"] as const,
+  reopenForHostUpdate: () => ["runner.host.reopenForUpdate"] as const,
   hostConvergeReady: () => ["runner.host.convergeReady"] as const,
   hostApplyStaged: () => ["runner.host.applyStaged"] as const,
   hostActivateInstalled: () => ["runner.host.activateInstalled"] as const,
@@ -55,6 +56,9 @@ export const runnerMutationKeys = {
   // host with no `diagnostics.*` family to ask. Mutation-shaped like the RPC
   // card's own logs read: it is a button, not a subscription.
   hostDoctorBridgeLogs: () => ["runner.host.doctorBridgeLogs"] as const,
+  openHostLoginItems: () => ["runner.host.openLoginItems"] as const,
+  hostStart: (owner: string | null) =>
+    [...runnerMutationKeys.hostRestart(), "start", owner] as const,
   hostRestart: () => ["runner.host.restart"] as const,
   hostRegisterService: () => ["runner.host.registerService"] as const,
   hostDeregisterService: () => ["runner.host.deregisterService"] as const,
@@ -310,6 +314,17 @@ export const runnerQueryKeys = {
   // normal mechanisms, since it is entirely event-sourced.
   hostControllerStatus: (management: object) =>
     ["runner.host.controllerStatus", management] as const,
+  hostStartStatus: (
+    management: object,
+    dialog: string,
+    hostId: string | null,
+  ) =>
+    [
+      "runner.host.startStatus",
+      runnerHostQueryScopeId(management),
+      dialog,
+      hostId,
+    ] as const,
   hostInstalledRecord: (management: object) =>
     ["runner.host.installedRecord", management] as const,
   // The no-bridge variant of the key above: a disabled placeholder query

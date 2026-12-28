@@ -11,6 +11,10 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
+import {
+  recordNegotiatedHostMethods,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { settleLegendList } from "@/components/chat/__tests__/legend-list-test-environment";
 import { forgetChatCreatedHere } from "@/lib/bots-in-tasks/created-here";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
@@ -115,6 +119,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanUpQueueEditTileTest();
+  resetNegotiatedManifests();
 });
 
 describe("a chat list answer without the open chat", () => {
@@ -203,6 +208,54 @@ describe("a chat list answer without the open chat", () => {
       screen.getByRole("button", { name: "Detailed view", pressed: false }),
     ).toBe(screen.getByTestId(EYE));
   });
+
+  it.each(["deleted", "revoked"] as const)(
+    "drops Try again when the cloud still lists a chat marked %s on its host",
+    async (reason) => {
+      await mount();
+      const host = laneHostId();
+      const remove = (ownerUserId: string, originHostId: string) =>
+        act(() => {
+          epicStore()
+            .getState()
+            .applyChatRecordDeltas([
+              {
+                kind: "remove",
+                epicId: EPIC_ID,
+                chatId: CHAT_ARTIFACT.id,
+                ownerUserId,
+                originHostId,
+                ownerEpoch: 0,
+                reason,
+              },
+            ]);
+        });
+      act(() => {
+        recordNegotiatedHostMethods(host, ["epic.retryChatMigration"]);
+        chatHarness.callbacks().onAccessPublicationChanged({
+          kind: "accessPublicationChanged",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ARTIFACT.id,
+          chatRole: {
+            kind: "historical",
+            historical: { state: "unchecked", reason: "no-evidence" },
+          },
+          accessVerdict: { kind: "refused", code: "unchecked-no-evidence" },
+          publication: { kind: "published" },
+        });
+      });
+      await answerWithoutTheChat();
+      expect(screen.getByTestId("chat-migration-retry")).not.toBeNull();
+      remove("other-owner", host);
+      remove("owner-1", "other-host");
+      expect(screen.getByTestId("chat-migration-retry")).not.toBeNull();
+      remove("owner-1", host);
+      expect(screen.getByText("Host chat content")).toBeTruthy();
+      expect(screen.queryByTestId("chat-migration-retry")).toBeNull();
+      expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
+    },
+  );
 
   it("shows no eye for a chat the list never held", async () => {
     forgetChatCreatedHere(CHAT_ARTIFACT.id);

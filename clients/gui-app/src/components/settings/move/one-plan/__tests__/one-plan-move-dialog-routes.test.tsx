@@ -517,6 +517,9 @@ function mountRoutesDialog(input: {
   };
 }
 
+const PERSONAL_MOVE_INTRO =
+  "Computers in Personal share your settings. Your chats still run on the same computers.";
+
 function openFor(args: OpenMoveDialogArgs): void {
   act(() => {
     openMoveDialog(args);
@@ -656,6 +659,8 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
 
     const body = await screen.findByTestId("one-plan-move-review-body");
     expect(screen.getByText(`Move ${TEST_HOST_NAME} to Personal`)).toBeTruthy();
+    expect(within(body).getByText(PERSONAL_MOVE_INTRO)).toBeTruthy();
+    expect(within(body).queryByText(/no settings to move/)).toBeNull();
     expect(screen.getByText(/3 items stay host-only/)).toBeTruthy();
     expect(screen.getByText("Stays on this host only · 3 items")).toBeTruthy();
     expect(
@@ -703,6 +708,43 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
       `You can move ${TEST_HOST_NAME} back to local later.`,
     );
     expect(screen.queryByText(/Shell · null/)).toBeNull();
+  });
+
+  it("says what a move to Personal does while the plan is read, and that a clean computer has nothing to move", async () => {
+    mountRoutesDialog({
+      snapshot: makeEffectiveSnapshot({
+        hostId: TEST_HOST_ID,
+        hostOs: "macos",
+        bindingKind: "local",
+        environmentId: null,
+        teamId: null,
+        detectedPathVersions: {},
+        declarative: { providerEnabled: {} },
+      }),
+      destSnapshot: makeCloudSnapshot({ hostCount: 0 }),
+      storedSourceTeamSnapshot: null,
+      environments: [personalDescriptor(0)],
+      registeredOwner: undefined,
+      online: true,
+      handshook: true,
+      activeTurns: 0,
+    });
+
+    openFor({
+      hostId: TEST_HOST_ID,
+      from: "local",
+      to: { kind: "personal" },
+    });
+
+    expect(
+      within(screen.getByTestId("one-plan-move-loading")).getByText(
+        PERSONAL_MOVE_INTRO,
+      ),
+    ).toBeTruthy();
+    const body = await screen.findByTestId("one-plan-move-review-body");
+    expect(body.textContent).toBe(
+      `${PERSONAL_MOVE_INTRO}There are no settings to move.`,
+    );
   });
 
   it("renders local_to_personal later move replaced table with detected version, gains, same, and suppresses off-provider moves", async () => {
@@ -2491,6 +2533,7 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
         "2 settings replaced · 3 items stay host-only · 1 setting already the same",
       ),
     ).toBeTruthy();
+    expect(within(dialog).queryByText(PERSONAL_MOVE_INTRO)).toBeNull();
   });
 });
 

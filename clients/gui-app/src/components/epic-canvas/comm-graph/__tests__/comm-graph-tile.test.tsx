@@ -1,3 +1,4 @@
+import { numberedMessage } from "@/lib/comm-graph/__tests__/numbered-message-fixture";
 import { readDesktopHorizontalWheelOwnership } from "@/components/layout/shell/desktop-history-gesture-ownership";
 const useHostNotificationIndicatorsMock = vi.hoisted(() =>
   vi.fn(() => ({
@@ -59,7 +60,7 @@ vi.mock("@/lib/host", () => ({
 // The comm-graph half still holds, and by construction rather than by this
 // stub: `use-comm-graph-snapshot.ts` builds its cloud opener as
 // `cloudOpenerOverride ?? createCommGraphCloudSubscriptionOpener(openTransport)`,
-// and `??` short-circuits - with `__setCommGraphCloudSubscriptionOpenerForTests`
+// and `??` short-circuits - with `setPagedGraphOpenerForTests`
 // installed the wrapped opener is never even constructed, let alone invoked.
 // What the throw added on top of that was redundancy, and it is what is lost
 // here; the primary guarantee is the override, which this file still installs.
@@ -186,7 +187,12 @@ import {
   type OfficePlanInput,
 } from "@/lib/comm-graph/office/views/office-view";
 import { OFFICE_VIEW_CHOICES } from "@/lib/comm-graph/office/office-view-vocabulary";
-import { __setCommGraphCloudSubscriptionOpenerForTests } from "@/lib/comm-graph/comm-graph-opener-override";
+import {
+  EMPTY_GRAPH_RESUME,
+  setPagedGraphOpenerForTests,
+} from "@/lib/comm-graph/__tests__/cloud-page-ports";
+import { __setCommGraphCloudPageReaderForTests } from "@/lib/comm-graph/comm-graph-opener-override";
+import type { StretchPageAnswer } from "@/lib/comm-graph/held-stretch-page";
 import type { CommGraphSubscriptionHandlers } from "@/lib/comm-graph/comm-graph-subscription";
 import type {
   CommGraphCloudSubscriptionHandlers,
@@ -740,6 +746,7 @@ async function pushResolvedChat(
 }
 
 beforeEach(() => {
+  useCommGraphTimelineStore.setState({ stateByEpicId: {} });
   listedDirectory.rows = undefined;
   // Frames publish as they are applied: these cases read the snapshot in the
   // tick they push in.
@@ -755,7 +762,7 @@ beforeEach(() => {
     defaultOptions: { queries: { retry: false } },
   });
   harness.install(SEED, "owner");
-  __setCommGraphCloudSubscriptionOpenerForTests((request) => {
+  setPagedGraphOpenerForTests((request) => {
     openRequests.push(request);
     relayHandlers.current = request.handlers;
     // ONE relay serves every origin host at once - both keys populate
@@ -773,7 +780,7 @@ afterEach(() => {
   cleanup();
   // A feed outlives its tile: the next case starts with no history read.
   __resetCommGraphCloudRegistryForTests();
-  __setCommGraphCloudSubscriptionOpenerForTests(null);
+  setPagedGraphOpenerForTests(null);
   // The task's feed keeps its rows, which the next case would read.
   __resetCommGraphCloudRegistryForTests();
   useAuthStore.getState().setSignedOut();
@@ -1073,7 +1080,7 @@ async function renderSeededOfficeInLoadedSession(
 
 /**
  * Integrated: real epic projection + real canvas store, with only the stream
- * boundary faked (`__setCommGraphCloudSubscriptionOpenerForTests`).
+ * boundary faked (`setPagedGraphOpenerForTests`).
  *
  * KNOWN jsdom GAP: React Flow renders an edge only after BOTH endpoint nodes
  * have been measured, and jsdom reports every element as 0x0 with a
@@ -1127,6 +1134,8 @@ describe("CommGraphTile", () => {
     let isCut = true;
 
     beforeEach(() => {
+      const head = Promise.withResolvers<StretchPageAnswer>();
+      __setCommGraphCloudPageReaderForTests(() => head.promise);
       isCut = true;
       // jsdom lays nothing out, so the line says it is cut here.
       vi.spyOn(Element.prototype, "scrollWidth", "get").mockImplementation(
@@ -1244,6 +1253,19 @@ describe("CommGraphTile", () => {
   ])(
     "says over the $drawing that messages are loading until the history arrives",
     async ({ renderDrawing }) => {
+      const older = Promise.withResolvers<StretchPageAnswer>();
+      const page = {
+        taskId: EPIC_ID,
+        rows: [],
+        next: { capturedAt: 10, eventId: "before-history" },
+        readAt: 0,
+        chats: [],
+      };
+      __setCommGraphCloudPageReaderForTests((_hostId, read) =>
+        read.cursor === null
+          ? Promise.resolve({ page, resumeCursor: EMPTY_GRAPH_RESUME })
+          : older.promise,
+      );
       await renderDrawing();
       await waitFor(() => {
         expect(Array.from(openedByHost.keys()).sort()).toEqual([
@@ -1255,11 +1277,15 @@ describe("CommGraphTile", () => {
         "Loading messages",
       );
 
-      caughtUp();
-
-      await waitFor(() => {
-        expect(screen.queryByTestId("comm-graph-notice")).toBeNull();
+      await act(() => {
+        older.resolve({
+          page: { ...page, next: null },
+          resumeCursor: EMPTY_GRAPH_RESUME,
+        });
+        return older.promise;
       });
+
+      expect(screen.queryByTestId("comm-graph-notice")).toBeNull();
     },
   );
 
@@ -1272,7 +1298,7 @@ describe("CommGraphTile", () => {
     expect(openRequests).toHaveLength(1);
     for (const request of openRequests) {
       expect(request.epicId).toBe(EPIC_ID);
-      expect(request.readSinceCursor()).toBeNull();
+      expect(request.readSinceCursor()).toEqual(EMPTY_GRAPH_RESUME);
     }
   });
 
@@ -2860,47 +2886,90 @@ describe("CommGraphTile", () => {
     expect(props.canJumpToSender(events[0])).toBe(true);
   });
 
-  it("does not step on from a message it does not hold while more are on their way", async () => {
+  it("steps from a sought position only after its pages are in", async () => {
+    const headRows = Array.from({ length: 2_000 }, (_, index) =>
+      numberedMessage(index + 100),
+    ).map((event) => ({
+      ...event,
+      eventId: "head-" + String(event.id),
+      ingestVersion: event.id,
+      environmentId: null,
+      peerEnd: null,
+    }));
+    const last = headRows[headRows.length - 1];
+    const resumeCursor = {
+      eventId: last.eventId,
+      ingestVersion: last.ingestVersion,
+    };
+    const head = { taskId: EPIC_ID, readAt: last.ingestVersion, chats: [] };
+    const before = Promise.withResolvers<StretchPageAnswer>();
+    const after = Promise.withResolvers<StretchPageAnswer>();
+    __setCommGraphCloudPageReaderForTests((_hostId, read) => {
+      if (read.cursor?.eventId === "gone")
+        return read.direction === "before" ? before.promise : after.promise;
+      const end =
+        read.cursor === null
+          ? headRows.length
+          : headRows.findIndex((row) => row.eventId === read.cursor?.eventId);
+      const start = Math.max(0, end - read.maxRows);
+      const rows = headRows.slice(start, end);
+      return Promise.resolve({
+        page: {
+          ...head,
+          rows,
+          next: { capturedAt: rows[0].timestamp, eventId: rows[0].eventId },
+        },
+        resumeCursor,
+      });
+    });
     await renderSeededOffice(DEFAULT_COMM_GRAPH_VIEW);
-    const rows = [10, 30, 50].map((timestamp, index) =>
-      toCloudEvent(HOST_A, {
-        id: index + 1,
-        timestamp,
-        kind: "a2a_message",
-        senderAgentId: ARCHIVED_CHAT_ID,
-        receiverAgentId: CHAT_ID,
-        responseId: null,
-        inReplyTo: null,
-        expectReply: false,
-        messageText: "hi",
-        noticeReason: null,
-        originKind: null,
-        originChatId: null,
-        originRefId: null,
-        peerEpicId: null,
-      }),
-    );
-    // A first page, with the history not yet said to be in.
+    const sought = { timestamp: 20, hostId: HOST_A, id: 99, eventId: "gone" };
     act(() => {
-      relayHandlers.current?.onSnapshot(rows, rows[2].ingestVersion, null);
-    });
-    const between = { timestamp: 20, hostId: HOST_A, id: 99, eventId: "gone" };
-    act(() => {
-      useCommGraphTimelineStore.getState().setCursor(EPIC_ID, between);
+      useCommGraphTimelineStore.getState().setCursor(EPIC_ID, sought);
     });
 
-    const track = screen.getByTestId("comm-graph-transport-track");
-    fireEvent.keyDown(track, { key: "ArrowRight" });
-
-    expect(readCommGraphTimelineEpicState(EPIC_ID).cursor).toEqual(between);
-
-    // The history is in, so the message is gone and the next one is known.
-    act(() => {
-      relayHandlers.current?.onCaughtUp(null, rows[2].ingestVersion);
+    fireEvent.keyDown(screen.getByTestId("comm-graph-transport-track"), {
+      key: "ArrowRight",
     });
-    expect(readCommGraphTimelineEpicState(EPIC_ID).cursor?.eventId).toBe(
-      rows[1].eventId,
-    );
+
+    expect(readCommGraphTimelineEpicState(EPIC_ID)).toMatchObject({
+      cursor: sought,
+      pendingSteps: [1],
+    });
+
+    const previous = {
+      ...headRows[0],
+      eventId: "older",
+      timestamp: 10,
+      ingestVersion: 10,
+    };
+    const following = {
+      ...headRows[0],
+      eventId: "newer",
+      timestamp: 30,
+      ingestVersion: 30,
+    };
+    const followingRows = [following, ...headRows.slice(0, 499)];
+    const end = followingRows[followingRows.length - 1];
+    await act(() => {
+      before.resolve({
+        page: { ...head, rows: [previous], next: null },
+        resumeCursor,
+      });
+      after.resolve({
+        page: {
+          ...head,
+          rows: followingRows,
+          next: { capturedAt: end.timestamp, eventId: end.eventId },
+        },
+        resumeCursor,
+      });
+      return Promise.all([before.promise, after.promise]);
+    });
+    expect(readCommGraphTimelineEpicState(EPIC_ID)).toMatchObject({
+      cursor: { eventId: following.eventId },
+      pendingSteps: [],
+    });
   });
 
   describe("an explicit view draws while the feed is behind (fixup 8, H1)", () => {

@@ -148,6 +148,22 @@ export function commGraphPairId(
     : tupleKey(agentTwoId, agentOneId);
 }
 
+/** The endpoints of an open panel whose pair is outside the held rows. */
+export function emptyCommGraphPair(id: string): CommGraphPairRows | null {
+  const separator = id.indexOf(":");
+  const length = Number(id.slice(0, separator));
+  if (separator < 1 || !Number.isSafeInteger(length) || length < 1) return null;
+  const start = separator + 1;
+  const end = start + length;
+  if (id[end] !== ":" || end + 1 >= id.length) return null;
+  return {
+    id,
+    agentAId: id.slice(start, end),
+    agentBId: id.slice(end + 1),
+    events: [],
+  };
+}
+
 /**
  * The far end of a cross-task message, drawn as a stand-in node.
  *

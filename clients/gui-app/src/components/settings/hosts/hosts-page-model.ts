@@ -1,3 +1,7 @@
+import {
+  hostVersionNeedsUpdate,
+  MINIMUM_HOST_VERSION,
+} from "@traycer-clients/shared/host-client/minimum-host-version";
 import { thisComputerLabel } from "@/components/settings/host-scope/this-computer-label";
 import type { EnvironmentHostSummary } from "@traycer-clients/shared/environment/configuration-hosts";
 import {
@@ -255,7 +259,11 @@ export function hostVersionLine(input: {
   if (latest === null) return null;
   const behind = compareSemver(current, latest);
   if (behind === null) return null;
-  if (behind >= 0) return "Up to date";
+  if (behind >= 0) {
+    return hostVersionNeedsUpdate(current, MINIMUM_HOST_VERSION)
+      ? "Update required"
+      : "Up to date";
+  }
   if (offline) {
     return input.autoUpdate ? "Updates when it is next online" : null;
   }

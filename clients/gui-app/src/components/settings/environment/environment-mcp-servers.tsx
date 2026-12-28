@@ -1,3 +1,4 @@
+import { RemovalResults, type Batches } from "./use-bot-removal";
 import type { OverlayActivation } from "@/components/ui/overlay-focus-return";
 import { useConnectorServiceRereads } from "@/hooks/environment/use-connector-service-rereads";
 import { SettingsPageLoading } from "@/components/settings/settings-page-loading";
@@ -243,14 +244,19 @@ export function EnvironmentMcpServersPage(props: {
     );
   }
   const page = (
-    <EnvironmentMcpServers
-      key={`${configurationKey}:${services.viewKey}`}
-      services={services}
-      visit={props.visit}
-    />
+    <BotRemovalResults key={`${configurationKey}:${services.viewKey}`}>
+      <EnvironmentMcpServers services={services} visit={props.visit} />
+    </BotRemovalResults>
   );
   if (props.visit !== undefined) return page;
   return <NewBotWindowHost>{page}</NewBotWindowHost>;
+}
+
+/** A usage outage closes the list. Keep only keys and outcomes on the page,
+ * so names and permissions always come from the rows that return. */
+function BotRemovalResults({ children }: { readonly children: ReactNode }) {
+  const state = useState<Batches>(new Map());
+  return <RemovalResults value={state}>{children}</RemovalResults>;
 }
 
 /** An owner on GitHub has a request, and nobody here can take it further. */

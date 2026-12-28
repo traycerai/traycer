@@ -7,14 +7,24 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useState } from "react";
+import type { ReactNode } from "react";
 import { Toaster } from "sonner";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { QueryClient } from "@tanstack/react-query";
+import {
+  RouterContextProvider,
+  createMemoryHistory,
+  createRouter,
+  type RouterHistory,
+} from "@tanstack/react-router";
 import type { ChatRecordSummaryV116 } from "@traycer/protocol/host/epic/chat-records";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { invalidateEpicChatRecords } from "@/hooks/chats/use-epic-chat-records";
 import {
   TaskChatsMenuItem,
   TaskChatsWindow,
+  TaskChatsWindowMount,
 } from "@/components/chat-role-change/task-chats-window";
 import {
   DropdownMenu,
@@ -24,16 +34,20 @@ import { noticeLift } from "@/components/ui/notice-clearance";
 import {
   asBot,
   changedAnswer,
+  closeLessonWindow,
   chooseFor,
   findSentence,
   makeRoleChangeRig,
+  openTaskChatsWindow,
   openRoleChangeWindow,
   openWorkers,
   previewChange,
+  renderTaskWindow,
   roleChangeChat,
   ROLE_CHANGE_HOST_ID,
   ROLE_CHANGE_OFFICE_HOST_ID,
   ROLE_CHANGE_VIEWER,
+  taskTab,
   type RoleChangeRig,
 } from "./role-change-rig";
 import { rememberBotOrders } from "@/stores/task-bots/bot-order-memory-store";
@@ -48,6 +62,24 @@ import {
   EpicSessionContext,
   EpicSessionHostClientContext,
 } from "@/lib/registries/epic-session-registry";
+import { TabSurfaceActivityProvider } from "@/components/layout/tab-surface-activity";
+import {
+  closeTaskChatsWindow,
+  openTaskChatsWindow as askForTaskChatsWindow,
+} from "@/stores/task-bots/task-chats-window-store";
+import { ThemeProvider } from "@/providers/theme-provider";
+import { useSystemBack } from "@/components/layout/shell/use-system-back";
+import { RunnerHostProvider } from "@/providers/runner-host-provider";
+import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-host";
+import { routeTree } from "@/routeTree.gen";
+import type { AppRouter } from "@/router";
+import { useAuthStore } from "@/stores/auth/auth-store";
+
+const phoneLayout = vi.hoisted(() => ({ enabled: false }));
+vi.mock("@/hooks/ui/use-mobile-viewport", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks/ui/use-mobile-viewport")>()),
+  useIsMobileViewport: () => phoneLayout.enabled,
+}));
 
 const assistantTask = vi.hoisted(() => ({ active: false }));
 vi.mock("@/hooks/epic/use-is-assistant-task", () => ({
@@ -90,6 +122,8 @@ const worker = roleChangeChat("worker", {
 });
 
 afterEach(() => {
+  phoneLayout.enabled = false;
+  closeTaskChatsWindow();
   assistantTask.active = false;
   if (rememberedOrder !== null) {
     rememberBotOrders(ROLE_CHANGE_VIEWER, [rememberedOrder], []);
@@ -98,56 +132,49 @@ afterEach(() => {
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
 });
 
+function mountedWindow(
+  rig: RoleChangeRig,
+  tabId: string,
+  inFront: boolean,
+): ReactNode {
+  return (
+    <ThemeProvider>
+      <TabSurfaceActivityProvider
+        activity={{ visible: inFront, focused: inFront }}
+      >
+        <TaskChatsWindowMount epicId={rig.epicId} tabId={tabId} />
+      </TabSurfaceActivityProvider>
+    </ThemeProvider>
+  );
+}
+
+function renderMenuOpeningStore(rig: RoleChangeRig, tabId: string): void {
+  render(
+    <DropdownMenu open>
+      <DropdownMenuContent>
+        <TaskChatsMenuItem
+          epicId={rig.epicId}
+          onSelect={() => askForTaskChatsWindow(tabId)}
+        />
+      </DropdownMenuContent>
+    </DropdownMenu>,
+    { wrapper: rig.wrapper },
+  );
+}
+
+async function openTaskForMountedWindow(): Promise<{
+  readonly rig: RoleChangeRig;
+  readonly tabId: string;
+}> {
+  const rig = await openRoleChangeWindow([parent, worker]);
+  await closeLessonWindow();
+  return { rig, tabId: taskTab(rig) };
+}
+
 let rememberedOrder: {
   readonly taskId: string;
   readonly entries: string[];
 } | null = null;
-
-interface OpenedTaskChats {
-  readonly rig: RoleChangeRig;
-  readonly tabId: string;
-  readonly onClose: () => void;
-}
-
-async function renderTaskWindow(
-  rig: RoleChangeRig,
-  tabId: string,
-): Promise<() => void> {
-  let unmount = (): void => undefined;
-  const onClose = vi.fn(() => unmount());
-  const view = render(
-    <TaskChatsWindow epicId={rig.epicId} tabId={tabId} onClose={onClose} />,
-    { wrapper: rig.wrapper },
-  );
-  unmount = view.unmount;
-  await screen.findByRole("dialog", { name: "Bots, threads and workers" });
-  return onClose;
-}
-
-async function closeLessonWindow(): Promise<void> {
-  fireEvent.click(screen.getByRole("button", { name: "Continue" }));
-  await waitFor(() =>
-    expect(
-      screen.queryByRole("dialog", { name: "What changed in this task" }),
-    ).toBeNull(),
-  );
-}
-
-function taskTab(rig: RoleChangeRig): string {
-  return useEpicCanvasStore
-    .getState()
-    .openEpicTabInBackground(rig.epicId, undefined);
-}
-
-async function openTaskChats(
-  chats: readonly ChatRecordSummaryV116[],
-): Promise<OpenedTaskChats> {
-  const rig = await openRoleChangeWindow(chats);
-  await closeLessonWindow();
-  const tabId = taskTab(rig);
-  const onClose = await renderTaskWindow(rig, tabId);
-  return { rig, tabId, onClose };
-}
 
 function chatTile(chat: ChatRecordSummaryV116): EpicCanvasTileRef {
   return {
@@ -160,6 +187,32 @@ function chatTile(chat: ChatRecordSummaryV116): EpicCanvasTileRef {
     }),
     ownerUserId: chat.ownerUserId,
   };
+}
+
+class FakeSystemBack {
+  private readonly handlers = new Set<() => void>();
+  readonly minimize = vi.fn(async (): Promise<void> => {});
+
+  onBack(handler: () => void): { readonly dispose: () => void } {
+    this.handlers.add(handler);
+    return { dispose: () => this.handlers.delete(handler) };
+  }
+
+  press(): void {
+    for (const handler of this.handlers) handler();
+  }
+}
+
+function routerFor(history: RouterHistory): AppRouter {
+  return createRouter({
+    routeTree,
+    history,
+    context: {
+      queryClient: new QueryClient(),
+      getAuthSnapshot: () => useAuthStore.getState(),
+      getHostClient: () => null,
+    },
+  });
 }
 
 function renderMenu(rig: RoleChangeRig, tabId: string): void {
@@ -210,9 +263,183 @@ async function waitPastAnyAnswer(rig: RoleChangeRig): Promise<void> {
   await act(() => vi.advanceTimersByTimeAsync(PAST_ANY_ANSWER_MS));
 }
 
+async function waitForSupportedAnswer(rig: RoleChangeRig): Promise<void> {
+  await waitFor(() =>
+    expect(
+      readSupportedChanges(
+        rig.queryClient,
+        ROLE_CHANGE_VIEWER,
+        rig.epicId,
+        ROLE_CHANGE_HOST_ID,
+      )?.kind,
+    ).toBe("supported"),
+  );
+}
+
 describe("the bots, threads and workers task window", () => {
-  it("does not offer the window without an own worker, then offers it when one arrives", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
+  it("system Back closes a worker choice, then the task window, without leaving", async () => {
+    phoneLayout.enabled = true;
+    const rig = await openTaskForMountedWindow();
+    const systemBack = new FakeSystemBack();
+    const history = createMemoryHistory({ initialEntries: ["/", "/task"] });
+    const back = vi.spyOn(history, "back");
+    const router = routerFor(history);
+    function BackWindow(): ReactNode {
+      useSystemBack();
+      const [open, setOpen] = useState(true);
+      return open ? (
+        <ThemeProvider>
+          <TaskChatsWindow
+            epicId={rig.rig.epicId}
+            tabId={rig.tabId}
+            onClose={() => setOpen(false)}
+          />
+        </ThemeProvider>
+      ) : null;
+    }
+    render(
+      <RunnerHostProvider runnerHost={createFakeRunnerHost({ systemBack })}>
+        <RouterContextProvider router={router}>
+          {rig.rig.wrapper({ children: <BackWindow /> })}
+        </RouterContextProvider>
+      </RunnerHostProvider>,
+    );
+    await screen.findByRole("dialog", { name: "Bots, threads and workers" });
+    await waitForSupportedAnswer(rig.rig);
+    await openWorkers(1);
+    fireEvent.click(screen.getByRole("button", { name: "worker" }));
+    await screen.findByRole("dialog", { name: /^Change to… ?worker$/ });
+
+    act(() => systemBack.press());
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: /^Change/ })).toBeNull(),
+    );
+    await waitFor(() => expect(document.body.style.pointerEvents).toBe("auto"));
+
+    act(() => systemBack.press());
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: "Bots, threads and workers" }),
+      ).toBeNull(),
+    );
+    expect(back).not.toHaveBeenCalled();
+    expect(systemBack.minimize).not.toHaveBeenCalled();
+  });
+
+  it("opens from the task menu, searches to a worker, changes it, and closes on Done", async () => {
+    phoneLayout.enabled = true;
+    const { rig, tabId } = await openTaskForMountedWindow();
+    renderMenuOpeningStore(rig, tabId);
+    render(mountedWindow(rig, tabId, true), { wrapper: rig.wrapper });
+
+    fireEvent.click(
+      await screen.findByRole("menuitem", {
+        name: "Bots, threads and workers",
+      }),
+    );
+    await screen.findByRole("dialog", { name: "Bots, threads and workers" });
+    await waitFor(() =>
+      expect(
+        readSupportedChanges(
+          rig.queryClient,
+          ROLE_CHANGE_VIEWER,
+          rig.epicId,
+          ROLE_CHANGE_HOST_ID,
+        )?.kind,
+      ).toBe("supported"),
+    );
+    const search = screen.getByRole("searchbox", { name: "Find a chat" });
+    fireEvent.change(search, { target: { value: "worker" } });
+    const row = screen.getByRole("button", { name: "worker" });
+    fireEvent.click(row);
+    const list = await screen.findByRole("dialog", {
+      name: /^Change to… ?worker$/,
+    });
+    fireEvent.click(within(list).getByRole("option", { name: "Make bot…" }));
+    const question = await screen.findByRole("dialog", {
+      name: "Make “worker” a bot?",
+    });
+    expect(rig.host.asked).toHaveLength(0);
+    expect(rig.host.changeRequests).toHaveLength(0);
+    fireEvent.click(within(question).getByRole("button", { name: "Make bot" }));
+    await waitFor(() => expect(rig.host.asked).toHaveLength(1));
+    rig.host.respondNext(previewChange(rig.epicId, ["worker"]));
+    await waitFor(() => expect(rig.host.changeRequests).toHaveLength(1));
+    rig.host.setListChats([parent, asBot(worker)]);
+    rig.host.respondNext(changedAnswer(["worker"], { statuses: undefined }));
+    await findSentence("worker is a bot now");
+
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: "Bots, threads and workers" }),
+      ).toBeNull(),
+    );
+  });
+
+  it("keeps the mounted window and search text across width changes, and hides it behind another task", async () => {
+    phoneLayout.enabled = true;
+    const { rig, tabId } = await openTaskForMountedWindow();
+    askForTaskChatsWindow(tabId);
+    const mounted = render(mountedWindow(rig, tabId, true), {
+      wrapper: rig.wrapper,
+    });
+    const search = await screen.findByRole("searchbox", {
+      name: "Find a chat",
+    });
+    fireEvent.change(search, { target: { value: "parent" } });
+    const litRow = screen.getByRole("button", { name: "parent" });
+    fireEvent.click(litRow);
+    expect(litRow.getAttribute("aria-pressed")).toBe("true");
+    const phoneWindow = screen.getByRole("dialog", {
+      name: "Bots, threads and workers",
+    });
+    expect(phoneWindow.hasAttribute("data-fills-screen")).toBe(true);
+
+    phoneLayout.enabled = false;
+    mounted.rerender(mountedWindow(rig, tabId, true));
+    expect(phoneWindow.hasAttribute("data-fills-screen")).toBe(false);
+    expect(
+      screen.getByRole("dialog", { name: "Bots, threads and workers" }),
+    ).toBe(phoneWindow);
+    const wideSearch = screen.getByRole("searchbox", { name: "Find a chat" });
+    expect(
+      wideSearch instanceof HTMLInputElement ? wideSearch.value : null,
+    ).toBe("parent");
+    expect(
+      screen
+        .getByRole("button", { name: "parent" })
+        .getAttribute("aria-pressed"),
+    ).toBe("true");
+
+    phoneLayout.enabled = true;
+    mounted.rerender(mountedWindow(rig, tabId, true));
+    expect(
+      screen.getByRole("dialog", { name: "Bots, threads and workers" }),
+    ).toBe(phoneWindow);
+    expect(phoneWindow.hasAttribute("data-fills-screen")).toBe(true);
+    const narrowSearch = screen.getByRole("searchbox", { name: "Find a chat" });
+    expect(
+      narrowSearch instanceof HTMLInputElement ? narrowSearch.value : null,
+    ).toBe("parent");
+    expect(
+      screen
+        .getByRole("button", { name: "parent" })
+        .getAttribute("aria-pressed"),
+    ).toBe("true");
+
+    mounted.rerender(mountedWindow(rig, tabId, false));
+    expect(
+      screen.queryByRole("dialog", { name: "Bots, threads and workers" }),
+    ).toBeNull();
+    mounted.rerender(mountedWindow(rig, tabId, true));
+    const restoredWindow = await screen.findByRole("dialog", {
+      name: "Bots, threads and workers",
+    });
+    expect(restoredWindow.hasAttribute("data-fills-screen")).toBe(true);
+  });
+
+  it("offers the window for a thread when the computer makes bots of threads", async () => {
     const thread = roleChangeChat("thread", {
       chatKind: "thread",
       parentChatId: "parent",
@@ -220,7 +447,21 @@ describe("the bots, threads and workers task window", () => {
       threadOf: "parent",
       createdAt: 2,
     });
-    const rig = await openRoleChangeWindow([parent, thread]);
+    const rig = await makeRoleChangeRig([parent, thread]);
+    rig.host.setSupported(rig.epicId, {
+      kind: "supported",
+      changes: [{ from: "thread", to: "bot" }],
+      undo: false,
+    });
+    await rig.render();
+    await closeLessonWindow();
+    renderMenu(rig, taskTab(rig));
+    await screen.findByRole("menuitem", { name: "Bots, threads and workers" });
+  });
+
+  it("does not offer the window for bots alone, then offers it when a worker arrives", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const rig = await openRoleChangeWindow([parent]);
     await closeLessonWindow();
     renderMenu(rig, taskTab(rig));
     await waitPastAnyAnswer(rig);
@@ -238,7 +479,7 @@ describe("the bots, threads and workers task window", () => {
       parentKind: "chat",
       createdAt: 21,
     });
-    rig.host.setListChats([parent, thread, ownBot, ownWorker]);
+    rig.host.setListChats([parent, ownBot, ownWorker]);
     act(() => invalidateEpicChatRecords(rig.queryClient, ROLE_CHANGE_HOST_ID));
     await screen.findByRole("menuitem", { name: "Bots, threads and workers" });
   });
@@ -363,7 +604,7 @@ describe("the bots, threads and workers task window", () => {
       archivedAt: 5,
       createdAt: 5,
     });
-    await openTaskChats([parent, worker, next, nextWorker, archived]);
+    await openTaskChatsWindow([parent, worker, next, nextWorker, archived]);
     expect(screen.queryByRole("button", { name: "Worker needle" })).toBeNull();
     screen.getByText("2 bots, 2 workers");
     expect(screen.getAllByText("1 archived")).toHaveLength(1);
@@ -430,10 +671,10 @@ describe("the bots, threads and workers task window", () => {
       parentKind: "chat",
       createdAt: 3,
     });
-    const { rig } = await openTaskChats([parent, moving]);
+    const rig = await openTaskChatsWindow([parent, moving]);
     await mountNotices(rig);
     await openWorkers(1);
-    await chooseFor("moving", "A bot of its own");
+    await chooseFor("moving", "Make bot…");
     await waitFor(() => expect(rig.host.asked).toHaveLength(1));
     rig.host.respondNext(previewChange(rig.epicId, ["moving"]));
     await waitFor(() => expect(rig.host.changeRequests).toHaveLength(1));
@@ -465,10 +706,10 @@ describe("the bots, threads and workers task window", () => {
       parentKind: "chat",
       createdAt: 4,
     });
-    const { rig } = await openTaskChats([parent, moving, remaining]);
+    const rig = await openTaskChatsWindow([parent, moving, remaining]);
     await mountNotices(rig);
     await openWorkers(2);
-    await chooseFor("moving", "A bot of its own");
+    await chooseFor("moving", "Make bot…");
     await waitFor(() => expect(rig.host.asked).toHaveLength(1));
     rig.host.respondNext(previewChange(rig.epicId, ["moving"]));
     await waitFor(() => expect(rig.host.changeRequests).toHaveLength(1));
@@ -507,9 +748,9 @@ describe("the bots, threads and workers task window", () => {
       parentKind: "chat",
       createdAt: 3,
     });
-    const { rig } = await openTaskChats([parent, worker, remaining]);
+    const rig = await openTaskChatsWindow([parent, worker, remaining]);
     await openWorkers(2);
-    await chooseFor("worker", "A bot of its own");
+    await chooseFor("worker", "Make bot…");
     await waitFor(() => expect(rig.host.asked).toHaveLength(1));
     rig.host.respondNext(previewChange(rig.epicId, ["worker"]));
     await waitFor(() => expect(rig.host.changeRequests).toHaveLength(1));
@@ -548,7 +789,7 @@ describe("the bots, threads and workers task window", () => {
     ).toHaveLength(asksBeforeMenu);
 
     unavailable.dispose();
-    const { rig } = await openTaskChats([parent, worker]);
+    const rig = await openTaskChatsWindow([parent, worker]);
     await openWorkers(1);
     act(() => rig.turnComputerOff());
     fireEvent.click(
@@ -561,7 +802,7 @@ describe("the bots, threads and workers task window", () => {
     vi.stubGlobal("innerWidth", 1200);
     vi.stubGlobal("innerHeight", 800);
     try {
-      const { onClose } = await openTaskChats([parent, worker]);
+      await openTaskChatsWindow([parent, worker]);
       const done = screen.getByRole("button", { name: "Done" });
       const footer = done.parentElement;
       if (footer === null) throw new Error("Done has no footer");
@@ -571,7 +812,9 @@ describe("the bots, threads and workers task window", () => {
 
       expect(noticeLift("bottom-right")).toBe(108);
       fireEvent.click(done);
-      expect(onClose).toHaveBeenCalledTimes(1);
+      expect(
+        screen.queryByRole("dialog", { name: "Bots, threads and workers" }),
+      ).toBeNull();
       expect(noticeLift("bottom-right")).toBeNull();
     } finally {
       vi.unstubAllGlobals();
@@ -579,17 +822,17 @@ describe("the bots, threads and workers task window", () => {
   });
 
   it("closes the change list first, returns focus, then closes the window with Escape", async () => {
-    const { rig } = await openTaskChats([parent, worker]);
+    const rig = await openTaskChatsWindow([parent, worker]);
     await openWorkers(1);
     const change = await screen.findByRole("button", {
       name: "Change to… worker",
     });
     fireEvent.click(change);
-    await screen.findByRole("dialog", { name: "Change worker to" });
+    await screen.findByRole("dialog", { name: "Change to… worker" });
     const user = userEvent.setup();
     await user.keyboard("{Escape}");
     expect(
-      screen.queryByRole("dialog", { name: "Change worker to" }),
+      screen.queryByRole("dialog", { name: "Change to… worker" }),
     ).toBeNull();
     expect(
       screen.getByRole("dialog", { name: "Bots, threads and workers" }),

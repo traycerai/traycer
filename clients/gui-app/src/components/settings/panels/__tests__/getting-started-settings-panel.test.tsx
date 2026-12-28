@@ -501,7 +501,7 @@ describe("GettingStartedSettingsPanel", () => {
     const card = screen.getByTestId("getting-started-card-move");
     expect(card.textContent).toContain("Move this computer to Personal");
     expect(card.textContent).toContain(
-      "So your settings follow you to every computer and sandbox.",
+      "Computers in Personal share your settings. Your chats still run on the same computers.",
     );
     expect(card.textContent).toContain("Move to Personal");
 

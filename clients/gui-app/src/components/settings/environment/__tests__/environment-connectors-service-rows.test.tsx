@@ -907,10 +907,14 @@ describe("GitHub servers beside the generic sign-in", () => {
       const { wire } = await mountConnectorReturns(harness, {});
 
       render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
-      const line = (await screen.findByText("Old GitHub")).closest("li");
-      if (line === null) throw new Error("Old GitHub has no line.");
+      const line = (await screen.findByText("GitHub")).closest("li");
+      if (line === null) throw new Error("GitHub has no line.");
 
-      await waitForOffer(() => expect(offeredBy(line)).toEqual(["Disconnect"]));
+      await waitForOffer(() =>
+        expect(offeredBy(line)).toContain("Remove MCP server"),
+      );
+      expect(offeredBy(line)).toContain("Choose an account");
+      expect(within(line).queryByText("Old GitHub")).toBeNull();
       expect(screen.queryByLabelText("Secret value")).toBeNull();
       expect(screen.queryByRole("dialog")).toBeNull();
       expectNothingStarted(harness, wire);

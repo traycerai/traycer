@@ -1,3 +1,4 @@
+import { placeFixtureChat } from "@/__tests__/posted-transcript-jump";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import { userEvent, type UserEvent } from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -27,8 +28,8 @@ import { useWebhookPressStore } from "@/components/task-bots/bot-triggers/webhoo
 import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 
 const panel = vi.hoisted(() => ({
-  openTaskChat: vi.fn(
-    (_taskId: string, _chatId: string, _mobileTarget: null) => true,
+  openTaskChat: vi.fn((taskId: string, chatId: string, _mobileTarget: null) =>
+    placeFixtureChat(taskId, chatId, HOST_ID),
   ),
 }));
 vi.mock(
@@ -372,7 +373,14 @@ describe("leaving the list", () => {
       expect(jump.mock.calls).toEqual(
         messageId === null
           ? []
-          : [[HOST_ID, BOT_ID, { kind: "message", messageId }]],
+          : [
+              [
+                expect.objectContaining({
+                  chatId: BOT_ID,
+                  target: { kind: "message", messageId },
+                }),
+              ],
+            ],
       );
       expect(useBotSettingsDialogStore.getState().target).toBeNull();
     },

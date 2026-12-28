@@ -188,6 +188,7 @@ describe("change information during migration", () => {
       changes: [
         { from: "bot", to: "agent" },
         { from: "agent", to: "agent" },
+        { from: "thread", to: "agent" },
       ] as const,
       hasAnswer: true,
     },
@@ -210,6 +211,24 @@ describe("change information during migration", () => {
     expect(
       screen.queryByText("You can change chats when this finishes"),
     ).toBeNull();
+  });
+
+  it.each([
+    {
+      label: "only worker to thread",
+      changes: [{ from: "agent", to: "thread" }] as const,
+    },
+    {
+      label: "only thread to bot",
+      changes: [{ from: "thread", to: "bot" }] as const,
+    },
+  ])("shows the line for $label", async ({ changes }) => {
+    const task = await waitingTask();
+    installAvailability(task);
+    task.setRoleChangeSupport(METHODS, () => supported(changes));
+
+    await waitFor(() => expect(task.roleChangeSupportCalls()).toBe(1));
+    await screen.findByText("You can change chats when this finishes");
   });
 
   it("drops the old answer and asks again after a new connection", async () => {

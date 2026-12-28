@@ -540,7 +540,7 @@ export function AssistantMessageBody({
       );
     }
     if (stopped === null || !stopped.turnHadOutput) {
-      return stopped === null ? null : <StoppedBeforeResponding />;
+      return stopped === null ? null : <EmptyTurnStop stopped={stopped} />;
     }
   }
   return (
@@ -1287,7 +1287,7 @@ function AssistantTurnEnding({
           meta={meta}
         />
       ) : null}
-      {stoppedBeforeResponding ? <StoppedBeforeResponding /> : null}
+      {stoppedBeforeResponding ? <EmptyTurnStop stopped={stopped} /> : null}
       {showElapsedFooter ? (
         <AssistantElapsedFooter
           messageId={messageId}
@@ -1367,16 +1367,21 @@ function StopBadge() {
   );
 }
 
-function StoppedBeforeResponding() {
+function EmptyTurnStop({
+  stopped,
+}: {
+  readonly stopped: ChatMessageStoppedInfo | null;
+}) {
+  const label = stopped?.earlierReply ? "Stopped" : "Stopped before responding";
   return (
     <div
       role="status"
-      aria-label="Stopped before responding"
+      aria-label={label}
       data-testid="assistant-stopped-before-responding"
       className="flex w-fit items-center gap-1.5 py-1 text-ui-sm text-destructive"
     >
       <StopBadge />
-      <span>Stopped before responding</span>
+      <span>{label}</span>
     </div>
   );
 }

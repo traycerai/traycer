@@ -111,12 +111,12 @@ function closedInputForRefusalCode(
     case "updating":
       return { closed: true, agent: false, reason: "updating" };
     case "unchecked-unreachable":
+    case "unchecked-no-evidence":
       return {
         closed: true,
         agent: false,
         reason: onLaneHost ? "unchecked" : "unchecked-elsewhere",
       };
-    case "unchecked-no-evidence":
     case "unchecked-team":
       return { closed: true, agent: false, reason: "unchecked-elsewhere" };
     case "set-aside":

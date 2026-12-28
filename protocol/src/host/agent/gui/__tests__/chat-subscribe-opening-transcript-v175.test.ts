@@ -6,6 +6,9 @@ import {
   chatSubscribeV176,
   chatSubscribeV177,
   chatSubscribeV178,
+  chatSubscribeV179,
+  chatSubscribeV180,
+  chatSubscribeV181,
   chatSubscribeWindowedServerFrameSchema,
   openChatSubscribeWindowedServerFrameSchema,
 } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -127,6 +130,9 @@ const SCHEMAS = [
   ["1.76", chatSubscribeV176.serverFrameSchema],
   ["1.77", chatSubscribeV177.serverFrameSchema],
   ["1.78", chatSubscribeV178.serverFrameSchema],
+  ["1.79", chatSubscribeV179.serverFrameSchema],
+  ["1.80", chatSubscribeV180.serverFrameSchema],
+  ["1.81", chatSubscribeV181.serverFrameSchema],
   ["live open", openChatSubscribeWindowedServerFrameSchema],
   ["live windowed", chatSubscribeWindowedServerFrameSchema],
 ] as const;
@@ -134,7 +140,7 @@ const SCHEMAS = [
 describe("chat.subscribe@1.75", () => {
   it("keeps the 1.76 wire contract for the owner's other computers at 1.77", () => {
     expect(CHAT_SUBSCRIBE_OPENING_TRANSCRIPT_MINOR).toBe(75);
-    expect(line.latestMinor).toBe(78);
+    expect(line.latestMinor).toBe(81);
     const elsewhere = line.versions[77].contract;
     expect(elsewhere.openRequestSchema).toBe(
       chatSubscribeV176.openRequestSchema,

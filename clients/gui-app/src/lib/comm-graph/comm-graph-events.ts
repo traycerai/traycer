@@ -21,9 +21,30 @@ export type CommGraphEvent = EpicCommunicationGraphEvent & {
    * People see the rows by capture time.
    */
   readonly ingestVersion?: number;
+  /**
+   * The team environment whose feed the row is from, `null` for the person's
+   * own. Each feed counts its versions by itself. Absent where nobody compares
+   * the rows of two feeds.
+   */
+  readonly environmentId?: string | null;
   /** Backlog rows render normally but never drive a live arrival pulse. */
   readonly historicalUpload?: boolean;
+  /** The page omitted text and origin. An opened panel can ask for them. */
+  readonly detailsMissing?: boolean;
 };
+
+let arrivalOrder = 0;
+
+export interface CommGraphArrival {
+  readonly event: CommGraphEvent;
+  /** When the reader received the row, independent of its capture time. */
+  readonly receivedAt: number;
+  readonly order: number;
+}
+
+export function commGraphArrival(event: CommGraphEvent): CommGraphArrival {
+  return { event, receivedAt: Date.now(), order: ++arrivalOrder };
+}
 
 /** The two ends of a row, by the log's own sender and receiver. */
 export type CommGraphEventEnds = Pick<

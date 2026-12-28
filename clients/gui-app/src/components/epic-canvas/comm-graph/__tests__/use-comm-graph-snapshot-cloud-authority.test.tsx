@@ -1,3 +1,6 @@
+import type { StretchPageAnswer } from "@/lib/comm-graph/held-stretch-page";
+import { __setCommGraphCloudPageReaderForTests } from "@/lib/comm-graph/comm-graph-opener-override";
+import { normalizeCloudEvent } from "@/lib/comm-graph/comm-graph-cloud-subscription";
 import { keylessDirectoryPq } from "@traycer-clients/shared/test-fixtures/remote-host-identity";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import {
@@ -13,9 +16,8 @@ import type { HostCommunicationGraphCloudFeedEvent } from "@traycer/protocol/hos
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { useCommGraphHeldFeed } from "@/components/epic-canvas/comm-graph/use-comm-graph-held-feed";
-import { useCommGraphComposition } from "@/components/epic-canvas/comm-graph/use-comm-graph-snapshot";
 import { listedComputer } from "@/lib/comm-graph/__tests__/listed-computers";
-import { __setCommGraphCloudSubscriptionOpenerForTests } from "@/lib/comm-graph/comm-graph-opener-override";
+import { setPagedGraphOpenerForTests } from "@/lib/comm-graph/__tests__/cloud-page-ports";
 import {
   __resetCommGraphCloudRegistryForTests,
   getCommGraphCloudSubscriptionManager,
@@ -107,7 +109,7 @@ describe("the graph's feed and cloud authority", () => {
     // redials the orphaned host - an extra open attributed to nobody.
     cleanup();
     useAuthStore.getState().setSignedOut();
-    __setCommGraphCloudSubscriptionOpenerForTests(null);
+    setPagedGraphOpenerForTests(null);
     __resetCommGraphCloudRegistryForTests();
     __resetCommGraphRegistryForTests();
     __setCommGraphDataCommitWindowMsForTests(null);
@@ -121,7 +123,7 @@ describe("the graph's feed and cloud authority", () => {
     // `use-comm-graph-snapshot.ts`) must never be attached by this hook.
     const localManager = getCommGraphSubscriptionManager("epic-1");
     const cloudRequests: CommGraphCloudSubscriptionRequest[] = [];
-    __setCommGraphCloudSubscriptionOpenerForTests((request) => {
+    setPagedGraphOpenerForTests((request) => {
       cloudRequests.push(request);
       return { close: vi.fn() };
     });
@@ -140,7 +142,7 @@ describe("the graph's feed and cloud authority", () => {
   it("never opens a local subscription once every candidate relay is unsupported", async () => {
     const localManager = getCommGraphSubscriptionManager("epic-1");
     const cloudRequests: CommGraphCloudSubscriptionRequest[] = [];
-    __setCommGraphCloudSubscriptionOpenerForTests((request) => {
+    setPagedGraphOpenerForTests((request) => {
       cloudRequests.push(request);
       return { close: vi.fn() };
     });
@@ -153,8 +155,8 @@ describe("the graph's feed and cloud authority", () => {
     expect(
       getCommGraphCloudSubscriptionManager(
         renderHook(() => useCommGraphCloudTask("epic-1")).result.current,
-      ).getAvailability(),
-    ).toBe("unsupported");
+      ).getPublishedGraph().unsupported,
+    ).toBe(true);
     expect(localManager.isAttached()).toBe(false);
   });
 
@@ -205,7 +207,7 @@ describe("the graph's feed and cloud authority", () => {
     ).toEqual(["stale local row"]);
 
     const cloudRequests: CommGraphCloudSubscriptionRequest[] = [];
-    __setCommGraphCloudSubscriptionOpenerForTests((request) => {
+    setPagedGraphOpenerForTests((request) => {
       cloudRequests.push(request);
       return { close: vi.fn() };
     });
@@ -235,7 +237,7 @@ describe("the graph's feed and cloud authority", () => {
 
   it("retains cloud rows through relay disconnect, unsupported, and an auth demotion, and resumes on restoration", async () => {
     const cloudRequests: CommGraphCloudSubscriptionRequest[] = [];
-    __setCommGraphCloudSubscriptionOpenerForTests((request) => {
+    setPagedGraphOpenerForTests((request) => {
       cloudRequests.push(request);
       return { close: vi.fn() };
     });
@@ -294,42 +296,69 @@ describe("the graph's feed and cloud authority", () => {
     expect(result.current.hosts[0]?.status).toBe("live");
   });
 
-  it("is not opened by a bounded snapshot, only once onCaughtUp fires", async () => {
-    // Snapshot and caught-up progress are distinct wire frames - a bounded
-    // initial snapshot is not itself a completeness claim, and the hook must
-    // not treat the two as one signal.
+  it("keeps the picture loading while the next history page is out", async () => {
     const cloudRequests: CommGraphCloudSubscriptionRequest[] = [];
-    __setCommGraphCloudSubscriptionOpenerForTests((request) => {
+    setPagedGraphOpenerForTests((request) => {
       cloudRequests.push(request);
       return { close: vi.fn() };
     });
+    const older = Promise.withResolvers<StretchPageAnswer>();
+    const row = normalizeCloudEvent(cloudEvent({}));
+    const resumeCursor = { ingestVersion: 20, eventId: "cloud-event" };
+    __setCommGraphCloudPageReaderForTests((_hostId, request) =>
+      request.cursor !== null
+        ? older.promise
+        : Promise.resolve({
+            page: {
+              taskId: "epic-1",
+              rows: [
+                {
+                  ...row,
+                  ...resumeCursor,
+                  environmentId: null,
+                  peerEnd: null,
+                },
+              ],
+              next: {
+                capturedAt: row.timestamp,
+                eventId: resumeCursor.eventId,
+              },
+              readAt: 20,
+              chats: [],
+            },
+            resumeCursor,
+          }),
+    );
 
     const { result } = renderHook(() =>
       useCommGraphHeldFeed("epic-1", ["origin-a"], null),
     );
     await waitFor(() => expect(cloudRequests).toHaveLength(1));
-
     act(() => {
       cloudRequests[0].handlers.onAvailability("available");
-      cloudRequests[0].handlers.onSnapshot([cloudEvent({})], 20, null);
+      cloudRequests[0].handlers.onSnapshot([], 20, null);
+      cloudRequests[0].handlers.onCaughtUp(resumeCursor, 20);
     });
+
+    expect(result.current.state).toBe("loading");
+    expect(result.current.events).toEqual([]);
+
+    await act(() => {
+      older.resolve({
+        page: { taskId: "epic-1", rows: [], next: null, readAt: 20, chats: [] },
+        resumeCursor,
+      });
+      return older.promise;
+    });
+    expect(result.current.state).toBe("ready");
     expect(result.current.events.map((event) => event.eventId)).toEqual([
       "cloud-event",
     ]);
-    expect(result.current.opened).toBe(false);
-
-    act(() =>
-      cloudRequests[0].handlers.onCaughtUp(
-        { ingestVersion: 20, eventId: "cloud-event" },
-        20,
-      ),
-    );
-    expect(result.current.opened).toBe(true);
   });
 
   it("rebases a held local cursor onto the equivalent canonical cloud row", async () => {
     const cloudRequests: CommGraphCloudSubscriptionRequest[] = [];
-    __setCommGraphCloudSubscriptionOpenerForTests((request) => {
+    setPagedGraphOpenerForTests((request) => {
       cloudRequests.push(request);
       return { close: vi.fn() };
     });
@@ -383,7 +412,7 @@ describe("the graph's feed and cloud authority", () => {
 
   it("holds a local cursor until bounded cloud history reaches its initial head", async () => {
     const cloudRequests: CommGraphCloudSubscriptionRequest[] = [];
-    __setCommGraphCloudSubscriptionOpenerForTests((request) => {
+    setPagedGraphOpenerForTests((request) => {
       cloudRequests.push(request);
       return { close: vi.fn() };
     });
@@ -447,7 +476,7 @@ describe("the graph's feed and cloud authority", () => {
 
   it("releases a held local cursor when the cloud head ends in a skipped row", async () => {
     const cloudRequests: CommGraphCloudSubscriptionRequest[] = [];
-    __setCommGraphCloudSubscriptionOpenerForTests((request) => {
+    setPagedGraphOpenerForTests((request) => {
       cloudRequests.push(request);
       return { close: vi.fn() };
     });
@@ -490,7 +519,7 @@ describe("the graph's feed and cloud authority", () => {
     // readiness-key change, so "the stream is closed" is a claim about every
     // handle it opened, not about a call count on one shared spy.
     const cloudCloses: Mock<() => void>[] = [];
-    __setCommGraphCloudSubscriptionOpenerForTests((request) => {
+    setPagedGraphOpenerForTests((request) => {
       cloudRequests.push(request);
       const close = vi.fn<() => void>();
       cloudCloses.push(close);
@@ -527,7 +556,7 @@ describe("the graph's feed and cloud authority", () => {
   it("uses a signed-in non-origin host to relay the cloud feed", async () => {
     directoryEntries.current = [directoryEntry("relay-b", undefined)];
     const cloudRequests: CommGraphCloudSubscriptionRequest[] = [];
-    __setCommGraphCloudSubscriptionOpenerForTests((request) => {
+    setPagedGraphOpenerForTests((request) => {
       cloudRequests.push(request);
       return { close: vi.fn() };
     });
@@ -576,7 +605,7 @@ describe("the graph's feed and cloud authority", () => {
       directoryEntry("zzz-available-relay", undefined),
     ];
     const cloudRequests: CommGraphCloudSubscriptionRequest[] = [];
-    __setCommGraphCloudSubscriptionOpenerForTests((request) => {
+    setPagedGraphOpenerForTests((request) => {
       cloudRequests.push(request);
       return { close: vi.fn() };
     });
@@ -594,29 +623,29 @@ describe("the graph's feed and cloud authority", () => {
       directoryEntry("listed-b", { websocketUrl: null }),
     ];
     const cloudRequests: CommGraphCloudSubscriptionRequest[] = [];
-    __setCommGraphCloudSubscriptionOpenerForTests((request) => {
+    setPagedGraphOpenerForTests((request) => {
       cloudRequests.push(request);
       return { close: vi.fn() };
     });
 
     const { result } = renderHook(() =>
-      useCommGraphComposition("epic-1", ["unlisted-origin"], null),
+      useCommGraphHeldFeed("epic-1", ["unlisted-origin"], null),
     );
 
     expect(cloudRequests).toEqual([]);
-    expect(result.current.history).toBe("unavailable");
+    expect(result.current.state).toBe("unavailable");
   });
 
   it("asks this machine while it names no owner, and draws what it brings", async () => {
     directoryEntries.current = [listedComputer("this-machine", null)];
     const cloudRequests: CommGraphCloudSubscriptionRequest[] = [];
-    __setCommGraphCloudSubscriptionOpenerForTests((request) => {
+    setPagedGraphOpenerForTests((request) => {
       cloudRequests.push(request);
       return { close: vi.fn() };
     });
 
     const { result } = renderHook(() =>
-      useCommGraphComposition("epic-1", [], null),
+      useCommGraphHeldFeed("epic-1", [], null),
     );
     await waitFor(() => expect(cloudRequests).toHaveLength(1));
     expect(cloudRequests[0].hostId).toBe("this-machine");
@@ -625,13 +654,13 @@ describe("the graph's feed and cloud authority", () => {
       cloudRequests[0].handlers.onSnapshot([cloudEvent({})], 20, null);
     });
 
-    expect(result.current.snapshot.events).toHaveLength(1);
+    expect(result.current.events).toHaveLength(1);
   });
 
   it("retries a rejected fallback relay when that same host publishes its endpoint", async () => {
     const cloudRequests: CommGraphCloudSubscriptionRequest[] = [];
     let endpointPublished = false;
-    __setCommGraphCloudSubscriptionOpenerForTests((request) => {
+    setPagedGraphOpenerForTests((request) => {
       if (!endpointPublished) throw new Error("host endpoint is not ready");
       cloudRequests.push(request);
       return { close: vi.fn() };
@@ -656,7 +685,7 @@ describe("the graph's feed and cloud authority", () => {
   it("retries a rejected remote relay after its public key rotates", async () => {
     const cloudRequests: CommGraphCloudSubscriptionRequest[] = [];
     let acceptsRelay = false;
-    __setCommGraphCloudSubscriptionOpenerForTests((request) => {
+    setPagedGraphOpenerForTests((request) => {
       if (!acceptsRelay) throw new Error("remote relay key rejected");
       cloudRequests.push(request);
       return { close: vi.fn() };
@@ -683,7 +712,7 @@ describe("the graph's feed and cloud authority", () => {
   it("keeps a healthy relay attached when an unrelated host entry changes", async () => {
     const cloudRequests: CommGraphCloudSubscriptionRequest[] = [];
     const cloudClose = vi.fn();
-    __setCommGraphCloudSubscriptionOpenerForTests((request) => {
+    setPagedGraphOpenerForTests((request) => {
       cloudRequests.push(request);
       return { close: cloudClose };
     });
@@ -713,7 +742,7 @@ describe("the graph's feed and cloud authority", () => {
         directoryEntry("zzz-tab", undefined),
       ];
       const cloudRequests: CommGraphCloudSubscriptionRequest[] = [];
-      __setCommGraphCloudSubscriptionOpenerForTests((request) => {
+      setPagedGraphOpenerForTests((request) => {
         cloudRequests.push(request);
         return { close: vi.fn() };
       });
@@ -735,7 +764,7 @@ describe("the graph's feed and cloud authority", () => {
         directoryEntry("aaa-remote", undefined),
       ];
       const cloudRequests: CommGraphCloudSubscriptionRequest[] = [];
-      __setCommGraphCloudSubscriptionOpenerForTests((request) => {
+      setPagedGraphOpenerForTests((request) => {
         cloudRequests.push(request);
         return { close: vi.fn() };
       });
@@ -761,7 +790,7 @@ describe("the graph's feed and cloud authority", () => {
       ];
       const cloudRequests: CommGraphCloudSubscriptionRequest[] = [];
       const cloudClose = vi.fn();
-      __setCommGraphCloudSubscriptionOpenerForTests((request) => {
+      setPagedGraphOpenerForTests((request) => {
         cloudRequests.push(request);
         return { close: cloudClose };
       });
@@ -798,7 +827,7 @@ describe("the graph's feed and cloud authority", () => {
       ];
       const cloudRequests: CommGraphCloudSubscriptionRequest[] = [];
       const cloudClose = vi.fn();
-      __setCommGraphCloudSubscriptionOpenerForTests((request) => {
+      setPagedGraphOpenerForTests((request) => {
         cloudRequests.push(request);
         return { close: cloudClose };
       });
@@ -827,7 +856,7 @@ describe("the graph's feed and cloud authority", () => {
 
     it("moves from the origin that stood in to exactly the tab host, and nothing else, once the directory lists that instead", async () => {
       const cloudRequests: CommGraphCloudSubscriptionRequest[] = [];
-      __setCommGraphCloudSubscriptionOpenerForTests((request) => {
+      setPagedGraphOpenerForTests((request) => {
         cloudRequests.push(request);
         return { close: vi.fn() };
       });
@@ -865,17 +894,17 @@ describe("the graph's feed and cloud authority", () => {
 
     it("asks nobody until the list of computers is read, then the tab's host first", async () => {
       const cloudRequests: CommGraphCloudSubscriptionRequest[] = [];
-      __setCommGraphCloudSubscriptionOpenerForTests((request) => {
+      setPagedGraphOpenerForTests((request) => {
         cloudRequests.push(request);
         return { close: vi.fn() };
       });
       directoryEntries.current = null;
 
       const { result, rerender } = renderHook(() =>
-        useCommGraphComposition("epic-1", ["aaa-origin"], "zzz-tab"),
+        useCommGraphHeldFeed("epic-1", ["aaa-origin"], "zzz-tab"),
       );
       expect(cloudRequests).toEqual([]);
-      expect(result.current.history).toBe("loading");
+      expect(result.current.state).toBe("loading");
 
       directoryEntries.current = [
         directoryEntry("aaa-origin", undefined),

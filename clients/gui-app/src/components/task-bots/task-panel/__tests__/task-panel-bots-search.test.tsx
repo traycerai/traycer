@@ -1,3 +1,5 @@
+import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
+import { postedJumpForChat } from "@/__tests__/posted-transcript-jump";
 import {
   EPIC_ID,
   HOST_ID,
@@ -55,10 +57,6 @@ import {
   seatRequests,
 } from "@/stores/chats/__tests__/request-test-support";
 import { useChatSearchStore } from "@/stores/chat-search/chat-search-store";
-import {
-  chatTranscriptJumpKey,
-  useChatTranscriptJumpStore,
-} from "@/stores/chats/chat-transcript-jump-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes, findPaneByRole } from "@/stores/epics/canvas/tile-tree";
 import { requestPanelChatReveal } from "@/stores/epics/sidebar-node-reveal-store";
@@ -275,11 +273,10 @@ describe("TaskPanelBotsTab task search", () => {
         (tile) => tile?.id === BOT_ID,
       ),
     ).toBe(true);
-    expect(
-      useChatTranscriptJumpStore.getState().requestsByChatId[
-        chatTranscriptJumpKey(HOST_ID, BOT_ID)
-      ]?.target,
-    ).toEqual({ kind: "message", messageId: `${BOT_ID}-message` });
+    expect(postedJumpForChat(BOT_ID, HOST_ID)?.target).toEqual({
+      kind: "message",
+      messageId: `${BOT_ID}-message`,
+    });
   });
 
   it("opens a bot's reply hit on a 1.1 host and stores its transcript jump to the bot's message", async () => {
@@ -295,11 +292,7 @@ describe("TaskPanelBotsTab task search", () => {
       "From the bot: the release shipped",
     );
     await user.click(line);
-    expect(
-      useChatTranscriptJumpStore.getState().requestsByChatId[
-        chatTranscriptJumpKey(HOST_ID, BOT_ID)
-      ]?.target,
-    ).toEqual({
+    expect(postedJumpForChat(BOT_ID, HOST_ID)?.target).toEqual({
       kind: "person-reply",
       messageId: `${BOT_ID}-message`,
       snippet: "the release shipped",
@@ -344,11 +337,7 @@ describe("TaskPanelBotsTab task search", () => {
     }
 
     await user.click(lines[0]);
-    expect(
-      useChatTranscriptJumpStore.getState().requestsByChatId[
-        chatTranscriptJumpKey(HOST_ID, BOT_ID)
-      ]?.target,
-    ).toEqual({
+    expect(postedJumpForChat(BOT_ID, HOST_ID)?.target).toEqual({
       kind: "person-reply",
       messageId: `${BOT_ID}-message`,
       snippet: "the release shipped",
@@ -859,11 +848,7 @@ describe("TaskPanelBotsTab task search", () => {
     await waitFor(() => {
       expect(screen.queryByRole("button", { name: /^You,/ })).toBeNull();
     });
-    expect(
-      useChatTranscriptJumpStore.getState().requestsByChatId[
-        chatTranscriptJumpKey(HOST_ID, BOT_ID)
-      ]?.target,
-    ).toBeUndefined();
+    expect(postedJumpForChat(BOT_ID, HOST_ID)?.target).toBeUndefined();
     const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
     expect(
       Object.values(canvas?.tilesByInstanceId ?? {}).some(
@@ -907,11 +892,10 @@ describe("TaskPanelBotsTab task search", () => {
     act(() => deferredSearch.setHeldQuery("release "));
 
     await waitFor(() => {
-      expect(
-        useChatTranscriptJumpStore.getState().requestsByChatId[
-          chatTranscriptJumpKey(HOST_ID, BOT_ID)
-        ]?.target,
-      ).toEqual({ kind: "message", messageId: typed.messageId });
+      expect(postedJumpForChat(BOT_ID, HOST_ID)?.target).toEqual({
+        kind: "message",
+        messageId: typed.messageId,
+      });
     });
     expect(requests).toHaveLength(requestCount);
   });
@@ -999,11 +983,16 @@ describe("TaskPanelBotsTab task search", () => {
     await user.click(
       within(region).getByRole("button", { name: /Lone reply thread/ }),
     );
-    expect(
-      useChatTranscriptJumpStore.getState().requestsByChatId[
-        chatTranscriptJumpKey(HOST_ID, LONE)
-      ]?.target,
-    ).toEqual({
+    const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+    const tiles = Object.values(canvas?.tilesByInstanceId ?? {});
+    const placed = tiles.find(
+      (tile) => tile?.id === LONE && tile.hostId === HOST_ID,
+    );
+    if (placed === undefined)
+      throw new Error("the archived thread did not open");
+    const pending = useChatTranscriptJumpStore.getState().requestsByTileId;
+    expect(Object.keys(pending)).toEqual([placed.instanceId]);
+    expect(pending[placed.instanceId]?.target).toEqual({
       kind: "person-reply",
       messageId: `${LONE}-message`,
       snippet: "the release shipped",
@@ -1168,11 +1157,11 @@ describe("TaskPanelBotsTab task search", () => {
     expect(secondSearch).toHaveBeenCalledWith(
       expect.objectContaining({ query: "passage" }),
     );
-    const parked = useChatTranscriptJumpStore.getState().requestsByChatId;
-    expect(
-      parked[chatTranscriptJumpKey(OTHER_HOST_ID, FARAWAY_ID)]?.target,
-    ).toEqual({ kind: "message", messageId: `${FARAWAY_ID}-message` });
-    expect(parked[chatTranscriptJumpKey(HOST_ID, FARAWAY_ID)]).toBeUndefined();
+    expect(postedJumpForChat(FARAWAY_ID, OTHER_HOST_ID)?.target).toEqual({
+      kind: "message",
+      messageId: `${FARAWAY_ID}-message`,
+    });
+    expect(postedJumpForChat(FARAWAY_ID, HOST_ID)).toBeUndefined();
   });
 
   it("reads each result with its kind before its title", async () => {
@@ -1314,18 +1303,30 @@ describe("TaskPanelBotsTab task search", () => {
       ).not.toBeNull();
     });
 
-    it("opens an archived thread's message jump on the session host", async () => {
+    it("jumps in the archived thread already open on the session host", async () => {
       const user = userEvent.setup();
       const region = await otherChatResults();
       if (region === null) throw new Error("the other chats are not listed");
 
+      const canvas = useEpicCanvasStore.getState();
+      const tabId = canvas.resolveTargetTabForEpic(EPIC_ID, undefined);
+      canvas.openTileInTab(tabId, {
+        type: "chat",
+        id: LONE_THREAD,
+        instanceId: LONE_THREAD,
+        name: "Lone thread",
+        hostId: HOST_ID,
+      });
+
       await user.click(row(region, "Lone thread"));
 
       expect(
-        useChatTranscriptJumpStore.getState().requestsByChatId[
-          chatTranscriptJumpKey(HOST_ID, LONE_THREAD)
-        ]?.target,
-      ).toEqual({ kind: "message", messageId: `${LONE_THREAD}-message` });
+        useChatTranscriptJumpStore.getState().requestsByTileId[LONE_THREAD]
+          ?.target,
+      ).toEqual({
+        kind: "message",
+        messageId: `${LONE_THREAD}-message`,
+      });
     });
   });
 

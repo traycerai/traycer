@@ -328,6 +328,292 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
     }
   });
 
+  describe("closing an authored landing draft", () => {
+    const text = (value: string) => ({
+      type: "doc",
+      content: [
+        { type: "paragraph", content: [{ type: "text", text: value }] },
+      ],
+    });
+    const original = {
+      ...pendingReturnDraft("shared"),
+      closed: false,
+      mirrorHostId: "host",
+      content: text("fix"),
+    };
+    const target = {
+      kind: "new",
+      configuration: { kind: "personal" },
+      name: "sandbox",
+      wakeString: null,
+      shape: {
+        os: "linux",
+        region: "us",
+        cpus: 2,
+        memoryMb: 4096,
+        diskMb: null,
+        idleMinutes: 30,
+        destroyAfterRestingMinutes: null,
+      },
+    };
+    const edited = {
+      ...original,
+      content: text("fix login today"),
+      localContentEditId: "acknowledged",
+      lastTouchedAt: 2,
+    };
+    it.each([
+      "ordinary",
+      "sandbox",
+      "three",
+      "empty heir",
+      "equal heir",
+      "heir ahead",
+      "other folders",
+      "mirror",
+      "repeat",
+      "writing heir",
+      "late echo",
+      "choice",
+      "device only",
+      "retained settings",
+      "image",
+      "interrupted",
+    ] as const)(
+      "keeps the closing edit across delivery and reload (%s)",
+      async (lane) => {
+        const filePath = join(tempDir, "windows.json");
+        const first = await openReturnWindows(filePath);
+        const { windows, sends, store, bind, accounts } = first;
+        const admission = accounts.current().admissionId;
+        const separate = lane !== "mirror";
+        const writer = lane === "heir ahead" ? edited : original;
+        const closing = closingRow(lane);
+        const heir = ["three", "empty heir", "equal heir"].includes(lane)
+          ? "peer"
+          : "writer";
+        const restored: string[] = [];
+        const write = async (
+          windowId: string,
+          draft: PerWindowLandingDraft,
+        ) => {
+          await windows.update(windowId, {
+            landingAdmissionId: admission,
+            landingDraftEdits: [{ kind: "create", draft, clearRevision: 0 }],
+          });
+        };
+        try {
+          sends.bindDraftAccountSession(first.session);
+          sends.load();
+          await bind("writer");
+          await bind("closing");
+          await write("writer", writer);
+          await write("closing", closing);
+          if (heir === "peer") {
+            await bind(heir);
+            if (lane !== "empty heir")
+              await write(heir, lane === "equal heir" ? edited : original);
+          }
+          await store.flush();
+          windows.on("change", ({ windowId, snapshot }) => {
+            if (windowId === heir)
+              restored.push(...(snapshot.landingDraftsRestored ?? []));
+          });
+          windows.closeWindow("closing", [heir, "writer"]);
+          if (lane === "repeat")
+            windows.closeWindow("closing", [heir, "writer"]);
+          if (lane === "interrupted") {
+            await store.flush();
+            // Replay a file that still carried the source after the heir was saved.
+            await bind("closing");
+            await write("closing", closing);
+            windows.closeWindow("closing", [heir]);
+          }
+          if (lane === "writing heir")
+            await write(heir, pendingReturnDraft("other"));
+          await store.flush();
+          expect(
+            windows
+              .get("writer")
+              .landingDrafts.find((row) => row.id === original.id),
+          ).toEqual(writer);
+          expect(sends.view()?.deliveries).toEqual([]);
+          if (lane === "late echo") {
+            await windows.update(heir, {
+              landingAdmissionId: admission,
+              landingDraftEdits: [
+                {
+                  kind: "set",
+                  draftId: original.id,
+                  clearRevision: 0,
+                  ownershipEpoch: null,
+                  fields: { content: edited.content },
+                },
+              ],
+            });
+            await store.flush();
+            expect(
+              windows.get(heir).landingDrafts.map((row) => row.content),
+            ).toEqual([edited.content, edited.content]);
+            expect(sends.view()?.deliveries).toEqual([]);
+          } else {
+            await acceptWriter(lane === "sandbox");
+          }
+          await store.flush();
+        } finally {
+          await first.close();
+        }
+        const cold = await openReturnWindows(filePath);
+        try {
+          cold.sends.bindDraftAccountSession(cold.session);
+          cold.sends.load();
+          await cold.bind(heir);
+          const copies = cold.windows
+            .get(heir)
+            .landingDrafts.filter(
+              (row) => row.id !== original.id && row.id !== "other",
+            );
+          expect(copies).toHaveLength(separate ? 1 : 0);
+          if (!separate) return;
+          const [copy] = copies;
+          expect(copy).toMatchObject({
+            closedOnThisDevice: true,
+            content: closing.content,
+            localContentEdit: true,
+            workspace: closing.workspace,
+            settings: closing.settings,
+          });
+          expect(copy?.workspaceSeedPending).toBe(closing.workspaceSeedPending);
+          expect(copy?.deviceOnly).toEqual(closing.deviceOnly);
+          expect(copy?.runSettingsKey).toEqual(closing.runSettingsKey);
+          expect(copy?.namedHostId).toEqual(closing.namedHostId);
+          expect(copy?.returnedSandbox).toEqual(
+            lane === "choice"
+              ? { target, userId: "alice", clientRequestId: null }
+              : undefined,
+          );
+          expect(copy?.mirrorHostId).toBeUndefined();
+          expect(copy?.ownershipEpoch).toBeUndefined();
+          expect(copy?.sendDuringEdit).toBeUndefined();
+          if (lane === "writing heir") expect(restored).toContain(copy?.id);
+        } finally {
+          await cold.close();
+        }
+
+        async function acceptWriter(sandbox: boolean) {
+          const source = windows.get("writer").landingDrafts[0];
+          if (!source) throw new Error("writer lost its draft");
+          expect(source.content).toEqual(writer.content);
+          if (sandbox) {
+            expect(
+              await windows.removeStagedLandingDraft(
+                "writer",
+                "alice",
+                admission,
+                0,
+                source,
+                () => true,
+              ),
+            ).toBe(true);
+            expect(
+              await windows.retireStagedLandingSource(
+                "writer",
+                "alice",
+                admission,
+                "pending",
+                {
+                  draftId: source.id,
+                  windowId: "writer",
+                  ownershipEpoch: null,
+                  clearRevision: 0,
+                },
+                "host",
+                () => true,
+              ),
+            ).toBe(true);
+          } else {
+            expect(
+              sends.call(
+                {
+                  kind: "retire-draft",
+                  draftId: source.id,
+                  clearRevision: 0,
+                  deleteTarget: { hostId: "host", accountId: "alice" },
+                  hostDeleted: false,
+                },
+                "writer",
+                {},
+              ).response.kind,
+            ).toBe("draft-retired");
+            await windows.removeDeliveredLandingDraft(source.id, "writer");
+          }
+          expect(sends.view()?.deliveries).toMatchObject([
+            { draftId: source.id },
+          ]);
+        }
+      },
+    );
+    function closingRow(lane: string): PerWindowLandingDraft {
+      switch (lane) {
+        case "mirror":
+          return {
+            ...original,
+            content: edited.content,
+            closedOnThisDevice: true,
+          };
+        case "heir ahead":
+          return {
+            ...edited,
+            content: original.content,
+            selection: { from: 2, to: 2 },
+          };
+        case "other folders":
+          return {
+            ...original,
+            localContentEditId: "folders",
+            workspace: {
+              folders: ["/demo"],
+              folderInfoByPath: {},
+              primaryPath: "/demo",
+            },
+          };
+        case "image":
+          return {
+            ...edited,
+            content: {
+              type: "doc",
+              content: [{ type: "image", attrs: { hash: "abcd" } }],
+            },
+          };
+        case "retained settings":
+          return {
+            ...original,
+            retainedEdit: true,
+            runSettingsKey: "previous-pick",
+            namedHostId: "host",
+          };
+        case "device only":
+          return { ...stagedSourceDraft(), id: original.id };
+        case "choice":
+          return {
+            ...original,
+            localContentEdit: true,
+            returnedSandbox: {
+              target,
+              userId: "alice",
+              clientRequestId: "first",
+              createTaskId: "task",
+            },
+          };
+        case "ordinary":
+        case "sandbox":
+          return { ...edited, localContentEdit: true };
+        default:
+          return edited;
+      }
+    }
+  });
+
   function pendingReturnDraft(id: string): PerWindowLandingDraft {
     return {
       id,

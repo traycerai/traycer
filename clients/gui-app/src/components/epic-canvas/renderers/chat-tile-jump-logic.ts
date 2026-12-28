@@ -60,17 +60,6 @@ import {
  */
 
 /**
- * How long a parked cross-tile transcript jump waits for its target row to
- * stream in before it is dropped. Generous enough to cover a cold tile pulling
- * a large transcript, short enough that a stale request cannot fire minutes
- * later and yank the reader somewhere they no longer expect.
- *
- * Also the bound on a chat find index read waiting for its row's ordinal: the
- * same wait on the same host, with the same cost of waiting forever.
- */
-export const TRANSCRIPT_JUMP_TTL_MS = 30_000;
-
-/**
  * How long a jump that could land on a held row waits for the host to name a
  * better one, and then again for that row to load.
  */

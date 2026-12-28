@@ -726,6 +726,7 @@ describe("ChatSearchPanel: an expanded message hit", () => {
         hostId: "host-1",
         epicId: "epic-1",
         chatId: "c1",
+        ownerUserId: "user-1",
         messageId: "m0",
       },
       // The host that answered the search is the one the result opens on: a

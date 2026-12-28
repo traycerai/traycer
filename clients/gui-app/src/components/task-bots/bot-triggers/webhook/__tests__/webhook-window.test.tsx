@@ -1,3 +1,4 @@
+import { placeFixtureChat } from "@/__tests__/posted-transcript-jump";
 import {
   act,
   fireEvent,
@@ -49,8 +50,8 @@ import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-reg
 import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 
 const panel = vi.hoisted(() => ({
-  openTaskChat: vi.fn(
-    (_taskId: string, _chatId: string, _mobileTarget: null) => true,
+  openTaskChat: vi.fn((taskId: string, chatId: string, _mobileTarget: null) =>
+    placeFixtureChat(taskId, chatId, HOST_ID),
   ),
 }));
 vi.mock(
@@ -375,9 +376,9 @@ describe("pressing the worker a webhook goes to", () => {
   it("sends the rename on Save, then opens the chat and closes", async () => {
     const { user, asked } = await pressedWithNameChanged();
     let renamedBeforeOpening: ReadonlyArray<string> = [];
-    panel.openTaskChat.mockImplementationOnce(() => {
+    panel.openTaskChat.mockImplementationOnce((taskId, chatId) => {
       renamedBeforeOpening = [...host.renames];
-      return true;
+      return placeFixtureChat(taskId, chatId, HOST_ID);
     });
 
     await user.click(within(asked).getByRole("button", { name: "Save" }));
@@ -446,10 +447,12 @@ describe("pressing where a recent request landed", () => {
     await user.click(within(asked).getByRole("button", { name: "Discard" }));
 
     expect(panel.openTaskChat).toHaveBeenCalledWith(EPIC_ID, BOT_ID, null);
-    expect(jump).toHaveBeenCalledWith(HOST_ID, BOT_ID, {
-      kind: "message",
-      messageId: "message-1",
-    });
+    expect(jump).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        chatId: BOT_ID,
+        target: { kind: "message", messageId: "message-1" },
+      }),
+    );
     expect(isOpen()).toBe(false);
   });
 });

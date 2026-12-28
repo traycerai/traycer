@@ -21,6 +21,8 @@ export interface ChatOfferSource {
   readonly tabId: string;
   readonly chatId: string;
   readonly sourceHostId: string;
+  /** Only this pane can open its whole-chat fork dialog. */
+  readonly sourceTileInstanceId?: string | undefined;
   /**
    * The source chat's owner, when the mounting surface already carries it
    * (the published tile's ref does). Bypasses the cloud-list lookup below,

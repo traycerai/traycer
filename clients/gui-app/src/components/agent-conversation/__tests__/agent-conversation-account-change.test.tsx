@@ -92,7 +92,7 @@ describe("a tab that stays open while the account changes", () => {
     expect(after.readSinceCursor()).toEqual(pairCursor(199));
   });
 
-  it("over the whole feed, reads the new account's from its start, with nothing of the one before", async () => {
+  it("opens the new account’s newest feed page without retaining the old account’s rows", async () => {
     pairReadFixture.pages = [REFUSED_PAIRS, REFUSED_PAIRS];
     render(tile(openTask(true)));
     await reads(1);
@@ -103,7 +103,7 @@ describe("a tab that stays open while the account changes", () => {
     await signInAnother();
     await reads(2);
     const after = await wholeFeed(1);
-    expect(after.readSinceCursor()).toBeNull();
+    expect(after.readSinceCursor()).toEqual(pairCursor(0));
     await deliver(after, [sent(5, "Second 5")]);
     await sayLate(before);
 

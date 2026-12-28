@@ -1,3 +1,7 @@
+import {
+  HeaderTabLabels,
+  HeaderTabLabel,
+} from "@/components/layout/tabs/header-tab-label";
 import { useSavedTileLabel } from "./use-saved-tile-label";
 import { ScopeContext } from "../first-chat-pending";
 
@@ -65,6 +69,8 @@ import { UNREAD_NAME_CLASS } from "@/components/layout/tabs/side-strip/side-stri
 import { useUnreadReply } from "@/components/notifications/notification-indicator-context";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { ChatDraftMark } from "@/components/task-bots/chat-draft-mark";
+import { LabelledStatusDot } from "@/components/notifications/status-dot";
+import { useChatRowMove } from "@/hooks/chats/use-chat-row-move";
 import { BotTabStateDot } from "@/components/task-bots/bot-tab-state-dot";
 import { useResolvedTaskChatMark } from "@/components/task-bots/use-task-chat-mark";
 import type { TaskChatMarkKind } from "@/components/task-bots/task-chat-mark";
@@ -426,41 +432,43 @@ export function TabStrip(props: TabStripProps) {
           >
             <LayoutGroup id={`epic-tab-strip-${groupId}`}>
               <ChatsAheadScope>
-                {tabs.map((tab, index) => {
-                  const owningGroupId =
-                    merged?.paneIdByInstanceId.get(tab.instanceId) ?? groupId;
-                  const dropIndex =
-                    merged?.indexInPaneByInstanceId.get(tab.instanceId) ??
-                    index;
-                  const mergedSelected =
-                    merged === undefined
-                      ? null
-                      : merged.activeTabId === tab.instanceId;
-                  return (
-                    <TabItem
-                      key={tab.instanceId}
-                      setTabRef={setTabRef}
-                      tab={tab}
-                      epicId={epicId}
-                      tabId={tabId}
-                      groupId={owningGroupId}
-                      dropIndex={dropIndex}
-                      mergedSelected={mergedSelected}
-                      offsetX={tileOffsets.get(tab.instanceId) ?? 0}
-                      showDropIndicatorBefore={
-                        merged === undefined && dndDropIndicator === index
-                      }
-                      index={index}
-                      onSelect={onSelectTab}
-                      onClose={onCloseTab}
-                      onPromotePreview={onPromotePreview}
-                      canRenameTabs={canRenameTabs}
-                      taskPane={taskPane}
-                      menuHandlers={menuHandlers}
-                      canCloseRight={index < tabs.length - 1}
-                    />
-                  );
-                })}
+                <HeaderTabLabels>
+                  {tabs.map((tab, index) => {
+                    const owningGroupId =
+                      merged?.paneIdByInstanceId.get(tab.instanceId) ?? groupId;
+                    const dropIndex =
+                      merged?.indexInPaneByInstanceId.get(tab.instanceId) ??
+                      index;
+                    const mergedSelected =
+                      merged === undefined
+                        ? null
+                        : merged.activeTabId === tab.instanceId;
+                    return (
+                      <TabItem
+                        key={tab.instanceId}
+                        setTabRef={setTabRef}
+                        tab={tab}
+                        epicId={epicId}
+                        tabId={tabId}
+                        groupId={owningGroupId}
+                        dropIndex={dropIndex}
+                        mergedSelected={mergedSelected}
+                        offsetX={tileOffsets.get(tab.instanceId) ?? 0}
+                        showDropIndicatorBefore={
+                          merged === undefined && dndDropIndicator === index
+                        }
+                        index={index}
+                        onSelect={onSelectTab}
+                        onClose={onCloseTab}
+                        onPromotePreview={onPromotePreview}
+                        canRenameTabs={canRenameTabs}
+                        taskPane={taskPane}
+                        menuHandlers={menuHandlers}
+                        canCloseRight={index < tabs.length - 1}
+                      />
+                    );
+                  })}
+                </HeaderTabLabels>
               </ChatsAheadScope>
               <TabStripEndDropIndicator
                 visible={
@@ -1669,7 +1677,10 @@ function TabDisplayTitle(props: {
         </>
       ) : null}
       {props.bot === null ? (
-        <span className="min-w-0 flex-1 truncate">{props.displayTitle}</span>
+        <HeaderTabLabel
+          title={props.displayTitle}
+          className="relative min-w-0 flex-1 truncate"
+        />
       ) : null}
       {props.bot === "saved" ? (
         <BotTitleText
@@ -1716,17 +1727,15 @@ function BotTitleText(props: {
 }) {
   const { unread } = props;
   return (
-    <span
-      data-title={props.displayTitle}
+    <HeaderTabLabel
+      title={props.displayTitle}
       className={cn(
-        "min-w-0 flex-1 truncate",
+        "relative min-w-0 flex-1 truncate",
         unread && UNREAD_NAME_CLASS,
         props.keepsBoldWidth &&
           "before:invisible before:block before:h-0 before:overflow-hidden before:font-bold before:content-[attr(data-title)]",
       )}
-    >
-      {props.displayTitle}
-    </span>
+    />
   );
 }
 
@@ -2051,6 +2060,19 @@ function TabItemStateDot(props: {
   readonly tab: EpicArtifactRef;
   readonly kind: TaskChatMarkKind | null;
 }): ReactNode {
+  const move = useChatRowMove(props.epicId, props.tab.id);
+  if (move)
+    return (
+      <LabelledStatusDot
+        status="running"
+        label={move.activity.word}
+        testId={
+          props.kind === "bot"
+            ? "bot-tab-state-dot"
+            : `chat-tab-state-activity-${props.tab.id}`
+        }
+      />
+    );
   switch (props.kind) {
     case "bot":
       return <BotTabStateDot tile={props.tab} />;

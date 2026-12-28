@@ -1,3 +1,9 @@
+import { clientFloorRefusal } from "@/components/host/__tests__/client-floor-fixture";
+import {
+  recordConfirmedSandboxEnd,
+  forgetEndedSandboxes,
+  useEndedSandboxesStore,
+} from "@/stores/sandboxes/listed-sandbox-states-store";
 import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -11,6 +17,7 @@ import { SnapshotErrorBanner } from "@/components/epic-canvas/snapshots/snapshot
 import type { SnapshotFetchError } from "@/stores/epics/open-epic/store";
 import { localStoreMutationKeys } from "@/lib/query-keys/local-store-mutation-keys";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
+import { useEndedSandboxHostsStore } from "@/stores/sandboxes/ended-sandbox-hosts-store";
 
 /**
  * The repair surface is rendered OUTSIDE every `<TabHostProvider>`.
@@ -27,6 +34,31 @@ import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
  * context legitimately reads `null` here) runs for real, which is where the
  * crash occurred.
  */
+
+const updates = vi.hoisted(() => ({
+  fastClock: false,
+  downloadUpdate: vi.fn(),
+}));
+vi.mock("@/lib/clock/use-server-clock-skew", () => ({
+  useServerClockSkew: () =>
+    updates.fastClock
+      ? { verdict: "skewed", offsetMs: -7 * 60 * 60 * 1000 }
+      : { verdict: "unknown", offsetMs: null },
+}));
+vi.mock("@/hooks/runner/use-desktop-app-updates", () => {
+  const snapshot = {
+    status: "available",
+    latestCompatibilityEpoch: 2,
+    installBlockedReason: null,
+    allowPrerelease: false,
+  };
+  const bridge = {
+    getSnapshot: () => Promise.resolve(snapshot),
+    resolveCompatRecovery: () => Promise.resolve({ route: "manual" }),
+    downloadUpdate: updates.downloadUpdate,
+  };
+  return { useDesktopAppUpdates: () => ({ snapshot, bridge }) };
+});
 
 const SESSION_HOST_ID = "host-session";
 
@@ -57,8 +89,12 @@ vi.mock("@/hooks/epic/use-epic-session-host-id", () => ({
 
 afterEach(() => {
   cleanup();
+  forgetEndedSandboxes();
+  useEndedSandboxHostsStore.setState({ byHostId: {} });
   resetNegotiatedManifests();
   useDesktopDialogStore.getState().setReportIssueAvailable(false);
+  updates.fastClock = false;
+  updates.downloadUpdate.mockClear();
   mocks.requestFreshSnapshot.mockClear();
   mocks.sessionHostId = SESSION_HOST_ID;
   mocks.isDirectoryLoading = false;
@@ -81,6 +117,13 @@ const INCOMPATIBLE_ERROR: SnapshotFetchError = {
   code: "INCOMPATIBLE",
   message: "Incompatible methods: epic.status.subscribe",
   upgradeGuidance: { hostShouldUpgrade: true, clientShouldUpgrade: false },
+};
+
+const HOST_ACCESS_REVOKED_ERROR: SnapshotFetchError = {
+  code: "UNAUTHORIZED",
+  message: "This computer couldn't verify your sign-in. Try again.",
+  upgradeGuidance: null,
+  hostAccessRevoked: true,
 };
 
 function renderBanner(): QueryClient {
@@ -106,7 +149,61 @@ function renderBannerForError(
   return queryClient;
 }
 
-describe("SnapshotErrorBanner local-store repair", () => {
+describe("SnapshotErrorBanner", () => {
+  it("shows the sandbox-destroyed line when revoked access belongs to a confirmed ended task host", () => {
+    useEndedSandboxesStore.setState({ hostIds: new Set([SESSION_HOST_ID]) });
+
+    renderBannerForError(HOST_ACCESS_REVOKED_ERROR, []);
+    expect(screen.getByRole("status").textContent).toContain(
+      "This sandbox was destroyed.",
+    );
+    expect(screen.queryByText("Failed to load task")).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it("shows the ended sandbox line for a revoked session whose host is confirmed ended", () => {
+    recordConfirmedSandboxEnd(SESSION_HOST_ID, {
+      name: "task-sandbox",
+      at: 1_798_430_460_000,
+      actor: { userId: "member-1", displayName: "Priya" },
+    });
+
+    renderBannerForError(HOST_ACCESS_REVOKED_ERROR, []);
+
+    expect(screen.getByRole("status").textContent).toContain(
+      "task-sandbox was destroyed by Priya",
+    );
+    expect(screen.queryByText("Failed to load task")).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it("keeps the failure banner when revoked access has no confirmed ended-host record", () => {
+    renderBannerForError(HOST_ACCESS_REVOKED_ERROR, []);
+
+    expect(screen.getByText("Failed to load task")).toBeTruthy();
+    expect(screen.getByText(HOST_ACCESS_REVOKED_ERROR.message)).toBeTruthy();
+    expect(screen.queryByTestId("chat-sandbox-destroyed")).toBeNull();
+  });
+
+  it("keeps a genuine unauthorized failure even when the session host is ended", () => {
+    recordConfirmedSandboxEnd(SESSION_HOST_ID, {
+      name: "task-sandbox",
+      at: 1_798_430_460_000,
+      actor: { userId: "member-1", displayName: "Priya" },
+    });
+    const authFailure: SnapshotFetchError = {
+      code: "UNAUTHORIZED",
+      message: "This computer couldn't verify your sign-in. Try again.",
+      upgradeGuidance: null,
+    };
+
+    renderBannerForError(authFailure, []);
+
+    expect(screen.getByText("Failed to load task")).toBeTruthy();
+    expect(screen.getByText(authFailure.message)).toBeTruthy();
+    expect(screen.queryByTestId("chat-sandbox-destroyed")).toBeNull();
+  });
+
   it("keeps the generic failure copy for an incompatible pool session", () => {
     mocks.sessionHostId = POOL_HOST_ID;
     renderBannerForError(INCOMPATIBLE_ERROR, []);
@@ -121,9 +218,48 @@ describe("SnapshotErrorBanner local-store repair", () => {
     renderBannerForError(INCOMPATIBLE_ERROR, []);
 
     expect(screen.getByText("Host update needed")).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: "Download update" }),
+    ).toBeNull();
     expect(screen.getByText(INCOMPATIBLE_ERROR.message)).toBeTruthy();
     expect(screen.getByTestId("snapshot-error-retry")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Report issue" })).toBeTruthy();
+  });
+
+  it("withholds a cached update below the refusing host's floor and offers a manual download", () => {
+    const refusal = clientFloorRefusal();
+    renderBannerForError({ ...refusal, message: refusal.reason }, []);
+
+    expect(screen.getByText("Your app is too old")).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Get the latest Traycer" }),
+    ).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: "Download update" }),
+    ).toBeNull();
+  });
+
+  it("downloads the available update for client guidance without a floor", async () => {
+    const { code, reason, upgradeGuidance } = clientFloorRefusal();
+    renderBannerForError({ code, message: reason, upgradeGuidance }, []);
+
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Download update" }));
+    expect(updates.downloadUpdate).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the fast-clock diagnosis ahead of the client update action", () => {
+    updates.fastClock = true;
+    const refusal = clientFloorRefusal();
+    renderBannerForError({ ...refusal, message: refusal.reason }, []);
+    expect(screen.getByText("System clock is incorrect")).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: "Get the latest Traycer" }),
+    ).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Download update" }),
+    ).toBeNull();
   });
 
   it("renders the rebind action with no tab-host context", () => {

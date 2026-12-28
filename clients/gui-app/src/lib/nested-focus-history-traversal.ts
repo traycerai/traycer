@@ -141,9 +141,9 @@ function entryIdentity(location: HistoryLocation): string {
  *    uncovered for exactly that reason, which left the defect live on the web.
  * 2. On that same plain history, the BROWSER's own back and forward - its
  *    buttons, its keyboard shortcut - move the stack without this app's
- *    commands being called at all. The desktop and phone gestures are NOT in
- *    this set: `DesktopHistorySwipes` and the mobile swipe both go through
- *    `goBack`/`goForward`, and the branded memory stack is not moved by the
+ *    commands being called at all. The desktop gesture and the phone's system
+ *    back are NOT in this set: `DesktopHistorySwipes` and `useSystemBack` both
+ *    go through `goBack`/`goForward`, and the branded memory stack is not moved by the
  *    browser's own navigation.
  *
  * Both are answered by reading what happened: the notification says whether

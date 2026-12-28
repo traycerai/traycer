@@ -6,6 +6,7 @@ import type {
   WriteCommandOutcome,
 } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import { HELD_BODY_RESTORE_HOLD_MS } from "./held-body-restore-hold";
+import { mintIngestFenceIdentity } from "./ingest-fence-identity";
 import {
   NO_SESSION_RECORDS,
   askedDocuments,
@@ -673,6 +674,7 @@ export interface OpenEpicState {
   readonly installedArm: EpicAdapterArm | null;
   readonly poolTaskStatus: EpicRuntimeProjection["poolTaskStatus"];
   readonly artifactRecordMode: EpicRuntimeProjection["artifactRecordMode"];
+  readonly artifactMembershipNeedsSnapshot: boolean;
   /** The last selected record source for drawing during a lane hold. */
   readonly artifactRecordDisplayMode: EpicRuntimeProjection["artifactRecordMode"];
   readonly poolTaskUnserved: EpicRuntimeProjection["poolTaskUnserved"];
@@ -784,6 +786,8 @@ export interface OpenEpicState {
   readonly permissionRole: PermissionRole | null;
   /** See `EpicControlProjection.confirmedPermissionRole`. */
   readonly confirmedPermissionRole: PermissionRole | null;
+  /** See `EpicControlProjection.permissionRevision`. */
+  readonly permissionRevision: number;
   /** See `EpicControlProjection.statusAuthorityEpoch`. */
   readonly statusAuthorityEpoch: string | null;
   /**
@@ -970,6 +974,7 @@ export interface OpenEpicState {
    * Y.Doc replica without dropping the owning registry/session entry.
    */
   requestFreshSnapshot: () => void;
+  refreshArtifactMembership: () => Promise<boolean>;
   /**
    * Stops this session's transport waiting out its backoff and re-dials now.
    *
@@ -1969,13 +1974,6 @@ export interface OpenEpicStoreHandle {
 }
 
 /**
- * Mints {@link OpenEpicState.ingestFenceIdentity} - one value per store
- * construction, module-monotonic so no two generations (even of the same
- * epic) ever share one.
- */
-let nextIngestFenceIdentity = 1;
-
-/**
  * A published slice, as far as this layer checks.
  *
  * A predicate rather than an assertion, and a CHEAP one on purpose: the
@@ -2172,8 +2170,7 @@ export function createOpenEpicStore(
       readonly release: () => void;
     }
   >();
-  const mintedIngestFenceIdentity = nextIngestFenceIdentity;
-  nextIngestFenceIdentity += 1;
+  const mintedIngestFenceIdentity = mintIngestFenceIdentity();
 
   let storeApi: StoreApi<OpenEpicState> | null = null;
   const externalWriterLoss = new Map<string, "writable" | "lost" | undefined>();
@@ -7826,6 +7823,7 @@ export function createOpenEpicStore(
           indexWrites: NO_INDEX_WRITES,
           ...INITIAL_CONTROL_PROJECTION,
           artifactRecordMode: null,
+          artifactMembershipNeedsSnapshot: false,
           artifactRecordDisplayMode: null,
           // Not on the control slice, so it has its own seed. `null` is "no arm
           // selected yet", which is what every reader already treats it as.
@@ -7890,6 +7888,13 @@ export function createOpenEpicStore(
             heldBodyCarryAttempts.clear();
             discardNamedBodyBinding();
           },
+          refreshArtifactMembership: () =>
+            runtime.port
+              .call("artifact-membership/refresh", {}, NO_TRANSFER)
+              .then(
+                ({ applied }) => applied,
+                () => false,
+              ),
           requestFreshSnapshot: () => {
             runtime.command({ kind: "request-fresh-snapshot", payload: {} });
           },

@@ -25,7 +25,7 @@
  * - `holdNext` keeps the next request of a question unanswered until
  *   `release` gives it a reply, so a test can land a reply late.
  */
-import type { QueryClient } from "@tanstack/react-query";
+import { QueryObserver, type QueryClient } from "@tanstack/react-query";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { installHostConnectionRegistrySource } from "@traycer-clients/shared/host-client/host-connection-registry";
@@ -70,6 +70,7 @@ import {
 import type { HostRpcRegistry } from "@/lib/host";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
+import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
 
 export const SECOND_HOST_ID = "host-second";
 
@@ -151,6 +152,38 @@ export interface FakeEpicIndexQuestions {
 interface Contract<Request, Response> {
   readonly request: { readonly parse: (value: unknown) => Request };
   readonly response: { readonly parse: (value: unknown) => Response };
+}
+
+/** Keep a dispatched question alive after the reader switches keys. */
+export function observeInFlightIndexQuestion(
+  client: QueryClient,
+  name: EpicIndexQuestionName,
+) {
+  const queries = client.getQueryCache().findAll({
+    fetchStatus: "fetching",
+    predicate: ({ queryKey }) =>
+      hostQueryKeys.matchesMethodOnAnyHost(queryKey, `epic.index.${name}`),
+  });
+  if (queries.length !== 1) {
+    throw new Error(`Expected one in-flight epic.index.${name} question`);
+  }
+  const [query] = queries;
+  const observer = new QueryObserver(client, {
+    ...query.options,
+    queryKey: query.queryKey,
+    enabled: false,
+  });
+  const {
+    promise: processed,
+    resolve,
+    reject,
+  } = Promise.withResolvers<unknown>();
+  const unsubscribe = observer.subscribe((result) => {
+    if (result.fetchStatus !== "idle") return;
+    if (result.isSuccess) resolve(result.data);
+    if (result.isError) reject(result.error);
+  });
+  return { processed, unsubscribe };
 }
 
 export function createFakeEpicIndexQuestions(

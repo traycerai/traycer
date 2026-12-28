@@ -100,14 +100,12 @@ export function commGraphLocalIds(
 }
 
 /**
- * The cards of this task's agents that `events` name and the app holds no
- * record of. A card of the message's other task is never one, whatever the
- * message says of its end.
+ * The cards of this task's agents that `events` name. A card of the message's
+ * other task belongs to that end regardless of the message's raw ids.
  */
 export function commGraphLocalCards(
   events: ReadonlyArray<CommGraphEvent>,
   endOf: CommGraphHeldFeed["endOf"],
-  recordedIds: ReadonlySet<string>,
 ): ReadonlyMap<string, StretchCard> {
   const cards = new Map<string, StretchCard>();
   for (const event of events) {
@@ -116,7 +114,7 @@ export function commGraphLocalCards(
       const { chat } = endOf(event, end);
       if (chat?.result !== "card") continue;
       if (end === foreignEnd || chat.taskId === event.peerEpicId) continue;
-      if (recordedIds.has(chat.chatId) || cards.has(chat.chatId)) continue;
+      if (cards.has(chat.chatId)) continue;
       cards.set(chat.chatId, chat);
     }
   }
@@ -170,8 +168,11 @@ export function commGraphCardAgents(
   cards: ReadonlyMap<string, StretchCard>,
   chatOf: CommGraphHeldFeed["chatOf"],
   botIdByThreadId: ReadonlyMap<string, string>,
+  recordedIds: ReadonlySet<string>,
 ): ReadonlyArray<CommGraphAgentNode> {
-  return Array.from(cards.values(), (card) =>
-    agentOfCard(card, parentIdOfCard(card, chatOf, botIdByThreadId)),
+  return Array.from(cards.values()).flatMap((card) =>
+    recordedIds.has(card.chatId)
+      ? []
+      : [agentOfCard(card, parentIdOfCard(card, chatOf, botIdByThreadId))],
   );
 }

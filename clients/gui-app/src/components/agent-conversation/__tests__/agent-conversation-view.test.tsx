@@ -46,6 +46,10 @@ const TILE = makeAgentConversationTileRef({
   toChatId: CHANGELOG,
   name: "Launch lead ⇄ Changelog bot",
 });
+const NO_OLDER: AgentConversationOlderPages = {
+  loading: false,
+  onTopMessageChange: () => undefined,
+};
 const scrollFactory = vi.fn();
 
 vi.mock("@/lib/sandbox/sandbox-document", () => ({
@@ -170,7 +174,7 @@ function renderView(options: {
   readonly history: "loading" | "complete" | "unavailable";
   readonly active: boolean;
   readonly visible: boolean;
-  readonly older: AgentConversationOlderPages | null;
+  readonly older: AgentConversationOlderPages;
   readonly empty: boolean;
 }) {
   const { history, active, visible, older, empty } = options;
@@ -252,6 +256,7 @@ function renderView(options: {
                     readerMoved: vi.fn(),
                   }}
                   older={older}
+                  retry={null}
                 />
               </TileMinimapScope>
             </CourierChatScopeContext>
@@ -281,7 +286,7 @@ describe("AgentConversationView read-only transcript", () => {
       history: "complete",
       active: true,
       visible: true,
-      older: null,
+      older: NO_OLDER,
       empty: false,
     });
     await settleLegendList();
@@ -325,7 +330,7 @@ describe("AgentConversationView read-only transcript", () => {
       history: "loading",
       active: true,
       visible: true,
-      older: null,
+      older: NO_OLDER,
       empty: false,
     });
     expect(screen.getByText("Loading this task's messages…")).toBeTruthy();
@@ -337,7 +342,7 @@ describe("AgentConversationView read-only transcript", () => {
       history: "unavailable",
       active: true,
       visible: true,
-      older: null,
+      older: NO_OLDER,
       empty: true,
     });
     expect(
@@ -364,7 +369,7 @@ describe("AgentConversationView read-only transcript", () => {
       history: "complete",
       active: false,
       visible: false,
-      older: null,
+      older: NO_OLDER,
       empty: false,
     });
     await settleLegendList();

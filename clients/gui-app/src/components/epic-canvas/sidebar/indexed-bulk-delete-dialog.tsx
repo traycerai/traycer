@@ -10,6 +10,7 @@ import {
   type EpicIndexPosition,
 } from "@traycer/protocol/host/epic/index-subscribe";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
+import { beginArtifactDeletionCards } from "@/lib/artifacts/own-artifact-deletion-cards";
 import { useApplyCheckedArtifactDeletes } from "@/hooks/epic/use-apply-checked-artifact-deletes";
 import { useConfirmedArtifactRow } from "@/hooks/epic/use-confirmed-artifact-row";
 import { useDeletedArtifactsAvailable } from "@/hooks/epic/use-deleted-artifacts-available";
@@ -45,6 +46,7 @@ import {
 } from "@/lib/owner-host-write-error-toast";
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
 import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import { readArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
 import {
   indexedDeleteBlockedReason,
   sidebarBulkDeleteCopy,
@@ -97,12 +99,13 @@ function reportBatch(
       if (outcome === "pending") refresh = true;
       continue;
     }
+    // Count late acknowledgments in the notice without applying them to new rows.
     if (outcome === "deleted") deleted.push(subtree.artifactId);
     if (outcome === "changed") refresh = true;
     let error: OwnerHostBatchWriteOutcome["error"] = null;
     if (outcome === "refused") {
       error = result.error;
-    } else if (outcome !== "deleted") {
+    } else if (outcome !== "deleted" && outcome !== "acknowledged") {
       error = toHostRpcError(
         new Error("Deletion was refused."),
         "epic.index.deleteSubtree",
@@ -116,7 +119,7 @@ function reportBatch(
     });
   }
   toastFromOwnerHostBatchWriteFailuresWithUnconfirmed(
-    definite,
+    unconfirmed > 0 ? definite.filter((row) => row.error !== null) : definite,
     {
       beforeDispatch: 0,
       afterDispatch: unconfirmed,
@@ -420,6 +423,11 @@ export function IndexedBulkDeleteDialog(props: IndexedBulkDeleteDialogProps) {
       else refresh([]);
       return;
     }
+    const cards = beginArtifactDeletionCards(
+      tabId,
+      summary.subtrees.map((subtree) => subtree.artifactId),
+      null,
+    );
     working.current = true;
     await action.results
       .then((results) => {
@@ -432,7 +440,13 @@ export function IndexedBulkDeleteDialog(props: IndexedBulkDeleteDialogProps) {
         const { deleted, alreadyGone } = batch;
         if (deleted.length > 0) props.onRootsDeleted(new Set(deleted));
         if (action.isCurrent()) {
-          applyDeleted(deleted);
+          applyDeleted(
+            deleted.filter(
+              (id) =>
+                !session.pinAnswerConfirmed(id) ||
+                readArtifactPin(session, id, "row").state !== "live",
+            ),
+          );
           if (alreadyGone.length > 0) props.onRootsEnded(new Set(alreadyGone));
         }
         if (batch.refresh || !action.isCurrent()) {
@@ -443,6 +457,7 @@ export function IndexedBulkDeleteDialog(props: IndexedBulkDeleteDialogProps) {
         onClose();
       })
       .finally(() => {
+        cards.release();
         working.current = false;
       });
   };

@@ -17,6 +17,19 @@ export interface ShellQuitStateReader {
 
 export class ShellQuitState implements ShellQuitStateReader {
   private quitting = false;
+  private reopen = false;
+
+  requestHostUpdateReopen(quit: () => void): void {
+    if (this.quitting || this.reopen) return;
+    this.reopen = true;
+    quit();
+  }
+
+  consumeHostUpdateReopen(): boolean {
+    const requested = this.reopen;
+    this.reopen = false;
+    return requested;
+  }
 
   isQuitting(): boolean {
     return this.quitting;
@@ -39,6 +52,7 @@ export class ShellQuitState implements ShellQuitStateReader {
    * cancel-then-quit-again is a first-class sequence rather than an edge.
    */
   resetQuitting(): void {
+    this.reopen = false;
     this.quitting = false;
   }
 }

@@ -28,6 +28,8 @@ import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
+import { MigrationBlockingModalHost } from "@/components/layout/dialogs/migration-blocking-modal-host";
+import { useMigrationRunStore } from "@/stores/migration/migration-run-store";
 import "@/index.css";
 import { createPageQueryClient } from "./page-query-client";
 
@@ -75,6 +77,10 @@ const FACES = [
 export type GalleryFace = (typeof FACES)[number];
 
 const params = new URLSearchParams(location.search);
+const blockingMigration = params.get("blocking-migration") === "running";
+if (blockingMigration) {
+  useMigrationRunStore.getState().markRunning("gallery-host");
+}
 const requestedFace = params.get("face");
 const face: GalleryFace = FACES.includes(requestedFace as GalleryFace)
   ? (requestedFace as GalleryFace)
@@ -113,7 +119,17 @@ function buildRunnerHost(): MockRunnerHost {
   return new MockRunnerHost({
     signInUrl: "https://auth.traycer.invalid/sign-in",
     authnBaseUrl: "http://localhost:5005",
-    localHost: null,
+    localHost: blockingMigration
+      ? {
+          hostId: "local-host",
+          websocketUrl: "ws://localhost:5005/local-host",
+          version: "1.1.4",
+          pid: 1,
+          systemHostName: "gallery-host",
+          displayName: "Gallery host",
+          availability: "available",
+        }
+      : null,
     hosts: [],
     workspaceFolderPickerPaths: undefined,
     hasLocalHost: undefined,
@@ -309,6 +325,7 @@ export function HostBootFamilyGalleryFixture(): ReactElement {
         <TooltipProvider>
           <div data-gallery-face={face}>
             <Face />
+            {blockingMigration ? <MigrationBlockingModalHost /> : null}
           </div>
         </TooltipProvider>
       </RunnerHostProvider>

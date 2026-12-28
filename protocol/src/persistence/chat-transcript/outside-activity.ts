@@ -28,6 +28,7 @@ export type { OutsideArrival, OutsidePost, OutsideRow } from "./row-skeleton";
 type Arrival = Pick<
   ExternalUserMessage,
   | "workerAnswer"
+  | "deliveryId"
   | "sender"
   | "replyable"
   | "place"
@@ -91,6 +92,20 @@ function endsLine({ webhook, note }: Arrival): boolean {
   );
 }
 
+/** A retried place message has a new row id but still receives replies by delivery. */
+export function retryDeliveryId(
+  message: Arrival,
+  messageId: string,
+): string | undefined {
+  return message.place &&
+    !message.note &&
+    !message.event &&
+    !message.webhook &&
+    message.deliveryId !== messageId
+    ? message.deliveryId
+    : undefined;
+}
+
 /** Null means a service or account notice that must stay in the transcript. */
 export function outsideArrival(
   message: Arrival,
@@ -105,6 +120,7 @@ export function outsideArrival(
     sender: { provider },
   } = message;
   if (endsLine(message)) return null;
+  const deliveryId = retryDeliveryId(message, messageId);
   const category = categoryOf(message);
   const incident = category === "incident";
   const service =
@@ -143,6 +159,7 @@ export function outsideArrival(
     kind: "arrival",
     ...(message.workerAnswer && { workerAnswer: message.workerAnswer }),
     messageId,
+    ...(deliveryId && { deliveryId }),
     provider,
     placeId: webhook?.bindingId ?? issue ?? place?.id ?? (service || provider),
     name: shortName(

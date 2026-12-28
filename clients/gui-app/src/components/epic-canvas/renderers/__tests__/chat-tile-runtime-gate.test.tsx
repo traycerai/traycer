@@ -1,3 +1,7 @@
+import {
+  recordConfirmedSandboxEnd,
+  forgetEndedSandboxes,
+} from "@/stores/sandboxes/listed-sandbox-states-store";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -11,6 +15,7 @@ import {
 } from "@testing-library/react";
 import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import { HOST_OLDER_THAN_DATA_FATAL_CODE } from "@traycer/protocol/host/store-formats";
+import { hostControllerStatusQueryOptions } from "@/hooks/runner/use-runner-host-controller-status-query";
 import { MINIMUM_HOST_VERSION } from "@traycer-clients/shared/host-client/minimum-host-version";
 import type { HostReachability } from "@/hooks/agent/use-host-reachability";
 import {
@@ -49,8 +54,18 @@ import {
   type ChatTilePreContentFrame,
 } from "../chat-pre-content";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import { RunnerHostContext } from "@/providers/runner-host-context";
+import { createFakeRunnerHost } from "../../../../../__tests__/create-fake-runner-host";
+import {
+  buildOverviewManagement,
+  NOT_INSTALLED_CONTROLLER_STATUS,
+} from "@/components/settings/panels/__tests__/host-overview-test-support";
+import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
 import { olderComputerNotice } from "@/lib/bots-in-tasks/older-computer";
 
+vi.mock("@/hooks/host/use-reactive-local-host-id", () => ({
+  useReactiveLocalHostId: vi.fn(() => null),
+}));
 vi.mock("@/hooks/host/use-host-directory-entry", () => ({
   useHostDirectoryEntry: vi.fn(),
 }));
@@ -235,6 +250,7 @@ function arm(): string | null {
 }
 
 beforeEach(() => {
+  vi.mocked(useReactiveLocalHostId).mockReturnValue(null);
   publishHostVersion(null);
   requestHostUpdate.mockClear();
   vi.mocked(useOlderHostUpdate).mockReturnValue({
@@ -253,12 +269,75 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  forgetEndedSandboxes();
   cleanup();
   vi.useRealTimers();
   useSelectionAuthorityStore.getState().reset();
   useDesktopDialogStore.setState(INITIAL_DIALOG_STATE, true);
   forgetEndedSandboxHost(HOST_ID);
 });
+
+it.each(["1.2.0", "2.0.0-rc.1"])(
+  "offers reopen only for an incompatible local owner of a chat waiting on the cloud (%s)",
+  async (runningRuntimeVersion) => {
+    vi.mocked(useReactiveLocalHostId).mockReturnValue(HOST_ID);
+    const reopenForHostUpdate = vi.fn(() => Promise.resolve());
+    const hostManagement = buildOverviewManagement({
+      reopenForHostUpdate,
+      getHostControllerStatus: () =>
+        Promise.resolve({
+          ...NOT_INSTALLED_CONTROLLER_STATUS,
+          runningRuntimeVersion,
+          reachable: true,
+          lastEnsureFailure: {
+            code: "E_WINDOWS_HOST_REOPEN_REQUIRED",
+            message: "Update blocked",
+          },
+        }),
+    });
+    const runner = createFakeRunnerHost({ hostManagement });
+    const frame = frameForHostKind(
+      firstRenderWait(),
+      "checking",
+      vi.fn(),
+      "pool",
+    );
+    const tile = () => (
+      <RunnerHostContext value={runner}>
+        <ChatTilePreContent
+          calmWait="body"
+          chatId="chat-1"
+          testId={TEST_ID}
+          frame={frame}
+          session={session({})}
+        />
+      </RunnerHostContext>
+    );
+    const client = new QueryClient();
+    await client.fetchQuery(hostControllerStatusQueryOptions(hostManagement));
+    const mounted = render(tile(), {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ),
+    });
+    if (runningRuntimeVersion === "2.0.0-rc.1") {
+      expect(
+        screen.queryByRole("button", { name: "Reopen Traycer" }),
+      ).toBeNull();
+      expect(body()).toBeTruthy();
+      return;
+    }
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Reopen Traycer" }),
+    );
+    await vi.waitFor(() =>
+      expect(reopenForHostUpdate).toHaveBeenCalledTimes(1),
+    );
+    vi.mocked(useReactiveLocalHostId).mockReturnValue("another-host");
+    mounted.rerender(tile());
+    expect(screen.queryByRole("button", { name: "Reopen Traycer" })).toBeNull();
+  },
+);
 
 describe("<ChatTilePreContent />: a sandbox a member destroyed", () => {
   const FATAL = {
@@ -267,7 +346,21 @@ describe("<ChatTilePreContent />: a sandbox a member destroyed", () => {
     upgradeGuidance: null,
   };
 
+  it("keeps the failure body when the only evidence is a local Destroy press", () => {
+    recordEndedSandboxHost(HOST_ID, {
+      name: "build-box",
+      at: 1_000,
+      actor: { userId: "u-me", displayName: null },
+    });
+    renderPreContent(
+      frameFor(firstRenderWait(), "reachable", vi.fn()),
+      session({ connectionStatus: "closed", fatalClose: FATAL }),
+    );
+    expect(arm()).toBe("failed");
+  });
+
   it("renders no failure body for a fatal close on an ended host, since the chat says who destroyed it", () => {
+    recordConfirmedSandboxEnd(HOST_ID, null);
     recordEndedSandboxHost(HOST_ID, {
       name: "e2e-sbx-win2",
       at: 1_000,

@@ -23,7 +23,10 @@ import {
 } from "@/lib/epic-sync-pill-state";
 import { presentEpicWriteCommand } from "@/lib/epic-write-command-copy";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
-import { ExpiredEpicWriteOutcomeError } from "@/lib/local-epic-write-outcome";
+import {
+  ExpiredEpicWriteOutcomeError,
+  PoolReplacementAbandonedWriteError,
+} from "@/lib/local-epic-write-outcome";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { dispatchEpicWriteCommand } from "../runtime/epic-write-command-dispatch";
@@ -1495,3 +1498,209 @@ it("defers a landed TTL that expires between affirmative answer and matching rem
     vi.useRealTimers();
   }
 });
+
+it("refuses a queued delete before its first send if the subtree gained a child", async () => {
+  const rig = openRig(host, undefined);
+  try {
+    await seed(rig, false, false, false);
+    const blocker = await enqueueAndDispatch(rig, {
+      kind: "update-epic-title",
+      title: "A rename already sending",
+      updatedAt: 2000,
+    });
+    const state = rig.handle.store.getState();
+    const deletion = await state.enqueueWriteCommand({
+      kind: "delete-artifact",
+      artifactId: rootId,
+      ...captureDeleteConfirmation({
+        taskId: epoch,
+        artifactId: rootId,
+        artifacts: state.artifacts,
+      }),
+    });
+    if (deletion === null) throw new Error("delete was not queued");
+    const outcome = state
+      .waitForWriteCommand(deletion)
+      .catch((error: unknown) => error);
+    expect(rig.handle.store.getState().artifacts.byId[rootId]?.id).toBe(rootId);
+    await rig.delta(2, [olderArtifact(childId, rootId, 2, {})], []);
+
+    blocker.answer({ hostId: host });
+    await rig.handle.flush();
+
+    expect(rig.sends.map(({ id }) => id)).toEqual([blocker.id]);
+    expect(await outcome).toBeInstanceOf(PoolReplacementAbandonedWriteError);
+    expect(rig.handle.store.getState().artifacts.byId[childId]?.parentId).toBe(
+      rootId,
+    );
+  } finally {
+    rig.handle.dispose();
+  }
+});
+
+it("checks the subtree again after an attempt that did not run", async () => {
+  const rig = openRig(host, undefined);
+  try {
+    await seed(rig, false, false, false);
+    const deletion = await enqueueAndDispatch(rig, {
+      kind: "delete-artifact",
+      artifactId: rootId,
+      ...captureDeleteConfirmation({
+        taskId: epoch,
+        artifactId: rootId,
+        artifacts: rig.handle.store.getState().artifacts,
+      }),
+    });
+    const outcome = rig.handle.store
+      .getState()
+      .waitForWriteCommand(deletion.id)
+      .catch((error: unknown) => error);
+    deletion.answer({
+      kind: "queued",
+      reason: "Dial exhausted before sending",
+      boundedRetry: false,
+      retryAfterMs: null,
+    });
+    await rig.handle.flush();
+    await rig.delta(2, [olderArtifact(childId, rootId, 2, {})], []);
+    rig.handle.store.getState().retryWriteCommand(deletion.id);
+    await rig.handle.flush();
+
+    expect(rig.sends).toHaveLength(1);
+    expect(await outcome).toBeInstanceOf(PoolReplacementAbandonedWriteError);
+    expect(rig.handle.store.getState().artifacts.byId[rootId]?.id).toBe(rootId);
+  } finally {
+    rig.handle.dispose();
+  }
+});
+
+it("preserves zero creation times in a delete confirmation", async () => {
+  const rig = openRig(host, undefined);
+  try {
+    await seed(rig, true, false, false);
+    await rig.delta(
+      2,
+      [
+        olderArtifact(rootId, null, 2, { createdAt: 0 }),
+        olderArtifact(childId, rootId, 2, { createdAt: 0 }),
+      ],
+      [],
+    );
+    const witness = captureDeleteConfirmation({
+      taskId: epoch,
+      artifactId: rootId,
+      artifacts: rig.handle.store.getState().artifacts,
+    });
+    expect(witness.confirmedWitness).toMatchObject({
+      artifact: { id: rootId, createdAt: 0 },
+      descendants: [{ artifact: { id: childId, createdAt: 0 } }],
+    });
+    const deletion = await enqueueAndDispatch(rig, {
+      kind: "delete-artifact",
+      artifactId: rootId,
+      ...witness,
+    });
+    deletion.answer({ hostId: host, deleted: true });
+    await rig.handle.flush();
+    await expect(
+      rig.handle.store.getState().waitForWriteCommand(deletion.id),
+    ).resolves.toMatchObject({ state: "committed" });
+  } finally {
+    rig.handle.dispose();
+  }
+});
+
+it("does not hide a child shown under the root by fresh records", async () => {
+  const rig = openRig(host, undefined);
+  try {
+    await seed(rig, true, false, true);
+    await commit(
+      rig,
+      {
+        kind: "reparent-artifact",
+        artifactId: childId,
+        parentId: otherId,
+      },
+      host,
+    );
+    const state = rig.handle.store.getState();
+    expect(state.artifacts.byId[childId]?.parentId).toBe(otherId);
+    const witness = captureDeleteConfirmation({
+      taskId: epoch,
+      artifactId: rootId,
+      artifacts: state.artifacts,
+    });
+    expect(witness.confirmedWitness?.descendants).toEqual([]);
+
+    await rig.delta(2, [olderArtifact(childId, rootId, 3, {})], []);
+    const deletion = await state.enqueueWriteCommand({
+      kind: "delete-artifact",
+      artifactId: rootId,
+      ...witness,
+    });
+    if (deletion === null) throw new Error("delete was not queued");
+    const outcome = state
+      .waitForWriteCommand(deletion)
+      .catch((error: unknown) => error);
+    await rig.handle.flush();
+
+    expect(rig.sends.map(({ intent }) => intent.kind)).toEqual([
+      "reparent-artifact",
+    ]);
+    expect(await outcome).toBeInstanceOf(PoolReplacementAbandonedWriteError);
+  } finally {
+    rig.handle.dispose();
+  }
+});
+
+it.each(["expiry", "late tombstones"] as const)(
+  "keeps a guarded delete visible while its answer is unknown, until %s",
+  async (ending) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const expiry = captureLandedExpiry();
+    const rig = openRig(host, undefined);
+    try {
+      await seed(rig, true, false, false);
+      const deletion = await enqueueAndDispatch(rig, {
+        kind: "delete-artifact",
+        artifactId: rootId,
+        ...captureDeleteConfirmation({
+          taskId: epoch,
+          artifactId: rootId,
+          artifacts: rig.handle.store.getState().artifacts,
+        }),
+      });
+      deletion.answer({ kind: "unknown-outcome", reason: "answer lost" });
+      await rig.handle.flush();
+      const visibleIds = () => rig.handle.store.getState().artifacts.allIds;
+      expect(receipt(rig, deletion.id)).toMatchObject({
+        state: "pending",
+        delivery: "unknown-outcome",
+      });
+      expect(visibleIds()).toEqual([rootId, childId]);
+
+      if (ending === "expiry") {
+        vi.setSystemTime(Date.now() + 30_001);
+        expiry.fire();
+        await rig.handle.flush();
+        expect(visibleIds()).toEqual([rootId, childId]);
+        expect(receipt(rig, deletion.id)?.state).toBe("superseded");
+      } else {
+        await rig.delta(
+          2,
+          [],
+          [
+            deleted(olderArtifact(rootId, null, 2, {})),
+            deleted(olderArtifact(childId, rootId, 2, {})),
+          ],
+        );
+        expect(visibleIds()).toEqual([]);
+        expect(receipt(rig, deletion.id)?.state).toBe("committed");
+      }
+    } finally {
+      rig.handle.dispose();
+      expiry.restore();
+      vi.useRealTimers();
+    }
+  },
+);

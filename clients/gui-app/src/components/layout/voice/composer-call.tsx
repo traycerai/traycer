@@ -14,7 +14,6 @@ import { useTabBodySelected } from "@/components/epic-canvas/canvas/tab-body-sel
 import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
 import { ToolbarIconButton } from "@/components/home/toolbar/toolbar-buttons";
 import { useLayoutRegion } from "@/components/layout-editor/use-layout-region";
-import { SWIPE_NAV_EXCLUDE_PROPS } from "@/components/layout/shell/screen-snapshot";
 import { CallLevelDot } from "@/components/layout/voice/call-level-dot";
 import { CallVoiceNotice } from "@/components/layout/voice/call-voice-notice";
 import {
@@ -217,7 +216,6 @@ function CallBar(props: { readonly compact: boolean }): ReactNode {
       variant="outline"
       size="sm"
       data-testid="composer-call-end"
-      {...SWIPE_NAV_EXCLUDE_PROPS}
       disabled={driver === null}
       onClick={() => driver?.end("ended")}
     >
@@ -230,7 +228,6 @@ function CallBar(props: { readonly compact: boolean }): ReactNode {
       aria-label="Call"
       data-testid="composer-call-bar"
       data-state={state.phase}
-      {...SWIPE_NAV_EXCLUDE_PROPS}
       className="flex min-w-0 flex-1 items-center gap-2 text-ui-xs text-muted-foreground"
     >
       <CallLevelDot className={undefined} />
@@ -300,7 +297,6 @@ function CallCaptions(): ReactNode {
     <ul
       data-testid="composer-call-caption-lines"
       aria-label="Captions"
-      {...SWIPE_NAV_EXCLUDE_PROPS}
       className="flex flex-col gap-0.5 px-1 text-ui-xs text-muted-foreground"
     >
       {state.captionLines.length === 0 ? (

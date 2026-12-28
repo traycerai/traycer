@@ -39,8 +39,9 @@ import {
 } from "@/components/chat/chat-dock-attached-panel";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import {
-  ManagedCommandHostPill,
+  ManagedCommandHostTooltip,
   ManagedCommandStopPendingPill,
+  ManagedCommandTitleWithHost,
 } from "@/components/managed-commands/managed-command-host-pill";
 import { ManagedCommandMonitorIcon } from "@/components/managed-commands/managed-command-monitor-icon";
 import { ManagedCommandStopAction } from "@/components/managed-commands/managed-command-lifecycle-actions";
@@ -65,6 +66,7 @@ import { useDragSourceDisabled } from "@/components/epic-canvas/dnd/use-drag-sou
 import { makeManagedCommandOutputTileRef } from "@/stores/epics/canvas/tile-schema/managed-command-output-tile";
 import {
   useHeldManagedCommandsForChat,
+  useManagedCommandsForChat,
   useRunningManagedCommandsForChat,
 } from "@/stores/managed-commands/managed-commands-for-chat";
 import { usePortForwardsForChat } from "@/stores/port-forwards/port-forwards-for-chat";
@@ -111,12 +113,14 @@ function useFreshChatBackgroundState(
 ) {
   const identity = { epicId, chatId, hostId };
   const commands = useRunningManagedCommandsForChat(identity);
+  const allCommands = useManagedCommandsForChat(epicId, chatId, hostId);
   const held = useHeldManagedCommandsForChat(identity);
   // Forwards are scoped like shells, but have their own Stop rather than
   // participating in Stop all.
   const forwards = usePortForwardsForChat(identity);
   return {
     commands: fresh ? commands : NO_MANAGED_COMMANDS,
+    allCommands: fresh ? allCommands : NO_MANAGED_COMMANDS,
     held: fresh ? held : NO_HELD_COMMANDS,
     forwards: fresh ? forwards : NO_PORT_FORWARDS,
   };
@@ -352,7 +356,7 @@ function BackgroundStopButton(props: {
  */
 function HeldManagedCommandRow(props: {
   readonly held: HeldManagedCommandUpdate;
-  /** The live record when this shell is ALSO still running; null otherwise. */
+  /** The shell's record, ended or not; null when the chat's set omits it. */
   readonly command: ChatManagedCommand | null;
   readonly epicId: string;
   readonly hostId: string;
@@ -376,19 +380,20 @@ function HeldManagedCommandRow(props: {
           className="size-3.5 shrink-0 text-foreground/40"
         />
       )}
-      <span
-        className={cn(
-          "block min-w-0 flex-1 truncate text-foreground/85",
-          CHAT_DOCK_PANEL_ROW_TEXT,
-        )}
-      >
-        {held.description}
-      </span>
-      <ManagedCommandHostPill
+      <ManagedCommandTitleWithHost
         shellHostId={shellHostId}
         chatHostId={props.hostId}
-        className="shrink-0"
-      />
+        showTooltip={false}
+      >
+        <span
+          className={cn(
+            "min-w-0 truncate text-foreground/85",
+            CHAT_DOCK_PANEL_ROW_TEXT,
+          )}
+        >
+          {held.description}
+        </span>
+      </ManagedCommandTitleWithHost>
       <span
         className={cn(
           "shrink-0 text-muted-foreground",
@@ -406,7 +411,14 @@ function HeldManagedCommandRow(props: {
         style={{ paddingLeft: chatDockPanelRowTreeInset(0) }}
       >
         <TooltipWrapper
-          label={`${held.description} — output that arrived as this ${noun} was stopped is held back. It reaches the ${noun} when the ${noun} next wakes (a message or a resume), or right now with Deliver.`}
+          label={
+            <ManagedCommandHostTooltip
+              shellHostId={shellHostId}
+              chatHostId={props.hostId}
+            >
+              {`${held.description} — output that arrived as this ${noun} was stopped is held back. It reaches the ${noun} when the ${noun} next wakes (a message or a resume), or right now with Deliver.`}
+            </ManagedCommandHostTooltip>
+          }
           side="top"
           sideOffset={undefined}
           align={undefined}
@@ -541,19 +553,20 @@ function ManagedCommandRow(props: {
         decorative
         className="size-3.5 text-primary/80"
       />
-      <span
-        className={cn(
-          "block min-w-0 flex-1 truncate text-foreground/85",
-          CHAT_DOCK_PANEL_ROW_TEXT,
-        )}
-      >
-        {title}
-      </span>
-      <ManagedCommandHostPill
+      <ManagedCommandTitleWithHost
         shellHostId={shellHostId}
         chatHostId={hostId}
-        className="shrink-0"
-      />
+        showTooltip={false}
+      >
+        <span
+          className={cn(
+            "min-w-0 truncate text-foreground/85",
+            CHAT_DOCK_PANEL_ROW_TEXT,
+          )}
+        >
+          {title}
+        </span>
+      </ManagedCommandTitleWithHost>
       <ManagedCommandRowState command={command} />
     </>
   );
@@ -569,7 +582,14 @@ function ManagedCommandRow(props: {
         style={{ paddingLeft: chatDockPanelRowTreeInset(0) }}
       >
         <TooltipWrapper
-          label={title}
+          label={
+            <ManagedCommandHostTooltip
+              shellHostId={shellHostId}
+              chatHostId={hostId}
+            >
+              {title}
+            </ManagedCommandHostTooltip>
+          }
           side="top"
           sideOffset={undefined}
           align={undefined}
@@ -985,6 +1005,7 @@ export function BackgroundItemsPanel(props: {
   // which is the host this panel's chat session was opened under.
   const {
     commands: managedCommands,
+    allCommands: allManagedCommands,
     held: heldManagedCommands,
     forwards: portForwards,
   } = useFreshChatBackgroundState(props.epicId, props.chatId, hostId, fresh);
@@ -1009,9 +1030,11 @@ export function BackgroundItemsPanel(props: {
     () => new Set(heldManagedCommands.map((held) => held.commandId)),
     [heldManagedCommands],
   );
-  const runningManagedCommandById = useMemo(
-    () => new Map(managedCommands.map((command) => [command.id, command])),
-    [managedCommands],
+  // Most held shells have ended, so a held row reads its shell from the whole
+  // set: the running list would lose the host its label and its door need.
+  const managedCommandById = useMemo(
+    () => new Map(allManagedCommands.map((command) => [command.id, command])),
+    [allManagedCommands],
   );
   const runningOnlyManagedCommands = useMemo(
     () => managedCommands.filter((command) => !heldCommandIds.has(command.id)),
@@ -1151,7 +1174,7 @@ export function BackgroundItemsPanel(props: {
         <HeldManagedCommandRow
           key={`held-${held.commandId}`}
           held={held}
-          command={runningManagedCommandById.get(held.commandId) ?? null}
+          command={managedCommandById.get(held.commandId) ?? null}
           epicId={props.epicId}
           hostId={hostId}
           stoppable={managedStoppable}

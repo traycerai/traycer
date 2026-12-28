@@ -1,9 +1,12 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { BotMessageSquare, Search } from "lucide-react";
-import { useShallow } from "zustand/react/shallow";
 import { AskWhatCanChange } from "@/components/chat-role-change/ask-what-can-change";
 import { ChatChangeRowEnd } from "@/components/chat-role-change/chat-change-row-end";
-import { RoleChangeHeading } from "@/components/chat-role-change/role-change-heading";
+import { ChatPullArea } from "@/components/chat-role-change/chat-pull-area";
+import { OnceOneCanChange } from "@/components/chat-role-change/once-one-can-change";
+import { PullLine } from "@/components/chat-role-change/pull-line";
+import { RoleChangeLine } from "@/components/chat-role-change/role-change-line";
+import { useHostIdsOfOwnChats } from "@/components/chat-role-change/use-host-ids-of-own-chats";
 import { useLightDoneChange } from "@/components/chat-role-change/use-light-done-change";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import {
@@ -23,11 +26,10 @@ import {
 } from "@/components/migration-lesson/before-now-view";
 import { lessonChats } from "@/components/migration-lesson/lesson-chats";
 import { NotKnownChatLine } from "@/components/migration-lesson/not-known-chat-line";
-import {
-  useLessonRows,
-  wholeChatList,
-} from "@/components/migration-lesson/use-lesson-rows";
+import { useLessonRows } from "@/components/migration-lesson/use-lesson-rows";
 import { taskChatIdentity } from "@/components/task-bots/chat-authority";
+import { useBlockingLayerClaim } from "@/components/layout/shell/blocking-layer-claim";
+import { useTabSurfaceActivity } from "@/components/layout/tab-surface-activity-hooks";
 import { useChatInActivePane } from "@/components/task-bots/task-panel/use-task-bots";
 import { Button } from "@/components/ui/button";
 import {
@@ -45,34 +47,21 @@ import {
 } from "@/components/ui/input-group";
 import { keepNoticesAbove } from "@/components/ui/notice-clearance";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
-import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useTaskBotOrder } from "@/hooks/organization/organization-bot-orders";
-import { useEpicStore } from "@/hooks/use-epic-store";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { ownBotsInOrder } from "@/lib/bots-in-tasks/bot-order";
-import type { ChatPowersFacts } from "@/lib/bots-in-tasks/chat-powers";
-import { chatPowersIn } from "@/lib/bots-in-tasks/use-chat-powers";
 import {
   dropDoneChange,
   useDoneChange,
 } from "@/lib/chat-role-change/role-change-store";
+import { useEpicShown } from "@/lib/epic-selectors";
 import {
-  canChangeAny,
-  isOwnWorker,
-  useSupportedChanges,
-} from "@/lib/chat-role-change/supported-changes";
-import { isEditableRole } from "@/lib/epic-permissions";
-import { useEpicPermissionRole } from "@/lib/epic-selectors";
-import { EMPTY_CHATS_SLICE } from "@/stores/epics/open-epic/types";
+  closeTaskChatsWindow,
+  useTaskChatsWindowStore,
+} from "@/stores/task-bots/task-chats-window-store";
 
 const TITLE = "Bots, threads and workers";
 const FIND_A_CHAT = "Find a chat";
-
-/** One that runs an older Traycer lacks the methods, and says nothing. */
-const ON_A_COMPUTER_THAT_ANSWERS: ChatPowersFacts = {
-  createdHere: false,
-  hostRunsOlder: false,
-  laneHostRunsOlder: false,
-};
 
 /** The entry of the task's menu. It asks the computers while the menu is open. */
 export function TaskChatsMenuItem(props: {
@@ -80,7 +69,7 @@ export function TaskChatsMenuItem(props: {
   readonly onSelect: () => void;
 }): ReactNode {
   const { epicId, onSelect } = props;
-  const hostIds = useHostIdsOfWorkers(epicId);
+  const hostIds = useHostIdsOfOwnChats(epicId);
   const done = useDoneChange(epicId);
   return hostIds.length === 0 ? null : (
     <>
@@ -102,47 +91,20 @@ export function TaskChatsMenuItem(props: {
   );
 }
 
-/** Shows `children` once a computer has said that it can change a worker. */
-function OnceOneCanChange(props: {
+/**
+ * The window of the task's surface, open once its menu asked for it. It waits
+ * while another task is in front.
+ */
+export function TaskChatsWindowMount(props: {
   readonly epicId: string;
-  readonly hostIds: readonly string[];
-  readonly children: ReactNode;
+  readonly tabId: string;
 }): ReactNode {
-  const { epicId, hostIds, children } = props;
-  const [hostId, ...others] = hostIds;
-  const supported = useSupportedChanges(epicId, hostId);
-  if (supported !== null && canChangeAny(supported)) return children;
-  return others.length === 0 ? null : (
-    <OnceOneCanChange epicId={epicId} hostIds={others}>
-      {children}
-    </OnceOneCanChange>
-  );
-}
-
-/** The computers of the workers that can have a button in the window. */
-function useHostIdsOfWorkers(epicId: string): readonly string[] {
-  const laneHostId = useEpicSessionHostId();
-  const mayEdit = isEditableRole(useEpicPermissionRole());
-  const isAssistants = useIsAssistantTask(epicId);
-  const hostIds = useEpicStore(
-    useShallow((state) => {
-      const { allIds, byId } = wholeChatList(state) ?? EMPTY_CHATS_SLICE;
-      const workers = allIds
-        .map((id) => byId[id])
-        .filter(
-          (chat) =>
-            isOwnWorker(chat) &&
-            chatPowersIn(
-              state,
-              { chatId: chat.id, hostId: chat.hostId },
-              laneHostId,
-              ON_A_COMPUTER_THAT_ANSWERS,
-            ) === "full",
-        );
-      return [...new Set(workers.flatMap(({ hostId }) => hostId ?? []))];
-    }),
-  );
-  return mayEdit && !isAssistants ? hostIds : [];
+  const isOpen = useTaskChatsWindowStore(({ tabId }) => tabId === props.tabId);
+  const { visible } = useTabSurfaceActivity();
+  const shown = useEpicShown();
+  return isOpen && visible && shown ? (
+    <TaskChatsWindow {...props} onClose={closeTaskChatsWindow} />
+  ) : null;
 }
 
 /** The person's own chats of the task around as they are now, to change them. */
@@ -210,18 +172,35 @@ function Content(props: {
   const [search, setSearch] = useState("");
   const wanted = search.trim();
   const found = wanted === "" ? groups : groupsWithName(groups, wanted);
+  const isPhone = useIsMobileViewport();
+  // The list from below takes the page's barrier with it when it closes.
+  useBlockingLayerClaim(isPhone);
   return (
     <DialogContent
       layout="banded"
+      fillsScreen={isPhone}
       showCloseButton={false}
       aria-describedby={undefined}
-      className="flex h-[min(88dvh,37.5rem)] flex-col sm:max-w-[min(42rem,calc(100%-2rem),var(--safe-area-width))]"
+      className={
+        isPhone
+          ? "flex flex-col"
+          : "flex h-[min(88dvh,37.5rem)] flex-col sm:max-w-[min(42rem,calc(100%-2rem),var(--safe-area-width))]"
+      }
     >
       <AskWhatCanChange epicId={epicId} hostIds={hostIds} />
       <DialogHeader className="flex-row flex-wrap items-center justify-between">
-        <DialogTitle size="lg">{TITLE}</DialogTitle>
+        <div>
+          <DialogTitle size="lg">{TITLE}</DialogTitle>
+          <PullLine groups={found} />
+        </div>
         {/* The header keeps room for a close button, which is not here. */}
-        <InputGroup className="-mr-7 grow max-sm:basis-full sm:max-w-60 sm:basis-0">
+        <InputGroup
+          className={
+            isPhone
+              ? "-mr-7 grow basis-full short-landscape:basis-0"
+              : "-mr-7 grow max-sm:basis-full sm:max-w-60 sm:basis-0"
+          }
+        >
           <InputGroupAddon align="inline-start">
             <Search className="size-4" aria-hidden />
           </InputGroupAddon>
@@ -236,28 +215,33 @@ function Content(props: {
           />
         </InputGroup>
       </DialogHeader>
-      <NowView
-        groups={found}
-        isSearched={wanted !== ""}
-        state={view}
-        onStateChange={setView}
-        count={areWhole ? nowCounts(pairs) : null}
-        slot={<RoleChangeHeading epicId={epicId} />}
-        notKnownLine={notKnownLine}
-        nowRowEnd={nowRowEnd}
-      >
-        {wanted === "" && areWhole && archived > 0 ? (
-          <ArchivedLine count={archived} />
-        ) : null}
-        {found.length === 0 && wanted !== "" ? (
-          <p
-            role="status"
-            className="px-3 py-2 text-muted-foreground @2xl:px-5"
+      <ChatPullArea groups={groups} onSay={null}>
+        {(pull) => (
+          <NowView
+            groups={found}
+            isSearched={wanted !== ""}
+            state={view}
+            onStateChange={setView}
+            count={areWhole ? nowCounts(pairs) : null}
+            slot={<RoleChangeLine epicId={epicId} otherwise={null} />}
+            notKnownLine={notKnownLine}
+            nowRowEnd={ChatChangeRowEnd}
+            pull={pull}
           >
-            No chat with that name.
-          </p>
-        ) : null}
-      </NowView>
+            {wanted === "" && areWhole && archived > 0 ? (
+              <ArchivedLine count={archived} />
+            ) : null}
+            {found.length === 0 && wanted !== "" ? (
+              <p
+                role="status"
+                className="px-3 py-2 text-muted-foreground @2xl:px-5"
+              >
+                No chat with that name.
+              </p>
+            ) : null}
+          </NowView>
+        )}
+      </ChatPullArea>
       <DialogFooter ref={keepNoticesAbove}>
         <Button type="button" onClick={onClose}>
           Done
@@ -269,8 +253,4 @@ function Content(props: {
 
 function notKnownLine(chat: BeforeNowChat): ReactNode {
   return <NotKnownChatLine chatId={chat.id} />;
-}
-
-function nowRowEnd(chat: BeforeNowChat): ReactNode {
-  return <ChatChangeRowEnd chatId={chat.id} />;
 }

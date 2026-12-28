@@ -1961,12 +1961,12 @@ export function mountPublishedChatCanvas() {
     );
   }
 
-  /**
-   * The owner's computer, serving the task's status lane, names the owner's
-   * chat set aside: the session is bound to it and holds the chat's row there.
-   */
-  function markCanvasChatSetAside(): void {
+  // The task's status lane keeps its computer for the lifetime of its handle.
+  function bindCanvasTaskToOwner(): void {
     handleHostIds.set(session, OWNER_NODE.hostId);
+  }
+
+  function markCanvasChatSetAside(): void {
     seedOwnerRecord("u-1", OWNER_NODE.hostId);
     session.store.setState({
       chatMigration: {
@@ -2052,6 +2052,7 @@ export function mountPublishedChatCanvas() {
 
   async function startDeferredPoolCopyRead(
     instanceId: string,
+    taskStatusHost: "owner" | "pool",
   ): Promise<PendingPoolCopyRead> {
     retirePoolSessionFixtures();
     const entry = poolHostDirectoryEntry(
@@ -2067,6 +2068,7 @@ export function mountPublishedChatCanvas() {
     );
     installRealPoolChatTransport();
     const authority = createCanvasAuthority("dead");
+    if (taskStatusHost === "owner") bindCanvasTaskToOwner();
     useAppLocalNotificationsStore.getState().activateIdentity("u-1");
     const notificationIdsBefore = [
       ...useAppLocalNotificationsStore.getState().orderedIds,
@@ -2337,6 +2339,7 @@ export function mountPublishedChatCanvas() {
     createCanvasAuthority,
     markCanvasOwnerDead,
     restoreCanvasOwner,
+    bindCanvasTaskToOwner,
     markCanvasChatSetAside,
     canvasHandle,
     waitForCanvasHandle,

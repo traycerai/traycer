@@ -5599,6 +5599,128 @@ describe("useChatTimelineFollowLatch", () => {
       expect(onFollowIntentChange).toHaveBeenLastCalledWith(false);
     });
 
+    it.each([
+      { name: "older messages come in shorter than expected", reply: 0 },
+      { name: "a reply comes in with them", reply: 746 },
+    ])(
+      "leaves a focused answer in place, and follows on unless a reply came, when $name",
+      ({ reply }) => {
+        const { node, listRef, result, onFollowIntentChange } =
+          mountHeldFollowing();
+        const { content, place } = installContentLayout(node);
+        const field = content.appendChild(document.createElement("textarea"));
+        place(field, { offset: 1400, height: 40 });
+        listRef.setContentLength(1500);
+        field.focus();
+
+        // The list went down 500 px for messages it expected above the view, and
+        // padded its end to get there. They are 200 px tall.
+        place(field, { offset: 1600, height: 40 });
+        listRef.setContentLength(1700 + reply);
+        content.style.paddingBottom = "500px";
+        shim.setGeometry(node, { scrollTop: 1500, scrollHeight: 2200 + reply });
+        result.current.followEndIfPermitted();
+
+        if (reply > 0) {
+          expect(onFollowIntentChange).toHaveBeenLastCalledWith(false);
+        } else {
+          expect(onFollowIntentChange).not.toHaveBeenCalledWith(false);
+          content.style.paddingBottom = "";
+          shim.setGeometry(node, { scrollTop: 1200, scrollHeight: 1700 });
+          result.current.followEndIfPermitted();
+          expect(onFollowIntentChange).not.toHaveBeenCalledWith(false);
+        }
+        expect(node.scrollTop).toBe(1200);
+      },
+    );
+
+    /** A followed chat at its end, 500 px high of 1500, with the caret in the
+     *  answer of its last row: 150 px of it, and nothing below. The list places
+     *  its rows from the foot of its header. */
+    function mountAnswerRow(headerPx: number) {
+      const mounted = mountHeldFollowing();
+      const { node, listRef } = mounted;
+      const { content, place } = installContentLayout(node);
+      const row = content.appendChild(document.createElement("div"));
+      const field = row.appendChild(document.createElement("textarea"));
+      place(field, { offset: 1400, height: 60 });
+      listRef.setRowElement(FAKE_LAST_ROW_KEY, row);
+      listRef.setLastRowTop(1350 - headerPx);
+      listRef.setRowSize(FAKE_LAST_ROW_KEY, 150);
+      listRef.setContentLength(1500);
+      field.focus();
+      return { ...mounted, field, place };
+    }
+
+    // The browser takes the view down to the new end by itself, so no
+    // correction is left to notice what came in below the field.
+    it.each([
+      { name: "older messages come in shorter", reply: 0, headerPx: 0 },
+      {
+        name: "a reply comes in that adds less than they lost",
+        reply: 60,
+        headerPx: 0,
+      },
+      {
+        name: "a reply comes in as the list's header goes",
+        reply: 60,
+        headerPx: 150,
+      },
+    ])(
+      "leaves a focused answer in place at the end the browser clamps to when $name",
+      ({ reply, headerPx }) => {
+        const { node, listRef, result, onFollowIntentChange, field, place } =
+          mountAnswerRow(headerPx);
+
+        place(field, { offset: 1100, height: 60 });
+        listRef.setLastRowTop(1050);
+        if (reply > 0) listRef.setRowTop("reply", 1200);
+        listRef.setContentLength(1200 + reply);
+        shim.setGeometry(node, {
+          scrollTop: 700 + reply,
+          scrollHeight: 1200 + reply,
+        });
+        result.current.followEndIfPermitted();
+
+        expect(node.scrollTop).toBe(700);
+        if (reply > 0) {
+          expect(onFollowIntentChange).toHaveBeenLastCalledWith(false);
+        } else {
+          expect(onFollowIntentChange).not.toHaveBeenCalledWith(false);
+        }
+      },
+    );
+
+    it("keeps following at the end when the view gets more room than the chat needs", () => {
+      const { node, result, onFollowIntentChange } = mountAnswerRow(0);
+
+      shim.setGeometry(node, {
+        scrollTop: 0,
+        scrollHeight: 1600,
+        clientHeight: 1600,
+      });
+      result.current.followEndIfPermitted();
+
+      expect(onFollowIntentChange).not.toHaveBeenCalledWith(false);
+    });
+
+    it("keeps following at the end when the answer gets shorter before the list measures it", () => {
+      const { node, listRef, result, onFollowIntentChange, field, place } =
+        mountAnswerRow(0);
+
+      place(field, { offset: 1400, height: 20 });
+      result.current.followEndIfPermitted();
+      expect(node.scrollTop).toBe(1000);
+
+      listRef.setRowSize(FAKE_LAST_ROW_KEY, 110);
+      listRef.setContentLength(1460);
+      shim.setGeometry(node, { scrollTop: 960, scrollHeight: 1460 });
+      result.current.followEndIfPermitted();
+
+      expect(node.scrollTop).toBe(960);
+      expect(onFollowIntentChange).not.toHaveBeenCalledWith(false);
+    });
+
     it("keeps a focused answer in place when the correction recheck sees a reply first", () => {
       const { node, result, onFollowIntentChange } = mountHeldFollowing();
       const { content, place } = installContentLayout(node);

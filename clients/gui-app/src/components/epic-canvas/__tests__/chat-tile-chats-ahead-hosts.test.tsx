@@ -119,7 +119,7 @@ describe("before the task says which chats it has", () => {
           useOpeningText({
             tabId: "tab",
             handle,
-            hostId: laneHostId(),
+            jumpInstanceId: "tile",
             tileInstanceId: "tile",
             wanted: "focused",
             opening: { savedPlace: null, oldHistory: null },

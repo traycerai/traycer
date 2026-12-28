@@ -1261,7 +1261,7 @@ function canDiscardStagedUpdate(): boolean {
  * raised (`configureAutoUpdater` sets it false there), so this is a no-op for
  * them.
  */
-function disarmQuitInstall(): void {
+export function disarmQuitInstall(): void {
   if (!autoUpdater.autoInstallOnAppQuit) {
     return;
   }

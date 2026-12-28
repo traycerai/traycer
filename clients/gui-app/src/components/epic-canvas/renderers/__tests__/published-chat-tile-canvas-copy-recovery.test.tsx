@@ -493,6 +493,7 @@ describe("TabGroupView with the live and published chat renderers", () => {
   it("does not report a computer owner probe failure before the copy is adopted", async () => {
     const pending = await startDeferredPoolCopyRead(
       "owner-probe-fails-before-adoption",
+      "pool",
     );
     const fixture = fixtureState.cloudResolverFixture;
     if (fixture === null) {

@@ -1,0 +1,362 @@
+/**
+ * Device copy of words: the page opens before a read or placement finishes.
+ *
+ * One "world" is one app instance: fresh modules, so a fresh registry,
+ * controller, stores and journal (see `held-body-worlds.ts`). A process end
+ * abandons a world without running any of its teardown, keeps the IndexedDB,
+ * and lets go of the locks the world held. The shared hooks and helpers are in
+ * `held-body-journal-suite.ts`.
+ */
+import {
+  FIRST_ACCOUNT,
+  line,
+  startWorld,
+} from "@/lib/registries/test-support/held-body-worlds";
+import {
+  MORE,
+  RESTORE_HOLD_MS,
+  WORDS,
+  endProcess,
+  nextName,
+  startWorldWhileJournalHeld,
+  suite,
+  typeAndNeverConfirm,
+  installHeldBodyJournalSuiteHooks,
+} from "@/lib/registries/test-support/held-body-journal-suite";
+import { captureTimeouts } from "@/lib/registries/test-support/captured-timeouts";
+import { describe, expect, it, vi } from "vitest";
+import { journalKeys } from "@/lib/persist/test-support/held-body-journal-reader";
+import { act, waitFor } from "@testing-library/react";
+
+installHeldBodyJournalSuiteHooks();
+
+async function storeMarkerForNextOpen(name: string): Promise<void> {
+  const first = await startWorld({ name, userId: FIRST_ACCOUNT });
+  const journal = await import("@/lib/persist/held-body-journal");
+  const stored = Promise.withResolvers<void>();
+  const unsubscribe = journal.heldBodyJournal.observe({
+    writerReleased: (_account, _epic) => undefined,
+    stored: () => stored.resolve(),
+    faulted: () => undefined,
+    cleared: () => undefined,
+  });
+  try {
+    first.rig.setEditorClientId(4001);
+    first.rig.typeWithoutSending(first.edits.append(0, WORDS));
+    await Promise.all(
+      first.rig.transportSpy.workers.map((worker) => worker.flush()),
+    );
+    await stored.promise;
+  } finally {
+    unsubscribe();
+  }
+  expect(await journalKeys()).not.toEqual([]);
+  endProcess();
+}
+
+describe("restoring kept words after the page opens", () => {
+  it("a readable seed whose first placement misses the deadline stays editable and restores on reopen", async () => {
+    const name = nextName();
+    const first = await startWorld({ name, userId: FIRST_ACCOUNT });
+    await typeAndNeverConfirm(first);
+    endProcess();
+
+    let refusePlacement = true;
+    let refusals = 0;
+    vi.spyOn(performance, "now").mockReturnValue(1_000);
+    vi.doMock(
+      "@/stores/epics/open-epic/runtime/worker/stage-artifact-body-replay",
+      async (importOriginal) => {
+        const actual =
+          await importOriginal<
+            typeof import("@/stores/epics/open-epic/runtime/worker/stage-artifact-body-replay")
+          >();
+        return {
+          ...actual,
+          stageBodyObligation: (
+            input: Parameters<typeof actual.stageBodyObligation>[0],
+          ) => {
+            if (refusePlacement && input.edits.length > 0) {
+              refusals += 1;
+              throw new Error("test refuses first restored placement");
+            }
+            return actual.stageBodyObligation(input);
+          },
+        };
+      },
+    );
+    const held = (suite.timeouts ??= captureTimeouts(
+      [RESTORE_HOLD_MS, 30_000],
+      "open-epic/session-registry.ts",
+    ));
+    const opening = startWorld({
+      startsOnPool: true,
+      name,
+      userId: FIRST_ACCOUNT,
+    });
+    try {
+      await waitFor(() => expect(refusals).toBeGreaterThan(0));
+      await waitFor(() =>
+        expect(held.pending(RESTORE_HOLD_MS)).toBeGreaterThan(0),
+      );
+      held.fire(RESTORE_HOLD_MS);
+      const second = await opening;
+      await waitFor(() => expect(second.rig.snapshot().shown).toEqual(line()));
+
+      // The words remain stored in the device journal, so exit reads stay clean
+      // and reopen restores them cleanly.
+      const registry = second.registry.__getOpenEpicRegistryForTests();
+      expect(registry.getUnsyncedEdits()).toEqual([]);
+
+      await second.rig.type(second.edits.append(0, MORE));
+      expect(second.rig.snapshot().shown).toEqual(line(MORE));
+      refusePlacement = false;
+      second.closeTab();
+      expect(held.fire(30_000)).toBe(1);
+      expect(second.peekHandle()).toBeNull();
+      const reopened = await second.open();
+      await waitFor(() =>
+        expect(second.occurrences(reopened.snapshot().shown ?? [], WORDS)).toBe(
+          1,
+        ),
+      );
+    } finally {
+      vi.doUnmock(
+        "@/stores/epics/open-epic/runtime/worker/stage-artifact-body-replay",
+      );
+      vi.restoreAllMocks();
+    }
+  }, 20_000);
+
+  it("a placement lost with its worker is not withdrawn at once by the replacement a Retry builds", async () => {
+    const name = nextName();
+    await storeMarkerForNextOpen(name);
+
+    let refusals = 0;
+    let clock = 1_000;
+    vi.spyOn(performance, "now").mockImplementation(() => clock);
+    vi.doMock(
+      "@/stores/epics/open-epic/runtime/worker/stage-artifact-body-replay",
+      async (importOriginal) => {
+        const actual =
+          await importOriginal<
+            typeof import("@/stores/epics/open-epic/runtime/worker/stage-artifact-body-replay")
+          >();
+        return {
+          ...actual,
+          stageBodyObligation: (
+            input: Parameters<typeof actual.stageBodyObligation>[0],
+          ) => {
+            if (input.edits.length > 0) {
+              refusals += 1;
+              throw new Error("test refuses the placement");
+            }
+            return actual.stageBodyObligation(input);
+          },
+        };
+      },
+    );
+    // Held: the registry's own waits of the opening bound and of zero. A
+    // placement that starts past its deadline schedules the zero wait.
+    const held = (suite.timeouts ??= captureTimeouts(
+      [RESTORE_HOLD_MS, 0],
+      "open-epic/session-registry.ts",
+    ));
+    const takeStarted = Promise.withResolvers<{
+      readonly take: Promise<readonly { readonly artifactId: string }[]>;
+    }>();
+    try {
+      const { world, release } = await startWorldWhileJournalHeld(
+        {
+          name,
+          userId: FIRST_ACCOUNT,
+          observeHeldBodyTake: (take) => takeStarted.resolve({ take }),
+          tapWorkerFatals: true,
+        },
+        () => suite.locks.holdQueries(),
+      );
+      const { take } = await takeStarted.promise;
+      // The opening bound passed without the held words. The late take now
+      // starts its placement, which the runtime refuses.
+      release();
+      await take;
+      await waitFor(() => expect(refusals).toBeGreaterThan(0));
+      await Promise.all(
+        world.rig.transportSpy.workers.map((worker) => worker.flush()),
+      );
+      expect(world.occurrences(world.rig.snapshot().shown ?? [], WORDS)).toBe(
+        0,
+      );
+
+      // The worker dies with the placement unfinished and the person's Retry
+      // comes after the claim's own deadline.
+      const sessionsBefore = world.rig.transportSpy.sessions.length;
+      const fatal = world.rig.workerFatals.at(-1);
+      if (fatal === undefined) throw new Error("expected the window's worker");
+      // The page is open to typing from here, so the wait for Retry does not
+      // count towards the time the edits may keep it closed.
+      await act(async () => {
+        fatal();
+        await Promise.resolve();
+      });
+      clock += RESTORE_HOLD_MS + 1_000;
+      act(() => world.retryTask());
+      await world.rig.replacementPoolSeeds(sessionsBefore, line(), undefined);
+      // The replacement's placement still has all of its time and no withdrawal
+      // is waiting to run.
+      await waitFor(() =>
+        expect(held.pending(RESTORE_HOLD_MS)).toBeGreaterThan(0),
+      );
+      expect(held.pending(0)).toBe(0);
+    } finally {
+      vi.doUnmock(
+        "@/stores/epics/open-epic/runtime/worker/stage-artifact-body-replay",
+      );
+      vi.restoreAllMocks();
+    }
+  }, 20_000);
+
+  it("places a late journal take into the already-open editor and restores it once after restart", async () => {
+    const name = nextName();
+    await storeMarkerForNextOpen(name);
+
+    const takeStarted = Promise.withResolvers<{
+      readonly take: Promise<readonly { readonly artifactId: string }[]>;
+    }>();
+    const { world, release } = await startWorldWhileJournalHeld(
+      {
+        name,
+        userId: FIRST_ACCOUNT,
+        observeHeldBodyTake: (take) => takeStarted.resolve({ take }),
+      },
+      () => suite.locks.holdQueries(),
+    );
+    const { take } = await takeStarted.promise;
+    const laterStored = Promise.withResolvers<void>();
+    const currentJournal = await import("@/lib/persist/held-body-journal");
+    const stopObservingLaterStore = currentJournal.heldBodyJournal.observe({
+      writerReleased: (_account, _epic) => undefined,
+      stored: () => laterStored.resolve(),
+      faulted: () => undefined,
+      cleared: () => undefined,
+    });
+
+    try {
+      expect(world.rig.snapshot().shown).toEqual(line());
+      world.rig.setEditorClientId(4002);
+      world.rig.typeWithoutSending(world.edits.append(0, MORE));
+      expect(world.rig.snapshot().shown).toEqual(line(MORE));
+      await Promise.all(
+        world.rig.transportSpy.workers.map((worker) => worker.flush()),
+      );
+      await laterStored.promise;
+
+      release();
+      const bodies = await take;
+      await Promise.all(
+        world.rig.transportSpy.workers.map((worker) => worker.flush()),
+      );
+
+      expect({
+        bodies: bodies.map(({ artifactId }) => artifactId),
+        shown: world.rig.snapshot().shown,
+        restoredWordCount: world.occurrences(
+          world.rig.snapshot().shown ?? [],
+          WORDS,
+        ),
+        typedWordCount: world.occurrences(
+          world.rig.snapshot().shown ?? [],
+          MORE,
+        ),
+      }).toEqual({
+        bodies: [world.artifactId],
+        shown: ["published words vn2b vn2c"],
+        restoredWordCount: 1,
+        typedWordCount: 1,
+      });
+
+      endProcess();
+      const thirdTakeStarted = Promise.withResolvers<{
+        readonly take: Promise<readonly { readonly artifactId: string }[]>;
+      }>();
+      const third = await startWorld({
+        name,
+        userId: FIRST_ACCOUNT,
+        observeHeldBodyTake: (thirdTake) =>
+          thirdTakeStarted.resolve({ take: thirdTake }),
+      });
+      const { take: thirdTake } = await thirdTakeStarted.promise;
+      const [thirdBodies] = await Promise.all([thirdTake]);
+      await Promise.all(
+        third.rig.transportSpy.workers.map((worker) => worker.flush()),
+      );
+      const thirdShown = third.rig.snapshot().shown ?? [];
+
+      expect({
+        restoredBodies: thirdBodies.map(({ artifactId }) => artifactId),
+        shown: thirdShown,
+        restoredWordCount: third.occurrences(thirdShown, WORDS),
+        typedWordCount: third.occurrences(thirdShown, MORE),
+      }).toEqual({
+        restoredBodies: [third.artifactId],
+        shown: ["published words vn2b vn2c"],
+        restoredWordCount: 1,
+        typedWordCount: 1,
+      });
+    } finally {
+      stopObservingLaterStore();
+      release();
+      await take;
+    }
+  }, 20_000);
+
+  it("keeps an intervening edit at its distinct authored position when the take arrives late", async () => {
+    const name = nextName();
+    await storeMarkerForNextOpen(name);
+
+    const takeStarted = Promise.withResolvers<{
+      readonly take: Promise<readonly { readonly artifactId: string }[]>;
+    }>();
+    const { world, release } = await startWorldWhileJournalHeld(
+      {
+        name,
+        userId: FIRST_ACCOUNT,
+        observeHeldBodyTake: (take) => takeStarted.resolve({ take }),
+      },
+      () => suite.locks.holdQueries(),
+    );
+    const { take } = await takeStarted.promise;
+
+    try {
+      expect(world.rig.snapshot().shown).toEqual(line());
+      world.rig.setEditorClientId(4002);
+      world.rig.typeWithoutSending(world.edits.after(0, "published", MORE));
+      expect(world.rig.snapshot().shown).toEqual(["published vn2c words"]);
+      await Promise.all(
+        world.rig.transportSpy.workers.map((worker) => worker.flush()),
+      );
+
+      release();
+      const bodies = await take;
+      await Promise.all(
+        world.rig.transportSpy.workers.map((worker) => worker.flush()),
+      );
+      const shown = world.rig.snapshot().shown ?? [];
+
+      expect({
+        bodies: bodies.map(({ artifactId }) => artifactId),
+        shown,
+        restoredWordCount: world.occurrences(shown, WORDS),
+        typedWordCount: world.occurrences(shown, MORE),
+      }).toEqual({
+        bodies: [world.artifactId],
+        shown: ["published vn2c words vn2b"],
+        restoredWordCount: 1,
+        typedWordCount: 1,
+      });
+    } finally {
+      release();
+      await take;
+    }
+  }, 20_000);
+});

@@ -68,6 +68,9 @@ const MIGRATED_CALLERS: readonly string[] = [
   // install READ, whose failures it must tell apart from an absent record,
   // and maps the record through the same function.
   "clients/shared/host-update/contender.ts",
+  // Starting a stopped host from Desktop: compares the installation the person
+  // confirmed with the one found under the install lock.
+  "clients/traycer-cli/src/commands/service-install.ts",
   // Desktop main's own capture, migrated with Q7. It is the only caller
   // outside this package, and the only one whose encoded string is compared
   // ACROSS A PROCESS BOUNDARY: desktop main reads the fingerprint from disk

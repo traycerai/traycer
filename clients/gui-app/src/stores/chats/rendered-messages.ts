@@ -158,6 +158,7 @@ import {
   personMessageOf,
   personReactionOf,
 } from "@traycer/protocol/persistence/chat-transcript/person-message";
+import { isPersonReplyToolName } from "@/lib/chat/traycer-tool-name";
 import {
   buildSetupCardRows,
   type SetupCardWindows,
@@ -721,18 +722,61 @@ function checkpointSignature(view: CheckpointManifestView | null): string {
 }
 
 /**
- * Pure event-log projection of a `turn.stopped` event - everything
- * `turnStoppedInfoByTurnKey` can know without looking at the turn's
- * rendered rows. `withTurnCompletion` upgrades this into the UI-facing
- * `ChatMessageStoppedInfo` (adding `turnHadOutput`) once it has row
- * visibility, which this pure scan does not.
- *
  * `turn.stopped` folding lives in the shared row projection: a stopped turn can
  * ADD a row (the synthesized boundary after a trailing steer) and can BE a row
  * (a Stop that landed before any assistant record), so the host numbers
  * ordinals from this exact fold. Consumed here rather than mirrored.
  */
-type TurnStoppedEventInfo = TurnStoppedInfo;
+type TurnStoppedEventInfo = TurnStoppedInfo & { readonly earlierReply?: true };
+
+// A Stop can belong to a new launch with no row of its own. Keep the
+// previous part out of this turn's elapsed time and copy action.
+function stopsWithEarlierReplies(
+  events: readonly OpenChatEvent[],
+  messages: readonly OpenMessage[],
+  timings: ReadonlyMap<string, TurnLifecycleTiming>,
+): ReadonlyMap<string, TurnStoppedEventInfo> {
+  const stops = turnStoppedInfoByTurnKey(events);
+  if (!stops.size) return stops;
+  const replies = new Map<string, string>();
+  // Focused copies omit the starter on turn.started, but keep it on Stop.
+  let prompt: string | null = null;
+  for (const message of messages) {
+    if (message.role === "user") {
+      prompt = message.messageId;
+      continue;
+    }
+    const key = assistantTurnKey(message);
+    const request = timings.get(key)?.first ?? prompt;
+    if (
+      request &&
+      message.blocks.some((block) =>
+        block.type === "text"
+          ? !block.providerNotice && block.text.trim().length > 0
+          : block.type === "tool_call" &&
+            (block.botSendReceipt?.kind === "reply" ||
+              block.externalReply?.status === "posted" ||
+              (personMessageOf(block)?.reached && !block.externalReply)),
+      )
+    )
+      replies.set(key, request);
+  }
+  const answered = new Set<string>();
+  const result = new Map<string, TurnStoppedEventInfo>(stops);
+  for (const event of events) {
+    if (event.turnId === null) continue;
+    if (event.type === "turn.interrupted") {
+      const request = replies.get(event.turnId);
+      if (request) answered.add(request);
+    }
+    if (event.type === "turn.stopped") {
+      const stop = stops.get(event.turnId);
+      if (stop?.messageId && answered.has(stop.messageId))
+        result.set(event.turnId, { ...stop, earlierReply: true });
+    }
+  }
+  return result;
+}
 
 interface TurnLifecycleTiming {
   readonly first: string | null;
@@ -740,6 +784,24 @@ interface TurnLifecycleTiming {
   readonly endedAt: number | null;
   /** The turn ended by itself: not stopped, interrupted or failed. */
   readonly completed: boolean;
+  readonly continuedMove?: true;
+}
+
+// Detailed keeps the move event after the host removes the provisional
+// warning. Only the next start of the same request can confirm it.
+function markContinuedMove(
+  timings: Map<string, TurnLifecycleTiming>,
+  moved: string,
+  start: OpenChatEvent,
+): void {
+  const cut = timings.get(moved);
+  if (
+    cut &&
+    start.turnId !== moved &&
+    cut.first !== null &&
+    cut.first === start.messageId
+  )
+    timings.set(moved, { ...cut, continuedMove: true });
 }
 
 /**
@@ -762,10 +824,15 @@ function turnLifecycleTimingFromEvents(
   events: ReadonlyArray<OpenChatEvent>,
 ): ReadonlyMap<string, TurnLifecycleTiming> {
   const out = new Map<string, TurnLifecycleTiming>();
+  let moved: string | null = null;
   for (const event of events) {
     if (event.turnId === null) continue;
     switch (event.type) {
       case "turn.started": {
+        if (moved !== null) {
+          markContinuedMove(out, moved, event);
+          moved = null;
+        }
         const previous = out.get(event.turnId);
         out.set(event.turnId, {
           first:
@@ -781,6 +848,12 @@ function turnLifecycleTimingFromEvents(
       case "turn.completed":
       case "turn.stopped":
       case "turn.interrupted": {
+        if (
+          event.type === "turn.interrupted" &&
+          event.metadata?.["moved"] === true
+        )
+          moved = event.turnId;
+        if (event.type === "turn.stopped") moved = null;
         const current = out.get(event.turnId) ?? {
           first: null,
           startedAt: null,
@@ -1068,7 +1141,7 @@ function turnPauseSignature(pause: TurnPauseAccounting): string {
 function stoppedSignature(stopped: TurnStoppedEventInfo | null): string {
   return stopped === null
     ? "stopped:none"
-    : `stopped:${stopped.stoppedAt}:${stopped.reason ?? ""}`;
+    : `stopped:${Boolean(stopped.earlierReply)}:${stopped.stoppedAt}:${stopped.reason ?? ""}`;
 }
 
 /** What the walk below learned about one durable assistant turn. */
@@ -1708,13 +1781,18 @@ export function useRenderedMessages(
     () => completedSteerMessageIds(input.events, input.rowContext),
     [input.events, input.rowContext],
   );
-  const turnStoppedByTurnKey = useMemo(
-    () => turnStoppedInfoByTurnKey(input.events),
-    [input.events],
-  );
   const turnLifecycleTimingByTurnKey = useMemo(
     () => turnLifecycleTimingFromEvents(input.events),
     [input.events],
+  );
+  const turnStoppedByTurnKey = useMemo(
+    () =>
+      stopsWithEarlierReplies(
+        input.events,
+        input.messages,
+        turnLifecycleTimingByTurnKey,
+      ),
+    [input.events, input.messages, turnLifecycleTimingByTurnKey],
   );
   // The setup card row(s) are derived from the same event log, keyed on events
   // plus the (stable) binding identity, so a streamed delta doesn't re-scan or
@@ -1912,6 +1990,12 @@ export function useRenderedMessages(
       messages: partition.settled,
       continuation: {
         running: activeTurnId ?? liveTurnKey,
+        activeTurnUserMessageId,
+        activating:
+          activeTurnId === null &&
+          liveTurnKey === null &&
+          pendingTurn === null &&
+          activeRunState === "running",
         skeleton: input.skeleton,
         latestForkable: input.latestForkable,
         detailedSkeleton: input.detailedSkeleton,
@@ -1939,6 +2023,8 @@ export function useRenderedMessages(
     input.skeleton,
     input.latestForkable,
     input.detailedSkeleton,
+    activeTurnUserMessageId,
+    pendingTurn,
     liveTurnKey,
     partition,
     userMessagesById,
@@ -2089,12 +2175,13 @@ export function useRenderedMessages(
     // the moment the host's delivery view says so. The host's own removal
     // follows (on the windowed line, a reindex and a resnapshot later); this is
     // the one place that gap is closed, and every row below reads these.
+    const requeued = waitingDeliveries(waiting);
     const shownPersisted = withoutWithdrawnUserRow(
-      persisted,
+      withoutRequeued(persisted, requeued),
       hiddenWithdrawnMessageId,
     );
     const shownActiveTurn = withoutWithdrawnUserRow(
-      activeTurn,
+      withoutRequeued(activeTurn, requeued),
       hiddenWithdrawnMessageId,
     );
     const shownPending = withoutWithdrawnUserRow(
@@ -2461,6 +2548,31 @@ function withOwedAutonomousResume(
     return rows;
   }
   return [...rows.slice(0, -1), { ...last, autonomousResumeOwed: true }];
+}
+
+// A stopped steer can return to the queue under a new prompt id before its
+// old transcript row disappears. The service delivery survives that change.
+function waitingDeliveries(waiting: readonly ChatMessageModel[]) {
+  const deliveries = new Map<string, ChatMessageModel>();
+  for (const row of waiting) {
+    const delivery = row.externalMessage?.deliveryId;
+    if (delivery) deliveries.set(delivery, row);
+  }
+  return deliveries;
+}
+
+function withoutRequeued(
+  rows: readonly ChatMessageModel[],
+  deliveries: ReadonlyMap<string, ChatMessageModel>,
+) {
+  if (!deliveries.size) return rows;
+  return rows.filter((row) => {
+    const delivery = row.externalMessage?.deliveryId;
+    if (!delivery) return true;
+    const queued = deliveries.get(delivery);
+    // On resume the new transcript row can arrive before the queue clears.
+    return !queued || (queued.id === row.id && !queued.heldOutside);
+  });
 }
 
 /**
@@ -3081,6 +3193,8 @@ interface AssistantTurnAccumulator {
 interface PersistedMessagesRenderInput {
   readonly continuation?: {
     readonly running: string | null;
+    readonly activeTurnUserMessageId: string | null;
+    readonly activating: boolean;
     readonly skeleton: RenderedMessagesInput["skeleton"];
     readonly latestForkable: RenderedMessagesInput["latestForkable"];
     readonly detailedSkeleton: RenderedMessagesInput["skeleton"];
@@ -3659,6 +3773,31 @@ function displayTurnEnding(
   };
 }
 
+function movedEnding(block: OpenContentBlock): boolean {
+  return (
+    block.type === "error" &&
+    block.failure === null &&
+    sessionContinuation(block.code, block.message) === "moved"
+  );
+}
+
+// Only the host can retire a moved ending. A later turn could be a new
+// request, and a Focused copy can omit the original request id entirely.
+function hideMoveEnding(
+  args: PersistedAssistantTurnRenderInput,
+  acc: AssistantTurnAccumulator,
+  lifecycle: TurnLifecycleTiming | null,
+): boolean {
+  if (!acc.blocks.some(movedEnding)) return lifecycle?.continuedMove === true;
+  const first = lifecycle?.first ?? null;
+  const { continuation, activeRunState } = args.input;
+  if (!continuation || activeRunState !== "running") return false;
+  // Before the host names the running turn, only the tail is awaiting it.
+  if (continuation.activating)
+    return args.emittedTurns.size === args.turnAccumulator.size;
+  return first !== null && continuation.activeTurnUserMessageId === first;
+}
+
 function outsideInputSignature(record: OpenUserMessage | undefined): string {
   if (record?.message.kind !== "external") return "";
   return JSON.stringify([
@@ -3736,6 +3875,7 @@ function renderPersistedAssistantMessageTurn(
     acc.timestamp,
   );
   const { first, signature } = turnStarter(lifecycle, args.userMessagesById);
+  const hideMovedEnding = hideMoveEnding(args, acc, lifecycle);
   const cacheKey = [
     acc.messageId,
     turnBlocksSignature(acc),
@@ -3744,6 +3884,7 @@ function renderPersistedAssistantMessageTurn(
     completionToken,
     String(retryTurnEnded),
     String(continued),
+    String(hideMovedEnding),
     timing.cacheToken,
     signature,
     runState ?? "none",
@@ -3769,6 +3910,7 @@ function renderPersistedAssistantMessageTurn(
   const models = renderAssistantTurnRows({
     first,
     acc: displayTurnEnding(acc, continued),
+    hideMovedEnding,
     turnKey,
     checkpointView,
     turnComplete,
@@ -4186,6 +4328,7 @@ function turnBlocksSignature(acc: AssistantTurnAccumulator): string {
 }
 
 interface AssistantTurnRenderInput {
+  readonly hideMovedEnding: boolean;
   readonly first: string | null;
   readonly acc: AssistantTurnAccumulator;
   readonly turnKey: string;
@@ -4333,16 +4476,16 @@ function renderAssistantTurnRows(
         createdAt: input.rowAnchorAt,
       };
     }
-    const sliceBlocks = (
+    const planned = (
       homedSlices.get(entry.chunkIndex) ?? entry.blockIndices
     ).map((index) => blocks[index]);
-    // A slice whose every block was a child homed into an earlier card's
-    // slice hides exactly like a slice of hidden retries: no bare row between
-    // two steers.
-    const emptiedByHoming =
-      sliceBlocks.length === 0 && entry.blockIndices.length > 0;
+    // Hide after planning so the host's slice ids remain stable. A slice
+    // emptied by this or by homing children should leave no bare row.
+    const sliceBlocks = input.hideMovedEnding
+      ? planned.filter((block) => !movedEnding(block))
+      : planned;
     if (
-      emptiedByHoming ||
+      (sliceBlocks.length === 0 && entry.blockIndices.length > 0) ||
       (sliceBlocks.length > 0 &&
         sliceBlocks.every(
           (block) =>
@@ -4378,7 +4521,20 @@ function renderAssistantTurnRows(
       elapsedStartedAt: input.elapsedStartedAt,
       rowIdByBlockId,
     });
-    return outsideInputs ? { ...slice, outsideInputs } : slice;
+    const visible = input.hideMovedEnding
+      ? {
+          ...slice,
+          segments: slice.segments.map((segment) =>
+            segment.kind === "tool" &&
+            segment.endState === "interrupted" &&
+            !segment.stopped &&
+            isPersonReplyToolName(segment.toolName)
+              ? { ...segment, endState: null }
+              : segment,
+          ),
+        }
+      : slice;
+    return outsideInputs ? { ...visible, outsideInputs } : visible;
   });
 
   // Visibility never renumbers the shared plan. A hidden trailing slice must
@@ -4579,6 +4735,7 @@ function withTurnCompletion(
       : {
           stoppedAt: input.stopped.stoppedAt,
           reason: input.stopped.reason,
+          ...(input.stopped.earlierReply ? { earlierReply: true } : {}),
           turnHadOutput: turnReplySegments.some(
             (segment) => segment.kind !== "autonomous_resume",
           ),
@@ -5458,6 +5615,27 @@ function renderWaitingPersonSend(
   ctx: RenderedMessagesDisplayContext,
 ): ChatMessageModel[] {
   const message = item.message;
+  if (message.kind === "external") {
+    const row = renderUserMessage(
+      {
+        role: "user",
+        messageId: item.messageId,
+        sender: item.sender,
+        message,
+        timestamp: item.createdAt,
+        sessionAnchor: null,
+      },
+      ctx,
+      null,
+    );
+    return [
+      {
+        ...row,
+        persistentMessageId: null,
+        ...(item.status === "paused" ? { heldOutside: true } : {}),
+      },
+    ];
+  }
   if (message.kind !== "user") return [];
   const row = renderUnstoredUserRow(
     {
@@ -5631,6 +5809,7 @@ function renderLiveAssistant(
   return renderAssistantTurnRows({
     first: input.first,
     acc,
+    hideMovedEnding: false,
     turnKey: liveAssistant.turnId,
     checkpointView: input.checkpointViews.get(liveAssistant.turnId) ?? null,
     // Live turn is by definition still streaming — hold back the group.
@@ -5800,6 +5979,7 @@ function renderStoppedTurnsWithoutAssistantRecords(
       stopped: {
         stoppedAt: stopped.stoppedAt,
         reason: stopped.reason,
+        ...(stopped.earlierReply ? { earlierReply: true } : {}),
         turnHadOutput: false,
         turnReplySegments: [],
       },
