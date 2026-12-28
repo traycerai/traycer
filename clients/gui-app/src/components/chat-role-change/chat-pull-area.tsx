@@ -12,11 +12,11 @@ import {
 } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { GripVertical } from "lucide-react";
+import { AskBeforeChange } from "@/components/chat-role-change/ask-before-change";
 import {
   followPress,
   type PointerAt,
 } from "@/components/chat-role-change/follow-press";
-import { useChangeTo } from "@/components/chat-role-change/use-change-to";
 import { useDropPlaces } from "@/components/chat-role-change/use-drop-places";
 import {
   useChatOnComputer,
@@ -38,10 +38,11 @@ interface Pull {
   readonly from: PointerAt;
 }
 
-/** What is shown of a pull, as the pointer moves it and lets it go. */
+/** What is shown of a pull, as the pointer moves it. */
 interface ShownPull {
   readonly move: (at: PointerAt) => void;
-  readonly drop: (at: PointerAt) => void;
+  /** Whether the chat is dropped when it is let go there. */
+  readonly isDrop: (at: PointerAt) => boolean;
 }
 
 /**
@@ -54,6 +55,7 @@ export function ChatPullArea(props: {
   readonly children: (pull: NowPull) => ReactNode;
 }): ReactNode {
   const [pull, setPull] = useState<Pull | null>(null);
+  const [droppedId, setDroppedId] = useState<string | null>(null);
   const shown = useRef<ShownPull>(null);
   const endPress = useRef<(() => void) | null>(null);
   const wasPull = useRef(false);
@@ -83,7 +85,7 @@ export function ChatPullArea(props: {
         shown.current?.move(at);
       },
       drop: (at) => {
-        shown.current?.drop(at);
+        if (shown.current?.isDrop(at) === true) setDroppedId(chatId);
       },
       end: () => {
         setPull(null);
@@ -93,28 +95,38 @@ export function ChatPullArea(props: {
   const pulled =
     pull === null ? [] : chatWithAllUnder(props.groups, pull.chatId);
   return (
-    <div
-      className="contents"
-      onPointerDown={press}
-      onClickCapture={(event) => {
-        // The press was a pull, so it picks no row. A key has no `detail`.
-        if (wasPull.current && event.detail > 0) event.stopPropagation();
-      }}
-    >
-      {props.children({
-        grip,
-        pulled: pulled.map(({ id }) => id),
-        overHeading:
-          pull === null ? null : (
-            <PulledChat
-              ref={shown}
-              pull={pull}
-              chat={pulled.at(0) ?? null}
-              onEnd={end}
-            />
-          ),
-      })}
-    </div>
+    <>
+      <div
+        className="contents"
+        onPointerDown={press}
+        onClickCapture={(event) => {
+          // The press was a pull, so it picks no row. A key has no `detail`.
+          if (wasPull.current && event.detail > 0) event.stopPropagation();
+        }}
+      >
+        {props.children({
+          grip,
+          pulled: pulled.map(({ id }) => id),
+          overHeading:
+            pull === null ? null : (
+              <PulledChat
+                ref={shown}
+                pull={pull}
+                chat={pulled.at(0) ?? null}
+                onEnd={end}
+              />
+            ),
+        })}
+      </div>
+      {droppedId === null ? null : (
+        <DroppedChat
+          chatId={droppedId}
+          onEnd={() => {
+            setDroppedId(null);
+          }}
+        />
+      )}
+    </>
   );
 }
 
@@ -176,7 +188,6 @@ function PulledRow(
 ): ReactNode {
   const { ref, pull, chat, row, onEnd } = props;
   const places = useDropPlaces(row);
-  const changeTo = useChangeTo(row);
   const strip = useRef<HTMLDivElement>(null);
   const [{ x, y, isOver }, setAt] = useState({
     ...pull.from,
@@ -200,10 +211,7 @@ function PulledRow(
         setAt({ ...at, isOver: isOn(strip.current, at) });
       });
     },
-    drop: (at) => {
-      if (wasSeenLit.current && isOn(strip.current, at))
-        changeTo({ kind: "bot" });
-    },
+    isDrop: (at) => wasSeenLit.current && isOn(strip.current, at),
   }));
   if (places === null) return <EndOfPull onEnd={onEnd} />;
   return (
@@ -242,6 +250,24 @@ function PulledRow(
         document.body,
       )}
     </>
+  );
+}
+
+/** The question before the chat is changed. */
+function DroppedChat(props: {
+  readonly chatId: string;
+  readonly onEnd: () => void;
+}): ReactNode {
+  const row = useChatOnComputer(props.chatId);
+  return row === null ? (
+    <EndOfPull onEnd={props.onEnd} />
+  ) : (
+    <AskBeforeChange
+      {...row}
+      place={{ kind: "bot" }}
+      returnFocusTo={null}
+      onClose={props.onEnd}
+    />
   );
 }
 

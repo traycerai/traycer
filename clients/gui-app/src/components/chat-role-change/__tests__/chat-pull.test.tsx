@@ -236,8 +236,24 @@ function dispatchPointer(
 }
 
 function expectNoChangeAsked(rig: RoleChangeRig): void {
+  expectNothingSent(rig);
+  expect(
+    screen.queryByRole("dialog", { name: /^Make “.+” a bot\?$/ }),
+  ).toBeNull();
+}
+
+function expectNothingSent(rig: RoleChangeRig): void {
   expect(rig.host.asked).toHaveLength(0);
   expect(rig.host.changeRequests).toHaveLength(0);
+}
+
+async function confirmBot(name: string): Promise<void> {
+  const question = await screen.findByRole("dialog", {
+    name: `Make “${name}” a bot?`,
+  });
+  await userEvent
+    .setup()
+    .click(within(question).getByRole("button", { name: "Make bot" }));
 }
 
 function expectPullGone(name: string): void {
@@ -300,7 +316,7 @@ async function beginPull(button: HTMLElement): Promise<void> {
 
 describe("pulling a worker onto the bot strip", () => {
   it.each(["lesson", "task"] as const)(
-    "%s window sends one bot change for the worker when released on the strip",
+    "%s window asks after a release on the strip, then sends one bot change",
     async (windowKind) => {
       const rig =
         windowKind === "lesson"
@@ -319,6 +335,9 @@ describe("pulling a worker onto the bot strip", () => {
       await beginPull(button);
       await overStrip();
       up(120, 30);
+      await screen.findByRole("dialog", { name: "Make “worker” a bot?" });
+      expectNothingSent(rig);
+      await confirmBot("worker");
 
       await waitFor(() => expect(change).toHaveLength(1));
       expect(change[0]).toMatchObject({
@@ -390,18 +409,16 @@ describe("pulling a worker onto the bot strip", () => {
     async (framesAfterEntry) => {
       const rig = await openTaskChatsWindow([bot, worker]);
       await openWorkers(1);
-      rig.host.respondNext(previewChange(rig.epicId, ["worker"]));
       await beginPull(pullableRow("worker"));
       const runFrame = holdFrames();
       move(120, 30, 1);
       expect(screen.getByText("becomes a bot")).toBeTruthy();
       for (let frame = 0; frame < framesAfterEntry; frame += 1) runFrame();
       up(120, 30);
-      const expectedChanges = framesAfterEntry === 2 ? 1 : 0;
-      await waitFor(() =>
-        expect(rig.host.changeRequests).toHaveLength(expectedChanges),
-      );
-      expect(rig.host.asked).toHaveLength(expectedChanges);
+      expect(
+        screen.queryAllByRole("dialog", { name: "Make “worker” a bot?" }),
+      ).toHaveLength(framesAfterEntry === 2 ? 1 : 0);
+      expectNothingSent(rig);
     },
   );
 
@@ -417,8 +434,7 @@ describe("pulling a worker onto the bot strip", () => {
     move(120, 30, 1);
     runFrame();
     up(120, 30);
-    await waitFor(() => expect(rig.host.changeRequests).toHaveLength(0));
-    expect(rig.host.asked).toHaveLength(0);
+    expectNoChangeAsked(rig);
   });
 
   it("rejects a same-frame leave and return to the strip", async () => {
@@ -432,6 +448,56 @@ describe("pulling a worker onto the bot strip", () => {
     });
     expectNoChangeAsked(rig);
     expectPullGone("worker");
+  });
+
+  it("cancels the question and lets the worker be pulled again", async () => {
+    const rig = await openTaskChatsWindow([bot, worker]);
+    await openWorkers(1);
+    await pullOverStrip(pullableRow("worker"));
+    up(120, 30);
+    const question = await screen.findByRole("dialog", {
+      name: "Make “worker” a bot?",
+    });
+    expectNothingSent(rig);
+    await userEvent
+      .setup()
+      .click(within(question).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expectNoChangeAsked(rig));
+    expect(pullableRow("worker")).toBeTruthy();
+
+    await pullOverStrip(pullableRow("worker"));
+    up(120, 30);
+    expect(
+      await screen.findByRole("dialog", { name: "Make “worker” a bot?" }),
+    ).toBeTruthy();
+    expectNothingSent(rig);
+  });
+
+  it("closes a drop question when its worker disappears and does not reopen it", async () => {
+    const rig = await openTaskChatsWindow([bot, worker]);
+    await openWorkers(1);
+    await pullOverStrip(pullableRow("worker"));
+    up(120, 30);
+    expect(
+      await screen.findByRole("dialog", { name: "Make “worker” a bot?" }),
+    ).toBeTruthy();
+    expectNothingSent(rig);
+
+    rig.host.setListChats([bot]);
+    act(() => invalidateEpicChatRecords(rig.queryClient, ROLE_CHANGE_HOST_ID));
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: "Make “worker” a bot?" }),
+      ).toBeNull(),
+    );
+    expectNoChangeAsked(rig);
+
+    rig.host.setListChats([bot, worker]);
+    act(() => invalidateEpicChatRecords(rig.queryClient, ROLE_CHANGE_HOST_ID));
+    await waitFor(() => {
+      expectNoChangeAsked(rig);
+      expect(pullableRow("worker")).toBeTruthy();
+    });
   });
 
   it("does not draw a quick pull when 9 pixels and release arrive in one frame", async () => {
@@ -491,6 +557,7 @@ describe("pulling a worker onto the bot strip", () => {
     expect(screen.getByText("Drop here to make it a bot")).toBeTruthy();
     expectNoChangeAsked(rig);
     up(120, 30);
+    await confirmBot("worker");
     await waitFor(() => expect(rig.host.asked).toHaveLength(1));
     expect(rig.host.asked[0]?.chatIds).toEqual(["worker"]);
   });
@@ -579,7 +646,6 @@ describe("pulling a worker onto the bot strip", () => {
       const button = pullableRow("worker");
       await beginPull(button);
       await overStrip();
-      await screen.findByText("becomes a bot");
       if (way === "Escape") {
         await userEvent.setup().keyboard("{Escape}");
       } else if (way === "blur") {
@@ -612,6 +678,7 @@ describe("pulling a worker onto the bot strip", () => {
       await beginPull(button);
       await overStrip();
       up(120, 30);
+      await confirmBot("worker");
       await waitFor(() => expect(rig.host.asked).toHaveLength(1));
       expect(rig.host.asked[0]?.chatIds).toEqual(["worker"]);
     },
@@ -709,6 +776,7 @@ describe("pulling a worker onto the bot strip", () => {
     await beginPull(pullableRow("worker"));
     await overStrip();
     up(120, 30);
+    await confirmBot("worker");
     await waitFor(() => expect(rig.host.asked).toHaveLength(1));
     await waitFor(() =>
       expect(screen.queryByText("Drag a worker to change it")).toBeNull(),
@@ -730,8 +798,8 @@ describe("pulling a worker onto the bot strip", () => {
     await beginPull(pullableRow("worker"));
     expect(pullLabel("worker")).toBeTruthy();
     await overStrip();
-    await screen.findByText("becomes a bot");
     up(120, 30);
+    await confirmBot("worker");
     const retry = await screen.findByRole("button", {
       name: "Try again: worker",
     });
@@ -754,8 +822,8 @@ describe("pulling a worker onto the bot strip", () => {
     await beginPull(pullableRow("worker"));
     expect(pullLabel("worker")).toBeTruthy();
     await overStrip();
-    await screen.findByText("becomes a bot");
     up(120, 30);
+    await confirmBot("worker");
     await screen.findByText("Couldn't change: Studio Mac is offline");
     expectNoChangeAsked(rig);
   });
@@ -826,6 +894,7 @@ describe("pulling a worker onto the bot strip", () => {
     await openWorkers(2);
     await pullOverStrip(pullableRow("worker"));
     up(120, 30);
+    await confirmBot("worker");
     await waitFor(() => expect(rig.host.asked).toHaveLength(1));
     expect(row("worker").querySelector("[data-pull]")).toBeNull();
     expect(row("second worker").querySelector("[data-pull]")).toBeTruthy();
@@ -891,6 +960,7 @@ describe("pulling a worker onto the bot strip", () => {
     await beginPull(pullableRow("worker"));
     await overStrip();
     up(120, 30);
+    await confirmBot("worker");
     await waitFor(() => expect(rig.host.changeRequests).toHaveLength(1));
     rig.host.respondNext(changedAnswer(["worker"], { statuses: undefined }));
     rig.host.setListChats([bot, asBot(worker), secondWorker]);
@@ -1064,6 +1134,7 @@ describe("pulling a worker onto the bot strip", () => {
     expect(pullLabel("child").textContent).toBe("child");
     await overStrip();
     up(120, 30);
+    await confirmBot("child");
     await waitFor(() => expect(rig.host.asked).toHaveLength(1));
     expect(rig.host.asked[0]).toMatchObject({
       kind: "change",
