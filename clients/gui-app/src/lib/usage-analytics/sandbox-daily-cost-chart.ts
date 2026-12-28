@@ -94,15 +94,24 @@ export function hasUsableDailyTotals(
 
 /**
  * True when a single-sandbox read carries daily charges usable for its chart:
- * every point falls inside `days` and their sum equals `entry.settledAmountMc`.
+ * every point falls inside `days`, its settled total agrees with the Highest
+ * charges row when known, and the daily points sum to that total.
  */
 export function hasUsableSandboxDailyTotals(
   entry: HostSandboxUsageSummaryResponse["sandboxes"][number] | null,
   days: readonly string[],
+  expectedTotalMc: number | null,
   supportsDailyTotals: boolean,
 ): boolean {
   if (!supportsDailyTotals || entry === null) return false;
-  return dailyPointsMatchTotal(entry.days, entry.settledAmountMc, days);
+  if (expectedTotalMc !== null && entry.settledAmountMc !== expectedTotalMc) {
+    return false;
+  }
+  return dailyPointsMatchTotal(
+    entry.days,
+    expectedTotalMc ?? entry.settledAmountMc,
+    days,
+  );
 }
 
 /**

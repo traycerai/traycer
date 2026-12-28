@@ -65,6 +65,7 @@ interface AccountSandboxUsageProps extends SandboxUsageReportProps {
   readonly todayDate: string;
   readonly selectedSandboxId: string | null;
   readonly onSelectSandboxId: (sandboxId: string | null) => void;
+  readonly onRefreshSummary: (() => Promise<unknown>) | null;
 }
 
 type OnSelectSandbox = (sandboxId: string, name: string) => void;
@@ -216,6 +217,7 @@ function AccountSandboxUsageBody(
       paging={props.paging}
       selectedSandboxId={props.selectedSandboxId}
       onSelectSandboxId={props.onSelectSandboxId}
+      onRefreshSummary={props.onRefreshSummary}
       live={props.live}
       charted={charted}
       supportsDailyTotals={supportsDailyTotals}
@@ -337,6 +339,7 @@ function AccountSandboxReportBody(props: {
   readonly paging: SandboxUsagePaging;
   readonly selectedSandboxId: string | null;
   readonly onSelectSandboxId: (sandboxId: string | null) => void;
+  readonly onRefreshSummary: (() => Promise<unknown>) | null;
   readonly live: UsageSandboxLiveFigures | null;
   readonly charted: boolean;
   readonly supportsDailyTotals: boolean;
@@ -403,13 +406,16 @@ function AccountSandboxReportBody(props: {
           owner={props.owner}
           windowDays={props.windowDays}
           timezone={props.timezone}
+          pageDays={view.days}
           sandboxId={view.selected.sandboxId}
           name={selectedName}
+          rowSettledAmountMc={view.selected.report?.settledAmountMc ?? null}
           supportsDailyTotals={props.supportsDailyTotals}
           showDailyCost={view.canReadSelectedDailyCost}
           showResources={view.resourcesSelectable}
           roster={props.roster}
           rosterData={props.roster.data}
+          onRefreshSummary={props.onRefreshSummary}
         />
       ) : null}
     </div>
@@ -463,8 +469,11 @@ function UsageSandboxFiguresStrip(props: {
           />
           <UsageFigureCell
             label="Awake with nothing running"
-            value={String(live.nothingRunning)}
+            value={
+              live.nothingRunning === null ? "—" : String(live.nothingRunning)
+            }
             unit={
+              live.nothingRunning === null ||
               live.nothingRunning === 0 ? null : (
                 <Button
                   type="button"
@@ -592,13 +601,16 @@ function SelectedSandboxPanel(props: {
   readonly owner: UsageOwnerScope;
   readonly windowDays: number;
   readonly timezone: string;
+  readonly pageDays: readonly string[];
   readonly sandboxId: string;
   readonly name: string;
+  readonly rowSettledAmountMc: number | null;
   readonly supportsDailyTotals: boolean;
   readonly showDailyCost: boolean;
   readonly showResources: boolean;
   readonly roster: Selection["roster"];
   readonly rosterData: HostSandboxResourcesResponse | undefined;
+  readonly onRefreshSummary: (() => Promise<unknown>) | null;
 }): ReactNode {
   return (
     <section
@@ -612,9 +624,12 @@ function SelectedSandboxPanel(props: {
           client={props.client}
           owner={props.owner}
           windowDays={props.windowDays}
+          pageDays={props.pageDays}
           sandboxId={props.sandboxId}
           name={props.name}
+          rowSettledAmountMc={props.rowSettledAmountMc}
           supportsDailyTotals={props.supportsDailyTotals}
+          onRefreshSummary={props.onRefreshSummary}
         />
       ) : null}
       {props.showResources ? (
@@ -632,13 +647,82 @@ function SelectedSandboxPanel(props: {
   );
 }
 
+type SelectedDailyCostView =
+  | { readonly kind: "error"; readonly refreshSummary: boolean }
+  | { readonly kind: "unavailable" }
+  | {
+      readonly kind: "chart";
+      readonly days: readonly string[];
+      readonly dailyTotals: readonly SandboxDailyCostPoint[];
+      readonly catchingUp: boolean;
+    };
+
+function sameCalendarDays(
+  left: readonly string[],
+  right: readonly string[],
+): boolean {
+  return (
+    left.length === right.length &&
+    left.every((day, index) => day === right[index])
+  );
+}
+
+function classifySelectedDailyCost(input: {
+  readonly response: HostSandboxUsageSummaryResponse | null;
+  readonly sandboxId: string;
+  readonly windowDays: number;
+  readonly timezone: string;
+  readonly pageDays: readonly string[];
+  readonly rowSettledAmountMc: number | null;
+  readonly supportsDailyTotals: boolean;
+}): SelectedDailyCostView {
+  const { response } = input;
+  if (response === null) return { kind: "error", refreshSummary: false };
+  const entry =
+    response.sandboxes.find((row) => row.sandboxId === input.sandboxId) ?? null;
+  const detailDays = lastNCalendarDays(
+    input.windowDays,
+    input.timezone,
+    response.window.toAtMs - 1,
+  );
+  if (!sameCalendarDays(detailDays, input.pageDays)) {
+    return { kind: "error", refreshSummary: true };
+  }
+  if (
+    entry === null ||
+    (input.rowSettledAmountMc !== null &&
+      entry.settledAmountMc !== input.rowSettledAmountMc)
+  ) {
+    return { kind: "error", refreshSummary: true };
+  }
+  if (
+    !hasUsableSandboxDailyTotals(
+      entry,
+      input.pageDays,
+      input.rowSettledAmountMc,
+      input.supportsDailyTotals,
+    )
+  ) {
+    return { kind: "unavailable" };
+  }
+  return {
+    kind: "chart",
+    days: input.pageDays,
+    dailyTotals: entry.days,
+    catchingUp: response.coverage === "partial",
+  };
+}
+
 function SelectedSandboxDailyCost(props: {
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly owner: UsageOwnerScope;
   readonly windowDays: number;
+  readonly pageDays: readonly string[];
   readonly sandboxId: string;
   readonly name: string;
+  readonly rowSettledAmountMc: number | null;
   readonly supportsDailyTotals: boolean;
+  readonly onRefreshSummary: (() => Promise<unknown>) | null;
 }): ReactNode {
   const { client, owner, windowDays, sandboxId, supportsDailyTotals } = props;
   const targetHostId = useRequesterHostId(client);
@@ -658,7 +742,8 @@ function SelectedSandboxDailyCost(props: {
   const { query, timezone, todayDate } = read;
   const scopeKey = `${sandboxId}:${usageOwnerValue(owner)}:${String(windowDays)}:${timezone}`;
   const [pendingRetry, setPendingRetry] = useState<string | null>(null);
-  const loading = query.isLoading || (pool && support === null);
+  const retrying = pendingRetry === scopeKey;
+  const loading = !retrying && (query.isLoading || (pool && support === null));
   if (loading) {
     return (
       <div className="space-y-2">
@@ -673,8 +758,16 @@ function SelectedSandboxDailyCost(props: {
     );
   }
   const response = query.isError ? null : readableSummary(read.data ?? null);
-  if (response === null) {
-    const retrying = query.isFetching && pendingRetry === scopeKey;
+  const view = classifySelectedDailyCost({
+    response,
+    sandboxId,
+    windowDays,
+    timezone,
+    pageDays: props.pageDays,
+    rowSettledAmountMc: props.rowSettledAmountMc,
+    supportsDailyTotals,
+  });
+  if (view.kind === "error") {
     const onRetry = (): void => {
       if (
         query.error !== null &&
@@ -684,7 +777,13 @@ function SelectedSandboxDailyCost(props: {
         redialHostForRetry(targetHostId);
       }
       setPendingRetry(scopeKey);
-      void query.refetch({ cancelRefetch: false }).finally(() => {
+      const reads: Promise<unknown>[] = [
+        query.refetch({ cancelRefetch: false }),
+      ];
+      if (view.refreshSummary && props.onRefreshSummary !== null) {
+        reads.push(props.onRefreshSummary());
+      }
+      void Promise.allSettled(reads).finally(() => {
         setPendingRetry((current) => (current === scopeKey ? null : current));
       });
     };
@@ -692,36 +791,41 @@ function SelectedSandboxDailyCost(props: {
       <SelectedSandboxDailyCostError retrying={retrying} onRetry={onRetry} />
     );
   }
-  const entry =
-    response.sandboxes.find((row) => row.sandboxId === sandboxId) ?? null;
-  const days = lastNCalendarDays(
-    windowDays,
-    timezone,
-    response.window.toAtMs - 1,
+  return (
+    <SelectedSandboxDailyCostBody
+      view={view}
+      name={props.name}
+      windowDays={windowDays}
+      todayDate={todayDate}
+    />
   );
-  const dailyAvailable = hasUsableSandboxDailyTotals(
-    entry,
-    days,
-    supportsDailyTotals,
-  );
+}
+
+function SelectedSandboxDailyCostBody(props: {
+  readonly view: Exclude<SelectedDailyCostView, { readonly kind: "error" }>;
+  readonly name: string;
+  readonly windowDays: number;
+  readonly todayDate: string;
+}): ReactNode {
+  const { view } = props;
   return (
     <div className="space-y-2">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <h4 className="text-ui-xs font-medium text-muted-foreground">
           Cost per day
         </h4>
-        {response.coverage === "partial" ? (
+        {view.kind === "chart" && view.catchingUp ? (
           <span className="text-ui-xs text-muted-foreground">
             Sandbox charges are still catching up.
           </span>
         ) : null}
       </div>
-      {dailyAvailable && entry !== null ? (
+      {view.kind === "chart" ? (
         <SandboxDailyCostChart
-          days={days}
-          dailyTotals={entry.days}
-          todayDate={todayDate}
-          caption={`${props.name} cost per day, last ${String(windowDays)} days`}
+          days={view.days}
+          dailyTotals={view.dailyTotals}
+          todayDate={props.todayDate}
+          caption={`${props.name} cost per day, last ${String(props.windowDays)} days`}
           size="wide"
           testId="usage-selected-sandbox-cost-chart"
         />

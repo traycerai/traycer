@@ -7,7 +7,8 @@ import type { SandboxesPageConfigurationId } from "@/stores/sandboxes/sandboxes-
 export interface UsageSandboxLiveFigures {
   readonly awake: number;
   readonly total: number;
-  readonly nothingRunning: number;
+  /** `null` while any awake sandbox's idle probe has not answered yet. */
+  readonly nothingRunning: number | null;
   readonly onReview: () => void;
 }
 

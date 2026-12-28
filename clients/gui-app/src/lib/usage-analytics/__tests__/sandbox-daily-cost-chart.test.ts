@@ -191,41 +191,62 @@ describe("hasUsableSandboxDailyTotals", () => {
   it.each([
     {
       name: "days that add up to the charge",
+      expected: 1_250,
       read: entry({}),
       supports: true,
       usable: true,
     },
     {
       name: "a host without daily totals",
+      expected: 1_250,
       read: entry({}),
       supports: false,
       usable: false,
     },
-    { name: "no entry", read: null, supports: true, usable: false },
+    {
+      name: "no entry",
+      expected: 1_250,
+      read: null,
+      supports: true,
+      usable: false,
+    },
     {
       name: "an unknown charge",
+      expected: null,
       read: entry({ settledAmountMc: null, days: [] }),
       supports: true,
       usable: false,
     },
     {
       name: "days that do not add up to the charge",
+      expected: 1_250,
       read: entry({ days: [] }),
       supports: true,
       usable: false,
     },
     {
       name: "a day outside the window",
+      expected: 1_250,
       read: entry({
         days: [{ date: "2026-12-01", settledAmountMc: 1_250 }],
       }),
       supports: true,
       usable: false,
     },
-  ])("is $usable for $name", ({ read, supports, usable }) => {
-    expect(hasUsableSandboxDailyTotals(read, WINDOW_DAYS, supports)).toBe(
-      usable,
-    );
+    {
+      name: "a charge that differs from the row's",
+      expected: 1_250,
+      read: entry({
+        settledAmountMc: 1_500,
+        days: [{ date: "2026-12-27", settledAmountMc: 1_500 }],
+      }),
+      supports: true,
+      usable: false,
+    },
+  ])("is $usable for $name", ({ read, expected, supports, usable }) => {
+    expect(
+      hasUsableSandboxDailyTotals(read, WINDOW_DAYS, expected, supports),
+    ).toBe(usable);
   });
 });
 

@@ -72,30 +72,40 @@ export function UsageSandboxLiveFiguresProvider(props: {
   const [facts] = useState(createSandboxRowFactsStore);
   const published = useStore(facts);
   const { openSettings } = useSystemTabModalActions();
-  if (resolved === null) return props.renderBody(null);
-  const nothingRunning = awakeRows.filter(
-    (row) => published.get(row.id)?.nothingRunning === true,
-  ).length;
-  const { configuration } = resolved;
-  const live: UsageSandboxLiveFigures = {
-    awake: awakeRows.length,
-    total: resolved.rows.length,
-    nothingRunning,
-    onReview: () => {
-      requestSandboxesPageConfiguration({
-        kind: "filter",
-        configuration,
-        filter: { ...SANDBOX_ROW_FILTER_NONE, nothingRunning: true },
-      });
-      openSettings({
-        section: "sandboxes",
-        resetToGeneral: false,
-        tab: null,
-        draft: null,
-        hostId: null,
-      });
-    },
-  };
+  let live: UsageSandboxLiveFigures | null = null;
+  if (resolved !== null) {
+    const allAnswered = awakeRows.every(
+      (row) => typeof published.get(row.id)?.nothingRunning === "boolean",
+    );
+    const nothingRunning = allAnswered
+      ? awakeRows.filter(
+          (row) => published.get(row.id)?.nothingRunning === true,
+        ).length
+      : null;
+    const { configuration } = resolved;
+    live = {
+      awake: awakeRows.length,
+      total: resolved.rows.length,
+      nothingRunning,
+      onReview: () => {
+        requestSandboxesPageConfiguration({
+          kind: "filter",
+          configuration,
+          filter: { ...SANDBOX_ROW_FILTER_NONE, nothingRunning: true },
+        });
+        openSettings({
+          section: "sandboxes",
+          resetToGeneral: false,
+          tab: null,
+          draft: null,
+          hostId: null,
+        });
+      },
+    };
+  }
+  // Keep one stable Fragment position whether live figures are resolved or
+  // null so configuration/list transitions never remount the report body or
+  // drop keyboard focus.
   return (
     <>
       {awakeRows.map((row) => (

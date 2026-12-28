@@ -698,6 +698,7 @@ function AccountSandboxUsage(props: AccountSandboxUsageProps): ReactNode {
         todayDate={todayDate}
         selectedSandboxId={props.selectedSandboxId}
         onSelectSandboxId={props.onSelectSandboxId}
+        onRefreshSummary={() => query.refetch({ cancelRefetch: false })}
       />
       {query.isEnabled && (retryable || retrying) ? (
         <Button

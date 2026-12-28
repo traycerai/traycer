@@ -1,5 +1,5 @@
 import { setMobileApp } from "@/lib/mobile-app";
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   PERSONAL_ID,
@@ -170,22 +170,36 @@ function chartTableTotalMc(testId: string): number {
     }, 0);
 }
 
-/** Alpha's charge over two days of a week, as both reads of it answer. */
-function datedAlphaReport(): SandboxResponse {
+/**
+ * Alpha's charge over two days of a week. The second day holds 500 of it, and
+ * the week ends before March `endDay`.
+ */
+function datedAlphaReport(
+  settledAmountMc: number,
+  endDay: number,
+): SandboxResponse {
   return {
     ...completeReport([
       {
-        ...chargedRow("sandbox-a", 1250),
+        ...chargedRow("sandbox-a", settledAmountMc),
         days: [
-          { date: "2026-03-08", settledAmountMc: 750 },
+          { date: "2026-03-08", settledAmountMc: settledAmountMc - 500 },
           { date: "2026-03-10", settledAmountMc: 500 },
         ],
       },
     ]),
     window: {
-      fromAtMs: new Date(2026, 2, 4).getTime(),
-      toAtMs: new Date(2026, 2, 11).getTime(),
+      fromAtMs: new Date(2026, 2, endDay - 7).getTime(),
+      toAtMs: new Date(2026, 2, endDay).getTime(),
     },
+  };
+}
+
+/** A page as the server answers it: its rows carry no days. */
+function withoutRowDays(report: SandboxResponse): SandboxResponse {
+  return {
+    ...report,
+    sandboxes: report.sandboxes.map((row) => ({ ...row, days: [] })),
   };
 }
 
@@ -275,7 +289,7 @@ describe("usage panel panes", () => {
   );
 
   it("draws the owner's cost per day above the highest charges", async () => {
-    fixture.initialSandboxReply = datedAlphaReport();
+    fixture.initialSandboxReply = datedAlphaReport(1250, 11);
     await renderSandboxes();
 
     const chart = await screen.findByTestId("usage-sandboxes-cost-chart");
@@ -294,13 +308,13 @@ describe("usage panel panes", () => {
     {
       why: "a @1.0 host",
       arrange: negotiateSandboxSummaryV1,
-      report: datedAlphaReport(),
+      report: datedAlphaReport(1250, 11),
     },
     {
       why: "daily totals that do not add up to the period's charge",
       arrange: () => undefined,
       report: {
-        ...datedAlphaReport(),
+        ...datedAlphaReport(1250, 11),
         totals: {
           settledAmountMc: 1250,
           sandboxCount: 1,
@@ -324,9 +338,15 @@ describe("usage panel panes", () => {
   );
 
   it("draws the picked sandbox's cost per day, adding up to its charge, above its resources", async () => {
-    fixture.initialSandboxReply = datedAlphaReport();
+    const report = datedAlphaReport(1250, 11);
     const user = userEvent.setup();
-    const { sandboxRequests } = await renderSandboxes();
+    const { sandboxRequests, setSandboxReply } = renderPanel(null);
+    setSandboxReply((request) =>
+      request.page === null
+        ? sandboxDailyAnswer(request, report)
+        : withoutRowDays(report),
+    );
+    await openPane("Sandboxes");
 
     await user.click(await screen.findByRole("button", { name: "Alpha" }));
 
@@ -343,10 +363,117 @@ describe("usage panel panes", () => {
     ).not.toBe(0);
   });
 
+  it.each([
+    {
+      why: "priced differently from its row",
+      disagreeing: datedAlphaReport(1500, 11),
+      healed: datedAlphaReport(1500, 11),
+      healedMc: 1500,
+    },
+    {
+      why: "for a window a day later than the page's",
+      disagreeing: datedAlphaReport(1250, 12),
+      healed: datedAlphaReport(1250, 11),
+      healedMc: 1250,
+    },
+  ])(
+    "withholds a daily cost $why, and reads both again on Retry",
+    async ({ disagreeing, healed, healedMc }) => {
+      let page = datedAlphaReport(1250, 11);
+      let detail = disagreeing;
+      const user = userEvent.setup();
+      const { sandboxRequests, setSandboxReply } = renderPanel(null);
+      setSandboxReply((request) =>
+        request.page === null
+          ? sandboxDailyAnswer(request, detail)
+          : withoutRowDays(page),
+      );
+      await openPane("Sandboxes");
+      await user.click(await screen.findByRole("button", { name: "Alpha" }));
+
+      expect(await screen.findByText("Daily cost unavailable.")).toBeDefined();
+      expect(
+        screen.queryByTestId("usage-selected-sandbox-cost-chart"),
+      ).toBeNull();
+
+      page = healed;
+      detail = healed;
+      const before = sandboxRequests.length;
+      await user.click(
+        screen.getByRole("button", { name: "Retry sandbox daily cost" }),
+      );
+
+      expect(
+        await screen.findByTestId("usage-selected-sandbox-cost-chart"),
+      ).toBeDefined();
+      expect(chartTableTotalMc("usage-selected-sandbox-cost-chart")).toBe(
+        healedMc,
+      );
+      const reread = sandboxRequests.slice(before);
+      expect(reread).toHaveLength(2);
+      expect(reread).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining(singleSandboxRead("sandbox-a")),
+          expect.objectContaining({ sandboxId: null }),
+        ]),
+      );
+    },
+  );
+
+  it("keeps the focused Retry mounted and busy while a failed daily read is read again", async () => {
+    const report = datedAlphaReport(1250, 11);
+    const held = Promise.withResolvers<SandboxResponse>();
+    let refuseSingle = true;
+    const user = userEvent.setup();
+    const { sandboxRequests, setSandboxReply } = renderPanel(null);
+    setSandboxReply((request) => {
+      if (request.page !== null) return withoutRowDays(report);
+      return refuseSingle
+        ? Promise.reject(
+            new HostRpcError({
+              code: "FORBIDDEN",
+              message: "Access denied",
+              requestId: "sandbox-read",
+              method: "host.usage.sandboxSummary",
+              fatalDetails: null,
+            }),
+          )
+        : held.promise;
+    });
+    await openPane("Sandboxes");
+    await user.click(await screen.findByRole("button", { name: "Alpha" }));
+    const retry = await screen.findByRole("button", {
+      name: "Retry sandbox daily cost",
+    });
+
+    refuseSingle = false;
+    const before = sandboxRequests.length;
+    retry.focus();
+    await user.click(retry);
+    await waitFor(() => expect(sandboxRequests).toHaveLength(before + 1));
+
+    expect(
+      screen.getByRole("button", { name: "Retry sandbox daily cost" }),
+    ).toBe(retry);
+    expect(retry.hasAttribute("disabled")).toBe(true);
+    expect(retry.getAttribute("aria-busy")).toBe("true");
+    expect(
+      screen.queryByTestId("usage-selected-sandbox-cost-loading"),
+    ).toBeNull();
+
+    await act(async () => {
+      held.resolve(sandboxDailyAnswer(sandboxRequests[before], report));
+      await held.promise;
+    });
+    expect(
+      await screen.findByTestId("usage-selected-sandbox-cost-chart"),
+    ).toBeDefined();
+  });
+
   it("says a sandbox's daily cost is unavailable and reads it again on Retry", async () => {
     const user = userEvent.setup();
     const { sandboxRequests, setSandboxReply } = renderPanel(null);
-    const report = datedAlphaReport();
+    const report = datedAlphaReport(1250, 11);
     let refuseSingle = true;
     setSandboxReply((request) => {
       if (request.page !== null) return report;
