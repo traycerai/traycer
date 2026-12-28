@@ -228,9 +228,7 @@ describe("a bot's request to be added to Telegram", () => {
     fireEvent.click(add);
 
     expect(await screen.findByText("Waiting for Telegram")).toBeTruthy();
-    expect(
-      await screen.findByText("Scan to create your Telegram bot"),
-    ).toBeTruthy();
+    expect(await screen.findByText("Or scan with your phone")).toBeTruthy();
     expect(
       screen.getByRole("button", { name: "Having trouble?" }),
     ).toBeTruthy();
@@ -276,7 +274,7 @@ describe("a bot's request to be added to Telegram", () => {
     const queryClient = renderCard(server, BOTS_OWN);
 
     fireEvent.click(await addButton());
-    await screen.findByText("Scan to create your Telegram bot");
+    await screen.findByText("Or scan with your phone");
     await settled(queryClient);
 
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
@@ -305,7 +303,7 @@ describe("a bot's request to be added to Telegram", () => {
 
     fireEvent.click(add);
 
-    await screen.findByText("Scan to create your Telegram bot");
+    await screen.findByText("Or scan with your phone");
     await waitFor(() => expect(heldRows()).toBe("row-1"));
 
     fireEvent.click(screen.getByRole("button", { name: "Close Telegram" }));
@@ -549,7 +547,7 @@ const ASKED = { name: "Launch team", state: "asked" } as const;
 const ADDED = { name: "Launch team", state: "added" } as const;
 const GROUP_OWN: CardOptions = { ...BOTS_OWN, place: ASKED };
 const GROUP_LINK = "https://t.me/triage_bot?startgroup=true";
-const GROUP_SCAN = "Scan to open it on your phone";
+const GROUP_SCAN = "Or scan with your phone";
 const QR_QUIET_ZONE = 5;
 const QR_FINDER = 7;
 
@@ -618,6 +616,11 @@ describe("a bot's request to be added to a Telegram group", () => {
     expect(drawnQrModules()).toEqual(qrModulesOf(GROUP_LINK));
     await waitFor(() => expect(heldRows()).toBe("row-1"));
     expect(runnerHost.openedExternalLinks).toEqual([]);
+
+    fireEvent.click(screen.getByRole("button", { name: "Open Telegram" }));
+    await waitFor(() =>
+      expect(runnerHost.openedExternalLinks).toEqual([GROUP_LINK]),
+    );
 
     fireEvent.click(screen.getByRole("button", { name: "Close Telegram" }));
 

@@ -374,10 +374,12 @@ function TelegramSetupRow(props: {
         }
         return;
       }
+      // What is still out could take the setup this would start with it.
+      if (stillOut) return;
       // A bot that was made already is finished, not made again.
       if (props.begin() && telegram.canEdit && kind !== "unfinished")
         press.press(false);
-      else if (kind === "none" && !stillOut) onOver();
+      else if (kind === "none") onOver();
     },
   );
   const kind = standing?.kind ?? null;
