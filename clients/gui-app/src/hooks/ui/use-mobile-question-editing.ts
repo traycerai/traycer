@@ -73,6 +73,14 @@ function dismissCard(card: HTMLElement): void {
   if (focused instanceof HTMLElement && card.contains(focused)) focused.blur();
 }
 
+/** A jump belongs to the transcript, even while its answer has the caret. */
+export function dismissQuestionForNavigation(
+  scroller: HTMLElement | null,
+): void {
+  const card = activeSession?.cardElement;
+  if (card && scroller?.contains(card)) dismissCard(card);
+}
+
 function keyboardOpen(): boolean {
   return getNativeKeyboardState().open || readVirtualKeyboardInset() > 0;
 }

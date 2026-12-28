@@ -184,6 +184,28 @@ test.describe("on a phone", () => {
     await expect(page.locator(EDITING)).toHaveCount(0);
   });
 
+  test("a status bar tap leaves the answer and stays at the first row", async ({
+    page,
+  }) => {
+    await openQuestion(page, "text");
+    await page.locator(`${CARD} [role="textbox"]`).tap();
+    await expect(page.locator(EDITOR)).toBeFocused();
+    await expect(page.locator(EDITING)).toHaveCount(1);
+    const before = await settle(page, STILL_FRAMES);
+    expect(before.scrollTop).toBeGreaterThan(before.clientHeight);
+
+    await page.evaluate(() => window.__chatScrollProbe.tapStatusBar());
+
+    await expect(page.locator(EDITING)).toHaveCount(0);
+    await expect
+      .poll(async () => (await readView(page)).scrollTop)
+      .toBeLessThanOrEqual(1);
+    const after = await settle(page, STILL_FRAMES);
+    expect(after.mode).toBe("free-scrolling");
+    expect(after.scrollTop).toBeLessThanOrEqual(1);
+    await expect(earlierMessage(page)).toBeVisible();
+  });
+
   test("paging away with a hardware keyboard reveals the chosen messages", async ({
     page,
   }) => {

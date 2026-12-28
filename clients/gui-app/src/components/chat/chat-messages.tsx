@@ -237,6 +237,7 @@ import {
 import type { NextStepActionHandler } from "@/components/chat/segments/next-steps-action-group";
 import { useAnimationFrameThrottle } from "@/hooks/use-animation-frame-throttle";
 import {
+  dismissQuestionForNavigation,
   useMobileTranscriptQuestionEditing,
   useMobileTranscriptQuestionView,
 } from "@/hooks/ui/use-mobile-question-editing";
@@ -5949,6 +5950,13 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       setTimelineMode,
     ],
   );
+  const noteExplicitNavigation = useCallback((): void => {
+    // A jump supersedes the answer's saved position before focus leaves it.
+    questionScrollGenerationRef.current += 1;
+    dismissQuestionForNavigation(getTimelineScroller());
+    noteReaderIntent();
+  }, [getTimelineScroller, noteReaderIntent]);
+
   // The latest is the chat's last row, which a slice seated further up does
   // not hold: the slice moves to the tail first. Not animated then - the rows
   // the list scrolled through are gone, so there is nothing to scroll past.
@@ -5960,7 +5968,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       onTaken: (() => void) | undefined,
     ): boolean => {
       if (cause === "pill" || cause === "end-key" || cause === "end-request")
-        noteReaderIntent();
+        noteExplicitNavigation();
       cancelUnissuedScrollRequest();
       const take = (animate: boolean) => {
         if (isCurrent?.() === false) return;
@@ -5973,7 +5981,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     },
     [
       cancelUnissuedScrollRequest,
-      noteReaderIntent,
+      noteExplicitNavigation,
       revealChatEnd,
       scrollListToEnd,
     ],
@@ -9046,7 +9054,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // release, no freeze: the navigation's own scroll (issued right after, via
   // issueFreeTimelineNavigation) takes over immediately regardless.
   const releaseForExplicitNavigation = useCallback((): void => {
-    noteReaderIntent();
+    noteExplicitNavigation();
     releaseParkedRow();
     cancelUnissuedScrollRequest();
     forgetPendingHydrationRestore(identity);
@@ -9059,7 +9067,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   }, [
     cancelTimelineLiveFollowForUserNavigation,
     cancelUnissuedScrollRequest,
-    noteReaderIntent,
+    noteExplicitNavigation,
     identity,
     releaseParkedRow,
   ]);
