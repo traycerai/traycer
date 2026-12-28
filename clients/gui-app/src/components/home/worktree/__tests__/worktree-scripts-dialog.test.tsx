@@ -549,6 +549,41 @@ describe("<WorktreeScriptsDialog />", () => {
     });
   });
 
+  it.each(["accepted", "refused"])(
+    "shows only the submitted scripts while a retry overlaps a save that is %s",
+    async (outcome) => {
+      mocks.listAllForHost.mockReturnValue({
+        data: undefined,
+        isSuccess: false,
+        error: new Error("offline"),
+      });
+      mocks.rejectSave.current = outcome === "refused";
+      const { refresh } = renderDialog(IN_EPIC_CONTEXT, summaryWith(null));
+      fireEvent.change(setupDefaultField(), {
+        target: { value: "make build" },
+      });
+      const teardown = screen.getByLabelText("Teardown script (Default)");
+      if (!(teardown instanceof HTMLTextAreaElement))
+        throw new Error("missing teardown");
+      fireEvent.click(saveScriptsButton());
+      expect(mocks.setRepoScriptsMutate.mock.calls[0][0]).toMatchObject({
+        setup: { default: "make build", linux: null },
+        teardown: { default: "" },
+      });
+      answerListing(initialWorktreeScripts);
+      refresh();
+      expect(teardown.value).toBe("");
+      if (outcome === "accepted") {
+        await screen.findByRole("button", { name: "Saved" });
+        expect(teardown.value).toBe("");
+      } else {
+        await screen.findByDisplayValue("make clean");
+        expect(setupDefaultField().value).toBe("make build");
+        expect(saveScriptsButton().hasAttribute("disabled")).toBe(false);
+      }
+    },
+  );
+
   it("uses the first successful listing after an initial error", () => {
     mocks.listAllForHost.mockReturnValue({
       data: undefined,

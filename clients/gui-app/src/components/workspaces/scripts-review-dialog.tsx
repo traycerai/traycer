@@ -35,6 +35,7 @@ const SCRIPT_REVIEW_SAVED_CLOSE_MS = 650;
 function useScriptsBaseline(
   scriptSeed: RepoScriptsSeed | null | undefined,
   errorNote: string | null,
+  saveState: ScriptReviewSaveState,
 ) {
   // Keep an error fallback editable through retries. Only the first success
   // (including an empty file) fixes the displayed values and dirty check.
@@ -47,6 +48,7 @@ function useScriptsBaseline(
         };
   const [baseline, setBaseline] = useState(answer);
   if (
+    saveState === "idle" &&
     answer !== null &&
     (baseline === null ||
       (baseline.errorNote !== null && answer.errorNote === null))
@@ -122,14 +124,21 @@ export function ScriptsReviewDialog(props: {
   const [edits, setEdits] = useState<
     Record<keyof RepoScriptsValue, Partial<OsForm>>
   >({ setup: {}, teardown: {} });
-  const baseline = useScriptsBaseline(props.scriptSeed, props.errorNote);
+  const [saveState, setSaveState] = useState<ScriptReviewSaveState>("idle");
+  const baseline = useScriptsBaseline(
+    props.scriptSeed,
+    props.errorNote,
+    saveState,
+  );
   const initialScripts = repoScriptsValueFromScripts(baseline?.scripts ?? null);
   const scripts = {
     setup: { ...initialScripts.setup, ...edits.setup },
     teardown: { ...initialScripts.teardown, ...edits.teardown },
   };
-  const { saveState, saveBusy, canSave, handleSave, handleOpenChange } =
+  const { saveBusy, canSave, handleSave, handleOpenChange } =
     useScriptsReviewSave({
+      saveState,
+      setSaveState,
       scripts,
       initialScripts,
       onSave: props.onSave,
@@ -242,13 +251,14 @@ export function ScriptsReviewDialog(props: {
 
 /** Holds the edit lock until all writes settle, then closes after confirmation. */
 function useScriptsReviewSave(props: {
+  readonly saveState: ScriptReviewSaveState;
+  readonly setSaveState: (state: ScriptReviewSaveState) => void;
   readonly scripts: RepoScriptsValue;
   readonly initialScripts: RepoScriptsValue;
   readonly onSave: (scripts: WorktreeEntryScripts) => Promise<unknown>;
   readonly onOpenChange: (open: boolean) => void;
 }) {
-  const { scripts } = props;
-  const [saveState, setSaveState] = useState<ScriptReviewSaveState>("idle");
+  const { scripts, saveState, setSaveState } = props;
   const closeTimerRef = useRef<number | null>(null);
   const mountedRef = useRef(true);
   const clearSaveTimers = useCallback((): void => {
@@ -301,7 +311,7 @@ function useScriptsReviewSave(props: {
     );
   };
 
-  return { saveState, saveBusy, canSave, handleSave, handleOpenChange };
+  return { saveBusy, canSave, handleSave, handleOpenChange };
 }
 
 function ScriptsPathRow(props: {
