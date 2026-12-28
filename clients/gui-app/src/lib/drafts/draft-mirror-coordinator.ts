@@ -1035,7 +1035,11 @@ const sink: DraftMirrorSink = {
       sessionOwner,
       storeId,
     });
-    return document.kind !== "chat-composer" || installed;
+    // A submitting editor can refuse the stream row. Acknowledging that
+    // row would let a later save overwrite a version it never installed.
+    return document.kind === "landing" || document.kind === "chat-composer"
+      ? installed
+      : true;
   },
   openListing({ storeId, draftIds, stillCurrent }) {
     const composerInstalls = new ComposerListingInstalls(storeId, stillCurrent);
@@ -1940,7 +1944,11 @@ function queueHostDocument(
       storeId: row.storeId,
       stillCurrent: () => row.stillHeld() && row.stillCurrent(),
       sessionOwner,
-    }).then((taken) => document.kind !== "chat-composer" || taken);
+    }).then((taken) =>
+      document.kind === "landing" || document.kind === "chat-composer"
+        ? taken
+        : true,
+    );
     installed.then(queued, queued);
   });
 }
