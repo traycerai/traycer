@@ -31,6 +31,7 @@ import { useRunnerHost } from "@/providers/use-runner-host";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { useWhatsNewStore } from "@/stores/onboarding/whats-new-store";
 import { LocalHostRestartFlow } from "@/components/host/local-host-restart-flow";
+import { olderHostBusy } from "@/lib/host/older-host-work";
 import { HostUpdateBusyDialog } from "@/components/host/host-update-busy-dialog";
 import { useRunnerHostControllerStatusQuery } from "@/hooks/runner/use-runner-host-controller-status-query";
 import { useRunnerApplyStaged } from "@/hooks/runner/use-runner-apply-staged-mutation";
@@ -338,6 +339,7 @@ export function MenuCommandListener() {
         onClose={() => setPendingHostRestart(false)}
       />
       <HostUpdateBusyDialog
+        olderHostUpdate={olderHostBusy(status)}
         // The UPDATE commands' busy verdict (`runApply` / `runActivate`);
         // the restart command's lives in `LocalHostRestartFlow` above.
         busy={busy}

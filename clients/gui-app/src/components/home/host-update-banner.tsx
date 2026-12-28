@@ -4,6 +4,7 @@ import { ArrowDownToLine, X } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { olderHostBusy } from "@/lib/host/older-host-work";
 import { WINDOWS_HOST_REOPEN_REQUIRED } from "@traycer-clients/shared/platform/runner-host";
 import { HostUpdateReopenButton } from "@/components/host/local-host-update-recovery";
 import { HostUpdateBusyDialog } from "@/components/host/host-update-busy-dialog";
@@ -536,6 +537,7 @@ function HostUpdateBannerInner(props: HostUpdateBannerInnerProps) {
         }}
       />
       <HostUpdateBusyDialog
+        olderHostUpdate={olderHostBusy(status)}
         busy={busy}
         isForcing={isPending}
         onActivateOutcome={handleActivateOutcome}

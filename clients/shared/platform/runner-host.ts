@@ -3109,10 +3109,26 @@ export interface HostControllerStatus {
   readonly olderHostUpdate?: OlderHostUpdateState | null;
 }
 
+/** The local host's /activity report. Terminal counts have no session IDs. */
+export interface OlderHostActivity {
+  readonly workingAgents: readonly {
+    readonly epicId: string;
+    readonly agentId: string;
+  }[];
+  readonly activeTerminalAgents: number;
+  readonly busyTerminals: number;
+  readonly pendingCreates: number;
+}
+
 /** See `HostControllerStatus.olderHostUpdate`. */
 export type OlderHostUpdateState =
   /** The host has work in progress. `message` is the refusal, for the prompt to end it. */
-  | { readonly kind: "host-busy"; readonly message: string }
+  | {
+      readonly kind: "host-busy";
+      readonly message: string;
+      /** Display only. The update gate makes its own decision. */
+      readonly activity?: OlderHostActivity | "idle" | null;
+    }
   /** Whether there is a newer host could not be found out. */
   | { readonly kind: "check-failed" }
   /** The release list has no newer host for this computer. */
