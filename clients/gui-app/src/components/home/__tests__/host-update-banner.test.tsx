@@ -1,3 +1,4 @@
+import { WINDOWS_HOST_REOPEN_REQUIRED } from "@traycer-clients/shared/platform/runner-host";
 import {
   act,
   cleanup,
@@ -10,6 +11,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HostUpdateBanner } from "@/components/home/host-update-banner";
 import { HostControllerStatusListener } from "@/components/layout/bridges/host-controller-status-listener";
+import { useLocalUpdateCardDrawn } from "@/stores/host/drawn-door-cover-store";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import {
   HOST_UPDATE_BANNER_SNOOZE_MS,
@@ -427,6 +429,28 @@ describe("HostUpdateBanner (Host Update Layer Redesign, D4)", () => {
   });
   afterEach(() => {
     cleanup();
+    useLocalUpdateCardDrawn.setState(false);
+  });
+
+  it("offers Reopen Traycer for a blocked local host even after switching computers", async () => {
+    const reopenForHostUpdate = vi.fn(() => Promise.resolve());
+    const management = makeManagement({
+      status: {
+        ...READY_STATUS,
+        lastEnsureFailure: {
+          code: "E_WINDOWS_HOST_REOPEN_REQUIRED",
+          message:
+            "Traycer needs to reopen to update the host on this computer.",
+        },
+      },
+    });
+    renderBanner(makeHost({ ...management, reopenForHostUpdate }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Reopen Traycer" }),
+    );
+    await waitFor(() => expect(reopenForHostUpdate).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole("button", { name: "Update now" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   });
 
   it("renders 'Update now' when the status is updateReady", async () => {
@@ -543,6 +567,68 @@ describe("HostUpdateBanner (Host Update Layer Redesign, D4)", () => {
       expect(Object.hasOwn(snoozes, "1.4.2")).toBe(false);
     });
   });
+
+  it.each([false, true])(
+    "retires the busy question on Reopen and keeps a submitted force result (sent %s)",
+    async (sent) => {
+      const statusBridge = createStatusBridge();
+      const request = Promise.withResolvers<{
+        kind: "deferred";
+        message: string;
+      }>();
+      const applyStaged = vi
+        .fn()
+        .mockResolvedValueOnce({
+          kind: "busy",
+          continuation: "retry-with-force",
+          message: "Work is running.",
+        })
+        .mockReturnValueOnce(request.promise);
+      const management = {
+        ...makeManagement({ status: READY_STATUS, applyStaged }),
+        reopenForHostUpdate: vi.fn(() => Promise.resolve()),
+      };
+      const host = Object.assign(makeHost(management), {
+        hostControllerStatus: statusBridge.bridge,
+      });
+      renderBannerWithStatusListener(host);
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Update now" }),
+      );
+      const force = await screen.findByTestId("host-busy-force");
+      if (sent) {
+        fireEvent.click(force);
+        await waitFor(() => expect(applyStaged).toHaveBeenCalledTimes(2));
+      }
+      act(() =>
+        statusBridge.emit({
+          ...READY_STATUS,
+          lastEnsureFailure: WINDOWS_HOST_REOPEN_REQUIRED,
+        }),
+      );
+      expect(
+        await screen.findByRole("button", { name: "Reopen Traycer" }),
+      ).toBeTruthy();
+      expect(screen.queryByTestId("host-busy-force-defer-dialog")).toBeNull();
+      expect(screen.queryByRole("button", { name: "Update now" })).toBeNull();
+      if (sent) {
+        const message = "Another Traycer process is managing the host.";
+        request.resolve({ kind: "deferred", message });
+        expect(await screen.findByText(message)).toBeTruthy();
+        expect(
+          screen.getByRole("button", { name: "Reopen Traycer" }),
+        ).toBeTruthy();
+      }
+      act(() => statusBridge.emit(READY_STATUS));
+      await waitFor(() =>
+        expect(
+          screen.queryByRole("button", { name: "Reopen Traycer" }),
+        ).toBeNull(),
+      );
+      expect(screen.queryByTestId("host-busy-force-defer-dialog")).toBeNull();
+      expect(applyStaged).toHaveBeenCalledTimes(sent ? 2 : 1);
+    },
+  );
 
   it("opens the Force/Defer dialog on a busy outcome, Force following continuation:'retry-with-force'", async () => {
     const applyStaged = vi
@@ -835,6 +921,27 @@ describe("HostUpdateBanner (Host Update Layer Redesign, D4)", () => {
     expect(await findHostUpdateBanner()).toBeTruthy();
   });
 
+  it("keeps the strip's own pending request and result when the local card appears", async () => {
+    const request = Promise.withResolvers<{
+      kind: "deferred";
+      message: string;
+    }>();
+    const applyStaged = vi.fn(() => request.promise);
+    renderBanner(
+      makeHost(makeManagement({ status: READY_STATUS, applyStaged })),
+    );
+    const update = await screen.findByTestId("host-update-banner-action");
+    fireEvent.click(update);
+    await waitFor(() => expect(update.hasAttribute("disabled")).toBe(true));
+    act(() => useLocalUpdateCardDrawn.setState(true));
+    expect(update.isConnected).toBe(true);
+    request.resolve({
+      kind: "deferred",
+      message: "Another update is running.",
+    });
+    expect(await screen.findByText("Another update is running.")).toBeTruthy();
+  });
+
   describe("a foreground-admitted host cannot finish an update over itself", () => {
     it("[RED] update-ready + admittedAs:'foreground' replaces the action with the stop-it sentence", async () => {
       const management = makeManagement({ status: READY_STATUS });
@@ -852,6 +959,8 @@ describe("HostUpdateBanner (Host Update Layer Redesign, D4)", () => {
       ).toBeTruthy();
       expect(screen.queryByTestId("host-update-banner-action")).toBeNull();
       expect(screen.getByTestId("host-update-banner-snooze")).toBeTruthy();
+      act(() => useLocalUpdateCardDrawn.setState(true));
+      expect(screen.getByText(HOST_UPDATE_FOREGROUND_SENTENCE)).toBeTruthy();
       expect(management.applyStaged).not.toHaveBeenCalled();
     });
 

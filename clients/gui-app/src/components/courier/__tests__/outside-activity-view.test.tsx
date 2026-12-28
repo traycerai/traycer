@@ -1,3 +1,23 @@
+import {
+  DAY_ONE,
+  ENG,
+  asListed,
+  drawRun,
+  outsideDelivery,
+  outsideRow,
+  priya,
+  queuedOutside,
+  posted,
+  turn,
+} from "./courier-outside-folds-support";
+import { foldOutsideActivity } from "../courier-outside-folds";
+import { activityTabLine } from "../outside-activity-tab";
+import { transcriptListRows } from "@/stores/chats/transcript-list-rows";
+import { windowOf } from "@/stores/chats/__tests__/transcript-list-rows-fixtures";
+import {
+  buildRowSkeleton,
+  transcriptPreviewProjection,
+} from "@traycer/protocol/persistence/chat-transcript/build-skeleton";
 import type { ReactElement, ReactNode } from "react";
 import { ActivityGroupOpenStoreProvider } from "@/stores/chats/activity-group-open-store";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
@@ -44,6 +64,11 @@ vi.mock("@/components/chat/chat-message", () => ({
 }));
 vi.mock("@/lib/links/open-link", () => ({
   useOpenLink: () => () => undefined,
+}));
+
+const openTile = vi.fn();
+vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
+  useEpicTileNavigation: () => ({ openTile }),
 }));
 
 const NODE = makeOutsideActivityTileRef({
@@ -267,6 +292,62 @@ describe("OutsideActivityView", () => {
     expect(screen.queryByRole("button", { name: /Not sent/ })).toBeNull();
   });
 
+  it("shows the answering worker only if the task can open that chat", async () => {
+    const epicId = "worker-answer";
+    warmEpic(epicId, [
+      chatProjection("jo", {
+        chatKind: "agent",
+        title: "Jo",
+        hostId: "host-b",
+      }),
+    ]);
+    const handle = __getOpenEpicRegistryForTests().peek(epicId);
+    if (!handle) throw new Error("task did not warm");
+    const part = ANSWERED.parts[0];
+    const arrival: OutsideArrival = {
+      kind: "arrival",
+      provider: "slack",
+      placeId: "C",
+      name: "Alex",
+      conversation: "thread",
+      messageId: "answered-row",
+      category: "message",
+      count: 1,
+      replyable: false,
+      activity: "ended",
+      at: 4,
+      workerAnswer: { chatId: "jo", sendId: "send" },
+    };
+    const view = (incoming: OutsideArrival) => (
+      <EpicSessionContext value={handle}>
+        <TabChoices>
+          <OutsideActivityView
+            node={{ ...NODE, epicId }}
+            line={line([
+              { ...ANSWERED, parts: [{ ...part, arrival: incoming }] },
+            ])}
+            onFilter={vi.fn()}
+            onDemand={vi.fn()}
+          />
+        </TabChoices>
+      </EpicSessionContext>
+    );
+    const rendered = render(view(arrival));
+    await settleLegendList();
+    fireEvent.click(screen.getByRole("button", { name: /Alex/ }));
+    await settleLegendList();
+    fireEvent.click(screen.getByRole("button", { name: "Jo" }));
+    expect(openTile.mock.calls).toMatchObject([
+      [{ node: { id: "jo", hostId: "host-b" } }, "user"],
+    ]);
+    rendered.rerender(
+      view({ ...arrival, workerAnswer: { chatId: "hidden", sendId: "send" } }),
+    );
+    await settleLegendList();
+    expect(screen.queryByRole("button", { name: "Jo" })).toBeNull();
+    expect(screen.getByText("Answered")).toBeTruthy();
+  });
+
   it("renames a restored activity title from the live Epic bot record", () => {
     const epicId = "restored-activity-title";
     const chat = chatProjection("reviewer", {
@@ -305,6 +386,154 @@ describe("OutsideActivityView", () => {
     expect(screen.queryByText("Support bot · #eng · today")).toBeNull();
   });
 
+  describe("a steered delivery waiting again", () => {
+    const id = "slack-delivery-1";
+    const original = {
+      ...outsideRow(priya(id, DAY_ONE)),
+      message: outsideDelivery(id, id, "slack"),
+    };
+    const queued = queuedOutside("fresh-message-id", id, "slack", DAY_ONE + 1);
+    const run = { events: [], activeTurn: null, waitingPersonSends: [queued] };
+    function indexedOnly() {
+      const skeleton = buildRowSkeleton(
+        {
+          messages: [original],
+          events: [],
+          activeTurnId: null,
+          chatId: NODE.chatId,
+        },
+        transcriptPreviewProjection,
+        null,
+      );
+      const { rendered } = drawRun([], run, [], asListed);
+      const rows = transcriptListRows({
+        window: windowOf({
+          rowCount: skeleton.length,
+          skeleton,
+          skeletonComplete: true,
+          invalidated: false,
+          spans: [],
+        }),
+        rendered,
+        projected: rendered,
+        splitLongTurns: true,
+        oldHistory: null,
+      });
+      return foldOutsideActivity({
+        rows,
+        skeleton,
+        turnEvents: new Map(),
+        focused: true,
+        opened: new Set(),
+      });
+    }
+
+    it("counts the held delivery once in the chat with the first arrival only in the index", () => {
+      const projection = indexedOnly();
+      expect([...projection.lines.values()]).toMatchObject([
+        {
+          count: 1,
+          held: 1,
+          active: 0,
+          answered: 0,
+          counts: ["1 message", "1 held"],
+        },
+      ]);
+    });
+
+    it.each([
+      ["Show all", null],
+      ["place", JSON.stringify(["slack", ENG.id])],
+    ] as const)(
+      "counts the held delivery once in the %s tab with the first arrival only in the index",
+      async (_, place) => {
+        const node = { ...NODE, place, memberKey: queued.messageId };
+        const current = activityTabLine(indexedOnly(), node);
+        if (!current) throw new Error("expected the held activity line");
+        renderView(
+          <OutsideActivityView
+            node={node}
+            line={current}
+            onFilter={vi.fn()}
+            onDemand={vi.fn()}
+          />,
+        );
+        await settleLegendList();
+        expect(screen.getByRole("button", { name: "All 1" })).toBeTruthy();
+        expect(screen.getAllByRole("button", { name: /Priya/ })).toHaveLength(
+          1,
+        );
+      },
+    );
+    it.each([
+      ["Show all", null],
+      ["place", JSON.stringify(["slack", ENG.id])],
+    ] as const)(
+      "keeps the original %s tab through requeue and answer, but not cancellation",
+      (_, place) => {
+        const initial = drawRun(
+          [original],
+          { events: [], activeTurn: null },
+          [],
+          asListed,
+        );
+        const lineId = initial.targets.get(id)?.line;
+        if (!lineId) throw new Error("missing original delivery");
+        const tab = { ...NODE, lineId, place, memberKey: id };
+        const restored = parseTileRef(serializeTileRef(tab));
+        if (restored?.type !== "outside-activity")
+          throw new Error("activity tile did not restore");
+        const held = indexedOnly();
+        const answered = drawRun(
+          [
+            {
+              ...outsideRow(priya(queued.messageId, DAY_ONE + 1)),
+              message: { ...original.message, ended: true },
+            },
+            turn("replied", DAY_ONE + 2, [
+              posted("reply", DAY_ONE + 2, queued.messageId),
+            ]),
+          ],
+          { events: [], activeTurn: null },
+          [],
+          asListed,
+        );
+        const cancelled = drawRun(
+          [],
+          {
+            ...run,
+            waitingPersonSends: [
+              queuedOutside("other", "unrelated", "slack", DAY_ONE + 1),
+            ],
+          },
+          [],
+          asListed,
+        );
+        expect(held.targets.get(id)).toBe(held.targets.get(queued.messageId));
+        for (const node of [tab, restored]) {
+          expect(activityTabLine(held, node)).toMatchObject({
+            count: 1,
+            held: 1,
+          });
+          expect(activityTabLine(answered, node)).toMatchObject({
+            count: 1,
+            answered: 1,
+          });
+          expect(activityTabLine(cancelled, node)).toBeUndefined();
+        }
+      },
+    );
+
+    it("counts the held delivery once with the original arrival loaded", () => {
+      const drawn = drawRun([original], run, [], asListed);
+      expect([...drawn.lines.values()]).toMatchObject([
+        { count: 1, held: 1, active: 0, answered: 0 },
+      ]);
+      expect(
+        drawn.rendered.filter((row) => row.externalMessage?.deliveryId === id),
+      ).toHaveLength(1);
+    });
+  });
   it("shows counts and conversations only for the place opened from its card", async () => {
     renderView(
       <OutsideActivityView
@@ -337,7 +566,7 @@ describe("OutsideActivityView", () => {
     );
   });
 
-  it("requests edge rows first, then all disjoint rows on expansion and draws a hydrated middle row", async () => {
+  it("requests the preview and failure first, then the full thread on expansion", async () => {
     const arrival = (messageId: string, at: number): OutsideArrival => ({
       kind: "arrival",
       provider: "slack",
@@ -426,12 +655,13 @@ describe("OutsideActivityView", () => {
     );
 
     await settleLegendList();
-    expect(demands).toEqual([[10, 40, 50]]);
+    // Row 40 answers the third message, not the previewed first one.
+    expect(demands).toEqual([[10, 50]]);
 
     fireEvent.click(screen.getByRole("button", { name: /Priya/ }));
     await settleLegendList();
     expect(demands).toEqual([
-      [10, 40, 50],
+      [10, 50],
       [10, 20, 30, 40, 50],
     ]);
     expect(

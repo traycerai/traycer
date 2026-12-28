@@ -23,6 +23,7 @@ import type {
   ChatLocateRowResponse,
 } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
 import { BOTS_VIEW_RULE_VERSION } from "@traycer/protocol/persistence/chat-transcript/bots-view";
+import { anchorErrorCopy } from "@traycer/protocol/persistence/chat-transcript/focused-copies";
 import type { Message } from "@traycer/protocol/persistence/epic/messages";
 import {
   advanceLegendListFrames,
@@ -162,11 +163,15 @@ function reduced(
 ): Message[] {
   return messages.flatMap((message): Message[] => {
     if (message.role !== "assistant") return [message];
-    const blocks = message.blocks.filter(
-      (block) =>
-        (block.type !== "tool_call" || block.toolName !== "Read") &&
-        (block.type !== "subagent" || message.messageId === runningMessageId),
-    );
+    const blocks = message.blocks
+      .filter(
+        (block) =>
+          (block.type !== "tool_call" || block.toolName !== "Read") &&
+          (block.type !== "subagent" || message.messageId === runningMessageId),
+      )
+      .map((block) =>
+        block.type === "error" ? anchorErrorCopy(block, false) : block,
+      );
     return blocks.length === 0 ? [] : [{ ...message, blocks }];
   });
 }
@@ -209,6 +214,8 @@ interface Opened {
 
 /** The tile on a host that answers with the Focused index, then the full one. */
 interface Scene {
+  /** The fork boundary of the whole chat, including turns Focused hides. */
+  readonly latestForkableAssistantMessageId?: string | null;
   readonly messages: ReadonlyArray<Message>;
   /** The assistant record of the turn that is running, if one is. */
   readonly runningMessageId: string | null;
@@ -245,7 +252,11 @@ async function openDense(scene: Scene): Promise<Opened> {
       if (!first && !scene.detailedAnswers) return;
       emitPaged(
         stream,
-        first ? focused : detailed,
+        {
+          ...(first ? focused : detailed),
+          latestForkableAssistantMessageId:
+            scene.latestForkableAssistantMessageId ?? null,
+        },
         first ? focusedTailFrom : detailedTailFrom,
         [],
       );
@@ -423,6 +434,138 @@ describe("a jump in the Focused view over the Focused index", () => {
     await settleLegendList();
     expect(readCourierDetailedView(CHAT_ARTIFACT.id, "new")).toBe(false);
   });
+
+  const movedCut = assistantRecord("cut", 129, [
+    {
+      type: "error",
+      blockId: "cut-block",
+      timestamp: 129,
+      status: "errored",
+      message: "This answer stopped when the chat moved to another computer.",
+      code: "HOST_SHUTDOWN",
+      recoverable: true,
+      failure: null,
+    },
+  ]);
+
+  it("hides the moved warning when the bot says Working before a turn id arrives", async () => {
+    const { session } = await openDense(allLoaded([opening(), movedCut]));
+    expect(rowOf("assistant:turn-cut").textContent).toContain("Session ended");
+    act(() =>
+      session.callbacks.onTurnStateChanged({
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ARTIFACT.id,
+        kind: "turnStateChanged",
+        activeTurn: null,
+        runStatus: "running",
+        turnInProgress: true,
+      }),
+    );
+    await settleLegendList();
+    expect(document.body.textContent).toContain("Working");
+    expect(document.body.textContent).not.toContain("Session ended");
+    expect(mountedRow("assistant:turn-cut")).toBeNull();
+  });
+
+  it("keeps the moved ending in both views when a later turn is only in Detailed", async () => {
+    await openDense({
+      ...allLoaded([opening(), ...sends(24, 2), movedCut, silentTurn()]),
+      latestForkableAssistantMessageId: "message-silent",
+    });
+    const check = async () => {
+      jumpTo({ kind: "message", messageId: "cut" });
+      await settleLegendList();
+      expect(rowOf("assistant:turn-cut").textContent).toContain(
+        "Session ended",
+      );
+    };
+    await check();
+    await showDetailed();
+    await check();
+  });
+
+  it.each([
+    {
+      scenario: "a hidden Read",
+      resumed: true,
+      boundary: "message-silent",
+      code: "TURN_ENDING_UNRECORDED",
+    },
+    {
+      scenario: "a lagging boundary",
+      code: "TURN_ENDING_UNRECORDED",
+      resumed: true,
+      boundary: "cut",
+    },
+    {
+      scenario: "a hidden Read without a fork boundary",
+      code: "HOST_SHUTDOWN",
+      resumed: true,
+      boundary: null,
+    },
+    {
+      scenario: "a chat still waiting",
+      resumed: false,
+      boundary: "cut",
+      code: "TURN_ENDING_UNRECORDED",
+    },
+    {
+      scenario: "an older visible fork boundary",
+      code: "HOST_SHUTDOWN",
+      resumed: false,
+      boundary: "message-send-25",
+    },
+  ])(
+    "shows the session ending across views for $scenario",
+    async ({ resumed, boundary, code }) => {
+      const stopped = "Stopped when Traycer closed.";
+      const waiting = stopped + " It continues when Traycer opens again.";
+      const cut = assistantRecord("cut", 129, [
+        {
+          type: "error",
+          blockId: "cut-block",
+          timestamp: 129,
+          status: "completed",
+          message: waiting,
+          code,
+          recoverable: true,
+          failure: null,
+        },
+      ]);
+      const messages = [opening(), ...sends(24, 2), cut];
+      if (resumed) messages.push(silentTurn());
+      await openDense({
+        ...allLoaded(messages),
+        latestForkableAssistantMessageId: boundary,
+      });
+
+      async function ending() {
+        jumpTo({ kind: "message", messageId: "cut" });
+        await settleLegendList();
+        const row = rowOf("assistant:turn-cut");
+        const details = within(row).queryByText("Details")?.closest("button");
+        if (details && details.getAttribute("aria-expanded") !== "true") {
+          fireEvent.click(details);
+          await settleLegendList();
+        }
+        expect(row.textContent).toContain("Session ended");
+        expect(document.body.textContent).toContain(stopped);
+        return document.body.textContent.includes(waiting) ? waiting : stopped;
+      }
+
+      const first = await ending();
+      await showDetailed();
+      const detailed = await ending();
+      act(() => setCourierDetailedView(CHAT_ARTIFACT.id, false));
+      await settleLegendList();
+      const back = await ending();
+      const expected = resumed ? stopped : waiting;
+      if (!resumed || boundary === "message-silent")
+        expect(first).toBe(expected);
+      expect([detailed, back]).toEqual([expected, expected]);
+    },
+  );
 
   const hiddenAnswer: ChatLocateRowResponse = {
     found: false,

@@ -5,6 +5,7 @@ import { useMemo, use, useLayoutEffect, useState, type ReactNode } from "react";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import { DelayedPending } from "@/components/loading/route-pending-screen";
 import { cn } from "@/lib/utils";
+import { useEngagedFirstChat } from "./first-artifacts";
 import { useTileBodyVisible } from "./hooks/use-tile-body-visible";
 import { WorkingShimmerText } from "@/components/ui/working-shimmer-text";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
@@ -129,11 +130,10 @@ export function FirstChatPane(props: {
   const answered = useFirstChatAnswered(id);
   if (!done && answered) setDone(true);
   const waiting = id !== null && !answered;
-  usePanelWait(
-    scope?.epicId ?? "",
-    scope?.tabId ?? "",
-    waiting && props.engaged,
-  );
+  const tabId = scope?.tabId ?? "";
+  const engaged = waiting && props.engaged;
+  usePanelWait(scope?.epicId ?? "", tabId, engaged);
+  useEngagedFirstChat(tabId, engaged ? id : null);
   useFirstChatCover(waiting ? id : null);
   if (!waiting) return null;
   return (

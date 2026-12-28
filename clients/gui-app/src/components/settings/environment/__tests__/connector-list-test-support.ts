@@ -162,22 +162,33 @@ function readMenu(menu: HTMLElement | undefined): string[] {
 
 /** Everything a row or a tile lets a person do, leaving out what only expands. */
 export function offeredBy(item: HTMLElement): string[] {
+  const { buttons, menu } = actionsOf(item);
+  return [...buttons, ...menu];
+}
+
+/** Read the buttons and the menu together so each menu opens just once. */
+export function actionsOf(item: HTMLElement): {
+  buttons: string[];
+  menu: string[];
+} {
   open(item);
-  if (isTile(item))
-    return within(item)
-      .queryAllByRole("button")
-      .filter((tile) => !tile.hasAttribute("disabled"))
-      .map(() => "Connect");
   const buttons = ownButtons(item);
   const menu = menuButton(buttons);
-  return [
-    ...buttons
+  if (isTile(item))
+    return {
+      buttons: buttons
+        .filter((tile) => !tile.hasAttribute("disabled"))
+        .map(() => "Connect"),
+      menu: readMenu(menu),
+    };
+  return {
+    buttons: buttons
       .filter(
         (button) => button !== menu && !button.hasAttribute("aria-expanded"),
       )
       .map(nameOf),
-    ...readMenu(menu),
-  ];
+    menu: readMenu(menu),
+  };
 }
 
 /**

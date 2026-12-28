@@ -2279,9 +2279,9 @@ describe("Always allow on a trigger the bot may not set up by itself", () => {
       to: { chatId: "agent-9", name: "Sentry triage" },
       sent: { chatId: "agent-9" },
     },
-    { name: "the bot", to: "bot" as const, sent: undefined },
+    { name: "the bot", to: "bot" as const, sent: { chatId: BOT.botChatId } },
     { name: "nobody named", to: undefined, sent: undefined },
-  ])("sends the events to $name as the card says", async ({ to, sent }) => {
+  ])("sends the proposed receiver for $name", async ({ to, sent }) => {
     mount({ ...HELD, heldBecause: undefined, to }, { canEdit: true });
 
     fireEvent.click(await pressable("Allow"));

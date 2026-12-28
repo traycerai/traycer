@@ -12,6 +12,11 @@ import {
   chatSubscribeV174,
   chatSubscribeV175,
   chatSubscribeV176,
+  chatSubscribeV177,
+  chatSubscribeV178,
+  chatSubscribeV179,
+  chatSubscribeV180,
+  chatSubscribeV181,
   chatSubscribeWindowedServerFrameSchema,
   openChatSubscribeWindowedServerFrameSchema,
 } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -154,23 +159,33 @@ describe("chat.subscribe@1.73", () => {
   });
 });
 
-it("only 1.76 priming can describe a long folded screen", () => {
-  const entries = Array.from({ length: 4096 }, () => entry);
-  const frame = snapshotFrame({ ...priming, entries }, null);
-  expect(chatSubscribeV175.serverFrameSchema.safeParse(frame).success).toBe(
-    false,
-  );
-  const schema = chatSubscribeV176.serverFrameSchema;
-  expect(schema.safeParse(frame).success).toBe(true);
-  expect(
-    schema.safeParse(snapshotFrame({ ...bridge, entries }, 2)).success,
-  ).toBe(false);
-  expect(
-    schema.safeParse(
-      snapshotFrame({ ...priming, entries: [...entries, entry] }, null),
-    ).success,
-  ).toBe(false);
-});
+it.each([
+  chatSubscribeV176,
+  chatSubscribeV177,
+  chatSubscribeV178,
+  chatSubscribeV179,
+  chatSubscribeV180,
+  chatSubscribeV181,
+])(
+  "describes a long folded screen only when priming at 1.$schemaVersion.minor",
+  (method) => {
+    const entries = Array.from({ length: 4096 }, () => entry);
+    const frame = snapshotFrame({ ...priming, entries }, null);
+    expect(chatSubscribeV175.serverFrameSchema.safeParse(frame).success).toBe(
+      false,
+    );
+    const schema = method.serverFrameSchema;
+    expect(schema.safeParse(frame).success).toBe(true);
+    expect(
+      schema.safeParse(snapshotFrame({ ...bridge, entries }, 2)).success,
+    ).toBe(false);
+    expect(
+      schema.safeParse(
+        snapshotFrame({ ...priming, entries: [...entries, entry] }, null),
+      ).success,
+    ).toBe(false);
+  },
+);
 
 describe("projectChatServerFrameForVersion", () => {
   it.each([chatSubscribeV173, chatSubscribeV174, chatSubscribeV175])(
@@ -203,7 +218,7 @@ describe("projectChatServerFrameForVersion", () => {
   });
 });
 
-it("serves named first-screen runs only to 1.76 and bounds their total", () => {
+it("serves named first-screen runs from 1.76 and bounds their total", () => {
   const frame = snapshotFrame(
     { ...priming, fromOrdinal: 0, entries: [entry, entry, entry] },
     null,
@@ -217,6 +232,11 @@ it("serves named first-screen runs only to 1.76 and bounds their total", () => {
   const served = { ...frame, snapshot };
   for (const schema of [
     chatSubscribeV176.serverFrameSchema,
+    chatSubscribeV177.serverFrameSchema,
+    chatSubscribeV178.serverFrameSchema,
+    chatSubscribeV179.serverFrameSchema,
+    chatSubscribeV180.serverFrameSchema,
+    chatSubscribeV181.serverFrameSchema,
     openChatSubscribeWindowedServerFrameSchema,
     chatSubscribeWindowedServerFrameSchema,
   ]) {
@@ -278,7 +298,7 @@ it("serves named first-screen runs only to 1.76 and bounds their total", () => {
   }
 });
 
-it("accepts a compact opening only as a complete suffix on 1.76", () => {
+it("accepts a compact opening only as a complete suffix from 1.76", () => {
   const frame = snapshotFrame(undefined, null);
   const compactIndexSuffix = {
     fromOrdinal: 2,
@@ -305,6 +325,11 @@ it("accepts a compact opening only as a complete suffix on 1.76", () => {
   };
   for (const schema of [
     chatSubscribeV176.serverFrameSchema,
+    chatSubscribeV177.serverFrameSchema,
+    chatSubscribeV178.serverFrameSchema,
+    chatSubscribeV179.serverFrameSchema,
+    chatSubscribeV180.serverFrameSchema,
+    chatSubscribeV181.serverFrameSchema,
     openChatSubscribeWindowedServerFrameSchema,
     chatSubscribeWindowedServerFrameSchema,
   ]) {
@@ -370,6 +395,15 @@ it("round trips every newest-first prefix with exact UTF-8 costs and full except
   const rows: RowSkeletonEntry[] = [
     latest,
     arrivalEntry("m2", 4980),
+    {
+      ...latest,
+      outside: { ...arrival, workerAnswer: { chatId: "Jo", sendId: "réply" } },
+    },
+    {
+      ...latest,
+      sentByAgent: true,
+      outside: { ...arrival, workerAnswer: { chatId: "李", sendId: "other" } },
+    },
     { ...latest, preview: "different", outside: { ...arrival, at: 5000 } },
     { ...entry, focusedExchangeAgentIds: ["abc"] },
     { ...latest, sentByAgent: true },
@@ -404,6 +438,10 @@ it("round trips every newest-first prefix with exact UTF-8 costs and full except
     expect(builder.byteLength(count)).toBe(
       new TextEncoder().encode(wire).byteLength,
     );
+    const legacy = builder.withoutWorkerAnswers;
+    expect(legacy.byteLength(count)).toBe(
+      new TextEncoder().encode(JSON.stringify(legacy.result(count))).byteLength,
+    );
     const decoded = compactIndexSuffixSchema.parse(JSON.parse(wire));
     expect(expandCompactIndexSuffix(decoded)).toStrictEqual({
       fromOrdinal: 109 - count,
@@ -428,9 +466,62 @@ it("bounds the compact reader and rejects unsafe times", () => {
     }).success,
   ).toBe(false);
   const one = builder.result(1);
+  for (const rows of [
+    [[1, 0, "send"]],
+    [[0, 1, "send"]],
+    [
+      [0, 0, "send"],
+      [0, 0, "twice"],
+    ],
+  ]) {
+    expect(
+      compactIndexSuffixSchema.safeParse({
+        ...one,
+        answers: { chats: ["Jo"], rows },
+      }).success,
+    ).toBe(false);
+  }
   const newer = ["a", Number.MAX_SAFE_INTEGER, 5, "d", 0, "a"];
   expect(
     compactIndexSuffixSchema.safeParse({ ...one, rows: [newer, one.rows[0]] })
       .success,
   ).toBe(false);
+});
+
+it("fits 5,000 answered arrivals in one opening and projects older readers without credits", () => {
+  const writer = createCompactIndexSuffix(5000, 1);
+  const older = createCompactIndexSuffix(5000, 1);
+  for (let i = 4999; i >= 0; i--) {
+    const id = "12345678-abcd-1234-1234-" + String(i).padStart(12, "0");
+    const row = arrivalEntry(id, 1798243200000 + i * 1000);
+    if (row.outside?.kind !== "arrival") throw new Error("Expected arrival");
+    const outside = { ...row.outside, conversation: "1798243200.000001" };
+    older.append({ ...row, outside });
+    writer.append({
+      ...row,
+      outside: { ...outside, workerAnswer: { chatId: "Jo", sendId: id } },
+    });
+  }
+  expect(writer.byteLength(5000)).toBeLessThan(1048576);
+  const suffix = writer.result(5000);
+  const expanded = expandCompactIndexSuffix(
+    compactIndexSuffixSchema.parse(suffix),
+  );
+  expect(expanded.entries[0].outside).toMatchObject({
+    workerAnswer: { chatId: "Jo", sendId: expanded.entries[0].rowId },
+  });
+  for (const version of [chatSubscribeV176, chatSubscribeV177]) {
+    const snapshot = { compactIndexSuffix: suffix };
+    const frame = {
+      kind: "snapshot",
+      snapshot,
+      hasBinaryPayload: false,
+    } as const;
+    expect(
+      projectChatServerFrameForVersion(frame, version.schemaVersion),
+    ).toEqual({
+      ...frame,
+      snapshot: { compactIndexSuffix: older.result(5000) },
+    });
+  }
 });

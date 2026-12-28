@@ -49,28 +49,6 @@ interface ChatMessageProps {
   part?: TranscriptRowPart | null;
 }
 
-/**
- * How a fork is seeded.
- *
- *  - `plain` - the ordinary per-message fork button: source binding verbatim,
- *    no special question handling. Titled "Fork".
- *  - `cross-question` - a fork FROM a pending question: same working copy (its
- *    binding verbatim: local stays local, an existing worktree is adopted) to
- *    interrogate the assistant, with the question carried as inline reference
- *    and the composer immediately free. Titled "Cross Question". In a bot's or
- *    a thread's chat it is a thread of the bot instead, with the question
- *    quoted in its message box (`crossQuestionInThread`); it forks only where
- *    `/side` would.
- *  - `ab-worktree` - a fork FROM a pending question into NEW worktrees off each
- *    folder's current branch carrying uncommitted + staged changes, to proceed
- *    down an alternate path in parallel, with the question re-opened as an
- *    answerable card. Titled "A/B Fork".
- *
- * `cross-question` / `ab-worktree` are offered on pending-question cards and
- * resolved Q&A rows; the per-message footer button is always `plain`.
- */
-export type ChatForkMode = "plain" | "cross-question" | "ab-worktree";
-
 export interface ChatMessageEditing {
   readonly isActive: boolean;
   readonly initialContent: JsonContent;
@@ -100,11 +78,8 @@ export interface ChatMessageEditing {
 export interface ChatMessageForkAction {
   readonly enabled: boolean;
   readonly pending: boolean;
-  /** Opens the fork dialog with the selected message-level or Q&A mode. */
-  readonly onFork: (
-    mode: ChatForkMode,
-    interviewBlockId: string | null,
-  ) => void;
+  /** Opens the fork dialog for this assistant message. */
+  readonly onFork: () => void;
 }
 
 /**

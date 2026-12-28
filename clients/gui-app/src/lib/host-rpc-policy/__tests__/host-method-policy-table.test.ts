@@ -1,3 +1,4 @@
+import { opencodeProviderRow } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { QueryClient } from "@tanstack/react-query";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -544,6 +545,34 @@ describe("host method poll policy table", () => {
     expect(policy.classify(data)).toBe(PROVIDERS_PENDING_POLL_LANE);
   });
 
+  it("polls a second managed line through download and scheduled retry", () => {
+    const policy = HOST_METHOD_POLL_TABLE["providers.list"].poll;
+    expect(
+      policy.classify({
+        providers: [
+          opencodeProviderRow(
+            { status: "downloading", percent: null },
+            { enabled: false },
+          ),
+        ],
+      }),
+    ).toBe(PROVIDERS_INSTALLING_POLL_LANE);
+    expect(
+      policy.classify({
+        providers: [
+          opencodeProviderRow(
+            {
+              status: "error",
+              reason: "network",
+              message: "offline",
+              retryAtMs: Date.now() + 1000,
+            },
+            {},
+          ),
+        ],
+      }),
+    ).toBe(PROVIDERS_RETRY_SCHEDULED_POLL_LANE);
+  });
   it("orders providers lanes installing, pending, retry, limited, then steady", () => {
     const policy = HOST_METHOD_POLL_TABLE["providers.list"].poll;
 

@@ -1,3 +1,4 @@
+import { providerReading } from "@/components/chat/context-usage";
 import type { ChatLiveMoveState } from "@/lib/chats/chat-live-move-state";
 import { createElement } from "react";
 import { toast } from "sonner";
@@ -697,23 +698,6 @@ export function forkableAssistantMessageIdAfter(
   return null;
 }
 
-// Fork boundary for a message containing a pending or resolved interview.
-// Unlike `forkableAssistantMessageId` it does NOT require the turn to be
-// finished (`completedAt`/`runState`) — question-level fork actions remain
-// available while the assistant resumes after an answer. Still requires a
-// stable, non-transient persistent id, since a transient live id is not a
-// durable fork boundary.
-export function forkableInterviewAssistantMessageId(
-  message: ChatMessageModel,
-): string | null {
-  if (message.role !== "assistant") return null;
-  if (message.persistentMessageId === null) return null;
-  if (isTransientLiveAssistantMessageId(message.persistentMessageId)) {
-    return null;
-  }
-  return message.persistentMessageId;
-}
-
 export function inlineEditLocksMessageActions(
   inlineEdit: InlineEditState | null,
   persistentMessageId: string,
@@ -914,7 +898,6 @@ export function findPendingInterview(
       return {
         blockId: segment.id,
         questions: segment.questions,
-        assistantMessageId: forkableInterviewAssistantMessageId(message),
       };
     }
   }
@@ -1007,6 +990,18 @@ export function findUnanswerableInterviews(
   // blocking the chat, so it reads first in the notice.
   unanswerable.sort((left, right) => left.requestedAt - right.requestedAt);
   return unanswerable;
+}
+
+export function selectProviderUsage(
+  state: Pick<ChatSessionState, "liveProviderUsage" | "transcriptDerived">,
+) {
+  // A turn can clear its predecessor before the host publishes new derived
+  // state. Only an untouched live value falls back to the drawn transcript.
+  return providerReading(
+    state.liveProviderUsage === undefined
+      ? state.transcriptDerived?.latestProviderUsage
+      : state.liveProviderUsage,
+  );
 }
 
 /**

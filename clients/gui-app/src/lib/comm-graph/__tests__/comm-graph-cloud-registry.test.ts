@@ -1,8 +1,9 @@
+import { EMPTY_GRAPH_RESUME } from "@/lib/comm-graph/__tests__/cloud-page-ports";
+import { acquirePagedCloudSubscription } from "@/lib/comm-graph/__tests__/cloud-registry-fixtures";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, renderHook } from "@testing-library/react";
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import {
   __resetCommGraphCloudRegistryForTests,
-  acquireCommGraphCloudSubscription,
   getCommGraphCloudSubscriptionManager,
   observeCommGraphCloudSubscription,
   releaseCommGraphCloudObserver,
@@ -16,6 +17,7 @@ import {
   type CommGraphCloudSubscriptionOpener,
 } from "@/lib/comm-graph/comm-graph-cloud-subscription";
 import { __setCommGraphDataCommitWindowMsForTests } from "@/lib/comm-graph/comm-graph-data-commit-window";
+import { personComputer, relaysThrough } from "./listed-computers";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   commGraphRowKey,
@@ -71,6 +73,14 @@ function readTwoRows(handlers: CommGraphCloudSubscriptionHandlers): void {
   handlers.onCaughtUp({ ingestVersion: 2, eventId: row(2).eventId }, 2);
 }
 
+/** Makes the task's manager know its relays' feeds, so that it dials them. */
+function tellRelayFeeds(task: CommGraphCloudTask): void {
+  getCommGraphCloudSubscriptionManager(task).reconcileRelays({
+    ...relaysThrough([personComputer("relay-a"), personComputer("relay-b")]),
+    hostIds: [],
+  });
+}
+
 describe("comm-graph cloud subscription registry", () => {
   beforeEach(() => {
     // Frames publish as they are applied: these cases read the snapshot in
@@ -85,7 +95,7 @@ describe("comm-graph cloud subscription registry", () => {
     __setCommGraphDataCommitWindowMsForTests(null);
   });
 
-  it("balances fake transport opens and closes across cleanup and remount", () => {
+  it("balances fake transport opens and closes across cleanup and remount", async () => {
     const opened = vi.fn();
     const closed = vi.fn();
     const opener: CommGraphCloudSubscriptionOpener = (request) => {
@@ -94,17 +104,23 @@ describe("comm-graph cloud subscription registry", () => {
     };
     const claim = {};
 
-    getCommGraphCloudSubscriptionManager(taskOf("epic-1"));
+    tellRelayFeeds(taskOf("epic-1"));
 
     // React StrictMode's effect mount → cleanup → remount sequence. The same
     // stable claim is reacquired, and every physical transport is closed once.
-    acquireCommGraphCloudSubscription(taskOf("epic-1"), claim, opener, [
-      "relay-b",
-    ]);
+    acquirePagedCloudSubscription(taskOf("epic-1"), claim, opener, ["relay-b"]);
+    await waitFor(() =>
+      expect(opened.mock.calls.length).toBeGreaterThan(
+        closed.mock.calls.length,
+      ),
+    );
     releaseCommGraphCloudSubscription(taskOf("epic-1"), claim);
-    acquireCommGraphCloudSubscription(taskOf("epic-1"), claim, opener, [
-      "relay-b",
-    ]);
+    acquirePagedCloudSubscription(taskOf("epic-1"), claim, opener, ["relay-b"]);
+    await waitFor(() =>
+      expect(opened.mock.calls.length).toBeGreaterThan(
+        closed.mock.calls.length,
+      ),
+    );
     releaseCommGraphCloudSubscription(taskOf("epic-1"), claim);
 
     expect(opened).toHaveBeenCalledTimes(2);
@@ -123,9 +139,7 @@ describe("comm-graph cloud subscription registry", () => {
     for (const [index, claim] of claims.entries()) {
       const epicId = `epic-${index + 1}`;
       getCommGraphCloudSubscriptionManager(taskOf(epicId));
-      acquireCommGraphCloudSubscription(taskOf(epicId), claim, opener, [
-        "relay-a",
-      ]);
+      acquirePagedCloudSubscription(taskOf(epicId), claim, opener, ["relay-a"]);
       releaseCommGraphCloudSubscription(taskOf(epicId), claim);
     }
 
@@ -135,7 +149,7 @@ describe("comm-graph cloud subscription registry", () => {
     expect(getCommGraphCloudSubscriptionManager(taskOf("epic-1"))).toBe(
       retained,
     );
-    acquireCommGraphCloudSubscription(taskOf("epic-1"), claims[0], opener, [
+    acquirePagedCloudSubscription(taskOf("epic-1"), claims[0], opener, [
       "relay-a",
     ]);
     await Promise.resolve();
@@ -156,9 +170,7 @@ describe("comm-graph cloud subscription registry", () => {
     for (const [index, claim] of claims.entries()) {
       const epicId = `epic-${index + 1}`;
       getCommGraphCloudSubscriptionManager(taskOf(epicId));
-      acquireCommGraphCloudSubscription(taskOf(epicId), claim, opener, [
-        "relay-a",
-      ]);
+      acquirePagedCloudSubscription(taskOf(epicId), claim, opener, ["relay-a"]);
       releaseCommGraphCloudSubscription(taskOf(epicId), claim);
     }
     await Promise.resolve();
@@ -186,7 +198,7 @@ describe("comm-graph cloud subscription registry", () => {
     it("disposes a closed task's manager", () => {
       const task = taskOf("epic-1");
       const manager = getCommGraphCloudSubscriptionManager(task);
-      acquireCommGraphCloudSubscription(task, claim, opener, ["relay-a"]);
+      acquirePagedCloudSubscription(task, claim, opener, ["relay-a"]);
       releaseCommGraphCloudSubscription(task, claim);
 
       signIn("user-b");
@@ -194,14 +206,18 @@ describe("comm-graph cloud subscription registry", () => {
       expect(manager.isDisposed()).toBe(true);
     });
 
-    it("disposes an open task's manager and closes its transport at once", () => {
+    it("disposes an open task's manager and closes its transport at once", async () => {
       const task = taskOf("epic-1");
       const close = vi.fn();
       const manager = observeCommGraphCloudSubscription(task, {});
-      acquireCommGraphCloudSubscription(task, claim, () => ({ close }), [
+      tellRelayFeeds(task);
+      acquirePagedCloudSubscription(task, claim, () => ({ close }), [
         "relay-a",
       ]);
 
+      await waitFor(() =>
+        expect(manager.getPublishedGraph().window).not.toBeNull(),
+      );
       signIn("user-b");
 
       expect([manager.isDisposed(), close.mock.calls.length]).toEqual([
@@ -214,7 +230,7 @@ describe("comm-graph cloud subscription registry", () => {
      * Two surfaces on A's task, its rows read through the newer one, then B
      * signs in and the newer surface goes before the older.
      */
-    function leaveOneByOne(afterTheNewer: () => void) {
+    async function leaveOneByOne(afterTheNewer: () => void) {
       const streams: CommGraphCloudSubscriptionHandlers[] = [];
       const dial = vi.fn<CommGraphCloudSubscriptionOpener>((request) => {
         streams.push(request.handlers);
@@ -223,12 +239,10 @@ describe("comm-graph cloud subscription registry", () => {
       const task = taskOf("epic-1");
       const older = {};
       const newer = {};
-      getCommGraphCloudSubscriptionManager(task);
-      acquireCommGraphCloudSubscription(task, older, dial, []);
-      acquireCommGraphCloudSubscription(task, newer, dial, [
-        "relay-a",
-        "relay-b",
-      ]);
+      tellRelayFeeds(task);
+      acquirePagedCloudSubscription(task, older, dial, []);
+      acquirePagedCloudSubscription(task, newer, dial, ["relay-a", "relay-b"]);
+      await waitFor(() => expect(streams).toHaveLength(1));
       readTwoRows(streams[0]);
 
       signIn("user-b");
@@ -242,16 +256,16 @@ describe("comm-graph cloud subscription registry", () => {
       return dial;
     }
 
-    it("dials nothing again as A's surfaces leave and A's stream goes on", () => {
-      const dial = leaveOneByOne(() => undefined);
+    it("dials nothing again as A's surfaces leave and A's stream goes on", async () => {
+      const dial = await leaveOneByOne(() => undefined);
 
       expect(dial).toHaveBeenCalledTimes(1);
     });
 
-    it("leaves a row open that A's stream deletes late", () => {
+    it("leaves a row open that A's stream deletes late", async () => {
       const rowKey = commGraphRowKey(normalizeCloudEvent(row(1)));
 
-      leaveOneByOne(() =>
+      await leaveOneByOne(() =>
         useCommGraphRowOpenStore.getState().setRowOpen("epic-1", rowKey, true),
       );
 
@@ -265,11 +279,12 @@ describe("comm-graph cloud subscription registry", () => {
       signIn("user-b");
       const taskOfB = taskOf("epic-1");
       const managerOfB = getCommGraphCloudSubscriptionManager(taskOfB);
-      acquireCommGraphCloudSubscription(taskOfB, {}, opener, ["relay-a"]);
+      tellRelayFeeds(taskOfB);
+      acquirePagedCloudSubscription(taskOfB, {}, opener, ["relay-a"]);
       const dial = vi.fn(opener);
 
       observeCommGraphCloudSubscription(taskOfA, claim);
-      acquireCommGraphCloudSubscription(taskOfA, claim, dial, ["relay-a"]);
+      acquirePagedCloudSubscription(taskOfA, claim, dial, ["relay-a"]);
 
       expect({
         dials: dial.mock.calls.length,
@@ -278,7 +293,7 @@ describe("comm-graph cloud subscription registry", () => {
       }).toEqual({ dials: 0, kept: true, disposed: false });
     });
 
-    it("gives A a manager that reads from the start after signing out and in, which the old view's end leaves alone", () => {
+    it("gives A a manager that reads from the start after signing out and in, which the old view's end leaves alone", async () => {
       const readFrom: (number | null)[] = [];
       const dial: CommGraphCloudSubscriptionOpener = (request) => {
         readFrom.push(request.readSinceCursor()?.ingestVersion ?? null);
@@ -288,15 +303,19 @@ describe("comm-graph cloud subscription registry", () => {
       const observer = {};
       const before = taskOf("epic-1");
       const old = observeCommGraphCloudSubscription(before, observer);
-      acquireCommGraphCloudSubscription(before, claim, dial, ["relay-a"]);
+      tellRelayFeeds(before);
+      acquirePagedCloudSubscription(before, claim, dial, ["relay-a"]);
+      await waitFor(() => expect(readFrom).toHaveLength(1));
 
       act(() => useAuthStore.getState().setSignedOut());
       signIn("user-a");
       const after = taskOf("epic-1");
       const manager = observeCommGraphCloudSubscription(after, observer);
-      acquireCommGraphCloudSubscription(after, claim, dial, ["relay-a"]);
+      tellRelayFeeds(after);
+      acquirePagedCloudSubscription(after, claim, dial, ["relay-a"]);
       releaseCommGraphCloudSubscription(before, claim);
       releaseCommGraphCloudObserver(before, observer);
+      await waitFor(() => expect(readFrom).toHaveLength(2));
 
       expect({
         another: manager !== old,
@@ -305,20 +324,28 @@ describe("comm-graph cloud subscription registry", () => {
         disposed: manager.isDisposed(),
       }).toEqual({
         another: true,
-        readFrom: [null, null],
+        readFrom: [
+          EMPTY_GRAPH_RESUME.ingestVersion,
+          EMPTY_GRAPH_RESUME.ingestVersion,
+        ],
         attached: true,
         disposed: false,
       });
     });
 
-    it("keeps the manager and its one dial through a renewal of A's sign-in", () => {
+    it("keeps the manager and its one dial through a renewal of A's sign-in", async () => {
       const dial = vi.fn(opener);
       const task = taskOf("epic-1");
       const manager = getCommGraphCloudSubscriptionManager(task);
-      acquireCommGraphCloudSubscription(task, claim, dial, ["relay-a"]);
+      tellRelayFeeds(task);
+      acquirePagedCloudSubscription(task, claim, dial, ["relay-a"]);
 
+      await waitFor(() => expect(dial).toHaveBeenCalledTimes(1));
       act(() => useAuthStore.getState().setSigningIn("device"));
       signIn("user-a");
+      await waitFor(() =>
+        expect(manager.getPublishedGraph().window).not.toBeNull(),
+      );
 
       expect({
         kept:

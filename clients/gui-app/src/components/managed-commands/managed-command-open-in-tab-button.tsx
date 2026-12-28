@@ -1,4 +1,4 @@
-import { use } from "react";
+import { use, type ReactNode } from "react";
 import { ExternalLink } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
@@ -33,6 +33,7 @@ export function ManagedCommandOpenInTabButton(props: {
   readonly commandId: string;
   /** The host the shell runs on when not the tab's own; `null` is the tab's. */
   readonly hostId: string | null;
+  readonly tooltip: ReactNode;
   readonly testId: string;
   readonly onOpen: () => void;
 }) {
@@ -50,7 +51,7 @@ export function ManagedCommandOpenInTabButton(props: {
   const grabCursor = isDragging ? "cursor-grabbing" : "cursor-grab";
   return (
     <TooltipWrapper
-      label="Open in tab"
+      label={props.tooltip}
       side="top"
       sideOffset={undefined}
       align={undefined}

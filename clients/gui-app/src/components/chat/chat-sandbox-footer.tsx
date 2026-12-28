@@ -54,7 +54,10 @@ export function ChatSandboxFooter(props: {
     );
   if (state.kind === "moving" || state.kind === "connecting")
     return (
-      <div className="flex shrink-0 flex-wrap items-center gap-2 border-t border-border px-4 py-2 text-ui-sm text-muted-foreground">
+      <div
+        data-chat-sandbox-footer=""
+        className="flex shrink-0 flex-wrap items-center gap-2 border-t border-border px-4 py-2 text-ui-sm text-muted-foreground"
+      >
         <p className="min-w-0 flex-1">{props.line.text}</p>
         {sandboxCapacityWait(state.sandbox) === null ? null : (
           <SandboxCapacityWait summary={state.sandbox} actionOnly />
@@ -77,7 +80,10 @@ export function ChatSandboxFooter(props: {
           state.configuration,
         )}`;
   return (
-    <div className="flex shrink-0 flex-wrap items-center gap-2 border-t border-border px-4 py-2 text-ui-sm text-muted-foreground">
+    <div
+      data-chat-sandbox-footer=""
+      className="flex shrink-0 flex-wrap items-center gap-2 border-t border-border px-4 py-2 text-ui-sm text-muted-foreground"
+    >
       <p className="min-w-0 flex-1">
         {props.line.text}
         {props.typingStarts ? wake : ""}
@@ -143,7 +149,10 @@ function FrozenSandboxFooter(props: {
   };
   const removal = sandboxFrozenClock(sandbox.frozenAt);
   return (
-    <div className="flex min-w-0 shrink-0 flex-col items-start gap-2 border-t border-border px-4 py-2 text-ui-sm text-muted-foreground">
+    <div
+      data-chat-sandbox-footer=""
+      className="flex min-w-0 shrink-0 flex-col items-start gap-2 border-t border-border px-4 py-2 text-ui-sm text-muted-foreground"
+    >
       <p className="min-w-0 w-full wrap-anywhere font-medium">
         {hostSandboxStateWord(sandbox.state)} · {HOST_FROZEN_WORD}
       </p>
@@ -221,7 +230,10 @@ function UnreachableSandboxFooter(props: {
       ? operation.verb
       : null;
   return (
-    <div className="flex shrink-0 flex-wrap items-center gap-2 border-t border-border px-4 py-2 text-ui-sm text-muted-foreground">
+    <div
+      data-chat-sandbox-footer=""
+      className="flex shrink-0 flex-wrap items-center gap-2 border-t border-border px-4 py-2 text-ui-sm text-muted-foreground"
+    >
       <p className="min-w-0 flex-1">
         {sandbox.displayName} is running, but Traycer can’t connect
         {lastContactMinutes === null

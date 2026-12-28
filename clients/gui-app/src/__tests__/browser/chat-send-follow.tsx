@@ -1,4 +1,8 @@
-import "./task-notices";
+import {
+  composerStopAction,
+  NO_QUEUED_MESSAGE_STAGES,
+  QueuedMessageStagesContext,
+} from "@/components/chat/queued-message-stages";
 import { signInComposerViewer } from "./composer-viewer";
 import {
   useMemo,
@@ -180,6 +184,7 @@ interface SendDriver {
      * item before it runs it.
      */
     agentQueueAdded: (messageId: string) => void;
+    earlierTurnStopping: () => void;
     earlierTurnEnded: () => void;
     setupCreating: (messageId: string) => void;
     /** Streams `tokens` words into the reply, one per `intervalMs`. */
@@ -199,6 +204,8 @@ interface SendDriver {
   probe: () => ScrollProbe;
   /** The message id of the last send the composer made, or `null`. */
   lastMessageId: () => string | null;
+  /** Number of user send actions sent to the stream client. */
+  wireMessageSends: () => number;
   /** Number of times the composer's Stop button has been pressed. */
   stops: () => number;
   ready: boolean;
@@ -224,6 +231,7 @@ interface ProbeWindow extends Window {
 const probeWindow: ProbeWindow = window;
 
 let callbacks: ChatStreamCallbacks | null = null;
+let wireMessageSendCount = 0;
 const handle = createChatSessionStore({
   environment: CHAT_STORE_TEST_ENVIRONMENT,
   hostId: HOST_ID,
@@ -237,7 +245,9 @@ const handle = createChatSessionStore({
   streamClientFactory: (_epicId, _chatId, next) => {
     callbacks = next;
     return {
-      sendAction: () => undefined,
+      sendAction: (frame) => {
+        if (frame.kind === "send") wireMessageSendCount += 1;
+      },
       sameTurnSteeringProtocolSupported: () => true,
       draftBlobBridgeSupported: () => false,
       requestTranscriptRange: () => undefined,
@@ -303,19 +313,7 @@ function earlierTurn(kind: "starting" | "running"): ChatActiveTurn {
   };
 }
 
-const sample = new URLSearchParams(window.location.search).has("notices")
-  ? [
-      [
-        "Can we visit the museum and the market on the same day?",
-        "Saturday looks good. The museum opens at 10 and the river market runs until 4.",
-      ],
-      [
-        "What route would you suggest?",
-        "Start at the museum, walk to the market for lunch, then take the riverside path back to the station.",
-      ],
-    ]
-  : null;
-const SEED_TURNS = sample?.length ?? 36;
+const SEED_TURNS = 36;
 
 function seededMessages(withEarlier: boolean): Chat["messages"] {
   const out: Chat["messages"][number][] = [];
@@ -334,10 +332,7 @@ function seededMessages(withEarlier: boolean): Chat["messages"] {
       sender: { type: "user", userId: OWNER_ID },
       message: {
         kind: "user",
-        content: promptContent(
-          sample?.[turn]?.[0] ?? `Seed question ${String(turn)}`,
-          false,
-        ),
+        content: promptContent(`Seed question ${String(turn)}`, false),
         browserAnnotations: [],
       },
       timestamp: 10 + turn * 2,
@@ -360,7 +355,7 @@ function seededMessages(withEarlier: boolean): Chat["messages"] {
           blockId: `seed-text-${String(turn)}`,
           status: "completed",
           timestamp: 11 + turn * 2,
-          text: sample?.[turn]?.[1] ?? replyText,
+          text: replyText,
           providerNotice: null,
         },
       ],
@@ -698,6 +693,7 @@ const driver: SendDriver = {
   probe: readProbe,
   ready: false,
   lastMessageId: () => lastSentMessageId,
+  wireMessageSends: () => wireMessageSendCount,
   stops: () => stopCount,
   open,
   park: (text) => {
@@ -934,7 +930,33 @@ const driver: SendDriver = {
       ];
       emitQueue();
     },
+    earlierTurnStopping: () => {
+      liveCallbacks().onTurnStateChanged({
+        kind: "turnStateChanged",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        runStatus: "stopping",
+        activeTurn: { ...earlierTurn("running"), status: "stopping" },
+        turnInProgress: true,
+      });
+    },
     earlierTurnEnded: () => {
+      const id = composerStopAction(handle.store.getState()).pendingId;
+      if (id)
+        liveCallbacks().onActionAck({
+          kind: "actionAck",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ID,
+          clientActionId: id,
+          action: "stop",
+          status: "accepted",
+          reason: null,
+          code: null,
+          backgroundStopTaskIds: [],
+          token: null,
+        });
       liveCallbacks().onTurnStateChanged({
         kind: "turnStateChanged",
         hasBinaryPayload: false,
@@ -1575,50 +1597,58 @@ export function Fixture(): ReactElement {
                     onBackgroundItemsStopAll={sampleNoopAction}
                     onBackgroundSessionStop={sampleNoopAction}
                   />
-                  <ComposerFocusLayoutContext value={FOCUS_ROW}>
-                    <ChatComposer
-                      taskId={CHAT_ID}
-                      isActive
-                      sendDisabled={false}
-                      sendDisabledHint={null}
-                      sendDisabledNotice="toast"
-                      mentionRoots={[]}
-                      runWorkingDirectory={null}
-                      fallbackToGlobalMentionRoots={false}
-                      currentEpicId={EPIC_ID}
-                      viewTabId="view-tab"
-                      settingsSeed={SETTINGS}
-                      fallbackSettingsSeed={SETTINGS}
-                      providerFallback={NO_PROVIDER_FALLBACK}
-                      onSubmitMessage={submitFromComposer}
-                      onSideChat={null}
-                      onSettingsChange={null}
-                      activeTurnStatus={composerStatus}
-                      steerCapable={false}
-                      steerProtocolSupported={false}
-                      autoPermissionModeProtocolSupported={null}
-                      ultracodeProtocolSupported={false}
-                      supplyFiles={() => null}
-                      getDraftBlobBridgeSupported={() => false}
-                      getActiveTurnForSteer={() => null}
-                      editingQueueItemId={null}
-                      onCancelQueueEdit={null}
-                      hasPendingApprovals={false}
-                      stopDisabled={false}
-                      onStopTurn={() => {
-                        stopCount += 1;
-                        handle.store.getState().stopTurn();
-                      }}
-                      workspaceControls={null}
-                      workspaceAvailability={{
-                        status: "ready",
-                        disabledHint: null,
-                      }}
-                      topSpacing="normal"
-                      topSlot={null}
-                      restingSandbox={null}
-                    />
-                  </ComposerFocusLayoutContext>
+                  <QueuedMessageStagesContext
+                    value={{
+                      ...NO_QUEUED_MESSAGE_STAGES,
+                      connectionStatus: state.connectionStatus,
+                      stop: composerStopAction(state),
+                    }}
+                  >
+                    <ComposerFocusLayoutContext value={FOCUS_ROW}>
+                      <ChatComposer
+                        taskId={CHAT_ID}
+                        isActive
+                        sendDisabled={false}
+                        sendDisabledHint={null}
+                        sendDisabledNotice="toast"
+                        mentionRoots={[]}
+                        runWorkingDirectory={null}
+                        fallbackToGlobalMentionRoots={false}
+                        currentEpicId={EPIC_ID}
+                        viewTabId="view-tab"
+                        settingsSeed={SETTINGS}
+                        fallbackSettingsSeed={SETTINGS}
+                        providerFallback={NO_PROVIDER_FALLBACK}
+                        onSubmitMessage={submitFromComposer}
+                        onSideChat={null}
+                        onSettingsChange={null}
+                        activeTurnStatus={composerStatus}
+                        steerCapable={false}
+                        steerProtocolSupported={false}
+                        autoPermissionModeProtocolSupported={null}
+                        ultracodeProtocolSupported={false}
+                        supplyFiles={() => null}
+                        getDraftBlobBridgeSupported={() => false}
+                        getActiveTurnForSteer={() => null}
+                        editingQueueItemId={null}
+                        onCancelQueueEdit={null}
+                        hasPendingApprovals={false}
+                        stopDisabled={false}
+                        onStopTurn={() => {
+                          stopCount += 1;
+                          handle.store.getState().stopTurn();
+                        }}
+                        workspaceControls={null}
+                        workspaceAvailability={{
+                          status: "ready",
+                          disabledHint: null,
+                        }}
+                        topSpacing="normal"
+                        topSlot={null}
+                        restingSandbox={null}
+                      />
+                    </ComposerFocusLayoutContext>
+                  </QueuedMessageStagesContext>
                 </ChatDockCompactStripProvider>
               </ChatDiffTargetContext.Provider>
             </TabHostContext.Provider>

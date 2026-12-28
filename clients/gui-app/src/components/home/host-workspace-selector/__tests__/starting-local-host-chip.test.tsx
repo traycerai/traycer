@@ -595,7 +595,6 @@ function renderChip(
             stagingKey={{ surface: "landing", hostId: null, draftId: null }}
             workspaceSeed={null}
             seedIntent={null}
-            seedIntentOverride={null}
             layout="inline"
             hostScope={hostScope}
           />

@@ -99,7 +99,7 @@ export function ChatTileOnScreen(props: ChatTileOnScreenProps): null {
     tabSelected,
     props.isActive,
   );
-  useMeasureElement(dock.element, !visible, dock.setHeight);
+  useMeasureElement(dock.element, !visible, dock.setHeight, "before-paint");
   // Surface visibility for the stream-flush coordinator's tiered flush rate.
   // The same chat rendered by several surfaces rolls up to visible-if-any
   // inside the handle.

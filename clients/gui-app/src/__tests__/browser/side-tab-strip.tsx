@@ -67,7 +67,8 @@ import "@/lib/theme-applier";
 import "@/index.css";
 import { AppColumnFrame } from "@/components/layout/app-column-frame";
 import { MobileAppHeader } from "@/components/layout/header/mobile-app-header";
-import { useMobileHistorySwipes } from "@/components/layout/shell/use-mobile-history-swipes";
+import { NotificationsMobileSheet } from "@/components/notifications/notifications-mobile-sheet";
+import { useMobileEdgeSwipes } from "@/components/layout/shell/use-mobile-edge-swipes";
 import { useShellStrip } from "@/components/layout/shell/use-shell-strip";
 import { MobileStripFormScope } from "@/components/layout/tabs/mobile-strip-form-scope";
 import {
@@ -214,6 +215,11 @@ const DRAWER =
  * iPhone Duo's landscape insets.
  */
 const SHELL = new URLSearchParams(window.location.search).get("shell");
+/** `?column=left`: the Duo closed and on its side, with its column at the left. */
+const DUO_COLUMN =
+  new URLSearchParams(window.location.search).get("column") === "left"
+    ? "left"
+    : "right";
 const TOUCH_SHELL = SHELL === "touch" || SHELL === "duo";
 
 /** `?viewer=1`: a signed-in person, whose list marks a team's or shared tasks with the people icon. */
@@ -236,7 +242,7 @@ const DRAFT_TABS =
 
 function TouchShell(): ReactNode {
   const { chrome, strip, drawer } = useShellStrip();
-  const historySwipes = useMobileHistorySwipes();
+  useMobileEdgeSwipes();
   return (
     <AppColumnFrame
       columnRef={() => undefined}
@@ -248,12 +254,7 @@ function TouchShell(): ReactNode {
         <div data-fixture-content className="min-w-0 flex-1 bg-background" />
       }
       mainTail={null}
-      tail={
-        <>
-          {drawer}
-          {historySwipes}
-        </>
-      }
+      tail={drawer}
     />
   );
 }
@@ -299,7 +300,10 @@ function bootTouchShell(): void {
   setMobileAppPlatform("ios");
   setPhoneLayoutOnly(true);
   if (SHELL !== "duo") return;
-  document.documentElement.style.setProperty("--safe-area-inset-right", "84px");
+  document.documentElement.style.setProperty(
+    `--safe-area-inset-${DUO_COLUMN}`,
+    "84px",
+  );
   window.dispatchEvent(new Event("resize"));
 }
 
@@ -482,6 +486,7 @@ export function StripFixture(): ReactNode {
         <ThemeProvider>
           <RootDndProvider>
             <TouchShell />
+            <NotificationsMobileSheet />
           </RootDndProvider>
         </ThemeProvider>
       </FixtureOrganizationContext>

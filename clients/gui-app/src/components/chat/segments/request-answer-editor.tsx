@@ -75,6 +75,7 @@ export function RequestAnswerEditor(props: {
       aria-multiline="true"
       aria-disabled={props.disabled || undefined}
       tabIndex={props.disabled ? -1 : 0}
+      data-question-answer-input={props.disabled ? undefined : "transcript"}
       className={cn(
         TEXT_CLASS,
         "min-h-[1lh] min-w-0 flex-1 cursor-text text-foreground outline-none",
@@ -196,6 +197,7 @@ function LiveAnswerEditor(props: {
       <div
         className="contents [--prompt-font-size:initial] [--traycer-font-prompt:initial]"
         data-composer-shell={surfaceId}
+        data-question-answer-input="transcript"
         onFocusCapture={onSurfaceFocus}
         onBlurCapture={onSurfaceBlur}
       >

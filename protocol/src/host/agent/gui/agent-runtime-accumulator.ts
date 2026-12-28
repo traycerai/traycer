@@ -1835,10 +1835,9 @@ function reduceEvent(
         // A late or duplicate request never reopens a settled interview. Its
         // answer or Skip may already have reached a provider, so re-arming the
         // pending gate would ask the user to answer something the agent has
-        // already consumed. Only the explicit pending-fork transform may clear
-        // terminal facts (`clearInterviewSettlement`) and synthesize a fresh
-        // request. The predicate is the shared union rule, so this agrees with
-        // host hydration and notification reconciliation by construction.
+        // already consumed. The predicate is the shared union rule, so this
+        // agrees with host hydration and notification reconciliation by
+        // construction.
         if (isInterviewBlockSettled(existing)) {
           // A settlement can be observed before its request (resume/replay or
           // transport reordering), producing a terminal synthetic block with

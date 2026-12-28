@@ -14,8 +14,12 @@ import {
   QueryClientProvider,
 } from "@tanstack/react-query";
 import type { ReactNode } from "react";
-import type { SandboxCostsFetchResult } from "@traycer-clients/shared/host-client/sandbox-control";
+import type {
+  SandboxCostFetchResult,
+  SandboxCostsFetchResult,
+} from "@traycer-clients/shared/host-client/sandbox-control";
 import { readSandboxCostsForAccount } from "@traycer-clients/shared/host-client/sandbox-cost-list";
+import type { SandboxCost } from "@traycer/protocol/host/sandbox-control";
 import { refreshSandboxCostQueries } from "@/hooks/sandboxes/refresh-sandbox-cost-queries";
 import { sandboxQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -27,9 +31,15 @@ import { useAuthStore } from "@/stores/auth/auth-store";
  */
 
 const mocks = vi.hoisted(() => ({
-  getSandboxCosts: null as Mock<() => Promise<SandboxCostsFetchResult>> | null,
+  getSandboxCosts: null as Mock<
+    (timezone: string | null) => Promise<SandboxCostsFetchResult>
+  > | null,
   auth: {
-    getSandboxCosts: () => Promise.resolve(FAILED),
+    getSandboxCosts: (_timezone: string | null) => Promise.resolve(FAILED),
+    getSandboxCost:
+      vi.fn<
+        (sandboxId: string, timezone: string) => Promise<SandboxCostFetchResult>
+      >(),
   },
 }));
 
@@ -41,8 +51,13 @@ vi.mock("@/lib/host", async (importOriginal) => ({
 vi.mock("@/providers/use-runner-host", () => ({
   useRunnerHostOrNull: () => null,
 }));
+vi.mock("@/lib/usage-analytics/viewer-timezone", () => ({
+  getViewerTimeZone: () => "Asia/Kolkata",
+}));
 
 import { useSandboxCosts } from "@/hooks/sandboxes/use-sandbox-costs-query";
+import { useSandboxCost } from "@/hooks/sandboxes/use-sandbox-cost-query";
+import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 
 const FAILED: SandboxCostsFetchResult = {
   kind: "network-error",
@@ -75,29 +90,35 @@ function responseWithCosts(costs: typeof IDLE_COSTS): Response {
 }
 
 function connectHttpCostFetch(serverBaseUrl: string) {
-  mocks.getSandboxCosts = vi.fn(() => {
+  mocks.getSandboxCosts = vi.fn((timezone: string | null) => {
     const userId =
       useAuthStore.getState().contextMetadata?.userId ?? "test-account";
     const bearerToken = `${userId}-bearer`;
-    return readSandboxCostsForAccount(serverBaseUrl, null, {
-      userId,
-      bearerToken,
-      isCurrent: () => {
-        const session = useAuthStore.getState();
-        return (
-          session.status === "signed-in" &&
-          (session.contextMetadata?.userId ?? null) === userId
-        );
+    return readSandboxCostsForAccount(
+      serverBaseUrl,
+      null,
+      {
+        userId,
+        bearerToken,
+        isCurrent: () => {
+          const session = useAuthStore.getState();
+          return (
+            session.status === "signed-in" &&
+            (session.contextMetadata?.userId ?? null) === userId
+          );
+        },
       },
-    });
+      timezone,
+    );
   });
 }
 
 beforeEach(() => {
   vi.useFakeTimers();
-  mocks.getSandboxCosts = vi.fn<() => Promise<SandboxCostsFetchResult>>();
-  mocks.auth.getSandboxCosts = () =>
-    mocks.getSandboxCosts?.() ?? Promise.resolve(FAILED);
+  mocks.getSandboxCosts =
+    vi.fn<(timezone: string | null) => Promise<SandboxCostsFetchResult>>();
+  mocks.auth.getSandboxCosts = (timezone: string | null) =>
+    mocks.getSandboxCosts?.(timezone) ?? Promise.resolve(FAILED);
   useAuthStore.setState({ status: "signed-in", contextMetadata: null });
 });
 afterEach(() => {
@@ -107,6 +128,291 @@ afterEach(() => {
   vi.unstubAllGlobals();
   useAuthStore.setState({ status: "signed-out", contextMetadata: null });
   mocks.getSandboxCosts = null;
+});
+
+/** A released sandbox: nothing accrues and nothing is frozen, so no poll. */
+function releasedCost(todayMillicredits: number): SandboxCost {
+  return {
+    sandboxId: "sbx-1",
+    currentRateMillicreditsPerHour: 0,
+    state: "destroyed",
+    frozen: false,
+    charged: {
+      computeMillicredits: 400,
+      storageMillicredits: 0,
+      sinceCreatedAt: 0,
+    },
+    pendingMillicredits: 0,
+    segments: [],
+    todayMillicredits,
+    todayAwakeMs: null,
+    history: [],
+    keptFilesMillicredits: null,
+  };
+}
+
+/** Thirty seconds before midnight in the mocked viewer timezone. */
+const BEFORE_LOCAL_MIDNIGHT = Date.UTC(2026, 11, 27, 18, 29, 30);
+
+async function advance(ms: number): Promise<void> {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
+}
+
+describe("an idle cost read across local midnight", () => {
+  // Each case signs in as its own account: the answered day is remembered per
+  // account for as long as `auth` lives.
+  it("withholds yesterday's list while the new day's read is held, then shows it", async () => {
+    vi.setSystemTime(BEFORE_LOCAL_MIDNIGHT);
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "midnight-list", username: "List" },
+    });
+    const listOf = (todayMillicredits: number): SandboxCostsFetchResult => ({
+      kind: "ok",
+      costs: {
+        ...IDLE_COSTS,
+        sandboxes: [releasedCost(todayMillicredits)],
+      },
+    });
+    const next = Promise.withResolvers<SandboxCostsFetchResult>();
+    mocks.getSandboxCosts?.mockResolvedValueOnce(listOf(400));
+    mocks.getSandboxCosts?.mockReturnValueOnce(next.promise);
+    const { result } = renderHook(() => useSandboxCosts(), {
+      wrapper: wrapper(null),
+    });
+    const today = () => result.current.data?.sandboxes[0].todayMillicredits;
+
+    await advance(10);
+    expect(today()).toBe(400);
+    expect(mocks.getSandboxCosts).toHaveBeenCalledTimes(1);
+
+    await advance(60_000);
+
+    expect(mocks.getSandboxCosts).toHaveBeenCalledTimes(2);
+    expect(result.current.data).toBeNull();
+
+    next.resolve(listOf(0));
+    await advance(10);
+
+    expect(today()).toBe(0);
+    expect(mocks.getSandboxCosts).toHaveBeenCalledTimes(2);
+  });
+
+  it("refreshes once for two observers of the same list", async () => {
+    vi.setSystemTime(BEFORE_LOCAL_MIDNIGHT);
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "midnight-pair", username: "Pair" },
+    });
+    const listOf = (todayMillicredits: number): SandboxCostsFetchResult => ({
+      kind: "ok",
+      costs: {
+        ...IDLE_COSTS,
+        sandboxes: [releasedCost(todayMillicredits)],
+      },
+    });
+    const next = Promise.withResolvers<SandboxCostsFetchResult>();
+    mocks.getSandboxCosts?.mockResolvedValue(listOf(0));
+    mocks.getSandboxCosts?.mockResolvedValueOnce(listOf(400));
+    mocks.getSandboxCosts?.mockReturnValueOnce(next.promise);
+    const { result } = renderHook(
+      () => [useSandboxCosts(), useSandboxCosts()],
+      { wrapper: wrapper(null) },
+    );
+    const today = () =>
+      result.current.map((query) => query.data?.sandboxes[0].todayMillicredits);
+
+    await advance(10);
+    expect(today()).toEqual([400, 400]);
+    expect(mocks.getSandboxCosts).toHaveBeenCalledTimes(1);
+
+    await advance(60_000);
+
+    expect(mocks.getSandboxCosts).toHaveBeenCalledTimes(2);
+    expect(result.current.map((query) => query.data)).toEqual([null, null]);
+
+    next.resolve(listOf(0));
+    await advance(10);
+
+    expect(today()).toEqual([0, 0]);
+    expect(mocks.getSandboxCosts).toHaveBeenCalledTimes(2);
+  });
+
+  it("withholds one sandbox's cost while the new day's read is held, then shows it", async () => {
+    vi.setSystemTime(BEFORE_LOCAL_MIDNIGHT);
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "midnight-single", username: "Single" },
+    });
+    const next = Promise.withResolvers<SandboxCostFetchResult>();
+    mocks.auth.getSandboxCost.mockReset();
+    mocks.auth.getSandboxCost.mockResolvedValueOnce({
+      kind: "ok",
+      cost: releasedCost(400),
+    });
+    mocks.auth.getSandboxCost.mockReturnValueOnce(next.promise);
+    const summary = sandboxSummaryFixture({ id: "sbx-1" });
+    const { result } = renderHook(() => useSandboxCost(summary, false), {
+      wrapper: wrapper(null),
+    });
+
+    await advance(10);
+    expect(result.current.data?.todayMillicredits).toBe(400);
+    expect(mocks.auth.getSandboxCost).toHaveBeenCalledTimes(1);
+
+    await advance(60_000);
+
+    expect(mocks.auth.getSandboxCost).toHaveBeenCalledTimes(2);
+    expect(result.current.data).toBeNull();
+
+    next.resolve({ kind: "ok", cost: releasedCost(0) });
+    await advance(10);
+
+    expect(result.current.data?.todayMillicredits).toBe(0);
+    expect(mocks.auth.getSandboxCost).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("a failed midnight refresh of one idle sandbox", () => {
+  const failed: SandboxCostFetchResult = {
+    kind: "network-error",
+    detail: "boom",
+  };
+
+  /** Signs in, reads 400 before midnight, then fails the rollover read. */
+  async function failAcrossMidnight(userId: string) {
+    vi.setSystemTime(BEFORE_LOCAL_MIDNIGHT);
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId, username: "Retry" },
+    });
+    mocks.auth.getSandboxCost.mockReset();
+    mocks.auth.getSandboxCost.mockResolvedValue(failed);
+    mocks.auth.getSandboxCost.mockResolvedValueOnce({
+      kind: "ok",
+      cost: releasedCost(400),
+    });
+    const summary = sandboxSummaryFixture({ id: "sbx-1" });
+    const { result } = renderHook(() => useSandboxCost(summary, false), {
+      wrapper: wrapper(null),
+    });
+
+    await advance(10);
+    expect(result.current.data?.todayMillicredits).toBe(400);
+    await advance(60_000);
+    expect(mocks.auth.getSandboxCost).toHaveBeenCalledTimes(2);
+    expect(result.current.data).toBeNull();
+    return result;
+  }
+
+  it("retries a minute later and shows the new day's cost", async () => {
+    const result = await failAcrossMidnight("midnight-single-retry");
+    mocks.auth.getSandboxCost.mockResolvedValueOnce({
+      kind: "ok",
+      cost: releasedCost(0),
+    });
+
+    await advance(60_000);
+
+    expect(mocks.auth.getSandboxCost).toHaveBeenCalledTimes(3);
+    expect(result.current.data?.todayMillicredits).toBe(0);
+  });
+
+  it("gives up after three retries", async () => {
+    const result = await failAcrossMidnight("midnight-single-retry-cap");
+
+    await advance(60_000);
+    await advance(60_000);
+    await advance(60_000);
+    // The read before midnight, the rollover read and its three retries.
+    expect(mocks.auth.getSandboxCost).toHaveBeenCalledTimes(5);
+
+    await advance(60_000);
+
+    expect(mocks.auth.getSandboxCost).toHaveBeenCalledTimes(5);
+    expect(result.current.data).toBeNull();
+  });
+});
+
+describe("observers mounted at different times across local midnight", () => {
+  it("roll over together on one read", async () => {
+    // 23:59:10, so the two mounts are not a whole minute apart.
+    vi.setSystemTime(BEFORE_LOCAL_MIDNIGHT - 20_000);
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "midnight-staggered", username: "Staggered" },
+    });
+    const listOf = (todayMillicredits: number): SandboxCostsFetchResult => ({
+      kind: "ok",
+      costs: {
+        ...IDLE_COSTS,
+        sandboxes: [releasedCost(todayMillicredits)],
+      },
+    });
+    const next = Promise.withResolvers<SandboxCostsFetchResult>();
+    mocks.getSandboxCosts?.mockResolvedValue(listOf(0));
+    mocks.getSandboxCosts?.mockResolvedValueOnce(listOf(400));
+    mocks.getSandboxCosts?.mockReturnValueOnce(next.promise);
+    // Fresh answers stay fresh, so the second mount reads nothing itself.
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+    });
+    const first = renderHook(() => useSandboxCosts(), {
+      wrapper: wrapper(queryClient),
+    });
+    await advance(10);
+    await advance(30_000);
+    const second = renderHook(() => useSandboxCosts(), {
+      wrapper: wrapper(queryClient),
+    });
+    const today = () =>
+      [first, second].map(
+        ({ result }) => result.current.data?.sandboxes[0].todayMillicredits,
+      );
+    await advance(10);
+    expect(today()).toEqual([400, 400]);
+    expect(mocks.getSandboxCosts).toHaveBeenCalledTimes(1);
+
+    await advance(30_000);
+    next.resolve(listOf(0));
+    await advance(10);
+    await advance(30_000);
+
+    expect(today()).toEqual([0, 0]);
+    expect(mocks.getSandboxCosts).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("the viewer's timezone on cost reads", () => {
+  it("sends it with the list read", async () => {
+    mocks.getSandboxCosts?.mockResolvedValue(IDLE);
+    renderHook(() => useSandboxCosts(), { wrapper: wrapper(null) });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    expect(mocks.getSandboxCosts?.mock.calls).toEqual([["Asia/Kolkata"]]);
+  });
+
+  it("sends it with one sandbox's read", async () => {
+    mocks.auth.getSandboxCost.mockReset();
+    mocks.auth.getSandboxCost.mockResolvedValue(FAILED);
+    const summary = sandboxSummaryFixture({ id: "sbx-1" });
+    renderHook(() => useSandboxCost(summary, false), {
+      wrapper: wrapper(null),
+    });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    expect(mocks.auth.getSandboxCost.mock.calls).toEqual([
+      ["sbx-1", "Asia/Kolkata"],
+    ]);
+  });
 });
 
 describe("useSandboxCosts after a failed first read", () => {

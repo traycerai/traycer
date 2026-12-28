@@ -1,3 +1,4 @@
+import { selectProviderUsage } from "@/components/epic-canvas/renderers/chat-tile-session-state";
 /**
  * A chat's text ahead of its first snapshot, while the host still asks the
  * cloud whether the reader may open the chat. It says nothing of the queue, the
@@ -14,7 +15,10 @@ import {
 } from "@/stores/composer/interview-draft-store";
 import type { ChatSessionState } from "@/stores/chats/chat-session-store";
 import { transcriptIndexOf } from "@/stores/chats/transcript-window";
-import { noteOpeningPainted } from "@/stores/chats/opening-transcript";
+import {
+  noteOpeningPainted,
+  sessionWithOpening,
+} from "@/stores/chats/opening-transcript";
 import {
   answer,
   connect,
@@ -33,6 +37,7 @@ import {
   userMessage,
 } from "./held-records-host-fixture";
 import { emitOpeningState, emitOpeningText } from "./opening-text-frames";
+import * as epicSessions from "@/lib/registries/epic-session-registry";
 import {
   indexOf,
   rangeOf,
@@ -90,7 +95,13 @@ const OWN_ROW = {
 };
 const TASK_CHATS = [
   OWN_ROW,
-  { ...OWN_ROW, chatId: "another", title: "Another bot" },
+  {
+    ...OWN_ROW,
+    chatId: "another",
+    title: "Another bot",
+    origin: "foreign" as const,
+    originHostId: "away",
+  },
 ];
 
 let harness: Harness;
@@ -153,12 +164,16 @@ beforeEach(() => {
   vi.useFakeTimers({
     toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"],
   });
+  vi.spyOn(epicSessions, "getEpicSessionHostId").mockReturnValue(
+    "host-viewport",
+  );
   harness = createHarness("detailed", true);
   stream = streamAt(harness.session, 0);
   connect(stream);
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   harness.handle.dispose();
   useInterviewDraftStore.setState({ draftsByAddress: {} });
   vi.useRealTimers();
@@ -172,6 +187,29 @@ function paint(): void {
 }
 
 describe("a chat's text ahead of its first snapshot", () => {
+  it("rejects a known different task host but can prewarm before the host is known", () => {
+    const taskHost = vi.mocked(epicSessions.getEpicSessionHostId);
+
+    expect(stream.callbacks.openingTranscript?.wanted()).toBe(true);
+    taskHost.mockReturnValue("another-computer");
+    expect(stream.callbacks.openingTranscript?.wanted()).toBe(false);
+
+    emitOpeningText(stream.callbacks, firstSnapshot({}), TASK_CHATS);
+
+    expect(openingText()).toBeNull();
+    expect(session().openingTaskChats).toBeNull();
+    taskHost.mockReturnValue(null);
+    const before = session();
+    expect(stream.callbacks.openingTranscript?.wanted()).toBe(true);
+    emitOpeningText(stream.callbacks, firstSnapshot({}), TASK_CHATS);
+    expect(openingText()).toEqual(TEXT);
+    expect(session().openingTaskChats?.rows).toEqual(TASK_CHATS);
+    expect(session().access).toBe(before.access);
+    expect(session().accessVerdict).toBe(before.accessVerdict);
+    expect(session().subscriberMayAct).toBe(before.subscriberMayAct);
+    expect(session().messages).toBe(before.messages);
+  });
+
   it("leaves a half-typed answer to an open question as it is, also after the yes", () => {
     halfAnswer("question-1");
     const asked = firstSnapshot({
@@ -624,4 +662,21 @@ describe("asking for that text", () => {
 
     expect(wants(streamAt(harness.beside, 0))).toBeUndefined();
   });
+});
+
+it("shows credits in the opening text before the snapshot", () => {
+  const current = { sessionCredits: 0.75, contextUsedPercent: 11.2 };
+  const frame = firstSnapshot({
+    derived: {
+      ...firstSnapshot({}).snapshot.derived,
+      latestProviderUsage: current,
+    },
+  });
+  emitOpeningText(stream.callbacks, frame, TASK_CHATS);
+  expect(session().snapshotLoaded).toBe(false);
+  const drawn = sessionWithOpening(session(), session().openingTranscript);
+  expect(drawn.snapshotLoaded).toBe(true);
+  expect(selectProviderUsage(drawn)).toEqual(current);
+  stream.callbacks.onWindowedSnapshot(firstSnapshot({}));
+  expect(selectProviderUsage(session())).toBeUndefined();
 });

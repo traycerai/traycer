@@ -20,11 +20,16 @@ import {
   drawRun,
   outsideRow,
   priya,
+  ownerRow,
+  posted,
   post,
   turn,
   type Drawn,
 } from "@/components/courier/__tests__/courier-outside-folds-support";
-import { OutsideActivityRow } from "@/components/courier/outside-fold-divider";
+import {
+  ConversationPreview,
+  OutsideActivityRow,
+} from "@/components/courier/outside-fold-divider";
 import { ActivityGroupOpenStoreProvider } from "@/stores/chats/activity-group-open-store";
 import type { ActivityItem } from "@/components/courier/outside-activity";
 import type { Message } from "@traycer/protocol/persistence/epic/schemas";
@@ -38,6 +43,10 @@ vi.mock("@/components/courier/outside-activity-tab", async (importOriginal) => {
     >();
   return { ...original, useOpenPlaceActivityTab: () => openPlace };
 });
+
+vi.mock("@/lib/links/open-link", () => ({
+  useOpenLink: () => () => undefined,
+}));
 
 afterEach(cleanup);
 
@@ -68,6 +77,58 @@ function openedItem(messages: ReadonlyArray<Message>): {
 }
 
 describe("opened outside activity cards", () => {
+  it("hides the per-row Held label at phone width", () => {
+    const { drawn, item } = openedItem([outsideRow(priya("queued", DAY_ONE))]);
+    if (item.content.kind !== "preview") throw new Error("expected a preview");
+    const group = item.content.cards[0].rows[0].group;
+    group.held = 1;
+    render(
+      <ActivityGroupOpenStoreProvider store={null}>
+        <OutsideActivityRow item={item} message={drawn.rendered[0]}>
+          {null}
+        </OutsideActivityRow>
+      </ActivityGroupOpenStoreProvider>,
+    );
+    expect(screen.getByText("Held").className).toContain("@max-sm:sr-only");
+  });
+
+  it.each([true, false])(
+    "shows only the first writer’s own reply (answered=%s)",
+    (answered) => {
+      const maya = priya("Can I delete production?", DAY_ONE);
+      const jo = priya("Is my export ready?", DAY_ONE + 1);
+      const { item } = openedItem([
+        outsideRow({
+          ...maya,
+          name: "Maya",
+          place: { ...maya.place, thread: "shared" },
+        }),
+        outsideRow({
+          ...jo,
+          name: "Jo",
+          place: { ...jo.place, thread: "shared" },
+        }),
+        ownerRow("boundary", DAY_ONE + 2),
+        turn("later", DAY_ONE + 3, [
+          ...(answered ? [posted("Keep it.", DAY_ONE + 3, maya.id)] : []),
+          posted("Yes, it is ready.", DAY_ONE + 4, jo.id),
+        ]),
+      ]);
+      render(
+        <ConversationPreview
+          group={item.line.conversations[0]}
+          expanded={false}
+          heading={false}
+          toggle={vi.fn()}
+        />,
+      );
+      const preview = screen.getByRole("button").textContent;
+      expect(preview).toContain(maya.id);
+      expect(preview).not.toContain("Yes, it is ready.");
+      expect(preview.includes("Keep it.")).toBe(answered);
+    },
+  );
+
   it("shows the full date on hover without lengthening the card clock", async () => {
     const user = userEvent.setup();
     const { drawn, item } = openedItem([outsideRow(priya("message", DAY_ONE))]);

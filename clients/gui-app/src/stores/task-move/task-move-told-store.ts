@@ -1,3 +1,5 @@
+import { readCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
+import { preferenceStorage } from "@/lib/persist/preference-storage";
 import { persistKey, STORE_KEYS } from "@/lib/persist";
 import {
   createKeyedSeenStore,
@@ -7,24 +9,14 @@ import {
 const TASK_MOVES_TOLD_CAP = 500;
 const TASK_MOVES_TOLD_LOCK = "traycer:task-moves-told";
 
+const storageKey = persistKey(STORE_KEYS.taskMovesTold);
 export const useTaskMovesToldStore = createKeyedSeenStore(
-  persistKey(STORE_KEYS.taskMovesTold),
+  storageKey,
   TASK_MOVES_TOLD_CAP,
 );
 
-/** Written before the notice, so a stop in between skips it, never repeats it. */
-function takeMoveNotice(viewerId: string, subject: string): boolean {
-  const store = useTaskMovesToldStore;
-  void store.persist.rehydrate();
-  if (keyedSeen(store.getState().seen, viewerId, subject)) return false;
-  store.getState().markSeen(viewerId, subject);
-  return true;
-}
-
-/**
- * Runs `tell` in the one window of this device that is first to tell this
- * person that this move is done; after a restart it is not told again.
- */
+/** Only the desktop window whose mark was applied announces the move.
+ * Local storage still relies on the browser lock around the synchronous write. */
 export function tellMoveOnce(
   viewerId: string,
   taskId: string,
@@ -32,7 +24,20 @@ export function tellMoveOnce(
   tell: () => void,
 ): void {
   const run = (): void => {
-    if (takeMoveNotice(viewerId, `${taskId}\n${moveId}`)) tell();
+    const store = useTaskMovesToldStore;
+    const subject = `${taskId}\n${moveId}`;
+    void store.persist.rehydrate();
+    const state = store.getState();
+    if (keyedSeen(state.seen, viewerId, subject)) return;
+    if (preferenceStorage.servesFromLocalStorage(storageKey)) {
+      state.markSeen(viewerId, subject);
+      tell();
+      return;
+    }
+    if (readCloudChatViewerId() !== viewerId) return;
+    state.markSeenWithOutcome(viewerId, subject, ({ outcome }) => {
+      if (outcome === "applied" && readCloudChatViewerId() === viewerId) tell();
+    });
   };
   const browser: { readonly locks?: LockManager } = navigator;
   if (browser.locks === undefined) run();

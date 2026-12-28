@@ -1,3 +1,4 @@
+import { flushSync } from "react-dom";
 import { useLayoutEffect, useRef, useState } from "react";
 
 export interface UseMeasuredElementHeightResult {
@@ -54,7 +55,7 @@ export function useMeasuredElementHeight(
   held: boolean,
 ): UseMeasuredElementHeightResult {
   const { setHeight, ...measured } = useMeasuredElement();
-  useMeasureElement(measured.element, held, setHeight);
+  useMeasureElement(measured.element, held, setHeight, "normal");
   return measured;
 }
 
@@ -74,6 +75,7 @@ export function useMeasureElement(
   element: HTMLDivElement | null,
   held: boolean,
   setHeight: SetHeight,
+  timing: "before-paint" | "normal",
 ): void {
   const observerRef = useRef<ResizeObserver | null>(null);
   // The unrounded height last reported, `null` before the first: a hold
@@ -93,7 +95,7 @@ export function useMeasureElement(
     if (attached !== null) reportHeight(attached, reporter);
     if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(() => {
-      applyDelivery(element, holdRef, reporter);
+      applyDelivery(element, holdRef, reporter, timing);
     });
     observer.observe(element);
     observerRef.current = observer;
@@ -101,7 +103,7 @@ export function useMeasureElement(
       observer.disconnect();
       observerRef.current = null;
     };
-  }, [element, setHeight]);
+  }, [element, setHeight, timing]);
   useLayoutEffect(() => {
     const attach = attachReadingRef.current;
     attachReadingRef.current = null;
@@ -147,12 +149,21 @@ function applyDelivery(
   element: HTMLDivElement,
   holdRef: { current: MeasuredHeightHold | null },
   reporter: HeightReporter,
+  timing: "before-paint" | "normal",
 ): void {
   const measured = readHeight(element);
   if (measured === null) return;
   const hold = holdRef.current;
   if (hold === null) {
-    reportHeight(measured, reporter);
+    // A growing dock covers the last reply unless its inset is committed
+    // before this paint. Width-only notifications need no synchronous work.
+    const previous = reporter.reportedRef.current;
+    if (
+      timing === "before-paint" &&
+      (previous === null || Math.ceil(measured) !== Math.ceil(previous))
+    ) {
+      flushSync(() => reportHeight(measured, reporter));
+    } else reportHeight(measured, reporter);
     return;
   }
   if (hold.kind === "awaiting-baseline") {

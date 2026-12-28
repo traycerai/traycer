@@ -32,7 +32,16 @@ type StagingCdnGrantSource = (
   signal: AbortSignal | null,
 ) => Promise<StagingCdnGrant>;
 
+type InFlightStagingCdnGrant = {
+  readonly promise: Promise<StagingCdnGrant>;
+  readonly generation: number;
+  readonly controller: AbortController;
+  waiters: number;
+};
+
 let cached: StagingCdnGrant | null = null;
+let grantGeneration = 0;
+let refreshInFlight: InFlightStagingCdnGrant | null = null;
 
 /** A person's machine reads the hourly grant from the private GitHub release. */
 export function gitHubStagingCdnGrants(
@@ -172,17 +181,116 @@ export function currentStagingCdnCookie(): string | null {
 }
 
 export function discardStagingCdnGrant(): void {
+  grantGeneration += 1;
   cached = null;
+  refreshInFlight = null;
+}
+
+function awaitGrantWithSignal(
+  inFlight: InFlightStagingCdnGrant,
+  signal: AbortSignal | null,
+): Promise<StagingCdnGrant> {
+  if (signal === null) {
+    inFlight.waiters += 1;
+    return inFlight.promise.finally(() => {
+      inFlight.waiters -= 1;
+    });
+  }
+  if (signal.aborted) {
+    return Promise.reject(
+      signal.reason instanceof Error
+        ? signal.reason
+        : new DOMException("The operation was aborted.", "AbortError"),
+    );
+  }
+  inFlight.waiters += 1;
+  return new Promise<StagingCdnGrant>((resolve, reject) => {
+    let settled = false;
+    const onAbort = (): void => {
+      if (settled) return;
+      settled = true;
+      inFlight.waiters -= 1;
+      if (inFlight.waiters === 0) {
+        inFlight.controller.abort(signal.reason);
+      }
+      reject(
+        signal.reason instanceof Error
+          ? signal.reason
+          : new DOMException("The operation was aborted.", "AbortError"),
+      );
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    void inFlight.promise.then(
+      (grant) => {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener("abort", onAbort);
+        inFlight.waiters -= 1;
+        resolve(grant);
+      },
+      (error: unknown) => {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener("abort", onAbort);
+        inFlight.waiters -= 1;
+        reject(error);
+      },
+    );
+  });
+}
+
+async function acquireStagingCdnGrant(
+  grants: StagingCdnGrantSource,
+  signal: AbortSignal | null,
+  rejectedCookie: string | null,
+): Promise<StagingCdnGrant> {
+  const current =
+    cached !== null && cached.expires * 1000 > Date.now() ? cached : null;
+  if (
+    current !== null &&
+    (rejectedCookie === null || current.cookie !== rejectedCookie)
+  ) {
+    return current;
+  }
+  if (
+    rejectedCookie !== null &&
+    cached !== null &&
+    cached.cookie === rejectedCookie
+  ) {
+    cached = null;
+  }
+  let inFlight = refreshInFlight;
+  if (inFlight === null || inFlight.controller.signal.aborted) {
+    if (signal?.aborted) {
+      throw signal.reason instanceof Error
+        ? signal.reason
+        : new DOMException("The operation was aborted.", "AbortError");
+    }
+    const generation = grantGeneration;
+    const controller = new AbortController();
+    const promise = grants(controller.signal)
+      .then((grant) => {
+        if (grantGeneration === generation && !controller.signal.aborted) {
+          cached = grant;
+        }
+        return grant;
+      })
+      .finally(() => {
+        if (refreshInFlight?.promise === promise) {
+          refreshInFlight = null;
+        }
+      });
+    inFlight = { promise, generation, controller, waiters: 0 };
+    refreshInFlight = inFlight;
+  }
+  return awaitGrantWithSignal(inFlight, signal);
 }
 
 export async function stagingCdnCookie(
   grants: StagingCdnGrantSource,
   signal: AbortSignal | null,
 ): Promise<string> {
-  const current = currentStagingCdnCookie();
-  if (current !== null) return current;
-  const grant = await grants(signal);
-  cached = grant;
+  const grant = await acquireStagingCdnGrant(grants, signal, null);
   return grant.cookie;
 }
 
@@ -204,9 +312,11 @@ export async function fetchStagingCdn(
   const response = await fetch(url.href, request);
   if (response.status !== 403) return response;
   await cancelResponseBody(response);
-  cached = null;
-  const grant = await grants(init.signal ?? null);
-  cached = grant;
+  const grant = await acquireStagingCdnGrant(
+    grants,
+    init.signal ?? null,
+    current,
+  );
   headers.set("cookie", grant.cookie);
   const retry = await fetch(url.href, request);
   if (retry.status === 403 && cached === grant) cached = null;

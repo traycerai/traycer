@@ -115,6 +115,10 @@ import {
   useAnchoredDraftStore,
 } from "@/stores/comments/anchored-draft-store";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
+import {
+  commGraphEpicIdsWithPendingSteps,
+  dropCommGraphPendingSteps,
+} from "@/stores/epics/comm-graph-timeline-store";
 import { evictTileFindUi, resetFind } from "@/stores/tile-find/tile-find-store";
 import { promoteChatTabPersistenceToDurable } from "@/stores/chats/chat-tab-persistence-eviction";
 import {
@@ -200,6 +204,7 @@ import {
 } from "@/stores/epics/canvas/tile-tree";
 import {
   isChatOpeningTileRef,
+  isCommGraphTileRef,
   isPublishedChatTileRef,
   isUnsupportedEpicTerminalRef,
   isOpenableEpicNodeKind,
@@ -490,6 +495,8 @@ export interface EpicCanvasStore {
     Record<string, ReadonlyArray<EpicNodeRecord> | undefined>
   >;
   readonly selfDeletedArtifactIds: ReadonlySet<string>;
+  /** The artifact tabs awaiting this window's own close, for the card only. */
+  readonly ownArtifactDeletionTabs: ReadonlyMap<string, symbol>;
   /**
    * The tile the phone shell shows beside its current one, per tab. The first
    * slot is the canvas's own activation (`selectMobileTile`); this is the second,
@@ -2350,6 +2357,7 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
         mostRecentTabIdByEpicId: {},
         artifactTreeByEpicId: EMPTY_TREES,
         selfDeletedArtifactIds: new Set<string>(),
+        ownArtifactDeletionTabs: new Map<string, symbol>(),
         mobileSecondaryTileByTabId: {},
         pendingCreateArtifactIds: new Set<string>(),
         pendingCreateTerminalIdentities: new Set<string>(),
@@ -5566,6 +5574,44 @@ function resolveClosedChatIdentity(
   return null;
 }
 
+/** The tasks whose communication graph is a tile of some open tab. */
+function openCommGraphEpicIds(
+  state: Pick<EpicCanvasStore, "canvasByTabId" | "openTabOrder">,
+): ReadonlySet<string> {
+  return new Set(
+    state.openTabOrder
+      .flatMap((tabId) =>
+        Object.values(state.canvasByTabId[tabId]?.tilesByInstanceId ?? {}),
+      )
+      .flatMap((tile) =>
+        tile !== undefined && isCommGraphTileRef(tile) ? [tile.epicId] : [],
+      ),
+  );
+}
+
+// Unmounting a graph that is still open keeps the steps that wait in it, so
+// only a close can drop them. The open tabs tell a close, not the canvases: a
+// closed tab keeps its canvas for a reopen.
+useEpicCanvasStore.subscribe((state, previous) => {
+  if (
+    state.openTabOrder === previous.openTabOrder &&
+    state.canvasByTabId === previous.canvasByTabId
+  ) {
+    return;
+  }
+  // This runs on every change of a canvas, a camera's among them, and to look
+  // for the open graphs goes through every tile. Few of them have steps waiting.
+  const waiting = commGraphEpicIdsWithPendingSteps();
+  if (waiting.length === 0) return;
+  const open = openCommGraphEpicIds(state);
+  const shut = waiting.filter((epicId) => !open.has(epicId));
+  if (shut.length === 0) return;
+  const wasOpen = openCommGraphEpicIds(previous);
+  for (const epicId of shut) {
+    if (wasOpen.has(epicId)) dropCommGraphPendingSteps(epicId);
+  }
+});
+
 // Evict session scroll anchors for tile instanceIds removed from the canvas.
 // `useScrollRestoration` also checks tile liveness before unmount persistence,
 // so a close cannot clear an anchor here and then have the unmount cleanup
@@ -5596,6 +5642,14 @@ useEpicCanvasStore.subscribe((state) => {
   );
   previousTileInstanceIds = current;
   if (removed.length > 0) {
+    const ownArtifactDeletionTabs = state.ownArtifactDeletionTabs;
+    if (removed.some((id) => ownArtifactDeletionTabs.has(id))) {
+      useEpicCanvasStore.setState({
+        ownArtifactDeletionTabs: new Map(
+          [...ownArtifactDeletionTabs].filter(([id]) => current.has(id)),
+        ),
+      });
+    }
     // The ONE close-commit choke point: promote
     // each removed chat tile's live tab-side state to durable BEFORE any
     // of the eviction calls below run - this is the only place that can

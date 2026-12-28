@@ -95,6 +95,7 @@ interface TestState {
   readonly unmarkArtifactSelfDeleted: Mock;
   readonly openArtifactByKey: Map<string, OpenArtifactLookupEntry>;
   canvasByTabId: Record<string, EpicCanvasState | undefined>;
+  ownArtifactDeletionTabs: ReadonlyMap<string, symbol>;
   createdArtifactId: string;
   activeArtifactId: string | null;
   expandedIds: ReadonlySet<string>;
@@ -139,6 +140,7 @@ const testState = vi.hoisted<TestState>(() => ({
   unmarkArtifactSelfDeleted: vi.fn(),
   openArtifactByKey: new Map<string, OpenArtifactLookupEntry>(),
   canvasByTabId: {},
+  ownArtifactDeletionTabs: new Map(),
   createdArtifactId: "new-spec-1",
   activeArtifactId: null,
   expandedIds: new Set<string>(),
@@ -526,8 +528,19 @@ vi.mock("@/stores/epics/canvas/store", () => ({
       // `*FromSource` boundary functions are exposed here - never a raw
       // `openTileInTab` mutation - so a regression back to mutating the
       // canvas directly throws instead of silently passing (see file header).
+      subscribe: () => () => undefined,
+      setState: (
+        update: (state: TestState) => {
+          readonly ownArtifactDeletionTabs: ReadonlyMap<string, symbol>;
+        },
+      ) => {
+        testState.ownArtifactDeletionTabs =
+          update(testState).ownArtifactDeletionTabs;
+      },
       getState: () => ({
         canvasByTabId: testState.canvasByTabId,
+        ownArtifactDeletionTabs: testState.ownArtifactDeletionTabs,
+        markArtifactSelfDeleted: testState.markArtifactSelfDeleted,
         tabsById: { [TAB_ID]: { epicId: EPIC_ID } },
         prepareOpenTileInTabFocusTargetFromSource:
           testState.prepareOpenTileInTabFocusTargetFromSource,
@@ -766,9 +779,16 @@ function renderPanel() {
 
 describe("sidebar navigation boundary (back/forward regression fixes)", () => {
   beforeEach(() => {
-    testState.deleteArtifactMutateAsync.mockResolvedValue({
-      deleted: true,
-    } satisfies DeleteArtifactResponse);
+    testState.deleteArtifactMutateAsync.mockImplementation(
+      ({ artifactId }: { readonly artifactId: string }) => {
+        testState.records = testState.records.filter(
+          (record) => record.id !== artifactId,
+        );
+        return Promise.resolve({
+          deleted: true,
+        } satisfies DeleteArtifactResponse);
+      },
+    );
     testState.deleteChatMutateAsync.mockResolvedValue({
       deleted: true,
       publicationChatId: null,
@@ -791,6 +811,7 @@ describe("sidebar navigation boundary (back/forward regression fixes)", () => {
     testState.permissionRole = "owner";
     testState.openArtifactByKey.clear();
     testState.canvasByTabId = {};
+    testState.ownArtifactDeletionTabs = new Map();
     testState.createdArtifactId = "new-spec-1";
   });
 

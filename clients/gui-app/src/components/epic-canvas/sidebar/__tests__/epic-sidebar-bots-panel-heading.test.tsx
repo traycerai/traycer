@@ -303,7 +303,7 @@ function sendAhead(rows: ChatRowsAhead): {
   readonly say: (word: OpeningTaskChats["word"]) => void;
 } {
   const stream = createStore<OpeningTaskChats["word"]>(() => "open");
-  const ahead = chatsAheadOf(rows, true, OWNER_ID, HOST_ID);
+  const ahead = chatsAheadOf(rows, true, OWNER_ID);
   if (ahead === null) throw new Error("the rows are the person's own");
   act(() => {
     handle.store.getState().showChatsAhead(ahead, {
@@ -935,19 +935,42 @@ describe("the bots that came ahead of the task's own list", () => {
     expect(section.innerHTML).toBe(drawn);
   });
 
-  it("keep their count where a team's bots could not be asked for, and the panel says so", () => {
-    const update = mountColumn("bots", false);
-    const section = screen.getByTestId("epic-left-panel-section-bots");
-    sendAhead(twoBots);
-    answerList();
+  it.each(["cloud", "directory"])(
+    "does not warn about a failed %s lookup while the host confirms all three bots",
+    (source) => {
+      const rows = restartRows(["Writer", "Reviewer", "Publisher"]);
+      const current = openLoadedEpicSessionOf(EPIC_ID, HOST_ID, OWNER_ID);
+      handleHostIds.set(current, HOST_ID);
+      mountEpicSession(current);
+      handle = current;
+      const { say } = sendAhead(rows.map((row) => chatRowAhead(row, {})));
+      listChatRecords(current, rows);
+      const update = mountColumn("bots", false);
+      const section = screen.getByTestId("epic-left-panel-section-bots");
+      const panel = within(section);
 
-    sources.cloud = "refused";
-    act(() => publishEnvironmentArmScope(null, "ready", false));
-    update();
+      sources.cloud = source === "cloud" ? "refused" : "ready";
+      act(() =>
+        publishEnvironmentArmScope(
+          null,
+          source === "directory" ? "failed" : "ready",
+          false,
+        ),
+      );
+      update();
 
-    expect(headerTitleRow(section, "Bots")).toBe("Bots2");
-    expect(within(section).getByText("Couldn’t load all bots.")).toBeTruthy();
-  });
+      expect(handle.store.getState().aloneInTask).toBe(true);
+      expect(headerTitleRow(section, "Bots")).toBe("Bots3");
+      expect(panel.getAllByTestId("task-panel-bot-row")).toHaveLength(3);
+      expect(panel.queryByText("Couldn’t load all bots.")).toBeNull();
+
+      // The rows have not changed, but another computer may now have bots.
+      say("frozen");
+      expect(headerTitleRow(section, "Bots")).toBe("Bots");
+      expect(panel.getAllByTestId("task-panel-bot-row")).toHaveLength(3);
+      expect(panel.getByText("Couldn’t load all bots.")).toBeTruthy();
+    },
+  );
 
   it("have no count of their own once somebody else may have a part in the task", () => {
     mountColumn("bots", false);

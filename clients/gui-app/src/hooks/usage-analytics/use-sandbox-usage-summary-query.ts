@@ -15,7 +15,7 @@ import type {
 } from "@traycer/protocol/host/usage-analytics/schemas";
 import { useHostInfiniteQuery } from "@/hooks/host/use-host-infinite-query";
 import { useHostQuery } from "@/hooks/host/use-host-query";
-import { getViewerTimeZone } from "@/lib/usage-analytics/viewer-timezone";
+import { useViewerLocalDay } from "@/hooks/usage-analytics/use-viewer-local-day";
 import { USAGE_SUMMARY_RESPONSE_TIMEOUT_MS } from "@/lib/usage-analytics/usage-summary-timing";
 import {
   useCloudChatHasCloudAuthorization,
@@ -43,19 +43,20 @@ export function useSandboxUsageSummary(input: {
 }) {
   const viewerId = useCloudChatViewerId();
   const authorized = useCloudChatHasCloudAuthorization() && viewerId.length > 0;
+  const localDay = useViewerLocalDay();
   const params = useMemo(
     () => ({
       epicId: input.epicId,
       owner: null,
-      timezone: getViewerTimeZone(),
+      timezone: localDay.timezone,
       windowDays: input.windowDays,
       page: null,
       sandboxId: input.sandboxId,
     }),
-    [input.epicId, input.windowDays, input.sandboxId],
+    [input.epicId, input.windowDays, input.sandboxId, localDay.timezone],
   );
   const query = useHostQuery<HostRpcRegistry, typeof METHOD>({
-    cacheKeyIdentity: [viewerId, input.membershipKey],
+    cacheKeyIdentity: [viewerId, input.membershipKey, localDay.date],
     client: input.client,
     method: METHOD,
     responseTimeoutMs: USAGE_SUMMARY_RESPONSE_TIMEOUT_MS,
@@ -70,6 +71,7 @@ export function useSandboxUsageSummary(input: {
   return {
     ...query,
     timezone: params.timezone,
+    todayDate: localDay.date,
     data: query.isEnabled ? query.data : undefined,
   };
 }
@@ -86,6 +88,7 @@ export interface SandboxUsagePages {
     HostRpcError
   >;
   readonly timezone: string;
+  readonly todayDate: string;
   /** The list could not be read. A later page that failed leaves the rows before it. */
   readonly unread: boolean;
   readonly paging: SandboxUsagePaging;
@@ -109,23 +112,24 @@ export function useSandboxUsagePages(input: {
   const { epicId, owner } = input.scope;
   const viewerId = useCloudChatViewerId();
   const authorized = useCloudChatHasCloudAuthorization() && viewerId.length > 0;
+  const localDay = useViewerLocalDay();
   const params = useMemo(
     (): SandboxUsageRequest => ({
       epicId,
       owner,
-      timezone: getViewerTimeZone(),
+      timezone: localDay.timezone,
       windowDays,
       page: { limit: pageRows, cursor: null, sortBy },
       sandboxId: null,
     }),
-    [epicId, owner, windowDays, sortBy, pageRows],
+    [epicId, owner, windowDays, sortBy, pageRows, localDay.timezone],
   );
   const { query } = useHostInfiniteQuery<
     HostRpcRegistry,
     typeof METHOD,
     HostSandboxUsageSummaryResponse
   >({
-    cacheKeyIdentity: [viewerId, membershipKey],
+    cacheKeyIdentity: [viewerId, membershipKey, localDay.date],
     client: input.client,
     method: METHOD,
     params,
@@ -148,6 +152,7 @@ export function useSandboxUsagePages(input: {
   return {
     query,
     timezone: params.timezone,
+    todayDate: localDay.date,
     unread: query.isError && !isFetchNextPageError,
     paging: {
       hasMore: isEnabled && query.hasNextPage,

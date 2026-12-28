@@ -37,6 +37,19 @@ export function projectionHasArtifactRecords(
   );
 }
 
+/** A resume confirms the connection, before all already-written rows can arrive. */
+export function projectionHasCurrentArtifactMembership(
+  state: Pick<
+    OpenEpicState,
+    "artifactRecordMode" | "artifactMembershipNeedsSnapshot"
+  >,
+): boolean {
+  return (
+    projectionHasArtifactRecords(state) &&
+    !state.artifactMembershipNeedsSnapshot
+  );
+}
+
 /** An already projected whole list remains drawable while its lane is held. */
 export function projectionDisplaysArtifactRecords(
   state: Pick<
@@ -49,6 +62,28 @@ export function projectionDisplaysArtifactRecords(
     (state?.artifactRecordMode === null &&
       state.artifactRecordDisplayMode?.pair === "state1")
   );
+}
+
+/** A live row can be used during a hold. Only a marker or a current list can prove absence. */
+export function wholeListArtifactAnswer(
+  state: Pick<
+    OpenEpicState,
+    | "artifacts"
+    | "deletedArtifacts"
+    | "snapshotLoaded"
+    | "artifactRecordMode"
+    | "artifactRecordDisplayMode"
+    | "artifactMembershipNeedsSnapshot"
+  > | null,
+  artifactId: string,
+): "live" | "deleted" | "unanswered" {
+  if (state === null) return "unanswered";
+  if (Object.hasOwn(state.deletedArtifacts.byId, artifactId)) return "deleted";
+  if (!projectionDisplaysArtifactRecords(state)) return "unanswered";
+  if (Object.hasOwn(state.artifacts.byId, artifactId)) return "live";
+  return state.snapshotLoaded && projectionHasCurrentArtifactMembership(state)
+    ? "deleted"
+    : "unanswered";
 }
 
 /**

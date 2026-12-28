@@ -8,7 +8,15 @@ import {
   renderHook,
   screen,
 } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import {
   TaskPanelCanvasScreenProvider,
@@ -16,6 +24,7 @@ import {
   useInFrontOnCanvas,
 } from "@/components/task-bots/task-panel/use-task-bots";
 import { setMobileAppPlatform, setPhoneLayoutOnly } from "@/lib/mobile-app";
+import { readSafeAreaInsets } from "@/lib/safe-area-insets";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
@@ -190,6 +199,13 @@ function Rows(props: { readonly count: number; readonly nodeId: string }) {
     <InFrontRow key={index} id={`row-${index}`} nodeId={props.nodeId} />
   ));
 }
+
+// The first read of the insets starts an observer that the document keeps for
+// good. It starts here, so the tests count only the observers a render makes.
+beforeAll(() => {
+  vi.stubGlobal("ResizeObserver", TestResizeObserver);
+  readSafeAreaInsets();
+});
 
 beforeEach(() => {
   activeResizeObservers = 0;

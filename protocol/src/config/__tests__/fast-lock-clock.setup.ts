@@ -201,8 +201,16 @@ function restore(): void {
   globalThis.clearTimeout = realClearTimeout;
 }
 
-beforeEach(() => {
-  install();
+declare module "vitest" {
+  export interface TaskMeta {
+    realLockClock?: boolean;
+  }
+}
+
+beforeEach(({ task }) => {
+  // Competing polls can spend a virtual deadline while the winning
+  // breaker's filesystem operation is still running on the wall clock.
+  if (task.meta.realLockClock !== true) install();
 });
 
 afterEach(() => {

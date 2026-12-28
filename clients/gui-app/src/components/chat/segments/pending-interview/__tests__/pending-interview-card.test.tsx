@@ -40,7 +40,6 @@ import {
   useInterviewDraftStore,
   type StoredInterviewDraft,
 } from "@/stores/composer/interview-draft-store";
-import type { ChatForkMode } from "@/components/chat/chat-message";
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 import { setDraftLocalEditListener } from "@/lib/drafts/draft-local-edits";
@@ -427,7 +426,6 @@ function renderCard(
     isBusy: false,
     onSubmit,
     onSkip,
-    onFork: null,
   });
 }
 
@@ -449,7 +447,6 @@ function renderCardFor(args: {
         draftAnswers: ReadonlyArray<InterviewAnswer> | undefined,
       ) => string | null)
     | null;
-  readonly onFork: ((mode: ChatForkMode) => void) | null;
 }) {
   return render(
     <TooltipProvider>
@@ -462,7 +459,6 @@ function renderCardFor(args: {
         isBusy={args.isBusy}
         onSubmit={args.onSubmit}
         onSkip={args.onSkip}
-        onFork={args.onFork}
         navigationHighlighted={false}
       />
     </TooltipProvider>,
@@ -487,7 +483,6 @@ function cardElement(args: {
         draftAnswers: ReadonlyArray<InterviewAnswer> | undefined,
       ) => string | null)
     | null;
-  readonly onFork: ((mode: ChatForkMode) => void) | null;
 }) {
   return (
     <PendingInterviewCard
@@ -499,7 +494,6 @@ function cardElement(args: {
       isBusy={args.isBusy}
       onSubmit={args.onSubmit}
       onSkip={args.onSkip}
-      onFork={args.onFork}
       navigationHighlighted={false}
     />
   );
@@ -540,7 +534,6 @@ describe("PendingInterviewCard navigation highlight", () => {
           isBusy={false}
           onSubmit={vi.fn()}
           onSkip={null}
-          onFork={null}
           navigationHighlighted
         />
       </TooltipProvider>,
@@ -563,7 +556,6 @@ describe("PendingInterviewCard navigation highlight", () => {
           isBusy={false}
           onSubmit={vi.fn()}
           onSkip={null}
-          onFork={null}
           navigationHighlighted
           highlightGeneration={generation}
         />
@@ -623,7 +615,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
       isBusy: false,
       onSubmit: vi.fn(),
       onSkip: null,
-      onFork: null,
     });
 
     fireEvent.click(screen.getByRole("button", { name: "1. Alpha" }));
@@ -640,7 +631,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
       isBusy: false,
       onSubmit: vi.fn(),
       onSkip: null,
-      onFork: null,
     });
     expect(screen.getByText("Pick some")).toBeTruthy();
     expect(
@@ -655,7 +645,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
       isBusy: false,
       onSubmit: vi.fn(),
       onSkip: null,
-      onFork: null,
     });
     expect(screen.getByText("Describe it")).toBeTruthy();
     expect(
@@ -687,7 +676,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
       isBusy: false,
       onSubmit,
       onSkip: vi.fn(() => "skip-1"),
-      onFork: null,
     });
 
     const submit = screen.getByRole<HTMLButtonElement>("button", {
@@ -721,7 +709,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
       isBusy: false,
       onSubmit,
       onSkip: vi.fn(() => "skip-1"),
-      onFork: null,
     });
 
     const submit = screen.getByRole<HTMLButtonElement>("button", {
@@ -736,6 +723,21 @@ describe("PendingInterviewCard keyboard navigation", () => {
     onSubmit.mockClear();
     fireEvent.keyDown(card(), { key: "Enter", metaKey: true });
     expect(onSubmit).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers Submit and Skip on an active question, with no Cross Question or A/B Fork", () => {
+    const onSubmit = vi.fn(() => "action-1");
+    const onSkip = vi.fn(() => "skip-1");
+    renderCard([singleSelect("q1", "Pick one", ["Alpha"])], onSubmit, onSkip);
+
+    expect(
+      screen.queryByRole("button", { name: /Cross Question|A\/B Fork/ }),
+    ).toBeNull();
+    fireEvent.click(proceedButton());
+    fireEvent.click(screen.getByRole("button", { name: /Skip/ }));
+
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    expect(onSkip).toHaveBeenCalledTimes(1);
   });
 
   it("retains the persisted draft after Submit returns an action id", () => {
@@ -796,7 +798,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
           isBusy: false,
           onSubmit: onSubmit,
           onSkip: onSkip,
-          onFork: null,
         })}
       </TooltipProvider>,
     );
@@ -820,7 +821,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
           isBusy: true,
           onSubmit: onSubmit,
           onSkip: onSkip,
-          onFork: null,
         })}
       </TooltipProvider>,
     );
@@ -860,7 +860,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
           isBusy: false,
           onSubmit: onSubmit,
           onSkip: onSkip,
-          onFork: null,
         })}
       </TooltipProvider>,
     );
@@ -893,7 +892,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
             isBusy: true,
             onSubmit: vi.fn(() => "action-1"),
             onSkip: null,
-            onFork: null,
           })}
         </TooltipProvider>,
       );
@@ -914,7 +912,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
             isBusy: false,
             onSubmit: vi.fn(),
             onSkip: null,
-            onFork: null,
           })}
         </TooltipProvider>,
       );
@@ -947,7 +944,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
             isBusy: false,
             onSubmit: vi.fn(),
             onSkip: null,
-            onFork: null,
           })}
         </TooltipProvider>,
       );
@@ -976,7 +972,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
             isBusy: false,
             onSubmit: vi.fn(),
             onSkip: null,
-            onFork: null,
           })}
         </TooltipProvider>,
       );
@@ -1000,7 +995,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
   it("locks every affordance while isBusy", () => {
     const onSubmit = vi.fn(() => "action-1");
     const onSkip = vi.fn(() => "skip-1");
-    const onFork = vi.fn();
     const questions = [
       singleSelect("q1", "First question?", ["Alpha", "Beta"]),
       singleSelect("q2", "Second question?", ["Gamma"]),
@@ -1024,7 +1018,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
           isBusy: true,
           onSubmit: onSubmit,
           onSkip: onSkip,
-          onFork: onFork,
         })}
       </TooltipProvider>,
     );
@@ -1043,16 +1036,7 @@ describe("PendingInterviewCard keyboard navigation", () => {
         name: "Next question",
       }).disabled,
     ).toBe(true);
-    expect(
-      screen.getByRole<HTMLButtonElement>("button", {
-        name: "Cross Question",
-      }).disabled,
-    ).toBe(true);
-    expect(
-      screen.getByRole<HTMLButtonElement>("button", { name: "A/B Fork" })
-        .disabled,
-    ).toBe(true);
-    // Option and Other affordances must be natively disabled too, not just
+    // Option and typed-answer affordances must be natively disabled too, not just
     // rejected in the callback, so they are neither focusable nor exposed as
     // actionable to assistive tech while busy.
     expect(
@@ -1060,13 +1044,13 @@ describe("PendingInterviewCard keyboard navigation", () => {
         .disabled,
     ).toBe(true);
     expect(
-      screen.getByRole<HTMLButtonElement>("button", { name: "Other" }).disabled,
+      screen.getByRole<HTMLButtonElement>("button", {
+        name: "Something else",
+      }).disabled,
     ).toBe(true);
 
     fireEvent.click(screen.getByRole("button", { name: "2. Beta" }));
-    fireEvent.click(screen.getByRole("button", { name: "Other" }));
-    fireEvent.click(screen.getByRole("button", { name: "Cross Question" }));
-    fireEvent.click(screen.getByRole("button", { name: "A/B Fork" }));
+    fireEvent.click(screen.getByRole("button", { name: "Something else" }));
     fireEvent.keyDown(card(), { key: "2" });
     fireEvent.keyDown(card(), { key: "ArrowRight" });
     fireEvent.keyDown(card(), { key: "Enter", metaKey: true });
@@ -1081,7 +1065,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
     ).toBeTruthy();
     expect(onSubmit).not.toHaveBeenCalled();
     expect(onSkip).not.toHaveBeenCalled();
-    expect(onFork).not.toHaveBeenCalled();
     expectStoredInterviewDraft(
       readInterviewDraftSnapshot(epic1Chat("chat-1"), "interview-1"),
       {
@@ -1094,7 +1077,7 @@ describe("PendingInterviewCard keyboard navigation", () => {
     );
   });
 
-  it("withdraws the Other row when the question's answer channel cannot carry free text", () => {
+  it("withdraws the typed-answer row when the question's answer channel cannot carry free text", () => {
     renderCard(
       [withoutCustomAnswer(singleSelect("q1", "Choose", ["Alpha", "Beta"]))],
       () => null,
@@ -1104,21 +1087,23 @@ describe("PendingInterviewCard keyboard navigation", () => {
     // Falsification: render `OtherRow` unconditionally again and this finds
     // the button - a field the user can type into whose text the ACP
     // permission answer has no room to carry, so it is dropped in silence.
-    expect(screen.queryByRole("button", { name: "Other" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Something else" })).toBeNull();
     // The listed options are still offered: withdrawing free text must not
     // withdraw the answer channel that DOES work.
     expect(screen.getByRole("button", { name: "1. Alpha" })).not.toBeNull();
     expect(screen.getByRole("button", { name: "2. Beta" })).not.toBeNull();
   });
 
-  it("CONTROL: the same question still offers Other when the field is unstated, so the assertion above is about the flag and not the fixture", () => {
+  it("CONTROL: the same question still offers typed answers when the field is unstated, so the assertion above is about the flag and not the fixture", () => {
     renderCard(
       [singleSelect("q1", "Choose", ["Alpha", "Beta"])],
       () => null,
       () => null,
     );
 
-    expect(screen.getByRole("button", { name: "Other" })).not.toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Something else" }),
+    ).not.toBeNull();
   });
 
   it("offers no input at all for a question with no options that also withdraws free text, rather than a field whose answer cannot be delivered", () => {
@@ -1150,11 +1135,11 @@ describe("PendingInterviewCard keyboard navigation", () => {
     ).not.toBeNull();
   });
 
-  // Hiding the Other ROW is only half of withdrawing the channel: the card
+  // Hiding the typed-answer row is only half of withdrawing the channel: the card
   // also reaches it by digit, and a stored draft can carry one in from before
   // the withdrawal. Both would produce an invisible custom selection - one the
   // user cannot see, undo, or deliver.
-  it("ignores the withdrawn Other's digit instead of clearing the visible choice", () => {
+  it("ignores the withdrawn typed-answer digit instead of clearing the visible choice", () => {
     vi.useFakeTimers();
     try {
       const onSubmit = vi.fn();
@@ -1173,7 +1158,7 @@ describe("PendingInterviewCard keyboard navigation", () => {
         screen.getByRole("button", { name: "1. Alpha", pressed: true }),
       ).toBeTruthy();
 
-      // `options.length + 1` is the Other row's digit, and that row is not
+      // `options.length + 1` is the typed-answer row's digit, and it is not
       // rendered. Ungated, this reached `toggleOther()`, which in single-select
       // does `selected: new Set()` - clearing the visible choice AND setting
       // `otherSelected` behind a row that does not exist.
@@ -1200,7 +1185,7 @@ describe("PendingInterviewCard keyboard navigation", () => {
     }
   });
 
-  it("CONTROL: the same digit DOES reach Other when the field is unstated, so the arm above is about the flag", () => {
+  it("CONTROL: the same digit DOES reach the typed-answer field when the field is unstated, so the arm above is about the flag", () => {
     // Without this, `key: "3"` could simply be an unbound key and the test
     // above would pass against a card that never had the shortcut at all.
     renderCard(
@@ -1212,20 +1197,20 @@ describe("PendingInterviewCard keyboard navigation", () => {
     fireEvent.keyDown(card(), { key: "3" });
 
     expect(
-      screen.getByRole("textbox", { name: "Other answer" }),
+      screen.getByRole("textbox", { name: "Type your answer" }),
     ).not.toBeNull();
   });
 
-  it("focuses the Other answer field on a press of its frame, and leaves a press inside the field to the browser", () => {
+  it("focuses the typed-answer field on a press of its frame, and leaves a press inside the field to the browser", () => {
     renderCard(
       [singleSelect("only", "Choose", ["Alpha", "Beta"])],
       () => null,
       () => null,
     );
     fireEvent.keyDown(card(), { key: "3" });
-    const field = screen.getByRole("textbox", { name: "Other answer" });
+    const field = screen.getByRole("textbox", { name: "Type your answer" });
     const frame = field.parentElement;
-    if (frame === null) throw new Error("the Other answer field has no frame");
+    if (frame === null) throw new Error("the typed-answer field has no frame");
     field.blur();
     expect(document.activeElement).not.toBe(field);
 
@@ -1270,7 +1255,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
       isBusy: false,
       onSubmit,
       onSkip: null,
-      onFork: null,
     });
 
     fireEvent.click(proceedButton());
@@ -1291,7 +1275,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
         isBusy: false,
         onSubmit: vi.fn(),
         onSkip: vi.fn(),
-        onFork: null,
       });
       act(() => {
         vi.runAllTimers();
@@ -1321,7 +1304,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
         isBusy: false,
         onSubmit: vi.fn(),
         onSkip: vi.fn(),
-        onFork: null,
       });
       act(() => {
         vi.runAllTimers();
@@ -1338,7 +1320,7 @@ describe("PendingInterviewCard keyboard navigation", () => {
     }
   });
 
-  it("natively disables the free-text and Other answer fields while isBusy", () => {
+  it("natively disables the free-text and typed-answer fields while isBusy", () => {
     renderCardFor({
       chatId: "chat-1",
       blockId: "interview-1",
@@ -1346,7 +1328,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
       isBusy: true,
       onSubmit: vi.fn(),
       onSkip: null,
-      onFork: null,
     });
     expect(
       screen.getByLabelText<HTMLTextAreaElement>("Interview answer").disabled,
@@ -1364,7 +1345,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
           isBusy: false,
           onSubmit: vi.fn(),
           onSkip: null,
-          onFork: null,
         })}
         {cardElement({
           chatId: "chat-1",
@@ -1373,7 +1353,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
           isBusy: false,
           onSubmit: vi.fn(),
           onSkip: null,
-          onFork: null,
         })}
       </TooltipProvider>,
     );
@@ -1424,7 +1403,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
             isBusy: false,
             onSubmit: onSubmit,
             onSkip: null,
-            onFork: null,
           })}
           {cardElement({
             chatId: "chat-1",
@@ -1433,7 +1411,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
             isBusy: false,
             onSubmit: onSubmit,
             onSkip: null,
-            onFork: null,
           })}
         </TooltipProvider>,
       );
@@ -1443,7 +1420,7 @@ describe("PendingInterviewCard keyboard navigation", () => {
       const cardB = within(cards[1]);
 
       fireEvent.click(cardA.getByRole("button", { name: "1. Alpha" }));
-      fireEvent.click(cardB.getByRole("button", { name: "Other" }));
+      fireEvent.click(cardB.getByRole("button", { name: "Something else" }));
       act(() => {
         vi.advanceTimersByTime(ADVANCE_MS);
       });
@@ -1498,7 +1475,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
             isBusy: false,
             onSubmit: onSubmit,
             onSkip: null,
-            onFork: null,
           })}
           {cardElement({
             chatId: "chat-1",
@@ -1507,7 +1483,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
             isBusy: false,
             onSubmit: onSubmit,
             onSkip: null,
-            onFork: null,
           })}
         </TooltipProvider>,
       );
@@ -1517,7 +1492,7 @@ describe("PendingInterviewCard keyboard navigation", () => {
       const cardB = within(cards[1]);
 
       fireEvent.click(cardA.getByRole("button", { name: "1. Alpha" }));
-      fireEvent.click(cardB.getByRole("button", { name: "Other" }));
+      fireEvent.click(cardB.getByRole("button", { name: "Something else" }));
       act(() => {
         vi.advanceTimersByTime(ADVANCE_MS);
       });
@@ -1585,7 +1560,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
             isBusy: false,
             onSubmit: onSubmit,
             onSkip: null,
-            onFork: null,
           })}
         </TooltipProvider>,
       );
@@ -1604,7 +1578,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
             isBusy: true,
             onSubmit: onSubmit,
             onSkip: null,
-            onFork: null,
           })}
         </TooltipProvider>,
       );
@@ -1649,7 +1622,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
             isBusy: false,
             onSubmit: onSubmit,
             onSkip: null,
-            onFork: null,
           })}
         </TooltipProvider>,
       );
@@ -1667,7 +1639,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
             isBusy: false,
             onSubmit: onSubmit,
             onSkip: null,
-            onFork: null,
           })}
         </TooltipProvider>,
       );
@@ -1719,7 +1690,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
             isBusy: false,
             onSubmit: onSubmit,
             onSkip: null,
-            onFork: null,
           })}
         </TooltipProvider>,
       );
@@ -1735,7 +1705,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
             isBusy: false,
             onSubmit: onSubmit,
             onSkip: null,
-            onFork: null,
           })}
         </TooltipProvider>,
       );
@@ -1778,7 +1747,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
             isBusy: false,
             onSubmit: onSubmit,
             onSkip: null,
-            onFork: null,
           })}
         </TooltipProvider>,
       );
@@ -1796,7 +1764,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
             isBusy: false,
             onSubmit: onSubmit,
             onSkip: null,
-            onFork: null,
           })}
         </TooltipProvider>,
       );
@@ -1834,7 +1801,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
             isBusy: false,
             onSubmit: onSubmit,
             onSkip: null,
-            onFork: null,
           })}
           {cardElement({
             chatId: "chat-1",
@@ -1843,7 +1809,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
             isBusy: false,
             onSubmit: onSubmit,
             onSkip: null,
-            onFork: null,
           })}
         </TooltipProvider>,
       );
@@ -1916,7 +1881,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
             isBusy: false,
             onSubmit: onSubmit,
             onSkip: null,
-            onFork: null,
           })}
           {cardElement({
             chatId: "chat-1",
@@ -1925,7 +1889,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
             isBusy: false,
             onSubmit: onSubmit,
             onSkip: null,
-            onFork: null,
           })}
         </TooltipProvider>,
       );
@@ -2074,7 +2037,9 @@ describe("PendingInterviewCard keyboard navigation", () => {
 
     // Other wins: the option must not also read as selected.
     expect(
-      screen.getByLabelText<HTMLTextAreaElement>("Other answer").value,
+      screen.getByRole<HTMLTextAreaElement>("textbox", {
+        name: "Type your answer",
+      }).value,
     ).toBe("custom");
     expect(
       screen.getByRole("button", { name: "1. Alpha", pressed: false }),
@@ -2230,22 +2195,24 @@ describe("PendingInterviewCard keyboard navigation", () => {
     ).toBeTruthy();
   });
 
-  it("morphs the Other row into a textarea when picked with the N+1 number", () => {
+  it("morphs the typed-answer row into a textarea when picked with the N+1 number", () => {
     renderCard(
       [singleSelect("q", "Question?", ["Alpha", "Beta"])],
       vi.fn(),
       null,
     );
 
-    // Unselected: a pickable "Other" row, no textarea yet.
-    expect(screen.getByRole("button", { name: "Other" })).toBeTruthy();
-    expect(screen.queryByLabelText("Other answer")).toBeNull();
+    // Unselected: a pickable typed-answer row, no textarea yet.
+    expect(screen.getByRole("button", { name: "Something else" })).toBeTruthy();
+    expect(
+      screen.queryByRole("textbox", { name: "Type your answer" }),
+    ).toBeNull();
 
     fireEvent.keyDown(card(), { key: "3" });
 
     // Selected: the row is replaced in place by the multi-line text field.
-    expect(screen.queryByRole("button", { name: "Other" })).toBeNull();
-    const textarea = screen.getByLabelText("Other answer");
+    expect(screen.queryByRole("button", { name: "Something else" })).toBeNull();
+    const textarea = screen.getByRole("textbox", { name: "Type your answer" });
     expect(textarea.tagName).toBe("TEXTAREA");
     expect(textarea.getAttribute("rows")).toBe("1");
     expect(textarea.className).toContain("field-sizing-content");
@@ -2270,7 +2237,7 @@ describe("PendingInterviewCard keyboard navigation", () => {
     ]);
   });
 
-  it("keeps plain Enter in the Other textarea and submits it with Cmd+Enter", () => {
+  it("keeps plain Enter in the typed-answer textarea and submits it with Cmd+Enter", () => {
     const onSubmit = vi.fn();
     renderCard(
       [singleSelect("q", "Question?", ["Alpha", "Beta"])],
@@ -2279,7 +2246,7 @@ describe("PendingInterviewCard keyboard navigation", () => {
     );
 
     fireEvent.keyDown(card(), { key: "3" });
-    const textarea = screen.getByLabelText("Other answer");
+    const textarea = screen.getByRole("textbox", { name: "Type your answer" });
     fireEvent.change(textarea, { target: { value: "my own answer" } });
     fireEvent.keyDown(textarea, { key: "Enter" });
     expect(onSubmit).not.toHaveBeenCalled();
@@ -2300,7 +2267,7 @@ describe("PendingInterviewCard keyboard navigation", () => {
     );
 
     fireEvent.keyDown(card(), { key: "3" });
-    const input = screen.getByLabelText("Other answer");
+    const input = screen.getByRole("textbox", { name: "Type your answer" });
 
     // First Escape (from the input) returns focus to the card, no skip.
     fireEvent.keyDown(input, { key: "Escape" });
@@ -2543,10 +2510,13 @@ describe("PendingInterviewCard keyboard navigation", () => {
       null,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Other" }));
-    fireEvent.change(screen.getByLabelText("Other answer"), {
-      target: { value: "Custom" },
-    });
+    fireEvent.click(screen.getByRole("button", { name: "Something else" }));
+    fireEvent.change(
+      screen.getByRole("textbox", { name: "Type your answer" }),
+      {
+        target: { value: "Custom" },
+      },
+    );
     fireEvent.click(screen.getByRole("button", { name: /Submit/ }));
 
     expect(onSubmit.mock.calls[0]?.[1]?.[0]?.selection).toEqual({
@@ -2654,7 +2624,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
           isBusy={false}
           onSubmit={vi.fn()}
           onSkip={null}
-          onFork={null}
           navigationHighlighted={false}
         />
       </TooltipProvider>,
@@ -2677,7 +2646,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
           isBusy={false}
           onSubmit={vi.fn()}
           onSkip={null}
-          onFork={null}
           navigationHighlighted={false}
         />
       </TooltipProvider>,
@@ -2709,7 +2677,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
             isBusy={false}
             onSubmit={vi.fn()}
             onSkip={null}
-            onFork={null}
             navigationHighlighted={false}
           />
         </TooltipProvider>
@@ -2738,7 +2705,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
             isBusy={false}
             onSubmit={vi.fn()}
             onSkip={null}
-            onFork={null}
             navigationHighlighted={false}
           />
         </TooltipProvider>
@@ -2774,7 +2740,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
             isBusy={false}
             onSubmit={vi.fn()}
             onSkip={null}
-            onFork={null}
             navigationHighlighted={false}
           />
         </TooltipProvider>
@@ -2822,7 +2787,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
               isBusy={false}
               onSubmit={vi.fn()}
               onSkip={null}
-              onFork={null}
               navigationHighlighted={false}
             />
           </TooltipProvider>
@@ -3004,7 +2968,7 @@ describe("PendingInterviewCard long option labels", () => {
     // The custom-answer row has no number badge; its pencil badge is the
     // right-edge element, so it needs the same `ml-auto` the spacer provided.
     const otherRow = screen.getByRole("button", {
-      name: "Other",
+      name: "Something else",
     }).parentElement;
     const pencilBadge = otherRow?.querySelector("span[aria-hidden].size-5");
     expect(pencilBadge).not.toBeNull();
@@ -3095,11 +3059,11 @@ describe("PendingInterviewCard choice mode chrome", () => {
     expect(screen.queryByTestId("interview-choice-mode-hint")).toBeNull();
   });
 
-  it("keeps Other without a choice glyph", () => {
+  it("keeps the typed-answer row without a choice glyph", () => {
     renderCard([singleSelect("q1", "Choose", ["Alpha"])], vi.fn(), null);
     expect(
       document.querySelectorAll('[data-interview-choice-glyph="radio"]'),
     ).toHaveLength(1);
-    expect(screen.getByRole("button", { name: "Other" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Something else" })).toBeTruthy();
   });
 });

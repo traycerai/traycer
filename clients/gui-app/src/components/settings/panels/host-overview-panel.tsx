@@ -44,15 +44,7 @@ import {
   HostTag,
 } from "@/components/settings/host-scope/host-identity-card";
 import { hostOptionTeamOwner } from "@/components/settings/host-scope/host-option-model";
-import {
-  MINIMUM_HOST_VERSION,
-  hostDirectoryEntryNeedsUpdate,
-} from "@traycer-clients/shared/host-client/minimum-host-version";
-import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
-import { hostAppVersionFromDirectoryEntry } from "@/lib/host/version-skew-copy";
-import { olderHostUpdateVariant } from "@/lib/host/window-narration";
-import { HostUpdateRequiredAction } from "@/components/settings/host-scope/host-update-required-action";
-import { useHostLease } from "@/hooks/host/use-host-lease";
+import { HostUpdateRequiredSlot } from "@/components/settings/host-scope/host-update-required-slot";
 import { useLocalHostForegroundRun } from "@/hooks/host/use-local-host-foreground-run";
 import { useLocalHostForegroundUpdateLine } from "@/hooks/host/use-local-host-foreground-update-line";
 import { useHostRegistryUpdateMutation } from "@/components/settings/host-scope/use-host-registry-update-mutation";
@@ -3039,36 +3031,6 @@ function describeBlockingWork(blockingSessionCount: number | null): string {
   }
   if (blockingSessionCount === 1) return "1 session";
   return `${String(blockingSessionCount)} sessions`;
-}
-
-/** An incompatible host can be updated without its RPC connection. */
-export function HostUpdateRequiredSlot(props: {
-  readonly host: HostScopeOption;
-}): ReactNode {
-  const lease = useHostLease(props.host.hostId);
-  const entry = useHostDirectoryEntry(props.host.hostId);
-  let detail =
-    lease?.dead?.reason === "incompatible" ? lease.dead.detail : null;
-  if (
-    entry !== null &&
-    hostDirectoryEntryNeedsUpdate(entry, MINIMUM_HOST_VERSION)
-  ) {
-    detail = olderHostUpdateVariant(
-      props.host.hostId,
-      true,
-      hostAppVersionFromDirectoryEntry(entry),
-    ).detail;
-  } else if (props.host.health.state !== "update-required") {
-    return null;
-  }
-  if (detail === null) return null;
-  return (
-    <HostUpdateRequiredAction
-      hostId={props.host.hostId}
-      detail={detail}
-      testId="host-scope-update-host"
-    />
-  );
 }
 
 /**

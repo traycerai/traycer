@@ -3,7 +3,9 @@ import type { Page } from "@playwright/test";
 declare global {
   interface Window {
     /** Calls back once or more in every frame; the last call reads what that frame paints. */
-    __inEveryFrame: (read: (frame: number) => void) => () => void;
+    __inEveryFrame: (
+      read: (frame: number, finalLayout: boolean) => void,
+    ) => () => void;
   }
 }
 
@@ -39,7 +41,7 @@ export async function installFrameReader(page: Page): Promise<void> {
         const observers = boxes.map((_box, round) => {
           return new ResizeObserver(() => {
             if (round + 1 < rounds) watch(round + 1);
-            read(frame);
+            read(frame, round + 1 === rounds);
           });
         });
         // A box watched anew reports in the next round whatever its size, so

@@ -118,28 +118,51 @@ vi.mock("@/providers/use-open-epic-handle", async () => {
   const { createStore } = await import("zustand/vanilla");
   const { NO_INDEX_WRITES } =
     await import("@/stores/epics/artifact-index/index-write-overlay");
-  // One handle for every render, as a session's is: its store answers the
-  // drawn index's `indexWrites` read.
-  const wholeList = {
-    pair: "state1",
-    authorityEpoch: "epoch-1",
-    replicaGeneration: 1,
-    cycle: 1,
-  };
+  const { WHOLE_LIST_MODE } =
+    await import("@/stores/epics/open-epic/test-support/whole-list-mode");
+  const lists = () => ({
+    artifacts: {
+      byId: projection.artifacts,
+      get allIds() {
+        return Object.keys(this.byId);
+      },
+    },
+    deletedArtifacts: {
+      byId: projection.deleted,
+      get allIds() {
+        return Object.keys(this.byId);
+      },
+    },
+  });
   const handle = {
     epicId: "epic-1",
     store: createStore<{
       readonly indexWrites: typeof NO_INDEX_WRITES;
-      readonly artifactRecordMode: typeof wholeList | null;
+      readonly artifactRecordMode: typeof WHOLE_LIST_MODE | null;
+      readonly artifactRecordDisplayMode: null;
+      readonly snapshotLoaded: boolean;
+      readonly artifactMembershipNeedsSnapshot: boolean;
+      readonly artifacts: {
+        readonly byId: TestProjectionState["artifacts"];
+        readonly allIds: string[];
+      };
+      readonly deletedArtifacts: {
+        readonly byId: TestProjectionState["deleted"];
+        readonly allIds: string[];
+      };
     }>(() => ({
       indexWrites: NO_INDEX_WRITES,
-      artifactRecordMode: wholeList,
+      artifactRecordMode: WHOLE_LIST_MODE,
+      artifactRecordDisplayMode: null,
+      snapshotLoaded: true,
+      artifactMembershipNeedsSnapshot: false,
+      ...lists(),
     })),
   };
   openTask.holdRecordMode = () =>
     handle.store.setState({ artifactRecordMode: null });
   openTask.serveWholeList = () =>
-    handle.store.setState({ artifactRecordMode: wholeList });
+    handle.store.setState({ artifactRecordMode: WHOLE_LIST_MODE, ...lists() });
   return {
     useMaybeOpenEpicHandle: () => {
       hookCalls.openEpicHandle += 1;

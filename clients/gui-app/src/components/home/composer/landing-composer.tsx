@@ -134,7 +134,8 @@ import {
   type ComposerToolbarState,
   type ComposerToolbarStore,
 } from "@/stores/composer/composer-toolbar-store";
-import { useProviderPackGateForClient } from "@/hooks/providers/use-provider-pack-gate";
+import { useComposerPackGate } from "@/components/home/hooks/use-composer-pack-gate";
+import { NewBotNotice } from "@/components/epic-canvas/sidebar/new-bot-pack-failure";
 import { ComposerStagedSurfaceKeyProvider } from "@/components/composer/composer-staged-sandbox-context";
 import { useStartPageOpening } from "@/hooks/sandboxes/use-start-page-opening";
 import { useStageFallbackHostLine } from "@/hooks/sandboxes/use-stage-fallback-host-line";
@@ -1919,8 +1920,9 @@ function ComputerLandingComposer(
   // host resolver is the authoritative backstop either way.
   // On the composer's own host, the one the turn runs on, never the app-wide
   // one: a placement on another machine is gated by that machine's pack.
-  const packGate = useProviderPackGateForClient(
-    hostClient,
+  const packGate = useComposerPackGate(
+    toolbarStore,
+    { hostId: resolvedHostId, client: hostClient },
     harnessId,
     activityEnabled,
   );
@@ -3302,7 +3304,11 @@ function ComputerLandingComposer(
 
   const notices = (
     <>
-      <ComposerHostNotice
+      <NewBotNotice
+        client={hostClient}
+        hostId={resolvedHostId}
+        harnessId={harnessId}
+        pack={packGate.pack}
         notice={notice.shown}
         pendingNotice={stagedCatalogueNotice}
         onDismiss={notice.dismiss}

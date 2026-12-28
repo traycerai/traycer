@@ -253,11 +253,18 @@ export interface HostChatReads {
   readonly chats: ReadonlyArray<ListedChatRead>;
 }
 
-/** Answered tuples by host id, then chat id. */
+/** A chat's answer, and the harness its row listed then. */
+interface AnsweredChatRead extends ListedChatRead {
+  readonly settings: GetChatRunSettingsResponse["settings"];
+}
+
+/** Answers by host id, then chat id. */
 export type ChatRunSettingsByHost = ReadonlyMap<
   string,
-  ReadonlyMap<string, GetChatRunSettingsResponse["settings"]>
+  ReadonlyMap<string, AnsweredChatRead>
 >;
+
+const NO_ANSWERS: ChatRunSettingsByHost = new Map();
 
 const BATCH_METHOD = "epic.getChatRunSettingsBatch";
 
@@ -283,6 +290,8 @@ const NO_CHAT_RUN_SETTINGS_CHUNKS: ReadonlyArray<ChatRunSettingsChunk> = [];
  *   chats, in the order each host's `chats` give, so a host holding more
  *   than that is asked in several. A caller that appends new chats at the
  *   end moves only the last chunk's key when one arrives.
+ * - **Answers.** A chat keeps its answer while it stays on its listed
+ *   harness, whoever comes or goes beside it ({@link useHeldAnswers}).
  * - **Freshness.** A chunk is re-asked whenever one of its chats is seen
  *   listed on another harness or the chunk reattaches. An unobserved return
  *   to the same harness does not establish that its model stayed the same.
@@ -299,7 +308,7 @@ const NO_CHAT_RUN_SETTINGS_CHUNKS: ReadonlyArray<ChatRunSettingsChunk> = [];
  * - **Cost.** No retries, and no queries at all while `enabled` is off.
  *
  * A chat has an entry once its chunk has answered. A harness change discards
- * that answer until the chunk succeeds again. The Office-only cache identity
+ * the chat's own until the chunk succeeds again. The Office-only cache identity
  * includes the viewer. It shares the method scope of {@link useChatRunSettingsBatch}, so
  * {@link invalidateChatRunSettings} refreshes these after a settings write.
  * The caller keeps `hosts` stable: its identity decides the request set.
@@ -380,10 +389,7 @@ export function useChatRunSettingsBatchByHost(args: {
         UseQueryResult<GetChatRunSettingsBatchResponse, HostRpcError>
       >,
     ): ChatRunSettingsByHost => {
-      const byHost = new Map<
-        string,
-        Map<string, GetChatRunSettingsResponse["settings"]>
-      >();
+      const byHost = new Map<string, Map<string, AnsweredChatRead>>();
       results.forEach((result, index) => {
         const chunk = activeChunks[index];
         const data = result.data;
@@ -395,10 +401,13 @@ export function useChatRunSettingsBatchByHost(args: {
         }
         const { hostId } = chunk;
         const byChatId =
-          byHost.get(hostId) ??
-          new Map<string, GetChatRunSettingsResponse["settings"]>();
-        for (const entry of data.entries) {
-          byChatId.set(entry.chatId, entry.settings);
+          byHost.get(hostId) ?? new Map<string, AnsweredChatRead>();
+        const settingsById = new Map(
+          data.entries.map((entry) => [entry.chatId, entry.settings]),
+        );
+        for (const chat of chunk.chats) {
+          const settings = settingsById.get(chat.chatId) ?? null;
+          byChatId.set(chat.chatId, { ...chat, settings });
         }
         byHost.set(hostId, byChatId);
       });
@@ -443,7 +452,49 @@ export function useChatRunSettingsBatchByHost(args: {
       queryClient,
     );
   });
-  return useQueries({ queries, combine });
+  const answered = useQueries({ queries, combine });
+  return useHeldAnswers(activeChunks, answered, viewerUserId);
+}
+
+interface HeldAnswers {
+  readonly viewerUserId: string;
+  readonly chunks: ReadonlyArray<ChatRunSettingsChunk>;
+  readonly answered: ChatRunSettingsByHost;
+  readonly byHost: ChatRunSettingsByHost;
+}
+
+/**
+ * What `chunks` have `answered`, and for a chat whose chunk is yet to answer
+ * what it had before. A chunk is another one as soon as a chat comes or goes,
+ * and has no answer then for the chats that stay.
+ */
+function useHeldAnswers(
+  chunks: ReadonlyArray<ChatRunSettingsChunk>,
+  answered: ChatRunSettingsByHost,
+  viewerUserId: string,
+): ChatRunSettingsByHost {
+  const [held, setHeld] = useState<HeldAnswers>({
+    viewerUserId,
+    chunks: NO_CHAT_RUN_SETTINGS_CHUNKS,
+    answered: NO_ANSWERS,
+    byHost: NO_ANSWERS,
+  });
+  if (held.chunks === chunks && held.answered === answered) return held.byHost;
+  const earlier = held.viewerUserId === viewerUserId ? held.byHost : NO_ANSWERS;
+  const byHost = new Map<string, Map<string, AnsweredChatRead>>();
+  for (const { hostId, chats } of chunks) {
+    const byChatId = byHost.get(hostId) ?? new Map<string, AnsweredChatRead>();
+    for (const { chatId, listedHarnessId } of chats) {
+      const before = earlier.get(hostId)?.get(chatId);
+      const answer =
+        answered.get(hostId)?.get(chatId) ??
+        (before?.listedHarnessId === listedHarnessId ? before : undefined);
+      if (answer !== undefined) byChatId.set(chatId, answer);
+    }
+    byHost.set(hostId, byChatId);
+  }
+  setHeld({ viewerUserId, chunks, answered, byHost });
+  return byHost;
 }
 
 /**

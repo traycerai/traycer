@@ -5,7 +5,8 @@
  */
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, screen } from "@testing-library/react";
+import { renderWithQueryClient as render } from "@/components/composer/__tests__/composer-query-wrapper";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { MINIMUM_HOST_VERSION } from "@traycer-clients/shared/host-client/minimum-host-version";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
@@ -218,6 +219,14 @@ vi.mock("@/hooks/host/use-refresh-host-directory-on-open", () => ({
 }));
 
 describe("the action that takes a stage off a composer", () => {
+  it("opens the picker after taking a stage off the chip", async () => {
+    pressAction(LOCAL_HOST);
+    fireEvent.click(screen.getByTestId("settings-host-switcher"));
+    expect(
+      await screen.findByTestId("settings-host-switcher-list"),
+    ).toBeTruthy();
+  });
+
   it("names the local machine the same way its chip does", () => {
     const { action, chip } = pressAction(LOCAL_HOST);
 

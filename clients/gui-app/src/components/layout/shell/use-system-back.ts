@@ -26,7 +26,7 @@ import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
  *    phone's own browser does, or an unsent comment asks before it goes.
  * 4. A composer pulled open collapses.
  * 5. Otherwise the app's history steps back through the SAME `goBack` the
- *    edge swipe and the desktop arrows call. One implementation of "go back".
+ *    desktop arrows call. One implementation of "go back".
  * 6. With nothing behind, the shell is asked to step out of the way.
  *
  * Gated on the capability alone: shells with no OS back request pass `null`

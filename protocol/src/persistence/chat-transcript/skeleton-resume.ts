@@ -220,6 +220,10 @@ function canonicalOutside(row: OutsideRow): readonly unknown[] {
         row.activity,
         row.at,
         row.incidents?.map((i) => [i.id, i.resolved, i.at]),
+        ...(row.deliveryId ? [["deliveryId", row.deliveryId]] : []),
+        ...(row.workerAnswer
+          ? [["workerAnswer", row.workerAnswer.chatId, row.workerAnswer.sendId]]
+          : []),
       ];
     default:
       return [

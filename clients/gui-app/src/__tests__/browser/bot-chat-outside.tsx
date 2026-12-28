@@ -127,6 +127,7 @@ const DISCORD_PAGE = "https://discord.com/channels/1001";
 const PARAMS = new URLSearchParams(window.location.search);
 const VIEW = PARAMS.get("view") ?? "rows";
 const LONG = PARAMS.get("long") === "1";
+const WORKER = VIEW === "activity" && LONG ? "invite-worker" : null;
 /**
  * `&provider=jira`: the same conversation with people on a Jira issue.
  * `&service=discord`: in a Discord server.
@@ -332,6 +333,7 @@ function comment(index: number, message: Said, access: string): ChatMessage {
     ...row,
     externalMessage: {
       ...externalMessage,
+      ...(WORKER && { workerAnswer: { chatId: WORKER, sendId: "response" } }),
       sender: {
         ...externalMessage.sender,
         provider: "github",
@@ -798,7 +800,48 @@ function allowTranscript(): ChatMessage[] {
   ];
 }
 
+function linksTranscript(): ChatMessage[] {
+  const text =
+    "رابط https://example.org/ar שלום https://example.org/he\n\u202ehttps://example.org/chat";
+  return [
+    {
+      ...outside(0, said(WRITER, text)),
+      structuredContent: {
+        type: "doc",
+        content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+      },
+    },
+    turn(1, [
+      {
+        id: "reply",
+        kind: "text",
+        markdown: "\u202e<https://example.org/reply>",
+        isStreaming: false,
+      },
+    ]),
+  ];
+}
+
+function deliveryTranscript(): ChatMessage[] {
+  const delayed = PARAMS.has("delayed");
+  return [
+    outside(0, {
+      ...said("Omar Farouk", "Does the export include archived projects?"),
+      ended: true,
+    }),
+    ...(delayed ? [written(1, "I checked the export settings.")] : []),
+    turn(delayed ? 2 : 1, [
+      {
+        ...post("reply", "Yes, archived projects are in the export.", POSTED),
+        answersEvent: { messageId: "message-0" },
+      },
+    ]),
+    ...(delayed ? [outside(3, said("Priya Shah", "Can I import it?"))] : []),
+  ];
+}
+
 function transcript(): ChatMessage[] {
+  if (VIEW === "links") return linksTranscript();
   if (VIEW === "lists")
     return Array.from({ length: 46 }, (_, i) => {
       const row = outside(i, said(WRITER, "Is the build green?"));
@@ -815,23 +858,11 @@ function transcript(): ChatMessage[] {
   if (VIEW === "hears") return hearsTranscript();
   if (VIEW === "allow") return allowTranscript();
   if (ASK_STATE !== null) return askTranscript(ASK_STATE);
-  if (VIEW === "delivery")
-    return [
-      outside(0, {
-        ...said("Omar Farouk", "Does the export include archived projects?"),
-        ended: true,
-      }),
-      turn(1, [
-        {
-          ...post("reply", "Yes, archived projects are in the export.", POSTED),
-          answersEvent: { messageId: "message-0" },
-        },
-      ]),
-    ];
+  if (VIEW === "delivery") return deliveryTranscript();
   if (VIEW === "fold") return foldTranscript();
   if (VIEW === "github") return githubTranscript();
-  if (VIEW === "m-mention") return gitlabTranscript(false);
-  if (VIEW === "m-mention-fold") return gitlabTranscript(true);
+  if (["m-mention", "m-mention-fold"].includes(VIEW))
+    return gitlabTranscript(VIEW === "m-mention-fold");
   if (VIEW === "incidents") return incidentsTranscript();
   if (VIEW === "incidents-resolved") return resolvedIncidentsTranscript();
   if (VIEW === "notes") return notesTranscript();
@@ -1043,8 +1074,15 @@ const SESSION = openFixtureSessionAtHost(
 handleHostIds.set(SESSION, HOST_ID);
 SESSION.store.setState({
   chats: {
-    allIds: [CHAT_ID],
+    allIds: WORKER ? [CHAT_ID, WORKER] : [CHAT_ID],
     byId: {
+      ...(WORKER && {
+        [WORKER]: chatProjection(WORKER, {
+          title: "CheckoutReliabilityAndInternationalBillingEscalationsWorker",
+          hostId: HOST_ID,
+          chatKind: "agent",
+        }),
+      }),
       [CHAT_ID]: chatProjection(CHAT_ID, {
         title: "Reviewer",
         hostId: HOST_ID,

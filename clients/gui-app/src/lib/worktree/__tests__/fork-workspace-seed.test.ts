@@ -5,7 +5,6 @@ import type {
   WorktreeIntent,
 } from "@traycer/protocol/host/worktree-schemas";
 import {
-  buildAbForkWorkspaceSeed,
   buildForkWorkspaceSeed,
   buildForkWorkspaceSeedFromWorkspaceFolders,
   threadForkWorktreeIntent,
@@ -101,63 +100,11 @@ describe("visibleWorktreeIntent", () => {
 });
 
 describe("threadForkWorktreeIntent", () => {
-  // A folderless chat's `{ entries: [] }` is proven through `/btw` and Cross
-  // Question; an empty binding not marked folderless is not folderless.
+  // A folderless chat's `{ entries: [] }` is proven through `/btw`; an empty
+  // binding not marked folderless is not folderless.
   it("is null for a chat with no binding or an empty one, so the thread takes its bot's folders", () => {
     expect(threadForkWorktreeIntent(null, null)).toBeNull();
     expect(threadForkWorktreeIntent({ entries: [] }, null)).toBeNull();
-  });
-});
-
-describe("buildAbForkWorkspaceSeed", () => {
-  it("rebases a worktree-bound folder to the origin worktree path", () => {
-    const seed = buildAbForkWorkspaceSeed({
-      binding: {
-        entries: [
-          bindingEntry({
-            workspacePath: "/Users/me/traycer",
-            mode: "worktree",
-            worktreePath: "/wt/traycer-rugged-panda",
-            branch: "traycer-rugged-panda",
-          }),
-        ],
-      },
-      stagedIntent: null,
-    });
-
-    // The origin WORKTREE becomes the base folder: the A/B fork must fork off
-    // the working copy the source chat actually runs in, not the root repo.
-    expect(seed.intent).toEqual({
-      entries: [
-        {
-          kind: "local",
-          workspacePath: "/wt/traycer-rugged-panda",
-          repoIdentifier: { owner: "traycerai", repo: "traycer" },
-          isPrimary: true,
-        },
-      ],
-    });
-    expect(seed.workspace.folders).toEqual(["/wt/traycer-rugged-panda"]);
-  });
-
-  it("keeps a locally-bound folder as its own base", () => {
-    const seed = buildAbForkWorkspaceSeed({
-      binding: {
-        entries: [bindingEntry({ workspacePath: "/Users/me/traycer" })],
-      },
-      stagedIntent: null,
-    });
-
-    expect(seed.intent).toEqual({
-      entries: [
-        {
-          kind: "local",
-          workspacePath: "/Users/me/traycer",
-          repoIdentifier: { owner: "traycerai", repo: "traycer" },
-          isPrimary: true,
-        },
-      ],
-    });
   });
 });
 

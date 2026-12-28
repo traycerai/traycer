@@ -4,6 +4,7 @@ import {
   useState,
   type ComponentProps,
   type ReactNode,
+  type RefObject,
 } from "react";
 import {
   ArrowUpRight,
@@ -352,8 +353,15 @@ export function ConnectorMenuButton({
   );
 }
 
+/** Extra actions with their own hooks and dialogs, grouped below the row's. */
+export interface ConnectorMenuGroup {
+  readonly triggerRef: RefObject<HTMLButtonElement | null>;
+  readonly items: ReactNode;
+}
+
 /** A row's "⋯", absent where it would hold nothing. */
 export function ConnectorMenu(props: {
+  readonly extraItems?: ConnectorMenuGroup | undefined;
   readonly name: string;
   readonly items: readonly ConnectorMenuItem[];
   /** A write of this row's own is on its way. */
@@ -361,9 +369,10 @@ export function ConnectorMenu(props: {
   /** Something else holds the row's actions for now. */
   readonly held: boolean;
 }): ReactNode {
-  const trigger = useRef<HTMLButtonElement>(null);
+  const ownTrigger = useRef<HTMLButtonElement>(null);
+  const trigger = props.extraItems?.triggerRef ?? ownTrigger;
   const openedPanel = useRef(false);
-  if (props.items.length === 0) return null;
+  if (props.items.length === 0 && !props.extraItems) return null;
   const inert = props.pending || props.held;
   return (
     <DropdownMenu
@@ -381,7 +390,7 @@ export function ConnectorMenu(props: {
       </DropdownMenuTrigger>
       <DropdownMenuContent
         align="end"
-        className="w-max min-w-48"
+        className="w-max min-w-48 max-w-(--radix-dropdown-menu-content-available-width)"
         onCloseAutoFocus={(event) => {
           if (!openedPanel.current) return;
           const panel = trigger.current
@@ -418,6 +427,10 @@ export function ConnectorMenu(props: {
             </DropdownMenuItem>
           </Fragment>
         ))}
+        {props.extraItems && props.items.length > 0 ? (
+          <DropdownMenuSeparator />
+        ) : null}
+        {props.extraItems?.items}
       </DropdownMenuContent>
     </DropdownMenu>
   );

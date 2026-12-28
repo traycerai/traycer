@@ -123,6 +123,9 @@ export interface PendingArtifactDelete {
   readonly nodeId: string;
   readonly baseline: true;
   readonly landed: boolean;
+  /** Keep a guarded delete visible while its membership check or reply is pending. */
+  readonly hideAfterAcknowledgement?: boolean;
+  readonly deleteAcknowledged?: true;
 }
 
 export type PendingMetadataMutation =
@@ -499,7 +502,12 @@ function pendingArtifactRemovals(
     const present = Object.hasOwn(metadata.byId, id);
     const deletion = resolvePendingChain(
       present,
-      chainFor(overlay, "delete", id),
+      chainFor(overlay, "delete", id).filter(
+        (mutation) =>
+          mutation.kind !== "delete" ||
+          !mutation.hideAfterAcknowledgement ||
+          mutation.deleteAcknowledged === true,
+      ),
       [],
     );
     if (deletion.value === false) removed.add(id);

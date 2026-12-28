@@ -16,6 +16,11 @@ import {
   CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR,
   CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR,
   CHAT_SUBSCRIBE_OUTSIDE_ACTIVITY_MINOR,
+  CHAT_SUBSCRIBE_OPENING_ELSEWHERE_MINOR,
+  CHAT_SUBSCRIBE_WORKER_ANSWER_MINOR,
+  CHAT_SUBSCRIBE_HELD_TURN_MINOR,
+  CHAT_SUBSCRIBE_SEND_CHECK_MINOR,
+  CHAT_SUBSCRIBE_PROVIDER_USAGE_MINOR,
 } from "./agent/gui/chat-subscribe-connector-minors";
 import { CHAT_SUBSCRIBE_HELD_RECORDS_MINOR } from "./agent/gui/chat-subscribe-held-records";
 import { CHAT_SUBSCRIBE_ACCESS_PUBLICATION_MINOR } from "./agent/gui/chat-subscribe-access-publication";
@@ -89,6 +94,11 @@ import {
   chatSubscribeV174,
   chatSubscribeV175,
   chatSubscribeV176,
+  chatSubscribeV177,
+  chatSubscribeV178,
+  chatSubscribeV179,
+  chatSubscribeV180,
+  chatSubscribeV181,
 } from "./agent/gui/subscribe";
 import type { RequiredHostMethodVersion } from "../host-transport/remote/rpc-types";
 import { chatPrestartRuntimeV10 } from "./agent/gui/prestart-runtime";
@@ -816,10 +826,12 @@ import {
   chatSearchUpgradeV10ToV11,
   chatSearchUpgradeV11ToV12,
   chatSearchUpgradeV12ToV13,
+  chatSearchUpgradeV13ToV14,
   chatSearchV10,
   chatSearchV11,
   chatSearchV12,
   chatSearchV13,
+  chatSearchV14,
 } from "@traycer/protocol/host/chat-search/contracts";
 import {
   a2aReviewDecideV10,
@@ -1368,6 +1380,9 @@ import {
 } from "@traycer/protocol/host/terminal/contracts";
 import {
   browserSavedLoginSitesV10,
+  browserSavedLoginSitesV20,
+  browserSavedLoginSitesUpgrade,
+  browserSavedLoginSitesDowngrade,
   browserScreencastV20,
   browserScreencastV21,
   browserScreencastV22,
@@ -7615,6 +7630,16 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       },
       downgradePathsFromLatest: {},
     },
+    2: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: browserSavedLoginSitesV20,
+          upgradeFromPreviousVersion: browserSavedLoginSitesUpgrade,
+        },
+      },
+      downgradePathsFromLatest: { 1: browserSavedLoginSitesDowngrade },
+    },
   },
   // Machine-user-global config store capabilities. None were part of the
   // released method floor, so a peer that predates them advertises neither
@@ -9265,7 +9290,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
   "chat.search": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 3,
+      latestMinor: 4,
       versions: {
         0: { contract: chatSearchV10, upgradeFromPreviousVersion: null },
         // The `reply` tier and the `person` role filter. Response growth is
@@ -9285,6 +9310,10 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
         3: {
           contract: chatSearchV13,
           upgradeFromPreviousVersion: chatSearchUpgradeV12ToV13,
+        },
+        4: {
+          contract: chatSearchV14,
+          upgradeFromPreviousVersion: chatSearchUpgradeV13ToV14,
         },
       },
       downgradePathsFromLatest: {},
@@ -12180,9 +12209,9 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     },
     degrade: { kind: "unsupported" },
   },
-  // Optional and off the released floor: what a person wants their chats to
-  // become once their task's migration is over (`epic/chat-choices.ts`). On a
-  // host without it chats are changed when the migration is over.
+  // Optional and off the released floor: the first role a person chooses for
+  // their old chats while their task's data migrates (`epic/chat-choices.ts`).
+  // On a host without it every chat gets the role the migration works out.
   "epic.chatChoices": {
     1: {
       latestMinor: 0,
@@ -18884,7 +18913,7 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
   ...HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION,
   "chat.subscribe": {
     1: {
-      latestMinor: CHAT_SUBSCRIBE_OUTSIDE_ACTIVITY_MINOR,
+      latestMinor: CHAT_SUBSCRIBE_PROVIDER_USAGE_MINOR,
       versions: {
         0: {
           contract: chatSubscribeV10,
@@ -19212,6 +19241,15 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
         [CHAT_SUBSCRIBE_OUTSIDE_ACTIVITY_MINOR]: {
           contract: chatSubscribeV176,
         },
+        [CHAT_SUBSCRIBE_OPENING_ELSEWHERE_MINOR]: {
+          contract: chatSubscribeV177,
+        },
+        [CHAT_SUBSCRIBE_WORKER_ANSWER_MINOR]: {
+          contract: chatSubscribeV178,
+        },
+        [CHAT_SUBSCRIBE_HELD_TURN_MINOR]: { contract: chatSubscribeV179 },
+        [CHAT_SUBSCRIBE_SEND_CHECK_MINOR]: { contract: chatSubscribeV180 },
+        [CHAT_SUBSCRIBE_PROVIDER_USAGE_MINOR]: { contract: chatSubscribeV181 },
       },
     },
   },

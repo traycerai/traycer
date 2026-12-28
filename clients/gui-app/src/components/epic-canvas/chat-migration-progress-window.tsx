@@ -8,8 +8,8 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { useChatMigrationRun } from "@/components/epic-canvas/use-chat-migration-run";
+import { useCountedMigrationLesson } from "@/components/epic-canvas/use-migration-lesson";
 import { useHasOpenLesson } from "@/components/migration-lesson/lesson-visits";
-import { useEpicStore } from "@/hooks/use-epic-store";
 import {
   chatMigrationProgressLine,
   TASK_STILL_USABLE_COPY,
@@ -84,7 +84,7 @@ export function ChatMigrationProgressWindow(): ReactNode {
 
 /** Whether the host has a word on the migration lesson, or it is open. */
 function useLessonStands(): boolean {
-  const hasWord = useEpicStore((state) => state.lesson !== null);
+  const hasWord = useCountedMigrationLesson() !== null;
   return useHasOpenLesson() || hasWord;
 }
 

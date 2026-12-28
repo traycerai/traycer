@@ -305,7 +305,7 @@ describe("usage panel panes", () => {
   it("takes the figure from the report's totals, not from the rows read", async () => {
     fixture.initialSandboxReply = {
       ...completeReport([chargedRow("sandbox-a", 1250)]),
-      totals: { settledAmountMc: 99_000, sandboxCount: 40 },
+      totals: { settledAmountMc: 99_000, sandboxCount: 40, days: [] },
       nextCursor: "sandbox-a",
     };
     const { sandboxRequests } = await renderSandboxes();

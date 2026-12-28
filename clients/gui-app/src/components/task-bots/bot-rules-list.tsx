@@ -11,19 +11,21 @@ import { Label } from "@/components/ui/label";
 import type { BotRulesListChoice } from "@/hooks/bot-connectors/use-bot-rules-list-choice";
 import { countOf, staysInTelegram } from "@/lib/task-bots/bot-rules-copy";
 
-/** The threads and workers that go with the bot; nothing where it has none. */
+/** Deletion always includes chat history. Archive lists only threads and workers. */
 export function BotGroupLine(props: {
+  readonly includesHistory?: boolean;
   readonly label: string;
   readonly threads: number;
   readonly workers: number;
 }): ReactNode {
   const { threads, workers } = props;
-  if (threads + workers === 0) return null;
+  if (!props.includesHistory && threads + workers === 0) return null;
   return (
     <div className="flex min-w-0 items-center justify-between gap-2.5">
       <span className="shrink-0 text-muted-foreground">{props.label}</span>
       <span className="min-w-0 text-right">
         {[
+          ...(props.includesHistory ? ["Chat history"] : []),
           ...(threads > 0 ? [countOf(threads, "thread")] : []),
           ...(workers > 0 ? [countOf(workers, "worker")] : []),
         ].join(", ")}

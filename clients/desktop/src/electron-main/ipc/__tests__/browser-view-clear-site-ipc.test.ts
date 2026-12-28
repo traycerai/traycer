@@ -58,6 +58,7 @@ const fixture = vi.hoisted(() => ({
   confirmations: [] as string[],
   /** The same confirmations' body copy, which is where the domain is named. */
   confirmationMessages: [] as string[],
+  confirmationDetails: [] as string[],
   /**
    * Holds every confirmation open until the test releases it, so the answer's
    * arrival - not a timer - is what orders the assertions around it.
@@ -134,9 +135,11 @@ vi.mock("electron", () => {
       showMessageBox: (options: {
         readonly title: string;
         readonly message: string;
+        readonly detail: string;
       }): Promise<{ readonly response: number }> => {
         fixture.confirmations.push(options.title);
         fixture.confirmationMessages.push(options.message);
+        fixture.confirmationDetails.push(options.detail);
         if (!fixture.deferConfirmations) {
           return Promise.resolve({ response: fixture.confirmAnswer });
         }
@@ -393,6 +396,15 @@ vi.mock("../../browser-sessions/browser-sessions-transport", () => ({
     );
   }),
 }));
+
+// Account changes also retire remote sessions. This suite has none, but
+// loading their cache pulls the host RPC registry back in via the WebSocket client.
+vi.mock(
+  "@traycer-clients/shared/host-transport/remote/active-remote-sessions",
+  () => ({
+    retireRemoteSessionsExcept: () => [],
+  }),
+);
 
 vi.mock("../../browser-view/storage/browser-saved-logins", () => ({
   isBrowserSavedLoginsEnabled: vi.fn(() => true),
@@ -692,6 +704,7 @@ describe("clear-site IPC jar targeting", () => {
     fixture.confirmAnswer = 1;
     fixture.confirmations = [];
     fixture.confirmationMessages = [];
+    fixture.confirmationDetails = [];
     fixture.deferConfirmations = false;
     fixture.releaseConfirmation = null;
     fixture.hostFrames = [];
@@ -1126,7 +1139,10 @@ describe("clear-site IPC jar targeting", () => {
 
     expect(fixture.confirmations).toEqual(["Remove all website sessions?"]);
     expect(fixture.confirmationMessages).toEqual([
-      "Remove your saved website sessions here, on your personal computers and sandboxes, and on the team computers you are connected to?",
+      "Remove all your saved website sessions here and request removal on your personal computers, sandboxes and connected team computers?",
+    ]);
+    expect(fixture.confirmationDetails).toEqual([
+      "Tabs may reload and interrupt bots.",
     ]);
     expect(fixture.jarClears).toEqual([]);
     expect(fixture.forgetAllResets).toBe(0);

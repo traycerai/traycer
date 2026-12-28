@@ -1,3 +1,7 @@
+import {
+  recordNegotiatedHostManifest,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { QueryObserverResult } from "@tanstack/react-query";
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
 import type { SandboxCatalogue } from "@traycer/protocol/host/sandbox-control";
@@ -87,7 +91,12 @@ const DIRTY_CONTENT: JsonContent = {
 };
 
 /** The composer's own host client, as its placement names it. */
-const PLACEMENT_CLIENT = vi.hoisted(() => ({ hostId: "host-test" }));
+const PLACEMENT_CLIENT = vi.hoisted(() => ({
+  hostId: "host-test",
+  getActiveHostId: () => "host-test",
+  getRequestContextUserId: () => "user-a",
+  requestWithSignalRequiringHostMethodVersion: vi.fn(),
+}));
 
 const testState = vi.hoisted(() => ({
   submit: vi.fn((_args: LandingComposerSubmitArgs): unknown => null),
@@ -175,6 +184,8 @@ const testState = vi.hoisted(() => ({
   providers: undefined as
     | ReadonlyArray<{
         readonly providerId: string;
+        readonly enabled?: boolean;
+        readonly authPending?: boolean;
         readonly auth: { readonly status: "authenticated" | "unauthenticated" };
         readonly profiles: ReadonlyArray<ProviderProfile>;
         readonly managedInstallState: {
@@ -409,6 +420,7 @@ vi.mock("@/components/home/hooks/use-composer-toolbar-store", () => {
   };
   type ToolbarMockState = {
     readonly accountChosen: boolean;
+    readonly checkingNewBot?: boolean;
     readonly defaultAccount: ToolbarAccount | null;
     readonly setAccountChosen: (chosen: boolean) => void;
     readonly setDefaultAccount: (account: ToolbarAccount | null) => void;
@@ -586,6 +598,7 @@ vi.mock(
               ? undefined
               : { providers, removedProfiles: testState.removedProfiles },
           isError: false,
+          dataUpdatedAt: 1,
         };
       },
     };
@@ -1194,6 +1207,7 @@ afterEach(() => {
   testState.workspaceReady = true;
   testState.profileDisabled = false;
   testState.packBlocked = false;
+  testState.toolbarStore?.setState({ checkingNewBot: false });
   testState.editorContent = null;
   testState.editContent = null;
   testState.refetchAuthUser.mockReset();
@@ -1754,6 +1768,12 @@ describe("LandingComposer direct submit gate", () => {
     expect(onlyPendingStage()).toMatchObject({ phase: "creating" });
   });
 
+  it("holds the saved model on the new task page until fresh lists arrive", async () => {
+    testState.toolbarStore?.setState({ checkingNewBot: true });
+    await sendFromComposer();
+    expect(testState.submit).not.toHaveBeenCalled();
+    expect(testState.startTask).not.toHaveBeenCalled();
+  });
   it.each([
     ["workspace folder is unresolved", "workspaceReady", false],
     ["selected profile is ineligible", "profileDisabled", true],
@@ -1904,6 +1924,7 @@ describe("LandingComposer direct submit gate", () => {
     it.each([
       { listed: "codex-named", sent: "codex-named" },
       { listed: "work", sent: "work" },
+      { listed: "sign-in pending", sent: "codex-named" },
     ])(
       "holds a send with a filled-in account until the sandbox's list is read, which has $listed",
       async ({ listed, sent }) => {
@@ -1958,6 +1979,24 @@ describe("LandingComposer direct submit gate", () => {
         // use the staged request captured from the source toolbar.
         testState.toolbarStore?.setDefaultAccount(null);
 
+        const checking = listed === "sign-in pending";
+        const scoped = Promise.withResolvers<{
+          native: null;
+          providers: NonNullable<(typeof testState)["providers"]>;
+        }>();
+        const request =
+          PLACEMENT_CLIENT.requestWithSignalRequiringHostMethodVersion;
+        if (checking) {
+          recordNegotiatedHostManifest("host-test", {
+            "providers.list": { major: 10, minor: 24 },
+          });
+          request.mockReturnValue(scoped.promise);
+          onTestFinished(() => {
+            resetNegotiatedManifests();
+            request.mockReset();
+          });
+        }
+
         // The sandbox is up and the composer's placement is on it: the draft
         // is sent there, through the composer's ordinary submit.
         act(() => {
@@ -1998,9 +2037,41 @@ describe("LandingComposer direct submit gate", () => {
 
         // Nothing goes out on an account the sandbox has not listed.
         expect(testState.submit).not.toHaveBeenCalled();
-        act(() => {
-          answerProviders([signedOutCodex(listed)]);
-        });
+        if (checking) {
+          const row = signedOutCodex(sent);
+          const ready = {
+            ...row,
+            enabled: true,
+            profiles: row.profiles.map((profile) => ({
+              ...profile,
+              presence: { kind: "admitted" as const, bindingVersion: 1 },
+            })),
+          };
+          act(() =>
+            answerProviders([
+              {
+                ...ready,
+                authPending: true,
+                profiles: ready.profiles.map((profile) => ({
+                  ...profile,
+                  auth: { ...profile.auth, status: "unknown" as const },
+                })),
+              },
+            ]),
+          );
+          expect(testState.submit).not.toHaveBeenCalled();
+          await waitFor(() =>
+            expect(request).toHaveBeenCalledWith(
+              "providers.list",
+              expect.objectContaining({ onlyProvider: "codex" }),
+              expect.anything(),
+              expect.anything(),
+            ),
+          );
+          scoped.resolve({ native: null, providers: [ready] });
+        } else {
+          act(() => answerProviders([signedOutCodex(listed)]));
+        }
 
         await waitFor(() => expect(testState.submit).toHaveBeenCalledTimes(1));
         expect(testState.submit.mock.calls[0]?.[0]).toMatchObject({

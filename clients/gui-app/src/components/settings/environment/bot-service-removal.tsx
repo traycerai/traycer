@@ -41,6 +41,7 @@ function RemoveTelegram({
       type="button"
       variant="outline"
       size="sm"
+      className="max-sm:h-auto max-sm:min-h-7 max-sm:max-w-full max-sm:whitespace-normal"
       disabled={links.editing}
       onClick={(event) =>
         links.removeFrom(
@@ -98,7 +99,13 @@ function RemoveWebhook({
     <>
       <DropdownMenu open={menuOpen} onOpenChange={setOpen}>
         <DropdownMenuTrigger asChild>
-          <Button ref={setOpener} type="button" variant="outline" size="sm">
+          <Button
+            ref={setOpener}
+            type="button"
+            variant="outline"
+            size="sm"
+            className="max-sm:h-auto max-sm:min-h-7 max-sm:max-w-full max-sm:whitespace-normal"
+          >
             Remove webhook
           </Button>
         </DropdownMenuTrigger>

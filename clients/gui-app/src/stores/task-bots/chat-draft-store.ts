@@ -146,17 +146,14 @@ function keptHostId(draft: ChatDraft): string | null {
 
 type DraftOpening = DraftTarget & { selection?: DraftSelection | null };
 
-/** `start` is what its box opens with: a paragraph to go on from, or a quote to write under. */
+/** `start` is a begun paragraph to go on from, or `null` for an empty box. */
 export function createChatDraft(
   target: DraftOpening,
   start: JsonContent | null,
 ): Promise<ChatDraft> {
   return createWrittenChatDraft(target, {
     type: "doc",
-    content: [
-      ...(start === null ? [] : [start]),
-      ...(start?.type === "paragraph" ? [] : [{ type: "paragraph" }]),
-    ],
+    content: [start ?? { type: "paragraph" }],
   });
 }
 

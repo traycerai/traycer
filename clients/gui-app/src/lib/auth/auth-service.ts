@@ -5361,22 +5361,31 @@ export class AuthService
     return this.signInCurrent(chosen) ? result : { kind: "unauthorized" };
   }
 
-  async getSandboxCosts(): Promise<SandboxCostsFetchResult> {
+  async getSandboxCosts(
+    timezone: string | null,
+  ): Promise<SandboxCostsFetchResult> {
     const bearer = this.cloudBearer();
     if (bearer === null) {
       return { kind: "unauthorized" };
     }
     const era = this.currentAuthEra();
-    const result = await this.runnerHost.getSandboxCosts(bearer);
+    const result = await this.runnerHost.getSandboxCosts(bearer, timezone);
     this.assertLiveAuthEra(era);
     return result;
   }
 
-  async getSandboxCost(sandboxId: string): Promise<SandboxCostFetchResult> {
+  async getSandboxCost(
+    sandboxId: string,
+    timezone: string | null,
+  ): Promise<SandboxCostFetchResult> {
     const bearer = this.cloudBearer();
     if (bearer === null) return { kind: "unauthorized" };
     const era = this.currentAuthEra();
-    const result = await this.runnerHost.getSandboxCost(bearer, sandboxId);
+    const result = await this.runnerHost.getSandboxCost(
+      bearer,
+      sandboxId,
+      timezone,
+    );
     this.assertLiveAuthEra(era);
     return result;
   }

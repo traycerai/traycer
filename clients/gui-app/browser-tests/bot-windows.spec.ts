@@ -43,8 +43,9 @@ const LINES = {
     ...[...ARCHIVE, "Stop & archive"],
   ],
   delete: [
-    ...["Delete Incident triage?", "Deleted with it", "1 thread, 1 worker"],
-    ...[...REMOVED, "This can't be undone."],
+    ...["Delete Incident triage?", "Deleted with it"],
+    ...["Chat history, 1 thread, 1 worker", ...REMOVED],
+    "This can't be undone.",
     ...["Don't ask again", "Cancel", "Delete"],
   ],
 };
