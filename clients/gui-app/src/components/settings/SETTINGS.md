@@ -175,11 +175,11 @@ someone who dismissed the reminder long ago is still asked once; it settles
 the reminder too. Afterwards the checklist's move card is the only place the
 move waits. A computer that runs a team's settings, or has moved, is never
 asked (`useThisComputersMove` answers `team`, `moving` or `moved`); a computer whose
-move waits for consent is asked again whatever its planes read. One ask at a time:
-while the invitation is owed or up, or the move sheet is open, the session-import
-and login-import announcements are held, unclaimed, and show once it is
-answered (`useMoveAskHoldsAnnouncements`); otherwise following the invitation
-would open the sheet under an announcement at the toaster's corner. While
+move waits for consent is asked again whatever its planes read. Import offers wait
+while the move invitation is pending or on screen, or either move sheet is open
+(`useMoveAskHoldsAnnouncements`). An offer already on screen stays mounted
+and hidden until the move is answered and the sheet closes. An offer claimed
+during the hold appears afterwards without a second claim. While
 Settings is on screen all three wait behind it (`OfferToastContent`), hidden and
 unanswered.
 
