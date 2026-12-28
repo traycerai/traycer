@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { fixture } from "./support/fixtures.ts";
 
 interface SeedChat {
@@ -164,51 +164,44 @@ test("keeps search at the same height while filtering the choice list", async ({
   expect(after?.y).toBeCloseTo(stableY, 0);
 });
 
-test("keeps keyboard focus in the window after choosing and undoing a grey chat", async ({
+test("Tab reaches a moved bot's action after choice and Undo", async ({
   page,
 }) => {
   await open(page, 1280, 800);
   const data = bots(3, false);
-  const gray: SeedChat = {
-    id: "gray",
-    name: "BTW - what is an idempotency key",
-    parentId: null,
+  const worker: SeedChat = {
+    id: "worker",
+    name: "Worker",
+    parentId: "bot-0",
     createdAt: 4,
     archived: false,
   };
-  const grayComputer: ComputerChat = {
-    chatId: gray.id,
-    title: gray.name,
-    parentChatId: null,
-    createdAt: gray.createdAt,
+  const workerComputer: ComputerChat = {
+    chatId: worker.id,
+    title: worker.name,
+    parentChatId: worker.parentId,
+    createdAt: worker.createdAt,
     archived: false,
     canChoose: true,
-    role: null,
+    role: { kind: "agent" },
   };
-  await answer(page, [...data.chats, gray], [...data.computers, grayComputer]);
-  const change = page.getByRole("button", { name: `Change to… ${gray.name}` });
+  await answer(
+    page,
+    [...data.chats, worker],
+    [...data.computers, workerComputer],
+  );
+  const change = page.getByRole("button", { name: "Change to… Bot 1" });
   await change.focus();
   await page.keyboard.press("Enter");
-  await page.getByRole("option", { name: "A bot of its own" }).press("Enter");
-  const dialog = page.getByRole("dialog");
-  await expect
-    .poll(() =>
-      dialog.evaluate((element) => element.contains(document.activeElement)),
-    )
-    .toBe(true);
+  await page.getByRole("tab", { name: "A worker of" }).click();
+  await page.getByRole("option", { name: "Bot 0" }).click();
   await page.keyboard.press("Tab");
-  await expect(
-    page.getByRole("button", { name: `Change to… ${gray.name}` }),
-  ).toBeFocused();
+  const movedAction = page.getByRole("button", { name: "Change to… Bot 1" });
+  await expect(movedAction).toBeFocused();
   await page.getByRole("button", { name: "Undo" }).focus();
   await page.keyboard.press("Enter");
-  await expect
-    .poll(() =>
-      dialog
-        .getByText("Press Change to… on a chat", { exact: true })
-        .evaluate((element) => element === document.activeElement),
-    )
-    .toBe(true);
+  await page.keyboard.press("Tab");
+  await expect(movedAction).toBeFocused();
 });
 
 test.describe("phone touch", () => {
@@ -320,6 +313,22 @@ async function textLeft(
   }, wanted);
 }
 
+async function expectInsideDialog(
+  dialog: Locator,
+  child: Locator,
+): Promise<void> {
+  const [dialogBounds, childBounds] = await Promise.all([
+    dialog.boundingBox(),
+    child.boundingBox(),
+  ]);
+  expect(dialogBounds).not.toBeNull();
+  expect(childBounds).not.toBeNull();
+  expect(childBounds?.x).toBeGreaterThanOrEqual((dialogBounds?.x ?? 0) - 1);
+  expect(childBounds?.x + childBounds?.width).toBeLessThanOrEqual(
+    (dialogBounds?.x ?? 0) + (dialogBounds?.width ?? 0) + 1,
+  );
+}
+
 test("keeps close and progress inside a narrow pane with a long name", async ({
   page,
 }) => {
@@ -343,14 +352,11 @@ test("keeps close and progress inside a narrow pane with a long name", async ({
   await page.getByRole("option", { name: "Bot 1" }).click();
   await expect(page.getByRole("listbox", { name: "Change to" })).toHaveCount(0);
   const dialog = page.getByTestId("epic-migration-modal");
-  const inside = await dialog.evaluate((element) => {
-    const rect = element.getBoundingClientRect();
-    const closeRect = element
-      .querySelector('[aria-label="Close"]')
-      ?.getBoundingClientRect();
-    return closeRect === undefined || closeRect.right <= rect.right + 1;
-  });
-  expect(inside).toBe(true);
+  await expectInsideDialog(dialog, close);
+  await expectInsideDialog(
+    dialog,
+    dialog.getByRole("progressbar", { name: "Migrating your task" }),
+  );
   await expect(
     dialog.getByText("Your 2 changes are applied at the end."),
   ).toBeVisible();
