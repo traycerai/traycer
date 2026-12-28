@@ -112,6 +112,26 @@ async function endPicture(page: Page): Promise<void> {
   });
 }
 
+/** Where the violet bot's feet are painted: nothing else has its deep violet. */
+async function paintedFeet(page: Page): Promise<number> {
+  return page.locator(".whats-new-world").evaluate((node) => {
+    if (!(node instanceof HTMLCanvasElement)) throw new Error("no canvas");
+    const { width, height } = node;
+    const pixels = node.getContext("2d")?.getImageData(0, 0, width, height);
+    if (pixels === undefined) throw new Error("no picture");
+    for (let y = height - 1; y >= 0; y--) {
+      let violet = 0;
+      for (let x = 0; x < width; x++) {
+        const at = (y * width + x) * 4;
+        const [r, g, b] = pixels.data.subarray(at, at + 3);
+        if (b > 150 && b - g > 100 && b - r > 70) violet++;
+      }
+      if (violet >= 6) return ((y + 1) * node.clientHeight) / height;
+    }
+    throw new Error("no violet bot in the picture");
+  });
+}
+
 async function picture(page: Page, info: TestInfo, name: string) {
   await page.screenshot({ path: info.outputPath(`${name}.png`) });
 }
@@ -176,6 +196,37 @@ for (const opening of ["from-v1", "new"] as const) {
       await picture(page, info, "end-making");
     });
   }
+}
+
+for (const { name, size, top, bottom } of [
+  { name: "phone", size: "phone", top: 0, bottom: 0 },
+  { name: "phone with a notch", size: "phone", top: 47, bottom: 34 },
+  { name: "small phone", size: "small-phone", top: 0, bottom: 0 },
+  { name: "small phone with bars", size: "small-phone", top: 24, bottom: 24 },
+] as const) {
+  test(`the bots stand above the words: ${name}`, async ({ page }, info) => {
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await open(page, size, "?opening=from-v1");
+    await page.addStyleTag({
+      content: `.whats-new { --safe-area-inset-top: ${top}px; --safe-area-inset-bottom: ${bottom}px; }`,
+    });
+    await page.getByRole("button", { name: "Show me around" }).click();
+    for (const floor of FLOORS) {
+      await expect(page.locator(".whats-new")).toHaveAttribute(
+        "data-step",
+        String(floor),
+      );
+      await page.getByRole("button", { name: "Turn on the light" }).click();
+      await nextFrames(page, 3);
+      await picture(page, info, `floor-${floor + 1}`);
+      const label = await boxOf(page.locator(".whats-new-label"));
+      expect(await paintedFeet(page), `floor ${floor + 1}`).toBeLessThan(
+        label.y,
+      );
+      if (floor === 5) return;
+      await page.locator(".whats-new-go").click();
+    }
+  });
 }
 
 for (const size of [
@@ -379,10 +430,11 @@ test("the message on the Sandboxes floor sends the work", async ({
   await expect(work).toBeHidden();
   await expect(reply).toBeHidden();
   await page.locator(".whats-new-send").click();
-  await expect(work.locator("li > span").last()).toHaveCSS("opacity", "1", {
-    timeout: 10_000,
-  });
+  const lastResult = work.locator("li > span").last();
+  await expect(lastResult).toHaveCSS("opacity", "1", { timeout: 10_000 });
+  await expect(lastResult).toBeVisible();
   await expect(reply).toHaveCSS("opacity", "1", { timeout: 10_000 });
+  await expect(reply).toBeVisible();
   await expectPictureFits(page);
   await picture(page, info, "sent");
 });
