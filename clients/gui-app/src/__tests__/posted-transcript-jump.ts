@@ -8,7 +8,7 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 export function postedJumpForChat(chatId: string, hostId: string) {
   const canvas = useEpicCanvasStore.getState();
   const requests = useChatTranscriptJumpStore.getState().requestsByTileId;
-  return Object.values(requests).find((jump) => {
+  const matching = Object.values(requests).filter((jump) => {
     if (jump === undefined || jump.chatId !== chatId) return false;
     return canvas.openTabOrder.some(
       (tabId) =>
@@ -16,6 +16,11 @@ export function postedJumpForChat(chatId: string, hostId: string) {
           ?.hostId === hostId,
     );
   });
+  if (matching.length > 1)
+    throw new Error(
+      `More than one occurrence received a jump for ${chatId} on ${hostId}`,
+    );
+  return matching[0];
 }
 
 /** A navigation double that still commits through the canvas reducer. */
@@ -57,6 +62,6 @@ export function placeFixtureChat(
   };
   const placement = canvas.openTileInTab(tabId, node);
   return "instanceId" in placement
-    ? { instanceId: placement.instanceId, node }
+    ? { instanceId: placement.instanceId, identity: { chatId, publicId: null } }
     : null;
 }

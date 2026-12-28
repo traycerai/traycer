@@ -12,10 +12,8 @@ import {
 } from "@/components/task-bots/chat-rows";
 import { openInSidePane, type TaskChatRole } from "@/lib/bots-in-tasks";
 import {
-  openInBotsPane,
-  openInMobileTile,
+  openTaskChatInPane,
   taskChatDropTileRef,
-  taskChatTileRef,
 } from "@/lib/bots-in-tasks/open-task-pane";
 import type { ChatPowers } from "@/lib/bots-in-tasks/chat-powers";
 import { readChatPowers } from "@/lib/bots-in-tasks/use-chat-powers";
@@ -78,16 +76,18 @@ export function openBotTab(
   mobileTarget: MobileTileOpenTarget | null,
 ): TranscriptJumpPlacement | null {
   if (bot.pendingMove) return null;
-  const node = taskChatTileRef({
-    taskId,
-    chatId: bot.id,
-    name: displayTitle(bot.title, "bot"),
-    ownerHostId: bot.hostId,
-    ownerUserId: bot.userId,
-    sessionHostId,
-  });
-  const mobile = openInMobileTile(taskId, node, mobileTarget);
-  return mobile === null ? openInBotsPane(taskId, node) : mobile.opened;
+  return openTaskChatInPane(
+    {
+      taskId,
+      chatId: bot.id,
+      name: displayTitle(bot.title, "bot"),
+      ownerHostId: bot.hostId,
+      ownerUserId: bot.userId,
+      sessionHostId,
+    },
+    mobileTarget,
+    "bots",
+  );
 }
 
 /** A chat's drag (`chatRow`), as its payload names the chat. */
@@ -317,17 +317,17 @@ export function openAgentChat(
   chat: TaskChatRow,
   mobileTarget: MobileTileOpenTarget | null,
 ): TranscriptJumpPlacement | null {
-  return openChatTile(
-    taskId,
-    taskChatTileRef({
+  return openTaskChatInPane(
+    {
       taskId,
       chatId: chat.id,
       name: displayTitle(chat.title, "agent"),
       ownerHostId: chat.hostId,
       ownerUserId: chat.userId,
       sessionHostId,
-    }),
+    },
     mobileTarget,
+    "threads",
   );
 }
 
@@ -357,15 +357,18 @@ export function openTaskChat(
     const bot = taskChatRowOf(chat, state.chatRecordStarters);
     return openBotTab(taskId, bot, handle.hostId, null);
   }
-  const node = taskChatTileRef({
-    taskId,
-    chatId,
-    name: chatTitleIn(role, chat.title),
-    ownerHostId: chat.hostId,
-    ownerUserId: chat.userId,
-    sessionHostId: handle.hostId,
-  });
-  return openChatTile(taskId, node, mobileTarget);
+  return openTaskChatInPane(
+    {
+      taskId,
+      chatId,
+      name: chatTitleIn(role, chat.title),
+      ownerHostId: chat.hostId,
+      ownerUserId: chat.userId,
+      sessionHostId: handle.hostId,
+    },
+    mobileTarget,
+    "threads",
+  );
 }
 
 /**
@@ -386,23 +389,17 @@ export function openListedTaskChat(
 ): boolean {
   const handle = getOpenEpicRegistry().peek(taskId);
   if (handle === null) return false;
-  const node = taskChatTileRef({
-    taskId,
-    chatId: chat.chatId,
-    name: displayTitle(chat.name, "chat"),
-    ownerHostId: chat.ownerHostId,
-    ownerUserId: chat.ownerUserId,
-    sessionHostId: handle.hostId,
-  });
-  openChatTile(taskId, node, mobileTarget);
+  openTaskChatInPane(
+    {
+      taskId,
+      chatId: chat.chatId,
+      name: displayTitle(chat.name, "chat"),
+      ownerHostId: chat.ownerHostId,
+      ownerUserId: chat.ownerUserId,
+      sessionHostId: handle.hostId,
+    },
+    mobileTarget,
+    "threads",
+  );
   return true;
-}
-
-function openChatTile(
-  taskId: string,
-  node: EpicCanvasTileRef,
-  mobileTarget: MobileTileOpenTarget | null,
-): TranscriptJumpPlacement | null {
-  const mobile = openInMobileTile(taskId, node, mobileTarget);
-  return mobile === null ? openInSidePane(taskId, node) : mobile.opened;
 }

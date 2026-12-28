@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import type { AgentMessagePeer } from "@traycer/protocol/host/agent/message-peer";
 import type { ChatNameJump } from "@/components/epic-canvas/dnd/dnd";
 import { useTaskChatNameDrag } from "@/components/task-bots/task-panel/use-task-panel-chat-drag";
-import { useOpenA2AMessagePeer } from "@/hooks/agent/use-open-a2a-message-peer";
+import { useOpenA2AMessagePeerAt } from "@/hooks/agent/use-open-a2a-message-peer";
 import { useMaybeOpenEpicId } from "@/lib/epic-selectors";
 import { AgentHeaderLink } from "./agent-header-link";
 
@@ -21,7 +21,7 @@ export function A2APeerLink(props: {
   // A bot's session belongs to no task, so it has nothing to open.
   const peer = props.peer?.bot === null ? props.peer : null;
   const epicId = useMaybeOpenEpicId();
-  const openPeer = useOpenA2AMessagePeer();
+  const openPeer = useOpenA2AMessagePeerAt();
   const { setNodeRef, onPointerDown, isDragging, cursorClass } =
     useTaskChatNameDrag({
       chatId: peer?.epicId === epicId ? peer.agentId : null,

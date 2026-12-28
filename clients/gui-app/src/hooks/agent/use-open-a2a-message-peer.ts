@@ -10,13 +10,21 @@ import { jumpOnPlacement } from "@/lib/chats/request-placed-transcript-jump";
 import type { ChatTranscriptJumpTarget } from "@/stores/chats/chat-transcript-jump-store";
 import type { EpicArtifactRef } from "@/stores/epics/canvas/types";
 
-export function useOpenA2AMessagePeer(): (
+export function useOpenA2AMessagePeer() {
+  const open = useOpenA2AMessagePeerAt();
+  return useCallback(
+    (peer: AgentMessagePeer, name: string) => open(peer, name, null),
+    [open],
+  );
+}
+
+export function useOpenA2AMessagePeerAt(): (
   peer: AgentMessagePeer,
   name: string,
   jump: ChatTranscriptJumpTarget | null,
 ) => void {
   const epicId = useMaybeOpenEpicId();
-  const { openTileReportingPlacement } = useEpicTileNavigation();
+  const { openTile, openTileReportingPlacement } = useEpicTileNavigation();
   const navigate = useNavigate();
   return useCallback(
     (peer, name, jump) => {
@@ -30,14 +38,14 @@ export function useOpenA2AMessagePeer(): (
         name,
         hostId: peer.hostId,
       };
-      const onPlacement = jumpOnPlacement(node, jump);
+      const onPlacement =
+        jump === null
+          ? undefined
+          : jumpOnPlacement({ chatId: peer.agentId, publicId: null }, jump);
       if (peer.epicId === epicId) {
-        onPlacement(
-          openTileReportingPlacement(
-            tileIntent(node, { epicId }, "explicit", "direct_ui"),
-            "user",
-          ).placement,
-        );
+        const intent = tileIntent(node, { epicId }, "explicit", "direct_ui");
+        if (onPlacement === undefined) openTile(intent, "user");
+        else onPlacement(openTileReportingPlacement(intent, "user").placement);
         return;
       }
       // Tile placement alone does not activate another task's header tab.
@@ -65,6 +73,6 @@ export function useOpenA2AMessagePeer(): (
         undefined,
       );
     },
-    [epicId, navigate, openTileReportingPlacement],
+    [epicId, navigate, openTile, openTileReportingPlacement],
   );
 }

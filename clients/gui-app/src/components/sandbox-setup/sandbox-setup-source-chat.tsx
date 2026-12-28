@@ -63,7 +63,6 @@ function NamedSourceChat(props: {
           bot: null,
         },
         name,
-        null,
       ),
   });
 }

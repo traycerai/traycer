@@ -51,10 +51,15 @@ import {
 import { computeTabDropIndex } from "@/components/epic-canvas/dnd/tab-strip-drop-preview";
 import { notePersonTileOpening } from "@/lib/browser-view/tiles/person-tile-opening";
 import { adoptIntentHtmlVersion } from "@/lib/canvas/tile-open/execute-tile-open";
-import type { ExplicitTilePlacement } from "@/lib/canvas/tile-open/intent";
+import { knownChatPublicId } from "@/lib/chats/held-chat-public-id";
+import type {
+  ExplicitTilePlacement,
+  TileOpenIntent,
+} from "@/lib/canvas/tile-open/intent";
 import {
   MANUAL_TILE_OPEN,
   openTileReportingPlacement,
+  openTileWithNavigation,
 } from "@/lib/canvas/tile-open/open-tile";
 import { requestSimulatorConnect } from "@/lib/simulator-view/simulator-connect-requests";
 import { findOpenTileInTab } from "@/stores/epics/canvas/canvas-selectors";
@@ -587,11 +592,11 @@ function placeResolvedCanvasTile(
     readonly preview: NonNullable<EpicCanvasDropPreview>;
     /** The open-tile move's {@link TileOpenIntent.adoptHtmlVersion}. */
     readonly adoptHtmlVersion: boolean;
+    readonly source: EpicCanvasDragSourceData;
   },
   navigateNested: NavigateNestedFocus,
-  onPlacement: (tabId: string, instanceId: string) => void,
 ): boolean {
-  const { epicId, tile, target, preview, adoptHtmlVersion } = resolved;
+  const { epicId, tile, target, preview, adoptHtmlVersion, source } = resolved;
   // A Bots list's own drop is its own (`TaskBotOrderDropTargetData.drop`).
   if (
     preview.kind === "left-panel-rail" ||
@@ -655,24 +660,40 @@ function placeResolvedCanvasTile(
         "user",
       );
       if (moved?.tileInstanceId !== undefined)
-        onPlacement(viewTabId, moved.tileInstanceId);
+        goToDroppedPlace(source, tile, viewTabId, moved.tileInstanceId);
       return true;
     }
-    const { placement: reported } = openTileReportingPlacement(
-      {
-        node: tile,
-        target: { tabId: viewTabId },
-        gesture: "explicit",
-        modifiers: null,
-        placement,
-        dedupe: true,
-        source: "direct_ui",
-      },
-      navigateNested,
-      // A drag is the person's hand.
-      { ...MANUAL_TILE_OPEN, provenance: "user" },
-    );
-    if ("instanceId" in reported) onPlacement(viewTabId, reported.instanceId);
+    const intent: TileOpenIntent = {
+      node: tile,
+      target: { tabId: viewTabId },
+      gesture: "explicit",
+      modifiers: null,
+      placement,
+      dedupe: true,
+      source: "direct_ui",
+    };
+    if (source.kind !== SIDEBAR_NODE_DND_TYPE || source.jump === undefined) {
+      openTileWithNavigation(intent, navigateNested, {
+        ...MANUAL_TILE_OPEN,
+        provenance: "user",
+      });
+      if (
+        source.kind === WORKSPACE_FILE_DND_TYPE &&
+        source.reveal !== undefined
+      ) {
+        const opened = findOpenTileInTab(viewTabId, tile);
+        if (opened !== null)
+          goToDroppedPlace(source, tile, viewTabId, opened.instanceId);
+      }
+    } else {
+      const { placement: reported } = openTileReportingPlacement(
+        intent,
+        navigateNested,
+        { ...MANUAL_TILE_OPEN, provenance: "user" },
+      );
+      if ("instanceId" in reported)
+        goToDroppedPlace(source, tile, viewTabId, reported.instanceId);
+    }
     return true;
   };
   if (
@@ -744,13 +765,12 @@ export function commitResolvedCanvasDrop(
         tile,
         target: drop.target,
         preview: drop.preview,
+        source: drop.source,
         adoptHtmlVersion:
           drop.source.kind === CHAT_ARTIFACT_DND_TYPE &&
           drop.source.artifact.shownHtmlVersion !== undefined,
       },
       navigateNested,
-      (tabId, instanceId) =>
-        goToDroppedPlace(drop.source, tile, tabId, instanceId),
     );
     if (placed) requestConnectForDroppedSimulator(drop.source);
     return placed;
@@ -814,7 +834,21 @@ function goToDroppedPlace(
     setWorkspaceFileRevealTarget(viewTabId, tile.id, line, col);
   }
   if (source.kind === SIDEBAR_NODE_DND_TYPE && source.jump) {
-    requestPlacedTranscriptJump({ instanceId, node: tile }, source.jump);
+    requestPlacedTranscriptJump(
+      {
+        instanceId,
+        identity: {
+          chatId: source.nodeId,
+          publicId: knownChatPublicId({
+            taskId: source.epicId,
+            chatId: source.nodeId,
+            ownerHostId: source.hostId,
+            ownerUserId: source.ownerUserId,
+          }),
+        },
+      },
+      source.jump,
+    );
   }
 }
 

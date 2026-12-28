@@ -1,3 +1,4 @@
+import { imageBlobCache } from "@/lib/attachments/image-blob-cache";
 import {
   TileFindContext,
   type TileFindContextValue,
@@ -14549,6 +14550,12 @@ describe("<ChatTile />", () => {
     setCourierDetailedView(CHAT_ARTIFACT.id, true);
     renderChatTile();
     await waitForChatTileLoaded();
+    const acquire = vi.spyOn(imageBlobCache, "acquire");
+    onTestFinished(() => {
+      acquire.mockRestore();
+    });
+    const imageLeases = () =>
+      acquire.mock.calls.filter(([hash]) => hash === EDIT_IMAGE_HASH);
     const attachmentReads = () =>
       workspaceRpcTestState.methods.filter(
         (method) => method === "epic.readChatAttachment",
@@ -14577,6 +14584,7 @@ describe("<ChatTile />", () => {
     });
     await settleLegendList();
     expect(attachmentReads()).toHaveLength(1);
+    expect(imageLeases()).toHaveLength(1);
   });
 
   // W-10. The helper-level cases in `landing-image-gc-holder-roots` and

@@ -1154,7 +1154,7 @@ describe("a mention chosen during a markdown file lookup", () => {
     "keeps the file lookup when the %s refuses to open",
     async (_kind, attrs, read, notice) => {
       harness.terminalReachable = false;
-      spies.openTaskChat.mockReturnValue(false);
+      spies.openTaskChat.mockReturnValue(null);
       await choose(attrs, read);
       if (attrs.contextType === "chat")
         expect(spies.openTaskChat).toHaveBeenCalledTimes(1);

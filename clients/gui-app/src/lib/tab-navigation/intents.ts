@@ -51,6 +51,7 @@ export type EpicPostResolvePreparation =
       readonly kind: "activate-tile";
       readonly paneId: string;
       readonly tileTabId: string;
+      readonly onPlacement?: (placement: TilePlacement) => void;
     };
 
 export type TabNavigationIntent =

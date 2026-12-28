@@ -1,4 +1,8 @@
-import type { TranscriptJumpPlacement } from "@/lib/chats/request-placed-transcript-jump";
+import {
+  placedTranscriptJump,
+  type TranscriptJumpPlacement,
+} from "@/lib/chats/request-placed-transcript-jump";
+import { statedCloudChatPublicId } from "@/lib/chats/held-chat-public-id";
 import { useCallback } from "react";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { statedChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
@@ -74,10 +78,14 @@ export function useOpenCloudTaskChat(
           : replaceCopiesOfListedChat(tabId, ref, chat.identity.ownerUserId);
       const opened = keptCopy ?? ref;
       const mobile = openInMobileTile(epicId, opened, mobileTarget);
-      if (mobile !== null) return mobile.opened;
-      return pane === "bots"
-        ? openInBotsPane(epicId, opened)
-        : openInSidePane(epicId, opened);
+      const open = pane === "bots" ? openInBotsPane : openInSidePane;
+      return placedTranscriptJump(
+        mobile === null ? open(epicId, opened) : mobile.opened,
+        {
+          chatId: chat.identity.chatId,
+          publicId: statedCloudChatPublicId(chat),
+        },
+      );
     },
     [directory, epicId, mobileTarget, sessionHostId],
   );

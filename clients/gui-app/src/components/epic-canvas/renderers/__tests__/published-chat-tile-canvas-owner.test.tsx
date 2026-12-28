@@ -1,4 +1,3 @@
-import { lookupRow } from "@/lib/chats/__tests__/chat-lookup-fixture";
 import {
   cloudPartRequests,
   cloudResolverRequests,
@@ -12,6 +11,7 @@ import {
   runtime,
   sandboxSurface,
 } from "./published-chat-tile-test-support";
+import { lookupRow } from "@/lib/chats/__tests__/chat-lookup-fixture";
 
 import {
   assistantMessage,
@@ -507,13 +507,17 @@ describe("TabGroupView with the live and published chat renderers", () => {
     });
   });
 
-  it.each(["before", "after"])(
+  it.each(["before", "after", "accepted by the old list"] as const)(
     "jump store contract: a canvas jump %s substitution lands in the copy",
     async (when) => {
       const authority = createCanvasAuthority("dead");
       const node = { ...OWNER_NODE, instanceId: "copy-in-a-live-tab" };
       const jumps = useChatTranscriptJumpStore.getState();
-      const target = { kind: "message", messageId: "m-assistant" } as const;
+      const accepted = when === "accepted by the old list";
+      const target = {
+        kind: "message",
+        messageId: accepted ? "m-user" : "m-assistant",
+      } as const;
       const ask = () =>
         act(() =>
           jumps.requestJump({
@@ -539,6 +543,46 @@ describe("TabGroupView with the live and published chat renderers", () => {
       await waitFor(() => expect(canvas.canvasStreamCallbacks).toHaveLength(2));
       await waitForCanvasHandle(node, "owner");
       if (when === "before") ask();
+      if (accepted) {
+        const snapshot = poolWindowSnapshot("u-1", "The live row", node.hostId);
+        const tail = snapshot.snapshot.tail;
+        const sameRow = {
+          ...snapshot,
+          snapshot: {
+            ...snapshot.snapshot,
+            tail: {
+              ...tail,
+              messages: tail.messages.map((message) => ({
+                ...message,
+                messageId: target.messageId,
+              })),
+            },
+          },
+        };
+        act(() => {
+          canvas.canvasStreamCallbacks[1].onConnectionStatus(
+            "open",
+            null,
+            null,
+            null,
+          );
+          canvas.canvasStreamCallbacks[1].onWindowedSnapshot(sameRow);
+          canvas.canvasStreamCallbacks[1].onSkeletonChunk(
+            poolWindowSkeleton(sameRow),
+          );
+        });
+        expect(await screen.findByText("The live row")).not.toBeNull();
+        ask();
+        await advanceLegendListTime(0);
+        expect(
+          document.querySelector('[data-navigation-highlighted="true"]'),
+        ).not.toBeNull();
+        expect(
+          useChatTranscriptJumpStore.getState().requestsByTileId[
+            node.instanceId
+          ],
+        ).toBeDefined();
+      }
       act(() => {
         canvas.canvasStreamCallbacks[1].onConnectionStatus(
           "closed",

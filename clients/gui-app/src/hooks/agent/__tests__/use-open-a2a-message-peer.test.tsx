@@ -6,10 +6,7 @@ import type { TabActivationIntent } from "@/lib/tab-navigation/intents";
 
 const mocks = vi.hoisted(() => ({
   navigate: vi.fn(),
-  openTileReportingPlacement: vi.fn(() => ({
-    target: null,
-    placement: { kind: "not-placed" },
-  })),
+  openTile: vi.fn(() => null),
   activateTabIntent:
     vi.fn<
       (
@@ -32,7 +29,7 @@ vi.mock("@tanstack/react-router", () => ({
 
 vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
   useEpicTileNavigation: () => ({
-    openTileReportingPlacement: mocks.openTileReportingPlacement,
+    openTile: mocks.openTile,
   }),
 }));
 
@@ -70,10 +67,10 @@ describe("useOpenA2AMessagePeer", () => {
   it("opens a same-task peer through the current task's tile navigation only", () => {
     const { result } = renderHook(() => useOpenA2AMessagePeer());
 
-    result.current(peer({}), "Agent One", null);
+    result.current(peer({}), "Agent One");
 
-    expect(mocks.openTileReportingPlacement).toHaveBeenCalledTimes(1);
-    expect(mocks.openTileReportingPlacement).toHaveBeenCalledWith(
+    expect(mocks.openTile).toHaveBeenCalledTimes(1);
+    expect(mocks.openTile).toHaveBeenCalledWith(
       expect.objectContaining({ target: { epicId: "epic-current" } }),
       "user",
     );
@@ -86,10 +83,9 @@ describe("useOpenA2AMessagePeer", () => {
     result.current(
       peer({ epicId: "epic-2", hostId: "host-2", agentId: "agent-2" }),
       "Cross Name",
-      null,
     );
 
-    expect(mocks.openTileReportingPlacement).not.toHaveBeenCalled();
+    expect(mocks.openTile).not.toHaveBeenCalled();
     expect(mocks.activateTabIntent).toHaveBeenCalledTimes(1);
     const call = mocks.activateTabIntent.mock.calls.at(0);
     if (call === undefined) throw new Error("activateTabIntent was not called");

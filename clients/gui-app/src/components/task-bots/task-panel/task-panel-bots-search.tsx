@@ -45,12 +45,7 @@ import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { useVirtualKeyboardInsetWhen } from "@/hooks/ui/use-virtual-keyboard-inset";
 import { openThread } from "@/lib/bots-in-tasks";
 import { MobileTileOpenTargetContext } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
-import {
-  openInMobileTile,
-  openInSidePane,
-  openInBotsPane,
-  taskChatTileRef,
-} from "@/lib/bots-in-tasks/open-task-pane";
+import { openTaskChatInPane } from "@/lib/bots-in-tasks/open-task-pane";
 import {
   CHAT_POWERS_ROW_LINE,
   omitsTeamMigrationLine,
@@ -416,26 +411,29 @@ const TaskBotsSearchResults = memo(function TaskBotsSearchResults(props: {
           );
         case "other": {
           const message = other.find((row) => row.subject === subject)?.message;
+          const source = chatSearchOpenTarget(
+            message?.match ?? { epicId, chatId: subject.chatId },
+            hit,
+          );
           if (hit && message && message.hostId !== sessionHostId) {
-            const node = taskChatTileRef({
-              taskId: epicId,
-              chatId: subject.chatId,
-              name: subject.title,
-              ownerHostId: message.hostId,
-              ownerUserId: message.match.ownerUserId,
-              sessionHostId,
-            });
-            const mobile = openInMobileTile(epicId, node, mobileTarget);
-            const openPane =
-              subject.titleKind === "bot" ? openInBotsPane : openInSidePane;
             return requestPlacedTranscriptJump(
-              mobile === null ? openPane(epicId, node) : mobile.opened,
+              openTaskChatInPane(
+                {
+                  taskId: epicId,
+                  chatId: source.chatId,
+                  publicId: source.publicId,
+                  name: subject.title,
+                  ownerHostId: message.hostId,
+                  ownerUserId: message.match.ownerUserId,
+                  sessionHostId,
+                },
+                mobileTarget,
+                subject.titleKind === "bot" ? "bots" : "threads",
+              ),
               target,
             );
           }
-          return openHit(
-            chatSearchOpenTarget({ epicId, chatId: subject.chatId }, hit),
-          );
+          return openHit(source);
         }
       }
     },

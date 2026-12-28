@@ -163,12 +163,12 @@ export function useCommGraphJump(
         ownerHostId: agent.hostId,
         ownerUserId,
       };
+      const publicId =
+        publicIdOfHeldChat(address, state?.chatRecordRefs) ??
+        knownChatPublicId(address);
       const node = taskChatTileRef({
         ...address,
-        // Before a tab is looked for: without one, a copy of the chat matches.
-        publicId:
-          publicIdOfHeldChat(address, state?.chatRecordRefs) ??
-          knownChatPublicId(address),
+        publicId,
         name: agent.name,
         sessionHostId,
       });
@@ -192,7 +192,10 @@ export function useCommGraphJump(
         return;
       }
       requestPlacedTranscriptJump(
-        { instanceId: placement.instanceId, node },
+        {
+          instanceId: placement.instanceId,
+          identity: { chatId: agent.id, publicId },
+        },
         place,
       );
     },

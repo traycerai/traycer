@@ -513,7 +513,7 @@ describe("host surface notification routing", () => {
     });
   });
 
-  it("opens a reply without a transcript anchor at the end", () => {
+  it("opens a reply without a transcript anchor at the end", async () => {
     const payload = parseNotificationPayload({
       kind: "chat",
       epicId: "epic-1",
@@ -523,7 +523,9 @@ describe("host surface notification routing", () => {
       personReply: {},
     });
     if (payload === null) throw new Error("missing chat route");
-    routeNotification(vi.fn(), payload, 1000);
+    const accepted = Promise.resolve();
+    routeNotification(() => accepted, payload, 1000);
+    await accepted;
     expect(postedJumpForChat("chat-1", "host-a")).toMatchObject({
       target: { kind: "end" },
     });
@@ -691,7 +693,7 @@ describe("host surface notification routing", () => {
       told: {},
       target: { kind: "message", messageId: "answer-1" },
     },
-  ])("routes a told answer to $label", ({ told, target }) => {
+  ])("routes a told answer to $label", async ({ told, target }) => {
     const payload = parseNotificationPayload({
       kind: "chat",
       epicId: "epic-1",
@@ -702,7 +704,9 @@ describe("host surface notification routing", () => {
     });
     if (payload === null) throw new Error("missing told route");
 
-    routeNotification(vi.fn(), payload, 1_000);
+    const accepted = Promise.resolve();
+    routeNotification(() => accepted, payload, 1_000);
+    await accepted;
 
     expect(postedJumpForChat("bot-1", "host-a")?.target).toEqual(target);
   });

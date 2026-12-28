@@ -3,6 +3,11 @@ import { cleanup, screen } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import { taskPanelLayout } from "@/components/task-bots/task-panel/__tests__/task-panel-virtual-layout";
 import { afterEach, beforeEach, vi } from "vitest";
+import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
+import {
+  __resetTabSyncCoordinatorForTesting,
+  installTabSyncCoordinator,
+} from "@/lib/tab-sync/tab-sync-coordinator";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import type {
   MockHandlerMap,
@@ -58,7 +63,9 @@ vi.mock("@tanstack/react-virtual", async (importOriginal) =>
   ).mockReactVirtual(importOriginal),
 );
 
-const navigateSpy = vi.hoisted(() => vi.fn<(...args: unknown[]) => void>());
+const navigateSpy = vi.hoisted(() =>
+  vi.fn<(...args: unknown[]) => Promise<void>>(),
+);
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@tanstack/react-router")>()),
   useNavigate: () => navigateSpy,
@@ -284,7 +291,12 @@ export async function enterQuery(user: UserEvent, text: string): Promise<void> {
   await user.paste(text);
 }
 
-beforeEach(() => {
+beforeEach(async () => {
+  __resetTabNavigationControllerForTesting();
+  __resetTabSyncCoordinatorForTesting();
+  const ready = Promise.resolve();
+  installTabSyncCoordinator({ readyPromise: ready });
+  await ready;
   taskPanelLayout.reset();
   queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
@@ -379,6 +391,7 @@ beforeEach(() => {
     sessionClient: client,
   };
   navigateSpy.mockReset();
+  navigateSpy.mockResolvedValue(undefined);
   useChatTranscriptJumpStore.setState({ requestsByTileId: {} });
 });
 

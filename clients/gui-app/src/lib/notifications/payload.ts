@@ -1,3 +1,4 @@
+import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 // Notification payload contract consumed by `NotificationFocusBridge`.
 //
 // Payloads travel from the runner (desktop / mobile) as `unknown`. The GUI
@@ -38,6 +39,7 @@ import {
 import { TILE_KIND_BROWSER_SESSION } from "@/stores/epics/canvas/tile-kinds";
 import {
   hasConflictingChatPublicIds,
+  sameChat,
   type EpicArtifactRef,
 } from "@/stores/epics/canvas/types";
 import { displayTitle } from "@/lib/display-title";
@@ -46,10 +48,7 @@ import {
   makeBrowserSessionTileRef,
 } from "@/stores/epics/canvas/tile-schema/browser-tile";
 import type { ChatTranscriptJumpTarget } from "@/stores/chats/chat-transcript-jump-store";
-import {
-  jumpOnPlacement,
-  requestPlacedTranscriptJump,
-} from "@/lib/chats/request-placed-transcript-jump";
+import { jumpOnPlacement } from "@/lib/chats/request-placed-transcript-jump";
 import { selectWorktreeCleanupView } from "@/stores/settings/worktree-cleanup-view-store";
 import { carryViewedHostIntoSettingsScope } from "@/components/settings/host-scope/carry-viewed-host-into-settings";
 import { chatLookupVerdict } from "@/lib/chats/ensure-chats-held";
@@ -1488,7 +1487,7 @@ function routeEpicChatNotification(
       : null;
   navigateToTabIntent(
     navigate,
-    target === null
+    target === null || payload.chatId === undefined
       ? openOrFocusEpicIntent({ epicId: payload.epicId, focus })
       : resourceEpicTabIntent({
           epicId: payload.epicId,
@@ -1498,14 +1497,7 @@ function routeEpicChatNotification(
           preparation: {
             kind: "await-record",
             onPlacement: jumpOnPlacement(
-              {
-                id: payload.chatId ?? "",
-                instanceId: "",
-                type: "chat",
-                name: "",
-                hostId: context.targetHostId ?? "",
-                publicId: payload.publicId,
-              },
+              { chatId: payload.chatId, publicId: payload.publicId },
               target,
             ),
           },
@@ -1567,7 +1559,13 @@ function routeChatOnTargetHost(
       preparation: {
         kind: "open-tile",
         node,
-        onPlacement: jumpOnPlacement(node, context.transcriptTarget),
+        onPlacement:
+          context.transcriptTarget === null
+            ? undefined
+            : jumpOnPlacement(
+                { chatId, publicId: payload.publicId },
+                context.transcriptTarget,
+              ),
         gesture: "explicit",
       },
       includeNestedFocus: true,
@@ -1625,24 +1623,21 @@ function routeOpenChatNotification(
     .flatMap((tabId) => {
       const tab = state.tabsById[tabId];
       if (tab?.epicId !== payload.epicId) return [];
-      const found =
-        targetHostId === null && payload.publicId === undefined
-          ? findOpenArtifactInTab(tabId, chatId)
-          : findOpenTileInTab(tabId, {
-              id: chatId,
-              hostId: targetHostId,
-              publicId: payload.publicId,
-            });
-      if (found === null) return [];
-      const tile =
-        state.canvasByTabId[tabId]?.tilesByInstanceId[found.instanceId];
-      if (
-        tile?.type !== "chat" ||
-        hasConflictingChatPublicIds(payload.publicId, tile.publicId) ||
-        (targetHostId !== null && tile.hostId !== targetHostId)
-      )
-        return [];
-      return [{ tabId, ...found }];
+      const canvas = state.canvasByTabId[tabId];
+      if (canvas === undefined) return [];
+      for (const pane of collectPanes(canvas.root)) {
+        const instanceId = pane.tabInstanceIds.find((id) => {
+          const tile = canvas.tilesByInstanceId[id];
+          return (
+            tile?.type === "chat" &&
+            (targetHostId === null || tile.hostId === targetHostId) &&
+            sameChat({ chatId, publicId: payload.publicId }, tile)
+          );
+        });
+        if (instanceId !== undefined)
+          return [{ tabId, paneId: pane.id, instanceId }];
+      }
+      return [];
     })
     .at(0);
   if (match === undefined) {
@@ -1691,25 +1686,25 @@ function routeOpenChatNotification(
       return false;
     }
     state.restoreClosedTilePreview(closedMatch.tabId, null, node);
-    const restored = findOpenTileInTab(closedMatch.tabId, {
-      id: node.id,
-      hostId: node.hostId,
-      publicId: payload.publicId,
-    });
-    if (restored === null) return false;
-    match = { tabId: closedMatch.tabId, ...restored };
+    const canvas =
+      useEpicCanvasStore.getState().canvasByTabId[closedMatch.tabId];
+    const pane = collectPanes(canvas?.root ?? null).find((pane) =>
+      pane.tabInstanceIds.includes(node.instanceId),
+    );
+    if (pane === undefined) return false;
+    match = {
+      tabId: closedMatch.tabId,
+      paneId: pane.id,
+      instanceId: node.instanceId,
+    };
   }
 
-  const nestedFocus = state.prepareSetActiveTileTabFocusTarget(
-    match.tabId,
-    match.paneId,
-    match.instanceId,
-  );
   navigateToTabIntent(
     navigate,
-    existingEpicTabIntentWithNestedFocus({
+    resourceEpicTabIntent({
       epicId: payload.epicId,
       tabId: match.tabId,
+      name: undefined,
       focus: {
         focusedAt: receivedAt,
         focusArtifactId: chatId,
@@ -1717,24 +1712,23 @@ function routeOpenChatNotification(
         focusThreadId: undefined,
         migrationSource: undefined,
       },
-      nestedFocus,
+      preparation: {
+        kind: "activate-tile",
+        paneId: match.paneId,
+        tileTabId: match.instanceId,
+        ...(transcriptTarget === null
+          ? {}
+          : {
+              onPlacement: jumpOnPlacement(
+                { chatId, publicId: payload.publicId },
+                transcriptTarget,
+              ),
+            }),
+      },
+      includeNestedFocus: true,
     }),
     undefined,
   );
-  if (nestedFocus?.tileInstanceId === match.instanceId) {
-    const placed =
-      useEpicCanvasStore.getState().canvasByTabId[match.tabId]
-        ?.tilesByInstanceId[match.instanceId];
-    if (placed?.type === "chat") {
-      requestPlacedTranscriptJump(
-        {
-          instanceId: match.instanceId,
-          node: { ...placed, id: chatId, publicId: payload.publicId },
-        },
-        transcriptTarget,
-      );
-    }
-  }
   return true;
 }
 

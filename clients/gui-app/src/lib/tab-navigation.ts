@@ -208,6 +208,25 @@ function awaitRecordPlacement(
   };
 }
 
+function activatedTileReport(
+  requested: TabActivationIntent,
+  resolved: TabNavigationIntent,
+): (() => void) | undefined {
+  if (
+    requested.kind !== "open-epic" ||
+    requested.preparation?.kind !== "activate-tile" ||
+    resolved.kind !== "epic"
+  )
+    return undefined;
+  const { tileTabId, onPlacement } = requested.preparation;
+  if (
+    onPlacement === undefined ||
+    resolved.nestedFocus?.tileInstanceId !== tileTabId
+  )
+    return undefined;
+  return () => onPlacement({ kind: "focused-existing", instanceId: tileTabId });
+}
+
 export interface TabNavigationDiagnostics {
   readonly pendingTokenCount: number;
   readonly repairCount: number;
@@ -251,6 +270,7 @@ interface PendingNavigation {
   readonly routeOptions: NavigateOptions;
   readonly historyOriginStamp: HistoryStamp | null;
   readonly activation: CoordinatedTabActivation | null;
+  readonly reportActivatedTile?: (() => void) | undefined;
   readonly preparedSwap: PreparedDraftSwap | null;
   readonly preparedPair: PreparedPairRestore | null;
   readonly correctionKind: CorrectionKind | null;
@@ -1330,6 +1350,7 @@ export class TabNavigationController {
       routeOptions,
       historyOriginStamp: originHistoryStamp(intent, routeOptions),
       activation,
+      reportActivatedTile: activatedTileReport(requestedIntent, intent),
       preparedSwap: null,
       preparedPair: null,
       correctionKind: null,
@@ -1593,7 +1614,11 @@ export class TabNavigationController {
           pending.historyOriginStamp,
         ),
       ).then(
-        () => this.settle(pending.envelope.token, navigate),
+        () => {
+          if (this.authoritySerial === pending.envelope.serial)
+            pending.reportActivatedTile?.();
+          this.settle(pending.envelope.token, navigate);
+        },
         () => this.cancelUserNavigation(pending.envelope.token, navigate),
       );
     } catch {

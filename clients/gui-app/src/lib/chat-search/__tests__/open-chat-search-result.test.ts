@@ -64,43 +64,60 @@ describe("openChatSearchResult", () => {
     useChatTranscriptJumpStore.setState({ requestsByTileId: {} });
   });
 
-  it("opens the search hit's public ID beside a storage-ID namesake", () => {
-    const { openEpicTab, openTileInTab } = useEpicCanvasStore.getState();
-    const tabId = openEpicTab("epic-1", "Search");
-    for (const publicId of ["agt-wrong", "agt-picked"]) {
+  it.each([
+    { firstId: "agt-wrong", receiver: "agt-picked" },
+    { firstId: undefined, receiver: "first" },
+  ])(
+    "keeps the search hit's stated public ID when $receiver is focused",
+    async ({ firstId, receiver }) => {
+      const { openEpicTab, openTileInTab } = useEpicCanvasStore.getState();
+      const tabId = openEpicTab("epic-1", "Search");
       openTileInTab(tabId, {
         type: "chat",
         id: "chat-1",
-        instanceId: publicId,
+        instanceId: "first",
         hostId: "host-a",
-        name: publicId,
-        publicId,
+        name: "First",
+        ...(firstId === undefined ? {} : { publicId: firstId }),
       });
-    }
-    const navigate: NotificationNavigate = vi.fn();
-    openChatSearchResult(
-      navigate,
-      {
-        hostId: "host-a",
-        epicId: "epic-1",
+      if (firstId !== undefined) {
+        openTileInTab(tabId, {
+          type: "chat",
+          id: "chat-1",
+          instanceId: "agt-picked",
+          hostId: "host-a",
+          name: "The hit",
+          publicId: "agt-picked",
+        });
+      }
+      const navigate: NotificationNavigate = vi
+        .fn()
+        .mockResolvedValue(undefined);
+      openChatSearchResult(
+        navigate,
+        {
+          hostId: "host-a",
+          epicId: "epic-1",
+          chatId: "chat-1",
+          publicId: "agt-picked",
+          messageId: "m-turn",
+        },
+        { effectiveHostId: "host-a", now: 1000 },
+      );
+
+      await vi.mocked(navigate).mock.results[0]?.value;
+      const jumps = useChatTranscriptJumpStore.getState().requestsByTileId;
+      expect(Object.keys(jumps)).toEqual([receiver]);
+      expect(jumps[receiver]).toMatchObject({
         chatId: "chat-1",
         publicId: "agt-picked",
-        messageId: "m-turn",
-      },
-      { effectiveHostId: "host-a", now: 1000 },
-    );
-
-    const jumps = useChatTranscriptJumpStore.getState().requestsByTileId;
-    expect(Object.keys(jumps)).toEqual(["agt-picked"]);
-    expect(jumps["agt-picked"]).toMatchObject({
-      chatId: "chat-1",
-      publicId: "agt-picked",
-      target: { kind: "message", messageId: "m-turn" },
-    });
-  });
+        target: { kind: "message", messageId: "m-turn" },
+      });
+    },
+  );
 
   it("the parked target asks the host to locate a cold assistant row", () => {
-    const navigate: NotificationNavigate = vi.fn();
+    const navigate: NotificationNavigate = vi.fn().mockResolvedValue(undefined);
 
     openChatSearchResult(
       navigate,
@@ -130,7 +147,7 @@ describe("openChatSearchResult", () => {
   });
 
   it("navigates but parks no jump when messageId is null", () => {
-    const navigate: NotificationNavigate = vi.fn();
+    const navigate: NotificationNavigate = vi.fn().mockResolvedValue(undefined);
 
     openChatSearchResult(
       navigate,
@@ -148,7 +165,7 @@ describe("openChatSearchResult", () => {
   });
 
   it("opens the chat on the search host and parks its jump there when the effective host differs", () => {
-    const navigate: NotificationNavigate = vi.fn();
+    const navigate: NotificationNavigate = vi.fn().mockResolvedValue(undefined);
 
     openChatSearchResult(
       navigate,

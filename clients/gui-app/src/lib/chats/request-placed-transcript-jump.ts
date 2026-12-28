@@ -4,15 +4,23 @@ import {
   type ChatTranscriptJumpTarget,
 } from "@/stores/chats/chat-transcript-jump-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import {
-  isChatTabTileRef,
-  sameChat,
-  type EpicCanvasTileRef,
-} from "@/stores/epics/canvas/types";
+import { isChatTabTileRef, sameChat } from "@/stores/epics/canvas/types";
+
+export interface TranscriptJumpIdentity {
+  readonly chatId: string;
+  readonly publicId: string | null | undefined;
+}
 
 export interface TranscriptJumpPlacement {
   readonly instanceId: string;
-  readonly node: EpicCanvasTileRef;
+  readonly identity: TranscriptJumpIdentity;
+}
+
+export function placedTranscriptJump(
+  instanceId: string | null,
+  identity: TranscriptJumpIdentity,
+): TranscriptJumpPlacement | null {
+  return instanceId === null ? null : { instanceId, identity };
 }
 
 export function requestPlacedTranscriptJump(
@@ -20,8 +28,7 @@ export function requestPlacedTranscriptJump(
   target: ChatTranscriptJumpTarget | null,
 ): void {
   if (placement === null || target === null) return;
-  const { node: source, instanceId } = placement;
-  if (!isChatTabTileRef(source)) return;
+  const { identity, instanceId } = placement;
   const canvas = useEpicCanvasStore.getState();
   const tabId = canvas.openTabOrder.find(
     (id) =>
@@ -30,24 +37,23 @@ export function requestPlacedTranscriptJump(
   if (tabId === undefined) return;
   const placed = canvas.canvasByTabId[tabId]?.tilesByInstanceId[instanceId];
   if (placed === undefined || !isChatTabTileRef(placed)) return;
-  const chatId = source.type === "published-chat" ? source.chatId : source.id;
-  if (!sameChat({ chatId, publicId: source.publicId }, placed)) return;
+  if (!sameChat(identity, placed)) return;
   useChatTranscriptJumpStore.getState().requestJump({
     tileInstanceId: instanceId,
-    chatId,
-    publicId: source.publicId ?? null,
+    chatId: identity.chatId,
+    publicId: identity.publicId ?? null,
     target,
   });
 }
 
 export function jumpOnPlacement(
-  node: EpicCanvasTileRef,
-  target: ChatTranscriptJumpTarget | null,
+  identity: TranscriptJumpIdentity,
+  target: ChatTranscriptJumpTarget,
 ) {
   return (placement: TilePlacement) => {
     if ("instanceId" in placement) {
       requestPlacedTranscriptJump(
-        { node, instanceId: placement.instanceId },
+        { identity, instanceId: placement.instanceId },
         target,
       );
     }

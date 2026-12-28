@@ -1,3 +1,4 @@
+import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import { postedJumpForChat } from "@/__tests__/posted-transcript-jump";
 import {
   EPIC_ID,
@@ -974,15 +975,6 @@ describe("TaskPanelBotsTab task search", () => {
         title: lone.title,
       },
     ]);
-    const canvas = useEpicCanvasStore.getState();
-    const tabId = canvas.resolveTargetTabForEpic(EPIC_ID, undefined);
-    canvas.openTileInTab(tabId, {
-      type: "chat",
-      id: LONE,
-      instanceId: LONE,
-      name: lone.title,
-      hostId: HOST_ID,
-    });
     render(<SearchPanel />);
     await user.type(searchInput(), "shipped");
     const region = await screen.findByRole("region", {
@@ -991,7 +983,16 @@ describe("TaskPanelBotsTab task search", () => {
     await user.click(
       within(region).getByRole("button", { name: /Lone reply thread/ }),
     );
-    expect(postedJumpForChat(LONE, HOST_ID)?.target).toEqual({
+    const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+    const tiles = Object.values(canvas?.tilesByInstanceId ?? {});
+    const placed = tiles.find(
+      (tile) => tile?.id === LONE && tile.hostId === HOST_ID,
+    );
+    if (placed === undefined)
+      throw new Error("the archived thread did not open");
+    const pending = useChatTranscriptJumpStore.getState().requestsByTileId;
+    expect(Object.keys(pending)).toEqual([placed.instanceId]);
+    expect(pending[placed.instanceId]?.target).toEqual({
       kind: "person-reply",
       messageId: `${LONE}-message`,
       snippet: "the release shipped",
@@ -1319,7 +1320,10 @@ describe("TaskPanelBotsTab task search", () => {
 
       await user.click(row(region, "Lone thread"));
 
-      expect(postedJumpForChat(LONE_THREAD, HOST_ID)?.target).toEqual({
+      expect(
+        useChatTranscriptJumpStore.getState().requestsByTileId[LONE_THREAD]
+          ?.target,
+      ).toEqual({
         kind: "message",
         messageId: `${LONE_THREAD}-message`,
       });

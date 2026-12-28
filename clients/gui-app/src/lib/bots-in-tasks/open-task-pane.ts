@@ -1,5 +1,9 @@
 import type { NestedFocusTarget } from "@/lib/epic-nested-focus-route";
-import type { TranscriptJumpPlacement } from "@/lib/chats/request-placed-transcript-jump";
+import {
+  placedTranscriptJump,
+  type TranscriptJumpPlacement,
+} from "@/lib/chats/request-placed-transcript-jump";
+import { knownChatPublicId } from "@/lib/chats/held-chat-public-id";
 import { v4 as uuidv4 } from "uuid";
 import { readHostRefusesEpicStore } from "@/hooks/chats/use-host-refuses-epic-store";
 import {
@@ -63,19 +67,21 @@ export function openThread(
   if (handle === null) return null;
   const chats = taskAsDrawn(handle.store.getState()).chats.byId;
   const chat = Object.hasOwn(chats, chatId) ? chats[chatId] : undefined;
-  const node = taskChatTileRef({
-    taskId,
-    chatId,
-    name:
-      chat === undefined || chat.title.length === 0
-        ? NEW_THREAD_TITLE
-        : chat.title,
-    ownerHostId: chat === undefined ? null : chat.hostId,
-    ownerUserId: chat === undefined ? null : chat.userId,
-    sessionHostId: handle.hostId,
-  });
-  const mobile = openInMobileTile(taskId, node, mobileTarget);
-  return mobile === null ? openInSidePane(taskId, node) : mobile.opened;
+  return openTaskChatInPane(
+    {
+      taskId,
+      chatId,
+      name:
+        chat === undefined || chat.title.length === 0
+          ? NEW_THREAD_TITLE
+          : chat.title,
+      ownerHostId: chat === undefined ? null : chat.hostId,
+      ownerUserId: chat === undefined ? null : chat.userId,
+      sessionHostId: handle.hostId,
+    },
+    mobileTarget,
+    "threads",
+  );
 }
 
 /** How long a created thread is waited on to reach the task's rows. */
@@ -232,7 +238,7 @@ export function openInMobileTile(
   taskId: string,
   node: EpicCanvasTileRef,
   mobileTarget: MobileTileOpenTarget | null,
-): { readonly opened: TranscriptJumpPlacement | null } | null {
+): { readonly opened: string | null } | null {
   const tabs = useEpicCanvasStore.getState();
   if (
     mobileTarget === null ||
@@ -256,10 +262,7 @@ export function openInMobileTile(
     { ...MANUAL_TILE_OPEN, provenance: "user", mobileTarget },
   );
   return {
-    opened:
-      "instanceId" in placement
-        ? { instanceId: placement.instanceId, node }
-        : null,
+    opened: "instanceId" in placement ? placement.instanceId : null,
   };
 }
 
@@ -275,7 +278,7 @@ export function openInMobileTile(
 export function openInSidePane(
   taskId: string,
   node: EpicCanvasTileRef,
-): TranscriptJumpPlacement | null {
+): string | null {
   return openInTaskPane(taskId, node, "threads");
 }
 
@@ -290,7 +293,7 @@ export function openInSidePane(
 export function openInBotsPaneOnLeft(
   taskId: string,
   node: EpicCanvasTileRef,
-): TranscriptJumpPlacement | null {
+): string | null {
   return openInTaskPane(taskId, node, "bots");
 }
 
@@ -298,7 +301,7 @@ function openInTaskPane(
   taskId: string,
   node: EpicCanvasTileRef,
   role: "threads" | "bots",
-): TranscriptJumpPlacement | null {
+): string | null {
   const store = useEpicCanvasStore.getState();
   const tabId = store.resolveTabIdForEpic(taskId);
   if (tabId === null) return null;
@@ -322,9 +325,7 @@ function openInTaskPane(
       navigate,
       { ...MANUAL_TILE_OPEN, provenance: "user" },
     );
-    return "instanceId" in placement
-      ? { instanceId: placement.instanceId, node }
-      : null;
+    return "instanceId" in placement ? placement.instanceId : null;
   }
   const target = navigate(
     taskId,
@@ -339,7 +340,7 @@ function openInTaskPane(
     "user",
   );
   const instanceId = target?.tileInstanceId;
-  return instanceId === undefined ? null : { instanceId, node };
+  return instanceId ?? null;
 }
 
 /**
@@ -351,7 +352,7 @@ function openInTaskPane(
 export function openInBotsPane(
   taskId: string,
   node: EpicCanvasTileRef,
-): TranscriptJumpPlacement | null {
+): string | null {
   const tabId = useEpicCanvasStore
     .getState()
     .resolveTargetTabForEpic(taskId, undefined);
@@ -374,9 +375,24 @@ export function openInBotsPane(
     readNestedFocusNavigation() ?? commitWithoutNavigation,
     { ...MANUAL_TILE_OPEN, provenance: "user" },
   );
-  return "instanceId" in placement
-    ? { instanceId: placement.instanceId, node }
-    : null;
+  return "instanceId" in placement ? placement.instanceId : null;
+}
+
+/** Resolve the row's identity before finding a tile that might predate it. */
+export function openTaskChatInPane(
+  request: TaskChatOpen,
+  mobileTarget: MobileTileOpenTarget | null,
+  role: "bots" | "threads",
+): TranscriptJumpPlacement | null {
+  const publicId = request.publicId ?? knownChatPublicId(request);
+  const { taskId, chatId } = request;
+  const node = taskChatTileRef({ ...request, publicId });
+  const mobile = openInMobileTile(taskId, node, mobileTarget);
+  const open = role === "bots" ? openInBotsPane : openInSidePane;
+  return placedTranscriptJump(
+    mobile === null ? open(taskId, node) : mobile.opened,
+    { chatId, publicId },
+  );
 }
 
 /**

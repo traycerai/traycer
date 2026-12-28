@@ -1,25 +1,22 @@
 import { useNavigate } from "@tanstack/react-router";
-import { useRevealChatInTab } from "@/components/epic-canvas/renderers/use-reveal-chat-in-tab";
+import {
+  useRevealChatInTab,
+  useRevealChatInTabAt,
+} from "@/components/epic-canvas/renderers/use-reveal-chat-in-tab";
 import { useDashboardTabScope } from "@/components/factory-dashboard/dashboard-tab-scope";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import {
   navigateToTabIntent,
   openOrFocusEpicIntent,
 } from "@/lib/tab-navigation";
-import {
-  requestPlacedTranscriptJump,
-  type TranscriptJumpPlacement,
-} from "@/lib/chats/request-placed-transcript-jump";
 
 /** Opens a chat of the task, and closes the dialog that covers it. */
-export function useOpenDashboardChat(): (
-  chatId: string,
-) => TranscriptJumpPlacement | null {
+export function useOpenDashboardChat(): (chatId: string) => void {
   const { epicId, viewTabId, onLeave } = useDashboardTabScope();
   const reveal = useRevealChatInTab({ epicId, viewTabId });
   return (chatId) => {
     onLeave?.();
-    return reveal(chatId);
+    reveal(chatId);
   };
 }
 
@@ -28,12 +25,12 @@ export function useOpenDashboardMessage(): (
   chatId: string,
   messageId: string,
 ) => void {
-  const openChat = useOpenDashboardChat();
-  return (chatId, messageId) =>
-    requestPlacedTranscriptJump(openChat(chatId), {
-      kind: "message",
-      messageId,
-    });
+  const { epicId, viewTabId, onLeave } = useDashboardTabScope();
+  const reveal = useRevealChatInTabAt({ epicId, viewTabId });
+  return (chatId, messageId) => {
+    onLeave?.();
+    reveal(chatId, { kind: "message", messageId });
+  };
 }
 
 /** Opens a chat in its own task, and closes the dialog of this one. */

@@ -17,6 +17,7 @@ import {
   useRegisteredEpicSessionHostId,
 } from "@/lib/epic-selectors";
 import { activateTabIntent, resourceEpicTabIntent } from "@/lib/tab-navigation";
+import { knownChatPublicId } from "@/lib/chats/held-chat-public-id";
 import { jumpOnPlacement } from "@/lib/chats/request-placed-transcript-jump";
 import {
   clearPaneOutline,
@@ -269,7 +270,18 @@ function OpenAgentRow(props: {
           return;
         }
         const node = openRef();
-        const land = jumpOnPlacement(node, { kind: "end" });
+        const land = jumpOnPlacement(
+          {
+            chatId: agent.openId,
+            publicId: knownChatPublicId({
+              taskId: epicId,
+              chatId: agent.openId,
+              ownerHostId: opened?.hostId ?? null,
+              ownerUserId: opened?.userId ?? null,
+            }),
+          },
+          { kind: "end" },
+        );
         if (active) {
           const { placement } = openTileReportingPlacement(
             tileIntent(node, { tabId }, "single", "direct_ui"),
