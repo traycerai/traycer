@@ -23,6 +23,7 @@ import { resolveHostAuth } from "./internal/host-auth";
 import { currentCliAuthMode } from "./internal/managed-host-auth";
 import { resolveCliVersion } from "./cli-version";
 import { admitCliInvocation } from "./data-migration-admission";
+import { readBlockedDoctorStatus } from "./doctor/blocked-macos";
 import {
   applyRunnerErrorRouting,
   argvCommandPath,
@@ -2293,6 +2294,10 @@ function registerServiceCommands(host: Command): void {
         "Run the host with administrator rights. Needs --start-at-boot.",
       )
       .addOption(new Option("--desktop-register-over-park").hideHelp())
+      .addOption(new Option("--enable-disabled-fallback").hideHelp())
+      .addOption(
+        new Option("--expect-install-generation <generation>").hideHelp(),
+      )
       .addOption(
         new Option("--only-if-host-down")
           .hideHelp()
@@ -2312,6 +2317,11 @@ function registerServiceCommands(host: Command): void {
         startAtBoot: opts.startAtBoot === true,
         runAsAdministrator: opts.runAsAdministrator === true,
         desktopRegisterOverPark: opts.desktopRegisterOverPark === true,
+        enableDisabledFallback: opts.enableDisabledFallback === true,
+        expectedInstallGeneration:
+          typeof opts.expectInstallGeneration === "string"
+            ? opts.expectInstallGeneration
+            : null,
         expectedHost:
           opts.onlyIfHostDown === true
             ? "down"
@@ -3884,6 +3894,7 @@ if (
     selectsWindowsBytesOnlyInstall(program, process.argv);
   void runCliEntry({
     program,
+    readBlockedDoctorStatus,
     refuseBeforeAdmission: windowsBytesOnly ? refuseStaleWindowsSlot : null,
     skipSlotRefresh:
       process.platform === "win32" &&

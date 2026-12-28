@@ -364,6 +364,334 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
       localContentEditId: "acknowledged",
       lastTouchedAt: 2,
     };
+    function retire(
+      windows: PerWindowState,
+      sends: LandingSendStore,
+      admission: number,
+      writer: PerWindowLandingDraft,
+    ) {
+      const id = writer.id;
+      return sends.call(
+        {
+          kind: "retire-draft",
+          draftId: id,
+          clearRevision: 0,
+          hostDeleted: false,
+          hostDelivered: true,
+          deleteTarget: { hostId: "host", accountId: "alice" },
+          confirmedAccountId: "alice",
+          confirmedSource: {
+            kind: "row",
+            submittedFingerprint: landingSiblingFingerprint(writer),
+            clearRevision: 0,
+            writeAdmissionId: admission,
+            ownershipEpoch: null,
+          },
+        },
+        "writer",
+        {
+          canRetireConfirmed: (draft, account, source) =>
+            windows.canRetireConfirmedLandingDraft(
+              "writer",
+              draft,
+              account,
+              source,
+            ),
+        },
+      );
+    }
+
+    async function pair(path: string, signal: AbortSignal, bindPeer: boolean) {
+      const world = await openReturnWindows({ filePath: path, signal });
+      const { windows, accounts, sends, bind, session } = world;
+      const admission = accounts.current().admissionId;
+      sends.bindDraftAccountSession(session);
+      sends.load();
+      await bind("writer");
+      if (bindPeer) await bind("peer");
+      const create = (windowId: string, draft: PerWindowLandingDraft) =>
+        windows.update(windowId, {
+          landingAdmissionId: admission,
+          landingDraftEdits: [{ kind: "create", draft, clearRevision: 0 }],
+        });
+      const set = (sequence: number, row: PerWindowLandingDraft) =>
+        windows.update("peer", {
+          landingAdmissionId: admission,
+          landingDraftEdits: [
+            {
+              kind: "set",
+              draftId: row.id,
+              ownershipEpoch: null,
+              clearRevision: 0,
+              siblingSequence: sequence,
+              siblingDraft: row,
+              fields: {
+                content: row.content,
+                localContentEdit: true,
+                localContentEditId: row.localContentEditId,
+              },
+            },
+          ],
+        });
+      return { ...world, admission, create, set };
+    }
+
+    it.for([
+      "ordinary",
+      "sandbox",
+      "bind during retirement",
+      "authored create",
+      "sandbox authored create",
+    ])(
+      "saves a sibling edit when the first projection follows Send (%s)",
+      async (lane, { signal }) => {
+        const path = join(tempDir, "first.json");
+        const late = lane === "bind during retirement";
+        const sandbox = lane.startsWith("sandbox");
+        const { windows, sends, admission, create, set, bind, store, close } =
+          await pair(path, signal, !late);
+        const { id } = original;
+        try {
+          await create("writer", original);
+          await store.flush();
+          const removed: string[] = [];
+          windows.on("change", ({ windowId, snapshot }) => {
+            if (windowId === "peer")
+              removed.push(...(snapshot.landingDraftsRemoved ?? []));
+          });
+          if (sandbox) {
+            windows.bindPendingLandingSource(
+              (_w, _a, _c, draft) => draft === id,
+            );
+            expect(
+              await windows.removeStagedLandingDraft(
+                "pending",
+                "writer",
+                "alice",
+                admission,
+                0,
+                original,
+                () => true,
+              ),
+            ).toBe(true);
+          } else {
+            expect(
+              retire(windows, sends, admission, original).response.kind,
+            ).toBe("draft-retired");
+            if (late) await bind("peer");
+            await windows.removeDeliveredLandingDraft(id, "writer");
+          }
+          const read = () =>
+            sends.call({ kind: "landing-sibling", draftId: id }, "peer", {})
+              .response;
+          expect(read()).toMatchObject({
+            recovery: { kept: false, savedEditId: null },
+          });
+          expect(removed).toContain(id);
+          if (lane.endsWith("authored create")) {
+            await create("peer", edited);
+          } else {
+            await create("peer", { ...original, closedOnThisDevice: true });
+            expect(windows.get("peer").landingDrafts).toEqual([]);
+            const ack = await set(1, edited);
+            expect(ack.landingSiblingSaves).toMatchObject([
+              { draftId: id, sequence: 1, editId: edited.localContentEditId },
+            ]);
+          }
+          const rows = windows.get("peer").landingDrafts;
+          expect(rows.map((row) => row.content)).toEqual([edited.content]);
+          expect(rows[0]?.id).not.toBe(id);
+          expect(read()).toMatchObject({
+            recovery: { kept: true, successorId: rows[0]?.id },
+          });
+        } finally {
+          await close();
+        }
+        const cold = await pair(path, signal, true);
+        try {
+          expect(
+            cold.windows.get("peer").landingDrafts.map((row) => row.content),
+          ).toEqual([edited.content]);
+        } finally {
+          await cold.close();
+        }
+      },
+    );
+
+    it.for([1, 2])(
+      "continues the actual sibling edit after %i failed retirement writes",
+      async (failures, { signal }) => {
+        const path = join(tempDir, "retry.json");
+        const world = await pair(path, signal, true);
+        const { windows, store, admission, create, set, sends, retryClock } =
+          world;
+        const { id } = original;
+        try {
+          if (!retryClock) throw new Error("no retry clock");
+          await create("peer", { ...original, localContentEditId: "initial" });
+          await create("writer", original);
+          await store.flush();
+          let committed: Promise<void> | undefined;
+          sends.onRetirementRetryCommitted((draft, writer) => {
+            committed = windows.removeDeliveredLandingDraft(draft, writer);
+          });
+          const rename = vi.spyOn(world.sendFs, "rename");
+          for (let i = 0; i < failures; i++)
+            rename.mockImplementationOnce(() => {
+              throw new Error("disk");
+            });
+          try {
+            expect(
+              retire(windows, sends, admission, original).response.kind,
+            ).toBe("unavailable");
+            expect(sends.retiredState(id)).toBe("unknown");
+            const early = {
+              ...edited,
+              localContentEditId: "first",
+              content: text("first late"),
+            };
+            await set(1, early);
+            retryClock.advance(1000);
+            if (failures === 2) {
+              expect(sends.retiredState(id)).toBe("unknown");
+              retryClock.advance(2000);
+            }
+            expect(committed).toBeDefined();
+            await committed;
+            expect(windows.get("peer").landingDrafts).toMatchObject([
+              { content: early.content },
+            ]);
+          } finally {
+            rename.mockRestore();
+          }
+          const receipt = await set(2, edited);
+          const [copy] = windows.get("peer").landingDrafts;
+          expect(copy?.content).toEqual(edited.content);
+          expect(receipt.landingSiblingSaves).toEqual([
+            {
+              draftId: id,
+              successorId: copy?.id,
+              sequence: 2,
+              editId: edited.localContentEditId,
+            },
+          ]);
+          expect((await set(2, edited)).landingSiblingSaves).toEqual(
+            receipt.landingSiblingSaves,
+          );
+        } finally {
+          await world.close();
+        }
+      },
+    );
+
+    it("keeps the original edit on a closing copy collision after the recipient edits the first copy", async ({
+      signal,
+    }) => {
+      const world = await pair(join(tempDir, "collision.json"), signal, true);
+      const { windows, store, admission, create, bind } = world;
+      try {
+        await create("writer", original);
+        await create("peer", edited);
+        windows.closeWindow("peer", ["writer"]);
+        await store.flush();
+        const saved = windows
+          .get("writer")
+          .landingDrafts.find((d) => d.id !== original.id);
+        if (!saved) throw new Error("missing first copy");
+        const newer = text("recipient edit");
+        await windows.update("writer", {
+          landingAdmissionId: admission,
+          landingDraftEdits: [
+            {
+              kind: "set",
+              draftId: saved.id,
+              ownershipEpoch: null,
+              clearRevision: 0,
+              fields: { content: newer, localContentEditId: "newer" },
+            },
+          ],
+        });
+        // An interrupted handoff can bring back the exact source twice.
+        for (let replay = 0; replay < 2; replay++) {
+          await bind("peer");
+          await create("peer", edited);
+          windows.closeWindow("peer", ["writer"]);
+          await store.flush();
+          expect(
+            windows.get("writer").landingDrafts.map((d) => d.content),
+          ).toEqual([original.content, newer, edited.content]);
+        }
+      } finally {
+        await world.close();
+      }
+    });
+
+    it.for(["live", "restart"])(
+      "keeps both edits when a refused stage is relisted before another send (%s)",
+      async (lane, { signal }) => {
+        const path = join(tempDir, "relist.json");
+        let world = await pair(path, signal, true);
+        const second = {
+          ...edited,
+          localContentEditId: "second",
+          content: text("second independent body"),
+        };
+        const { id } = original;
+        try {
+          await world.create("peer", edited);
+          await world.create("writer", original);
+          await world.store.flush();
+          expect(
+            await world.windows.removeStagedLandingDraft(
+              "pending",
+              "writer",
+              "alice",
+              world.admission,
+              0,
+              original,
+              () => true,
+            ),
+          ).toBe(true);
+          expect(world.sends.retiredState(id)).toBe("live");
+          const firstCopy = world.windows.get("peer").landingDrafts[0];
+          expect(firstCopy?.content).toEqual(edited.content);
+          if (lane === "restart") {
+            await world.close();
+            world = await pair(path, signal, true);
+          }
+          await world.create("peer", { ...original, closedOnThisDevice: true });
+          await world.create("writer", original);
+          await world.set(1, second);
+          await world.store.flush();
+          const { sends, windows, admission } = world;
+          expect(
+            retire(windows, sends, admission, original).response.kind,
+          ).toBe("draft-retired");
+          // A replay before the window write must keep the ledger's reservation.
+          const recovery = () =>
+            sends.call({ kind: "landing-sibling", draftId: id }, "peer", {})
+              .response;
+          const decision = recovery();
+          retire(windows, sends, admission, original);
+          expect(recovery()).toEqual(decision);
+          await windows.removeDeliveredLandingDraft(id, "writer");
+          const copies = windows.get("peer").landingDrafts;
+          expect(recovery()).toMatchObject({
+            recovery: { kept: true, successorId: copies[1]?.id },
+          });
+          expect(copies.map((d) => d.content)).toEqual([
+            edited.content,
+            second.content,
+          ]);
+          expect(copies[0]?.id).toBe(firstCopy?.id);
+          expect(copies[1]?.id).not.toBe(firstCopy?.id);
+          expect(copies[1]?.id).not.toBe(id);
+        } finally {
+          await world.close();
+        }
+      },
+    );
+
     it.each([
       "ordinary",
       "sandbox",
@@ -371,18 +699,51 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
       "ahead",
       "retyped",
       "notice retry",
+      "unbound ordinary",
+      "unbound sandbox",
+      "unbound asleep ordinary",
+      "unbound asleep sandbox",
+      "unbound mirror ordinary",
+      "unbound mirror sandbox",
       "late ordinary",
       "late sandbox",
       "independent",
       "restart",
     ] as const)("protects an open sibling at Send (%s)", async (lane) => {
       const path = join(tempDir, "open.json");
+      const unbound = lane.startsWith("unbound");
+      const mirror = lane.startsWith("unbound mirror");
+      const asleep = lane.startsWith("unbound asleep");
+      if (unbound) {
+        const seed = new DesktopStateStore({ filePath: path, logger });
+        await seed.load();
+        await seed.mountLandingAccount(
+          credentialAccountHash("alice"),
+          () => true,
+          () => true,
+        );
+        await seed.setWindowSnapshots(
+          {
+            writer: {
+              ...createEmptyPerWindowSnapshot(),
+              landingDrafts: [original],
+            },
+            peer: {
+              ...createEmptyPerWindowSnapshot(),
+              landingDrafts: [mirror ? original : edited],
+            },
+          },
+          [],
+          null,
+        );
+        await seed.flush();
+      }
       const first = await openReturnWindows(path);
       const { windows, sends, store, bind, accounts } = first;
       const admission = accounts.current().admissionId;
       const id = original.id;
       const late = lane.startsWith("late");
-      const keep = lane !== "ahead" && lane !== "equal";
+      const keep = !mirror && lane !== "ahead" && lane !== "equal";
       const earlier = { ...original, localContentEditId: "earlier" };
       const write = async (windowId: string, draft: PerWindowLandingDraft) => {
         await windows.update(windowId, {
@@ -413,9 +774,16 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
         sends.bindDraftAccountSession(first.session);
         sends.load();
         await bind("writer");
-        await bind("peer");
-        await write("peer", sibling);
-        await write("writer", original);
+        if (!unbound) {
+          await bind("peer");
+          await write("peer", sibling);
+          await write("writer", original);
+        } else {
+          expect(
+            store.getWindowSnapshots().peer?.landingDrafts[0]?.content,
+          ).toEqual(mirror ? original.content : edited.content);
+          expect(windows.get("peer").landingDrafts).toEqual([]);
+        }
         if (typing) await change("writer", edited);
         if (lane === "independent") {
           await change("writer", edited);
@@ -439,9 +807,10 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
         });
         const writer = windows.get("writer").landingDrafts[0];
         if (!writer) throw new Error("writer missing");
-        if (lane === "sandbox" || lane === "late sandbox") {
+        if (lane.endsWith("sandbox")) {
           expect(
             await windows.removeStagedLandingDraft(
+              "pending",
               "writer",
               "alice",
               admission,
@@ -467,34 +836,7 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
             ),
           ).toBe(true);
         } else {
-          const result = sends.call(
-            {
-              kind: "retire-draft",
-              draftId: id,
-              clearRevision: 0,
-              hostDeleted: false,
-              hostDelivered: true,
-              deleteTarget: { hostId: "host", accountId: "alice" },
-              confirmedAccountId: "alice",
-              confirmedSource: {
-                kind: "row",
-                submittedFingerprint: landingSiblingFingerprint(writer),
-                clearRevision: 0,
-                writeAdmissionId: admission,
-                ownershipEpoch: null,
-              },
-            },
-            "writer",
-            {
-              canRetireConfirmed: (draft, account, source) =>
-                windows.canRetireConfirmedLandingDraft(
-                  "writer",
-                  draft,
-                  account,
-                  source,
-                ),
-            },
-          );
+          const result = retire(windows, sends, admission, writer);
           expect(result.response.kind).toBe("draft-retired");
           if (lane === "notice retry") {
             const error = new Error("successor write failed");
@@ -514,7 +856,29 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
           } else if (lane !== "restart")
             await windows.removeDeliveredLandingDraft(id, "writer");
         }
-        if (lane !== "restart") {
+        if (unbound) {
+          await store.flush();
+          expect(windows.get("peer").landingDrafts).toEqual([]);
+          const saved = store.getWindowSnapshots().peer?.landingDrafts ?? [];
+          expect(saved.map((row) => row.content)).toEqual(
+            mirror ? [] : [edited.content],
+          );
+          if (!mirror)
+            expect(
+              store
+                .getRestorableWindowEntries()
+                .find((entry) => entry.windowId === "peer")?.snapshot
+                .landingDrafts,
+            ).toEqual(saved);
+          if (!asleep) {
+            await bind("peer");
+            expect(
+              sends.call({ kind: "landing-sibling", draftId: id }, "peer", {})
+                .response,
+            ).toEqual({ kind: "landing-sibling", recovery: null });
+          }
+        }
+        if (lane !== "restart" && !asleep) {
           const copies = windows.get("peer").landingDrafts;
           expect(copies.map((row) => row.content)).toEqual(
             !late && keep ? [sibling.content] : [],
@@ -797,6 +1161,7 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
           if (sandbox) {
             expect(
               await windows.removeStagedLandingDraft(
+                "pending",
                 "writer",
                 "alice",
                 admission,
@@ -1065,6 +1430,7 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
         const prove = async () => {
           if (proof === "staged removal")
             return windows.removeStagedLandingDraft(
+              "pending",
               "source",
               "alice",
               admissionId,
@@ -1140,6 +1506,7 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
 
       expect(
         await windows.removeStagedLandingDraft(
+          "pending",
           "source",
           "alice",
           admissionId,
@@ -1188,6 +1555,7 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
     };
     const remove = (expected: PerWindowLandingDraft) =>
       windows.removeStagedLandingDraft(
+        "pending",
         owner,
         "alice",
         admissionId,
@@ -1399,6 +1767,7 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
       signal.throwIfAborted();
       expect(
         await windows.removeStagedLandingDraft(
+          "pending",
           owner,
           "alice",
           admissionId,
@@ -1630,6 +1999,7 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
     if (expected === undefined) throw new Error("missing staged draft");
     expect(
       await windows.removeStagedLandingDraft(
+        "pending",
         "writer",
         "alice",
         admissionId,
@@ -1970,6 +2340,7 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
 
       const remove = (windowId: string, draft: PerWindowLandingDraft) =>
         first.windows.removeStagedLandingDraft(
+          "pending",
           windowId,
           "alice",
           admission,

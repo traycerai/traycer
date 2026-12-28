@@ -3208,6 +3208,29 @@ export function runnerHostRecoveryGuidance(error: unknown): string | null {
   }
 }
 
+/** A fresh, read-only observation on a packaged Mac. Only `stopped` permits Start. */
+export interface HostStartStatus {
+  readonly state: "stopped" | "running" | "indeterminate";
+  readonly installedVersion: string | null;
+  /** Echo this installation's identity on Start, even for a same-version reinstall. */
+  readonly installGeneration: string | null;
+  readonly reason:
+    | "requires-approval"
+    | "enabled-without-job"
+    | "registration-failed"
+    | null;
+  /** A failed primary registration followed by a confirmed disabled fallback. */
+  readonly fallbackDisabled: boolean;
+  readonly details: string | null;
+}
+
+export interface StartStoppedHostInput {
+  readonly expectedHostId: string | null;
+  readonly expectedInstallGeneration: string;
+  /** True only after the person explicitly agrees to enable background startup. */
+  readonly enableFallback: boolean;
+}
+
 // Result of an explicit restart request (`requestHostRespawn` /
 // `IHostManagement.restartHost`). `declined` is a resolved value, not an
 // error: the host was deliberately NOT restarted - it denied the shutdown
@@ -3649,6 +3672,12 @@ export interface IHostManagement {
   readonly restartHostServiceIfHostIdle: (input: {
     readonly expectedHostId: string;
   }) => Promise<HostServiceRestartResult>;
+  /** macOS only. A null observation means Desktop does not manage this login item. */
+  readonly getHostStartStatus?: () => Promise<HostStartStatus | null>;
+  readonly startStoppedHost?: (
+    input: StartStoppedHostInput,
+  ) => Promise<HostRestartRequestResult>;
+  readonly openHostLoginItems?: () => Promise<void>;
   /**
    * The down-host recovery console's four lifecycle repairs, identity-fenced
    * and QUEUEING. See {@link QueuedDoctorRepair} for why those two properties

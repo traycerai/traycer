@@ -1050,7 +1050,7 @@ describe("home Send across an account change", () => {
   it("keeps the rolled-back draft when the original Send completes before either move notice", () =>
     settleMovingDraft("rollback"));
 
-  async function settleMovingDraft(outcome: "destination" | "rollback") {
+  async function prepareTwoWindowSend() {
     const createStarted = Promise.withResolvers<void>();
     const createReply = Promise.withResolvers<{ roomInfo: null; task: null }>();
     const draftId = "moved-during-send";
@@ -1108,6 +1108,138 @@ describe("home Send across an account change", () => {
       ),
     ).toBe(true);
 
+    return {
+      main,
+      host,
+      bound,
+      destination,
+      destinationId,
+      admission,
+      createStarted,
+      createReply,
+      editor,
+      draftId,
+      hostRows,
+    };
+  }
+
+  it("refuses Send while the sibling decision is unavailable and retries it without another notice", async () => {
+    const {
+      main,
+      host,
+      bound,
+      destination,
+      admission,
+      createReply,
+      editor,
+      draftId,
+      destinationId,
+    } = await prepareTwoWindowSend();
+    useLandingDraftStore.getState().openDraft(draftId);
+    const {
+      localContentEditId: _marker,
+      localContentEdit: _dirty,
+      ...source
+    } = main.windows.get("account-switch").landingDrafts[0];
+    const writeAdmissionId =
+      admission.writeAdmissionId ?? admission.admissionId;
+    await main.windows.update(destinationId, {
+      landingAdmissionId: writeAdmissionId,
+      landingDraftEdits: [{ kind: "create", draft: source, clearRevision: 0 }],
+    });
+    const { send, settled, view } = mountLanding(host);
+    const runtime = draftRuntimeRegistry.getOrHydrate(draftId);
+    if (!runtime) throw new Error("Missing held draft");
+    const attempt = runtime.startSubmission(
+      {
+        refKey: draftId,
+        activeItemId: null,
+        focusedRefKey: null,
+        layoutRevision: "initial",
+      },
+      null,
+    );
+    if (!attempt) throw new Error("Expected the initial press to be admitted");
+    expect(runtime.canStartCreate(attempt)).toBe(true);
+    const call = bound.sends.call.bind(bound.sends);
+    let available = false;
+    const spy = vi.spyOn(bound.sends, "call").mockImplementation((request) => {
+      if (request.kind === "landing-sibling" && !available)
+        throw Error("unavailable");
+      return call(request);
+    });
+    main.hold("account-switch");
+    expect(
+      destination.landingSends.call({
+        kind: "retire-draft",
+        draftId,
+        clearRevision: 0,
+        hostDeleted: false,
+        hostDelivered: true,
+        deleteTarget: { accountId: "user-a", hostId: host.hostId },
+        confirmedAccountId: "user-a",
+        confirmedSource: {
+          kind: "row",
+          ownershipEpoch: null,
+          writeAdmissionId,
+          clearRevision: 0,
+          submittedFingerprint: landingSiblingFingerprint(source),
+        },
+      }).kind,
+    ).toBe("draft-retired");
+    act(() => main.deliver("account-switch"));
+    expect(main.store.retiredState(draftId)).toBe("retired");
+    expect(spy.mock.calls.some(([r]) => r.kind === "landing-sibling")).toBe(
+      true,
+    );
+    expect(useLandingDraftStore.getState().drafts.map((r) => r.id)).toEqual([
+      draftId,
+    ]);
+    expect(runtime.markCreateStarted(attempt)).toBe(false);
+    act(() => draftRuntimeRegistry.complete(attempt));
+    const hand = vi.fn(() => null);
+    act(() => {
+      void view.result.current.startTaskOnStagedSandbox({
+        draftId,
+        stagedDesktop: true,
+        stagedCurrent: () => true,
+        stagedIssueCurrent: () => true,
+        stagedRecoveryCurrent: () => true,
+        stagedConsumeCurrent: () => true,
+        onTransferStopped: vi.fn(),
+        owner: null,
+        sandboxTeamId: null,
+        text: PROMPT,
+        hand,
+      });
+    });
+    expect(hand).not.toHaveBeenCalled();
+    createReply.resolve({ roomInfo: null, task: null });
+    send(editor);
+    await waitFor(() => expect(settled).toHaveBeenCalled());
+    expect(
+      host.sent().filter(({ method }) => method === "epic.create"),
+    ).toEqual([]);
+    expect(settled).toHaveBeenCalledWith(false);
+    available = true;
+    await waitFor(() =>
+      expect(useLandingDraftStore.getState().drafts).toHaveLength(0),
+    );
+  });
+
+  async function settleMovingDraft(outcome: "destination" | "rollback") {
+    const {
+      main,
+      host,
+      bound,
+      destination,
+      destinationId,
+      createStarted,
+      createReply,
+      editor,
+      draftId,
+      hostRows,
+    } = await prepareTwoWindowSend();
     const { send, settled } = mountLanding(host);
     const releaseCreate = () =>
       createReply.resolve({ roomInfo: null, task: null });
