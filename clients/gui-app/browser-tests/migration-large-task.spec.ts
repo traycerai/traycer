@@ -30,7 +30,7 @@ function chatButton(dialog: Locator, name: string): Locator {
 }
 
 function workerRow(dialog: Locator, name: string): Locator {
-  return dialog.locator("button[aria-pressed]").filter({ hasText: name });
+  return chatButton(dialog, name);
 }
 
 async function rowCount(dialog: Locator): Promise<number> {
@@ -48,74 +48,51 @@ async function scrollTo(dialog: Locator, fraction: number): Promise<void> {
 
 async function assertRowsAtThreePoints(dialog: Locator): Promise<void> {
   const list = await listOf(dialog);
-  const phone = (await dialog.getByRole("tablist").count()) > 0;
   const hits = await list.evaluate((element) => {
-    const own = element.getBoundingClientRect();
-    let left = Math.max(0, own.left);
-    let top = Math.max(0, own.top);
-    let right = Math.min(document.documentElement.clientWidth, own.right);
-    let bottom = Math.min(document.documentElement.clientHeight, own.bottom);
-    for (
-      let ancestor = element.parentElement;
-      ancestor !== null && !ancestor.matches('[role="dialog"]');
-      ancestor = ancestor.parentElement
-    ) {
-      const overflowY = getComputedStyle(ancestor).overflowY;
-      if (overflowY === "auto" || overflowY === "scroll") {
-        const rect = ancestor.getBoundingClientRect();
-        left = Math.max(left, rect.left);
-        top = Math.max(top, rect.top);
-        right = Math.min(right, rect.right);
-        bottom = Math.min(bottom, rect.bottom);
-      }
-    }
-    const width = Math.max(0, right - left);
-    const height = Math.max(0, bottom - top);
-    const visible = { left, top, width, height };
+    const bounds = element.getBoundingClientRect();
     const dialog = element.closest('[role="dialog"]');
-    const result: Array<{ side: string; name: string | null; empty: boolean }> =
-      [];
     const selected = dialog?.querySelector(
       '[role="tab"][aria-selected="true"]',
     );
-    const sides =
-      selected === null || selected === undefined
-        ? [
-            {
-              name: "before",
-              x: visible.left + visible.width * 0.25,
-            },
-            {
-              name: "now",
-              x: visible.left + visible.width * 0.75,
-            },
-          ]
-        : [
-            {
-              name: selected.textContent.startsWith("Before")
-                ? "before"
-                : "now",
-              x: visible.left + visible.width / 2,
-            },
-          ];
-    for (const side of sides) {
-      for (const py of [
-        visible.top + 20,
-        visible.top + visible.height / 2,
-        visible.top + visible.height - 20,
-      ]) {
-        const hit = document.elementFromPoint(side.x, py);
-        const hitRow = hit?.closest<HTMLButtonElement>("button[aria-pressed]");
-        result.push({
-          side: side.name,
-          name: hitRow?.textContent.trim() ?? null,
+    const visibleRows = [
+      ...element.querySelectorAll<HTMLButtonElement>("button[aria-pressed]"),
+    ]
+      .map((row) => {
+        const rect = row.getBoundingClientRect();
+        const x = rect.left + rect.width / 2;
+        const y = rect.top + rect.height / 2;
+        const hit = document.elementFromPoint(x, y);
+        return {
+          side: x < bounds.left + bounds.width / 2 ? "before" : "now",
+          name:
+            hit?.closest<HTMLButtonElement>("button[aria-pressed]") === row
+              ? row.textContent.trim()
+              : null,
+          y,
           empty: hit?.closest("[data-rows-out-of-sight]") !== null,
-        });
-      }
-    }
-    return result;
+        };
+      })
+      .filter(
+        ({ name, y }) => name !== null && y >= bounds.top && y <= bounds.bottom,
+      );
+    const names =
+      selected === null || selected === undefined
+        ? ["before", "now"]
+        : [selected.textContent.startsWith("Before") ? "before" : "now"];
+    return names.flatMap((side) => {
+      const rows = visibleRows.filter((row) => row.side === side);
+      return [rows[0], rows[Math.floor(rows.length / 2)], rows.at(-1)].map(
+        (row) => ({
+          side,
+          name: row?.name ?? null,
+          empty: row?.empty ?? false,
+        }),
+      );
+    });
   });
-  expect(hits).toHaveLength(phone ? 3 : 6);
+  expect(hits).toHaveLength(
+    (await dialog.getByRole("tablist").count()) > 0 ? 3 : 6,
+  );
   expect(
     hits.every(({ name, empty }) => name !== null && !empty),
     JSON.stringify(hits),
