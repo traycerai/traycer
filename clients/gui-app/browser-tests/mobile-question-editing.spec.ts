@@ -101,16 +101,20 @@ test.describe("on a phone", () => {
       await expect(editor).toBeInViewport({ ratio: 1 });
       await expect(send).toBeInViewport({ ratio: 1 });
 
-      if (question === "choice") {
-        await send.tap();
-      } else {
-        const coarsePointer = await page.evaluate(
-          () => window.matchMedia("(pointer: coarse)").matches,
-        );
-        expect(coarsePointer).toBe(true);
+      if (question === "text") {
         const arrow = await centreOf(send);
-        await page.touchscreen.tap(arrow.x, arrow.y - 18);
+        // A tap is steered to the nearest button, so it cannot prove the touch area.
+        const hitLabel = await page.evaluate(
+          ({ x, y }) =>
+            document
+              .elementFromPoint(x, y - 18)
+              ?.closest("button")
+              ?.getAttribute("aria-label"),
+          arrow,
+        );
+        expect(hitLabel).toBe("Send answer");
       }
+      await send.tap();
 
       await expect(page.locator(`${CARD}[data-settled]`)).toBeVisible();
       await expect(page.locator(EDITING)).toHaveCount(0);
