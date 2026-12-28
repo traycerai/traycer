@@ -113,9 +113,12 @@ export const useGitlabBulkRemoval: UseServiceBulkRemoval = ({
     body: known ? removalBody(lines, asked.length > 1) : null,
     failed,
     remove: async (bot) => {
+      const shown = shownOf(bot);
+      if (shown === null)
+        throw new Error("Couldn't remove", {
+          cause: new Error("not asked about"),
+        });
       try {
-        const shown = shownOf(bot);
-        if (shown === null) throw new Error("not asked about");
         await removeBotFromGitlab(viewer, client, botKey(bot), shown);
       } catch (cause) {
         throw new Error("Couldn't remove", { cause });

@@ -152,6 +152,7 @@ export class SlackServer implements BotConnectorSettingsClient {
    * "unread": the read fails.
    */
   waiting: readonly WaitingBot[] | null | "unread" = [];
+  usageUnavailable = false;
   replaced = new Set<string>();
   removed: string[] = [];
   refuseWrites = false;
@@ -195,6 +196,8 @@ export class SlackServer implements BotConnectorSettingsClient {
   ): Promise<BotConnectorSettingsResult> {
     if (request.op === "usage.list" && request.part === "github")
       return emptyConnectorUsage(request.environmentId);
+    if (request.op === "usage.list" && this.usageUnavailable)
+      return { kind: "unavailable" };
     if (request.op === "usage.list")
       return { kind: "ok", answer: { op: "usage.list", usage: this.usage() } };
     if (request.op === "chat-services.waiting")

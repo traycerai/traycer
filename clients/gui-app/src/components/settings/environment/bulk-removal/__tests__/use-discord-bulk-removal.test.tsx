@@ -207,12 +207,7 @@ function removeAll(
 describe("removing several bots from one Discord server", () => {
   it("removes the Discord memberships the first complete question showed", async () => {
     const { usedBy, wrapper } = setup([member(1, 1), member(1, 2)]);
-    const view = openQuestion(
-      "Discord",
-      usedBy,
-      useDiscordBulkRemoval,
-      wrapper,
-    );
+    const view = openQuestion("Discord", usedBy, wrapper);
     await view.confirm(new Map());
     expect(cloud.removed.sort()).toEqual([uuid(1, 1), uuid(1, 2)]);
     view.close();

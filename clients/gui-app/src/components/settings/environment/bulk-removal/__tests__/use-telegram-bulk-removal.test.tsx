@@ -373,7 +373,6 @@ describe("removing several Telegram bots", () => {
           bots: [A, B],
           more: 0,
         },
-        useTelegramBulkRemoval,
         wrapper,
       );
     const view = question();

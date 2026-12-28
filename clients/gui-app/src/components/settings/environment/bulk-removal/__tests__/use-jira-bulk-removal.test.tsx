@@ -190,7 +190,7 @@ describe("removing several bots from Jira", () => {
     const { wrapper, sent } = setup(world);
     const usedBy = withJiraBots(null, "env-a", world.bots);
     if (!usedBy) throw new Error("no bots in Jira");
-    const view = openQuestion("Jira", usedBy, useJiraBulkRemoval, wrapper);
+    const view = openQuestion("Jira", usedBy, wrapper);
     await view.confirm(new Map());
     expect(sent("jira-app.disconnect")).toHaveLength(usedBy.bots.length);
     view.close();

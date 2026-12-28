@@ -33,7 +33,7 @@ import { cn } from "@/lib/utils";
 import { BotActivityFilter, BotTime } from "./bot-activity-filter";
 import { removals } from "./bulk-removal/registry";
 import { matchingBots, type BotFilter } from "./bot-activity";
-import { BotRemovalQuestion } from "./bot-removal-question";
+import { useRemovalBatch } from "./use-bot-removal";
 import type { ConnectorUse } from "./connector-list-model";
 import { UsageBotMascot } from "./usage-bot-mascot";
 import { useUsageBotLinks } from "./use-usage-bot-links";
@@ -68,7 +68,7 @@ export function ConnectorBotRows(props: ListProps): ReactNode {
     props.usedBy.environmentId,
     props.usedBy.installKey,
   ]);
-  return <BotList key={key} {...props} viewer={viewer} />;
+  return <BotList key={key} scope={key} {...props} viewer={viewer} />;
 }
 
 function BotList({
@@ -77,18 +77,20 @@ function BotList({
   tasks,
   canEdit,
   viewer,
+  scope,
   children,
-}: ListProps & { readonly viewer: BotConnectorViewer }): ReactNode {
+}: ListProps & {
+  readonly viewer: BotConnectorViewer;
+  readonly scope: string;
+}): ReactNode {
   const now = useSampledNow();
   const hover = useHoverCapable();
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<BotFilter>(null);
-  const [checked, setChecked] = useState<ReadonlySet<string>>(new Set());
+  const { removing, checked, failures, pick, start, finish } =
+    useRemovalBatch(scope);
   const [locked, setLocked] = useState<ReadonlySet<string>>(new Set());
   const [asked, setAsked] = useState<readonly ConnectorUsageBot[] | null>(null);
-  const [failures, setFailures] = useState<ReadonlyMap<string, string>>(
-    new Map(),
-  );
   const report = useCallback((key: string, denied: boolean) => {
     setLocked((previous) => {
       if (previous.has(key) === denied) return previous;
@@ -98,13 +100,13 @@ function BotList({
       return next;
     });
   }, []);
-  const removal = removals[provider];
+  const Question = removals[provider];
   const service = connectorProviderLabel(provider);
   const editable = (bot: ConnectorUsageBot) =>
     (bot.canEdit ?? (provider === "slack" ? canEdit : true)) &&
     !locked.has(usageBotKey(bot));
   const selectable = (bot: ConnectorUsageBot) =>
-    !!removal &&
+    !!Question &&
     viewer.ready &&
     editable(bot) &&
     ((provider !== "jira" && provider !== "teams") ||
@@ -136,7 +138,7 @@ function BotList({
     for (const key of keys)
       if (clear) next.delete(key);
       else next.add(key);
-    setChecked(next);
+    pick(next);
   }
   const selection = {
     now,
@@ -150,7 +152,6 @@ function BotList({
     toggle,
     report,
   };
-  const [removing, setRemoving] = useState(false);
   const current =
     removing ||
     asked?.every((bot) =>
@@ -211,25 +212,23 @@ function BotList({
           count={selectedBots.length}
           verb="Remove"
           nouns={{ one: "from " + service, many: "from " + service }}
-          blockedReason={null}
-          onClear={() => setChecked(new Set())}
+          blockedReason={removing ? "" : null}
+          onClear={() => pick(new Set())}
           onAction={() => setAsked(selectedBots)}
         />
       ) : null}
-      {asked && current && removal ? (
-        <BotRemovalQuestion
-          useRemoval={removal}
+      {asked && current && Question ? (
+        <Question
+          open
           service={service}
           usedBy={usedBy}
           bots={asked}
           tasks={tasks}
           now={now}
-          onStart={() => setRemoving(true)}
+          onStart={() => start(asked.map(usageBotKey))}
           onClose={() => setAsked(null)}
           onResult={(failed) => {
-            setRemoving(false);
-            setFailures(failed);
-            setChecked(new Set(failed.keys()));
+            finish(failed);
             setAsked(null);
             if (failed.size) {
               setSearch("");
@@ -269,7 +268,7 @@ export function ServiceBotRow(props: {
   const actions = menuActions(hover, selectable, toggle);
   const menu = editable ? renderMenu(actions) : props.readOnlyMenu;
   const task = state.tasks.get(bot.taskId);
-  const failed = state.failures.get(key);
+  const failed = selectable ? state.failures.get(key) : undefined;
   return (
     <li
       ref={observe}
