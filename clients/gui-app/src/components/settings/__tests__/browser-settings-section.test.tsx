@@ -183,6 +183,9 @@ describe("<BrowserSettingsSection /> website sessions", () => {
     browserView.forgetLogins.mockClear();
     browserView.clearSavedLoginSite.mockClear();
     refetch.mockClear();
+    refetch.mockImplementation(() =>
+      Promise.resolve({ isSuccess: true, data: sites.current }),
+    );
     sites.current = null;
     queryState.isLoading = false;
     queryState.isError = false;
@@ -428,20 +431,22 @@ describe("<BrowserSettingsSection /> website sessions", () => {
           removal: cached,
         });
         fireEvent.click(screen.getByRole("button", { name: "Remove all…" }));
+        await act(() => vi.advanceTimersByTimeAsync(0));
+        expect(browserView.forgetLogins).toHaveBeenCalledTimes(1);
         sites.current = {
           kind: "sealed",
           removal: { state: prior, attemptId: "previous" },
         };
         view.rerender(browserSettingsSection());
-        expect(refetch).not.toHaveBeenCalled();
+        expect(refetch).toHaveBeenCalledTimes(1);
         await act(async () => {
           dialog.resolve(true);
           await dialog.promise;
         });
-        expect(refetch).toHaveBeenCalledTimes(1);
+        expect(refetch).toHaveBeenCalledTimes(2);
         view.rerender(browserSettingsSection());
         await act(() => vi.advanceTimersByTimeAsync(1000));
-        expect(refetch.mock.calls.length).toBeGreaterThan(1);
+        expect(refetch.mock.calls.length).toBeGreaterThan(2);
         if (cached)
           expect(
             screen.getByText(/Some saved login data couldn’t/),
@@ -465,7 +470,7 @@ describe("<BrowserSettingsSection /> website sessions", () => {
     expect(screen.getByText(warning)).not.toBeNull();
     expect(screen.queryByText("Locked")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Remove all…" }));
-    await waitFor(() => expect(refetch).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(refetch).toHaveBeenCalledTimes(2));
     for (const removal of [
       { state: "finished", attemptId: "first" },
       { state: "working", attemptId: "retry" },
@@ -492,9 +497,9 @@ describe("<BrowserSettingsSection /> website sessions", () => {
       });
       fireEvent.click(screen.getByRole("button", { name: "Remove all…" }));
       await act(() => vi.advanceTimersByTimeAsync(0));
-      expect(refetch).toHaveBeenCalledTimes(1);
+      expect(refetch).toHaveBeenCalledTimes(2);
       await act(() => vi.advanceTimersByTimeAsync(1000));
-      expect(refetch.mock.calls.length).toBeGreaterThan(1);
+      expect(refetch.mock.calls.length).toBeGreaterThan(2);
       sites.current = {
         kind: "sites",
         sites: [savedSite("example.org", null)],

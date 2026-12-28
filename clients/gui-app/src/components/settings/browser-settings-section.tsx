@@ -254,6 +254,16 @@ function BrowserSavedLoginsRows(props: {
               setImportOpen(true);
             }}
             onRefresh={refresh}
+            readBeforeRemoval={
+              !sites.isFetching && sites.data?.removal === undefined
+                ? null
+                : async () => {
+                    // Join a mount refresh instead of treating its late reply as
+                    // the outcome of the removal about to be requested.
+                    const result = await refetch({ cancelRefetch: false });
+                    return result.isSuccess ? result.data : null;
+                  }
+            }
             onRetry={() => {
               if (hostId !== null) redialHostForRetry(hostId);
               void sites.refetch();
@@ -388,19 +398,21 @@ function useRemovalCheck(
 ) {
   const [sent, setSent] = useState(false);
   const [check, setCheck] = useState<{
-    readonly previous: string | null;
+    // Null means the pre-dispatch read failed. A terminal reply alone
+    // then says nothing about when its attempt began.
+    readonly previous: readonly string[] | null;
     readonly warning: boolean;
     readonly expired: boolean;
   } | null>(null);
   // The native dialog acknowledges dispatch. The first read can still
   // describe the previous attempt, even when that attempt succeeded.
-  if (check === null && removal?.state === "working") {
-    setCheck({ previous: null, warning: false, expired: false });
+  if (removal?.state === "working") {
+    if (!check) setCheck({ previous: [], warning: false, expired: false });
+    else if (check.previous === null) setCheck({ ...check, previous: [] });
   } else if (
-    check !== null &&
     removal &&
-    removal.state !== "working" &&
-    removal.attemptId !== check.previous
+    check?.previous &&
+    !check.previous.includes(removal.attemptId)
   ) {
     setCheck(null);
   }
@@ -445,17 +457,27 @@ function useRemovalCheck(
     restart: () => {
       if (check) setCheck({ ...check, expired: false });
     },
-    requested: (): "sent" | "checking" | null => {
+    isCurrent: () => latest.current !== null,
+    requested: (
+      baseline: BrowserSavedLoginSitesResponse | null,
+    ): "sent" | "checking" | null => {
       // The dialog may outlive the account or computer it was opened for.
       const current = latest.current;
       if (current === null) return null;
-      if (current.removal === undefined) {
+      if (current.removal === undefined && baseline?.removal === undefined) {
         setSent(true);
         return "sent";
       }
       setCheck({
-        previous: current.removal?.attemptId ?? null,
-        warning: current.warning,
+        // Query observers may render after the read promise settles. Neither
+        // that read nor an update during the dialog proves a new attempt.
+        previous:
+          baseline === null
+            ? null
+            : [baseline.removal?.attemptId, current.removal?.attemptId].filter(
+                (id) => id !== undefined,
+              ),
+        warning: current.warning || baseline?.removal?.state === "incomplete",
         expired: false,
       });
       return "checking";
@@ -509,6 +531,9 @@ function SavedWebsiteSessionsRow(props: {
   readonly importTriggerRef: RefObject<HTMLButtonElement | null>;
   readonly onImport: () => void;
   readonly onRefresh: () => void;
+  readonly readBeforeRemoval:
+    | (() => Promise<BrowserSavedLoginSitesResponse | null>)
+    | null;
   readonly onRetry: () => void;
 }): ReactNode {
   const [cleared, setCleared] = useState<readonly string[]>([]);
@@ -521,13 +546,18 @@ function SavedWebsiteSessionsRow(props: {
   );
   if (activeCleared.length !== cleared.length) setCleared(activeCleared);
 
-  const removeAll = async (): Promise<boolean | null> => {
+  const confirming = useRef<Promise<boolean | null> | null>(null);
+  const confirmRemoval = async (): Promise<boolean | null> => {
+    const baseline = props.readBeforeRemoval
+      ? await props.readBeforeRemoval()
+      : data;
+    if (!removalCheck.isCurrent()) return false;
     const confirmed = await confirmedByMain(
       props.browserView.forgetLogins(),
       "[browser] clearing the browser partition failed",
     );
     if (!confirmed) return confirmed;
-    const status = removalCheck.requested();
+    const status = removalCheck.requested(baseline);
     if (status === null) return false;
     if (status === "sent") {
       setCleared((current) => [
@@ -536,6 +566,13 @@ function SavedWebsiteSessionsRow(props: {
     }
     props.onRefresh();
     return true;
+  };
+  const removeAll = (): Promise<boolean | null> => {
+    if (confirming.current !== null) return confirming.current;
+    confirming.current = confirmRemoval().finally(() => {
+      confirming.current = null;
+    });
+    return confirming.current;
   };
 
   if (removalCheck.pending || removalCheck.warning) {
