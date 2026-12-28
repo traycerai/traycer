@@ -5,8 +5,7 @@ import {
 } from "@/stores/onboarding/onboarding-store";
 import { SidebarArtwork } from "@/components/layout/sidebar-artwork";
 import { Fragment, useEffect, type ReactNode } from "react";
-import { pendingReview } from "@/lib/settings-leave";
-import { Link, useNavigate } from "@tanstack/react-router";
+import { Link } from "@tanstack/react-router";
 import { ChevronRight } from "lucide-react";
 import { AnimatePresence } from "motion/react";
 import { cn } from "@/lib/utils";
@@ -303,27 +302,12 @@ function SettingsSidebarRouteItem(props: {
 }) {
   const { section, active, label, badge, baseClass, variant } = props;
   const Icon = section.icon;
-  const navigate = useNavigate();
-  const destination = {
-    to: `/settings/${section.id}`,
-    replace: variant !== "mobile-list",
-  } as const;
   return (
     <Link
-      {...destination}
+      to={`/settings/${section.id}`}
+      replace={variant !== "mobile-list"}
       data-testid={`settings-sidebar-item-${section.id}`}
-      onClick={(event) => {
-        const ask = pendingReview();
-        if (
-          ask &&
-          !active &&
-          !(event.ctrlKey || event.metaKey || event.shiftKey || event.altKey)
-        ) {
-          event.preventDefault();
-          ask(() => {
-            void navigate(destination);
-          });
-        }
+      onClick={() => {
         Analytics.getInstance().track(AnalyticsEvent.SettingsOpened, {
           source: "direct_ui",
           section: section.id,

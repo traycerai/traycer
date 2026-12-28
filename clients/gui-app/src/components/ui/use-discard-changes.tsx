@@ -1,8 +1,7 @@
-import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
-import { guardSettingsLeave } from "@/lib/settings-leave";
 
-export function useDiscardChanges(scope: "review" | "rules" | null) {
+export function useDiscardChanges() {
   const [pending, setPending] = useState<{
     leave: () => void;
     field: HTMLElement | null;
@@ -12,13 +11,8 @@ export function useDiscardChanges(scope: "review" | "rules" | null) {
     if (target instanceof HTMLElement && target.matches("input,textarea"))
       field.current = target;
   }
-  const ask = useCallback(
-    (leave: () => void) => setPending({ leave, field: field.current }),
-    [],
-  );
-  useLayoutEffect(() => {
-    if (scope !== null) return guardSettingsLeave(scope, ask);
-  }, [ask, scope]);
+  const ask = (leave: () => void) =>
+    setPending({ leave, field: field.current });
   const question = (
     <ConfirmDestructiveDialog
       open={pending !== null}

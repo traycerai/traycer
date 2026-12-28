@@ -1,4 +1,3 @@
-import { settingsTabModule } from "@/stores/tabs/kinds/settings";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 /**
  * The Rules editor's unsaved text across the SYSTEM-TAB MODAL's real shell
@@ -427,18 +426,7 @@ describe("Rules edit through the system-tab modal shell", () => {
     await openSettingsModal("permissions");
     await typeAndDeliverDraft();
 
-    const field = allowField();
-    field.focus();
-    field.setSelectionRange(1, 3);
     await user.click(screen.getByTestId("system-tab-modal-close-settings"));
-    await user.click(
-      await screen.findByRole("button", { name: "Keep editing" }),
-    );
-    expectEditKeptOnce();
-    await waitFor(() => expect(document.activeElement === field).toBe(true));
-    expect([field.selectionStart, field.selectionEnd]).toEqual([1, 3]);
-    await user.click(screen.getByTestId("system-tab-modal-close-settings"));
-    await user.click(await screen.findByRole("button", { name: "Discard" }));
     await waitFor(() => {
       expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull();
     });
@@ -456,9 +444,6 @@ describe("Rules edit through the system-tab modal shell", () => {
     act(() => {
       modalApi().openHistory();
     });
-    await userEvent.click(
-      await screen.findByRole("button", { name: "Discard" }),
-    );
     await screen.findByRole("dialog", { name: "History" });
     expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull();
     await openSettingsModal("permissions");
@@ -505,7 +490,8 @@ describe("Rules edit through the system-tab modal shell", () => {
     // wide window that has hydrated drops a held Settings tab, so these two
     // run before this window's tabs hydrate.
     __resetTabNavigationHydrationForTesting();
-    // Start at the strip’s request, before the close is committed.
+    // Driven through the real store action `closeSystemTab`, the one the
+    // strip's close button calls.
     renderShell();
     act(() => {
       useTabsStore.getState().openSystemTab({
@@ -517,18 +503,9 @@ describe("Rules edit through the system-tab modal shell", () => {
     await screen.findByTestId("settings-tab-standin");
     await typeAndDeliverDraft();
 
-    const tab = useTabsStore.getState().systemTabs.settings;
-    if (!tab || tab.kind !== "settings")
-      throw new Error("Expected Settings tab");
     act(() => {
-      settingsTabModule.descriptor.requestClose(
-        settingsTabModule.build(tab),
-        () => useTabsStore.getState().closeSystemTab("settings"),
-      );
+      useTabsStore.getState().closeSystemTab("settings");
     });
-    await userEvent.click(
-      await screen.findByRole("button", { name: "Discard" }),
-    );
     expect(screen.queryByTestId("settings-tab-standin")).toBeNull();
     act(() => {
       useTabsStore.getState().openSystemTab({

@@ -152,6 +152,14 @@ describe("<ScriptsReviewDialog /> save gates", () => {
           .matches(":disabled"),
       ).toBe(false);
     });
+    fireEvent.click(screen.getByText("Close", { selector: "button" }));
+    expect(onOpenChange).not.toHaveBeenCalled();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Keep editing" }),
+    );
+    expect(
+      screen.getByRole("textbox", { name: "Setup script (Default)" }),
+    ).toHaveProperty("value", "echo changed");
     fireEvent.change(
       screen.getByRole("textbox", { name: "Setup script (Default)" }),
       { target: { value: "echo setup" } },

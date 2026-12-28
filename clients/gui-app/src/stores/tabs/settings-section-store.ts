@@ -1,4 +1,3 @@
-import { leaveSettings } from "@/lib/settings-leave";
 import { create } from "zustand";
 import { createJSONStorage } from "zustand/middleware";
 import { persistRouted } from "@/lib/persist/routed-persist";
@@ -39,7 +38,7 @@ export const useSettingsSectionStore = create<SettingsSectionStoreState>()(
       section: null,
       setSection: (section) => {
         if (get().section === section) return;
-        leaveSettings("section", () => set({ section }));
+        set({ section });
       },
     }),
     {

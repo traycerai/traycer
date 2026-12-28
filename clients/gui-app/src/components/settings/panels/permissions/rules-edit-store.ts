@@ -4,10 +4,7 @@
  */
 import { useCallback, useEffect, useMemo } from "react";
 import { create } from "zustand";
-import {
-  joinAutoPolicySections,
-  type PendingRuleDraft,
-} from "@/components/settings/panels/auto-policy-document";
+import type { PendingRuleDraft } from "@/components/settings/panels/auto-policy-document";
 import type { RulesEditorState } from "@/components/settings/panels/permissions/rules-tab";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import type { SettingsRuleDraft } from "@/stores/tabs/system-overlay-types";
@@ -56,19 +53,6 @@ export interface RulesEditStoreState {
    * the gap between the page going and the modal arriving, not a close.
    */
   readonly handoffPending: boolean;
-}
-
-export function editorIsDirty(editor: RulesEditorState): boolean {
-  return (
-    joinAutoPolicySections(editor.sections) !==
-    joinAutoPolicySections(editor.baseline)
-  );
-}
-
-export function useUnsavedRules(): boolean {
-  return useRulesEditStore(
-    ({ edit: { snapshot } }) => snapshot !== null && editorIsDirty(snapshot),
-  );
 }
 
 const EMPTY_EDIT: RulesEdit = {

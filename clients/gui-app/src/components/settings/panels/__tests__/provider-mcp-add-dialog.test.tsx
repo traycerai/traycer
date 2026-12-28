@@ -19,6 +19,7 @@ import {
   saveTransportFailure,
 } from "@/lib/environment/__tests__/settings-save-failure-fixtures";
 import { ProviderMcpAddDialog } from "@/components/settings/panels/provider-mcp-add-dialog";
+import { ProviderNativeRpcError } from "@/hooks/providers/native-response-map";
 import type { McpMutateVariables } from "@/hooks/providers/use-providers-mcp-mutate-mutation";
 
 type MutateOptions = {
@@ -614,6 +615,27 @@ describe("<ProviderMcpAddDialog />", () => {
     expect(
       await within(dialog).findByText(transportFailure.message),
     ).toBeTruthy();
+
+    mcpMocks.mutate.mockImplementationOnce((_variables, options) => {
+      options.onError(
+        new ProviderNativeRpcError({
+          code: "external_drift",
+          detail: "Server configuration changed",
+          method: "providers.mcp.mutate",
+        }),
+      );
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Add server" }));
+    expect(
+      await within(dialog).findByText("Server configuration changed"),
+    ).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Keep editing" }),
+    );
+    expect(
+      within(dialog).getByRole("textbox", { name: "Name" }),
+    ).toHaveProperty("value", "mcp-server");
   });
 
   it("enables Save changes only after an edit becomes dirty", async () => {

@@ -185,9 +185,11 @@ export function ProviderCustomModelProviderDialog(props: {
     props.onSubmit(values);
   }, [draft, props, scope]);
 
-  const { ask, question, onFocusCapture } = useDiscardChanges(null);
+  const { ask, question, onFocusCapture } = useDiscardChanges();
+  // After a refusal the parent supplies the submitted values for retry.
+  // Only the values at open describe what was saved.
+  const [saved] = useState(initialValues);
   const close = () => {
-    const saved = initialValues;
     const key = saved?.env?.length === 1 ? `{env:${saved.env[0]}}` : "";
     const changed =
       draft.providerId !== (saved?.modelProviderId ?? "") ||

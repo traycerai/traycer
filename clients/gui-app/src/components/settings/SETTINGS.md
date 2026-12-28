@@ -4575,8 +4575,7 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
   `/settings/message-review`) appears in the sidebar only for admins of
   the selected team. Verified team admins can review messages inline, edit **Judge instructions** and choose
   the review mode in all builds. Turning on Auto requires a positive
-  availability check. Leaving the section with unsaved Judge instructions
-  asks whether to discard them or keep editing. Notifications can still open the queue in a dialog.
+  availability check. Notifications can still open the queue in a dialog.
 - `Permissions` (section id `permissions`, route `/settings/permissions`,
   `panels/permissions-settings-panel.tsx`) How much an agent may do on its own,
   and who reviews the rest; on Personal its subtitle reads "What your agents
@@ -5173,8 +5172,6 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
           modal keeps the edit
         - the strip evicting a hidden Settings page and rebuilding it
           (`durableState: reconstruct`)
-      - Closing Settings or switching its modal to History asks before discarding
-        changed rules. Switching sections keeps the edit without a question.
       - Only an actual close resets it. `SystemTabModalHost`, always mounted,
         observes "Settings open": the modal shows Settings, or the Settings
         page exists. The reset fires on the transition to closed

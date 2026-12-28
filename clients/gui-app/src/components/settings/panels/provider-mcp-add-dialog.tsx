@@ -326,7 +326,7 @@ export function ProviderMcpAddDialog(props: {
     form.reset(defaultValues);
   }, [defaultValues, form, open]);
 
-  const { ask, question, onFocusCapture } = useDiscardChanges(null);
+  const { ask, question, onFocusCapture } = useDiscardChanges();
   function handleOpenChange(next: boolean): void {
     const values = form.state.values;
     const changed =

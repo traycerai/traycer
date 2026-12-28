@@ -1,4 +1,3 @@
-import { useDiscardChanges } from "@/components/ui/use-discard-changes";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
 import { useId, useState, type ReactNode } from "react";
 import {
@@ -358,12 +357,6 @@ function MessageReviewEditor(props: {
   const [resetting, setResetting] = useState<SavedInstructions | null>(null);
   const policy = newerPolicy(props.read, state.answered);
   const view = instructionsView(policy, state.draft);
-  const dirty =
-    view.text !== (policy.guide ?? "") ||
-    (state.unsaved !== null && state.unsaved !== policy.guide);
-  const { question, onFocusCapture } = useDiscardChanges(
-    dirty ? "review" : null,
-  );
   const pending = mutation.isPending;
   const savingInstructions =
     pending && mutation.variables.change.kind === "guide";
@@ -393,12 +386,8 @@ function MessageReviewEditor(props: {
 
   return (
     <>
-      {question}
       {state.conflict ? <ConfigurationConflict changedBy={null} /> : null}
-      <div
-        onFocusCapture={onFocusCapture}
-        className="grid gap-4 @3xl:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]"
-      >
+      <div className="grid gap-4 @3xl:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
         <div className="flex flex-col gap-2">
           <SettingsSegmentedControl
             value={policy.mode}

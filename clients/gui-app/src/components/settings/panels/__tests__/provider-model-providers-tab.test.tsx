@@ -856,7 +856,7 @@ describe("ProviderModelProvidersTab source and disconnect", () => {
     ).toBeNull();
   });
 
-  it("declares a custom provider with the wire's createCustom shape", () => {
+  it("submits createCustom and protects the draft when the host refuses it", async () => {
     renderTab({
       result: { ok: true, providers: [entry({})] },
       capabilities: { actions: ["connect", "createCustom"] },
@@ -895,6 +895,24 @@ describe("ProviderModelProvidersTab source and disconnect", () => {
         env: null,
       }),
     ).toBe(true);
+    act(() => {
+      hostMocks.authMutate.mock.calls[0][1].onSuccess({
+        result: {
+          kind: "error",
+          code: "invalid_input",
+          detail: "Provider refused",
+        },
+      });
+    });
+    expect(screen.getByText("Provider refused")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Keep editing" }),
+    );
+    expect(screen.getByLabelText("Display name")).toHaveProperty(
+      "value",
+      "My gateway",
+    );
   });
 
   it("says DISABLE, not remove, when disconnecting a declared custom provider", () => {

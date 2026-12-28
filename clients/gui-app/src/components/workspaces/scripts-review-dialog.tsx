@@ -106,7 +106,7 @@ export function ScriptsReviewDialog(props: {
       onOpenChange: props.onOpenChange,
     });
 
-  const { ask, question, onFocusCapture } = useDiscardChanges(null);
+  const { ask, question, onFocusCapture } = useDiscardChanges();
   const close = () =>
     canSave ? ask(() => handleOpenChange(false)) : handleOpenChange(false);
   return (

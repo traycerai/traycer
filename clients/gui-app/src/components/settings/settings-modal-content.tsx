@@ -1,5 +1,3 @@
-import { useUnsavedRules } from "@/components/settings/panels/permissions/rules-edit-store";
-import { useDiscardChanges } from "@/components/ui/use-discard-changes";
 import {
   SettingsDefaultHost,
   useOpenSettingsHost,
@@ -79,9 +77,6 @@ export interface SettingsModalContentProps {
 export function SettingsModalContent(
   props: SettingsModalContentProps,
 ): ReactNode {
-  const { question, onFocusCapture } = useDiscardChanges(
-    useUnsavedRules() ? "rules" : null,
-  );
   const { setSection } = useSystemTabModalActions();
   const requested = props.section ?? "general";
   const shown = shownSettingsSection(requested);
@@ -94,11 +89,7 @@ export function SettingsModalContent(
   const paneRef = useRef<HTMLDivElement | null>(null);
   const content = (
     <SettingsDensityContext.Provider value="compact">
-      {question}
-      <div
-        onFocusCapture={onFocusCapture}
-        className="flex min-h-0 min-w-0 flex-1"
-      >
+      <div className="flex min-h-0 min-w-0 flex-1">
         <SettingsSidebar
           mode={{
             kind: "modal",

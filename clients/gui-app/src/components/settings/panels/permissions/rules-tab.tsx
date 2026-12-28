@@ -24,7 +24,6 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
-import { editorIsDirty } from "./rules-edit-store";
 import { Textarea } from "@/components/ui/textarea";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import { useAutoPolicyQuery } from "@/hooks/auto-mode/use-auto-policy-query";
@@ -241,6 +240,13 @@ function editorFromRecord(input: {
     appliedDraftId: input.appliedDraftId,
     scrollRequest: null,
   };
+}
+
+function editorIsDirty(editor: RulesEditorState): boolean {
+  return (
+    joinAutoPolicySections(editor.sections) !==
+    joinAutoPolicySections(editor.baseline)
+  );
 }
 
 /**
