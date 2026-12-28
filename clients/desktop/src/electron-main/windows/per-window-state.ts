@@ -1,6 +1,9 @@
 import { MAX_EARLIER_KEPT_EDITS } from "../../ipc-contracts/window-types";
 import { isFieldRecord } from "@traycer-clients/shared/preference-field-edits";
-import type { LandingRecoveryUpgrade } from "@traycer-clients/shared/landing-draft-projection";
+import {
+  hasLandingEditorEdit,
+  type LandingRecoveryUpgrade,
+} from "@traycer-clients/shared/landing-draft-projection";
 import { isDeepStrictEqual } from "node:util";
 import { buildDraftInitialRoute } from "../ipc/ipc-parsers";
 import { parseLandingDraft } from "../../ipc-contracts/window-state-parsers";
@@ -2469,7 +2472,7 @@ export class PerWindowState {
     if (
       this.delivered?.retiredState(offered.id) !== "live" ||
       (previous === undefined && this.transferredDrafts.has(offered.id)) ||
-      previous?.localContentEditId !== undefined
+      hasLandingEditorEdit(previous?.localContentEditId)
     )
       return null;
     const previousFingerprint =

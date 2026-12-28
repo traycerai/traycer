@@ -104,6 +104,8 @@ import {
 } from "@/lib/persist/preference-storage";
 import type { WorkspaceFolderInfo } from "@/stores/workspace/workspace-folders-store";
 import {
+  hasLandingEditorEdit,
+  landingMetadataEditId,
   parseLandingMirrorSaves,
   type LandingRecoveryUpgrade,
 } from "@traycer-clients/shared/landing-draft-projection";
@@ -1562,7 +1564,7 @@ function recoveryUpgradeApplies(
 ): current is LandingDraftTab {
   return (
     current !== undefined &&
-    current.localContentEditId === undefined &&
+    !hasLandingEditorEdit(current.localContentEditId) &&
     landingDraftContentFingerprint(current.content) ===
       upgrade.previousFingerprint &&
     draftRuntimeRegistry.applyRecoveryUpgrade(
@@ -3067,7 +3069,8 @@ export const useLandingDraftStore = createKeepingOneOpenDraft(
                         settings,
                         accountFollowsDefault: true,
                       }),
-                  ...(edited ? landingContentEdit(draft) : {}),
+                  // Publish the default without claiming a user edit.
+                  generation: draft.generation + Number(edited),
                 }
               : d,
           ),
@@ -3411,7 +3414,7 @@ export const useLandingDraftStore = createKeepingOneOpenDraft(
           get().setDraftSelection(id, selection);
           return;
         }
-        const edit = landingContentEdit(draft);
+        const edit = landingContentEdit(draft, "editor");
         try {
           set((state) => ({
             drafts: state.drafts.map((d) =>
@@ -3493,7 +3496,9 @@ export const useLandingDraftStore = createKeepingOneOpenDraft(
           witness.row = expected;
           return exactNow(expected);
         }
-        const edit = changedContent ? landingContentEdit(expected) : null;
+        const edit = changedContent
+          ? landingContentEdit(expected, "editor")
+          : null;
         try {
           set((state) => {
             if (
@@ -3650,7 +3655,7 @@ export const useLandingDraftStore = createKeepingOneOpenDraft(
                 ? {
                     ...d,
                     settings: { ...settings },
-                    ...landingContentEdit(d),
+                    ...landingContentEdit(d, "metadata"),
                   }
                 : d,
             ),
@@ -4369,6 +4374,7 @@ function installedLandingContent(): Pick<
 
 function landingContentEdit(
   draft: LandingDraftTab,
+  kind: "editor" | "metadata",
 ): Pick<
   LandingDraftTab,
   | "generation"
@@ -4377,12 +4383,19 @@ function landingContentEdit(
   | "keepSubmittedContent"
 > {
   const generation = draft.generation + 1;
+  let localContentEditId = draft.localContentEditId;
+  if (desktopProjectionBridge !== null) {
+    const id = uuidv4();
+    localContentEditId =
+      kind === "metadata"
+        ? landingMetadataEditId(draft.localContentEditId, id)
+        : id;
+  }
   return {
     generation,
     localContentGeneration: generation,
     keepSubmittedContent: undefined,
-    localContentEditId:
-      desktopProjectionBridge === null ? draft.localContentEditId : uuidv4(),
+    localContentEditId,
   };
 }
 
@@ -4688,7 +4701,7 @@ function updateDraftWorkspace(
             ...d,
             workspace: nextWorkspace,
             workspaceSeedPending: seedPendingOnChange,
-            ...landingContentEdit(d),
+            ...landingContentEdit(d, "metadata"),
           }
         : d,
     ),
@@ -5543,7 +5556,7 @@ export function renumberLandingDraft(
             ...renumberedDraftFields(renumbering),
             ...(renumbering.unsaved &&
             draft.generation <= draft.syncedGeneration
-              ? landingContentEdit(draft)
+              ? landingContentEdit(draft, "editor")
               : {}),
           }
         : draft,
@@ -6315,7 +6328,7 @@ function mergeLandingHostDocument(
     // A listing did not change the submitted version. Only a new user
     // edit may release the refusal protection.
     const edit = {
-      ...landingContentEdit(existing),
+      ...landingContentEdit(existing, "editor"),
       keepSubmittedContent: existing.keepSubmittedContent,
     };
     useLandingDraftStore.setState((state) => ({
