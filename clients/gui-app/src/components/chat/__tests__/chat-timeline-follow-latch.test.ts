@@ -5634,6 +5634,39 @@ describe("useChatTimelineFollowLatch", () => {
       },
     );
 
+    // The browser takes the view down to the new end by itself, so no
+    // correction is left to notice what came in below the field.
+    it.each([
+      { name: "older messages come in shorter", reply: 0 },
+      { name: "a reply comes in that adds less than they lost", reply: 60 },
+    ])(
+      "leaves a focused answer in place at the end the browser clamps to when $name",
+      ({ reply }) => {
+        const { node, listRef, result, onFollowIntentChange } =
+          mountHeldFollowing();
+        const { content, place } = installContentLayout(node);
+        const field = content.appendChild(document.createElement("textarea"));
+        place(field, { offset: 1400, height: 40 });
+        listRef.setContentLength(1500);
+        field.focus();
+
+        place(field, { offset: 1100, height: 40 });
+        listRef.setContentLength(1200 + reply);
+        shim.setGeometry(node, {
+          scrollTop: 700 + reply,
+          scrollHeight: 1200 + reply,
+        });
+        result.current.followEndIfPermitted();
+
+        expect(node.scrollTop).toBe(700);
+        if (reply > 0) {
+          expect(onFollowIntentChange).toHaveBeenLastCalledWith(false);
+        } else {
+          expect(onFollowIntentChange).not.toHaveBeenCalledWith(false);
+        }
+      },
+    );
+
     it("keeps a focused answer in place when the correction recheck sees a reply first", () => {
       const { node, result, onFollowIntentChange } = mountHeldFollowing();
       const { content, place } = installContentLayout(node);

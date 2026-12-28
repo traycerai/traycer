@@ -5252,6 +5252,26 @@ export function useChatTimelineFollowLatch(
     ],
   );
 
+  // Older messages can come in shorter by more than a reply adds: the browser
+  // then takes the view down to the new end by itself, past the field, and no
+  // correction is left to notice the reply.
+  const holdTypedFieldAtEnd = useCallback(
+    (readerArrived: boolean): boolean => {
+      const list = listRef.current;
+      const node = list?.getScrollableNode();
+      return (
+        list !== null &&
+        node !== undefined &&
+        !readerArrived &&
+        permissionRef.current &&
+        !isLayoutHeld() &&
+        !armBlocksAutomaticCorrection(armedReaderDepartureRef.current) &&
+        holdTypedFieldOnGrowth(list, node)
+      );
+    },
+    [holdTypedFieldOnGrowth, isLayoutHeld, listRef],
+  );
+
   const reconcileMaintenanceAtStrictBottom = useCallback(
     (
       geometry: ChatTimelineScrollGeometry,
@@ -5317,6 +5337,7 @@ export function useChatTimelineFollowLatch(
         }
         return;
       }
+      if (holdTypedFieldAtEnd(observedReaderTravel || momentumArrived)) return;
       // Maintenance can be the only observable boundary after a collapsing
       // row or end-inset change passively clamps the DOM to the strict edge.
       // Reconcile before consulting permission so a stale false latch cannot
@@ -5333,6 +5354,7 @@ export function useChatTimelineFollowLatch(
     [
       cancelActiveCorrection,
       endMetDepartedReader,
+      holdTypedFieldAtEnd,
       isCorrectionSuppressed,
       isReattachSuppressed,
       listRef,
