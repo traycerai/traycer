@@ -12,7 +12,10 @@ import {
   type SandboxRefusalCopy,
 } from "@traycer/protocol/host/agent/gui/sandbox-refusal-copy";
 import { unknownPayerFrozenRefusalCopy } from "@/components/chat/segments/sandbox-refusal-copy";
-import { visibleErrorMessage } from "@/stores/chats/hidden-transcript-notices";
+import {
+  sessionContinuation,
+  visibleErrorMessage,
+} from "@/stores/chats/hidden-transcript-notices";
 import type { MessageSegment } from "@/stores/composer/chat-store";
 
 /** What a bot's conversation says of an error with no reason of its own. */
@@ -28,12 +31,16 @@ export const BOT_COULD_NOT_REPLY = "The bot couldn't reply.";
 export function errorRowPresentation(
   reason: AgentFailureReason | null,
   code: string | null,
+  message: string,
 ): {
   readonly presentation: AgentFailurePresentation;
   readonly headline: string | null;
 } {
   if (reason === null) {
-    const untyped = presentationForUntypedCode(code);
+    // Only change the heading. Issue reports retain the original code.
+    const untyped = presentationForUntypedCode(
+      sessionContinuation(code, message) !== null ? "HOST_SHUTDOWN" : code,
+    );
     if (untyped !== null) return untyped;
   }
   return {
@@ -55,6 +62,7 @@ export function transcriptErrorText(segment: ErrorMessageSegment): string {
   const { presentation, headline } = errorRowPresentation(
     segment.failure?.reason ?? null,
     code,
+    message,
   );
   return [
     presentation === "interrupted" && headline !== null ? headline : code,
@@ -113,6 +121,7 @@ export function conversationErrorText(segment: ErrorMessageSegment): string {
   const { presentation, headline } = errorRowPresentation(
     segment.failure?.reason ?? null,
     code,
+    message,
   );
   return [
     presentation === "interrupted" && headline !== null
@@ -157,6 +166,7 @@ export function failureWords({
   const { presentation, headline } = errorRowPresentation(
     failure?.reason ?? null,
     code,
+    message,
   );
   const named = presentation === "interrupted" && headline !== null;
   return {

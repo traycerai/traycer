@@ -24,6 +24,8 @@ export interface ChatScrollProbe {
   /** Grows the last reply by a whole paragraph each tick. */
   readonly startParagraphStream: (intervalMs: number) => void;
   readonly stopStream: () => void;
+  /** Request the top of the windowed list as a native status bar tap would. */
+  readonly tapStatusBar: () => void;
   /** An open question card at the end of the last reply. Windowed line only,
    *  with `?question=`. */
   readonly askQuestion: (requestId: string) => void;

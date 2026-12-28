@@ -88,9 +88,7 @@ describe("<LandingNewTabChooser />", () => {
       "Shell in the selected folder",
     );
     expect(browserCard().textContent).toContain("Browser");
-    expect(browserCard().textContent).toContain(
-      "Signed-in browser on this device",
-    );
+    expect(browserCard().textContent).toContain("Open a browser tab");
     // The chords the default bindings actually resolve to on THIS platform -
     // `⇧⌘J` / `⇧⌘B` was a Mac literal, and these are the same two actions as
     // a Windows or Linux reader sees them.

@@ -1,3 +1,5 @@
+import { anchorErrorCopy } from "@traycer/protocol/persistence/chat-transcript/focused-copies";
+import { errorBlockSchema } from "@traycer/protocol/persistence/epic/content-blocks";
 import {
   act,
   cleanup,
@@ -138,6 +140,48 @@ function offerRecovery(routing: boolean): void {
 }
 
 describe("failed turns in a row, in a bot's focused view", () => {
+  it.each(["Focused", "Detailed"])(
+    "shows a turn interrupted by a move in %s",
+    async (view) => {
+      const message =
+        "This answer stopped when the chat moved to another computer. Send a message to continue.";
+      const error = errorBlockSchema.parse({
+        type: "error",
+        blockId: "error-1",
+        status: "errored",
+        timestamp: FAILED_AT,
+        recoverable: true,
+        failure: null,
+        code: "CHAT_MOVE_INTERRUPTED",
+        message,
+      });
+      const block = view === "Focused" ? anchorErrorCopy(error, false) : error;
+      expect(block.code).toBe("CHAT_MOVE_INTERRUPTED");
+      const row = failedRowAt(1, 0, {
+        kind: "error",
+        id: block.blockId,
+        hostTimestamp: block.timestamp,
+        recoverable: block.recoverable,
+        failure: block.failure,
+        code: block.code,
+        message: block.message,
+      });
+      mount({ ...scene(null, [row]), courierSkin: view === "Focused" });
+      await settle();
+
+      const heading = screen.getByText("Stopped when the chat moved");
+      const card = heading.closest("[data-failure-presentation]");
+      expect(card?.getAttribute("data-failure-presentation")).toBe(
+        "interrupted",
+      );
+      if (view === "Focused") {
+        fireEvent.click(screen.getByRole("button", { name: "Details" }));
+        await settle();
+      }
+      expect(screen.getByText(message)).toBeDefined();
+    },
+  );
+
   it("shows the stop when Focused hides the only tool in a reply to an outside event", async () => {
     const read: ToolSegment = {
       ...sendTool("read", ""),
