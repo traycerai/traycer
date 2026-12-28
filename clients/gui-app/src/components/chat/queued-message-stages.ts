@@ -51,17 +51,17 @@ export interface QueuedMessageStages {
 export function composerStopAction(
   state: Pick<
     ChatSessionState,
-    "pendingActions" | "heldStop" | "acceptedActions" | "connectionEpoch"
+    "pendingActions" | "heldStop" | "lastAcceptedStopId" | "connectionEpoch"
   >,
 ): NonNullable<QueuedMessageStages["stop"]> {
   const pending = Object.values(state.pendingActions).find(
     (action) => action.action === "stop",
   );
-  const accepted = state.acceptedActions;
+  const acceptedId = state.lastAcceptedStopId;
   return {
     pendingId: pending?.clientActionId ?? state.heldStop?.clientActionId,
     epoch: state.connectionEpoch,
-    accepted: (id) => accepted[id]?.action === "stop",
+    accepted: (id) => acceptedId === id,
   };
 }
 

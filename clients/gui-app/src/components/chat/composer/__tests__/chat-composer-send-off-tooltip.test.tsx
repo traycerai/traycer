@@ -181,6 +181,7 @@ afterEach(() => {
 interface MountOptions {
   readonly sendOff?: boolean;
   readonly stopAccepted?: boolean;
+  readonly remoteStop?: boolean;
   readonly notice: "toast" | "tooltip";
   readonly activeTurnStatus: ChatActiveTurn["status"] | null;
   readonly textOnly: boolean;
@@ -195,7 +196,7 @@ function composer(options: MountOptions, sendOff: boolean) {
           connectionStatus: "open",
           stop: {
             pendingId:
-              options.activeTurnStatus === "stopping"
+              options.activeTurnStatus === "stopping" && !options.remoteStop
                 ? "local-stop"
                 : undefined,
             epoch: 1,
@@ -345,6 +346,23 @@ describe("Enter while a turn is stopping", () => {
     sendOff: false,
     textOnly: false,
   } as const;
+
+  it("keeps Stopping disabled and the draft intact when another window stopped the turn", async () => {
+    const { editor, setState } = await mountComposer({
+      ...stopping,
+      remoteStop: true,
+    });
+    expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Stopping" }).hasAttribute("disabled"),
+    ).toBe(true);
+    pressEnter(editor);
+    setState(null, false, false);
+    expect(sent).not.toHaveBeenCalled();
+    expect(editorOf(editor).getText()).toBe("hello");
+    pressEnter(editor);
+    await waitFor(() => expect(sent).toHaveBeenCalledTimes(1));
+  });
 
   it("waits for acceptance and sends the unchanged text once despite a duplicate Enter", async () => {
     const { editor, setState } = await mountComposer(stopping);

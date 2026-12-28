@@ -136,8 +136,29 @@ function defaultSteerOrNextTurn(input: {
     : input.policy;
 }
 
+interface LocalStop {
+  readonly id: string;
+  readonly epoch: number;
+}
+
+// A remote Stop has no acknowledgement in this composer. Never adopt a
+// previous acceptance just because a newly opened chat says "stopping".
+function observedLocalStop(
+  previous: LocalStop | undefined,
+  stop: NonNullable<QueuedMessageStages["stop"]>,
+): LocalStop | undefined {
+  if (
+    previous?.epoch === stop.epoch &&
+    (stop.pendingId
+      ? stop.pendingId === previous.id
+      : stop.accepted(previous.id))
+  )
+    return previous;
+  return stop.pendingId ? { id: stop.pendingId, epoch: stop.epoch } : undefined;
+}
+
 function stopDisposition(
-  press: { readonly id: string; readonly epoch: number },
+  press: LocalStop,
   stop: QueuedMessageStages["stop"],
   waiting: boolean,
 ) {
@@ -402,6 +423,7 @@ interface PendingSteerConflict {
 }
 
 export interface ChatComposerSubmitResult {
+  readonly canWaitForStop: boolean;
   readonly handover: HandoverStatus;
   readonly submitDraft: (source: ChatComposerSubmitSource) => void;
   readonly annotationPreparationPending: boolean;
@@ -626,7 +648,7 @@ export function useChatComposerSubmit(
    * because clearing state inside an effect body is its own rule.
    */
   type SubmitReentry = {
-    readonly afterStop?: { readonly id: string; readonly epoch: number };
+    readonly afterStop?: LocalStop;
     readonly automaticAccount: ComposerSubmitAccount | null;
     readonly submittedAt: number;
     readonly source: ChatComposerSubmitSource;
@@ -919,24 +941,17 @@ export function useChatComposerSubmit(
 
   // The acknowledgement and the frame lifting the send gate can arrive
   // in either order. Keep the local action only while this Stop blocks Send.
-  const localStop = useRef<SubmitReentry["afterStop"]>(undefined);
-  useLayoutEffect(() => {
-    if (!waitingForStop || connectionStatus !== "open" || !stop)
-      localStop.current = undefined;
-    else if (stop.pendingId)
-      localStop.current = { id: stop.pendingId, epoch: stop.epoch };
-    else if (
-      localStop.current &&
-      (localStop.current.epoch !== stop.epoch ||
-        !stop.accepted(localStop.current.id))
-    )
-      localStop.current = undefined;
-  }, [waitingForStop, connectionStatus, stop]);
-
+  const [observedStop, setObservedStop] =
+    useState<SubmitReentry["afterStop"]>();
+  const localStop =
+    waitingForStop && connectionStatus === "open" && stop
+      ? observedLocalStop(observedStop, stop)
+      : undefined;
+  if (observedStop !== localStop) setObservedStop(localStop);
   const pendingStopAtPress = useCallback(
     (source: ChatComposerSubmitSource, reentry: SubmitReentry | null) =>
-      source === "enter" && reentry === null ? localStop.current : undefined,
-    [],
+      source === "enter" && reentry === null ? localStop : undefined,
+    [localStop],
   );
 
   const submitDraft = useCallback(
@@ -1893,6 +1908,7 @@ export function useChatComposerSubmit(
   }, []);
 
   return {
+    canWaitForStop: localStop !== undefined,
     handover,
     submitDraft,
     annotationPreparationPending,

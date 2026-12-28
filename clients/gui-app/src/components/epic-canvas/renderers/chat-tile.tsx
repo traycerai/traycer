@@ -6646,6 +6646,7 @@ function useChatTileSessionViewModel(
       turnObservedAt: s.turnObservedAt,
       queueTurnContinuity: s.queueTurnContinuity,
       heldStop: s.heldStop,
+      lastAcceptedStopId: s.lastAcceptedStopId,
       drainingQueueItems: s.drainingQueueItems,
       currentComposerSettings: s.currentComposerSettings,
       worktreeBinding: s.worktreeBinding,
@@ -7423,13 +7424,13 @@ function useChatTileSessionViewModel(
       composerStopAction({
         pendingActions: state.pendingActions,
         heldStop: state.heldStop,
-        acceptedActions: state.acceptedActions,
+        lastAcceptedStopId: state.lastAcceptedStopId,
         connectionEpoch: state.connectionEpoch,
       }),
     [
       state.pendingActions,
       state.heldStop,
-      state.acceptedActions,
+      state.lastAcceptedStopId,
       state.connectionEpoch,
     ],
   );

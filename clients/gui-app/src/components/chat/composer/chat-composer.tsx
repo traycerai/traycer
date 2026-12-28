@@ -1414,46 +1414,51 @@ function ChatComposerImpl(
   );
   const { sendNotice, noteKey, repeatsRefusal } =
     useSendNotice(sendDisabledNotice);
-  const { submitDraft, steerConflict, annotationPreparationPending, handover } =
-    useChatComposerSubmit({
-      taskId,
-      editorReadyTick,
-      activeBox: focused,
-      readBoxRevision,
-      draftAddress,
-      draftStored: openingDraft === undefined,
-      textOnly: textOnlyBox.textOnly,
-      editorRef,
-      pickerStore,
-      toolbarStore,
-      activeTurnStatus,
-      steerCapable,
-      steerEnabled,
-      steerByDefault,
-      hasStagedWorktreeIntent,
-      steerProtocolSupported,
-      getActiveTurnForSteer,
-      hasPendingApprovals,
-      sendDisabled: dispatchBlocked,
-      sendDisabledHint: sendBlockedHint,
-      sendNoticeRef: sendNotice,
-      workspaceBlocked,
-      imagesUnsupported,
-      imageJobs,
-      isIngestingImages,
-      attachmentPreparationPending: pastePending,
-      getDraftBlobBridgeSupported,
-      supplyFiles,
-      getQueuedSteerRestartConfirmationSupported,
-      getSteerWithOtherSettingsEndsTurn,
-      onSubmitMessage: submitWithGuide,
-      onSideChat,
-      targetHostId: tabHostId,
-      // The queued prompt this composer is pointed at, which is also what the
-      // tile's `onSubmitMessage` chooses its destination from - so it is part
-      // of the submit intent a preparation has to re-check before delivering.
-      queueEditTargetId: editingQueueItemId,
-    });
+  const {
+    canWaitForStop,
+    submitDraft,
+    steerConflict,
+    annotationPreparationPending,
+    handover,
+  } = useChatComposerSubmit({
+    taskId,
+    editorReadyTick,
+    activeBox: focused,
+    readBoxRevision,
+    draftAddress,
+    draftStored: openingDraft === undefined,
+    textOnly: textOnlyBox.textOnly,
+    editorRef,
+    pickerStore,
+    toolbarStore,
+    activeTurnStatus,
+    steerCapable,
+    steerEnabled,
+    steerByDefault,
+    hasStagedWorktreeIntent,
+    steerProtocolSupported,
+    getActiveTurnForSteer,
+    hasPendingApprovals,
+    sendDisabled: dispatchBlocked,
+    sendDisabledHint: sendBlockedHint,
+    sendNoticeRef: sendNotice,
+    workspaceBlocked,
+    imagesUnsupported,
+    imageJobs,
+    isIngestingImages,
+    attachmentPreparationPending: pastePending,
+    getDraftBlobBridgeSupported,
+    supplyFiles,
+    getQueuedSteerRestartConfirmationSupported,
+    getSteerWithOtherSettingsEndsTurn,
+    onSubmitMessage: submitWithGuide,
+    onSideChat,
+    targetHostId: tabHostId,
+    // The queued prompt this composer is pointed at, which is also what the
+    // tile's `onSubmitMessage` chooses its destination from - so it is part
+    // of the submit intent a preparation has to re-check before delivering.
+    queueEditTargetId: editingQueueItemId,
+  });
   const { clear: clearHandover, onTabBlocked } = handover;
   useImperativeHandle(props.tabBlockedRef, () => onTabBlocked, [onTabBlocked]);
   const handleEditorInput = useCallback(
@@ -1531,6 +1536,7 @@ function ChatComposerImpl(
   // re-checks it at dispatch, so this composer never re-renders when the
   // model catalog resolves.
   const { canSubmit, maySubmit, sendOffHint } = composerSubmitAvailability({
+    canWaitForStop,
     dispatchBlocked,
     awaitsAccess,
     sendBlockedHint,
@@ -2276,6 +2282,7 @@ function fallbackControlsCanAct(sendDisabled: boolean | undefined): boolean {
 
 function composerSubmitAvailability(
   args: CanSubmitDraftArgs & {
+    readonly canWaitForStop: boolean;
     readonly dispatchBlocked: boolean;
     /** An unsent chat's box holds a message no stored row records. */
     readonly unsentSubmittable: boolean;
@@ -2294,8 +2301,7 @@ function composerSubmitAvailability(
     args.draftHasFiles ||
     args.unsentSubmittable;
   const canSubmit =
-    (args.activeTurnStatus !== "stopping" ||
-      args.editingQueueItemId === null) &&
+    (args.activeTurnStatus !== "stopping" || args.canWaitForStop) &&
     !args.hasPendingApprovals &&
     !args.sendDisabled &&
     !args.workspaceBlocked &&
