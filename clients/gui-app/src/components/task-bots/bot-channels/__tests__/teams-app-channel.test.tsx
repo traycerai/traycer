@@ -358,6 +358,42 @@ describe("adding a bot with full access", () => {
     await waitFor(() => expect(screen.queryByText(note)).toBeNull());
   });
 
+  it("shows only Cancelling during the write and restores setup if it fails", async () => {
+    const failed = vi.spyOn(toast, "error");
+    const gate = Promise.withResolvers<void>();
+    const server = teamsServer(TEAMS_PAGE_STATES["first-add"].app, {
+      teamsWriteGate: gate.promise,
+      onTeamsWrite: () => ({ kind: "unavailable" }),
+    });
+    const user = setupConnectorUser();
+    open(server);
+    const note = /Teams is still setting up this bot/;
+    await screen.findByText(note);
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    try {
+      await waitForTeams(() =>
+        expect(opsOf(server, "teams-app.disconnect")).toHaveLength(1),
+      );
+      const line = await screen.findByText("Cancelling…");
+      expect(
+        line.closest('[role="status"]')?.querySelector('[aria-hidden="true"]'),
+      ).toBeTruthy();
+      expect(screen.queryByText("Adding @Reviewer")).toBeNull();
+      expect(screen.queryByText(note)).toBeNull();
+      expect(screen.queryByRole("button", { name: "Change teams" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
+    } finally {
+      gate.resolve();
+    }
+    await waitForTeams(() =>
+      expect(failed).toHaveBeenCalledWith("Couldn't change Teams. Try again."),
+    );
+    expect(screen.getByText("Adding @Reviewer")).not.toBeNull();
+    expect(screen.getByText(note)).not.toBeNull();
+    expect(screen.getByRole("button", { name: "Change teams" })).not.toBeNull();
+    expect(screen.getByRole("button", { name: "Cancel" })).not.toBeNull();
+  });
+
   it("keeps Change teams and Cancel usable through a long wait without offering Open in Teams", async () => {
     vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
     const app = TEAMS_PAGE_STATES["first-add"].app;

@@ -142,6 +142,27 @@ export function allTeamsAdding(app: ConnectedTeamsApp): boolean {
  * Teams is one of the services the bot can still be added to.
  */
 export function teamsRow(input: TeamsRowInput): TeamsRow | null {
+  const row = currentRow(input);
+  const end = row?.end;
+  if (
+    end?.label === "Cancel" &&
+    end.step.kind === "write" &&
+    end.step.write.op === "disconnect"
+  ) {
+    const { installKey } = end.step.write;
+    if (
+      input.pending.some(
+        (write) =>
+          write.op === "disconnect" &&
+          (write.installKey === null || write.installKey === installKey),
+      )
+    )
+      return { ...BARE, tone: "waiting", line: COPY.cancelling };
+  }
+  return row;
+}
+
+function currentRow(input: TeamsRowInput): TeamsRow | null {
   const { app, canEdit, removalsOnly } = input;
   let row: TeamsRow;
   switch (app.state) {

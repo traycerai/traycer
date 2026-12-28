@@ -237,7 +237,7 @@ function TeamsStanding(
           buttons={
             <>
               {buttons}
-              <ChangeTeamsWhileAdding {...props} />
+              {end === null ? null : <ChangeTeamsWhileAdding {...props} />}
             </>
           }
           end={

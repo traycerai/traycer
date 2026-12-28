@@ -342,6 +342,29 @@ describe("a bot's Teams row", () => {
     expect(drawn(rowOf(TEAMS_PAGE_STATES[name], {}))).toEqual(expected);
   });
 
+  it("only shows Cancelling for Cancel that disconnects the bot", () => {
+    const pending = [DISCONNECT.write];
+    const { app } = TEAMS_PAGE_STATES.on;
+    if (app.state !== "connected") throw new Error("not connected");
+    const expected = { ...QUIET, line: "Cancelling…", tone: "waiting" };
+    for (const name of ["adding", "first-add", "submitted"])
+      expect(drawn(rowOf(TEAMS_PAGE_STATES[name], { pending }))).toEqual(
+        expected,
+      );
+    expect(
+      drawn(
+        rowOf(TEAMS_PAGE_STATES.on, {
+          app: { ...app, teams: [], openUrl: null },
+          pending,
+        }),
+      ),
+    ).toEqual(expected);
+    for (const name of ["submitted-refused", "removed", "on", "admin"])
+      expect(rowOf(TEAMS_PAGE_STATES[name], { pending })).toEqual(
+        rowOf(TEAMS_PAGE_STATES[name], {}),
+      );
+  });
+
   it("asks for the teams of a connected bot that is in none, also while only a removal is pending", () => {
     const { app } = TEAMS_PAGE_STATES.on;
     if (app.state !== "connected") throw new Error("not connected");
