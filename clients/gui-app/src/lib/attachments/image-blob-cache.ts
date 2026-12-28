@@ -222,6 +222,8 @@ export interface ImageBlobCache {
     subject: string,
     pending: ImageBlobLease["promise"],
   ) => void;
+  /** A mounted reader can join this scoped lease without starting another read. */
+  hasEntry: (identity: string) => boolean;
   /** A matching lease may already have resolved while a sent image was hashing. */
   hasResolved: (identity: string) => boolean;
   /** Live entry count (diagnostics/tests). */
@@ -474,6 +476,7 @@ export function createImageBlobCache(
     acquire,
     retryWhenResolved,
     supersedePending,
+    hasEntry: (identity) => entries.has(identity),
     hasResolved: (identity) => Boolean(entries.get(identity)?.resolved),
     size: () => entries.size,
     discard,

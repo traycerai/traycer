@@ -1,3 +1,6 @@
+import { mayHaveSentPicture } from "./sent-chat-pictures";
+import { transcriptImageIndexed } from "./transcript-image-bytes-store";
+import { hasLandingImageBytes } from "@/lib/composer/landing-image-store";
 import { queueChatThumbnail } from "./chat-thumbnail-queue";
 import { useEffect, useState, type RefObject } from "react";
 
@@ -119,7 +122,7 @@ export function useImageBlobAcquisition(
     let currentLease: ImageBlobLease | null = null;
 
     const acquire = (): void => {
-      if (!current()) return;
+      if (!current()) return finishThumbnail?.();
       const lease = imageBlobCache.acquire(
         // The HASH, which is what the RPC is asked for. The subject still
         // scopes the cache entry - `acquire` serves a resolved or in-flight
@@ -194,8 +197,23 @@ export function useImageBlobAcquisition(
     };
 
     const button = thumbnail?.current;
-    if (button && !imageBlobCache.hasResolved(identity)) {
+    if (
+      button &&
+      !imageBlobCache.hasEntry(identity) &&
+      !mayHaveSentPicture(fetcher.scopeKey, hash) &&
+      !hasLandingImageBytes(hash)
+    ) {
       finishThumbnail = queueChatThumbnail(button, acquire);
+      // A cold window may still be opening its disk cache. Promote a queued
+      // hit without holding up visible reads or fetching the bytes twice.
+      if (finishThumbnail) {
+        void transcriptImageIndexed(identity).then((indexed) => {
+          if (!indexed || !current() || currentLease !== null) return;
+          finishThumbnail?.();
+          finishThumbnail = undefined;
+          acquire();
+        });
+      }
     } else acquire();
     unsubscribeRetry = subscribeRetry?.(() => {
       retryDelay = IMAGE_FETCH_RETRY_BASE_MS;

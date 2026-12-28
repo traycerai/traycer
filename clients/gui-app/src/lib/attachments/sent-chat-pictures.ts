@@ -222,6 +222,19 @@ async function waitForDigest(pending: Promise<void>[]): Promise<void> {
   }
 }
 
+/** Scheduling hint only. The reader below still verifies the digest and scope. */
+export function mayHaveSentPicture(scope: string, hash: string): boolean {
+  for (const picture of pictures) {
+    if (
+      picture.generation === imageBlobCache.generation &&
+      picture.scope === scope &&
+      (picture.hash === null || picture.hash === hash)
+    )
+      return true;
+  }
+  return false;
+}
+
 /** Wrap only mounted chat readers, outside the durable transcript cache. */
 export function withSentPictures(
   source: ScopedImageBytesFetcher,

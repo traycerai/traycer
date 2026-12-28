@@ -21,6 +21,11 @@ import {
   type ChatAttachmentReadClient,
   type ChatAttachmentScopeValue,
 } from "@/components/chat/chat-attachment-scope-context";
+import {
+  rememberSentPictures,
+  clearSentPictures,
+} from "@/lib/attachments/sent-chat-pictures";
+import * as landing from "@/lib/composer/landing-image-store";
 import { useChatAttachmentBlobSrc } from "@/lib/attachments/use-attachment-blob-src";
 import {
   imageBlobCache,
@@ -825,7 +830,7 @@ describe("a sent picture published after its message", () => {
     vi.useRealTimers();
   });
 
-  it("starts visible gallery reads first, warms the closest next and reuses a warm lease immediately", async () => {
+  function gallery() {
     let layout: () => void = () => {
       throw new Error("No observation");
     };
@@ -856,6 +861,70 @@ describe("a sent picture published after its message", () => {
         { wrapper },
       );
     };
+    return { picture, layout: () => layout() };
+  }
+
+  it("joins the scoped disk cache before an offscreen gallery read is scheduled", async () => {
+    const backend = createMemoryTranscriptImageBytesBackend();
+    installTranscriptImageBytesBackend(backend);
+    try {
+      publish();
+      await fetchOnce(scopeValue("gallery", true), true);
+      await readTranscriptImageBytes("__drain__");
+      const get = vi.spyOn(backend, "get");
+      const { picture } = gallery();
+      const above = picture(HASH, -170);
+      await advance(0);
+      expect(above.result.current.status).toBe("ready");
+      expect(get).toHaveBeenCalledOnce();
+      expect(request).toHaveBeenCalledOnce();
+    } finally {
+      installTranscriptImageBytesBackend(null);
+    }
+  });
+
+  it("takes custody of a just-sent picture above the viewport before its handoff expires", async () => {
+    const { picture, layout } = gallery();
+    const offline = Promise.withResolvers<ReadChatAttachmentResponse>();
+    request.mockReturnValue(offline.promise);
+    const visible = picture("slow", 110);
+    layout();
+    await advance(0);
+    const digest = Promise.withResolvers<string>();
+    const spy = vi
+      .spyOn(landing, "sha256Hex")
+      .mockReturnValueOnce(digest.promise);
+    try {
+      rememberSentPictures(
+        scopeValue("gallery", true),
+        { clientActionId: "send", messageId: "message" },
+        {
+          type: "imageAttachment",
+          attrs: {
+            id: "photo",
+            b64content: "iVBORw0KGgoD",
+            mimeType: "image/png",
+          },
+        },
+        undefined,
+      );
+      const above = picture(HASH, -170);
+      layout();
+      digest.resolve(HASH);
+      await advance(31_000);
+      expect(visible.result.current.status).toBe("loading");
+      expect(above.result.current.status).toBe("ready");
+      expect(request.mock.calls.map(([, params]) => params.hash)).toEqual([
+        "slow",
+      ]);
+    } finally {
+      spy.mockRestore();
+      clearSentPictures();
+    }
+  });
+
+  it("starts visible gallery reads first, warms the closest next and reuses a warm lease immediately", async () => {
+    const { picture, layout } = gallery();
     const first = Promise.withResolvers<ReadChatAttachmentResponse>();
     publish();
     request.mockReturnValueOnce(first.promise);
