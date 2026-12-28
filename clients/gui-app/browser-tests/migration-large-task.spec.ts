@@ -23,7 +23,10 @@ async function listOf(dialog: Locator): Promise<Locator> {
     .getByRole("heading", { name: "Migrating your task" })
     .count();
   if (waiting > 0) {
-    return dialog.locator("div.overflow-y-auto:visible").first();
+    return dialog
+      .locator("[data-old-row]")
+      .first()
+      .locator("xpath=ancestor::div[contains(@class, 'overflow-y-auto')][1]");
   }
   const panel = dialog.getByRole("tabpanel");
   if ((await panel.count()) > 0) {
