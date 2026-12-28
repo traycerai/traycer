@@ -4,6 +4,7 @@ import {
   mkdtempSync,
   rmSync,
   statfsSync,
+  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -102,17 +103,33 @@ const MEMORY_DISK = "/dev/shm";
 const MEMORY_DISK_FREE_BYTES = 1_000_000_000;
 
 /**
- * Linux's disk in memory, when it has the room. Tests that write files through
- * to the disk many times then cannot time out on a machine whose disk stalls.
+ * Linux's disk in memory, when it has the room and runs programs. Tests that
+ * write files through to the disk many times then cannot time out on a machine
+ * whose disk stalls.
  */
 export function memoryTempRoot(): string {
   if (process.platform !== "linux") return tmpdir();
   try {
-    accessSync(MEMORY_DISK, constants.W_OK);
     const { bavail, bsize } = statfsSync(MEMORY_DISK);
-    return bavail * bsize < MEMORY_DISK_FREE_BYTES ? tmpdir() : MEMORY_DISK;
+    if (bavail * bsize < MEMORY_DISK_FREE_BYTES) return tmpdir();
+    return runsPrograms(MEMORY_DISK) ? MEMORY_DISK : tmpdir();
   } catch {
     return tmpdir();
+  }
+}
+
+/** Tests run scripts they write, which a `noexec` mount refuses. */
+function runsPrograms(root: string): boolean {
+  const directory = mkdtempSync(path.join(root, "vt-exec-"));
+  try {
+    const program = path.join(directory, "program");
+    writeFileSync(program, "", { mode: 0o700 });
+    accessSync(program, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
   }
 }
 
