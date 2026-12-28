@@ -65,7 +65,10 @@ for (const mode of ["cold", "missing", "plain"]) {
         );
         const complete = "abcdef" + original;
         await checkFile(page, complete);
-        // Full-file views pick up deferred tokens on the next redraw.
+        // The editor colours the existing rows even before a full redraw.
+        await expect(
+          lines(page).first().locator("span[style]").first(),
+        ).toBeAttached();
         await page.locator("#wrap").dispatchEvent("click");
         await expect(
           lines(page).first().locator("span[style]").first(),
@@ -328,4 +331,51 @@ test("a failed incremental redraw leaves the full file render available", async 
   await page.keyboard.type("b");
   await failure;
   await checkFile(page, "ab" + original);
+});
+
+test("an early edit resumes colouring rows below an interrupted cold pass", async ({
+  page,
+}) => {
+  await start(page, "cold&long");
+  const last = lines(page).last();
+  await expect(last).toHaveText("const value2999 = 2999;");
+  const text = (await lines(page).allTextContents()).join("\n");
+  await page.keyboard.type("a");
+  await expect(page.locator("#test-state")).toHaveAttribute(
+    "data-saved",
+    "a" + text,
+  );
+  await expect(last.locator("span[style]")).toHaveCount(0);
+  await page.evaluate(() => {
+    // Hold only the second slice. The edit cancels this job and must
+    // schedule its own continuation even if its first line settles.
+    let firstJob: number | undefined;
+    function interrupt(
+      event: MessageEvent<{ type: string; jobId: number } | null>,
+    ) {
+      if (event.data?.type !== "tokenize") return;
+      if (firstJob === undefined) {
+        firstJob = event.data.jobId;
+        return;
+      }
+      if (event.data.jobId !== firstJob) return;
+      event.stopImmediatePropagation();
+      window.removeEventListener("message", interrupt, true);
+      document.documentElement.dataset.sweepPaused = "true";
+    }
+    window.addEventListener("message", interrupt, true);
+    window.dispatchEvent(new Event("release-grammar"));
+  });
+  await expect(page.locator("html")).toHaveAttribute(
+    "data-sweep-paused",
+    "true",
+  );
+  await expect(
+    lines(page).first().locator("span[style]").first(),
+  ).toBeAttached();
+  await expect(last.locator("span[style]")).toHaveCount(0);
+  await page.keyboard.type("b");
+  await expect(last.locator("span[style]").first()).toBeAttached();
+  await page.keyboard.type("c");
+  await checkFile(page, "abc" + text);
 });

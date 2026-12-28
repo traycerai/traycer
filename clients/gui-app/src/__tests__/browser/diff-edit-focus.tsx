@@ -316,7 +316,9 @@ const identity = {
   workspacePath: RUNNING_DIR,
   filePath: plain ? "example.txt" : FILE_NAME,
 };
-const initialText = "const first = 1;\nconst second = 2;";
+const initialText = params.has("long")
+  ? Array.from({ length: 3000 }, (_, i) => `const value${i} = ${i};`).join("\n")
+  : "const first = 1;\nconst second = 2;";
 
 if (params.has("file")) harness.worktreeContent = initialText;
 
