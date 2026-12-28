@@ -7,6 +7,11 @@ import { boxOf, fixture, nextFrames } from "./support/fixtures.ts";
 // the command is.
 
 const SANDBOX_NAME = "Host source checks and build comparison";
+const HOST_SURFACES = [
+  "start-card-monitor-sandbox",
+  "start-card-monitor-deleted",
+  "queued-message-row",
+];
 
 async function openBackground(page: Page): Promise<void> {
   await page.goto(fixture("managed-command-host-label"));
@@ -14,8 +19,16 @@ async function openBackground(page: Page): Promise<void> {
   await nextFrames(page, 2);
 }
 
+/** The cube that tells a sandbox's name from a command is drawn whole. */
+async function expectSandboxCube(surface: Locator): Promise<void> {
+  await expect(surface.getByRole("img", { name: "Sandbox" })).toBeInViewport({
+    ratio: 1,
+  });
+}
+
 /** Every character of the host's name is inside the box that shows it. */
 async function expectUncutHost(surface: Locator): Promise<void> {
+  await expectSandboxCube(surface);
   const name = surface.getByText(SANDBOX_NAME, { exact: true });
   await expect(name).toBeVisible();
   const cut = await name.evaluate((node) => {
@@ -67,6 +80,16 @@ test.describe("a narrow pane with a mouse", () => {
       await title.evaluate((node) => node.scrollWidth > node.clientWidth),
     ).toBe(true);
   });
+
+  test("a cut host name keeps its sandbox cube", async ({ page }) => {
+    await openBackground(page);
+    for (const surface of [
+      "managed-command-background-row-monitor-sandbox",
+      ...HOST_SURFACES,
+    ]) {
+      await expectSandboxCube(page.getByTestId(surface));
+    }
+  });
 });
 
 test.describe("a phone", () => {
@@ -95,11 +118,7 @@ test.describe("a phone", () => {
   });
 
   // A tooltip needs a pointer that hovers, and a deleted shell opens nothing.
-  for (const surface of [
-    "start-card-monitor-sandbox",
-    "start-card-monitor-deleted",
-    "queued-message-row",
-  ]) {
+  for (const surface of HOST_SURFACES) {
     test(`the shell's host is uncut in ${surface}`, async ({ page }) => {
       await page.goto(fixture("managed-command-host-label"));
       await expectUncutHost(page.getByTestId(surface));
@@ -135,6 +154,7 @@ for (const viewport of [
         "managed-command-output-details-command",
       );
       await expect(host).toBeInViewport({ ratio: 1 });
+      await expectSandboxCube(host);
       const hostBox = await boxOf(host);
       expect(hostBox.y + hostBox.height).toBeLessThanOrEqual(
         (await boxOf(command)).y,

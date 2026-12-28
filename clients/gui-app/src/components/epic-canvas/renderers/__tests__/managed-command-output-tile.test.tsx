@@ -5,6 +5,7 @@ import {
   fireEvent,
   render,
   screen,
+  within,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -156,6 +157,7 @@ import { makeManagedCommandOutputTileRef } from "@/stores/epics/canvas/tile-sche
 import { ManagedCommandOutputTile } from "../managed-command-output-tile";
 import { createFakeSandboxBinding } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
 import { listedComputerEntry } from "@/lib/host/test-support/listed-computer-entries";
+import { sandboxHostEntryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 
 const EPIC_ID = "epic-1";
 const TAB_ID = "tab-1";
@@ -520,18 +522,23 @@ describe("managed-command output window", () => {
   });
 
   it.each([
-    { kind: "monitor", monitoring: true },
-    { kind: "shell", monitoring: false },
+    { kind: "monitor", monitoring: true, hostKind: "computer" },
+    { kind: "shell", monitoring: false, hostKind: "sandbox" },
   ])(
-    "leads a $kind's details with its host's full name, and gives a cadence to a monitor only",
-    ({ monitoring }) => {
+    "leads a $kind's details with its $hostKind's full name, and gives a cadence to a monitor only",
+    ({ monitoring, hostKind }) => {
       const name =
         "Ada's build computer in the second floor server room by the window";
       const binding = createFakeSandboxBinding();
+      const entry =
+        hostKind === "sandbox"
+          ? {
+              ...sandboxHostEntryFixture("host-1", "awake", false),
+              label: name,
+            }
+          : listedComputerEntry("host-1", name, "connectable");
       binding.directory.findById.mockImplementation((hostId) =>
-        hostId === "host-1"
-          ? listedComputerEntry(hostId, name, "connectable")
-          : null,
+        hostId === "host-1" ? entry : null,
       );
       host.binding = binding;
       const stub = installOutputStub();
@@ -553,9 +560,13 @@ describe("managed-command output window", () => {
           .slice(0, 2)
           .map((term) => term.textContent),
       ).toEqual(["Host", "Command"]);
+      const hostValue = screen.getByTestId(
+        "managed-command-output-details-host",
+      );
+      expect(hostValue.textContent).toBe(name);
       expect(
-        screen.getByTestId("managed-command-output-details-host").textContent,
-      ).toBe(name);
+        within(hostValue).queryByRole("img", { name: "Sandbox" }) !== null,
+      ).toBe(hostKind === "sandbox");
       expect(screen.queryByText("Notifies") !== null).toBe(monitoring);
     },
   );

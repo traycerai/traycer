@@ -5,6 +5,7 @@ import {
   fireEvent,
   render,
   screen,
+  within,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
@@ -309,10 +310,23 @@ function anyLabel(): HTMLElement | null {
   return screen.queryByTestId(/^managed-command-host-pill-/);
 }
 
+function openTooltip(trigger: HTMLElement): HTMLElement {
+  fireEvent.focus(trigger);
+  return screen.getByRole("tooltip");
+}
+
 /** The text of the tooltip `trigger` opens. */
 function tooltipOf(trigger: HTMLElement): string {
-  fireEvent.focus(trigger);
-  return screen.getByRole("tooltip").textContent;
+  return openTooltip(trigger).textContent;
+}
+
+/** The cube that says the host named inside `element` is a sandbox. */
+function cubeIn(element: HTMLElement): HTMLElement | null {
+  return within(element).queryByRole("img", { name: "Sandbox" });
+}
+
+function pill(hostId: string): HTMLElement {
+  return screen.getByTestId(`managed-command-host-pill-${hostId}`);
 }
 
 beforeEach(() => {
@@ -376,6 +390,7 @@ describe("which shells are labelled with their host", () => {
     mountPanel(SHELL_HOST, false);
 
     expect(label(SHELL_HOST)?.textContent).toContain("My Laptop");
+    expect(cubeIn(pill(SHELL_HOST))).toBeNull();
   });
 
   it.each([
@@ -428,6 +443,7 @@ describe("what the label calls the host", () => {
       mountPanel(SHELL_HOST, false);
 
       expect(label(SHELL_HOST)?.textContent).toContain("new-box");
+      expect(cubeIn(pill(SHELL_HOST))).not.toBeNull();
       expect(auth.listSandboxes).not.toHaveBeenCalled();
     },
   );
@@ -515,10 +531,6 @@ interface Surface {
   readonly tooltipTrigger: (shellHostId: string) => HTMLElement;
 }
 
-function pillTrigger(shellHostId: string): HTMLElement {
-  return screen.getByTestId(`managed-command-host-pill-${shellHostId}`);
-}
-
 function startCard(shellHostId: string): ReactNode {
   return toolCard({
     event: "started",
@@ -584,12 +596,12 @@ const SURFACES: readonly Surface[] = [
   {
     surface: "restart card",
     show: (shellHostId) => mount(restartCard(shellHostId), CHAT_HOST),
-    tooltipTrigger: pillTrigger,
+    tooltipTrigger: pill,
   },
   {
     surface: "resume card",
     show: (shellHostId) => mount(resumeCard(shellHostId), CHAT_HOST),
-    tooltipTrigger: pillTrigger,
+    tooltipTrigger: pill,
   },
   {
     surface: "queued output badge",
@@ -599,21 +611,42 @@ const SURFACES: readonly Surface[] = [
 ];
 
 describe.each(SURFACES)("the $surface", ({ show, tooltipTrigger }) => {
-  beforeEach(async () => {
-    await mountDirectory(
-      [computer(CHAT_HOST, "Chat Mac"), computer(SHELL_HOST, "Build Mac")],
+  function mountWith(shellHost: HostDirectoryEntry) {
+    return mountDirectory(
+      [computer(CHAT_HOST, "Chat Mac"), shellHost],
       VIEWER_HOST,
     );
-  });
+  }
 
-  it("names another host, in the label and its tooltip", () => {
-    show(SHELL_HOST);
+  it.each([
+    {
+      kind: "computer",
+      shellHost: computer(SHELL_HOST, "Build Mac"),
+      name: "Build Mac",
+      cube: false,
+    },
+    {
+      kind: "sandbox",
+      shellHost: sandboxHostEntryFixture(SHELL_HOST, "awake", false),
+      name: "build-box",
+      cube: true,
+    },
+  ])(
+    "names another $kind, in the label and its tooltip",
+    async ({ shellHost, name, cube }) => {
+      await mountWith(shellHost);
+      show(SHELL_HOST);
 
-    expect(label(SHELL_HOST)?.textContent).toContain("Build Mac");
-    expect(tooltipOf(tooltipTrigger(SHELL_HOST))).toContain("On Build Mac");
-  });
+      expect(label(SHELL_HOST)?.textContent).toContain(name);
+      expect(cubeIn(pill(SHELL_HOST)) !== null).toBe(cube);
+      const tooltip = openTooltip(tooltipTrigger(SHELL_HOST));
+      expect(tooltip.textContent).toContain(`On ${name}`);
+      expect(cubeIn(tooltip) !== null).toBe(cube);
+    },
+  );
 
-  it("carries no label for a shell on the chat's own host", () => {
+  it("carries no label for a shell on the chat's own host", async () => {
+    await mountWith(computer(SHELL_HOST, "Build Mac"));
     show(CHAT_HOST);
 
     expect(anyLabel()).toBeNull();
@@ -766,6 +799,7 @@ describe("a destroyed sandbox", () => {
 
     expect(service.findById(SHELL_HOST)).toBeNull();
     expect(label(SHELL_HOST)?.textContent).toContain("build-box");
+    expect(cubeIn(pill(SHELL_HOST))).not.toBeNull();
   });
 
   it.each([
@@ -780,6 +814,7 @@ describe("a destroyed sandbox", () => {
 
       expect(label(SHELL_HOST)?.textContent).toContain("Another computer");
       expect(label(SHELL_HOST)?.textContent).not.toContain(SHELL_HOST);
+      expect(cubeIn(pill(SHELL_HOST))).toBeNull();
     },
   );
 });

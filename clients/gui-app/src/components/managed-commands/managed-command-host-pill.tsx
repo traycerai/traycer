@@ -1,4 +1,6 @@
 import type { ReactNode } from "react";
+import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
+import { Box } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
@@ -26,34 +28,66 @@ function otherHostId(hosts: ShellAndChatHosts): string | null {
   return shellHostId === chatHostId ? null : shellHostId;
 }
 
+interface NamedHost {
+  readonly name: string;
+  readonly sandbox: boolean;
+}
+
 /**
- * A host's name, or `null` when nothing names it; never its id. The sandbox
- * list can name a new sandbox before the directory does, so its last answer is
- * the fallback; it is only read here, never fetched. A destroyed sandbox leaves
- * both, and keeps the name it was destroyed under.
+ * A host's name and whether it is a sandbox, or `null` when nothing names it;
+ * never its id. The sandbox list can name a new sandbox before the directory
+ * does, so its last answer is the fallback; it is only read here, never
+ * fetched. A destroyed sandbox leaves both, and keeps the name it was destroyed
+ * under.
  */
-function useHostName(hostId: string): string | null {
+function useNamedHost(hostId: string): NamedHost | null {
   const entry = useHostDirectoryEntry(hostId);
-  const sandbox = useSandboxRow("hostId", hostId, false);
+  const listed = useSandboxRow("hostId", hostId, false);
   const ended = useEndedSandboxHost(hostId);
-  for (const label of [entry?.label, sandbox?.displayName, ended?.name]) {
+  const sandbox =
+    listed !== undefined ||
+    ended !== null ||
+    (entry !== null &&
+      isRemoteHostDirectoryEntry(entry) &&
+      entry.sandbox !== null);
+  for (const label of [entry?.label, listed?.displayName, ended?.name]) {
     const name = hostNameFromLabel(label ?? null, hostId);
-    if (name !== UNNAMED_HOST_LABEL) return name;
+    if (name !== UNNAMED_HOST_LABEL) return { name, sandbox };
   }
   return null;
+}
+
+/**
+ * A sandbox is named after its work, which reads like a second command, so its
+ * name follows the cube the app draws a sandbox with (`HostGlyph`). Inline, so
+ * a name that wraps wraps under it and one that is cut keeps it.
+ */
+function HostNameText(props: { readonly host: NamedHost }): ReactNode {
+  return (
+    <>
+      {props.host.sandbox ? (
+        <Box
+          role="img"
+          aria-label="Sandbox"
+          className="mr-1 inline size-3 align-[-0.125em]"
+        />
+      ) : null}
+      {props.host.name}
+    </>
+  );
 }
 
 /** A shell's host in its output's details: by name, uncut, whichever it is. */
 export function ManagedCommandHostName(props: {
   readonly hostId: string;
 }): ReactNode {
-  const name = useHostName(props.hostId);
+  const host = useNamedHost(props.hostId);
   return (
     <span
       className="font-medium wrap-anywhere text-foreground"
       data-testid="managed-command-output-details-host"
     >
-      {name ?? "Unknown host"}
+      {host === null ? "Unknown host" : <HostNameText host={host} />}
     </span>
   );
 }
@@ -110,10 +144,10 @@ function OtherHostPill(props: {
   readonly showTooltip: boolean;
   readonly className: string | undefined;
 }): ReactNode {
-  const name = useHostName(props.hostId);
+  const host = useNamedHost(props.hostId);
   return (
     <TooltipWrapper
-      label={props.showTooltip && name !== null ? `On ${name}` : null}
+      label={props.showTooltip && host !== null ? <OnHost host={host} /> : null}
       side="top"
       sideOffset={undefined}
       align={undefined}
@@ -130,7 +164,7 @@ function OtherHostPill(props: {
         </span>
         {/* Touch opens no tooltip, so there the name wraps rather than cuts. */}
         <span className="min-w-0 truncate pointer-coarse:wrap-anywhere pointer-coarse:whitespace-normal">
-          {name ?? "Another computer"}
+          {host === null ? "Another computer" : <HostNameText host={host} />}
         </span>
       </span>
     </TooltipWrapper>
@@ -154,8 +188,16 @@ export function ManagedCommandHostTooltip(
 }
 
 function OtherHostTooltipLine(props: { readonly hostId: string }): ReactNode {
-  const name = useHostName(props.hostId);
-  return name === null ? null : <span>On {name}</span>;
+  const host = useNamedHost(props.hostId);
+  return host === null ? null : <OnHost host={host} />;
+}
+
+function OnHost(props: { readonly host: NamedHost }): ReactNode {
+  return (
+    <span>
+      On <HostNameText host={props.host} />
+    </span>
+  );
 }
 
 /**
