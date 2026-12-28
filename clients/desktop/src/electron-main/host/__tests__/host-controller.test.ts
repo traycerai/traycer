@@ -12803,6 +12803,36 @@ describe("failed outcomes carry the CLI error code", () => {
 // round-trip. Absent today (`undefined`), so every row here is red on
 // current bytes.
 // ---------------------------------------------------------------------------
+const cliMessage = "Run the command from a terminal outside Traycer.";
+const reopenMessage =
+  "Traycer needs to reopen to update the host on this computer.";
+
+function windowsHandoffRefusal(): TraycerCliError {
+  return Object.assign(
+    new TraycerCliError("E_SERVICE_CONTROL_FAILED", cliMessage),
+    { details: { reason: "windows-host-ancestry" } },
+  );
+}
+
+it("keeps terminal instructions out of a host stop refusal", async () => {
+  const controller = newController("production");
+  vi.mocked(streamBundledTraycerCliJson).mockRejectedValueOnce(
+    windowsHandoffRefusal(),
+  );
+  expect(
+    await controller.stopHost({
+      mode: "force",
+      spawn: "attached",
+      withdrawal: null,
+    }),
+  ).toEqual({
+    kind: "failed",
+    message:
+      "Choose File → Exit, then open Traycer from the Start menu and try again.",
+  });
+  expect((await controller.getStatus()).lastEnsureFailure).toBeNull();
+});
+
 describe("HostControllerStatus.lastEnsureFailure", () => {
   it("keeps the Windows reopen action while the reachable host is too old", async () => {
     const controller = newController("production");
@@ -12811,13 +12841,7 @@ describe("HostControllerStatus.lastEnsureFailure", () => {
       runtimeVersion: "1.5.4",
     });
     vi.mocked(streamBundledTraycerCliJson).mockRejectedValueOnce(
-      Object.assign(
-        new TraycerCliError(
-          "E_SERVICE_CONTROL_FAILED",
-          "Run the command from a terminal outside Traycer.",
-        ),
-        { details: { reason: "windows-host-ancestry" } },
-      ),
+      windowsHandoffRefusal(),
     );
     const outcome = await controller.convergeReady(
       false,
@@ -21649,6 +21673,41 @@ describe("manual Update now selects the carried archive", () => {
     runtimeVersion: "1.6.0",
     action: "installed" as const,
   };
+
+  it.each(["ensure", "apply"] as const)(
+    "publishes a refused manual %s even without a prior failed ensure",
+    async (command) => {
+      const controller = newController("production");
+      writeInstallRecord("production", {
+        version: "1.5.4",
+        runtimeVersion: "1.5.4",
+      });
+      writePidMetadata("production", { version: "1.5.4", pid: process.pid });
+      if (command === "ensure") writeCarriedDescriptor("2.0.0-rc.1");
+      else writeStagedRecord("production", "1.8.0", "1.8.0");
+      const latest = command === "ensure" ? "1.5.4" : "1.8.0";
+      vi.mocked(runBundledTraycerCliJson).mockResolvedValue(
+        availableSnapshotFixture(latest, [latest]),
+      );
+      vi.mocked(streamBundledTraycerCliJson).mockImplementation(
+        async (opts) => {
+          if (opts.args.includes("download")) return { data: {} };
+          throw windowsHandoffRefusal();
+        },
+      );
+      const result = await controller.applyStaged("manual", false);
+      expect(commands(command)).toHaveLength(1);
+      expect((await controller.getStatus()).lastEnsureFailure).toEqual({
+        code: "E_WINDOWS_HOST_REOPEN_REQUIRED",
+        message: reopenMessage,
+      });
+      expect(result).toMatchObject({
+        kind: "failed",
+        message: reopenMessage,
+        errorCode: "E_WINDOWS_HOST_REOPEN_REQUIRED",
+      });
+    },
+  );
 
   it("installs the carried 1.6.0 while the registry latest is still 1.5.4, and launch does not", async () => {
     writeInstallRecord("production", {

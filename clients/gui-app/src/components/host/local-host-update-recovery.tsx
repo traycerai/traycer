@@ -34,11 +34,6 @@ function RecoveryStatus(props: {
   readonly children: ReactNode;
 }): ReactNode {
   const { data } = useQuery(hostControllerStatusQueryOptions(props.management));
-  const request = useMutation({
-    mutationKey: runnerMutationKeys.reopenForHostUpdate(),
-    mutationFn: () => props.reopen(),
-    retry: false,
-  });
   if (
     data?.lastEnsureFailure?.code !== WINDOWS_HOST_REOPEN_REQUIRED.code ||
     data.removedByUser
@@ -49,6 +44,21 @@ function RecoveryStatus(props: {
       <p role="status" className="max-w-md text-ui-sm text-muted-foreground">
         {WINDOWS_HOST_REOPEN_REQUIRED.message}
       </p>
+      <HostUpdateReopenButton reopen={props.reopen} />
+    </div>
+  );
+}
+
+export function HostUpdateReopenButton(props: {
+  readonly reopen: () => Promise<void>;
+}): ReactNode {
+  const request = useMutation({
+    mutationKey: runnerMutationKeys.reopenForHostUpdate(),
+    mutationFn: () => props.reopen(),
+    retry: false,
+  });
+  return (
+    <>
       <Button
         type="button"
         size="sm"
@@ -70,6 +80,6 @@ function RecoveryStatus(props: {
           the Start menu.
         </p>
       ) : null}
-    </div>
+    </>
   );
 }

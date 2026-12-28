@@ -429,6 +429,27 @@ describe("HostUpdateBanner (Host Update Layer Redesign, D4)", () => {
     cleanup();
   });
 
+  it("offers Reopen Traycer for a blocked local host even after switching computers", async () => {
+    const reopenForHostUpdate = vi.fn(() => Promise.resolve());
+    const management = makeManagement({
+      status: {
+        ...READY_STATUS,
+        lastEnsureFailure: {
+          code: "E_WINDOWS_HOST_REOPEN_REQUIRED",
+          message:
+            "Traycer needs to reopen to update the host on this computer.",
+        },
+      },
+    });
+    renderBanner(makeHost({ ...management, reopenForHostUpdate }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Reopen Traycer" }),
+    );
+    await waitFor(() => expect(reopenForHostUpdate).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole("button", { name: "Update now" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  });
+
   it("renders 'Update now' when the status is updateReady", async () => {
     const management = makeManagement({ status: READY_STATUS });
     renderBanner(makeHost(management));

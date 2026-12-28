@@ -153,6 +153,7 @@ import { bootstrapHostWithInstallState } from "./host-install-state";
 import {
   checkForUpdatesAfterResume,
   checkForUpdatesNow,
+  disarmQuitInstall,
   installAutoUpdater,
   isInstallingUpdate,
 } from "../app/updater";
@@ -2320,6 +2321,9 @@ function wireAppLifecycle(
         services.quitState.consumeHostUpdateReopen() &&
         !isRelaunchIntendedQuit()
       ) {
+        // A downloaded Windows installer also listens for quit. Give the
+        // Explorer relaunch sole ownership only once quit is authorized.
+        disarmQuitInstall();
         app.relaunch({
           execPath: join(
             process.env.SystemRoot ?? "C:\\Windows",

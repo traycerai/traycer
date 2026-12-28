@@ -285,6 +285,8 @@ function restartTargetArgs(target: RestartTargetHost | null): string[] {
 // `host service start` could not start the service: on a packaged Mac whose
 // job launchd no longer has loaded, the start that is left is a register.
 const SERVICE_CONTROL_FAILED_CODE = "E_SERVICE_CONTROL_FAILED";
+const WINDOWS_HANDOFF_RETRY =
+  "Choose File → Exit, then open Traycer from the Start menu and try again.";
 function isWindowsHandoffRefusal(err: unknown): boolean {
   return (
     err instanceof TraycerCliError &&
@@ -4513,7 +4515,9 @@ export class HostController {
     request: StopHostRequest,
   ): StopHostOutcome {
     const code = err instanceof TraycerCliError ? err.code : null;
-    const message = describeError(err);
+    const message = isWindowsHandoffRefusal(err)
+      ? WINDOWS_HANDOFF_RETRY
+      : describeError(err);
     switch (code) {
       case HOST_BUSY_CODE:
         log.info("[host-controller] host stop refused", {
@@ -5143,16 +5147,14 @@ export class HostController {
 
   private classifyEnsureLikeError<T>(err: unknown): MutationOutcome<T> {
     // For `recordEnsureOutcome`, which runs once this ensure's job returns.
-    if (isWindowsHandoffRefusal(err)) {
-      this.ensureFailureCode = WINDOWS_HOST_REOPEN_REQUIRED.code;
-      return {
-        kind: "failed",
-        message: WINDOWS_HOST_REOPEN_REQUIRED.message,
-        errorCode: WINDOWS_HOST_REOPEN_REQUIRED.code,
-      };
-    }
-    this.ensureFailureCode = err instanceof TraycerCliError ? err.code : null;
-    return this.classifyMutationSubprocessError(err, "retry-with-force");
+    const outcome = this.classifyApplyLikeError<T>(err, "retry-with-force");
+    this.ensureFailureCode =
+      outcome.kind === "failed"
+        ? outcome.errorCode
+        : err instanceof TraycerCliError
+          ? err.code
+          : null;
+    return outcome;
   }
 
   /**
@@ -5255,7 +5257,7 @@ export class HostController {
       return {
         kind: "failed",
         message: isWindowsHandoffRefusal(err)
-          ? WINDOWS_HOST_REOPEN_REQUIRED.message
+          ? WINDOWS_HANDOFF_RETRY
           : hostUpdateFailureMessage(err.code, err.message),
         errorCode: err.code,
       };
@@ -6390,6 +6392,18 @@ export class HostController {
     err: unknown,
     continuation: BusyContinuation,
   ): MutationOutcome<T> {
+    // Manual Update now can run either a carried ensure or staged apply
+    // without going through convergeReady's recordEnsureOutcome. Publish
+    // the same evidence for status subscribers and the guarded reopen IPC.
+    if (isWindowsHandoffRefusal(err)) {
+      this.lastEnsureFailure = WINDOWS_HOST_REOPEN_REQUIRED;
+      this.notifyStatusInputsChanged();
+      return {
+        kind: "failed",
+        message: WINDOWS_HOST_REOPEN_REQUIRED.message,
+        errorCode: WINDOWS_HOST_REOPEN_REQUIRED.code,
+      };
+    }
     return this.classifyMutationSubprocessError(err, continuation);
   }
 
