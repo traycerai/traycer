@@ -139,6 +139,10 @@ import {
   optimisticQueuedItemClientActionId,
 } from "@/stores/chats/optimistic-queue";
 import type { AgentSenderDisplay } from "@/lib/chat/sender-display";
+import {
+  CONTINUATION_PENDING,
+  CONTINUATION_STARTED,
+} from "@/stores/chats/hidden-transcript-notices";
 import { manualRungAnchorSegmentId } from "@/stores/chats/manual-rung-anchor";
 import { routingSettledNoticeSegmentId } from "@/stores/chats/routing-settled-notice";
 import type {
@@ -3568,8 +3572,7 @@ function promisesContinuation(
     block.type === "error" &&
     (block.code === "HOST_SHUTDOWN" ||
       block.code === "TURN_ENDING_UNRECORDED") &&
-    block.message ===
-      "Stopped when Traycer closed. It continues when Traycer opens again."
+    block.message === CONTINUATION_PENDING
   );
 }
 
@@ -3651,7 +3654,7 @@ function displayTurnEnding(
     ...acc,
     blocks: acc.blocks.map((block) =>
       promisesContinuation(block)
-        ? { ...block, message: "Stopped when Traycer closed." }
+        ? { ...block, message: CONTINUATION_STARTED }
         : block,
     ),
   };

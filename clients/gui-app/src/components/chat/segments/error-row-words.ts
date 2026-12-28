@@ -12,7 +12,11 @@ import {
   type SandboxRefusalCopy,
 } from "@traycer/protocol/host/agent/gui/sandbox-refusal-copy";
 import { unknownPayerFrozenRefusalCopy } from "@/components/chat/segments/sandbox-refusal-copy";
-import { visibleErrorMessage } from "@/stores/chats/hidden-transcript-notices";
+import {
+  CONTINUATION_PENDING,
+  CONTINUATION_STARTED,
+  visibleErrorMessage,
+} from "@/stores/chats/hidden-transcript-notices";
 import type { MessageSegment } from "@/stores/composer/chat-store";
 
 /** What a bot's conversation says of an error with no reason of its own. */
@@ -28,12 +32,20 @@ export const BOT_COULD_NOT_REPLY = "The bot couldn't reply.";
 export function errorRowPresentation(
   reason: AgentFailureReason | null,
   code: string | null,
+  message: string,
 ): {
   readonly presentation: AgentFailurePresentation;
   readonly headline: string | null;
 } {
   if (reason === null) {
-    const untyped = presentationForUntypedCode(code);
+    // A launch that never started shares this code. Only the recovery
+    // message warrants the shutdown heading. Keep the code for reports.
+    const recovered =
+      code === "TURN_ENDING_UNRECORDED" &&
+      (message === CONTINUATION_PENDING || message === CONTINUATION_STARTED);
+    const untyped = presentationForUntypedCode(
+      recovered ? "HOST_SHUTDOWN" : code,
+    );
     if (untyped !== null) return untyped;
   }
   return {
@@ -55,6 +67,7 @@ export function transcriptErrorText(segment: ErrorMessageSegment): string {
   const { presentation, headline } = errorRowPresentation(
     segment.failure?.reason ?? null,
     code,
+    message,
   );
   return [
     presentation === "interrupted" && headline !== null ? headline : code,
@@ -113,6 +126,7 @@ export function conversationErrorText(segment: ErrorMessageSegment): string {
   const { presentation, headline } = errorRowPresentation(
     segment.failure?.reason ?? null,
     code,
+    message,
   );
   return [
     presentation === "interrupted" && headline !== null
@@ -157,6 +171,7 @@ export function failureWords({
   const { presentation, headline } = errorRowPresentation(
     failure?.reason ?? null,
     code,
+    message,
   );
   const named = presentation === "interrupted" && headline !== null;
   return {

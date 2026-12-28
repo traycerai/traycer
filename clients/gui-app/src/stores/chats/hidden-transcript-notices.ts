@@ -146,6 +146,12 @@ export function segmentsShownInTranscript(
   return segments.filter((segment) => !hidden(segment));
 }
 
+// The host promises one continuation. After it starts the transcript
+// shortens that exact message, but both forms describe the same interruption.
+export const CONTINUATION_PENDING =
+  "Stopped when Traycer closed. It continues when Traycer opens again.";
+export const CONTINUATION_STARTED = "Stopped when Traycer closed.";
+
 /** Earlier hosts included a queue control in the persisted notice. Keep the
  * historical reason identical in the transcript and its search results. */
 export function visibleErrorMessage(

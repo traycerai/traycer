@@ -431,26 +431,39 @@ describe("a jump in the Focused view over the Focused index", () => {
   });
 
   it.each([
-    { scenario: "a hidden Read", resumed: true, boundary: "message-silent" },
+    {
+      scenario: "a hidden Read",
+      resumed: true,
+      boundary: "message-silent",
+      code: "TURN_ENDING_UNRECORDED",
+    },
     {
       scenario: "a lagging boundary",
+      code: "TURN_ENDING_UNRECORDED",
       resumed: true,
       boundary: "cut",
     },
     {
       scenario: "a hidden Read without a fork boundary",
+      code: "HOST_SHUTDOWN",
       resumed: true,
       boundary: null,
     },
-    { scenario: "a chat still waiting", resumed: false, boundary: "cut" },
+    {
+      scenario: "a chat still waiting",
+      resumed: false,
+      boundary: "cut",
+      code: "TURN_ENDING_UNRECORDED",
+    },
     {
       scenario: "an older visible fork boundary",
+      code: "HOST_SHUTDOWN",
       resumed: false,
       boundary: "message-send-25",
     },
   ])(
     "shows the session ending across views for $scenario",
-    async ({ resumed, boundary }) => {
+    async ({ resumed, boundary, code }) => {
       const stopped = "Stopped when Traycer closed.";
       const waiting = stopped + " It continues when Traycer opens again.";
       const cut = assistantRecord("cut", 129, [
@@ -460,7 +473,7 @@ describe("a jump in the Focused view over the Focused index", () => {
           timestamp: 129,
           status: "completed",
           message: waiting,
-          code: "HOST_SHUTDOWN",
+          code,
           recoverable: true,
           failure: null,
         },
@@ -481,6 +494,7 @@ describe("a jump in the Focused view over the Focused index", () => {
           fireEvent.click(details);
           await settleLegendList();
         }
+        expect(row.textContent).toContain("Session ended");
         expect(document.body.textContent).toContain(stopped);
         return document.body.textContent.includes(waiting) ? waiting : stopped;
       }
