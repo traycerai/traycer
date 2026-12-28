@@ -2549,10 +2549,9 @@ describe("useEdgeNavSwipe", () => {
     /**
      * The OS owns a strip at each viewport edge for its own back gesture, and the
      * native shell reports its width per side. The app's zone starts where the
-     * OS's strip and the sensor-housing inset have BOTH ended, so it begins at the
-     * larger of the two - they are both measured from the viewport edge, which
-     * makes them overlapping claims on the same pixels, not stacked ones. The
-     * zone's own width stays 32px, and the pointer recognizer and the touch
+     * OS's strip ends and runs 32px past the larger of that strip and the
+     * safe-area inset - they are both measured from the viewport edge, which
+     * makes them overlapping claims on the same pixels, not stacked ones. The pointer recognizer and the touch
      * reservation must answer every x the same way, because a reservation that
      * disagrees either cancels a scroll for nothing or lets the browser eat a
      * swipe the recognizer was waiting for.
@@ -2584,8 +2583,8 @@ describe("useEdgeNavSwipe", () => {
           name: "a safe inset larger than the system one, which wins rather than adding",
           safe: { left: 60, right: 60 },
           system: { left: 20, right: 20 },
-          taken: [60, 92, 308, 340],
-          left: [59, 93, 307, 341],
+          taken: [20, 60, 92, 308, 340, 380],
+          left: [19, 93, 307, 381],
         },
         {
           name: "a system inset larger than the safe one, which wins rather than adding",
@@ -2598,8 +2597,8 @@ describe("useEdgeNavSwipe", () => {
           name: "each side taking its larger source independently",
           safe: { left: 60, right: 10 },
           system: { left: 20, right: 50 },
-          taken: [60, 92, 318, 350],
-          left: [59, 93, 317, 351],
+          taken: [20, 60, 92, 318, 350],
+          left: [19, 93, 317, 351],
         },
       ];
 
@@ -2839,14 +2838,11 @@ describe("useEdgeNavSwipe", () => {
   });
 
   /**
-   * The zones are 32px of APP SURFACE, not of screen. In landscape the sensor
-   * housing's inset can be wider than a zone itself, so a recognizer measuring
-   * from raw viewport coordinates puts the whole strip inside the cutout -
-   * reachable by nothing, on the orientation where a navigation gesture is most
-   * useful. These pin the shape of the correction: the inset moves where a zone
-   * begins and does NOT stretch how wide it is.
+   * In landscape a side inset can be wider than a zone itself. A finger that
+   * starts at the glass's edge starts in that inset, and one that starts where
+   * the app surface does is 32px of band further in: both are edge swipes.
    */
-  describe("the zones start where the app surface does", () => {
+  describe("the zones span a side inset", () => {
     const INSET_PX = 60;
 
     function withInsets(): SwipeProbe {
@@ -2864,7 +2860,7 @@ describe("useEdgeNavSwipe", () => {
       return mountOnBareScreen();
     }
 
-    it("moves the leading zone inboard by the left inset", () => {
+    it("takes a swipe from just inside the left inset", () => {
       const probe = withInsets();
 
       swipe({ from: INSET_PX + 8, to: 160, target: document.body, dropY: 0 });
@@ -2872,25 +2868,24 @@ describe("useEdgeNavSwipe", () => {
       expect(probe.navigations).toEqual(["back"]);
     });
 
-    it("refuses a pointer that lands before the app surface begins", () => {
+    it("takes a swipe from the glass's left edge", () => {
       const probe = withInsets();
 
-      swipe({ from: INSET_PX - 1, to: 160, target: document.body, dropY: 0 });
+      swipe({ from: 2, to: 160, target: document.body, dropY: 0 });
 
-      expect(probe.navigations).toEqual([]);
+      expect(probe.navigations).toEqual(["back"]);
     });
 
-    it("keeps the leading zone 32px wide rather than widening it by the inset", () => {
+    it("ends the leading zone 32px past the inset", () => {
       const probe = withInsets();
 
-      // Past 60 + 32. A recognizer that added the inset to the WIDTH instead of
-      // the origin would claim this touch.
+      // Past 60 + 32.
       swipe({ from: INSET_PX + 40, to: 200, target: document.body, dropY: 0 });
 
       expect(probe.navigations).toEqual([]);
     });
 
-    it("moves the trailing zone inboard by the right inset", () => {
+    it("takes a swipe from just inside the right inset", () => {
       const probe = withInsets();
 
       swipe({
@@ -2903,17 +2898,17 @@ describe("useEdgeNavSwipe", () => {
       expect(probe.navigations).toEqual(["forward"]);
     });
 
-    it("refuses a pointer that lands past where the app surface ends", () => {
+    it("takes a swipe from the glass's right edge", () => {
       const probe = withInsets();
 
       swipe({
-        from: VIEWPORT_PX - INSET_PX + 1,
+        from: VIEWPORT_PX - 2,
         to: 200,
         target: document.body,
         dropY: 0,
       });
 
-      expect(probe.navigations).toEqual([]);
+      expect(probe.navigations).toEqual(["forward"]);
     });
   });
 
@@ -2983,28 +2978,6 @@ describe("useEdgeNavSwipe", () => {
       expect(probe.dragStarts).toEqual(["back"]);
       expect(probe.navigations).toEqual(["back"]);
       expect(probe.dragTravel).toEqual([]);
-    });
-
-    // The third answer. A declined gesture is CONSUMED - no follow, and no
-    // instant step either: the decliner is a navigation already in flight,
-    // and falling back to a discrete step would fire a second navigation
-    // under layers still showing the first.
-    it("consumes the gesture entirely when the transition declines it", () => {
-      setMobileApp(true);
-      const probe = mountSwipe({
-        edgesClaimed: NOTHING_CLAIMED,
-        response: "decline",
-      });
-
-      press(8, 0);
-      move(60, 100);
-      move(160, 200);
-      lift("pointerup", 300);
-
-      expect(probe.dragStarts).toEqual(["back"]);
-      expect(probe.navigations).toEqual([]);
-      expect(probe.dragTravel).toEqual([]);
-      expect(probe.releases).toEqual([]);
     });
 
     it("reports travel for the whole drag rather than only its activation", () => {

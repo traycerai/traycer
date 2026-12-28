@@ -2,8 +2,10 @@ import { ComputerNeededState } from "@/components/host/computer-needed-state";
 import { allowsBrowserLoginSync } from "@traycer-clients/shared/host-client/browser-login-ownership";
 import { loggableIpcError } from "@traycer-clients/shared/platform/desktop-state-fault";
 import {
+  useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
   type ReactNode,
@@ -47,6 +49,7 @@ import type {
   BrowserSavedLoginSitesResponse,
 } from "@traycer/protocol/host/browser/contracts";
 import { useBrowserFocusStore } from "@/stores/settings/browser-focus-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { hostNameFromLabel } from "@/hooks/agent/use-host-reachability";
 import { HostReadFailure } from "@/components/settings/host-scope/host-scope-gate";
@@ -196,7 +199,17 @@ function BrowserSavedLoginsRows(props: {
 }): ReactNode {
   const hostId = useAddressableHostId();
   const showSavedSites = allowsBrowserLoginSync(useHostDirectoryEntry(hostId));
-  const sites = useBrowserSavedLoginSitesQuery({ enabled: showSavedSites });
+  const viewerId = useAuthStore(
+    (state) => state.contextMetadata?.userId ?? null,
+  );
+  const sites = useBrowserSavedLoginSitesQuery({
+    enabled: showSavedSites,
+    viewerId,
+  });
+  const { refetch } = sites;
+  const refresh = useCallback(() => {
+    void refetch({ cancelRefetch: false });
+  }, [refetch]);
   const importTriggerRef = useRef<HTMLButtonElement>(null);
   const [importOpened, setImportOpened] = useState(false);
   const requested = useBrowserFocusStore((state) => state.openImportLogins);
@@ -228,6 +241,7 @@ function BrowserSavedLoginsRows(props: {
         />
         {showSavedSites ? (
           <SavedWebsiteSessionsRow
+            key={JSON.stringify([hostId, viewerId])}
             browserView={props.browserView}
             data={sites.data ?? null}
             computerNeeded={sites.computerNeeded}
@@ -239,9 +253,17 @@ function BrowserSavedLoginsRows(props: {
             onImport={() => {
               setImportOpen(true);
             }}
-            onRefresh={() => {
-              void sites.refetch();
-            }}
+            onRefresh={refresh}
+            readBeforeRemoval={
+              sites.data?.removal === undefined
+                ? null
+                : async () => {
+                    // Join a mount refresh instead of treating its late reply as
+                    // the outcome of the removal about to be requested.
+                    const result = await refetch({ cancelRefetch: false });
+                    return result.isSuccess ? result.data : null;
+                  }
+            }
             onRetry={() => {
               if (hostId !== null) redialHostForRetry(hostId);
               void sites.refetch();
@@ -306,7 +328,7 @@ function SavedLoginsToggleRow(props: {
         open={confirming}
         onOpenChange={setConfirming}
         title="Stop saving website sessions?"
-        description="Open browser tabs reload signed out, and this computer stops saving new session data. Existing sessions stay available until you remove them."
+        description="Tabs on this desktop may reload signed out. Existing sessions stay saved."
         cascadeSummary={null}
         actionLabel="Stop saving"
         isPending={props.saveLogins.pending}
@@ -347,7 +369,22 @@ function ImportLoginsRow(props: {
   );
 }
 
-const REMOVE_ALL_FAILED = "Not removed on every computer. Try again.";
+const REMOVAL_INCOMPLETE =
+  "Some saved login data couldn’t be removed on this computer. Try Remove all again.";
+const REMOVAL_SENT = "Removal requested. This computer can’t confirm removal.";
+const REMOVAL_CHECK_DELAYS_MS = [500, 1000, 2000, 4000, 8000];
+interface RemoveAllAction {
+  readonly run: () => void;
+  readonly error: string;
+}
+type RemoveAllResult = "sent" | "cancelled" | "readFailed" | "dispatchFailed";
+const REMOVE_ALL_ERRORS: Record<RemoveAllResult, string> = {
+  sent: "",
+  cancelled: "",
+  readFailed:
+    "Couldn’t read saved website sessions on this computer. Try Remove all again.",
+  dispatchFailed: "Not removed on every computer. Try again.",
+};
 
 /** Main owns the native confirmation. Keep cancellation (false) distinct from failure (null). */
 async function confirmedByMain(
@@ -366,6 +403,133 @@ function siteCountLabel(count: number): string {
   return `${count} ${count === 1 ? "site" : "sites"}`;
 }
 
+function useRemovalCheck(
+  removal: BrowserSavedLoginSitesResponse["removal"],
+  refresh: () => void,
+) {
+  const [sent, setSent] = useState(false);
+  const [check, setCheck] = useState<{
+    readonly previous: readonly string[];
+    readonly warning: boolean;
+    readonly expired: boolean;
+  } | null>(null);
+  // The native dialog acknowledges dispatch. The first read can still
+  // describe the previous attempt, even when that attempt succeeded.
+  if (!check && removal?.state === "working") {
+    setCheck({ previous: [], warning: false, expired: false });
+  } else if (
+    check &&
+    removal &&
+    removal.state !== "working" &&
+    !check.previous.includes(removal.attemptId)
+  ) {
+    setCheck(null);
+  }
+  useEffect(() => {
+    if (!check || check.expired) return;
+    let timer: number;
+    const schedule = (index: number): void => {
+      timer = window.setTimeout(() => {
+        // Give the last read time to finish. A late deadline from a previous
+        // request must not end the wait for a retry.
+        if (index === REMOVAL_CHECK_DELAYS_MS.length - 1) {
+          setCheck((current) =>
+            current === check ? { ...current, expired: true } : current,
+          );
+          return;
+        }
+        refresh();
+        schedule(index + 1);
+      }, REMOVAL_CHECK_DELAYS_MS[index]);
+    };
+    schedule(0);
+    return () => window.clearTimeout(timer);
+  }, [check, refresh]);
+  const warning = check?.warning === true || removal?.state === "incomplete";
+  // A refresh may replace the cached attempt while native confirmation is
+  // open. Compare against the last committed result when the dialog answers.
+  const latest = useRef<{
+    removal: BrowserSavedLoginSitesResponse["removal"];
+    warning: boolean;
+  } | null>(null);
+  useLayoutEffect(() => {
+    latest.current = { removal, warning };
+    return () => {
+      latest.current = null;
+    };
+  }, [removal, warning]);
+  return {
+    sent,
+    pending: check !== null,
+    warning,
+    expired: check?.expired === true,
+    restart: () => {
+      if (check) setCheck({ ...check, expired: false });
+    },
+    isCurrent: () => latest.current !== null,
+    requested: (
+      baseline: BrowserSavedLoginSitesResponse,
+    ): "sent" | "checking" | null => {
+      // The dialog may outlive the account or computer it was opened for.
+      const current = latest.current;
+      if (current === null) return null;
+      if (baseline.removal === undefined) {
+        setSent(true);
+        return "sent";
+      }
+      setCheck({
+        // Query observers may render after the read promise settles. Neither
+        // that read nor an update during the dialog proves a new attempt.
+        previous: [
+          baseline.removal?.attemptId,
+          current.removal?.attemptId,
+        ].filter((id) => id !== undefined),
+        warning: current.warning || baseline.removal?.state === "incomplete",
+        expired: false,
+      });
+      return "checking";
+    },
+  };
+}
+
+function RemovalStatus(props: {
+  readonly warning: boolean;
+  readonly expired: boolean;
+  readonly onRetry: () => void;
+  readonly removeAll: RemoveAllAction;
+}): ReactNode {
+  let status = "Removing…";
+  if (props.expired) status = "Removal unconfirmed";
+  if (props.warning) status = "Removal incomplete";
+  return (
+    <SavedWebsiteSessionsState
+      status={status}
+      message={
+        props.warning || props.expired ? (
+          <>
+            {props.warning ? (
+              <span role="alert">{REMOVAL_INCOMPLETE}</span>
+            ) : null}
+            {props.expired ? (
+              <span>
+                {" "}
+                Couldn’t confirm removal on this computer. Refresh to check
+                again.
+              </span>
+            ) : null}
+          </>
+        ) : null
+      }
+      onRetry={props.expired ? props.onRetry : null}
+      removeAll={
+        props.warning || props.expired || props.removeAll.error
+          ? props.removeAll
+          : null
+      }
+    />
+  );
+}
+
 function SavedWebsiteSessionsRow(props: {
   /** No computer serves this window while Traycer cloud does. */
   readonly computerNeeded: boolean;
@@ -378,29 +542,72 @@ function SavedWebsiteSessionsRow(props: {
   readonly importTriggerRef: RefObject<HTMLButtonElement | null>;
   readonly onImport: () => void;
   readonly onRefresh: () => void;
+  readonly readBeforeRemoval:
+    | (() => Promise<BrowserSavedLoginSitesResponse | null>)
+    | null;
   readonly onRetry: () => void;
 }): ReactNode {
   const [cleared, setCleared] = useState<readonly string[]>([]);
   const data = props.data;
+  const removal = data?.removal;
+  const removalCheck = useRemovalCheck(removal, props.onRefresh);
   const sites = data?.kind === "sites" ? data.sites : [];
   const activeCleared = cleared.filter((domain) =>
     sites.some((site) => site.domain === domain),
   );
   if (activeCleared.length !== cleared.length) setCleared(activeCleared);
 
-  const removeAll = async (): Promise<boolean | null> => {
+  // The baseline read or another refresh can replace the child displaying
+  // the action while native confirmation is open. Keep its outcome here.
+  const [removeError, setRemoveError] = useState("");
+  const confirming = useRef(false);
+  const confirmRemoval = async (): Promise<RemoveAllResult> => {
+    const baseline = props.readBeforeRemoval
+      ? await props.readBeforeRemoval()
+      : data;
+    if (!removalCheck.isCurrent()) return "cancelled";
+    if (baseline === null) return "readFailed";
     const confirmed = await confirmedByMain(
       props.browserView.forgetLogins(),
       "[browser] clearing the browser partition failed",
     );
-    if (!confirmed) return confirmed;
-    setCleared((current) => [
-      ...new Set([...current, ...sites.map((site) => site.domain)]),
-    ]);
+    if (confirmed === null) return "dispatchFailed";
+    if (!confirmed) return "cancelled";
+    const status = removalCheck.requested(baseline);
+    if (status === null) return "cancelled";
+    if (status === "sent") {
+      setCleared((current) => [
+        ...new Set([...current, ...sites.map((site) => site.domain)]),
+      ]);
+    }
     props.onRefresh();
-    return true;
+    return "sent";
+  };
+  const removeAll: RemoveAllAction = {
+    error: removeError,
+    run: () => {
+      if (confirming.current) return;
+      confirming.current = true;
+      void confirmRemoval().then((result) => {
+        confirming.current = false;
+        if (removalCheck.isCurrent()) setRemoveError(REMOVE_ALL_ERRORS[result]);
+      });
+    },
   };
 
+  if (removalCheck.pending || removalCheck.warning) {
+    return (
+      <RemovalStatus
+        warning={removalCheck.warning}
+        expired={removalCheck.expired}
+        onRetry={() => {
+          removalCheck.restart();
+          props.onRetry();
+        }}
+        removeAll={removeAll}
+      />
+    );
+  }
   if (data === null && props.computerNeeded) {
     return (
       <div className="border-b border-border/40">
@@ -420,7 +627,7 @@ function SavedWebsiteSessionsRow(props: {
           status="Loading…"
           message={null}
           onRetry={null}
-          onRemoveAll={null}
+          removeAll={null}
         />
       );
     }
@@ -436,7 +643,7 @@ function SavedWebsiteSessionsRow(props: {
             </HostReadFailure>
           }
           onRetry={props.onRetry}
-          onRemoveAll={null}
+          removeAll={null}
         />
       );
     }
@@ -445,7 +652,7 @@ function SavedWebsiteSessionsRow(props: {
         status="Unavailable"
         message="Update the connected Traycer host to view and manage saved website sessions."
         onRetry={null}
-        onRemoveAll={null}
+        removeAll={null}
       />
     );
   }
@@ -453,9 +660,13 @@ function SavedWebsiteSessionsRow(props: {
     return (
       <SavedWebsiteSessionsState
         status="Locked"
-        message="Connect this desktop to unlock saved website sessions."
+        message={
+          removalCheck.sent
+            ? REMOVAL_SENT
+            : "Connect this desktop to unlock saved website sessions."
+        }
         onRetry={null}
-        onRemoveAll={removeAll}
+        removeAll={removeAll}
       />
     );
   }
@@ -480,11 +691,12 @@ function SavedWebsiteSessionsRow(props: {
   return (
     <SavedWebsiteSessionsManager
       sites={alphabeticalSites}
+      sent={removalCheck.sent}
       enabled={props.enabled}
       importTriggerRef={props.importTriggerRef}
       onImport={props.onImport}
       onRemove={removeSite}
-      onRemoveAll={removeAll}
+      removeAll={removeAll}
     />
   );
 }
@@ -493,9 +705,8 @@ function SavedWebsiteSessionsState(props: {
   readonly status: string;
   readonly message: ReactNode;
   readonly onRetry: (() => void) | null;
-  readonly onRemoveAll: (() => Promise<boolean | null>) | null;
+  readonly removeAll: RemoveAllAction | null;
 }): ReactNode {
-  const [removeFailed, setRemoveFailed] = useState(false);
   return (
     <div className="border-b border-border/40">
       <SettingsRow
@@ -506,7 +717,7 @@ function SavedWebsiteSessionsState(props: {
           </span>
         }
       />
-      {props.message === null ? null : (
+      {props.message === null && !props.removeAll?.error ? null : (
         <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3 text-ui-sm text-muted-foreground">
           <p className="max-w-[72ch] text-pretty">{props.message}</p>
           {props.onRetry === null ? null : (
@@ -519,23 +730,19 @@ function SavedWebsiteSessionsState(props: {
               Try again
             </Button>
           )}
-          {props.onRemoveAll === null ? null : (
+          {props.removeAll === null ? null : (
             <Button
               type="button"
               variant="destructive-ghost"
               size="sm"
-              onClick={() => {
-                void props
-                  .onRemoveAll?.()
-                  .then((result) => setRemoveFailed(result === null));
-              }}
+              onClick={props.removeAll.run}
             >
               Remove all…
             </Button>
           )}
-          {props.onRemoveAll !== null && removeFailed ? (
+          {props.removeAll?.error ? (
             <p className="w-full" role="alert">
-              {REMOVE_ALL_FAILED}
+              {props.removeAll.error}
             </p>
           ) : null}
         </div>
@@ -545,12 +752,13 @@ function SavedWebsiteSessionsState(props: {
 }
 
 function SavedWebsiteSessionsManager(props: {
+  readonly sent: boolean;
   readonly sites: readonly BrowserSavedLoginSite[];
   readonly enabled: boolean;
   readonly importTriggerRef: RefObject<HTMLButtonElement | null>;
   readonly onImport: () => void;
   readonly onRemove: (domain: string) => Promise<boolean>;
-  readonly onRemoveAll: () => Promise<boolean | null>;
+  readonly removeAll: RemoveAllAction;
 }): ReactNode {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -558,6 +766,11 @@ function SavedWebsiteSessionsManager(props: {
   const searchId = useId();
   const searchInputRef = useRef<HTMLInputElement>(null);
   const emptyImportRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!open || !props.sent || props.sites.length !== 0) return;
+    const frame = requestAnimationFrame(() => emptyImportRef.current?.focus());
+    return () => cancelAnimationFrame(frame);
+  }, [open, props.sent, props.sites.length]);
   const localHostId = useReactiveLocalHostId();
   const preview = props.sites.slice(0, 3);
   const hiddenCount = props.sites.length - preview.length;
@@ -615,6 +828,19 @@ function SavedWebsiteSessionsManager(props: {
             </SheetTrigger>
           </>
         )}
+        {!open && props.removeAll.error ? (
+          <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3 text-ui-sm text-muted-foreground">
+            <p role="alert">{props.removeAll.error}</p>
+            <Button
+              type="button"
+              variant="destructive-ghost"
+              size="sm"
+              onClick={props.removeAll.run}
+            >
+              Remove all…
+            </Button>
+          </div>
+        ) : null}
       </div>
       <SheetContent
         side="right"
@@ -761,25 +987,14 @@ function SavedWebsiteSessionsManager(props: {
             role="status"
             aria-live="polite"
           >
-            {status}
+            {props.removeAll.error || (props.sent ? REMOVAL_SENT : status)}
           </span>
           <div className="flex w-full items-center justify-between gap-2 sm:w-auto sm:justify-end">
             <Button
               type="button"
               variant="destructive-ghost"
-              disabled={props.sites.length === 0}
-              onClick={() => {
-                void props.onRemoveAll().then((removed) => {
-                  if (!removed) {
-                    setStatus(removed === null ? REMOVE_ALL_FAILED : "");
-                    return;
-                  }
-                  setStatus("Removed here and on connected computers.");
-                  requestAnimationFrame(() => {
-                    emptyImportRef.current?.focus();
-                  });
-                });
-              }}
+              disabled={props.sites.length === 0 && !props.removeAll.error}
+              onClick={props.removeAll.run}
             >
               Remove all…
             </Button>

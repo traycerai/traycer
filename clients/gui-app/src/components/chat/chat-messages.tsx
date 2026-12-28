@@ -237,6 +237,11 @@ import {
 import type { NextStepActionHandler } from "@/components/chat/segments/next-steps-action-group";
 import { useAnimationFrameThrottle } from "@/hooks/use-animation-frame-throttle";
 import {
+  dismissQuestionForNavigation,
+  useMobileTranscriptQuestionEditing,
+  useMobileTranscriptQuestionView,
+} from "@/hooks/ui/use-mobile-question-editing";
+import {
   isUnreadLineSeen,
   lineStandsAtReply,
   loadedReplyBlockId,
@@ -2094,16 +2099,13 @@ function chatKeyboardScrollAction(
   return homeEndBoundaryScrollAction(event);
 }
 
-/** The relative steps - `top`/`bottom` are absolute and carry no delta. */
-type ChatKeyboardScrollStep = Exclude<
-  ChatKeyboardScrollAction,
-  "top" | "bottom"
->;
-
 function chatKeyboardScrollDelta(
   scroller: HTMLElement,
-  action: ChatKeyboardScrollStep,
+  action: ChatKeyboardScrollAction,
 ): number {
+  if (action === "top") return -scroller.scrollTop;
+  if (action === "bottom")
+    return scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop;
   if (action === "page-up") return -scroller.clientHeight;
   if (action === "page-down") return scroller.clientHeight;
   if (action === "space-up" || action === "space-down") {
@@ -3946,7 +3948,12 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     ],
   );
   const chatTimelineRef = useRef<LegendListRef | null>(null);
-  const endInset = composerOverlayHeight;
+  const activeTranscriptQuestion = useMobileTranscriptQuestionEditing(
+    instanceId,
+    taskId,
+  );
+  const endInset =
+    activeTranscriptQuestion !== null ? 0 : composerOverlayHeight;
   const committedEndInsetRef = useRef(endInset);
   useLayoutEffect(() => {
     committedEndInsetRef.current = endInset;
@@ -4865,6 +4872,10 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // The one ref every imperative callback reads/writes synchronously;
   // `scrollMode` below is purely a render-time mirror of it.
   const isAtEndRef = useRef(initialIsAtEnd);
+  const getTimelineScroller = useCallback(
+    () => chatTimelineRef.current?.getScrollableNode() ?? null,
+    [],
+  );
   // A generation bump marks any in-flight settle/navigation loop (explicit
   // navigation, restoration convergence) superseded - decoupled from follow
   // ownership, which no longer exists as a separate concept.
@@ -4875,6 +4886,15 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // restore it would abort is the only release of the persistence gate: the
   // view would stay on the mount's bootstrap frame with nothing saved after.
   const readerPositionGenerationRef = useRef(0);
+  // A tap's indeterminate touch report can include the card's own reveal.
+  // Only directional input (a key, wheel, or drag) replaces its saved view.
+  const questionScrollGenerationRef = useRef(0);
+  useMobileTranscriptQuestionView({
+    session: activeTranscriptQuestion,
+    getScroller: getTimelineScroller,
+    isFollowingEndRef: isAtEndRef,
+    readerPositionGenerationRef: questionScrollGenerationRef,
+  });
   // Persistence is a publication step, not an unmount side effect that may
   // sample arbitrary bootstrap geometry. Until a saved pixel restore
   // validates, the cache entry read at mount remains the authoritative reader
@@ -5671,6 +5691,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // input publish, so their subsequent scroll report may detach the latch.
   const handleTimelineReaderGesture = useCallback(
     ({
+      direction,
       freezeInFlightScroll,
       publishesReaderPosition,
       viewportCanAnswer,
@@ -5704,6 +5725,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         // estimate-driven bootstrap that clamps to an estimated end.
         if (viewportCanAnswer) {
           readerPositionGenerationRef.current += 1;
+          if (direction !== "indeterminate")
+            questionScrollGenerationRef.current += 1;
           if (heldScreenRef.current) movingInPicture.current = true;
           navigationRestoreRecoveryRef.current = null;
           noteReaderIntent();
@@ -5927,6 +5950,13 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       setTimelineMode,
     ],
   );
+  const noteExplicitNavigation = useCallback((): void => {
+    // A jump supersedes the answer's saved position before focus leaves it.
+    questionScrollGenerationRef.current += 1;
+    dismissQuestionForNavigation(getTimelineScroller());
+    noteReaderIntent();
+  }, [getTimelineScroller, noteReaderIntent]);
+
   // The latest is the chat's last row, which a slice seated further up does
   // not hold: the slice moves to the tail first. Not animated then - the rows
   // the list scrolled through are gone, so there is nothing to scroll past.
@@ -5938,7 +5968,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       onTaken: (() => void) | undefined,
     ): boolean => {
       if (cause === "pill" || cause === "end-key" || cause === "end-request")
-        noteReaderIntent();
+        noteExplicitNavigation();
       cancelUnissuedScrollRequest();
       const take = (animate: boolean) => {
         if (isCurrent?.() === false) return;
@@ -5951,7 +5981,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     },
     [
       cancelUnissuedScrollRequest,
-      noteReaderIntent,
+      noteExplicitNavigation,
       revealChatEnd,
       scrollListToEnd,
     ],
@@ -6070,6 +6100,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         // `scroll` event, via the latch's geometry observer.
         cancelTimelineLiveFollowForUserNavigation({
           direction: towardEnd ? "toward-end" : "away-from-end",
+          stepPx: chatKeyboardScrollDelta(scroller, scrollAction),
           freezeInFlightScroll: true,
           publishesReaderPosition: true,
         });
@@ -7921,8 +7952,10 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
           viewOffset(),
           listTopOffsetAdjustmentRef.current,
         );
+      let issuedTarget: number | null = null;
       const issue = (index: number): Promise<void> => {
         const target = issueTarget(index);
+        issuedTarget = target;
         if (target === null) return Promise.resolve();
         return list.scrollToOffset({ offset: target, animated: false });
       };
@@ -8128,6 +8161,11 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         };
         void pendingScrollPromise.then(handBack, handBack);
       };
+      // Retargeting New shares the first command's wait. Even a divider
+      // that keeps moving must eventually use the bounded retry path.
+      const retargetUntil =
+        performance.now() + CHAT_TIMELINE_ANCHOR_SCROLL_PROMISE_TIMEOUT_MS;
+      let waitMs = CHAT_TIMELINE_ANCHOR_SCROLL_PROMISE_TIMEOUT_MS;
       let lastSettleTimedOut = false;
       const cancelLandingLoop = settleChatTimelineNavigation({
         awaitSettle: (onSettle) =>
@@ -8137,13 +8175,34 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
               lastSettleTimedOut = timedOut;
               onSettle();
             },
-            CHAT_TIMELINE_ANCHOR_SCROLL_PROMISE_TIMEOUT_MS,
+            waitMs,
             null,
           ),
         isAborted: () =>
           anchorUserScrollGenerationRef.current !== generationAtIssue,
         shouldYieldToReader: () => false,
-        isStillSettling: () => false,
+        isStillSettling: () => {
+          if (request.source !== "new-line") return false;
+          waitMs = CHAT_TIMELINE_ANCHOR_SCROLL_PROMISE_TIMEOUT_MS;
+          const remaining = retargetUntil - performance.now();
+          if (lastSettleTimedOut || issuedTarget === null || remaining <= 0)
+            return false;
+          const index = targetIndex();
+          const target = index === null ? null : issueTarget(index);
+          // A changed heading or a measured neighbour can move the divider
+          // between issue and validation. A miss at the old offset says
+          // nothing about whether the new offset is reachable.
+          if (
+            target === null ||
+            Math.abs(target - issuedTarget) <=
+              CHAT_TIMELINE_NAVIGATION_LANDING_EPSILON_PX ||
+            Math.abs(target - scrollNode.scrollTop) <=
+              CHAT_TIMELINE_NAVIGATION_LANDING_EPSILON_PX
+          )
+            return false;
+          waitMs = remaining;
+          return true;
+        },
         validate: () =>
           !lastSettleTimedOut &&
           // A reindexed reply can be aligned against the old row sizes.
@@ -8995,7 +9054,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // release, no freeze: the navigation's own scroll (issued right after, via
   // issueFreeTimelineNavigation) takes over immediately regardless.
   const releaseForExplicitNavigation = useCallback((): void => {
-    noteReaderIntent();
+    noteExplicitNavigation();
     releaseParkedRow();
     cancelUnissuedScrollRequest();
     forgetPendingHydrationRestore(identity);
@@ -9008,7 +9067,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   }, [
     cancelTimelineLiveFollowForUserNavigation,
     cancelUnissuedScrollRequest,
-    noteReaderIntent,
+    noteExplicitNavigation,
     identity,
     releaseParkedRow,
   ]);

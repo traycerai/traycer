@@ -513,3 +513,33 @@ test("Message Bot follows a refusal and recovery without a change to the chats",
   await expect(primary).toHaveText("Message Release helper");
   await expect(page.getByTestId("message-bot-more")).toBeVisible();
 });
+
+test("the worker's menu sits beside Message <bot> and asks before it makes a thread", async ({
+  page,
+}, testInfo) => {
+  await open(page, RELEASE_ID, { retained: false, query: "?roles=1" });
+  const menu = page.getByTestId("worker-role-menu");
+  const beside = async (): Promise<void> => {
+    const button = await boxOf(page.getByTestId("message-bot-button"));
+    const dots = await boxOf(menu);
+    expect(dots.x).toBeGreaterThanOrEqual(button.x + button.width);
+    expect(dots.y).toBeCloseTo(button.y, 0);
+  };
+  await beside();
+  await page.setViewportSize(PHONE);
+  await nextFrames(page, 2);
+  await beside();
+  await page.setViewportSize(DESKTOP);
+
+  await menu.click();
+  await expect(page.getByRole("menuitem")).toHaveText([
+    "Make thread…",
+    "Make bot…",
+  ]);
+  await pictures(page, testInfo, "worker-role-menu");
+  await page.getByRole("menuitem", { name: "Make thread…" }).click();
+  await expect(page.getByRole("dialog")).toContainText(
+    "This worker will become a thread under Release helper.",
+  );
+  await pictures(page, testInfo, "worker-make-thread");
+});

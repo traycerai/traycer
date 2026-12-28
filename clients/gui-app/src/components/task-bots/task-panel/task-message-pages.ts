@@ -13,6 +13,7 @@ import {
   chatSearchGroupKey,
   conversationSearchFilters,
 } from "@/lib/chat-search/chat-search-results";
+import { withKnownWriters } from "@/lib/chat-search/legacy-search-writer";
 import type { HostRpcRegistry } from "@/lib/host";
 import { readNegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-version";
 
@@ -217,7 +218,14 @@ export async function readTaskPages(input: PageRead) {
         rememberCursors({ ...next, details: [] }, input.visited);
       else if (next.detailCursor !== null) rememberCursors(next, input.visited);
     }
-    accept(page);
+    accept({
+      ...page,
+      matches: page.matches.map((match) =>
+        match.epicId === input.epicId
+          ? withKnownWriters(match, peer.hostId)
+          : match,
+      ),
+    });
     if (
       !page.next ||
       (page.matches.length > 0 && page.next.details.length === 0)

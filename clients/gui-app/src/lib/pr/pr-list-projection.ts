@@ -51,8 +51,16 @@ const STATE_RANK: Record<PrLightItem["state"], number> = {
   closed: 2,
 };
 
-function repoGroupKey(repoIdentifier: PrRepoIdentifier): string {
-  return `${repoIdentifier.owner}/${repoIdentifier.repo}`;
+/** Case-insensitive group identity matching GitHub's repository naming. */
+export function repoGroupKey(repoIdentifier: PrRepoIdentifier): string {
+  return `${repoIdentifier.owner.toLowerCase()}/${repoIdentifier.repo.toLowerCase()}`;
+}
+
+function hasUppercase(repoIdentifier: PrRepoIdentifier): boolean {
+  return (
+    repoIdentifier.owner !== repoIdentifier.owner.toLowerCase() ||
+    repoIdentifier.repo !== repoIdentifier.repo.toLowerCase()
+  );
 }
 
 /** Descending by `updatedAt`; items with a `null` timestamp sort last. */
@@ -159,7 +167,13 @@ export function groupPrItemsByRepo(
   const identifierByKey = new Map<string, PrRepoIdentifier>();
   for (const item of items) {
     const key = repoGroupKey(item.repoIdentifier);
-    identifierByKey.set(key, item.repoIdentifier);
+    const existing = identifierByKey.get(key);
+    if (
+      existing === undefined ||
+      (!hasUppercase(existing) && hasUppercase(item.repoIdentifier))
+    ) {
+      identifierByKey.set(key, item.repoIdentifier);
+    }
     const bucket = byKey.get(key);
     if (bucket === undefined) {
       byKey.set(key, [item]);

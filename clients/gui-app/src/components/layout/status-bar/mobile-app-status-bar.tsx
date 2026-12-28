@@ -1,6 +1,7 @@
 import { type ReactNode } from "react";
 import { AppStatusBar } from "@/components/layout/status-bar/app-status-bar";
 import { useSoftwareKeyboardOpen } from "@/hooks/ui/use-software-keyboard-open";
+import { useMobileQuestionEditingActive } from "@/hooks/ui/use-mobile-question-editing";
 import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
 
 /**
@@ -36,7 +37,8 @@ import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
  */
 export function MobileAppStatusBar(): ReactNode {
   const keyboardOpen = useSoftwareKeyboardOpen();
+  const questionEditing = useMobileQuestionEditingActive();
   const drawerOpen = useMobileNavStore((state) => state.open);
-  if (keyboardOpen || drawerOpen) return null;
+  if (keyboardOpen || questionEditing || drawerOpen) return null;
   return <AppStatusBar />;
 }

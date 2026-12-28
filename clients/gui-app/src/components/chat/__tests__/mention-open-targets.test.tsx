@@ -19,6 +19,7 @@ import {
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import type { BrowserSessionInfo } from "@traycer/protocol/host/browser/contracts";
 import { mentionAttachmentFromAttrs } from "@traycer/protocol/common/composer-mention-attrs";
+import { assistantTaskIdFor } from "@traycer/protocol/host/epic/assistant-task";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { PlainTerminalProjection } from "@traycer/protocol/host/terminal/plain-schemas";
 import { ChatMarkdownLinkProvider } from "@/components/chat/chat-markdown-link-provider";
@@ -209,6 +210,7 @@ const OPEN_TASK = "open-task";
 const OTHER_TASK = "other-task";
 const OTHER_TITLE = "The other task";
 const VIEW_TAB = "view-tab";
+const TRACY_TASK = assistantTaskIdFor("user-1");
 const HOST_A = "host-a";
 const HOST_B = "host-b";
 const COMPUTER_A = remoteEntry(HOST_A, null);
@@ -239,7 +241,10 @@ beforeEach(() => {
     requestId: () => "req",
     handlers: {
       "epic.getTaskContexts": (params) =>
-        lookupAnswer({ [OTHER_TASK]: OTHER_TITLE }, params),
+        lookupAnswer(
+          { [OTHER_TASK]: OTHER_TITLE, [TRACY_TASK]: "Tracy" },
+          params,
+        ),
       "terminal.list": () =>
         terminalListAnswers ? EMPTY_TERMINAL_LIST : terminalList.promise,
       "workspace.readFile": async ({ workspacePath, filePath }) => {
@@ -311,6 +316,7 @@ beforeEach(() => {
       byId: { "art-1": artifactProjection("art-1") },
     },
     artifactRecordMode: WHOLE_LIST_MODE,
+    snapshotLoaded: true,
   });
 });
 
@@ -551,6 +557,20 @@ describe.each(RENDERERS)("a sent mention, %s", (_name, draw) => {
 
     expect(spies.toastError).toHaveBeenCalledExactlyOnceWith(
       "This artifact is no longer in the task",
+    );
+    expect(spies.openTaskArtifact).not.toHaveBeenCalled();
+  });
+
+  it("says an absent artifact can't be opened yet while the whole list is unanswered", async () => {
+    const handle = __getOpenEpicRegistryForTests().peek(OPEN_TASK);
+    if (handle === null) throw new Error("the task is not warm");
+    handle.store.setState({ snapshotLoaded: false });
+    drawn(draw, artifact(OPEN_TASK, "art-gone"), true);
+
+    await userEvent.click(chip());
+
+    expect(spies.toastError).toHaveBeenCalledExactlyOnceWith(
+      "This artifact can't be opened yet",
     );
     expect(spies.openTaskArtifact).not.toHaveBeenCalled();
   });
@@ -1209,6 +1229,104 @@ it("renders the factory icon in an epic reference", () => {
       .getByRole("button", { name: "Factory" })
       .querySelector("svg.lucide-factory"),
   ).not.toBeNull();
+});
+
+function signInAs(userId: string): void {
+  useAuthStore
+    .getState()
+    .setSignedIn(
+      { userId, userName: "V", email: "v@example.com" },
+      { userId, username: "V" },
+      [],
+    );
+}
+
+describe("Tracy chat mention chip", () => {
+  const TRACY_CHAT = { ...chat(TRACY_TASK, "tracy-bot"), label: "Tracy" };
+
+  function drawnInComposer() {
+    render(
+      <Surroundings links>
+        <ComposerMentionDecorator
+          mention={attachmentOf(TRACY_CHAT)}
+          density="regular"
+          clipboardTwin={null}
+          openable={false}
+        />
+      </Surroundings>,
+    );
+  }
+
+  it("wears her mark in the prompt box for its owner", () => {
+    drawnInComposer();
+
+    expect(screen.getByTestId("tracy-glyph")).toBeDefined();
+  });
+
+  describe.each(RENDERERS)("once sent, %s", (_name, draw) => {
+    it("wears her mark and opens her task for its owner", async () => {
+      drawn(draw, TRACY_CHAT, true);
+      await readsAnswered("epic.getTaskContexts");
+      expect(screen.getByTestId("tracy-glyph")).toBeDefined();
+      await userEvent.click(chip());
+
+      expect(spies.openEpicFromList).toHaveBeenCalledExactlyOnceWith(
+        spies.navigate,
+        TRACY_TASK,
+        "/somewhere",
+        expect.objectContaining({ title: "Tracy" }),
+      );
+    });
+
+    it("stops and starts being hers as the account changes under it", async () => {
+      drawnInComposer();
+      drawn(draw, TRACY_CHAT, true);
+      await readsAnswered("epic.getTaskContexts");
+      expect(screen.getAllByTestId("tracy-glyph")).toHaveLength(2);
+
+      act(() => signInAs("user-2"));
+      expect(screen.getAllByText("Tracy")).toHaveLength(2);
+      expect(screen.queryByTestId("tracy-glyph")).toBeNull();
+      expect(screen.queryByRole("button")).toBeNull();
+
+      act(() => signInAs("user-1"));
+      expect(screen.getAllByTestId("tracy-glyph")).toHaveLength(2);
+    });
+
+    it.each([
+      {
+        viewer: "another member",
+        become: () => signInAs("user-2"),
+      },
+      {
+        viewer: "a signed-out viewer",
+        become: () => useAuthStore.getState().setSignedOut(),
+      },
+    ])(
+      "is plain text, sent or not, that opens nothing for $viewer",
+      async ({ become }) => {
+        become();
+
+        for (const show of [
+          drawnInComposer,
+          () => drawn(draw, TRACY_CHAT, true),
+        ]) {
+          show();
+          await userEvent.click(screen.getByText("Tracy"));
+
+          expect(screen.queryByRole("button")).toBeNull();
+          expect(screen.queryByTestId("tracy-glyph")).toBeNull();
+          cleanup();
+        }
+
+        expect(queryClient.isFetching()).toBe(0);
+        expect(messenger.calls.map((call) => call.method)).not.toContain(
+          "epic.getTaskContexts",
+        );
+        expectNothingOpenedOrSaid();
+      },
+    );
+  });
 });
 
 /** Points at the chip and drags it away, as a mouse does. */

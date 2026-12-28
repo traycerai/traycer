@@ -1,6 +1,7 @@
 import "../../../../__tests__/test-browser-apis";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -26,7 +27,7 @@ type PreFieldSavedLoginSite = Omit<
   "contributedByHostId"
 >;
 type SavedLoginSitesAnswer =
-  | Extract<BrowserSavedLoginSitesResponse, { kind: "sealed" }>
+  | BrowserSavedLoginSitesResponse
   | {
       readonly kind: "sites";
       readonly sites: readonly (
@@ -173,6 +174,9 @@ function openManager(): HTMLElement {
 
 describe("<BrowserSettingsSection /> website sessions", () => {
   beforeEach(() => {
+    refetch.mockImplementation(() =>
+      Promise.resolve({ isSuccess: true, data: sites.current }),
+    );
     browserViewState.current = browserView;
     hostBinding.current = {};
   });
@@ -224,6 +228,11 @@ describe("<BrowserSettingsSection /> website sessions", () => {
     fireEvent.click(toggle());
     expect(current.setEnabled).not.toHaveBeenCalled();
     expect(screen.getByText("Stop saving website sessions?")).not.toBeNull();
+    expect(
+      screen.getByText(
+        "Tabs on this desktop may reload signed out. Existing sessions stay saved.",
+      ),
+    ).not.toBeNull();
 
     fireEvent.click(screen.getByTestId("confirm-action"));
 
@@ -403,6 +412,136 @@ describe("<BrowserSettingsSection /> website sessions", () => {
     ).toBeNull();
   });
 
+  it.each([
+    { action: "first removal", cached: null, prior: "finished" },
+    {
+      action: "retry",
+      cached: { state: "incomplete", attemptId: "cached" },
+      prior: "incomplete",
+    },
+  ] as const)(
+    "waits past a prior result that arrived during the $action dialog",
+    async ({ cached, prior }) => {
+      vi.useFakeTimers();
+      try {
+        const dialog = Promise.withResolvers<boolean>();
+        browserView.forgetLogins.mockReturnValueOnce(dialog.promise);
+        const view = renderSection(controller({}), {
+          kind: "sealed",
+          removal: cached,
+        });
+        fireEvent.click(screen.getByRole("button", { name: "Remove all…" }));
+        await act(() => vi.advanceTimersByTimeAsync(0));
+        expect(browserView.forgetLogins).toHaveBeenCalledTimes(1);
+        sites.current = {
+          kind: "sealed",
+          removal: { state: prior, attemptId: "previous" },
+        };
+        view.rerender(browserSettingsSection());
+        expect(refetch).toHaveBeenCalledTimes(1);
+        await act(async () => {
+          dialog.resolve(true);
+          await dialog.promise;
+        });
+        expect(refetch).toHaveBeenCalledTimes(2);
+        view.rerender(browserSettingsSection());
+        await act(() => vi.advanceTimersByTimeAsync(1000));
+        expect(refetch.mock.calls.length).toBeGreaterThan(2);
+        if (cached)
+          expect(
+            screen.getByText(/Some saved login data couldn’t/),
+          ).not.toBeNull();
+        await act(() => vi.advanceTimersByTimeAsync(60_000));
+        expect(screen.getByText(/Couldn’t confirm removal/)).not.toBeNull();
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("keeps an incomplete removal visible across stale and working replies until retry finishes", async () => {
+    const warning =
+      "Some saved login data couldn’t be removed on this computer. Try Remove all again.";
+    const failed: BrowserSavedLoginSitesResponse = {
+      kind: "sealed",
+      removal: { state: "incomplete", attemptId: "first" },
+    };
+    const view = renderSection(controller({}), failed);
+    expect(screen.getByText(warning)).not.toBeNull();
+    expect(screen.queryByText("Locked")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Remove all…" }));
+    await waitFor(() => expect(refetch).toHaveBeenCalledTimes(2));
+    for (const removal of [
+      { state: "finished", attemptId: "first" },
+      { state: "working", attemptId: "retry" },
+    ] as const) {
+      sites.current = { kind: "sealed", removal };
+      view.rerender(browserSettingsSection());
+      expect(screen.getByText(warning)).not.toBeNull();
+    }
+    sites.current = {
+      kind: "sealed",
+      removal: { state: "finished", attemptId: "retry" },
+    };
+    view.rerender(browserSettingsSection());
+    expect(screen.queryByText(warning)).toBeNull();
+    expect(screen.getByText("Locked")).not.toBeNull();
+  });
+
+  it("checks beyond an early read, gives failure priority over stale sites and scopes retry to the selected computer", async () => {
+    vi.useFakeTimers();
+    try {
+      const view = renderSection(controller({}), {
+        kind: "sealed",
+        removal: null,
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Remove all…" }));
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      expect(refetch).toHaveBeenCalledTimes(2);
+      await act(() => vi.advanceTimersByTimeAsync(1000));
+      expect(refetch.mock.calls.length).toBeGreaterThan(2);
+      sites.current = {
+        kind: "sites",
+        sites: [savedSite("example.org", null)],
+        removal: { state: "incomplete", attemptId: "first" },
+      };
+      view.rerender(browserSettingsSection());
+      expect(screen.getByText(/Some saved login data couldn’t/)).not.toBeNull();
+      expect(screen.queryByText("example.org")).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Remove all…" }));
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      hostDirectory.selectedHostId = "second";
+      sites.current = { kind: "sealed", removal: null };
+      view.rerender(browserSettingsSection());
+      const calls = refetch.mock.calls.length;
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      expect(refetch).toHaveBeenCalledTimes(calls);
+      expect(screen.getByText("Locked")).not.toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("bounds checks for a removal already working on open and offers a refresh", async () => {
+    vi.useFakeTimers();
+    try {
+      renderSection(controller({}), {
+        kind: "sealed",
+        removal: { state: "working", attemptId: "first" },
+      });
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      expect(screen.getByText(/Couldn’t confirm removal/)).not.toBeNull();
+      const calls = refetch.mock.calls.length;
+      expect(calls).toBeGreaterThan(0);
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      expect(refetch).toHaveBeenCalledTimes(calls);
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+      expect(refetch).toHaveBeenCalledTimes(calls + 1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("shows an unsent Remove all while locked and clears the warning on a successful retry", async () => {
     browserView.forgetLogins.mockRejectedValueOnce(
       new Error("Connection lost during confirmation"),
@@ -436,7 +575,9 @@ describe("<BrowserSettingsSection /> website sessions", () => {
     fireEvent.click(remove);
     await waitFor(() => expect(manager.queryByText(message)).toBeNull());
     expect(
-      manager.queryByText("Removed here and on connected computers."),
+      manager.queryByText(
+        "Removal requested. This computer can’t confirm removal.",
+      ),
     ).toBeNull();
     expect(manager.getByText("example.com")).not.toBeNull();
     expect(refetch).not.toHaveBeenCalled();
@@ -588,6 +729,22 @@ describe("<BrowserSettingsSection /> website sessions", () => {
     expect(refetch).not.toHaveBeenCalled();
   });
 
+  it("shows a read error in the open sheet without sending Remove all", async () => {
+    renderSection(controller({}), {
+      kind: "sites",
+      sites: [savedSite("example.com", null)],
+      removal: null,
+    });
+    const sheet = within(openManager());
+    refetch.mockResolvedValueOnce({ isSuccess: false });
+    fireEvent.click(sheet.getByRole("button", { name: "Remove all…" }));
+    expect(
+      await sheet.findByText(/Couldn’t read saved website sessions/),
+    ).not.toBeNull();
+    expect(browserView.forgetLogins).not.toHaveBeenCalled();
+    expect(sheet.getByText("example.com")).not.toBeNull();
+  });
+
   it("keeps the sheet open on remove all and reveals the import next step", async () => {
     const bridge = new FakeBrowserViewBridge({});
     const forgetLogins = vi.spyOn(bridge, "forgetLogins");
@@ -610,7 +767,9 @@ describe("<BrowserSettingsSection /> website sessions", () => {
       ).not.toBeNull();
     });
     expect(
-      within(manager).getByText("Removed here and on connected computers."),
+      within(manager).getByText(
+        "Removal requested. This computer can’t confirm removal.",
+      ),
     ).not.toBeNull();
     expect(
       within(manager).queryByText("Not removed on every computer. Try again."),

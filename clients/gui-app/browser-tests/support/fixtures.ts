@@ -52,6 +52,16 @@ export async function centreOf(locator: Locator): Promise<Point> {
   };
 }
 
+/** Whether the element owns the input point a centre tap would hit. */
+export function isHitAtCentre(locator: Locator): Promise<boolean> {
+  return locator.evaluate((element) => {
+    const { x, y, width, height } = element.getBoundingClientRect();
+    return element.contains(
+      document.elementFromPoint(x + width / 2, y + height / 2),
+    );
+  });
+}
+
 /**
  * Resolves once web fonts have loaded and `count` animation frames have been
  * presented, counted page-side. It is the wait for "the browser has laid out

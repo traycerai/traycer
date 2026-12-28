@@ -25,6 +25,7 @@ export interface ChatSessionTestIdentity {
 }
 
 export interface LegacyChatSessionHarness {
+  enableSendCheck?(): void;
   closeCount(): number;
   readonly handle: ChatSessionStoreHandle;
   readonly sent: readonly ChatSubscribeClientFrame[];
@@ -50,6 +51,7 @@ export function createLegacyChatSessionHarness(
 ): LegacyChatSessionHarness {
   const sent: ChatSubscribeClientFrame[] = [];
   let closeCount = 0;
+  let supportsSendCheck = false;
   let callbacks: ChatStreamCallbacks | null = null;
   const handle = createChatSessionStore({
     environment: CHAT_STORE_TEST_ENVIRONMENT,
@@ -70,6 +72,7 @@ export function createLegacyChatSessionHarness(
         sameTurnSteeringProtocolSupported: () => true,
         draftBlobBridgeSupported: () => false,
         accessPublicationProtocolSupported: () => true,
+        sendCheckProtocolSupported: () => supportsSendCheck,
         requestTranscriptRange: () => undefined,
         requestResnapshot: () => undefined,
         heldRecordsLine: () => null,
@@ -83,6 +86,9 @@ export function createLegacyChatSessionHarness(
     handle,
     sent,
     closeCount: () => closeCount,
+    enableSendCheck: () => {
+      supportsSendCheck = true;
+    },
     callbacks: () => {
       if (callbacks === null) throw new Error("Expected callbacks");
       return callbacks;

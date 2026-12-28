@@ -14,6 +14,7 @@ import { Button } from "@/components/ui/button";
 import type { HostRpcRegistry } from "@/lib/host";
 import { cn } from "@/lib/utils";
 import { useMaybeChatTranscript } from "@/components/chat/chat-transcript-context";
+import { useRunIsSignedOut } from "@/components/chat/composer/use-provider-reauth-gate";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useExistingChatSessionHandle } from "@/lib/registries/chat-session-registry";
@@ -164,12 +165,13 @@ function ManualRungActions({
   // (no turn identity, so no `turnId` prop) never reaches this component at
   // all, which is the correct answer rather than a missing one.
   if (attempt.turnId !== turnId) return null;
-  // A sign-out is NOT gated here: the host's `eligibleRungs`
+  // A recorded sign-out is NOT gated here: the host's `eligibleRungs`
   // governs, and Retry leads as it does for any cause other than a rate limit
   // or billing stop. Signing in does not rewrite this attempt's recorded
   // cause, so a gate on it would leave the turn with no way to be retried once
   // the account works again - and a switch to an account that works is exactly
-  // the recovery a sign-out calls for.
+  // the recovery a sign-out calls for. Retry alone also reads whether the
+  // account is signed out now, which signing in does change.
   //
   // A viewer of someone else's chat has no standing to steer it, now or after
   // a reconnect, so the actions are not drawn at all - greying
@@ -420,6 +422,14 @@ function ManualRungAffordances({
   useHoldFailedTurnRefusal({ hostId, chatId }, attempt.turnId);
   const chatSettings = useChatPersistedSettings({ epicId, chatId, hostId });
   const seedTuple = failedTurnSwitchSeed(attempt, chatSettings);
+  const switchOffered = failedTurnSwitchOffered({
+    attempt,
+    refusal,
+    seedTuple,
+  });
+  // Retry runs the failed account again, so only that account's sign-out
+  // counts: the chat's own settings may name another one by now.
+  const signedOut = useRunIsSignedOut(client, attempt.failedTuple);
   // Any rung in flight for this chat - a bare button here or a pick in the
   // picker - quiets every control, so one press cannot race another.
   const rungsInFlight =
@@ -462,10 +472,14 @@ function ManualRungAffordances({
   const actions = orderedManualActions({
     switchLeads: switchLeadsFor(attempt),
     offers: {
-      retry: attempt.eligibleRungs.includes("retry") && leaves.retry,
+      // It stays where Switch isn't offered, so the card is never left bare.
+      retry:
+        attempt.eligibleRungs.includes("retry") &&
+        leaves.retry &&
+        !(signedOut && switchOffered),
       // The composer's banner predicate asks the same function, so the card
       // and the banner cannot disagree about whether "Switch to…" is here.
-      switch: failedTurnSwitchOffered({ attempt, refusal, seedTuple }),
+      switch: switchOffered,
       wait: waitUntil !== null && leaves.wait,
     },
   });

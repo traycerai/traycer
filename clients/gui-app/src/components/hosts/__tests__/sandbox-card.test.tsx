@@ -1973,7 +1973,7 @@ describe("destroy", () => {
     const dialog = await screen.findByTestId("confirm-destructive-dialog");
     expect(within(dialog).getByText(`Destroy ${NAME}?`)).toBeDefined();
     expect(
-      within(dialog).getByText(/The disk is not recoverable/),
+      within(dialog).getByText(/The disk and its files are lost/),
     ).toBeDefined();
     expect(mocks.binding?.auth.destroySandbox).not.toHaveBeenCalled();
 

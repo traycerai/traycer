@@ -4,21 +4,12 @@ import type {
   StreamCloseReason,
   StreamFrameEnvelope,
 } from "@traycer-clients/shared/host-transport/i-stream-session";
-import { acquireHostConnection } from "@traycer-clients/shared/host-client/host-connection-registry";
 import { isReopenableHostStreamClose } from "@traycer-clients/shared/host-client/host-connection-reconnect-engine";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
-
-/**
- * One parsed environment-arm frame: the authorization `generation` it was
- * built under, and what it says.
- */
-export type EnvironmentArmFrame<Frame> =
-  | {
-      readonly kind: "frame";
-      readonly generation: number;
-      readonly frame: Frame;
-    }
-  | { readonly kind: "pong" };
+import {
+  createEnvironmentArmStream,
+  type EnvironmentArmFrame,
+} from "@/lib/environment-arm/environment-arm-stream";
 
 /**
  * One environment arm stream - one environment's rows in one task - as a
@@ -37,9 +28,10 @@ export interface EnvironmentArmLaneSpec<State, Frame> {
   /** What it holds once it has ended (see `endsTheArm`). */
   readonly ended: State;
   /**
-   * What an ended arm holds once `reopen` gives it a fresh stream, until that
-   * stream's first frame: the stream reads from `readState` again, so a state
-   * that claims more than `ended` holds would outlive the end it described.
+   * What an ended arm holds once `reopen` gives it a fresh stream, and any arm
+   * once it restarts, until that stream's first frame: the stream reads from
+   * `readState` again, so a state that claims more than `ended` holds would
+   * outlive the end it described.
    */
   readonly reopenedFromEnd: State;
   /**
@@ -57,14 +49,29 @@ export interface EnvironmentArmLaneSpec<State, Frame> {
     session: IStreamSession,
   ) => EnvironmentArmFrame<Frame> | null;
   readonly reduce: (state: State, frame: Frame) => State;
+  /**
+   * What is left of the state once its stream is gone, until the next one's
+   * first frame. A stream the host holds through an outage is not gone.
+   */
+  readonly dropped?: (state: State) => State;
+  /** The arm has ended: its stream was closed for `reason`. */
+  readonly onEnded?: (reason: StreamCloseReason | null) => void;
+  /** Follows what else ends or restarts the arm, for as long as it is held. */
+  readonly watch?: (lane: EnvironmentArmLaneControl) => () => void;
 }
 
-interface Lane<State> {
+export interface EnvironmentArmLaneControl {
+  /** Ends the arm as a close of its stream would. */
+  readonly end: () => void;
+  /** Gives up what the arm holds, and opens a fresh stream. */
+  readonly restart: () => void;
+}
+
+interface Lane<State> extends EnvironmentArmLaneControl {
   refs: number;
   state: State;
+  readonly reopen: () => void;
   readonly dispose: () => void;
-  /** Replaces the arm's stream with a fresh one; the old one's closes stop counting. */
-  readonly replaceSession: () => void;
 }
 
 /**
@@ -86,90 +93,59 @@ function openLane<State, Frame>(
   spec: EnvironmentArmLaneSpec<State, Frame>,
   notify: () => void,
 ): Lane<State> {
-  const connection = acquireHostConnection(spec.poolHostId);
-  let disposed = false;
-  let session: IStreamSession | null = null;
-  // Frames built under an older authorization than one already seen on the
-  // SAME server stream are stale: a re-authorization raises the generation
-  // while frames read under the previous one may still be queued. The pool
-  // numbers each stream from 0, so every (re)subscribe - a redial of this
-  // session or a reopened one - starts the comparison over.
-  let newestGeneration = -1;
-  // The stream a scheduled reopen replaces. One that fires after that stream
-  // was already replaced (`replaceSession`) would close a healthy one.
-  let reopenFor: IStreamSession | null = null;
-  const reopen = connection.reconnect.openReopenLane(
-    () => {
-      if (session === null || session !== reopenFor) return;
-      lane.replaceSession();
-    },
-    (reason) => !endsTheArm(reason),
-  );
-  const lane: Lane<State> = {
-    refs: 0,
-    state: spec.initial,
-    dispose: () => {
-      disposed = true;
-      reopen.dispose();
-      session?.close();
-      session = null;
-      connection.release();
-    },
-    replaceSession: () => {
-      if (disposed) return;
-      // Cleared before the close, so neither this close nor a refusal the old
-      // stream was already carrying can end or reschedule the lane.
-      const previous = session;
-      session = null;
-      previous?.close();
-      if (lane.state === spec.ended) publish(spec.reopenedFromEnd);
-      openSession();
-    },
-  };
   const publish = (state: State): void => {
     if (state === lane.state) return;
     lane.state = state;
     notify();
   };
-  function openSession(): void {
-    if (disposed) return;
-    const current = spec.open(spec.client, () => lane.state);
-    session = current;
-    newestGeneration = -1;
-    current.onServerFrame((envelope, binaryPayload) => {
-      if (session !== current) return;
-      const parsed =
-        binaryPayload === null ? spec.parse(envelope, current) : null;
-      if (parsed === null) {
-        current.requestReconnect();
-        return;
+  const drop = (): void => {
+    if (spec.dropped !== undefined) publish(spec.dropped(lane.state));
+  };
+  let isReplaced = false;
+  const stream = createEnvironmentArmStream<Frame, "ended">({
+    poolHostId: spec.poolHostId,
+    open: () => {
+      if (isReplaced) {
+        if (lane.state === spec.ended) publish(spec.reopenedFromEnd);
+        else drop();
       }
-      if (parsed.kind === "pong") return;
-      if (parsed.generation < newestGeneration) return;
-      newestGeneration = parsed.generation;
-      reopen.resetBackoff();
-      publish(spec.reduce(lane.state, parsed.frame));
-    });
-    current.onStatusChange((status, reason, _retryCause, continuity) => {
-      if (session !== current) return;
-      if (status === "open") {
-        if (continuity !== "continued") newestGeneration = -1;
-        return;
-      }
-      if (
-        lane.state === spec.initial &&
-        spec.interrupted !== undefined &&
-        (status === "reconnecting" ||
-          (status === "closed" && !endsTheArm(reason)))
-      )
+      isReplaced = true;
+      return spec.open(spec.client, () => lane.state);
+    },
+    parse: spec.parse,
+    endOf: (reason) => (endsTheArm(reason) ? "ended" : null),
+    onFrame: (frame) => publish(spec.reduce(lane.state, frame)),
+    onInterrupted: (isHeld) => {
+      if (!isHeld) drop();
+      if (lane.state === spec.initial && spec.interrupted !== undefined) {
         publish(spec.interrupted);
-      if (status !== "closed") return;
-      reopenFor = current;
-      reopen.scheduleAfterClose(reason);
-      if (endsTheArm(reason)) publish(spec.ended);
-    });
-  }
-  openSession();
+      }
+    },
+    onEnded: (_end, reason) => {
+      publish(spec.ended);
+      spec.onEnded?.(reason);
+    },
+  });
+  const lane: Lane<State> = {
+    refs: 0,
+    state: spec.initial,
+    end: () => {
+      stream.close();
+      publish(spec.ended);
+    },
+    reopen: stream.open,
+    restart: () => {
+      stream.close();
+      publish(spec.reopenedFromEnd);
+      stream.open();
+    },
+    dispose: () => {
+      unwatch?.();
+      stream.dispose();
+    },
+  };
+  const unwatch = spec.watch?.(lane);
+  stream.open();
   return lane;
 }
 
@@ -231,7 +207,7 @@ export function createEnvironmentArmLanes<State, Frame>(): EnvironmentArmLanes<
       };
     },
     reopen: (key) => {
-      lanes.get(key)?.replaceSession();
+      lanes.get(key)?.reopen();
     },
     read: (key, initial) => lanes.get(key)?.state ?? initial,
     subscribe: (key, listener) => {

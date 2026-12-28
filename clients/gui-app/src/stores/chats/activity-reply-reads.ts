@@ -69,7 +69,6 @@ function deliveries(
 export function activityReplyReads(read: () => void) {
   const readers = new Set<{ after: number }>();
   const facts = new Map<string, ActivityReply>();
-  const arrivalIds = new WeakMap<TranscriptWindow["skeleton"], Set<string>>();
   const watched = new Map<string, number>();
   const pending = new Set<string>();
   const continuations = new Map<number, string>();
@@ -242,28 +241,18 @@ export function activityReplyReads(read: () => void) {
     return publishCredits(window, replies);
   }
 
-  // A mixed post may name a plain input or a message in another chat. Such
-  // replies cannot change a line here. Build the lookup only on the first
-  // actual post for this index, never on a token or for an ordinary chat.
+  // A retry in an older index reveals its delivery id only when loaded.
+  // Keep the exact reply target until then. Only a matching watch publishes it.
   function publishCredits(
     window: TranscriptWindow,
     replies: ReadonlyMap<string, Credit[]>,
   ): TranscriptWindow {
-    let arrivals = arrivalIds.get(window.skeleton);
-    if (!arrivals) {
-      arrivals = new Set<string>();
-      for (const entry of window.skeleton) {
-        const fact = entry?.outside;
-        if (fact?.kind === "arrival") arrivals.add(fact.messageId);
-      }
-      arrivalIds.set(window.skeleton, arrivals);
-    }
     let changed = false;
     for (const [id, credits] of replies) {
       const bodyDigest = answered.get(id);
       if (!bodyDigest) continue;
       for (const { answers, status } of credits) {
-        if (!answers || !arrivals.has(answers)) continue;
+        if (!answers) continue;
         facts.set(id, { bodyDigest, credits });
         const key = status + ":" + answers;
         if (credited.has(key)) continue;

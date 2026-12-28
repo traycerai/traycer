@@ -230,6 +230,133 @@ for (const view of ["bots", "detailed"]) {
   });
 }
 
+test("New keeps its place as the inset above the divider changes during the jump", async ({
+  page,
+}) => {
+  await open(page, TALL);
+  await expect(chip(page)).toHaveText("5 new");
+  // Model a heading changing size as neighbouring replies arrive. Each
+  // measurement moves the destination before the jump can validate it.
+  const changes = await page.evaluateHandle(() => {
+    window.__chatScrollProbe.holdRanges();
+    let count = 0;
+    Reflect.set(window, "__holdChatJumpSettlement", (view: HTMLElement) => {
+      const row = view
+        .querySelector("[data-unread-divider]")
+        ?.closest<HTMLElement>("[data-row-key]");
+      if (!row) throw new Error("Missing unread reply");
+      count += 1;
+      row.style.paddingTop = `${String(count * 11)}px`;
+      if (count === 4)
+        Reflect.deleteProperty(window, "__holdChatJumpSettlement");
+      return false;
+    });
+    return () => count;
+  });
+  await chip(page).click();
+  await page.waitForFunction((read) => read() === 4, changes);
+  await expectLandedOnNewLine(page);
+});
+
+const EVENTS = "exactUnread=1&focusedIndex=1&botSends=1&unseenSends=0";
+
+test("New on an event line opens its three arrivals without a reply chip", async ({
+  page,
+}) => {
+  await open(page, EVENTS + "&arrivals=3");
+  const header = page.getByTestId("outside-fold");
+  const divider = page.getByRole("button", { name: "New", exact: true });
+  await expect(header.getByRole("button")).toHaveAttribute(
+    "aria-expanded",
+    "false",
+  );
+  await expect(chip(page)).toHaveCount(0);
+  await expect(divider).toBeVisible();
+  await divider.click();
+  await expect(header.getByRole("button")).toHaveAttribute(
+    "aria-expanded",
+    "true",
+  );
+  await expect(page.getByTestId("outside-activity-cards")).toBeVisible();
+});
+
+test("the event line uses the first indexed arrival before its body loads", async ({
+  page,
+}) => {
+  // Only arrival-0 falls within the opening interval. The bodies in the
+  // tail are later, so a mark here must come from the index.
+  await open(
+    page,
+    EVENTS + "&arrivals=100&listThrough=1&tailBytes=3000&mountLater=1",
+  );
+  await page.waitForFunction(
+    () =>
+      "__chatScrollProbe" in window &&
+      window.__chatScrollProbe.windowState()?.skeletonComplete === true,
+  );
+  await page.evaluate(() => {
+    window.__chatScrollProbe.holdRanges();
+    window.__chatScrollProbe.mountNow();
+  });
+  await expect(
+    page.getByRole("button", { name: "New", exact: true }),
+  ).toBeVisible();
+  expect(await isRowLoaded(page, "arrival-0")).toBe(false);
+  await expect(chip(page)).toHaveCount(0);
+});
+
+test("the pool event line waits for the serving computer to rule out a personal reply", async ({
+  page,
+}) => {
+  await open(page, EVENTS + "&poolUnread=1&holdUnread=1&arrivals=3");
+  await expect(page.getByTestId("outside-fold")).toBeVisible();
+  await expect
+    .poll(() => page.evaluate(() => window.__unreadProbe.queued()))
+    .toBe(1);
+  await expect(page.locator("[data-unread-divider]")).toHaveCount(0);
+  await page.evaluate(() => window.__unreadProbe.answer(0));
+  await expect(
+    page.getByRole("button", { name: "New", exact: true }),
+  ).toBeVisible();
+});
+
+test("Detailed keeps its reply-only divider when an event line would be new", async ({
+  page,
+}) => {
+  await page.goto(
+    `${fixture("chat-scroll-model")}?line=windowed&view=detailed&turns=1&${EVENTS}&arrivals=3`,
+  );
+  await expect(page.getByText("arrival-2", { exact: true })).toBeVisible();
+  await settle(page, 12);
+  await expect(page.locator("[data-unread-divider]")).toHaveCount(0);
+});
+
+test("a personal reply takes precedence over a newer event line", async ({
+  page,
+}) => {
+  await open(
+    page,
+    "exactUnread=1&focusedIndex=1&botSends=1&unseenSends=1&arrivals=3",
+  );
+  await expect(page.getByTestId("outside-fold")).toBeVisible();
+  await expect
+    .poll(() => unreadDividerRowKey(page))
+    .toBe("assistant:turn-bot-send-0");
+  await expect(page.locator("[data-unread-divider]")).toHaveCount(1);
+});
+
+test("a live event line appears without New while following the end", async ({
+  page,
+}) => {
+  await open(page, EVENTS);
+  await expect(page.getByTestId("chat-messages-scroll")).toBeVisible();
+  expect((await settle(page, 12)).mode).toBe("following-end");
+  await page.evaluate(() => window.__unreadProbe.appendArrival());
+  await expect(page.getByTestId("outside-fold")).toBeVisible();
+  expect((await settle(page, 12)).mode).toBe("following-end");
+  await expect(page.locator("[data-unread-divider]")).toHaveCount(0);
+});
+
 test("New moves from a closed outside line to its first unread reply on a chip press", async ({
   page,
 }) => {
@@ -1325,6 +1452,7 @@ test("reader motion cancels a press while the first unread row is loading", asyn
 declare global {
   interface Window {
     readonly __unreadProbe: {
+      appendArrival(): void;
       holdFinalChunk(): void;
       pendingFinalChunk(): boolean;
       finishIndex(): void;

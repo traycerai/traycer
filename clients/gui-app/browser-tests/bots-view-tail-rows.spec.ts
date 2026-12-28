@@ -610,35 +610,46 @@ for (const view of ["bots", "detailed"] as const) {
   });
 }
 
-test("the steered row stays on screen when the replacement index fills in earlier replies", async ({
-  page,
-}) => {
-  await openBots(page, "bots", QUERY);
-  // Keep the earlier replies out of the loaded ranges until the replacement
-  // arrives. Their combined height puts the steer beyond the old viewport.
-  await page.evaluate(() => window.__chatScrollProbe.holdRanges());
-  await startSampling(page, "steered-person-message", false);
-  await runBurst(page, [
-    { atMs: 150, op: "bot-send", text: "Earlier reply 1" },
-    { atMs: 250, op: "bot-send", text: "Earlier reply 2" },
-    { atMs: 350, op: "bot-send", text: "Earlier reply 3" },
-    ...BURST,
-  ]);
-  await page.evaluate(() => window.__chatScrollProbe.releaseRanges());
-  await expectSuffixDrawn(page, SHOWN_TEXTS);
-  const frames = await stopSampling(page);
-  const first = frames.findIndex(
-    (frame) => frame.watchedVisible && frame.steerSeen,
-  );
-  expect(first).toBeGreaterThanOrEqual(0);
-  expect(
-    frames
-      .slice(first)
-      .filter((frame) => !frame.watchedVisible || !frame.steerSeen)
-      .map((frame) => Math.round(frame.t)),
-    "frames missing the steered row",
-  ).toEqual([]);
-});
+for (const withNewReply of [false, true]) {
+  const title = withNewReply
+    ? "the steered row stays on screen when the replacement index adds replies before and after it"
+    : "the steered row stays on screen when the replacement index fills in earlier replies";
+  test(title, async ({ page }) => {
+    await openBots(page, "bots", QUERY);
+    // Keep the earlier replies out of the loaded ranges until the replacement
+    // arrives. Their combined height puts the steer beyond the old viewport.
+    await page.evaluate((holdSnapshot) => {
+      window.__chatScrollProbe.holdRanges();
+      if (holdSnapshot) window.__chatScrollProbe.holdResnapshots();
+    }, withNewReply);
+    await startSampling(page, "steered-person-message", false);
+    await runBurst(page, [
+      { atMs: 150, op: "bot-send", text: "Earlier reply 1" },
+      { atMs: 250, op: "bot-send", text: "Earlier reply 2" },
+      { atMs: 350, op: "bot-send", text: "Earlier reply 3" },
+      // A reconnect sends its own snapshot. Omit it when holding the
+      // replacement until the final bot reply is already in the index.
+      ...(withNewReply ? BURST.filter((step) => step.op !== "drop") : BURST),
+    ]);
+    await page.evaluate((heldSnapshot) => {
+      if (heldSnapshot) window.__chatScrollProbe.releaseResnapshots();
+      window.__chatScrollProbe.releaseRanges();
+    }, withNewReply);
+    await expectSuffixDrawn(page, SHOWN_TEXTS);
+    const frames = await stopSampling(page);
+    const first = frames.findIndex(
+      (frame) => frame.watchedVisible && frame.steerSeen,
+    );
+    expect(first).toBeGreaterThanOrEqual(0);
+    expect(
+      frames
+        .slice(first)
+        .filter((frame) => !frame.watchedVisible || !frame.steerSeen)
+        .map((frame) => Math.round(frame.t)),
+      "frames missing the steered row",
+    ).toEqual([]);
+  });
+}
 
 // At the longer delay the send can be acknowledged before the previous
 // ranges arrive. Both the live projection and the rebuilt list must keep

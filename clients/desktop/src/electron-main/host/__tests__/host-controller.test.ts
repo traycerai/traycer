@@ -189,6 +189,13 @@ vi.mock("@traycer-clients/shared/host-client/host-activity-probe", () => ({
   probeHostActivityBusy: vi.fn(async () => false),
 }));
 
+const olderHostActivityRead = vi.hoisted(() => ({
+  read: vi.fn<() => Promise<OlderHostActivity | "idle" | null>>(),
+}));
+vi.mock("../older-host-activity", () => ({
+  readOlderHostActivity: olderHostActivityRead.read,
+}));
+
 vi.mock("../../app/update-preferences", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("../../app/update-preferences")>();
@@ -331,6 +338,12 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       return entries;
     },
     open: async (...args: Parameters<typeof actual.open>) => {
+      if (
+        process.platform === "win32" &&
+        String(args[0]) === attemptOpenGap.path
+      ) {
+        rmSync(attemptOpenGap.path);
+      }
       try {
         return await actual.open(...args);
       } catch (error) {
@@ -575,6 +588,7 @@ import {
 } from "../../startup/host-launch-converge";
 import { MINIMUM_HOST_VERSION } from "@traycer/protocol/host/minimum-host-version";
 import { probeHostActivityBusy } from "@traycer-clients/shared/host-client/host-activity-probe";
+import type { OlderHostActivity } from "@traycer-clients/shared/platform/runner-host";
 import { ownProcessStartIdentity } from "@traycer-clients/shared/host-lock/process-identity";
 import { encodeInstallGeneration } from "@traycer-clients/shared/host-version/install-generation";
 import {
@@ -754,6 +768,8 @@ beforeEach(() => {
   vi.mocked(registerHostLoginItem).mockResolvedValue("enabled");
   vi.mocked(unregisterHostLoginItemGuarded).mockResolvedValue(true);
   vi.mocked(probeHostActivityBusy).mockResolvedValue(false);
+  olderHostActivityRead.read.mockReset();
+  olderHostActivityRead.read.mockResolvedValue(null);
   vi.mocked(resolveBundledCliPath).mockResolvedValue(null);
   readSupervisorRunMock.mockReset();
   readSupervisorRunMock.mockResolvedValue({
@@ -11369,7 +11385,9 @@ describe("RM: Remove Traycer and uninstall --all refuse first over a terminal-st
 
   const IN_MOTION_CAUSES = [
     "record-claimed-aside",
-    "attempt-record-appeared-at-open",
+    process.platform === "win32"
+      ? "attempt-record-swapped-at-open"
+      : "attempt-record-appeared-at-open",
     "record-moved-during-read",
   ] as const;
 
@@ -11404,7 +11422,13 @@ describe("RM: Remove Traycer and uninstall --all refuse first over a terminal-st
         case "record-claimed-aside":
           writeFileSync(claimPath, "claimed");
           break;
+        case "attempt-record-swapped-at-open":
         case "attempt-record-appeared-at-open":
+          // Windows checks for a regular file before open. Leave one for
+          // that check, then remove it in the open hook to reach ENOENT.
+          if (cause === "attempt-record-swapped-at-open") {
+            writeFileSync(recordPath, readableSupervisorRecord());
+          }
           attemptOpenGap.path = recordPath;
           attemptOpenGap.step = () =>
             writeFileSync(recordPath, readableSupervisorRecord());
@@ -11419,6 +11443,7 @@ describe("RM: Remove Traycer and uninstall --all refuse first over a terminal-st
 
       const outcome = await teardown(newController("production"));
 
+      expect(attemptOpenGap.path).toBeNull();
       expect(outcome).toEqual({
         kind: "deferred",
         message: HOST_RUN_UNCONFIRMED_MESSAGE,
@@ -12803,7 +12828,63 @@ describe("failed outcomes carry the CLI error code", () => {
 // round-trip. Absent today (`undefined`), so every row here is red on
 // current bytes.
 // ---------------------------------------------------------------------------
+const cliMessage = "Run the command from a terminal outside Traycer.";
+const reopenMessage =
+  "Traycer needs to reopen to update the host on this computer.";
+
+function windowsHandoffRefusal(): TraycerCliError {
+  return Object.assign(
+    new TraycerCliError("E_SERVICE_CONTROL_FAILED", cliMessage),
+    { details: { reason: "windows-host-ancestry" } },
+  );
+}
+
+it("keeps terminal instructions out of a host stop refusal", async () => {
+  const controller = newController("production");
+  vi.mocked(streamBundledTraycerCliJson).mockRejectedValueOnce(
+    windowsHandoffRefusal(),
+  );
+  expect(
+    await controller.stopHost({
+      mode: "force",
+      spawn: "attached",
+      withdrawal: null,
+    }),
+  ).toEqual({
+    kind: "failed",
+    message:
+      "Choose File → Exit, then open Traycer from the Start menu and try again.",
+  });
+  expect((await controller.getStatus()).lastEnsureFailure).toBeNull();
+});
+
 describe("HostControllerStatus.lastEnsureFailure", () => {
+  it("keeps the Windows reopen action while the reachable host is too old", async () => {
+    const controller = newController("production");
+    writeInstallRecord("production", {
+      version: "1.5.4",
+      runtimeVersion: "1.5.4",
+    });
+    vi.mocked(streamBundledTraycerCliJson).mockRejectedValueOnce(
+      windowsHandoffRefusal(),
+    );
+    const outcome = await controller.convergeReady(
+      false,
+      { kind: "background" },
+      "keep-installed",
+    );
+    expect(outcome).toMatchObject({
+      kind: "failed",
+      message: "Traycer needs to reopen to update the host on this computer.",
+    });
+    writePidMetadata("production", { version: "1.5.4", pid: process.pid });
+    expect((await controller.getStatus()).lastEnsureFailure?.code).toBe(
+      "E_WINDOWS_HOST_REOPEN_REQUIRED",
+    );
+    writePidMetadata("production", { version: "2.0.0-rc.1", pid: process.pid });
+    expect((await controller.getStatus()).lastEnsureFailure).toBeNull();
+  });
+
   it("a failed convergeReady with a TraycerCliError records {message, code}", async () => {
     const controller = newController("production");
     writeInstallRecord("production", {
@@ -12893,15 +12974,25 @@ describe("HostControllerStatus.lastEnsureFailure", () => {
   });
 
   it("keeps a failure recorded after the reachability probe answered, while the status is still being read", async () => {
-    const answered = deferred<void>();
-    const controller = newControllerWithReachability("production", async () => {
-      answered.resolve();
-      return true;
-    });
+    const controller = newController("production");
     writeInstallRecord("production", {
       version: "1.7.0",
       runtimeVersion: "1.7.0",
     });
+    // The endpoint answer precedes the process identity check. Wait for
+    // the controller to clear a prior failure after both have completed.
+    vi.mocked(streamBundledTraycerCliJson).mockRejectedValueOnce(
+      new Error("earlier failure"),
+    );
+    await controller.convergeReady(
+      false,
+      { kind: "background" },
+      "keep-installed",
+    );
+    const cleared = deferred<void>();
+    const unsubscribe = controller.onStatusInputsChanged(() =>
+      cleared.resolve(),
+    );
     writePidMetadata("production", { version: "1.7.0", pid: process.pid });
     const reading = deferred<void>();
     const release = deferred<void>();
@@ -12911,17 +13002,21 @@ describe("HostControllerStatus.lastEnsureFailure", () => {
     };
 
     const status = controller.getStatus();
-    await Promise.all([answered.promise, reading.promise]);
-    vi.mocked(streamBundledTraycerCliJson).mockRejectedValueOnce(
-      new Error("ECONNRESET"),
-    );
-    const outcome = await controller.convergeReady(
-      false,
-      { kind: "background" },
-      "keep-installed",
-    );
-    expect(outcome.kind).toBe("failed");
-    release.resolve();
+    try {
+      await Promise.all([cleared.promise, reading.promise]);
+      vi.mocked(streamBundledTraycerCliJson).mockRejectedValueOnce(
+        new Error("ECONNRESET"),
+      );
+      const outcome = await controller.convergeReady(
+        false,
+        { kind: "background" },
+        "keep-installed",
+      );
+      expect(outcome.kind).toBe("failed");
+    } finally {
+      unsubscribe();
+      release.resolve();
+    }
 
     expect((await status).lastEnsureFailure).toEqual({
       message: "ECONNRESET",
@@ -21618,6 +21713,81 @@ describe("manual Update now selects the carried archive", () => {
     action: "installed" as const,
   };
 
+  it.each([
+    ["ensure", "1.5.4", "2.0.0-rc.1"],
+    ["apply", "1.5.4", "2.0.0-rc.1"],
+    ["ensure", "2.0.0-rc.1", "2.0.0-rc.2"],
+    ["apply", "2.0.0-rc.1", "2.0.0-rc.2"],
+  ] as const)(
+    "keeps a refused manual %s on %s actionable until %s is running",
+    async (command, current, target) => {
+      const controller = newController("production");
+      writeInstallRecord("production", {
+        version: current,
+        runtimeVersion: current,
+      });
+      writePidMetadata("production", { version: current, pid: process.pid });
+      if (command === "ensure") writeCarriedDescriptor(target);
+      else writeStagedRecord("production", target, target);
+      const latest = command === "ensure" ? current : target;
+      vi.mocked(runBundledTraycerCliJson).mockResolvedValue(
+        availableSnapshotFixture(latest, [latest]),
+      );
+      vi.mocked(streamBundledTraycerCliJson).mockImplementation(
+        async (opts) => {
+          if (opts.args.includes("download")) return { data: {} };
+          throw windowsHandoffRefusal();
+        },
+      );
+      const result = await controller.applyStaged("manual", false);
+      expect(commands(command)).toHaveLength(1);
+      expect((await controller.getStatus()).lastEnsureFailure).toEqual({
+        code: "E_WINDOWS_HOST_REOPEN_REQUIRED",
+        message: reopenMessage,
+      });
+      expect(result).toMatchObject({
+        kind: "failed",
+        message: reopenMessage,
+        errorCode: "E_WINDOWS_HOST_REOPEN_REQUIRED",
+      });
+      writePidMetadata("production", { version: target, pid: process.pid });
+      expect((await controller.getStatus()).lastEnsureFailure).toBeNull();
+    },
+  );
+
+  it("shows a later startup failure ahead of a refused update while down", async () => {
+    const controller = newController("production");
+    writeInstallRecord("production", {
+      version: "1.5.4",
+      runtimeVersion: "1.5.4",
+    });
+    writeCarriedDescriptor("2.0.0-rc.1");
+    vi.mocked(runBundledTraycerCliJson).mockResolvedValue(
+      availableSnapshotFixture("1.5.4", ["1.5.4"]),
+    );
+    vi.mocked(streamBundledTraycerCliJson).mockRejectedValueOnce(
+      windowsHandoffRefusal(),
+    );
+    await controller.applyStaged("manual", false);
+    expect((await controller.getStatus()).lastEnsureFailure?.code).toBe(
+      "E_WINDOWS_HOST_REOPEN_REQUIRED",
+    );
+    vi.mocked(streamBundledTraycerCliJson).mockRejectedValueOnce(
+      new TraycerCliError(
+        "E_SERVICE_REGISTRATION_DISABLED",
+        "service registration is disabled",
+      ),
+    );
+    await controller.convergeReady(
+      false,
+      { kind: "background" },
+      "keep-installed",
+    );
+    expect((await controller.getStatus()).lastEnsureFailure?.code).toBe(
+      "E_SERVICE_REGISTRATION_DISABLED",
+    );
+  });
+
   it("installs the carried 1.6.0 while the registry latest is still 1.5.4, and launch does not", async () => {
     writeInstallRecord("production", {
       version: "1.5.4",
@@ -21702,6 +21872,60 @@ describe("manual Update now selects the carried archive", () => {
         message: expect.stringContaining("work in progress"),
       });
     });
+  });
+
+  it("refreshes older-host activity on each timed read and skips the helper for compatible hosts", async () => {
+    writeInstallRecord("production", {
+      version: "1.5.4",
+      runtimeVersion: "1.5.4",
+    });
+    writePidMetadata("production", { version: "1.5.4", pid: process.pid });
+    const activity = {
+      workingAgents: [{ agentId: "agent-1", epicId: "epic-1" }],
+      activeTerminalAgents: 0,
+      busyTerminals: 1,
+      pendingCreates: 0,
+    };
+    const oldController = newController("production");
+    oldController.followLaunchUpdate({
+      kind: "busy",
+      continuation: "retry-with-force",
+      message: "busy",
+    });
+    await vi.waitFor(async () => {
+      expect((await oldController.getStatus()).olderHostUpdate?.kind).toBe(
+        "host-busy",
+      );
+    });
+
+    olderHostActivityRead.read
+      .mockClear()
+      .mockResolvedValueOnce(activity)
+      .mockResolvedValueOnce("idle");
+    const first = await oldController.readTimedStatus();
+    expect(first.status.olderHostUpdate).toMatchObject({
+      kind: "host-busy",
+      activity,
+    });
+    expect(olderHostActivityRead.read).toHaveBeenCalledTimes(1);
+    expect(first.expiresAtMs).not.toBeNull();
+    expect(first.expiresAtMs).toBeLessThanOrEqual(Date.now() + 5_000);
+
+    const refreshed = await oldController.readTimedStatus();
+    expect(olderHostActivityRead.read).toHaveBeenCalledTimes(2);
+    expect(refreshed.status.olderHostUpdate).toMatchObject({
+      kind: "host-busy",
+      activity: "idle",
+    });
+
+    writeInstallRecord("production", {
+      version: "2.0.0",
+      runtimeVersion: "2.0.0",
+    });
+    writePidMetadata("production", { version: "2.0.0", pid: process.pid });
+    const compatible = await oldController.readTimedStatus();
+    expect(compatible.status.olderHostUpdate?.kind).not.toBe("host-busy");
+    expect(olderHostActivityRead.read).toHaveBeenCalledTimes(2);
   });
 
   it("tries the start's own update again as the start does, never with the carried archive", async () => {

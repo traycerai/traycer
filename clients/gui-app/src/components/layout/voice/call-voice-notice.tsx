@@ -1,5 +1,4 @@
 import type { ReactNode } from "react";
-import { SWIPE_NAV_EXCLUDE_PROPS } from "@/components/layout/shell/screen-snapshot";
 import { callVoiceLabel } from "@/lib/voice/call-voice";
 import {
   useVoiceSessionStore,
@@ -19,7 +18,6 @@ export function CallVoiceNotice(): ReactNode {
     <p
       role="status"
       data-testid="call-voice-notice"
-      {...SWIPE_NAV_EXCLUDE_PROPS}
       className="px-1 text-ui-xs text-muted-foreground"
     >
       {noticeLine(notice)}

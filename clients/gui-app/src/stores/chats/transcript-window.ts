@@ -8505,7 +8505,142 @@ function preferFresherHeldMessages(
     );
   });
   if (substitutions.size === 0) return messages;
-  return messages.map((message, index) => substitutions.get(index) ?? message);
+  const chosen = messages.map(
+    (message, index) => substitutions.get(index) ?? message,
+  );
+  // Resolve the continuation first. It may itself be a newer held copy.
+  for (let index = chosen.length - 1; index >= 0; index--) {
+    if (chosen[index] !== messages[index])
+      reconcileCheckingPosts(messages, chosen, index, witnesses);
+  }
+  return chosen;
+}
+
+interface ServedPost {
+  readonly at: number;
+  readonly offset: number;
+  readonly post: Extract<OpenContentBlock, { type: "tool_call" }>;
+}
+
+function findServedPost(
+  messages: readonly OpenMessage[],
+  index: number,
+  blockId: string,
+  sendId: string,
+): ServedPost | null {
+  const source = messages[index];
+  if (source.role !== "assistant") return null;
+  const turn = assistantTurnKey(source);
+  for (let at = index; at < messages.length; at++) {
+    const owner = messages[at];
+    if (owner.role !== "assistant" || assistantTurnKey(owner) !== turn)
+      continue;
+    const offset = owner.blocks.findIndex((other) => other.blockId === blockId);
+    if (offset < 0) continue;
+    const post = owner.blocks[offset];
+    if (post.type === "tool_call" && post.connectorPost?.sendId === sendId)
+      return { at, offset, post };
+  }
+  return null;
+}
+
+// A checking delta can beat the snapshot of a steer split. It carries no
+// message ID, so it lands on the last assistant record the client knows.
+// Move that write and its version bump only once the chosen continuation
+// holds the same send. Otherwise a newer text delta there can hide the post.
+function reconcileCheckingPosts(
+  messages: readonly OpenMessage[],
+  chosen: OpenMessage[],
+  index: number,
+  witnesses: ImageWitnessStore | null,
+): void {
+  const held = chosen[index];
+  const served = messages[index];
+  if (held.role !== "assistant" || served.role !== "assistant") return;
+  let moved = 0;
+  let blocks: OpenContentBlock[] | undefined;
+  for (const [i, block] of held.blocks.entries()) {
+    if (
+      block.type !== "tool_call" ||
+      block.connectorPost?.status !== "checking"
+    )
+      continue;
+    const owner = findServedPost(
+      messages,
+      index,
+      block.blockId,
+      block.connectorPost.sendId,
+    );
+    if (!owner) continue;
+    if (owner.at === index) {
+      // The stamp may settle before the snapshot includes our newer text.
+      if (owner.post.connectorPost?.status === "checking") continue;
+      blocks ??= [...held.blocks];
+      blocks[i - moved] = owner.post;
+    } else if (keepPostOnContinuation(chosen, owner, witnesses)) {
+      blocks ??= [...held.blocks];
+      blocks.splice(i - moved, 1);
+      moved++;
+    }
+  }
+  if (!blocks) return;
+  chosen[index] = correctedPostRecord(held, served, blocks, witnesses);
+}
+
+type PostRecord = Extract<OpenMessage, { role: "assistant" }>;
+
+function correctedPostRecord(
+  held: PostRecord,
+  served: PostRecord,
+  blocks: OpenContentBlock[],
+  witnesses: ImageWitnessStore | null,
+): PostRecord {
+  if (
+    jsonValuesEqual(blocks, served.blocks) &&
+    jsonValuesEqual(held.imageResolutions, served.imageResolutions)
+  )
+    return served;
+  const version = held.blocksVersion;
+  const moved = held.blocks.length - blocks.length;
+  const corrected = {
+    ...held,
+    blocks,
+    ...(version === undefined
+      ? {}
+      : { blocksVersion: Math.max(0, version - moved) }),
+  };
+  if (heldCopyIsBehindServed(corrected, served)) return served;
+  witnesses?.carryRewrittenCopy(held, corrected);
+  return corrected;
+}
+
+function keepPostOnContinuation(
+  chosen: OpenMessage[],
+  { at, post, offset }: ServedPost,
+  witnesses: ImageWitnessStore | null,
+): boolean {
+  const target = chosen[at];
+  if (target.role !== "assistant") return false;
+  const existing = target.blocks.find(
+    (block) => block.blockId === post.blockId,
+  );
+  if (existing)
+    return (
+      existing.type === "tool_call" &&
+      existing.connectorPost?.sendId === post.connectorPost?.sendId
+    );
+  const blocks = [...target.blocks];
+  blocks.splice(offset, 0, post);
+  const corrected = {
+    ...target,
+    blocks,
+    ...(target.blocksVersion === undefined
+      ? {}
+      : { blocksVersion: target.blocksVersion + 1 }),
+  };
+  witnesses?.carryRewrittenCopy(target, corrected);
+  chosen[at] = corrected;
+  return true;
 }
 
 /**
@@ -8909,6 +9044,33 @@ function sharedTurnMatchesIndexedBodies(input: {
       window.skeleton[ordinal]?.bodyDigest === digests.get(row.rowId)
     );
   });
+}
+
+/** Add only positions. A confirmation carries no record and cannot change its serve stamp. */
+export function insertHeldTurnSpan(
+  window: TranscriptWindow,
+  source: HydratedSpan,
+  sliceId: string,
+  { fromOrdinal, rowIds }: Pick<HydratedSpan, "fromOrdinal" | "rowIds">,
+): TranscriptWindow {
+  // A confirmed gap cannot overlap a seat. Keep the alias independently
+  // evictable. A merge would price a deferred streaming record once per
+  // neighbor before eviction settles the very same record.
+  const alias: HydratedSpan = {
+    fromOrdinal,
+    rowIds,
+    messageIds: source.messageIds,
+    eventIds: source.eventIds,
+    ...sharedTurnContext(source, sliceId, rowIds),
+  };
+  return {
+    ...window,
+    spans: [...window.spans, alias].sort(
+      (a, b) => a.fromOrdinal - b.fromOrdinal,
+    ),
+    clock: window.clock + 1,
+    hydratedBytes: window.hydratedBytes + alias.contextBytes,
+  };
 }
 
 function sharedTurnContext(

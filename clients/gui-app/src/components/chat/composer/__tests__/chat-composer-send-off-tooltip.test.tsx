@@ -4,6 +4,10 @@
  * submit hook. Only host and cloud reads and the surfaces beside the composer
  * are answered.
  */
+import {
+  NO_QUEUED_MESSAGE_STAGES,
+  QueuedMessageStagesContext,
+} from "@/components/chat/queued-message-stages";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -68,6 +72,17 @@ vi.mock(
     }),
   }),
 );
+// These tests isolate Stop and Send. Traycer uses the OpenCode engine,
+// so its provider read must also answer before a press can proceed.
+vi.mock("@/hooks/providers/use-providers-list-query", async (original) => {
+  const answer = { data: { providers: [] }, isFetchedAfterMount: true };
+  return {
+    ...(await original<
+      typeof import("@/hooks/providers/use-providers-list-query")
+    >()),
+    useProvidersListForClient: () => answer,
+  };
+});
 vi.mock("@/hooks/host/use-host-supports-method", () => ({
   useHostMethodSupport: () => false,
   useHostMethodSchemaVersion: (hostId: string | null, method: string) => {
@@ -175,6 +190,9 @@ afterEach(() => {
 });
 
 interface MountOptions {
+  readonly sendOff?: boolean;
+  readonly stopAccepted?: boolean;
+  readonly remoteStop?: boolean;
   readonly notice: "toast" | "tooltip";
   readonly activeTurnStatus: ChatActiveTurn["status"] | null;
   readonly textOnly: boolean;
@@ -183,54 +201,75 @@ interface MountOptions {
 function composer(options: MountOptions, sendOff: boolean) {
   return (
     <QueryClientProvider client={queryClient}>
-      <TextOnlyBoxContext value={options.textOnly}>
-        <ChatComposer
-          taskId={TASK_ID}
-          isActive
-          sendDisabled={sendOff}
-          sendDisabledHint={sendOff ? HINT : null}
-          sendDisabledNotice={options.notice}
-          mentionRoots={[]}
-          runWorkingDirectory={null}
-          fallbackToGlobalMentionRoots={false}
-          currentEpicId="epic-1"
-          viewTabId="tab-1"
-          settingsSeed={SETTINGS}
-          fallbackSettingsSeed={null}
-          providerFallback={NO_PROVIDER_FALLBACK}
-          onSubmitMessage={sent}
-          onSideChat={null}
-          onSettingsChange={null}
-          activeTurnStatus={options.activeTurnStatus}
-          steerCapable={false}
-          steerProtocolSupported
-          autoPermissionModeProtocolSupported={null}
-          ultracodeProtocolSupported={false}
-          supplyFiles={() => null}
-          getDraftBlobBridgeSupported={() => false}
-          getActiveTurnForSteer={() => null}
-          editingQueueItemId={null}
-          onCancelQueueEdit={null}
-          hasPendingApprovals={false}
-          stopDisabled={false}
-          onStopTurn={() => undefined}
-          workspaceControls={null}
-          workspaceAvailability={{ status: "ready", disabledHint: null }}
-          topSpacing="normal"
-          topSlot={null}
-          restingSandbox={null}
-        />
-      </TextOnlyBoxContext>
+      <QueuedMessageStagesContext
+        value={{
+          ...NO_QUEUED_MESSAGE_STAGES,
+          connectionStatus: "open",
+          stop: {
+            pendingId:
+              options.activeTurnStatus === "stopping" && !options.remoteStop
+                ? "local-stop"
+                : undefined,
+            epoch: 1,
+            accepted: (id) =>
+              id === "local-stop" && options.stopAccepted === true,
+          },
+        }}
+      >
+        <TextOnlyBoxContext value={options.textOnly}>
+          <ChatComposer
+            taskId={TASK_ID}
+            isActive
+            sendDisabled={sendOff}
+            sendDisabledHint={sendOff ? HINT : null}
+            sendDisabledNotice={options.notice}
+            mentionRoots={[]}
+            runWorkingDirectory={null}
+            fallbackToGlobalMentionRoots={false}
+            currentEpicId="epic-1"
+            viewTabId="tab-1"
+            settingsSeed={SETTINGS}
+            fallbackSettingsSeed={null}
+            providerFallback={NO_PROVIDER_FALLBACK}
+            onSubmitMessage={sent}
+            onSideChat={null}
+            onSettingsChange={null}
+            activeTurnStatus={options.activeTurnStatus}
+            steerCapable={false}
+            steerProtocolSupported
+            autoPermissionModeProtocolSupported={null}
+            ultracodeProtocolSupported={false}
+            supplyFiles={() => null}
+            getDraftBlobBridgeSupported={() => false}
+            getActiveTurnForSteer={() => null}
+            editingQueueItemId={null}
+            onCancelQueueEdit={null}
+            hasPendingApprovals={false}
+            stopDisabled={false}
+            onStopTurn={() => undefined}
+            workspaceControls={null}
+            workspaceAvailability={{ status: "ready", disabledHint: null }}
+            topSpacing="normal"
+            topSlot={null}
+            restingSandbox={null}
+          />
+        </TextOnlyBoxContext>
+      </QueuedMessageStagesContext>
     </QueryClientProvider>
   );
 }
 
-/** The composer with Send off, its editor ready and holding typed text. */
+/** The composer with Send off by default, its editor ready and holding typed text. */
 async function mountComposer(options: MountOptions): Promise<{
   readonly editor: HTMLElement;
+  readonly setState: (
+    turn: MountOptions["activeTurnStatus"],
+    disabled: boolean,
+    stopAccepted: boolean,
+  ) => void;
   readonly setSendOff: (sendOff: boolean) => void;
 }> {
-  const view = render(composer(options, true));
+  const view = render(composer(options, options.sendOff ?? true));
   const editor = await screen.findByTestId("composer-editor");
   await waitFor(() => expect(editorOf(editor).isInitialized).toBe(true));
   typeInto(editor, "hello");
@@ -239,8 +278,12 @@ async function mountComposer(options: MountOptions): Promise<{
   act(() => editor.focus());
   return {
     editor,
-    setSendOff: (sendOff) => {
-      view.rerender(composer(options, sendOff));
+    setState: (activeTurnStatus, disabled, stopAccepted) =>
+      view.rerender(
+        composer({ ...options, activeTurnStatus, stopAccepted }, disabled),
+      ),
+    setSendOff: (disabled) => {
+      view.rerender(composer(options, disabled));
     },
   };
 }
@@ -306,6 +349,81 @@ function advance(ms: number): void {
     vi.advanceTimersByTime(ms);
   });
 }
+
+describe("Enter while a turn is stopping", () => {
+  const stopping = {
+    notice: "tooltip",
+    activeTurnStatus: "stopping",
+    sendOff: false,
+    textOnly: false,
+  } as const;
+
+  it("keeps Stopping disabled and the draft intact when another window stopped the turn", async () => {
+    const { editor, setState } = await mountComposer({
+      ...stopping,
+      remoteStop: true,
+    });
+    expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Stopping" }).hasAttribute("disabled"),
+    ).toBe(true);
+    pressEnter(editor);
+    setState(null, false, false);
+    expect(sent).not.toHaveBeenCalled();
+    expect(editorOf(editor).getText()).toBe("hello");
+    pressEnter(editor);
+    await waitFor(() => expect(sent).toHaveBeenCalledTimes(1));
+  });
+
+  it("waits for acceptance and sends the unchanged text once despite a duplicate Enter", async () => {
+    const { editor, setState } = await mountComposer(stopping);
+
+    pressEnter(editor);
+    fireEvent.keyDown(editor, { key: "Enter", repeat: true });
+    expect(sent).not.toHaveBeenCalled();
+    expect(editorOf(editor).getText()).toBe("hello");
+
+    setState(null, false, true);
+    await waitFor(() => expect(sent).toHaveBeenCalledTimes(1));
+    expect(sent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        contentText: "hello",
+        deliveryPolicy: "auto",
+      }),
+    );
+  });
+
+  it("never delivers the press to a still running turn when Stop fails", async () => {
+    const { editor, setState } = await mountComposer(stopping);
+    pressEnter(editor);
+    setState("running", false, false);
+    setState(null, false, true);
+    expect(sent).not.toHaveBeenCalled();
+    expect(editorOf(editor).getText()).toBe("hello");
+  });
+
+  it("cancels the deferred Enter when the person edits before idle", async () => {
+    const { editor, setState } = await mountComposer(stopping);
+
+    pressEnter(editor);
+    typeInto(editor, "!");
+    setState(null, false, true);
+
+    expect(sent).not.toHaveBeenCalled();
+    expect(editorOf(editor).getText()).toBe("hello!");
+  });
+
+  it("keeps the draft when the deferred send is blocked once idle", async () => {
+    const { editor, setState } = await mountComposer(stopping);
+
+    pressEnter(editor);
+    expect(sent).not.toHaveBeenCalled();
+    setState(null, true, true);
+
+    expect(sent).not.toHaveBeenCalled();
+    expect(editorOf(editor).getText()).toBe("hello");
+  });
+});
 
 describe('a send refused while Send is off, with sendDisabledNotice="tooltip"', () => {
   const idle = {

@@ -36,6 +36,7 @@ import {
   claimOwnerlessDraftsOnDesktop,
   currentDraftOwner,
   isDraftOwnerResetting,
+  type DraftOwnerLifetime,
   type PhoneDraftStorage,
   restoringPhoneDrafts,
   ownerScopedEntries,
@@ -45,6 +46,7 @@ import {
 } from "@/lib/persist/draft-owner";
 import {
   desktopDraftDeliverySchema,
+  UNSENT_EDIT_PREFIX,
   parseMirroredDraftRow,
   serializeUnstampedMirroredDraft,
   type PendingComposerSave,
@@ -61,6 +63,7 @@ import {
 } from "@/lib/persist/routed-persist";
 import {
   pendingDesktopComposerSaves,
+  readClaimedDesktopDraft,
   desktopLandingDraftAdmission,
   desktopAllowedDraftIds,
   desktopLandingSends,
@@ -1942,6 +1945,19 @@ export function restoreComposerDraft(
   return restored;
 }
 
+function rowForDraftRestore(
+  written: DraftState,
+  claim: ChatDraftRestoreClaim | null,
+) {
+  const saved = persistedDraftRow(written);
+  // A waiting Edit can lose both its reply and its read before quit.
+  // Keep its outstanding deliveries with the document main commits.
+  if (claim?.kind === "refused-send" && claim.id.startsWith(UNSENT_EDIT_PREFIX))
+    return saved;
+  const { returnedDraftDeliveries: _debts, ...row } = saved;
+  return row;
+}
+
 function admitComposerDraftRestore(
   address: ChatDraftAddress,
   write: () => void | boolean,
@@ -1961,8 +1977,7 @@ function admitComposerDraftRestore(
     });
     if (result.refused) return "refused";
     const written = ensureDraft(useComposerDraftStore.getState().drafts, key);
-    const { returnedDraftDeliveries: _debts, ...row } =
-      persistedDraftRow(written);
+    const row = rowForDraftRestore(written, claim);
     const answer =
       written.draftId === null
         ? null
@@ -1988,6 +2003,7 @@ function admitComposerDraftRestore(
           ...state.drafts,
           [key]: {
             ...written,
+            [TYPED_ON]: undefined,
             draftId: answer.draftId,
             draftEditId: answer.editId,
             resetEpoch,
@@ -2031,14 +2047,22 @@ function sameRowConflictBase(
 ): DraftState | null {
   if (expected.kind !== "row" || conflict.draftId !== expected.draftId)
     return null;
+  return draftFromSlot(key, conflict, before);
+}
+
+function draftFromSlot(
+  key: string,
+  slot: { readonly draftId: string; readonly row: string },
+  before: DraftState | undefined,
+): DraftState | null {
   let saved: unknown;
   try {
-    saved = JSON.parse(conflict.row);
+    saved = JSON.parse(slot.row);
   } catch {
     return null;
   }
   const parsed = parsePersistedComposerDrafts({ [key]: saved })[key];
-  if (parsed === undefined || parsed.draftId !== conflict.draftId) return null;
+  if (parsed === undefined || parsed.draftId !== slot.draftId) return null;
   const withPendingImages =
     before === undefined
       ? parsed
@@ -2075,6 +2099,141 @@ export function composerShowsHandBack(
   return useComposerDraftStore.getState().drafts[key]?.draftId === to.draftId
     ? "shown"
     : "pending";
+}
+
+// A projection of the take (an empty slot) can arrive after Edit. Protect
+// just the document on screen, and only while main still holds that slot.
+const claimedDocuments = new WeakMap<JsonContent, DraftOwnerLifetime>();
+
+function keepClaimedDocument(key: string, current: DraftState): boolean {
+  const lifetime = claimedDocuments.get(current.content);
+  if (!lifetime || !current.draftId || !draftOwnerLifetimeCurrent(lifetime))
+    return false;
+  const slot = pendingDesktopComposerSaves(
+    lifetime.owner,
+    key,
+    current.draftId,
+  );
+  return slot === null || slot.row !== null;
+}
+
+export type ClaimedDraftExtras = Pick<
+  DraftState,
+  "browserAnnotations" | "returnedDraftDeliveries"
+>;
+
+// The desktop slot omits window-owned canvas cards and the deliveries the
+// draft owes. Carry them from this Edit only, without reusing its old text.
+function withClaimedExtras(
+  row: DraftState,
+  extras: ClaimedDraftExtras | null,
+): DraftState {
+  if (!extras) return row;
+  const browserAnnotations = mergeBrowserAnnotationRecords(
+    row.browserAnnotations,
+    extras.browserAnnotations.filter((card) => card.source.kind !== "browser"),
+  );
+  const returnedDraftDeliveries =
+    row.returnedDraftDeliveries ?? extras.returnedDraftDeliveries;
+  return browserAnnotations === row.browserAnnotations &&
+    returnedDraftDeliveries === row.returnedDraftDeliveries
+    ? row
+    : { ...row, browserAnnotations, returnedDraftDeliveries };
+}
+
+/** Save only this window's cards, independently of the slot read. */
+export function persistClaimedCanvas(
+  claim: ChatDraftRestoreClaim,
+  extras: ClaimedDraftExtras | null,
+): void {
+  if (
+    !extras ||
+    draftHome.kind !== "desktop" ||
+    draftHome.windowId === null ||
+    currentDraftOwner() !== claim.accountId
+  )
+    return;
+  const key = chatDraftKey(claim);
+  const { windowId } = draftHome;
+  const stamped = stampDraftKey(claim.accountId, key);
+  const cards = windowCanvasAnnotationsProjection(
+    { [key]: extras },
+    windowId,
+    claim.accountId,
+  )[windowId];
+  if (Object.hasOwn(cards, stamped)) {
+    sendDraftFieldEdits(COMPOSER_DRAFTS_KEY, [
+      {
+        kind: "set",
+        path: ["canvasByWindow", windowId, stamped],
+        value: cards[stamped],
+      },
+    ]);
+  }
+}
+
+/** A receipt proves the handoff, not that this window has drawn the draft. */
+export function projectClaimedComposerDraft(
+  claim: ChatDraftRestoreClaim,
+  extras: ClaimedDraftExtras | null,
+): "shown" | "taken" | "waiting" | "unread" | "saved" {
+  const key = writableChatDraftKey(claim);
+  const lifetime = captureDraftOwnerLifetime();
+  if (!key || lifetime?.owner !== claim.accountId) return "unread";
+
+  const original = readComposerDraftSnapshot(claim);
+  if (original.draftId) claimedDocuments.set(original.content, lifetime);
+  for (let attempt = 0; attempt < RESTORE_ATTEMPTS; attempt += 1) {
+    const before = readComposerDraftSnapshot(claim);
+    const slot = readClaimedDesktopDraft(claim);
+    if (!slot || !draftOwnerLifetimeCurrent(lifetime)) return "unread";
+    if (readComposerDraftSnapshot(claim) !== before) continue;
+    if (slot.kind === "claimed-draft-taken") return "taken";
+    if (slot.kind === "draft-take-waiting") return "waiting";
+    const saved = draftFromSlot(key, slot, before);
+    if (saved === null) return "saved";
+    const row = claimedDraftToShow(key, original, before, saved);
+    if (!row) return "saved";
+    const next = withClaimedExtras(row, slot.acknowledged ? null : extras);
+    claimedDocuments.set(next.content, lifetime);
+    if (next !== before) {
+      // The normal preference write also supersedes a pending empty take.
+      useComposerDraftStore.setState((state) => ({
+        drafts: { ...state.drafts, [key]: next },
+      }));
+      publishRestoredComposerDraft(claim, next.draftId);
+    }
+    return "shown";
+  }
+  return "unread";
+}
+
+function claimedDraftToShow(
+  key: string,
+  original: DraftState,
+  before: DraftState,
+  saved: DraftState,
+): DraftState | null {
+  if (!saved.draftEditId) return null;
+  // If the editor advanced during the read, only verify its newer
+  // document against main. Never install a read over that edit.
+  if (
+    before.draftId === saved.draftId &&
+    before.draftEditId === saved.draftEditId
+  )
+    return jsonValuesEqual(before.content, saved.content) ? before : null;
+  // An editor transaction whose admission failed can have a provisional
+  // id unrelated to the slot. Keep that local work across later reads too.
+  if (before[TYPED_ON] !== undefined) {
+    noteUnansweredComposerSave(before);
+    return null;
+  }
+  if (
+    before !== original ||
+    staleOwnDraftProjection({ kind: "chat-composer", key }, before, saved)
+  )
+    return null;
+  return { ...saved, resetEpoch: before.resetEpoch + 1 };
 }
 
 /** Sets this window's projection of one row without writing it to main. */
@@ -2386,6 +2545,10 @@ function rowsPreservedOverStaleOwnProjection(
   for (const [key, current] of Object.entries(held)) {
     if (current === undefined) continue;
     const incoming = persisted[key];
+    if (incoming === undefined && keepClaimedDocument(key, current)) {
+      kept[key] = current;
+      continue;
+    }
     const local = keepUnansweredEdit(key, current, incoming);
     if (local !== null) {
       kept[key] = local;
@@ -2857,6 +3020,28 @@ export function detachComposerDraftAfterDispatch(
     });
   });
   scheduleLandingImageReconcile();
+}
+
+/** Preserve both the parked prompts' deliveries and the newer draft's identity. */
+export function mergeWaitingDraftDeliveries(
+  address: ChatDraftAddress,
+  owed: readonly DesktopDraftDelivery[],
+): void {
+  if (owed.length === 0) return;
+  const key = writableChatDraftKey(address);
+  if (key === null) return;
+  useComposerDraftStore.setState((state) => {
+    const draft = ensureDraft(state.drafts, key);
+    const deliveries = new Map<string, DesktopDraftDelivery>();
+    for (const entry of [...owed, ...(draft.returnedDraftDeliveries ?? [])])
+      if (entry.draftId !== draft.draftId) deliveries.set(entry.draftId, entry);
+    return {
+      drafts: {
+        ...state.drafts,
+        [key]: { ...draft, returnedDraftDeliveries: [...deliveries.values()] },
+      },
+    };
+  });
 }
 
 /** A refused send returns the same draft so a later send can retire its host row. */

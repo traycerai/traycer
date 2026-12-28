@@ -1,3 +1,4 @@
+import { isUnreadReply } from "@traycer/protocol/persistence/chat-transcript/reply-bubble";
 import { chatTranscriptEventRowId } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import { useStoreWhen } from "@/hooks/use-store-when";
 import { shallow } from "zustand/shallow";
@@ -26,6 +27,7 @@ import {
   CourierRowAuthorsContext,
   CourierTeamChatContext,
   CourierThreadContext,
+  NewActivityLineContext,
 } from "@/components/courier/courier-thread-context";
 import {
   type CourierThreadMarks,
@@ -173,6 +175,27 @@ export function CourierThreadProvider(props: ThreadProps) {
   return <ThreadMarks {...props} />;
 }
 
+function firstNewActivityLine(
+  rows: readonly TranscriptListRow[],
+  unseen: CourierUnseen,
+): string | null {
+  for (const row of rows) {
+    if (row.kind !== "hydrated" || row.activity?.content.kind !== "head")
+      continue;
+    // A closed line keeps the index time of each arrival, even when only
+    // its newest body is loaded. A post alone is not an arrival.
+    for (const group of row.activity.line.conversations) {
+      if (
+        group.parts.some(
+          (part) => part.arrival && isUnreadReply(unseen, part.at),
+        )
+      )
+        return row.key;
+    }
+  }
+  return null;
+}
+
 function ThreadMarks(props: ThreadProps) {
   const { chatId, closedOver, enabled = true } = props;
   const rows = enabled ? props.rows : NO_ROWS;
@@ -238,6 +261,20 @@ function ThreadMarks(props: ThreadProps) {
     [answer, builtMarks, rows, closedOver],
   );
   const marks = useStableValue(withUnread, sameCourierThreadMarks);
+  const result = use(UnreadAnswerContext);
+  const newLine = useMemo(() => {
+    // A pending lookup may still put New on a personal reply. Older hosts
+    // use the same loaded evidence as the reply divider.
+    if (
+      !unseen ||
+      unseen.after >= unseen.upTo ||
+      result === "pending" ||
+      marks.unreadFrom !== null ||
+      marks.unreadCount !== 0
+    )
+      return null;
+    return firstNewActivityLine(rows, unseen);
+  }, [rows, unseen, marks, result]);
   useImperativeHandle(
     enabled ? props.rowStartRef : null,
     () => (key: string) => ({
@@ -262,7 +299,9 @@ function ThreadMarks(props: ThreadProps) {
   return (
     <CourierThreadContext value={enabled ? marks : null}>
       <CourierChatIdContext value={enabled ? chatId : null}>
-        {props.children}
+        <NewActivityLineContext value={newLine}>
+          {props.children}
+        </NewActivityLineContext>
       </CourierChatIdContext>
     </CourierThreadContext>
   );

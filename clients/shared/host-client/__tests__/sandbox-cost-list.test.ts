@@ -150,12 +150,14 @@ describe("readSandboxCostsForAccount", () => {
       "https://cost-coordinator.test/join-cooldown/",
       null,
       principal("account-1", "bearer-1", () => true),
+      null,
     );
     await started.promise;
     const joined = readSandboxCostsForAccount(
       "https://cost-coordinator.test/join-cooldown/",
       null,
       principal("account-1", "bearer-1", () => true),
+      null,
     );
     expect(fetchMock).toHaveBeenCalledTimes(1);
 
@@ -171,6 +173,7 @@ describe("readSandboxCostsForAccount", () => {
       "https://cost-coordinator.test/join-cooldown/",
       null,
       principal("account-1", "bearer-1", () => true),
+      null,
     );
     expect(duringCooldown).toEqual(firstFailure);
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -181,16 +184,96 @@ describe("readSandboxCostsForAccount", () => {
         "https://cost-coordinator.test/join-cooldown/",
         null,
         principal("account-1", "bearer-1", () => true),
+        null,
       ),
       readSandboxCostsForAccount(
         "https://cost-coordinator.test/join-cooldown/",
         null,
         principal("account-1", "bearer-1", () => true),
+        null,
       ),
     ]);
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(afterCooldown).toEqual({ kind: "ok", costs: COSTS });
     expect(afterCooldownJoin).toEqual(afterCooldown);
+  });
+
+  it("forwards the timezone and keeps each timezone's read and cooldown apart", async () => {
+    const fetchMock = vi.fn(
+      (_input: RequestInfo | URL, _init: RequestInit | undefined) =>
+        Promise.resolve(jsonResponse(503, {})),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const read = (timezone: string) =>
+      readSandboxCostsForAccount(
+        "https://cost-coordinator.test/timezones/",
+        null,
+        principal("account-timezones", "bearer-1", () => true),
+        timezone,
+      );
+
+    // Started together: neither joins the other.
+    await Promise.all([read("America/Los_Angeles"), read("Asia/Kolkata")]);
+    // Inside both cooldowns, a third zone is still read.
+    await read("UTC");
+
+    expect(
+      fetchMock.mock.calls.map(([input]) => new URL(String(input)).search),
+    ).toEqual([
+      "?timezone=America%2FLos_Angeles",
+      "?timezone=Asia%2FKolkata",
+      "?timezone=UTC",
+    ]);
+  });
+
+  it("does not hand a read begun before local midnight to a caller on the new day", async () => {
+    // 23:59:59 on 27 December in Los Angeles.
+    vi.setSystemTime(new Date("2026-12-28T07:59:59Z"));
+    const costsToday = (todayMillicredits: number) => ({
+      ...COSTS,
+      todayByEnvironment: [
+        {
+          environmentId: "env-1",
+          todayMillicredits,
+          todayYoursMillicredits: todayMillicredits,
+        },
+      ],
+    });
+    const yesterdayRead = Promise.withResolvers<Response>();
+    const started = Promise.withResolvers<void>();
+    let requests = 0;
+    const fetchMock = vi.fn(
+      (_input: RequestInfo | URL, _init: RequestInit | undefined) => {
+        requests += 1;
+        if (requests === 1) {
+          started.resolve();
+          return yesterdayRead.promise;
+        }
+        return Promise.resolve(jsonResponse(200, costsToday(0)));
+      },
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const read = () =>
+      readSandboxCostsForAccount(
+        "https://cost-coordinator.test/local-midnight/",
+        null,
+        principal("account-midnight", "bearer-1", () => true),
+        "America/Los_Angeles",
+      );
+
+    const before = read();
+    await started.promise;
+    await vi.advanceTimersByTimeAsync(2_000);
+    const after = read();
+    await vi.advanceTimersByTimeAsync(0);
+    // The held read is still a drain fence.
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    yesterdayRead.resolve(jsonResponse(200, costsToday(400)));
+
+    expect(await before).toEqual({ kind: "ok", costs: costsToday(400) });
+    expect(await after).toEqual({ kind: "ok", costs: costsToday(0) });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
   it("drains an abandoned bounded read before same-account relogin fetches with its new bearer", async () => {
@@ -214,6 +297,7 @@ describe("readSandboxCostsForAccount", () => {
       endpoint,
       null,
       principal("account-2", "old-bearer", () => oldSessionCurrent),
+      null,
     );
     await started.promise;
 
@@ -223,6 +307,7 @@ describe("readSandboxCostsForAccount", () => {
       endpoint,
       null,
       reloginPrincipal,
+      null,
     );
     expect(fetchMock).toHaveBeenCalledTimes(1);
 
@@ -245,6 +330,7 @@ describe("readSandboxCostsForAccount", () => {
       endpoint,
       null,
       reloginPrincipal,
+      null,
     );
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(
@@ -290,6 +376,7 @@ describe("readSandboxCostsForAccount", () => {
     const tabOneRead = tabOne.readBrowserSandboxCostsForAccount(
       endpoint,
       caller,
+      null,
     );
     await firstStarted.promise;
     const lockName = locks.requests[0];
@@ -300,6 +387,7 @@ describe("readSandboxCostsForAccount", () => {
     const tabTwoRead = tabTwo.readBrowserSandboxCostsForAccount(
       endpoint,
       caller,
+      null,
     );
     await locks.waitForRequestCount(2);
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -363,6 +451,7 @@ describe("readSandboxCostsForAccount", () => {
     const deadTabRead = tabOne.readBrowserSandboxCostsForAccount(
       endpoint,
       caller,
+      null,
     );
     void deadTabRead.then(() => {
       deadTabSettled = true;
@@ -375,6 +464,7 @@ describe("readSandboxCostsForAccount", () => {
     const nextTabRead = tabTwo.readBrowserSandboxCostsForAccount(
       endpoint,
       caller,
+      null,
     );
     await locks.waitForRequestCount(2);
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -420,6 +510,7 @@ describe("readSandboxCostsForAccount", () => {
     const result = await tab.readBrowserSandboxCostsForAccount(
       endpoint,
       principal("private-account-id", "browser-bearer", () => true),
+      null,
     );
 
     expect(result).toMatchObject({ kind: "network-error", retryAtMs });

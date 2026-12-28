@@ -6,6 +6,7 @@ import type { HostRpcRegistry } from "@/lib/host";
 import { useListActivity } from "@/components/home/composer/surface-activity-hooks";
 import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
 import {
+  newBotPack,
   providerPackBlocksExecution,
   providerPackPreparingByHarnessId,
   providerPackPreparingLabel,
@@ -94,11 +95,15 @@ function usePackGateFromProviders(
   const opencodeLine = useChatOpencodeLine();
   return useMemo(() => {
     if (providers === undefined || harnessId === null) return NOT_BLOCKED;
-    const preparing = providerPackPreparingByHarnessId(
-      providers,
-      opencodeLine,
-    ).get(harnessId);
-    if (preparing === undefined) return NOT_BLOCKED;
+    // The tile's queued and edited sends can use a different provider
+    // from the composer. Check each action against its actual engine.
+    const pack = newBotPack(harnessId, providers, opencodeLine);
+    const preparing = pack
+      ? pack.preparing
+      : providerPackPreparingByHarnessId(providers, opencodeLine).get(
+          harnessId,
+        );
+    if (!preparing) return NOT_BLOCKED;
     // Reported, not hidden: the caller still gets `preparing` so a surface that
     // wants to show background install progress can, without any of them
     // having to re-derive whether it counts as blocking.

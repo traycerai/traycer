@@ -211,6 +211,7 @@ export const CHAT_STATE_FIELD_ACCOUNTING = {
     "epoch number or null, included in the fixed store charge",
   subscriberMayAct: "boolean or null included in the fixed store charge",
   history: true,
+  historyIsDue: "boolean included in the fixed store charge",
   retryingHistoryFromRevision:
     "small scalar included in the fixed store charge",
   codexGoal: true,
@@ -224,6 +225,7 @@ export const CHAT_STATE_FIELD_ACCOUNTING = {
   settledRestoreCompletions: true,
   pendingActions: true,
   acceptedActions: true,
+  lastAcceptedStopId: "short key included in the fixed store charge",
   pendingUserMessages: true,
   errorNotices: true,
   evictedSendRefusal: true,
@@ -241,6 +243,7 @@ export const CHAT_STATE_FIELD_ACCOUNTING = {
   currentComposerSettings: true,
   liveAssistantMessage: true,
   liveTurnUsage: true,
+  liveProviderUsage: true,
   worktreeBinding: true,
   missingWorktreePaths: true,
   opencodeLineHeld: true,

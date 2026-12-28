@@ -138,89 +138,84 @@ export function MessageBotButton(props: {
   );
   if (targets === null) return null;
   return (
-    // On a phone, or in a bar narrower than 36rem (a split pane), the
-    // sentence keeps the bar's width and the button takes a line of its own
-    // under it, at the right.
-    <div className="flex shrink-0 justify-end max-md:basis-full @max-[36rem]/read-only-notice:basis-full">
-      <ButtonGroup data-testid="message-bot-button">
-        <Button
-          type="button"
-          variant="outline"
+    <ButtonGroup data-testid="message-bot-button">
+      <Button
+        type="button"
+        variant="outline"
+        size="xs"
+        data-testid="message-bot-primary"
+        onClick={() => {
+          message(targets.primary.id);
+        }}
+      >
+        <BotMascot
+          chatId={targets.primary.id}
+          appearance={targets.primary.appearance ?? null}
+          taskId={null}
           size="xs"
-          data-testid="message-bot-primary"
-          onClick={() => {
-            message(targets.primary.id);
+        />
+        <span className="max-w-48 truncate">
+          {messageLabel(targets.primary)}
+        </span>
+      </Button>
+      {others.length === 0 ? null : (
+        <DropdownMenu
+          onOpenChange={(open) => {
+            if (!open) return;
+            pickedRef.current = null;
+            keepFocusOnCloseRef.current = false;
           }}
         >
-          <BotMascot
-            chatId={targets.primary.id}
-            appearance={targets.primary.appearance ?? null}
-            taskId={null}
-            size="xs"
-          />
-          <span className="max-w-48 truncate">
-            {messageLabel(targets.primary)}
-          </span>
-        </Button>
-        {others.length === 0 ? null : (
-          <DropdownMenu
-            onOpenChange={(open) => {
-              if (!open) return;
-              pickedRef.current = null;
+          <DropdownMenuTrigger asChild>
+            <Button
+              type="button"
+              variant="outline"
+              size="icon-xs"
+              aria-label="Message another bot"
+              data-testid="message-bot-more"
+            >
+              <ChevronDown aria-hidden />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent
+            align="end"
+            className="w-[min(90vw,16rem)]"
+            data-testid="message-bot-menu"
+            ref={onMenuContent}
+            onCloseAutoFocus={(event) => {
+              // A pick takes the caret to the bot's message box; Escape
+              // and a click away return it to the caret.
+              if (keepFocusOnCloseRef.current) event.preventDefault();
               keepFocusOnCloseRef.current = false;
+              runPick();
             }}
           >
-            <DropdownMenuTrigger asChild>
-              <Button
-                type="button"
-                variant="outline"
-                size="icon-xs"
-                aria-label="Message another bot"
-                data-testid="message-bot-more"
+            <DropdownMenuLabel>Message another bot</DropdownMenuLabel>
+            {others.map((bot) => (
+              <DropdownMenuItem
+                key={bot.id}
+                data-testid="message-bot-menu-item"
+                data-chat-id={bot.id}
+                onSelect={() => {
+                  pickedRef.current = bot.id;
+                  keepFocusOnCloseRef.current = true;
+                }}
               >
-                <ChevronDown aria-hidden />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent
-              align="end"
-              className="w-[min(90vw,16rem)]"
-              data-testid="message-bot-menu"
-              ref={onMenuContent}
-              onCloseAutoFocus={(event) => {
-                // A pick takes the caret to the bot's message box; Escape
-                // and a click away return it to the caret.
-                if (keepFocusOnCloseRef.current) event.preventDefault();
-                keepFocusOnCloseRef.current = false;
-                runPick();
-              }}
-            >
-              <DropdownMenuLabel>Message another bot</DropdownMenuLabel>
-              {others.map((bot) => (
-                <DropdownMenuItem
-                  key={bot.id}
-                  data-testid="message-bot-menu-item"
-                  data-chat-id={bot.id}
-                  onSelect={() => {
-                    pickedRef.current = bot.id;
-                    keepFocusOnCloseRef.current = true;
-                  }}
-                >
-                  <BotMascot
-                    chatId={bot.id}
-                    appearance={bot.appearance ?? null}
-                    taskId={null}
-                    size="xs"
-                  />
-                  <span className="min-w-0 truncate">
-                    {displayTitle(bot.title, "bot")}
-                  </span>
-                </DropdownMenuItem>
-              ))}
-            </DropdownMenuContent>
-          </DropdownMenu>
-        )}
-      </ButtonGroup>
-    </div>
+                <BotMascot
+                  chatId={bot.id}
+                  appearance={bot.appearance ?? null}
+                  taskId={null}
+                  size="xs"
+                />
+                <span className="min-w-0 truncate">
+                  {displayTitle(bot.title, "bot")}
+                </span>
+              </DropdownMenuItem>
+            ))}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      )}
+    </ButtonGroup>
   );
 }
 

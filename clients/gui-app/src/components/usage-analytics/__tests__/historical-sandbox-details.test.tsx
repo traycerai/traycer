@@ -41,6 +41,7 @@ import {
 } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import { getViewerTimeZone } from "@/lib/usage-analytics/viewer-timezone";
 
 const personal: EnvironmentDescriptorV11 = {
   environmentId: "env-personal",
@@ -337,7 +338,9 @@ describe("HistoricalSandboxDetails with the real query and authority stores", ()
       await user.click(screen.getByRole("button", { name: "Details" }));
       await screen.findByRole("region", { name: "Historical sandbox details" });
       expect(getSandbox.mock.calls).toEqual([[row.id]]);
-      expect(getSandboxCost.mock.calls).toEqual([[row.id]]);
+      expect(getSandboxCost.mock.calls).toEqual([
+        [row.id, getViewerTimeZone()],
+      ]);
     },
   );
 
@@ -357,7 +360,10 @@ describe("HistoricalSandboxDetails with the real query and authority stores", ()
     await user.click(screen.getByRole("button", { name: "Details" }));
     await screen.findByRole("region", { name: "Historical sandbox details" });
     expect(getSandbox.mock.calls).toEqual([[row.id], [row.id]]);
-    expect(getSandboxCost.mock.calls).toEqual([[row.id], [row.id]]);
+    expect(getSandboxCost.mock.calls).toEqual([
+      [row.id, getViewerTimeZone()],
+      [row.id, getViewerTimeZone()],
+    ]);
     const breakdown = screen.getByText("Charge breakdown").parentElement;
     expect(breakdown?.textContent).toContain("By operation");
     expect(breakdown?.textContent).toContain(

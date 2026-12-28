@@ -4,7 +4,10 @@ import {
 } from "@/stores/chats/transcript-window";
 import { activityTargetOrdinal } from "./outside-fold-open";
 import { formatCount } from "@/lib/format-count";
-import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
+import {
+  connectorProviderLabel,
+  savedWriterName,
+} from "@traycer/protocol/environment/connector-provider-labels";
 import type {
   OutsideArrival,
   OutsidePost,
@@ -21,6 +24,10 @@ export interface OutsidePart {
   readonly at: number;
   readonly arrival: OutsideArrival | null;
   readonly post: OutsidePost | null;
+  /** The index represents folded work beside a post by the post alone. */
+  readonly placementPost?: OutsidePost;
+  /** An explicit reply on a folded block, independent of the turn input. */
+  readonly stampedAnswer?: string;
   readonly answers: string | undefined;
   readonly send: BotSend | null;
   /** A failed send can answer a writer on the other side of a line boundary. */
@@ -38,6 +45,7 @@ export interface Conversation {
   answered: number;
   resolved: number;
   unanswered: number;
+  held?: number;
   active: number;
   failed: number;
 }
@@ -52,6 +60,7 @@ export interface ActivityLine {
   readonly answered: number;
   readonly unanswered: number;
   readonly count: number;
+  readonly held?: number;
   readonly active: number;
   readonly failed: number;
   readonly complete: boolean;
@@ -61,6 +70,7 @@ export interface ActivityLine {
 export interface Delivery {
   readonly arrivals: Map<string, OutsidePart>;
   readonly posted: Set<string>;
+  readonly stampedAnswers: Set<string>;
   readonly checking: Set<string>;
   readonly failed: Set<string>;
 }
@@ -69,9 +79,21 @@ export function deliveries(): Delivery {
   return {
     arrivals: new Map(),
     posted: new Set(),
+    stampedAnswers: new Set(),
     checking: new Set(),
     failed: new Set(),
   };
+}
+
+/** Older posts and turn fallbacks can name the row, explicit replies the delivery. */
+export function hasReplyFor(
+  ids: ReadonlySet<string>,
+  arrival: OutsideArrival,
+): boolean {
+  return (
+    ids.has(arrival.messageId) ||
+    (arrival.deliveryId !== undefined && ids.has(arrival.deliveryId))
+  );
 }
 
 export function recordDelivery(
@@ -144,17 +166,86 @@ function noun(
   return `${formatCount(count)} ${kind ?? "event"}${count === 1 ? "" : "s"}`;
 }
 
-function partSource(part: OutsidePart, index: Delivery) {
+function partSource(
+  part: OutsidePart,
+  index: Delivery,
+  post: OutsidePost | null,
+) {
+  const answers = post ? post.answers : part.answers;
   const target =
-    part.answers === undefined
-      ? undefined
-      : index.arrivals.get(part.answers)?.arrival;
+    answers === undefined ? undefined : index.arrivals.get(answers)?.arrival;
   const samePlace =
     target &&
-    part.post &&
-    part.post.provider === target.provider &&
-    part.post.placeId === target.placeId;
-  return part.arrival ?? (samePlace ? target : part.post) ?? target;
+    post &&
+    post.provider === target.provider &&
+    post.placeId === target.placeId;
+  return part.arrival ?? (samePlace ? target : post) ?? target;
+}
+
+interface ReplyPosition {
+  readonly line: OutsidePart[];
+  last: OutsidePart;
+}
+
+function replyPosition(
+  part: OutsidePart,
+  index: Delivery,
+  questions: ReadonlyMap<OutsideArrival, ReplyPosition>,
+) {
+  if (part.stampedAnswer) {
+    const question = index.arrivals.get(part.stampedAnswer)?.arrival;
+    return question ? questions.get(question) : undefined;
+  }
+  const post = part.post ?? part.placementPost;
+  if (post?.status !== "posted" || post.answers === undefined) return;
+  const source = partSource(part, index, post);
+  return source && "messageId" in source ? questions.get(source) : undefined;
+}
+
+// Cut intervals first so a moved answer cannot change the next line's anchor.
+// Indexed and loaded rows must give the same answer the same position.
+export function groupPostedAnswers(
+  order: readonly (TranscriptListRow | { parts: OutsidePart[] })[],
+  index: Delivery,
+): void {
+  if (!index.posted.size && !index.stampedAnswers.size) return;
+  const questions = new Map<OutsideArrival, ReplyPosition>();
+  const moves = new Map<OutsidePart, OutsidePart[]>();
+  for (const item of order) {
+    if ("kind" in item) continue;
+    for (const part of item.parts) {
+      const { arrival } = part;
+      if (
+        arrival &&
+        (hasReplyFor(index.posted, arrival) ||
+          hasReplyFor(index.stampedAnswers, arrival))
+      )
+        questions.set(arrival, { line: item.parts, last: part });
+      const earlier = replyPosition(part, index, questions);
+      if (!earlier) continue;
+      // An indexed reply on this line still precedes any later answers.
+      if (earlier.line === item.parts) {
+        earlier.last = part;
+        continue;
+      }
+      const replies = moves.get(earlier.last);
+      if (replies) replies.push(part);
+      else moves.set(earlier.last, [earlier.last, part]);
+      moves.set(part, []);
+    }
+  }
+  if (!moves.size) return;
+  for (const item of order) {
+    if ("kind" in item || !item.parts.some((part) => moves.has(part))) continue;
+    item.parts = item.parts.flatMap((part) => moves.get(part) ?? part);
+  }
+}
+
+function conversationSource(part: OutsidePart, index: Delivery) {
+  // A missing question still rules out the first post's conversation.
+  if (part.stampedAnswer)
+    return index.arrivals.get(part.stampedAnswer)?.arrival;
+  return partSource(part, index, part.post ?? part.placementPost ?? null);
 }
 
 function conversationFor(
@@ -162,7 +253,7 @@ function conversationFor(
   index: Delivery,
   groups: Map<string, Conversation>,
 ): Conversation {
-  const source = partSource(part, index);
+  const source = conversationSource(part, index);
   const provider = source?.provider ?? "";
   const place = JSON.stringify([provider, source?.placeId]);
   const id = JSON.stringify([
@@ -171,13 +262,16 @@ function conversationFor(
   ]);
   const known = groups.get(id);
   if (known) return known;
+  // A saved Slack direct title can predate removal of account ids.
+  const name =
+    source?.provider === "slack" && source.placeId.startsWith("D")
+      ? savedWriterName({ provider, displayName: source.name })
+      : source?.name;
   const group: Conversation = {
     id,
     place,
     provider,
-    name:
-      source?.name ||
-      (provider ? connectorProviderLabel(provider) : "Activity"),
+    name: name || (provider ? connectorProviderLabel(provider) : "Activity"),
     parts: [],
     at: part.at,
     count: 0,
@@ -193,7 +287,7 @@ function conversationFor(
 
 function priority(group: Conversation): number {
   if (group.failed) return 0;
-  return group.active ? 1 : 2;
+  return group.active || group.held ? 1 : 2;
 }
 
 // A channel post can answer a message even when direct replies are unavailable.
@@ -206,20 +300,21 @@ function countMessage(
   arrival: OutsideArrival,
   index: Delivery,
 ): void {
-  const { messageId, activity, replyable, count } = arrival;
-  const answered = index.posted.has(messageId);
+  const { activity, replyable, count } = arrival;
+  const answered =
+    arrival.workerAnswer !== undefined || hasReplyFor(index.posted, arrival);
   // Older indexes marked every trigger delivery active, even after its turn.
   const active =
     (activity === "active" &&
       (arrival.category === "message" || arrival.category === "comment")) ||
-    index.checking.has(messageId);
+    hasReplyFor(index.checking, arrival);
   if (active) group.active += count;
   if (answered) group.answered += count;
   else if (
     replyable &&
     !active &&
     activity === "ended" &&
-    !index.failed.has(messageId)
+    !hasReplyFor(index.failed, arrival)
   )
     group.unanswered += count;
 }
@@ -313,11 +408,15 @@ function collect(parts: readonly OutsidePart[], index: Delivery) {
     recordPlace(places, group, source);
     if (post?.status === "posted") posted++;
     else postsOnly = false;
-    if (!arrival || counted.has(arrival.messageId)) continue;
-    counted.add(arrival.messageId);
+    if (!arrival) continue;
+    const delivery = arrival.deliveryId ?? arrival.messageId;
+    if (counted.has(delivery)) continue;
+    counted.add(delivery);
     if (arrival.count > 0) kinds.add(arrival.category);
     group.count += arrival.count;
-    if (arrival.category === "incident") {
+    if (part.row.kind === "hydrated" && part.row.model.heldOutside) {
+      group.held = (group.held ?? 0) + arrival.count;
+    } else if (arrival.category === "incident") {
       if (index.checking.has(arrival.messageId)) group.active++;
       if (!countIncidents(group, arrival, incidents)) knownResolution = false;
     } else countMessage(group, arrival, index);
@@ -347,15 +446,25 @@ function activityCounts(
     active = sum("active"),
     failed = sum("failed");
 
+  const held = conversations.reduce((n, group) => n + (group.held ?? 0), 0);
   const counts: string[] = [];
   if (complete) {
     if (count) counts.push(noun(kinds, count));
     if (answered) counts.push(`${formatCount(answered)} answered`);
     if (resolved) counts.push(`${formatCount(resolved)} resolved`);
+    if (held) counts.push(`${formatCount(held)} held`);
     if (active) counts.push(`${formatCount(active)} in progress`);
     if (failed) counts.push(`${formatCount(failed)} not sent`);
   } else if (failed) counts.push("Not sent");
-  return { counts, count, answered, unanswered, active, failed };
+  return {
+    counts,
+    count,
+    answered,
+    unanswered,
+    active,
+    failed,
+    ...(held ? { held } : {}),
+  };
 }
 
 export function activityLine(
@@ -563,16 +672,31 @@ export function activityTabWaiting(
   );
 }
 
+export function conversationPreviewParts(group: Conversation) {
+  const first = group.parts.find((part) => part.arrival) ?? group.parts[0];
+  const question = first.arrival;
+  const reply =
+    question === null
+      ? undefined
+      : group.parts.findLast(
+          (part) =>
+            part.post?.status === "posted" &&
+            part.answers !== undefined &&
+            (part.answers === question.messageId ||
+              part.answers === question.deliveryId),
+        );
+  return { first, reply };
+}
+
 export function conversationDemand(
   group: Conversation,
   expanded: boolean,
 ): number[] {
-  const first = group.parts.find((p) => p.arrival) ?? group.parts[0];
-  const last = group.parts.findLast((p) => p.post?.status === "posted");
+  const { first, reply } = conversationPreviewParts(group);
   const needed = expanded
     ? group.parts
     : group.parts.filter(
-        (p) => p === first || p === last || p.post?.status === "failed",
+        (p) => p === first || p === reply || p.post?.status === "failed",
       );
   return [
     ...new Set(
