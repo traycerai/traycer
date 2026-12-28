@@ -1,3 +1,4 @@
+import { clientFloorRefusal } from "@/components/host/__tests__/client-floor-fixture";
 import {
   recordConfirmedSandboxEnd,
   forgetEndedSandboxes,
@@ -34,6 +35,31 @@ import { useEndedSandboxHostsStore } from "@/stores/sandboxes/ended-sandbox-host
  * crash occurred.
  */
 
+const updates = vi.hoisted(() => ({
+  fastClock: false,
+  downloadUpdate: vi.fn(),
+}));
+vi.mock("@/lib/clock/use-server-clock-skew", () => ({
+  useServerClockSkew: () =>
+    updates.fastClock
+      ? { verdict: "skewed", offsetMs: -7 * 60 * 60 * 1000 }
+      : { verdict: "unknown", offsetMs: null },
+}));
+vi.mock("@/hooks/runner/use-desktop-app-updates", () => {
+  const snapshot = {
+    status: "available",
+    latestCompatibilityEpoch: 2,
+    installBlockedReason: null,
+    allowPrerelease: false,
+  };
+  const bridge = {
+    getSnapshot: () => Promise.resolve(snapshot),
+    resolveCompatRecovery: () => Promise.resolve({ route: "manual" }),
+    downloadUpdate: updates.downloadUpdate,
+  };
+  return { useDesktopAppUpdates: () => ({ snapshot, bridge }) };
+});
+
 const SESSION_HOST_ID = "host-session";
 
 const mocks = vi.hoisted(() => ({
@@ -67,6 +93,8 @@ afterEach(() => {
   useEndedSandboxHostsStore.setState({ byHostId: {} });
   resetNegotiatedManifests();
   useDesktopDialogStore.getState().setReportIssueAvailable(false);
+  updates.fastClock = false;
+  updates.downloadUpdate.mockClear();
   mocks.requestFreshSnapshot.mockClear();
   mocks.sessionHostId = SESSION_HOST_ID;
   mocks.isDirectoryLoading = false;
@@ -190,9 +218,48 @@ describe("SnapshotErrorBanner", () => {
     renderBannerForError(INCOMPATIBLE_ERROR, []);
 
     expect(screen.getByText("Host update needed")).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: "Download update" }),
+    ).toBeNull();
     expect(screen.getByText(INCOMPATIBLE_ERROR.message)).toBeTruthy();
     expect(screen.getByTestId("snapshot-error-retry")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Report issue" })).toBeTruthy();
+  });
+
+  it("withholds a cached update below the refusing host's floor and offers a manual download", () => {
+    const refusal = clientFloorRefusal();
+    renderBannerForError({ ...refusal, message: refusal.reason }, []);
+
+    expect(screen.getByText("Your app is too old")).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Get the latest Traycer" }),
+    ).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: "Download update" }),
+    ).toBeNull();
+  });
+
+  it("downloads the available update for client guidance without a floor", async () => {
+    const { code, reason, upgradeGuidance } = clientFloorRefusal();
+    renderBannerForError({ code, message: reason, upgradeGuidance }, []);
+
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Download update" }));
+    expect(updates.downloadUpdate).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the fast-clock diagnosis ahead of the client update action", () => {
+    updates.fastClock = true;
+    const refusal = clientFloorRefusal();
+    renderBannerForError({ ...refusal, message: refusal.reason }, []);
+    expect(screen.getByText("System clock is incorrect")).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: "Get the latest Traycer" }),
+    ).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Download update" }),
+    ).toBeNull();
   });
 
   it("renders the rebind action with no tab-host context", () => {

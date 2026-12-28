@@ -674,6 +674,7 @@ describe("buildDesktopReleaseFeed", () => {
 
     expect(feed).toEqual({
       provider: "generic",
+      useMultipleRangeRequest: false,
       url: `https://github.com/traycerai/traycer/releases/download/${encodeURIComponent(release.tag)}/`,
     });
   });
