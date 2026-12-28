@@ -427,30 +427,6 @@ describe("<HostSwitcher /> New sandbox action", () => {
     expect(onPickNew).not.toHaveBeenCalled();
   });
 
-  it("keeps the needs-credits status visible beside a truncatable team label", () => {
-    const longTeamName = "A very long team name that needs to shorten";
-    const row = composerMode({
-      newRows: [
-        {
-          ...composerMode({}).newRows[1],
-          configuration: { kind: "team", teamName: longTeamName },
-          needsCredits: true,
-          label: `New ${longTeamName} sandbox · needs credits`,
-        },
-      ],
-    }).newRows[0];
-    open({ hosts: [LAPTOP], composer: composerMode({ newRows: [row] }) });
-
-    const button = screen.getByTestId("host-switcher-new-sandbox-team-acme");
-    const needsCredits = screen.getByText("needs credits");
-    expect(button.contains(needsCredits)).toBe(true);
-    expect(needsCredits.classList.contains("shrink-0")).toBe(true);
-    expect(needsCredits.textContent).toBe("needs credits");
-    expect(button.querySelector(".truncate")?.textContent).toContain(
-      longTeamName,
-    );
-  });
-
   it("keeps Personal as the initially selected new sandbox", () => {
     open({ hosts: [LAPTOP], composer: composerMode({}) });
 

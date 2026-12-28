@@ -208,7 +208,6 @@ export function newRowPresentation(
   ]);
   return {
     configurationKey: stageConfigurationKey(facts.configuration),
-    ...(facts.needsCredits ? { needsCredits: true as const } : {}),
     label: facts.needsCredits ? `${head} · ${NEEDS_CREDITS}` : head,
     subLine: parts.join(" · "),
     terms,
