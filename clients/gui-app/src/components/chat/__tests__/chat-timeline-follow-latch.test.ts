@@ -5599,6 +5599,41 @@ describe("useChatTimelineFollowLatch", () => {
       expect(onFollowIntentChange).toHaveBeenLastCalledWith(false);
     });
 
+    it.each([
+      { name: "older messages come in shorter than expected", reply: 0 },
+      { name: "a reply comes in with them", reply: 746 },
+    ])(
+      "leaves a focused answer in place, and follows on unless a reply came, when $name",
+      ({ reply }) => {
+        const { node, listRef, result, onFollowIntentChange } =
+          mountHeldFollowing();
+        const { content, place } = installContentLayout(node);
+        const field = content.appendChild(document.createElement("textarea"));
+        place(field, { offset: 1400, height: 40 });
+        listRef.setContentLength(1500);
+        field.focus();
+
+        // The list went down 500 px for messages it expected above the view, and
+        // padded its end to get there. They are 200 px tall.
+        place(field, { offset: 1600, height: 40 });
+        listRef.setContentLength(1700 + reply);
+        content.style.paddingBottom = "500px";
+        shim.setGeometry(node, { scrollTop: 1500, scrollHeight: 2200 + reply });
+        result.current.followEndIfPermitted();
+
+        if (reply > 0) {
+          expect(onFollowIntentChange).toHaveBeenLastCalledWith(false);
+        } else {
+          expect(onFollowIntentChange).not.toHaveBeenCalledWith(false);
+          content.style.paddingBottom = "";
+          shim.setGeometry(node, { scrollTop: 1200, scrollHeight: 1700 });
+          result.current.followEndIfPermitted();
+          expect(onFollowIntentChange).not.toHaveBeenCalledWith(false);
+        }
+        expect(node.scrollTop).toBe(1200);
+      },
+    );
+
     it("keeps a focused answer in place when the correction recheck sees a reply first", () => {
       const { node, result, onFollowIntentChange } = mountHeldFollowing();
       const { content, place } = installContentLayout(node);

@@ -481,6 +481,38 @@ test.describe("answer field stays in view while the chat grows", () => {
     });
   }
 
+  test("bots view answer stays in place and followed while older messages load", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await open(page, "view=bots&botSends=12&botSendLines=2&question=text");
+    await page.evaluate(() => window.__chatScrollProbe.holdRanges());
+    await watchField(page);
+    await ask(page, "q1");
+    await focusAnswer(page, false);
+    await page.keyboard.type("Ship it Friday");
+    await nextFrames(page, 2);
+    const stop = await checkBaseline(page);
+    // The messages come in shorter than the list expected. Released within a
+    // frame, what the list puts off to the next one is painted before it runs.
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) => {
+          requestAnimationFrame(() => {
+            window.__chatScrollProbe.releaseRangeBatch();
+            resolve();
+          });
+        }),
+    );
+    await settle(page, 6);
+    expectStayed(await stop(), "bots view answer as older messages load");
+    // They are all above the field: nothing came in below it.
+    await expect(page.locator(SCROLL)).toHaveAttribute(
+      "data-scroll-mode",
+      "following-end",
+    );
+  });
+
   test("bots view answer stays in place while bot messages arrive", async ({
     page,
   }) => {

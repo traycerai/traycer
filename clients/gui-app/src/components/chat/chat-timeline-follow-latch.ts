@@ -164,13 +164,27 @@ export function chatTimelineEndScrollTop(
   list: LegendListRef,
   node: HTMLElement,
 ): number {
+  const end = chatTimelineContentEnd(list, node);
+  return isEndPadded(node) ? Math.max(node.scrollTop, end) : end;
+}
+
+/** Where the content ends, the list's padding past it left out. The view can
+ *  stand beyond it until that padding goes. */
+function chatTimelineContentEnd(
+  list: LegendListRef,
+  node: HTMLElement,
+): number {
   const domEnd = Math.max(0, node.scrollHeight - node.clientHeight);
+  if (!isEndPadded(node)) return domEnd;
+  const listEnd = list.getState().contentLength - node.clientHeight;
+  return Math.max(0, Math.min(domEnd, listEnd));
+}
+
+function isEndPadded(node: HTMLElement): boolean {
   const content = node.querySelector<HTMLElement>(
     `:scope > .${LEGEND_LIST_CONTENT_CONTAINER_CLASS}`,
   );
-  if (content === null || content.style.paddingBottom === "") return domEnd;
-  const listEnd = list.getState().contentLength - node.clientHeight;
-  return Math.max(node.scrollTop, Math.min(domEnd, listEnd));
+  return content !== null && content.style.paddingBottom !== "";
 }
 
 /**
@@ -1372,8 +1386,10 @@ function contentBelowField(
   node: HTMLElement,
   end: number,
 ): number {
-  // Use the same end the correction would land on. The list can be holding
-  // temporary padding when the field takes focus or a reply arrives.
+  // Measured to the end of the content. The list can be holding temporary
+  // padding when the field takes focus or a reply arrives, and older messages
+  // that came in shorter than expected leave the view inside it: counted, it
+  // would read as something new below the field.
   return (
     end - node.scrollTop + node.clientHeight - fieldFootFromEdge(field, node)
   );
@@ -3427,7 +3443,7 @@ export function useChatTimelineFollowLatch(
                 contentBelowPx: contentBelowField(
                   field,
                   node,
-                  chatTimelineEndScrollTop(list, node),
+                  chatTimelineContentEnd(list, node),
                 ),
                 held: false,
               }
@@ -4044,13 +4060,18 @@ export function useChatTimelineFollowLatch(
   );
 
   const holdTypedFieldOnGrowth = useCallback(
-    (list: LegendListRef, node: HTMLElement, end: number): boolean => {
+    (list: LegendListRef, node: HTMLElement): boolean => {
       const typed = typedFieldRef.current;
       const field = focusedField(typed);
       if (
         typed !== null &&
         field !== null &&
-        endLeavesTypedField(typed, field, node, end)
+        endLeavesTypedField(
+          typed,
+          field,
+          node,
+          chatTimelineContentEnd(list, node),
+        )
       ) {
         // The list may hold an end command, or still be opening at the end:
         // both are retired before they can write. Finishing the opening
@@ -4141,9 +4162,9 @@ export function useChatTimelineFollowLatch(
           cancelActiveCorrection();
           return;
         }
-        const end = chatTimelineEndScrollTop(list, node);
         // A new message can arrive between the first write and its recheck.
-        if (holdTypedFieldOnGrowth(list, node, end)) return;
+        if (holdTypedFieldOnGrowth(list, node)) return;
+        const end = chatTimelineEndScrollTop(list, node);
         correction.attempts += 1;
         // Every caller runs before the frame paints (a resize or mutation
         // callback, a layout effect, the row-measure callback, a frame), but
@@ -5341,11 +5362,7 @@ export function useChatTimelineFollowLatch(
           arm?.source === "touch" &&
           touchStep(arm, geometry, list) === "still"
         ) {
-          holdTypedFieldOnGrowth(
-            list,
-            node,
-            chatTimelineEndScrollTop(list, node),
-          );
+          holdTypedFieldOnGrowth(list, node);
         }
         return;
       }
@@ -6223,7 +6240,7 @@ export function useChatTimelineFollowLatch(
             : contentBelowField(
                 target,
                 node,
-                chatTimelineEndScrollTop(list, node),
+                chatTimelineContentEnd(list, node),
               ),
           held,
         };
