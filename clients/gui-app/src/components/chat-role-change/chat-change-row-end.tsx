@@ -1,12 +1,12 @@
 import { useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { AskBeforeChange } from "@/components/chat-role-change/ask-before-change";
 import { ChangeTo } from "@/components/chat-role-change/change-to";
-import { useChangeTo } from "@/components/chat-role-change/use-change-to";
 import { useComputerName } from "@/components/chat-role-change/use-computer-name";
 import {
   useOfferedPlaces,
   type ChatOnComputer,
 } from "@/components/chat-role-change/use-offered-places";
+import { useSameChangeAgain } from "@/components/chat-role-change/use-same-change-again";
 import { chatRow } from "@/components/task-bots/chat-rows";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -14,10 +14,7 @@ import type { OverlayActivation } from "@/components/ui/overlay-focus-return";
 import { useDeadlineReached } from "@/hooks/use-deadline-reached";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { refuseWhileOff } from "@/lib/chat-role-change/change-chat-role";
-import {
-  canTryAgain,
-  refusalWords,
-} from "@/lib/chat-role-change/refusal-words";
+import { refusalWords } from "@/lib/chat-role-change/refusal-words";
 import {
   standingOf,
   useChatChange,
@@ -162,25 +159,21 @@ function ChangeButton(
   const { epicId, chat, hostId, refused } = props;
   const offered = useOfferedPlaces(props);
   const isOff = useComputerIsOff(hostId);
-  const changeTo = useChangeTo(props);
+  const again = useSameChangeAgain(props, refused);
   const task = useOpenEpicHandle();
   const button = useRef<HTMLButtonElement>(null);
   if (offered === null || chat.chatKind === undefined) return null;
   const name = displayTitle(chat.title, chat.chatKind);
-  const again =
-    refused !== null && canTryAgain(refused.refusal) ? refused : null;
-  const place = again?.place ?? null;
   const tryAgain =
-    place !== null && (isOff || offered.some((each) => each === place.kind)) ? (
+    again === null ? null : (
       <TryAgain
         name={name}
-        // Asked when it was pressed first, and this is the same change.
         onClick={() => {
           props.onTryAgain();
-          changeTo(place);
+          again();
         }}
       />
-    ) : null;
+    );
   const list = (
     <ChangeTo
       // An open list closes when the chat moves.
@@ -210,7 +203,7 @@ function ChangeButton(
           : null
       }
     >
-      {again === null || place !== null ? (
+      {refused === null || refused.place !== null ? (
         <Button
           ref={button}
           type="button"

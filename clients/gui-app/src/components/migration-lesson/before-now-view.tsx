@@ -624,7 +624,7 @@ function GroupRows(props: {
             className={LOWER_ROW}
             paddingLeft={threadStart(depth)}
           >
-            <Elbow isFirst={index === 0} depth={depth} />
+            <Elbow isFirst={index === 0} />
             <ChatMark chat={chat} />
           </ChatRow>
         </div>
@@ -644,7 +644,7 @@ function GroupRows(props: {
             "w-full hover:text-foreground",
           )}
         >
-          <Elbow isFirst={threads.length === 0} depth={0} />
+          <Elbow isFirst={threads.length === 0} />
           <ChevronRight
             aria-hidden
             className={cn(
@@ -684,18 +684,17 @@ function lineStart(depth: number): string {
   return `calc(${threadStart(depth)} - 1.375rem)`;
 }
 
-/** The line that leads to a row's mark. The first hangs under the bot. */
-function Elbow(props: {
-  readonly isFirst: boolean;
-  readonly depth: number;
-}): ReactNode {
+/**
+ * The line that leads to a row's mark. The first hangs under the bot. It has no
+ * `left`: the row's button is narrower than what {@link lineStart} counts with.
+ */
+function Elbow(props: { readonly isFirst: boolean }): ReactNode {
   return (
     <span
       aria-hidden
-      style={{ left: lineStart(props.depth) }}
       className={cn(
         LINE,
-        "bottom-1/2 w-4 rounded-bl-md border-b-[1.5px] border-l-[1.5px]",
+        "-ml-5.5 bottom-1/2 w-4 rounded-bl-md border-b-[1.5px] border-l-[1.5px]",
         props.isFirst ? "-top-1" : "top-0",
       )}
     />

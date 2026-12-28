@@ -20,6 +20,7 @@ import {
   type RoleChangeRig,
 } from "./role-change-rig";
 import { invalidateEpicChatRecords } from "@/hooks/chats/use-epic-chat-records";
+import type { ForeseenChange } from "@/lib/chat-role-change/role-change-store";
 import type { SupportedChanges } from "@/lib/chat-role-change/supported-changes";
 import { workerThreadPlace } from "@/lib/chat-role-change/worker-thread-place";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
@@ -33,6 +34,7 @@ const ALL: SupportedChanges["changes"] = [
 const bot = roleChangeChat("parent", { createdAt: 1, chatKind: "bot" });
 const thread = threadUnder("thread", "parent");
 const worker = workerOf("worker", "parent");
+const lowerWorker = workerOf("worker", "thread");
 const slackThread = {
   ...thread,
   external: {
@@ -129,6 +131,27 @@ function refused(
   };
 }
 
+function refusedPreview(
+  chatId: string,
+  reason: string,
+): ForeseenChange["chats"] {
+  return [{ chatId, status: "refused", reason, connections: [] }];
+}
+
+/** Another device changes what the chats are, and the list shows it. */
+async function changeElsewhere(
+  rig: RoleChangeRig,
+  chats: readonly ChatRecordSummaryV116[],
+): Promise<void> {
+  rig.host.setListChats(chats);
+  act(() => invalidateEpicChatRecords(rig.queryClient, ROLE_CHANGE_HOST_ID));
+  await waitFor(() =>
+    expect(chats.map(({ chatId }) => rig.chatRecord(chatId)?.chatKind)).toEqual(
+      chats.map(({ chatKind }) => chatKind),
+    ),
+  );
+}
+
 describe.each([
   ["What changed in this task", openRoleChangeWindow],
   ["Bots, threads and workers", openTaskChatsWindow],
@@ -193,7 +216,7 @@ describe.each([
 it.each([
   {
     where: "a thread",
-    chats: [bot, thread, workerOf("worker", "thread")],
+    chats: [bot, thread, lowerWorker],
     under: "thread",
   },
   {
@@ -235,15 +258,14 @@ it.each([
 );
 
 it("keeps the place that was asked about when the thread there is archived meanwhile", async () => {
-  const lower = workerOf("worker", "thread");
-  const rig = await openTaskChatsWindow([bot, thread, lower]);
+  const rig = await openTaskChatsWindow([bot, thread, lowerWorker]);
   await setSupported(rig, ALL);
   await openWorkers(1);
   const question = await choose("worker", "thread");
   rig.host.setListChats([
     bot,
     { ...thread, archived: true, archivedAt: 7, revision: 2 },
-    lower,
+    lowerWorker,
   ]);
   act(() => invalidateEpicChatRecords(rig.queryClient, ROLE_CHANGE_HOST_ID));
   await waitFor(() => expect(rig.chatRecord("thread")?.archivedAt).toBe(7));
@@ -260,21 +282,95 @@ it("keeps the place that was asked about when the thread there is archived meanw
   within(await choose("worker", "thread")).getByText(/a thread under parent\./);
 });
 
-it("repeats a thread's refused change on Try again without asking again", async () => {
-  const rig = await openTaskChatsWindow([bot, thread]);
+it.each([
+  { what: "a thread", chatId: "thread", place: { kind: "bot" } },
+  {
+    what: "a worker under it",
+    chatId: "worker",
+    place: { kind: "thread", botChatId: "parent", parentChatId: "thread" },
+  },
+] as const)(
+  "repeats the refused change of $what on Try again without asking again",
+  async ({ chatId, place }) => {
+    const rig = await openTaskChatsWindow([bot, thread, lowerWorker]);
+    await setSupported(rig, ALL);
+    await openWorkers(1);
+    await make(await choose(chatId, place.kind), place.kind);
+    await expectSent(rig, chatId, place);
+    rig.host.respondNext(refused(chatId, "busy", []));
+    await userEvent
+      .setup()
+      .click(
+        await screen.findByRole("button", { name: `Try again: ${chatId}` }),
+      );
+    rig.host.respondNext(previewChange(rig.epicId, [chatId]));
+    await waitFor(() => expect(rig.host.changeRequests).toHaveLength(2));
+    expect(rig.host.changeRequests[1]).toMatchObject({
+      chatIds: [chatId],
+      place,
+    });
+  },
+);
+
+it.each([
+  {
+    answer: "it could be changed",
+    chats: previewChange("", ["worker"]).chats,
+    words: "Couldn't change: it was changed somewhere else",
+  },
+  {
+    answer: "it is busy",
+    chats: refusedPreview("worker", "busy"),
+    words: "Couldn't change: it is busy",
+  },
+])(
+  "asks the thread's question once a worker became one, when the computer says $answer",
+  async ({ chats, words }) => {
+    const rig = await openTaskChatsWindow([bot, worker]);
+    await setSupported(rig, ALL);
+    await openWorkers(1);
+    await make(await choose("worker", "bot"), "bot");
+    await waitFor(() => expect(rig.host.asked).toHaveLength(1));
+    await changeElsewhere(rig, [
+      bot,
+      asThreadUnder(worker, "parent", "parent"),
+    ]);
+    rig.host.respondNext({ ...previewChange(rig.epicId, []), chats });
+    await screen.findByText(words);
+    expect(
+      screen.queryByRole("button", { name: "Try again: worker" }),
+    ).toBeNull();
+
+    within(await choose("worker", "bot")).getByText(
+      /Its nested threads will stay with it\./,
+    );
+    expect(rig.host.asked).toHaveLength(1);
+    expect(rig.host.changeRequests).toHaveLength(0);
+  },
+);
+
+it("offers no Try again once the thread above the worker is a bot, and asks for that bot then", async () => {
+  const rig = await openTaskChatsWindow([bot, thread, lowerWorker]);
   await setSupported(rig, ALL);
-  await make(await choose("thread", "bot"), "bot");
-  await expectSent(rig, "thread", { kind: "bot" });
-  rig.host.respondNext(refused("thread", "busy", []));
-  await userEvent
-    .setup()
-    .click(await screen.findByRole("button", { name: "Try again: thread" }));
-  rig.host.respondNext(previewChange(rig.epicId, ["thread"]));
-  await waitFor(() => expect(rig.host.changeRequests).toHaveLength(2));
-  expect(rig.host.changeRequests[1]).toMatchObject({
-    chatIds: ["thread"],
-    place: { kind: "bot" },
-  });
+  await openWorkers(1);
+  await make(await choose("worker", "thread"), "thread");
+  await waitFor(() => expect(rig.host.asked).toHaveLength(1));
+  rig.host.failNext("not-sent");
+  await screen.findByRole("button", { name: "Try again: worker" });
+  await changeElsewhere(rig, [bot, asBot(thread), lowerWorker]);
+  await openWorkers(1);
+  screen.getByText("Couldn't change");
+  expect(
+    screen.queryByRole("button", { name: "Try again: worker" }),
+  ).toBeNull();
+
+  await make(await choose("worker", "thread"), "thread");
+  await waitFor(() =>
+    expect(rig.host.asked.map(({ place }) => place)).toEqual([
+      { kind: "thread", botChatId: "parent", parentChatId: "thread" },
+      { kind: "thread", botChatId: "thread", parentChatId: "thread" },
+    ]),
+  );
 });
 
 it.each([

@@ -82,7 +82,15 @@ const previewRefusals: readonly PreviewRefusalCase[] = [
     reason: "changed-since-asked",
     connections: [],
     words: "Couldn't change: it was changed somewhere else",
-    tryAgain: true,
+    tryAgain: false,
+    wholeStop: false,
+  },
+  {
+    label: "thread stays in bot",
+    reason: "thread-stays-in-bot",
+    connections: [],
+    words: "Couldn't change",
+    tryAgain: false,
     wholeStop: false,
   },
   {
@@ -130,8 +138,7 @@ async function pressThreadPlace(
   reason: string,
   wholeStop: boolean,
 ): Promise<RoleChangeRig> {
-  const target = roleChangeChat("target", { createdAt: 3, chatKind: "bot" });
-  const rig = await makeRoleChangeRig([parent, worker, target]);
+  const rig = await makeRoleChangeRig([parent, worker]);
   rig.host.setSupported(rig.epicId, {
     kind: "supported",
     changes: [
@@ -156,7 +163,7 @@ async function pressThreadPlace(
     epicId: rig.epicId,
     hostId: ROLE_CHANGE_HOST_ID,
     chats: [{ id: "worker", kind: "agent" }],
-    place: { kind: "thread", botChatId: "target", parentChatId: "target" },
+    place: { kind: "thread", botChatId: "parent", parentChatId: "parent" },
   });
   return rig;
 }
@@ -206,10 +213,11 @@ describe("role change refusals", () => {
       await chooseFor("worker", "Make bot…");
       expect(await screen.findByText(words, { exact: true })).not.toBeNull();
       expect(
-        screen.getByRole("button", {
-          name: tryAgain ? "Try again: worker" : "Change to… worker",
-        }),
+        screen.getByRole("button", { name: "Change to… worker" }),
       ).not.toBeNull();
+      expect(
+        screen.queryAllByRole("button", { name: "Try again: worker" }),
+      ).toHaveLength(tryAgain ? 1 : 0);
       expect(rig.host.changeRequests).toHaveLength(0);
     },
   );
@@ -281,10 +289,11 @@ describe("role change refusals", () => {
       await chooseFor("worker", "Make bot…");
       expect(await screen.findByText(words, { exact: true })).not.toBeNull();
       expect(
-        screen.getByRole("button", {
-          name: tryAgain ? "Try again: worker" : "Change to… worker",
-        }),
+        screen.getByRole("button", { name: "Change to… worker" }),
       ).not.toBeNull();
+      expect(
+        screen.queryAllByRole("button", { name: "Try again: worker" }),
+      ).toHaveLength(tryAgain ? 1 : 0);
       expect(rig.host.changeRequests).toHaveLength(1);
     },
   );
@@ -438,8 +447,11 @@ describe("role change refusals", () => {
       await screen.findByText("Couldn't change: it was changed somewhere else"),
     ).not.toBeNull();
     expect(
-      screen.getByRole("button", { name: "Try again: worker" }),
+      screen.getByRole("button", { name: "Change to… worker" }),
     ).not.toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Try again: worker" }),
+    ).toBeNull();
 
     const movedElsewhere = asWorkerOf(worker, "other-bot");
     const readsBeforeCatchUp = rig.host.listRequests;
@@ -450,8 +462,11 @@ describe("role change refusals", () => {
     );
     await openWorkers(1);
     expect(
-      screen.getByRole("button", { name: "Try again: worker" }),
+      screen.getByText("Couldn't change: it was changed somewhere else"),
     ).not.toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Try again: worker" }),
+    ).toBeNull();
 
     const readsBeforeSecondChange = rig.host.listRequests;
     const movedBack = asWorkerOf(movedElsewhere, "parent");

@@ -59,7 +59,10 @@ export function causeWords(
   }
 }
 
-/** Whether the same press can end otherwise when it is made again. */
+/**
+ * Whether the same press can end otherwise when it is made again. One changed
+ * somewhere else is not the chat it was made for, also while the list is behind.
+ */
 export function canTryAgain({ reason }: Refusal): boolean {
   switch (reason) {
     case "outside-conversation":
@@ -69,6 +72,8 @@ export function canTryAgain({ reason }: Refusal): boolean {
     case "bot-on-another-computer":
     case "under-itself":
     case "on-another-computer":
+    case "changed-since-asked":
+    case "thread-stays-in-bot":
     case ONE_AT_A_TIME:
       return false;
     default:
