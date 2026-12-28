@@ -96,6 +96,7 @@ function history(
 ) {
   const at = Date.now() - options.count * 100 - 60000;
   const stride = dense ? 1 : 6;
+  const pendingImage = new URLSearchParams(location.search).has("pendingImage");
   const messages = Array.from({ length: options.count }, (_, i) => {
     // Focused can show dozens of ordinals in one screen because work
     // between sends appears only in Detailed.
@@ -114,7 +115,9 @@ function history(
     }
     return make(
       "row-" + String(i),
-      "Transcript line " + String(i),
+      pendingImage && i === 683
+        ? "![Held photo](https://example.invalid/reopen.png)"
+        : "Transcript line " + String(i),
       at + i * 100,
     );
   });

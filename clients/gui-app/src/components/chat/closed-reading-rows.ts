@@ -1,7 +1,10 @@
 import type { LegendListRef, LegendListState } from "@legendapp/list/react";
 import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
 import type { TranscriptWindow } from "@/stores/chats/transcript-window";
-import { renderedRowStamp } from "./chat-rendered-tail-proof";
+import {
+  renderedImagesHaveSize,
+  renderedRowStamp,
+} from "./chat-rendered-tail-proof";
 
 export interface ClosedLayout {
   inset: number;
@@ -132,7 +135,8 @@ function drawnAt(
   const box = element.getBoundingClientRect();
   return (
     Math.abs(box.top - viewport.top - row.top) <= 1 &&
-    Math.abs(box.height - row.height) <= 1
+    Math.abs(box.height - row.height) <= 1 &&
+    renderedImagesHaveSize(element)
   );
 }
 

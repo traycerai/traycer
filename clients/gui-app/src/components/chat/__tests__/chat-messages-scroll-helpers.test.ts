@@ -1078,6 +1078,23 @@ describe("a saved reading's paragraph", () => {
     return { saved, view, list, dock, node };
   }
 
+  it("uses normal positioning while a visible image has no reserved size", () => {
+    const { saved, view, list, dock } = focusedClose();
+    const row: unknown = list.getState().elementAtIndex(0);
+    if (!(row instanceof HTMLElement)) throw new Error("Missing row");
+    const loading = document.createElement("span");
+    loading.dataset.chatImageUnreserved = "";
+    row.append(loading);
+    expect(showsClosedReading(saved, view, list, dock)).toBe(false);
+    const image = document.createElement("img");
+    vi.spyOn(image, "complete", "get").mockReturnValue(false);
+    loading.replaceWith(image);
+    expect(showsClosedReading(saved, view, list, dock)).toBe(false);
+    image.width = 20;
+    image.height = 20;
+    expect(showsClosedReading(saved, view, list, dock)).toBe(true);
+  });
+
   it("waits when the DOM landed but the list still owes a correction", () => {
     const { saved, view, list, dock, node } = focusedClose();
     node.scrollTop -= 30;
