@@ -1662,6 +1662,74 @@ test.describe("a two-finger pinch on the canvas", () => {
       });
     }
   });
+
+  // Fingers that rest hand React Flow the zoom, and React hands it back a
+  // little later. Fingers that move on in between must not be taken back to
+  // it, or the pinch carries on from there and slips off the canvas point.
+  test("keeps the canvas point between fingers that move on while their zoom is being drawn", async ({
+    page,
+  }) => {
+    await open(page);
+    const boardA = page.locator('iframe[title="A"]');
+    const flow = await page
+      .getByRole("application", { name: "Canvas workspace" })
+      .boundingBox();
+    const boxBefore = await boardA.boundingBox();
+    if (flow === null || boxBefore === null)
+      throw new Error("the canvas is not shown");
+    const start = { x: flow.x + 500, y: flow.y + flow.height - 120 };
+
+    // Touches sent from out here cannot be timed to land in that gap, so the
+    // page sends its own: right as the timer the first move set hands the
+    // zoom over, and again once React has caught up.
+    await page.evaluate(async (middle) => {
+      const pane = document.querySelector(".react-flow__pane");
+      if (pane === null) throw new Error("the canvas is not mounted");
+      const send = (type: string, right: number, halfGap: number): void => {
+        const fingers = [-halfGap, halfGap].map(
+          (offset, index) =>
+            new Touch({
+              identifier: index + 1,
+              target: pane,
+              clientX: middle.x + right + offset,
+              clientY: middle.y,
+            }),
+        );
+        pane.dispatchEvent(
+          new TouchEvent(type, {
+            bubbles: true,
+            cancelable: true,
+            touches: type === "touchend" ? [] : fingers,
+            changedTouches: fingers,
+          }),
+        );
+      };
+      send("touchstart", 0, 40);
+      const setTimer = window.setTimeout;
+      await new Promise<void>((movedOn) => {
+        window.setTimeout = ((handler: () => void, wait: number) =>
+          setTimer(() => {
+            handler();
+            movedOn();
+            send("touchmove", 8, 55);
+          }, wait)) as typeof window.setTimeout;
+        send("touchmove", 4, 47.5);
+        window.setTimeout = setTimer;
+      });
+      for (let frame = 0; frame < 4; frame += 1)
+        await new Promise((next) => requestAnimationFrame(next));
+      send("touchmove", 12, 80);
+      send("touchend", 12, 80);
+    }, start);
+
+    // The fingers ended 12px to the right and twice as far apart.
+    await expect(async () => {
+      const box = await boardA.boundingBox();
+      if (box === null) throw new Error("board A has no box");
+      expect(box.x).toBeCloseTo(start.x + 12 + (boxBefore.x - start.x) * 2, 0);
+      expect(box.y).toBeCloseTo(start.y + (boxBefore.y - start.y) * 2, 0);
+    }).toPass({ intervals: [50, 100], timeout: 2000 });
+  });
 });
 
 // The fixture seeds one element thread on each of boards A and B
