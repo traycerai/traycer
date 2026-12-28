@@ -220,6 +220,7 @@ export interface LandingDraftTab {
   readonly runSettingsKey?: string;
   readonly adoption: LandingDraftAdoption;
   readonly hostRevision: number;
+  readonly mirrorBase?: DesktopPerWindowLandingDraft["mirrorBase"];
   /** Who counts `hostRevision` ({@link DraftNumbering}). */
   readonly numberedBy?: "cloud" | undefined;
   /** The last content edit made locally, compared with the host's write ACK. */
@@ -501,13 +502,17 @@ interface LandingDraftStoreState {
   seedUnseededDraft: (id: string, hostId: string | null) => boolean;
   /**
    * Mint `nextId` as a fresh, unadopted draft carrying `sourceId`'s content,
-   * caret, settings, mode and workspace, with `supersedes` naming the
+   * caret, settings, mode and workspace. A conflict copy keeps its source
+   * independent. A foreign copy sets `supersedes` naming the
    * source. The fork rule for a foreign row: the copy adopts and publishes
    * through the normal path as this host's own row, and the source is
    * retired locally afterwards. False when the source is missing or
    * `nextId` already exists.
    */
-  forkDraft: (sourceId: string, nextId: string) => boolean;
+  forkDraft: (
+    source: string | { readonly preserve: string },
+    nextId: string,
+  ) => boolean;
   /**
    * Insert a start-task row for `id` carrying the given snapshot verbatim,
    * dirty (so the mirror adopts and publishes it) and unadopted, WITHOUT
@@ -2925,7 +2930,9 @@ export const useLandingDraftStore = createKeepingOneOpenDraft(
         return true;
       },
 
-      forkDraft: (sourceId, nextId) => {
+      forkDraft: (from, nextId) => {
+        const independent = typeof from !== "string";
+        const sourceId = independent ? from.preserve : from;
         if (!landingDraftMayRestore(nextId)) return false;
         if (get().drafts.some((draft) => draft.id === nextId)) return false;
         // The runtime debounces edits; the copy must carry the keystroke
@@ -2955,8 +2962,10 @@ export const useLandingDraftStore = createKeepingOneOpenDraft(
           // One-shot pointer for that first publish: the host retracts the
           // ancestor's cloud row, and the ancestor's own host tombstones
           // (or re-mints) its local row from there.
-          supersedes: sourceId,
-          supersedesRevision: heldCloudRevision(source),
+          ...(!independent && {
+            supersedes: sourceId,
+            supersedesRevision: heldCloudRevision(source),
+          }),
           returnedSandbox: source.returnedSandbox,
           accountFollowsDefault: source.accountFollowsDefault,
           // The fork is the same draft to the person: a host its opener
@@ -4211,7 +4220,7 @@ function projectLandingMirrorState(
   draft: LandingDraftTab,
 ): Pick<
   DesktopPerWindowLandingDraft,
-  "mirrorHostId" | "localContentEdit" | "localContentEditId"
+  "mirrorHostId" | "mirrorBase" | "localContentEdit" | "localContentEditId"
 > {
   const mirrorHostId =
     draft.ownerHostId ??
@@ -4221,6 +4230,7 @@ function projectLandingMirrorState(
       ? {}
       : { localContentEditId: draft.localContentEditId }),
     ...(mirrorHostId === null ? {} : { mirrorHostId }),
+    ...(draft.mirrorBase ? { mirrorBase: draft.mirrorBase } : {}),
     ...((draft.localContentGeneration ?? 0) > draft.syncedGeneration
       ? { localContentEdit: true }
       : {}),
@@ -4920,6 +4930,7 @@ type DesktopLandingMirrorFields = Pick<
   LandingDraftTab,
   | "adoption"
   | "hostRevision"
+  | "mirrorBase"
   | "numberedBy"
   | "generation"
   | "localContentGeneration"
@@ -4970,6 +4981,7 @@ function parseLandingMirrorFields(
   LandingDraftTab,
   | "adoption"
   | "hostRevision"
+  | "mirrorBase"
   | "numberedBy"
   | "generation"
   | "syncedGeneration"
@@ -4994,6 +5006,18 @@ function parseLandingMirrorFields(
   return {
     adoption: parseLandingAdoption(raw.adoption),
     hostRevision: nonNegativeNumber(raw.hostRevision),
+    ...(isRecord(raw.mirrorBase) &&
+    typeof raw.mirrorBase.scope === "string" &&
+    typeof raw.mirrorBase.revision === "number" &&
+    raw.mirrorBase.revision > 0 &&
+    Number.isSafeInteger(raw.mirrorBase.revision)
+      ? {
+          mirrorBase: {
+            scope: raw.mirrorBase.scope,
+            revision: raw.mirrorBase.revision,
+          },
+        }
+      : {}),
     ...parseDraftNumbering(raw.numberedBy),
     ...generations,
     ownerHostId: parseNullableId(raw.ownerHostId),
@@ -5017,7 +5041,7 @@ function parseLandingAdoption(value: unknown): LandingDraftAdoption {
 function restoreDesktopLandingMirrorFields(
   saved: Pick<
     DesktopPerWindowLandingDraft,
-    "mirrorHostId" | "localContentEdit" | "retainedEdit"
+    "mirrorHostId" | "mirrorBase" | "localContentEdit" | "retainedEdit"
   >,
 ): DesktopLandingMirrorFields {
   const { mirrorHostId } = saved;
@@ -5034,6 +5058,12 @@ function restoreDesktopLandingMirrorFields(
         ...mirror,
         adoption: { state: "adopted", hostId: mirrorHostId },
         ownerHostId: mirrorHostId,
+        ...(saved.mirrorBase
+          ? {
+              mirrorBase: saved.mirrorBase,
+              hostRevision: saved.mirrorBase.revision,
+            }
+          : {}),
       };
 }
 
@@ -5049,6 +5079,7 @@ function mirrorFieldsFromExisting(
   return {
     adoption: existing.adoption,
     hostRevision: existing.hostRevision,
+    mirrorBase: existing.mirrorBase,
     numberedBy: existing.numberedBy,
     generation: existing.generation,
     localContentGeneration: existing.localContentGeneration,
@@ -5186,11 +5217,24 @@ export function restoreLandingMirrorsAfterAccountChange(): void {
   }
 }
 
+function changedMirrorBase(
+  draft: LandingDraftTab,
+  mirrorBase: LandingDraftTab["mirrorBase"],
+) {
+  return mirrorBase && draft.mirrorBase?.scope !== mirrorBase.scope
+    ? { mirrorBase }
+    : {};
+}
+
 export function landingDraftRememberSynced(
   draftId: string,
   hostRevision: number,
   collectedGeneration: number,
-  { ownerHostId, numberedBy }: DraftNumberingLine,
+  {
+    ownerHostId,
+    numberedBy,
+    mirrorBase,
+  }: DraftNumberingLine & Pick<LandingDraftTab, "mirrorBase">,
 ): void {
   // A drafts listing calls this once per row and per tombstone, and every
   // `setState` here re-renders every reader of the drafts and writes the whole
@@ -5215,6 +5259,7 @@ export function landingDraftRememberSynced(
       draft.ownerHostId === null ||
       draft.ownerHostId === ownerHostId);
   const synced = {
+    ...changedMirrorBase(draft, mirrorBase),
     hostRevision: sameLine
       ? Math.max(draft.hostRevision, hostRevision)
       : hostRevision,

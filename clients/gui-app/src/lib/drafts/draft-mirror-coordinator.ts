@@ -7,11 +7,15 @@ import {
   listCloudDrafts,
   type DraftPlace,
 } from "./draft-place";
+import { landingBaseScope, landingSaveFor } from "./landing-save-evidence";
 import { draftPlaceKind, rememberDraftPlace } from "./draft-place-kind";
 import { sameDraftNumbering, type DraftNumbering } from "./draft-numbering";
 import { cloudDraftChanges } from "./cloud-draft-changes";
 import { onCloudDraftListingMoments } from "./cloud-draft-listing-moments";
-import { forkLandingDraftInPlace } from "./landing-draft-fork";
+import {
+  copyConflictingLandingDraft,
+  forkLandingDraftInPlace,
+} from "./landing-draft-fork";
 import {
   afterPhoneDraftSave,
   pendingPhoneDraftWrite,
@@ -1294,7 +1298,27 @@ function rememberDraftSynced(sync: DraftSync): void {
 // alone, exactly as its own fence does.
 function rememberSyncedOutsideComposer(sync: DraftSync): void {
   const { draftId, hostRevision, collectedGeneration, numberedBy } = sync;
-  landingDraftRememberSynced(draftId, hostRevision, collectedGeneration, sync);
+  const saved =
+    sync.ownerHostId && numberedBy !== "cloud"
+      ? landingSaveFor(draftId, sync.ownerHostId)
+      : undefined;
+  landingDraftRememberSynced(
+    draftId,
+    hostRevision,
+    collectedGeneration,
+    saved && !saved.outstandingDigest && saved.expectedRevision === hostRevision
+      ? {
+          ...sync,
+          mirrorBase: {
+            revision: hostRevision,
+            scope: landingBaseScope(draftId, saved.hostId, saved.storeId, {
+              revision: hostRevision,
+              owner: saved.lifetime.owner,
+            }),
+          },
+        }
+      : sync,
+  );
   interviewDraftRememberSynced(
     draftId,
     hostRevision,
@@ -2264,6 +2288,18 @@ function collectAllDirtyWrites(hostId: string): readonly DraftDirtyWrite[] {
       generation: draft.generation,
       supersedesRevision: draft.supersedesRevision,
       write: landingComposerWrite(hostId, draft),
+      landingBase: draft.mirrorBase,
+      separateLandingEdit: () => {
+        const live = useLandingDraftStore
+          .getState()
+          .drafts.find((row) => row.id === draft.id);
+        return live?.adoption.state === "adopted" &&
+          live.adoption.hostId === hostId &&
+          live.origin !== "replica" &&
+          landingDraftIsDirty(draft.id)
+          ? copyConflictingLandingDraft(draft.id)
+          : null;
+      },
     });
   }
   for (const { address, draft } of collectComposerDirtyWrites()) {

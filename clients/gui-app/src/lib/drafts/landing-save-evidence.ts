@@ -89,6 +89,15 @@ export function rememberLandingSave(
   });
 }
 
+export function landingBaseScope(
+  draftId: string,
+  hostId: string,
+  storeId: string,
+  { revision, owner }: { revision: number; owner: string },
+): string {
+  return canonicalJsonSha256([draftId, hostId, storeId, revision, owner]);
+}
+
 export function landingSaveFor(
   draftId: string,
   hostId: string,

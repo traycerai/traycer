@@ -126,6 +126,7 @@ export interface DesktopPerWindowLandingDraft {
   readonly keptWorkspace?: DesktopJsonValue;
   /** Host that owns or is adopting the mirrored row. */
   readonly mirrorHostId?: string;
+  readonly mirrorBase?: { readonly revision: number; readonly scope: string };
   /** Closed on this device only, never sent to a host; present only while set. */
   readonly closedOnThisDevice?: true;
   /** This window has edited content the owning host has not acknowledged. */
