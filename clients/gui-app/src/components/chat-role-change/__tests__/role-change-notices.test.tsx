@@ -362,6 +362,71 @@ describe("role change notices", () => {
     });
   });
 
+  it("offers Try again for a worker refused as a thread and sends the same place again", async () => {
+    const rig = await openNotices(workerTask);
+    const supported: SupportedChanges = {
+      kind: "supported",
+      changes: [
+        { from: "agent", to: "bot" },
+        { from: "agent", to: "thread" },
+      ],
+      undo: false,
+    };
+    rig.host.setSupported(rig.epicId, supported);
+    rig.queryClient.setQueryData(
+      [
+        ...queryKeys.hostMethod<HostRpcRegistry, typeof ASK_METHOD>(
+          ROLE_CHANGE_HOST_ID,
+          ASK_METHOD,
+          { kind: "supported", epicId: rig.epicId },
+        ),
+        ROLE_CHANGE_VIEWER,
+      ],
+      supported,
+    );
+    rig.host.respondNext(previewChange(rig.epicId, [workerChat.chatId]));
+    const place = {
+      kind: "thread" as const,
+      botChatId: parent.chatId,
+      parentChatId: parent.chatId,
+    };
+    const changing = rig.startChange({
+      epicId: rig.epicId,
+      hostId: ROLE_CHANGE_HOST_ID,
+      chats: [{ id: workerChat.chatId, kind: "agent" }],
+      place,
+    });
+    await waitFor(() => expect(rig.host.changeRequests).toHaveLength(1));
+    await closeMigrationWindow();
+    rig.host.respondNext({
+      results: [
+        {
+          chatId: workerChat.chatId,
+          status: "refused",
+          reason: "busy",
+          connections: [],
+        },
+      ],
+      stopped: null,
+      undo: null,
+    });
+    await changing;
+    await expectNotice("Couldn't change notice-worker-two: it is busy.");
+    expect(screen.getByRole("button", { name: "Try again" })).not.toBeNull();
+
+    rig.host.respondNext(previewChange(rig.epicId, [workerChat.chatId]));
+    rig.host.respondNext(
+      changedAnswer([workerChat.chatId], { statuses: undefined }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(rig.host.changeRequests).toHaveLength(2));
+    expect(rig.host.changeRequests[1]).toMatchObject({
+      kind: "change",
+      chatIds: [workerChat.chatId],
+      place,
+    });
+  });
+
   it("does not offer Try again when a change is outside this conversation", async () => {
     const rig = await openNotices(workerTask);
     const { changing } = await startAndWaitForChange(rig, workerChat);
