@@ -31,7 +31,6 @@ import { useCommGraphJump } from "@/components/epic-canvas/comm-graph/use-comm-g
 import { numberedMessage } from "@/lib/comm-graph/__tests__/numbered-message-fixture";
 import type { CommGraphAgentNode } from "@/lib/comm-graph/comm-graph-model";
 import { openChatSearchResult } from "@/lib/chat-search/open-chat-search-result";
-import { applyRouteBookkeeping } from "@/lib/tab-navigation/route-bookkeeping";
 import { TabNavigationRouteBridge } from "@/components/layout/bridges/tab-navigation-route-bridge";
 import { routeNotificationForHost } from "@/lib/notifications/payload";
 import { createPersistentMemoryHistory } from "@/lib/persistent-history";
@@ -39,6 +38,7 @@ import { createAppQueryClient } from "@/lib/query-client";
 import {
   __resetTabNavigationControllerForTesting,
   getTabNavigationDiagnostics,
+  reportRecordPlacement,
   activateTabIntent,
   existingEpicTabIntent,
 } from "@/lib/tab-navigation";
@@ -48,6 +48,7 @@ import {
 } from "@/lib/tab-sync/tab-sync-coordinator";
 import { normalizeEpicFocusSearch } from "@/routes/epic-route-search";
 import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
+import { TILE_NOT_PLACED } from "@/stores/epics/canvas/actions";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useTabsStore } from "@/stores/tabs/store";
 
@@ -211,17 +212,17 @@ afterEach(() => {
   __resetTabSyncCoordinatorForTesting();
 });
 
-function notify(navigate: Parameters<typeof routeNotificationForHost>[0]) {
+const NOTIFICATION_TARGET = { chatId: CHAT_ID, messageId: MESSAGE_ID };
+const NOTIFIED_AT = 1_000;
+
+function notify(
+  navigate: Parameters<typeof routeNotificationForHost>[0],
+  target: { readonly chatId: string; readonly messageId: string },
+) {
   routeNotificationForHost(
     navigate,
-    {
-      kind: "chat",
-      epicId: EPIC_ID,
-      chatId: CHAT_ID,
-      messageId: MESSAGE_ID,
-      told: {},
-    },
-    1_000,
+    { kind: "chat", epicId: EPIC_ID, ...target, told: {} },
+    NOTIFIED_AT,
     { originHostId: HOST_ID, effectiveHostId: HOST_ID },
   );
 }
@@ -265,7 +266,7 @@ function expectJump(instanceId: string, published: readonly string[]) {
   });
 }
 
-it.each(["plain", "repaired", "different chat"] as const)(
+it.each(["plain", "repaired"] as const)(
   "handles a cold notification whose record arrives after the route commits (%s)",
   async (mode) => {
     const { router, published } = await mountRouter("/");
@@ -300,7 +301,9 @@ it.each(["plain", "repaired", "different chat"] as const)(
       });
     }
 
-    await commitRoute(router, () => notify(router.navigate));
+    await commitRoute(router, () =>
+      notify(router.navigate, NOTIFICATION_TARGET),
+    );
     const tabId = taskTabId();
     const taskPath = `/epics/${EPIC_ID}/${tabId}`;
     expect(router.history.location.pathname).toBe(taskPath);
@@ -314,33 +317,52 @@ it.each(["plain", "repaired", "different chat"] as const)(
       expect(getTabNavigationDiagnostics().repairCount).toBe(repairCount + 1);
       stopBlocking?.();
     }
-    const resolvedChat = mode === "different chat" ? "different-chat" : CHAT_ID;
-    if (mode === "different chat") {
-      await act(async () =>
-        router.navigate(
-          applyRouteBookkeeping({
-            to: "/epics/$epicId/$tabId",
-            params: { epicId: EPIC_ID, tabId },
-            search: { focusedAt: 1_000, focusArtifactId: resolvedChat },
-            replace: true,
-          }),
-        ),
-      );
-    }
+
     expect(published).toEqual([]);
     act(() => {
       snapshotLoadedState.loaded = true;
-      recordsStore.set([record({ id: resolvedChat, type: "chat" })]);
+      recordsStore.set([record({ id: CHAT_ID, type: "chat" })]);
     });
 
-    const instanceId = chatInstance(tabId, resolvedChat);
+    const instanceId = chatInstance(tabId, CHAT_ID);
     expect(router.history.location.search).toContain(
       `focusTileInstanceId=${instanceId}`,
     );
-    if (mode === "different chat") expect(published).toEqual([]);
-    else expectJump(instanceId, published);
+    expectJump(instanceId, published);
   },
 );
+
+it("ignores a late refusal from a different notification with the same timestamp", async () => {
+  const { router, published } = await mountRouter("/");
+  const firstChat = "refused-chat";
+  await commitRoute(router, () =>
+    notify(router.navigate, {
+      chatId: firstChat,
+      messageId: "refused-message",
+    }),
+  );
+  const tabId = taskTabId();
+  expect(router.state.location.search).toMatchObject({
+    focusedAt: NOTIFIED_AT,
+    focusArtifactId: firstChat,
+  });
+  await commitRoute(router, () => notify(router.navigate, NOTIFICATION_TARGET));
+  expect(taskTabId()).toBe(tabId);
+  expect(router.state.location.search).toMatchObject({
+    focusedAt: NOTIFIED_AT,
+    focusArtifactId: CHAT_ID,
+  });
+  expect(published).toEqual([]);
+
+  reportRecordPlacement(tabId, NOTIFIED_AT, firstChat, TILE_NOT_PLACED);
+  act(() => {
+    snapshotLoadedState.loaded = true;
+    recordsStore.set([record({ id: CHAT_ID, type: "chat" })]);
+  });
+
+  const instanceId = chatInstance(tabId, CHAT_ID);
+  expectJump(instanceId, published);
+});
 
 it.each([
   { sender: "notification", existing: true },
@@ -353,7 +375,8 @@ it.each([
     if (existing) seedChat(HOST_ID, "existing-chat");
     const { router, published } = await mountRouter("/");
     await commitRoute(router, () => {
-      if (sender === "notification") notify(router.navigate);
+      if (sender === "notification")
+        notify(router.navigate, NOTIFICATION_TARGET);
       else
         openChatSearchResult(
           router.navigate,
