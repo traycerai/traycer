@@ -13,6 +13,7 @@ import {
   hasMobileQuestionEditingCard,
   useMobileQuestionCardCleanup,
 } from "@/hooks/ui/use-mobile-question-editing";
+import { AnswerSendButton } from "./answer-send-button";
 import { useQuestionDigits } from "./use-question-digits";
 import { ADVANCE_DELAY_MS } from "./pending-interview/use-interview-card";
 import { Check, Clock, Star } from "lucide-react";
@@ -26,6 +27,7 @@ import type {
 } from "@traycer/protocol/persistence/epic/content-blocks";
 import {
   InterviewMarkdown,
+  InterviewProgress,
   InterviewQuestionPager,
 } from "@/components/chat/segments/interview-visuals";
 import {
@@ -62,7 +64,10 @@ import {
   type RequestSettler,
 } from "@/components/chat/segments/request-answer-links";
 import {
+  hasAnswer,
+  NOT_ANSWERED,
   requestTitle,
+  sentAnswerText,
   settledFieldValue,
   valueText,
 } from "@/components/chat/segments/request-question-values";
@@ -116,6 +121,21 @@ function answerOf(
     optionIds: [...draft.optionIds],
     text: draft.otherSelected && text.length > 0 ? text : null,
   };
+}
+
+type SentAnswers = ChatRequestSettlement["answers"];
+
+/**
+ * The answers to send. A question left out is left off the list: the host
+ * refuses an empty value, and tells the agent of a missing one to decide it.
+ */
+function answersGiven(answers: SentAnswers): SentAnswers {
+  return answers.filter(({ value }) => hasAnswer(value));
+}
+
+/** One question needs its answer; a card with several can leave any out. */
+function canSendAnswers(input: ChatRequestInput, answered: number): boolean {
+  return input.fields.length > 1 || answered > 0;
 }
 
 /**
@@ -186,6 +206,7 @@ function OpenQuestionCard(props: {
     fieldId: field.fieldId,
     value: answerOf(field, draftOf(field)),
   }));
+  const given = answersGiven(answers);
   const send = (answerList: typeof answers | null): void => {
     if (session.requestAnswer(requestId, answerList) === null) return;
     updateRequestDraft(requestId, (current) => ({
@@ -222,19 +243,16 @@ function OpenQuestionCard(props: {
     window.setTimeout(() => {
       if (!selected || readRequestDraft(requestId) !== selected) return;
       const allowed = session.canStillAnswer();
-      const missing = values.findIndex(
-        (item) => item.value.optionIds.length === 0 && item.value.text === null,
-      );
-      const next = page + 1 < input.fields.length ? page + 1 : missing;
+      const isLast = page + 1 === input.fields.length;
       const sent =
         allowed &&
-        next < 0 &&
-        session.requestAnswer(requestId, values) !== null;
+        isLast &&
+        session.requestAnswer(requestId, answersGiven(values)) !== null;
       updateRequestDraft(requestId, (current) =>
         current === selected
           ? {
               ...current,
-              page: allowed && next >= 0 ? next : page,
+              page: allowed && !isLast ? page + 1 : page,
               highlight: null,
               sent: sent ? "send" : null,
             }
@@ -262,15 +280,13 @@ function OpenQuestionCard(props: {
       }}
       askedAt={props.askedAt}
       actions={{
-        canSend: answers.every(
-          (answer) =>
-            answer.value.optionIds.length > 0 || answer.value.text !== null,
-        ),
+        canSend: canSendAnswers(input, given.length),
+        answeredCount: given.length,
         pending: session.busy && draft !== null ? draft.sent : null,
         page: draft?.page ?? 0,
         highlight: draft?.highlight ?? null,
         choose,
-        onSend: () => send(answers),
+        onSend: () => send(given),
         onSkip: () => send(null),
       }}
       footerOverride={
@@ -443,6 +459,7 @@ const FROZEN_ACTIONS: CardActions = {
   highlight: null,
   choose: () => undefined,
   canSend: false,
+  answeredCount: null,
   pending: null,
   onSend: () => undefined,
   onSkip: () => undefined,
@@ -477,8 +494,10 @@ function QuestionSummary(props: {
   readonly answerOnly: boolean;
 }): ReactNode {
   const { input, settlement } = props;
-  const valueOf = (field: RequestField): ChatRequestFieldValue | null =>
-    settledFieldValue(settlement, field);
+  const textOf = (field: RequestField): string =>
+    settlement.outcome === "answered"
+      ? sentAnswerText(settlement, field)
+      : valueText(field, settledFieldValue(settlement, field));
   const answered = (text: string): ReactNode =>
     text.length === 0 ? null : (
       <>
@@ -488,7 +507,7 @@ function QuestionSummary(props: {
     );
   if (props.answerOnly || input.title !== null || input.fields.length <= 1) {
     const answer = input.fields
-      .map((field) => valueText(field, valueOf(field)))
+      .map(textOf)
       .filter((text) => text.length > 0)
       .join("; ");
     if (props.answerOnly && answer.length > 0) return answer;
@@ -503,7 +522,7 @@ function QuestionSummary(props: {
     <span key={field.fieldId}>
       {index === 0 ? null : "; "}
       {field.label}
-      {answered(valueText(field, valueOf(field)))}
+      {answered(textOf(field))}
     </span>
   ));
 }
@@ -643,7 +662,7 @@ function InterruptNow(props: {
         <AgentSpinningDots
           className={undefined}
           testId={undefined}
-          variant={undefined}
+          variant="dots2"
         />
       ) : null}
     </Button>
@@ -655,6 +674,8 @@ interface CardActions {
   readonly highlight: string | null;
   readonly choose: (page: number, optionId: string) => void;
   readonly canSend: boolean;
+  /** How many questions have an answer; `null` on a frozen card. */
+  readonly answeredCount: number | null;
   /** The press whose answer is in flight; its button shows the spinner. */
   readonly pending: "send" | "skip" | null;
   readonly onSend: () => void;
@@ -703,7 +724,9 @@ function QuestionCardBody(props: {
   const disabled = props.disabled || highlight !== null;
   useMobileQuestionCardCleanup(cardScopeRef, settled === null && !disabled);
   const onEnter = enterAction(disabled, isLast, actions, next);
-  const sentence = settled && settled.outcomeLine;
+  const draft = props.draftOf(field);
+  const sentence = settled && frozenSentence(settled, answerOf(field, draft));
+  const inPlace = answersInPlace(props, input.fields);
   return (
     <RequestShell
       ref={cardScopeRef}
@@ -714,21 +737,20 @@ function QuestionCardBody(props: {
       settled={settled?.head ?? null}
       aside={
         paged ? (
-          <InterviewQuestionPager
-            current={safePage + 1}
+          <CardPager
+            page={safePage}
             total={input.fields.length}
-            disabled={Boolean(highlight ?? actions.pending)}
-            onPrevious={() => setPage(safePage - 1)}
-            onNext={next}
+            actions={actions}
+            onPage={setPage}
           />
         ) : null
       }
       footer={
         props.footerOverride ?? (
           <CardActionsRow
-            fields={input.fields}
             paged={paged}
             isLast={isLast}
+            answersInPlace={inPlace}
             disabled={disabled}
             actions={actions}
             frozen={settled?.frozen ?? null}
@@ -758,15 +780,65 @@ function QuestionCardBody(props: {
         }}
         field={field}
         showLabel={!titleIsLabel}
-        draft={props.draftOf(field)}
+        draft={draft}
         disabled={disabled}
         mentionRoots={props.mentionRoots}
         onEnter={onEnter}
+        sendArrow={
+          inPlace ? (
+            <AnswerSendButton
+              disabled={disabled || !actions.canSend}
+              sending={actions.pending === "send"}
+              onSend={actions.onSend}
+            />
+          ) : null
+        }
         onChange={(draft) => props.onChange(field.fieldId, draft)}
       />
       {sentence === null ? null : <RequestWhy>{sentence}</RequestWhy>}
     </RequestShell>
   );
+}
+
+/** Which question the card shows and, with room beside it, how many are answered. */
+function CardPager(props: {
+  readonly page: number;
+  readonly total: number;
+  readonly actions: CardActions;
+  readonly onPage: (page: number) => void;
+}): ReactNode {
+  const { page, total, actions, onPage } = props;
+  return (
+    <>
+      <InterviewQuestionPager
+        current={page + 1}
+        total={total}
+        disabled={Boolean(actions.highlight ?? actions.pending)}
+        onPrevious={() => onPage(page - 1)}
+        onNext={() => onPage(page + 1)}
+      />
+      {actions.answeredCount === null ? null : (
+        <div className="@max-md:hidden">
+          <InterviewProgress
+            answeredCount={actions.answeredCount}
+            total={total}
+          />
+        </div>
+      )}
+    </>
+  );
+}
+
+/** Under a frozen question: that it was left out, or what became of the card. */
+function frozenSentence(
+  settled: {
+    readonly frozen: FrozenAnswer;
+    readonly outcomeLine: string | null;
+  },
+  value: ChatRequestFieldValue,
+): string | null {
+  if (settled.frozen === "sent" && !hasAnswer(value)) return NOT_ANSWERED;
+  return settled.outcomeLine;
 }
 
 /** What the card asks: `field`'s question where the page shows it alone, else the title. */
@@ -844,14 +916,14 @@ function useQuestionPage(
 }
 
 /**
- * The footer: Send (or Next while paged) first, and Skip at the far end; the
- * header's pager counts the pages. On a
+ * The footer: Send (or Next while paged) first, unless the answer is sent in
+ * place, and Skip at the far end; the header's pager counts the pages. On a
  * narrow column the primary takes the whole row and every target is 44px tall.
  */
 function CardActionsRow(props: {
-  readonly fields: ChatRequestInput["fields"];
   readonly paged: boolean;
   readonly isLast: boolean;
+  readonly answersInPlace: boolean;
   readonly disabled: boolean;
   readonly actions: CardActions;
   /** On a frozen card, what it marks; `null` while the question is open. */
@@ -859,12 +931,9 @@ function CardActionsRow(props: {
   readonly onNext: () => void;
 }): ReactNode {
   const { actions, frozen } = props;
-  const one = props.fields.length === 1;
-  let sendLabel = one ? "Send answer" : "Send answers";
-  if (frozen === "sent") sendLabel = one ? "Answer sent" : "Answers sent";
   return (
     <>
-      {props.isLast ? (
+      {props.isLast && !props.answersInPlace ? (
         <Button
           type="button"
           size="sm"
@@ -874,19 +943,23 @@ function CardActionsRow(props: {
             frozen === "sent" && "disabled:opacity-100",
           )}
           disabled={props.disabled || !actions.canSend}
-          onClick={actions.onSend}
+          onClick={(event) => {
+            // The second press of a double click on Next lands here.
+            if (event.detail < 2) actions.onSend();
+          }}
         >
           {frozen === "sent" ? <Check aria-hidden /> : null}
-          {sendLabel}
+          {sendLabel(frozen, props.paged)}
           {actions.pending === "send" ? (
             <AgentSpinningDots
               className={undefined}
               testId={undefined}
-              variant="ring"
+              variant="dots2"
             />
           ) : null}
         </Button>
-      ) : (
+      ) : null}
+      {props.isLast ? null : (
         <Button
           type="button"
           size="sm"
@@ -915,7 +988,7 @@ function CardActionsRow(props: {
           <AgentSpinningDots
             className={undefined}
             testId={undefined}
-            variant={undefined}
+            variant="dots2"
           />
         ) : null}
       </Button>
@@ -923,7 +996,23 @@ function CardActionsRow(props: {
   );
 }
 
-/** Enter in a typed answer presses the footer's primary button, while it is on. */
+/**
+ * One question that a pick, or the arrow in its typed answer's field, sends:
+ * its footer has no Send. Not for a card this person cannot answer.
+ */
+function answersInPlace(
+  card: { readonly settled: object | null; readonly footerOverride: ReactNode },
+  fields: ChatRequestInput["fields"],
+): boolean {
+  return (
+    card.settled === null &&
+    card.footerOverride === null &&
+    fields.length === 1 &&
+    fields[0].type !== "multiChoice"
+  );
+}
+
+/** Enter in a typed answer goes on as Send or Next would, while it is on. */
 function enterAction(
   disabled: boolean,
   isLast: boolean,
@@ -933,6 +1022,11 @@ function enterAction(
   if (disabled) return null;
   if (!isLast) return next;
   return actions.canSend ? actions.onSend : null;
+}
+
+function sendLabel(frozen: FrozenAnswer, paged: boolean): string {
+  if (frozen === "sent") return paged ? "Answers sent" : "Answer sent";
+  return paged ? "Send answers" : "Send answer";
 }
 
 function skipLabel(frozen: FrozenAnswer, paged: boolean): string {
@@ -958,6 +1052,8 @@ function FieldControl(props: {
   readonly disabled: boolean;
   readonly mentionRoots: AnswerMentionRoots;
   readonly onEnter: (() => void) | null;
+  /** Sends the typed answer from inside its field; `null` where the footer does. */
+  readonly sendArrow: ReactNode;
   readonly onChange: (next: FieldDraft) => void;
 }): ReactNode {
   const { field, findUnits, draft, onChange } = props;
@@ -1023,7 +1119,7 @@ function FieldControl(props: {
         role="presentation"
         onMouseDown={focusAnswerOnFramePress}
         className={cn(
-          "flex w-full min-w-0 rounded-sm border border-input px-2.5 py-1.5 transition-colors focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/50 dark:bg-input/30",
+          "flex w-full min-w-0 gap-2 rounded-sm border border-input px-2.5 py-1.5 transition-colors focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/50 dark:bg-input/30",
           props.disabled && "bg-input/50 dark:bg-input/80",
         )}
       >
@@ -1038,6 +1134,7 @@ function FieldControl(props: {
           onChange={editText}
           onEnter={props.onEnter}
         />
+        {props.sendArrow}
       </div>,
     );
   }
@@ -1092,7 +1189,11 @@ function FieldControl(props: {
               badgeDescribesRow={
                 recommended?.optionIds.includes(option.id) === true
               }
-              onToggle={() => toggle(option.id)}
+              onToggle={(event) => {
+                // A pick turns the page, so the second press of a double click
+                // on one lands on the next question's options.
+                if (multi || event.detail < 2) toggle(option.id);
+              }}
             />
           </li>
         ))}
@@ -1110,6 +1211,7 @@ function FieldControl(props: {
           }
           mentionRoots={props.mentionRoots}
           onEnter={props.onEnter}
+          sendArrow={props.sendArrow}
           onSelect={() => {
             setOtherPicked(true);
             onChange(
@@ -1125,7 +1227,7 @@ function FieldControl(props: {
   );
 }
 
-/** The "Other" row: a pickable row, then the answer field in its frame. */
+/** The typed-answer row: a pickable row, then the field in its frame. */
 function OtherAnswer(props: {
   readonly number: number | null;
   readonly draft: FieldDraft;
@@ -1134,6 +1236,7 @@ function OtherAnswer(props: {
   readonly recommendedTag: ReactNode;
   readonly mentionRoots: AnswerMentionRoots;
   readonly onEnter: (() => void) | null;
+  readonly sendArrow: ReactNode;
   readonly onSelect: () => void;
   readonly onEdit: (content: JsonContent, text: string) => void;
 }): ReactNode {
@@ -1151,7 +1254,10 @@ function OtherAnswer(props: {
     );
   }
   return (
-    <OtherAnswerFrame recommendedTag={props.recommendedTag}>
+    <OtherAnswerFrame
+      recommendedTag={props.recommendedTag}
+      action={props.sendArrow}
+    >
       <RequestAnswerEditor
         content={draft.content}
         text={draft.text}

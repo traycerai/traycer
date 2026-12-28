@@ -43,7 +43,10 @@ vi.mock("@/lib/host/stream-runtime-context", async (importOriginal) => ({
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
-import { ChatTranscriptProvider } from "@/components/chat/chat-transcript-context";
+import {
+  ChatHostContext,
+  ChatTranscriptProvider,
+} from "@/components/chat/chat-transcript-context";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import {
   openStoreForTest,
@@ -491,4 +494,53 @@ describe("dragging a shell's transcript door onto the canvas", () => {
     // tile there too, not on the tab's host A where no such shell exists.
     expect(openWindowHostFor("cmd-far")).toBe("host-far");
   });
+
+  it.each([
+    { digest: "null", serving: "holds that command", commands: [MONITOR] },
+    { digest: "null", serving: "has no command", commands: [] },
+    { digest: "missing", serving: "has no command", commands: [] },
+  ])(
+    "lands a copy's divider door on the chat's host: digest host $digest, serving chat $serving",
+    async ({ digest, commands }) => {
+      const paneId = seedCanvasPane();
+      const trigger = autonomousResumeTriggerSchema.parse({
+        kind: "monitor",
+        status: "completed",
+        title: "deploy watcher",
+        summary: "",
+        blockId: "blk-own",
+        managedCommand: {
+          commandId: COMMAND_ID,
+          monitoring: true,
+          hostId: null,
+        },
+      });
+      // A body an older line never deep-parsed has no key at all.
+      if (digest === "missing" && trigger.managedCommand !== null) {
+        Reflect.deleteProperty(trigger.managedCommand, "hostId");
+      }
+      // The tab is served by `HOST_ID`; the chat itself runs elsewhere.
+      await renderHarness(paneId, {
+        withViewTab: true,
+        card: (
+          <ChatHostContext value="host-owner">
+            <AutonomousResumeSegment
+              variant="card"
+              ending={null}
+              folded={[]}
+              triggers={[trigger]}
+            />
+          </ChatHostContext>
+        ),
+      });
+      act(() => {
+        chatSession.setConnectionStatus("open");
+        chatSession.setCommands(commands);
+      });
+
+      dragOntoPane(screen.getByTestId("resume-managed-command-door-blk-own"));
+
+      expect(openWindowHostFor(COMMAND_ID)).toBe("host-owner");
+    },
+  );
 });

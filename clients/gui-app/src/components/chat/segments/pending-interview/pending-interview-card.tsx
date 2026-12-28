@@ -16,6 +16,7 @@ import {
   useRestartHighlightPulse,
 } from "@/components/chat/chat-navigation-highlight";
 import {
+  InterviewProgress,
   InterviewQuestionHeader,
   InterviewQuestionPager,
 } from "@/components/chat/segments/interview-visuals";
@@ -249,19 +250,5 @@ export function PendingInterviewCard(props: PendingInterviewCardProps) {
         </div>
       </div>
     </section>
-  );
-}
-
-interface InterviewProgressProps {
-  readonly answeredCount: number;
-  readonly total: number;
-}
-
-function InterviewProgress(props: InterviewProgressProps) {
-  if (props.total === 0) return null;
-  return (
-    <div className="text-ui-xs text-muted-foreground">
-      Answered {props.answeredCount}/{props.total}
-    </div>
   );
 }

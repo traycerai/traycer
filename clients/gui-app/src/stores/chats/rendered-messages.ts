@@ -1912,6 +1912,12 @@ export function useRenderedMessages(
       messages: partition.settled,
       continuation: {
         running: activeTurnId ?? liveTurnKey,
+        activeTurnUserMessageId,
+        activating:
+          activeTurnId === null &&
+          liveTurnKey === null &&
+          pendingTurn === null &&
+          activeRunState === "running",
         skeleton: input.skeleton,
         latestForkable: input.latestForkable,
         detailedSkeleton: input.detailedSkeleton,
@@ -1939,6 +1945,8 @@ export function useRenderedMessages(
     input.skeleton,
     input.latestForkable,
     input.detailedSkeleton,
+    activeTurnUserMessageId,
+    pendingTurn,
     liveTurnKey,
     partition,
     userMessagesById,
@@ -3107,6 +3115,8 @@ interface AssistantTurnAccumulator {
 interface PersistedMessagesRenderInput {
   readonly continuation?: {
     readonly running: string | null;
+    readonly activeTurnUserMessageId: string | null;
+    readonly activating: boolean;
     readonly skeleton: RenderedMessagesInput["skeleton"];
     readonly latestForkable: RenderedMessagesInput["latestForkable"];
     readonly detailedSkeleton: RenderedMessagesInput["skeleton"];
@@ -3685,6 +3695,34 @@ function displayTurnEnding(
   };
 }
 
+function movedEnding(block: OpenContentBlock): boolean {
+  return (
+    block.type === "error" &&
+    block.failure === null &&
+    sessionContinuation(block.code, block.message) === "moved"
+  );
+}
+
+// Only the host can retire a moved ending. A later turn could be a new
+// request, and a Focused copy can omit the original request id entirely.
+function hideLiveMoveEnding(
+  args: PersistedAssistantTurnRenderInput,
+  acc: AssistantTurnAccumulator,
+  first: string | null,
+): boolean {
+  const { continuation, activeRunState } = args.input;
+  if (
+    !continuation ||
+    activeRunState !== "running" ||
+    !acc.blocks.some(movedEnding)
+  )
+    return false;
+  // Before the host names the running turn, only the tail is awaiting it.
+  if (continuation.activating)
+    return args.emittedTurns.size === args.turnAccumulator.size;
+  return first !== null && continuation.activeTurnUserMessageId === first;
+}
+
 function outsideInputSignature(record: OpenUserMessage | undefined): string {
   if (record?.message.kind !== "external") return "";
   return JSON.stringify([
@@ -3762,6 +3800,7 @@ function renderPersistedAssistantMessageTurn(
     acc.timestamp,
   );
   const { first, signature } = turnStarter(lifecycle, args.userMessagesById);
+  const hideMovedEnding = hideLiveMoveEnding(args, acc, first);
   const cacheKey = [
     acc.messageId,
     turnBlocksSignature(acc),
@@ -3770,6 +3809,7 @@ function renderPersistedAssistantMessageTurn(
     completionToken,
     String(retryTurnEnded),
     String(continued),
+    String(hideMovedEnding),
     timing.cacheToken,
     signature,
     runState ?? "none",
@@ -3795,6 +3835,7 @@ function renderPersistedAssistantMessageTurn(
   const models = renderAssistantTurnRows({
     first,
     acc: displayTurnEnding(acc, continued),
+    hideMovedEnding,
     turnKey,
     checkpointView,
     turnComplete,
@@ -4212,6 +4253,7 @@ function turnBlocksSignature(acc: AssistantTurnAccumulator): string {
 }
 
 interface AssistantTurnRenderInput {
+  readonly hideMovedEnding: boolean;
   readonly first: string | null;
   readonly acc: AssistantTurnAccumulator;
   readonly turnKey: string;
@@ -4359,16 +4401,16 @@ function renderAssistantTurnRows(
         createdAt: input.rowAnchorAt,
       };
     }
-    const sliceBlocks = (
+    const planned = (
       homedSlices.get(entry.chunkIndex) ?? entry.blockIndices
     ).map((index) => blocks[index]);
-    // A slice whose every block was a child homed into an earlier card's
-    // slice hides exactly like a slice of hidden retries: no bare row between
-    // two steers.
-    const emptiedByHoming =
-      sliceBlocks.length === 0 && entry.blockIndices.length > 0;
+    // Hide after planning so the host's slice ids remain stable. A slice
+    // emptied by this or by homing children should leave no bare row.
+    const sliceBlocks = input.hideMovedEnding
+      ? planned.filter((block) => !movedEnding(block))
+      : planned;
     if (
-      emptiedByHoming ||
+      (sliceBlocks.length === 0 && entry.blockIndices.length > 0) ||
       (sliceBlocks.length > 0 &&
         sliceBlocks.every(
           (block) =>
@@ -5678,6 +5720,7 @@ function renderLiveAssistant(
   return renderAssistantTurnRows({
     first: input.first,
     acc,
+    hideMovedEnding: false,
     turnKey: liveAssistant.turnId,
     checkpointView: input.checkpointViews.get(liveAssistant.turnId) ?? null,
     // Live turn is by definition still streaming — hold back the group.
