@@ -10908,7 +10908,16 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         if (pendingScrollRequestLandingRef.current?.requestId !== requestId)
           return;
         const action = activeNavigationSettleCleanupRef.current;
-        if (action?.owner === "request") action.cancel();
+        if (
+          action?.owner === "request" &&
+          scrollRequestLandingIssuedRef.current === requestId
+        ) {
+          action.cancel();
+          if (activeNavigationSettleCleanupRef.current === action) {
+            activeNavigationSettleCleanupRef.current = null;
+            chatTimelineRef.current?.cancelPendingScroll();
+          }
+        }
         settleScrollRequest(requestId, "cancelled");
       };
       signal.addEventListener("abort", cancel, { once: true });

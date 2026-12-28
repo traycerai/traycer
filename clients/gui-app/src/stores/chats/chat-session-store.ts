@@ -12582,9 +12582,10 @@ function buildChatSessionStore(
     // A reader that lets go of a row asks for no read, but what is still on
     // its way may now be no one's to wait for.
     const replanAfterRelease = (): void => {
-      const { heldReadOrdinals, readerHeldOrdinals } = get();
+      const { heldReadOrdinals, heldJumpOrdinals, readerHeldOrdinals } = get();
       if (
         heldReadOrdinals.length > 0 ||
+        heldJumpOrdinals.length > 0 ||
         readerHeldOrdinals.length > 0 ||
         hasPendingPassiveFollowDemand()
       )

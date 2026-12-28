@@ -1545,6 +1545,34 @@ describe("chat-session-store - held transcript ordinals", () => {
     }
   });
 
+  it("plans the other tab’s jump row when the first tab releases its hold", () => {
+    const harness = createHarness();
+    try {
+      primeIndexedBotAtTail(harness, 80, 60, 1);
+      const store = harness.handle.store.getState();
+      const releaseFirst = store.holdJumpTranscriptOrdinal(5);
+      store.holdJumpTranscriptOrdinal(6);
+      const requestedOrdinals = () =>
+        harness.rangeRequests.map(({ fromOrdinal, toOrdinal }) => [
+          fromOrdinal,
+          toOrdinal,
+        ]);
+      expect(requestedOrdinals()).toEqual([[5, 5]]);
+
+      releaseFirst();
+
+      expect(harness.handle.store.getState().heldJumpOrdinals).toEqual([6]);
+      expect(requestedOrdinals()).toEqual([
+        [5, 5],
+        [6, 6],
+      ]);
+      deliverRangeResponse(harness, harness.rangeRequests[1], 80);
+      expect(hasOrdinalInSpans(harness, 6)).toBe(true);
+    } finally {
+      harness.handle.dispose();
+    }
+  });
+
   it("replans a remaining offscreen hold on release and restores a standing hold across a warm-tail snapshot", () => {
     const harness = createHarness();
     try {

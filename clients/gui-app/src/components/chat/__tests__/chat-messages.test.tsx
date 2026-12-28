@@ -14480,6 +14480,148 @@ describe("ChatMessages scroll policy", () => {
         }
       });
 
+      // Model just the list command waiting on geometry. At layout it
+      // still goes through the real list, unless that command was cancelled.
+      function deferListScroll(
+        list: import("@legendapp/list/react").LegendListRef,
+      ) {
+        const completion = Promise.withResolvers<void>();
+        const realCancel = list.cancelPendingScroll.bind(list);
+        let held: (() => Promise<void>) | null = null;
+        const cancel = vi
+          .spyOn(list, "cancelPendingScroll")
+          .mockImplementation(() => {
+            if (held === null) return realCancel();
+            held = null;
+            completion.resolve();
+            return true;
+          });
+        return {
+          cancel,
+          hold: (command: () => Promise<void>) => {
+            held = command;
+            return completion.promise;
+          },
+          layOut: () => {
+            const command = held;
+            held = null;
+            if (command !== null)
+              void command().then(completion.resolve, completion.reject);
+          },
+        };
+      }
+
+      it("keeps the reader in place when a jump is aborted before the list lays it out", async () => {
+        const messages = makeCompletedTranscript(30);
+        const instanceId = "abort-before-list-layout";
+        const onScrollRequestSettled = vi.fn();
+        const { rerenderWith } = renderChatMessages({
+          messages,
+          instanceId,
+          onScrollRequestSettled,
+        });
+        await settleLegendList();
+        const node = getScrollNode();
+        const before = node.scrollTop;
+
+        const jumps = useChatTranscriptJumpStore;
+        jumps.getState().requestJump({
+          tileInstanceId: instanceId,
+          chatId: "chat",
+          publicId: null,
+          target: { kind: "message", messageId: messages[10].id },
+        });
+        const jump = jumps.getState().requestsByTileId[instanceId];
+        if (jump === undefined) throw new Error("expected the pending jump");
+        const list = requireList();
+        const deferred = deferListScroll(list);
+        const realScroll = list.scrollToOffset.bind(list);
+        const issued = vi
+          .spyOn(list, "scrollToOffset")
+          .mockImplementationOnce((options) =>
+            deferred.hold(() => realScroll(options)),
+          );
+        rerenderWith({
+          scrollRequest: {
+            kind: "message",
+            messageId: messages[10].id,
+            blockId: null,
+            requestId: 400,
+            jump,
+          },
+        });
+        expect(issued).toHaveBeenCalledOnce();
+        expect(issued.mock.calls[0][0].offset).not.toBe(before);
+        expect(node.scrollTop).toBe(before);
+
+        act(() => jumps.getState().finishJump(instanceId, jump.requestId));
+        expect(onScrollRequestSettled).toHaveBeenCalledExactlyOnceWith(
+          400,
+          "cancelled",
+        );
+        act(deferred.layOut);
+        await settleLegendList();
+
+        expect(node.scrollTop).toBe(before);
+      });
+
+      it("keeps a newer minimap command when a parked jump is aborted", async () => {
+        const messages = makeCompletedTranscript(40);
+        const instanceId = "abort-behind-newer-minimap";
+        const onScrollRequestSettled = vi.fn();
+        const { rerenderWith } = renderChatMessages({
+          messages,
+          instanceId,
+          onScrollRequestSettled,
+        });
+        await settleLegendList();
+        const jumps = useChatTranscriptJumpStore;
+        jumps.getState().requestJump({
+          tileInstanceId: instanceId,
+          chatId: "chat",
+          publicId: null,
+          target: { kind: "message", messageId: messages[10].id },
+        });
+        const jump = jumps.getState().requestsByTileId[instanceId];
+        if (jump === undefined) throw new Error("expected the pending jump");
+        await hideWithCollapsedScrollBox(rerenderWith);
+        rerenderWith({
+          scrollRequest: {
+            kind: "message",
+            messageId: messages[10].id,
+            blockId: null,
+            requestId: 403,
+            jump,
+          },
+        });
+
+        const list = requireList();
+        const deferred = deferListScroll(list);
+        const realScroll = list.scrollToIndex.bind(list);
+        const newer = vi
+          .spyOn(list, "scrollToIndex")
+          .mockImplementationOnce((options) =>
+            deferred.hold(() => realScroll(options)),
+          );
+        const minimap = screen.getByTestId("chat-turn-minimap-hit-strip");
+        fireEvent.keyDown(minimap, { key: "Home" });
+        fireEvent.keyDown(minimap, { key: "Enter" });
+        expect(newer).toHaveBeenCalledOnce();
+        expect(onScrollRequestSettled).not.toHaveBeenCalled();
+
+        act(() => jumps.getState().finishJump(instanceId, jump.requestId));
+        expect(onScrollRequestSettled).toHaveBeenCalledExactlyOnceWith(
+          403,
+          "cancelled",
+        );
+        expect(deferred.cancel).not.toHaveBeenCalled();
+
+        const before = getScrollNode().scrollTop;
+        act(deferred.layOut);
+        await settleLegendList();
+        expect(getScrollNode().scrollTop).toBeLessThan(before);
+      });
+
       it("expires a jump already handed to a hidden list and never reissues its scroll", async () => {
         const messages = makeCompletedTranscript(30);
         const target = messages[10];
