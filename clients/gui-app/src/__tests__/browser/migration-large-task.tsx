@@ -13,12 +13,18 @@ import type { ChatDuringMigration } from "@traycer/protocol/host/epic/chats-duri
 import type { CloudChatSummaryV17 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { listCloudChatsResponseV17Schema } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { EpicMigrationModal } from "@/components/epic-canvas/dialogs/epic-migration-modal";
+import { TaskChatsWindow } from "@/components/chat-role-change/task-chats-window";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { PENDING_CLOUD_CHATS } from "@/components/migration-lesson/test-support/pending-cloud-chat-answer";
 import {
   NOTHING_LIT_OR_OPEN,
-  onSide,
+  withToggled,
+  workersOf,
 } from "@/components/migration-lesson/before-now-state";
+import {
+  beforeNowPairs,
+  type BeforeNowChat,
+} from "@/components/migration-lesson/before-now-pairs";
 import { openLesson as openLessonVisit } from "@/components/migration-lesson/lesson-visits";
 import type { CloudChatListAnswer } from "@/hooks/chats/use-cloud-chat-queries";
 import { cloudRowOwnedBy } from "@/lib/chats/__tests__/cloud-row-fixtures";
@@ -57,6 +63,7 @@ import {
   mountFixturePage,
 } from "./chat-tree-fixture-session";
 import { createPageQueryClient } from "./page-query-client";
+import type {} from "../../../browser-tests/migration-large-task-globals";
 import "@/lib/theme-applier";
 import "@/index.css";
 
@@ -70,8 +77,11 @@ const WAIT: EpicMigrationSlice = {
   chunksDone: 1,
   chunksTotal: 3,
 };
-const mode = new URLSearchParams(location.search).get("mode") ?? "lesson";
-const largeBotOnly = new URLSearchParams(location.search).has("largeBot");
+const parameters = new URLSearchParams(location.search);
+const mode = parameters.get("mode") ?? "lesson";
+const setName = parameters.get("set");
+const workerCount = Number(parameters.get("workers") ?? "0");
+const largeBotOnly = parameters.has("largeBot");
 const computerName = new URLSearchParams(location.search).has(
   "longComputerName",
 )
@@ -206,8 +216,30 @@ function makeChat(props: {
       version: 1,
       state: isNew ? "new" : "unfolded",
       ...(parentId === null ? {} : { parentBefore: parentId }),
-    },
+    } as const,
   });
+}
+
+function beforeNowChat(chat: ChatProjection): BeforeNowChat {
+  const history = chat.oldHistory;
+  let kind: BeforeNowChat["kind"] = "not-known";
+  if (chat.chatKind === "bot") kind = "bot";
+  else if (chat.chatKind === "thread") kind = "thread";
+  else if (chat.chatKind === "agent") kind = "worker";
+  return {
+    id: chat.id,
+    name: chat.title,
+    appearance: chat.appearance ?? null,
+    wasUnder:
+      history !== undefined && "parentBefore" in history
+        ? (history.parentBefore ?? null)
+        : null,
+    kind,
+    isUnder: chat.parentId,
+    threadOf: chat.threadOf ?? null,
+    isNew: chat.oldHistory?.state === "new",
+    isArchived: chat.archivedAt !== null,
+  };
 }
 
 function madeChats(): ChatProjection[] {
@@ -245,13 +277,159 @@ function madeChats(): ChatProjection[] {
   return [...bots, ...workers, ...archived];
 }
 
-let currentChats = largeBotOnly
-  ? madeChats().filter(
-      ({ id }) =>
-        id === "bot-0" ||
-        (/^worker-(\d+)$/.test(id) && Number(id.slice(7)) <= 340),
-    )
-  : madeChats();
+function selectedChats(): ChatProjection[] {
+  if (setName === "threads") {
+    const bot = makeChat({
+      id: "bot-0",
+      title: "Bot 0",
+      chatKind: "bot",
+      parentId: null,
+      archived: false,
+      isNew: false,
+    });
+    return [
+      bot,
+      ...Array.from({ length: 60 }, (_, index) => {
+        const id = `thread-${String(index + 1)}`;
+        return {
+          ...makeChat({
+            id,
+            title: `Thread ${String(index + 1)}`,
+            chatKind: "thread",
+            parentId: "bot-0",
+            archived: false,
+            isNew: false,
+          }),
+          parentKind: "chat" as const,
+          threadOf: "bot-0",
+          oldHistory: {
+            version: 1,
+            state: "unfolded",
+            parentBefore: "bot-0",
+          } as const,
+        };
+      }),
+    ];
+  }
+  if (setName === "50") {
+    return [
+      makeChat({
+        id: "bot-0",
+        title: "Bot 0",
+        chatKind: "bot",
+        parentId: null,
+        archived: false,
+        isNew: false,
+      }),
+      ...Array.from({ length: 49 }, (_, index) =>
+        makeChat({
+          id: `worker-${String(index + 1)}`,
+          title: `Worker ${String(index + 1)}`,
+          chatKind: "agent",
+          parentId: "bot-0",
+          archived: false,
+          isNew: false,
+        }),
+      ),
+    ];
+  }
+  if (setName === "promotion") {
+    const bot = makeChat({
+      id: "bot-0",
+      title: "Bot 0",
+      chatKind: "bot",
+      parentId: null,
+      archived: false,
+      isNew: false,
+    });
+    const parentWorkers = Array.from({ length: 110 }, (_, index) =>
+      makeChat({
+        id: `worker-${String(index + 1)}`,
+        title: `Worker ${String(index + 1)}`,
+        chatKind: index === 0 ? "bot" : "agent",
+        parentId: "bot-0",
+        archived: false,
+        isNew: false,
+      }),
+    );
+    const promotedWorkers = Array.from({ length: 20 }, (_, index) =>
+      makeChat({
+        id: `promoted-worker-${String(index + 1)}`,
+        title: `Promoted worker ${String(index + 1)}`,
+        chatKind: "agent",
+        parentId: "worker-1",
+        archived: false,
+        isNew: false,
+      }),
+    );
+    return [bot, ...parentWorkers, ...promotedWorkers];
+  }
+  if (setName === "real") {
+    const bots = Array.from({ length: 11 }, (_, index) =>
+      makeChat({
+        id: `bot-${String(index)}`,
+        title: `Bot ${String(index)}`,
+        chatKind: "bot",
+        parentId: null,
+        archived: false,
+        isNew: false,
+      }),
+    );
+    const workers = Array.from({ length: 68 }, (_, index) =>
+      makeChat({
+        id: `real-worker-${String(index + 1)}`,
+        title: `Worker ${String(index + 1)}`,
+        chatKind: "agent",
+        parentId: `bot-${String(index % 11)}`,
+        archived: false,
+        isNew: false,
+      }),
+    );
+    const archived = Array.from({ length: 1122 }, (_, index) =>
+      makeChat({
+        id: `real-archived-${String(index + 1)}`,
+        title: `Archived ${String(index + 1)}`,
+        chatKind: "agent",
+        parentId: `bot-${String(index % 11)}`,
+        archived: true,
+        isNew: false,
+      }),
+    );
+    return [...bots, ...workers, ...archived];
+  }
+  if (workerCount > 0) {
+    return [
+      makeChat({
+        id: "bot-0",
+        title: "Bot 0",
+        chatKind: "bot",
+        parentId: null,
+        archived: false,
+        isNew: false,
+      }),
+      ...Array.from({ length: workerCount }, (_, index) =>
+        makeChat({
+          id: `worker-${String(index + 1)}`,
+          title: `Worker ${String(index + 1)}`,
+          chatKind: "agent",
+          parentId: "bot-0",
+          archived: false,
+          isNew: false,
+        }),
+      ),
+    ];
+  }
+  const chats = madeChats();
+  return largeBotOnly
+    ? chats.filter(
+        ({ id }) =>
+          id === "bot-0" ||
+          (/^worker-(\d+)$/.test(id) && Number(id.slice(7)) <= 340),
+      )
+    : chats;
+}
+
+let currentChats = selectedChats();
 
 function cloudRow(chat: ChatProjection): CloudChatSummaryV17 {
   return {
@@ -323,7 +501,7 @@ handle.store.setState({
   chatRecordListAuthoritative: true,
   chatRecordListCycle: handle.store.getState().statusCycle,
   lesson:
-    mode === "wait"
+    mode === "wait" || mode === "window"
       ? { state: "expected" }
       : { state: "due", migratedAt: 2, hideForOtherTasks: "off" },
   migration: mode === "wait" ? WAIT : { ...NOT_RUNNING, status: "idle" },
@@ -333,45 +511,61 @@ window.__largeTask = {
   roleRequests() {
     return [...roleRequests];
   },
-  replace: publish,
-  openAll() {
-    const place = JSON.stringify([ME, hostId, handle.epicId]);
-    const topIds = currentChats.some(({ id }) => id === "bot-0")
-      ? ["bot-0"]
-      : [];
-    const keys = new Set([
-      ...topIds.map((id) => onSide("before", id)),
-      ...topIds.map((id) => onSide("now", id)),
-    ]);
-    openLessonVisit(
-      {
-        place,
-        migratedAt: 2,
-        hideForOthers: false,
-      },
-      handle.store.getState().ingestFenceIdentity,
-      {
-        ...NOTHING_LIT_OR_OPEN,
-        open: keys,
-        whole: new Set([onSide("before", "bot-0"), onSide("now", "bot-0")]),
-      },
-    );
-  },
-  openFirst() {
-    const place = JSON.stringify([ME, hostId, handle.epicId]);
-    const open = new Set([onSide("before", "bot-0"), onSide("now", "bot-0")]);
-    openLessonVisit(
-      { place, migratedAt: 2, hideForOthers: false },
-      handle.store.getState().ingestFenceIdentity,
-      { ...NOTHING_LIT_OR_OPEN, open },
-    );
-  },
   onlyLargeBot() {
     publish(
       currentChats.filter(
-        ({ id }) =>
-          id === "bot-0" ||
-          (/^worker-(\d+)$/.test(id) && Number(id.slice(7)) <= 340),
+        (chat) =>
+          chat.id === "bot-0" ||
+          (/^worker-(\d+)$/.test(chat.id) && Number(chat.id.slice(7)) <= 340),
+      ),
+    );
+  },
+  openFirst() {
+    const pairs = beforeNowPairs(currentChats.map(beforeNowChat));
+    let view = NOTHING_LIT_OR_OPEN;
+    const pair = pairs.find(({ id }) => id === "bot-0");
+    const group = pair?.now.find(({ top }) => top.id === "bot-0");
+    if (group !== undefined) view = withToggled(view, pairs, workersOf(group));
+    const place = JSON.stringify([ME, hostId, handle.epicId]);
+    openLessonVisit(
+      { place, migratedAt: 2, hideForOthers: false },
+      handle.store.getState().ingestFenceIdentity,
+      view,
+    );
+  },
+  appendWorker() {
+    const next =
+      currentChats.reduce((highest, chat) => {
+        const match = /^worker-(\d+)$/.exec(chat.id);
+        return match === null ? highest : Math.max(highest, Number(match[1]));
+      }, 0) + 1;
+    const id = `worker-${String(next)}`;
+    publish([
+      ...currentChats,
+      makeChat({
+        id,
+        title: `Worker ${id.slice(7)}`,
+        chatKind: "agent",
+        parentId: "bot-0",
+        archived: false,
+        isNew: false,
+      }),
+    ]);
+  },
+  insertWorkerBefore() {
+    publish(
+      [
+        makeChat({
+          id: "inserted-worker",
+          title: "Worker 0",
+          chatKind: "agent",
+          parentId: "bot-0",
+          archived: false,
+          isNew: false,
+        }),
+        ...currentChats,
+      ].map((chat) =>
+        chat.id === "inserted-worker" ? { ...chat, createdAt: 0 } : chat,
       ),
     );
   },
@@ -382,7 +576,7 @@ window.__largeTask = {
           ? {
               ...chat,
               parentId: "worker-6",
-              parentKind: "agent",
+              parentKind: "chat",
               oldHistory: {
                 version: 1,
                 state: "unfolded",
@@ -400,16 +594,6 @@ window.__largeTask = {
           ? { ...chat, chatKind: "bot", parentId: null, parentKind: "none" }
           : chat,
       ),
-    );
-  },
-  makeManyBots(count) {
-    publish(
-      currentChats.map((chat) => {
-        const match = /^worker-(\d+)$/.exec(chat.id);
-        return match !== null && Number(match[1]) <= count
-          ? { ...chat, chatKind: "bot", parentId: null, parentKind: "none" }
-          : chat;
-      }),
     );
   },
   takeAway(chatId) {
@@ -492,12 +676,6 @@ window.__largeTask = {
       isListLate: false,
     });
   },
-  turnIntoWait() {
-    handle.store.setState({
-      migration: WAIT,
-      lesson: { state: "expected" },
-    });
-  },
   turnIntoLesson() {
     handle.store.setState({
       migration: { ...NOT_RUNNING, status: "idle" },
@@ -520,7 +698,15 @@ export function LargeTaskWindow(): ReactNode {
     <div className="relative h-safe-dvh w-safe-dvw bg-background text-foreground">
       <EpicSessionContext value={handle}>
         <EpicSessionHostClientContext value={client}>
-          <EpicMigrationModal tabId={TAB_ID} cloudChats={cloudChats} />
+          {mode === "window" ? (
+            <TaskChatsWindow
+              epicId={handle.epicId}
+              tabId={TAB_ID}
+              onClose={() => undefined}
+            />
+          ) : (
+            <EpicMigrationModal tabId={TAB_ID} cloudChats={cloudChats} />
+          )}
         </EpicSessionHostClientContext>
       </EpicSessionContext>
     </div>
