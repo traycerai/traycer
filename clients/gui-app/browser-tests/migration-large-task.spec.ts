@@ -649,6 +649,26 @@ test("resizing at the middle and end does not leave empty list space", async ({
   }
 });
 
+test("a taller window redraws rows without scrolling the list", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 600 });
+  const dialog = await openLesson(page, undefined);
+  await openAllLargeWorkers(dialog);
+  const list = await listOf(dialog);
+  await scrollTo(dialog, 0.5);
+  const scrollTop = await list.evaluate((element) => element.scrollTop);
+
+  await page.setViewportSize({ width: 1280, height: 1400 });
+  await nextFrames(page, 2);
+
+  expect(await list.evaluate((element) => element.scrollTop)).toBe(scrollTop);
+  expect(await rowCount(dialog)).toBeLessThanOrEqual(120);
+  await assertRowsAtThreePoints(dialog);
+  await assertNowHalfHasNoBareGaps(dialog, "Now");
+  await assertMatchingRowsLevel(dialog);
+});
+
 test("large letters keep the long rows filled and the matching pair level", async ({
   page,
 }) => {
