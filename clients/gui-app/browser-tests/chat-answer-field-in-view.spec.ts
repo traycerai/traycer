@@ -53,7 +53,7 @@ async function focusAnswer(page: Page, choice: boolean): Promise<void> {
   if (choice) {
     const typedAnswer = page
       .getByRole("button", {
-        name: "Type your answer",
+        name: "Something else",
         exact: true,
       })
       .last();
@@ -1120,7 +1120,7 @@ test.describe("numbered question rows", () => {
     await open(page, "view=detailed&question=choice");
   });
 
-  test("a new question leaves an empty composer alone, and Type your answer takes its own digits", async ({
+  test("a new question leaves an empty composer alone, and Something else takes its own digits", async ({
     page,
   }) => {
     await page.evaluate(() => {

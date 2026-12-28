@@ -265,7 +265,7 @@ const SETTINGS: ChatRunSettings = {
 /**
  * `?question=text`, `=choice`, `=two` or `=picks`: the probe's `askQuestion` puts an
  * open question card at the end of the last reply, with a typed answer, with
- * choices and "Type your answer", two typed questions on two pages, or two choice pages. What streams
+ * choices and "Something else…", two typed questions on two pages, or two choice pages. What streams
  * next lands below it, in its own block. The host accepts its answer at once.
  */
 const QUESTION = params.get("question");

@@ -91,7 +91,7 @@ it("empties a typed answer when its window hears another window's Clear, and its
     singleSelect("q", "Question?", ["Alpha", "Beta"]),
   ]);
   card.fireEvent.click(
-    card.screen.getByRole("button", { name: "Type your answer" }),
+    card.screen.getByRole("button", { name: "Something else" }),
   );
   card.fireEvent.change(
     card.screen.getByRole("textbox", { name: "Type your answer" }),
@@ -106,7 +106,7 @@ it("empties a typed answer when its window hears another window's Clear, and its
     card.screen.queryByRole("textbox", { name: "Type your answer" }),
   ).toBeNull();
   card.fireEvent.click(
-    card.screen.getByRole("button", { name: "Type your answer" }),
+    card.screen.getByRole("button", { name: "Something else" }),
   );
   card.fireEvent.change(
     card.screen.getByRole("textbox", { name: "Type your answer" }),

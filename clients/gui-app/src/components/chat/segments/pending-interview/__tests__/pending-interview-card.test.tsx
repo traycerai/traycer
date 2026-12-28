@@ -1045,12 +1045,12 @@ describe("PendingInterviewCard keyboard navigation", () => {
     ).toBe(true);
     expect(
       screen.getByRole<HTMLButtonElement>("button", {
-        name: "Type your answer",
+        name: "Something else",
       }).disabled,
     ).toBe(true);
 
     fireEvent.click(screen.getByRole("button", { name: "2. Beta" }));
-    fireEvent.click(screen.getByRole("button", { name: "Type your answer" }));
+    fireEvent.click(screen.getByRole("button", { name: "Something else" }));
     fireEvent.keyDown(card(), { key: "2" });
     fireEvent.keyDown(card(), { key: "ArrowRight" });
     fireEvent.keyDown(card(), { key: "Enter", metaKey: true });
@@ -1087,9 +1087,7 @@ describe("PendingInterviewCard keyboard navigation", () => {
     // Falsification: render `OtherRow` unconditionally again and this finds
     // the button - a field the user can type into whose text the ACP
     // permission answer has no room to carry, so it is dropped in silence.
-    expect(
-      screen.queryByRole("button", { name: "Type your answer" }),
-    ).toBeNull();
+    expect(screen.queryByRole("button", { name: "Something else" })).toBeNull();
     // The listed options are still offered: withdrawing free text must not
     // withdraw the answer channel that DOES work.
     expect(screen.getByRole("button", { name: "1. Alpha" })).not.toBeNull();
@@ -1104,7 +1102,7 @@ describe("PendingInterviewCard keyboard navigation", () => {
     );
 
     expect(
-      screen.getByRole("button", { name: "Type your answer" }),
+      screen.getByRole("button", { name: "Something else" }),
     ).not.toBeNull();
   });
 
@@ -1422,7 +1420,7 @@ describe("PendingInterviewCard keyboard navigation", () => {
       const cardB = within(cards[1]);
 
       fireEvent.click(cardA.getByRole("button", { name: "1. Alpha" }));
-      fireEvent.click(cardB.getByRole("button", { name: "Type your answer" }));
+      fireEvent.click(cardB.getByRole("button", { name: "Something else" }));
       act(() => {
         vi.advanceTimersByTime(ADVANCE_MS);
       });
@@ -1494,7 +1492,7 @@ describe("PendingInterviewCard keyboard navigation", () => {
       const cardB = within(cards[1]);
 
       fireEvent.click(cardA.getByRole("button", { name: "1. Alpha" }));
-      fireEvent.click(cardB.getByRole("button", { name: "Type your answer" }));
+      fireEvent.click(cardB.getByRole("button", { name: "Something else" }));
       act(() => {
         vi.advanceTimersByTime(ADVANCE_MS);
       });
@@ -2205,9 +2203,7 @@ describe("PendingInterviewCard keyboard navigation", () => {
     );
 
     // Unselected: a pickable typed-answer row, no textarea yet.
-    expect(
-      screen.getByRole("button", { name: "Type your answer" }),
-    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Something else" })).toBeTruthy();
     expect(
       screen.queryByRole("textbox", { name: "Type your answer" }),
     ).toBeNull();
@@ -2215,9 +2211,7 @@ describe("PendingInterviewCard keyboard navigation", () => {
     fireEvent.keyDown(card(), { key: "3" });
 
     // Selected: the row is replaced in place by the multi-line text field.
-    expect(
-      screen.queryByRole("button", { name: "Type your answer" }),
-    ).toBeNull();
+    expect(screen.queryByRole("button", { name: "Something else" })).toBeNull();
     const textarea = screen.getByRole("textbox", { name: "Type your answer" });
     expect(textarea.tagName).toBe("TEXTAREA");
     expect(textarea.getAttribute("rows")).toBe("1");
@@ -2516,7 +2510,7 @@ describe("PendingInterviewCard keyboard navigation", () => {
       null,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Type your answer" }));
+    fireEvent.click(screen.getByRole("button", { name: "Something else" }));
     fireEvent.change(
       screen.getByRole("textbox", { name: "Type your answer" }),
       {
@@ -2974,7 +2968,7 @@ describe("PendingInterviewCard long option labels", () => {
     // The custom-answer row has no number badge; its pencil badge is the
     // right-edge element, so it needs the same `ml-auto` the spacer provided.
     const otherRow = screen.getByRole("button", {
-      name: "Type your answer",
+      name: "Something else",
     }).parentElement;
     const pencilBadge = otherRow?.querySelector("span[aria-hidden].size-5");
     expect(pencilBadge).not.toBeNull();
@@ -3070,8 +3064,6 @@ describe("PendingInterviewCard choice mode chrome", () => {
     expect(
       document.querySelectorAll('[data-interview-choice-glyph="radio"]'),
     ).toHaveLength(1);
-    expect(
-      screen.getByRole("button", { name: "Type your answer" }),
-    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Something else" })).toBeTruthy();
   });
 });

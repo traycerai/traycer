@@ -412,7 +412,7 @@ describe("mobile question editing of a transcript question", () => {
       </Tile>,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Type your answer" }));
+    fireEvent.click(screen.getByRole("button", { name: "Something else" }));
     settle();
 
     expect(document.activeElement).toBe(liveEditor().dom);
@@ -768,7 +768,7 @@ describe("mobile question editing of an interview", () => {
     );
 
     if (field === "Type your answer") {
-      fireEvent.click(screen.getByRole("button", { name: "Type your answer" }));
+      fireEvent.click(screen.getByRole("button", { name: "Something else" }));
     }
     focus(screen.getByRole("textbox"));
     settle();

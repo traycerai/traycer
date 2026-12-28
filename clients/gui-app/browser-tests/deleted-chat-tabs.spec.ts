@@ -149,7 +149,7 @@ for (const kind of ["message", "picture", "interview", "answer"] as const) {
       } else {
         const typedAnswer = body
           .getByRole("button", {
-            name: "Type your answer",
+            name: "Something else",
             exact: true,
           })
           .last();

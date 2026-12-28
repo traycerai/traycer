@@ -159,15 +159,24 @@ function expectDots2Frames(control: HTMLElement | null): void {
 
 describe("RequestQuestionCard open", () => {
   it.each(["choice", "multiChoice"] as const)(
-    'shows the words "Type your answer" on a %s question before the row is picked',
+    'shows the row "Something else…" on a %s question, and the field "Type your answer…" once it is picked',
     (type) => {
       const input = questionInput("Colors", [
         choiceField("colors", { label: "Colors", type }),
       ]);
       renderCard(`typed-row-${type}`, input, "open");
 
-      expect(screen.getByText("Type your answer")).toBeTruthy();
+      expect(screen.getByText("Something else…")).toBeTruthy();
       expect(screen.queryByText("Other")).toBeNull();
+      expect(screen.queryByText("Type your answer")).toBeNull();
+
+      fireEvent.click(press("Something else"));
+      expect(
+        screen
+          .getByRole("textbox", { name: "Type your answer" })
+          .querySelector("[data-placeholder]")
+          ?.getAttribute("data-placeholder"),
+      ).toBe("Type your answer…");
     },
   );
 
@@ -1129,7 +1138,7 @@ describe("RequestQuestionCard typed answers", () => {
     renderCard("pick-other", account, "open");
     expect(liveEditor()).toBeNull();
 
-    fireEvent.click(press("Type your answer"));
+    fireEvent.click(press("Something else"));
 
     expect(document.activeElement).toBe(theLiveEditor().dom);
     act(() => {
@@ -1425,7 +1434,7 @@ describe("Answering a numbered question", () => {
     );
     expect(press("Item 9").getAttribute("aria-keyshortcuts")).toBe("9");
     expect(press("Item 10").hasAttribute("aria-keyshortcuts")).toBe(false);
-    expect(press("Type your answer").hasAttribute("aria-keyshortcuts")).toBe(
+    expect(press("Something else").hasAttribute("aria-keyshortcuts")).toBe(
       false,
     );
     expect(screen.queryByText("10")).toBeNull();
@@ -1446,7 +1455,7 @@ describe("Answering a numbered question", () => {
     expect(press("Option A").getAttribute("aria-keyshortcuts")).toBe("1");
     fireEvent.click(press("Option A"));
     fireEvent.click(press("Option B"));
-    fireEvent.click(press("Type your answer"));
+    fireEvent.click(press("Something else"));
     act(() => {
       theLiveEditor().editor.commands.setContent(
         paragraphOf({ type: "text", text: "Custom color" }),
@@ -1470,10 +1479,8 @@ describe("Answering a numbered question", () => {
   it("retains the typed-answer row and its text after the host refuses the send", () => {
     renderCard("other-retry", CURRENCY, "open");
     expect(screen.queryByRole("button", { name: "Send answer" })).toBeNull();
-    expect(press("Type your answer").getAttribute("aria-keyshortcuts")).toBe(
-      "3",
-    );
-    fireEvent.click(press("Type your answer"));
+    expect(press("Something else").getAttribute("aria-keyshortcuts")).toBe("3");
+    fireEvent.click(press("Something else"));
     expect(
       screen.getByRole("textbox", { name: "Type your answer" }),
     ).toBeTruthy();
