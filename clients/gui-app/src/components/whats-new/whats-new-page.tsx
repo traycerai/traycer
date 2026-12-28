@@ -804,7 +804,7 @@ const ALSO: readonly Extra[] = [
   {
     name: "Move a task",
     what: "Give a task to your team, with its bots and history.",
-    where: "Task menu › Move to…",
+    where: "History › a task’s menu › Move to…",
   },
 ];
 

@@ -34,7 +34,7 @@ const CONNECTOR_WORDS: Words = {
   text: "A teammate mentions your bot. It does the work and posts the result in the thread. It’s the same bot you use in Traycer, and it works in GitHub, Linear and more.",
 };
 const FACTORY_TEXT =
-  "Give a bot one job and what starts it: a new pull request, a Sentry issue or a webhook. It follows the skills your team shares and stays within the permissions you set.";
+  "Give a bot one job and what starts it: a new pull request, a Sentry issue or a webhook. It can follow your team’s shared skills, and stays within the permissions you set.";
 const ENVIRONMENT_WORDS: FloorWords = {
   heading: "Set up once. Use everywhere.",
   text: "Your agent accounts, connectors and skills live in Personal, which is yours alone. Every computer in it shares them.",
