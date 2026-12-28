@@ -1,10 +1,4 @@
-import {
-  act,
-  fireEvent,
-  render,
-  screen,
-  waitFor,
-} from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { Toaster, toast } from "sonner";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
@@ -41,6 +35,8 @@ import {
   ROLE_CHANGE_HOST_ID,
   ROLE_CHANGE_VIEWER,
   type RoleChangeRig,
+  startClock,
+  waitFor,
 } from "./role-change-rig";
 
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
@@ -553,7 +549,7 @@ describe("role change notices", () => {
   });
 
   it("keeps the result in the open lesson and does not show it after the lesson closes", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
+    startClock();
     const rig = await openNotices(workerTask);
     const noticesBefore = toast.getHistory().length;
     const { changing } = await startAndWaitForChange(rig, workerChat);
@@ -578,7 +574,7 @@ describe("role change notices", () => {
   });
 
   it("waits through not-known and then shows the change once the list agrees", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
+    startClock();
     const rig = await openNotices(workerTask);
     const { changing } = await startAndWaitForChange(rig, workerChat);
     await closeMigrationWindow();
@@ -599,7 +595,7 @@ describe("role change notices", () => {
   });
 
   it("waits through not-known and then shows a later refusal", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
+    startClock();
     const rig = await openNotices(workerTask);
     const { changing } = await startAndWaitForChange(rig, workerChat);
     await closeMigrationWindow();
@@ -664,7 +660,7 @@ describe("role change notices", () => {
   });
 
   it("keeps the newer notice when the older change answers last", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
+    startClock();
     const rig = await openNotices(workerTask);
     const first = await startAndWaitForChange(rig, workerChat);
     await closeMigrationWindow();
@@ -736,17 +732,17 @@ describe("role change notices", () => {
     rig.host.respondNext(previewChange(rig.epicId, [workerChat.chatId]));
     const second = startAsBot(rig, workerChat);
     await waitFor(() => expect(rig.host.changeRequests).toHaveLength(2));
+    // Before the answer, which brings a notice of its own.
+    await waitFor(() => expect(noticeIsDismissed()).toBe(true));
     rig.host.setListChats(asBotList(workerChat));
     rig.host.respondNext(
       changedAnswer([workerChat.chatId], { statuses: undefined }),
     );
     await second;
-
-    await waitFor(() => expect(noticeIsDismissed()).toBe(true));
   });
 
   it("keeps a hidden or focused notice, then dismisses it after ten free seconds", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
+    startClock();
     const rig = await openNotices(workerTask);
     const { changing } = await startAndWaitForChange(rig, workerChat);
     await closeMigrationWindow();
@@ -794,7 +790,7 @@ describe("role change notices", () => {
   });
 
   it("gives a newer notice its own ten seconds", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
+    startClock();
     const rig = await openNotices(workerTask);
     const first = await startAndWaitForChange(rig, workerChat);
     await closeMigrationWindow();
@@ -836,7 +832,7 @@ describe("role change notices", () => {
   });
 
   it("does not count the time between two ticks of a hidden page", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
+    startClock();
     const rig = await openNotices(workerTask);
     const { changing } = await startAndWaitForChange(rig, workerChat);
     await closeMigrationWindow();
@@ -872,7 +868,7 @@ describe("role change notices", () => {
   });
 
   it("does not show a pending result to a different person", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
+    startClock();
     const rig = await openNotices(workerTask);
     const noticesBefore = toast.getHistory().length;
     const { changing } = await startAndWaitForChange(rig, workerChat);
@@ -1074,7 +1070,7 @@ describe("role change notices", () => {
   });
 
   it("does not show a result when the task closes before the change ends", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
+    startClock();
     const rig = await openNotices(workerTask);
     const noticesBeforeClose = toast.getHistory().length;
     const { changing } = await startAndWaitForChange(rig, workerChat);
