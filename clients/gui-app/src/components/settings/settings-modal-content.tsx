@@ -116,7 +116,10 @@ export function SettingsModalContent(
   const content = (
     <SettingsDensityContext.Provider value="compact">
       <div
-        className={cn("flex min-h-0 min-w-0 flex-1", showBack && "flex-col")}
+        className={cn(
+          "flex min-h-0 min-w-0 flex-1",
+          showBack && "flex-col [&>[data-settings-sidebar]]:hidden",
+        )}
       >
         {showBack ? (
           <button
@@ -127,19 +130,20 @@ export function SettingsModalContent(
             <ChevronLeft aria-hidden className="size-4" />
             Settings
           </button>
-        ) : (
-          <SettingsSidebar
-            mode={{
-              kind: "modal",
-              activeSection: section,
-              onSelect: (next) => {
-                setListFrom(null);
-                setSection(next);
-              },
-            }}
-            variant={narrow ? "mobile-list" : "rail"}
-          />
-        )}
+        ) : null}
+        {/* The sidebar owns the AddHostDialog portal, the search query and
+            host polling. Hide its column without ending their lifetime. */}
+        <SettingsSidebar
+          mode={{
+            kind: "modal",
+            activeSection: section,
+            onSelect: (next) => {
+              setListFrom(null);
+              setSection(next);
+            },
+          }}
+          variant={narrow ? "mobile-list" : "rail"}
+        />
         {/* The pane a page result scrolls to the top: see
               `useSettingsAnchorReveal`. Marked here, by the surface, rather
               than by each panel, so a bespoke panel cannot opt out of it. */}

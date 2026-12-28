@@ -160,7 +160,7 @@ test("a resized Settings modal gives the section the full width until the list i
   await expect(sidebar).toBeVisible();
   for (const width of [640, 500, 390, 320]) {
     await page.setViewportSize({ width, height: 800 });
-    await expect(sidebar).toHaveCount(0);
+    await expect(sidebar).toBeHidden();
     await expect(back).toBeVisible();
     await expect
       .poll(() => pane.evaluate((element) => element.clientWidth))
@@ -185,7 +185,7 @@ test("a resized Settings modal gives the section the full width until the list i
   await search.fill("Appearance");
   await search.press("Enter");
   await expect(back).toBeVisible();
-  await expect(sidebar).toHaveCount(0);
+  await expect(sidebar).toBeHidden();
   await back.click();
   for (const width of [768, 1280]) {
     await page.setViewportSize({ width, height: 800 });
@@ -193,6 +193,23 @@ test("a resized Settings modal gives the section the full width until the list i
     await expect(pane).toBeVisible();
     await expect(back).toHaveCount(0);
   }
+});
+
+test("a partial Settings search survives resizing but clears on close", async ({
+  page,
+}) => {
+  await openSettings(page, 1280, true);
+  const dialog = page.getByRole("dialog");
+  const search = dialog.getByRole("combobox", { name: "Search settings" });
+  await search.fill("Appea");
+  await page.setViewportSize({ width: 767, height: 800 });
+  await expect(search).toBeHidden();
+  await page.setViewportSize({ width: 768, height: 800 });
+  await expect(search).toHaveValue("Appea");
+  await dialog.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await page.evaluate(() => window.__settingsOpenAsTab?.openSettings());
+  await expect(search).toHaveValue("");
 });
 
 test("the open Settings modal becomes a phone sheet without promotion", async ({
