@@ -13,7 +13,6 @@ import {
   type GitChangedFile,
   type GitGetFileDiffResponse,
 } from "@traycer/protocol/host";
-import { fileContentRevision } from "@/lib/workspace/file-content-revision";
 import { getSharedHighlighter } from "@pierre/diffs";
 import { useDiffClickToEdit } from "@/components/diff/use-diff-click-to-edit";
 import { WorkspaceFileRenderer } from "@/components/epic-canvas/workspace-file/workspace-file-renderer";
