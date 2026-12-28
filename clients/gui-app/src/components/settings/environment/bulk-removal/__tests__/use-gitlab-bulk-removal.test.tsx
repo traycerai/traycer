@@ -66,6 +66,7 @@ function triggersOf(
       false,
     ),
     ...keyOf(bot),
+    origin: "manual",
   }));
 }
 
@@ -259,7 +260,6 @@ describe("removing several bots from GitLab", () => {
     const { result } = mount(server, [REVIEWER, TRIAGE, DOCS], true);
     await waitFor(() => expect(result.current.body).not.toBeNull());
     const { remove } = result.current;
-    server.requests.length = 0;
 
     const settled = await act(() =>
       Promise.allSettled([REVIEWER, TRIAGE, DOCS].map((bot) => remove(bot))),
@@ -275,11 +275,18 @@ describe("removing several bots from GitLab", () => {
       "reviewer",
       "triage",
     ]);
-    expect(server.asked("bindings.list").sort()).toEqual([
-      "docs",
-      "reviewer",
-      "triage",
-    ]);
+    // Everything a removal changes was read again after it.
+    const removals = server.requests.findIndex(
+      ({ op }) => op === "gitlab.remove",
+    );
+    expect(
+      server.requests
+        .slice(removals)
+        .flatMap((request) =>
+          request.op === "bindings.list" ? [request.bot.botChatId] : [],
+        )
+        .sort(),
+    ).toEqual(["docs", "reviewer", "triage"]);
     expect([...server.bots].filter(([, bot]) => bot !== null)).toEqual([
       ["triage", named("triage-acme")],
     ]);
@@ -315,6 +322,44 @@ describe("removing several bots from GitLab", () => {
 
     expect(server.asked("gitlab.remove")).toEqual([]);
     expect(server.asked("gitlab.get")).toEqual(["reviewer"]);
+  });
+
+  it.each([
+    [
+      "another version",
+      (server: BotsServer) =>
+        server.bots.set(REVIEWER.botChatId, {
+          ...named("reviewer-acme"),
+          version: "00000000-0000-4000-8000-000000000099",
+        }),
+    ],
+    [
+      "a trigger the question didn't count",
+      (server: BotsServer) =>
+        server.triggers.set(
+          REVIEWER.botChatId,
+          triggersOf(REVIEWER, ["pipeline.failed"]).map((trigger) => ({
+            ...trigger,
+            id: "added-since",
+          })),
+        ),
+    ],
+  ])("keeps a bot put on GitLab anew, with %s", async (_what, putBack) => {
+    const server = new BotsServer();
+    const { result } = mount(server, [REVIEWER, TRIAGE], true);
+    await waitFor(() => expect(result.current.body).not.toBeNull());
+    const { remove } = result.current;
+    putBack(server);
+
+    const settled = await act(() =>
+      Promise.allSettled([REVIEWER, TRIAGE].map((bot) => remove(bot))),
+    );
+
+    expect(settled.map(({ status }) => status)).toEqual([
+      "rejected",
+      "fulfilled",
+    ]);
+    expect(server.asked("gitlab.remove")).toEqual(["triage"]);
   });
 
   it("sends nothing once another account has signed in", async () => {

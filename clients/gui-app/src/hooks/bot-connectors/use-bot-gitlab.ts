@@ -22,6 +22,7 @@ import {
 } from "@/hooks/bot-connectors/bot-connector-settings-client";
 import {
   BotConnectorSettingsError,
+  botConnectorReadsOf,
   refreshBotConnectorReads,
   refreshConnectorUsage,
   retryBotConnectorRead,
@@ -33,7 +34,10 @@ import {
 } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import { sendRecordedPicture } from "@/hooks/bot-connectors/bot-picture-upload";
 import { triggerServiceUnread } from "@/hooks/bot-triggers/bindings-cache";
-import { UNKEYED_BOT } from "@/hooks/bot-triggers/use-bot-connector-bindings";
+import {
+  UNKEYED_BOT,
+  type BotBindingsList,
+} from "@/hooks/bot-triggers/use-bot-connector-bindings";
 import { connectorServicesEnvironmentKey } from "@/hooks/environment/use-connector-services";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import { useWriteSlot } from "@/hooks/use-write-slot";
@@ -300,21 +304,62 @@ function gitlabWriteLane(viewer: BotConnectorViewer, bot: ConnectorBotKey) {
   };
 }
 
+/** What the person was told a bot has on GitLab, before removing it. */
+export interface ShownOnGitlab {
+  readonly answer: GitlabBotResponse;
+  readonly triggerIds: readonly string[];
+}
+
+export function gitlabTriggerIds({ bindings }: BotBindingsList): string[] {
+  return bindings.flatMap(({ id, provider }) =>
+    provider === "gitlab" ? [id] : [],
+  );
+}
+
+/**
+ * Whether the bot on GitLab is still the one `shown`. A bot put back there
+ * keeps its account, and so its version: only its new triggers tell.
+ */
+async function isStillShown(
+  { viewer, bot, origin }: PressedGitlabWrite,
+  shown: ShownOnGitlab,
+): Promise<boolean> {
+  const [{ gitlab }, list] = await Promise.all([
+    sendBotConnectorCall(viewer.client, { op: "gitlab.get", bot }, origin),
+    sendBotConnectorCall(viewer.client, { op: "bindings.list", bot }, origin),
+  ]);
+  const { bot: known, connection } = shown.answer;
+  return (
+    (gitlab.bot === null ||
+      (gitlab.bot.version === known?.version &&
+        gitlab.connection?.installKey === connection?.installKey)) &&
+    gitlabTriggerIds(list).every((id) => shown.triggerIds.includes(id))
+  );
+}
+
 /**
  * Removes a bot whose editor isn't open, with the write its editor sends.
- * Rejects when the bot stays on GitLab.
+ * Rejects when the bot stays on GitLab, and sends nothing once it isn't the
+ * one in `shown`, which the person was asked about.
  */
 export async function removeBotFromGitlab(
   viewer: BotConnectorViewer,
   client: QueryClient,
   bot: ConnectorBotKey,
+  shown: ShownOnGitlab,
 ): Promise<void> {
   const pressed = pressGitlabWrite(viewer, client, bot, undefined);
   const removal = client
     .getMutationCache()
     .build<GitlabBotResponse | null, Error, GitlabWrite, unknown>(client, {
       ...gitlabWriteLane(viewer, bot),
-      mutationFn: (write) => runGitlabWrite(pressed, write),
+      mutationFn: async (write) => {
+        if (!(await isStillShown(pressed, shown))) {
+          void client.invalidateQueries(botConnectorReadsOf(viewer, bot));
+          throw new BotConnectorSettingsError({ kind: "stale" });
+        }
+        return runGitlabWrite(pressed, write);
+      },
     });
   await removal.execute({ op: "remove" });
 }

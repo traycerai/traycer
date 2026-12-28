@@ -11,7 +11,9 @@ import { gitlabTriggersOf } from "@/components/task-bots/bot-channels/gitlab/use
 import { useBotConnectorViewer } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import {
   botGitlabRead,
+  gitlabTriggerIds,
   removeBotFromGitlab,
+  type ShownOnGitlab,
 } from "@/hooks/bot-connectors/use-bot-gitlab";
 import { botTriggerDescriptorsQueryOptions } from "@/hooks/bot-connectors/use-bot-trigger-descriptors-query";
 import { botBindingsQueryOptions } from "@/hooks/bot-triggers/use-bot-connector-bindings";
@@ -97,13 +99,24 @@ export const useGitlabBulkRemoval: UseServiceBulkRemoval = ({
       : [{ key: usageBotKey(bot), title: bot.title, text }];
   });
 
+  /** What the question says of `bot`. It says nothing of one that is read only. */
+  const shownOf = (bot: ConnectorUsageBot): ShownOnGitlab | null => {
+    const id = usageBotKey(bot);
+    const index = asked.findIndex((item) => usageBotKey(item) === id);
+    const answer = answers.at(index)?.data;
+    const list = bindings.at(index)?.data;
+    if (index === -1 || answer === undefined || list === undefined) return null;
+    return { answer, triggerIds: gitlabTriggerIds(list) };
+  };
+
   return {
     body: known ? removalBody(lines, asked.length > 1) : null,
     failed,
     remove: async (bot) => {
       try {
-        if (bot.canEdit === false) throw new Error("read only");
-        await removeBotFromGitlab(viewer, client, botKey(bot));
+        const shown = shownOf(bot);
+        if (shown === null) throw new Error("not asked about");
+        await removeBotFromGitlab(viewer, client, botKey(bot), shown);
       } catch (cause) {
         throw new Error("Couldn't remove", { cause });
       }
