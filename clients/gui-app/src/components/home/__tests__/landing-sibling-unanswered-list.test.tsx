@@ -13,6 +13,8 @@ import { createAccountHost } from "@/lib/host/__tests__/account-host-fixtures";
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
 import {
   flushLandingDraftProjection,
+  installSurvivingLandingDraft,
+  dropKeptLandingCopy,
   resetLandingDraftsForTests,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
@@ -28,7 +30,10 @@ import {
   openAccountWindow,
   installSavedVersion,
 } from "./landing-account-window.fixture";
-import { landingSiblingFingerprint } from "@traycer-clients/shared/landing-send-operations";
+import {
+  closingDraftCopyId,
+  landingSiblingFingerprint,
+} from "@traycer-clients/shared/landing-send-operations";
 import { landingAuthoredDigest } from "@/lib/drafts/landing-authored-digest";
 import { canonicalJsonSha256 } from "@traycer/protocol/environment/canonical-sha256";
 
@@ -206,13 +211,38 @@ describe("unanswered desktop retirement list", () => {
         await main.disk.flush();
       }
 
+      // The host listing reached this window before main redirected the edit.
+      const installEarlyCopy = () => {
+        const sent = main
+          .view()
+          .deliveries.find((d) => d.draftId === draftId)?.sentLanding;
+        if (!sent) throw new Error("missing delivery");
+        const id = closingDraftCopyId(
+          sent.accountId,
+          draftId,
+          sent.landing.operationId,
+          "listed",
+        );
+        expect(installSurvivingLandingDraft(id, d2)).toBe(true);
+        return id;
+      };
       if (lane === "sent before restart") {
+        const id = installEarlyCopy();
+        await flushLandingDraftProjection();
+        await main.disk.flush();
+        expect(
+          main.windows.get("account-switch").landingDrafts.map((d) => d.id),
+        ).toContain(id);
         const directory = main.directory;
         await bound.close(true);
         draftRuntimeRegistry.resetForTesting();
         resetLandingDraftsForTests();
         bound = await openAccountWindow(true, directory);
         main = bound.desktop;
+        // Cold bind must suffice even if another window already deleted D.
+        expect(
+          useLandingDraftStore.getState().drafts.map((d) => d.id),
+        ).not.toContain(id);
       }
       const phone = text("phone changed the original");
       if (lane === "different edit")
@@ -256,6 +286,20 @@ describe("unanswered desktop retirement list", () => {
       expect(host.sent().filter((c) => c.method === "drafts.delete")).toEqual(
         [],
       );
+      if (lane === "sent") {
+        const id = installEarlyCopy();
+        main.loseNextReply("account-switch", "list");
+        dropKeptLandingCopy(draftId);
+        expect(shown().map((d) => d.id)).toEqual([id]);
+        stream.emitFrame({
+          kind: "delete",
+          draftId,
+          revision: 6,
+          storeSeq: 7,
+          hasBinaryPayload: false,
+        });
+        await vi.waitFor(() => expect(shown()).toEqual([]));
+      }
     },
   );
 });

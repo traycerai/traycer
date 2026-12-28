@@ -4,6 +4,7 @@ import {
 } from "@/lib/drafts/landing-authored-digest";
 import {
   allocateLandingDraftId,
+  currentDesktopLandingDelivery,
   desktopLandingDraftIsDelivered,
   desktopLandingSibling,
   useLandingDraftRetirements,
@@ -14,6 +15,7 @@ import {
 } from "@/lib/persist/landing-sends-port";
 import { loggableDesktopStateIpcError } from "@traycer-clients/shared/platform/desktop-state-fault";
 import {
+  closingDraftCopyId,
   landingDraftContentFingerprint,
   landingSiblingFingerprint,
   type ConfirmedLandingDraftSource,
@@ -1459,6 +1461,7 @@ function hydrateLandingDraftDesktopProjection(
   } finally {
     applyingDesktopProjection = false;
   }
+  if (!hasAppliedDesktopProjection) reconcileKeptLandingCopies();
   hasAppliedDesktopProjection = true;
   // A draft MOVED here from another window arrives with hash-only content
   // whose bytes live in the SOURCE window's partition; the source staged them
@@ -5897,10 +5900,38 @@ function landingRowFromHostDocument({
   };
 }
 
+function reconcileKeptLandingCopies(): void {
+  const view = useLandingSendStamps.getState().view;
+  if (view?.coverage !== "complete") return;
+  for (const delivery of view.deliveries)
+    if (delivery.keptEdits?.length) dropKeptLandingCopy(delivery.draftId);
+}
+
+/** Another window can delete the source before this one sees its last version. */
+export function dropKeptLandingCopy(draftId: string): void {
+  if (!desktopLandingSends()) return;
+  const sent = sentLandingVersion(draftId);
+  if (!sent) return;
+  const id = closingDraftCopyId(
+    sent.accountId,
+    draftId,
+    sent.landing.operationId,
+    "listed",
+  );
+  if (!useLandingDraftStore.getState().drafts.some((row) => row.id === id))
+    return;
+  const delivery = currentDesktopLandingDelivery(draftId);
+  if (
+    delivery?.sentLanding?.landing.operationId === sent.landing.operationId &&
+    delivery.keptEdits
+  )
+    dropUntouchedLandingCopy(id, delivery.keptEdits);
+}
+
 /** A listing can beat the projection that proves main kept the same edit. */
 export function dropUntouchedLandingCopy(
   id: string,
-  document: LandingHostDocument,
+  edits: readonly { readonly digest: string }[],
 ): void {
   const row = useLandingDraftStore.getState().drafts.find((d) => d.id === id);
   if (
@@ -5909,10 +5940,11 @@ export function dropUntouchedLandingCopy(
     !landingDraftOpenHere(row) &&
     row.generation === 0 &&
     row.localContentEditId === undefined &&
-    !draftRuntimeRegistry.hasRuntime(id) &&
-    localLandingAuthoredDigest(row) === landingAuthoredDigest(document)
-  )
-    discardProjectedDraft(id);
+    !draftRuntimeRegistry.hasRuntime(id)
+  ) {
+    const digest = localLandingAuthoredDigest(row);
+    if (edits.some((edit) => edit.digest === digest)) discardProjectedDraft(id);
+  }
 }
 
 /** The sent ID stays retired. Keep an independent, initially clean draft

@@ -155,6 +155,7 @@ import {
   supersededDraftHoldsLocalWork,
   useLandingDraftStore,
   installSurvivingLandingDraft,
+  dropKeptLandingCopy,
   dropUntouchedLandingCopy,
   type LandingDraftTab,
 } from "@/stores/home/landing-draft-store";
@@ -1081,6 +1082,7 @@ const sink: DraftMirrorSink = {
   },
   applyDelete(draftId, revision, hostId) {
     rememberDeletedDraftTab(draftId);
+    dropKeptLandingCopy(draftId);
     // A tombstone can arrive while the first landing upsert awaits its images.
     const knownLanding = knownLandingDraftIds.has(draftId);
     if (knownLanding && !desktopLandingSends())
@@ -2183,7 +2185,7 @@ async function applySurvivingLanding(
     "listed",
   );
   if (kept) {
-    dropUntouchedLandingCopy(id, document);
+    dropUntouchedLandingCopy(id, [kept]);
     // A failed read leaves both rows for the next listing. On rc.1 only
     // suppress the local duplicate, never delete the extra row by ID.
     await removePublishedSiblingSource(
