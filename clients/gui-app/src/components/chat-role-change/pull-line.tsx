@@ -17,17 +17,20 @@ export function PullLine(props: {
     top.id,
     ...workers.map(({ chat }) => chat.id),
   ]);
-  return useCoarsePointer() ? null : <LineOfFirst chatIds={chatIds} />;
+  return useCoarsePointer() ? null : (
+    <LineOfFirst chatIds={chatIds} index={0} />
+  );
 }
 
-/** The line of the first of them that can be pulled. */
+/** The line of the first of them, from `index` on, that can be pulled. */
 function LineOfFirst(props: {
   readonly chatIds: readonly string[];
+  readonly index: number;
 }): ReactNode {
-  const { chatIds } = props;
-  const row = useChatOnComputer(chatIds.at(0) ?? null);
-  if (chatIds.length === 0) return null;
-  const next = <LineOfFirst chatIds={chatIds.slice(1)} />;
+  const { chatIds, index } = props;
+  const row = useChatOnComputer(chatIds.at(index) ?? null);
+  if (index >= chatIds.length) return null;
+  const next = <LineOfFirst chatIds={chatIds} index={index + 1} />;
   return row === null ? next : <LineOf row={row} otherwise={next} />;
 }
 

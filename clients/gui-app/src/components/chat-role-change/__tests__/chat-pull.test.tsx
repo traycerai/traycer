@@ -34,6 +34,7 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 const assistantTask = vi.hoisted(() => ({ active: false }));
 const offerThreadBot = vi.hoisted(() => ({ active: false }));
 let runFrame: () => void;
+let pressedPointerType = "mouse";
 vi.mock("@/hooks/epic/use-is-assistant-task", () => ({
   useIsAssistantTask: () => assistantTask.active,
 }));
@@ -144,6 +145,7 @@ afterEach(() => {
 
 beforeEach(() => {
   runFrame = holdFrames();
+  pressedPointerType = "mouse";
   Object.defineProperty(window, "matchMedia", {
     configurable: true,
     value: () => ({
@@ -205,6 +207,7 @@ function pullLabel(name: string): HTMLElement {
 }
 
 function down(target: HTMLElement, pointerType: string, button: number): void {
+  pressedPointerType = pointerType;
   fireEvent.pointerDown(target, {
     isPrimary: true,
     button,
@@ -219,7 +222,7 @@ function down(target: HTMLElement, pointerType: string, button: number): void {
 function move(x: number, y: number, buttons: number): void {
   fireEvent.pointerMove(document, {
     pointerId: 1,
-    pointerType: "mouse",
+    pointerType: pressedPointerType,
     buttons,
     clientX: x,
     clientY: y,
@@ -229,7 +232,7 @@ function move(x: number, y: number, buttons: number): void {
 function up(x: number, y: number): void {
   fireEvent.pointerUp(document, {
     pointerId: 1,
-    pointerType: "mouse",
+    pointerType: pressedPointerType,
     button: 0,
     buttons: 0,
     clientX: x,
@@ -255,7 +258,7 @@ function dispatchPointer(
     new PointerEvent(type, {
       bubbles: true,
       pointerId,
-      pointerType: pointerId === 1 ? "mouse" : "touch",
+      pointerType: pointerId === 1 ? pressedPointerType : "touch",
       isPrimary: true,
       button: 0,
       buttons,
