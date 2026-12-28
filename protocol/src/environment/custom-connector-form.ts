@@ -879,11 +879,10 @@ function isUnknownWord(text: string): boolean {
   return text.length >= 8 && !/\s/.test(text) && !isCommandLine(text);
 }
 
-/** Read keys and sensitive notes before deciding whether the reader picked
- * just the first part of a malformed address. Never put those back in the box. */
-function readInput(input: string): PasteReading {
-  const reading = readPaste(input);
-  if (
+type FormReading = PasteReading & { readonly refusedAddress?: string };
+
+function hasSensitiveInput(reading: PasteReading): boolean {
+  return (
     reading.key !== null ||
     reading.keys.length > 0 ||
     reading.notes.length > 0 ||
@@ -894,37 +893,72 @@ function readInput(input: string): PasteReading {
         server.headers.length > 0 ||
         server.notes.length > 0,
     )
-  )
-    return reading;
-  const text = input.trim();
-  return invalidAddress(text) ? { ...reading, servers: [], text } : reading;
+  );
 }
 
-function unreadProblem(text: string): string | null {
-  if (isConfigText(text)) return "Couldn't read this config.";
-  if (!invalidAddress(text)) return null;
-  return text.length > ADDRESS_LIMIT
-    ? "This address is too long"
-    : "Enter a valid address";
+/** Let the reader remove keys before checking for a split or malformed address. */
+function readInput(input: string): FormReading {
+  const reading = readPaste(input);
+  if (hasSensitiveInput(reading)) return reading;
+  const text = input.trim();
+  return invalidAddress(text) ? { ...reading, refusedAddress: text } : reading;
 }
+
+/** Only restore a simple, single-line address. Prose can name a key after
+ * its value, which the reader may recognize only as a word on its own. */
+function refuseAddress(
+  form: CustomConnectorForm,
+  reading: PasteReading,
+  text: string,
+): CustomConnectorForm {
+  const restore =
+    !/[\r\n]/.test(text) &&
+    !text.split(/\s+/).some((word) => hasSensitiveInput(readPaste(word)));
+  const service =
+    !restore &&
+    reading.text !== null &&
+    form.mode.kind === "add" &&
+    !isCommandLine(reading.text)
+      ? serviceInText(reading.text, form.services)
+      : null;
+  const shown = restore
+    ? text
+    : service !== null
+      ? serviceName(service)
+      : (reading.servers[0]?.address ?? reading.text ?? "");
+  return {
+    ...showText(
+      form,
+      shown,
+      isUnknownWord(shown) && webAddress(shown) === null && service === null,
+    ),
+    servers: [],
+    target: null,
+    asCommand: false,
+    read: shown,
+    errors: {
+      box:
+        text.length > ADDRESS_LIMIT
+          ? "This address is too long"
+          : "Enter a valid address",
+    },
+  };
+}
+
+const UNREADABLE_CONFIG = "Couldn't read this config.";
 
 function takeUnread(
   form: CustomConnectorForm,
   reading: PasteReading,
 ): CustomConnectorForm {
   const { text } = reading;
-  const problem = text === null ? null : unreadProblem(text);
-  if (text !== null && problem !== null)
+  if (text !== null && isConfigText(text))
     return {
-      ...showText(
-        form,
-        text,
-        isUnknownWord(text) && webAddress(text) === null && !isConfigText(text),
-      ),
+      ...showText(form, text, false),
       target: null,
       asCommand: false,
       read: text,
-      errors: { box: problem },
+      errors: { box: UNREADABLE_CONFIG },
     };
   const service =
     text === null || form.mode.kind !== "add" || isCommandLine(text)
@@ -943,7 +977,7 @@ function takeUnread(
 
 function takeReading(
   form: CustomConnectorForm,
-  reading: PasteReading,
+  reading: FormReading,
   typed: boolean,
 ): CustomConnectorForm {
   const [first] = reading.servers;
@@ -959,6 +993,8 @@ function takeReading(
     keyTrial: null,
     asCustom: false,
   });
+  if (reading.refusedAddress !== undefined)
+    return refuseAddress(next, reading, reading.refusedAddress);
   if (first !== undefined) return takeServer(next, first, typed);
   return reading.key === null
     ? takeUnread(next, reading)
@@ -1181,12 +1217,12 @@ function settleCommand(
 export function settleBox(form: CustomConnectorForm): CustomConnectorForm {
   const text = boxText(form);
   if (holdsBrokenMark(text)) return { ...form, target: null, read: "" };
-  if (text === form.read) return showSettled(form, text);
+  if (text === form.read)
+    return form.target === null && form.errors.box !== undefined
+      ? form
+      : showSettled(form, text);
   const reading = readInput(text);
-  if (
-    isConfigText(text) ||
-    (reading.text !== null && unreadProblem(reading.text) !== null)
-  )
+  if (isConfigText(text) || reading.refusedAddress !== undefined)
     return takeTyped(form, reading);
   if (editsCommand(form)) {
     const url = webAddress(text);
@@ -1554,9 +1590,9 @@ function boxProblem(form: CustomConnectorForm): CustomConnectorForm | null {
     );
   const { target } = form;
   if (target === null || text !== form.read) {
-    const problem = unreadProblem(text);
-    if (problem !== null)
-      return { ...form, errors: { box: problem }, boxOffer: null };
+    if (isConfigText(text)) return stopped(UNREADABLE_CONFIG, null);
+    if (/^https?:\/\//i.test(text) && text.length > ADDRESS_LIMIT)
+      return stopped("This address is too long", null);
     if (isUnknownWord(text))
       return stopped("Not an address or a command", "key");
     return mayBeCommand(text)
@@ -1715,9 +1751,12 @@ export function submitCustomConnector(
   form: CustomConnectorForm,
   taken: readonly string[],
 ): { readonly form: CustomConnectorForm; readonly step: CustomConnectorStep } {
-  const settled = readBeforeSave(
-    settleBox({ ...form, pressed: false, formError: null }),
-  );
+  const box = settleBox({ ...form, pressed: false, formError: null });
+  // A refused paste can display just its first link. Never submit that link
+  // until the person edits the box, which clears the error.
+  if (box.target === null && box.errors.box !== undefined)
+    return { form: box, step: "stopped" };
+  const settled = readBeforeSave(box);
   const unseen = settled.warnings.some(
     (warning) => !form.warnings.includes(warning),
   );

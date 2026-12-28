@@ -363,6 +363,30 @@ describe("an invalid connector address", () => {
     },
   );
 
+  it.each([" ", "\n"])(
+    "keeps the reader's address when a label follows a key after %j",
+    (separator) => {
+      const form = pasted(
+        `https://wrong address.invalid${separator}Use acme-test-123 as your API key`,
+      );
+      const result = submit(form);
+      expect(result.step).toBe("stopped");
+      for (const state of [form, result.form]) {
+        expect(state.box).toBe("https://wrong");
+        expect(state.errors.box).toBe("Enter a valid address");
+        expect(addressToCheck(state)).toBeNull();
+        expect(readable(state).join("\n")).not.toContain("acme-test-123");
+      }
+      expect(addressToCheck(typed(result.form, ADDRESS))).toBe(ADDRESS);
+    },
+  );
+
+  it("leaves a split host visible when there are no key words", () => {
+    expect(pasted("https://wrong address.invalid").box).toBe(
+      "https://wrong address.invalid",
+    );
+  });
+
   it("does not turn a broken address into a command during an edit", () => {
     const saved = savedConnector(
       { url: null, command: "npx", args: ["tools"] },
