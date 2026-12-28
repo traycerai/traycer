@@ -766,7 +766,11 @@ export async function handOverToLesson(
   await task.deliverStateSnapshot(epoch, "cold", 1);
   await task.refreshList();
   await waitFor(() => {
-    expect(screen.getByRole("heading", { name: "Now" })).not.toBeNull();
+    // On a phone it is a tab.
+    expect(
+      screen.queryByRole("heading", { name: "Now" }) ??
+        screen.queryByRole("tab", { name: "Now" }),
+    ).not.toBeNull();
   });
   return window;
 }

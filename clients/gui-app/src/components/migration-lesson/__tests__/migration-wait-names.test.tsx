@@ -48,9 +48,15 @@ const TASK_ID = "migration-wait-names-task";
 const environmentArm = vi.hoisted(() => ({
   chats: [] as readonly CloudChatSummaryV17[],
 }));
+const viewport = vi.hoisted(() => ({ phone: false }));
 
 vi.mock("@/hooks/environment/use-environment-arms", () => ({
   useEnvironmentArmChats: () => environmentArm.chats,
+}));
+
+vi.mock("@/hooks/ui/use-mobile-viewport", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks/ui/use-mobile-viewport")>()),
+  useIsMobileViewport: () => viewport.phone,
 }));
 
 vi.mock("@/components/chat-role-change/ask-what-can-change", () => ({
@@ -203,6 +209,7 @@ async function waitForCachedCloudRows(
 beforeEach(() => {
   useWhatsNewStore.getState().close();
   environmentArm.chats = [];
+  viewport.phone = false;
 });
 
 afterEach(() => {
@@ -213,6 +220,7 @@ afterEach(() => {
   useAuthStore.setState(useAuthStore.getInitialState(), true);
   useCloudChatDeletions.setState(useCloudChatDeletions.getInitialState(), true);
   environmentArm.chats = [];
+  viewport.phone = false;
 });
 
 describe("migration wait names", () => {
@@ -233,6 +241,65 @@ describe("migration wait names", () => {
         "bg-foreground/15",
       );
     }
+  });
+
+  it("shows phone names under both tabs, lights a Before tap under After, and keeps the tab and light through the lesson", async () => {
+    viewport.phone = true;
+    const rows = ownNineForTask(TASK_ID);
+    const task = await openWait(rows);
+    const rowsUnderTab = (title: "Before" | "After" | "Now"): HTMLElement[] => {
+      const tab = screen.getByRole("tab", { name: title });
+      const panelId = tab.getAttribute("aria-controls");
+      if (panelId === null) throw new Error(`${title} tab has no panel id`);
+      const panel = document.getElementById(panelId);
+      if (panel === null) throw new Error(`${title} tab panel is missing`);
+      return within(panel).getAllByRole("button");
+    };
+
+    const after = screen.getByRole("tab", { name: "After" });
+    fireEvent.mouseDown(after);
+    await waitFor(() =>
+      expect(after.getAttribute("aria-selected")).toBe("true"),
+    );
+    await waitFor(() =>
+      expect(rowsUnderTab("After")).toHaveLength(rows.length),
+    );
+    const namesAfter = rowsUnderTab("After").map((row) => row.textContent);
+    expect(namesAfter).toEqual(rows.map(({ title }) => title));
+
+    const before = screen.getByRole("tab", { name: "Before" });
+    fireEvent.mouseDown(before);
+    await waitFor(() =>
+      expect(before.getAttribute("aria-selected")).toBe("true"),
+    );
+    const namesBefore = rowsUnderTab("Before").map((row) => row.textContent);
+    expect(namesBefore).toEqual(namesAfter);
+    const selected = rowsUnderTab("Before").find((row) =>
+      row.textContent.includes("Conversation 2"),
+    );
+    if (selected === undefined) throw new Error("the Before row was not found");
+    fireEvent.click(selected);
+
+    await waitFor(() =>
+      expect(after.getAttribute("aria-selected")).toBe("true"),
+    );
+    const litAfter = rowsUnderTab("After").find((row) =>
+      row.textContent.includes("Conversation 2"),
+    );
+    expect(litAfter?.getAttribute("aria-pressed")).toBe("true");
+
+    const window = await handOverToLesson(
+      task,
+      rows.map(recordFor),
+      "wait-names-epoch-due",
+    );
+    expect(task.windowNode()).toBe(window);
+    const now = screen.getByRole("tab", { name: "Now" });
+    expect(now.getAttribute("aria-selected")).toBe("true");
+    const litNow = rowsUnderTab("Now").find((row) =>
+      row.textContent.includes("Conversation 2"),
+    );
+    expect(litNow?.getAttribute("aria-pressed")).toBe("true");
   });
 
   it("uses a successful answer that arrived before expected", async () => {

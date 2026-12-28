@@ -15,7 +15,7 @@ export interface ListPlace {
   readonly list: number;
   /** Where the visible part starts, from the start of the list. */
   readonly top: number;
-  /** Each row of Before, from the start of the list and in its order. */
+  /** Each row of Before, or of a phone's side, from the start of the list and in its order. */
   readonly rows: ReadonlyMap<string, RowPlace>;
 }
 
@@ -116,7 +116,7 @@ function scrollOf(
   };
 }
 
-function placesOfRows(list: HTMLElement): ReadonlyMap<string, RowPlace> {
+export function placesOfRows(list: HTMLElement): ReadonlyMap<string, RowPlace> {
   const rows = new Map<string, RowPlace>();
   for (const row of list.querySelectorAll<HTMLElement>("[data-old-row]")) {
     const start = startOf(row, list);
@@ -129,7 +129,7 @@ function placesOfRows(list: HTMLElement): ReadonlyMap<string, RowPlace> {
 }
 
 /** By the layout, not by the box on the screen: the window opens with a zoom. */
-function startOf(row: HTMLElement, list: HTMLElement): number {
+export function startOf(row: HTMLElement, list: HTMLElement): number {
   let start = 0;
   let at: Element | null = row;
   while (at instanceof HTMLElement && at !== list) {
@@ -155,8 +155,8 @@ function wayOfRow(
  * How far the start of the first row in sight has moved, or of the next one that
  * is left. Its end tells less: a row on another step has another height.
  */
-function wayOfTopRow(
-  last: ListPlace,
+export function wayOfTopRow(
+  last: Pick<ListPlace, "top" | "rows">,
   rows: ReadonlyMap<string, RowPlace>,
 ): number {
   for (const [chatId, { start, end }] of last.rows) {

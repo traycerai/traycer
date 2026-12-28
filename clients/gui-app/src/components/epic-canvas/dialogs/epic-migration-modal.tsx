@@ -1,4 +1,4 @@
-import { use, useEffect, useRef, useState, type ReactNode } from "react";
+import { use, useEffect, useState, type ReactNode } from "react";
 import { Dialog as DialogPrimitive } from "radix-ui";
 import { Check } from "lucide-react";
 import type { EpicMigrationPhase } from "@traycer/protocol/host/epic/subscribe";
@@ -6,10 +6,8 @@ import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { ChangeWhenDone } from "@/components/chat-role-change/change-when-done";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
-import {
-  ListPlaceContext,
-  type ListPlace,
-} from "@/components/migration-lesson/list-place";
+import type { BeforeNowSide } from "@/components/migration-lesson/before-now-state";
+import type { ShownSide } from "@/components/migration-lesson/before-now-view";
 import { MigrationLessonContent } from "@/components/migration-lesson/migration-lesson-window";
 import {
   MigrationProgress,
@@ -25,6 +23,7 @@ import {
   progressOf,
   STEP_LABELS,
 } from "@/components/migration-lesson/wait-progress";
+import { WindowPlaces } from "@/components/migration-lesson/window-places";
 import { createReportIssueContext } from "@/lib/report-issue-context";
 import { WAITING_FOR_CONNECTION } from "@/lib/connection-copy";
 import { ownValue } from "@/lib/own-value";
@@ -35,6 +34,7 @@ import {
 } from "@/lib/epic-selectors";
 import type { CloudChatListAnswer } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
 import { useCloseTabFlow } from "@/components/layout/dialogs/use-close-tab-flow";
@@ -98,6 +98,10 @@ export function EpicMigrationModal(props: EpicMigrationModalProps): ReactNode {
   const migration = useEpicMigrationState();
   const big = useMigrationLessonWindow(tabId, migration, cloudChats);
   const wait = big?.shows === "wait" ? big : null;
+  const isPhone = useIsMobileViewport();
+  // Held here, so that it stays from the wait to the lesson.
+  const [side, setSide] = useState<BeforeNowSide>("now");
+  const shown: ShownSide = { side, onSideChange: setSide };
   const line = useWaitLine(
     big === null ? migration.status === "running" : wait !== null,
     wait?.connectionIsLost ?? migration.waitingForConnection === true,
@@ -125,13 +129,23 @@ export function EpicMigrationModal(props: EpicMigrationModalProps): ReactNode {
       view={big.shows}
       onEscape={isLesson ? big.dismiss : null}
       data-layout="banded"
-      className="group/dialog-content h-184 max-h-[calc(100%-2rem)] w-[min(66rem,calc(100%-2rem))] overflow-x-hidden overflow-y-auto bg-popover text-ui-sm text-popover-foreground"
+      data-fills-screen={isPhone || undefined}
+      data-mobile-shell-touch-scope={isPhone ? "" : undefined}
+      className={cn(
+        "group/dialog-content h-184 max-h-[calc(100%-2rem)] w-[min(66rem,calc(100%-2rem))] overflow-x-hidden overflow-y-auto bg-popover text-ui-sm text-popover-foreground",
+        isPhone &&
+          "inset-0 size-full max-h-none translate-none overscroll-contain rounded-none shadow-none ring-0",
+      )}
     >
-      <OneListPlace>
+      <WindowPlaces
+        side={side}
+        lit={(isLesson ? big.visit : big.list).view.lit}
+      >
         {isLesson ? (
-          <MigrationLessonContent lesson={big} />
+          <MigrationLessonContent shown={shown} lesson={big} />
         ) : (
           <BigMigration
+            shown={shown}
             tabId={tabId}
             migration={migration}
             line={line}
@@ -139,15 +153,9 @@ export function EpicMigrationModal(props: EpicMigrationModalProps): ReactNode {
             list={big.list}
           />
         )}
-      </OneListPlace>
+      </WindowPlaces>
     </TaskWindowFrame>
   );
-}
-
-/** Kept while the window is open, so a lesson that opens later starts at its top. */
-function OneListPlace(props: { readonly children: ReactNode }): ReactNode {
-  const placeRef = useRef<ListPlace | null>(null);
-  return <ListPlaceContext value={placeRef}>{props.children}</ListPlaceContext>;
 }
 
 interface MigrationProps {
@@ -193,11 +201,13 @@ function SmallMigration(props: MigrationProps): ReactNode {
 /** The wait that becomes the lesson, or its failure where `wait` is `null`. */
 function BigMigration(
   props: MigrationProps & {
+    readonly shown: ShownSide;
     readonly wait: MigrationWaitWindow | null;
     readonly list: WaitList;
   },
 ): ReactNode {
   const { migration, wait, list } = props;
+  const isPhone = useIsMobileViewport();
   const hostId = useEpicSessionHostId();
   const close = useCloseTask(props.tabId);
   const retry = useRetryMigration();
@@ -209,6 +219,7 @@ function BigMigration(
   if (wait !== null) {
     return (
       <MigrationWaitContent
+        shown={props.shown}
         title={TITLE_RUNNING}
         description={WAIT_DESCRIPTION}
         list={list}
@@ -224,6 +235,7 @@ function BigMigration(
   const failure = failureOf(migration.failureCode);
   return (
     <MigrationWaitContent
+      shown={props.shown}
       title={TITLE_ERROR}
       description={failure.reason}
       list={list}
@@ -234,7 +246,11 @@ function BigMigration(
       {closeButton}
       <ReportFailure message={failure.message} />
       {failure.isFinal ? null : (
-        <Button type="button" onClick={retry}>
+        <Button
+          type="button"
+          onClick={retry}
+          className={isPhone ? "grow" : undefined}
+        >
           Retry
         </Button>
       )}

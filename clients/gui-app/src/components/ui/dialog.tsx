@@ -484,6 +484,7 @@ function DialogContent({
   showCloseButton = true,
   closeDisabled = false,
   layout = "padded",
+  fillsScreen = false,
   appearance = "default",
   onCloseAutoFocus,
   onFocusReturnComplete,
@@ -515,6 +516,8 @@ function DialogContent({
    * name for the composition is what settles that.
    */
   layout?: "padded" | "banded";
+  /** All of the screen the app has, without round corners, as on a phone. */
+  fillsScreen?: boolean;
   /**
    * `touch-menu`: phone long-press dialog — plain dark scrim without backdrop
    * blur, ~77% width capped cleanly, small corner radius, and soft elevation.
@@ -562,6 +565,7 @@ function DialogContent({
           ref={preArmContentRef}
           data-slot="dialog-content"
           data-layout={layout}
+          data-fills-screen={fillsScreen || undefined}
           data-appearance={appearance}
           data-close-button={showCloseButton ? "true" : "false"}
           className={cn(
@@ -598,6 +602,9 @@ function DialogContent({
             "group/dialog-content fixed top-safe-center-y left-safe-center-x z-50 grid max-h-[calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom))] min-h-0 grid-cols-1 w-full max-w-[min(calc(100%-2rem),var(--safe-area-width))] -translate-x-1/2 -translate-y-1/2 gap-4 overflow-x-hidden overflow-y-auto rounded-xl bg-popover p-4 text-ui-sm text-popover-foreground ring-1 ring-foreground/10 duration-100 outline-none sm:max-w-sm data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
             // The bands carry the padding, so the box carries none.
             layout === "banded" && "gap-0 p-0",
+            // Its foot clears the lower edge of the screen (`DialogFooter`).
+            fillsScreen &&
+              "h-safe-dvh max-h-none w-safe-dvw max-w-none rounded-none ring-0 sm:max-w-none",
             touchMenu &&
               "pointer-coarse:touch-chrome max-h-[calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)-2rem)] w-[77%] max-w-[min(22rem,var(--safe-area-width))] rounded-md shadow-xl sm:max-w-[min(22rem,var(--safe-area-width))]",
             className,
@@ -670,6 +677,9 @@ function DialogFooter({
         // A banded dialog's content has no padding to escape, so the footer is
         // already at the edges and sets its own band rhythm.
         "group-data-[layout=banded]/dialog-content:mx-0 group-data-[layout=banded]/dialog-content:mb-0 group-data-[layout=banded]/dialog-content:px-5 group-data-[layout=banded]/dialog-content:py-3",
+        "group-data-fills-screen/dialog-content:rounded-none group-data-fills-screen/dialog-content:pb-safe-bottom-gutter",
+        // Said again for a banded one, whose own padding would win.
+        "group-data-[layout=banded]/dialog-content:group-data-fills-screen/dialog-content:pb-safe-bottom-gutter",
         className,
       )}
       {...props}
