@@ -1,3 +1,4 @@
+import { placeFixtureChat } from "@/__tests__/posted-transcript-jump";
 import { emptyConnectorUsage } from "@/__tests__/empty-connector-usage";
 import { setupConnectorUser } from "@/__tests__/connector-user";
 import "../../../../../__tests__/test-browser-apis";
@@ -81,7 +82,8 @@ vi.mock(
     ...(await importOriginal<
       typeof import("@/components/task-bots/task-panel/task-panel-open")
     >()),
-    openTaskChat: () => true,
+    openTaskChat: (taskId: string, chatId: string) =>
+      placeFixtureChat(taskId, chatId, "host-a"),
     openBotWithDraft: opening.drafted,
   }),
 );
@@ -403,7 +405,7 @@ afterEach(() => {
   resetTeamPageHarness();
   useSelectionAuthorityStore.getState().reset();
   useAuthStore.setState({ profile: null });
-  useChatTranscriptJumpStore.setState({ requestsByChatId: {} });
+  useChatTranscriptJumpStore.setState({ requestsByTileId: {} });
   opening.drafted.mockClear();
   vi.restoreAllMocks();
 });

@@ -1,3 +1,4 @@
+import { reportRecordPlacement } from "@/lib/tab-navigation";
 import { useLandingDecision } from "../first-landing-state";
 import { cloudChatIdOf } from "@traycer/protocol/persistence/chat-sync/cloud-chat-id";
 import {
@@ -1210,6 +1211,7 @@ export function useEpicRouteSynchronization(
     // rather than ours to honour over whatever they moved to. Spend the key so
     // a later arrival of the same record cannot revive it.
     if (hasExplicitFocus && focusRequestRetired) {
+      reportRecordPlacement(tabId, focusedAt, routeFocus, TILE_NOT_PLACED);
       lastAutoOpenKey.current = key;
       return;
     }
@@ -1307,6 +1309,8 @@ export function useEpicRouteSynchronization(
     const placed = placeRouteAutoOpen({
       decision,
       tabId,
+      reportPlacement: (placement) =>
+        reportRecordPlacement(tabId, focusedAt, routeFocus, placement),
       alreadyActive,
       previousCanvas,
       refusalNoticeId: agentFocusRefusalNoticeId(agentRequest),
@@ -1383,6 +1387,7 @@ export function useEpicRouteSynchronization(
     routeRequestedArtifactId,
     requestKeyId,
     requestedArtifactId,
+    routeFocus,
     requestedBoundHostId,
     agentTarget,
     agentAnswer,
@@ -3335,6 +3340,13 @@ function seededInstance(
   return getCurrentNestedFocusTarget(seeded)?.tileInstanceId ?? undefined;
 }
 
+function focusedCanvasPlacement(tabId: string): TilePlacement {
+  const instanceId = seededInstance(tabId, undefined);
+  return instanceId === undefined
+    ? TILE_NOT_PLACED
+    : { kind: "focused-existing", instanceId };
+}
+
 function routeTargetOpened(placement: TilePlacement): boolean {
   return placement.kind === "created" || placement.kind === "focused-existing";
 }
@@ -3342,6 +3354,7 @@ function routeTargetOpened(placement: TilePlacement): boolean {
 function placeRouteAutoOpen(args: {
   readonly decision: RoutePlacementDecision;
   readonly tabId: string;
+  readonly reportPlacement: (placement: TilePlacement) => void;
   readonly previousCanvas: EpicCanvasState | undefined;
   readonly alreadyActive: boolean;
   readonly refusalNoticeId: string | undefined;
@@ -3356,6 +3369,7 @@ function placeRouteAutoOpen(args: {
   const install = installAnswerExpectation(decision);
   if (install === "retry") return;
   if (install.kind === "refused") {
+    args.reportPlacement(TILE_NOT_PLACED);
     const notice = routePlacementRefusal(decision);
     if (notice !== undefined) toast.error(notice, { id: refusalNoticeId });
     return;
@@ -3366,6 +3380,7 @@ function placeRouteAutoOpen(args: {
     if (keepFocus) {
       spend(decision.answer !== null);
       observePendingTile(decision);
+      args.reportPlacement(focusedCanvasPlacement(tabId));
     }
     discardUnplacedChatOpenExpectation(install, TILE_NOT_PLACED);
     return seededInstance(tabId, args.previousCanvas);
@@ -3379,6 +3394,7 @@ function placeRouteAutoOpen(args: {
     decision.observeOpened(decision.answer, placement.instanceId);
   if (placement.kind === "focused-existing") observePendingTile(decision);
   discardUnplacedChatOpenExpectation(install, placement);
+  args.reportPlacement(placement);
   return placement.kind === "created" ? placement.instanceId : undefined;
 }
 

@@ -2,16 +2,16 @@ import { renderHook } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentMessagePeer } from "@traycer/protocol/host/agent/message-peer";
 import { useOpenA2AMessagePeer } from "@/hooks/agent/use-open-a2a-message-peer";
-import type { TabNavigationIntent } from "@/lib/tab-navigation/intents";
+import type { TabActivationIntent } from "@/lib/tab-navigation/intents";
 
 const mocks = vi.hoisted(() => ({
   navigate: vi.fn(),
-  openTile: vi.fn(),
+  openTile: vi.fn(() => null),
   activateTabIntent:
     vi.fn<
       (
         navigate: unknown,
-        intent: TabNavigationIntent,
+        intent: TabActivationIntent,
         extra: unknown,
       ) => boolean
     >(),
@@ -28,7 +28,9 @@ vi.mock("@tanstack/react-router", () => ({
 }));
 
 vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
-  useEpicTileNavigation: () => ({ openTile: mocks.openTile }),
+  useEpicTileNavigation: () => ({
+    openTile: mocks.openTile,
+  }),
 }));
 
 vi.mock("@/lib/epic-selectors", () => ({

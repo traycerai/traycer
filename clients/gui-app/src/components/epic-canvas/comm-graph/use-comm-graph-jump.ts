@@ -40,10 +40,8 @@ import {
 import { readChatTileSurfaceOwner } from "@/lib/chats/chat-tile-surface-owner";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
-import {
-  useChatTranscriptJumpStore,
-  type ChatTranscriptJumpTarget,
-} from "@/stores/chats/chat-transcript-jump-store";
+import { requestPlacedTranscriptJump } from "@/lib/chats/request-placed-transcript-jump";
+import type { ChatTranscriptJumpTarget } from "@/stores/chats/chat-transcript-jump-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import type { CommGraphAgentNode } from "@/lib/comm-graph/comm-graph-model";
@@ -139,7 +137,6 @@ export function useCommGraphJump(
   const { openTileReportingPlacement } = useEpicTileNavigation();
   const session = useMaybeOpenEpicHandle();
   const sessionHostId = useEpicSessionHostId() ?? UNKNOWN_HOST_PLACEHOLDER;
-  const requestTileJump = useChatTranscriptJumpStore((s) => s.requestTileJump);
 
   const recordedById = useMemo(
     () =>
@@ -166,12 +163,12 @@ export function useCommGraphJump(
         ownerHostId: agent.hostId,
         ownerUserId,
       };
+      const publicId =
+        publicIdOfHeldChat(address, state?.chatRecordRefs) ??
+        knownChatPublicId(address);
       const node = taskChatTileRef({
         ...address,
-        // Before a tab is looked for: without one, a copy of the chat matches.
-        publicId:
-          publicIdOfHeldChat(address, state?.chatRecordRefs) ??
-          knownChatPublicId(address),
+        publicId,
         name: agent.name,
         sessionHostId,
       });
@@ -194,15 +191,15 @@ export function useCommGraphJump(
       ) {
         return;
       }
-      requestTileJump(node.hostId, agent.id, placement.instanceId, place);
+      requestPlacedTranscriptJump(
+        {
+          instanceId: placement.instanceId,
+          identity: { chatId: agent.id, publicId },
+        },
+        place,
+      );
     },
-    [
-      epicId,
-      openTileReportingPlacement,
-      requestTileJump,
-      session,
-      sessionHostId,
-    ],
+    [epicId, openTileReportingPlacement, session, sessionHostId],
   );
 
   const openerOf = useCallback(

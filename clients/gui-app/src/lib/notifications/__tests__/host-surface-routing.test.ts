@@ -1,3 +1,5 @@
+import { acceptingEpicNavigate } from "@/__tests__/accept-epic-navigation";
+import { postedJumpForChat } from "@/__tests__/posted-transcript-jump";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import {
   navigationTarget,
@@ -35,10 +37,7 @@ import {
   EMPTY_WORKTREE_TIER_FILTERS,
   useWorktreesSettingsViewStore,
 } from "@/stores/settings/worktrees-settings-view-store";
-import {
-  chatTranscriptJumpKey,
-  useChatTranscriptJumpStore,
-} from "@/stores/chats/chat-transcript-jump-store";
+import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import { useWorktreeCleanupViewStore } from "@/stores/settings/worktree-cleanup-view-store";
 import {
   setSettingsHostSelection,
@@ -83,7 +82,7 @@ describe("host surface notification routing", () => {
       sortMode: DEFAULT_WORKTREE_SORT_MODE,
       tierFilters: EMPTY_WORKTREE_TIER_FILTERS,
     });
-    useChatTranscriptJumpStore.setState({ requestsByChatId: {} });
+    useChatTranscriptJumpStore.setState({ requestsByTileId: {} });
     useWorktreeCleanupViewStore.setState({
       view: "settings",
       focusedRunId: null,
@@ -477,7 +476,7 @@ describe("host surface notification routing", () => {
       1_000,
     );
 
-    expect(useChatTranscriptJumpStore.getState().requestsByChatId).toEqual({});
+    expect(useChatTranscriptJumpStore.getState().requestsByTileId).toEqual({});
     expect(navigate).toHaveBeenCalled();
   });
 
@@ -509,12 +508,8 @@ describe("host surface notification routing", () => {
       personReply: { blockId: "first" },
     });
     if (payload === null) throw new Error("missing chat route");
-    routeNotification(vi.fn(), payload, 1000);
-    expect(
-      useChatTranscriptJumpStore.getState().requestsByChatId[
-        chatTranscriptJumpKey("host-a", "chat-1")
-      ],
-    ).toMatchObject({
+    routeNotification(acceptingEpicNavigate, payload, 1000);
+    expect(postedJumpForChat("chat-1", "host-a")).toMatchObject({
       target: { kind: "block", blockId: "first" },
     });
   });
@@ -529,12 +524,10 @@ describe("host surface notification routing", () => {
       personReply: {},
     });
     if (payload === null) throw new Error("missing chat route");
-    routeNotification(vi.fn(), payload, 1000);
-    expect(
-      useChatTranscriptJumpStore.getState().requestsByChatId[
-        chatTranscriptJumpKey("host-a", "chat-1")
-      ],
-    ).toMatchObject({ target: { kind: "end" } });
+    routeNotification(acceptingEpicNavigate, payload, 1000);
+    expect(postedJumpForChat("chat-1", "host-a")).toMatchObject({
+      target: { kind: "end" },
+    });
   });
 
   it("turns only an unqualified completed chat payload into an end jump", () => {
@@ -571,38 +564,6 @@ describe("host surface notification routing", () => {
       messageId: "qualified-done-anchor",
       eventId: undefined,
     });
-  });
-
-  it("isolates same-id transcript jumps by origin host", () => {
-    const store = useChatTranscriptJumpStore.getState();
-    store.requestJump("host-a", "chat-1", {
-      kind: "message",
-      messageId: "message-a",
-    });
-    store.requestJump("host-b", "chat-1", {
-      kind: "message",
-      messageId: "message-b",
-    });
-
-    const state = useChatTranscriptJumpStore.getState();
-    const hostAKey = chatTranscriptJumpKey("host-a", "chat-1");
-    const hostBKey = chatTranscriptJumpKey("host-b", "chat-1");
-    expect(state.requestsByChatId[hostAKey]?.target).toEqual({
-      kind: "message",
-      messageId: "message-a",
-    });
-    expect(state.requestsByChatId[hostBKey]?.target).toEqual({
-      kind: "message",
-      messageId: "message-b",
-    });
-
-    const hostARequestId = state.requestsByChatId[hostAKey]?.requestId;
-    expect(hostARequestId).toBeDefined();
-    if (hostARequestId === undefined) return;
-    state.consumeJump("host-a", "chat-1", hostARequestId);
-    expect(
-      useChatTranscriptJumpStore.getState().requestsByChatId[hostBKey],
-    ).toBeDefined();
   });
 
   it("opens Settings → Connectors and requests that service in its environment", () => {
@@ -742,12 +703,8 @@ describe("host surface notification routing", () => {
     });
     if (payload === null) throw new Error("missing told route");
 
-    routeNotification(vi.fn(), payload, 1_000);
+    routeNotification(acceptingEpicNavigate, payload, 1_000);
 
-    expect(
-      useChatTranscriptJumpStore.getState().requestsByChatId[
-        chatTranscriptJumpKey("host-a", "bot-1")
-      ]?.target,
-    ).toEqual(target);
+    expect(postedJumpForChat("bot-1", "host-a")?.target).toEqual(target);
   });
 });

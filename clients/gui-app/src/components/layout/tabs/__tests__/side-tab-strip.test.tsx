@@ -111,10 +111,7 @@ import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
 import { installTabSyncCoordinator } from "@/lib/tab-sync/tab-sync-coordinator";
 import { KeybindingProvider } from "@/providers/keybinding-provider";
 import { WindowsBridgeContext } from "@/providers/windows-bridge-context";
-import {
-  chatTranscriptJumpKey,
-  useChatTranscriptJumpStore,
-} from "@/stores/chats/chat-transcript-jump-store";
+import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import { usePaneEmphasisStore } from "@/stores/epics/canvas/pane-emphasis-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
@@ -2442,7 +2439,7 @@ describe("<SideTabStrip />", () => {
       useStripDisclosureStore.setState({ expanded: {} });
       indicatorState.value = { epics: {}, chats: {} };
       useLayoutStore.setState({ ...OPEN_SIDEBAR_SNAPSHOT });
-      useChatTranscriptJumpStore.setState({ requestsByChatId: {} });
+      useChatTranscriptJumpStore.setState({ requestsByTileId: {} });
       usePaneEmphasisStore.setState({ outlinedInstanceId: null, flash: null });
     });
 
@@ -2932,12 +2929,6 @@ describe("<SideTabStrip />", () => {
             : "right";
         }
 
-        function requestedJump(chatId: string) {
-          return useChatTranscriptJumpStore.getState().requestsByChatId[
-            chatTranscriptJumpKey(HOST_ID, chatId)
-          ]?.target;
-        }
-
         async function renderAlphaWithChats(): Promise<void> {
           openEpicTabs(["Alpha"]);
           warmEpic(
@@ -3149,7 +3140,18 @@ describe("<SideTabStrip />", () => {
             expect(focusedPaneOf("e-alpha")).toBe(focused);
             const flash = usePaneEmphasisStore.getState().flash;
             expect(flash?.instanceId).toBe(flashes ? "tile-c-side" : undefined);
-            expect(requestedJump(chat)).toEqual({ kind: "end" });
+            const canvas =
+              useEpicCanvasStore.getState().canvasByTabId["e-alpha"];
+            const pane = collectPanes(canvas?.root ?? null).find(
+              ({ id }) => id === canvas?.activePaneId,
+            );
+            const instanceId = pane?.activeTabId;
+            if (instanceId === null || instanceId === undefined)
+              throw new Error("expected the receiving tab");
+            const pending =
+              useChatTranscriptJumpStore.getState().requestsByTileId;
+            expect(Object.keys(pending)).toEqual([instanceId]);
+            expect(pending[instanceId]?.target).toEqual({ kind: "end" });
           },
         );
 
@@ -3187,7 +3189,9 @@ describe("<SideTabStrip />", () => {
             "tile-c-side",
           );
           // The prompt's own landing is the live point: nothing parks an end jump.
-          expect(requestedJump("c-side")).toBeUndefined();
+          expect(
+            useChatTranscriptJumpStore.getState().requestsByTileId,
+          ).toEqual({});
         });
       });
     });

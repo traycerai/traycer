@@ -112,9 +112,12 @@ export function personMessage(messageId: string, at: number): UserMessage {
 
 export function jumpTo(target: ChatTranscriptJumpTarget): void {
   act(() => {
-    useChatTranscriptJumpStore
-      .getState()
-      .requestJump(CHAT_ARTIFACT.hostId, CHAT_ARTIFACT.id, target);
+    useChatTranscriptJumpStore.getState().requestJump({
+      tileInstanceId: CHAT_ARTIFACT.instanceId,
+      chatId: CHAT_ARTIFACT.id,
+      publicId: null,
+      target: target,
+    });
   });
 }
 
