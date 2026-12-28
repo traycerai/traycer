@@ -13,6 +13,11 @@ import {
   type GitChangedFile,
   type GitGetFileDiffResponse,
 } from "@traycer/protocol/host";
+import { fileContentRevision } from "@/lib/workspace/file-content-revision";
+import { getSharedHighlighter } from "@pierre/diffs";
+import { useDiffClickToEdit } from "@/components/diff/use-diff-click-to-edit";
+import { WorkspaceFileRenderer } from "@/components/epic-canvas/workspace-file/workspace-file-renderer";
+import { useFileEditSession } from "@/hooks/workspace/use-file-edit-session";
 import { FileDiffContent } from "@/components/epic-canvas/git-diff/file-diff-content";
 import { useGitDiffEditing } from "@/components/epic-canvas/git-diff/git-diff-editing";
 import { DiffWorkerPoolProvider } from "@/components/diff-worker-pool-provider";
@@ -114,7 +119,7 @@ const spine = new HostClient({
         harness.notify();
         return response;
       },
-      "workspace.writeFile": (params) => {
+      "workspace.writeFile": async (params) => {
         harness.worktreeContent = params.content;
         harness.comparisonIdentity = "cmp-2";
         harness.writeCount += 1;
@@ -123,7 +128,7 @@ const spine = new HostClient({
           status: "saved" as const,
           workspacePath: params.workspacePath,
           filePath: params.filePath,
-          revision: `rev-${harness.writeCount}`,
+          revision: await fileContentRevision(params.content),
         };
       },
     },
@@ -185,6 +190,10 @@ export function DiffEditFocusFixture() {
         editing.editAdapter.editorOptions.onAttach?.(editor, fileInstance);
       },
       onChange: (file, lineAnnotations, event) => {
+        testStateRef.current?.setAttribute(
+          "data-line",
+          file.contents.split("\n")[29],
+        );
         changeCountRef.current += 1;
         writeTestState();
         editing.editAdapter.editorOptions.onChange?.(
@@ -253,6 +262,7 @@ export function DiffEditFocusFixture() {
           data-worker-quiet="false"
           data-write-count="0"
           data-comparison-identity={harness.comparisonIdentity}
+          data-saved-line={harness.worktreeContent.split("\n")[29]}
           data-stale={editing.stale ? "true" : "false"}
           data-activation-error={editing.notice ?? ""}
         />
@@ -280,10 +290,96 @@ export function DiffEditFocusFixture() {
   );
 }
 
+const params = new URLSearchParams(location.search);
+const plain = params.has("plain");
+const identity = {
+  userId: null,
+  hostId: mockLocalHostEntry.hostId,
+  workspacePath: RUNNING_DIR,
+  filePath: plain ? "example.txt" : FILE_NAME,
+};
+const initialText = "const first = 1;\nconst second = 2;";
+
+function FileEditorFixture() {
+  const surfaceId = "file-editor";
+  const session = useFileEditSession({
+    identity,
+    surfaceId,
+    client: hostClient,
+    diskContent: initialText,
+    autoAttach: true,
+  });
+  const editing = session.state?.ownerSurfaceId === surfaceId;
+  const content = session.state?.draftContent ?? initialText;
+  const adapter = useDiffClickToEdit({
+    surfaceId,
+    active: editing,
+    enabled: true,
+    onActivate: async (request) => {
+      await request.editorReady;
+      return session.activate(request, initialText);
+    },
+    onChange: session.setDraft,
+    onBlur: session.flush,
+    onSaveShortcut: session.flush,
+    onActivationError: (error) => {
+      throw error;
+    },
+  });
+  const saved = useSyncExternalStore(
+    (listener) => harness.subscribe(listener),
+    () => (harness.writeCount === 0 ? "" : harness.worktreeContent),
+  );
+  return (
+    <ResolvedThemeContext.Provider
+      value={{ resolvedTheme: "light", themePreset: DEFAULT_THEME_PRESET }}
+    >
+      <DiffWorkerPoolProvider>
+        <output
+          id="test-state"
+          data-status={session.state?.status}
+          data-model={content}
+          data-saved={saved}
+          data-attached={String(adapter.attached)}
+        />
+        <div id="tile">
+          <WorkspaceFileRenderer
+            content={content}
+            fileName={identity.filePath}
+            language={plain ? "text" : "typescript"}
+            editing={editing}
+            editAdapter={adapter}
+            wordWrap={false}
+            revealLine={null}
+            revealNonce={null}
+            findTarget={null}
+            onRevealConsumed={() => undefined}
+            fileIdentity={null}
+          />
+        </div>
+      </DiffWorkerPoolProvider>
+    </ResolvedThemeContext.Provider>
+  );
+}
+
+if (params.has("missing") || params.has("cold")) {
+  // The worker can colour the read view even when the editor's own
+  // highlighter cannot load a grammar. Keep this page cold for every key.
+  const highlighter = await getSharedHighlighter({ themes: [], langs: [] });
+  const load = highlighter.loadLanguage.bind(highlighter);
+  const loaded = highlighter.getLoadedLanguages.bind(highlighter);
+  highlighter.getLoadedLanguages = () => [];
+  highlighter.loadLanguage = async (...languages) => {
+    if (params.has("missing")) throw new Error("test grammar unavailable");
+    highlighter.getLoadedLanguages = loaded;
+    await load(...languages);
+  };
+}
+
 const rootElement = document.getElementById("root");
 if (rootElement === null) throw new Error("Missing browser regression root");
 createRoot(rootElement).render(
   <QueryClientProvider client={queryClient}>
-    <DiffEditFocusFixture />
+    {params.has("file") ? <FileEditorFixture /> : <DiffEditFocusFixture />}
   </QueryClientProvider>,
 );
