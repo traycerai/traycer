@@ -526,12 +526,22 @@ interface ClaimPress {
   done: Promise<unknown> | null;
 }
 
-/** A link to copy that is being made. */
-interface PlainPress {
+/** Cancel was pressed while a link to copy was being made. */
+export class TelegramLinkCancelledError extends Error {
+  constructor() {
+    super("The Telegram setup was cancelled while its link was made.");
+  }
+}
+
+interface LinkPress {
   readonly stamp: string;
   cancelled: boolean;
+}
+
+/** A link to copy that is being made, for every press until it is here. */
+interface PendingLink extends LinkPress {
   /** Settles once the claim, and the cancel it ends with, are over. */
-  done: Promise<unknown>;
+  readonly link: Promise<string>;
 }
 
 export interface BotTelegram {
@@ -618,7 +628,7 @@ export function useBotTelegram(args: {
   } | null>(null);
   const [claimsOut, setClaimsOut] = useState(0);
   const claiming = useRef<ClaimPress | null>(null);
-  const copying = useRef<PlainPress | null>(null);
+  const copying = useRef<PendingLink | null>(null);
   /** Settles once the write that is out has answered. */
   const out = useRef<Promise<void> | null>(null);
   const queuedRemove = useRef<{
@@ -679,7 +689,8 @@ export function useBotTelegram(args: {
   ): Promise<TelegramCode | null> => {
     // A cancelled claim still ends its setup, which this one could join.
     await press.done;
-    if (copying.current?.cancelled === true) await copying.current.done;
+    if (copying.current?.cancelled === true)
+      await copying.current.link.catch(() => null);
     const wanted = (): boolean => !press.cancelled && mayWrite();
     // The Telegram bot is made with the picture the server holds by then.
     if (press.meanwhile !== null)
@@ -698,6 +709,30 @@ export function useBotTelegram(args: {
     const next = heldCodeOf(made);
     settle({ kind: "code", code: next });
     return next;
+  };
+
+  const takeLink = async (
+    press: LinkPress,
+    before: PendingLink | null,
+  ): Promise<string> => {
+    try {
+      await before?.link.catch(() => null);
+      const made = press.cancelled
+        ? null
+        : await claims.mutateAsync({
+            kind: "plain",
+            overLimit: false,
+            cancelled: () => press.cancelled,
+          });
+      if (made === null) throw new TelegramLinkCancelledError();
+      return made.url;
+    } catch (error) {
+      if (!press.cancelled) throw error;
+      if (error instanceof LateCancelError) toast.error(COULD_NOT_CANCEL);
+      throw new TelegramLinkCancelledError();
+    } finally {
+      if (copying.current === press) copying.current = null;
+    }
   };
 
   const claim = async (
@@ -870,25 +905,13 @@ export function useBotTelegram(args: {
     renewCode: () => {
       void claim(false, null);
     },
-    plainLink: async () => {
-      const press: PlainPress = {
-        stamp,
-        cancelled: false,
-        done: Promise.resolve(),
-      };
-      const claimed = claims.mutateAsync({
-        kind: "plain",
-        overLimit: false,
-        cancelled: () => press.cancelled,
-      });
-      press.done = claimed.catch(() => null);
-      copying.current = press;
-      const made = await claimed.finally(() => {
-        if (copying.current === press) copying.current = null;
-      });
-      if (made === null)
-        throw new BotConnectorSettingsError({ kind: "unavailable" });
-      return made.url;
+    plainLink: () => {
+      const before = copying.current?.stamp === stamp ? copying.current : null;
+      if (before?.cancelled === false) return before.link;
+      const press = { stamp, cancelled: false };
+      const link = takeLink(press, before);
+      copying.current = Object.assign(press, { link });
+      return link;
     },
     needApp: () => hold({ kind: "no_app" }),
     cancel: () => {

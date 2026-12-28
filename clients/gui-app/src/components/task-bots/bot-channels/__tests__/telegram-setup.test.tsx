@@ -1,6 +1,7 @@
 import { button, claims, pressTelegram, SCAN } from "./telegram-setup-support";
 import { setupConnectorUser } from "@/__tests__/connector-user";
 import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
+import { toast } from "sonner";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   BOT,
@@ -101,33 +102,43 @@ describe("setting Telegram up on a computer", () => {
     );
   });
 
-  it("ends the setup of a link that was still being made at Cancel", async () => {
-    const server = createTelegramServer({});
-    const user = setupConnectorUser();
-    const { queryClient } = mountTelegram(server, DESKTOP_EDITOR);
-    await pressTelegram(user);
-    const copied = await navigator.clipboard.readText();
-    const gate = Promise.withResolvers<void>();
-    server.state.telegramClaimGate = gate.promise;
-    await user.click(button("Copy link"));
-    await user.click(button("Cancel"));
-    await waitFor(() =>
-      expect(opsOf(server, "telegram.cancel")).toHaveLength(1),
-    );
+  it.each([
+    ["once", 1],
+    ["twice", 2],
+  ])(
+    "ends the setup of a link still being made at Cancel, pressed %s",
+    async (_name, presses) => {
+      const error = vi.spyOn(toast, "error");
+      const server = createTelegramServer({});
+      const user = setupConnectorUser();
+      const { queryClient } = mountTelegram(server, DESKTOP_EDITOR);
+      await pressTelegram(user);
+      const copied = await navigator.clipboard.readText();
+      const gate = Promise.withResolvers<void>();
+      server.state.telegramClaimGate = gate.promise;
+      for (let press = 0; press < presses; press += 1)
+        await user.click(button("Copy link"));
+      expect(claims(server)).toHaveLength(2);
+      await user.click(button("Cancel"));
+      await waitFor(() =>
+        expect(opsOf(server, "telegram.cancel")).toHaveLength(1),
+      );
 
-    await act(async () => {
-      gate.resolve();
-      await gate.promise;
-    });
+      await act(async () => {
+        gate.resolve();
+        await gate.promise;
+      });
 
-    await waitFor(() =>
-      expect(opsOf(server, "telegram.cancel")).toHaveLength(2),
-    );
-    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
-    expect(server.state.telegram.state.kind).toBe("none");
-    expect(await navigator.clipboard.readText()).toBe(copied);
-    expect(screen.queryByRole("status")).toBeNull();
-  });
+      await waitFor(() =>
+        expect(opsOf(server, "telegram.cancel")).toHaveLength(2),
+      );
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+      expect(server.state.telegram.state.kind).toBe("none");
+      expect(await navigator.clipboard.readText()).toBe(copied);
+      expect(screen.queryByRole("status")).toBeNull();
+      expect(error).not.toHaveBeenCalled();
+    },
+  );
 
   it("starts again only once a link cancelled in the making has ended", async () => {
     const server = createTelegramServer({});
