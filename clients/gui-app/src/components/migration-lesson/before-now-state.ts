@@ -1,4 +1,4 @@
-import type { BeforeNowPair } from "@/components/migration-lesson/before-now-pairs";
+import type { NowGroup } from "@/components/migration-lesson/before-now-pairs";
 
 export type BeforeNowSide = "before" | "now";
 
@@ -15,12 +15,12 @@ export interface BeforeNowState {
 /** `open`, and with it the bot whose workers `chatId` is one of. */
 export function openWithChat(
   open: ReadonlySet<string>,
-  pairs: readonly BeforeNowPair[],
+  groups: readonly NowGroup[],
   chatId: string,
 ): ReadonlySet<string> {
-  const above = pairs
-    .flatMap((pair) => pair.now)
-    .find(({ workers }) => workers.some(({ chat }) => chat.id === chatId));
+  const above = groups.find(({ workers }) =>
+    workers.some(({ chat }) => chat.id === chatId),
+  );
   return above === undefined ? open : new Set(open).add(above.top.id);
 }
 

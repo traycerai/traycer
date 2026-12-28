@@ -423,8 +423,10 @@ function viewInLesson(
 ): BeforeNowState | null {
   const lit = viewOfWait?.lit ?? null;
   if (viewOfWait === null || lit === null) return viewOfWait;
-  const pairs = beforeNowPairs(lessonChats(rows, migratedAt));
-  return { lit, open: openWithChat(viewOfWait.open, pairs, lit.chatId) };
+  const groups = beforeNowPairs(lessonChats(rows, migratedAt)).flatMap(
+    (pair) => pair.now,
+  );
+  return { lit, open: openWithChat(viewOfWait.open, groups, lit.chatId) };
 }
 
 function useOtherWindowIsOpen(): boolean {

@@ -28,6 +28,7 @@ import { useStreamAuthRevalidator } from "@/lib/host/stream-auth-revalidator";
 import { useQueryEntrySubscribe } from "@/lib/query/use-query-entry-subscribe";
 import { queryKeys } from "@/lib/query-keys";
 import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
 export const ASK_METHOD = "epic.previewChatRoleChange";
 export const CHANGE_METHOD = "epic.changeChatRole";
@@ -60,6 +61,17 @@ export function offeredPlaces(
       from === kind &&
       changes.some((change) => change.from === from && change.to === to),
   ).map(({ to }) => to);
+}
+
+/** Whether the chat is a worker that the person can change. */
+export function isOwnWorker(chat: ChatProjection): boolean {
+  return (
+    chat.chatKind === "agent" &&
+    chat.threadOf === undefined &&
+    chat.ownedByViewer &&
+    chat.archivedAt === null &&
+    !chat.pendingMove
+  );
 }
 
 /** Whether the computer can make one of the changes this app offers. */

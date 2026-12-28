@@ -1,12 +1,14 @@
-import { useEffect, useEffectEvent, useMemo, type ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
 import { AskWhatCanChange } from "@/components/chat-role-change/ask-what-can-change";
 import { ChatChangeRowEnd } from "@/components/chat-role-change/chat-change-row-end";
 import { RoleChangeHeading } from "@/components/chat-role-change/role-change-heading";
+import { useLightDoneChange } from "@/components/chat-role-change/use-light-done-change";
 import {
   archivedChats,
   beforeNowPairs,
   type BeforeNowChat,
 } from "@/components/migration-lesson/before-now-pairs";
+import type { BeforeNowState } from "@/components/migration-lesson/before-now-state";
 import { BeforeNowView } from "@/components/migration-lesson/before-now-view";
 import { LessonBottomLine } from "@/components/migration-lesson/lesson-bottom-line";
 import { lessonChats } from "@/components/migration-lesson/lesson-chats";
@@ -20,10 +22,6 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { useEpicStore } from "@/hooks/use-epic-store";
-import {
-  subscribeDoneChange,
-  type DoneChange,
-} from "@/lib/chat-role-change/role-change-store";
 
 /** What the migration made of the person's own chats of the task around. */
 export function MigrationLessonContent(props: {
@@ -41,18 +39,10 @@ export function MigrationLessonContent(props: {
     () => [...new Set(rows.allIds.flatMap((id) => rows.byId[id].hostId ?? []))],
     [rows],
   );
-  const showDone = useEffectEvent(({ chatId }: DoneChange) => {
-    changeLesson(visit, {
-      view: { ...visit.view, lit: { chatId, from: "before" } },
-    });
-  });
-  useEffect(
-    () =>
-      subscribeDoneChange(epicId, (done) => {
-        showDone(done);
-      }),
-    [epicId],
-  );
+  const changeView = (view: BeforeNowState): void => {
+    changeLesson(visit, { view });
+  };
+  useLightDoneChange(epicId, visit.view, changeView);
   const failed = visit.save === "failed";
   return (
     <>
@@ -67,9 +57,7 @@ export function MigrationLessonContent(props: {
       <BeforeNowView
         pairs={pairs}
         state={visit.view}
-        onStateChange={(view) => {
-          changeLesson(visit, { view });
-        }}
+        onStateChange={changeView}
         nowSlot={<RoleChangeHeading epicId={epicId} />}
         showsNumbers={areWhole}
         archived={archived}
