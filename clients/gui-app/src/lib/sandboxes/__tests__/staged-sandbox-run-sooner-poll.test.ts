@@ -3,15 +3,14 @@ import {
   harness,
   DIALABLE,
   LEGACY_READY_SETTINGS,
+  NEW_HOST_ID,
   PERSONAL_NEW,
+  SANDBOX_ID,
   row,
 } from "./staged-sandbox-run-harness";
 import { stagedSandboxRuns } from "./staged-sandbox-run-test-support";
-import {
-  runStagedSandbox,
-  stagedRowPollDue,
-} from "@/lib/sandboxes/staged-sandbox-run";
-import { NewSandboxStart } from "@/lib/sandboxes/new-sandbox-start";
+import { runStagedSandbox } from "@/lib/sandboxes/staged-sandbox-run";
+import { refreshDirectoryPaced } from "@/lib/host/paced-directory-refresh";
 import { composerSurfaceKey } from "@/stores/host/surface-host-selection-store";
 import {
   holdHandoffOwner,
@@ -22,8 +21,6 @@ import {
 } from "@/stores/composer/staged-sandbox-store";
 import * as setup from "@/hooks/sandboxes/use-sandbox-setup-held";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
-import type { SandboxFetchResult } from "@traycer-clients/shared/host-client/sandbox-control";
-import { sandboxRowQueryOptions } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { appLogger } from "@/lib/logger";
 import {
   finishSandboxDelivery,
@@ -51,11 +48,13 @@ function startRun(options: {
   readonly sendTaken?: boolean;
   readonly draftStart?: boolean;
   readonly retainedRequest?: boolean;
+  readonly primeDirectory?: boolean;
   readonly answers: SandboxSummary[];
 }) {
   const base = harness({}, true, 0);
   onTestFinished(() => base.directory.dispose());
   vi.spyOn(base.directory, "findById").mockReturnValue(null);
+  const readSettings = vi.fn(() => Promise.resolve(LEGACY_READY_SETTINGS));
   const getSandbox = vi
     .spyOn(base.auth, "getSandbox")
     .mockImplementation(() => {
@@ -77,26 +76,26 @@ function startRun(options: {
     if (requestId === null) throw new Error("Expected retained create key");
     useStagedSandboxStore.getState().report(surfaceKey, {
       clientRequestId: requestId,
-      createdSandboxId: "sbx_new",
-      createdHostId: "host-new",
+      createdSandboxId: SANDBOX_ID,
+      createdHostId: NEW_HOST_ID,
       startedAt: Date.now() - 1_000,
     });
   }
+  if (options.primeDirectory) refreshDirectoryPaced(base.directory, Date.now());
   const deps = {
     ...base.deps,
     now: () => Date.now(),
     sleep: (ms: number) =>
       new Promise<void>((resolve) => setTimeout(resolve, ms)),
-    readSettings: () => Promise.resolve(LEGACY_READY_SETTINGS),
+    readSettings,
   };
   const run = options.draftStart
     ? runStagedSandbox(surfaceKey, false, { taskId: null, resume: false }, deps)
     : runWithRequest(false, options.resume ?? false, deps);
-  return { base, getSandbox, run };
+  return { base, getSandbox, readSettings, run };
 }
 
-it("uses one 500 ms earlier row read for each creating phase and returns to the regular cadence", async () => {
-  vi.setSystemTime(1_000_000);
+it("keeps the 2 s row cadence while creating moves through attaching and proxy reachable", async () => {
   const startedAt = Date.now();
   const readAt: number[] = [];
   const answers = [
@@ -112,33 +111,12 @@ it("uses one 500 ms earlier row read for each creating phase and returns to the 
   });
 
   await vi.advanceTimersByTimeAsync(0);
-  await vi.advanceTimersByTimeAsync(500);
-  expect(stagedRowPollDue(surfaceKey)).toBe(false);
-  await vi.advanceTimersByTimeAsync(500);
-  expect(stagedRowPollDue(surfaceKey)).toBe(false);
+  await vi.advanceTimersByTimeAsync(2_000);
   await vi.advanceTimersByTimeAsync(2_000);
 
-  expect(getSandbox).toHaveBeenCalledTimes(4);
-  expect(readAt).toEqual([0, 500, 1_000, 3_000]);
+  expect(getSandbox).toHaveBeenCalledTimes(3);
+  expect(readAt).toEqual([0, 2_000, 4_000]);
   expect(stageOf().phase).toBe("creating");
-});
-
-it("arms one bounded early look for each creating phase", () => {
-  let now = 0;
-  const start = new NewSandboxStart(() => now);
-  const attaching = row({ state: "creating", phase: "attaching" });
-  const proxy = row({ state: "creating", phase: "proxy-reachable" });
-
-  expect(start.earlyLook(attaching)).toBe(true);
-  expect(start.earlyLook(attaching)).toBe(false);
-  expect(start.earlyLook(proxy)).toBe(true);
-  expect(start.earlyLook(proxy)).toBe(false);
-  start.trigger = "early";
-  start.beginRead();
-  now = 499;
-  expect(start.pollDue()).toBe(false);
-  now = 500;
-  expect(start.pollDue()).toBe(true);
 });
 
 it.each([
@@ -165,73 +143,33 @@ it.each([
     openTerminal: true,
     draftStart: false,
   },
-])("does not add earlier polls for $label", async (options) => {
-  const { getSandbox } = startRun({
-    answers: [row({ state: "creating", phase: "proxy-reachable" })],
-    ...options,
-  });
+])(
+  "does not run the missing-registration exception for $label",
+  async (options) => {
+    const { base, getSandbox, readSettings } = startRun({
+      primeDirectory: true,
+      answers: [
+        row({
+          state: "awake",
+          frozen: false,
+          guestConfigured: true,
+          phase: "ready",
+        }),
+      ],
+      ...options,
+    });
 
-  await vi.advanceTimersByTimeAsync(1_999);
-  expect(getSandbox).toHaveBeenCalledTimes(1);
-  await vi.advanceTimersByTimeAsync(1);
-  expect(getSandbox).toHaveBeenCalledTimes(2);
-});
+    await vi.advanceTimersByTimeAsync(0);
 
-it("joins a mounted row read at 500 ms instead of sending a duplicate GET", async () => {
-  const held = Promise.withResolvers<SandboxFetchResult>();
-  const { base, getSandbox } = startRun({
-    answers: [row({ state: "creating", phase: "attaching" })],
-  });
-  getSandbox.mockImplementationOnce(() =>
-    Promise.resolve({
-      kind: "ok",
-      sandbox: row({ state: "creating", phase: "attaching" }),
-    }),
-  );
-  getSandbox.mockReturnValueOnce(held.promise);
-
-  await vi.advanceTimersByTimeAsync(0);
-  await vi.advanceTimersByTimeAsync(400);
-  const mountedRead = base.deps.queryClient.fetchQuery(
-    sandboxRowQueryOptions(base.auth, null, "sbx_new", true),
-  );
-  await vi.advanceTimersByTimeAsync(100);
-
-  expect(getSandbox).toHaveBeenCalledTimes(2);
-  held.resolve({
-    kind: "ok",
-    sandbox: row({ state: "creating", phase: "proxy-reachable" }),
-  });
-  await mountedRead;
-});
-
-it("does not repeat a completed mounted row read at 500 ms", async () => {
-  const { base, getSandbox } = startRun({
-    answers: [row({ state: "creating", phase: "attaching" })],
-  });
-  getSandbox.mockImplementationOnce(() =>
-    Promise.resolve({
-      kind: "ok",
-      sandbox: row({ state: "creating", phase: "attaching" }),
-    }),
-  );
-  getSandbox.mockImplementationOnce(() =>
-    Promise.resolve({
-      kind: "ok",
-      sandbox: row({ state: "creating", phase: "attaching" }),
-    }),
-  );
-
-  await vi.advanceTimersByTimeAsync(0);
-  await vi.advanceTimersByTimeAsync(400);
-  await base.deps.queryClient.fetchQuery(
-    sandboxRowQueryOptions(base.auth, null, "sbx_new", true),
-  );
-  expect(getSandbox).toHaveBeenCalledTimes(2);
-  await vi.advanceTimersByTimeAsync(100);
-
-  expect(getSandbox).toHaveBeenCalledTimes(2);
-});
+    expect(getSandbox).toHaveBeenCalledOnce();
+    expect(base.directory.refreshes).toBe(
+      options.label === "a resumed new stage with its create key retained"
+        ? 1
+        : 2,
+    );
+    expect(readSettings).not.toHaveBeenCalled();
+  },
+);
 
 it.each([
   {
@@ -256,27 +194,41 @@ it.each([
   expect(base.directory.refreshes).toBe(1);
 });
 
-it("refreshes for a team sandbox once its row is ready and registration is missing", async () => {
-  const teamTarget = {
-    ...PERSONAL_NEW,
-    configuration: { kind: "team", teamId: "team-1", teamName: "QA" },
-  } as const;
-  const { base } = startRun({
-    target: teamTarget,
-    answers: [
-      row({
-        state: "awake",
-        frozen: false,
-        guestConfigured: true,
-        phase: "ready",
-      }),
-    ],
-  });
+it.each([
+  { label: "personal", configuration: { kind: "personal" } as const },
+  {
+    label: "team",
+    configuration: { kind: "team", teamId: "team-1", teamName: "QA" } as const,
+  },
+])(
+  "refreshes once for a ready $label sandbox during shared cooldown",
+  async ({ configuration }) => {
+    const { base, readSettings } = startRun({
+      target: { ...PERSONAL_NEW, configuration },
+      primeDirectory: true,
+      answers: [
+        row({
+          state: "awake",
+          frozen: false,
+          guestConfigured: true,
+          phase: "ready",
+        }),
+        row({
+          state: "awake",
+          frozen: false,
+          guestConfigured: true,
+          phase: "ready",
+        }),
+      ],
+    });
 
-  await vi.advanceTimersByTimeAsync(0);
-
-  expect(base.directory.refreshes).toBe(2);
-});
+    await vi.advanceTimersByTimeAsync(0);
+    expect(base.directory.refreshes).toBe(3);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(base.directory.refreshes).toBe(3);
+    expect(readSettings).not.toHaveBeenCalled();
+  },
+);
 
 it("writes the actual start readiness timing on the delivery line after handoff", async () => {
   let now = 0;
@@ -296,7 +248,7 @@ it("writes the actual start readiness timing on the delivery line after handoff"
   });
   vi.spyOn(base.directory, "findById").mockReturnValue(DIALABLE);
   onTestFinished(holdHandoffOwner(surfaceKey, null, ownerGoneOnUnmount));
-  await vi.advanceTimersByTimeAsync(500);
+  await vi.advanceTimersByTimeAsync(2_000);
   const stage = readStagedSandbox(surfaceKey);
   if (stage === null) throw new Error("Expected staged handoff");
   expect(stage.phase).toBe("handoff");
@@ -314,8 +266,8 @@ it("writes the actual start readiness timing on the delivery line after handoff"
     ([message]) => message === "[sandbox-delivery]",
   );
   expect(line?.[1]).toMatchObject({
-    awakeReadTrigger: "early",
-    awakeAfterCreateMs: 500,
+    awakeReadTrigger: "sleep",
+    awakeAfterCreateMs: 2_000,
     readyToDialMs: 0,
     dialWaitFor: "none",
   });

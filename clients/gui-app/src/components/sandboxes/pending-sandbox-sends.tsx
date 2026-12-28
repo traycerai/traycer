@@ -382,7 +382,6 @@ import {
   pendingProbePauseMs,
   settleVerdict,
   stagedRunActive,
-  stagedRowPollDue,
   stagedWakeRefusalMessage,
   wakeRefusalMessage,
 } from "@/lib/sandboxes/staged-sandbox-run";
@@ -1545,12 +1544,12 @@ function PendingSendDelivery(
     return startVisibleInterval({
       tick: () => {
         refetchAgent();
-        if (stagedRowPollDue(surfaceKey)) void refetchSandboxes();
+        void refetchSandboxes();
       },
       intervalMs: READINESS_POLL_MS,
       fireOnShow: true,
     });
-  }, [polling, refetchAgent, refetchSandboxes, surfaceKey]);
+  }, [polling, refetchAgent, refetchSandboxes]);
   const waitingSince =
     delivering && plan.effects.includes("report-provider")
       ? stage.stepAt

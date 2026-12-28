@@ -1,12 +1,9 @@
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
-import type { SandboxSingleRowAnswer } from "@/hooks/sandboxes/use-sandbox-list-query";
 import type { HostDirectoryService } from "@/lib/host/host-directory-service";
 
-export const EARLY_LOOK_MS = 500;
 export type RowTrigger =
   | "initial"
   | "sleep"
-  | "early"
   | "registration"
   | "stamp"
   | "status"
@@ -22,16 +19,11 @@ export interface StartTiming {
 
 /** One new sandbox requested by Send. Never shared with wakes or background starts. */
 export class NewSandboxStart {
-  private readonly seen = new Set<string>();
   private readonly createdAt: number;
-  private earlyAt: number | undefined;
   private readyAt: number | undefined;
   private checkedDirectory = false;
   private lastGate: DialGate | "none" = "none";
   readonly timing: StartTiming = {};
-  trigger: RowTrigger = "initial";
-  lastAnswer: SandboxSingleRowAnswer | null | undefined;
-
   private readonly now: () => number;
 
   constructor(now: () => number) {
@@ -39,28 +31,9 @@ export class NewSandboxStart {
     this.createdAt = now();
   }
 
-  earlyLook(row: SandboxSummary | null | undefined): boolean {
-    if (row?.state !== "creating") return false;
-    const { phase } = row;
-    if (phase !== "attaching" && phase !== "proxy-reachable") return false;
-    if (this.seen.has(phase)) return false;
-    this.seen.add(phase);
-    return true;
-  }
-
-  beginRead(): void {
-    if (this.trigger === "early") this.earlyAt = this.now();
-  }
-
-  pollDue(): boolean {
-    return (
-      this.earlyAt === undefined || this.now() - this.earlyAt >= EARLY_LOOK_MS
-    );
-  }
-
-  awake(row: SandboxSummary): void {
+  awake(row: SandboxSummary, trigger: RowTrigger): void {
     const now = this.now();
-    this.timing.awakeReadTrigger ??= this.trigger;
+    this.timing.awakeReadTrigger ??= trigger;
     this.timing.awakeAfterCreateMs ??= Math.round(now - this.createdAt);
     if (row.phase === "ready" && row.guestConfigured === true)
       this.readyAt ??= now;

@@ -76,11 +76,7 @@ import type { AuthService } from "@/lib/auth/auth-service";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { isDocumentVisible } from "@/lib/dom/document-visibility";
 import type { HostDirectoryService } from "@/lib/host";
-import {
-  NewSandboxStart,
-  EARLY_LOOK_MS,
-  type RowTrigger,
-} from "./new-sandbox-start";
+import { NewSandboxStart, type RowTrigger } from "./new-sandbox-start";
 import { refreshDirectoryPaced } from "@/lib/host/paced-directory-refresh";
 import { dialableHostEndpoint } from "@/lib/host/transport-key";
 import { rereadMountedQueries } from "@/lib/host/reread-mounted-queries";
@@ -232,18 +228,10 @@ export interface StagedSandboxRunDeps {
  * old run sees it is no longer current and stops).
  */
 const running = new Map<string, string>();
-
-interface ActiveRun {
-  readonly clientRequestId: string;
-  readonly budget: RunBudget;
-  start?: NewSandboxStart;
-}
-const activeRuns = new Map<string, ActiveRun>();
-
-/** The pending send watches this same row. Let an early look cover its tick. */
-export function stagedRowPollDue(surfaceKey: string): boolean {
-  return activeRuns.get(surfaceKey)?.start?.pollDue() ?? true;
-}
+const activeBudgets = new Map<
+  string,
+  { readonly clientRequestId: string; readonly budget: RunBudget }
+>();
 
 /**
  * The sentence for an attempt's own refused wake, while its sandbox
@@ -706,8 +694,8 @@ async function drivePreparedRun(
     fail(surfaceKey, { kind: "unavailable", freshCreateKey: false });
     return;
   }
-  const budgetEntry: ActiveRun = { clientRequestId, budget: prepared.budget };
-  activeRuns.set(surfaceKey, budgetEntry);
+  const budgetEntry = { clientRequestId, budget: prepared.budget };
+  activeBudgets.set(surfaceKey, budgetEntry);
   try {
     const started = await startStagedRun(
       {
@@ -719,7 +707,6 @@ async function drivePreparedRun(
       deps,
     );
     if (started === null) return;
-    if (started.newSend) budgetEntry.start = started.newSend;
     let budgetFrom = prepared.startedAt;
     // A recovery restarts the budget, and a reload during it must find the restart.
     const { failure } = stage;
@@ -745,8 +732,8 @@ async function drivePreparedRun(
       prepared.budget,
     );
   } finally {
-    if (activeRuns.get(surfaceKey) === budgetEntry)
-      activeRuns.delete(surfaceKey);
+    if (activeBudgets.get(surfaceKey) === budgetEntry)
+      activeBudgets.delete(surfaceKey);
   }
 }
 
@@ -855,7 +842,7 @@ function raiseRunBudget(
     !sandboxSessionCurrent(run.session, deps.auth)
   )
     return;
-  const active = activeRuns.get(surfaceKey);
+  const active = activeBudgets.get(surfaceKey);
   const liveBudget =
     active?.clientRequestId === clientRequestId ? active.budget : budget;
   const attempt = readStagedSandbox(surfaceKey)?.createAttempt ?? null;
@@ -1753,14 +1740,12 @@ function wokeWithin(
 type PollReason = "host" | "waiting" | "settings";
 
 /** The pause after each of one wait's rounds: short at first once awake. */
-function roundPause({ surfaceKey, deps, started }: SandboxSettlement) {
+function roundPause(
+  surfaceKey: string,
+  deps: StagedSandboxRunDeps,
+): (round: PollReason) => Promise<void> {
   let awakeRounds = 0;
-  return (round: PollReason, row: SandboxSummary | null | undefined) => {
-    if (started.newSend?.earlyLook(row))
-      return { poll: deps.sleep(EARLY_LOOK_MS), timer: "early" } as const;
-    return { poll: ordinaryPause(round), timer: "sleep" } as const;
-  };
-  function ordinaryPause(round: PollReason) {
+  return (round) => {
     const now = deps.now();
     if (
       awakeRounds < AWAKE_POLL_ROUNDS &&
@@ -1776,7 +1761,7 @@ function roundPause({ surfaceKey, deps, started }: SandboxSettlement) {
     )
       return awakePause(deps, SETTINGS_POLL_INTERVAL_MS);
     return deps.sleep(POLL_INTERVAL_MS);
-  }
+  };
 }
 
 /**
@@ -1801,7 +1786,7 @@ function watchForReturn({ started, deps }: SandboxSettlement) {
  */
 async function waitForProgress(
   { started, deps }: SandboxSettlement,
-  { poll, timer }: { poll: Promise<void>; timer: RowTrigger },
+  poll: Promise<void>,
 ): Promise<RowTrigger> {
   const { hostId, sandboxId } = started;
   const progress = Promise.withResolvers<RowTrigger>();
@@ -1828,7 +1813,7 @@ async function waitForProgress(
       progress.resolve("status");
   });
   try {
-    return (await Promise.race([poll, progress.promise])) ?? timer;
+    return (await Promise.race([poll, progress.promise])) ?? "sleep";
   } finally {
     unregister();
     stopSetup();
@@ -1855,7 +1840,7 @@ async function settle(
   const resumingWake = typeof savedWake === "string" && renew !== null;
   // Read on each turn: a late catalogue answer can raise the budget.
   let from = resumingWake ? deps.now() : budgetFrom;
-  const pause = roundPause(input);
+  const pause = roundPause(surfaceKey, deps);
   setup.observeHostDirectory(deps.directory);
   while (deps.now() < from + budget.ms) {
     if (!stillCurrent(surfaceKey, clientRequestId)) return;
@@ -1869,7 +1854,7 @@ async function settle(
     if (settled === "finished") return;
     trigger = returned(settled)
       ? "registration"
-      : await waitForProgress(input, pause(settled, row));
+      : await waitForProgress(input, pause(settled));
   }
   if (!stillCurrent(surfaceKey, clientRequestId)) return;
   fail(surfaceKey, {
@@ -2068,40 +2053,6 @@ function handOffReadySandbox(
   return "finished";
 }
 
-async function fetchSettlementRow(
-  deps: StagedSandboxRunDeps,
-  { sandboxId, newSend }: StartedSandbox,
-  trigger: RowTrigger,
-) {
-  const options = sandboxRowQueryOptions(
-    deps.auth,
-    deps.userId,
-    sandboxId,
-    true,
-  );
-  // Query fetches already join an in-flight read. If the mounted tick just
-  // completed, reuse only its newer answer, never the one that armed us.
-  const current = deps.queryClient.getQueryState(options.queryKey);
-  const shared =
-    newSend &&
-    trigger === "early" &&
-    current?.status === "success" &&
-    current.fetchStatus === "idle" &&
-    current.data !== newSend.lastAnswer &&
-    !current.isInvalidated;
-  if (newSend) {
-    newSend.trigger = trigger;
-    newSend.beginRead();
-  }
-  if (newSend && (shared || current?.fetchStatus === "fetching"))
-    newSend.trigger = "shared";
-  const answer = await deps.queryClient
-    .fetchQuery({ ...options, staleTime: shared ? EARLY_LOOK_MS : 0 })
-    .catch(() => undefined);
-  if (newSend) newSend.lastAnswer = answer;
-  return answer;
-}
-
 /**
  * Reads the sandbox's row, `null` when current evidence proves it absent,
  * or `undefined` when the evidence does not establish its state.
@@ -2113,7 +2064,18 @@ async function readRow(
   const { started, deps, surfaceKey } = input;
   const before = readStagedSandbox(surfaceKey);
   const { sandboxId } = started;
-  const answer = await fetchSettlementRow(deps, started, trigger);
+  const options = sandboxRowQueryOptions(
+    deps.auth,
+    deps.userId,
+    sandboxId,
+    true,
+  );
+  const shared =
+    deps.queryClient.getQueryState(options.queryKey)?.fetchStatus ===
+    "fetching";
+  const answer = await deps.queryClient
+    .fetchQuery({ ...options, staleTime: 0 })
+    .catch(() => undefined);
   if (answer === undefined || answer === null) return undefined;
   const selected = selectNewestSandboxRowAnswer(
     sandboxId,
@@ -2126,7 +2088,7 @@ async function readRow(
   if (selected === null) return undefined;
   const { row, sentAt, sequence } = selected;
   if (row?.hostId === started.hostId && setup.needsSetup(row))
-    started.newSend?.awake(row);
+    started.newSend?.awake(row, shared ? "shared" : trigger);
   if (!rowAnswerIsCurrent(selected.kind, sequence, started, row)) {
     driveBeforeAdmission(input, before, row);
     return undefined;
