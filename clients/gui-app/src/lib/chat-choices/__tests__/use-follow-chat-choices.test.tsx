@@ -1,7 +1,7 @@
 import { createElement, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, renderHook, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { act, renderHook } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import type { ChatChoicesRig } from "@/lib/chat-choices/__tests__/chat-choices-rig";
@@ -100,13 +100,9 @@ function setup(rig: ChatChoicesRig): QueryClient {
   return new QueryClient();
 }
 
-async function letHookEffectsRun(): Promise<void> {
-  await act(async () => {
-    await new Promise<void>((resolve) => globalThis.setTimeout(resolve, 0));
-  });
-}
-
+beforeEach(() => vi.useFakeTimers());
 afterEach(() => {
+  vi.useRealTimers();
   hooks.client = null;
   hooks.binding = null;
   hooks.hostId = "";
@@ -120,33 +116,50 @@ describe("useFollowChatChoices", () => {
   it("waits for a stream binding, reads once it arrives, and reads again on reconnect without polling", async () => {
     const rig = makeRig("hook-binding-arrives");
     const queryClient = setup(rig);
-    const view = renderHook(() => useFollowChatChoices(false), {
+    let often = true;
+    const view = renderHook(() => useFollowChatChoices(often), {
       wrapper: wrapper(queryClient),
     });
-    await letHookEffectsRun();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
     expect(rig.requests).toEqual([]);
 
     const stream = makeBinding();
     act(() => {
       hooks.binding = stream.binding;
+      often = false;
       view.rerender();
     });
-    await waitFor(() => expect(rig.requests).toHaveLength(1));
-    expect(rig.requests[0]).toEqual({ kind: "read", epicId: rig.way.epicId });
+    const first = await rig.next();
+    expect(first.request).toEqual({ kind: "read", epicId: rig.way.epicId });
     rig.respond(0, choicesAnswer("r1", [], true));
 
     act(() => {
       stream.reconnect();
     });
-    await waitFor(() => expect(rig.requests).toHaveLength(2));
-    expect(rig.requests[1]).toEqual({ kind: "read", epicId: rig.way.epicId });
+    const second = await rig.next();
+    expect(second.request).toEqual({ kind: "read", epicId: rig.way.epicId });
     rig.respond(1, choicesAnswer("r2", [], true));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(rig.requests).toEqual([
+      { kind: "read", epicId: rig.way.epicId },
+      { kind: "read", epicId: rig.way.epicId },
+    ]);
 
     view.unmount();
     act(() => {
       stream.reconnect();
     });
-    expect(rig.requests).toHaveLength(2);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(rig.requests).toEqual([
+      { kind: "read", epicId: rig.way.epicId },
+      { kind: "read", epicId: rig.way.epicId },
+    ]);
   });
 
   it("does not read without method support, then reads after support appears", async () => {
@@ -155,17 +168,20 @@ describe("useFollowChatChoices", () => {
     hooks.supports = false;
     const stream = makeBinding();
     hooks.binding = stream.binding;
-    const view = renderHook(() => useFollowChatChoices(false), {
+    const view = renderHook(() => useFollowChatChoices(true), {
       wrapper: wrapper(queryClient),
     });
-    await letHookEffectsRun();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
     expect(rig.requests).toEqual([]);
 
     act(() => {
       hooks.supports = true;
       view.rerender();
     });
-    await waitFor(() => expect(rig.requests).toHaveLength(1));
+    const read = await rig.next();
+    expect(read.request).toEqual({ kind: "read", epicId: rig.way.epicId });
     rig.respond(0, choicesAnswer("supported", [], true));
     view.unmount();
   });
@@ -177,7 +193,6 @@ describe("useFollowChatChoices", () => {
     const view = renderHook(() => useFollowChatChoices(false), {
       wrapper: wrapper(queryClient),
     });
-    await letHookEffectsRun();
     await rig.next();
     rig.respond(0, choicesAnswer("r1", [], true));
 
@@ -206,7 +221,6 @@ describe("useFollowChatChoices", () => {
     const rig = makeRig("hook-often-polls");
     const queryClient = setup(rig);
     hooks.binding = makeBinding().binding;
-    vi.useFakeTimers();
     const view = renderHook(() => useFollowChatChoices(true), {
       wrapper: wrapper(queryClient),
     });

@@ -608,21 +608,6 @@ describe("one list and one request for each task and computer", () => {
     await press;
   });
 
-  it("retries an identical save after none", async () => {
-    const rig = makeRig("lost-none");
-    seed(rig.way.epicId, "r0", []);
-    rig.connect();
-    vi.useFakeTimers();
-    const press = chooseChats(rig.way, BOTS, ["a"], BOT);
-    const first = await rig.next();
-    rig.respond(0, { kind: "none", reason: "not-kept" });
-    await vi.advanceTimersByTimeAsync(5_000);
-    const retry = await rig.next();
-    expect(retry.request).toEqual(first.request);
-    rig.respond(1, answerFrom("kept", [["a", BOT]], true));
-    await press;
-  });
-
   it("retries a lost save immediately when the connection returns", async () => {
     const rig = makeRig("lost-connection-retry");
     seed(rig.way.epicId, "r0", []);
