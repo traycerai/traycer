@@ -154,6 +154,35 @@ describe("locatePassage", () => {
     expect(locatePassage(page, { quote: "Order", before, after })).toBeNull();
   });
 
+  // Thirty-two characters without their spaces.
+  const LONG = "the kitchen closes at eleven on Sunday";
+
+  it("finds a long quote whose words on both sides were edited", () => {
+    const page = `<p>${ENOUGH} ${LONG} ${AFTER}</p>`;
+    const beside = { before: EDITED, after: EDITED };
+
+    expect(placeIn(page, { quote: LONG, ...beside })).toMatchObject({
+      start: ENOUGH.length + 1,
+      text: LONG,
+    });
+    expect(locatePassage(page, { quote: LONG.slice(1), ...beside })).toBeNull();
+    expect(locatePassage(page + page, { quote: LONG, ...beside })).toBeNull();
+  });
+
+  it("does not take the first of two quotes for the second once that is gone", () => {
+    const page = "<p>Order now, before the kitchen closes.</p>";
+    const second = {
+      quote: "Order now",
+      before: "Order now, before the kitchen closes.",
+      after: "to save.",
+    };
+
+    expect(placeIn(`${page}<p>Order now to save.</p>`, second)?.at).toBe(
+      page.length,
+    );
+    expect(locatePassage(page, second)).toBeNull();
+  });
+
   it.each([
     { what: "only part of the quote on the page", quote: "Ship tomorrow" },
     { what: "an empty quote", quote: "" },

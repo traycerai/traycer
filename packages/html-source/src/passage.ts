@@ -52,6 +52,9 @@ function compared(text: string): string {
 /** Fewer than this can stand beside another quote by chance: "one" ends "gone". */
 const SIDE_MIN_CHARS = 16;
 
+/** A quote of about six words tells its place when the words around it changed. */
+const QUOTE_MIN_CHARS = 32;
+
 interface PageText {
   /** What was looked for before in this tree, and found. */
   readonly located: Map<string, LocatedPassage | null>;
@@ -104,17 +107,18 @@ function placeOf(text: string, passage: Passage): number | null {
   const after = compared(passage.after);
   const whole = onlyPlace(text, before + quote + after);
   if (whole !== null) return whole + before.length;
-  // The words on one side were edited. Those on the other still have to stand
-  // beside the page's only such quote, or it could be another one.
+  // The words around it were edited, so the page's only such quote could be
+  // another one, unless it is long or the words on one side still stand there.
   const alone = onlyPlace(text, quote);
   if (alone === null) return null;
   const follows =
     before.length >= SIDE_MIN_CHARS &&
+    alone >= before.length &&
     text.startsWith(before, alone - before.length);
   const precedes =
     after.length >= SIDE_MIN_CHARS &&
     text.startsWith(after, alone + quote.length);
-  return follows || precedes ? alone : null;
+  return quote.length >= QUOTE_MIN_CHARS || follows || precedes ? alone : null;
 }
 
 /** The node with the compared character at `place`, and where it is in it. */
