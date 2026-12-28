@@ -1039,17 +1039,21 @@ export function createEpicReplicaRuntime(
             : null;
         }
         // Only correlate a first send or an attempt known to have stayed
-        // unsent. A resumed whole list may still be missing changes.
+        // unsent, on the same authority that granted the write.
         if (
           command.mayHaveRun === true ||
-          artifactMembershipNeedsSnapshot ||
           recordsAuthority === null ||
           recordsAuthority !== statusAuthority ||
           currentArtifactRecordMode?.pair === "state2Index1"
         ) {
           return null;
         }
-        return records.captureDeleteSendWitness(intent);
+        const current = records.captureDeleteSendWitness(intent);
+        // A resumed list can identify the root's incarnation, which must
+        // match the tombstone, but can't prove its current descendants.
+        return current !== null && artifactMembershipNeedsSnapshot
+          ? { ...current, descendants: [] }
+          : current;
       });
     }
     try {

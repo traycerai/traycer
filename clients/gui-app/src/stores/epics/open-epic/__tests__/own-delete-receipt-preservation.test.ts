@@ -95,6 +95,7 @@ type Rig = {
     moveCascade: boolean,
     neighbor: boolean,
   ) => Promise<void>;
+  readonly resume: () => Promise<void>;
   readonly delta: (
     seq: number,
     upserts: EpicArtifactRecord[],
@@ -237,6 +238,21 @@ function openRig(
     handle,
     sends,
     delta,
+    async resume() {
+      stateStream.onConnectionStatus("reconnecting", null, null, null);
+      await handle.flush();
+      stateStream.onConnectionStatus("open", null, null, null);
+      const frame = epicStateSubscribeServerFrameSchemaV16.parse({
+        kind: "resumed",
+        hasBinaryPayload: false,
+        authorityEpoch: epoch,
+        position: 1,
+        reconciledWithCloud: true,
+      });
+      if (frame.kind !== "resumed") throw new Error("invalid records fixture");
+      stateStream.onResumed(frame);
+      await handle.flush();
+    },
     snapshot: async (withChild, moveCascade, neighbor) => {
       const snapshot = epicStateSubscribeServerFrameSchemaV16.parse({
         kind: "snapshot",
@@ -355,18 +371,26 @@ async function runOwnDelete({
   field,
   order,
   entryPoint,
+  resumed,
+  expectedReceipt,
 }: {
   readonly hostId: string;
   readonly scope: Scope;
   readonly field: Field;
   readonly order: Order;
   readonly entryPoint: "confirmed" | "row" | "selection";
+  readonly resumed: boolean;
+  readonly expectedReceipt: "committed" | "superseded";
 }): Promise<void> {
   const rig = openRig(hostId, undefined);
   try {
     const cascade = scope === "cascade";
     const move = field === "move";
     await seed(rig, cascade, move && cascade, move && !cascade);
+    if (resumed) await rig.resume();
+    expect(rig.handle.store.getState().artifactMembershipNeedsSnapshot).toBe(
+      resumed,
+    );
     const targetId = scope === "cascade" ? childId : rootId;
     const fieldCommand = fieldIntent(field, targetId, scope);
     const fieldWriteId = await commit(rig, fieldCommand, hostId);
@@ -403,15 +427,15 @@ async function runOwnDelete({
       "delete-artifact",
     ]);
     const original = requiredReceipt(rig, fieldWriteId);
-    expect(original.state).toBe("committed");
+    expect(original.state).toBe(expectedReceipt);
     expect(presentEpicWriteCommand(original).statusLabel).toBe(
-      "Applied by the host",
+      expectedReceipt === "committed" ? "Applied by the host" : "Replaced",
     );
     expect(
       deriveEpicWriteCommandAlert(
         summarizeEpicWriteCommands(final.writeCommands),
       ),
-    ).toBeNull();
+    ).toBe(expectedReceipt === "committed" ? null : "superseded");
   } finally {
     rig.handle.dispose();
   }
@@ -530,6 +554,8 @@ it.each(cases)(
       field,
       order,
       entryPoint: "confirmed",
+      resumed: false,
+      expectedReceipt: "committed",
     });
   },
 );
@@ -548,6 +574,48 @@ it.each([
       field,
       order: "frame-first",
       entryPoint,
+      resumed: false,
+      expectedReceipt: "committed",
+    });
+  },
+);
+
+it.each([
+  {
+    entryPoint: "row",
+    scope: "direct",
+    field: "rename",
+    expectedReceipt: "committed",
+  },
+  {
+    entryPoint: "row",
+    scope: "direct",
+    field: "status",
+    expectedReceipt: "committed",
+  },
+  {
+    entryPoint: "row",
+    scope: "direct",
+    field: "move",
+    expectedReceipt: "committed",
+  },
+  {
+    entryPoint: "selection",
+    scope: "cascade",
+    field: "rename",
+    expectedReceipt: "superseded",
+  },
+] as const)(
+  "keeps a $scope $field receipt $expectedReceipt when Delete arrives first on a resumed list",
+  async ({ entryPoint, scope, field, expectedReceipt }) => {
+    await runOwnDelete({
+      hostId: host,
+      scope,
+      field,
+      order: "frame-first",
+      entryPoint,
+      resumed: true,
+      expectedReceipt,
     });
   },
 );
