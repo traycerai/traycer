@@ -13,6 +13,9 @@ class ThumbnailQueue {
   add(button: Element, acquire: () => void): () => void {
     this.pending.set(button, acquire);
     this.observer.observe(button);
+    // A mounted button needs an initial layout pass even if the observer
+    // never reports a crossing. Measure the whole batch on one frame.
+    this.schedulePump();
     let finished = false;
     return () => {
       if (finished) return;
@@ -20,13 +23,16 @@ class ThumbnailQueue {
       if (this.pending.delete(button)) this.observer.unobserve(button);
       else this.active -= 1;
       // Let a batch of unmounts finish before starting another read.
-      if (this.active === 0 && this.pending.size > 0 && this.frame === null) {
-        this.frame = requestAnimationFrame(() => {
-          this.frame = null;
-          this.pump();
-        });
-      }
+      if (this.active === 0 && this.pending.size > 0) this.schedulePump();
     };
+  }
+
+  private schedulePump(): void {
+    if (this.frame !== null) return;
+    this.frame = requestAnimationFrame(() => {
+      this.frame = null;
+      this.pump();
+    });
   }
 
   private start(button: Element, acquire: () => void): void {
@@ -45,9 +51,8 @@ class ThumbnailQueue {
     let distance = view.height;
     for (const [button, acquire] of this.pending) {
       const rect = button.getBoundingClientRect();
-      if (rect.width === 0) continue;
       const gap = Math.max(rect.top - view.bottom, view.top - rect.bottom);
-      if (gap <= 0) this.start(button, acquire);
+      if (rect.width === 0 || gap <= 0) this.start(button, acquire);
       else if (gap < distance) {
         nearest = { button, acquire };
         distance = gap;
@@ -64,7 +69,11 @@ export function queueChatThumbnail(
   acquire: () => void,
 ): (() => void) | undefined {
   const transcript = button.closest("[data-chat-transcript]");
-  if (!transcript || typeof IntersectionObserver === "undefined") {
+  if (
+    !transcript ||
+    typeof IntersectionObserver === "undefined" ||
+    button.getBoundingClientRect().width === 0
+  ) {
     acquire();
     return undefined;
   }
