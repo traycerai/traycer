@@ -273,6 +273,7 @@ async function addToGithub(pressed: Pressed): Promise<void> {
 export function githubBotRemoveOptions(
   viewer: BotConnectorViewer,
   bot: ConnectorBotKey,
+  beforeRemove: (() => Promise<void>) | null,
 ) {
   return {
     mutationKey: botConnectorMutationKeys.githubRemove(viewer, bot),
@@ -281,6 +282,7 @@ export function githubBotRemoveOptions(
       const pressed = { client, viewer, bot };
       await settleGithubReads(pressed);
       requireGithub(pressed, []);
+      if (beforeRemove) await beforeRemove();
       try {
         await sendBotConnectorRead(viewer, { op: "github.remove", bot });
       } finally {
@@ -298,7 +300,7 @@ export function useGithubBotRemove(
   const viewer = useBotConnectorViewer();
   return usePressCapturedMutation(
     () => ({ client }),
-    githubBotRemoveOptions(viewer, bot),
+    githubBotRemoveOptions(viewer, bot, null),
   );
 }
 

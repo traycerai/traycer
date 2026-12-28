@@ -22,6 +22,8 @@ import {
   LABS,
   githubServer,
   installKeyOf,
+  nameIn,
+  onGithub,
 } from "@/components/task-bots/bot-channels/github/__tests__/github-channel-test-support";
 import { useMentionReads } from "@/components/task-bots/bot-channels/use-bot-mentions";
 import { BotConnectorSettingsClientContext } from "@/hooks/bot-connectors/bot-connector-settings-client";
@@ -50,6 +52,29 @@ const helper: ConnectorUsageBot = {
   title: "Helper",
   github: { mentions: [], triggers: null },
 };
+function unchanged() {
+  return githubServer([ACME, LABS], {
+    bindings: [
+      {
+        ...binding("second", "all", [{ kind: "push", parameters: {} }]),
+        provider: "github",
+        installKey: installKeyOf(LABS),
+        paused: true,
+      },
+      {
+        ...binding("first", "all", [{ kind: "push", parameters: {} }]),
+        provider: "github",
+        installKey: installKeyOf(ACME),
+      },
+    ],
+    mentions: [
+      {
+        ...onGithub([ACME, LABS]),
+        names: [nameIn(LABS, "Check"), nameIn(ACME, "Review")],
+      },
+    ],
+  });
+}
 let client: QueryClient;
 
 beforeEach(() => {
@@ -92,9 +117,14 @@ function mount(
     bots,
     more: 0,
   };
-  return renderHook(() => useGithubBulkRemoval({ bots, usedBy, open }), {
-    wrapper: wrapper(server),
-  });
+  return renderHook(
+    (rows: readonly ConnectorUsageBot[]) =>
+      useGithubBulkRemoval({ bots: rows, usedBy, open }),
+    {
+      initialProps: bots,
+      wrapper: wrapper(server),
+    },
+  );
 }
 
 describe("removing GitHub bots from Connectors", () => {
@@ -108,7 +138,7 @@ describe("removing GitHub bots from Connectors", () => {
   });
 
   it("uses both names and counts paused triggers, then removes both accounts in one call without opening Channels", async () => {
-    const server = githubServer([ACME, LABS], {});
+    const server = unchanged();
     const { result } = mount(server, [reviewer], true);
     expect(result.current.body).toBe(
       "Its 2 triggers are removed and it no longer answers to @traycerai Review or @traycerai Check.",
@@ -122,21 +152,24 @@ describe("removing GitHub bots from Connectors", () => {
     expect(server.requests.map(({ op }) => op)).toEqual([
       "descriptors.list",
       "mentions.list",
+      "descriptors.list",
+      "bindings.list",
+      "mentions.list",
       "github.remove",
     ]);
   });
 
   it("lets a second bot finish while the first waits and is refused, even after closing", async () => {
     const gate = Promise.withResolvers<void>();
-    const first = githubServer([ACME], {
-      mentionsGate: gate.promise,
-      githubRemoveFailure: { kind: "forbidden" },
-    });
+    const first = unchanged();
+    first.state.mentionsGate = gate.promise;
+    first.state.githubRemoveFailure = { kind: "forbidden" };
     const second = githubServer([LABS], {});
     const send = first.client.send.bind(first.client);
     vi.spyOn(first.client, "send").mockImplementation((request, origin) => {
       if (
         (request.op === "descriptors.list" ||
+          request.op === "bindings.list" ||
           request.op === "mentions.list" ||
           request.op === "github.remove") &&
         request.bot.botChatId === helper.botChatId
@@ -166,6 +199,48 @@ describe("removing GitHub bots from Connectors", () => {
     expect(first.state.githubRemoved).toBe(false);
   });
 
+  it("keeps the opening ids even if usage refreshes, and still removes the other bot", async () => {
+    const server = unchanged();
+    const { result, rerender } = mount(server, [reviewer, helper], true);
+    server.state.bindings = server.state.bindings.map((row) =>
+      row.id === "first" ? { ...row, id: "new" } : row,
+    );
+    const refreshed = {
+      ...reviewer,
+      github: {
+        mentions: reviewer.github?.mentions ?? [],
+        triggers:
+          reviewer.github?.triggers?.map((row) =>
+            row.bindingId === "first" ? { ...row, bindingId: "new" } : row,
+          ) ?? null,
+      },
+    };
+    rerender([refreshed, helper]);
+    await expect(result.current.remove(refreshed)).rejects.toThrow(
+      "Couldn’t remove Reviewer. Try again.",
+    );
+    expect(opsOf(server, "github.remove")).toEqual([]);
+    await result.current.remove(helper);
+    expect(opsOf(server, "github.remove")).toEqual([
+      { op: "github.remove", bot: { ...BOT, botChatId: helper.botChatId } },
+    ]);
+  });
+
+  it("leaves the bot alone if its GitHub name changed or it was removed", async () => {
+    const server = unchanged();
+    const { result } = mount(server, [reviewer], true);
+    server.state.mentions = [onGithub([ACME, LABS])];
+    await expect(result.current.remove(reviewer)).rejects.toThrow(
+      "Couldn’t remove Reviewer.",
+    );
+    server.state.mentions = unchanged().state.mentions;
+    server.state.githubRemoved = true;
+    await expect(result.current.remove(reviewer)).rejects.toThrow(
+      "Couldn’t remove Reviewer.",
+    );
+    expect(opsOf(server, "github.remove")).toEqual([]);
+  });
+
   it("refuses a bot whose current mention settings deny editing", async () => {
     const server = githubServer([ACME], { canEditMentions: false });
     const { result } = mount(server, [reviewer], true);
@@ -175,6 +250,27 @@ describe("removing GitHub bots from Connectors", () => {
     expect(opsOf(server, "mentions.list")).toHaveLength(1);
     expect(opsOf(server, "github.remove")).toEqual([]);
   });
+
+  it.each(["rights", "descriptors", "mentions"])(
+    "checks %s again after closing Channels with edit rights",
+    async (change) => {
+      const server = unchanged();
+      const reads = renderHook(() => useMentionReads(BOT, false), {
+        wrapper: wrapper(server),
+      });
+      await waitFor(() => expect(reads.result.current.right).toBe("may"));
+      reads.unmount();
+      const { result } = mount(server, [reviewer], true);
+      if (change === "rights") server.state.canEditMentions = false;
+      if (change === "descriptors") server.state.descriptorsFailed = ["github"];
+      if (change === "mentions") server.state.mentionsFailed = ["github"];
+      await expect(result.current.remove(reviewer)).rejects.toThrow(
+        "Couldn’t remove Reviewer.",
+      );
+      expect(opsOf(server, "mentions.list")).toHaveLength(2);
+      expect(opsOf(server, "github.remove")).toEqual([]);
+    },
+  );
 
   it("does not send under a different sign-in after the reads start", async () => {
     const gate = Promise.withResolvers<void>();
@@ -211,15 +307,7 @@ describe("removing GitHub bots from Connectors", () => {
   });
 
   it("rejects a lost answer after storage and rereads the active lists", async () => {
-    const server = githubServer([ACME, LABS], {
-      bindings: [
-        {
-          ...binding("first", "repo:1", [{ kind: "push", parameters: {} }]),
-          provider: "github",
-          installKey: installKeyOf(ACME),
-        },
-      ],
-    });
+    const server = unchanged();
     const send = server.client.send.bind(server.client);
     vi.spyOn(server.client, "send").mockImplementation(
       async (request, origin) => {
@@ -250,7 +338,7 @@ describe("removing GitHub bots from Connectors", () => {
     for (const op of ["descriptors.list", "mentions.list", "bindings.list"])
       expect(
         server.requests.filter((request) => request.op === op),
-      ).toHaveLength(2);
+      ).toHaveLength(3);
   });
 
   it("waits behind a Channels removal for the same bot and checks the refreshed rights", async () => {
