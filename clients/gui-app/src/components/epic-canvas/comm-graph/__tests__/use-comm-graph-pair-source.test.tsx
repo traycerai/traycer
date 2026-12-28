@@ -41,10 +41,11 @@ import {
   pairPosition,
 } from "@/components/agent-conversation/__tests__/pair-read-fixtures";
 import { useCommGraphHeldFeed } from "@/components/epic-canvas/comm-graph/use-comm-graph-held-feed";
+import { PoolArmClient } from "@/hooks/environment/__tests__/arm-pool-test-support";
 import {
-  eventsFrame,
-  PoolArmClient,
-} from "@/hooks/environment/__tests__/arm-pool-test-support";
+  graphPageFrom,
+  teamPageFrame,
+} from "@/hooks/environment/__tests__/graph-pool-pages";
 import {
   publishEnvironmentArmScope,
   reopenEnvironmentArms,
@@ -55,6 +56,7 @@ import { __resetCommGraphCloudRegistryForTests } from "@/lib/comm-graph/comm-gra
 import { __setCommGraphDataCommitWindowMsForTests } from "@/lib/comm-graph/comm-graph-data-commit-window";
 import { __resetCommGraphRegistryForTests } from "@/lib/comm-graph/comm-graph-registry";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
+import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useCommGraphTimelineStore } from "@/stores/epics/comm-graph-timeline-store";
@@ -95,6 +97,7 @@ describe("a pair panel's source of earlier messages", () => {
   const teamRequests: Array<
     RequestOfMethod<HostRpcRegistry, typeof TEAM_METHOD>
   > = [];
+  const newestTeamMessage = message(8, "a team's message");
   let isTeamRefused = false;
   /** A team's page is given once this is over. */
   let teamPageHeld: Promise<void> = Promise.resolve();
@@ -118,6 +121,7 @@ describe("a pair panel's source of earlier messages", () => {
     requests.length = 0;
     const hostClient = new HostClient<HostRpcRegistry>({
       registry: hostRpcRegistry,
+      schedulingPolicy: hostRpcSchedulingPolicy,
       invalidator: createHostQueryInvalidator(new QueryClient()),
       findHostById: (hostId) => {
         if (hostId === POOL_HOST_ID)
@@ -137,6 +141,8 @@ describe("a pair panel's source of earlier messages", () => {
               resumeCursor: HEAD,
             };
           },
+          "environment.communicationGraph.readPage": (request) =>
+            graphPageFrom([newestTeamMessage], request),
           [TEAM_METHOD]: async (request) => {
             teamRequests.push(request);
             await teamPageHeld;
@@ -153,7 +159,10 @@ describe("a pair panel's source of earlier messages", () => {
               result: "page",
               events: [message(3, "a team's earlier message")],
               next: null,
-              resumeCursor: pairCursor(8),
+              resumeCursor: {
+                ...HEAD,
+                ingestVersion: newestTeamMessage.ingestVersion,
+              },
             };
           },
         },
@@ -233,15 +242,11 @@ describe("a pair panel's source of earlier messages", () => {
     const { result } = renderHook(() =>
       useCommGraphHeldFeed("epic-1", [RELAY], null),
     );
-    const bring = async (text: string): Promise<void> => {
+    const bring = async (count: number): Promise<void> => {
+      await waitFor(() => expect(streams.armSessions).toHaveLength(count));
       act(() =>
-        streams.armSessions.at(-1)?.emit(
-          eventsFrame({
-            epicId: "epic-1",
-            generation: 0,
-            events: [message(8, text)],
-            caughtUp: true,
-          }),
+        streams.armSessions[count - 1].emit(
+          teamPageFrame("epic-1", [], newestTeamMessage.ingestVersion, true),
           null,
         ),
       );
@@ -249,7 +254,7 @@ describe("a pair panel's source of earlier messages", () => {
         expect(result.current.pairSource?.feeds).toEqual([null, TEAM]),
       );
     };
-    await bring("a team's message");
+    await bring(1);
     const readOlder = () => {
       const read = result.current.pairSource?.read ?? null;
       if (read === null) throw new Error("no reader");
@@ -270,7 +275,7 @@ describe("a pair panel's source of earlier messages", () => {
     await waitFor(() => expect(teamRequests).toHaveLength(1));
 
     act(() => reopenEnvironmentArms("team-1", "epic-1"));
-    await bring("the team's message anew");
+    await bring(2);
     answered.resolve();
 
     await expect(page).rejects.toThrow("The team's feed changed");

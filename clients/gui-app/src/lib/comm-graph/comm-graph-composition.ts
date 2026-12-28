@@ -182,30 +182,38 @@ function readinessOf(
   cloud: PublishedGraph,
   sources: CommGraphCompositionSources,
 ): { readonly state: CommGraphHeldState; readonly recovery: Recovery | null } {
-  if (!sources.authorized) return { state: "unavailable", recovery: null };
-  const { arm, armsPending, unavailable } = sources;
-  const { asked, window } = cloud;
-  const settled = cloud.settled && window !== null && window.asked === asked;
-  const replayed = cloud.snapshot.initialHistoryCaughtUp;
+  const { authorized, arm, armsPending, unavailable } = sources;
+  const window = settledWindow(cloud);
+  const replayed = authorized && cloud.snapshot.initialHistoryCaughtUp;
   const armsReady = arm.ready && !armsPending;
   const armsSettled = armsReady && arm.caughtUp && !sources.armsDiscoveryFailed;
-  const place = settled
-    ? knownPlace(asked, window.stretch, arm.ranges, armsSettled)
-    : null;
+  const place =
+    window === null
+      ? null
+      : knownPlace(cloud.asked, window, arm.ranges, armsSettled);
   const recovery = replayed ? place : null;
   if (arm.failed) return { state: "failed", recovery };
-  if (!armsReady) return { state: "loading", recovery };
+  if (!armsReady) {
+    return { state: authorized ? "loading" : "unavailable", recovery };
+  }
   const canDraw =
     sources.armsDiscoveryFailed ||
     place?.beforeFirst !== true ||
     (replayed && armsSettled);
-  const ready = settled
-    ? canDraw
-    : canDrawOnlyArms(cloud, arm.ranges, unavailable);
+  const ready =
+    window === null ? canDrawOnlyArms(cloud, arm.ranges, unavailable) : canDraw;
   return {
     recovery,
     state: stateOf(cloud, unavailable, ready),
   };
+}
+
+/** A retained window may still belong to the position before the seek. */
+function settledWindow(cloud: PublishedGraph): HeldStretch | null {
+  const { window } = cloud;
+  return cloud.settled && window !== null && window.asked === cloud.asked
+    ? window.stretch
+    : null;
 }
 
 function knownPlace(
