@@ -549,10 +549,9 @@ test("fifty updates keep the large list in place without a search", async ({
 }) => {
   const dialog = await openLesson(page, undefined);
   await openAllLargeWorkers(dialog);
-  await scrollTo(dialog, 0.5);
+  const matches = await scrollUntilRowsAreVisible(dialog, "Worker 200", 2);
   const list = await listOf(dialog);
-  const onScreen = workerRow(dialog, "Worker 200").last();
-  await onScreen.scrollIntoViewIfNeeded();
+  const onScreen = matches.last();
   const before = await boxOf(onScreen);
   const scrollTop = await list.evaluate((element) => element.scrollTop);
   for (let update = 1; update <= 25; update += 1) {
@@ -587,8 +586,13 @@ test("folding a group above the window keeps lower pairs level", async ({
 }) => {
   const dialog = await openLesson(page, undefined);
   await openAllLargeWorkers(dialog);
+  const group = dialog.getByRole("button", { name: "340 workers" });
+  await group.focus();
+  await expect(group).toBeFocused();
   await scrollTo(dialog, 0.65);
-  await dialog.getByRole("button", { name: "340 workers" }).click();
+  await expect(group).not.toBeInViewport();
+  await page.keyboard.press("Enter");
+  await expect(dialog.getByRole("button", { name: "340 chats inside" })).toBeVisible();
   await scrollTo(dialog, 0.65);
   expect(await rowCount(dialog)).toBeLessThanOrEqual(120);
   await assertRowsAtThreePoints(dialog);
