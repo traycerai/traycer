@@ -946,6 +946,66 @@ describe("Tracy in the @ menu", () => {
     expect(picksRemembered()).toBe(0);
   });
 
+  it.each<{
+    readonly when: string;
+    readonly disturb: (menu: DisturbedMenu) => void;
+  }>([
+    {
+      when: "typed and deleted",
+      disturb: (menu) =>
+        act(() => {
+          menu.store.getState().updateRange({
+            sessionId: 1,
+            range: { from: 0, to: 5 },
+            query: "trac",
+            slashScope: null,
+            clientRect: null,
+          });
+          menu.store.getState().updateRange({
+            sessionId: 1,
+            range: { from: 0, to: 4 },
+            query: "tra",
+            slashScope: null,
+            clientRect: null,
+          });
+        }),
+    },
+    {
+      when: "left the step and came back",
+      disturb: (menu) =>
+        act(() => {
+          menu.store.getState().setStep({
+            kind: "provider",
+            providerId: "bots",
+            stepId: "root",
+            workspacePath: null,
+          });
+          menu.store.getState().setStep({ kind: "root" });
+        }),
+    },
+  ])(
+    "drops the pick when the user $when before the check ends",
+    async ({ disturb }) => {
+      const menu = composer(TWO_BOTS);
+      menu.open("tra");
+      await highlightTracy(menu);
+
+      const reads = holdAccessReads();
+      press(menu.store);
+      await waitFor(() => expect(reads).toHaveLength(1));
+      listCollaborators.mockImplementation(() => access(OWNER));
+      disturb(menu);
+      await act(async () => {
+        reads[0].answer(access(OWNER));
+        await Promise.resolve();
+      });
+      await answered(menu);
+
+      expect(menu.commit).not.toHaveBeenCalled();
+      expect(picksRemembered()).toBe(0);
+    },
+  );
+
   it("drops the pick when the check cannot be read", async () => {
     const menu = composer(TWO_BOTS);
     menu.open("tra");

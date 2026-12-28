@@ -553,6 +553,7 @@ export function createComposerPickerStore(): ComposerPickerStore {
       anchorElement,
     }) => {
       openCount += 1;
+      pending = null;
       set({
         open: true,
         sessionId,
@@ -766,17 +767,15 @@ export function createComposerPickerStore(): ComposerPickerStore {
         void confirmed
           .catch(() => false)
           .then((ok) => {
-            if (pending === entry) pending = null;
+            const current = pending === entry;
+            if (current) pending = null;
             const cur = get();
             if (
               ok &&
+              current &&
               openCount === entry.open &&
               cur.open &&
-              cur.commit !== null &&
-              cur.sessionId === state.sessionId &&
-              cur.query === state.query &&
-              stepIdOf(cur.step) === stepIdOf(state.step) &&
-              cur.slashScope === state.slashScope
+              cur.commit !== null
             )
               commitItem(cur, item);
           });
@@ -815,6 +814,7 @@ export function createComposerPickerStore(): ComposerPickerStore {
     // observer (registered once per composer), neither of which is
     // per-popover-session state.
     close: () => {
+      pending = null;
       set((previous) => ({
         ...INITIAL_STATE,
         ...hookOwned(previous),
@@ -823,6 +823,7 @@ export function createComposerPickerStore(): ComposerPickerStore {
 
     closeSession: (sessionId) => {
       if (get().sessionId !== sessionId) return;
+      pending = null;
       set((previous) => ({
         ...INITIAL_STATE,
         ...hookOwned(previous),
@@ -830,6 +831,7 @@ export function createComposerPickerStore(): ComposerPickerStore {
     },
 
     reset: () => {
+      pending = null;
       set((previous) => ({
         ...INITIAL_STATE,
         ...hookOwned(previous),
