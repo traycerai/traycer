@@ -39,7 +39,7 @@ export class FileEditRuntimeRegistry {
     const key = fileEditIdentityKey(identity);
     const existing = this.runtimes.get(key);
     if (existing !== undefined) {
-      existing.refreshCleanDisk(initialDisk);
+      existing.refreshCleanDisk(initialDisk, null);
       return existing;
     }
 
