@@ -170,6 +170,16 @@ it("shows archived counts instead of grey shapes only while phone chat numbers a
   expect(within(after).queryByText("1 archived")).toBeNull();
 });
 
+it("shows the archived count on each completed side", () => {
+  const pairs = beforeNowPairs([chat("live bot", "bot", null)]);
+  render(
+    <View pairs={pairs} nowSlot={null} archived={{ before: 3, now: 2 }} />,
+  );
+
+  expect(screen.getByText("3 archived")).toBeTruthy();
+  expect(screen.getByText("2 archived")).toBeTruthy();
+});
+
 describe("<BeforeNowView />", () => {
   it.each([
     { old: 50, folded: false },
