@@ -226,6 +226,8 @@ export function createBuilding(options: {
    */
   let rise = 0;
 
+  /** The words of the step in view. */
+  let words: HTMLElement | null = null;
   let width = 0;
   let height = 0;
   let density = 1;
@@ -863,13 +865,31 @@ export function createBuilding(options: {
 
   // ------------------------------------------------------------------ loop
 
-  function measureGround(box: DOMRect): void {
+  function measureGround(): void {
+    const box = canvas.getBoundingClientRect();
     const floor = ground.getBoundingClientRect();
+    // A phone has the words under the room, and some steps have more of them.
+    const bottom =
+      narrow && words !== null
+        ? Math.min(floor.bottom, words.getBoundingClientRect().top)
+        : floor.bottom;
     floorBox = {
       middle: floor.left + floor.width / 2 - box.left,
-      bottom: floor.bottom - box.top,
+      bottom: bottom - box.top,
       height: floor.height,
     };
+    stale = true;
+  }
+
+  /** Each step has its own words, which can also change while it is in view. */
+  function followWords(): void {
+    reworded.disconnect();
+    words =
+      ground
+        .closest(".whats-new")
+        ?.querySelector<HTMLElement>(".whats-new-copy-floor") ?? null;
+    if (words !== null) reworded.observe(words);
+    measureGround();
   }
 
   function measure(): void {
@@ -877,12 +897,11 @@ export function createBuilding(options: {
     width = box.width;
     height = box.height;
     narrow = width < NARROW_STAGE_WIDTH;
-    measureGround(box);
+    measureGround();
     density = Math.min(window.devicePixelRatio, 2);
     canvas.width = Math.round(width * density);
     canvas.height = Math.round(height * density);
     settle = true;
-    stale = true;
   }
 
   /** An agent switched off and on again drops in again. */
@@ -930,10 +949,12 @@ export function createBuilding(options: {
     paint();
   }
 
+  const reworded = new ResizeObserver(measureGround);
   const resized = new ResizeObserver(measure);
   resized.observe(canvas);
   resized.observe(ground);
   measure();
+  followWords();
   request = requestAnimationFrame(frame);
 
   return {
@@ -949,8 +970,7 @@ export function createBuilding(options: {
       letCrewIn(past, next);
       carryBoxesIn(past, next);
       if (past.step === next.step) return;
-      // A floor can move the ground without resizing it, which ResizeObserver misses.
-      measureGround(canvas.getBoundingClientRect());
+      followWords();
       if ((next.step === "lighting" || next.step === "end") && !lightsOn) {
         lightsOn = true;
         lightsOnAt = clock;
@@ -962,6 +982,7 @@ export function createBuilding(options: {
     dispose: () => {
       cancelAnimationFrame(request);
       resized.disconnect();
+      reworded.disconnect();
     },
   };
 }
