@@ -1901,6 +1901,7 @@ export function createEpicReplicaRuntime(
       if (!onPool) installLanes();
     },
     onArtifactMembershipLaneEnded: endArtifactMembershipLane,
+    onArtifactMembershipReadClosed: failArtifactMembership,
     onRequiredLaneUnsupported: applyRequiredLaneUnsupported,
   });
 

@@ -591,6 +591,32 @@ it("refreshes whole-list membership only on demand after a resume", async () => 
   expect(worker.view().artifactMembershipNeedsSnapshot).toBe(false);
 });
 
+it("fails a fresh membership read when the task's read grant ends", async () => {
+  const worker = await openResumableWholeList();
+  const answers: boolean[] = [];
+  void worker.handle.port
+    .call("artifact-membership/refresh", {}, [])
+    .then((answer) => answers.push(answer.applied));
+  await vi.waitFor(() => expect(worker.sessions(RECORDS)).toHaveLength(3));
+  const waiting = worker.latest(RECORDS);
+  openOn(waiting, 1, 7);
+
+  worker.status.emitFrame(
+    {
+      kind: "permissionChanged",
+      authorityEpoch: EPOCH,
+      securityEpoch: 2,
+      permissionRole: null,
+      hasBinaryPayload: false,
+    },
+    null,
+  );
+  await worker.settle();
+
+  expect(waiting.closeCount()).toBe(1);
+  expect(answers).toEqual([false]);
+});
+
 function requestGuardedDelete(worker: RecordsWorker, artifactId: string) {
   return worker.handle.port.call(
     "command/enqueue",
