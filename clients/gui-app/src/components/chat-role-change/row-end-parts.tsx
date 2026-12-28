@@ -4,11 +4,12 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
 /**
- * Takes no room from the name until the row is pointed at, or lit. Where there
- * is no pointer or little room, only a lit row has it.
+ * Takes no room from the name until the row is pointed at, or lit, and stays
+ * inside the row: one that sticks out lets the list scroll sideways. Where
+ * there is no pointer or little room, only a lit row has it.
  */
 const UNSEEN_UNTIL_POINTED_AT =
-  "not-group-hover/chat-row:not-group-data-lit/chat-row:not-focus-visible:not-aria-expanded:absolute not-group-hover/chat-row:not-group-data-lit/chat-row:not-focus-visible:not-aria-expanded:opacity-0 @max-2xl:not-group-data-lit/chat-row:hidden pointer-coarse:not-group-data-lit/chat-row:hidden";
+  "right-2 not-group-hover/chat-row:not-group-data-lit/chat-row:not-focus-visible:not-aria-expanded:absolute not-group-hover/chat-row:not-group-data-lit/chat-row:not-focus-visible:not-aria-expanded:opacity-0 @max-2xl:not-group-data-lit/chat-row:hidden pointer-coarse:not-group-data-lit/chat-row:hidden";
 
 const UNSEEN_UNTIL_LIT = "not-group-data-lit/chat-row:hidden";
 
