@@ -1,3 +1,4 @@
+import { postedJumpForChat } from "@/__tests__/posted-transcript-jump";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, renderHook } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -91,10 +92,7 @@ import type { CompatibleChatRecordSummary } from "@traycer/protocol/host/epic/ch
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { newEmptyEpicSession } from "@/stores/epics/open-epic/test-support/empty-epic-session";
 import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
-import {
-  chatTranscriptJumpKey,
-  useChatTranscriptJumpStore,
-} from "@/stores/chats/chat-transcript-jump-store";
+import { useChatTranscriptJumpStore } from "@/stores/chats/chat-tab-transcript-jump-store";
 import type { NavigateNestedFocus } from "@/lib/epic-nested-focus-navigation";
 import { tileIntent } from "@/lib/canvas/tile-open/intent";
 import {
@@ -187,7 +185,7 @@ describe("useNotificationActivation", () => {
       activeTabId: null,
       mostRecentTabIdByEpicId: {},
     });
-    useChatTranscriptJumpStore.setState({ requestsByChatId: {} });
+    useChatTranscriptJumpStore.setState({ requestsByTileId: {} });
   });
 
   afterEach(() => {
@@ -787,11 +785,7 @@ describe("useNotificationActivation", () => {
     expect(useEpicCanvasStore.getState().canvasByTabId[tabId]).toBe(
       canvasBefore,
     );
-    expect(
-      useChatTranscriptJumpStore.getState().requestsByChatId[
-        chatTranscriptJumpKey("stub-host", chatId)
-      ],
-    ).toBeUndefined();
+    expect(postedJumpForChat(chatId, "stub-host")).toBeUndefined();
 
     const navigateNested: NavigateNestedFocus = (_epicId, _tabId, prepare) =>
       prepare();
@@ -846,11 +840,10 @@ describe("useNotificationActivation", () => {
       });
     });
 
-    expect(
-      useChatTranscriptJumpStore.getState().requestsByChatId[
-        chatTranscriptJumpKey("stub-host", "chat-question")
-      ]?.target,
-    ).toEqual({ kind: "block", blockId: "interview-block-1" });
+    expect(postedJumpForChat("chat-question", "stub-host")?.target).toEqual({
+      kind: "block",
+      blockId: "interview-block-1",
+    });
   });
   it("parks a feedback draft jump at its tool card", () => {
     const store = useEpicCanvasStore.getState();
@@ -881,11 +874,10 @@ describe("useNotificationActivation", () => {
       });
     });
 
-    expect(
-      useChatTranscriptJumpStore.getState().requestsByChatId[
-        chatTranscriptJumpKey("stub-host", "chat-feedback")
-      ]?.target,
-    ).toEqual({ kind: "block", blockId: "feedback-block-1" });
+    expect(postedJumpForChat("chat-feedback", "stub-host")?.target).toEqual({
+      kind: "block",
+      blockId: "feedback-block-1",
+    });
   });
 
   it("parks an approval jump at its approval id", () => {
@@ -919,11 +911,10 @@ describe("useNotificationActivation", () => {
       });
     });
 
-    expect(
-      useChatTranscriptJumpStore.getState().requestsByChatId[
-        chatTranscriptJumpKey("stub-host", "chat-approval")
-      ]?.target,
-    ).toEqual({ kind: "approval", approvalId: "approval-1" });
+    expect(postedJumpForChat("chat-approval", "stub-host")?.target).toEqual({
+      kind: "approval",
+      approvalId: "approval-1",
+    });
   });
 
   it.each([
@@ -967,15 +958,13 @@ describe("useNotificationActivation", () => {
       expect(tiles).toEqual([
         expect.objectContaining({ id: "chat-request", hostId: "other-host" }),
       ]);
-      expect(
-        useChatTranscriptJumpStore.getState().requestsByChatId[
-          chatTranscriptJumpKey("other-host", "chat-request")
-        ]?.target,
-      ).toEqual(target);
+      expect(postedJumpForChat("chat-request", "other-host")?.target).toEqual(
+        target,
+      );
     },
   );
 
-  it("parks an anchored jump while opening a fresh chat", () => {
+  it("waits for placement before posting a jump to a fresh chat", () => {
     const hook = renderHook(() => useNotificationActivation(), {
       wrapper: createWrapper(),
     });
@@ -999,14 +988,19 @@ describe("useNotificationActivation", () => {
       params: { epicId: "epic-fresh" },
       search: { focusArtifactId: "chat-fresh" },
     });
-    expect(
-      useChatTranscriptJumpStore.getState().requestsByChatId[
-        chatTranscriptJumpKey("stub-host", "chat-fresh")
-      ]?.target,
-    ).toEqual({ kind: "message", messageId: "assistant-message-1" });
+    expect(postedJumpForChat("chat-fresh", "stub-host")).toBeUndefined();
   });
 
   it("parks an explicit end jump for a final Done notification", () => {
+    const canvas = useEpicCanvasStore.getState();
+    const tabId = canvas.openEpicTab("epic-final-done", "Done");
+    canvas.openTileInTab(tabId, {
+      type: "chat",
+      id: "chat-final-done",
+      instanceId: "final-done",
+      name: "Done",
+      hostId: "stub-host",
+    });
     const hook = renderHook(() => useNotificationActivation(), {
       wrapper: createWrapper(),
     });
@@ -1026,11 +1020,9 @@ describe("useNotificationActivation", () => {
       });
     });
 
-    expect(
-      useChatTranscriptJumpStore.getState().requestsByChatId[
-        chatTranscriptJumpKey("stub-host", "chat-final-done")
-      ]?.target,
-    ).toEqual({ kind: "end" });
+    expect(postedJumpForChat("chat-final-done", "stub-host")?.target).toEqual({
+      kind: "end",
+    });
   });
 
   it("reopens a closed Task at its exact open chat tile", () => {
@@ -1414,11 +1406,7 @@ describe("useNotificationActivation origin-host guard (P0-1)", () => {
       });
     });
 
-    expect(
-      useChatTranscriptJumpStore.getState().requestsByChatId[
-        chatTranscriptJumpKey(hostA.hostId, "chat-shared")
-      ]?.target,
-    ).toEqual({
+    expect(postedJumpForChat("chat-shared", hostA.hostId)?.target).toEqual({
       kind: "message",
       messageId: "provider-error-message",
     });

@@ -1,3 +1,4 @@
+import { postedJumpForChat } from "@/__tests__/posted-transcript-jump";
 /**
  * History's message-hit section, on its own: the gates that decide whether it
  * is there at all, the header's honesty about host and filters, and the two
@@ -32,10 +33,7 @@ import type { ChatSearchBaseRequest } from "@/hooks/chats/use-chat-search-query"
 import type { ChatSearchResultTarget } from "@/lib/chat-search/open-chat-search-result";
 import type { NotificationNavigate } from "@/lib/notifications";
 import { useChatSearchStore } from "@/stores/chat-search/chat-search-store";
-import {
-  chatTranscriptJumpKey,
-  useChatTranscriptJumpStore,
-} from "@/stores/chats/chat-transcript-jump-store";
+import { useChatTranscriptJumpStore } from "@/stores/chats/chat-tab-transcript-jump-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
 import {
@@ -499,6 +497,7 @@ describe("HistoryMessageHits: the two ways out", () => {
       epicId: "epic-1",
       chatId: "chat-1",
       messageId: "chat-1-m1",
+      ownerUserId: "user-1",
     });
     expect(context.effectiveHostId).toBe("host-test");
   });
@@ -691,6 +690,7 @@ describe("HistoryMessageHits: an agent matched by its title", () => {
       epicId: "epic-1",
       chatId: "titled",
       messageId: null,
+      ownerUserId: "user-1",
     });
     fireEvent.click(screen.getByRole("button", { name: "Show more agents" }));
     expect(showMoreChats).toHaveBeenCalledWith("chats-2");
@@ -707,7 +707,7 @@ describe("HistoryMessageHits: where an opened hit lands", () => {
       canvasByTabId: {},
       openTabOrder: [],
     });
-    useChatTranscriptJumpStore.setState({ requestsByChatId: {} });
+    useChatTranscriptJumpStore.setState({ requestsByTileId: {} });
     const actual = await vi.importActual<
       typeof import("@/lib/chat-search/open-chat-search-result")
     >("@/lib/chat-search/open-chat-search-result");
@@ -730,9 +730,7 @@ describe("HistoryMessageHits: where an opened hit lands", () => {
   };
 
   function parkedTarget() {
-    return useChatTranscriptJumpStore.getState().requestsByChatId[
-      chatTranscriptJumpKey("host-test", "chat-1")
-    ]?.target;
+    return postedJumpForChat("chat-1", "host-test")?.target;
   }
 
   it.each([

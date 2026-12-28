@@ -1,12 +1,10 @@
+import { postedJumpForChat } from "@/__tests__/posted-transcript-jump";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import type { NotificationNavigate } from "@/lib/notifications";
 import { openChatSearchResult } from "@/lib/chat-search/open-chat-search-result";
 import { hostLocatorForJumpTarget } from "@/components/epic-canvas/renderers/chat-tile-jump-logic";
-import {
-  chatTranscriptJumpKey,
-  useChatTranscriptJumpStore,
-} from "@/stores/chats/chat-transcript-jump-store";
+import { useChatTranscriptJumpStore } from "@/stores/chats/chat-tab-transcript-jump-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   emptyTranscriptWindow,
@@ -63,30 +61,41 @@ describe("openChatSearchResult", () => {
       canvasByTabId: {},
       openTabOrder: [],
     });
-    useChatTranscriptJumpStore.setState({ requestsByChatId: {} });
+    useChatTranscriptJumpStore.setState({ requestsByTileId: {} });
   });
 
-  it("parks a `message` jump when the search host is the effective host", () => {
+  it("opens the search hit's public ID beside a storage-ID namesake", () => {
+    const { openEpicTab, openTileInTab } = useEpicCanvasStore.getState();
+    const tabId = openEpicTab("epic-1", "Search");
+    for (const publicId of ["agt-wrong", "agt-picked"]) {
+      openTileInTab(tabId, {
+        type: "chat",
+        id: "chat-1",
+        instanceId: publicId,
+        hostId: "host-a",
+        name: publicId,
+        publicId,
+      });
+    }
     const navigate: NotificationNavigate = vi.fn();
-
     openChatSearchResult(
       navigate,
       {
         hostId: "host-a",
         epicId: "epic-1",
         chatId: "chat-1",
+        publicId: "agt-picked",
         messageId: "m-turn",
       },
-      { effectiveHostId: "host-a", now: 1_000 },
+      { effectiveHostId: "host-a", now: 1000 },
     );
 
-    expect(navigate).toHaveBeenCalled();
-    const key = chatTranscriptJumpKey("host-a", "chat-1");
-    expect(
-      useChatTranscriptJumpStore.getState().requestsByChatId[key]?.target,
-    ).toEqual({
-      kind: "message",
-      messageId: "m-turn",
+    const jumps = useChatTranscriptJumpStore.getState().requestsByTileId;
+    expect(Object.keys(jumps)).toEqual(["agt-picked"]);
+    expect(jumps["agt-picked"]).toMatchObject({
+      chatId: "chat-1",
+      publicId: "agt-picked",
+      target: { kind: "message", messageId: "m-turn" },
     });
   });
 
@@ -103,9 +112,7 @@ describe("openChatSearchResult", () => {
       },
       { effectiveHostId: "host-a", now: 1_000 },
     );
-
-    const key = chatTranscriptJumpKey("host-a", "chat-1");
-    const parked = useChatTranscriptJumpStore.getState().requestsByChatId[key];
+    const parked = postedJumpForChat("chat-1", "host-a");
     expect(parked).toBeDefined();
     if (parked === undefined) return;
 
@@ -137,7 +144,7 @@ describe("openChatSearchResult", () => {
     );
 
     expect(navigate).toHaveBeenCalled();
-    expect(useChatTranscriptJumpStore.getState().requestsByChatId).toEqual({});
+    expect(useChatTranscriptJumpStore.getState().requestsByTileId).toEqual({});
   });
 
   it("opens the chat on the search host and parks its jump there when the effective host differs", () => {
@@ -163,7 +170,7 @@ describe("openChatSearchResult", () => {
     expect(chatTiles).toHaveLength(1);
     expect(chatTiles[0]).toMatchObject({ type: "chat", hostId: "host-a" });
     expect(
-      Object.keys(useChatTranscriptJumpStore.getState().requestsByChatId),
-    ).toEqual([chatTranscriptJumpKey("host-a", "chat-1")]);
+      Object.keys(useChatTranscriptJumpStore.getState().requestsByTileId),
+    ).toEqual([chatTiles[0]?.instanceId]);
   });
 });

@@ -36,16 +36,20 @@ import {
   useEpicCanvasStore,
 } from "@/stores/epics/canvas/store";
 import { TILE_KIND_BROWSER_SESSION } from "@/stores/epics/canvas/tile-kinds";
-import { makeOpenableNodeRef } from "@/stores/epics/canvas/types";
+import {
+  hasConflictingChatPublicIds,
+  type EpicArtifactRef,
+} from "@/stores/epics/canvas/types";
 import { displayTitle } from "@/lib/display-title";
 import {
   browserSessionTileId,
   makeBrowserSessionTileRef,
 } from "@/stores/epics/canvas/tile-schema/browser-tile";
+import type { ChatTranscriptJumpTarget } from "@/stores/chats/chat-tab-transcript-jump-store";
 import {
-  type ChatTranscriptJumpTarget,
-  useChatTranscriptJumpStore,
-} from "@/stores/chats/chat-transcript-jump-store";
+  jumpOnPlacement,
+  requestPlacedTranscriptJump,
+} from "@/lib/chats/request-placed-transcript-jump";
 import { selectWorktreeCleanupView } from "@/stores/settings/worktree-cleanup-view-store";
 import { carryViewedHostIntoSettingsScope } from "@/components/settings/host-scope/carry-viewed-host-into-settings";
 import { chatLookupVerdict } from "@/lib/chats/ensure-chats-held";
@@ -121,6 +125,7 @@ export interface FeedbackDraftNotificationPayload {
 }
 
 export interface ChatNotificationPayload {
+  readonly publicId?: string | undefined;
   readonly kind: "chat";
   readonly epicId: string;
   readonly chatId: string | undefined;
@@ -1181,7 +1186,7 @@ function routeTerminalNotification(
       navigate,
       { kind: "chat", epicId: payload.epicId, chatId: payload.terminalId },
       receivedAt,
-      originHostId,
+      { targetHostId: originHostId, transcriptTarget: null },
     )
   ) {
     return;
@@ -1301,26 +1306,6 @@ function chatNotificationTranscriptTarget(
     return { kind: "message", messageId: payload.messageId };
   }
   return payload.personReply === undefined ? null : { kind: "end" };
-}
-
-function parkChatTranscriptJump(
-  payload: ChatNotificationPayload,
-  context: ChatNotificationRouteContext,
-): void {
-  if (
-    context.targetHostId === null ||
-    payload.chatId === undefined ||
-    context.transcriptTarget === null
-  ) {
-    return;
-  }
-  useChatTranscriptJumpStore
-    .getState()
-    .requestJump(
-      context.targetHostId,
-      payload.chatId,
-      context.transcriptTarget,
-    );
 }
 
 /**
@@ -1456,32 +1441,14 @@ function routeEpicChatNotification(
   ) {
     return true;
   }
-  if (
-    routeOpenChatNotification(
-      navigate,
-      payload,
-      receivedAt,
-      context.targetHostId,
-    )
-  ) {
-    parkChatTranscriptJump(payload, context);
+  if (routeOpenChatNotification(navigate, payload, receivedAt, context)) {
     return true;
   }
   if (
     context.requiresTargetHost &&
-    routeChatOnTargetHost(navigate, payload, receivedAt, context.targetHostId)
+    routeChatOnTargetHost(navigate, payload, receivedAt, context)
   ) {
-    parkChatTranscriptJump(payload, context);
     return true;
-  }
-  // A fresh tile is opened through a hostless epic intent. Park its jump only
-  // when the window is already addressing the chat's target host; a
-  // different-host tile with the same chat id must never consume the target.
-  if (
-    context.targetHostId !== null &&
-    context.targetHostId === context.effectiveHostId
-  ) {
-    parkChatTranscriptJump(payload, context);
   }
   // A confirmed chat (a review decision's sender) keeps its host through the
   // hostless open below: its focus is bound to that host, so only that chat
@@ -1507,18 +1474,43 @@ function routeEpicChatNotification(
   // open on its own host - see `useNotificationActivationWithNavigate`. The
   // navigation still happens: opening the epic is useful either way, and
   // suppressing it would strand every row whose origin cannot be established.
+  const focus = {
+    focusedAt: receivedAt,
+    focusArtifactId: payload.chatId,
+    focusAgentPublicId: undefined,
+    focusThreadId: undefined,
+    migrationSource: undefined,
+  };
+  const target =
+    context.targetHostId !== null &&
+    context.targetHostId === context.effectiveHostId
+      ? context.transcriptTarget
+      : null;
   navigateToTabIntent(
     navigate,
-    openOrFocusEpicIntent({
-      epicId: payload.epicId,
-      focus: {
-        focusedAt: receivedAt,
-        focusArtifactId: payload.chatId,
-        focusAgentPublicId: undefined,
-        focusThreadId: undefined,
-        migrationSource: undefined,
-      },
-    }),
+    target === null
+      ? openOrFocusEpicIntent({ epicId: payload.epicId, focus })
+      : resourceEpicTabIntent({
+          epicId: payload.epicId,
+          tabId: null,
+          name: undefined,
+          focus,
+          preparation: {
+            kind: "await-record",
+            onPlacement: jumpOnPlacement(
+              {
+                id: payload.chatId ?? "",
+                instanceId: "",
+                type: "chat",
+                name: "",
+                hostId: context.targetHostId ?? "",
+                publicId: payload.publicId,
+              },
+              target,
+            ),
+          },
+          includeNestedFocus: false,
+        }),
     undefined,
   );
   return false;
@@ -1538,9 +1530,10 @@ function routeChatOnTargetHost(
   navigate: NotificationNavigate,
   payload: ChatNotificationPayload,
   receivedAt: number,
-  targetHostId: string | null,
+  context: ChatNotificationRouteContext,
 ): boolean {
   const chatId = payload.chatId;
+  const { targetHostId } = context;
   if (
     chatId === undefined ||
     targetHostId === null ||
@@ -1548,6 +1541,16 @@ function routeChatOnTargetHost(
   )
     return false;
   const bystander = findOtherHostChatTile(payload.epicId, chatId);
+  const node: EpicArtifactRef = {
+    id: chatId,
+    instanceId: uuidv4(),
+    type: "chat",
+    publicId: payload.publicId,
+    name:
+      bystander?.name ??
+      displayTitle("", chatTitleKindForTask(payload.epicId, chatId)),
+    hostId: targetHostId,
+  };
   navigateToTabIntent(
     navigate,
     resourceEpicTabIntent({
@@ -1563,15 +1566,8 @@ function routeChatOnTargetHost(
       },
       preparation: {
         kind: "open-tile",
-        node: makeOpenableNodeRef({
-          id: chatId,
-          instanceId: uuidv4(),
-          type: "chat",
-          name:
-            bystander?.name ??
-            displayTitle("", chatTitleKindForTask(payload.epicId, chatId)),
-          hostId: targetHostId,
-        }),
+        node,
+        onPlacement: jumpOnPlacement(node, context.transcriptTarget),
         gesture: "explicit",
       },
       includeNestedFocus: true,
@@ -1606,7 +1602,10 @@ function routeOpenChatNotification(
   navigate: NotificationNavigate,
   payload: ChatNotificationPayload,
   receivedAt: number,
-  targetHostId: string | null,
+  {
+    targetHostId,
+    transcriptTarget,
+  }: Pick<ChatNotificationRouteContext, "targetHostId" | "transcriptTarget">,
 ): boolean {
   const chatId = payload.chatId;
   if (chatId === undefined) return false;
@@ -1627,14 +1626,19 @@ function routeOpenChatNotification(
       const tab = state.tabsById[tabId];
       if (tab?.epicId !== payload.epicId) return [];
       const found =
-        targetHostId === null
+        targetHostId === null && payload.publicId === undefined
           ? findOpenArtifactInTab(tabId, chatId)
-          : findOpenTileInTab(tabId, { id: chatId, hostId: targetHostId });
+          : findOpenTileInTab(tabId, {
+              id: chatId,
+              hostId: targetHostId,
+              publicId: payload.publicId,
+            });
       if (found === null) return [];
       const tile =
         state.canvasByTabId[tabId]?.tilesByInstanceId[found.instanceId];
       if (
         tile?.type !== "chat" ||
+        hasConflictingChatPublicIds(payload.publicId, tile.publicId) ||
         (targetHostId !== null && tile.hostId !== targetHostId)
       )
         return [];
@@ -1654,6 +1658,7 @@ function routeOpenChatNotification(
           return (
             node.id === chatId &&
             node.type === "chat" &&
+            !hasConflictingChatPublicIds(payload.publicId, node.publicId) &&
             (targetHostId === null || node.hostId === targetHostId) &&
             !isTileInstanceUnrestorable(node.instanceId)
           );
@@ -1689,6 +1694,7 @@ function routeOpenChatNotification(
     const restored = findOpenTileInTab(closedMatch.tabId, {
       id: node.id,
       hostId: node.hostId,
+      publicId: payload.publicId,
     });
     if (restored === null) return false;
     match = { tabId: closedMatch.tabId, ...restored };
@@ -1715,6 +1721,20 @@ function routeOpenChatNotification(
     }),
     undefined,
   );
+  if (nestedFocus?.tileInstanceId === match.instanceId) {
+    const placed =
+      useEpicCanvasStore.getState().canvasByTabId[match.tabId]
+        ?.tilesByInstanceId[match.instanceId];
+    if (placed?.type === "chat") {
+      requestPlacedTranscriptJump(
+        {
+          instanceId: match.instanceId,
+          node: { ...placed, id: chatId, publicId: payload.publicId },
+        },
+        transcriptTarget,
+      );
+    }
+  }
   return true;
 }
 

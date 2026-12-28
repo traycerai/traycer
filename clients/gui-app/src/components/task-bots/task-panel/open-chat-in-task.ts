@@ -1,16 +1,13 @@
 import { openTaskChat } from "@/components/task-bots/task-panel/task-panel-open";
 import { whenTaskChatReady } from "@/components/task-bots/task-panel/when-task-chat-ready";
-import { taskChatTileRef } from "@/lib/bots-in-tasks/open-task-pane";
 import { retireStaleTerminalTiles } from "@/lib/canvas/tile-open/retire-stale-terminal-tiles";
 import type { NotificationNavigate } from "@/lib/notifications";
 import {
   navigateToTabIntent,
   openOrFocusEpicIntent,
 } from "@/lib/tab-navigation";
-import {
-  useChatTranscriptJumpStore,
-  type ChatTranscriptJumpTarget,
-} from "@/stores/chats/chat-transcript-jump-store";
+import { requestPlacedTranscriptJump } from "@/lib/chats/request-placed-transcript-jump";
+import type { ChatTranscriptJumpTarget } from "@/stores/chats/chat-tab-transcript-jump-store";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
@@ -50,21 +47,10 @@ export function openChatInTaskAt(
   { taskId, chatId }: ChatInTask,
   target: ChatTranscriptJumpTarget,
 ): void {
-  openTaskForChat(navigate, { taskId, chatId }, (handle, chat) => {
+  openTaskForChat(navigate, { taskId, chatId }, (_handle, chat) => {
     // The list holds it as a chat, so a terminal tile left with its id
     // from before it became one would take the open and never the jump.
     retireStaleTerminalTiles(taskId, chatId, chat.hostId);
-    if (!openTaskChat(taskId, chatId, null)) return;
-    const tile = taskChatTileRef({
-      taskId,
-      chatId,
-      name: chat.title,
-      ownerHostId: chat.hostId,
-      ownerUserId: chat.userId,
-      sessionHostId: handle.hostId,
-    });
-    useChatTranscriptJumpStore
-      .getState()
-      .requestJump(tile.hostId, chatId, target);
+    requestPlacedTranscriptJump(openTaskChat(taskId, chatId, null), target);
   });
 }

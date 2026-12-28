@@ -1,3 +1,4 @@
+import type { TranscriptJumpPlacement } from "@/lib/chats/request-placed-transcript-jump";
 import { use, useCallback } from "react";
 import { v4 as uuidv4 } from "uuid";
 import { chatTitleKindIn } from "@/lib/bots-in-tasks/task-chat-census";
@@ -24,37 +25,36 @@ import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 export function useRevealChatInTab(args: {
   readonly epicId: string;
   readonly viewTabId: string;
-}): (chatId: string) => void {
+}): (chatId: string) => TranscriptJumpPlacement | null {
   const { viewTabId } = args;
   const handle = useOpenEpicHandle();
   const sessionHostId = useEpicSessionHostId();
   const tabHostId = use(TabHostContext) ?? sessionHostId;
-  const { openTile } = useEpicTileNavigation();
+  const { openTileReportingPlacement } = useEpicTileNavigation();
 
   return useCallback(
     (chatId: string) => {
       const state = handle.store.getState();
       const chats = state.chats;
-      if (!Object.hasOwn(chats.byId, chatId)) return;
+      if (!Object.hasOwn(chats.byId, chatId)) return null;
       const chat = chats.byId[chatId];
       const hostId = chat.hostId ?? tabHostId;
-      if (hostId === null) return;
-      openTile(
-        tileIntent(
-          {
-            id: chat.id,
-            instanceId: uuidv4(),
-            type: "chat",
-            name: displayTitle(chat.title, chatTitleKindIn(state, chat.id)),
-            hostId,
-          },
-          { tabId: viewTabId },
-          "explicit",
-          "direct_ui",
-        ),
+      if (hostId === null) return null;
+      const node = {
+        id: chat.id,
+        instanceId: uuidv4(),
+        type: "chat" as const,
+        name: displayTitle(chat.title, chatTitleKindIn(state, chat.id)),
+        hostId,
+      };
+      const { placement } = openTileReportingPlacement(
+        tileIntent(node, { tabId: viewTabId }, "explicit", "direct_ui"),
         "user",
       );
+      return "instanceId" in placement
+        ? { instanceId: placement.instanceId, node }
+        : null;
     },
-    [handle, openTile, tabHostId, viewTabId],
+    [handle, openTileReportingPlacement, tabHostId, viewTabId],
   );
 }

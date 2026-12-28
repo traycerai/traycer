@@ -71,7 +71,7 @@ import { formatChordForDisplay } from "@/lib/keybindings/chord";
 import { isMobileApp } from "@/lib/mobile-app";
 import { cn } from "@/lib/utils";
 import { useChatSearchStore } from "@/stores/chat-search/chat-search-store";
-import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
+import { requestPlacedTranscriptJump } from "@/lib/chats/request-placed-transcript-jump";
 import {
   CHAT_ARCHIVE_VISIBILITY,
   useChatArchiveVisibility,
@@ -387,33 +387,33 @@ const TaskBotsSearchResults = memo(function TaskBotsSearchResults(props: {
   };
   const openSubject = useCallback(
     (subject: TaskSearchSubject, hit: ChatSearchMessageHit | null) => {
+      const target = hit === null ? null : chatSearchHitJumpTarget(hit);
       switch (subject.kind) {
         case "bot":
-          openBotTab(epicId, subject.chat, sessionHostId, mobileTarget);
-          break;
-        case "thread":
-          openThread(epicId, subject.chat.id, mobileTarget);
-          break;
-        case "agent":
-          openAgentChat(epicId, sessionHostId, subject.chat, mobileTarget);
-          break;
-        case "teammate-bot":
-        case "teammate-thread": {
-          const host = openCloud(
-            subject.chat,
-            titleOf(subject),
-            subject.kind === "teammate-bot" ? "bots" : "side",
+          return requestPlacedTranscriptJump(
+            openBotTab(epicId, subject.chat, sessionHostId, mobileTarget),
+            target,
           );
-          if (hit)
-            useChatTranscriptJumpStore
-              .getState()
-              .requestJump(
-                host,
-                subject.chat.identity.chatId,
-                chatSearchHitJumpTarget(hit),
-              );
-          return;
-        }
+        case "thread":
+          return requestPlacedTranscriptJump(
+            openThread(epicId, subject.chat.id, mobileTarget),
+            target,
+          );
+        case "agent":
+          return requestPlacedTranscriptJump(
+            openAgentChat(epicId, sessionHostId, subject.chat, mobileTarget),
+            target,
+          );
+        case "teammate-bot":
+        case "teammate-thread":
+          return requestPlacedTranscriptJump(
+            openCloud(
+              subject.chat,
+              titleOf(subject),
+              subject.kind === "teammate-bot" ? "bots" : "side",
+            ),
+            target,
+          );
         case "other": {
           const message = other.find((row) => row.subject === subject)?.message;
           if (hit && message && message.hostId !== sessionHostId) {
@@ -425,39 +425,19 @@ const TaskBotsSearchResults = memo(function TaskBotsSearchResults(props: {
               ownerUserId: message.match.ownerUserId,
               sessionHostId,
             });
-            if (!openInMobileTile(epicId, node, mobileTarget)) {
-              if (subject.titleKind === "bot") openInBotsPane(epicId, node);
-              else openInSidePane(epicId, node);
-            }
-            useChatTranscriptJumpStore
-              .getState()
-              .requestJump(
-                node.hostId,
-                subject.chatId,
-                chatSearchHitJumpTarget(hit),
-              );
-            return;
+            const mobile = openInMobileTile(epicId, node, mobileTarget);
+            const openPane =
+              subject.titleKind === "bot" ? openInBotsPane : openInSidePane;
+            return requestPlacedTranscriptJump(
+              mobile === null ? openPane(epicId, node) : mobile.opened,
+              target,
+            );
           }
-          openHit(
+          return openHit(
             chatSearchOpenTarget({ epicId, chatId: subject.chatId }, hit),
           );
-          return;
         }
       }
-      if (hit === null) return;
-      // Parked under the host the chat's tile reads its jumps under: its owner's
-      // for a live tile, the session host's for a published copy.
-      const tileHostId = taskChatTileRef({
-        taskId: epicId,
-        chatId: subject.chat.id,
-        name: subject.chat.title,
-        ownerHostId: subject.chat.hostId,
-        ownerUserId: subject.chat.userId,
-        sessionHostId,
-      }).hostId;
-      useChatTranscriptJumpStore
-        .getState()
-        .requestJump(tileHostId, subject.chat.id, chatSearchHitJumpTarget(hit));
     },
     [epicId, mobileTarget, openCloud, openHit, other, sessionHostId],
   );

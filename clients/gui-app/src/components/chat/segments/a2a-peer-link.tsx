@@ -4,7 +4,6 @@ import type { ChatNameJump } from "@/components/epic-canvas/dnd/dnd";
 import { useTaskChatNameDrag } from "@/components/task-bots/task-panel/use-task-panel-chat-drag";
 import { useOpenA2AMessagePeer } from "@/hooks/agent/use-open-a2a-message-peer";
 import { useMaybeOpenEpicId } from "@/lib/epic-selectors";
-import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import { AgentHeaderLink } from "./agent-header-link";
 
 /**
@@ -23,23 +22,16 @@ export function A2APeerLink(props: {
   const peer = props.peer?.bot === null ? props.peer : null;
   const epicId = useMaybeOpenEpicId();
   const openPeer = useOpenA2AMessagePeer();
-  const requestJump = useChatTranscriptJumpStore((s) => s.requestJump);
   const { setNodeRef, onPointerDown, isDragging, cursorClass } =
     useTaskChatNameDrag({
       chatId: peer?.epicId === epicId ? peer.agentId : null,
       hostId: peer?.hostId ?? null,
       jump,
     });
-  const open = (target: AgentMessagePeer): void => {
-    openPeer(target, name);
-    // Parked for the peer's tile, which picks it up whether it is already
-    // mounted or is being opened by the call above.
-    if (jump !== null) requestJump(target.hostId, target.agentId, jump);
-  };
   return (
     <AgentHeaderLink
       name={name}
-      onOpen={peer === null ? null : () => open(peer)}
+      onOpen={peer === null ? null : () => openPeer(peer, name, jump)}
       drag={
         cursorClass === null
           ? null

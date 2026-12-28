@@ -54,11 +54,11 @@ import { adoptIntentHtmlVersion } from "@/lib/canvas/tile-open/execute-tile-open
 import type { ExplicitTilePlacement } from "@/lib/canvas/tile-open/intent";
 import {
   MANUAL_TILE_OPEN,
-  openTileWithNavigation,
+  openTileReportingPlacement,
 } from "@/lib/canvas/tile-open/open-tile";
 import { requestSimulatorConnect } from "@/lib/simulator-view/simulator-connect-requests";
 import { findOpenTileInTab } from "@/stores/epics/canvas/canvas-selectors";
-import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
+import { requestPlacedTranscriptJump } from "@/lib/chats/request-placed-transcript-jump";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { setWorkspaceFileRevealTarget } from "@/stores/epics/canvas/workspace-file-reveal-store";
 import { findPaneById } from "@/stores/epics/canvas/tile-tree";
@@ -589,6 +589,7 @@ function placeResolvedCanvasTile(
     readonly adoptHtmlVersion: boolean;
   },
   navigateNested: NavigateNestedFocus,
+  onPlacement: (tabId: string, instanceId: string) => void,
 ): boolean {
   const { epicId, tile, target, preview, adoptHtmlVersion } = resolved;
   // A Bots list's own drop is its own (`TaskBotOrderDropTargetData.drop`).
@@ -624,7 +625,7 @@ function placeResolvedCanvasTile(
         existing.instanceId,
       );
       notePersonTileOpening(existing.instanceId);
-      navigateNested(
+      const moved = navigateNested(
         epicId,
         viewTabId,
         () => {
@@ -653,9 +654,11 @@ function placeResolvedCanvasTile(
         },
         "user",
       );
+      if (moved?.tileInstanceId !== undefined)
+        onPlacement(viewTabId, moved.tileInstanceId);
       return true;
     }
-    openTileWithNavigation(
+    const { placement: reported } = openTileReportingPlacement(
       {
         node: tile,
         target: { tabId: viewTabId },
@@ -669,6 +672,7 @@ function placeResolvedCanvasTile(
       // A drag is the person's hand.
       { ...MANUAL_TILE_OPEN, provenance: "user" },
     );
+    if ("instanceId" in reported) onPlacement(viewTabId, reported.instanceId);
     return true;
   };
   if (
@@ -745,11 +749,10 @@ export function commitResolvedCanvasDrop(
           drop.source.artifact.shownHtmlVersion !== undefined,
       },
       navigateNested,
+      (tabId, instanceId) =>
+        goToDroppedPlace(drop.source, tile, tabId, instanceId),
     );
-    if (placed) {
-      requestConnectForDroppedSimulator(drop.source);
-      goToDroppedPlace(drop.source, tile, drop.source.viewTabId);
-    }
+    if (placed) requestConnectForDroppedSimulator(drop.source);
     return placed;
   }
   return false;
@@ -795,36 +798,23 @@ export function commitHeaderStripDrop(
   notePersonTileOpening(tile.instanceId);
   copyEpicSidebarTabState(source.viewTabId, tabId);
   requestConnectForDroppedSimulator(source);
-  goToDroppedPlace(source, tile, tabId);
+  goToDroppedPlace(source, tile, tabId, tile.instanceId);
   return { epicId: source.epicId, tabId };
 }
 
-/**
- * A dropped link to a line of a file, or name of a chat whose click goes to a
- * message in it, goes there, as its click does. Only in the tile the drop
- * opened: a drop on a pane that has just closed opens none, and a chat's
- * published copy takes no jump, so either would go there whenever it was next
- * opened; and another tab showing the same chat would take the jump first.
- */
+/** Carries the drop's anchor to the occurrence it actually placed. */
 function goToDroppedPlace(
   source: EpicCanvasDragSourceData,
   tile: EpicCanvasTileRef,
   viewTabId: string,
+  instanceId: string,
 ): void {
-  const open = findOpenTileInTab(viewTabId, tile);
-  if (open === null) return;
   if (source.kind === WORKSPACE_FILE_DND_TYPE && source.reveal) {
     const { line, col } = source.reveal;
     setWorkspaceFileRevealTarget(viewTabId, tile.id, line, col);
   }
-  if (
-    source.kind === SIDEBAR_NODE_DND_TYPE &&
-    source.jump &&
-    tile.type === "chat"
-  ) {
-    useChatTranscriptJumpStore
-      .getState()
-      .requestTileJump(tile.hostId, tile.id, open.instanceId, source.jump);
+  if (source.kind === SIDEBAR_NODE_DND_TYPE && source.jump) {
+    requestPlacedTranscriptJump({ instanceId, node: tile }, source.jump);
   }
 }
 

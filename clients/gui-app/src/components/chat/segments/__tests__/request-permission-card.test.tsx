@@ -27,10 +27,7 @@ import { ChatAttachmentScopeContext } from "@/components/chat/chat-attachment-sc
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
-import {
-  chatTranscriptJumpKey,
-  useChatTranscriptJumpStore,
-} from "@/stores/chats/chat-transcript-jump-store";
+import { useChatTranscriptJumpStore } from "@/stores/chats/chat-tab-transcript-jump-store";
 import type { ApprovalSegment } from "@/stores/composer/chat-store";
 import {
   OWNER_ACCESS,
@@ -68,6 +65,7 @@ vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
 import { RequestPermissionCard } from "@/components/chat/segments/request-permission-card";
 
 const SCOPE = {
+  transcriptJump: { tileInstanceId: "request-fixture-tile", publicId: null },
   epicId: REQUEST_IDS.epicId,
   chatId: REQUEST_IDS.chatId,
   hostId: "host-a",
@@ -84,7 +82,7 @@ beforeEach(() => {
   vi.useFakeTimers({ now: 1_700_000_000_000 });
   session = openRequestSession(true);
   mockSession.handle = session.handle;
-  useChatTranscriptJumpStore.setState({ requestsByChatId: {} });
+  useChatTranscriptJumpStore.setState({ requestsByTileId: {} });
   openSettings.mockClear();
   openLink.mockClear();
 });
@@ -709,8 +707,8 @@ describe("RequestPermissionCard open", () => {
 
     fireEvent.click(press("Show it"));
     expect(
-      useChatTranscriptJumpStore.getState().requestsByChatId[
-        chatTranscriptJumpKey("host-a", REQUEST_IDS.chatId)
+      useChatTranscriptJumpStore.getState().requestsByTileId[
+        "request-fixture-tile"
       ],
     ).toMatchObject({ target: { kind: "block", blockId: earlier.blockId } });
     cleanup();

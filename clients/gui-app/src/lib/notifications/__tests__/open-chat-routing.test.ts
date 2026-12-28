@@ -1,3 +1,4 @@
+import { postedJumpForChat } from "@/__tests__/posted-transcript-jump";
 import { appLocalNotificationsKey } from "@/lib/persist";
 import { createAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
 import { rowFromAppLocalEntry } from "@/stores/notifications/merged-notifications";
@@ -79,10 +80,7 @@ import {
   signInLookupViewer,
   type LookupComputer,
 } from "@/lib/chats/__tests__/chat-lookup-fixture";
-import {
-  chatTranscriptJumpKey,
-  useChatTranscriptJumpStore,
-} from "@/stores/chats/chat-transcript-jump-store";
+import { useChatTranscriptJumpStore } from "@/stores/chats/chat-tab-transcript-jump-store";
 
 /**
  * Ticket: a cloned agent can leave TWO tiles with the SAME chat id open in
@@ -147,7 +145,7 @@ beforeEach(async () => {
   await Promise.resolve();
   await Promise.resolve();
   vi.useFakeTimers();
-  useChatTranscriptJumpStore.setState({ requestsByChatId: {} });
+  useChatTranscriptJumpStore.setState({ requestsByTileId: {} });
   useEpicCanvasStore.setState({
     tabsById: {},
     canvasByTabId: {},
@@ -161,7 +159,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   __getOpenEpicRegistryForTests().disposeAll();
-  useChatTranscriptJumpStore.setState({ requestsByChatId: {} });
+  useChatTranscriptJumpStore.setState({ requestsByTileId: {} });
   vi.useRealTimers();
 });
 
@@ -719,11 +717,7 @@ describe("prompt notifications for a chat already open on another host", () => {
         type: "chat",
         hostId: "host-B",
       });
-      expect(
-        useChatTranscriptJumpStore.getState().requestsByChatId[
-          chatTranscriptJumpKey("host-B", "chat-C")
-        ]?.target,
-      ).toEqual(jumpTarget);
+      expect(postedJumpForChat("chat-C", "host-B")?.target).toEqual(jumpTarget);
     },
   );
 
@@ -785,11 +779,7 @@ describe("prompt notifications for a chat already open on another host", () => {
           focusTileInstanceId: activeTileId,
         },
       });
-      expect(
-        useChatTranscriptJumpStore.getState().requestsByChatId[
-          chatTranscriptJumpKey("host-B", "chat-C")
-        ]?.target,
-      ).toEqual(jumpTarget);
+      expect(postedJumpForChat("chat-C", "host-B")?.target).toEqual(jumpTarget);
     },
   );
 
@@ -820,11 +810,7 @@ describe("prompt notifications for a chat already open on another host", () => {
       search: { focusArtifactId: "chat-C" },
     });
     expect(requirePane(tabId).activeTabId).toBe(bystander.instanceId);
-    expect(
-      useChatTranscriptJumpStore.getState().requestsByChatId[
-        chatTranscriptJumpKey("host-A", "chat-C")
-      ],
-    ).toBeUndefined();
+    expect(postedJumpForChat("chat-C", "host-A")).toBeUndefined();
   });
 });
 
@@ -1040,11 +1026,10 @@ describe("chat notifications with a durable host", () => {
     expect(canvas.tilesByInstanceId[activeHostATile.instanceId]).toEqual(
       activeHostATile,
     );
-    expect(
-      useChatTranscriptJumpStore.getState().requestsByChatId[
-        chatTranscriptJumpKey("host-B", "chat-1")
-      ]?.target,
-    ).toEqual({ kind: "message", messageId: "message-on-B" });
+    expect(postedJumpForChat("chat-1", "host-B")?.target).toEqual({
+      kind: "message",
+      messageId: "message-on-B",
+    });
   });
 });
 

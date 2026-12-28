@@ -1,3 +1,7 @@
+import {
+  placeFixtureChat,
+  postedJumpForChat,
+} from "@/__tests__/posted-transcript-jump";
 import "../../../../../__tests__/test-browser-apis";
 import { screen, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -6,10 +10,7 @@ import {
   recordHostOlderThanDataRefusal,
   resetHostOlderThanDataRefusalsForTests,
 } from "@/lib/chats/host-older-than-data-refusals";
-import {
-  chatTranscriptJumpKey,
-  useChatTranscriptJumpStore,
-} from "@/stores/chats/chat-transcript-jump-store";
+import { useChatTranscriptJumpStore } from "@/stores/chats/chat-tab-transcript-jump-store";
 import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
 import {
   SkillStoreShell,
@@ -36,6 +37,7 @@ const chatOpening = vi.hoisted(() => ({
   opened: [] as { readonly taskId: string; readonly chatId: string }[],
   /** Whether the task can open the chat, as its session holds it. */
   taskOpensIt: true,
+  hostId: "host-of-the-worker",
 }));
 const routerNavigation = vi.hoisted(() => ({
   navigate: vi.fn(() => Promise.resolve()),
@@ -79,9 +81,10 @@ vi.mock("@/components/task-bots/task-panel/when-task-chat-ready", () => ({
 }));
 
 vi.mock("@/components/task-bots/task-panel/task-panel-open", () => ({
-  openTaskChat: (taskId: string, chatId: string): boolean => {
+  openTaskChat: (taskId: string, chatId: string) => {
     chatOpening.opened.push({ taskId, chatId });
-    return chatOpening.taskOpensIt;
+    if (!chatOpening.taskOpensIt) return null;
+    return placeFixtureChat(taskId, chatId, chatOpening.hostId);
   },
 }));
 
@@ -99,7 +102,8 @@ beforeEach(() => {
   chatOpening.waitedFor.length = 0;
   chatOpening.opened.length = 0;
   chatOpening.taskOpensIt = true;
-  useChatTranscriptJumpStore.setState({ requestsByChatId: {} });
+  chatOpening.hostId = OWNER_HOST;
+  useChatTranscriptJumpStore.setState({ requestsByTileId: {} });
 });
 
 afterEach(() => {
@@ -158,7 +162,7 @@ async function pressOpenInChat(user: UserEvent): Promise<void> {
 /** Every jump parked, by the chat and host it is parked under. */
 function parkedJumps(): Record<string, unknown> {
   return Object.fromEntries(
-    Object.entries(useChatTranscriptJumpStore.getState().requestsByChatId).map(
+    Object.entries(useChatTranscriptJumpStore.getState().requestsByTileId).map(
       ([key, request]) => [key, request?.target],
     ),
   );
@@ -172,15 +176,14 @@ describe("Open in chat on a History entry saved by an agent", () => {
       { taskId: TASK_ID, chatId: CHAT_ID },
     ]);
     expect(chatOpening.opened).toEqual([{ taskId: TASK_ID, chatId: CHAT_ID }]);
-    expect(parkedJumps()).toEqual({
-      [chatTranscriptJumpKey(OWNER_HOST, CHAT_ID)]: {
-        kind: "block",
-        blockId: BLOCK_ID,
-      },
+    expect(postedJumpForChat(CHAT_ID, OWNER_HOST)?.target).toEqual({
+      kind: "block",
+      blockId: BLOCK_ID,
     });
   });
 
   it("parks the jump on the computer serving the task when the owner refuses the task's store, so the chat opens as its published copy", async () => {
+    chatOpening.hostId = SESSION_HOST;
     recordHostOlderThanDataRefusal({
       hostId: OWNER_HOST,
       epicId: TASK_ID,
@@ -191,11 +194,9 @@ describe("Open in chat on a History entry saved by an agent", () => {
     await pressOpenInChat(userEvent.setup());
 
     expect(chatOpening.opened).toEqual([{ taskId: TASK_ID, chatId: CHAT_ID }]);
-    expect(parkedJumps()).toEqual({
-      [chatTranscriptJumpKey(SESSION_HOST, CHAT_ID)]: {
-        kind: "block",
-        blockId: BLOCK_ID,
-      },
+    expect(postedJumpForChat(CHAT_ID, SESSION_HOST)?.target).toEqual({
+      kind: "block",
+      blockId: BLOCK_ID,
     });
   });
 

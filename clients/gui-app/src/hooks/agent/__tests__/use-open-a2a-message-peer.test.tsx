@@ -2,16 +2,19 @@ import { renderHook } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentMessagePeer } from "@traycer/protocol/host/agent/message-peer";
 import { useOpenA2AMessagePeer } from "@/hooks/agent/use-open-a2a-message-peer";
-import type { TabNavigationIntent } from "@/lib/tab-navigation/intents";
+import type { TabActivationIntent } from "@/lib/tab-navigation/intents";
 
 const mocks = vi.hoisted(() => ({
   navigate: vi.fn(),
-  openTile: vi.fn(),
+  openTileReportingPlacement: vi.fn(() => ({
+    target: null,
+    placement: { kind: "not-placed" },
+  })),
   activateTabIntent:
     vi.fn<
       (
         navigate: unknown,
-        intent: TabNavigationIntent,
+        intent: TabActivationIntent,
         extra: unknown,
       ) => boolean
     >(),
@@ -28,7 +31,9 @@ vi.mock("@tanstack/react-router", () => ({
 }));
 
 vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
-  useEpicTileNavigation: () => ({ openTile: mocks.openTile }),
+  useEpicTileNavigation: () => ({
+    openTileReportingPlacement: mocks.openTileReportingPlacement,
+  }),
 }));
 
 vi.mock("@/lib/epic-selectors", () => ({
@@ -65,10 +70,10 @@ describe("useOpenA2AMessagePeer", () => {
   it("opens a same-task peer through the current task's tile navigation only", () => {
     const { result } = renderHook(() => useOpenA2AMessagePeer());
 
-    result.current(peer({}), "Agent One");
+    result.current(peer({}), "Agent One", null);
 
-    expect(mocks.openTile).toHaveBeenCalledTimes(1);
-    expect(mocks.openTile).toHaveBeenCalledWith(
+    expect(mocks.openTileReportingPlacement).toHaveBeenCalledTimes(1);
+    expect(mocks.openTileReportingPlacement).toHaveBeenCalledWith(
       expect.objectContaining({ target: { epicId: "epic-current" } }),
       "user",
     );
@@ -81,9 +86,10 @@ describe("useOpenA2AMessagePeer", () => {
     result.current(
       peer({ epicId: "epic-2", hostId: "host-2", agentId: "agent-2" }),
       "Cross Name",
+      null,
     );
 
-    expect(mocks.openTile).not.toHaveBeenCalled();
+    expect(mocks.openTileReportingPlacement).not.toHaveBeenCalled();
     expect(mocks.activateTabIntent).toHaveBeenCalledTimes(1);
     const call = mocks.activateTabIntent.mock.calls.at(0);
     if (call === undefined) throw new Error("activateTabIntent was not called");

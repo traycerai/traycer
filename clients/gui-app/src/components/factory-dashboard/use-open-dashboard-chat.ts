@@ -6,16 +6,20 @@ import {
   navigateToTabIntent,
   openOrFocusEpicIntent,
 } from "@/lib/tab-navigation";
-import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
-import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
+import {
+  requestPlacedTranscriptJump,
+  type TranscriptJumpPlacement,
+} from "@/lib/chats/request-placed-transcript-jump";
 
 /** Opens a chat of the task, and closes the dialog that covers it. */
-export function useOpenDashboardChat(): (chatId: string) => void {
+export function useOpenDashboardChat(): (
+  chatId: string,
+) => TranscriptJumpPlacement | null {
   const { epicId, viewTabId, onLeave } = useDashboardTabScope();
   const reveal = useRevealChatInTab({ epicId, viewTabId });
   return (chatId) => {
     onLeave?.();
-    reveal(chatId);
+    return reveal(chatId);
   };
 }
 
@@ -24,19 +28,12 @@ export function useOpenDashboardMessage(): (
   chatId: string,
   messageId: string,
 ) => void {
-  const { hostId } = useDashboardTabScope();
-  const handle = useOpenEpicHandle();
   const openChat = useOpenDashboardChat();
-  const requestJump = useChatTranscriptJumpStore((state) => state.requestJump);
-  return (chatId, messageId) => {
-    const { byId } = handle.store.getState().chats;
-    if (!Object.hasOwn(byId, chatId)) return;
-    openChat(chatId);
-    requestJump(byId[chatId].hostId ?? hostId, chatId, {
+  return (chatId, messageId) =>
+    requestPlacedTranscriptJump(openChat(chatId), {
       kind: "message",
       messageId,
     });
-  };
 }
 
 /** Opens a chat in its own task, and closes the dialog of this one. */

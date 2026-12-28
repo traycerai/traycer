@@ -1,3 +1,7 @@
+import {
+  TRANSCRIPT_JUMP_TTL_MS,
+  useChatTranscriptJumpStore,
+} from "@/stores/chats/chat-tab-transcript-jump-store";
 import { useSyncExternalStore, type ReactNode } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { createAppQueryClient } from "@/lib/query-client";
@@ -679,6 +683,54 @@ describe("route focus opens the requested artifact", () => {
       } finally {
         vi.useRealTimers();
       }
+    },
+  );
+
+  it.each([false, true])(
+    "a cold notification only files a jump when its placement is still awaited (expired: %s)",
+    async (expired) => {
+      vi.useFakeTimers();
+      onTestFinished(() => {
+        useChatTranscriptJumpStore.setState({ requestsByTileId: {} });
+        vi.useRealTimers();
+      });
+      snapshotLoadedState.loaded = false;
+      recordsStore.set([]);
+      const chatId = "cold-notification-anchor";
+      const search = routeNotification(
+        {
+          kind: "chat",
+          epicId: EPIC_ID,
+          chatId,
+          messageId: "the-notified-row",
+        },
+        8_200,
+      );
+      mountHook(routeFocusIntentFromSearch(search));
+      expect(useChatTranscriptJumpStore.getState().requestsByTileId).toEqual(
+        {},
+      );
+
+      await act(async () => {
+        if (expired) await vi.advanceTimersByTimeAsync(TRANSCRIPT_JUMP_TTL_MS);
+        snapshotLoadedState.loaded = true;
+        recordsStore.set([
+          record({ id: chatId, type: "chat", name: "Cold chat" }),
+        ]);
+      });
+
+      const placed = openTiles(TAB_ID).find((tile) => tile.id === chatId);
+      expect(placed?.instanceId).toBeDefined();
+      const jump =
+        useChatTranscriptJumpStore.getState().requestsByTileId[
+          placed?.instanceId ?? ""
+        ];
+      if (expired) expect(jump).toBeUndefined();
+      else
+        expect(jump?.target).toEqual({
+          kind: "message",
+          messageId: "the-notified-row",
+        });
     },
   );
 

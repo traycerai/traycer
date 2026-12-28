@@ -17,7 +17,7 @@ import {
   useRegisteredEpicSessionHostId,
 } from "@/lib/epic-selectors";
 import { activateTabIntent, resourceEpicTabIntent } from "@/lib/tab-navigation";
-import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
+import { jumpOnPlacement } from "@/lib/chats/request-placed-transcript-jump";
 import {
   clearPaneOutline,
   flashPaneOf,
@@ -227,9 +227,8 @@ function OpenAgentRow(props: {
     ownerUserId: opened?.userId ?? null,
     sessionHostId,
   });
-  const { openTile } = useEpicTileNavigation();
+  const { openTileReportingPlacement } = useEpicTileNavigation();
   const navigate = useNavigate();
-  const requestJump = useChatTranscriptJumpStore((state) => state.requestJump);
   const identity = useMemo(() => openRef(), [openRef]);
   const onScreen = useAgentOnScreen(tabId, identity);
   const [hovering, setHovering] = useState(false);
@@ -270,8 +269,13 @@ function OpenAgentRow(props: {
           return;
         }
         const node = openRef();
+        const land = jumpOnPlacement(node, { kind: "end" });
         if (active) {
-          openTile(tileIntent(node, { tabId }, "single", "direct_ui"), "user");
+          const { placement } = openTileReportingPlacement(
+            tileIntent(node, { tabId }, "single", "direct_ui"),
+            "user",
+          );
+          land(placement);
         } else {
           // Tile placement alone does not activate another task's header tab.
           activateTabIntent(
@@ -281,15 +285,16 @@ function OpenAgentRow(props: {
               tabId,
               name: undefined,
               focus: NO_FOCUS,
-              preparation: { kind: "open-tile", node, gesture: "single" },
+              preparation: {
+                kind: "open-tile",
+                node,
+                gesture: "single",
+                onPlacement: land,
+              },
               includeNestedFocus: true,
             }),
             undefined,
           );
-        }
-        // Parked, so a chat this click opens picks it up when it mounts.
-        if (node.type === "chat") {
-          requestJump(node.hostId, node.id, { kind: "end" });
         }
       }}
     />

@@ -38,7 +38,7 @@ export function SkillWorkerLink(props: {
     deleted || peer === null || peer.bot !== null
       ? null
       : () => {
-          openPeer(peer, name);
+          openPeer(peer, name, null);
         };
   const short = shortWorkerName(name);
   const words = (

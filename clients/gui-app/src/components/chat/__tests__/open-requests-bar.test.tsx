@@ -33,10 +33,7 @@ import {
   readCourierReply,
 } from "@/stores/courier/courier-reply-store";
 import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
-import {
-  chatTranscriptJumpKey,
-  useChatTranscriptJumpStore,
-} from "@/stores/chats/chat-transcript-jump-store";
+import { useChatTranscriptJumpStore } from "@/stores/chats/chat-tab-transcript-jump-store";
 import {
   choiceField,
   fileEditPermissionRequest,
@@ -115,7 +112,7 @@ const NO_PICK = inputRequest(
 let session: RequestSession;
 
 function resetStores(): void {
-  useChatTranscriptJumpStore.setState({ requestsByChatId: {} });
+  useChatTranscriptJumpStore.setState({ requestsByTileId: {} });
   useChatDockOpenStore.setState({
     openByChat: new Map(),
     queueCollapsedByHostChat: new Map(),
@@ -183,7 +180,14 @@ function withProviders(node: ReactNode, tileInstanceId: string | null) {
       value={{ resolvedTheme: "light", themePreset: DEFAULT_THEME_PRESET }}
     >
       <TooltipProvider>
-        <ChatAttachmentScopeContext.Provider value={SCOPE}>
+        <ChatAttachmentScopeContext.Provider
+          value={{
+            ...SCOPE,
+            ...(tileInstanceId === null
+              ? {}
+              : { transcriptJump: { tileInstanceId, publicId: null } }),
+          }}
+        >
           <TileMinimapContext.Provider value={tileInstanceId}>
             {node}
           </TileMinimapContext.Provider>
@@ -200,9 +204,9 @@ function renderLine(tileInstanceId: string | null, mounted: boolean) {
 }
 
 function jumpRequest() {
-  return useChatTranscriptJumpStore.getState().requestsByChatId[
-    chatTranscriptJumpKey("host-a", REQUEST_IDS.chatId)
-  ];
+  return Object.values(
+    useChatTranscriptJumpStore.getState().requestsByTileId,
+  )[0];
 }
 
 describe("OpenRequestsReader", () => {
