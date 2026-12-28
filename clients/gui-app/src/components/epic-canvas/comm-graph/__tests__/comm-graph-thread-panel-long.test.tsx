@@ -11,6 +11,7 @@ import {
   cursorOn,
   jumpTo,
   expectDrawn,
+  expectDrawnRows,
   LIST_HEIGHT,
   ROW_HEIGHT,
   eventList,
@@ -62,8 +63,9 @@ describe("CommGraphThreadPanel long threads", () => {
     expectDrawn(1, 250);
     expect(eventList().scrollTop).toBe(30 + 50 * ROW_HEIGHT);
 
+    // 200 rows below the reader's stay.
     scrollList(0);
-    expectDrawn(1, 250);
+    expectDrawn(1, 201);
     expect(eventList().scrollTop).toBe(0);
   });
 
@@ -141,41 +143,6 @@ describe("CommGraphThreadPanel long threads", () => {
     expect(placeOf(120)).toBe(0);
   });
 
-  it("draws around where the drawn rows were when all of them leave the middle", () => {
-    const { rerender } = render(longPanel(numberedEvents(1, 250), true));
-    rerender(longPanel(numberedEvents(1, 500), true));
-    expectDrawn(151, 350);
-
-    rerender(
-      longPanel([...numberedEvents(1, 150), ...numberedEvents(351, 500)], true),
-    );
-
-    expectDrawn(51, 150);
-  });
-
-  it("ends on the newest drawn row left when the ones after it leave", () => {
-    const { rerender } = render(longPanel(numberedEvents(1, 250), true));
-    rerender(longPanel(numberedEvents(1, 500), true));
-    expectDrawn(151, 350);
-
-    rerender(
-      longPanel([...numberedEvents(1, 300), ...numberedEvents(361, 500)], true),
-    );
-
-    expectDrawn(151, 300);
-  });
-
-  it("draws on after the last row left before them when those just before the drawn ones leave too", () => {
-    const { rerender } = render(longPanel(numberedEvents(1, 500), true));
-    expectDrawn(401, 500);
-
-    rerender(
-      longPanel([...numberedEvents(1, 350), ...numberedEvents(501, 600)], true),
-    );
-
-    expectDrawn(501, 600);
-  });
-
   it("goes on from the oldest row held once every drawn row is pruned", () => {
     const { rerender } = render(longPanel(numberedEvents(1, 250), true));
     readAt(180);
@@ -184,8 +151,53 @@ describe("CommGraphThreadPanel long threads", () => {
 
     rerender(longPanel(numberedEvents(361, 500), true));
 
-    expectDrawn(361, 460);
-    expect(eventList().scrollTop).toBeLessThan(bottomScrollTop());
+    expectDrawn(361, 431);
+    expect(placeOf(361)).toBe(0);
+  });
+
+  it("shows the next row left when the reader's goes with every one drawn", () => {
+    const { rerender } = render(longPanel(numberedEvents(1, 250), true));
+    readAt(180);
+
+    rerender(
+      longPanel([...numberedEvents(1, 140), ...numberedEvents(261, 400)], true),
+    );
+
+    expectDrawnRows([...numberedEvents(112, 140), ...numberedEvents(261, 331)]);
+    expect(placeOf(261)).toBe(0);
+  });
+
+  it("draws no more for a burst of late messages between two that are drawn", () => {
+    const { rerender } = render(longPanel(numberedEvents(1, 250), true));
+    readAt(180);
+
+    const late = numberedEvents(1_001, 6_000).map((row) => ({
+      ...row,
+      timestamp: 200,
+    }));
+    rerender(
+      longPanel(
+        [...numberedEvents(1, 200), ...late, ...numberedEvents(201, 250)],
+        true,
+      ),
+    );
+    expectDrawnRows([...numberedEvents(151, 200), ...late.slice(0, 50)]);
+    expect(placeOf(180)).toBe(0);
+
+    scrollList(bottomScrollTop());
+    expectDrawnRows([...numberedEvents(151, 200), ...late.slice(0, 150)]);
+  });
+
+  it("lets go of the rows far above a reader who scrolls down, and keeps their place", () => {
+    render(longPanel(numberedEvents(1, 500), true));
+    scrollList(LIST_HEIGHT);
+    readAt(301);
+    expectDrawn(201, 500);
+
+    readAt(470);
+
+    expectDrawn(271, 500);
+    expect(placeOf(470)).toBe(0);
   });
 
   it("draws none of what arrives below a reader who scrolled back, until they come near it", () => {
@@ -210,7 +222,7 @@ describe("CommGraphThreadPanel long threads", () => {
       rerender(longPanel(numberedEvents(1, newest), true));
     }
 
-    expectDrawn(151, 251);
+    expectDrawn(151, 350);
   });
 
   it("draws more than a step of newer rows only as the reader nears the bottom", () => {

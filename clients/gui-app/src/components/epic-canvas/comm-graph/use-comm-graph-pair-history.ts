@@ -34,6 +34,7 @@ import {
   commGraphIsShown,
   type CommGraphShownFeed,
 } from "@/lib/comm-graph/comm-graph-transport";
+import { COMM_GRAPH_DRAWN_ROWS_STEP } from "@/lib/comm-graph/comm-graph-drawn-rows";
 import {
   useCommGraphCursor,
   useCommGraphJumps,
@@ -41,9 +42,6 @@ import {
 
 const NO_ROWS: ReadonlyArray<StretchRow> = [];
 const NOT_READ = { hasFailed: false, isLoading: false, isPaused: false };
-
-/** Rows drawn when a panel opens, and added as the reader nears either end. */
-export const COMM_GRAPH_DRAWN_ROWS_STEP = 100;
 
 /** Where the reader of a panel's list is. */
 export interface CommGraphReaderSpot {

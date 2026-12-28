@@ -135,13 +135,16 @@ export function jumpTo(cursor: CommGraphTimeCursor | null): void {
   });
 }
 
+/** Asserts the drawn rows are exactly those of `events`, in that order. */
+export function expectDrawnRows(events: ReadonlyArray<CommGraphEvent>): void {
+  expect(messageRows().map((row) => row.dataset.testid)).toEqual(
+    events.map((row) => `comm-graph-detail-row-host-a-${row.id}`),
+  );
+}
+
 /** Asserts the drawn rows are exactly `from` to `to`, in that order. */
 export function expectDrawn(from: number, to: number): void {
-  expect(messageRows().map((row) => row.dataset.testid)).toEqual(
-    numberedEvents(from, to).map(
-      (row) => `comm-graph-detail-row-host-a-${row.id}`,
-    ),
-  );
+  expectDrawnRows(numberedEvents(from, to));
 }
 
 export const LIST_HEIGHT = 400;

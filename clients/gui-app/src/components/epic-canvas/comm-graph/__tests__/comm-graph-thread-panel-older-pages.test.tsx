@@ -188,8 +188,11 @@ function readAt(id: number): void {
   scrollList(eventList().scrollTop + placeOf(id));
 }
 
-const earlier = (): HTMLElement =>
-  screen.getByRole("button", { name: "Earlier messages" });
+// By text: a role is looked for in every row, which takes long in a long list.
+const BUTTON = { selector: "button" };
+const earlier = (): HTMLElement => screen.getByText("Earlier messages", BUTTON);
+const tryAgain = (): Promise<HTMLElement> =>
+  screen.findByText("Try again", BUTTON);
 
 describe("CommGraphThreadPanel older pages", () => {
   beforeEach(layOutList);
@@ -220,9 +223,7 @@ describe("CommGraphThreadPanel older pages", () => {
     scrollList(0);
     await waitFor(() => expectDrawn(1, 180));
 
-    expect(screen.queryByRole("button", { name: "Earlier messages" })).toBe(
-      null,
-    );
+    expect(screen.queryByText("Earlier messages", BUTTON)).toBeNull();
   });
 
   it("leads back from a list too short to scroll, and leaves the focus where it is", async () => {
@@ -248,7 +249,7 @@ describe("CommGraphThreadPanel older pages", () => {
     render(panel(graphOf(81, 180, read)));
 
     scrollList(0);
-    const again = await screen.findByRole("button", { name: "Try again" });
+    const again = await tryAgain();
     expect(screen.getByRole("status").textContent).toContain(
       "Earlier messages couldn't be loaded.",
     );
@@ -272,14 +273,14 @@ describe("CommGraphThreadPanel older pages", () => {
     expectDrawn(250, 400);
     read.mockRejectedValueOnce(new Error("away"));
     scrollList(0);
-    await screen.findByRole("button", { name: "Try again" });
+    await tryAgain();
 
     scrollList(bottomScrollTop());
     expectDrawn(301, 400);
     expect(earlier().getAttribute("aria-busy")).toBe("false");
 
     fireEvent.click(earlier());
-    await waitFor(() => expectDrawn(201, 400));
+    await waitFor(() => expectDrawn(250, 400));
   });
 
   it("ends the read as the panel closes", () => {
@@ -465,7 +466,9 @@ describe("CommGraphThreadPanel older pages", () => {
     });
     rerender(panel(graphOf(5_001, 5_100, read)));
 
-    await waitFor(() => expectDrawn(5_001, 5_100));
+    // The button is in view, above the first of them.
+    await waitFor(() => expectDrawn(5_001, 5_091));
+    expect(eventList().scrollTop).toBe(0);
     expect(read).toHaveBeenCalledTimes(4);
 
     fireEvent.click(earlier());

@@ -75,8 +75,11 @@ export interface CommGraphPairHistory {
   readonly edge: StretchPlace;
   /** Its earlier pages are read as the reader asks for them. */
   readonly span: PairSpan;
-  /** What comes after `span`, being read down to where that ends. */
-  readonly ahead: PairSpan | null;
+  /**
+   * What comes after `span`, being read down to where that ends. With nothing to
+   * read it is empty and stands there.
+   */
+  readonly ahead: PairSpan;
   /** The page to read now, the same object for as long as it is asked for. */
   readonly reading: CommGraphPairRead | null;
   readonly isDeleted: CommGraphPairGraph["isDeleted"];
@@ -94,13 +97,8 @@ export function openCommGraphPairHistory(
   const { isDeleted, own } = graph;
   const edge = edgeOf(own);
   if (edge === null) return null;
-  return withNextRead({
-    edge,
-    span: spanUpTo(readAheadEnd(own, edge)),
-    ahead: null,
-    reading: null,
-    isDeleted,
-  });
+  const span = spanUpTo(readAheadEnd(own, edge));
+  return withNextRead({ edge, span, ahead: span, reading: null, isDeleted });
 }
 
 /**
@@ -122,11 +120,11 @@ export function followCommGraphPairHistory(
   let next = withDeletion(history, isDeleted);
   if (compareStretchPlaces(edge, next.edge) !== 0) next = { ...next, edge };
   if (
-    next.ahead === null &&
+    !isMissingAhead(next) &&
     compareStretchPlaces(end, to) > 0 &&
     countRowsTo(own.rows, to, false) <= READ_AHEAD_ROWS / 2
   ) {
-    next = { ...next, ahead: spanUpTo(end) };
+    next = { ...next, ahead: { ...next.ahead, from: end, to: end } };
   }
   return withNextRead(next);
 }
@@ -155,28 +153,32 @@ export function withCommGraphPairPage(
       ...piece,
       from: next,
       rows: [...rows, ...piece.rows],
-      isAsked: next !== null && silentPages < SILENT_PAGES,
+      isAsked: silentPages < SILENT_PAGES,
       silentPages,
       hasFailed: false,
     };
   };
-  if (read.into === "span" || ahead === null) {
+  if (read.into === "span") {
     const older = withPage(span);
     // One page with something to show is as much as the reader asked for.
-    const isAsked = older.isAsked && older.silentPages > 0;
+    const isAsked = older.isAsked && older.silentPages > 0 && next !== null;
     return withNextRead({ ...history, span: { ...older, isAsked } });
   }
   const piece = withPage(ahead);
   if (next !== null && compareStretchPlaces(next, span.to) > 0) {
     return withNextRead({ ...history, ahead: piece });
   }
+  const { to } = piece;
   const added = piece.rows.slice(countRowsTo(piece.rows, span.to, false));
+  // The graph can have gone further by now. As long as it is beyond what was
+  // read, the silent pages go on counting.
+  const isWhole = compareStretchPlaces(edge, to) <= 0;
   return withNextRead({
     ...history,
-    ahead: null,
+    ahead: isWhole ? spanUpTo(to) : { ...piece, from: to, rows: [] },
     span: {
       ...span,
-      to: piece.to,
+      to,
       rows: [...span.rows, ...added],
       isAsked: span.isAsked && span.from !== null,
     },
@@ -192,7 +194,7 @@ export function withCommGraphPairFailure(
   if (reading !== read) return history;
   const failed = { isAsked: false, hasFailed: true };
   return withNextRead(
-    read.into === "span" || ahead === null
+    read.into === "span"
       ? { ...history, span: { ...span, ...failed } }
       : { ...history, ahead: { ...ahead, ...failed } },
   );
@@ -207,7 +209,7 @@ export function withCommGraphPairAsked(
   return withNextRead({
     ...history,
     span: { ...span, ...asked },
-    ahead: ahead === null ? null : { ...ahead, ...asked },
+    ahead: { ...ahead, ...asked },
   });
 }
 
@@ -223,11 +225,12 @@ export function commGraphPairReadState({
   /** So many pages had nothing to show that the reader is to ask again. */
   readonly isPaused: boolean;
 } {
-  const pieces = ahead === null ? [span] : [span, ahead];
   return {
-    hasFailed: pieces.some(({ hasFailed }) => hasFailed),
+    hasFailed: span.hasFailed || ahead.hasFailed,
     isLoading: reading !== null && span.isAsked,
-    isPaused: pieces.some(({ silentPages }) => silentPages >= SILENT_PAGES),
+    isPaused: [span, ahead].some(
+      ({ from, silentPages }) => from !== null && silentPages >= SILENT_PAGES,
+    ),
   };
 }
 
@@ -242,7 +245,7 @@ export function withCommGraphPairArrivals(
 ): CommGraphPairHistory {
   const { ahead, span } = history;
   const nextSpan = withArrivals(span, rows);
-  const nextAhead = ahead === null ? null : withArrivals(ahead, rows);
+  const nextAhead = withArrivals(ahead, rows);
   return nextSpan === span && nextAhead === ahead
     ? history
     : { ...history, span: nextSpan, ahead: nextAhead };
@@ -297,6 +300,11 @@ function spanUpTo(to: StretchPlace): PairSpan {
   };
 }
 
+/** Whether something between `ahead` and `span` is yet to be read. */
+function isMissingAhead({ ahead, span }: CommGraphPairHistory): boolean {
+  return ahead.from !== null && compareStretchPlaces(ahead.from, span.to) > 0;
+}
+
 function edgeOf({ older }: HeldRange): StretchPlace | null {
   return older.kind === "end" ? null : older.from;
 }
@@ -325,9 +333,9 @@ function nextRead(history: CommGraphPairHistory): CommGraphPairRead | null {
   if (isWhole && span.isAsked && span.from !== null) {
     return { before: span.from, into: "span" };
   }
-  return ahead === null || !ahead.isAsked || ahead.from === null
-    ? null
-    : { before: ahead.from, into: "ahead" };
+  return ahead.isAsked && ahead.from !== null && isMissingAhead(history)
+    ? { before: ahead.from, into: "ahead" }
+    : null;
 }
 
 function withDeletion(
@@ -341,7 +349,7 @@ function withDeletion(
   return {
     ...history,
     span: { ...span, rows: kept(span.rows) },
-    ahead: ahead === null ? null : { ...ahead, rows: kept(ahead.rows) },
+    ahead: { ...ahead, rows: kept(ahead.rows) },
     isDeleted,
   };
 }

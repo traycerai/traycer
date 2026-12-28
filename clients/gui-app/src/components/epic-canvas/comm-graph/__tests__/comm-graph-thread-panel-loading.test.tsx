@@ -424,7 +424,8 @@ describe("CommGraphThreadPanel positions still loading", () => {
       rerender(panel(numberedEvents(361, 500), HELD_LOADING));
     });
 
-    expectDrawn(361, 460);
+    // The next one, and as many after it as before.
+    expectDrawn(361, 461);
   });
 
   it("is done with a jump that ends on the same rows", () => {
@@ -445,7 +446,7 @@ describe("CommGraphThreadPanel positions still loading", () => {
 function KeptList(props: { readonly rows: number }) {
   const list = useRef<HTMLDivElement>(null);
   return (
-    <CommGraphReaderPlace list={list}>
+    <CommGraphReaderPlace list={list} reading={0}>
       <div ref={list}>
         {Array.from({ length: props.rows }, (_unused, index) => (
           <p key={index}>row</p>

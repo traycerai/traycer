@@ -32,21 +32,21 @@ import {
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import type { CommGraphForeignEndOf } from "@/lib/comm-graph/comm-graph-model";
 import {
-  commGraphCursorForEvent,
-  commGraphEventKey,
-  commGraphUpperBoundIndex,
-} from "@/lib/comm-graph/comm-graph-timeline";
+  commGraphDrawnRange,
+  nextCommGraphDrawnRows,
+  NO_COMM_GRAPH_ROWS_DRAWN,
+  withCommGraphRowsInView,
+} from "@/lib/comm-graph/comm-graph-drawn-rows";
+import { commGraphEventKey } from "@/lib/comm-graph/comm-graph-timeline";
 import {
   commGraphIsShown,
   type CommGraphShownFeed,
 } from "@/lib/comm-graph/comm-graph-transport";
 import { CommGraphEventRow } from "@/components/epic-canvas/comm-graph/comm-graph-event-row";
 import { useCommGraphPanelDetails } from "@/components/epic-canvas/comm-graph/use-comm-graph-panel-details";
-import {
-  COMM_GRAPH_DRAWN_ROWS_STEP,
-  type CommGraphOlderPages,
-} from "@/components/epic-canvas/comm-graph/use-comm-graph-pair-history";
+import type { CommGraphOlderPages } from "@/components/epic-canvas/comm-graph/use-comm-graph-pair-history";
 import { CommGraphReaderPlace } from "@/components/epic-canvas/comm-graph/comm-graph-reader-place";
+import { commGraphRowsInView } from "@/components/epic-canvas/comm-graph/comm-graph-rows-in-view";
 import { useCommGraphCoverBar } from "@/components/epic-canvas/comm-graph/use-comm-graph-cover-bar";
 import { useCommGraphPanelFocus } from "@/components/epic-canvas/comm-graph/use-comm-graph-panel-focus";
 import { useIsDisplayed } from "@/components/epic-canvas/comm-graph/use-is-displayed";
@@ -105,160 +105,6 @@ export interface CommGraphDetailPanelProps {
   readonly onClose: () => void;
 }
 
-/**
- * Which rows the panel draws: `events` from `start` up to `end`.
- *
- * One agent can own most of a long feed, and a row costs far more to draw than
- * to hold.
- */
-interface DrawnRows {
-  readonly events: ReadonlyArray<CommGraphEvent>;
-  readonly start: number;
-  readonly end: number;
-  /** The reader is at the bottom of the list, and `events` end there. */
-  readonly isAtNewest: boolean;
-  /** Whether the backlog behind `events` was in, or nothing was to come. */
-  readonly settled: boolean;
-  /** The person's own moves of the play position that `events` followed. */
-  readonly jumps: number;
-  /** Rises each time the reader is to be taken to the newest row. */
-  readonly openings: number;
-}
-
-const NOTHING_DRAWN: DrawnRows = {
-  events: [],
-  start: 0,
-  end: 0,
-  isAtNewest: true,
-  settled: false,
-  jumps: 0,
-  openings: 0,
-};
-
-function newestKey(events: ReadonlyArray<CommGraphEvent>): string | null {
-  const newest = events.at(-1);
-  return newest === undefined ? null : commGraphEventKey(newest);
-}
-
-/** Where `event` stands in `events`, or -1 once it has left them. */
-function rowIndex(
-  events: ReadonlyArray<CommGraphEvent>,
-  event: CommGraphEvent,
-): number {
-  const index =
-    commGraphUpperBoundIndex(events, commGraphCursorForEvent(event)) - 1;
-  if (index < 0) return -1;
-  return commGraphEventKey(events[index]) === commGraphEventKey(event)
-    ? index
-    : -1;
-}
-
-/**
- * The drawn rows as they stand in the changed `events`: from the first one
- * left to the last. With none left, the place in the order where they were.
- */
-function drawnRowsLeft(
-  held: DrawnRows,
-  events: ReadonlyArray<CommGraphEvent>,
-): { readonly start: number; readonly end: number } {
-  const drawn = held.events.slice(held.start, held.end);
-  const isLeft = (event: CommGraphEvent) => rowIndex(events, event) !== -1;
-  const oldest = drawn.find(isLeft);
-  const newest = drawn.findLast(isLeft);
-  if (oldest !== undefined && newest !== undefined) {
-    return {
-      start: rowIndex(events, oldest),
-      end: rowIndex(events, newest) + 1,
-    };
-  }
-  const gone = drawn.at(0);
-  const place =
-    gone === undefined
-      ? 0
-      : commGraphUpperBoundIndex(events, commGraphCursorForEvent(gone));
-  return { start: place, end: place };
-}
-
-/**
- * Those rows, and one step at most of what is new at either end of them. What
- * is new below is for a reader at the newest row alone.
- */
-function withRowsAround(
-  held: DrawnRows,
-  left: { readonly start: number; readonly end: number },
-  count: number,
-): { readonly start: number; readonly end: number } {
-  const end = Math.min(
-    count,
-    held.isAtNewest ? left.end + COMM_GRAPH_DRAWN_ROWS_STEP : left.end,
-  );
-  // A list too short to scroll could never ask for more, so it is filled.
-  const start = Math.max(
-    0,
-    Math.min(
-      held.start === 0 ? left.start - COMM_GRAPH_DRAWN_ROWS_STEP : left.start,
-      end - COMM_GRAPH_DRAWN_ROWS_STEP,
-    ),
-  );
-  return {
-    start,
-    end: Math.min(count, Math.max(end, start + COMM_GRAPH_DRAWN_ROWS_STEP)),
-  };
-}
-
-/**
- * The panel opens at the newest rows once the backlog is in, and again when an
- * empty list gets its first rows. From then on the rows it draws stay drawn for
- * as long as they are held, whatever arrives or leaves around them, so the feed
- * alone never takes the reader away. What arrives below them is drawn for a
- * reader at the newest row, and for any other as they scroll towards it.
- *
- * Otherwise only the person's own move of the play position opens it again, and
- * only when the row it moved to is further from the drawn rows than one step:
- * past the newest of them, or back before the oldest.
- */
-function nextDrawnRows(
-  held: DrawnRows,
-  events: ReadonlyArray<CommGraphEvent>,
-  initialHistoryCaughtUp: boolean,
-  jumps: number,
-): DrawnRows {
-  // An authority handoff empties the list while its new source catches up, so
-  // its rows open the panel afresh. With rows held, a reconnect does not.
-  const settled = initialHistoryCaughtUp || (events.length > 0 && held.settled);
-  if (events === held.events && settled === held.settled) {
-    return jumps === held.jumps ? held : { ...held, jumps };
-  }
-  const newest = {
-    events,
-    start: Math.max(0, events.length - COMM_GRAPH_DRAWN_ROWS_STEP),
-    end: events.length,
-    isAtNewest: true,
-    settled,
-    jumps,
-    openings: held.openings,
-  };
-  if (!settled || events.length === 0) return newest;
-  const opened = { ...newest, openings: held.openings + 1 };
-  if (!held.settled || held.events.length === 0) return opened;
-
-  const left = drawnRowsLeft(held, events);
-  if (
-    jumps !== held.jumps &&
-    newestKey(events) !== newestKey(held.events) &&
-    (left.start === left.end ||
-      events.length - left.end > COMM_GRAPH_DRAWN_ROWS_STEP)
-  ) {
-    return opened;
-  }
-  return {
-    ...newest,
-    ...withRowsAround(held, left, events.length),
-    // A new row is below the reader until they scroll to it.
-    isAtNewest: held.isAtNewest && left.end === events.length,
-  };
-}
-
 export function CommGraphDetailPanel(props: CommGraphDetailPanelProps) {
   const {
     actions,
@@ -295,52 +141,40 @@ export function CommGraphDetailPanel(props: CommGraphDetailPanelProps) {
   const [titleRef, hasHeaderTitle] = useIsDisplayed();
   const jumps = useCommGraphJumps(epicId);
   const isShown = commGraphIsShown(held, useCommGraphCursor(epicId));
-  const [lastDrawn, setLastDrawn] = useState(NOTHING_DRAWN);
+  const [lastDrawn, setLastDrawn] = useState(NO_COMM_GRAPH_ROWS_DRAWN);
   // A move counts when it is made, and its rows can take longer to come. Until
   // they do, whatever changes here is the feed's doing.
-  const drawn = nextDrawnRows(
-    lastDrawn,
+  const drawn = nextCommGraphDrawnRows(lastDrawn, {
     events,
     initialHistoryCaughtUp,
-    isShown ? jumps : lastDrawn.jumps,
-  );
+    jumps: isShown ? jumps : lastDrawn.jumps,
+  });
   if (drawn !== lastDrawn) setLastDrawn(drawn);
   const paneVisible = usePaneVisible();
   const selected = useTabBodySelected();
+  const { end, reading, start } = commGraphDrawnRange(drawn);
   const drawnEvents = useMemo(
-    () => drawn.events.slice(drawn.start, drawn.end),
-    [drawn.events, drawn.start, drawn.end],
+    () => events.slice(start, end),
+    [events, start, end],
   );
   const details = useCommGraphPanelDetails(
     drawnEvents,
     paneVisible && selected,
   );
 
-  // One step more at each end the reader is within a view's height of.
-  const drawMore = (scroll: UIEvent<HTMLDivElement>) => {
-    const { clientHeight, scrollHeight, scrollTop } = scroll.currentTarget;
-    const below = scrollHeight - clientHeight - scrollTop;
-    const isAtNewest = below <= 1 && drawn.end === drawn.events.length;
+  const follow = (list: HTMLElement) => {
+    const view = commGraphRowsInView(list);
+    if (view !== null) setLastDrawn(withCommGraphRowsInView(drawn, view));
+  };
+  const onScroll = (scroll: UIEvent<HTMLDivElement>) => {
+    const list = scroll.currentTarget;
+    const { clientHeight, scrollHeight, scrollTop } = list;
     olderPages?.onReaderMoved({
-      isAtNewest,
-      isNearOldest: scrollTop <= clientHeight && drawn.start === 0,
+      isAtNewest:
+        scrollHeight - clientHeight - scrollTop <= 1 && end === events.length,
+      isNearOldest: scrollTop <= clientHeight && start === 0,
     });
-    const start =
-      scrollTop > clientHeight
-        ? drawn.start
-        : Math.max(0, drawn.start - COMM_GRAPH_DRAWN_ROWS_STEP);
-    const end =
-      below > clientHeight
-        ? drawn.end
-        : Math.min(drawn.events.length, drawn.end + COMM_GRAPH_DRAWN_ROWS_STEP);
-    if (
-      start === drawn.start &&
-      end === drawn.end &&
-      isAtNewest === drawn.isAtNewest
-    ) {
-      return;
-    }
-    setLastDrawn({ ...drawn, start, end, isAtNewest });
+    follow(list);
   };
 
   // Chronology reads down the panel (oldest first), but the useful opening
@@ -350,6 +184,13 @@ export function CommGraphDetailPanel(props: CommGraphDetailPanelProps) {
     if (eventList === null || drawn.openings === 0) return;
     eventList.scrollTop = eventList.scrollHeight;
   }, [drawn.openings]);
+
+  // A list that does not scroll, which the reader could not ask for more.
+  useLayoutEffect(() => {
+    const list = eventListRef.current;
+    if (list === null || list.clientHeight === 0) return;
+    if (list.scrollHeight <= list.clientHeight) follow(list);
+  });
 
   const listTitle = hasHeaderTitle ? null : (
     <span className="flex min-w-0 items-center gap-1.5 truncate text-ui-sm font-medium text-foreground/90">
@@ -423,20 +264,20 @@ export function CommGraphDetailPanel(props: CommGraphDetailPanelProps) {
           <CommGraphOlderPagesControl pages={olderPages} closeRef={closeRef} />
         </div>
       ) : (
-        <CommGraphReaderPlace list={eventListRef}>
+        <CommGraphReaderPlace list={eventListRef} reading={reading}>
           <div
             ref={eventListRef}
             data-testid={`${testId}-events`}
             // Isolated, so that no heading that stays lies over the handle.
             className="isolate col-span-full min-h-0 overflow-y-auto comm-graph-panel-short:col-span-1 comm-graph-panel-short:col-start-1 comm-graph-panel-short:row-span-full comm-graph-panel-short:row-start-1"
-            onScroll={drawMore}
+            onScroll={onScroll}
           >
             {listTitle === null ? null : (
               <div data-comm-graph-list-note="" className="px-2.5 pt-1.5">
                 {listTitle}
               </div>
             )}
-            {olderNote === null || drawn.start > 0 ? null : (
+            {olderNote === null || start > 0 ? null : (
               <p
                 data-comm-graph-list-note=""
                 data-testid={`${testId}-older-note`}
@@ -445,7 +286,7 @@ export function CommGraphDetailPanel(props: CommGraphDetailPanelProps) {
                 {olderNote}
               </p>
             )}
-            {drawn.start > 0 ? null : (
+            {start > 0 ? null : (
               <CommGraphOlderPagesControl
                 pages={olderPages}
                 closeRef={closeRef}

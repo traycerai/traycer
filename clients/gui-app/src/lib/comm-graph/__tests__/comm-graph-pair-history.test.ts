@@ -163,6 +163,24 @@ describe("a pair's own older messages", () => {
     expect(asked.reading).toEqual({ before: placeAt(3_200), into: "span" });
   });
 
+  it("are not paused once the first message was reached", () => {
+    const silent = [500, 400, 300].reduce(
+      (history, from) =>
+        withCommGraphPairPage(
+          history,
+          readingOf(history),
+          { rows: [], next: placeAt(from) },
+          [],
+        ),
+      opened(graphFrom(1_000)),
+    );
+    const page = { rows: [], next: null };
+    const all = withCommGraphPairPage(silent, readingOf(silent), page, []);
+
+    expect(all.reading).toBeNull();
+    expect(commGraphPairReadState(all).isPaused).toBe(false);
+  });
+
   it("pause as well on the way down to the old end, and leave the older ones to be read", () => {
     const paused = landSilent(follow(readBack(), graphFrom(5_000)));
     expect(paused.reading).toBeNull();
@@ -175,6 +193,29 @@ describe("a pair's own older messages", () => {
     const joined = landSilent(asked);
     expect(isCommGraphPairHistoryWhole(joined)).toBe(true);
     expect(joined.reading).toEqual({ before: placeAt(800), into: "span" });
+  });
+
+  it("pause as well where the graph moves on before each answer", () => {
+    let history = follow(readBack(), graphFrom(1_500));
+    for (const from of [1_800, 2_100, 2_400, 2_700]) {
+      const reading = readingOf(history);
+      const next = placeAt(reading.before.capturedAt - 500);
+      history = follow(
+        withCommGraphPairPage(
+          follow(history, graphFrom(from)),
+          reading,
+          { rows: [], next },
+          [],
+        ),
+        graphFrom(from),
+      );
+    }
+    expect(history.reading).toBeNull();
+    expect(commGraphPairReadState(history).isPaused).toBe(true);
+    expect(follow(history, graphFrom(3_000)).reading).toBeNull();
+
+    const asked = withCommGraphPairAsked(history);
+    expect(asked.reading).toEqual({ before: placeAt(2_900), into: "ahead" });
   });
 
   it("go on ahead while the older ones wait for the reader to ask", () => {
