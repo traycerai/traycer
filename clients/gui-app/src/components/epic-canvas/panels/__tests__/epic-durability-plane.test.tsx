@@ -72,7 +72,7 @@ vi.mock("@/lib/epic-selectors", async (importOriginal) => {
 });
 
 vi.mock("@/hooks/epic/use-epic-export-artifacts-mutation", () => ({
-  useEpicExportArtifacts: () => ({ mutate: vi.fn(), isPending: false }),
+  useEpicRecoveryExportArtifacts: () => ({ mutate: vi.fn(), isPending: false }),
 }));
 
 // ─── `deriveEpicDurabilityPlane` - the pure reading ────────────────────────
