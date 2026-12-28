@@ -22,11 +22,16 @@ import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { assistantTaskIdFor } from "@traycer/protocol/host/epic/assistant-task";
 import type { OpenAssistantResponse } from "@traycer/protocol/host/epic/open-assistant";
-import type { GetTaskContextsResponse } from "@traycer/protocol/host/epic/unary-schemas";
+import type {
+  CollaboratorEntry,
+  GetTaskContextsResponse,
+  ListEpicCollaboratorsResponse,
+} from "@traycer/protocol/host/epic/unary-schemas";
 import {
   hostRpcRegistry,
   type HostRpcRegistry,
 } from "@traycer/protocol/host/index";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { OrganizationBotOrderFixture } from "@/__tests__/organization-bot-order-fixtures";
 import { lookupAnswer } from "@/components/chat/__tests__/agent-reference-chip-support";
 import {
@@ -43,6 +48,7 @@ import { readAssistantTaskId } from "@/hooks/epic/use-is-assistant-task";
 import type { MentionMenuEntry } from "@/lib/composer/mentions";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
+import { collaboratorEntry } from "@/lib/identity/__tests__/collaborator-fixture";
 import { authQueryKeys } from "@/lib/query-keys";
 import {
   __getOpenEpicRegistryForTests,
@@ -65,13 +71,6 @@ vi.mock("@/hooks/epics/use-cloud-epic-tasks-query", () => ({
     refetchOnScreen: () => Promise.resolve(undefined),
   }),
 }));
-vi.mock("@/hooks/epics/use-epic-collaborators-query", () => ({
-  useEpicCollaboratorsQuery: () => ({
-    data: undefined,
-    isFetching: false,
-    isLoading: false,
-  }),
-}));
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
   useHostBinding: () => null,
@@ -81,10 +80,40 @@ vi.mock("@/lib/host", async (importOriginal) => ({
 const USER = "user-test";
 const TRACY = assistantTaskIdFor(USER);
 const TASK = "open-task";
+const TEAM_TASK = "team-task";
 const OTHER_HOST = remoteEntry("host-b", null);
+
+const EDITOR = collaboratorEntry(USER, null);
+const OWNER: CollaboratorEntry = { ...EDITOR, role: "owner" };
+
+function teamRow(
+  role: CollaboratorEntry["role"],
+  environmentId: string | null,
+): CollaboratorEntry {
+  return {
+    ...EDITOR,
+    role,
+    accessType: "organization",
+    environmentId,
+    user: null,
+    team: { teamId: "team", teamName: "Team", teamMembers: [] },
+  };
+}
+
+function access(
+  ...collaborators: CollaboratorEntry[]
+): ListEpicCollaboratorsResponse {
+  return { collaborators, collaboratorsAvailable: true };
+}
 
 const openAssistant = vi.fn<() => OpenAssistantResponse>();
 const getTaskContexts = vi.fn<(params: unknown) => GetTaskContextsResponse>();
+const listCollaborators =
+  vi.fn<
+    (params: {
+      readonly epicId: string;
+    }) => ListEpicCollaboratorsResponse | Promise<ListEpicCollaboratorsResponse>
+  >();
 let queryClient: QueryClient;
 let spine: HostClient<HostRpcRegistry>;
 
@@ -127,13 +156,14 @@ function composer(setup: MenuSetup) {
   if (handle === null) throw new Error("the task is not warm");
   const store = createComposerPickerStore();
   const commit = vi.fn();
+  let currentEpicId = setup.taskId;
   const mounted = renderHook(
     (hostClient: HostClient<HostRpcRegistry>) =>
       useMentionItems({
         pickerStore: store,
         hostClient,
         mentionRoots: [],
-        currentEpicId: setup.taskId,
+        currentEpicId,
         currentChatId: null,
       }),
     {
@@ -141,13 +171,11 @@ function composer(setup: MenuSetup) {
       wrapper: (props: { readonly children: ReactNode }) => (
         <QueryClientProvider client={queryClient}>
           <OrganizationBotOrderFixture
-            botOrders={[
-              {
-                taskId: setup.taskId,
-                version: "0",
-                entries: [...setup.botOrder],
-              },
-            ]}
+            botOrders={[setup.taskId, TEAM_TASK].map((taskId) => ({
+              taskId,
+              version: "0",
+              entries: [...setup.botOrder],
+            }))}
           >
             <EpicSessionContext value={handle}>
               {props.children}
@@ -192,7 +220,32 @@ function composer(setup: MenuSetup) {
   const close = (): void => {
     act(() => store.getState().closeSession(1));
   };
-  return { store, commit, mounted, open, openBots, close, rows, labels };
+  const switchTask = (taskId: string): void => {
+    currentEpicId = taskId;
+    mounted.rerender(spine.createRequester(mockLocalHostEntry));
+  };
+  return {
+    store,
+    commit,
+    mounted,
+    open,
+    openBots,
+    close,
+    switchTask,
+    rows,
+    labels,
+  };
+}
+
+/** Every read has been answered, even one that left the menu no rows. */
+async function answered(menu: {
+  readonly store: ComposerPickerStore;
+}): Promise<void> {
+  await waitFor(() => {
+    expect(listCollaborators).toHaveBeenCalled();
+    expect(queryClient.isFetching()).toBe(0);
+    expect(menu.store.getState().fetching).toBe(false);
+  });
 }
 
 /** Every read the open menu started has been answered and published. */
@@ -222,6 +275,8 @@ beforeEach(() => {
   getTaskContexts.mockImplementation((params) =>
     lookupAnswer({ [TRACY]: "Tracy" }, params),
   );
+  listCollaborators.mockReset();
+  listCollaborators.mockImplementation(() => access(OWNER));
   toastError.mockReset();
   spine = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
@@ -234,6 +289,7 @@ beforeEach(() => {
       handlers: {
         "epic.openAssistant": openAssistant,
         "epic.getTaskContexts": getTaskContexts,
+        "epic.listCollaborators": listCollaborators,
       },
     }),
   });
@@ -430,5 +486,136 @@ describe("Tracy in the @ menu", () => {
 
     act(() => signIn(other));
     await reads(`chat:${assistantTaskIdFor(other)}:tracy-bot-3`, 3);
+  });
+
+  it.each([
+    {
+      owner: "a team, on a personal computer",
+      answer: access(OWNER, teamRow("owner", "environment")),
+    },
+    {
+      owner: "a team, as an older host answers",
+      answer: access(EDITOR, teamRow("owner", null)),
+    },
+  ])(
+    "leaves her out everywhere, asking nothing of her, when the task is owned by $owner",
+    async ({ answer }) => {
+      listCollaborators.mockImplementation(() => answer);
+      const menu = composer({ ...TWO_BOTS, botNames: [] });
+
+      menu.open("");
+      await answered(menu);
+      expect(menu.labels()).not.toContain("Bots");
+      menu.close();
+
+      menu.open("tra");
+      await answered(menu);
+      expect(menu.labels()).not.toContain("Tracy");
+      menu.close();
+
+      menu.openBots();
+      await answered(menu);
+      expect(menu.labels()).not.toContain("Tracy");
+
+      expect(getTaskContexts).not.toHaveBeenCalled();
+      expect(openAssistant).not.toHaveBeenCalled();
+    },
+  );
+
+  it("offers her in a personal task shared with a team", async () => {
+    listCollaborators.mockImplementation(() =>
+      access(OWNER, teamRow("editor", null)),
+    );
+    const menu = composer(TWO_BOTS);
+    menu.openBots();
+
+    await waitFor(() => expect(menu.labels()).toContain("Tracy"));
+  });
+
+  it("shows the Bots step loading, without her, until the access list is read", async () => {
+    let answer: (value: ListEpicCollaboratorsResponse) => void = () =>
+      undefined;
+    listCollaborators.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          answer = resolve;
+        }),
+    );
+    const menu = composer(TWO_BOTS);
+    menu.openBots();
+    await waitFor(() => expect(listCollaborators).toHaveBeenCalled());
+
+    expect(menu.store.getState().loading).toBe(true);
+    expect(menu.labels()).not.toContain("Tracy");
+    expect(getTaskContexts).not.toHaveBeenCalled();
+
+    act(() => answer(access(OWNER)));
+    await waitFor(() => expect(menu.labels()).toContain("Tracy"));
+    await waitFor(() => expect(menu.store.getState().loading).toBe(false));
+  });
+
+  it.each([
+    { first: "names no owner", read: () => access(EDITOR) },
+    {
+      first: "fails",
+      read: (): ListEpicCollaboratorsResponse => {
+        throw new Error("unreachable");
+      },
+    },
+  ])(
+    "leaves her out while the access list $first, until a personal answer arrives",
+    async ({ read }) => {
+      listCollaborators.mockImplementation(read);
+      const menu = composer(TWO_BOTS);
+      menu.openBots();
+      await answered(menu);
+
+      expect(menu.labels()).toEqual(["Back", "alpha", "beta"]);
+      expect(getTaskContexts).not.toHaveBeenCalled();
+      expect(openAssistant).not.toHaveBeenCalled();
+
+      listCollaborators.mockImplementation(() => access(OWNER));
+      await act(() => queryClient.refetchQueries());
+      await waitFor(() => expect(menu.labels()).toContain("Tracy"));
+    },
+  );
+
+  it("takes her away when a later read of the access list is refused", async () => {
+    const menu = composer(TWO_BOTS);
+    menu.openBots();
+    await waitFor(() => expect(menu.labels()).toContain("Tracy"));
+
+    listCollaborators.mockImplementation(() => {
+      throw new HostRpcError({
+        code: "FORBIDDEN",
+        requestId: "tracy-mention",
+        method: "epic.listCollaborators",
+        message: "refused",
+        fatalDetails: null,
+      });
+    });
+    await act(() => queryClient.refetchQueries());
+
+    await waitFor(() => expect(menu.labels()).not.toContain("Tracy"));
+  });
+
+  it("drops her at once in a team task, and brings her back in the personal one", async () => {
+    listCollaborators.mockImplementation(({ epicId }) =>
+      epicId === TEAM_TASK
+        ? access(teamRow("owner", "environment"))
+        : access(OWNER),
+    );
+    const menu = composer(TWO_BOTS);
+    menu.openBots();
+    await waitFor(() => expect(menu.labels()).toContain("Tracy"));
+
+    menu.switchTask(TEAM_TASK);
+    expect(menu.labels()).not.toContain("Tracy");
+    await answered(menu);
+    expect(menu.labels()).not.toContain("Tracy");
+
+    menu.switchTask(TASK);
+    await waitFor(() => expect(menu.labels()).toContain("Tracy"));
+    expect(openAssistant).toHaveBeenCalledTimes(1);
   });
 });

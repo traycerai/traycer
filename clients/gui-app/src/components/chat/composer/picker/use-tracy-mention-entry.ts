@@ -6,6 +6,7 @@ import {
   type GetTaskContextsResponse,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import { useAssistantTaskId } from "@/hooks/epic/use-is-assistant-task";
+import type { EpicCollaboratorsView } from "@/hooks/epics/use-epic-collaborators-query";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import { useHostOwnerTeamId } from "@/hooks/sandboxes/use-on-team-sandbox";
 import type { MentionFlowStep } from "@/lib/composer/mentions";
@@ -36,10 +37,27 @@ function stepShowsTracy(active: boolean, step: MentionFlowStep): boolean {
   return active && (step.kind === "root" || step.providerId === "bots");
 }
 
+/**
+ * Whether `epic.listCollaborators` proves a person owns the task: a direct user
+ * holds the `owner` role and no owning team is set. Unanswered, errored,
+ * refused, team-owned, and owner-less answers (including older hosts that omit
+ * `environmentId` on a team owner row) all return `false`.
+ */
+export function isPersonalTaskCollaborators(
+  collaborators: EpicCollaboratorsView | undefined,
+): boolean {
+  return (
+    collaborators !== undefined &&
+    collaborators.ownerTeam === null &&
+    collaborators.directUsers.some((user) => user.role === "owner")
+  );
+}
+
 function eligibleTracyTarget(args: {
   readonly active: boolean;
   readonly step: MentionFlowStep;
   readonly currentEpicId: string | null;
+  readonly personalTask: boolean;
   readonly cloudAuthorized: boolean;
   readonly tracyEnabled: boolean;
   readonly userId: string | null;
@@ -49,6 +67,7 @@ function eligibleTracyTarget(args: {
 }): EligibleTracyTarget | null {
   if (
     !stepShowsTracy(args.active, args.step) ||
+    !args.personalTask ||
     !args.cloudAuthorized ||
     !args.tracyEnabled ||
     args.currentEpicId === null ||
@@ -89,6 +108,7 @@ function useActiveTracyTarget(args: {
   readonly active: boolean;
   readonly step: MentionFlowStep;
   readonly currentEpicId: string | null;
+  readonly personalTask: boolean;
   readonly hostClient: HostClient<HostRpcRegistry> | null;
   readonly hostId: string | null;
   readonly cloudAuthorized: boolean;
@@ -117,6 +137,7 @@ export function useTracyMentionEntry(args: {
   readonly active: boolean;
   readonly step: MentionFlowStep;
   readonly currentEpicId: string | null;
+  readonly personalTask: boolean;
   readonly hostClient: HostClient<HostRpcRegistry> | null;
   readonly hostId: string | null;
   readonly cloudAuthorized: boolean;

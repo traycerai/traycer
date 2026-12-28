@@ -119,7 +119,10 @@ import {
   taskBotMentionEntries,
   type TaskBotMentionEntries,
 } from "./task-bot-mention-entries";
-import { useTracyMentionEntry } from "./use-tracy-mention-entry";
+import {
+  isPersonalTaskCollaborators,
+  useTracyMentionEntry,
+} from "./use-tracy-mention-entry";
 import type { CanonicalTerminalSessionInfo } from "@traycer/protocol/host/terminal/unary-schemas";
 
 import {
@@ -558,10 +561,12 @@ export function useMentionItems(params: UseMentionItemsParams): void {
   const cloudAuthorized = useAuthStore((state) =>
     authorizesCloudCapability(state.status),
   );
+  const collaborators = useMentionTeam(params, slice, cloudAuthorized);
   const tracyMention = useTracyMentionEntry({
     active,
     step,
     currentEpicId,
+    personalTask: isPersonalTaskCollaborators(collaborators.data),
     hostClient,
     hostId: readiness.hostId,
     cloudAuthorized,
@@ -576,7 +581,6 @@ export function useMentionItems(params: UseMentionItemsParams): void {
     taskBotEntries.bots,
     tracyMention.entry,
   );
-  const collaborators = useMentionTeam(params, slice, cloudAuthorized);
   const epicRequests = useMemo<ReadonlyArray<MentionEpicRequest>>(
     () =>
       active && cloudAuthorized
@@ -960,7 +964,9 @@ function useMentionTeam(
     active &&
     cloudAuthorized &&
     currentEpicId !== null &&
-    (step.kind === "root" || step.providerId === "members");
+    (step.kind === "root" ||
+      step.providerId === "members" ||
+      step.providerId === "bots");
   const collaborators = useEpicCollaboratorsQuery(currentEpicId ?? "", {
     client: hostClient,
     enabled,
