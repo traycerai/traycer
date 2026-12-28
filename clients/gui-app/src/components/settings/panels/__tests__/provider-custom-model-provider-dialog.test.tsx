@@ -392,10 +392,15 @@ describe("custom model provider dialog", () => {
       onSubmit: vi.fn(),
       submitError: null,
     });
+    onOpenChange.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "Add model" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add header" }));
     expect(screen.queryByRole("button", { name: "Remove model 1" })).toBeNull();
     expect(
       screen.queryByRole("button", { name: "Remove header 1" }),
     ).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(onOpenChange).toHaveBeenCalledWith(false);
   });
 
   it("keeps the trash on a row added during this session", () => {

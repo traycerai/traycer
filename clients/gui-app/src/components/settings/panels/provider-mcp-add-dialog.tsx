@@ -67,6 +67,21 @@ type McpFormValues = {
   readonly authType: ProviderMcpAuthType;
 };
 
+// Only names come back from the host. A missing or untouched value is blank.
+function secretRowsChanged(
+  rows: readonly SecretRow[],
+  saved: readonly SecretRow[],
+): boolean {
+  for (let i = 0; i < Math.max(rows.length, saved.length); i++) {
+    if (
+      (rows[i]?.name ?? "") !== (saved[i]?.name ?? "") ||
+      (rows[i]?.value ?? "") !== ""
+    )
+      return true;
+  }
+  return false;
+}
+
 const SECRET_REENTRY_HINT =
   "For your security the existing secret isn't shown; re-enter it to save.";
 
@@ -322,12 +337,8 @@ export function ProviderMcpAddDialog(props: {
       values.envAuthVarName !== defaultValues.envAuthVarName ||
       values.oauthClientId !== "" ||
       values.oauthResource !== "" ||
-      (["envRows", "headerRows"] as const).some((key) =>
-        values[key].some(
-          ({ name, value }, i) =>
-            name !== (defaultValues[key][i]?.name ?? "") || value !== "",
-        ),
-      );
+      secretRowsChanged(values.envRows, defaultValues.envRows) ||
+      secretRowsChanged(values.headerRows, defaultValues.headerRows);
     if (!next && !mutate.isPending && changed) ask(() => finish(false));
     else finish(next);
   }

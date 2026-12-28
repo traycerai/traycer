@@ -201,6 +201,7 @@ describe("<ProviderMcpAddDialog />", () => {
     );
     expect(input).toHaveProperty("value", "changed");
     fireEvent.change(input, { target: { value: "" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add header" }));
     close();
     expect(onOpenChange).toHaveBeenCalledWith(false);
   });
@@ -460,29 +461,76 @@ describe("<ProviderMcpAddDialog />", () => {
     ).toBeDefined();
   });
 
+  const headerServer: ProviderMcpServer = {
+    name: "srv",
+    enabled: true,
+    transport: {
+      type: "http",
+      url: "https://mcp.example.com",
+      auth: { type: "header", name: "Authorization", hasValue: true },
+    },
+    status: "connected",
+    statusSource: "probe",
+    statusDetail: null,
+    tools: [],
+    discoveryPending: false,
+    instructions: null,
+    configOnly: false,
+    stdioDegraded: false,
+  };
+
+  it.each([
+    { label: "Header", index: 1, name: "Authorization", server: headerServer },
+    {
+      label: "Env var",
+      index: 2,
+      name: "SECOND",
+      server: {
+        ...headerServer,
+        transport: {
+          type: "stdio",
+          command: "node",
+          env: [
+            { name: "FIRST", hasValue: true },
+            { name: "SECOND", hasValue: true },
+          ],
+        },
+      } satisfies ProviderMcpServer,
+    },
+  ])(
+    "asks when the last saved $label is removed, then closes directly after it is restored",
+    async ({ label, index, name, server }) => {
+      const { onOpenChange } = renderDialog({
+        capabilities: FULL_CAPS,
+        providerId: "amp",
+        mode: "edit",
+        initialServer: server,
+        existingNames: ["srv"],
+      });
+      const click = (name: string) =>
+        fireEvent.click(screen.getByRole("button", { name }));
+      const row = label.toLowerCase();
+      click(`Remove ${row} ${index}`);
+      click("Cancel");
+      expect(onOpenChange).not.toHaveBeenCalled();
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Keep editing" }),
+      );
+      click(`Add ${row}`);
+      fireEvent.change(screen.getByLabelText(`${label} ${index} name`), {
+        target: { value: name },
+      });
+      click("Cancel");
+      expect(onOpenChange).toHaveBeenCalledWith(false);
+    },
+  );
+
   it("never prefills header values in cleartext on Edit, but does prefill the non-secret name (N1)", () => {
-    const server: ProviderMcpServer = {
-      name: "srv",
-      enabled: true,
-      transport: {
-        type: "http",
-        url: "https://mcp.example.com",
-        auth: { type: "header", name: "Authorization", hasValue: true },
-      },
-      status: "connected",
-      statusSource: "probe",
-      statusDetail: null,
-      tools: [],
-      discoveryPending: false,
-      instructions: null,
-      configOnly: false,
-      stdioDegraded: false,
-    };
     renderDialog({
       capabilities: REMOTE_HTTP_SSE_CAPS,
       providerId: "amp",
       mode: "edit",
-      initialServer: server,
+      initialServer: headerServer,
       existingNames: ["srv"],
     });
     const dialog = screen.getByTestId("provider-mcp-add-dialog");

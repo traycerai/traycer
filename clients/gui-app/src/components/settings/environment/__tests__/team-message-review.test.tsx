@@ -39,6 +39,8 @@ import {
   ConfigurationSourceContext,
   type ConfigurationSource,
 } from "@/components/settings/environment/configuration-source";
+import { useDiscardChanges } from "@/components/ui/use-discard-changes";
+import { leaveSettings } from "@/lib/settings-leave";
 import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
 import { TeamMessageReview } from "@/components/settings/environment/team-message-review";
 import { accountsOn } from "@/lib/auth/__tests__/sign-in-accounts-test-support";
@@ -487,6 +489,34 @@ async function enabledAuto(): Promise<HTMLElement> {
 const AUTO_UNAVAILABLE = /Auto isn.t available to turn on right now\./u;
 
 describe("TeamMessageReview", () => {
+  it("asks once on close with a pending Rules edit and unsaved Judge instructions", async () => {
+    const harness = mountWithStatus(teamSource("admin"));
+    holdPolicy(harness, ENV_A, SAVED);
+    function SettingsWithDirtyRules() {
+      const { question } = useDiscardChanges("rules");
+      return (
+        <>
+          {question}
+          <TeamMessageReview />
+        </>
+      );
+    }
+    const view = render(<SettingsWithDirtyRules />, {
+      wrapper: harness.Wrapper,
+    });
+    await replaceInstructions("My unsaved instructions");
+    const close = vi.fn(view.unmount);
+    act(() => leaveSettings("settings", close));
+    expect(screen.getAllByTestId("confirm-destructive-dialog")).toHaveLength(1);
+    await userEvent.click(screen.getByRole("button", { name: "Keep editing" }));
+    expect(close).not.toHaveBeenCalled();
+    expect(instructionsValue()).toBe("My unsaved instructions");
+    act(() => leaveSettings("settings", close));
+    await userEvent.click(screen.getByRole("button", { name: "Discard" }));
+    expect(close).toHaveBeenCalledOnce();
+    expect(screen.queryByTestId("confirm-destructive-dialog")).toBeNull();
+  });
+
   it("asks before discarding typed text when leaving the review section", async () => {
     const harness = mountWithStatus(teamSource("admin"));
     holdPolicy(harness, ENV_A, SAVED);
