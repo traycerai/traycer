@@ -137,6 +137,15 @@ describe("<ErrorSegment />", () => {
     expect(screen.getByText(code)).toBeDefined();
   });
 
+  it("keeps an unknown Focused ending without a continuation promise as a failure", () => {
+    renderFailure(
+      "-",
+      true,
+      "Stopped when Traycer closed. Send a message to continue.",
+    );
+    expect(screen.getByText("The bot couldn't reply.")).toBeDefined();
+  });
+
   describe("a message mentioning a document", () => {
     const message =
       "Open the task of the document you mentioned first, then send the message again.";

@@ -13,8 +13,7 @@ import {
 } from "@traycer/protocol/host/agent/gui/sandbox-refusal-copy";
 import { unknownPayerFrozenRefusalCopy } from "@/components/chat/segments/sandbox-refusal-copy";
 import {
-  CONTINUATION_PENDING,
-  CONTINUATION_STARTED,
+  sessionContinuation,
   visibleErrorMessage,
 } from "@/stores/chats/hidden-transcript-notices";
 import type { MessageSegment } from "@/stores/composer/chat-store";
@@ -38,13 +37,9 @@ export function errorRowPresentation(
   readonly headline: string | null;
 } {
   if (reason === null) {
-    // A launch that never started shares this code. Only the recovery
-    // message warrants the shutdown heading. Keep the code for reports.
-    const recovered =
-      code === "TURN_ENDING_UNRECORDED" &&
-      (message === CONTINUATION_PENDING || message === CONTINUATION_STARTED);
+    // Only change the heading. Issue reports retain the original code.
     const untyped = presentationForUntypedCode(
-      recovered ? "HOST_SHUTDOWN" : code,
+      sessionContinuation(code, message) !== null ? "HOST_SHUTDOWN" : code,
     );
     if (untyped !== null) return untyped;
   }

@@ -140,7 +140,7 @@ import {
 } from "@/stores/chats/optimistic-queue";
 import type { AgentSenderDisplay } from "@/lib/chat/sender-display";
 import {
-  CONTINUATION_PENDING,
+  sessionContinuation,
   CONTINUATION_STARTED,
 } from "@/stores/chats/hidden-transcript-notices";
 import { manualRungAnchorSegmentId } from "@/stores/chats/manual-rung-anchor";
@@ -3570,9 +3570,8 @@ function promisesContinuation(
 ): block is Extract<OpenContentBlock, { type: "error" }> {
   return (
     block.type === "error" &&
-    (block.code === "HOST_SHUTDOWN" ||
-      block.code === "TURN_ENDING_UNRECORDED") &&
-    block.message === CONTINUATION_PENDING
+    block.failure === null &&
+    sessionContinuation(block.code, block.message) === "pending"
   );
 }
 

@@ -23,6 +23,7 @@ import type {
   ChatLocateRowResponse,
 } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
 import { BOTS_VIEW_RULE_VERSION } from "@traycer/protocol/persistence/chat-transcript/bots-view";
+import { anchorErrorCopy } from "@traycer/protocol/persistence/chat-transcript/focused-copies";
 import type { Message } from "@traycer/protocol/persistence/epic/messages";
 import {
   advanceLegendListFrames,
@@ -162,11 +163,15 @@ function reduced(
 ): Message[] {
   return messages.flatMap((message): Message[] => {
     if (message.role !== "assistant") return [message];
-    const blocks = message.blocks.filter(
-      (block) =>
-        (block.type !== "tool_call" || block.toolName !== "Read") &&
-        (block.type !== "subagent" || message.messageId === runningMessageId),
-    );
+    const blocks = message.blocks
+      .filter(
+        (block) =>
+          (block.type !== "tool_call" || block.toolName !== "Read") &&
+          (block.type !== "subagent" || message.messageId === runningMessageId),
+      )
+      .map((block) =>
+        block.type === "error" ? anchorErrorCopy(block, false) : block,
+      );
     return blocks.length === 0 ? [] : [{ ...message, blocks }];
   });
 }
