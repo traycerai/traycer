@@ -732,7 +732,6 @@ describe("mobile question editing of an interview", () => {
               isBusy={false}
               onSubmit={null}
               onSkip={null}
-              onFork={null}
               navigationHighlighted={false}
             />
           </Tile>
@@ -763,7 +762,6 @@ describe("mobile question editing of an interview", () => {
           isBusy={false}
           onSubmit={() => null}
           onSkip={() => null}
-          onFork={null}
           navigationHighlighted={false}
         />
       </Tile>,
