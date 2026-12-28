@@ -321,6 +321,7 @@ const initialText = "const first = 1;\nconst second = 2;";
 if (params.has("file")) harness.worktreeContent = initialText;
 
 function FileEditorFixture() {
+  const [wrap, setWrap] = useState(false);
   const [disk, setDisk] = useState(initialText);
   const surfaceId = "file-editor";
   const session = useFileEditSession({
@@ -365,6 +366,9 @@ function FileEditorFixture() {
           data-read={disk}
           data-attached={String(adapter.attached)}
         />
+        <button id="wrap" onClick={() => setWrap(true)}>
+          Wrap lines
+        </button>
         <button
           id="format"
           onClick={() => {
@@ -396,7 +400,7 @@ function FileEditorFixture() {
             language={plain ? "text" : "typescript"}
             editing={editing}
             editAdapter={adapter}
-            wordWrap={false}
+            wordWrap={wrap}
             revealLine={null}
             revealNonce={null}
             findTarget={null}
@@ -411,15 +415,29 @@ function FileEditorFixture() {
 
 if (params.has("missing") || params.has("cold")) {
   // The worker can colour the read view even when the editor's own
-  // highlighter cannot load a grammar. Keep this page cold for every key.
+  // highlighter cannot load a grammar. Hold the editor cold through autosave.
   const highlighter = await getSharedHighlighter({ themes: [], langs: [] });
   const load = highlighter.loadLanguage.bind(highlighter);
   const loaded = highlighter.getLoadedLanguages.bind(highlighter);
+  const grammarReady = new Promise<void>((resolve) => {
+    window.addEventListener("release-grammar", () => resolve(), { once: true });
+  });
+  if (params.has("cold")) {
+    // Full renders use the shared highlighter independently of the editor.
+    const render = highlighter.codeToHast.bind(highlighter);
+    highlighter.codeToHast = (text, options) =>
+      render(text, { ...options, lang: "text" });
+    void grammarReady.then(() => {
+      highlighter.codeToHast = render;
+    });
+  }
   highlighter.getLoadedLanguages = () => [];
   highlighter.loadLanguage = async (...languages) => {
     if (params.has("missing")) throw new Error("test grammar unavailable");
-    highlighter.getLoadedLanguages = loaded;
+    await grammarReady;
     await load(...languages);
+    highlighter.getLoadedLanguages = loaded;
+    document.documentElement.dataset.grammarLoaded = "true";
   };
 }
 

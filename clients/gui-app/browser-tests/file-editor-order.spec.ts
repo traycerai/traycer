@@ -45,13 +45,7 @@ for (const mode of ["cold", "missing", "plain"]) {
       page.on("pageerror", (error) => errors.push(error.message));
       await start(page, mode);
       await page.keyboard.type("abc");
-      if (mode === "cold") {
-        for (const key of "def") {
-          await nextFrames(page, 2);
-          await page.keyboard.type(key);
-        }
-      }
-      const edited = (mode === "cold" ? "abcdef" : "abc") + original;
+      const edited = "abc" + original;
       await checkFile(page, edited);
       if (mode === "missing") {
         await page.keyboard.press("ControlOrMeta+z");
@@ -59,10 +53,22 @@ for (const mode of ["cold", "missing", "plain"]) {
         await page.keyboard.press("ControlOrMeta+Shift+z");
         await checkFile(page, edited);
       }
-      if (mode === "cold")
+      if (mode === "cold") {
+        await expect(lines(page).first().locator("span[style]")).toHaveCount(0);
+        await page.evaluate(() =>
+          window.dispatchEvent(new Event("release-grammar")),
+        );
+        await expect(page.locator("html")).toHaveAttribute(
+          "data-grammar-loaded",
+          "true",
+        );
+        // Full-file views pick up deferred tokens on the next redraw.
+        await page.locator("#wrap").dispatchEvent("click");
         await expect(
           lines(page).first().locator("span[style]").first(),
         ).toBeAttached();
+        await checkFile(page, edited);
+      }
       expect(failures).toHaveLength(mode === "missing" ? 1 : 0);
       expect(errors).toEqual([]);
     },
