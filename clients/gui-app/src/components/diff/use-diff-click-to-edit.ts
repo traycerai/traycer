@@ -8,6 +8,7 @@ import {
   type KeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
+import { FileDiff } from "@pierre/diffs";
 import type { Editor, EditorOptions } from "@pierre/diffs/edit";
 import type { FileDiffProps, FileOptions } from "@pierre/diffs/react";
 import {
@@ -19,6 +20,8 @@ import {
   type DiffEditCaret,
 } from "@/components/diff/diff-click-to-edit";
 import { preloadDiffEditProvider } from "@/components/diff/diff-edit-provider-loader";
+
+type ClickTarget = DiffEditCaret & { readonly clickedText?: string };
 
 type DiffInteractionOptions = NonNullable<FileDiffProps<undefined>["options"]>;
 
@@ -95,13 +98,14 @@ export function useDiffClickToEdit(props: {
   const generationRef = useRef(0);
   const pendingCaretRef = useRef<{
     readonly generation: number;
-    readonly caret: DiffEditCaret;
+    readonly caret: ClickTarget;
   } | null>(null);
   const seenTokenEventsRef = useRef<WeakSet<Event> | null>(null);
   if (seenTokenEventsRef.current === null) {
     seenTokenEventsRef.current = new WeakSet<Event>();
   }
   const unregisterEditorRef = useRef<(() => void) | null>(null);
+  const awaitingFreshClick = useRef(false);
   const attachedEditorRef = useRef<Editor<undefined> | null>(null);
   const [attached, setAttached] = useState(false);
   // Render-phase reset (React's documented "storing information from
@@ -129,12 +133,12 @@ export function useDiffClickToEdit(props: {
   // and `activateEmptyOrigin` for a file with no clickable lines at all)
   // funnels through here, so there is exactly one place that starts an edit
   // session - no separate save/session state for the empty-file case.
-  const activateWithCaret = useCallback((caret: DiffEditCaret): void => {
+  const activateWithCaret = useCallback((caret: ClickTarget): void => {
     const generation = generationRef.current + 1;
     generationRef.current = generation;
     pendingCaretRef.current = { generation, caret };
     const request: DiffEditActivationRequest = {
-      caret,
+      caret: { lineNumber: caret.lineNumber, character: caret.character },
       isCurrent: () => generationRef.current === generation,
       editorReady: preloadDiffEditProvider(),
     };
@@ -150,12 +154,19 @@ export function useDiffClickToEdit(props: {
   }, []);
 
   const activate = useCallback(
-    (event: MouseEvent | PointerEvent, caret: DiffEditCaret): void => {
+    (event: MouseEvent | PointerEvent, caret: ClickTarget): void => {
       if (
         !propsRef.current.enabled ||
-        attachedEditorRef.current !== null ||
+        (attachedEditorRef.current !== null && !awaitingFreshClick.current) ||
         !isDiffEditActivationGesture(event)
       ) {
+        return;
+      }
+      if (attachedEditorRef.current !== null) {
+        // Clicking column zero may leave the browser selection unchanged.
+        // The editor still needs an initial caret in that case.
+        awaitingFreshClick.current = false;
+        focusRegisteredDiffEditor(propsRef.current.surfaceId, caret);
         return;
       }
       activateWithCaret(caret);
@@ -225,6 +236,8 @@ export function useDiffClickToEdit(props: {
         if (token.side !== "additions") return;
         activate(event, {
           lineNumber: token.lineNumber,
+          clickedText:
+            token.tokenElement.closest("[data-line]")?.textContent ?? "",
           character: resolveTokenCaretCharacter({
             clientX: event.clientX,
             lineCharEnd: token.lineCharEnd,
@@ -243,6 +256,7 @@ export function useDiffClickToEdit(props: {
         }
         activate(event.event, {
           lineNumber: event.lineNumber,
+          clickedText: event.lineElement.textContent,
           character: resolveLineCaretCharacter({
             clientX: event.event.clientX,
             lineElement: event.lineElement,
@@ -255,8 +269,9 @@ export function useDiffClickToEdit(props: {
   const editorOptions = useMemo<EditorOptions<undefined>>(
     () => ({
       persistState: true,
-      onAttach: (editor) => {
+      onAttach: (editor, instance) => {
         unregisterEditorRef.current?.();
+        awaitingFreshClick.current = false;
         attachedEditorRef.current = editor;
         unregisterEditorRef.current = registerDiffEditor(
           props.surfaceId,
@@ -274,6 +289,21 @@ export function useDiffClickToEdit(props: {
             pending !== null &&
             pending.generation === generationRef.current
           ) {
+            // Rebuilding can move the clicked text. Show the new comparison
+            // without focusing a different line under the old coordinates.
+            const diff =
+              instance instanceof FileDiff ? instance.fileDiff : undefined;
+            if (
+              diff !== undefined &&
+              "rebuiltForEdit" in diff &&
+              diff.additionLines[pending.caret.lineNumber - 1]?.replace(
+                /\r?\n$/,
+                "",
+              ) !== pending.caret.clickedText
+            ) {
+              awaitingFreshClick.current = true;
+              return;
+            }
             editor.focus({
               lineNumber: pending.caret.lineNumber,
               character: pending.caret.character,

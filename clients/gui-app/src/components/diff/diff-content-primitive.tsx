@@ -430,7 +430,26 @@ function hydrateFileDiffForEdit(
   }
   if (fileDiff.type === "change" || fileDiff.type === "rename-changed") {
     if (oldFile === null) return fileDiff;
-    return hydratePartialDiff("clone", fileDiff, { oldFile, newFile });
+    const hydrated = hydratePartialDiff("clone", fileDiff, {
+      oldFile,
+      newFile,
+    });
+    // Git can still describe the previous worktree after Use disk. The
+    // unchanged tail must fit both files and have the same length on each side.
+    const last = hydrated.hunks.at(-1);
+    if (last === undefined) return hydrated;
+    const oldTail =
+      hydrated.deletionLines.length -
+      hunkEnd(last.deletionStart, last.deletionCount);
+    const newTail =
+      hydrated.additionLines.length -
+      hunkEnd(last.additionStart, last.additionCount);
+    if (newTail >= 0 && newTail === oldTail) return hydrated;
+    const rebuilt = parseDiffFromFile(oldFile, {
+      ...newFile,
+      cacheKey: `${fileDiff.cacheKey}:rebuilt`,
+    });
+    return Object.assign(rebuilt, { rebuiltForEdit: true });
   }
   // "new" / "deleted": hydratePartialDiff has no case for these (they carry
   // their full content in the patch already) - build a full, non-partial
@@ -441,4 +460,9 @@ function hydrateFileDiffForEdit(
     ...newFile,
     cacheKey: `${fileDiff.cacheKey}:edit`,
   });
+}
+
+// An empty side starts between lines, immediately after the numbered line.
+function hunkEnd(start: number, count: number): number {
+  return count === 0 ? start : start - 1 + count;
 }

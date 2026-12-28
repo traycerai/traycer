@@ -80,6 +80,10 @@ const FILE: GitChangedFile = {
 function createFileContents(changed: boolean): string {
   return Array.from({ length: 220 }, (_, index) => {
     const lineNumber = index + 1;
+    if (params.has("moved") && lineNumber === 138 && changed)
+      return "const edited138 = 138;";
+    if (params.has("duplicate") && lineNumber === 23)
+      return "const editedValue = 'new value';";
     if (lineNumber === 24) {
       return changed
         ? "const editedValue = 'new value';"
@@ -110,6 +114,13 @@ const harness = {
     for (const listener of this.listeners) listener();
   },
 };
+
+window.addEventListener("replace-worktree", (event) => {
+  if (!(event instanceof CustomEvent) || typeof event.detail !== "string")
+    return;
+  harness.worktreeContent = event.detail;
+  harness.notify();
+});
 
 let requestSeq = 0;
 const queryClient = createAppQueryClient();
