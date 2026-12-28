@@ -592,7 +592,7 @@ describe("two devices editing one Start draft", () => {
       .setDraftContent(id, typed("sent here"), null);
     applyLandingHostDocument(remote, newer.portable.content);
     expect(textOf(id)).toContain("sent here");
-    expect(row(id)?.hostRevision).toBe(6);
+    expect(row(id)?.hostRevision).toBe(4);
     cloud.put(newer);
     const target = captured();
     retirePhoneLandingSend(id, target);
@@ -957,6 +957,126 @@ describe("two devices editing one Start draft", () => {
     },
   );
 });
+
+describe.each(["cloud", "computer"])(
+  "a delayed %s landing listing",
+  (place) => {
+    const id = "queued-start";
+    const put = (doc: DraftDocument) => {
+      if (place === "cloud") cloud.put(doc);
+      else computer.rows = [doc];
+    };
+    const read = (key: string) =>
+      place === "cloud"
+        ? cloud.document(key)
+        : computer.rows.find((d) => d.draftId === key);
+    const edit = (text: string) =>
+      useLandingDraftStore.getState().setDraftContent(id, typed(text), null);
+    async function open() {
+      negotiateComputerDraftMethods(1);
+      bindLandingAdoptionHost(COMPUTER);
+      put(startDraft(id, 4, "original", 1));
+      if (place === "cloud")
+        registerDraftComputers(
+          new Map([[COMPUTER, { kind: "team", id: "team-1", name: "Team" }]]),
+        );
+      else registerPersonalDraftComputers("user-1", [COMPUTER]);
+      const session = acquireDraftMirrorSession({
+        hostId: COMPUTER,
+        client: place === "cloud" ? cloud.client : (computer.client as never),
+        streamClient: null,
+        timing: undefined,
+      });
+      const ready = session.refresh();
+      await vi.advanceTimersByTimeAsync(100);
+      await ready;
+      expect(row(id)?.hostRevision).toBe(4);
+      return session;
+    }
+
+    it.each([
+      { buffered: false, upgrade: false },
+      { buffered: true, upgrade: false },
+      { buffered: false, upgrade: true },
+      { buffered: true, upgrade: true },
+    ])(
+      "keeps the edit base through install (buffered=$buffered, upgrade=$upgrade)",
+      async ({ buffered, upgrade }) => {
+        const session = await open();
+        if (upgrade) {
+          forgetLandingSave(id, COMPUTER);
+          useLandingDraftStore.setState((s) => ({
+            drafts: s.drafts.map(({ mirrorBase: _old, ...draft }) => draft),
+          }));
+        }
+        const remote = startDraft(id, 6, "phone", 6);
+        put(remote);
+        const runtime = buffered ? draftRuntimeRegistry.attach(id) : null;
+        if (buffered && !runtime) throw new Error("missing editor");
+        const revisions = new Set<number>();
+        const proofs = new Set<number | undefined>();
+        const stop = useLandingDraftStore.subscribe((state) => {
+          const live = state.drafts.find((d) => d.id === id);
+          if (live && live.generation > live.syncedGeneration) {
+            revisions.add(live.hostRevision);
+            proofs.add(captureSupersededLandingSave(live)?.expectedRevision);
+          }
+        });
+        try {
+          runtime?.setSnapshot(typed("laptop"), null);
+          const listing = session.refresh();
+          // The list has returned, but the 16 ms landing batch hasn't installed.
+          await vi.advanceTimersByTimeAsync(1);
+          if (!buffered) edit("laptop");
+          await vi.advanceTimersByTimeAsync(100);
+          await listing;
+          await session.flush(null);
+          await vi.advanceTimersByTimeAsync(1000);
+          expect([...revisions]).toEqual([4]);
+          expect(proofs.has(6)).toBe(false);
+          expect(read(id)).toEqual(remote);
+          const copy = useLandingDraftStore
+            .getState()
+            .drafts.find((d) => d.id !== id);
+          if (!copy) throw new Error("missing independent edit");
+          expect(read(copy.id)).toMatchObject({
+            supersedes: null,
+            portable: { content: typed("laptop") },
+          });
+        } finally {
+          stop();
+          if (runtime) draftRuntimeRegistry.detachRuntime(runtime);
+        }
+      },
+    );
+
+    it("recognizes its own unacknowledged save while the editor types on", async () => {
+      const session = await open();
+      if (place === "cloud")
+        cloud.handlers.save = (request) => {
+          cloud.handlers.save = cloud.serve.save;
+          cloud.serve.save(request);
+          throw new Error("lost");
+        };
+      else computer.loseNextUpsertReply = true;
+      edit("saved");
+      await session.flush([id]);
+      expect(read(id)?.revision).toBe(5);
+      edit("typing on");
+      const listing = session.refresh();
+      await vi.advanceTimersByTimeAsync(1000);
+      await listing;
+      await session.flush(null);
+      expect(read(id)).toMatchObject({
+        revision: 6,
+        portable: { content: typed("typing on") },
+      });
+      expect(useLandingDraftStore.getState().drafts.map((d) => d.id)).toEqual([
+        id,
+      ]);
+    });
+  },
+);
 
 describe("a change of the place a computer's drafts are kept", () => {
   it.each(RIGS)(

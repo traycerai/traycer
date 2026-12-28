@@ -6015,17 +6015,9 @@ function mergeLandingHostDocument(
       ),
     }));
   }
-  // A local edit in flight wins on content; the host wins on placement.
+  // Placement follows the listing. Its content was never installed, so
+  // its revision cannot become the base for saving or retiring this edit.
   adoptLandingDraft(document.draftId, document.adoption.hostId);
-  const { hostRevision, numberedBy } = landingHostRevision(document, existing);
-  // The document's OWNER, not its adoption host: this records whose
-  // revision `hostRevision` is, and the two differ on a replica.
-  landingDraftRememberSynced(
-    document.draftId,
-    hostRevision,
-    existing.syncedGeneration,
-    { ownerHostId: document.ownerHostId, numberedBy },
-  );
   if (importedEdit) notifyDraftLocalEdit(document.draftId);
 }
 
