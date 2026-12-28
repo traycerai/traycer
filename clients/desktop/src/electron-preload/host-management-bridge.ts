@@ -49,6 +49,7 @@ import type {
  */
 export interface HostManagementBridgeSurface {
   getHostControllerStatus(): Promise<HostControllerStatus>;
+  reopenForHostUpdate(): Promise<void>;
   convergeReady(force: boolean): Promise<MutationOutcome<ConvergeReadyOk>>;
   applyStaged(
     trigger: ApplyStagedTrigger,
@@ -122,6 +123,10 @@ export function buildHostManagementBridge(): HostManagementBridgeSurface {
       invokeRunnerHost(
         RunnerHostInvoke.traycerHostControllerStatusGet,
       ) as Promise<HostControllerStatus>,
+    reopenForHostUpdate: () =>
+      invokeRunnerHost(
+        RunnerHostInvoke.traycerHostReopenForUpdate,
+      ) as Promise<void>,
     convergeReady: (force) =>
       invokeRunnerHost(RunnerHostInvoke.traycerHostConvergeReady, {
         force,

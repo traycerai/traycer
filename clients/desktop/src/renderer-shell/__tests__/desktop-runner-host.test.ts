@@ -989,6 +989,7 @@ function buildFakeBridge(
       getHostControllerStatus: async () => {
         throw new Error("getHostControllerStatus not used in test");
       },
+      reopenForHostUpdate: vi.fn(async () => undefined),
       convergeReady: async () => {
         throw new Error("convergeReady not used in test");
       },

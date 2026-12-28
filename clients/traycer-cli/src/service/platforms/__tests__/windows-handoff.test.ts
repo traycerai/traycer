@@ -1091,6 +1091,26 @@ describe("deciding whether a command is handed off", () => {
     expect(world.scheduler.commands).toEqual([]);
   });
 
+  it("tags a missing ancestor in a Windows job without authorizing a stop", async () => {
+    world.table = LIVE_CHAIN_MISSING_LINK;
+    world.inJob = true;
+    await expect(
+      handoffWindowsHostStop(
+        {
+          ...RESTART,
+          command: "host ensure",
+          args: ["host", "ensure", "--lifecycle-origin", "desktop"],
+        },
+        () => Promise.resolve(false),
+      ),
+    ).rejects.toMatchObject({
+      code: "E_SERVICE_CONTROL_FAILED",
+      details: { reason: "windows-host-ancestry" },
+    });
+    expect(world.scheduler.commands).toEqual([]);
+    expect(world.executed).toEqual([]);
+  });
+
   it("does not probe an unrelated caller", async () => {
     world.table = BESIDE_HOST;
     world.inJob = true;

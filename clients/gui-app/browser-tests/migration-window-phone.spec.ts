@@ -115,13 +115,15 @@ test("the installed app's windows fill a wide screen and stay clear of its lower
     });
     await page.evaluate(() => window.dispatchEvent(new Event("resize")));
     await expect(dialog).toHaveCSS("border-radius", "0px");
-    // It grows into its place as it opens.
+    // It moves there, as it opens and again as the edges come.
     await expect
       .poll(() => boxOf(dialog))
-      .toMatchObject({ x: 0, width: screen.width });
-    const windowBox = await boxOf(dialog);
-    expect(windowBox.y).toBeGreaterThanOrEqual(UPPER_EDGE);
-    expect(windowBox.y + windowBox.height).toBe(screen.height);
+      .toEqual({
+        x: 0,
+        y: UPPER_EDGE,
+        width: screen.width,
+        height: screen.height - UPPER_EDGE,
+      });
     const lowest = await boxOf(
       dialog.getByRole("button", { name: shown.foot.at(-1) }),
     );
