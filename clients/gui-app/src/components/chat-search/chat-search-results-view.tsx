@@ -61,7 +61,7 @@ export type { ChatSearchOpenTarget };
 
 export interface ChatSearchExpansionTarget extends Pick<
   ChatSearchOpenTarget,
-  "epicId" | "chatId" | "ownerUserId" | "publicId"
+  "epicId" | "chatId" | "ownerUserId"
 > {
   readonly chatTitle: string;
   readonly best: ChatSearchMessageHit | null;
