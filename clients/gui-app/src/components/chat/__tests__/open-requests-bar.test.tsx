@@ -241,29 +241,31 @@ describe("OpenRequestsReader", () => {
     renderLine("tile-1", true);
 
     fireEvent.click(screen.getByTestId("chat-dock-requests-chip"));
-    const list = screen.getByTestId("open-requests-list");
 
-    fireEvent.click(within(list).getByRole("button", { name: "Next request" }));
+    fireEvent.click(screen.getByRole("button", { name: "Next request" }));
     expect(jumpRequest()).toMatchObject({
       target: { kind: "block", blockId: WITH_PICK.blockId },
       tileInstanceId: "tile-1",
     });
 
-    fireEvent.click(within(list).getByRole("button", { name: "Next request" }));
+    fireEvent.click(screen.getByRole("button", { name: "Next request" }));
     expect(jumpRequest()).toMatchObject({
       target: { kind: "block", blockId: NO_PICK.blockId },
       tileInstanceId: "tile-1",
     });
 
-    fireEvent.click(
-      within(list).getByRole("button", { name: "Previous request" }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "Previous request" }));
     expect(jumpRequest()).toMatchObject({
       target: { kind: "block", blockId: WITH_PICK.blockId },
       tileInstanceId: "tile-1",
     });
 
-    fireEvent.click(within(list).getByRole("button", { name: /Account/ }));
+    fireEvent.click(screen.getByTestId("chat-dock-requests-chip"));
+    fireEvent.click(
+      within(screen.getByTestId("open-requests-list")).getByRole("button", {
+        name: /Account/,
+      }),
+    );
     expect(jumpRequest()).toMatchObject({
       target: { kind: "block", blockId: NO_PICK.blockId },
       tileInstanceId: "tile-1",
@@ -511,24 +513,26 @@ describe("OpenRequestsReader", () => {
       seatRequests(session, OWNER_ACCESS, [OTHER_WITH_PICK, NO_PICK]);
     });
 
+    fireEvent.click(screen.getByTestId("chat-dock-requests-chip"));
+    const liveList = screen.getByTestId("open-requests-list");
+
     expect(
-      within(list)
+      within(liveList)
         .getByRole("button", { name: /Region/ })
         .getAttribute("aria-current"),
     ).toBe("true");
     expect(
-      within(list)
+      within(liveList)
         .getByRole("button", { name: /Account/ })
         .getAttribute("aria-current"),
     ).toBeNull();
 
-    fireEvent.click(within(list).getByRole("button", { name: "Next request" }));
+    fireEvent.click(screen.getByRole("button", { name: "Next request" }));
 
+    expect(screen.queryByTestId("open-requests-list")).toBeNull();
     expect(
-      within(list)
-        .getByRole("button", { name: /Account/ })
-        .getAttribute("aria-current"),
-    ).toBe("true");
+      screen.getByTestId("chat-dock-requests-chip").getAttribute("aria-label"),
+    ).toContain("2 of 2");
     expect(jumpRequest()).toMatchObject({
       target: { kind: "block", blockId: NO_PICK.blockId },
       tileInstanceId: "tile-1",
