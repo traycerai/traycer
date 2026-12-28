@@ -1,3 +1,4 @@
+import { decideLandingWrite } from "./landing-write-decision";
 import { supportsLandingDelete } from "./checked-draft-delete";
 import { deleteSentLanding } from "./sent-landing-cleanup";
 import { waitForDraftWord } from "@/components/chat/composer/composer-composition";
@@ -135,7 +136,6 @@ import {
   applyLandingHostDocument,
   applyLandingHostDocuments,
   applyLandingViewConflict,
-  onlyLandingViewChanged,
   collectLandingDirtyWrites,
   collectUnadoptedLandingDrafts,
   deleteLandingDraftOnHost,
@@ -1092,6 +1092,7 @@ const sink: DraftMirrorSink = {
   flushEdit(draftId) {
     draftRuntimeRegistry.flush(draftId);
   },
+  protectLandingDelete,
   applyDelete(draftId, revision, hostId) {
     rememberDeletedDraftTab(draftId);
     dropKeptLandingCopy(draftId);
@@ -1681,6 +1682,32 @@ function handleRejectedDraftDocument(document: DraftDocument): boolean {
   return true;
 }
 
+// A peer can delete the submitted version while create is unresolved.
+// Only a refusal leaves a protected editor to re-key after settlement.
+function protectLandingDelete(
+  draftId: string,
+  current: () => boolean,
+): boolean {
+  const local = useLandingDraftStore
+    .getState()
+    .drafts.find((row) => row.id === draftId);
+  if (!local) return false;
+  const action = decideLandingWrite({
+    phase: "delete",
+    local,
+    submitting: draftRuntimeRegistry.isSubmitting(draftId),
+  });
+  if (action.kind === "hold") {
+    const stop = draftRuntimeRegistry.onWorkSettled(() => {
+      if (current() && draftRuntimeRegistry.isSubmitting(draftId)) return;
+      stop();
+      if (current()) protectLandingDelete(draftId, current);
+    });
+  } else if (action.kind === "separate") copyConflictingLandingDraft(draftId);
+  else return false;
+  return true;
+}
+
 /**
  * Records the open tab of a draft a host is about to delete. One with work on
  * its way out is not recorded, and one with an unsent edit is never deleted.
@@ -1998,8 +2025,14 @@ function dispatchAppliedHostDocument(
     return applyInterviewHostDocumentForOwner(document, sessionOwner);
   }
   if (document.kind === "landing") {
-    if (context.keepLandingView) return applyLandingViewConflict(document);
-    return installLandingHostDocument(document, stillCurrent, queue);
+    // A listing can establish a different numbering line. A stream in
+    // an already bound store continues that listing's line.
+    const incoming =
+      context.keepLandingView || queue !== null
+        ? { ...document, mirrorStoreId: context.storeId }
+        : document;
+    if (context.keepLandingView) return applyLandingViewConflict(incoming);
+    return installLandingHostDocument(incoming, stillCurrent, queue);
   }
   if (document.kind === "chat-composer") {
     return installComposerHostDocument(document, context);
@@ -2528,6 +2561,15 @@ function collectAllDirtyWrites(hostId: string): readonly DraftDirtyWrite[] {
       supersedesRevision: draft.supersedesRevision,
       write: landingComposerWrite(hostId, draft),
       landingRow: draft,
+      readLanding: () =>
+        useLandingDraftStore
+          .getState()
+          .drafts.find(
+            (row) =>
+              row.id === draft.id &&
+              row.adoption.state === "adopted" &&
+              row.adoption.hostId === hostId,
+          ),
       landingSubmitting: () => draftRuntimeRegistry.isSubmitting(draft.id),
       separateLandingEdit: () => {
         draftRuntimeRegistry.flush(draft.id);
@@ -2541,7 +2583,11 @@ function collectAllDirtyWrites(hostId: string): readonly DraftDirtyWrite[] {
           !landingDraftIsDirty(draft.id)
         )
           return null;
-        if (onlyLandingViewChanged(live) && !draftHasWorkInFlight(live))
+        if (
+          decideLandingWrite({ phase: "install", local: live }).kind ===
+            "take" &&
+          !draftHasWorkInFlight(live)
+        )
           return { viewOnly: true };
         return copyConflictingLandingDraft(draft.id);
       },

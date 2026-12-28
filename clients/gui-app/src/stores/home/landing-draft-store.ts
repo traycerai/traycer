@@ -1,3 +1,5 @@
+import { decideLandingWrite } from "@/lib/drafts/landing-write-decision";
+import { landingSaveScope } from "@/lib/drafts/landing-save-scope";
 import {
   landingAuthoredDigest,
   localLandingAuthoredDigest,
@@ -2993,7 +2995,7 @@ export const useLandingDraftStore = createKeepingOneOpenDraft(
                         settings,
                         accountFollowsDefault: true,
                       }),
-                  generation: draft.generation + Number(edited),
+                  ...(edited ? landingContentEdit(draft) : {}),
                 }
               : d,
           ),
@@ -3535,12 +3537,21 @@ export const useLandingDraftStore = createKeepingOneOpenDraft(
           return;
         }
         const draft = get().drafts.find((row) => row.id === id);
-        if (draft !== undefined)
-          writeDesktopDraftRunSelection(
-            draft.runSettingsKey ?? id,
-            settings,
-            followsDefault,
-          );
+        if (!draft || !boundAccountPreferences()) return;
+        const key = draft.runSettingsKey ?? id;
+        const current = selectLandingDraftRunSelection(
+          useComposerRunSettingsStore.getState(),
+          key,
+        );
+        writeDesktopDraftRunSelection(key, settings, followsDefault);
+        if (current && sameChatRunSettings(current.settings, settings)) return;
+        // The actual desktop preference stays in the account store.
+        set((state) => ({
+          drafts: state.drafts.map((row) =>
+            row.id === id ? { ...row, ...landingContentEdit(row) } : row,
+          ),
+        }));
+        notifyDraftLocalEdit(id);
       },
 
       setDraftSettings: (id, settings) => {
@@ -3552,8 +3563,8 @@ export const useLandingDraftStore = createKeepingOneOpenDraft(
             useComposerRunSettingsStore.getState(),
             key,
           );
-          writeDesktopDraftRunSelection(
-            key,
+          get().setDraftRunSelection(
+            id,
             settings,
             current?.followsDefault ?? true,
           );
@@ -3574,7 +3585,7 @@ export const useLandingDraftStore = createKeepingOneOpenDraft(
                 ? {
                     ...d,
                     settings: { ...settings },
-                    generation: d.generation + 1,
+                    ...landingContentEdit(d),
                   }
                 : d,
             ),
@@ -3765,6 +3776,13 @@ export const useLandingDraftStore = createKeepingOneOpenDraft(
         return {
           drafts: drafts.map((draft) => ({
             ...draft,
+            // Zero distinguishes a pending tab gesture from a legacy dirty
+            // row whose authoring history is unknown.
+            localContentGeneration:
+              draft.localContentGeneration ??
+              (draft.generation > draft.syncedGeneration && draft.mirrorBase
+                ? 0
+                : undefined),
             settings:
               draft.settings === null
                 ? null
@@ -4611,7 +4629,7 @@ function updateDraftWorkspace(
             ...d,
             workspace: nextWorkspace,
             workspaceSeedPending: seedPendingOnChange,
-            generation: d.generation + 1,
+            ...landingContentEdit(d),
           }
         : d,
     ),
@@ -5082,6 +5100,24 @@ export function freshLandingMirrorState(): Omit<
   };
 }
 
+function restoredContentGeneration(
+  marker: unknown,
+  {
+    generation,
+    syncedGeneration,
+  }: Pick<LandingDraftTab, "generation" | "syncedGeneration">,
+) {
+  if (generation === syncedGeneration) return {};
+  if (
+    typeof marker !== "number" ||
+    !Number.isSafeInteger(marker) ||
+    marker < 0 ||
+    marker > generation
+  )
+    return { localContentGeneration: generation };
+  return marker > syncedGeneration ? { localContentGeneration: marker } : {};
+}
+
 function parseLandingMirrorFields(
   raw: Record<string, unknown>,
 ): Pick<
@@ -5092,6 +5128,7 @@ function parseLandingMirrorFields(
   | "mirrorOutstanding"
   | "keepSubmittedContent"
   | "numberedBy"
+  | "localContentGeneration"
   | "generation"
   | "syncedGeneration"
   | "ownerHostId"
@@ -5121,6 +5158,7 @@ function parseLandingMirrorFields(
       : {}),
     ...parseDraftNumbering(raw.numberedBy),
     ...generations,
+    ...restoredContentGeneration(raw.localContentGeneration, generations),
     ownerHostId: parseNullableId(raw.ownerHostId),
     origin: parseDraftOrigin(raw.origin),
     supersedes: parseNullableId(raw.supersedes),
@@ -5142,6 +5180,7 @@ function parseLandingAdoption(value: unknown): LandingDraftAdoption {
 function restoreDesktopLandingMirrorFields(
   saved: Pick<
     DesktopPerWindowLandingDraft,
+    | "id"
     | "mirrorHostId"
     | "mirrorBase"
     | "mirrorOutstanding"
@@ -5149,12 +5188,29 @@ function restoreDesktopLandingMirrorFields(
     | "retainedEdit"
   >,
 ): DesktopLandingMirrorFields {
-  const { mirrorHostId } = saved;
+  const { mirrorHostId, id } = saved;
+  const owner = useAuthStore.getState().contextMetadata?.userId;
+  const scoped = (proof: LandingDraftTab["mirrorBase"]) =>
+    proof &&
+    owner &&
+    mirrorHostId &&
+    proof.scope === landingSaveScope(id, mirrorHostId, owner, proof)
+      ? proof
+      : undefined;
+  const mirrorBase = scoped(saved.mirrorBase);
+  const mirrorOutstanding = scoped(saved.mirrorOutstanding);
   const localContentEdit =
     saved.localContentEdit === true || saved.retainedEdit === true;
   const mirror = {
     ...freshLandingMirrorFields(),
-    generation: localContentEdit ? 1 : 0,
+    mirrorBase,
+    mirrorOutstanding,
+    numberedBy:
+      mirrorBase?.storeId === CLOUD_DRAFT_STORE_ID
+        ? ("cloud" as const)
+        : undefined,
+    hostRevision: mirrorBase?.revision ?? 0,
+    generation: localContentEdit || mirrorOutstanding ? 1 : 0,
     localContentGeneration: localContentEdit ? 1 : undefined,
   };
   return mirrorHostId === undefined
@@ -5163,17 +5219,6 @@ function restoreDesktopLandingMirrorFields(
         ...mirror,
         adoption: { state: "adopted", hostId: mirrorHostId },
         ownerHostId: mirrorHostId,
-        mirrorOutstanding: saved.mirrorOutstanding,
-        ...(saved.mirrorBase
-          ? {
-              mirrorBase: saved.mirrorBase,
-              hostRevision: saved.mirrorBase.revision,
-              numberedBy:
-                saved.mirrorBase.storeId === CLOUD_DRAFT_STORE_ID
-                  ? "cloud"
-                  : undefined,
-            }
-          : {}),
       };
 }
 
@@ -5316,6 +5361,7 @@ export function restoreLandingMirrorsAfterAccountChange(): void {
       drafts: state.drafts.map((draft) => ({
         ...draft,
         ...restoreDesktopLandingMirrorFields({
+          id: draft.id,
           ...projectLandingMirrorState(draft),
           ...(draft.retainedContentEditId === undefined
             ? {}
@@ -6039,7 +6085,7 @@ function importedLandingEditWins(
 }
 
 type LandingHostDocument = Extract<DraftDocument, { kind: "landing" }> &
-  DraftNumbering;
+  DraftNumbering & { readonly mirrorStoreId?: string | null | undefined };
 
 /** What a landing document does to the row it names. */
 type LandingHostDocumentPlan =
@@ -6088,16 +6134,6 @@ export function keepUnsentLandingContent(
 // A refused close or reopen may follow a save on another device. Check
 // again after image reads and the editor flush. Only the tab gesture can
 // move to that revision, never words typed on top of the older document.
-export function onlyLandingViewChanged(draft: LandingDraftTab): boolean {
-  return (
-    !draft.keepSubmittedContent &&
-    !draft.mirrorOutstanding &&
-    (draft.localContentGeneration ?? 0) <= draft.syncedGeneration &&
-    draft.mirrorBase !== undefined &&
-    draft.mirrorBase.digest === localLandingAuthoredDigest(draft)
-  );
-}
-
 function planLandingViewConflict(
   document: LandingHostDocument,
   content: JsonContent,
@@ -6108,16 +6144,15 @@ function planLandingViewConflict(
     existing.adoption.state !== "adopted" ||
     existing.adoption.hostId !== document.ownerHostId ||
     existing.origin === "replica" ||
-    draftHasWorkInFlight(existing) ||
-    existing.keepSubmittedContent ||
-    existing.generation <= existing.syncedGeneration
+    draftHasWorkInFlight(existing)
   )
     return null;
-  if (
-    !onlyLandingViewChanged(existing) &&
-    localLandingAuthoredDigest(existing) !== landingAuthoredDigest(document)
-  )
-    return null;
+  const decision = decideLandingWrite({
+    phase: "install",
+    local: existing,
+    incoming: document,
+  });
+  if (decision.kind !== "take") return null;
   const row = landingRowFromHostDocument({
     document,
     content,
@@ -6125,18 +6160,13 @@ function planLandingViewConflict(
     omitted: undefined,
     sameBody: sameDraftHostContent(existing.content, content),
   });
-  // A close made before the store was identified stays local when the
-  // newly identified store holds a different edit.
-  const pending =
-    existing.mirrorBase?.storeId !== "" &&
-    existing.closed !== document.portable.closed;
   return {
     kind: "row",
     ...row,
     next: {
       ...row.next,
       closed: existing.closed,
-      generation: existing.generation + Number(pending),
+      generation: existing.generation + Number(decision.publishView),
     },
   };
 }
@@ -6194,6 +6224,9 @@ function landingHostDocumentIsStale(
     existing !== undefined &&
     existing.ownerHostId === document.ownerHostId &&
     sameDraftNumbering(existing, document) &&
+    (!document.mirrorStoreId ||
+      !existing.mirrorBase ||
+      existing.mirrorBase.storeId === document.mirrorStoreId) &&
     document.revision > 0 &&
     existing.hostRevision > document.revision
   );
@@ -6205,7 +6238,12 @@ function mergeLandingHostDocument(
   importedEdit: boolean,
 ): void {
   if (importedEdit) {
-    const edit = landingContentEdit(existing);
+    // A listing did not change the submitted version. Only a new user
+    // edit may release the refusal protection.
+    const edit = {
+      ...landingContentEdit(existing),
+      keepSubmittedContent: existing.keepSubmittedContent,
+    };
     useLandingDraftStore.setState((state) => ({
       drafts: state.drafts.map((draft) =>
         draft.id === document.draftId ? { ...draft, ...edit } : draft,

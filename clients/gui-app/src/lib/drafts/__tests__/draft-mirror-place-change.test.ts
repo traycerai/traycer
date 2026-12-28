@@ -1680,6 +1680,74 @@ describe("an open composer while its draft is being listed", () => {
     },
   );
 
+  it.each(["folder", "setting"])(
+    "preserves a reverted %s when the earlier save is refused",
+    async (field) => {
+      negotiateComputerDraftMethods(1);
+      bindLandingAdoptionHost(COMPUTER);
+      const id = "revert-while-saving";
+      const settings = {
+        harnessId: "claude",
+        model: "claude-opus-4-7",
+        permissionMode: "supervised",
+        reasoningEffort: "high",
+        serviceTier: null,
+        agentMode: "regular",
+        profileId: null,
+        ultracode: false,
+      } as const;
+      const initial = startDraft(id, 1, "same words", 10);
+      const peer = startDraft(id, 2, "same words", 20);
+      if (initial.kind !== "landing" || peer.kind !== "landing")
+        throw new Error("expected landing drafts");
+      initial.portable.runSettings = settings;
+      peer.portable.runSettings = { ...settings, reasoningEffort: "low" };
+      computer.rows = [initial];
+      const { session } = await openOnStreamingComputer({
+        debounceMs: 100,
+        maxWaitMs: 500,
+      });
+      const state = useLandingDraftStore.getState;
+      state().openDraft(id);
+      if (field === "folder")
+        state().addDraftResolvedFolders(id, [
+          {
+            path: "/local",
+            name: "local",
+            repoIdentifier: { owner: "traycerai", repo: "local" },
+            hostId: null,
+          },
+        ]);
+      else
+        state().setDraftSettings(id, {
+          ...settings,
+          reasoningEffort: "medium",
+        });
+      const gate = Promise.withResolvers<void>();
+      computer.answersAfter = gate.promise;
+      computer.rows = [peer];
+      const first = session.flush([id]);
+      await settle();
+      expect(computer.upsertRequests).toHaveLength(1);
+      if (field === "folder") state().removeDraftFolder(id, "/local");
+      else state().setDraftSettings(id, settings);
+      gate.resolve();
+      await first;
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(computer.rows.find((doc) => doc.draftId === id)).toEqual(peer);
+      expect(computer.rows.find((doc) => doc.draftId !== id)).toMatchObject({
+        revision: 1,
+        portable: {
+          content: typed("same words"),
+          runSettings: { reasoningEffort: "high" },
+        },
+      });
+      const copy = state().drafts.find((d) => d.id !== id);
+      expect(copy).toMatchObject({ closed: false, workspace: { folders: [] } });
+      expect(copy?.syncedGeneration).toBe(copy?.generation);
+    },
+  );
+
   it.each(["listed deletion", "queued close", "deleted close"])(
     "settles a conflict overtaken by a %s without another gesture",
     async (order) => {

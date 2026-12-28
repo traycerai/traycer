@@ -1,3 +1,5 @@
+import { keepUnsentLandingContent } from "@/stores/home/landing-draft-store";
+import { forgetLandingSave } from "@/lib/drafts/landing-save-evidence";
 import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
@@ -1552,5 +1554,190 @@ it.each(
       });
       expect(computer.rows.size).toBe(1);
     } else expect(computer.rows.get(OLD_ID)).toEqual(peer);
+  },
+);
+
+function bindCheckedComputer() {
+  registerPersonalDraftComputers(ACCOUNT_A, [HOST]);
+  recordNegotiatedHostManifest(HOST, CHECKED_DRAFT_MANIFEST);
+  onTestFinished(() => {
+    resetNegotiatedManifests();
+    forgetDraftComputers();
+    forgetLandingSave(OLD_ID, HOST);
+  });
+  return checkedComputerDrafts(HOST, ACCOUNT_A);
+}
+
+it.each(
+  ["text", "folder", "setting"].flatMap((field) =>
+    ["undo", "restart", "phone"].map((mode) => ({ field, mode })),
+  ),
+)(
+  "preserves a deliberate $field revert before autosave ($mode)",
+  async ({ field, mode }) => {
+    setMobileApp(mode === "phone");
+    const computer = bindCheckedComputer();
+    const settings = {
+      harnessId: "claude",
+      model: "claude-opus-4-7",
+      permissionMode: "supervised",
+      reasoningEffort: "high",
+      serviceTier: null,
+      agentMode: "regular",
+      profileId: null,
+      ultracode: false,
+    } as const;
+    const folder = {
+      path: "/tmp/workspace-a",
+      name: "workspace-a",
+      repoIdentifier: { owner: "traycerai", repo: "workspace-a" },
+      hostId: null,
+    };
+    const state = useLandingDraftStore.getState;
+    const seed = landingDocument(OLD_ID, 1, "ship today");
+    computer.rows.set(
+      OLD_ID,
+      field === "setting"
+        ? { ...seed, portable: { ...seed.portable, runSettings: settings } }
+        : seed,
+    );
+    let live = mirrorComputer(mirror, computer);
+    await live.listed;
+    await settleLandingAppliesForTests();
+    openTab(OLD_ID, "ship today");
+    if (field === "folder") {
+      state().addDraftResolvedFolders(OLD_ID, [folder]);
+      state().removeDraftFolder(OLD_ID, folder.path);
+    } else if (field === "setting") {
+      state().setDraftSettings(OLD_ID, {
+        ...settings,
+        reasoningEffort: "medium",
+      });
+      state().setDraftSettings(OLD_ID, settings);
+    } else {
+      state().setDraftContent(OLD_ID, typed("ship tomorrow"), null);
+      state().setDraftContent(OLD_ID, typed("ship today"), null);
+    }
+    const [target] = state().drafts;
+    if (mode !== "undo") {
+      live.release();
+      draftRuntimeRegistry.resetForTesting();
+      forgetLandingSave(OLD_ID, HOST);
+      await reloadLandingAndTabs();
+    }
+    const peer = landingDocument(OLD_ID, 2, "ship next week");
+    computer.rows.set(OLD_ID, peer);
+    if (mode !== "undo") {
+      live = mirrorComputer(mirror, computer);
+      await live.listed;
+    }
+    await live.session.flush([OLD_ID]);
+    await live.session.drainWrites([OLD_ID]);
+    await live.session.refresh();
+    await settleLandingAppliesForTests();
+    expect(computer.rows.get(OLD_ID)).toEqual(peer);
+    expect(state().drafts.find((row) => row.id !== OLD_ID)).toMatchObject({
+      content: target.content,
+      workspace: target.workspace,
+      settings: target.settings,
+    });
+  },
+);
+
+it.each([
+  "unknown-equal",
+  "unknown-lower",
+  "unknown-higher",
+  "switch-equal",
+  "switch-lower",
+  "switch-higher",
+  "same-store",
+])(
+  "reopens a closed draft with the current store's text (%s)",
+  async (order) => {
+    let id: string | null = order.startsWith("unknown")
+      ? null
+      : crypto.randomUUID();
+    const computer = {
+      ...bindCheckedComputer(),
+      get storeId() {
+        return id;
+      },
+    };
+    computer.rows.set(OLD_ID, landingDocument(OLD_ID, 2, "base"));
+    mirror.bindLandingAdoptionHost(HOST);
+    let live = mirrorComputer(mirror, computer);
+    await live.listed;
+    await settleLandingAppliesForTests();
+    openTab(OLD_ID, "base");
+    selectRef(addTaskTab("task"));
+    tabCommandCoordinator.closeRef({ kind: "draft", id: OLD_ID });
+    expect(stripKeys()).toEqual(["epic:task"]);
+    if (id === null) {
+      await live.session.flush([OLD_ID]);
+      await live.session.drainWrites([OLD_ID]);
+      expect(computer.upserts).toEqual([]);
+    }
+    live.release();
+    const rev =
+      ["lower", "equal", "higher"].findIndex((level) => order.endsWith(level)) +
+        1 || 3;
+    computer.rows.set(OLD_ID, landingDocument(OLD_ID, rev, "peer words"));
+    if (order !== "same-store") id = crypto.randomUUID();
+    live = mirrorComputer(mirror, computer);
+    await live.listed;
+    await live.session.refresh();
+    await settleLandingAppliesForTests();
+    await live.session.flush(null);
+    await live.session.drainWrites([...computer.rows.keys()]);
+    await live.session.refresh();
+    await settleLandingAppliesForTests();
+    expect(stripKeys()).toEqual(["epic:task"]);
+    openTab(OLD_ID, "base");
+    await live.session.flush(null);
+    await live.session.drainWrites([OLD_ID]);
+    await live.session.refresh();
+    await settleLandingAppliesForTests();
+    expect(computer.rows.get(OLD_ID)).toMatchObject({
+      portable: { content: typed("peer words") },
+    });
+    expect(useLandingDraftStore.getState().drafts).toMatchObject([
+      { id: OLD_ID, content: typed("peer words") },
+    ]);
+  },
+);
+
+it.each(["during", "after"])(
+  "keeps refused Send text when a peer deletion arrives %s create",
+  async (order) => {
+    const stream = await loadOldDraft();
+    const runtime = draftRuntimeRegistry.getOrHydrate(OLD_ID);
+    const attempt = runtime?.startSubmission(
+      {
+        refKey: "draft:test",
+        activeItemId: "tab:draft:test",
+        focusedRefKey: "draft:test",
+        layoutRevision: "test-layout",
+      },
+      null,
+    );
+    if (!attempt || !runtime?.markCreateStarted(attempt))
+      throw new Error("expected a started create");
+    if (order === "during") {
+      emitDelete(stream, OLD_ID, 1);
+      await settleLandingAppliesForTests();
+      expect(stripIds()).toEqual([OLD_ID]);
+    }
+    keepUnsentLandingContent(attempt);
+    draftRuntimeRegistry.complete(attempt);
+    if (order === "after") emitDelete(stream, OLD_ID, 1);
+    await vi.waitFor(() => expect(stripIds()).not.toContain(OLD_ID));
+    const [copy] = useLandingDraftStore.getState().drafts;
+    expect(copy).toMatchObject({
+      content: typed("old draft text"),
+      supersedes: null,
+    });
+    expect(stripIds()).toEqual([copy.id]);
+    expect(selectedRefKey()).toBe("draft:" + copy.id);
   },
 );

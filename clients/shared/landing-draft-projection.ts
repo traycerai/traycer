@@ -6,6 +6,7 @@ export type LandingMirrorSave = {
   readonly scope: string;
   readonly digest: string;
   readonly outstandingDigest?: string;
+  readonly editToken?: string;
 };
 
 function mirrorSave(value: unknown): LandingMirrorSave | null {
@@ -35,6 +36,9 @@ function mirrorSave(value: unknown): LandingMirrorSave | null {
     storeId,
     scope,
     digest,
+    ...("editToken" in value && typeof value.editToken === "string"
+      ? { editToken: value.editToken }
+      : {}),
     ...(typeof outstandingDigest === "string" ? { outstandingDigest } : {}),
   };
 }

@@ -1,3 +1,4 @@
+import { landingSaveScope } from "./landing-save-scope";
 import { CLOUD_DRAFT_STORE_ID } from "./draft-numbering";
 import { canonicalJsonSha256 } from "@traycer/protocol/environment/canonical-sha256";
 import type { DraftDocument, DraftWrite } from "@traycer/protocol/host";
@@ -58,6 +59,15 @@ export function landingSaveDigest(row: LandingDocument | LandingWrite): string {
   });
 }
 
+// Browser generations persist. Desktop restores an edit ID and a dirty
+// bit, so use that ID there. The close bit belongs to the attempted write.
+function editToken(row: LandingDraftTab) {
+  return JSON.stringify([
+    row.localContentEditId ?? row.localContentGeneration ?? 0,
+    row.closed,
+  ]);
+}
+
 export function rememberLandingSave(
   row: LandingDocument | LandingWrite,
   {
@@ -65,11 +75,13 @@ export function rememberLandingSave(
     storeId,
     owner,
     generation,
+    local,
   }: {
     hostId: string;
     storeId: string;
     owner: string | null;
     generation: number | null;
+    local?: LandingDraftTab | undefined;
   },
 ): LandingMirrorSave | undefined {
   const lifetime = readDraftOwnerLifetimeSnapshot();
@@ -84,7 +96,8 @@ export function rememberLandingSave(
   const proof: LandingMirrorSave = {
     storeId,
     revision,
-    scope: canonicalJsonSha256([draftId, hostId, storeId, revision, owner]),
+    scope: landingSaveScope(draftId, hostId, owner, { storeId, revision }),
+    ...(local && generation !== null ? { editToken: editToken(local) } : {}),
     digest: landingAuthoredDigest(row),
     ...(generation === null
       ? {}
@@ -137,8 +150,7 @@ function scoped(
   owner: string,
 ) {
   if (!proof) return;
-  return proof.scope ===
-    canonicalJsonSha256([row.id, hostId, proof.storeId, proof.revision, owner])
+  return proof.scope === landingSaveScope(row.id, hostId, owner, proof)
     ? proof
     : undefined;
 }
@@ -162,7 +174,10 @@ export function restoredLandingSave(
     ...saved,
     outstandingDigest,
     generation:
-      proof.digest === localLandingAuthoredDigest(row) ? row.generation : 0,
+      proof.editToken === editToken(row) &&
+      proof.digest === localLandingAuthoredDigest(row)
+        ? row.generation
+        : 0,
   };
 }
 
