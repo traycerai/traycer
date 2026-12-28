@@ -18,12 +18,13 @@ type ParentReaderClass =
   | "sync"
   | "merge"
   | "pending"
+  | "first-role"
   | "teammate"
   | "exists-only"
   | "privacy-ancestry"
   | "task-move-plan"
   | "worker-only"
-  | "first-role"
+  | "place-request"
   | "card-agent"
   | "card-contract"
   | "routed";
@@ -33,6 +34,8 @@ const classMeaning: Record<ParentReaderClass, string> = {
   sync: "copies the raw row into the cloud summary unchanged",
   merge: "compares raw rows and keeps the stored parent",
   pending: "carries the parent submitted by an in-flight creation",
+  "first-role":
+    "works out where the chats of a task that still migrates will stand: a worker under its stored parent, a thread under its bot",
   teammate:
     "reads a cloud row using its own facts: its classification, or its stored parent as its display origin",
   "exists-only":
@@ -42,8 +45,8 @@ const classMeaning: Record<ParentReaderClass, string> = {
   "task-move-plan":
     "mirrors the server task-move plan's stored-parent tree selection",
   "worker-only": "reads the parent only to place workers",
-  "first-role":
-    "works out where the chats of a task that still migrates will stand: a worker under its stored parent, a thread under its bot",
+  "place-request":
+    "names the parent a role change asks for; reads the operational parent and origin of rows",
   "card-agent":
     "gives an agent known only by its card the operational parent: a thread is followed to its bot",
   "card-contract": "declares the card's stored parent in the shared feed type",
@@ -54,6 +57,7 @@ const classGuide = Object.entries(classMeaning)
   .join("; ");
 
 const expectedReaders: Record<string, ParentReaderClass> = {
+  "components/chat-role-change/make-role-dialog.tsx": "place-request",
   "components/epic-canvas/renderers/chat-draft-tile.tsx": "pending",
   "components/layout/tabs/side-strip/task-hover-card.tsx": "worker-only",
   "components/task-bots/task-panel/cloud-chat-roles.ts": "teammate",
@@ -63,6 +67,8 @@ const expectedReaders: Record<string, ParentReaderClass> = {
   "hooks/epic/use-epic-chat-mutations.ts": "pending",
   "hooks/task-move/use-task-move-reads.ts": "task-move-plan",
   "lib/chat-choices/chat-places.ts": "first-role",
+  "lib/chat-role-change/role-change-store.ts": "place-request",
+  "lib/chat-role-change/worker-thread-place.ts": "place-request",
   "lib/chats/chat-privacy-hierarchy.ts": "privacy-ancestry",
   "lib/chats/cloud-chat-list-cache.ts": "merge",
   "lib/chats/unified-chat-list.ts": "exists-only",
