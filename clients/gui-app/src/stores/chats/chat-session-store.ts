@@ -83,7 +83,11 @@ import {
   type PoolChatStreamHandshake,
 } from "@/lib/chats/pool-chat-copy-fallback";
 import { profileBindingsEqual } from "@traycer/protocol/host/provider-profile-inheritance";
-import { CHAT_SUBSCRIBE_OUTSIDE_ACTIVITY_MINOR } from "@traycer/protocol/host/agent/gui/chat-subscribe-connector-minors";
+import { HeldTurnRanges } from "./held-turn-ranges";
+import {
+  CHAT_SUBSCRIBE_HELD_TURN_MINOR,
+  CHAT_SUBSCRIBE_OUTSIDE_ACTIVITY_MINOR,
+} from "@traycer/protocol/host/agent/gui/chat-subscribe-connector-minors";
 import { SendTimings } from "@traycer/protocol/host/agent/gui/send-timing";
 import {
   sendPlacement,
@@ -175,6 +179,7 @@ import {
 } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import type {
   ChatAccumulatedFileChangeSummary,
+  HeldTurnOffer,
   OpenChatRangeResponse,
   ChatTranscriptDerived,
   InterviewAnswerability,
@@ -7293,6 +7298,7 @@ function buildChatSessionStore(
     // instead of one `set()` per token. Each entry records the writing turn
     // active on arrival so a deferred snapshot's pending turn can never fold
     // into an older published turn.
+    const heldTurns = new HeldTurnRanges();
     let bufferedDeltas: BufferedBlockDelta[] = [];
 
     // `providers.list` nudge driven by the DURABLE auth-failure signal: an
@@ -10078,6 +10084,7 @@ function buildChatSessionStore(
       readonly sentAt: number;
       readonly connectionEpoch: number;
       readonly viewportRead: boolean;
+      readonly offeredTurn?: boolean;
       backgroundAnswer: boolean;
       readonly answerSearchEnd: number | null;
       /**
@@ -11107,6 +11114,7 @@ function buildChatSessionStore(
       interviewEpoch: number | null,
       keep: ReadonlySet<string>,
     ): void => {
+      heldTurns.clear();
       clearViewportSettle();
       viewportDemandAt = 0;
       clearUpcomingRead();
@@ -12023,12 +12031,30 @@ function buildChatSessionStore(
             turnsReachedBy(get().transcriptWindow, range),
           );
 
+    const heldTurnWriter = (): string | null =>
+      (streamClient?.heldRecordsLine() ?? 0) >=
+        CHAT_SUBSCRIBE_HELD_TURN_MINOR &&
+      heldRecordsStoppedAt !== connectionEpoch &&
+      pendingCatchUp === null &&
+      !catchUpBudget?.unsound &&
+      unconfirmedColdTurns.size === 0 &&
+      unconfirmedColdMessages.size === 0 &&
+      deferredWindowedSnapshot === null &&
+      !waitingTriggers.hasObservedProposals &&
+      get().pendingInterviews.length === 0 &&
+      bufferedDeltas.length === 0 &&
+      !hasPendingPassiveFollowDemand()
+        ? writingTurnId()
+        : null;
+
     const sendLoadRange = (
       client: ChatStreamClientHandle,
       request: HydrationRequest,
       declaration: RangeDeclaration | null,
+      heldTurn: HeldTurnOffer | undefined,
     ): void => {
       client.requestTranscriptRange({
+        ...(heldTurn ? { heldTurn } : {}),
         requestId: request.requestId,
         epoch: request.epoch,
         fromOrdinal: request.range.fromOrdinal,
@@ -12065,6 +12091,36 @@ function buildChatSessionStore(
       writingTurnId() === null
         ? request
         : null;
+
+    const markAndOffer = (
+      request: HydrationRequest,
+      mark: HydrationRequestMark,
+      declaration: RangeDeclaration | null,
+      passive: PlannedPassiveRead | null,
+    ): HeldTurnOffer | undefined => {
+      const { requestId, range: next } = request;
+      const offer =
+        (mark.viewportRead || olderPage?.request.requestId === requestId) &&
+        !mark.chargedTurnRounds &&
+        passive === null &&
+        !request.foldedOpening &&
+        !request.backgroundAnswer &&
+        mark.answerSearchEnd === null &&
+        !mark.followsRunningTurn &&
+        declaration === null
+          ? heldTurns.offer(
+              get().transcriptWindow,
+              requestId,
+              next,
+              heldTurnWriter(),
+            )
+          : undefined;
+      hydrationRequestMarks.set(
+        requestId,
+        offer ? { ...mark, offeredTurn: true } : mark,
+      );
+      return offer;
+    };
 
     const sendHydrationRequest = (
       client: ChatStreamClientHandle,
@@ -12138,8 +12194,8 @@ function buildChatSessionStore(
         chargedTurnRounds,
         wait: reusableHydrationWait(request),
       };
-      hydrationRequestMarks.set(requestId, mark);
-      sendLoadRange(client, request, declaration);
+      const offer = markAndOffer(request, mark, declaration, passive);
+      sendLoadRange(client, request, declaration, offer);
       // The cap binding is a SUPERSEDE-AND-REPLAN, never silent trust: the
       // evicted oldest entries are replaced by one NEW wider request covering
       // their rows, whose own entry carries the obligation. A response to an
@@ -12214,6 +12270,7 @@ function buildChatSessionStore(
             speculative: false,
           },
           widerDeclaration,
+          undefined,
         );
       }
     };
@@ -13152,6 +13209,10 @@ function buildChatSessionStore(
     const admitRangeAnswer = (
       range: OpenChatRangeResponse,
     ): OpenChatRangeResponse | null => {
+      if (range.heldTurn?.kind === "unchanged") {
+        takeHeldTurnConfirmation(range);
+        return null;
+      }
       const read =
         recovery.range(range.requestId) ?? retiredReads.get(range.requestId);
       const complete = validateRangeAnswer(
@@ -14716,7 +14777,10 @@ function buildChatSessionStore(
       focusedIndex: ChatWindowedSnapshotFrame["snapshot"]["focusedIndex"],
     ): void => {
       const held = get().transcriptWindow;
-      if (windowInIndex(held, focusedIndex) !== held) rangeRecordCache.clear();
+      if (windowInIndex(held, focusedIndex) !== held) {
+        heldTurns.clear();
+        rangeRecordCache.clear();
+      }
     };
 
     /** The held window as a snapshot of the index `focusedIndex` is to find it. */
@@ -14813,7 +14877,7 @@ function buildChatSessionStore(
           .slice(range.fromOrdinal, range.toOrdinal)
           .some((entry) => entry?.outside?.kind === "mixed");
       if (mixed) sendHydrationRequest(streamClient, openingRead, null, false);
-      else sendLoadRange(streamClient, openingRead, null);
+      else sendLoadRange(streamClient, openingRead, null, undefined);
     };
 
     const takeOpeningRows = (
@@ -15191,6 +15255,120 @@ function buildChatSessionStore(
       commitChatWindowBudget(window);
     };
 
+    const certifyHeldTurn = ({
+      beforeWindow,
+      original,
+      current,
+      tracked,
+      answered,
+      sentUnderMark,
+    }: {
+      beforeWindow: TranscriptWindow;
+      original: OpenChatRangeResponse;
+      current: OpenChatRangeResponse;
+      tracked: HydrationRequest | null;
+      answered: RecoveryRangeEntry | undefined;
+      sentUnderMark: HydrationRequestMark | undefined;
+    }): void => {
+      if (
+        current === original &&
+        current.heldTurn?.kind === "coverage" &&
+        tracked &&
+        answered?.epoch === beforeWindow.epoch &&
+        answered.requestedEpoch === undefined &&
+        sentUnderMark?.connectionEpoch === connectionEpoch &&
+        !sentUnderMark.chargedTurnRounds &&
+        sentUnderMark.body === bodyWriteMark &&
+        sentUnderMark.write === activeTurnWriteMark
+      ) {
+        // The range can be what finally publishes a deferred snapshot.
+        // Only the ledger that actually won that publication can certify.
+        heldTurns.certify(
+          beforeWindow,
+          get().transcriptWindow,
+          current,
+          heldTurnWriter(),
+        );
+      }
+    };
+
+    // A confirmation belongs to the original request only, before any epoch bridge.
+    const takeHeldTurnConfirmation = (range: OpenChatRangeResponse): void => {
+      const id = range.requestId;
+      if (!hydrationRequestMarks.get(id)?.offeredTurn) return;
+      const tracked = inFlightHydrationRequest;
+      const { current, sentUnderMark } = retireRangeAnswerMark(range);
+      const answered = recovery.closeRange(id);
+      if (tracked?.requestId !== id || !answered || !sentUnderMark) return;
+      clearInFlightHydration();
+      settleHeldTurn({
+        tracked,
+        answered,
+        sentUnderMark,
+        range,
+        accepted: current === range,
+      });
+    };
+
+    // A confirmation can place new aliases only. It must never settle a
+    // pending body repair or reinstall the answer that certified the group.
+    const settleHeldTurn = ({
+      tracked,
+      answered,
+      sentUnderMark,
+      range,
+      accepted,
+    }: {
+      tracked: HydrationRequest;
+      answered: RecoveryRangeEntry;
+      sentUnderMark: HydrationRequestMark;
+      range: OpenChatRangeResponse;
+      accepted: boolean;
+    }): void => {
+      const before = get().transcriptWindow;
+      const sameRead =
+        accepted &&
+        sentUnderMark.connectionEpoch === connectionEpoch &&
+        answered.requestedEpoch === undefined &&
+        answered.epoch === before.epoch &&
+        sentUnderMark.body === bodyWriteMark &&
+        sentUnderMark.write === activeTurnWriteMark &&
+        !sentUnderMark.chargedTurnRounds;
+      const next = sameRead
+        ? heldTurns.seat(before, range, heldTurnWriter())
+        : null;
+      retireObservedTurnWrites();
+      if (next) {
+        const window = evictAroundReader(next);
+        rememberRangePrefix(range, window);
+        publishSeatedRange(window);
+      } else {
+        heldTurns.clear();
+        // Retain the idle Focused reader's wait across its one native retry.
+        const client = hydrationClient();
+        if (
+          client &&
+          tracked.epoch === before.epoch &&
+          sentUnderMark.connectionEpoch === connectionEpoch &&
+          !readsResting &&
+          transcriptHydrationGaps(before, tracked.range).length
+        ) {
+          const retry = {
+            ...tracked,
+            requestId: uuidv4(),
+            deadline: performance.now() + HYDRATION_REQUEST_TIMEOUT_MS,
+          };
+          if (olderPage?.request.requestId === tracked.requestId)
+            olderPage = { ...olderPage, request: retry };
+          awaitHydration(retry);
+          sendHydrationRequest(client, retry, null, sentUnderMark.viewportRead);
+          return;
+        }
+        tellRefusedOlderPage(tracked.requestId);
+      }
+      requestPlannedHydration();
+    };
+
     const heldAnswerLogFields = (answer: HeldRangeAnswer) => ({
       ...rangeAnswerLogFields(answer.range),
       awaited: answer.awaited,
@@ -15480,6 +15658,7 @@ function buildChatSessionStore(
       windowedLine = false;
       suffixStream = null;
       resetHydration(null, new Set());
+      heldTurns.clear();
       rangeRecordCache.clear();
       clearStreamCompletionWatchdog();
       clearPictureTimers();
@@ -17619,8 +17798,10 @@ function buildChatSessionStore(
                 withoutClassedOnlyRows(beforeFold, frame.changes),
                 activeTurnId,
               );
-        if (window !== beforeFold)
+        if (window !== beforeFold) {
+          heldTurns.invalidate(frame.changes);
           supersedeRewrittenRows(frame.epoch, rewritten, window);
+        }
         if (
           window !== beforeFold &&
           activeTurnId !== null &&
@@ -17725,7 +17906,8 @@ function buildChatSessionStore(
             return;
           }
           if (takeBackgroundAnswer(sentUnderMark, current)) return;
-          const beforeClock = get().transcriptWindow.clock;
+          const beforeWindow = get().transcriptWindow;
+          const beforeClock = beforeWindow.clock;
           const unconfirmedInterviewRows = new Set<number>();
           if (current !== frame.range) {
             appLogger.info(
@@ -17782,6 +17964,14 @@ function buildChatSessionStore(
           waitingTriggers.observe(current.messages, false);
           rememberRangePrefix(frame.range, window);
           publishSeatedRange(window);
+          certifyHeldTurn({
+            beforeWindow,
+            original: frame.range,
+            current,
+            tracked,
+            answered,
+            sentUnderMark,
+          });
           keepServedRecords(
             frame.range,
             acceptedWholePage(frame.range, current, seated, beforeClock),
@@ -22298,6 +22488,7 @@ function buildChatSessionStore(
         lease.unregister();
         clearBufferedDeltas();
         resetHydration(null, new Set());
+        heldTurns.clear();
         rangeRecordCache.clear();
         recovery.dropAll();
         forgetCatchUpBudget();
