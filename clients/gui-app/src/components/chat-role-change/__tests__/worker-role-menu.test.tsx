@@ -6,7 +6,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { toast } from "sonner";
+import { Toaster, toast } from "sonner";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChatRecordSummaryV116 } from "@traycer/protocol/host/epic/chat-records";
 import type { ChangeChatRoleResponse } from "@traycer/protocol/host/epic/chat-role-change";
@@ -16,18 +16,28 @@ import {
   findSentence,
   makeRoleChangeRig,
   previewChange,
+  querySentence,
   roleChangeChat,
+  ROLE_CHANGE_HOST_ID,
   ROLE_CHANGE_VIEWER,
   type RoleChangeRig,
 } from "./role-change-rig";
 import { RoleChangeHeading } from "@/components/chat-role-change/role-change-heading";
 import { WorkerRoleMenu } from "@/components/chat-role-change/worker-role-menu";
-import { useEpicSyncChatRecords } from "@/hooks/chats/use-epic-chat-records";
+import { RoleChangeNotices } from "@/components/chat-role-change/role-change-notices";
+import {
+  invalidateEpicChatRecords,
+  useEpicSyncChatRecords,
+} from "@/hooks/chats/use-epic-chat-records";
 import {
   roleChangeKey,
   useRoleChangeStore,
 } from "@/lib/chat-role-change/role-change-store";
-import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import {
+  EpicSessionContext,
+  EpicSessionHostClientContext,
+  getOpenEpicRegistry,
+} from "@/lib/registries/epic-session-registry";
 
 const bot = roleChangeChat("parent", { createdAt: 1, chatKind: "bot" });
 const worker = roleChangeChat("worker", {
@@ -94,6 +104,18 @@ async function mountMenu(
   return rig;
 }
 
+function mountNotices(rig: RoleChangeRig): void {
+  render(
+    <EpicSessionContext.Provider value={null}>
+      <EpicSessionHostClientContext.Provider value={null}>
+        <Toaster />
+        <RoleChangeNotices />
+      </EpicSessionHostClientContext.Provider>
+    </EpicSessionContext.Provider>,
+    { wrapper: rig.wrapper },
+  );
+}
+
 const trigger = (): HTMLElement | null =>
   screen.queryByRole("button", { name: "Worker actions for worker" });
 
@@ -121,6 +143,7 @@ const busy: ChangeChatRoleResponse = {
   stopped: null,
   undo: null,
 };
+const busySentence = "Couldn't change worker: it is busy.";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -255,6 +278,7 @@ describe("a worker's role menu", () => {
 
   it("says in the dialog why it was refused, and can be pressed again", async () => {
     const rig = await mountMenu([bot, worker], "worker");
+    mountNotices(rig);
     const error = vi.spyOn(toast, "error");
     const user = userEvent.setup();
     await openDialog(user, "Make thread…");
@@ -265,15 +289,20 @@ describe("a worker's role menu", () => {
     expect((await screen.findByRole("alert")).textContent).toBe(
       "Couldn't change: it is busy",
     );
+    expect(querySentence(busySentence)).toBeNull();
     expect(error).not.toHaveBeenCalled();
 
     rig.host.respondNext(previewChange(rig.epicId, ["worker"]));
     await confirm(user, "Make thread");
     await waitFor(() => expect(rig.host.changeRequests).toHaveLength(2));
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(querySentence(busySentence)).toBeNull();
   });
 
-  it("toasts a refusal that comes after the dialog was closed", async () => {
+  it("says in the notice a refusal that comes after the dialog was closed", async () => {
     const rig = await mountMenu([bot, worker], "worker");
+    mountNotices(rig);
     const error = vi.spyOn(toast, "error");
     const user = userEvent.setup();
     await openDialog(user, "Make thread…");
@@ -286,9 +315,27 @@ describe("a worker's role menu", () => {
     expect(error).not.toHaveBeenCalled();
 
     rig.host.respondNext(busy);
-    await waitFor(() =>
-      expect(error).toHaveBeenCalledWith("Couldn't change: it is busy"),
-    );
+    await findSentence(busySentence);
+    expect(error).not.toHaveBeenCalled();
+  });
+
+  it("says a refusal in the notice when its worker bot is archived while the dialog is pressed", async () => {
+    const rig = await mountMenu([bot, worker], "worker");
+    mountNotices(rig);
+    const user = userEvent.setup();
+    await openDialog(user, "Make thread…");
+
+    rig.host.respondNext(previewChange(rig.epicId, ["worker"]));
+    await confirm(user, "Make thread");
+    await waitFor(() => expect(rig.host.changeRequests).toHaveLength(1));
+    rig.host.setListChats([
+      { ...bot, archived: true, archivedAt: 50, revision: bot.revision + 1 },
+      worker,
+    ]);
+    act(() => invalidateEpicChatRecords(rig.queryClient, ROLE_CHANGE_HOST_ID));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    rig.host.respondNext(busy);
+    await findSentence(busySentence);
   });
 
   it("offers no thread while the worker's bot is archived", async () => {

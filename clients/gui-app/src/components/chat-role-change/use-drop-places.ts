@@ -22,5 +22,7 @@ export function useDropPlaces(
   if (offered === null || change?.kind === "on-its-way" || migrates || isPhone)
     return null;
   // Its computer is off and never said what it can do. The drop says that.
-  return offered.length === 0 ? ["bot"] : offered;
+  if (offered.length === 0) return ["bot"];
+  // There is no strip for a thread.
+  return offered.includes("bot") ? ["bot"] : null;
 }

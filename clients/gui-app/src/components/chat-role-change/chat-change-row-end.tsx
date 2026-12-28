@@ -130,6 +130,8 @@ function ChangeButton(
   const isOff = useComputerIsOff(hostId);
   const send = useChangeTo(props);
   if (offered === null || chat.chatKind === undefined) return null;
+  // This list has no thread to choose.
+  if (!isOff && !offered.includes("bot")) return null;
   const changeTo = (place: ChatRolePlace): void => {
     props.onPress();
     send(place);
@@ -139,7 +141,7 @@ function ChangeButton(
     refused !== null && canTryAgain(refused.refusal) ? refused : null;
   const place = again?.place ?? null;
   const tryAgain =
-    place !== null && (isOff || offered.some((each) => each === place.kind)) ? (
+    place?.kind === "bot" ? (
       <TryAgain
         name={name}
         onClick={() => {
