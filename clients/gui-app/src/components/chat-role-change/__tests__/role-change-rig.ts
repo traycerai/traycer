@@ -7,7 +7,8 @@ import {
   render,
   renderHook,
   screen,
-  waitFor,
+  waitFor as waitForPage,
+  within,
   type RenderResult,
 } from "@testing-library/react";
 import { afterEach, expect, vi } from "vitest";
@@ -270,6 +271,22 @@ interface QueuedAnswer {
 
 const openRigs = new Set<RoleChangeRig>();
 let migrations = 0;
+
+/**
+ * Waits for what the computers were asked or the stores hold, too. The one of
+ * Testing Library hears the page at once, and looks at the rest every 50 ms.
+ */
+export function waitFor<T>(check: () => T): Promise<T> {
+  return waitForPage(check, { interval: 2 });
+}
+
+/**
+ * A clock the test moves on, which also runs by itself. It ticks each
+ * millisecond: a wait ends on a tick, and they are 20 ms apart by default.
+ */
+export function startClock(): void {
+  vi.useFakeTimers({ shouldAdvanceTime: true, advanceTimeDelta: 1 });
+}
 
 /** The window, open over a task with `chats`. */
 export async function openRoleChangeWindow(
@@ -1017,14 +1034,16 @@ function movedOn(chat: ChatRecordSummaryV116): ChatRecordSummaryV116 {
   };
 }
 
-/** Opens the list of a chat's row, and chooses in it. */
+/** Opens the list of a chat's row, chooses in it, and says yes. */
 export async function chooseFor(chat: string, place: string): Promise<void> {
+  const name = `Change to… ${chat}`;
+  fireEvent.click(await screen.findByRole("button", { name }));
+  // Looks only in what has just opened: a look at the whole page is slow.
+  const list = await screen.findByRole("dialog", { name });
+  fireEvent.click(await within(list).findByRole("option", { name: place }));
+  const question = await screen.findByRole("dialog", { name: /^Make “/ });
   fireEvent.click(
-    await screen.findByRole("button", { name: `Change to… ${chat}` }),
-  );
-  fireEvent.click(await screen.findByRole("option", { name: place }));
-  fireEvent.click(
-    await screen.findByRole("button", { name: place.replace("…", "") }),
+    within(question).getByRole("button", { name: place.replace("…", "") }),
   );
 }
 
