@@ -152,7 +152,7 @@ function press(name: string): HTMLElement {
 }
 
 describe("RequestQuestionCard open", () => {
-  it("tags the recommended option without choosing it, and keeps the label while its answer is sent", () => {
+  it("tags the recommended option without choosing it and keeps the send arrow out until Other is picked", () => {
     const request = inputRequest("open-pick", CURRENCY, {});
     seatRequests(session, OWNER_ACCESS, [request]);
     render(
@@ -168,7 +168,7 @@ describe("RequestQuestionCard open", () => {
       "false",
     );
     expect(screen.getAllByText("Recommended")).toHaveLength(1);
-    expect(press("Send answer").hasAttribute("disabled")).toBe(true);
+    expect(screen.queryByRole("button", { name: "Send answer" })).toBeNull();
 
     fireEvent.click(press("US dollars"));
     finishHighlight();
@@ -182,11 +182,7 @@ describe("RequestQuestionCard open", () => {
         ],
       }),
     );
-    expect(
-      screen
-        .getByRole("button", { name: /^Send answer/ })
-        .hasAttribute("disabled"),
-    ).toBe(true);
+    expect(screen.queryByRole("button", { name: "Send answer" })).toBeNull();
   });
 
   it("draws the recommended answer for a text field on its own line under the input", () => {
@@ -220,7 +216,7 @@ describe("RequestQuestionCard open", () => {
     ).toBeTruthy();
   });
 
-  it("offers Skip and no Send for a field with no recommendation, and Skip sends no answers", () => {
+  it("offers Skip without a send arrow before Other is picked, and Skip sends no answers", () => {
     const bare = questionInput("Region", [
       choiceField("region", { label: "Region", pick: null }),
     ]);
@@ -236,7 +232,7 @@ describe("RequestQuestionCard open", () => {
     );
 
     expect(screen.queryByText("Recommended")).toBeNull();
-    expect(press("Send answer").hasAttribute("disabled")).toBe(true);
+    expect(screen.queryByRole("button", { name: "Send answer" })).toBeNull();
 
     fireEvent.click(press("Skip"));
 
@@ -312,14 +308,19 @@ describe("RequestQuestionCard open", () => {
     );
     expect(screen.getAllByRole("button", { name: "Option A" })).toHaveLength(1);
     expect(screen.getByText("1 of 2")).toBeDefined();
+    expect(screen.getByText("Answered 0/2")).toBeDefined();
     expect(press("Skip all")).toBeDefined();
-    fireEvent.click(press("Next"));
+    fireEvent.click(press("Option A"));
+    finishHighlight();
+    expect(screen.getByText("Answered 1/2")).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Send answer" })).toBeNull();
     expect(screen.getByText("2 of 2")).toBeDefined();
     expect(press("Send answers")).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Send answer" })).toBeNull();
   });
 
   it("lets a viewer answer a question opened to members and not an owner-only one", () => {
-    const owner = inputRequest("open-owner-only", CURRENCY, {
+    const owner = inputRequest("open-owner-only", TYPED_NAME, {
       responders: "owner",
     });
     const members = inputRequest("open-members", CURRENCY, {
@@ -331,7 +332,7 @@ describe("RequestQuestionCard open", () => {
         <>
           <RequestQuestionCard
             askedAt={null}
-            stamp={stampOf(owner.id, CURRENCY, null)}
+            stamp={stampOf(owner.id, TYPED_NAME, null)}
           />
           <RequestQuestionCard
             askedAt={null}
@@ -348,10 +349,11 @@ describe("RequestQuestionCard open", () => {
       within(ownerOnly).getByText("Only Priya can answer this."),
     ).toBeDefined();
     expect(
-      within(ownerOnly)
-        .getByRole("button", { name: "US dollars" })
-        .hasAttribute("disabled"),
-    ).toBe(true);
+      within(ownerOnly).queryByRole("button", { name: "Send answer" }),
+    ).toBeNull();
+    expect(
+      within(ownerOnly).getByRole("textbox", { name: "Project name" }),
+    ).toBeDefined();
 
     fireEvent.click(within(open).getByRole("button", { name: "US dollars" }));
     finishHighlight();
@@ -435,6 +437,33 @@ describe("RequestQuestionCard settled", () => {
     answers: [
       { fieldId: "currency", value: { optionIds: ["usd"], text: null } },
     ],
+  });
+
+  it("shows a question left out in the settled summary and when opened", () => {
+    const fields = questionInput("Deploy", [
+      choiceField("region", { label: "Region" }),
+      choiceField("theme", { label: "Theme" }),
+    ]);
+    const partial = settlement({
+      outcome: "answered",
+      answers: [
+        { fieldId: "region", value: { optionIds: ["west"], text: null } },
+      ],
+    });
+    render(
+      withScope(
+        <RequestQuestionCard
+          askedAt={null}
+          stamp={stampOf("partial-settled", fields, partial)}
+        />,
+      ),
+    );
+
+    const closed = screen.getByRole("button", { expanded: false });
+    expect(closed.textContent).toContain("Not answered");
+    fireEvent.click(closed);
+    fireEvent.click(press("Next question"));
+    expect(screen.getByText("Not answered")).toBeDefined();
   });
 
   it.each([
@@ -1024,6 +1053,35 @@ describe("RequestQuestionCard typed answers", () => {
     expect(document.activeElement).toBe(theLiveEditor().dom);
   });
 
+  it("sends a typed answer from the arrow inside its field", () => {
+    renderCard("text-arrow", TYPED_NAME, "open");
+    const field = screen.getByRole("textbox", { name: "Project name" });
+    const send = press("Send answer");
+
+    expect(screen.queryByText(/^Answered \d+\/\d+$/)).toBeNull();
+    expect(send.hasAttribute("disabled")).toBe(true);
+    expect(send.closest("[role=presentation]")?.contains(field)).toBe(true);
+
+    fireEvent.focus(field);
+    act(() => {
+      theLiveEditor().editor.commands.setContent(
+        paragraphOf({ type: "text", text: "Zeus" }),
+      );
+    });
+    expect(send.hasAttribute("disabled")).toBe(false);
+
+    const editor = theLiveEditor().dom;
+    const focus = vi.spyOn(editor, "focus");
+    expect(fireEvent.mouseDown(send)).toBe(false);
+    expect(document.activeElement).toBe(editor);
+    expect(focus).not.toHaveBeenCalled();
+    fireEvent.click(send);
+    expect(answersSent()).toEqual([
+      [{ fieldId: "name", value: { optionIds: [], text: "Zeus" } }],
+    ]);
+    expect(send.getAttribute("aria-busy")).toBe("true");
+  });
+
   it("goes live and focused on focus, takes typing, sends on Enter, and ignores Enter while Send is off", () => {
     renderCard("live-text", TYPED_NAME, "open");
     fireEvent.focus(screen.getByRole("textbox", { name: "Project name" }));
@@ -1178,11 +1236,9 @@ describe("RequestQuestionCard typed answers", () => {
       }),
       choiceField("region", {
         label: "Region",
-        options: [
-          plainOption("1", "Dev"),
-          plainOption("2", "Staging"),
-          plainOption("3", "Prod"),
-        ],
+        type: "text",
+        options: [],
+        pick: { optionIds: [], text: "Dev" },
       }),
     ]);
     renderCard("paged", paged, "open");
@@ -1191,6 +1247,9 @@ describe("RequestQuestionCard typed answers", () => {
     fireEvent.keyDown(theLiveEditor().dom, { key: "Enter" });
 
     expect(screen.getByText("2 of 2")).toBeDefined();
+    expect(screen.getByRole("textbox", { name: "Region" })).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Send answer" })).toBeNull();
+    expect(press("Send answers")).toBeDefined();
     expect(answersSent()).toEqual([]);
   });
 });
@@ -1257,14 +1316,24 @@ describe("Answering a numbered question", () => {
     ]);
   });
 
-  it("does not submit a partial answer if a page was passed over", () => {
+  it("sends the picked answer on the last page with an earlier question left out", () => {
     renderCard("missed", LAYOUT, "open");
     fireEvent.click(press("Next"));
     fireEvent.click(press("Dark"));
     finishHighlight();
-    expect(answersSent()).toEqual([]);
-    expect(screen.getByText("1 of 2")).toBeDefined();
-    expect(hasUnsentRequestAnswer(SCOPE)).toBe(true);
+    expect(answersSent()).toEqual([
+      [{ fieldId: "theme", value: { optionIds: ["dark"], text: null } }],
+    ]);
+    expect(hasUnsentRequestAnswer(SCOPE)).toBe(false);
+  });
+
+  it("sends an empty answer list when every question is left out", () => {
+    renderCard("all-empty", LAYOUT, "open");
+
+    fireEvent.click(press("Next"));
+    fireEvent.click(press("Send answers"));
+
+    expect(answersSent()).toEqual([[]]);
   });
 
   it("shows only the nine single-digit shortcuts, even with ten options and Other", () => {
@@ -1297,16 +1366,30 @@ describe("Answering a numbered question", () => {
     expect(press("Option A").getAttribute("aria-keyshortcuts")).toBe("1");
     fireEvent.click(press("Option A"));
     fireEvent.click(press("Option B"));
+    fireEvent.click(press("Other"));
+    act(() => {
+      theLiveEditor().editor.commands.setContent(
+        paragraphOf({ type: "text", text: "Custom color" }),
+      );
+    });
     finishHighlight();
+    expect(press("Send answer").closest("[role=presentation]")).toBeNull();
+    expect(press("Send answer")).toBeDefined();
     expect(answersSent()).toEqual([]);
     fireEvent.click(press("Send answer"));
     expect(answersSent()).toEqual([
-      [{ fieldId: "colors", value: { optionIds: ["a", "b"], text: null } }],
+      [
+        {
+          fieldId: "colors",
+          value: { optionIds: ["a", "b"], text: "Custom color" },
+        },
+      ],
     ]);
   });
 
   it("retains Other and its typed text after the host refuses the send", () => {
     renderCard("other-retry", CURRENCY, "open");
+    expect(screen.queryByRole("button", { name: "Send answer" })).toBeNull();
     expect(press("Other").getAttribute("aria-keyshortcuts")).toBe("3");
     fireEvent.click(press("Other"));
     act(() => {
@@ -1316,7 +1399,13 @@ describe("Answering a numbered question", () => {
     });
     finishHighlight();
     expect(answersSent()).toEqual([]);
-    fireEvent.click(press("Send answer"));
+    const send = press("Send answer");
+    expect(
+      send
+        .closest("[role=presentation]")
+        ?.contains(screen.getByRole("textbox")),
+    ).toBe(true);
+    fireEvent.click(send);
     rejectAnswer();
     expect(hasUnsentRequestAnswer(SCOPE)).toBe(true);
     expect(screen.getByRole("textbox").textContent).toBe("Euros");

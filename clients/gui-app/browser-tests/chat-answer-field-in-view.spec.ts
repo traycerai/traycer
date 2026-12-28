@@ -1,6 +1,12 @@
 import { installFrameReader } from "./support/painted-frames";
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { centreOf, fixture, nextFrames, type Point } from "./support/fixtures";
+import {
+  boxOf,
+  centreOf,
+  fixture,
+  nextFrames,
+  type Point,
+} from "./support/fixtures";
 import { settle } from "./support/chat-scroll-oracle";
 
 const SCROLL = '[data-testid="chat-messages-scroll"]';
@@ -50,7 +56,9 @@ async function focusAnswer(page: Page, choice: boolean): Promise<void> {
     await page.mouse.click(point.x, point.y);
   } else {
     const textbox = page.locator(`${SCROLL} [role="textbox"]`).last();
-    const point = await centreOf(textbox);
+    const box = await boxOf(textbox);
+    // The floating jump control can cover the middle of the field.
+    const point = { x: box.x + 10, y: box.y + box.height / 2 };
     await page.mouse.click(point.x, point.y);
   }
   await expect(page.locator(FIELD).last()).toBeFocused();

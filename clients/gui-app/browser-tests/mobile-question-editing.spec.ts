@@ -101,7 +101,16 @@ test.describe("on a phone", () => {
       await expect(editor).toBeInViewport({ ratio: 1 });
       await expect(send).toBeInViewport({ ratio: 1 });
 
-      await send.tap();
+      if (question === "choice") {
+        await send.tap();
+      } else {
+        const coarsePointer = await page.evaluate(
+          () => window.matchMedia("(pointer: coarse)").matches,
+        );
+        expect(coarsePointer).toBe(true);
+        const arrow = await centreOf(send);
+        await page.touchscreen.tap(arrow.x, arrow.y - 18);
+      }
 
       await expect(page.locator(`${CARD}[data-settled]`)).toBeVisible();
       await expect(page.locator(EDITING)).toHaveCount(0);
@@ -228,12 +237,12 @@ test.describe("on a phone", () => {
     page,
   }) => {
     await openQuestion(page, "text");
-    const send = page.getByRole("button", { name: "Send answer" });
+    const skip = page.getByRole("button", { name: "Skip" });
     const scroller = await boxOf(page.locator(SCROLL));
-    const button = await boxOf(send);
+    const button = await boxOf(skip);
     const centre = await centreOf(page.locator(SCROLL));
     await page.mouse.move(centre.x, centre.y);
-    // Far enough that half of Send is below the view, with the field above it.
+    // Far enough that half of Skip is below the view, with the field above it.
     await page.mouse.wheel(
       0,
       -Math.round(scroller.y + scroller.height - button.y - button.height / 2),
@@ -243,7 +252,7 @@ test.describe("on a phone", () => {
       "free-scrolling",
     );
     await settle(page, STILL_FRAMES);
-    await expect(send).not.toBeInViewport({ ratio: 1 });
+    await expect(skip).not.toBeInViewport({ ratio: 1 });
     const before = await readView(page);
     const earlier = await rowByKey(earlierMessage(page));
 
@@ -252,7 +261,7 @@ test.describe("on a phone", () => {
     const field = await boxOf(page.locator(`${CARD} [role="textbox"]`));
     await page.touchscreen.tap(field.x + 10, field.y + field.height / 2);
     await expect(page.locator(EDITOR)).toBeFocused();
-    await expect(send).toBeInViewport({ ratio: 1 });
+    await expect(skip).toBeInViewport({ ratio: 1 });
     await expect(earlier).not.toBeVisible();
     const editing = await settle(page, STILL_FRAMES);
     expect(editing.scrollTop).toBeGreaterThan(before.scrollTop);
