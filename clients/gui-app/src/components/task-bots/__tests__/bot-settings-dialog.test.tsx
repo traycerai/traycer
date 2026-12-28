@@ -1349,7 +1349,9 @@ describe("a bot's Delete bot", () => {
     const confirm = await openDeleteConfirm();
 
     expect(within(confirm).getByText("Deleted with it")).toBeTruthy();
-    expect(within(confirm).getByText("1 thread, 1 worker")).toBeTruthy();
+    expect(
+      within(confirm).getByText("Chat history, 1 thread, 1 worker"),
+    ).toBeTruthy();
     fireEvent.click(within(confirm).getByRole("button", { name: "Delete" }));
 
     await waitFor(() => {
