@@ -663,12 +663,27 @@ export function renderChatTileOpening(
   return renderChatTileIn(undefined, session, opening, null);
 }
 
+export function renderTwoPanes() {
+  const panes = { second: false };
+  const view = renderChatTileIn(undefined, null, null, panes);
+  return () => {
+    panes.second = true;
+    view.rerender();
+  };
+}
+
 function renderChatTileIn(
   ownerUserId: string | undefined,
   session: import("@/stores/epics/open-epic/store").OpenEpicStoreHandle | null,
   opening: OpeningBot | null,
-  prewarm: ((tile: ReactNode) => ReactNode) | null,
+  layout: ((tile: ReactNode) => ReactNode) | { second: boolean } | null,
 ): RenderedChatTile {
+  const prewarm = typeof layout === "function" ? layout : null;
+  const panes = typeof layout === "object" ? layout : null;
+  const firstNode =
+    ownerUserId === undefined
+      ? CHAT_ARTIFACT
+      : { ...CHAT_ARTIFACT, ownerUserId };
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
   });
@@ -681,24 +696,33 @@ function renderChatTileIn(
     hasLocalHost: undefined,
     traycerCli: undefined,
   });
-  const tile = () => (
+  const pane = (second: boolean) => (
     <TabHostProvider hostId={CHAT_ARTIFACT.hostId}>
       <OpeningBotContext value={opening}>
         <PaneVisibleHost>
           <ChatTile
             node={
-              ownerUserId === undefined
-                ? CHAT_ARTIFACT
-                : { ...CHAT_ARTIFACT, ownerUserId }
+              second
+                ? { ...CHAT_ARTIFACT, instanceId: "other-instance" }
+                : firstNode
             }
             viewTabId="tab-queue-edit-steer"
-            tileId="pane-queue-edit-steer"
-            isActive
+            tileId={second ? "other-pane" : "pane-queue-edit-steer"}
+            isActive={second === (panes?.second ?? false)}
           />
         </PaneVisibleHost>
       </OpeningBotContext>
     </TabHostProvider>
   );
+  const tile = () =>
+    panes ? (
+      <>
+        <div hidden={panes.second}>{pane(false)}</div>
+        {panes.second ? <div data-testid="other-pane">{pane(true)}</div> : null}
+      </>
+    ) : (
+      pane(false)
+    );
   const tree = () => (
     <TestRouterProvider>
       <QueryClientProvider client={queryClient}>

@@ -1,3 +1,15 @@
+import { draftImageByteTargetForHost } from "@/lib/drafts/draft-image-byte-target";
+import { resolveDraftImageBytes } from "@/lib/drafts/resolve-draft-image-bytes";
+import { prepareLandingHandoffImages } from "@/lib/drafts/unrecorded-prompt-handoff";
+import { importImagesIntoLanding } from "@/lib/composer/landing-image-import";
+import { containsImageAtoms } from "@/lib/composer/image-atoms";
+import { allocateLandingDraftId } from "@/lib/persist/landing-sends-port";
+import {
+  emptyLandingDraftWorkspaceSnapshot,
+  flushLandingDraftProjection,
+  landingDraftsUseDesktopProjection,
+  useLandingDraftStore,
+} from "@/stores/home/landing-draft-store";
 import {
   readDraftOwnerLifetimeSnapshot,
   type DraftOwnerLifetime,
@@ -10,7 +22,6 @@ import {
   useCallback,
   useEffect,
   useEffectEvent,
-  type RefObject,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -366,6 +377,7 @@ const EDITED_ROW_REMOVED_NOTICE =
 interface QueuedEditDraftSnapshot {
   readonly owner: DraftOwnerLifetime | null;
   readonly holder: string;
+  savedId?: string;
   readonly hadDraft: boolean;
   readonly content: JsonContent;
   readonly selection: { readonly from: number; readonly to: number } | null;
@@ -376,32 +388,6 @@ interface QueuedEditDraftSnapshot {
     /** The reply quote held out of `content`, put back with kept text. */
     readonly replyQuote: HeldReplyQuote | null;
   };
-}
-
-function holdAside(
-  address: ChatDraftAddress,
-  snapshot: QueuedEditDraftSnapshot,
-): void {
-  holdComposerContentImageRoots(snapshot.holder, snapshot.content);
-  setDraftAside(snapshot.holder, { address, content: snapshot.content });
-}
-
-function carryAside(
-  address: ChatDraftAddress,
-  active: QueuedEditDraftSnapshot,
-  content: JsonContent,
-  selection: QueuedEditDraftSnapshot["selection"],
-): QueuedEditDraftSnapshot {
-  const combined = {
-    ...active,
-    hadDraft: true,
-    content: active.hadDraft
-      ? appendBelow(active.content, content.content ?? [])
-      : content,
-    selection: active.hadDraft ? active.selection : selection,
-  };
-  holdAside(address, combined);
-  return combined;
 }
 
 function releaseAside(snapshot: QueuedEditDraftSnapshot): void {
@@ -430,10 +416,51 @@ function interruptedNotice(address: ChatDraftAddress, leave: boolean): void {
   }
 }
 
-export interface SubmittedQueueEdit {
-  readonly actionId: string;
-  readonly answer: Promise<boolean | null>;
-  readonly content: JsonContent;
+type SaveAside = (
+  dispatch: () => boolean | Promise<boolean>,
+) => boolean | Promise<boolean>;
+
+async function saveNote(
+  snapshot: QueuedEditDraftSnapshot,
+  hostId: string | null,
+  current: () => boolean,
+) {
+  const target = draftImageByteTargetForHost(hostId);
+  const images = containsImageAtoms(snapshot.content)
+    ? await prepareLandingHandoffImages(snapshot.content, (hash) =>
+        resolveDraftImageBytes(hash, target),
+      )
+    : null;
+  if (!current() || images?.dropped) return false;
+  const imported = images && (await importImagesIntoLanding(images.input));
+  try {
+    if (!current() || (images && !imported)) return false;
+    if (!snapshot.savedId) {
+      const id = allocateLandingDraftId();
+      if (
+        !useLandingDraftStore.getState().installLandingDraft({
+          id,
+          content: imported?.content ?? snapshot.content,
+          selection: snapshot.selection,
+          lastTouchedAt: Date.now(),
+          settings: null,
+          workspace: emptyLandingDraftWorkspaceSnapshot(),
+          closed: true,
+          returnedSandbox: null,
+          namedHostId: null,
+          durability: "saved",
+        })
+      )
+        return false;
+      snapshot.savedId = id;
+    }
+    await flushLandingDraftProjection();
+    return useLandingDraftStore
+      .getState()
+      .drafts.some((row) => row.id === snapshot.savedId);
+  } finally {
+    imported?.reservation.release();
+  }
 }
 
 export interface ChatQueueActionsInput {
@@ -450,7 +477,6 @@ export interface ChatQueueActionsInput {
    * hashes are the CHAT's.
    */
   readonly tileInstanceId: string;
-  readonly submittedEditRef?: RefObject<SubmittedQueueEdit | null>;
   readonly replaceDraftContent: (
     address: ChatDraftAddress,
     content: JsonContent,
@@ -511,6 +537,7 @@ export interface ChatQueueActionsInput {
 }
 
 export interface ChatQueueActionsResult {
+  readonly saveAside: SaveAside;
   readonly editQueuedItem: (item: OpenChatQueuedPromptItem) => void;
   readonly cancelQueuedItem: (item: OpenChatQueuedItem) => void;
   readonly abortSteerQueuedItem: (item: OpenChatQueuedPromptItem) => void;
@@ -561,7 +588,6 @@ export function useChatQueueActions(
     handle,
     nodeId,
     tileInstanceId,
-    submittedEditRef,
     replaceDraftContent,
     clearDraftContent,
     currentComposerSettings,
@@ -690,11 +716,7 @@ export function useChatQueueActions(
   }, []);
 
   const restoreQueuedEditDraft = useCallback((): void => {
-    // Peek at the snapshot WITHOUT dropping it. Both branches below do their
-    // store write first and only then call `dropQueuedEditSnapshot`, which is
-    // what releases the root - so the hold outlives the write and custody is
-    // handed over rather than dropped on the floor. Dropping here instead
-    // would release before either branch had written anything.
+    // Write the row before dropping the snapshot that protects its pictures.
     const snapshot = queuedEditRestoreDraftRef.current;
     if (snapshot === null) return;
     if (snapshot.owner !== readDraftOwnerLifetimeSnapshot())
@@ -748,14 +770,57 @@ export function useChatQueueActions(
     [nodeId],
   );
 
+  // A reply to this edit may arrive in a different pane's composer. Hand the
+  // earlier message to Drafts before dispatch, never to a later message.
+  const saving = useRef(false);
+  const saveAside = useCallback<SaveAside>(
+    (dispatch) => {
+      const snapshot = queuedEditRestoreDraftRef.current;
+      if (saving.current) return false;
+      if (!snapshot?.hadDraft || isEmptyLandingDraftContent(snapshot.content))
+        return dispatch();
+      const current = () =>
+        queuedEditRestoreDraftRef.current === snapshot &&
+        snapshot.owner !== null &&
+        snapshot.owner === readDraftOwnerLifetimeSnapshot();
+      if (!current()) return false;
+      saving.current = true;
+      return saveNote(snapshot, handle.servingHostId ?? null, current)
+        .catch(() => false)
+        .then((saved) => {
+          if (!current()) return false;
+          if (!saved) {
+            toast("Couldn’t save your earlier message to Drafts. Try again.");
+            return false;
+          }
+          queuedEditRestoreDraftRef.current = {
+            ...snapshot,
+            hadDraft: false,
+            content: EMPTY_COMPOSER_DRAFT.content,
+            selection: null,
+          };
+          releaseAside(snapshot);
+          toast("Your earlier message is in Drafts.");
+          return dispatch();
+        })
+        .finally(() => {
+          saving.current = false;
+        });
+    },
+    [handle.servingHostId],
+  );
+
   const editQueuedItem = useCallback(
     (item: OpenChatQueuedPromptItem): void => {
       if (item.delivery === "same_turn") {
-        const actionId = chatActions.queueCancel(item.queueItemId);
-        if (actionId === null) return;
-        inheritQueuedItemImageCustody(item.message.content);
-        replaceDraftContent(draftAddress, item.message.content, null);
-        dispatchUi({ type: "endQueueEdit" });
+        void saveAside(() => {
+          const actionId = chatActions.queueCancel(item.queueItemId);
+          if (actionId === null) return false;
+          inheritQueuedItemImageCustody(item.message.content);
+          replaceDraftContent(draftAddress, item.message.content, null);
+          dispatchUi({ type: "endQueueEdit" });
+          return true;
+        });
         return;
       }
       // A reply's quote is not the person's to edit: the composer gets what
@@ -783,7 +848,11 @@ export function useChatQueueActions(
         queuedEditRestoreDraftRef.current = snapshot;
         // Held from capture until restored or discarded. The row this content
         // came from is about to be overwritten by the queued prompt.
-        holdAside(draftAddress, snapshot);
+        holdComposerContentImageRoots(snapshot.holder, snapshot.content);
+        setDraftAside(snapshot.holder, {
+          address: draftAddress,
+          content: snapshot.content,
+        });
       } else {
         // Switching rows keeps the draft saved under the first edit.
         queuedEditRestoreDraftRef.current = { ...current, loaded };
@@ -800,6 +869,7 @@ export function useChatQueueActions(
       });
     },
     [
+      saveAside,
       chatActions,
       dispatchUi,
       draftAddress,
@@ -840,7 +910,11 @@ export function useChatQueueActions(
       const { replyQuote } = snapshot.loaded;
       const kept =
         replyQuote === null ? edited : withHeldReplyQuote(replyQuote, edited);
-      if (snapshot.hadDraft) {
+      // The browser already wrote the copy. Desktop may still be flushing.
+      if (
+        snapshot.hadDraft &&
+        (!snapshot.savedId || landingDraftsUseDesktopProjection())
+      ) {
         replaceDraftContent(
           draftAddress,
           appendBelow(kept, snapshot.content.content ?? []),
@@ -870,13 +944,11 @@ export function useChatQueueActions(
     ],
   );
 
-  const waiting = useRef(new Set<() => void>());
   const interrupt = useEffectEvent(() => {
     if (queuedEditRestoreDraftRef.current) {
       settleUnsubmittedEdit(null);
       dispatchUi({ type: "endQueueEdit" });
     }
-    for (const save of waiting.current) save();
   });
   useEffect(() => {
     interruptedNotice(draftAddress, false);
@@ -893,72 +965,7 @@ export function useChatQueueActions(
 
   useEffect(() => {
     if (editingQueueItemId === null) {
-      // Dispatch clears the composer before the host answers. Keep this
-      // hold independent of any new edit or typing while the answer travels.
-      const snapshot = queuedEditRestoreDraftRef.current;
-      if (snapshot === null) return;
-      queuedEditRestoreDraftRef.current = null;
-      const pending = submittedEditRef?.current;
-      if (submittedEditRef) submittedEditRef.current = null;
-      let stop: (() => void) | undefined;
-      const leave = (): void => restore(null);
-      const restore = (accepted: boolean | null): void => {
-        if (!waiting.current.delete(leave)) return;
-        stop?.();
-        if (snapshot.owner === readDraftOwnerLifetimeSnapshot()) {
-          const current = selectComposerDraft(
-            useComposerDraftStore.getState().drafts,
-            draftAddress,
-          );
-          let content = snapshot.content;
-          if (accepted === null && pending) {
-            content = snapshot.hadDraft
-              ? appendBelow(pending.content, content.content ?? [])
-              : pending.content;
-            interruptedNotice(draftAddress, true);
-          }
-          if (snapshot.hadDraft || accepted === null) {
-            // A new edit owns the box. Its snapshot must take the returning
-            // text and pictures before the previous hold is released.
-            const active = queuedEditRestoreDraftRef.current;
-            if (active && active.owner === snapshot.owner) {
-              queuedEditRestoreDraftRef.current = carryAside(
-                draftAddress,
-                active,
-                content,
-                snapshot.selection,
-              );
-            } else if (
-              current &&
-              !isEmptyLandingDraftContent(current.content)
-            ) {
-              content = appendBelow(current.content, content.content ?? []);
-              replaceDraftContent(draftAddress, content, current.selection);
-            } else
-              replaceDraftContent(
-                draftAddress,
-                content,
-                accepted ? snapshot.selection : null,
-              );
-          }
-        }
-        releaseAside(snapshot);
-      };
-      waiting.current.add(leave);
-      if (pending)
-        void pending.answer.then((accepted) => {
-          if (!waiting.current.has(leave)) return;
-          // Let the hand-back take the empty box before appending the earlier draft.
-          const returning = () =>
-            handle.store.getState().failedSendRestoration?.clientActionId ===
-            pending.actionId;
-          if (accepted === false && returning()) {
-            stop = handle.store.subscribe(() => {
-              if (!returning()) restore(false);
-            });
-          } else restore(accepted);
-        });
-      else restore(true); // A same-turn switch has already filled the box.
+      dropQueuedEditSnapshot();
       return;
     }
     if (activeEditingQueueItemId !== null) return;
@@ -967,10 +974,7 @@ export function useChatQueueActions(
   }, [
     activeEditingQueueItemId,
     dispatchUi,
-    draftAddress,
-    handle.store,
-    submittedEditRef,
-    replaceDraftContent,
+    dropQueuedEditSnapshot,
     editingQueueItemId,
     settleUnsubmittedEdit,
   ]);
@@ -1408,6 +1412,7 @@ export function useChatQueueActions(
   );
 
   return {
+    saveAside,
     editQueuedItem,
     cancelQueuedItem,
     abortSteerQueuedItem,

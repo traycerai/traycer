@@ -83,7 +83,6 @@ export type QueueEditFrameOutcome =
  * Keyed by the `queueEdit` action's `clientActionId`.
  */
 export interface QueueEditRecord {
-  readonly answerText?: ((accepted: boolean | null) => void) | undefined;
   readonly queueItemId: string;
   /**
    * The message the edited row will become, captured at dispatch. Once the row
@@ -384,8 +383,6 @@ function settleQueueEditRecord(
     (next.edit === "rejected" || next.edit === "unconfirmed") &&
     !next.contentReturned
   ) {
-    // A reconnect can hand the text back before the host verdict is known.
-    next.answerText?.(false);
     settlements.push({
       kind: "content_returned",
       clientActionId: next.editActionId,
@@ -471,7 +468,6 @@ export function foldQueueEditAck(
   const record = queueEditRecordForAction(records, ack.clientActionId);
   if (record === null) return { records, settlements: NO_SETTLEMENTS };
   const answersEdit = record.editActionId === ack.clientActionId;
-  if (answersEdit && ack.status === "accepted") record.answerText?.(true);
   const answered: QueueEditRecord = answersEdit
     ? { ...record, edit: ack.status }
     : {
@@ -986,7 +982,6 @@ function accountForUnconfirmedRecord(
     record.edit === "unconfirmed"
       ? queueEditVerdict(record, row, evidence)
       : null;
-  const edit = editOutcomeForVerdict(record, verdict);
   const followUpApplied =
     record.followUp === "accepted" ||
     (record.followUp === "unconfirmed" &&
@@ -999,7 +994,6 @@ function accountForUnconfirmedRecord(
       settlements: [],
     };
   if (verdict === "unconfirmable") {
-    record.answerText?.(null);
     return {
       record: null,
       settlements: [
@@ -1030,6 +1024,7 @@ function accountForUnconfirmedRecord(
       ],
     };
   }
+  const edit = editOutcomeForVerdict(record.edit, verdict);
   // Kept whatever the text's own state: the row can show the settings or the
   // steer while it still holds the earlier text, and that row is gone by the
   // time a transcript message settles the text. Evidence dropped here could
@@ -1056,13 +1051,12 @@ const NOT_APPLIED_RETURN = {
 } as const;
 
 function editOutcomeForVerdict(
-  record: QueueEditRecord,
+  current: QueueEditFrameOutcome,
   verdict: QueueEditVerdict | null,
 ): QueueEditFrameOutcome {
-  if (verdict === "applied") record.answerText?.(true);
   if (verdict === "applied") return "accepted";
   if (verdict === "not_applied") return "rejected";
-  return record.edit;
+  return current;
 }
 
 /**

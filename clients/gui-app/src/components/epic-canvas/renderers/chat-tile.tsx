@@ -207,7 +207,6 @@ import {
   type ChatForkParent,
 } from "./use-chat-message-actions";
 import {
-  type SubmittedQueueEdit,
   useChatQueueActions,
   type ChatQueueActionsResult,
 } from "./use-chat-queue-actions";
@@ -8721,7 +8720,6 @@ function useChatTileSessionViewModel(
     ],
   );
 
-  const submittedEditRef = useRef<SubmittedQueueEdit | null>(null);
   const submitMessage = useCallback(
     (input: ChatComposerSubmitInput): boolean | Promise<boolean> => {
       if (profile === null) return false;
@@ -8773,23 +8771,22 @@ function useChatTileSessionViewModel(
               message.files,
             );
             if (content === null) return false;
-            const result = Promise.withResolvers<boolean | null>();
-            const restore =
-              replyQuote === null
-                ? message.restore
-                : {
-                    ...message.restore,
-                    content: withHeldReplyQuote(
-                      replyQuote,
-                      message.restore.content,
-                    ),
-                  };
             const actionId = chatActions.submitQueueEdit({
-              answerText: result.resolve,
               queueItemId,
               editSessionId,
               content,
-              restore,
+              // A save the host refuses hands this back to the person, a
+              // reply's held quote in front as in the queued message.
+              restore:
+                replyQuote === null
+                  ? message.restore
+                  : {
+                      ...message.restore,
+                      content: withHeldReplyQuote(
+                        replyQuote,
+                        message.restore.content,
+                      ),
+                    },
               settings: message.settings,
               intent:
                 message.deliveryPolicy === "after_safe_point"
@@ -8805,11 +8802,6 @@ function useChatTileSessionViewModel(
               steerInitiatorId: node.instanceId,
             });
             if (actionId === null) return false;
-            submittedEditRef.current = {
-              actionId,
-              answer: result.promise,
-              content: restore.content,
-            };
             dispatchUi({ type: "endQueueEdit" });
             return true;
           },
@@ -9276,6 +9268,7 @@ function useChatTileSessionViewModel(
     [handle.store],
   );
   const {
+    saveAside,
     editQueuedItem,
     cancelQueuedItem,
     abortSteerQueuedItem,
@@ -9286,7 +9279,6 @@ function useChatTileSessionViewModel(
     handleComposerSettingsChange,
     steerRestart,
   } = useChatQueueActions({
-    submittedEditRef,
     chatActions,
     handle,
     nodeId: node.id,
@@ -9926,7 +9918,11 @@ function useChatTileSessionViewModel(
       fallbackToGlobalMentionRoots: !isFolderlessWorkspace,
       currentEpicId,
       tabBlockedRef,
-      onSubmitMessage: submitMessage,
+      onSubmitMessage:
+        activeEditingQueueItemId === null
+          ? submitMessage
+          : (input: ChatComposerSubmitInput) =>
+              saveAside(() => submitMessage(input)),
       supplyFiles: supplyComposerFiles,
       onSideChat: assistantTask ? null : startSideChatFromComposer,
       onClone: cloneChat,
@@ -9954,6 +9950,8 @@ function useChatTileSessionViewModel(
       composerRunWorkingDirectory,
       isFolderlessWorkspace,
       currentEpicId,
+      activeEditingQueueItemId,
+      saveAside,
       submitMessage,
       supplyComposerFiles,
       assistantTask,

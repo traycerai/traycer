@@ -5,6 +5,7 @@ import {
   cleanup,
   fireEvent,
   screen,
+  within,
   waitFor,
 } from "@testing-library/react";
 import {
@@ -30,11 +31,18 @@ import {
   queuedPromptItem,
   queueEditFrames,
   renderChatTile,
+  renderTwoPanes,
   renderRow,
   toastTitles,
   waitForChatTileLoaded,
 } from "./chat-tile-queue-edit-harness";
-import { __getChatSessionRegistryForTests } from "@/lib/registries/chat-session-registry";
+import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
+import { pngBytesOfSize } from "@/lib/composer/__tests__/image-fixtures";
+import {
+  startImageWrite,
+  getImageBytes,
+} from "@/lib/composer/landing-image-store";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 import {
   CHAT_ADDRESS,
@@ -49,8 +57,18 @@ import {
 // What the edit, the composer and its draft hold when the queued row being
 // edited begins.
 
-beforeEach(resetQueueEditRowTile);
+beforeEach(() => {
+  resetQueueEditRowTile();
+  useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+});
+function savedNotes() {
+  return useLandingDraftStore
+    .getState()
+    .drafts.filter((row) => row.closed)
+    .map((row) => row.content);
+}
 afterEach(cleanUpQueueEditTileTest);
+afterEach(() => vi.unstubAllGlobals());
 
 function seedEarlierDraft(text: string): void {
   useComposerDraftStore.getState().replaceDraft(
@@ -267,43 +285,34 @@ describe("the draft put aside during a queue edit", () => {
     expect(toastTitles()).toEqual([]);
   });
 
-  it.each(["accepted", "typing", "rejected", "quit", "dispose"])(
-    "waits for the text answer after Enter — %s",
-    async (answer) => {
+  it.each(["accepted", "rejected"] as const)(
+    "saves the note once before the host answers %s",
+    async (status) => {
       seedEarlierDraft("earlier");
       await renderRow(LOCAL_FOLDER, null, []);
       await beginEdit();
       await typeAtEnd(", revised");
-      const actionId = await sendQueueEdit();
-      expect(draftText()).toBe("");
-      if (answer === "dispose") {
-        const session = __getChatSessionRegistryForTests().listHandles().at(0);
-        if (!session) throw new Error("no session");
-        act(() => session.dispose());
-        await waitFor(() => expect(draftText()).toContain("earlier"));
-        expect(composerText()).toBe("edited queue item, revisedearlier");
-        return;
-      }
-      if (answer === "quit") act(() => saveBeforeQuit());
-      if (answer === "typing") act(() => seedEarlierDraft("new"));
-      answerEdit(actionId, answer === "rejected" ? "rejected" : "accepted");
-      await waitFor(() => {
-        if (answer === "quit" || answer === "rejected")
-          expect(composerText()).toBe("edited queue item, revisedearlier");
-        else
-          expect(composerText()).toBe(
-            answer === "typing" ? "newearlier" : "earlier",
-          );
-      });
+      const id = await sendQueueEdit();
+      expect(savedNotes()).toEqual([typed("earlier")]);
+      expect(toastTitles()).toContain("Your earlier message is in Drafts.");
+      answerEdit(id, status);
+      await waitFor(() =>
+        expect(composerText()).toBe(
+          status === "accepted" ? "" : "edited queue item, revised",
+        ),
+      );
+      expect(savedNotes()).toEqual([typed("earlier")]);
     },
   );
 });
 
 async function sendQueueEdit() {
-  fireEvent.keyDown(screen.getByTestId("composer-editor"), {
-    key: "Enter",
-    code: "Enter",
-    keyCode: 13,
+  act(() => {
+    fireEvent.keyDown(screen.getByTestId("composer-editor"), {
+      key: "Enter",
+      code: "Enter",
+      keyCode: 13,
+    });
   });
   await editEnded();
   const frame = queueEditFrames().at(-1);
@@ -340,67 +349,182 @@ function reconnectOriginal() {
   });
 }
 
-it.each(["accepted", "rejected"] as const)(
-  "keeps a pending A draft out of B when A is %s",
-  async (status) => {
-    const image = "a".repeat(64);
-    const note = hashedImageDoc("private note", "image", image);
-    useComposerDraftStore.getState().replaceDraft(CHAT_ADDRESS, note, null);
-    chatHarness.teardown();
-    chatHarness.install("owner", [
-      queuedPromptItem(QUEUE_ITEM_ID, QUEUED_CONTENT),
-      queuedPromptItem("second", typed("second words")),
-    ]);
-    renderChatTile();
-    await waitForChatTileLoaded();
-    const editButtons = screen.getAllByRole("button", {
-      name: "Edit queued message",
-    });
-    fireEvent.click(editButtons[0]);
-    await waitFor(() => expect(editingPillQueueItemId()).toBe(QUEUE_ITEM_ID));
-    await typeAtEnd(", revised");
-    const id = await sendQueueEdit();
-    fireEvent.click(
-      screen.getByRole("button", { name: "Edit queued message" }),
-    );
-    await waitFor(() => expect(editingPillQueueItemId()).toBe("second"));
-    const before = heldComposerContents().length;
-    answerEdit(id, status);
-    await waitFor(() =>
-      expect(heldComposerContents()).toHaveLength(before - 1),
-    );
-    expect(composerText()).toBe("second words");
-    expect(heldComposerContents()).toContainEqual(note);
-    if (status === "accepted") {
-      await typeAtEnd(", updated");
-      await sendQueueEdit();
-      const second = queueEditFrames().at(-1);
-      expect(second?.queueItemId).toBe("second");
-      expect(JSON.stringify(second)).not.toContain("private note");
-      expect(JSON.stringify(second)).not.toContain(image);
-      return;
-    }
-    fireEvent.click(
-      screen.getByRole("button", { name: "Cancel queued message editing" }),
-    );
-    await editEnded();
-    expect(
-      useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)]
-        ?.content,
-    ).toEqual(note);
-  },
-);
-it("restores both just once after reconnect", async () => {
+async function expectSavedPhoto(image: string, bytes: Uint8Array) {
+  expect(savedNotes()).toMatchObject([
+    {
+      content: [
+        {
+          content: [
+            { text: "private note" },
+            { type: "imageAttachment", attrs: { hash: image } },
+          ],
+        },
+      ],
+    },
+  ]);
+  expect(await getImageBytes(image)).toEqual(bytes);
+}
+
+it("keeps editing if Drafts refuses the copy", async ({ onTestFinished }) => {
   seedEarlierDraft("private note");
   await renderRow(LOCAL_FOLDER, null, []);
+  await beginEdit();
+  await typeAtEnd(", revised");
+  const install = vi
+    .spyOn(useLandingDraftStore.getState(), "installLandingDraft")
+    .mockReturnValueOnce(false);
+  onTestFinished(() => install.mockRestore());
+  fireEvent.keyDown(screen.getByTestId("composer-editor"), {
+    key: "Enter",
+    code: "Enter",
+    keyCode: 13,
+  });
+  await waitFor(() =>
+    expect(toastTitles()).toContain(
+      "Couldn’t save your earlier message to Drafts. Try again.",
+    ),
+  );
+  expect(queueEditFrames()).toEqual([]);
+  expect(editingPillQueueItemId()).toBe(QUEUE_ITEM_ID);
+  expect(composerText()).toBe("edited queue item, revised");
+  fireEvent.click(
+    screen.getByRole("button", { name: "Cancel queued message editing" }),
+  );
+  await editEnded();
+  expect(composerText()).toBe("private note");
+});
+
+it("keeps one copy when Quit follows Enter before the copy promise returns", async () => {
+  seedEarlierDraft("private note");
+  await renderRow(LOCAL_FOLDER, null, []);
+  await beginEdit();
+  await typeAtEnd(", revised");
+  act(() => {
+    fireEvent.keyDown(screen.getByTestId("composer-editor"), {
+      key: "Enter",
+      code: "Enter",
+      keyCode: 13,
+    });
+    saveBeforeQuit();
+  });
+  cleanup();
+  expect(draftText()).toBe("edited queue item, revised");
+  expect(savedNotes()).toEqual([typed("private note")]);
+  expect(queueEditFrames()).toEqual([]);
+});
+
+it("dispatches once for two Enters and keeps exactly one note on quit", async () => {
+  seedEarlierDraft("private note");
+  await renderRow(LOCAL_FOLDER, null, []);
+  await beginEdit();
+  await typeAtEnd(", revised");
+  const field = screen.getByTestId("composer-editor");
+  for (let key = 0; key < 2; key++) {
+    fireEvent.keyDown(field, { key: "Enter", code: "Enter", keyCode: 13 });
+  }
+  await editEnded();
+  expect(queueEditFrames()).toHaveLength(1);
+  act(() => saveBeforeQuit());
+  cleanup();
+  expect(savedNotes()).toEqual([typed("private note")]);
+});
+
+async function prepareSecond(otherPane: boolean, withPicture: boolean) {
+  vi.stubGlobal("indexedDB", new IDBFactory());
+  vi.stubGlobal("IDBKeyRange", IDBKeyRange);
+  const bytes = pngBytesOfSize(16);
+  const write = startImageWrite();
+  const image = await write.put(bytes);
+  const note = hashedImageDoc("private note", "image", image);
+  useComposerDraftStore.getState().replaceDraft(CHAT_ADDRESS, note, null);
+  write.end();
+  chatHarness.teardown();
+  chatHarness.install("owner", [
+    queuedPromptItem(QUEUE_ITEM_ID, QUEUED_CONTENT),
+    queuedPromptItem(
+      "second",
+      withPicture
+        ? hashedImageDoc("second words", "second-image", "b".repeat(64))
+        : typed("second words"),
+    ),
+  ]);
+  const activate = otherPane ? renderTwoPanes() : null;
+  if (!activate) renderChatTile();
+  await waitForChatTileLoaded();
+  fireEvent.click(
+    screen.getAllByRole("button", { name: "Edit queued message" })[0],
+  );
+  await waitFor(() => expect(editingPillQueueItemId()).toBe(QUEUE_ITEM_ID));
+  await typeAtEnd(", revised");
+  const id = await sendQueueEdit();
+  activate?.();
+  const pane = otherPane ? within(screen.getByTestId("other-pane")) : screen;
+  fireEvent.click(
+    await pane.findByRole("button", { name: "Edit queued message" }),
+  );
+  await pane.findByTestId("queue-edit-draft-pill");
+  return { pane, id, bytes, image, note };
+}
+
+it.each([
+  [false, "accepted"],
+  [false, "rejected"],
+  [true, "accepted"],
+  [true, "rejected"],
+] as const)(
+  "keeps the private note out of B (second pane %s, A %s)",
+  async (otherPane, status) => {
+    const { pane, id, bytes, image, note } = await prepareSecond(
+      otherPane,
+      false,
+    );
+    answerEdit(id, status);
+    const field = pane.getByTestId("composer-editor");
+    await waitFor(() => expect(field.textContent).toBe("second words"));
+    if (status === "accepted") {
+      fireEvent.keyDown(field, { key: "Enter", code: "Enter", keyCode: 13 });
+      await waitFor(() => expect(queueEditFrames()).toHaveLength(2));
+      const second = queueEditFrames()[1];
+      expect(second.queueItemId).toBe("second");
+      expect(JSON.stringify(second.content)).toContain("second words");
+      expect(JSON.stringify(second)).not.toContain("private note");
+      expect(JSON.stringify(second)).not.toContain(image);
+    } else {
+      fireEvent.click(
+        pane.getByRole("button", { name: "Cancel queued message editing" }),
+      );
+      await editEnded();
+    }
+    await expectSavedPhoto(image, bytes);
+    expect(heldComposerContents()).not.toContainEqual(note);
+  },
+);
+
+it("returns B with its picture when A succeeds and B fails", async () => {
+  const { id, image, bytes } = await prepareSecond(false, true);
+  const second = await sendQueueEdit();
+  answerEdit(id, "accepted");
+  answerEdit(second, "rejected");
+  await waitFor(() => expect(composerText()).toContain("second words"));
+  const content =
+    useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)]
+      ?.content;
+  expect(JSON.stringify(content)).toContain("b".repeat(64));
+  await expectSavedPhoto(image, bytes);
+});
+
+it("returns an edit just once after reconnect", async () => {
+  await renderRow(LOCAL_FOLDER, null, []);
+  act(() => seedEarlierDraft("private note"));
+  await waitFor(() => expect(composerText()).toBe("private note"));
   await beginEdit();
   await typeAtEnd(", revised");
   await sendQueueEdit();
   reconnectOriginal();
   await waitFor(() =>
-    expect(composerText()).toBe("edited queue item, revisedprivate note"),
+    expect(composerText()).toBe("edited queue item, revised"),
   );
   cleanup();
-  expect(draftText().match(/edited queue item, revised/g)).toHaveLength(1);
-  expect(draftText()).toContain("private note");
+  expect(draftText()).toBe("edited queue item, revised");
+  expect(savedNotes()).toEqual([typed("private note")]);
 });

@@ -1,6 +1,7 @@
 import "./chat-tile-queue-edit-stubs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, screen, fireEvent } from "@testing-library/react";
+import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { saveBeforeQuit } from "@/lib/windows/window-going";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { COURIER_REPLY_TO_ATTR } from "@traycer/protocol/host/courier/reply-quote";
@@ -209,6 +210,7 @@ describe("chat-tile: recovering an edited queued reply", () => {
 });
 
 it("keeps the held quote of a pending reply during quit", async () => {
+  useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
   seedEarlierDraft();
   await openReplyEdit();
   await typeAtEnd(" and more");
@@ -219,9 +221,15 @@ it("keeps the held quote of a pending reply during quit", async () => {
   });
   await editEnded();
   act(() => saveBeforeQuit());
-  const draft =
-    useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)];
-  expect(draft?.content.content?.[0]).toEqual(replyQuote);
-  expect(draftText()).toContain("original words and more");
-  expect(draftText()).toContain("earlier");
+  const notes = useLandingDraftStore
+    .getState()
+    .drafts.filter((row) => row.closed);
+  expect(notes).toHaveLength(1);
+  expect(JSON.stringify(notes[0].content)).toContain("earlier");
+  const [handle] = __getChatSessionRegistryForTests().listHandles();
+  const [record] = Object.values(handle.store.getState().queueEditRecords);
+  expect(record?.restore.content.content?.[0]).toEqual(replyQuote);
+  expect(JSON.stringify(record?.restore.content)).toContain(
+    "original words and more",
+  );
 });

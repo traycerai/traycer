@@ -8,7 +8,9 @@ import { useAuthStore } from "@/stores/auth/auth-store";
  * `restoreQueuedEditDraft` (reachable via `cancelQueueEditMode`) is the other
  * half: it must clear that claim when the queue-edit is abandoned.
  */
-import { act, cleanup, renderHook } from "@testing-library/react";
+import { installBrowserDraftOwner } from "@/stores/home/__tests__/browser-draft-storage.fixture";
+import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
@@ -408,88 +410,38 @@ describe("the saved draft snapshot underneath a queue edit is a GC root", () => 
     expect(landingLiveImageRootHashes().has(SAVED_HASH)).toBe(false);
   });
 
-  function mountQueueActionsWithProps(
-    initialProps: Pick<
-      ChatQueueActionsInput,
-      "editingQueueItemId" | "activeEditingQueueItemId"
-    >,
-  ) {
-    const handle = createHandle();
-    return renderHook(
-      (
-        props: Pick<
-          ChatQueueActionsInput,
-          "editingQueueItemId" | "activeEditingQueueItemId"
-        >,
-      ) =>
-        useChatQueueActions(
-          baseInput({
-            handle,
-            replaceDraftContent: realReplaceDraftContent,
-            ...props,
-          }),
-        ),
-      { initialProps },
-    );
-  }
-
-  it("hands the exact saved selection and image back to an empty box and releases its hold", () => {
+  it("saves the original message before switching to a same-turn steer", async () => {
+    installBrowserDraftOwner("first");
+    useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+    const note = {
+      type: "doc",
+      content: [
+        { type: "paragraph", content: [{ type: "text", text: "private" }] },
+      ],
+    };
+    const steer = docWithImageHash(IMAGE_HASH);
     useComposerDraftStore
       .getState()
-      .replaceDraft(epic1Chat(NODE_ID), savedDraftContent(), {
-        from: 1,
-        to: 1,
-      });
-    const { result, rerender } = mountQueueActionsWithProps({
-      editingQueueItemId: "queue-1",
-      activeEditingQueueItemId: null,
-    });
-
-    result.current.editQueuedItem(
-      queuedPromptItem("next_turn", {
-        type: "doc",
-        content: [{ type: "paragraph" }],
-      }),
+      .replaceDraft(epic1Chat(NODE_ID), note, { from: 1, to: 1 });
+    const { result } = renderHook(() =>
+      useChatQueueActions(
+        baseInput({ replaceDraftContent: realReplaceDraftContent }),
+      ),
     );
-    expect(landingLiveImageRootHashes().has(SAVED_HASH)).toBe(true);
-
-    rerender({ editingQueueItemId: null, activeEditingQueueItemId: null });
-    expect(landingLiveImageRootHashes().has(SAVED_HASH)).toBe(true);
-    expect(
-      useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat(NODE_ID))]
-        ?.selection,
-    ).toEqual({ from: 1, to: 1 });
-    useComposerDraftStore.getState().clearDraft(epic1Chat(NODE_ID));
-    expect(landingLiveImageRootHashes().has(SAVED_HASH)).toBe(false);
-  });
-
-  it("switching a normal queue edit into the same_turn branch releases the root once editing mode clears", () => {
-    useComposerDraftStore
-      .getState()
-      .replaceDraft(epic1Chat(NODE_ID), savedDraftContent(), null);
-    const { result, rerender } = mountQueueActionsWithProps({
-      editingQueueItemId: "queue-1",
-      activeEditingQueueItemId: null,
-    });
-
     result.current.editQueuedItem(
-      queuedPromptItem("next_turn", {
-        type: "doc",
-        content: [{ type: "paragraph" }],
-      }),
+      queuedPromptItem("next_turn", { type: "doc", content: [] }),
     );
-    expect(landingLiveImageRootHashes().has(SAVED_HASH)).toBe(true);
-
-    result.current.editQueuedItem(
-      queuedPromptItem("same_turn", {
-        type: "doc",
-        content: [{ type: "paragraph" }],
-      }),
+    result.current.editQueuedItem(queuedPromptItem("same_turn", steer));
+    await waitFor(() =>
+      expect(
+        useComposerDraftStore.getState().drafts[
+          chatDraftKey(epic1Chat(NODE_ID))
+        ]?.content,
+      ).toEqual(steer),
     );
-    rerender({ editingQueueItemId: null, activeEditingQueueItemId: null });
-    expect(landingLiveImageRootHashes().has(SAVED_HASH)).toBe(true);
-    useComposerDraftStore.getState().clearDraft(epic1Chat(NODE_ID));
-    expect(landingLiveImageRootHashes().has(SAVED_HASH)).toBe(false);
+    expect(useLandingDraftStore.getState().drafts).toMatchObject([
+      { closed: true, content: note, selection: { from: 1, to: 1 } },
+    ]);
   });
 });
 
