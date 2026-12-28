@@ -555,7 +555,7 @@ function SandboxSummaryTableRow(props: {
     <tr
       className={cn("border-t", props.selected && "bg-foreground/5")}
       aria-current={props.selected ? "true" : undefined}
-      data-sandbox-id={row.sandboxId}
+      data-sandbox-row-id={row.sandboxId}
     >
       <td>{nameCell}</td>
       <td className="text-right">

@@ -88,7 +88,7 @@ async function expectRequestedPage(): Promise<void> {
 function markedRows(): (string | null)[] {
   return Array.from(
     document.querySelectorAll('tr[aria-current="true"]'),
-    (row) => row.getAttribute("data-sandbox-id"),
+    (row) => row.getAttribute("data-sandbox-row-id"),
   );
 }
 
