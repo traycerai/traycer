@@ -26,6 +26,8 @@
 import {
   epicStatusSubscribeServerFrameSchemaV13,
   epicStatusSubscribeServerFrameSchemaV16,
+  epicStatusSubscribeServerFrameSchemaV17,
+  EPIC_STATUS_ARTIFACT_READ_PAIR_MINOR,
   EPIC_STATUS_ARTIFACT_PAIR_MINOR,
   EPIC_STATUS_CHAT_MIGRATION_MINOR,
   EPIC_STATUS_DURABILITY_LEGS_MINOR,
@@ -33,6 +35,7 @@ import {
   type EpicStatusSubscribeServerFrameV14,
   type EpicStatusSubscribeServerFrameV15,
   type EpicStatusSubscribeServerFrameV16,
+  type EpicStatusSubscribeServerFrameV17,
 } from "@traycer/protocol/host/epic/status-subscribe";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type {
@@ -48,7 +51,8 @@ export type EpicStatusServerFrame =
   | EpicStatusSubscribeServerFrameV13
   | EpicStatusSubscribeServerFrameV14
   | EpicStatusSubscribeServerFrameV15
-  | EpicStatusSubscribeServerFrameV16;
+  | EpicStatusSubscribeServerFrameV16
+  | EpicStatusSubscribeServerFrameV17;
 
 export type EpicStatusSnapshotFrame = Extract<
   EpicStatusServerFrame,
@@ -180,7 +184,12 @@ export class EpicStatusStreamClient {
     if (this.closed) return;
     // Text-only by contract, exactly as on the records lane.
     if (binaryPayload !== null) return;
-    const frame = parseEpicStatusFrame(envelope, this.peerServesArtifactPair());
+    const version = this.session.getNegotiatedSchemaVersion();
+    const frame =
+      version?.major === 1 &&
+      version.minor === EPIC_STATUS_ARTIFACT_READ_PAIR_MINOR
+        ? parseArtifactReadStatusFrame(envelope)
+        : parseEpicStatusFrame(envelope, this.peerServesArtifactPair());
     if (frame === null || frame.kind === "pong") return;
     const servesLegs = this.peerServesDurabilityLegs();
     if (frame.kind === "snapshot") {
@@ -200,5 +209,12 @@ export function parseEpicStatusFrame(
     ? epicStatusSubscribeServerFrameSchemaV16
     : epicStatusSubscribeServerFrameSchemaV13;
   const parsed = schema.safeParse(envelope);
+  return parsed.success ? parsed.data : null;
+}
+
+function parseArtifactReadStatusFrame(
+  envelope: StreamFrameEnvelope,
+): EpicStatusServerFrame | null {
+  const parsed = epicStatusSubscribeServerFrameSchemaV17.safeParse(envelope);
   return parsed.success ? parsed.data : null;
 }
