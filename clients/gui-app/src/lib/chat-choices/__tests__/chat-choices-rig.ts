@@ -23,6 +23,10 @@ import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useCloudEpicTasksPagesStore } from "@/stores/epics/cloud-epic-tasks-pages-store";
+import {
+  fakeDurableStreamTransports,
+  resetFakeDurableStreamTransports,
+} from "@/lib/host/test-support/fake-durable-stream-transport";
 
 export const HOST_ID = mockRemoteHostEntry.hostId;
 export const PERSON_ID = "choices-person";
@@ -128,18 +132,13 @@ export function makeRig(epicId: string): ChatChoicesRig {
   const requests: ChoicesRequest[] = [];
   const pending: Pending[] = [];
   const queryClient = new QueryClient();
-  let listener: ((kind: "reconnect") => void) | null = null;
   let stopWatching: (() => void) | null = null;
-  const streamClient = {
-    subscribeAvailabilityRecovered: (next: (kind: "reconnect") => void) => {
-      listener = next;
-      return () => {
-        listener = null;
-      };
-    },
-  };
+  resetFakeDurableStreamTransports();
+  fakeDurableStreamTransports().opener(HOST_ID);
+  const stream = fakeDurableStreamTransports().records.at(-1);
+  if (stream === undefined) throw new Error("stream fixture was not created");
   const binding = {
-    client: streamClient,
+    client: stream.wsStreamClient,
     transportKey: HOST_ID,
     pin: () => undefined,
     unpin: () => undefined,
@@ -188,9 +187,9 @@ export function makeRig(epicId: string): ChatChoicesRig {
     },
     connect: () => {
       stopWatching ??= watchConnection(HOST_ID, binding, queryClient);
-      listener?.("reconnect");
+      stream.recoverAvailability("reconnect");
     },
-    reconnect: () => listener?.("reconnect"),
+    reconnect: () => stream.recoverAvailability("reconnect"),
     disconnect: () => {
       stopWatching?.();
       stopWatching = null;
