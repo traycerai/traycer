@@ -1376,6 +1376,9 @@ import {
 } from "@traycer/protocol/host/terminal/contracts";
 import {
   browserSavedLoginSitesV10,
+  browserSavedLoginSitesV20,
+  browserSavedLoginSitesUpgrade,
+  browserSavedLoginSitesDowngrade,
   browserScreencastV20,
   browserScreencastV21,
   browserScreencastV22,
@@ -7622,6 +7625,16 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
         },
       },
       downgradePathsFromLatest: {},
+    },
+    2: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: browserSavedLoginSitesV20,
+          upgradeFromPreviousVersion: browserSavedLoginSitesUpgrade,
+        },
+      },
+      downgradePathsFromLatest: { 1: browserSavedLoginSitesDowngrade },
     },
   },
   // Machine-user-global config store capabilities. None were part of the

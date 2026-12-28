@@ -8,6 +8,8 @@ import {
   NODE,
   SAVED_POSITION_IDENTITY,
   armFixture,
+  feedPageAt,
+  feedReadFixture,
   openerCalls,
   chatMessagesFixture,
   type PairReadPageFixture,
@@ -44,6 +46,7 @@ import {
   catchUp,
 } from "./agent-conversation-tab-test-support";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import type { HostCommunicationGraphFeedPageResponseV10 } from "@traycer/protocol/host/epic/communication-graph";
 import { useAgentConversationFocus } from "@/components/agent-conversation/agent-conversation-focus";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { saveChatTabState } from "@/stores/chats/chat-tab-state-cache";
@@ -546,13 +549,13 @@ describe("agent conversation history states", () => {
     expect(pairReadFixture.requests).toHaveLength(2);
   });
 
-  it("leaves an empty conversation to the whole feed when a page leads no further back", async () => {
+  it("starts feed paging when the pair page leads no further back", async () => {
     pairReadFixture.pages = [emptyPageBefore(100), emptyPageBefore(100)];
     setup(true, true);
     await reads(2);
     await openedFeed(0);
     const whole = await wholeFeed(1);
-    expect(whole.readSinceCursor()).toBeNull();
+    expect(whole.readSinceCursor()).toEqual(pairCursor(0));
 
     await deliver(whole, [liveMessage("Whole feed row")]);
 
@@ -592,32 +595,35 @@ describe("agent conversation history states", () => {
     expect(pairReadFixture.requests).toHaveLength(0);
   });
 
-  it("stays on the whole feed when a thread is found later", async () => {
+  it("reads feed pages for a thread that is found later", async () => {
     pairReadFixture.pages = [REFUSED_PAIRS];
     const { handle } = setup(true, true);
     await reads(1);
-    const feed = await wholeFeed(0);
+    await wholeFeed(0);
 
+    const row = pairEvent({
+      id: 120,
+      from: `${CHAT_B}-thread-0`,
+      to: CHAT_A,
+      messageText: "From the later thread",
+      originRefId: "receipt-later-thread",
+    });
+    feedReadFixture.pages = [feedPageAt([row], 120, null)];
     act(() => addThreads(handle, 1));
-    await deliver(feed, [
-      pairEvent({
-        id: 120,
-        from: `${CHAT_B}-thread-0`,
-        to: CHAT_A,
-        messageText: "From the later thread",
-        originRefId: "receipt-later-thread",
-      }),
-    ]);
+    const replacement = await wholeFeed(1);
 
     expectBubble("From the later thread");
     expect(pairReadFixture.requests).toHaveLength(1);
+    expect(openerCalls.closes[0]).toHaveBeenCalledOnce();
+    expect(replacement.readSinceCursor()).toEqual(pairCursor(120));
+    expect(feedReadFixture.requests.map(({ cursor }) => cursor)).toEqual([
+      null,
+      null,
+    ]);
   });
 
   it("returns to the empty notice when a reconnecting empty feed goes live", async () => {
     const feed = await refusedToFeed();
-    expectNotice("Loading this task's messages…");
-
-    await deliver(feed, []);
     expectNotice("No messages between them yet.");
 
     act(() => feed.handlers.onStatus("reconnecting"));
@@ -640,15 +646,15 @@ describe("agent conversation history states", () => {
     expectBubble("Existing row");
   });
 
-  it("moves from loading through reconnecting and live to caught-up rows", async () => {
+  it("keeps replayed rows through a reconnect before the tail catches up", async () => {
     const feed = await refusedToFeed();
     act(() => feed.handlers.onSnapshot([liveMessage("Arriving row")], 1, 1));
     await publish();
-    expectNotice("Loading this task's messages…");
+    expectBubble("Arriving row");
     act(() => feed.handlers.onStatus("reconnecting"));
     expectUnavailable();
     act(() => feed.handlers.onStatus("live"));
-    expectNotice("Loading this task's messages…");
+    expectNotice("");
     act(() => feed.handlers.onCaughtUp(null, 1));
     await publish();
     expectNotice("");
@@ -681,10 +687,13 @@ describe("agent conversation history states", () => {
     expect(openerCalls.calls).toHaveLength(1);
   });
 
-  it("keeps the generic chat empty state absent while an empty snapshot loads", async () => {
-    const feed = await refusedToFeed();
-    act(() => feed.handlers.onSnapshot([], 0, 0));
-    await publish();
+  it("keeps the generic chat empty state absent while the first feed page loads", async () => {
+    pairReadFixture.pages = [REFUSED_PAIRS];
+    feedReadFixture.pages = [
+      deferred<HostCommunicationGraphFeedPageResponseV10>().promise,
+    ];
+    setup(true, true);
+    await reads(1);
 
     expectNotice("Loading this task's messages…");
     expect(screen.queryByText("Start the conversation")).toBeNull();

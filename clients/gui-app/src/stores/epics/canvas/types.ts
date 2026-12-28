@@ -883,6 +883,8 @@ export interface OutsideActivityTileRef {
   readonly lineId: string;
   /** A member of the selected line survives a change of its preceding boundary. */
   readonly memberKey?: string;
+  /** Other arrivals from this place if the selected held message is cancelled. */
+  readonly siblingKeys?: readonly string[];
   readonly day: number;
   readonly place: string | null;
   readonly filter: OutsideActivityFilter;

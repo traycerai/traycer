@@ -1,4 +1,10 @@
-import { use, useCallback, useId, type ReactNode } from "react";
+import {
+  use,
+  useCallback,
+  useId,
+  type MouseEvent,
+  type ReactNode,
+} from "react";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Pencil } from "lucide-react";
 import { useReducedMotion } from "motion/react";
@@ -23,7 +29,12 @@ import { cn } from "@/lib/utils";
 import type { DraftAnswer } from "./interview-draft";
 import { QUESTION_TRANSITION } from "./use-interview-card";
 
-const OTHER_LABEL = "Other";
+// The typed answer's row, and the field it becomes. A name a screen reader
+// gets leaves out the dots, which some read aloud.
+const OTHER_LABEL = "Something else…";
+const OTHER_NAME = "Something else";
+export const OTHER_PLACEHOLDER = "Type your answer…";
+export const OTHER_ANSWER_LABEL = "Type your answer";
 
 function interviewOptionKey(
   options: ReadonlyArray<InterviewQuestionOption>,
@@ -148,7 +159,7 @@ export function QuestionPage(props: QuestionPageProps) {
         ref={focusFieldIfActive}
         value={draft.otherText}
         onChange={(e) => onFreeTextChange(e.target.value)}
-        placeholder="Type your answer…"
+        placeholder={OTHER_PLACEHOLDER}
         className={ANSWER_TEXTAREA_CLASS}
         rows={2}
         aria-label="Interview answer"
@@ -225,7 +236,7 @@ export function OtherRow(props: OtherRowProps) {
   } = props;
   if (selected) {
     return (
-      <OtherAnswerFrame recommendedTag={recommendedTag}>
+      <OtherAnswerFrame recommendedTag={recommendedTag} action={null}>
         <textarea
           ref={inputRef}
           value={value}
@@ -251,12 +262,11 @@ export function OtherRow(props: OtherRowProps) {
   );
 }
 
-export const OTHER_ANSWER_LABEL = `${OTHER_LABEL} answer`;
-export const OTHER_PLACEHOLDER = "Type your answer…";
-
-/** The selected "Other" row's frame around its answer field. */
+/** The picked typed-answer row's frame around its field. */
 export function OtherAnswerFrame(props: {
   recommendedTag: ReactNode;
+  /** A control at the frame's far end; `null` for none. */
+  action: ReactNode;
   children: ReactNode;
 }) {
   return (
@@ -268,11 +278,12 @@ export function OtherAnswerFrame(props: {
       <OtherIconBadge selected />
       {props.children}
       {props.recommendedTag}
+      {props.action}
     </div>
   );
 }
 
-/** The "Other" row before it is picked. */
+/** The typed-answer row before it is picked. */
 export function OtherPickRow(props: {
   number: number | null;
   disabled: boolean;
@@ -285,7 +296,7 @@ export function OtherPickRow(props: {
       number={props.number}
       sending={false}
       label={OTHER_LABEL}
-      ariaLabel={OTHER_LABEL}
+      ariaLabel={OTHER_NAME}
       option={null}
       description={null}
       selected={false}
@@ -302,7 +313,7 @@ export function OtherPickRow(props: {
   );
 }
 
-// Circular pencil badge for the "Other" affordance - filled once it is the
+// Circular pencil badge for the typed answer - filled once it is the
 // active custom answer, mirroring the option number badges.
 function OtherIconBadge(props: { selected: boolean }) {
   return (
@@ -337,7 +348,7 @@ interface OptionRowProps {
   badge: ReactNode;
   /** The badge's text names the row too: a screen reader reads it with the row. */
   badgeDescribesRow: boolean;
-  onToggle: () => void;
+  onToggle: (event: MouseEvent<HTMLButtonElement>) => void;
 }
 
 /** One pickable option; the request question card shares it. */
@@ -466,9 +477,9 @@ function ChoiceHint({ row }: { row: OptionRowProps }) {
     >
       {row.sending ? (
         <AgentSpinningDots
-          className="size-5"
+          className={undefined}
           testId={undefined}
-          variant="ring"
+          variant="dots2"
         />
       ) : (
         <OptionNumberBadge index={row.number} always />

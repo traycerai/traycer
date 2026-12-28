@@ -404,7 +404,7 @@ describe("mobile question editing of a transcript question", () => {
     expect(editingKind(front)).toBe("transcript");
   });
 
-  it("covers the Other answer of a choice question", async () => {
+  it("covers the typed answer of a choice question", async () => {
     seat([{ id: "q1", input: OTHER_QUESTION }]);
     await renderShell(
       <Tile name="Front" chatId="chat-front">
@@ -412,7 +412,7 @@ describe("mobile question editing of a transcript question", () => {
       </Tile>,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Other" }));
+    fireEvent.click(screen.getByRole("button", { name: "Something else" }));
     settle();
 
     expect(document.activeElement).toBe(liveEditor().dom);
@@ -747,7 +747,7 @@ describe("mobile question editing of an interview", () => {
   it.each([
     { field: "free-text", options: [] },
     {
-      field: "Other",
+      field: "Type your answer",
       options: [{ label: "Nothing", description: "", preview: null }],
     },
   ])("marks the card from its $field answer", async ({ field, options }) => {
@@ -767,8 +767,8 @@ describe("mobile question editing of an interview", () => {
       </Tile>,
     );
 
-    if (field === "Other") {
-      fireEvent.click(screen.getByRole("button", { name: "Other" }));
+    if (field === "Type your answer") {
+      fireEvent.click(screen.getByRole("button", { name: "Something else" }));
     }
     focus(screen.getByRole("textbox"));
     settle();

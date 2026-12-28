@@ -82,8 +82,8 @@ export const CHAT_ROLE_CHANGE_REASONS = [
    */
   "too-many",
   /**
-   * A thread can become a bot, a worker of its own bot, or a thread elsewhere
-   * in its own bot: right under the bot or under another thread of it.
+   * A worker becomes a thread of its own bot only: right under the bot or
+   * under a thread of it.
    */
   "thread-stays-in-bot",
   /** This host cannot make this change. */
@@ -229,10 +229,9 @@ export const previewChatRoleChangeResponseSchema = lazySchema(() =>
     z.object({
       kind: z.literal("supported"),
       /**
-       * The two roles say it all: `agent` to `agent` is a worker going to
-       * another bot, a `bot` or an `agent` can become a thread of any bot, and
-       * a `thread` can become a worker or a thread of its own bot only. A
-       * change to `thread` holds for every parent: the bot or a thread of it.
+       * The two roles say it all. `agent` to `thread` is a worker becoming a
+       * thread of its own bot only, and holds for every parent there: the bot
+       * or a thread of it.
        */
       changes: z.array(z.object({ from: chatKindSchema, to: chatKindSchema })),
       undo: z.boolean(),

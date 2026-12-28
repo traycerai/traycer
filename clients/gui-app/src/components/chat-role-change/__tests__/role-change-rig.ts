@@ -45,6 +45,7 @@ import {
 import type { EpicMigrationLesson } from "@traycer/protocol/host/epic/migration-lesson";
 import { hostRpcRegistry, type HostRpcRegistry } from "@traycer/protocol/host";
 import { EpicMigrationModal } from "@/components/epic-canvas/dialogs/epic-migration-modal";
+import { PENDING_CLOUD_CHATS } from "@/components/migration-lesson/test-support/pending-cloud-chat-answer";
 import {
   lessonSnapshot,
   makeRig,
@@ -679,7 +680,10 @@ export async function makeRoleChangeRig(
         "div",
         { "data-testid": "epic-pane" },
         createElement("div", { "data-epic-shell-root": "true" }),
-        createElement(EpicMigrationModal, { tabId: "role-change-tab" }),
+        createElement(EpicMigrationModal, {
+          tabId: "role-change-tab",
+          cloudChats: PENDING_CLOUD_CHATS,
+        }),
       ),
       { wrapper },
     );
@@ -899,6 +903,21 @@ export function asWorkerOf(
     chatKind: "agent",
     parentChatId: botId,
     parentKind: "chat",
+  };
+}
+
+/** The chat as its computer lists it once it is a thread of `botId`. */
+export function asThreadUnder(
+  chat: ChatRecordSummaryV116,
+  botId: string,
+  parentId: string,
+): ChatRecordSummaryV116 {
+  return {
+    ...movedOn(chat),
+    chatKind: "thread",
+    parentChatId: parentId,
+    parentKind: "chat",
+    threadOf: botId,
   };
 }
 

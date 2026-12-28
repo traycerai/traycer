@@ -84,6 +84,10 @@ import {
   CommGraphCloudSubscriptionManager,
   type CommGraphCloudSubscriptionHandlers,
 } from "@/lib/comm-graph/comm-graph-cloud-subscription";
+import {
+  attachCloudManager,
+  cloudPagePorts,
+} from "@/lib/comm-graph/__tests__/cloud-page-ports";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import {
   personComputer,
@@ -486,21 +490,21 @@ interface Feed {
 }
 
 /** The manager of the task's cloud feed, with these rows in. */
-function openFeed(
+async function openFeed(
   held: ReadonlyArray<HostCommunicationGraphCloudFeedEvent>,
-): Feed {
+): Promise<Feed> {
   const streams: CommGraphCloudSubscriptionHandlers[] = [];
   const manager = new CommGraphCloudSubscriptionManager(
     EPIC,
-    (request) => {
+    cloudPagePorts((request) => {
       streams.push(request.handlers);
       return { close: () => undefined };
-    },
+    }),
     () => undefined,
     0,
   );
   manager.reconcileRelays(relaysThrough([personComputer("relay-a")]));
-  manager.attach();
+  await attachCloudManager(manager);
   const stream = () => streams[streams.length - 1];
   stream().onSnapshot(held, held.length, null);
   let head = held.length;
@@ -1007,8 +1011,8 @@ describe("the screen at a message", () => {
 
   describe.each(VIEWS)("with the office in %s", (officeView) => {
     describe.each(HISTORIES)("$history", ({ held, late, ways }) => {
-      it.each(ways)("says the same by way of $way", ({ reach }) => {
-        const tile = reach(openFeed(held), officeView, held, late);
+      it.each(ways)("says the same by way of $way", async ({ reach }) => {
+        const tile = reach(await openFeed(held), officeView, held, late);
 
         expect(tile.screen()).toEqual(screenAt(officeView));
         expect(tile.counted()).toEqual(
@@ -1052,7 +1056,7 @@ describe("the screen at a message", () => {
   it.each(PANELS)(
     "lists a message that arrives late at its own time in $panel panel",
     async ({ open, place, listed }) => {
-      const feed = openFeed(FEED);
+      const feed = await openFeed(FEED);
       const tile = openTile(feed, "building");
       seek(tile, AT);
       act(open);
@@ -1082,8 +1086,8 @@ describe("the screen at a message", () => {
 
   it.each(VIEWS)(
     "shows the same thing at the same message until an older message comes in, in %s",
-    (officeView) => {
-      const feed = openFeed(FEED);
+    async (officeView) => {
+      const feed = await openFeed(FEED);
       const tile = openTile(feed, officeView);
       seek(tile, AT);
       const before = tile.screen();
@@ -1109,9 +1113,9 @@ describe("the screen at a message", () => {
     },
   );
 
-  it("holds the newest message's time again on Back, after Live", () => {
+  it("holds the newest message's time again on Back, after Live", async () => {
     vi.useFakeTimers();
-    const feed = openFeed(FEED.slice(0, AT + 1));
+    const feed = await openFeed(FEED.slice(0, AT + 1));
     const tile = openTile(feed, "building");
     arrive(feed, [LATE.inside, LATE.beforeStart]);
     seek(tile, AT - 3);
@@ -1133,8 +1137,8 @@ describe("the screen at a message", () => {
 
   it.each(VIEWS)(
     "changes nothing for a row just ahead until the position reaches it, in %s",
-    (officeView) => {
-      const feed = openFeed(FEED);
+    async (officeView) => {
+      const feed = await openFeed(FEED);
       const tile = openTile(feed, officeView);
       seek(tile, AT);
       const before = tile.screen();

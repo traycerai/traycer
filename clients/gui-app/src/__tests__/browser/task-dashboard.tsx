@@ -342,7 +342,7 @@ const NEW_TASK_ANSWERS: MockHandlerMap<HostRpcRegistry> = {
   },
   "host.usage.sandboxSummary": (request) => ({
     ...sandboxesAnswer(request),
-    totals: { settledAmountMc: 0, sandboxCount: 0 },
+    totals: { settledAmountMc: 0, sandboxCount: 0, days: [] },
     sandboxes: [],
   }),
 };

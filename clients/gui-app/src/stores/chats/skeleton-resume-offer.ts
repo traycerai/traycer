@@ -55,10 +55,12 @@ export interface SkeletonResumeOfferHolder {
     window: TranscriptWindow | null,
     cached: () => CachedSkeletonResume | null,
   ): ChatSkeletonResume | null;
-  /**
-   * The chunk to apply for one received from the host. Every chunk spends the
-   * offer: only a stream's FIRST chunk can answer it.
-   */
+  /** The optional opening index can resume once, independently of the snapshot. */
+  resolveOpeningChunk(
+    chunk: ChatSkeletonChunk,
+    retainedRows: number | undefined,
+  ): ChatSkeletonChunk;
+  /** Only the first ordinary chunk can answer the subscribe's offer. */
   resolveChunk(
     chunk: ChatSkeletonChunk,
     retainedRows: number | undefined,
@@ -73,6 +75,7 @@ type PendingOffer = {
 
 export function createSkeletonResumeOfferHolder(): SkeletonResumeOfferHolder {
   let pending: PendingOffer | null = null;
+  let openingPending = false;
   // The last offer BUILT, by the skeleton it was built from. A window's
   // skeleton array is replaced whenever it changes, so identity is a sound
   // key, and a reconnect burst re-reads the offer without re-hashing a
@@ -111,33 +114,50 @@ export function createSkeletonResumeOfferHolder(): SkeletonResumeOfferHolder {
       } else {
         pending = cached();
       }
+      openingPending = pending !== null;
       return pending?.claim ?? null;
+    },
+    resolveOpeningChunk: (chunk, retainedRows) => {
+      // The opening normally starts at zero. It must not consume the
+      // prefix that the host still expects the ordinary snapshot to use.
+      if (!openingPending) return chunk;
+      openingPending = false;
+      return withOfferedPrefix(pending, chunk, retainedRows);
     },
     resolveChunk: (chunk, retainedRows) => {
       const offer = pending;
       pending = null;
-      if (retainedRows === undefined || offer === null) return chunk;
-      if (
-        retainedRows % offer.claim.blockSize !== 0 ||
-        chunk.fromOrdinal !== retainedRows
-      ) {
-        return chunk;
-      }
-      let entries: readonly RowSkeletonEntry[];
-      try {
-        entries = offer.readEntries();
-      } catch {
-        // The durable cache is untrusted input. Leave the chunk's gap intact;
-        // the transcript window invalidates it and asks for a full resnapshot.
-        return chunk;
-      }
-      if (retainedRows > entries.length) return chunk;
-      return {
-        epoch: chunk.epoch,
-        fromOrdinal: 0,
-        entries: [...entries.slice(0, retainedRows), ...chunk.entries],
-        isFinal: chunk.isFinal,
-      };
+      openingPending = false;
+      return withOfferedPrefix(offer, chunk, retainedRows);
     },
+  };
+}
+
+function withOfferedPrefix(
+  offer: PendingOffer | null,
+  chunk: ChatSkeletonChunk,
+  retainedRows: number | undefined,
+): ChatSkeletonChunk {
+  if (retainedRows === undefined || offer === null) return chunk;
+  if (
+    retainedRows % offer.claim.blockSize !== 0 ||
+    chunk.fromOrdinal !== retainedRows
+  ) {
+    return chunk;
+  }
+  let entries: readonly RowSkeletonEntry[];
+  try {
+    entries = offer.readEntries();
+  } catch {
+    // The durable cache is untrusted input. Leave the chunk's gap intact;
+    // the transcript window invalidates it and asks for a full resnapshot.
+    return chunk;
+  }
+  if (retainedRows > entries.length) return chunk;
+  return {
+    epoch: chunk.epoch,
+    fromOrdinal: 0,
+    entries: [...entries.slice(0, retainedRows), ...chunk.entries],
+    isFinal: chunk.isFinal,
   };
 }

@@ -1,4 +1,4 @@
-import { use, useEffect, useState, type ReactNode } from "react";
+import { use, useEffect, useRef, useState, type ReactNode } from "react";
 import { Dialog as DialogPrimitive } from "radix-ui";
 import { Check } from "lucide-react";
 import type { EpicMigrationPhase } from "@traycer/protocol/host/epic/subscribe";
@@ -6,6 +6,10 @@ import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { ChangeWhenDone } from "@/components/chat-role-change/change-when-done";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
+import {
+  ListPlaceContext,
+  type ListPlace,
+} from "@/components/migration-lesson/list-place";
 import { MigrationLessonContent } from "@/components/migration-lesson/migration-lesson-window";
 import {
   MigrationProgress,
@@ -14,6 +18,7 @@ import {
 import {
   useMigrationLessonWindow,
   type MigrationWaitWindow,
+  type WaitList,
 } from "@/components/migration-lesson/use-migration-lesson-window";
 import {
   MIGRATION_STEPS,
@@ -28,6 +33,7 @@ import {
   useEpicMigrationState,
   useEpicRetryMigration,
 } from "@/lib/epic-selectors";
+import type { CloudChatListAnswer } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
@@ -76,6 +82,8 @@ type StepState = "done" | "active" | "pending";
 
 export interface EpicMigrationModalProps {
   readonly tabId: string;
+  /** The server's list of the task's chats, as the task on the screen has it. */
+  readonly cloudChats: CloudChatListAnswer;
 }
 
 /**
@@ -85,9 +93,9 @@ export interface EpicMigrationModalProps {
  * satisfied by the provider scoping, no global registry needed.
  */
 export function EpicMigrationModal(props: EpicMigrationModalProps): ReactNode {
-  const { tabId } = props;
+  const { tabId, cloudChats } = props;
   const migration = useEpicMigrationState();
-  const big = useMigrationLessonWindow(tabId, migration);
+  const big = useMigrationLessonWindow(tabId, migration, cloudChats);
   const wait = big?.shows === "wait" ? big : null;
   const line = useWaitLine(
     big === null ? migration.status === "running" : wait !== null,
@@ -118,18 +126,27 @@ export function EpicMigrationModal(props: EpicMigrationModalProps): ReactNode {
       data-layout="banded"
       className="group/dialog-content h-184 max-h-[calc(100%-2rem)] w-[min(66rem,calc(100%-2rem))] overflow-x-hidden overflow-y-auto bg-popover text-ui-sm text-popover-foreground"
     >
-      {isLesson ? (
-        <MigrationLessonContent lesson={big} />
-      ) : (
-        <BigMigration
-          tabId={tabId}
-          migration={migration}
-          line={line}
-          wait={wait}
-        />
-      )}
+      <OneListPlace>
+        {isLesson ? (
+          <MigrationLessonContent lesson={big} />
+        ) : (
+          <BigMigration
+            tabId={tabId}
+            migration={migration}
+            line={line}
+            wait={wait}
+            list={big.list}
+          />
+        )}
+      </OneListPlace>
     </TaskWindowFrame>
   );
+}
+
+/** Kept while the window is open, so a lesson that opens later starts at its top. */
+function OneListPlace(props: { readonly children: ReactNode }): ReactNode {
+  const placeRef = useRef<ListPlace | null>(null);
+  return <ListPlaceContext value={placeRef}>{props.children}</ListPlaceContext>;
 }
 
 interface MigrationProps {
@@ -174,9 +191,12 @@ function SmallMigration(props: MigrationProps): ReactNode {
 
 /** The wait that becomes the lesson, or its failure where `wait` is `null`. */
 function BigMigration(
-  props: MigrationProps & { readonly wait: MigrationWaitWindow | null },
+  props: MigrationProps & {
+    readonly wait: MigrationWaitWindow | null;
+    readonly list: WaitList;
+  },
 ): ReactNode {
-  const { migration, wait } = props;
+  const { migration, wait, list } = props;
   const hostId = useEpicSessionHostId();
   const close = useCloseTask(props.tabId);
   const retry = useRetryMigration();
@@ -190,6 +210,7 @@ function BigMigration(
       <MigrationWaitContent
         title={TITLE_RUNNING}
         description={WAIT_DESCRIPTION}
+        list={list}
         nowSlot={hostId === null ? null : <ChangeWhenDone hostId={hostId} />}
         spoken={null}
         line={props.line}
@@ -204,6 +225,7 @@ function BigMigration(
     <MigrationWaitContent
       title={TITLE_ERROR}
       description={failure.reason}
+      list={list}
       nowSlot={null}
       spoken={`${TITLE_ERROR}. ${failure.reason}`}
       line={failure.reassurance}

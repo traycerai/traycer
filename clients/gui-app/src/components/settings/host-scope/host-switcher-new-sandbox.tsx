@@ -30,6 +30,7 @@ import {
   HOST_PICKER_ACTION_ROW,
 } from "./host-picker-action-row";
 import { cn } from "@/lib/utils";
+import { useRefreshPickerBalances } from "@/hooks/sandboxes/use-refresh-picker-balances";
 import { configurationLabel } from "@/lib/sandboxes/sandbox-strings";
 import type { HostSwitcherComposerMode } from "./host-switcher";
 import {
@@ -44,6 +45,7 @@ export function HostSwitcherNewSandbox(props: {
   readonly onDismiss: () => void;
 }): ReactNode {
   const { composer } = props;
+  useRefreshPickerBalances();
   const [lifetime] = useState(captureAccountWriteLifetime);
   const [previewKey, setPreviewKey] = useState<string | null>(null);
   const key =

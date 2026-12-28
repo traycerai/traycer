@@ -1,8 +1,17 @@
 import { use, useEffect, useState, useSyncExternalStore } from "react";
+import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import type { EpicMigrationLesson } from "@traycer/protocol/host/epic/migration-lesson";
 import { useMigrationLesson } from "@/components/epic-canvas/use-migration-lesson";
+import { beforeNowPairs } from "@/components/migration-lesson/before-now-pairs";
+import {
+  NOTHING_LIT_OR_OPEN,
+  openWithChat,
+  type BeforeNowState,
+} from "@/components/migration-lesson/before-now-state";
+import { lessonChats } from "@/components/migration-lesson/lesson-chats";
 import {
   changeLesson,
+  changeWait,
   dropLesson,
   endWait,
   keepWait,
@@ -26,6 +35,7 @@ import {
   keepLessonRows,
   wholeChatList,
 } from "@/components/migration-lesson/use-lesson-rows";
+import { useWaitRows } from "@/components/migration-lesson/use-wait-rows";
 import {
   FIRST_STEP,
   furthest,
@@ -36,6 +46,7 @@ import {
   openDialogSurfaces,
   subscribeDialogSurfaces,
 } from "@/components/ui/dialog-surfaces";
+import type { CloudChatListAnswer } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEpicCloseMigrationLessonMutation } from "@/hooks/epic/use-epic-close-migration-lesson-mutation";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { forgetDoneChange } from "@/lib/chat-role-change/change-chat-role";
@@ -49,6 +60,7 @@ import type {
   OpenEpicState,
   OpenEpicStoreHandle,
 } from "@/stores/epics/open-epic/store";
+import type { ChatsSlice } from "@/stores/epics/open-epic/types";
 
 /** A save without an answer by then counts as not saved. */
 const SAVE_ANSWER_WITHIN_MS = 10_000;
@@ -79,16 +91,23 @@ export interface MigrationLessonWindow {
   readonly close: () => void;
 }
 
+/** What the list of the wait shows, and of its failure. */
+export interface WaitList extends Omit<MigrationWait, "session" | "progress"> {
+  readonly rows: readonly CloudChatSummary[];
+  readonly onViewChange: (view: BeforeNowState) => void;
+}
+
 export interface MigrationWaitWindow {
   readonly shows: "wait";
   readonly progress: WaitProgress;
   readonly connectionIsLost: boolean;
 }
 
+type WaitOrFailure = MigrationWaitWindow | { readonly shows: "failure" };
+
 export type MigrationWindow =
   | MigrationLessonWindow
-  | MigrationWaitWindow
-  | { readonly shows: "failure" };
+  | (WaitOrFailure & { readonly list: WaitList });
 
 /**
  * What the big window of a migration shows over the task in front, `null` while
@@ -96,10 +115,13 @@ export type MigrationWindow =
  * the host expects a lesson, and turns into that lesson at the end. The lesson
  * alone opens on the host's fresh word, with a list that is whole, and over
  * nobody who is writing. Mount it once, with the task that is in front.
+ *
+ * `cloudChats` gives the wait its names, and nothing else waits for it.
  */
 export function useMigrationLessonWindow(
   tabId: string,
   migration: EpicMigrationSlice,
+  cloudChats: CloudChatListAnswer,
 ): MigrationWindow | null {
   const handle = useOpenEpicHandle();
   const { epicId } = handle;
@@ -118,6 +140,7 @@ export function useMigrationLessonWindow(
   }, [visit, isOver, handle]);
 
   const wait = useWaitOfSession(place, session);
+  const list = useWaitList(place, session, wait, cloudChats);
   const next = migrationWindow({
     ...useTaskMoment(place),
     migration: migration.status,
@@ -127,7 +150,7 @@ export function useMigrationLessonWindow(
   useOpenWhenDue(
     session,
     covered || visit?.openIn === session,
-    next === "lesson",
+    next === "lesson" ? list.view : null,
   );
 
   const lessonShows =
@@ -138,10 +161,11 @@ export function useMigrationLessonWindow(
   useKeepWait(tabId, place, {
     shows: waitShows,
     session,
+    beganIn: list.beganIn,
     progress: waitWindow.shows === "wait" ? waitWindow.progress : null,
   });
 
-  if (waitShows) return waitWindow;
+  if (waitShows) return { ...waitWindow, list };
   if (!lessonShows) return null;
 
   const seen = { epicId, migratedAt: visit.migratedAt };
@@ -245,11 +269,29 @@ function useWaitOfSession(
   return wait.session === session || wait.session === before ? wait : null;
 }
 
+/** The list of the `wait` that is on, or of one that begins now. */
+function useWaitList(
+  place: string | null,
+  session: number,
+  wait: MigrationWait | null,
+  cloudChats: CloudChatListAnswer,
+): WaitList {
+  const beganIn = wait?.beganIn ?? session;
+  return {
+    beganIn,
+    rows: useWaitRows(cloudChats, beganIn, wait !== null),
+    view: wait?.view ?? NOTHING_LIT_OR_OPEN,
+    onViewChange: (view) => {
+      if (place !== null) changeWait(place, view);
+    },
+  };
+}
+
 /** What the wait shows of a migration that was `held` far when last drawn. */
 function useWaitWindow(
   migration: EpicMigrationSlice,
   held: WaitProgress | null,
-): MigrationWaitWindow | { readonly shows: "failure" } {
+): WaitOrFailure {
   const reconnecting = useEpicStore(
     (state) => state.controlTransportStatus === "reconnecting",
   );
@@ -284,10 +326,10 @@ function useWaitWindow(
 function useKeepWait(
   tabId: string,
   place: string | null,
-  wait: MigrationWait & { readonly shows: boolean },
+  wait: Omit<MigrationWait, "view"> & { readonly shows: boolean },
 ): void {
   const handle = useOpenEpicHandle();
-  const { shows, session, progress } = wait;
+  const { shows, session, beganIn, progress } = wait;
   const step = progress?.step ?? null;
   const percent = progress?.percent ?? null;
   useEffect(() => {
@@ -298,9 +340,10 @@ function useKeepWait(
     }
     keepWait(place, {
       session,
+      beganIn,
       progress: step === null ? null : { step, percent },
     });
-  }, [place, handle, session, shows, step, percent]);
+  }, [place, handle, session, beganIn, shows, step, percent]);
   useEffect(
     () => () => {
       const { openTabOrder } = useEpicCanvasStore.getState();
@@ -336,12 +379,13 @@ function useLessonIsOver(visit: LessonVisit | null): boolean {
 
 /**
  * Opens the lesson in this session, once nothing speaks against it. One that
- * takes the place of the wait asks for less: its window is open already.
+ * takes the place of the wait, with its `viewOfWait`, asks for less: its window
+ * is open already.
  */
 function useOpenWhenDue(
   session: number,
   held: boolean,
-  takesOver: boolean,
+  viewOfWait: BeforeNowState | null,
 ): void {
   const handle = useOpenEpicHandle();
   const place = useLessonPlace();
@@ -356,15 +400,33 @@ function useOpenWhenDue(
   const mayOpen =
     listIsWhole &&
     !(held || gone || wasClosed) &&
-    (takesOver || !(writing || windowIsOpen));
+    (viewOfWait !== null || !(writing || windowIsOpen));
   useEffect(() => {
     if (!mayOpen || place === null || migratedAt === null) return;
     const rows = wholeChatList(handle.store.getState());
     if (rows === null) return;
     keepLessonRows(handle, rows);
     forgetDoneChange(handle.epicId);
-    openLesson({ place, migratedAt, hideForOthers }, session);
-  }, [mayOpen, place, migratedAt, hideForOthers, session, handle]);
+    openLesson(
+      { place, migratedAt, hideForOthers },
+      session,
+      viewInLesson(viewOfWait, rows, migratedAt),
+    );
+  }, [mayOpen, place, migratedAt, hideForOthers, session, viewOfWait, handle]);
+}
+
+/** `viewOfWait`, with the bot open that the lit chat is a worker of now. */
+function viewInLesson(
+  viewOfWait: BeforeNowState | null,
+  rows: ChatsSlice,
+  migratedAt: number,
+): BeforeNowState | null {
+  const lit = viewOfWait?.lit ?? null;
+  if (viewOfWait === null || lit === null) return viewOfWait;
+  const groups = beforeNowPairs(lessonChats(rows, migratedAt)).flatMap(
+    (pair) => pair.now,
+  );
+  return { lit, open: openWithChat(viewOfWait.open, groups, lit.chatId) };
 }
 
 function useOtherWindowIsOpen(): boolean {
