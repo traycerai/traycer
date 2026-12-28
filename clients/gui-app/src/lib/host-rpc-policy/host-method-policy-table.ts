@@ -1299,6 +1299,8 @@ export const HOST_METHOD_POLL_TABLE = {
   "epic.mentionArtifacts": { ...LATEST_SCHEDULING, poll: null },
   "epic.listCollaborators": {
     ...LATEST_SCHEDULING,
+    // An ownership change can supersede a read already on the wire.
+    releaseCancelledLatestRead: true,
     poll: { kind: "fixed", intervalMs: 5 * MINUTE_MS },
   },
   // Creating an artifact persists a new document node.
