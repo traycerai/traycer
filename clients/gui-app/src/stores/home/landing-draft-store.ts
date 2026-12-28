@@ -87,7 +87,10 @@ import {
   subscribeDraftsClear,
 } from "@/lib/persist/preference-storage";
 import type { WorkspaceFolderInfo } from "@/stores/workspace/workspace-folders-store";
-import type { LandingRecoveryUpgrade } from "@traycer-clients/shared/landing-draft-projection";
+import {
+  parseLandingMirrorSaves,
+  type LandingRecoveryUpgrade,
+} from "@traycer-clients/shared/landing-draft-projection";
 import type {
   DesktopJsonValue,
   DesktopMarkedDraftMove,
@@ -172,6 +175,7 @@ import { isEmptyLandingDraftContent } from "@/lib/composer/landing-draft-empty";
 import { landingImagePartition } from "@/lib/composer/landing-image-store";
 import { currentDraftBlobOwnerId } from "@/lib/drafts/draft-blob-transport";
 import {
+  CLOUD_DRAFT_STORE_ID,
   continuesDraftNumbering,
   heldCloudRevision,
   parseDraftNumbering,
@@ -221,6 +225,7 @@ export interface LandingDraftTab {
   readonly adoption: LandingDraftAdoption;
   readonly hostRevision: number;
   readonly mirrorBase?: DesktopPerWindowLandingDraft["mirrorBase"];
+  readonly mirrorOutstanding?: DesktopPerWindowLandingDraft["mirrorOutstanding"];
   /** Who counts `hostRevision` ({@link DraftNumbering}). */
   readonly numberedBy?: "cloud" | undefined;
   /** The last content edit made locally, compared with the host's write ACK. */
@@ -4243,7 +4248,11 @@ function projectLandingMirrorState(
   draft: LandingDraftTab,
 ): Pick<
   DesktopPerWindowLandingDraft,
-  "mirrorHostId" | "mirrorBase" | "localContentEdit" | "localContentEditId"
+  | "mirrorHostId"
+  | "mirrorBase"
+  | "mirrorOutstanding"
+  | "localContentEdit"
+  | "localContentEditId"
 > {
   const mirrorHostId =
     draft.ownerHostId ??
@@ -4253,6 +4262,9 @@ function projectLandingMirrorState(
       ? {}
       : { localContentEditId: draft.localContentEditId }),
     ...(mirrorHostId === null ? {} : { mirrorHostId }),
+    ...(draft.mirrorOutstanding
+      ? { mirrorOutstanding: draft.mirrorOutstanding }
+      : {}),
     ...(draft.mirrorBase ? { mirrorBase: draft.mirrorBase } : {}),
     ...((draft.localContentGeneration ?? 0) > draft.syncedGeneration
       ? { localContentEdit: true }
@@ -4954,6 +4966,7 @@ type DesktopLandingMirrorFields = Pick<
   | "adoption"
   | "hostRevision"
   | "mirrorBase"
+  | "mirrorOutstanding"
   | "numberedBy"
   | "generation"
   | "localContentGeneration"
@@ -5005,6 +5018,7 @@ function parseLandingMirrorFields(
   | "adoption"
   | "hostRevision"
   | "mirrorBase"
+  | "mirrorOutstanding"
   | "numberedBy"
   | "generation"
   | "syncedGeneration"
@@ -5029,18 +5043,7 @@ function parseLandingMirrorFields(
   return {
     adoption: parseLandingAdoption(raw.adoption),
     hostRevision: nonNegativeNumber(raw.hostRevision),
-    ...(isRecord(raw.mirrorBase) &&
-    typeof raw.mirrorBase.scope === "string" &&
-    typeof raw.mirrorBase.revision === "number" &&
-    raw.mirrorBase.revision > 0 &&
-    Number.isSafeInteger(raw.mirrorBase.revision)
-      ? {
-          mirrorBase: {
-            scope: raw.mirrorBase.scope,
-            revision: raw.mirrorBase.revision,
-          },
-        }
-      : {}),
+    ...parseLandingMirrorSaves(raw),
     ...parseDraftNumbering(raw.numberedBy),
     ...generations,
     ownerHostId: parseNullableId(raw.ownerHostId),
@@ -5064,7 +5067,11 @@ function parseLandingAdoption(value: unknown): LandingDraftAdoption {
 function restoreDesktopLandingMirrorFields(
   saved: Pick<
     DesktopPerWindowLandingDraft,
-    "mirrorHostId" | "mirrorBase" | "localContentEdit" | "retainedEdit"
+    | "mirrorHostId"
+    | "mirrorBase"
+    | "mirrorOutstanding"
+    | "localContentEdit"
+    | "retainedEdit"
   >,
 ): DesktopLandingMirrorFields {
   const { mirrorHostId } = saved;
@@ -5081,10 +5088,15 @@ function restoreDesktopLandingMirrorFields(
         ...mirror,
         adoption: { state: "adopted", hostId: mirrorHostId },
         ownerHostId: mirrorHostId,
+        mirrorOutstanding: saved.mirrorOutstanding,
         ...(saved.mirrorBase
           ? {
               mirrorBase: saved.mirrorBase,
               hostRevision: saved.mirrorBase.revision,
+              numberedBy:
+                saved.mirrorBase.storeId === CLOUD_DRAFT_STORE_ID
+                  ? "cloud"
+                  : undefined,
             }
           : {}),
       };
@@ -5103,6 +5115,7 @@ function mirrorFieldsFromExisting(
     adoption: existing.adoption,
     hostRevision: existing.hostRevision,
     mirrorBase: existing.mirrorBase,
+    mirrorOutstanding: existing.mirrorOutstanding,
     numberedBy: existing.numberedBy,
     generation: existing.generation,
     localContentGeneration: existing.localContentGeneration,
@@ -5244,8 +5257,9 @@ function changedMirrorBase(
   draft: LandingDraftTab,
   mirrorBase: LandingDraftTab["mirrorBase"],
 ) {
-  return mirrorBase && draft.mirrorBase?.scope !== mirrorBase.scope
-    ? { mirrorBase }
+  return mirrorBase &&
+    (draft.mirrorBase?.scope !== mirrorBase.scope || draft.mirrorOutstanding)
+    ? { mirrorBase, mirrorOutstanding: undefined }
     : {};
 }
 

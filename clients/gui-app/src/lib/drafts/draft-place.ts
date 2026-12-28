@@ -1,3 +1,4 @@
+import { CLOUD_DRAFT_STORE_ID } from "./draft-numbering";
 import { getNegotiatedHostMethodVersion } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import {
   HostRpcError,
@@ -238,8 +239,7 @@ function unconfirmedDraftPlace(place: DraftPlace): DraftPlace {
   };
 }
 
-/** Names the cloud where a listing of a computer names its draft store. */
-export const CLOUD_DRAFT_STORE_ID = "5c0d1f5e-6d0b-4f0e-9a53-6b1d2f7c8e41";
+export { CLOUD_DRAFT_STORE_ID } from "./draft-numbering";
 
 export function cloudDraftPlace(hostId: string): DraftPlace | null {
   const client = cloudDraftClient();
