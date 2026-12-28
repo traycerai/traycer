@@ -11,6 +11,7 @@ import {
 import type { ChatKind } from "@traycer/protocol/host/epic/chat-records";
 import { TaskChatsWindow } from "@/components/chat-role-change/task-chats-window";
 import { EpicMigrationModal } from "@/components/epic-canvas/dialogs/epic-migration-modal";
+import { PENDING_CLOUD_CHATS } from "@/components/migration-lesson/test-support/pending-cloud-chat-answer";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import {
   hostRpcRegistry,
@@ -200,7 +201,10 @@ export function MigrationWindowPhone(): ReactNode {
               onClose={() => undefined}
             />
           ) : (
-            <EpicMigrationModal tabId={TAB_ID} />
+            <EpicMigrationModal
+              tabId={TAB_ID}
+              cloudChats={PENDING_CLOUD_CHATS}
+            />
           )}
         </EpicSessionHostClientContext>
       </EpicSessionContext>

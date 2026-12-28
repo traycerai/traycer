@@ -1,5 +1,11 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { boxOf, centreOf, fixture, nextFrames } from "./support/fixtures.ts";
+import {
+  boxOf,
+  centreOf,
+  fixture,
+  isHitAtCentre,
+  nextFrames,
+} from "./support/fixtures.ts";
 import { swipeVertically } from "./support/touch.ts";
 import { setInsets } from "./support/viewport-insets.ts";
 
@@ -51,15 +57,6 @@ async function openWindow(
   const dialog = page.getByRole("dialog", { name: shown.title });
   await expect(dialog).toBeVisible();
   return dialog;
-}
-
-function isHitAtCentre(locator: Locator): Promise<boolean> {
-  return locator.evaluate((element) => {
-    const { x, y, width, height } = element.getBoundingClientRect();
-    return element.contains(
-      document.elementFromPoint(x + width / 2, y + height / 2),
-    );
-  });
 }
 
 for (const { name, viewport, letters } of [

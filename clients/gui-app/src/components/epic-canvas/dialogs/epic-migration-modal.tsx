@@ -1,4 +1,4 @@
-import { use, useEffect, useState, type ReactNode } from "react";
+import { use, useEffect, useRef, useState, type ReactNode } from "react";
 import { Dialog as DialogPrimitive } from "radix-ui";
 import { Check } from "lucide-react";
 import type { EpicMigrationPhase } from "@traycer/protocol/host/epic/subscribe";
@@ -8,6 +8,10 @@ import { ChangeWhenDone } from "@/components/chat-role-change/change-when-done";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
 import type { BeforeNowSide } from "@/components/migration-lesson/before-now-state";
 import type { ShownSide } from "@/components/migration-lesson/before-now-view";
+import {
+  ListPlaceContext,
+  type ListPlace,
+} from "@/components/migration-lesson/list-place";
 import { MigrationLessonContent } from "@/components/migration-lesson/migration-lesson-window";
 import {
   MigrationProgress,
@@ -16,6 +20,7 @@ import {
 import {
   useMigrationLessonWindow,
   type MigrationWaitWindow,
+  type WaitList,
 } from "@/components/migration-lesson/use-migration-lesson-window";
 import {
   MIGRATION_STEPS,
@@ -30,6 +35,7 @@ import {
   useEpicMigrationState,
   useEpicRetryMigration,
 } from "@/lib/epic-selectors";
+import type { CloudChatListAnswer } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
@@ -79,6 +85,8 @@ type StepState = "done" | "active" | "pending";
 
 export interface EpicMigrationModalProps {
   readonly tabId: string;
+  /** The server's list of the task's chats, as the task on the screen has it. */
+  readonly cloudChats: CloudChatListAnswer;
 }
 
 /**
@@ -88,9 +96,9 @@ export interface EpicMigrationModalProps {
  * satisfied by the provider scoping, no global registry needed.
  */
 export function EpicMigrationModal(props: EpicMigrationModalProps): ReactNode {
-  const { tabId } = props;
+  const { tabId, cloudChats } = props;
   const migration = useEpicMigrationState();
-  const big = useMigrationLessonWindow(tabId, migration);
+  const big = useMigrationLessonWindow(tabId, migration, cloudChats);
   const wait = big?.shows === "wait" ? big : null;
   const isPhone = useIsMobileViewport();
   // Held here, so that it stays from the wait to the lesson.
@@ -131,19 +139,28 @@ export function EpicMigrationModal(props: EpicMigrationModalProps): ReactNode {
           "inset-0 size-full max-h-none translate-none overscroll-contain rounded-none shadow-none ring-0",
       )}
     >
-      {isLesson ? (
-        <MigrationLessonContent shown={shown} lesson={big} />
-      ) : (
-        <BigMigration
-          shown={shown}
-          tabId={tabId}
-          migration={migration}
-          line={line}
-          wait={wait}
-        />
-      )}
+      <OneListPlace>
+        {isLesson ? (
+          <MigrationLessonContent shown={shown} lesson={big} />
+        ) : (
+          <BigMigration
+            shown={shown}
+            tabId={tabId}
+            migration={migration}
+            line={line}
+            wait={wait}
+            list={big.list}
+          />
+        )}
+      </OneListPlace>
     </TaskWindowFrame>
   );
+}
+
+/** Kept while the window is open, so a lesson that opens later starts at its top. */
+function OneListPlace(props: { readonly children: ReactNode }): ReactNode {
+  const placeRef = useRef<ListPlace | null>(null);
+  return <ListPlaceContext value={placeRef}>{props.children}</ListPlaceContext>;
 }
 
 interface MigrationProps {
@@ -191,9 +208,10 @@ function BigMigration(
   props: MigrationProps & {
     readonly shown: ShownSide;
     readonly wait: MigrationWaitWindow | null;
+    readonly list: WaitList;
   },
 ): ReactNode {
-  const { migration, wait } = props;
+  const { migration, wait, list } = props;
   const isPhone = useIsMobileViewport();
   const hostId = useEpicSessionHostId();
   const close = useCloseTask(props.tabId);
@@ -209,6 +227,7 @@ function BigMigration(
         shown={props.shown}
         title={TITLE_RUNNING}
         description={WAIT_DESCRIPTION}
+        list={list}
         nowSlot={hostId === null ? null : <ChangeWhenDone hostId={hostId} />}
         spoken={null}
         line={props.line}
@@ -224,6 +243,7 @@ function BigMigration(
       shown={props.shown}
       title={TITLE_ERROR}
       description={failure.reason}
+      list={list}
       nowSlot={null}
       spoken={`${TITLE_ERROR}. ${failure.reason}`}
       line={failure.reassurance}

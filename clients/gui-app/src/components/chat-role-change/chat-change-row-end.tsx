@@ -154,6 +154,10 @@ function Note(props: { readonly children: ReactNode }): ReactNode {
   );
 }
 
+function withAnotherTry(refused: RefusedChange | null): RefusedChange | null {
+  return refused !== null && canTryAgain(refused.refusal) ? refused : null;
+}
+
 function ChangeButton(
   props: RowEndProps & {
     readonly isChanging: boolean;
@@ -166,6 +170,8 @@ function ChangeButton(
   const isOff = useComputerIsOff(hostId);
   const wayTo = useRoleChangeWay();
   if (offered === null || chat.chatKind === undefined) return null;
+  // This list has no thread to choose.
+  if (!isOff && !offered.includes("bot")) return null;
   const { id, chatKind } = chat;
   const changeTo = (place: ChatRolePlace): void => {
     const chats = [{ id, kind: chatKind }];
@@ -174,11 +180,10 @@ function ChangeButton(
     void changeChatRole({ epicId, hostId, chats, place }, wayTo(hostId));
   };
   const name = displayTitle(chat.title, chatKind);
-  const again =
-    refused !== null && canTryAgain(refused.refusal) ? refused : null;
+  const again = withAnotherTry(refused);
   const place = again?.place ?? null;
   const tryAgain =
-    place !== null && (isOff || offered.some((each) => each === place.kind)) ? (
+    place?.kind === "bot" ? (
       <TryAgain
         name={name}
         onClick={() => {

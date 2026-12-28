@@ -333,8 +333,9 @@ export const hostSandboxUsageSummaryV10 = defineRpcContract({
 });
 
 /**
- * `host.usage.sandboxSummary@2.0`: a page sorted by charge or by time awake.
- * A MAJOR because the request is `.strict()`.
+ * `host.usage.sandboxSummary@2.0`: a page sorted by charge or by time awake
+ * with daily totals across every charged sandbox, plus single-sandbox reads on
+ * an account scope. A MAJOR because the request is `.strict()`.
  */
 export const hostSandboxUsageSummaryV20 = defineRpcContract({
   method: "host.usage.sandboxSummary",
@@ -343,7 +344,7 @@ export const hostSandboxUsageSummaryV20 = defineRpcContract({
   responseSchema: hostSandboxUsageSummaryResponseSchemaV20,
 });
 
-/** A `@1.0` page is by charge, and so is every page a `@1.0` host answers. */
+/** A `@1.0` page is by charge and carries no daily totals. */
 export const hostSandboxUsageSummaryUpgradeV10ToV20 = defineUpgradePath<
   typeof hostSandboxUsageSummaryV10,
   typeof hostSandboxUsageSummaryV20
@@ -356,13 +357,15 @@ export const hostSandboxUsageSummaryUpgradeV10ToV20 = defineUpgradePath<
   }),
   upgradeResponse: (response) => ({
     ...response,
+    totals: response.totals === null ? null : { ...response.totals, days: [] },
     sortedBy: response.totals === null ? null : "charge",
   }),
 });
 
 /**
- * `@2.0` -> `@1.0`. REFUSES a page by time awake: a `@1.0` host would answer
- * by charge under the other order's name.
+ * `@2.0` -> `@1.0`. REFUSES a page by time awake (a `@1.0` host would answer
+ * by charge under the other order's name) and an account-scoped read of one
+ * sandbox (accepted only for a task in `@1.0`).
  */
 export const hostSandboxUsageSummaryDowngradeV20ToV10 = defineDowngradePath<
   typeof hostSandboxUsageSummaryV20,
@@ -371,8 +374,19 @@ export const hostSandboxUsageSummaryDowngradeV20ToV10 = defineDowngradePath<
   from: hostSandboxUsageSummaryV20.schemaVersion,
   to: hostSandboxUsageSummaryV10.schemaVersion,
   downgradeRequest: (request) => {
-    if (request.page === null)
+    if (request.page === null) {
+      if (request.epicId === null && request.sandboxId !== null) {
+        return {
+          ok: false,
+          error: {
+            code: "DOWNGRADE_UNSUPPORTED",
+            message:
+              "host.usage.sandboxSummary@1.0 reads one sandbox only within a task",
+          },
+        };
+      }
       return { ok: true, value: { ...request, page: null } };
+    }
     const { sortBy, ...page } = request.page;
     if (sortBy !== "charge") {
       return {
@@ -387,8 +401,20 @@ export const hostSandboxUsageSummaryDowngradeV20ToV10 = defineDowngradePath<
     return { ok: true, value: { ...request, page } };
   },
   downgradeResponse: (response) => {
-    const { sortedBy: _sortedBy, ...rest } = response;
-    return { ok: true, value: rest };
+    const { sortedBy: _sortedBy, totals, ...rest } = response;
+    return {
+      ok: true,
+      value: {
+        ...rest,
+        totals:
+          totals === null
+            ? null
+            : {
+                settledAmountMc: totals.settledAmountMc,
+                sandboxCount: totals.sandboxCount,
+              },
+      },
+    };
   },
 });
 

@@ -241,7 +241,7 @@ function connectedRow(input: TeamsRowInput, app: ConnectedTeamsApp): TeamsRow {
   if (allTeamsAdding(app))
     return {
       ...addingRow(app.name, installKey),
-      note: COPY.setupWait,
+      note: COPY.setupTime,
     };
   const adding = teams.filter((team) => team.state === "adding");
   const failed = teams.filter((team) => team.state === "failed");

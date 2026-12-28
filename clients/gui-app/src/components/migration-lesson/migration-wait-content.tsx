@@ -1,9 +1,11 @@
-import type { ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
 import {
-  BeforeNowShapes,
+  BeforeNowWait,
   type ShownSide,
 } from "@/components/migration-lesson/before-now-view";
 import { MigrationFooter } from "@/components/migration-lesson/lesson-bottom-line";
+import type { WaitList } from "@/components/migration-lesson/use-migration-lesson-window";
+import { waitPairs } from "@/components/migration-lesson/wait-pairs";
 import {
   STEP_LABELS,
   type WaitProgress,
@@ -22,6 +24,7 @@ export function MigrationWaitContent(props: {
   readonly shown: ShownSide;
   readonly title: string;
   readonly description: string;
+  readonly list: WaitList;
   /** What stands at the end of the heading of After. */
   readonly nowSlot: ReactNode;
   /**
@@ -34,16 +37,21 @@ export function MigrationWaitContent(props: {
   /** What stands on its right. */
   readonly children: ReactNode;
 }): ReactNode {
+  const { rows, view, onViewChange } = props.list;
+  const pairs = useMemo(() => waitPairs(rows), [rows]);
   return (
     <>
       <DialogHeader>
         <DialogTitle size="lg">{props.title}</DialogTitle>
         <DialogDescription>{props.description}</DialogDescription>
       </DialogHeader>
-      <BeforeNowShapes
+      <BeforeNowWait
         shown={props.shown}
-        spoken={props.spoken}
+        pairs={pairs}
+        state={view}
+        onStateChange={onViewChange}
         nowSlot={props.nowSlot}
+        spoken={props.spoken}
       />
       <MigrationFooter>
         {props.line === null ? null : (

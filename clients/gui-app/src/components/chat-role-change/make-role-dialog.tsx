@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { toast } from "sonner";
 import type { ChatRolePlace } from "@traycer/protocol/host/epic/chat-role-change";
 import { AskWhatCanChange } from "@/components/chat-role-change/ask-what-can-change";
 import { useComputerName } from "@/components/chat-role-change/use-computer-name";
@@ -18,6 +17,7 @@ import { readCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { changeChatRole } from "@/lib/chat-role-change/change-chat-role";
 import { refusalWords } from "@/lib/chat-role-change/refusal-words";
+import { holdRefusalOf } from "@/lib/chat-role-change/role-change-windows";
 import {
   roleChangeKey,
   useChatChange,
@@ -79,13 +79,18 @@ function Asking(
   // A refusal of an earlier press, made elsewhere, is not this dialog's.
   const [pressed, setPressed] = useState(false);
   const isUp = useRef(false);
+  const isDrawn = !lacksChange && place !== null;
+  useEffect(
+    () => (pressed && isDrawn ? holdRefusalOf(epicId, chatId) : undefined),
+    [pressed, isDrawn, epicId, chatId],
+  );
   useEffect(() => {
     isUp.current = true;
     return () => {
       isUp.current = false;
     };
   }, []);
-  if (lacksChange || place === null) return null;
+  if (!isDrawn) return null;
   const isPending = change?.kind === "on-its-way";
   // It is asked once this is open; the menu knows only that it can be asked.
   const cannot =
@@ -98,11 +103,7 @@ function Asking(
     const chats = [{ id: chatId, kind: from }];
     await changeChatRole({ epicId, hostId, chats, place }, wayTo(hostId));
     const end = useRoleChangeStore.getState().changes.get(key);
-    if (end?.kind !== "refused") {
-      if (isUp.current) close();
-    } else if (!isUp.current) {
-      toast.error(refusalWords(end.refusal, { computer }));
-    }
+    if (end?.kind !== "refused" && isUp.current) close();
   };
 
   return (

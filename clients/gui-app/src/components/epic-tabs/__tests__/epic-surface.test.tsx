@@ -227,7 +227,16 @@ vi.mock("@/components/task-bots/bot-settings-dialog", () => ({
 }));
 
 vi.mock("@/components/chat-role-change/task-chats-window", () => ({
-  TaskChatsWindowMount: () => null,
+  TaskChatsWindowMount: (props: {
+    readonly epicId: string;
+    readonly tabId: string;
+  }) => (
+    <div
+      data-epic-id={props.epicId}
+      data-tab-id={props.tabId}
+      data-testid="task-chats-window-mount"
+    />
+  ),
 }));
 
 // The bridge reads the open task's store, which this suite's fake handle lacks.
@@ -326,6 +335,14 @@ describe("<EpicSurface />", () => {
     expect(sidebars.map((element) => element.dataset.epicId)).toEqual([
       "epic-a",
       "epic-b",
+    ]);
+    expect(
+      screen
+        .getAllByTestId("task-chats-window-mount")
+        .map((element) => [element.dataset.epicId, element.dataset.tabId]),
+    ).toEqual([
+      ["epic-a", "tab-a"],
+      ["epic-b", "tab-b"],
     ]);
     expect(screen.getByTestId("epic-canvas-body-tab-a")).not.toBeNull();
     expect(screen.getByTestId("epic-canvas-body-tab-b")).not.toBeNull();
