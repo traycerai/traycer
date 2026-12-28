@@ -13,7 +13,7 @@ import {
 
 interface Shown {
   readonly side: BeforeNowSide;
-  readonly lit: BeforeNowState["lit"];
+  readonly view: Pick<BeforeNowState, "lit" | "sought">;
   readonly children: ReactNode;
 }
 
@@ -22,7 +22,7 @@ interface Shown {
  * On a phone, whose window scrolls as a whole, each `side` has its own: the first
  * row under the tabs stays there as the wait changes and turns into the lesson,
  * and a side comes back where it was left. A press that shows its chat on the
- * other side goes first.
+ * other side goes first, and so does a chat that was just changed.
  *
  * A class because `getSnapshotBeforeUpdate` is the one place React reads the DOM
  * before a commit changes it. What the last scroll said is old on a turned phone.
@@ -47,13 +47,16 @@ export class WindowPlaces extends Component<Shown, unknown, number> {
   }
 
   override componentDidUpdate(prev: Shown, _: unknown, view: number): void {
-    const { side, lit } = this.props;
-    const isPress = lit !== null && lit !== prev.lit && lit.from !== side;
+    const { side, view: shown } = this.props;
+    const { lit, sought } = shown;
+    const showsRow =
+      (lit !== null && lit !== prev.view.lit && lit.from !== side) ||
+      (sought !== null && sought !== prev.view.sought);
     const phone = phoneAround(this.mark.current);
     // The other form starts at its beginning, each time.
     if (phone === null) this.sides.clear();
     else this.wide.current = null;
-    if (isPress || phone === null) return;
+    if (showsRow || phone === null) return;
     const { scroller, tabs } = phone;
     const rows = placesOfRows(scroller);
     if (rows.size === 0) return;

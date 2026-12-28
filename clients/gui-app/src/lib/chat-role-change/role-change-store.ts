@@ -162,22 +162,22 @@ export function useChatChange(
   return moved === null || moved.isListLate ? change : null;
 }
 
-/** Those of the chats whose row says how their last press went. */
-export function useChatsWithChange(
+/** What the rows of the chats say, by chat. Those that say nothing are left out. */
+export function useChatChanges(
   epicId: string,
   chatIds: readonly string[],
-): readonly string[] {
+): ReadonlyMap<string, ChatChange> {
   const personId = useCloudChatViewerId();
   const changes = useRoleChangeStore((state) => state.changes);
-  return useMemo(
-    () =>
-      changes.size === 0
-        ? []
-        : chatIds.filter((id) =>
-            changes.has(roleChangeKey(personId, epicId, id)),
-          ),
-    [personId, epicId, chatIds, changes],
-  );
+  return useMemo(() => {
+    const byChat = new Map<string, ChatChange>();
+    if (changes.size === 0) return byChat;
+    for (const id of chatIds) {
+      const change = changes.get(roleChangeKey(personId, epicId, id));
+      if (change !== undefined) byChat.set(id, change);
+    }
+    return byChat;
+  }, [personId, epicId, chatIds, changes]);
 }
 
 export function useDoneChange(epicId: string): DoneChange | null {
