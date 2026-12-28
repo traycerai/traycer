@@ -3,18 +3,14 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 
 interface ArtifactDeletionCards {
-  readonly acknowledge: () => void;
+  readonly acknowledge: () => readonly string[];
   readonly release: () => void;
 }
 
-const NO_CARDS: ArtifactDeletionCards = {
-  acknowledge() {},
-  release() {},
-};
-
 /**
  * Hide the deletion card only on open occurrences this request is deleting.
- * The route sweep and Back still make their own record decisions.
+ * Acknowledge returns the IDs that can still be marked as the viewer's removal.
+ * A pending whole-list delete follows its IDs even after their tabs close.
  */
 export function beginArtifactDeletionCards(
   tabId: string,
@@ -23,25 +19,31 @@ export function beginArtifactDeletionCards(
 ): ArtifactDeletionCards {
   const store = useEpicCanvasStore;
   const canvas = store.getState().canvasByTabId[tabId];
-  if (canvas === undefined) return NO_CARDS;
   const wanted = new Set(artifactIds);
-  const targets = Object.values(canvas.tilesByInstanceId).flatMap((tile) =>
-    tile !== undefined && isEpicArtifactKind(tile.type) && wanted.has(tile.id)
-      ? [tile]
-      : [],
+  const targets = Object.values(canvas?.tilesByInstanceId ?? {}).flatMap(
+    (tile) =>
+      tile !== undefined && isEpicArtifactKind(tile.type) && wanted.has(tile.id)
+        ? [tile]
+        : [],
   );
-  if (targets.length === 0) return NO_CARDS;
+  if (targets.length === 0 && wholeList === null) {
+    return { acknowledge: () => artifactIds, release() {} };
+  }
 
   const marker = Symbol();
   const before = wholeList?.store.getState().artifacts;
   let acknowledged = false;
-  store.setState((state) => {
-    const marks = new Map(state.ownArtifactDeletionTabs);
-    for (const tile of targets) marks.set(tile.instanceId, marker);
-    return { ownArtifactDeletionTabs: marks };
-  });
+  const pendingRemovals = new Map<string, "deleted" | "restored">();
+  if (targets.length > 0) {
+    store.setState((state) => {
+      const marks = new Map(state.ownArtifactDeletionTabs);
+      for (const tile of targets) marks.set(tile.instanceId, marker);
+      return { ownArtifactDeletionTabs: marks };
+    });
+  }
 
   function retire(where: (artifactId: string) => boolean): void {
+    if (targets.length === 0) return;
     store.setState((state) => {
       const marks = new Map(state.ownArtifactDeletionTabs);
       for (const tile of targets) {
@@ -54,40 +56,65 @@ export function beginArtifactDeletionCards(
     });
   }
 
-  function updateWholeList(): void {
-    const state = wholeList?.store.getState();
-    if (state === undefined) return;
+  function release(): void {
+    stopList?.();
+    stopCanvas?.();
+    retire(() => true);
+  }
+
+  const stopList = wholeList?.store.subscribe((state, previous) => {
     if (
       state.writeSessionEnded ||
       state.accessLost ||
       state.epicDeleted !== null
     ) {
-      retire(() => true);
+      release();
       return;
     }
-    const { artifacts } = state;
-    if (acknowledged && artifacts !== before)
-      retire((artifactId) => Object.hasOwn(artifacts.byId, artifactId));
-  }
-
-  // The list can receive a restore while a draft has taken the task off screen.
-  const stopList = wholeList?.store.subscribe(updateWholeList);
-  const stopCanvas = store.subscribe((state) => {
+    const { artifacts, deletedArtifacts } = state;
+    if (acknowledged) {
+      if (artifacts !== previous.artifacts)
+        retire((id) => Object.hasOwn(artifacts.byId, id));
+      return;
+    }
     if (
-      targets.some(
-        (tile) => state.ownArtifactDeletionTabs.get(tile.instanceId) === marker,
-      )
+      artifacts === previous.artifacts &&
+      deletedArtifacts === previous.deletedArtifacts
     )
       return;
-    stopList?.();
-    stopCanvas();
+    for (const id of wanted) {
+      const removal = pendingRemovals.get(id);
+      if (removal === "restored") continue;
+      if (Object.hasOwn(artifacts.byId, id)) {
+        if (removal === "deleted") pendingRemovals.set(id, "restored");
+      } else if (
+        Object.hasOwn(deletedArtifacts.byId, id) &&
+        deletedArtifacts.byId[id] !== previous.deletedArtifacts.byId[id]
+      ) {
+        pendingRemovals.set(id, "deleted");
+      }
+    }
   });
+
+  function stopWhenCardsClose(): void {
+    const marks = store.getState().ownArtifactDeletionTabs;
+    if (targets.some((tile) => marks.get(tile.instanceId) === marker)) return;
+    stopCanvas?.();
+    if (acknowledged) stopList?.();
+  }
+
+  const stopCanvas =
+    targets.length === 0 ? undefined : store.subscribe(stopWhenCardsClose);
 
   return {
     acknowledge() {
       acknowledged = true;
-      updateWholeList();
+      const artifacts = wholeList?.store.getState().artifacts;
+      if (artifacts !== undefined && artifacts !== before)
+        retire((id) => Object.hasOwn(artifacts.byId, id));
+      stopWhenCardsClose();
+      return [...wanted].filter((id) => pendingRemovals.get(id) !== "restored");
     },
-    release: () => retire(() => true),
+    release,
   };
 }

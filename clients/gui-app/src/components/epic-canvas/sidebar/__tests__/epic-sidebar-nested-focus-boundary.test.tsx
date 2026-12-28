@@ -539,6 +539,7 @@ vi.mock("@/stores/epics/canvas/store", () => ({
       },
       getState: () => ({
         canvasByTabId: testState.canvasByTabId,
+        ownArtifactDeletionTabs: testState.ownArtifactDeletionTabs,
         markArtifactSelfDeleted: testState.markArtifactSelfDeleted,
         tabsById: { [TAB_ID]: { epicId: EPIC_ID } },
         prepareOpenTileInTabFocusTargetFromSource:

@@ -2155,11 +2155,9 @@ function SidebarBulkDeleteController(props: {
               .then(
                 (reply) => {
                   if (reply.deleted) {
-                    cards.acknowledge();
                     const { markArtifactSelfDeleted } =
                       useEpicCanvasStore.getState();
-                    for (const id of markedIdsByTarget[index])
-                      markArtifactSelfDeleted(id);
+                    cards.acknowledge().forEach(markArtifactSelfDeleted);
                   } else cards.release();
                   return reply;
                 },

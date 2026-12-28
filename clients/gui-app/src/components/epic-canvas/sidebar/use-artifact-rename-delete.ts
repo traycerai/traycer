@@ -236,8 +236,7 @@ export function useArtifactRenameDelete(args: {
     );
     const cards = beginArtifactDeletionCards(tabId, selfDeletedIds, epicHandle);
     const handleDeleteSuccess = () => {
-      cards.acknowledge();
-      selfDeletedIds.forEach(markArtifactSelfDeleted);
+      cards.acknowledge().forEach(markArtifactSelfDeleted);
       changeConfirmDeleteOpen(false);
       const found = findOpenArtifactInTab(tabId, nodeId);
       if (found !== null) {

@@ -1,4 +1,9 @@
-import { sweepRemovedCanvasTabs } from "@/components/epic-canvas/hooks/removed-artifact-tab-notice";
+import {
+  forgetNotifiedRemovedArtifacts,
+  resetNotifiedRemovedArtifactsForTests,
+  sweepRemovedCanvasTabs,
+  takeRestoredOwnDeletions,
+} from "@/components/epic-canvas/hooks/removed-artifact-tab-notice";
 /**
  * An acknowledgement marks the deleted subtree for the local removal notice
  * when the host's marker omits attribution. Pending and refused deletes leave
@@ -138,6 +143,7 @@ describe("self-delete subtree marking", () => {
 
   beforeEach(() => {
     deleteState.mutate.mockReset();
+    resetNotifiedRemovedArtifactsForTests();
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
     queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
@@ -395,6 +401,165 @@ describe("self-delete subtree marking", () => {
           .getState()
           .ownArtifactDeletionTabs.has(child.instanceId),
       ).toBe(false);
+    },
+  );
+
+  function showDeleted(task: OpenedStoreForTest, ids: readonly string[]): void {
+    const all = buildFolderArtifacts();
+    const live = all.allIds.filter((id) => !ids.includes(id));
+    const byId = Object.fromEntries(
+      live.map((id) => {
+        const row = all.byId[id];
+        return [
+          id,
+          {
+            ...row,
+            parentId:
+              row.parentId !== null && ids.includes(row.parentId)
+                ? null
+                : row.parentId,
+          },
+        ];
+      }),
+    );
+    const artifacts = { allIds: live, byId };
+    task.store.setState({
+      artifacts,
+      tree: projectTreeSlice(artifacts, { allIds: [], byId: {} }),
+      deletedArtifacts: {
+        allIds: ids,
+        byId: Object.fromEntries(
+          ids.map((id) => [
+            id,
+            {
+              id,
+              kind: all.byId[id].kind,
+              title: all.byId[id].title,
+              status: null,
+              deletedAt: "2026-12-27T15:00:00.000Z",
+            },
+          ]),
+        ),
+      },
+    });
+  }
+
+  function sweep(task: OpenedStoreForTest): readonly string[] {
+    const { artifacts, deletedArtifacts } = task.store.getState();
+    const liveIds = new Set(artifacts.allIds);
+    const state = useEpicCanvasStore.getState();
+    forgetNotifiedRemovedArtifacts(EPIC_ID, liveIds);
+    takeRestoredOwnDeletions(
+      EPIC_ID,
+      state.selfDeletedArtifactIds,
+      liveIds,
+      deletedArtifacts.byId,
+    ).forEach(state.unmarkArtifactSelfDeleted);
+    const canvas = state.canvasByTabId[TAB_ID];
+    if (!canvas) throw new Error("expected a canvas");
+    const notices: string[] = [];
+    sweepRemovedCanvasTabs({
+      epicId: EPIC_ID,
+      tabId: TAB_ID,
+      canvas,
+      indexSessionActive: false,
+      keepsTile: ({ id }) => liveIds.has(id),
+      hasLiveRecord: (id) => liveIds.has(id),
+      liveArtifactsById: artifacts.byId,
+      deletedById: deletedArtifacts.byId,
+      selfDeletedIds: useEpicCanvasStore.getState().selfDeletedArtifactIds,
+      ownArtifactDeletionTabs: state.ownArtifactDeletionTabs,
+      removalNoticesSupported: true,
+      viewerUserId: "user-viewer",
+      resolvePerson: () => null,
+      closeCanvasTab: state.closeCanvasTab,
+      replaceArtifactTileInTab: state.replaceArtifactTileInTab,
+      createInstanceId: () => "replacement",
+      notify: (notice) => notices.push(notice),
+    });
+    return notices;
+  }
+
+  async function pressFolderDelete(
+    surface: "desktop" | "phone",
+  ): Promise<void> {
+    if (surface === "desktop") {
+      const { result } = renderHook(
+        () =>
+          useArtifactRenameDelete({
+            epicId: EPIC_ID,
+            tabId: TAB_ID,
+            nodeId: "folder-1",
+            nodeName: "Folder",
+            canMutate: true,
+          }),
+        { wrapper: Wrapper },
+      );
+      act(() => result.current.confirmDelete());
+    } else {
+      render(
+        <SwitcherRowActions
+          epicId={EPIC_ID}
+          tabId={TAB_ID}
+          kind="artifact"
+          nodeId="folder-1"
+          name="Folder"
+          artifactType="spec"
+          pressHandle={null}
+        />,
+        { wrapper: Wrapper },
+      );
+      fireEvent.pointerDown(screen.getByTestId("switcher-more-folder-1"), {
+        button: 0,
+      });
+      fireEvent.click(screen.getByTestId("switcher-delete-folder-1"));
+      fireEvent.click(screen.getByTestId("confirm-action"));
+    }
+    await waitFor(() => expect(deleteState.mutate).toHaveBeenCalledOnce());
+  }
+
+  it.each([
+    { surface: "desktop", order: "restore first" },
+    { surface: "phone", order: "restore first" },
+    { surface: "desktop", order: "reply first" },
+  ] as const)(
+    "classifies later removals after $order on the $surface row",
+    async ({ surface, order }) => {
+      const task = opened;
+      if (task === null) throw new Error("expected an open task");
+      await task.flush();
+      const tiles = twoTabArtifactTiles(EPIC_ID, TAB_ID, "other-tab");
+      const subtree = ["folder-1", "child-1", "grandchild-1"];
+      tiles.open(subtree);
+      await pressFolderDelete(surface);
+      const [, callbacks] = deleteState.mutate.mock.calls[0];
+      if (order === "reply first") {
+        act(() => callbacks.onSuccess());
+        expect(useEpicCanvasStore.getState().selfDeletedArtifactIds).toEqual(
+          new Set(subtree),
+        );
+        act(() => {
+          showDeleted(task, subtree);
+          expect(sweep(task)).toEqual([]);
+        });
+        return;
+      }
+
+      act(() => {
+        showDeleted(task, subtree);
+        expect(sweep(task)).toEqual([]);
+        showDeleted(task, ["folder-1", "grandchild-1"]);
+        expect(sweep(task)).toEqual([]);
+        callbacks.onSuccess();
+      });
+      act(() => {
+        tiles.open(["child-1"]);
+        showDeleted(task, subtree);
+        expect(sweep(task)).toEqual(["Child was removed"]);
+      });
+      expect(useEpicCanvasStore.getState().selfDeletedArtifactIds).toEqual(
+        new Set(["folder-1", "grandchild-1"]),
+      );
     },
   );
 

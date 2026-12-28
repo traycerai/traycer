@@ -1,4 +1,8 @@
-import { sweepRemovedCanvasTabs } from "@/components/epic-canvas/hooks/removed-artifact-tab-notice";
+import {
+  forgetNotifiedRemovedArtifacts,
+  sweepRemovedCanvasTabs,
+  takeRestoredOwnDeletions,
+} from "@/components/epic-canvas/hooks/removed-artifact-tab-notice";
 import { STATE_STREAM_VERSION_UNAVAILABLE } from "@traycer/protocol/host-transport/remote/stream-codec";
 import { absentLaneUnaries } from "@/stores/epics/open-epic/test-support/absent-lane-unaries";
 import {
@@ -2298,6 +2302,11 @@ describe("epic sidebar selection mode", () => {
         "preserves a restored artifact when it comes back after the batch ends",
     },
     {
+      restore: "notice after restore",
+      title:
+        "notifies about a later removal after the bulk Delete was restored before its reply",
+    },
+    {
       restore: "notice",
       title:
         "keeps the group Delete silent when the list changes before either reply",
@@ -2446,54 +2455,6 @@ describe("epic sidebar selection mode", () => {
       );
       expect(openInstance(oldTile.instanceId)).toEqual(oldTile);
 
-      if (restore === "notice") {
-        const state = canvas.getState();
-        const openCanvas = state.canvasByTabId[tabId];
-        if (!openCanvas) throw new Error("Expected an open task canvas");
-        const notify = vi.fn();
-        const close = vi.fn(state.closeCanvasTab);
-        expect(state.selfDeletedArtifactIds.has(first.id)).toBe(false);
-        sweepRemovedCanvasTabs({
-          epicId: EPIC_ID,
-          tabId,
-          canvas: openCanvas,
-          indexSessionActive: false,
-          keepsTile: (tile) => tile.id !== first.id,
-          hasLiveRecord: (id) => id !== first.id,
-          liveArtifactsById: handle.store.getState().artifacts.byId,
-          deletedById: handle.store.getState().deletedArtifacts.byId,
-          selfDeletedIds: state.selfDeletedArtifactIds,
-          ownArtifactDeletionTabs: state.ownArtifactDeletionTabs,
-          removalNoticesSupported: true,
-          viewerUserId: "editor",
-          resolvePerson: () => null,
-          closeCanvasTab: close,
-          replaceArtifactTileInTab: vi.fn(),
-          createInstanceId: () => "replacement",
-          notify,
-        });
-        expect(close).toHaveBeenCalledWith(
-          tabId,
-          expect.any(String),
-          oldTile.instanceId,
-        );
-        expect(notify).not.toHaveBeenCalled();
-        await act(async () => {
-          firstReply.resolve({ deleted: true });
-          secondReply.resolve({ deleted: false });
-          await handle.flush();
-        });
-        expect(canvas.getState().selfDeletedArtifactIds.has(second.id)).toBe(
-          false,
-        );
-        return;
-      }
-
-      await act(async () => {
-        firstReply.resolve({ deleted: true });
-        await handle.flush();
-      });
-
       const restoreFirst = () =>
         act(async () => {
           lanes.serve(
@@ -2507,6 +2468,100 @@ describe("epic sidebar selection mode", () => {
             first.id,
           );
         });
+      const noticeSweep = () => {
+        const state = canvas.getState();
+        const openCanvas = state.canvasByTabId[tabId];
+        if (!openCanvas) throw new Error("Expected an open task canvas");
+        const { artifacts, deletedArtifacts } = handle.store.getState();
+        const liveIds = new Set(artifacts.allIds);
+        forgetNotifiedRemovedArtifacts(EPIC_ID, liveIds);
+        takeRestoredOwnDeletions(
+          EPIC_ID,
+          state.selfDeletedArtifactIds,
+          liveIds,
+          deletedArtifacts.byId,
+        ).forEach(state.unmarkArtifactSelfDeleted);
+        const notify = vi.fn();
+        const close = vi.fn(state.closeCanvasTab);
+        sweepRemovedCanvasTabs({
+          epicId: EPIC_ID,
+          tabId,
+          canvas: openCanvas,
+          indexSessionActive: false,
+          keepsTile: (tile) => liveIds.has(tile.id),
+          hasLiveRecord: (id) => liveIds.has(id),
+          liveArtifactsById: artifacts.byId,
+          deletedById: deletedArtifacts.byId,
+          selfDeletedIds: canvas.getState().selfDeletedArtifactIds,
+          ownArtifactDeletionTabs: state.ownArtifactDeletionTabs,
+          removalNoticesSupported: true,
+          viewerUserId: "editor",
+          resolvePerson: () => null,
+          closeCanvasTab: close,
+          replaceArtifactTileInTab: vi.fn(),
+          createInstanceId: () => "replacement",
+          notify,
+        });
+        return { close, notify };
+      };
+
+      if (restore === "notice" || restore === "notice after restore") {
+        expect(canvas.getState().selfDeletedArtifactIds.has(first.id)).toBe(
+          false,
+        );
+        const { close, notify } = noticeSweep();
+        expect(close).toHaveBeenCalledWith(
+          tabId,
+          expect.any(String),
+          oldTile.instanceId,
+        );
+        expect(notify).not.toHaveBeenCalled();
+        if (restore === "notice after restore") {
+          await restoreFirst();
+          expect(noticeSweep().notify).not.toHaveBeenCalled();
+        }
+        await act(async () => {
+          firstReply.resolve({ deleted: true });
+          secondReply.resolve({ deleted: false });
+          await handle.flush();
+        });
+        expect(canvas.getState().selfDeletedArtifactIds.has(second.id)).toBe(
+          false,
+        );
+        if (restore === "notice after restore") {
+          canvas.getState().openTileInTab(tabId, restoredTile);
+          await act(async () => {
+            lanes.serve(
+              laneTask({
+                authorityEpoch: "removed-again-epoch",
+                deletedArtifacts: [
+                  {
+                    id: first.id,
+                    title: first.title,
+                    kind: "spec",
+                    deletedAt: "2026-12-27T15:01:00.000Z",
+                    revision: 4,
+                  },
+                ],
+              }),
+            );
+            await handle.flush();
+          });
+          expect(handle.store.getState().deletedArtifacts.allIds).toContain(
+            first.id,
+          );
+          expect(noticeSweep().notify).toHaveBeenCalledExactlyOnceWith(
+            "One was removed",
+          );
+        }
+        return;
+      }
+
+      await act(async () => {
+        firstReply.resolve({ deleted: true });
+        await handle.flush();
+      });
+
       if (restore === "before") await restoreFirst();
       await act(async () => {
         secondReply.resolve({ deleted: true });

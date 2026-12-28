@@ -670,8 +670,7 @@ function SwitcherRowActionsBody(
         },
         {
           onSuccess: () => {
-            cards.acknowledge();
-            selfDeletedIds.forEach(markArtifactSelfDeleted);
+            cards.acknowledge().forEach(markArtifactSelfDeleted);
             closeOpenTile();
           },
           onError: cards.release,
