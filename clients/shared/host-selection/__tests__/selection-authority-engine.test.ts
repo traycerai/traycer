@@ -9908,3 +9908,191 @@ describe("SelectionAuthorityEngineImpl - Traycer cloud at once while the local c
     authority.dispose();
   });
 });
+describe("idle relay retirement", () => {
+  it("only accepts an idle retirement on the loss of a relay session", () => {
+    const report = {
+      ...sessionEvidence("B", "reader", "lost", 1),
+      idleRetirement: true,
+    };
+    expect(parseSelectionEvidenceReport(report)).toMatchObject({
+      idleRetirement: true,
+    });
+    for (const other of [
+      { transportKind: "local-ws" },
+      { transition: "established" },
+      { idleRetirement: "yes" },
+    ]) {
+      expect(
+        parseSelectionEvidenceReport({ ...report, ...other }),
+      ).not.toHaveProperty("idleRetirement");
+    }
+    const demand = { kind: "relay-demand", hostId: "B", at: 1 };
+    expect(parseSelectionEvidenceReport(demand)).toEqual(demand);
+    expect(parseSelectionEvidenceReport({ ...demand, at: null })).toBeNull();
+  });
+
+  function setup() {
+    const clock = createFakeAuthorityClock(0);
+    const hosts = [fleetHost("A", "remote"), fleetHost("B", "remote")];
+    const authority = createTestAuthority({
+      initialFleet: { identityGeneration: 0, localHostId: null, hosts },
+      initialIdentityKey: "acct-1",
+      clock,
+    });
+    const { engine } = authority;
+    const first = attachReporter(engine, "main");
+    const second = attachReporter(engine, "other");
+    engine.ingestEvidence(
+      "main",
+      first,
+      sessionEvidence("A", "primary", "established", 0),
+    );
+    const report = (
+      id: string,
+      action: "open" | "lost" | "idle" | "detach",
+    ) => {
+      const window = id === "sibling" ? "other" : "main";
+      if (action === "detach") {
+        engine.reporterDetached(window);
+        return;
+      }
+      engine.ingestEvidence(window, window === "main" ? first : second, {
+        ...sessionEvidence(
+          "B",
+          id,
+          action === "open" ? "established" : "lost",
+          clock.now(),
+        ),
+        ...(action === "idle" ? { idleRetirement: true as const } : {}),
+      });
+    };
+    const demand = () =>
+      engine.ingestEvidence("main", first, {
+        kind: "relay-demand",
+        hostId: "B",
+        at: clock.now(),
+      });
+    const state = () => findLease(engine.snapshot().leases, "B")?.status;
+    const cutoffs = () =>
+      engine
+        .snapshot()
+        .editorRecoveries?.filter((row) => row.hostId === "B")
+        .map((row) => row.deadline) ?? [];
+    report("one", "open");
+    return { authority, clock, report, demand, state, cutoffs };
+  }
+
+  it.each(["lost", "detach", "idle"] as const)(
+    "does not lose a sibling %s when another window idles last",
+    (action) => {
+      const { authority, clock, report, state } = setup();
+      report("sibling", "open");
+      report("sibling", action);
+      clock.advance(20_000);
+      expect(state()).toBe("ready");
+      report("one", "idle");
+      clock.advance(89_999);
+      expect(state()).toBe("connecting");
+      clock.advance(1);
+      expect(state()).toBe(action === "idle" ? "connecting" : "dead");
+      authority.dispose();
+    },
+  );
+
+  it.each(["lost", "detach"] as const)(
+    "bounds a sibling %s after an idle release",
+    (action) => {
+      const { authority, clock, report, state } = setup();
+      report("sibling", "open");
+      report("one", "idle");
+      clock.advance(20_000);
+      report("sibling", action);
+      clock.advance(89_999);
+      expect(state()).toBe("connecting");
+      clock.advance(1);
+      expect(state()).toBe("dead");
+      report("back", "open");
+      expect(state()).toBe("ready");
+      authority.dispose();
+    },
+  );
+
+  it.each(["waiting", "sibling", "idle"] as const)(
+    "preserves the %s relay bound across an inconclusive registry refresh",
+    (mode) => {
+      const { authority, clock, report, demand, state } = setup();
+      if (mode === "sibling") {
+        report("sibling", "open");
+        report("sibling", "lost");
+      } else report("one", "idle");
+      if (mode === "waiting") demand();
+      clock.advance(10_000);
+      for (const route of ["relay-unconfirmed", "relay"] as const) {
+        authority.fleet.publish(0, null, [
+          fleetHost("A", "remote"),
+          routedHost("B", route),
+        ]);
+      }
+      if (mode === "sibling") report("one", "idle");
+      if (mode === "idle") demand();
+      clock.advance(mode === "waiting" ? 79_999 : 89_999);
+      expect(state()).toBe("connecting");
+      clock.advance(1);
+      expect(state()).toBe("dead");
+      authority.dispose();
+    },
+  );
+
+  it.each([
+    routedHost("B", "direct"),
+    { ...fleetHost("B", "remote"), teamOwned: true },
+  ])(
+    "forgets a dormant relay after its route or owner changes (%o)",
+    (other) => {
+      const { authority, clock, report, demand, state } = setup();
+      report("one", "idle");
+      authority.fleet.publish(0, null, [fleetHost("A", "remote"), other]);
+      demand();
+      clock.advance(150_000);
+      expect(state()).toBe("connecting");
+      authority.dispose();
+    },
+  );
+
+  it("preserves a pinned editor cutoff across another window's brief return", () => {
+    const { authority, clock, report, cutoffs, state } = setup();
+    report("one", "lost");
+    clock.advance(1_000);
+    report("sibling", "open");
+    clock.advance(60_000);
+    report("sibling", "idle");
+    expect(cutoffs()).toEqual([90_000, 151_000]);
+    clock.advance(29_000);
+    expect(cutoffs()).toEqual([151_000]);
+    clock.advance(61_000);
+    expect(state()).toBe("dead");
+    authority.dispose();
+  });
+
+  it("bounds a silent reopen just once without making a new editor recovery on a short successful read", () => {
+    const { authority, clock, report, demand, state, cutoffs } = setup();
+    report("one", "idle");
+    clock.advance(180_000);
+    expect(state()).toBe("connecting");
+    demand();
+    expect(cutoffs()).toEqual([]);
+    clock.advance(1_000);
+    report("new", "open");
+    clock.advance(60_000);
+    report("new", "idle");
+    clock.advance(180_000);
+    expect(state()).toBe("connecting");
+    demand();
+    clock.advance(89_999);
+    demand();
+    expect(state()).toBe("connecting");
+    clock.advance(1);
+    expect(state()).toBe("dead");
+    authority.dispose();
+  });
+});

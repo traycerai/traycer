@@ -583,7 +583,9 @@ interface HostEvidence {
    * stale claim.
    */
   provedAliveAtLeastOnce: boolean;
-  /** Set by a last session loss, never by discovery, selection or a dial. */
+  /** A clean idle release suspends the bound until a reader really dials.
+   * A real loss behind a sibling must still count when the last sibling leaves. */
+  relayWait: "idle" | "demand" | "lost-behind-sibling" | null;
   sessionDeadline: number | null;
   /** A restarting local host may briefly be listed only by its relay route. */
   sessionWasLocal: boolean;
@@ -601,6 +603,7 @@ function emptyHostEvidence(): HostEvidence {
     finalStopEnsureHoldUntil: null,
     stoppedHostInstanceIds: new Set(),
     provedAliveAtLeastOnce: false,
+    relayWait: null,
     sessionDeadline: null,
     sessionWasLocal: false,
     nobodySignedIn: false,
@@ -1180,6 +1183,17 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       return;
     }
     switch (report.kind) {
+      case "relay-demand": {
+        const evidence = this.evidence.get(report.hostId);
+        if (
+          evidence?.relayWait !== "idle" ||
+          this.hasLiveSession(report.hostId)
+        )
+          return;
+        evidence.relayWait = "demand";
+        this.recordLastSessionLoss(report.hostId);
+        break;
+      }
       case "dial":
         this.ingestDial(attachment, report);
         break;
@@ -1489,10 +1503,46 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
    * One deadline per outage, shared by all windows. A sandbox has its own
    * lifecycle and a resting one may have no session for as long as it sleeps.
    */
-  private armPostSessionCeiling(hostId: string): void {
+  private armPostSessionCeiling(hostId: string, idle: boolean): void {
     // Draining sockets were already counted at the final stop.
-    if (this.evidence.get(hostId)?.awaitingAuthenticatedSession) return;
-    if (this.hasLiveSession(hostId)) return;
+    if (
+      hostId === POOL_HOST_ID ||
+      this.evidence.get(hostId)?.awaitingAuthenticatedSession
+    )
+      return;
+    const host = this.fleet.hosts.find((entry) => entry.hostId === hostId);
+    if (this.hasFleetAnswer && (!host || host.kind === "sandbox")) return;
+    const evidence = this.hostEvidence(hostId);
+    if (this.hasLiveSession(hostId)) {
+      if (!idle) evidence.relayWait = "lost-behind-sibling";
+      return;
+    }
+    const serving = this.selection.servingPeer;
+    // Ending our own healthy linger is not evidence that the computer went
+    // away. Retract readiness and let the registry speak until the next dial.
+    if (
+      idle &&
+      evidence.relayWait === null &&
+      evidence.sessionDeadline === null &&
+      evidence.restartEpisodeEndsAt === null &&
+      !evidence.finalStop &&
+      !evidence.nobodySignedIn &&
+      this.selection.effectiveHostId !== hostId &&
+      serving?.kind === "computer" &&
+      serving.hostId !== hostId &&
+      this.hasFleetAnswer &&
+      host?.kind === "remote" &&
+      !host.teamOwned &&
+      host.route === "relay" &&
+      !this.selection.editorRecoveries?.some(
+        (row) =>
+          row.hostId === hostId && row.deadline > this.options.clock.now(),
+      )
+    ) {
+      evidence.relayWait = "idle";
+      return;
+    }
+    evidence.relayWait = null;
     this.recordLastSessionLoss(hostId);
   }
 
@@ -1524,7 +1574,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     }
     record.attachment = null;
     for (const hostId of hostIds) {
-      this.armPostSessionCeiling(hostId);
+      this.armPostSessionCeiling(hostId, false);
     }
   }
 
@@ -1582,6 +1632,8 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     // A dial or a successful local startup can precede the session or have
     // no session follow it. Neither extends an open chat's wait.
     if (sessionEstablished && !evidence.awaitingAuthenticatedSession) {
+      if (evidence.relayWait !== "lost-behind-sibling")
+        evidence.relayWait = null;
       evidence.sessionDeadline = null;
       evidence.sessionWasLocal = hostId === this.fleet.localHostId;
     }
@@ -1791,7 +1843,12 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       const session = attachment.sessions.get(report.sessionId);
       if (session !== undefined) {
         attachment.sessions.delete(report.sessionId);
-        this.armPostSessionCeiling(session.hostId);
+        this.armPostSessionCeiling(
+          session.hostId,
+          report.idleRetirement === true &&
+            session.transportKind === "remote-relay" &&
+            report.hostId === session.hostId,
+        );
         return;
       }
       // `lost` before `established` (reordered delivery): tombstone the id so
@@ -2033,11 +2090,26 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     const present = new Map(
       this.fleet.hosts.map((entry) => [entry.hostId, entry]),
     );
+    const previousEntries = new Map(
+      previous.hosts.map((entry) => [entry.hostId, entry]),
+    );
     for (const [hostId, evidence] of this.evidence) {
       const host = present.get(hostId);
       if (host === undefined) this.evidence.delete(hostId);
-      else if (host.kind === "sandbox") {
-        evidence.sessionDeadline = null;
+      else {
+        const old = previousEntries.get(hostId);
+        // An inconclusive listing or a changed relay reachability verdict
+        // still describes the same transport. Keep its original wait.
+        if (
+          evidence.relayWait !== null &&
+          (old?.kind !== host.kind ||
+            (old.route === "direct") !== (host.route === "direct") ||
+            old.teamOwned !== host.teamOwned)
+        ) {
+          if (evidence.relayWait === "demand") evidence.sessionDeadline = null;
+          evidence.relayWait = null;
+        }
+        if (host.kind === "sandbox") evidence.sessionDeadline = null;
       }
     }
     for (const hostId of Array.from(this.seenTombstoneIds.keys())) {
@@ -2046,9 +2118,6 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     for (const hostId of Array.from(this.dialStalls.keys())) {
       if (!present.has(hostId)) this.dialStalls.delete(hostId);
     }
-    const previousEntries = new Map(
-      previous.hosts.map((entry) => [entry.hostId, entry]),
-    );
     for (const { attachment } of this.reporters.values()) {
       if (attachment === null) continue;
       for (const [hostId, parkIds] of attachment.absentParks) {
@@ -3763,6 +3832,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       const evidence = this.evidence.get(hostId);
       if (
         !evidence ||
+        evidence.relayWait === "demand" ||
         evidence.nobodySignedIn ||
         lease.dead?.reason === "incompatible"
       )

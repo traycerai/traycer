@@ -55,6 +55,7 @@ import { acquireLocalStreamClient } from "../local-fallback-stream-client";
 import { TEAM_MEMBERSHIP_REQUIRED } from "../../local-open-auth";
 import {
   acquireRemoteSession,
+  waitingRemoteSessionHostIds,
   hasBorrowableRemoteSession,
   hasReadyRemoteSession,
   liveRemoteSessionHostIds,
@@ -3165,5 +3166,89 @@ describe("a sweep that closes a free pool beside a queued one", () => {
     await settle();
 
     expect(oldPoolDials()).toHaveLength(1);
+  });
+});
+
+describe("pending relay demand", () => {
+  it("ignores unused bindings, waits for admission, and signals a fresh grant on the same carrier", async () => {
+    const identity = freshIdentity();
+    const carrier = fakeSession();
+    let grant: () => void = () => undefined;
+    let permission: "interactive" | "waiting" = "interactive";
+    const view = acquireRemoteSession(
+      identity,
+      {
+        ...ELIGIBLE_POLICY,
+        dialDemand: {
+          read: () => permission,
+          subscribe: () => () => undefined,
+        },
+      },
+      (_observed, _current, _demand, _mayFinish, started) => {
+        grant = started;
+        return carrier;
+      },
+    );
+    const waits = () =>
+      waitingRemoteSessionHostIds(identity.userId, identity.authEpoch).has(
+        identity.hostId,
+      );
+    vi.advanceTimersByTime(180_000);
+    expect(waits()).toBe(false);
+    await Promise.resolve();
+    const changes = vi.fn();
+    const off = subscribeRemoteSessionReadiness(changes);
+    grant();
+    await Promise.resolve();
+    expect(waits()).toBe(true);
+    expect(waitingRemoteSessionHostIds(identity.userId, "other").size).toBe(0);
+    expect(waitingRemoteSessionHostIds("other", identity.authEpoch).size).toBe(
+      0,
+    );
+    permission = "waiting";
+    expect(waits()).toBe(false);
+    changes.mockClear();
+    permission = "interactive";
+    grant();
+    await Promise.resolve();
+    expect(changes).toHaveBeenCalledOnce();
+    expect(waits()).toBe(true);
+    carrier.ready = true;
+    expect(waits()).toBe(false);
+    carrier.ready = false;
+    view.close();
+    expect(waits()).toBe(false);
+    off();
+    expireLinger();
+  });
+
+  it("releases an unused lazy lease without inventing an attempt", () => {
+    const identity = freshIdentity();
+    const carrier = fakeSession();
+    const view = acquireRemoteSession(identity, ELIGIBLE_POLICY, () => carrier);
+    view.close();
+    vi.advanceTimersByTime(180_000);
+    expect(
+      waitingRemoteSessionHostIds(identity.userId, identity.authEpoch).has(
+        identity.hostId,
+      ),
+    ).toBe(false);
+    expect(carrier.isClosed()).toBe(true);
+  });
+
+  it("only marks a healthy attached close after the last release", () => {
+    const carrier = fakeSession();
+    carrier.ready = true;
+    const retire = vi.fn(() => carrier.close());
+    carrier.closeAfterLinger = retire;
+    const view = acquireRemoteSession(
+      freshIdentity(),
+      ELIGIBLE_POLICY,
+      () => carrier,
+    );
+    view.close();
+    expect(retire).not.toHaveBeenCalled();
+    expireLinger();
+    expect(retire).toHaveBeenCalledOnce();
   });
 });

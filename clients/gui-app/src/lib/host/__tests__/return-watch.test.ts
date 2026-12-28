@@ -31,6 +31,7 @@ const sessions = vi.hoisted(() => ({
   acquired: [] as string[],
   released: [] as string[],
   ready: new Set<string>(),
+  waiting: new Set<string>(),
   readinessListeners: new Set<() => void>(),
 }));
 
@@ -56,6 +57,7 @@ vi.mock(
       typeof import("@traycer-clients/shared/host-transport/remote/index")
     >()),
     hasReadyRemoteSession: (hostId: string) => sessions.ready.has(hostId),
+    waitingRemoteSessionHostIds: () => sessions.waiting,
     subscribeRemoteSessionReadiness: (listener: () => void) => {
       sessions.readinessListeners.add(listener);
       return () => {
@@ -176,6 +178,7 @@ beforeEach(() => {
   sessions.acquired.length = 0;
   sessions.released.length = 0;
   sessions.ready.clear();
+  sessions.waiting.clear();
   sessions.readinessListeners.clear();
 });
 
@@ -316,5 +319,165 @@ describe("the return watch and awake sandboxes with a chat open", () => {
 
     expect(sessions.acquired).toEqual([SANDBOX]);
     watch.dispose();
+  });
+});
+
+describe("an idle, reachable fleet", () => {
+  async function fleet() {
+    const clock = createFakeAuthorityClock(0);
+    const primary = "aa-primary";
+    const ids = Array.from({ length: 21 }, (_, index) => "remote-" + index);
+    const hosts = [primary, ...ids].map((id) => fleetHost(id, "remote"));
+    const a = createTestAuthority({
+      clock,
+      initialIdentityKey: "user-1",
+      initialFleet: { identityGeneration: 0, localHostId: null, hosts },
+    });
+    a.fleet.publishRegistry(0, null, hosts, [primary, ...ids]);
+    const reattach = vi.spyOn(a.engine, "onReattachRequired");
+    const client = createInProcessSelectionAuthorityClient(
+      a.engine,
+      silentAuthorityLog,
+    );
+    const kernel = new SelectionEvidenceKernel({
+      client,
+      now: () => clock.now(),
+      log: silentAuthorityLog,
+    });
+    const reports = vi.spyOn(client, "reportEvidence");
+    await kernel.start();
+    const establish = (id: string, sessionId: string) =>
+      kernel.sessionEstablished(id, sessionId, "remote-relay", "instance");
+    establish(primary, "primary");
+    const directory = createDirectory(null);
+    vi.spyOn(directory, "awaitsFirstListing").mockReturnValue(false);
+    vi.spyOn(directory, "findById").mockImplementation((id) =>
+      remoteEntry(id, null),
+    );
+    const watch = mountWithDirectory(
+      createAwake([]).sandboxes,
+      kernel,
+      directory,
+    );
+    const dispose = () => {
+      watch.dispose();
+      kernel.dispose();
+      a.dispose();
+    };
+    return { ids, clock, kernel, reattach, reports, establish, dispose };
+  }
+
+  it("does not reopen 21 healthy computers over twelve minutes of idle closes", async () => {
+    const { ids, clock, kernel, establish, dispose } = await fleet();
+    try {
+      let count = 0;
+      const answer = (hostId: string) => {
+        const session = "answer-" + count++;
+        establish(hostId, session);
+        clock.schedule(60_000, () => kernel.relayRetired(hostId, session));
+      };
+      ids.forEach(answer);
+      let seen = 0;
+      for (let second = 1; second <= 720; second++) {
+        clock.advance(1000);
+        for (const id of sessions.acquired.slice(seen)) answer(id);
+        seen = sessions.acquired.length;
+      }
+      expect(sessions.acquired).toHaveLength(0);
+      expect(kernel.snapshot().leases.some((l) => l.status === "dead")).toBe(
+        false,
+      );
+    } finally {
+      dispose();
+    }
+  });
+
+  it.each([true, false])(
+    "bounds a held grant, including demand before idle close (%s)",
+    async (early) => {
+      const { clock, kernel, establish, dispose } = await fleet();
+      const id = "remote-1";
+      const wait = () => {
+        sessions.waiting.add(id);
+        for (const listener of sessions.readinessListeners) listener();
+      };
+      try {
+        establish(id, "old");
+        if (early) wait();
+        kernel.relayRetired(id, "old");
+        if (!early) {
+          clock.advance(160_000);
+          expect(sessions.acquired).toEqual([]);
+          wait();
+        }
+        clock.advance(89_999);
+        wait();
+        expect(sessions.acquired).toEqual([]);
+        clock.advance(1);
+        expect(sessions.acquired).toEqual([id]);
+        establish(id, "returned");
+        expect(sessions.released).toEqual([id]);
+      } finally {
+        dispose();
+      }
+    },
+  );
+
+  it("checks a grant on admission and again on a same-viewer attach without extending the wait", async () => {
+    const { clock, kernel, reattach, reports, establish, dispose } =
+      await fleet();
+    const id = "remote-1";
+    const notify = () => {
+      for (const listener of sessions.readinessListeners) listener();
+    };
+    const requests = () =>
+      reports.mock.calls.filter(([report]) => report.kind === "relay-demand");
+    try {
+      establish(id, "sibling");
+      sessions.waiting.add(id);
+      notify();
+      sessions.waiting.delete(id);
+      kernel.relayRetired(id, "sibling");
+      clock.advance(160_000);
+      expect(requests()).toHaveLength(0);
+      expect(sessions.acquired).toEqual([]);
+      sessions.waiting.add(id);
+      notify();
+      notify();
+      expect(requests()).toHaveLength(1);
+      clock.advance(30_000);
+      reattach.mock.calls[0]?.[0]({ revision: 1000 });
+      await vi.waitFor(() => expect(requests()).toHaveLength(2));
+      clock.advance(59_999);
+      expect(sessions.acquired).toEqual([]);
+      clock.advance(1);
+      expect(sessions.acquired).toEqual([id]);
+    } finally {
+      dispose();
+    }
+  });
+
+  it("keeps the ordinary deadline after a session is lost across sleep", async () => {
+    vi.useFakeTimers();
+    const { clock, kernel, establish, dispose } = await fleet();
+    const id = "remote-1";
+    try {
+      establish(id, "old");
+      kernel.noteSuspended();
+      kernel.relayRetired(id, "old");
+      clock.advance(150_000);
+      expect(sessions.acquired).toEqual([]);
+      kernel.noteResumed();
+      vi.runAllTimers();
+      clock.advance(89_999);
+      expect(sessions.acquired).toEqual([]);
+      clock.advance(1);
+      expect(sessions.acquired).toEqual([id]);
+      establish(id, "back");
+      expect(sessions.released).toEqual([id]);
+    } finally {
+      dispose();
+      vi.useRealTimers();
+    }
   });
 });
