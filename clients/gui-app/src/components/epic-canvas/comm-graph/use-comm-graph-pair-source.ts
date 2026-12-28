@@ -29,12 +29,10 @@ export function useCommGraphPairSource(input: {
   );
   const own = picture?.range ?? null;
   const hasPerson = picture !== null && picture.person !== null;
-  // An arm is a feed from its first frame on. One that starts again closes the
-  // panel, so which environment it is of is enough.
+  // Starting a new lifetime closes the panel, so the environment id identifies
+  // an arm while the panel is open.
   const environmentIds = (picture?.arms ?? [])
-    .flatMap(({ environmentId, lifetime }) =>
-      lifetime === null ? [] : [environmentId],
-    )
+    .map(({ environmentId }) => environmentId)
     .join(ID);
   const feeds = useMemo(
     (): ReadonlyArray<string | null> => [

@@ -23,6 +23,7 @@ import {
 import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { invalidateEpicChatRecords } from "@/hooks/chats/use-epic-chat-records";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
 const own = "Make bot…";
 const parent = roleChangeChat("parent", { createdAt: 1, chatKind: "bot" });
@@ -54,7 +55,11 @@ function rowsNow(name: RegExp): readonly HTMLElement[] {
     .flatMap((now) => within(now).queryAllByRole("button", { name }));
 }
 
-function giveToTeammate(rig: RoleChangeRig, chatId: string): void {
+function putInStore(
+  rig: RoleChangeRig,
+  chatId: string,
+  changes: Partial<ChatProjection>,
+): void {
   const { result } = renderHook(() => useOpenEpicHandle(), {
     wrapper: rig.wrapper,
   });
@@ -64,7 +69,7 @@ function giveToTeammate(rig: RoleChangeRig, chatId: string): void {
         ...chats,
         byId: {
           ...chats.byId,
-          [chatId]: { ...chats.byId[chatId], ownedByViewer: false },
+          [chatId]: { ...chats.byId[chatId], ...changes },
         },
       },
     })),
@@ -72,7 +77,7 @@ function giveToTeammate(rig: RoleChangeRig, chatId: string): void {
 }
 
 describe("Change to…", () => {
-  it("offers one worker-to-bot change when the computer names every role pair", async () => {
+  it("offers thread before bot and ignores role pairs the app does not offer", async () => {
     const bot = roleChangeChat("bot", { createdAt: 3, chatKind: "bot" });
     const thread = roleChangeChat("thread", {
       createdAt: 4,
@@ -104,12 +109,12 @@ describe("Change to…", () => {
     );
     expect(
       screen.getAllByRole("option").map((option) => option.textContent),
-    ).toEqual([own]);
+    ).toEqual(["Make thread…", own]);
     expect(screen.queryByRole("combobox")).toBeNull();
     expect(screen.queryByRole("button", { name: "Change to… bot" })).toBeNull();
     expect(
-      screen.queryByRole("button", { name: "Change to… thread" }),
-    ).toBeNull();
+      screen.getByRole("button", { name: "Change to… thread" }),
+    ).not.toBeNull();
 
     rig.host.respondNext(previewChange(rig.epicId, ["worker"]));
     fireEvent.click(screen.getByRole("option", { name: own }));
@@ -191,15 +196,39 @@ describe("Change to…", () => {
     ).toBeNull();
   });
 
-  it("offers no button for a teammate's chat", async () => {
+  it.each([
+    ["is a teammate's", { ownedByViewer: false }],
+    ["is marked as a thread of a bot", { threadOf: "parent" }],
+  ])("shows a worker that %s without a button", async (_what, changes) => {
     const rig = await openRoleChangeWindow([parent, worker]);
     await openWorkers(1);
     await screen.findByRole("button", { name: "Change to… worker" });
-    giveToTeammate(rig, "worker");
+    putInStore(rig, "worker", changes);
     expect(rowsNow(/^worker/)).toHaveLength(1);
     expect(
       screen.queryByRole("button", { name: "Change to… worker" }),
     ).toBeNull();
+  });
+
+  it("offers a worker no thread while its bot is on another computer", async () => {
+    const rig = await makeRoleChangeRig([parent, worker]);
+    rig.host.setSupported(rig.epicId, {
+      kind: "supported",
+      changes: [
+        { from: "agent", to: "thread" },
+        { from: "agent", to: "bot" },
+      ],
+      undo: false,
+    });
+    await rig.render();
+    await openWorkers(1);
+    putInStore(rig, "parent", { hostId: ROLE_CHANGE_OFFICE_HOST_ID });
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Change to… worker" }),
+    );
+    expect(
+      screen.getAllByRole("option").map((option) => option.textContent),
+    ).toEqual([own]);
   });
 
   it("offers a worker, but no bot, a button on a computer that is off and was never asked", async () => {

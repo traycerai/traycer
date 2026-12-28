@@ -3,6 +3,7 @@
  * open stream a test drives with the protocol's frames.
  */
 
+import { GraphTestCalls } from "@/lib/comm-graph/__tests__/graph-test-signals";
 import {
   FakeStreamClient,
   FakeStreamSession,
@@ -51,7 +52,8 @@ export class ArmSession extends FakeStreamSession {
 
 /** The pool's stream client: every subscription an open {@link ArmSession}. */
 export class PoolArmClient extends FakeStreamClient {
-  readonly armSessions: ArmSession[] = [];
+  readonly openedArms = new GraphTestCalls<ArmSession>();
+  readonly armSessions = this.openedArms.calls;
 
   constructor() {
     super(true);
@@ -59,7 +61,7 @@ export class PoolArmClient extends FakeStreamClient {
 
   override subscribe(method: string, params: unknown): ArmSession {
     const session = new ArmSession();
-    this.armSessions.push(session);
+    this.openedArms.record(session);
     this.subscribes.push({ method, params });
     session.emitStatus("open");
     return session;

@@ -1,3 +1,4 @@
+import { LocalHostUpdateRecovery } from "@/components/host/local-host-update-recovery";
 import { CalmChatWait, ChatRecovery, WaitHeadline } from "../first-chat-wait";
 import { CHAT_SET_ASIDE_CODE } from "@traycer/protocol/host/agent/gui/subscribe";
 import { useContext, type ReactNode } from "react";
@@ -146,11 +147,6 @@ export function ChatTilePreContent(props: {
       </PreContentLayer>
     );
   const view = describeChatPreContent(input);
-  if (
-    overTranscript &&
-    (view.kind === "loading" || view.kind === "waiting-for-host")
-  )
-    return null;
   const onTryAgain = view.offersTryAgain
     ? chatPreContentRetry(frame, session)
     : null;
@@ -182,7 +178,11 @@ export function ChatTilePreContent(props: {
     />
   );
   return (
-    <PreContentLayer overTranscript={overTranscript}>
+    <ChatWaitLayer
+      overTranscript={overTranscript}
+      hostId={tabHostId}
+      view={view}
+    >
       <CalmChatWait active={calmWait(input, view)} />
       <ChatTilePreContentBody
         testId={props.testId}
@@ -191,6 +191,33 @@ export function ChatTilePreContent(props: {
         waitBeganAt={waitBeganAt}
         actions={actions}
       />
+    </ChatWaitLayer>
+  );
+}
+
+function ChatWaitLayer(props: {
+  readonly overTranscript: boolean;
+  readonly hostId: string;
+  readonly view: ChatPreContentView;
+  readonly children: ReactNode;
+}): ReactNode {
+  const kind = props.view.kind;
+  if (
+    props.overTranscript &&
+    (kind === "loading" || kind === "waiting-for-host")
+  )
+    return null;
+  // A definitive refusal owns its own actions. A wait can instead be blocked
+  // by the local host even when the current reader is the cloud.
+  return (
+    <PreContentLayer overTranscript={props.overTranscript}>
+      {kind === "failed" || kind === "failed-host-update" ? (
+        props.children
+      ) : (
+        <LocalHostUpdateRecovery hostId={props.hostId}>
+          {props.children}
+        </LocalHostUpdateRecovery>
+      )}
     </PreContentLayer>
   );
 }

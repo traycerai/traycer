@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
-import { ActionToastContent } from "@/components/layout/bridges/action-toast-content";
+import { OfferToastContent } from "@/components/layout/bridges/offer-toast-content";
 import {
   narratorDialogOverApp,
   useHostReadinessController,
@@ -153,7 +153,7 @@ export function SessionImportAnnouncementController(): ReactNode {
     const show = (): void => {
       shownRef.current = true;
       toast(
-        <ActionToastContent
+        <OfferToastContent
           toastId={SESSION_IMPORT_ANNOUNCEMENT_TOAST_ID}
           eyebrow="New in this release"
           title="Import sessions from other coding agents"

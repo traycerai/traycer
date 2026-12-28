@@ -129,7 +129,7 @@ function Asking(
         </p>
       ) : null}
       {refused === null ? null : (
-        <p role="alert">{refusalWords(refused.refusal, { computer })}</p>
+        <p role="alert">{refusalWords(refused.refusal, { computer, chat })}</p>
       )}
     </MakeRoleQuestion>
   );

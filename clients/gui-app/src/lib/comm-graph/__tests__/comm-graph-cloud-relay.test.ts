@@ -51,6 +51,7 @@ function recordedRelay(): RecordedRelay {
     () => {
       exhaustedAtChange.push(relay.isExhausted());
     },
+    null,
   );
   relay.reconcileRelays(KNOWN_RELAYS);
   return {

@@ -460,6 +460,7 @@ import {
   type JsonContent,
 } from "@traycer/protocol/common/registry";
 import { buildAttachmentsFromJSONContent } from "@/lib/composer/tiptap-json-content";
+import { UnsentMessageChecks } from "./unsent-message-checks";
 import { createMessageRecovery } from "./unsent-message-recovery";
 import {
   beginUnsentEdit,
@@ -682,6 +683,7 @@ export type ChatStreamClientHandle = Pick<
       | "managedCommandsOpenOnlyProtocolSupported"
       | "historyFactProtocolSupported"
       | "queuedWorktreeIntentProtocolSupported"
+      | "sendCheckProtocolSupported"
       | "accessPublicationProtocolSupported"
       | "focusedIndexProtocolSupported"
     >
@@ -3617,6 +3619,10 @@ interface StreamNotificationAttempt {
 }
 
 export interface ChatSessionStoreHandle {
+  readonly sendChecks?: Pick<
+    UnsentMessageChecks,
+    "checkRows" | "beginPress" | "supported"
+  >;
   /** Live streams only. A previous refusal is history once another try starts. */
   readonly awaitingRetryAfterRefusal?: () => boolean;
   readonly waitingTriggers?: WaitingTriggers;
@@ -5951,6 +5957,7 @@ function buildChatSessionStore(
     savedSecrets.paused(false);
     connectionEpoch += 1;
     // No answer crosses a connection.
+    sendChecks.reset();
     retiredReads.clear();
     captureOwnerRefusalAtRead();
     if (!storeReady) return;
@@ -6148,6 +6155,46 @@ function buildChatSessionStore(
       else waitingTriggers.reset();
     }
   };
+
+  const matchesReceiptOwner = (message: UnsentMessage) =>
+    namedOwner &&
+    message.hostId === servingHostId &&
+    message.chatId === options.chatId &&
+    message.epicId === options.epicId &&
+    message.userId === ownerUserId &&
+    message.sender.type === "user" &&
+    message.sender.userId === ownerUserId;
+  const sendChecks = new UnsentMessageChecks(
+    () => streamClient?.sendCheckProtocolSupported?.() === true,
+    (message): ChatStreamClientHandle | null => {
+      const state = store.getState();
+      if (
+        !matchesReceiptOwner(message) ||
+        !canSendAction(store.getState) ||
+        state.transcriptBaselineEpoch !== connectionEpoch ||
+        connectionChatAccessVerdict(state).kind !== "allowed" ||
+        !state.chat ||
+        state.chat.userId !== state.access?.ownerUserId ||
+        state.chat.hostId !== servingHostId
+      )
+        return null;
+      return streamClient;
+    },
+    // A range can add the message to history without retiring its saved row.
+    // Only an active delivery or recovery should prevent starting the check.
+    (messageId) => {
+      const state = store.getState();
+      return (
+        !messageDeliveryNames(state.messageDelivery, messageId) &&
+        !Object.values(state.pendingActions).some(
+          (row) => row.messageId === messageId,
+        ) &&
+        !Object.values(state.hashOnlyRecoveries).some(
+          (row) => row.messageId === messageId,
+        )
+      );
+    },
+  );
 
   const canSendAction = (get: () => ChatSessionState): boolean => {
     if (disposed) return false;
@@ -17363,6 +17410,7 @@ function buildChatSessionStore(
         ) {
           return;
         }
+        if (frame.accessVerdict.kind !== "allowed") sendChecks.revoke();
         set((state) => ({
           chatRole: frame.chatRole,
           historyIsDue: historyIsDueWith(frame.chatRole, state),
@@ -19984,6 +20032,9 @@ function buildChatSessionStore(
             callbacks.openingTranscript?.onState(frame),
           ),
         },
+        onSendStatus: guarded((frame) =>
+          sendChecks.receive(frame, withRecovery),
+        ),
         onActionAck: guarded(callbacks.onActionAck),
         onMessageAccepted: guarded((frame) => {
           transcripts?.acceptMessage(frame);
@@ -22710,6 +22761,7 @@ function buildChatSessionStore(
     );
   }
   const handle: ChatSessionStoreHandle = {
+    sendChecks,
     awaitingRetryAfterRefusal: () => awaitingRetryAfterRefusal,
     transcripts: transcripts?.views,
     setExchangePeers: (peers) => {
