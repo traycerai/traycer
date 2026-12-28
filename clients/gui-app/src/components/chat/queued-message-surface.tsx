@@ -83,7 +83,12 @@ import {
   MANAGED_COMMAND_OUTPUT_WINDOW_TITLE,
   MANAGED_COMMAND_QUEUED_CHIP_TOOLTIP,
 } from "@/lib/managed-commands/managed-command-copy";
+import {
+  ManagedCommandHostPill,
+  ManagedCommandHostTooltip,
+} from "@/components/managed-commands/managed-command-host-pill";
 import { ManagedCommandMonitorIcon } from "@/components/managed-commands/managed-command-monitor-icon";
+import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { useManagedCommandDoor } from "@/lib/managed-commands/use-managed-command-door";
 import {
   isOptimisticQueuedItem,
@@ -1146,17 +1151,25 @@ export function ManagedCommandBadge(props: {
   readonly hostId: string | null;
 }) {
   const openOutput = useManagedCommandDoor();
+  const chatHostId = use(TabHostContext);
 
   return (
     <TooltipWrapper
-      label={MANAGED_COMMAND_QUEUED_CHIP_TOOLTIP}
+      label={
+        <ManagedCommandHostTooltip
+          shellHostId={props.hostId}
+          chatHostId={chatHostId}
+        >
+          {MANAGED_COMMAND_QUEUED_CHIP_TOOLTIP}
+        </ManagedCommandHostTooltip>
+      }
       side="top"
       sideOffset={6}
       align={undefined}
     >
       <button
         type="button"
-        className="inline-flex shrink-0 items-center gap-1 rounded-sm border border-border/60 bg-muted/60 px-1.5 py-0.5 text-ui-xs font-medium text-muted-foreground enabled:hover:text-foreground"
+        className="inline-flex max-w-full min-w-0 shrink-0 items-center gap-1 rounded-sm border border-border/60 bg-muted/60 px-1.5 py-0.5 text-ui-xs font-medium text-muted-foreground enabled:hover:text-foreground"
         data-testid="queued-managed-command-badge"
         disabled={openOutput === null}
         onClick={() => {
@@ -1176,7 +1189,13 @@ export function ManagedCommandBadge(props: {
             className={undefined}
           />
         )}
-        <span>{MANAGED_COMMAND_OUTPUT_WINDOW_TITLE}</span>
+        <span className="shrink-0">{MANAGED_COMMAND_OUTPUT_WINDOW_TITLE}</span>
+        <ManagedCommandHostPill
+          shellHostId={props.hostId}
+          chatHostId={chatHostId}
+          showTooltip={false}
+          className="max-w-40 shrink"
+        />
       </button>
     </TooltipWrapper>
   );

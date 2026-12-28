@@ -6,6 +6,7 @@ import {
   render,
   screen,
 } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import type { ToolCallManagedCommandStarted } from "@traycer/protocol/persistence/epic/content-blocks";
 import type { ChatManagedCommand } from "@traycer/protocol/host/managed-command/unary-schemas";
@@ -57,6 +58,7 @@ const COMMAND_ID = "cmd-1";
 const COMMAND_LINE = "tail -f deploy.log";
 
 let epicHandle: OpenedStoreForTest;
+let queryClient: QueryClient;
 let session: ManagedCommandChatSessionStub;
 
 function shell(over: Partial<ChatManagedCommand>): ChatManagedCommand {
@@ -83,11 +85,13 @@ function shell(over: Partial<ChatManagedCommand>): ChatManagedCommand {
  */
 function treeWithoutTranscript(node: ReactNode): ReactNode {
   return (
-    <EpicSessionContext.Provider value={epicHandle}>
-      <TabHostProvider hostId="host-1">
-        <TooltipProvider>{node}</TooltipProvider>
-      </TabHostProvider>
-    </EpicSessionContext.Provider>
+    <QueryClientProvider client={queryClient}>
+      <EpicSessionContext.Provider value={epicHandle}>
+        <TabHostProvider hostId="host-1">
+          <TooltipProvider>{node}</TooltipProvider>
+        </TabHostProvider>
+      </EpicSessionContext.Provider>
+    </QueryClientProvider>
   );
 }
 
@@ -158,6 +162,7 @@ function renderCall(input: {
 }
 
 beforeEach(() => {
+  queryClient = new QueryClient();
   epicHandle = openStoreForTest({
     epicId: EPIC_ID,
     userId: null,

@@ -14,6 +14,7 @@ import type {
   FoldedBackgroundEvent,
 } from "@/stores/composer/chat-store";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { ManagedCommandTitleWithHost } from "@/components/managed-commands/managed-command-host-pill";
 import { ManagedCommandTranscriptDoor } from "@/components/managed-commands/managed-command-transcript-door";
 import { ManagedCommandMonitorIcon } from "@/components/managed-commands/managed-command-monitor-icon";
 import { chatFindGoalUnitId } from "@/components/chat/chat-find";
@@ -136,6 +137,8 @@ function ResumeCompletionCard(props: {
 }) {
   const { trigger, folded } = props;
   const [open, setOpen] = useState(false);
+  const chatHostId = useMaybeChatTranscript()?.hostId ?? null;
+  const shellHostId = trigger.managedCommand?.hostId ?? null;
   const compact = isShellDelivery(trigger);
   // Every line in this header is uncapped: each span below `truncate`s itself
   // at the row's width (the full text stays in its tooltip), so a character
@@ -153,16 +156,22 @@ function ResumeCompletionCard(props: {
       <span aria-hidden className="shrink-0 text-muted-foreground/40">
         ·
       </span>
-      <TooltipWrapper
-        label={rawTitle}
-        side="top"
-        sideOffset={undefined}
-        align={undefined}
+      <ManagedCommandTitleWithHost
+        shellHostId={shellHostId}
+        chatHostId={chatHostId}
+        showTooltip
       >
-        <span className="min-w-0 flex-1 truncate text-ui-sm font-medium text-foreground/85">
-          {title}
-        </span>
-      </TooltipWrapper>
+        <TooltipWrapper
+          label={rawTitle}
+          side="top"
+          sideOffset={undefined}
+          align={undefined}
+        >
+          <span className="min-w-0 truncate text-ui-sm font-medium text-foreground/85">
+            {title}
+          </span>
+        </TooltipWrapper>
+      </ManagedCommandTitleWithHost>
       {compact && deliverySummary.length > 0 ? (
         <TooltipWrapper
           label={trigger.summary}

@@ -1,6 +1,6 @@
 import { RotateCw } from "lucide-react";
 import type { ToolCallManagedCommandRestarted } from "@traycer/protocol/persistence/epic/content-blocks";
-import { ManagedCommandHostPill } from "@/components/managed-commands/managed-command-host-pill";
+import { ManagedCommandTitleWithHost } from "@/components/managed-commands/managed-command-host-pill";
 import { ManagedCommandStatusDot } from "@/components/managed-commands/managed-command-status-dot";
 import { ManagedCommandTranscriptDoor } from "@/components/managed-commands/managed-command-transcript-door";
 import {
@@ -82,16 +82,17 @@ export function ManagedCommandRestartSegment(
       {/* No cwd on the card, same as the start card: the delta phrase says
           "cwd changed" when that is what this restart did, and the output
           window's details popover has the effective directory. */}
-      <ManagedCommandName
-        title={managedCommandRestartTitle(restart)}
-        description={restart.description}
-        findUnitId={props.headerFindUnitId}
-      />
-      <ManagedCommandHostPill
+      <ManagedCommandTitleWithHost
         shellHostId={shellHostId}
         chatHostId={chatHostId}
-        className="shrink-0"
-      />
+        showTooltip
+      >
+        <ManagedCommandName
+          title={managedCommandRestartTitle(restart)}
+          description={restart.description}
+          findUnitId={props.headerFindUnitId}
+        />
+      </ManagedCommandTitleWithHost>
       <span aria-hidden className="shrink-0 text-muted-foreground/40">
         ·
       </span>

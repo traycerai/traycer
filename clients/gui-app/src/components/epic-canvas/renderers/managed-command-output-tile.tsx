@@ -39,6 +39,7 @@ import {
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { SegmentCopyButton } from "@/components/chat/segments/segment-copy-button";
 import { ManagedCommandChatBacklink } from "@/components/managed-commands/managed-command-chat-backlink";
+import { ManagedCommandHostName } from "@/components/managed-commands/managed-command-host-pill";
 import { ManagedCommandLifecycleActions } from "@/components/managed-commands/managed-command-lifecycle-actions";
 import { useManagedCommandRelaunchOnHostRestart } from "@/hooks/managed-command/use-managed-command-lifecycle-mutations";
 import { ManagedCommandStatusDot } from "@/components/managed-commands/managed-command-status-dot";
@@ -967,13 +968,18 @@ function ManagedCommandOutputDetails(props: {
       </TooltipWrapper>
       <PopoverContent align="end" side="bottom" className="w-[min(90vw,26rem)]">
         <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 text-ui-xs">
+          {/* First, so it shows on open however long the command is. */}
+          <DetailRow label="Host">
+            <ManagedCommandHostName hostId={props.hostId} />
+          </DetailRow>
           <DetailRow label="Command">
             {/* Wrapping, not truncated: a shell command is the one value here
-                worth reading in full, and it is the reason someone opened this.
-                Copyable for the "run it myself" move. */}
+                worth reading in full. A long one scrolls in its own box, which
+                ends mid-line to show there is more, so the rows after it stay
+                in view. Copyable for the "run it myself" move. */}
             <span className="flex items-start gap-1">
               <span
-                className="min-w-0 font-mono wrap-anywhere"
+                className="max-h-38 min-w-0 overflow-y-auto font-mono wrap-anywhere"
                 data-testid="managed-command-output-details-command"
               >
                 {command.command ?? "—"}

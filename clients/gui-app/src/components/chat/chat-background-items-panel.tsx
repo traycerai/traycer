@@ -39,8 +39,9 @@ import {
 } from "@/components/chat/chat-dock-attached-panel";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import {
-  ManagedCommandHostPill,
+  ManagedCommandHostTooltip,
   ManagedCommandStopPendingPill,
+  ManagedCommandTitleWithHost,
 } from "@/components/managed-commands/managed-command-host-pill";
 import { ManagedCommandMonitorIcon } from "@/components/managed-commands/managed-command-monitor-icon";
 import { ManagedCommandStopAction } from "@/components/managed-commands/managed-command-lifecycle-actions";
@@ -376,19 +377,20 @@ function HeldManagedCommandRow(props: {
           className="size-3.5 shrink-0 text-foreground/40"
         />
       )}
-      <span
-        className={cn(
-          "block min-w-0 flex-1 truncate text-foreground/85",
-          CHAT_DOCK_PANEL_ROW_TEXT,
-        )}
-      >
-        {held.description}
-      </span>
-      <ManagedCommandHostPill
+      <ManagedCommandTitleWithHost
         shellHostId={shellHostId}
         chatHostId={props.hostId}
-        className="shrink-0"
-      />
+        showTooltip={false}
+      >
+        <span
+          className={cn(
+            "min-w-0 truncate text-foreground/85",
+            CHAT_DOCK_PANEL_ROW_TEXT,
+          )}
+        >
+          {held.description}
+        </span>
+      </ManagedCommandTitleWithHost>
       <span
         className={cn(
           "shrink-0 text-muted-foreground",
@@ -406,7 +408,14 @@ function HeldManagedCommandRow(props: {
         style={{ paddingLeft: chatDockPanelRowTreeInset(0) }}
       >
         <TooltipWrapper
-          label={`${held.description} — output that arrived as this ${noun} was stopped is held back. It reaches the ${noun} when the ${noun} next wakes (a message or a resume), or right now with Deliver.`}
+          label={
+            <ManagedCommandHostTooltip
+              shellHostId={shellHostId}
+              chatHostId={props.hostId}
+            >
+              {`${held.description} — output that arrived as this ${noun} was stopped is held back. It reaches the ${noun} when the ${noun} next wakes (a message or a resume), or right now with Deliver.`}
+            </ManagedCommandHostTooltip>
+          }
           side="top"
           sideOffset={undefined}
           align={undefined}
@@ -541,19 +550,20 @@ function ManagedCommandRow(props: {
         decorative
         className="size-3.5 text-primary/80"
       />
-      <span
-        className={cn(
-          "block min-w-0 flex-1 truncate text-foreground/85",
-          CHAT_DOCK_PANEL_ROW_TEXT,
-        )}
-      >
-        {title}
-      </span>
-      <ManagedCommandHostPill
+      <ManagedCommandTitleWithHost
         shellHostId={shellHostId}
         chatHostId={hostId}
-        className="shrink-0"
-      />
+        showTooltip={false}
+      >
+        <span
+          className={cn(
+            "min-w-0 truncate text-foreground/85",
+            CHAT_DOCK_PANEL_ROW_TEXT,
+          )}
+        >
+          {title}
+        </span>
+      </ManagedCommandTitleWithHost>
       <ManagedCommandRowState command={command} />
     </>
   );
@@ -569,7 +579,14 @@ function ManagedCommandRow(props: {
         style={{ paddingLeft: chatDockPanelRowTreeInset(0) }}
       >
         <TooltipWrapper
-          label={title}
+          label={
+            <ManagedCommandHostTooltip
+              shellHostId={shellHostId}
+              chatHostId={hostId}
+            >
+              {title}
+            </ManagedCommandHostTooltip>
+          }
           side="top"
           sideOffset={undefined}
           align={undefined}
