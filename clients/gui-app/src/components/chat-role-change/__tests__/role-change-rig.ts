@@ -279,13 +279,12 @@ export async function openRoleChangeWindow(
 export async function openTaskChats(
   chats: readonly ChatRecordSummaryV116[],
 ): Promise<{ readonly rig: RoleChangeRig; readonly onClose: () => void }> {
-  return openTaskChatsInRig(await openRoleChangeWindow(chats), undefined);
+  return openTaskChatsInRig(await openRoleChangeWindow(chats));
 }
 
 /** Opens the task window for a rig that already has its host answers configured. */
 export async function openTaskChatsInRig(
   roleChangeRig: RoleChangeRig,
-  windowWrapper: ((window: ReactNode) => ReactNode) | undefined,
 ): Promise<{ readonly rig: RoleChangeRig; readonly onClose: () => void }> {
   const continueButton = await screen.findByRole("button", {
     name: "Continue",
@@ -306,10 +305,7 @@ export async function openTaskChatsInRig(
     tabId,
     onClose,
   });
-  const view = render(
-    windowWrapper === undefined ? taskWindow : windowWrapper(taskWindow),
-    { wrapper: roleChangeRig.wrapper },
-  );
+  const view = render(taskWindow, { wrapper: roleChangeRig.wrapper });
   unmount = view.unmount;
   await screen.findByRole("dialog", { name: "Bots, threads and workers" });
   return { rig: roleChangeRig, onClose };

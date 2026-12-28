@@ -9,8 +9,8 @@ import { useEpicAwaitsConversion } from "@/lib/epic-selectors";
 
 /**
  * Where the chat can be dropped, `null` while it cannot be pulled. It is the
- * one rule for that: of the grip, of what takes the chat, and of the end of a
- * pull that is no longer possible.
+ * one rule for that: of the grip and the line that tells of it, of what takes
+ * the chat, and of the end of a pull that is no longer possible.
  */
 export function useDropPlaces(
   row: ChatOnComputer,

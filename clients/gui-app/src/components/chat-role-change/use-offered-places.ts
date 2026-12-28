@@ -1,4 +1,5 @@
 import { wholeChatList } from "@/components/migration-lesson/use-lesson-rows";
+import { chatRow } from "@/components/task-bots/chat-rows";
 import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { useChatRowPowers } from "@/lib/bots-in-tasks/use-chat-powers";
@@ -19,6 +20,17 @@ export interface ChatOnComputer {
   readonly epicId: string;
   readonly chat: ChatProjection;
   readonly hostId: string;
+}
+
+export function useChatOnComputer(
+  chatId: string | null,
+): ChatOnComputer | null {
+  const epicId = useEpicStore((state) => state.epicId);
+  const chat = useEpicStore((state) =>
+    chatId === null ? null : chatRow(state.chats.byId, chatId),
+  );
+  const hostId = chat?.hostId ?? null;
+  return chat === null || hostId === null ? null : { epicId, chat, hostId };
 }
 
 /**

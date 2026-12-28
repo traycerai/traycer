@@ -26,8 +26,8 @@ import { cn } from "@/lib/utils";
 export interface NowPull {
   /** Stands in the row of a chat that can be pulled. */
   readonly grip: (chat: BeforeNowChat) => ReactNode;
-  /** The chats that are being pulled. */
-  readonly pulled: ReadonlySet<string>;
+  /** The chat that is being pulled, and after it all that goes with it. */
+  readonly pulled: readonly string[];
   /** What lies over the heading of Now. */
   readonly overHeading: ReactNode;
 }
@@ -41,6 +41,7 @@ const HALF = "min-w-0 px-1 py-1.5 @2xl:px-3";
 const ROW =
   "relative flex min-w-0 items-center gap-2 rounded-md pr-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring";
 const POINTED_ROW = "hover:bg-foreground/5";
+const LIT_ROW = "bg-info/14 hover:bg-info/14";
 const TOP_ROW = "min-h-9";
 const LOWER_ROW = "min-h-7";
 const WORKERS_ROW = "pl-10.5 text-muted-foreground";
@@ -420,18 +421,23 @@ interface RowUnderNow {
   readonly grip: ReactNode;
   readonly notKnownLine: ReactNode;
   readonly end: ReactNode;
-  readonly isPulled: boolean;
+  readonly className: string;
 }
 
 /** What only a row under Now has. */
 function rowUnderNow(chat: BeforeNowChat, list: List): RowUnderNow {
   const { pull } = list;
-  const isPulled = pull !== null && pull.pulled.has(chat.id);
+  const pulled = pull?.pulled ?? [];
+  const isPulled = pulled.includes(chat.id);
   return {
     grip: pull?.grip(chat),
     notKnownLine: chat.kind === "not-known" ? list.notKnownLine?.(chat) : null,
     end: isPulled ? null : list.nowRowEnd?.(chat),
-    isPulled,
+    // Its row under Before stays as it is: the list there would jump to it.
+    className: cn(
+      isPulled && "opacity-40",
+      pulled.at(0) === chat.id && LIT_ROW,
+    ),
   };
 }
 
@@ -456,8 +462,8 @@ function ChatRow(props: {
       className={cn(
         "group/chat-row relative flex flex-wrap items-center rounded-md",
         POINTED_ROW,
-        lit && "bg-info/14 hover:bg-info/14",
-        now?.isPulled && "opacity-40",
+        lit && LIT_ROW,
+        now?.className,
       )}
     >
       <button

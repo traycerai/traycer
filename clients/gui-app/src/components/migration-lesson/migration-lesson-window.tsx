@@ -32,10 +32,14 @@ export function MigrationLessonContent(props: {
   const { visit, proceed, close } = props.lesson;
   const epicId = useEpicStore((state) => state.epicId);
   const { rows, areWhole } = useLessonRows();
-  const { pairs, archived } = useMemo(() => {
+  const { pairs, groups, archived } = useMemo(() => {
     const list = lessonChats(rows, visit.migratedAt);
     const sides = beforeNowPairs(list);
-    return { pairs: sides, archived: archivedChats(list, sides) };
+    return {
+      pairs: sides,
+      groups: sides.flatMap((pair) => pair.now),
+      archived: archivedChats(list, sides),
+    };
   }, [rows, visit.migratedAt]);
   const hostIds = useMemo(
     () => [...new Set(rows.allIds.flatMap((id) => rows.byId[id].hostId ?? []))],
@@ -56,15 +60,7 @@ export function MigrationLessonContent(props: {
           are bots.
         </DialogDescription>
       </DialogHeader>
-      <ChatPullArea
-        groups={pairs.flatMap((pair) => pair.now)}
-        onPull={(chatId) => {
-          changeView({
-            lit: { chatId, from: "now" },
-            open: visit.view.open,
-          });
-        }}
-      >
+      <ChatPullArea groups={groups}>
         {(pull) => (
           <BeforeNowView
             pairs={pairs}
@@ -73,7 +69,7 @@ export function MigrationLessonContent(props: {
             nowSlot={
               <RoleChangeHeading
                 epicId={epicId}
-                otherwise={<PullLine epicId={epicId} />}
+                otherwise={<PullLine groups={groups} />}
               />
             }
             showsNumbers={areWhole}

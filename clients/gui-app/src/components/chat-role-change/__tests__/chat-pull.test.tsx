@@ -8,14 +8,6 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
-import {
-  DndContext,
-  PointerSensor,
-  useDraggable,
-  useSensor,
-  useSensors,
-} from "@dnd-kit/core";
-import type { ReactNode } from "react";
 import type { PreviewChatRoleChangeResponse } from "@traycer/protocol/host/epic/chat-role-change";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { invalidateEpicChatRecords } from "@/hooks/chats/use-epic-chat-records";
@@ -32,6 +24,7 @@ import {
   previewChange,
   roleChangeChat,
   ROLE_CHANGE_HOST_ID,
+  type RoleChangeRig,
 } from "./role-change-rig";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 
@@ -135,29 +128,6 @@ beforeEach(() => {
   vi.stubGlobal("PointerEvent", TestPointerEvent);
 });
 
-function OuterDragArea(props: {
-  readonly children: ReactNode;
-  readonly onDragStart: () => void;
-}): ReactNode {
-  const sensors = useSensors(
-    useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
-  );
-  return (
-    <DndContext sensors={sensors} onDragStart={props.onDragStart}>
-      <OuterDraggable>{props.children}</OuterDraggable>
-    </DndContext>
-  );
-}
-
-function OuterDraggable(props: { readonly children: ReactNode }): ReactNode {
-  const { setNodeRef, listeners } = useDraggable({ id: "outer-app-window" });
-  return (
-    <div ref={setNodeRef} {...listeners}>
-      {props.children}
-    </div>
-  );
-}
-
 function row(name: string): HTMLElement {
   const rows = screen.getAllByRole("button", { name });
   const found = rows.at(-1);
@@ -215,6 +185,46 @@ function up(x: number, y: number): void {
   });
 }
 
+function inOneFrame(run: () => void): void {
+  act(run);
+}
+
+function dispatchPointer(
+  type: "pointermove" | "pointerup" | "pointercancel" | "lostpointercapture",
+  pointerId: number,
+  position: {
+    readonly x: number;
+    readonly y: number;
+    readonly buttons: number;
+  },
+): void {
+  const { x, y, buttons } = position;
+  document.dispatchEvent(
+    new PointerEvent(type, {
+      bubbles: true,
+      pointerId,
+      pointerType: pointerId === 1 ? "mouse" : "touch",
+      isPrimary: true,
+      button: 0,
+      buttons,
+      clientX: x,
+      clientY: y,
+    }),
+  );
+}
+
+function expectNoChangeAsked(rig: RoleChangeRig): void {
+  expect(rig.host.asked).toHaveLength(0);
+  expect(rig.host.changeRequests).toHaveLength(0);
+}
+
+function expectPullGone(name: string): void {
+  expect(screen.queryByText("Drop here to make it a bot")).toBeNull();
+  expect(
+    screen.queryByText(name, { selector: "div.fixed span.max-w-52" }),
+  ).toBeNull();
+}
+
 function overStrip(): void {
   const strip = screen.getByText("Drop here to make it a bot");
   vi.spyOn(strip, "getBoundingClientRect").mockReturnValue(
@@ -231,8 +241,16 @@ function moveMouse(): void {
   move(20, 20, 1);
 }
 
-function upMouse(): void {
-  up(20, 20);
+async function pullOverStrip(button: HTMLElement): Promise<void> {
+  await beginPull(button);
+  overStrip();
+  await screen.findByText("becomes a bot");
+}
+
+async function beginPull(button: HTMLElement): Promise<void> {
+  downMouse(button);
+  moveMouse();
+  await screen.findByText("Drop here to make it a bot");
 }
 
 describe("pulling a worker onto the bot strip", () => {
@@ -253,9 +271,7 @@ describe("pulling a worker onto the bot strip", () => {
       const button = pullableRow("worker");
       expect(button.querySelector("[data-pull]")).toBeTruthy();
       opened.rig.host.respondNext(previewChange(opened.rig.epicId, ["worker"]));
-      downMouse(button);
-      moveMouse();
-      await screen.findByText("Drop here to make it a bot");
+      await beginPull(button);
       overStrip();
       await screen.findByText("becomes a bot");
       up(120, 30);
@@ -281,92 +297,114 @@ describe("pulling a worker onto the bot strip", () => {
   );
 
   it.each([
-    [
-      "outside",
-      (button: HTMLElement) => {
-        downMouse(button);
-        moveMouse();
-        move(500, 500, 1);
-        up(500, 500);
-      },
-    ],
-    [
-      "Escape",
-      (button: HTMLElement) => {
-        downMouse(button);
-        moveMouse();
-        fireEvent.keyDown(window, { key: "Escape" });
-        upMouse();
-      },
-    ],
-    [
-      "cancel",
-      (button: HTMLElement) => {
-        downMouse(button);
-        moveMouse();
-        fireEvent.pointerCancel(document, { pointerId: 1 });
-      },
-    ],
-  ])("ends a pull on %s without changing the row", async (name, finish) => {
+    { how: "move below then release", moveTo: { x: 120, y: 81 } },
+    { how: "release just below without moving", moveTo: null },
+    { how: "move beside then release", moveTo: { x: 301, y: 30 } },
+  ] as const)(
+    "rejects a drop outside the lit strip: $how",
+    async ({ moveTo }) => {
+      const { rig } = await openTaskChats([bot, worker]);
+      await openWorkers(1);
+      await pullOverStrip(pullableRow("worker"));
+      inOneFrame(() => {
+        if (moveTo !== null)
+          dispatchPointer("pointermove", 1, { ...moveTo, buttons: 1 });
+        dispatchPointer("pointerup", 1, {
+          ...(moveTo ?? { x: 120, y: 81 }),
+          buttons: 0,
+        });
+      });
+      expectNoChangeAsked(rig);
+      expectPullGone("worker");
+    },
+  );
+
+  it("ends the first pull when a new worker is pressed", async () => {
+    const { rig } = await openTaskChats([bot, worker, secondWorker]);
+    await openWorkers(2);
+    await pullOverStrip(pullableRow("worker"));
+    downMouse(pullableRow("second worker"));
+    expectPullGone("worker");
+    up(120, 30);
+    expectNoChangeAsked(rig);
+  });
+
+  it("does not drop on the strip when it lights and releases in one frame", async () => {
+    const { rig } = await openTaskChats([bot, worker]);
+    await openWorkers(1);
+    downMouse(pullableRow("worker"));
+    moveMouse();
+    const strip = await screen.findByText("Drop here to make it a bot");
+    vi.spyOn(strip, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(0, 0, 300, 80),
+    );
+    inOneFrame(() => {
+      dispatchPointer("pointermove", 1, { x: 120, y: 30, buttons: 1 });
+      dispatchPointer("pointerup", 1, { x: 120, y: 30, buttons: 0 });
+    });
+    expectNoChangeAsked(rig);
+    expectPullGone("worker");
+  });
+
+  it("does not draw a quick pull when 9 pixels and release arrive in one frame", async () => {
+    const { rig } = await openTaskChats([bot, worker]);
+    await openWorkers(1);
+    downMouse(pullableRow("worker"));
+    inOneFrame(() => {
+      dispatchPointer("pointermove", 1, { x: 19, y: 10, buttons: 1 });
+      dispatchPointer("pointerup", 1, { x: 19, y: 10, buttons: 0 });
+    });
+    expectNoChangeAsked(rig);
+    expectPullGone("worker");
+  });
+
+  it("starts after 5 pixels but not at the 5 pixel edge", async () => {
+    await openTaskChats([bot, worker]);
+    await openWorkers(1);
+    const button = pullableRow("worker");
+    downMouse(button);
+    move(15, 10, 1);
+    expect(screen.queryByText("Drop here to make it a bot")).toBeNull();
+    move(16, 10, 1);
+    await screen.findByText("Drop here to make it a bot");
+    expect(pullLabel("worker")).toBeTruthy();
+  });
+
+  it("ignores a mouse click after a pull but accepts key and fresh press clicks", async () => {
     const { rig } = await openTaskChats([bot, worker]);
     await openWorkers(1);
     const button = pullableRow("worker");
+    await beginPull(button);
+    fireEvent.keyDown(window, { key: "Escape" });
+    up(20, 20);
+    fireEvent.click(button, { detail: 1 });
+    expect(button.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(button, { detail: 0 });
+    expect(button.getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(button, { detail: 0 });
+    expect(button.getAttribute("aria-pressed")).toBe("false");
+
     downMouse(button);
-    moveMouse();
-    await screen.findByText("Drop here to make it a bot");
-    expect(pullLabel("worker")).toBeTruthy();
-    finish(button);
-    await waitFor(() =>
-      expect(screen.queryByText("Drop here to make it a bot")).toBeNull(),
-    );
-    expect(
-      screen.queryByText("worker", {
-        selector: "div.fixed span.max-w-52",
-      }),
-    ).toBeNull();
-    expect(rig.host.changeRequests).toHaveLength(0);
-    expect(row("worker")).toBeTruthy();
-    if (name === "Escape") {
-      await userEvent.setup().keyboard("{Escape}");
-      await waitFor(() =>
-        expect(
-          screen.queryByRole("dialog", { name: "Bots, threads and workers" }),
-        ).toBeNull(),
-      );
-    } else {
-      expect(
-        screen.getByRole("dialog", { name: "Bots, threads and workers" }),
-      ).toBeTruthy();
-    }
+    up(20, 20);
+    fireEvent.click(button, { detail: 1 });
+    expect(button.getAttribute("aria-pressed")).toBe("true");
+    expectNoChangeAsked(rig);
   });
 
-  it("treats a four pixel movement as a press", async () => {
-    await openTaskChats([bot, worker]);
+  it("ignores a second pointer while the pressed mouse is over the strip", async () => {
+    const { rig } = await openTaskChats([bot, worker]);
     await openWorkers(1);
-    const button = pullableRow("worker");
-    downMouse(button);
-    move(14, 10, 1);
-    expect(screen.queryByText("Drop here to make it a bot")).toBeNull();
-    up(14, 10);
-    fireEvent.click(button);
-    expect(button.getAttribute("aria-pressed")).toBe("true");
-  });
-
-  it("ignores the click after a pull, then lets a later click pick the row", async () => {
-    await openTaskChats([bot, worker]);
-    await openWorkers(1);
-    const button = pullableRow("worker");
-    downMouse(button);
-    move(30, 10, 1);
-    await screen.findByText("Drop here to make it a bot");
-    move(500, 500, 1);
-    up(500, 500);
-    fireEvent.click(button);
-    expect(button.getAttribute("aria-pressed")).toBe("true");
-    await waitFor(() => {
-      fireEvent.click(button);
-      expect(button.getAttribute("aria-pressed")).toBe("false");
+    await pullOverStrip(pullableRow("worker"));
+    inOneFrame(() => {
+      dispatchPointer("pointermove", 2, { x: 120, y: 30, buttons: 1 });
+      dispatchPointer("pointerup", 2, { x: 120, y: 30, buttons: 0 });
+      dispatchPointer("pointercancel", 2, { x: 120, y: 30, buttons: 0 });
     });
+    expect(screen.getByText("Drop here to make it a bot")).toBeTruthy();
+    expectNoChangeAsked(rig);
+    up(120, 30);
+    await waitFor(() => expect(rig.host.asked).toHaveLength(1));
+    expect(rig.host.asked[0]?.chatIds).toEqual(["worker"]);
   });
 
   it("does not pull on touch or right click, and pulls with a pen", async () => {
@@ -383,7 +421,7 @@ describe("pulling a worker onto the bot strip", () => {
     moveMouse();
     await screen.findByText("Drop here to make it a bot");
     expect(pullLabel("worker")).toBeTruthy();
-    expect(rig.host.changeRequests).toHaveLength(0);
+    expectNoChangeAsked(rig);
   });
 
   it("does not pull a bot", async () => {
@@ -392,120 +430,174 @@ describe("pulling a worker onto the bot strip", () => {
     downMouse(row("bot"));
     moveMouse();
     expect(screen.queryByText("Drop here to make it a bot")).toBeNull();
-    expect(rig.host.changeRequests).toHaveLength(0);
+    expectNoChangeAsked(rig);
+    await beginPull(pullableRow("worker"));
+    expect(pullLabel("worker")).toBeTruthy();
   });
 
   it("does not pull the worker's row under Before", async () => {
-    await openRoleChangeWindow([bot, worker]);
+    const rig = await openRoleChangeWindow([bot, worker]);
     const before = screen.getByRole("group", { name: "Before" });
     const button = within(before).getByRole("button", { name: "worker" });
     expect(button.querySelector("[data-pull]")).toBeNull();
     downMouse(button);
     moveMouse();
     expect(screen.queryByText("Drop here to make it a bot")).toBeNull();
+    expectNoChangeAsked(rig);
+    await openWorkers(1);
+    await beginPull(pullableRow("worker"));
+    expect(pullLabel("worker")).toBeTruthy();
   });
 
-  it("ends on Escape while held, even if the pointer is later released over the strip", async () => {
-    const { rig } = await openTaskChats([bot, worker]);
-    await openWorkers(1);
-    downMouse(pullableRow("worker"));
-    moveMouse();
-    await screen.findByText("Drop here to make it a bot");
-    overStrip();
-    fireEvent.keyDown(
-      screen.getByRole("dialog", { name: "Bots, threads and workers" }),
-      { key: "Escape", code: "Escape" },
-    );
-    up(120, 30);
-    expect(rig.host.changeRequests).toHaveLength(0);
-    expect(
-      screen.getByRole("dialog", { name: "Bots, threads and workers" }),
-    ).toBeTruthy();
-  });
+  it.each([
+    "Escape",
+    "blur",
+    "pointercancel",
+    "lostpointercapture",
+    "main button up",
+  ] as const)(
+    "ends a lit pull on %s, then lets a fresh pull through",
+    async (way) => {
+      const { rig } = await openTaskChats([bot, worker]);
+      await openWorkers(1);
+      const button = pullableRow("worker");
+      await beginPull(button);
+      overStrip();
+      await screen.findByText("becomes a bot");
+      if (way === "Escape") {
+        await userEvent.setup().keyboard("{Escape}");
+      } else if (way === "blur") {
+        fireEvent.blur(window);
+      } else if (way === "pointercancel") {
+        inOneFrame(() =>
+          dispatchPointer("pointercancel", 1, { x: 120, y: 30, buttons: 0 }),
+        );
+      } else if (way === "lostpointercapture") {
+        inOneFrame(() =>
+          dispatchPointer("lostpointercapture", 1, {
+            x: 120,
+            y: 30,
+            buttons: 0,
+          }),
+        );
+      } else {
+        inOneFrame(() =>
+          dispatchPointer("pointermove", 1, { x: 120, y: 30, buttons: 0 }),
+        );
+      }
+      await waitFor(() => expectPullGone("worker"));
+      expect(
+        screen.getByRole("dialog", { name: "Bots, threads and workers" }),
+      ).toBeTruthy();
+      expectNoChangeAsked(rig);
+      up(120, 30);
+      expectNoChangeAsked(rig);
 
-  it("ends on blur while over the strip before releasing there", async () => {
-    const { rig } = await openTaskChats([bot, worker]);
-    await openWorkers(1);
-    downMouse(pullableRow("worker"));
-    moveMouse();
-    await screen.findByText("Drop here to make it a bot");
-    overStrip();
-    await screen.findByText("becomes a bot");
-    fireEvent.blur(window);
-    await waitFor(() =>
-      expect(screen.queryByText("Drop here to make it a bot")).toBeNull(),
-    );
-    expect(
-      screen.queryByText("worker", {
-        selector: "div.fixed span.max-w-52",
-      }),
-    ).toBeNull();
-    up(120, 30);
-    expect(rig.host.changeRequests).toHaveLength(0);
-  });
+      await beginPull(button);
+      overStrip();
+      up(120, 30);
+      await waitFor(() => expect(rig.host.asked).toHaveLength(1));
+      expect(rig.host.asked[0]?.chatIds).toEqual(["worker"]);
+    },
+  );
+
+  it.each(["blur", "main button up"] as const)(
+    "ends a press before it pulls on %s and ignores later moves",
+    async (way) => {
+      const { rig } = await openTaskChats([bot, worker]);
+      await openWorkers(1);
+      downMouse(pullableRow("worker"));
+      if (way === "blur") {
+        fireEvent.blur(window);
+      } else {
+        inOneFrame(() =>
+          dispatchPointer("pointermove", 1, { x: 40, y: 10, buttons: 0 }),
+        );
+      }
+      inOneFrame(() =>
+        dispatchPointer("pointermove", 1, { x: 80, y: 20, buttons: 1 }),
+      );
+      expectPullGone("worker");
+      expectNoChangeAsked(rig);
+    },
+  );
 
   it("ends when the task window closes during a pull", async () => {
     const { rig, onClose } = await openTaskChats([bot, worker]);
+    const reachedDocument = vi.fn();
+    document.addEventListener("keydown", reachedDocument);
     await openWorkers(1);
-    downMouse(pullableRow("worker"));
-    moveMouse();
-    await screen.findByText("Drop here to make it a bot");
+    await beginPull(pullableRow("worker"));
     overStrip();
-    onClose();
+    inOneFrame(() => {
+      document.dispatchEvent(
+        new KeyboardEvent("keydown", { bubbles: true, key: "Escape" }),
+      );
+    });
+    expect(reachedDocument).not.toHaveBeenCalled();
+    await beginPull(pullableRow("worker"));
+    overStrip();
+    inOneFrame(() => {
+      onClose();
+      expect(
+        screen.queryByRole("dialog", { name: "Bots, threads and workers" }),
+      ).toBeNull();
+    });
     expect(onClose).toHaveBeenCalledTimes(1);
+    document.dispatchEvent(
+      new KeyboardEvent("keydown", { bubbles: true, key: "Escape" }),
+    );
+    expect(reachedDocument).toHaveBeenCalledTimes(1);
     up(120, 30);
-    expect(rig.host.changeRequests).toHaveLength(0);
+    expectNoChangeAsked(rig);
+    document.removeEventListener("keydown", reachedDocument);
   });
 
   it("ends when the chat disappears", async () => {
     const { rig } = await openTaskChats([bot, worker]);
     await openWorkers(1);
-    downMouse(pullableRow("worker"));
-    moveMouse();
-    await screen.findByText("Drop here to make it a bot");
+    await beginPull(pullableRow("worker"));
     overStrip();
     rig.host.setListChats([bot]);
     act(() => invalidateEpicChatRecords(rig.queryClient, ROLE_CHANGE_HOST_ID));
     await waitFor(() => expect(screen.queryByText("worker")).toBeNull());
     up(120, 30);
-    expect(rig.host.changeRequests).toHaveLength(0);
+    expectNoChangeAsked(rig);
   });
 
   it.each(["lesson", "task"] as const)(
     "%s window ends the pull when the task starts migrating",
     async (windowKind) => {
       const rig = await openRoleChangeWindow([bot, worker]);
-      if (windowKind === "task") await openTaskChatsInRig(rig, undefined);
+      if (windowKind === "task") await openTaskChatsInRig(rig);
       await openWorkers(1);
-      downMouse(pullableRow("worker"));
-      moveMouse();
-      await screen.findByText("Drop here to make it a bot");
-      overStrip();
-      await screen.findByText("becomes a bot");
+      await pullOverStrip(pullableRow("worker"));
       await rig.startTaskMigration();
       await screen.findByText("Migrating your task");
       expect(screen.queryByText("Drop here to make it a bot")).toBeNull();
       up(120, 30);
-      expect(rig.host.changeRequests).toHaveLength(0);
+      expectNoChangeAsked(rig);
     },
   );
 
   it("puts a refused worker back and says the computer is updating", async () => {
     const { rig } = await openTaskChats([bot, worker]);
     await openWorkers(1);
-    downMouse(pullableRow("worker"));
-    moveMouse();
-    await screen.findByText("Drop here to make it a bot");
+    expect(screen.getByText("Drag a worker to change it")).toBeTruthy();
+    expect(pullableRow("worker")).toBeTruthy();
+    await beginPull(pullableRow("worker"));
     overStrip();
-    rig.host.respondNext(updateRunningAnswer(rig.epicId));
     up(120, 30);
+    await waitFor(() => expect(rig.host.asked).toHaveLength(1));
     await waitFor(() =>
-      expect(
-        rig.host.previewRequests.some((request) => request.kind === "change"),
-      ).toBe(true),
+      expect(screen.queryByText("Drag a worker to change it")).toBeNull(),
     );
+    expect(row("worker").querySelector("[data-pull]")).toBeNull();
+    rig.host.respondNext(updateRunningAnswer(rig.epicId));
     await screen.findByText("Couldn't change: it is not updated yet");
     expect(rig.host.changeRequests).toHaveLength(0);
+    await screen.findByText("Drag a worker to change it");
+    expect(pullableRow("worker")).toBeTruthy();
     expect(screen.getByRole("button", { name: "1 worker" })).toBeTruthy();
     expect(row("worker")).toBeTruthy();
   });
@@ -514,9 +606,7 @@ describe("pulling a worker onto the bot strip", () => {
     const { rig } = await openTaskChats([bot, worker]);
     await openWorkers(1);
     rig.host.respondNext(updateRunningAnswer(rig.epicId));
-    downMouse(pullableRow("worker"));
-    moveMouse();
-    await screen.findByText("Drop here to make it a bot");
+    await beginPull(pullableRow("worker"));
     expect(pullLabel("worker")).toBeTruthy();
     overStrip();
     await screen.findByText("becomes a bot");
@@ -534,34 +624,31 @@ describe("pulling a worker onto the bot strip", () => {
     const rig = await makeRoleChangeRig([bot, worker]);
     rig.turnComputerOff();
     await rig.renderWithoutSupported();
-    await openTaskChatsInRig(rig, undefined);
+    await openTaskChatsInRig(rig);
+    expect(screen.getByText("Drag a worker to change it")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "worker" })).toBeNull();
     await openWorkers(1);
-    downMouse(pullableRow("worker"));
-    moveMouse();
-    await screen.findByText("Drop here to make it a bot");
+    expect(pullableRow("worker")).toBeTruthy();
+    await beginPull(pullableRow("worker"));
     expect(pullLabel("worker")).toBeTruthy();
     overStrip();
     await screen.findByText("becomes a bot");
     up(120, 30);
     await screen.findByText("Couldn't change: Studio Mac is offline");
-    expect(rig.host.changeRequests).toHaveLength(0);
+    expectNoChangeAsked(rig);
   });
 
   it("shows the worker title beside the pointer", async () => {
     await openTaskChats([bot, workerWithTitle]);
     await openWorkers(1);
-    downMouse(pullableRow("Friendly name"));
-    moveMouse();
-    await screen.findByText("Drop here to make it a bot");
+    await beginPull(pullableRow("Friendly name"));
     expect(pullLabel("Friendly name").textContent).toBe("Friendly name");
   });
 
   it("ends when another change of the pulled chat starts", async () => {
     const { rig } = await openTaskChats([bot, worker]);
     await openWorkers(1);
-    downMouse(pullableRow("worker"));
-    moveMouse();
-    await screen.findByText("Drop here to make it a bot");
+    await beginPull(pullableRow("worker"));
     overStrip();
     rig.host.respondNext(previewChange(rig.epicId, ["worker"]));
     const started = rig.startChange({
@@ -585,9 +672,7 @@ describe("pulling a worker onto the bot strip", () => {
   it("ends when a reconnect takes away the bot place", async () => {
     const { rig } = await openTaskChats([bot, worker]);
     await openWorkers(1);
-    downMouse(pullableRow("worker"));
-    moveMouse();
-    await screen.findByText("Drop here to make it a bot");
+    await beginPull(pullableRow("worker"));
     overStrip();
     rig.host.setSupported(rig.epicId, {
       kind: "supported",
@@ -599,68 +684,50 @@ describe("pulling a worker onto the bot strip", () => {
       expect(screen.queryByText("Drop here to make it a bot")).toBeNull(),
     );
     up(120, 30);
+    expectNoChangeAsked(rig);
+  });
+
+  it("keeps the hint when the first worker is awaiting a preview", async () => {
+    const { rig } = await openTaskChats([bot, worker, secondWorker]);
+    await openWorkers(2);
+    await pullOverStrip(pullableRow("worker"));
+    up(120, 30);
+    await waitFor(() => expect(rig.host.asked).toHaveLength(1));
+    expect(row("worker").querySelector("[data-pull]")).toBeNull();
+    expect(row("second worker").querySelector("[data-pull]")).toBeTruthy();
+    expect(screen.getByText("Drag a worker to change it")).toBeTruthy();
     expect(rig.host.changeRequests).toHaveLength(0);
   });
 
-  it.each([
-    { place: "thread", canPull: false },
-    { place: "bot", canPull: true },
-  ] as const)(
-    "shows the same row's pull grip when bot is offered ($place)",
-    async ({ place, canPull }) => {
-      const rig = await makeRoleChangeRig([bot, worker]);
-      rig.host.setSupported(rig.epicId, {
-        kind: "supported",
-        changes: [{ from: "agent", to: place }],
-        undo: true,
-      });
-      await rig.render();
-      await openTaskChatsInRig(rig, undefined);
-      await openWorkers(1);
-      const button = row("worker");
-      expect(button.querySelector("[data-pull]") !== null).toBe(canPull);
-      expect(screen.queryByText("Drop here to make it a bot")).toBeNull();
-    },
-  );
-
-  it("says under the title that a worker can be dragged", async () => {
-    await openTaskChats([bot, worker]);
-    expect(screen.getByText("Drag a worker to change it")).toBeTruthy();
-  });
-
-  it("keeps the outer app drag quiet while a worker is pulled", async () => {
-    const rig = await openRoleChangeWindow([bot, worker]);
-    const outerStart = vi.fn();
-    await openTaskChatsInRig(rig, (content) => (
-      <OuterDragArea onDragStart={outerStart}>{content}</OuterDragArea>
-    ));
-    const title = screen.getByRole("heading", {
-      name: "Bots, threads and workers",
+  it("offers no grip for thread only, then pulls the same worker after bot support reconnects", async () => {
+    const rig = await makeRoleChangeRig([bot, worker]);
+    rig.host.setSupported(rig.epicId, {
+      kind: "supported",
+      changes: [{ from: "agent", to: "thread" }],
+      undo: true,
     });
-    downMouse(title);
-    moveMouse();
-    await waitFor(() => expect(outerStart).toHaveBeenCalledTimes(1));
-    upMouse();
+    await rig.render();
+    await openTaskChatsInRig(rig);
+    await openWorkers(1);
+    expect(row("worker").querySelector("[data-pull]")).toBeNull();
+    expectNoChangeAsked(rig);
 
-    const workers = await screen.findByRole("button", { name: "1 worker" });
-    await waitFor(() => {
-      fireEvent.click(workers);
-      expect(row("worker")).toBeTruthy();
+    rig.host.setSupported(rig.epicId, {
+      kind: "supported",
+      changes: [{ from: "agent", to: "bot" }],
+      undo: true,
     });
-    downMouse(pullableRow("worker"));
-    moveMouse();
-    await screen.findByText("Drop here to make it a bot");
-    expect(pullLabel("worker").textContent).toBe("worker");
-    expect(outerStart).toHaveBeenCalledTimes(1);
+    rig.reconnect(ROLE_CHANGE_HOST_ID);
+    const button = await waitFor(() => pullableRow("worker"));
+    await beginPull(button);
+    expect(pullLabel("worker")).toBeTruthy();
   });
 
   it("replaces and restores the lesson heading line around an Esc-cancelled pull", async () => {
     await openRoleChangeWindow([bot, worker]);
     await openWorkers(1);
     expect(screen.getByText("Drag a worker to change it")).toBeTruthy();
-    downMouse(pullableRow("worker"));
-    moveMouse();
-    await screen.findByText("Drop here to make it a bot");
+    await beginPull(pullableRow("worker"));
     expect(pullLabel("worker").textContent).toBe("worker");
     const user = userEvent.setup();
     await user.keyboard("{Escape}");
@@ -686,25 +753,20 @@ describe("pulling a worker onto the bot strip", () => {
     const rig = await openRoleChangeWindow([bot, worker, secondWorker]);
     await openWorkers(2);
     rig.host.respondNext(previewChange(rig.epicId, ["worker"]));
-    downMouse(pullableRow("worker"));
-    moveMouse();
-    await screen.findByText("Drop here to make it a bot");
+    await beginPull(pullableRow("worker"));
     overStrip();
     up(120, 30);
     await waitFor(() => expect(rig.host.changeRequests).toHaveLength(1));
     rig.host.respondNext(changedAnswer(["worker"], { statuses: undefined }));
     rig.host.setListChats([bot, asBot(worker), secondWorker]);
     act(() => invalidateEpicChatRecords(rig.queryClient, ROLE_CHANGE_HOST_ID));
-    const completedHeading = await findSentence("worker is a bot now");
+    await findSentence("worker is a bot now");
 
-    downMouse(pullableRow("second worker"));
-    moveMouse();
-    await screen.findByText("Drop here to make it a bot");
+    await beginPull(pullableRow("second worker"));
     fireEvent.keyDown(window, { key: "Escape", code: "Escape" });
     await waitFor(() =>
       expect(screen.queryByText("Drop here to make it a bot")).toBeNull(),
     );
-    expect(completedHeading).toBeTruthy();
     expect(await findSentence("worker is a bot now")).toBeTruthy();
   });
 
@@ -744,7 +806,7 @@ describe("pulling a worker onto the bot strip", () => {
     moveMouse();
     expect(screen.queryByText("Drop here to make it a bot")).toBeNull();
     expect(screen.queryByText("Drag a worker to change it")).toBeNull();
-    expect(rig.host.changeRequests).toHaveLength(0);
+    expectNoChangeAsked(rig);
   });
 
   it("hides the hint for a coarse pointer while leaving the worker pullable", async () => {
@@ -763,13 +825,13 @@ describe("pulling a worker onto the bot strip", () => {
       expect(screen.queryByText("Drag a worker to change it")).toBeNull(),
     );
     expect(row("worker").querySelector("[data-pull]")).toBeTruthy();
-    expect(coarse.rig.host.changeRequests).toHaveLength(0);
+    expectNoChangeAsked(coarse.rig);
   });
 
   it("shows no hint or grip when the computer offers no role change", async () => {
     const rig = await makeRoleChangeRig([bot, worker]);
     await rig.render();
-    await openTaskChatsInRig(rig, undefined);
+    await openTaskChatsInRig(rig);
     await openWorkers(1);
     expect(pullableRow("worker")).toBeTruthy();
     rig.serveOnly([]);
@@ -783,69 +845,93 @@ describe("pulling a worker onto the bot strip", () => {
   it("ends when permission becomes unavailable during a pull", async () => {
     const { rig } = await openTaskChats([bot, worker]);
     await openWorkers(1);
-    downMouse(pullableRow("worker"));
-    moveMouse();
-    await screen.findByText("Drop here to make it a bot");
+    await beginPull(pullableRow("worker"));
     overStrip();
     rig.setPermissionRole(null);
     await waitFor(() =>
       expect(screen.queryByText("Drop here to make it a bot")).toBeNull(),
     );
+    rig.setPermissionRole("owner");
+    await waitFor(() => expect(pullableRow("worker")).toBeTruthy());
+    dispatchPointer("pointermove", 1, { x: 120, y: 30, buttons: 1 });
+    expectPullGone("worker");
     up(120, 30);
-    expect(rig.host.changeRequests).toHaveLength(0);
+    expectNoChangeAsked(rig);
   });
 
-  it("keeps the worker and its own worker pale while pulling, without dimming another worker", async () => {
+  it("pulls without selecting or scrolling the Before row, and only pales its own worker", async () => {
     const child = roleChangeChat("child", {
       chatKind: "agent",
       parentChatId: "worker",
       parentKind: "chat",
       createdAt: 3,
     });
-    const sibling = roleChangeChat("sibling", {
-      chatKind: "agent",
-      parentChatId: "bot",
-      parentKind: "chat",
-      createdAt: 4,
-    });
-    await openTaskChats([bot, worker, child, sibling]);
-    await openWorkers(3);
-    downMouse(pullableRow("worker"));
-    moveMouse();
-    await screen.findByText("Drop here to make it a bot");
-    expect(pullLabel("worker").textContent).toBe("worker");
-    expect(row("worker").parentElement?.classList.contains("opacity-40")).toBe(
+    await openRoleChangeWindow([bot, worker, child]);
+    await openWorkers(2);
+    const now = screen.getAllByRole("group", { name: "Now" })[0];
+    const scrollIntoView = vi.spyOn(Element.prototype, "scrollIntoView");
+    await beginPull(pullableRow("worker"));
+    const before = screen.getByRole("group", { name: "Before" });
+    expect(
+      within(before)
+        .getAllByRole("button")
+        .every((button) => button.getAttribute("aria-pressed") === "false"),
+    ).toBe(true);
+    expect(scrollIntoView).not.toHaveBeenCalled();
+    const workerNow = within(now).getByRole("button", { name: "worker" });
+    const childNow = within(now).getByRole("button", { name: "child" });
+    expect(workerNow.parentElement?.classList.contains("bg-info/14")).toBe(
       true,
     );
-    expect(row("child").parentElement?.classList.contains("opacity-40")).toBe(
-      true,
-    );
-    expect(row("sibling").parentElement?.classList.contains("opacity-40")).toBe(
+    expect(childNow.parentElement?.classList.contains("opacity-40")).toBe(true);
+    expect(childNow.parentElement?.classList.contains("bg-info/14")).toBe(
       false,
     );
-    overStrip();
-    await screen.findByText("becomes a bot");
+    await userEvent.setup().keyboard("{Escape}");
+    await waitFor(() =>
+      expect(screen.queryByText("Drop here to make it a bot")).toBeNull(),
+    );
+    expect(workerNow.parentElement?.classList.contains("bg-info/14")).toBe(
+      false,
+    );
   });
 
-  it("pulls the same worker when its row moves under another chat", async () => {
-    const other = roleChangeChat("other", { chatKind: "bot", createdAt: 3 });
-    const { rig } = await openTaskChats([bot, worker, other]);
-    await openWorkers(1);
-    rig.host.respondNext(previewChange(rig.epicId, ["worker"]));
-    downMouse(pullableRow("worker"));
-    moveMouse();
-    await screen.findByText("Drop here to make it a bot");
-    rig.host.setListChats([bot, other, asWorkerOf(worker, "other")]);
+  it("keeps pulling a child when its worker becomes a bot above it", async () => {
+    const child = roleChangeChat("child", {
+      chatKind: "agent",
+      parentChatId: "worker",
+      parentKind: "chat",
+      createdAt: 3,
+    });
+    const { rig } = await openTaskChats([bot, worker, child]);
+    await openWorkers(2);
+    await beginPull(pullableRow("child"));
+    rig.host.setListChats([bot, asBot(worker), asWorkerOf(child, "worker")]);
+    const listRequests = rig.host.listRequests;
     act(() => invalidateEpicChatRecords(rig.queryClient, ROLE_CHANGE_HOST_ID));
     await waitFor(() =>
-      expect(screen.getAllByRole("button", { name: "worker" })).toHaveLength(1),
+      expect(rig.host.listRequests).toBeGreaterThan(listRequests),
     );
+    await waitFor(() => expect(rig.chatRecord("worker")?.chatKind).toBe("bot"));
+    await openWorkers(1);
+    await waitFor(() =>
+      expect(
+        screen
+          .getAllByRole("button", { name: "child" })
+          .some(
+            (candidate) =>
+              candidate.querySelector("span[hidden]")?.textContent ===
+              "a worker for worker",
+          ),
+      ).toBe(true),
+    );
+    expect(pullLabel("child").textContent).toBe("child");
     overStrip();
     up(120, 30);
-    await waitFor(() => expect(rig.host.changeRequests).toHaveLength(1));
-    expect(rig.host.changeRequests[0]).toMatchObject({
+    await waitFor(() => expect(rig.host.asked).toHaveLength(1));
+    expect(rig.host.asked[0]).toMatchObject({
       kind: "change",
-      chatIds: ["worker"],
+      chatIds: ["child"],
     });
   });
 });

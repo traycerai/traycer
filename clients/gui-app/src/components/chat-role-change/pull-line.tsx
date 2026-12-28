@@ -1,18 +1,41 @@
 import type { ReactNode } from "react";
-import { OnceOneCanChange } from "@/components/chat-role-change/once-one-can-change";
-import { useHostIdsOfWorkers } from "@/components/chat-role-change/use-host-ids-of-workers";
+import { useDropPlaces } from "@/components/chat-role-change/use-drop-places";
+import {
+  useChatOnComputer,
+  type ChatOnComputer,
+} from "@/components/chat-role-change/use-offered-places";
+import type { NowGroup } from "@/components/migration-lesson/before-now-pairs";
 import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
-import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 
-/** Says that a row can be pulled, where one can. */
-export function PullLine(props: { readonly epicId: string }): ReactNode {
-  const { epicId } = props;
-  const hostIds = useHostIdsOfWorkers(epicId);
-  const isPhone = useIsMobileViewport();
-  const isFinger = useCoarsePointer();
-  return hostIds.length === 0 || isPhone || isFinger ? null : (
-    <OnceOneCanChange epicId={epicId} hostIds={hostIds}>
-      <p className="text-muted-foreground">Drag a worker to change it</p>
-    </OnceOneCanChange>
+/** Says that a worker can be pulled while one can, also a folded one. */
+export function PullLine(props: {
+  /** All that stands under Now. */
+  readonly groups: readonly NowGroup[];
+}): ReactNode {
+  const workers = props.groups.flatMap((group) => group.workers);
+  return useCoarsePointer() ? null : (
+    <LineOfFirst chatIds={workers.map(({ chat }) => chat.id)} />
+  );
+}
+
+/** The line of the first of them that can be pulled. */
+function LineOfFirst(props: {
+  readonly chatIds: readonly string[];
+}): ReactNode {
+  const { chatIds } = props;
+  const row = useChatOnComputer(chatIds.at(0) ?? null);
+  if (chatIds.length === 0) return null;
+  const next = <LineOfFirst chatIds={chatIds.slice(1)} />;
+  return row === null ? next : <LineOf row={row} otherwise={next} />;
+}
+
+function LineOf(props: {
+  readonly row: ChatOnComputer;
+  readonly otherwise: ReactNode;
+}): ReactNode {
+  return useDropPlaces(props.row) === null ? (
+    props.otherwise
+  ) : (
+    <p className="text-muted-foreground">Drag a worker to change it</p>
   );
 }

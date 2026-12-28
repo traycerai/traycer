@@ -76,12 +76,14 @@ describe("beforeNowPairs", () => {
       chat("bot", "bot", null),
       chat("worker", "worker", "bot"),
       chat("nested", "worker", "worker"),
+      chat("deeper", "worker", "nested"),
       chat("other", "worker", "bot"),
     ]).flatMap(({ now }) => now);
 
     expect(chatWithAllUnder(groups, "worker").map(({ id }) => id)).toEqual([
       "worker",
       "nested",
+      "deeper",
     ]);
     expect(chatWithAllUnder(groups, "missing")).toEqual([]);
   });
