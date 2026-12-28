@@ -26,7 +26,7 @@ import "@/index.css";
 const ROW_COUNT = 250;
 /** One more than the panel draws at a step. */
 const NEWER_ROWS = 101;
-/** Messages that come late, all sent just after row 210. */
+/** Messages that come late, all sent just after row 245. */
 const LATE_ROWS = 1_000;
 /** Takes the oldest drawn rows too, from well above the middle of the list. */
 const DROPPED_ROWS = 170;
@@ -57,10 +57,10 @@ function numberedEvents(from: number, to: number): CommGraphEvent[] {
 }
 
 function withLateRows(held: CommGraphEvent[]): CommGraphEvent[] {
-  const place = held.findIndex((row) => row.id === 210) + 1;
+  const place = held.findIndex((row) => row.id === 245) + 1;
   const late = numberedEvents(1_001, 1_000 + LATE_ROWS).map((row) => ({
     ...row,
-    timestamp: 210_500,
+    timestamp: 245_500,
   }));
   return [...held.slice(0, place), ...late, ...held.slice(place)];
 }

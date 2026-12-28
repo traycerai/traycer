@@ -216,6 +216,39 @@ describe("CommGraphThreadPanel long threads", () => {
     expectDrawnRows([...numberedEvents(151, 200), ...late.slice(0, 150)]);
   });
 
+  it("holds the newest row and its focus as late messages come in above it", () => {
+    const { rerender } = render(longPanel(numberedEvents(1, 250), true));
+    scrollList(LIST_HEIGHT * 2);
+    scrollList(bottomScrollTop());
+    const agent = rowNumbered(250).querySelector("button");
+    agent?.focus();
+    const place = placeOf(250);
+    expect(place).toBe(LIST_HEIGHT - ROW_HEIGHT);
+    const late = numberedEvents(1_001, 1_202).map((row) => ({
+      ...row,
+      timestamp: 240,
+    }));
+    const upTo = (newest: number, lateRows: number) =>
+      longPanel(
+        [
+          ...numberedEvents(1, 240),
+          ...late.slice(0, lateRows),
+          ...numberedEvents(241, newest),
+        ],
+        true,
+      );
+
+    rerender(upTo(250, 101));
+    expect(placeOf(250)).toBe(place);
+
+    // Newer ones come in below, which leaves the reader where they are.
+    rerender(upTo(270, 101));
+    rerender(upTo(270, 202));
+    expect(placeOf(250)).toBe(place);
+    expect(rowNumbered(270)).toBeDefined();
+    expect(document.activeElement).toBe(agent);
+  });
+
   it("lets go of the rows far above a reader who scrolls down, and keeps their place", () => {
     render(longPanel(numberedEvents(1, 500), true));
     scrollList(LIST_HEIGHT);
@@ -224,7 +257,7 @@ describe("CommGraphThreadPanel long threads", () => {
 
     readAt(470);
 
-    expectDrawn(271, 500);
+    expectDrawn(270, 500);
     expect(placeOf(470)).toBe(0);
   });
 

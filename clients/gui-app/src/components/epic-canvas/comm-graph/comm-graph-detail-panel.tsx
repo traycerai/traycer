@@ -264,7 +264,11 @@ export function CommGraphDetailPanel(props: CommGraphDetailPanelProps) {
           <CommGraphOlderPagesControl pages={olderPages} closeRef={closeRef} />
         </div>
       ) : (
-        <CommGraphReaderPlace list={eventListRef} reading={reading}>
+        <CommGraphReaderPlace
+          list={eventListRef}
+          reading={reading}
+          edge={drawn.edge}
+        >
           <div
             ref={eventListRef}
             data-testid={`${testId}-events`}

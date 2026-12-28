@@ -446,7 +446,7 @@ describe("CommGraphThreadPanel positions still loading", () => {
 function KeptList(props: { readonly rows: number }) {
   const list = useRef<HTMLDivElement>(null);
   return (
-    <CommGraphReaderPlace list={list} reading={0}>
+    <CommGraphReaderPlace list={list} reading={0} edge="top">
       <div ref={list}>
         {Array.from({ length: props.rows }, (_unused, index) => (
           <p key={index}>row</p>

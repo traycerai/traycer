@@ -9,8 +9,10 @@ import {
 /** A panel's list opens with so many rows, and grows by as many. */
 export const COMM_GRAPH_DRAWN_ROWS_STEP = 100;
 
-/** The most rows kept on the side the reader scrolls away from. */
+/** The most rows kept out of view on the side the reader scrolls away from. */
 const ROWS_LEFT_BEHIND = 2 * COMM_GRAPH_DRAWN_ROWS_STEP;
+
+export type CommGraphRowEdge = "bottom" | "top";
 
 /**
  * Which rows a panel draws: so many on either side of the message being read.
@@ -23,10 +25,12 @@ const ROWS_LEFT_BEHIND = 2 * COMM_GRAPH_DRAWN_ROWS_STEP;
 export interface CommGraphDrawnRows {
   readonly events: ReadonlyArray<CommGraphEvent>;
   /**
-   * The first row in view, or the newest until the reader scrolls. One of
-   * `events`, and `null` only without any.
+   * The last row for a reader at the bottom of the list, and otherwise the first
+   * in view. One of `events`, and `null` only without any.
    */
   readonly reading: CommGraphEvent | null;
+  /** Which edge of it the list keeps in place. */
+  readonly edge: CommGraphRowEdge;
   /** How many are drawn down to `reading`, where there are as many. */
   readonly before: number;
   /** How many are drawn after it, where there are as many. */
@@ -42,6 +46,7 @@ export interface CommGraphDrawnRows {
 export const NO_COMM_GRAPH_ROWS_DRAWN: CommGraphDrawnRows = {
   events: [],
   reading: null,
+  edge: "bottom",
   before: 0,
   after: 0,
   settled: false,
@@ -111,9 +116,10 @@ export function nextCommGraphDrawnRows(
   ) {
     return held;
   }
-  const newest = {
+  const newest: CommGraphDrawnRows = {
     events,
     reading: events.at(-1) ?? null,
+    edge: "bottom",
     before: COMM_GRAPH_DRAWN_ROWS_STEP,
     after: COMM_GRAPH_DRAWN_ROWS_STEP,
     settled,
@@ -149,22 +155,24 @@ export function withCommGraphRowsInView(
   { first, isAtBottom, isNearBottom, isNearTop }: CommGraphRowsInView,
 ): CommGraphDrawnRows {
   const { end, start } = commGraphDrawnRange(drawn);
-  const place = start + first + 1;
+  const edge = isAtBottom ? "bottom" : "top";
+  const place = isAtBottom ? end : start + first + 1;
   const step = COMM_GRAPH_DRAWN_ROWS_STEP;
   const drawnTo = isNearBottom ? end + step : end;
-  const rowsBefore = first + 1 + (isNearTop ? step : 0);
+  const rowsAbove = first + (isNearTop ? step : 0);
   const rowsAfter =
     (isAtBottom ? drawnTo : Math.min(drawnTo, drawn.events.length)) - place;
   const reading = drawn.events[place - 1];
-  const before = isNearBottom
-    ? Math.min(rowsBefore, ROWS_LEFT_BEHIND)
-    : rowsBefore;
+  const before =
+    (isNearBottom ? Math.min(rowsAbove, ROWS_LEFT_BEHIND) : rowsAbove) +
+    (place - start - first);
   const after = isNearTop ? Math.min(rowsAfter, ROWS_LEFT_BEHIND) : rowsAfter;
   return reading === drawn.reading &&
+    edge === drawn.edge &&
     before === drawn.before &&
     after === drawn.after
     ? drawn
-    : { ...drawn, reading, before, after };
+    : { ...drawn, reading, edge, before, after };
 }
 
 function newestKey(events: ReadonlyArray<CommGraphEvent>): string | null {

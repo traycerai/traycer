@@ -84,6 +84,21 @@ describe("the rows a panel draws", () => {
     }
   });
 
+  it("end with the newest for a reader at the bottom, wherever late messages land", () => {
+    const atBottom = scrollTo(opened(rowsAt(1, 250)), 250);
+    const events = [
+      ...rowsAt(1, 240),
+      ...lateRows(101, 240),
+      ...rowsAt(241, 250),
+    ];
+    const drawn = follow(atBottom, events);
+    expect(rowsOf(drawn)).toEqual(events.slice(-100));
+
+    // With room for those to come.
+    const later = [...events, ...rowsAt(251, 500)];
+    expect(rowsOf(follow(drawn, later)).at(-1)).toEqual(rowsAt(350, 350)[0]);
+  });
+
   it("are no more in a short list either, for a reader away from its bottom", () => {
     const drawn = scrollTo(opened(rowsAt(1, 30)), 0);
     const later = [31, 60, 500].reduce(

@@ -181,6 +181,27 @@ test.describe("communication graph message panel", () => {
     await expectRowAt(list, place);
   });
 
+  test("holds the newest row and its focus as late messages come in above it", async ({
+    page,
+  }) => {
+    const list = await openPanel(page);
+    await readMidList(list);
+    await scrollToNewest(list);
+    const newest = rowNumbered(list, 250);
+    await expect(newest).toBeInViewport({ ratio: 1 });
+    const agent = newest.getByRole("button").first();
+    await agent.focus();
+
+    // Not a click, which would take the focus.
+    await page
+      .getByRole("button", { name: "Add late messages" })
+      .dispatchEvent("click");
+
+    await expect(rowNumbered(list, 2_000)).toBeAttached();
+    await expect(newest).toBeInViewport({ ratio: 1 });
+    await expect(agent).toBeFocused();
+  });
+
   test("stays at the newest row, or at the reader's, as the texts come in", async ({
     page,
   }) => {

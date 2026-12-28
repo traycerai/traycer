@@ -82,6 +82,23 @@ function landSilent(history: CommGraphPairHistory): CommGraphPairHistory {
   }, history);
 }
 
+/**
+ * Answers a read up to the graph with a page that reaches back to 1,000, after
+ * the graph has moved on to `from`.
+ */
+function landAsEdgeMoves(
+  history: CommGraphPairHistory,
+  from: number,
+  rows: ReadonlyArray<StretchRow>,
+): CommGraphPairHistory {
+  const graph = graphFrom(from);
+  const page = { rows, next: placeAt(1_000) };
+  return follow(
+    withCommGraphPairPage(follow(history, graph), readingOf(history), page, []),
+    graph,
+  );
+}
+
 /** The graph from 1,000 on, and the pages back to 800 read. */
 const readBack = (): CommGraphPairHistory =>
   land(land(opened(graphFrom(1_000)), 1_000), 800);
@@ -195,27 +212,41 @@ describe("a pair's own older messages", () => {
     expect(joined.reading).toEqual({ before: placeAt(800), into: "span" });
   });
 
-  it("pause as well where the graph moves on before each answer", () => {
-    let history = follow(readBack(), graphFrom(1_500));
-    for (const from of [1_800, 2_100, 2_400, 2_700]) {
-      const reading = readingOf(history);
-      const next = placeAt(reading.before.capturedAt - 500);
-      history = follow(
-        withCommGraphPairPage(
-          follow(history, graphFrom(from)),
-          reading,
-          { rows: [], next },
-          [],
-        ),
-        graphFrom(from),
+  it.each([
+    ["nothing", []],
+    ["only what is held", rowsAt(1_000, 1_199)],
+  ])(
+    "pause as well where the graph moves on before each answer, with %s in it",
+    (_what, rows) => {
+      const history = [1_800, 2_100, 2_400, 2_700].reduce(
+        (current, from) => landAsEdgeMoves(current, from, rows),
+        follow(readBack(), graphFrom(1_500)),
       );
-    }
-    expect(history.reading).toBeNull();
-    expect(commGraphPairReadState(history).isPaused).toBe(true);
-    expect(follow(history, graphFrom(3_000)).reading).toBeNull();
+      expect(history.reading).toBeNull();
+      expect(commGraphPairReadState(history).isPaused).toBe(true);
+      expect(timesOf(history.span.rows)).toEqual(timesFrom(800, 1_199));
+      expect(follow(history, graphFrom(3_000)).reading).toBeNull();
 
-    const asked = withCommGraphPairAsked(history);
-    expect(asked.reading).toEqual({ before: placeAt(2_900), into: "ahead" });
+      const asked = withCommGraphPairAsked(history);
+      expect(asked.reading).toEqual({ before: placeAt(2_900), into: "ahead" });
+    },
+  );
+
+  it("count the silent pages anew once one adds a message before the graph's", () => {
+    const pages: ReadonlyArray<[number, StretchRow[]]> = [
+      [1_800, []],
+      [2_100, []],
+      [2_400, []],
+      [2_700, rowsAt(2_500, 2_500)],
+      [3_000, []],
+      [3_300, []],
+      [3_600, []],
+    ];
+    const history = pages.reduce(
+      (current, [from, rows]) => landAsEdgeMoves(current, from, rows),
+      follow(readBack(), graphFrom(1_500)),
+    );
+    expect(history.reading).toEqual({ before: placeAt(3_800), into: "ahead" });
   });
 
   it("go on ahead while the older ones wait for the reader to ask", () => {

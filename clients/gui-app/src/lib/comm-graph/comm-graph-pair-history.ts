@@ -146,9 +146,11 @@ export function withCommGraphPairPage(
     { from: next, to: read.before, rows: page.rows },
     arrivals.filter((row) => !isDeleted(row)),
   );
+  const shown = countRowsTo(rows, edge, false);
+  // A page on the way down to `span` can reach into it, and bring that again.
+  const held = read.into === "ahead" ? countRowsTo(rows, span.to, false) : 0;
   const withPage = (piece: PairSpan): PairSpan => {
-    const silentPages =
-      countRowsTo(rows, edge, false) === 0 ? piece.silentPages + 1 : 0;
+    const silentPages = shown <= held ? piece.silentPages + 1 : 0;
     return {
       ...piece,
       from: next,
