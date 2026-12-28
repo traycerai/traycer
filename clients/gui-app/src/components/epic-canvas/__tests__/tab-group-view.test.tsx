@@ -493,18 +493,18 @@ vi.mock("@/hooks/epic/use-epic-chat-mutations", async (importOriginal) => {
     },
   };
 });
-vi.mock("@/stores/epics/canvas/store", async (importOriginal) => {
+// The title subscribes inside the memoized view. Tracking activation at
+// the drag wrapper misses a live rename that redraws just the title's view.
+vi.mock("@/lib/chats/chat-open-expectations", async (importOriginal) => {
   const actual =
-    await importOriginal<typeof import("@/stores/epics/canvas/store")>();
+    await importOriginal<typeof import("@/lib/chats/chat-open-expectations")>();
   return {
     ...actual,
-    useTabActivation: (
-      tabId: string | undefined,
-      paneId: string,
-      tileTabId: string,
+    useChatTitleOwner: (
+      ...args: Parameters<typeof actual.useChatTitleOwner>
     ) => {
-      testState.touchedTabOwners?.add(tileTabId);
-      return actual.useTabActivation(tabId, paneId, tileTabId);
+      testState.touchedTabOwners?.add(args[1]);
+      return actual.useChatTitleOwner(...args);
     },
   };
 });
