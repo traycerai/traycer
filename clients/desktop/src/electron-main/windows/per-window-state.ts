@@ -165,7 +165,7 @@ function closingDraftFields({
 }
 
 function closingDraftContent(row: PerWindowLandingDraft) {
-  const fields = closingDraftFields(row);
+  const { workspaceSeedPending: _seed, ...fields } = closingDraftFields(row);
   const device = fields.deviceOnly;
   if (!isFieldRecord(device) || !isFieldRecord(device.intro)) return fields;
   const { openedAt: _opened, ...intro } = device.intro;

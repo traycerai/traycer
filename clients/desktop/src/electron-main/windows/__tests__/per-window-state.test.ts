@@ -369,7 +369,7 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
       "empty heir",
       "equal heir",
       "heir ahead",
-      "equal",
+      "other folders",
       "mirror",
       "repeat",
       "writing heir",
@@ -386,7 +386,7 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
         const first = await openReturnWindows(filePath);
         const { windows, sends, store, bind, accounts } = first;
         const admission = accounts.current().admissionId;
-        const separate = lane !== "mirror" && lane !== "equal";
+        const separate = lane !== "mirror";
         const writer = lane === "heir ahead" ? edited : original;
         const closing = closingRow(lane);
         const heir = ["three", "empty heir", "equal heir"].includes(lane)
@@ -483,6 +483,7 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
             workspace: closing.workspace,
             settings: closing.settings,
           });
+          expect(copy?.workspaceSeedPending).toBe(closing.workspaceSeedPending);
           expect(copy?.deviceOnly).toEqual(closing.deviceOnly);
           expect(copy?.runSettingsKey).toEqual(closing.runSettingsKey);
           expect(copy?.namedHostId).toEqual(closing.namedHostId);
@@ -560,12 +561,21 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
             content: edited.content,
             closedOnThisDevice: true,
           };
-        case "equal":
         case "heir ahead":
           return {
             ...edited,
             content: original.content,
             selection: { from: 2, to: 2 },
+          };
+        case "other folders":
+          return {
+            ...original,
+            localContentEditId: "folders",
+            workspace: {
+              folders: ["/demo"],
+              folderInfoByPath: {},
+              primaryPath: "/demo",
+            },
           };
         case "image":
           return {
