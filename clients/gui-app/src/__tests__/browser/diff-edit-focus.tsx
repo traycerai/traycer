@@ -1,4 +1,10 @@
-import { useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import {
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { createTwoFilesPatch } from "diff";
@@ -13,12 +19,16 @@ import {
   type GitChangedFile,
   type GitGetFileDiffResponse,
 } from "@traycer/protocol/host";
-import { getSharedHighlighter } from "@pierre/diffs";
+import { File as FileView, getSharedHighlighter } from "@pierre/diffs";
 import { useDiffClickToEdit } from "@/components/diff/use-diff-click-to-edit";
 import { WorkspaceFileRenderer } from "@/components/epic-canvas/workspace-file/workspace-file-renderer";
 import { useFileEditSession } from "@/hooks/workspace/use-file-edit-session";
+import { GitDiffEditStatusContent } from "@/components/epic-canvas/git-diff/git-diff-edit-status";
 import { FileDiffContent } from "@/components/epic-canvas/git-diff/file-diff-content";
-import { useGitDiffEditing } from "@/components/epic-canvas/git-diff/git-diff-editing";
+import {
+  useGitDiffEditing,
+  type GitDiffEditingModel,
+} from "@/components/epic-canvas/git-diff/git-diff-editing";
 import { DiffWorkerPoolProvider } from "@/components/diff-worker-pool-provider";
 import { getRegisteredDiffEditor } from "@/components/diff/diff-click-to-edit";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
@@ -27,7 +37,9 @@ import { fileContentRevision } from "@/lib/workspace/file-content-revision";
 import { DEFAULT_THEME_PRESET } from "@/lib/theme-presets";
 import { ResolvedThemeContext } from "@/providers/use-resolved-theme";
 
-const blankLineFixture = new URLSearchParams(location.search).has("blank");
+const params = new URLSearchParams(location.search);
+const untracked = params.has("untracked");
+const blankLineFixture = params.has("blank");
 const FILE_NAME = blankLineFixture ? "notes.txt" : "src/wrapped-lines.ts";
 const RUNNING_DIR = "/work/repo";
 const OLD_CONTENT = createFileContents(false);
@@ -46,7 +58,10 @@ const DIFF: GitGetFileDiffResponse = {
   headSha: "head",
   stagedOid: "staged",
   worktreeOid: "worktree",
-  patch: PATCH,
+  patch: untracked
+    ? `diff --git a/${FILE_NAME} b/${FILE_NAME}\nnew file mode 100644\n` +
+      createTwoFilesPatch("/dev/null", `b/${FILE_NAME}`, "", NEW_CONTENT)
+    : PATCH,
   isTruncated: false,
   truncatedAfterBytes: null,
   isBinary: false,
@@ -54,8 +69,8 @@ const DIFF: GitGetFileDiffResponse = {
 const FILE: GitChangedFile = {
   path: FILE_NAME,
   previousPath: null,
-  status: "modified",
-  stage: "unstaged",
+  status: untracked ? "untracked" : "modified",
+  stage: untracked ? "untracked" : "unstaged",
   insertions: 1,
   deletions: 1,
   isBinary: false,
@@ -112,7 +127,9 @@ const spine = new HostClient({
         const response = {
           runningDir: RUNNING_DIR,
           filePath: FILE_NAME,
-          oldFile: { name: FILE_NAME, contents: OLD_CONTENT },
+          oldFile: untracked
+            ? null
+            : { name: FILE_NAME, contents: OLD_CONTENT },
           newFile: { name: FILE_NAME, contents: harness.worktreeContent },
           worktreeFile: { name: FILE_NAME, contents: harness.worktreeContent },
           error: null,
@@ -123,6 +140,18 @@ const spine = new HostClient({
         return response;
       },
       "workspace.writeFile": async (params) => {
+        const currentRevision = await fileContentRevision(
+          harness.worktreeContent,
+        );
+        if (params.expectedRevision !== currentRevision) {
+          return {
+            status: "conflict" as const,
+            workspacePath: params.workspacePath,
+            filePath: params.filePath,
+            currentRevision,
+            error: "File changed on disk",
+          };
+        }
         harness.worktreeContent = params.content;
         harness.comparisonIdentity = "cmp-2";
         harness.writeCount += 1;
@@ -157,7 +186,66 @@ if (blankLineFixture)
     }),
   });
 
+function useFixtureEditing(surfaceId: string) {
+  return useGitDiffEditing({
+    client: hostClient,
+    hostId: mockLocalHostEntry.hostId,
+    runningDir: RUNNING_DIR,
+    file: FILE,
+    surfaceId,
+    isActive: true,
+    interactionEnabled: true,
+    currentDiff: DIFF,
+    currentComparisonIdentity: harness.comparisonIdentity,
+    resumeDetachedDraft: false,
+  });
+}
+
+function Peer() {
+  const editing = useFixtureEditing("peer");
+  return (
+    <section id="second">
+      <GitDiffEditStatusContent editing={editing} appearance="pill" />
+      <GitView id="peer" editing={editing} editSession={editing.editSession} />
+    </section>
+  );
+}
+
+function GitView({
+  id,
+  editing,
+  editSession,
+}: {
+  readonly id: string;
+  readonly editing: GitDiffEditingModel;
+  readonly editSession: GitDiffEditingModel["editSession"];
+}) {
+  return (
+    <div id={id}>
+      <FileDiffContent
+        diff={DIFF}
+        fileIdentity={null}
+        isEmptyFile={false}
+        mode={params.has("unified") ? "unified" : "split"}
+        wordWrap
+        backgrounds
+        lineNumbers
+        indicatorStyle="bars"
+        loadDiffFiles={editing.loadDiffFiles}
+        onLoadFull={() => undefined}
+        sizing="fill"
+        scrollContainerRef={null}
+        onScroll={null}
+        editAdapter={editing.editAdapter}
+        editSession={editSession}
+      />
+    </div>
+  );
+}
+
 export function DiffEditFocusFixture() {
+  const [generation, reopen] = useState(0);
+  const [peer, setPeer] = useState(false);
   const harnessVersion = useSyncExternalStore(
     (listener) => harness.subscribe(listener),
     () => harness.version,
@@ -180,18 +268,7 @@ export function DiffEditFocusFixture() {
     state.setAttribute("data-write-count", String(harness.writeCount));
     state.setAttribute("data-comparison-identity", harness.comparisonIdentity);
   };
-  const editing = useGitDiffEditing({
-    client: hostClient,
-    hostId: mockLocalHostEntry.hostId,
-    runningDir: RUNNING_DIR,
-    file: FILE,
-    surfaceId: "diff-edit-browser-regression",
-    isActive: true,
-    interactionEnabled: true,
-    currentDiff: DIFF,
-    currentComparisonIdentity: harness.comparisonIdentity,
-    resumeDetachedDraft: false,
-  });
+  const editing = useFixtureEditing("diff-edit-browser-regression");
   const editorOptions = useMemo<EditorOptions<undefined>>(
     () => ({
       ...editing.editAdapter.editorOptions,
@@ -273,39 +350,49 @@ export function DiffEditFocusFixture() {
           data-worker-quiet="false"
           data-write-count="0"
           data-comparison-identity={harness.comparisonIdentity}
+          data-status={editing.state?.status}
+          data-model={editing.state?.draftContent}
+          data-saved={harness.worktreeContent}
           data-saved-line={harness.worktreeContent.split("\n")[29]}
           data-stale={editing.stale ? "true" : "false"}
           data-activation-error={editing.notice ?? ""}
         />
-        <div id="tile">
-          <FileDiffContent
-            diff={DIFF}
-            fileIdentity={null}
-            isEmptyFile={false}
-            mode={
-              new URLSearchParams(location.search).has("unified")
-                ? "unified"
-                : "split"
-            }
-            wordWrap
-            backgrounds
-            lineNumbers
-            indicatorStyle="bars"
-            loadDiffFiles={editing.loadDiffFiles}
-            onLoadFull={() => undefined}
-            sizing="fill"
-            scrollContainerRef={null}
-            onScroll={null}
-            editAdapter={editing.editAdapter}
-            editSession={editSession}
-          />
-        </div>
+        <button
+          id="rewrite"
+          onClick={() => {
+            harness.worktreeContent =
+              "agent-" +
+              harness.worktreeContent.replace("value30", "outside30");
+            harness.notify();
+          }}
+        >
+          Rewrite file
+        </button>
+        <button id="use-disk" onClick={editing.useDisk}>
+          Use disk
+        </button>
+        {params.has("cache") && (
+          <>
+            <button id="reopen" onClick={() => reopen((n) => n + 1)}>
+              Reopen
+            </button>
+            <button id="peer-open" onClick={() => setPeer(true)}>
+              Open second tile
+            </button>
+          </>
+        )}
+        <GitView
+          key={generation}
+          id="tile"
+          editing={editing}
+          editSession={editSession}
+        />
+        {peer ? <Peer /> : null}
       </DiffWorkerPoolProvider>
     </ResolvedThemeContext.Provider>
   );
 }
 
-const params = new URLSearchParams(location.search);
 const plain = params.has("plain");
 const identity = {
   userId: null,
@@ -315,13 +402,34 @@ const identity = {
 };
 const initialText = "const first = 1;\nconst second = 2;";
 
+if (params.has("file")) harness.worktreeContent = initialText;
+
+// Leave the formatted rows in the cache and interrupt rollback before it can replace them.
+function interruptCacheUpdates() {
+  const prototype = FileView.prototype;
+  const method = "updateRenderCache";
+  const original = Object.getOwnPropertyDescriptor(prototype, method);
+  if (!original) throw new Error("Missing file render cache updater");
+  prototype.updateRenderCache = function (...args) {
+    Object.defineProperty(prototype, method, original);
+    this.updateRenderCache(...args);
+    prototype.updateRenderCache = function () {
+      Object.defineProperty(prototype, method, original);
+      throw new Error("interrupted cache rollback");
+    };
+    throw new Error("interrupted file refresh");
+  };
+}
+
 function FileEditorFixture() {
+  const [wrap, setWrap] = useState(false);
+  const [disk, setDisk] = useState(initialText);
   const surfaceId = "file-editor";
   const session = useFileEditSession({
     identity,
     surfaceId,
     client: hostClient,
-    diskContent: initialText,
+    diskContent: disk,
     autoAttach: true,
   });
   const editing = session.state?.ownerSurfaceId === surfaceId;
@@ -332,7 +440,7 @@ function FileEditorFixture() {
     enabled: true,
     onActivate: async (request) => {
       await request.editorReady;
-      return session.activate(request, initialText);
+      return session.activate(request, disk);
     },
     onChange: session.setDraft,
     onBlur: session.flush,
@@ -354,9 +462,39 @@ function FileEditorFixture() {
           id="test-state"
           data-status={session.state?.status}
           data-model={content}
+          data-revision={session.state?.baselineRevision}
           data-saved={saved}
+          data-read={disk}
           data-attached={String(adapter.attached)}
         />
+        <button id="wrap" onClick={() => setWrap(true)}>
+          Wrap lines
+        </button>
+        <button
+          id="format"
+          onClick={() => {
+            if (params.has("interrupt-cache")) interruptCacheUpdates();
+            const prefix = params.has("multiline") ? "header\n" : "agent-";
+            harness.worktreeContent =
+              params.get("rewrite") ?? prefix + harness.worktreeContent;
+            harness.notify();
+            setDisk(harness.worktreeContent);
+          }}
+        >
+          Format and reread
+        </button>
+        <button
+          id="revert-format"
+          onClick={() => {
+            harness.worktreeContent = harness.worktreeContent.slice(
+              "agent-".length,
+            );
+            harness.notify();
+            setDisk(harness.worktreeContent);
+          }}
+        >
+          Revert format and reread
+        </button>
         <div id="tile">
           <WorkspaceFileRenderer
             content={content}
@@ -364,7 +502,7 @@ function FileEditorFixture() {
             language={plain ? "text" : "typescript"}
             editing={editing}
             editAdapter={adapter}
-            wordWrap={false}
+            wordWrap={wrap}
             revealLine={null}
             revealNonce={null}
             findTarget={null}
@@ -379,15 +517,29 @@ function FileEditorFixture() {
 
 if (params.has("missing") || params.has("cold")) {
   // The worker can colour the read view even when the editor's own
-  // highlighter cannot load a grammar. Keep this page cold for every key.
+  // highlighter cannot load a grammar. Hold the editor cold through autosave.
   const highlighter = await getSharedHighlighter({ themes: [], langs: [] });
   const load = highlighter.loadLanguage.bind(highlighter);
   const loaded = highlighter.getLoadedLanguages.bind(highlighter);
+  const grammarReady = new Promise<void>((resolve) => {
+    window.addEventListener("release-grammar", () => resolve(), { once: true });
+  });
+  if (params.has("cold")) {
+    // Full renders use the shared highlighter independently of the editor.
+    const render = highlighter.codeToHast.bind(highlighter);
+    highlighter.codeToHast = (text, options) =>
+      render(text, { ...options, lang: "text" });
+    void grammarReady.then(() => {
+      highlighter.codeToHast = render;
+    });
+  }
   highlighter.getLoadedLanguages = () => [];
   highlighter.loadLanguage = async (...languages) => {
     if (params.has("missing")) throw new Error("test grammar unavailable");
-    highlighter.getLoadedLanguages = loaded;
+    await grammarReady;
     await load(...languages);
+    highlighter.getLoadedLanguages = loaded;
+    document.documentElement.dataset.grammarLoaded = "true";
   };
 }
 
