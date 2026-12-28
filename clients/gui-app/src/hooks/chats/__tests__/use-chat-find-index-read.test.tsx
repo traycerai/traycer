@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import type { ChatLocateRowResponse } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
 import type { ChatFindIndexRead } from "@/components/chat/chat-find-index";
-import { TRANSCRIPT_JUMP_TTL_MS } from "@/components/epic-canvas/renderers/chat-tile-jump-logic";
+import { TRANSCRIPT_JUMP_TTL_MS } from "@/stores/chats/chat-tab-transcript-jump-store";
 import {
   useChatFindIndexRead,
   type ChatFindIndexReadArgs,

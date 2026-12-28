@@ -37,7 +37,7 @@ import {
   __setChatStreamClientFactoryForTests,
 } from "@/lib/registries/chat-session-registry";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
-import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
+import { useChatTranscriptJumpStore } from "@/stores/chats/chat-tab-transcript-jump-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
@@ -2993,12 +2993,15 @@ describe("StableTileSurfaceHost permanent lifecycle matrix (real store/coordinat
 
     const target = `${CHAT_TRACKED.id}-message-40`;
     act(() => {
-      useChatTranscriptJumpStore
-        .getState()
-        .requestJump(CHAT_TRACKED.hostId, CHAT_TRACKED.id, {
+      useChatTranscriptJumpStore.getState().requestJump({
+        tileInstanceId: CHAT_TRACKED.instanceId,
+        chatId: CHAT_TRACKED.id,
+        publicId: null,
+        target: {
           kind: "message",
           messageId: target,
-        });
+        },
+      });
     });
     setTopLevelVisible(CHAT_TRACKED.instanceId, false);
     await settleLegendList();

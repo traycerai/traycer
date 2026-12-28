@@ -41,6 +41,7 @@ import { readCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { clearChatPartCache } from "@/lib/chats/cloud-chat-part-cache";
 import { POOL_HOST_ID as POOL_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useChatTranscriptJumpStore } from "@/stores/chats/chat-tab-transcript-jump-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import { isEpicParked } from "@/lib/epics/epic-parking";
@@ -504,6 +505,55 @@ describe("TabGroupView with the live and published chat renderers", () => {
       ownerUserId: "u-1",
     });
   });
+
+  it.each(["before", "after"])(
+    "jump store contract: a canvas jump %s substitution lands in the copy",
+    async (when) => {
+      const authority = createCanvasAuthority("dead");
+      const node = { ...OWNER_NODE, instanceId: "copy-in-a-live-tab" };
+      const jumps = useChatTranscriptJumpStore.getState();
+      const target = { kind: "message", messageId: "m-assistant" } as const;
+      const ask = () =>
+        act(() =>
+          jumps.requestJump({
+            tileInstanceId: node.instanceId,
+            chatId: node.id,
+            publicId: null,
+            target,
+          }),
+        );
+      openCanvasChat(node);
+      renderCanvas();
+      await advanceLegendListTime(0);
+      await waitForCanvasHandle(node, "pool");
+      act(() => {
+        canvas.canvasStreamCallbacks[0].onConnectionStatus(
+          "open",
+          null,
+          null,
+          null,
+        );
+      });
+      act(() => restoreCanvasOwner(authority));
+      await waitFor(() => expect(canvas.canvasStreamCallbacks).toHaveLength(2));
+      await waitForCanvasHandle(node, "owner");
+      if (when === "before") ask();
+      act(() => {
+        canvas.canvasStreamCallbacks[1].onConnectionStatus(
+          "closed",
+          FATAL_OWNER_STORE_REFUSAL,
+          null,
+          null,
+        );
+      });
+      expect(await screen.findByText("here is the change")).not.toBeNull();
+      if (when === "after") ask();
+      await advanceLegendListTime(0);
+      expect(
+        document.querySelector('[data-navigation-highlighted="true"]'),
+      ).not.toBeNull();
+    },
+  );
 
   it("switches from the held pool view to the refused ready owner copy", async () => {
     const authority = createCanvasAuthority("dead");

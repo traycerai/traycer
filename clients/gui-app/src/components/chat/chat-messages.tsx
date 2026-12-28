@@ -1,3 +1,4 @@
+import type { ChatTranscriptJumpRequest } from "@/stores/chats/chat-tab-transcript-jump-store";
 import { readHeldActivity } from "./held-activity";
 import { outsideActivityView } from "@/stores/chats/outside-activity-view";
 import { WebhookRequestArrival } from "./segments/webhook/webhook-request-arrival";
@@ -1034,7 +1035,7 @@ function unreadLanding(
   };
 }
 
-export type ChatMessageScrollRequest =
+export type ChatMessageScrollRequest = (
   | {
       readonly kind: "boundary";
       readonly rowId: string;
@@ -1058,7 +1059,8 @@ export type ChatMessageScrollRequest =
       readonly requestId: number;
       /** History edits should follow the replacement without animating through deleted rows. */
       readonly animated?: boolean;
-    };
+    }
+) & { readonly jump?: ChatTranscriptJumpRequest };
 
 const EMPTY_BACKGROUND_TOOL_BLOCK_IDS: ReadonlySet<string> = new Set();
 const lastListIndex = new WeakMap<

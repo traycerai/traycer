@@ -10497,10 +10497,14 @@ describe("ChatMessages scroll policy", () => {
         }
         const heldJump = action === "desktop held jump";
         if (heldJump) {
-          act(() => handle.store.getState().requestTranscriptOrdinal(20));
+          act(() => {
+            onTestFinished(
+              handle.store.getState().holdJumpTranscriptOrdinal(20),
+            );
+          });
           view.rerenderWith({ transcriptJumpPending: true });
           await waitForNavigationSettle();
-          expect(handle.store.getState().jumpTargetOrdinal).toBe(20);
+          expect(handle.store.getState().heldJumpOrdinals).toEqual([20]);
           expect(end).not.toHaveBeenCalled();
         }
         const confirmed = { ...base, snapshotProvisionalMessageIds: [] };
@@ -10510,7 +10514,11 @@ describe("ChatMessages scroll policy", () => {
           view.rerenderWith({ visible: false });
           await waitForNavigationSettle();
           if (action === "hidden jump") {
-            act(() => handle.store.getState().requestTranscriptOrdinal(20));
+            act(() => {
+              onTestFinished(
+                handle.store.getState().holdJumpTranscriptOrdinal(20),
+              );
+            });
             view.rerenderWith({ transcriptJumpPending: true });
           }
         };
@@ -10523,7 +10531,7 @@ describe("ChatMessages scroll policy", () => {
           await waitForNavigationSettle();
           expect(end).not.toHaveBeenCalled();
           expect(pendingHydrationRestore(identity)).toBeNull();
-          expect(handle.store.getState().jumpTargetOrdinal).toBe(20);
+          expect(handle.store.getState().heldJumpOrdinals).toEqual([20]);
           view.unmount();
           return;
         }
@@ -10536,7 +10544,7 @@ describe("ChatMessages scroll policy", () => {
           await waitForNavigationSettle();
         }
         if (heldJump) {
-          expect(handle.store.getState().jumpTargetOrdinal).toBe(20);
+          expect(handle.store.getState().heldJumpOrdinals).toEqual([20]);
           expect
             .soft(getScrollNode().dataset.scrollMode)
             .toBe("free-scrolling");

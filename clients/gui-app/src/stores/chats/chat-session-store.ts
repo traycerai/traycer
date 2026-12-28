@@ -2345,14 +2345,8 @@ export interface ChatSessionState {
    * line, which evicts nothing.
    */
   readonly coldRewrittenMessageIds: ReadonlySet<string>;
-  /**
-   * An ordinal a pending transcript JUMP needs hydrated, or `null`.
-   *
-   * Set by the surface that holds the jump request when its target resolves to
-   * a row outside the retained spans, and cleared when the jump is consumed.
-   * See {@link requiredHydrationOrdinalsOf}.
-   */
-  readonly jumpTargetOrdinal: number | null;
+  /** The rows held by active jumps, one entry per hold. */
+  readonly heldJumpOrdinals: readonly number[];
   /**
    * The one row chat find needs hydrated to confirm an index hit, or `null`.
    *
@@ -2361,10 +2355,6 @@ export interface ChatSessionState {
    * row's ordinal as required hydration - never a viewport move: the reader
    * stays where they are while find reads.
    *
-   * Separate from {@link jumpTargetOrdinal} rather than sharing it, because the
-   * two are held by different surfaces with different lifetimes: a reader's
-   * jump must not clobber a find read, or the reverse. See
-   * {@link requiredHydrationOrdinalsOf}.
    */
   readonly findReadOrdinal: number | null;
   /**
@@ -2957,8 +2947,7 @@ export interface ChatSessionState {
    */
   refreshMissingWorktreePaths: (update: MissingWorktreePathsUpdate) => void;
 
-  /** See the implementation - names the ordinal a pending jump is waiting on. */
-  requestTranscriptOrdinal: (ordinal: number | null) => void;
+  holdJumpTranscriptOrdinal: (ordinal: number) => () => void;
   /** See the implementation - names the ordinal a find index read needs. */
   requestFindReadOrdinal: (ordinal: number | null) => void;
   /** Revalidate the rendered suffix this reader's passive follow attempt needs. */
@@ -15783,7 +15772,6 @@ function buildChatSessionStore(
           // A line below requests cannot answer one the newer line opened.
           pendingRequests: [],
           coldRewrittenMessageIds: EMPTY_COLD_REWRITTEN_IDS,
-          jumpTargetOrdinal: null,
           findReadOrdinal: null,
           // `heldReadOrdinals` and `readerHeldOrdinals` stay: each hold belongs
           // to the surface still showing its row and ends only by that
@@ -20327,6 +20315,27 @@ function buildChatSessionStore(
         })
       : null;
 
+    const holdOrdinals = (
+      field: "heldReadOrdinals" | "heldJumpOrdinals",
+      ordinals: readonly number[],
+    ): (() => void) => {
+      set({ [field]: [...get()[field], ...ordinals] });
+      readOpeningRows();
+      requestPlannedHydration();
+      let released = false;
+      return () => {
+        if (released || disposed) return;
+        released = true;
+        const held = [...get()[field]];
+        for (const ordinal of ordinals) {
+          const at = held.indexOf(ordinal);
+          if (at !== -1) held.splice(at, 1);
+        }
+        set({ [field]: held });
+        replanAfterRelease();
+      };
+    };
+
     return {
       epicId: options.epicId,
       chatId: options.chatId,
@@ -20417,7 +20426,7 @@ function buildChatSessionStore(
       openingTakenBack: null,
       accumulatedFileChangeCount: 0,
       coldRewrittenMessageIds: EMPTY_COLD_REWRITTEN_IDS,
-      jumpTargetOrdinal: null,
+      heldJumpOrdinals: [],
       findReadOrdinal: null,
       heldReadOrdinals: [],
       readerHeldOrdinals: [],
@@ -20511,27 +20520,9 @@ function buildChatSessionStore(
       },
 
       /**
-       * Name (or clear) the ordinal a pending transcript jump is waiting on.
-       *
-       * Called by the surface holding the jump request when its target is not
-       * in the hydrated set. Hydration is otherwise driven by the VIEWPORT, and
-       * the jump does not move the viewport until its target arrives - so
-       * without this the request waits on a row nothing will fetch.
-       */
-      requestTranscriptOrdinal: (ordinal: number | null) => {
-        if (get().jumpTargetOrdinal === ordinal) return;
-        set({ jumpTargetOrdinal: ordinal });
-        if (ordinal === null) replanAfterRelease();
-        else requestPlannedHydration();
-      },
-
-      /**
        * Name (or clear) the ordinal a chat find index read is waiting on.
        *
-       * The same shape as `requestTranscriptOrdinal`, for the same reason: the
-       * row is outside the viewport, and hydration is otherwise driven by the
-       * viewport. Unlike a jump, a find read never moves the viewport at all,
-       * so this is the ONLY thing that will ever fetch the row.
+       * A find read stays outside the viewport until the person picks a result.
        */
       requestFindReadOrdinal: (ordinal: number | null) => {
         if (get().findReadOrdinal === ordinal) return;
@@ -20571,23 +20562,10 @@ function buildChatSessionStore(
        */
       holdTranscriptOrdinal: (ordinal: number) =>
         get().holdTranscriptOrdinals([ordinal]),
-      holdTranscriptOrdinals: (ordinals: readonly number[]) => {
-        set({ heldReadOrdinals: [...get().heldReadOrdinals, ...ordinals] });
-        readOpeningRows();
-        requestPlannedHydration();
-        let released = false;
-        return () => {
-          if (released || disposed) return;
-          released = true;
-          const held = [...get().heldReadOrdinals];
-          for (const ordinal of ordinals) {
-            const at = held.indexOf(ordinal);
-            if (at !== -1) held.splice(at, 1);
-          }
-          set({ heldReadOrdinals: held });
-          replanAfterRelease();
-        };
-      },
+      holdTranscriptOrdinals: (ordinals) =>
+        holdOrdinals("heldReadOrdinals", ordinals),
+      holdJumpTranscriptOrdinal: (ordinal) =>
+        holdOrdinals("heldJumpOrdinals", [ordinal]),
       /**
        * Holds the scrolling reader's anchor row at `ordinal` against eviction
        * while coalescing moving reader demand behind settled viewport reads.
@@ -26034,15 +26012,15 @@ interface RequiredOrdinals {
 function requiredHydrationOrdinalsOf(
   state: ChatSessionState,
 ): RequiredOrdinals & { readonly protectedOrdinals: readonly number[] } {
-  let blocking = pendingInterviewOrdinals(
+  const pending = pendingInterviewOrdinals(
     state.transcriptDerived?.interviewAnswerability ?? null,
     state.pendingInterviews,
   );
-  for (const ordinal of [state.jumpTargetOrdinal, state.findReadOrdinal]) {
-    if (ordinal !== null && !blocking.includes(ordinal)) {
-      blocking = [...blocking, ordinal];
-    }
-  }
+  const jumpAndFind =
+    state.findReadOrdinal === null
+      ? state.heldJumpOrdinals
+      : [...state.heldJumpOrdinals, state.findReadOrdinal];
+  const blocking = appendDistinctOrdinals(pending, jumpAndFind);
   const all = appendDistinctOrdinals(blocking, state.heldReadOrdinals);
   const protectedOrdinals = appendDistinctOrdinals(
     all,
