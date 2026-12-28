@@ -40,7 +40,7 @@ import { createPageQueryClient } from "./page-query-client";
 import "@/lib/theme-applier";
 import "@/index.css";
 
-const EPIC_ID = "migration-wait-task";
+const EPIC_ID = "migration-wait-choosing-task";
 const VIEWER_ID = "migration-wait-viewer";
 const HOST_ID = mockLocalHostEntry.hostId;
 
@@ -61,10 +61,9 @@ declare global {
       ) => void;
       lesson: (chats: readonly SeedChat[]) => void;
       status: (status: "running" | "failed") => void;
-      refuseNext: (chatId: string, reason: string) => void;
-      state: () => {
-        readonly requests: number;
-        readonly choices: readonly TryChoice[];
+      kept: {
+        requests: number;
+        refuse: { chatId: string; reason: string }[];
       };
     };
   }
@@ -263,10 +262,6 @@ Object.assign(window, {
             : { status: "error", phase: null, chunksDone: 0, chunksTotal: 0 },
       });
     },
-    refuseNext: (chatId: string, reason: string) => {
-      kept.refuse = [{ chatId, reason }];
-    },
-    state: () => ({ requests: kept.requests, choices: [...kept.choices] }),
   },
 });
 
