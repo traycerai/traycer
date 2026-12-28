@@ -128,6 +128,7 @@ import {
 } from "@/stores/layout/layout-store";
 import type { LayoutSnapshot } from "@/lib/layout/layout-snapshot";
 import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
+import { useDockedSidebarStore } from "@/stores/layout/docked-sidebar-store";
 import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
 import { tabItemId } from "@/stores/tabs/layout";
 import { useTabsStore } from "@/stores/tabs/store";
@@ -910,6 +911,7 @@ function resetStores(): void {
     groupBy: "kind",
   });
   useAuthStore.setState({ status: "signed-in", profile: AUTH_PROFILE });
+  useDockedSidebarStore.setState(useDockedSidebarStore.getInitialState(), true);
 }
 
 /** Opens one epic tab per name, the first one active. */
@@ -1488,6 +1490,54 @@ describe("<SideTabStrip />", () => {
       expect(useSideTabStripStore.getState().mobileWidthPx).toBe(300);
       fireEvent(handle, phonePointer("pointerup", 240));
 
+      expect(useSideTabStripStore.getState().mobileWidthPx).toBe(240);
+    });
+
+    it("puts the sidebar away on a release far past the minimum, keeping the person's width", async () => {
+      useDockedSidebarStore.setState({ docked: true });
+      const handle = await pressPhoneHandle();
+      const strip = screen.getByTestId("side-tab-strip");
+
+      // A frame on the way stores its width, which the release must undo.
+      fireEvent(handle, phonePointer("pointermove", 300));
+      fireEvent(handle, phonePointer("pointermove", 40));
+      expect(strip.style.opacity).toBe("0.5");
+      fireEvent(handle, phonePointer("pointerup", 40));
+
+      expect(useDockedSidebarStore.getState().docked).toBe(false);
+      expect(useSideTabStripStore.getState().mobileWidthPx).toBe(240);
+      expect(strip.style.opacity).toBe("");
+      expect(strip.style.width).toBe("240px");
+    });
+
+    it("clears the dim when the finger comes back, and keeps the sidebar at its minimum", async () => {
+      useDockedSidebarStore.setState({ docked: true });
+      const handle = await pressPhoneHandle();
+      const strip = screen.getByTestId("side-tab-strip");
+
+      fireEvent(handle, phonePointer("pointermove", 100));
+      expect(strip.style.opacity).toBe("0.5");
+      expect(strip.style.width).toBe("192px");
+      fireEvent(handle, phonePointer("pointermove", 150));
+      expect(strip.style.opacity).toBe("");
+      fireEvent(handle, phonePointer("pointerup", 150));
+
+      expect(useDockedSidebarStore.getState().docked).toBe(true);
+      expect(useSideTabStripStore.getState().mobileWidthPx).toBe(192);
+    });
+
+    it("puts nothing away when Escape cancels a dimmed drag", async () => {
+      useDockedSidebarStore.setState({ docked: true });
+      const handle = await pressPhoneHandle();
+      const strip = screen.getByTestId("side-tab-strip");
+
+      fireEvent(handle, phonePointer("pointermove", 40));
+      expect(strip.style.opacity).toBe("0.5");
+      fireEvent.keyDown(window, { key: "Escape" });
+
+      expect(strip.style.opacity).toBe("");
+      expect(strip.style.width).toBe("240px");
+      expect(useDockedSidebarStore.getState().docked).toBe(true);
       expect(useSideTabStripStore.getState().mobileWidthPx).toBe(240);
     });
   });
