@@ -1,4 +1,3 @@
-import { providerUsageSchema } from "@traycer/protocol/host/agent/gui/agent-runtime";
 import { useAwayChatDraft } from "./use-away-chat-draft";
 import { useFocusedLiveMessage } from "@/components/courier/use-focused-live-message";
 import { computerReturnPossible } from "@/stores/chats/chat-owner-return";
@@ -10326,16 +10325,10 @@ function ContextUsageChipForChat(props: {
 }): ReactNode {
   const usage = useStore(props.handle.store, selectContextUsage);
   const drawn = useStore(props.session, selectContextUsage);
-  const rawUsage = useStore(
+  const providerUsage = useStore(
     props.session,
-    (state) =>
-      state.liveProviderUsage ??
-      (state.liveTurnUsage === null
-        ? state.events.findLast((event) => event.type === "turn.completed")
-            ?.metadata?.["providerUsage"]
-        : undefined),
+    (state) => state.liveProviderUsage ?? undefined,
   );
-  const providerUsage = providerUsageSchema.safeParse(rawUsage).data;
   useRememberLiveUsage(props, usage);
   // The prompt often retires the opening before the first usage arrives.
   // Remember the empty track for this session only, never as a reading.

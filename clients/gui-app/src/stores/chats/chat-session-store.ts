@@ -17430,6 +17430,7 @@ function buildChatSessionStore(
           ...nextSnapshotHistory(frame.snapshot),
           ...acceptedWindowedSnapshotState(frame.snapshot, snapshotAccepted),
           transcriptDerived: frame.snapshot.derived,
+          liveProviderUsage: frame.snapshot.derived.latestProviderUsage ?? null,
           // Seated at arrival on both paths: a card reads its block from the
           // transcript, so an entry ahead of its row draws nothing.
           pendingRequests: frame.snapshot.pendingRequests,
@@ -17660,7 +17661,12 @@ function buildChatSessionStore(
         const derived = window === beforeFold ? undefined : frame.derived;
         const changedPoolWindow = advancePoolWindow(beforeFold, window);
         publishPlacedRows(window, {
-          ...(derived === undefined ? {} : { transcriptDerived: derived }),
+          ...(derived === undefined
+            ? {}
+            : {
+                transcriptDerived: derived,
+                liveProviderUsage: derived.latestProviderUsage ?? null,
+              }),
           ...(changedPoolWindow
             ? { poolSnapshotSubscriptionId: poolWindowId() }
             : {}),

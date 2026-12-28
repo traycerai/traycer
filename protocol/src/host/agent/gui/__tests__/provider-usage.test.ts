@@ -1,7 +1,10 @@
+import { liveSnapshot } from "./outside-conversations-fixtures";
+import { assistantRow } from "./chat-subscribe-frame-fixtures";
 import { expect, it } from "vitest";
 import { projectChatServerFrameForVersion } from "../chat-frame-compat";
 import {
   chatSubscribeV178,
+  chatSubscribeV179,
   openChatSubscribeWindowedServerFrameSchema,
 } from "../subscribe";
 import { hostStreamRpcRegistry } from "../../../registry";
@@ -48,4 +51,41 @@ it("replays old token usage unchanged on the new client", () => {
   expect(openChatSubscribeWindowedServerFrameSchema.parse(completed)).toEqual(
     completed,
   );
+});
+
+it("negotiates only the latest reading on Focused reconnect and projects it away before 1.79", () => {
+  const original = chatSubscribeV178.serverFrameSchema.parse(
+    liveSnapshot(assistantRow([])),
+  );
+  if (original.kind !== "snapshot") throw new Error("missing snapshot");
+  const derived = {
+    ...original.snapshot.derived,
+    latestProviderUsage: providerUsage,
+  };
+  const current = {
+    ...original,
+    snapshot: {
+      ...original.snapshot,
+      derived,
+      focusedIndex: { ruleVersion: 12 },
+    },
+  };
+  const parsed = chatSubscribeV179.serverFrameSchema.parse(current);
+  expect(parsed).toMatchObject({
+    snapshot: { derived: { latestProviderUsage: providerUsage } },
+  });
+  const projected = projectChatServerFrameForVersion(
+    current,
+    chatSubscribeV178.schemaVersion,
+  );
+  expect(projected).toEqual({
+    ...original,
+    snapshot: { ...original.snapshot, focusedIndex: { ruleVersion: 12 } },
+  });
+  expect(chatSubscribeV178.serverFrameSchema.parse(projected)).toEqual(
+    projected,
+  );
+  expect(
+    openChatSubscribeWindowedServerFrameSchema.parse(projected),
+  ).not.toHaveProperty("snapshot.derived.latestProviderUsage");
 });
