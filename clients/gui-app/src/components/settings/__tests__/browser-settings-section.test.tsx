@@ -1,6 +1,7 @@
 import "../../../../__tests__/test-browser-apis";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -26,7 +27,7 @@ type PreFieldSavedLoginSite = Omit<
   "contributedByHostId"
 >;
 type SavedLoginSitesAnswer =
-  | Extract<BrowserSavedLoginSitesResponse, { kind: "sealed" }>
+  | BrowserSavedLoginSitesResponse
   | {
       readonly kind: "sites";
       readonly sites: readonly (
@@ -408,6 +409,89 @@ describe("<BrowserSettingsSection /> website sessions", () => {
     ).toBeNull();
   });
 
+  it("keeps an incomplete removal visible across stale and working replies until retry finishes", async () => {
+    const warning =
+      "Some saved login data couldn’t be removed on this computer. Try Remove all again.";
+    const failed: BrowserSavedLoginSitesResponse = {
+      kind: "sealed",
+      removal: { state: "incomplete", attemptId: "first" },
+    };
+    const view = renderSection(controller({}), failed);
+    expect(screen.getByText(warning)).not.toBeNull();
+    expect(screen.queryByText("Locked")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Remove all…" }));
+    await waitFor(() => expect(refetch).toHaveBeenCalledTimes(1));
+    for (const removal of [
+      { state: "finished", attemptId: "first" },
+      { state: "working", attemptId: "retry" },
+    ] as const) {
+      sites.current = { kind: "sealed", removal };
+      view.rerender(browserSettingsSection());
+      expect(screen.getByText(warning)).not.toBeNull();
+    }
+    sites.current = {
+      kind: "sealed",
+      removal: { state: "finished", attemptId: "retry" },
+    };
+    view.rerender(browserSettingsSection());
+    expect(screen.queryByText(warning)).toBeNull();
+    expect(screen.getByText("Locked")).not.toBeNull();
+  });
+
+  it("checks beyond an early read, gives failure priority over stale sites and scopes retry to the selected computer", async () => {
+    vi.useFakeTimers();
+    try {
+      const view = renderSection(controller({}), {
+        kind: "sealed",
+        removal: null,
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Remove all…" }));
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      expect(refetch).toHaveBeenCalledTimes(1);
+      await act(() => vi.advanceTimersByTimeAsync(1000));
+      expect(refetch.mock.calls.length).toBeGreaterThan(1);
+      sites.current = {
+        kind: "sites",
+        sites: [savedSite("example.org", null)],
+        removal: { state: "incomplete", attemptId: "first" },
+      };
+      view.rerender(browserSettingsSection());
+      expect(screen.getByText(/Some saved login data couldn’t/)).not.toBeNull();
+      expect(screen.queryByText("example.org")).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Remove all…" }));
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      hostDirectory.selectedHostId = "second";
+      sites.current = { kind: "sealed", removal: null };
+      view.rerender(browserSettingsSection());
+      const calls = refetch.mock.calls.length;
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      expect(refetch).toHaveBeenCalledTimes(calls);
+      expect(screen.getByText("Locked")).not.toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("bounds checks for a removal already working on open and offers a refresh", async () => {
+    vi.useFakeTimers();
+    try {
+      renderSection(controller({}), {
+        kind: "sealed",
+        removal: { state: "working", attemptId: "first" },
+      });
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      expect(screen.getByText(/Couldn’t confirm removal/)).not.toBeNull();
+      const calls = refetch.mock.calls.length;
+      expect(calls).toBeGreaterThan(0);
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      expect(refetch).toHaveBeenCalledTimes(calls);
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+      expect(refetch).toHaveBeenCalledTimes(calls + 1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("shows an unsent Remove all while locked and clears the warning on a successful retry", async () => {
     browserView.forgetLogins.mockRejectedValueOnce(
       new Error("Connection lost during confirmation"),
@@ -440,7 +524,11 @@ describe("<BrowserSettingsSection /> website sessions", () => {
     expect(manager.getByText("example.com")).not.toBeNull();
     fireEvent.click(remove);
     await waitFor(() => expect(manager.queryByText(message)).toBeNull());
-    expect(manager.queryByText("Removed here.")).toBeNull();
+    expect(
+      manager.queryByText(
+        "Removal requested. This computer can’t confirm removal.",
+      ),
+    ).toBeNull();
     expect(manager.getByText("example.com")).not.toBeNull();
     expect(refetch).not.toHaveBeenCalled();
   });
@@ -612,7 +700,11 @@ describe("<BrowserSettingsSection /> website sessions", () => {
         within(manager).getByText("No saved website sessions"),
       ).not.toBeNull();
     });
-    expect(within(manager).getByText("Removed here.")).not.toBeNull();
+    expect(
+      within(manager).getByText(
+        "Removal requested. This computer can’t confirm removal.",
+      ),
+    ).not.toBeNull();
     expect(
       within(manager).queryByText("Not removed on every computer. Try again."),
     ).toBeNull();
