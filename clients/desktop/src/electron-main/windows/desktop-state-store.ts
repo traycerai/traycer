@@ -163,6 +163,11 @@ type LandingRows = Pick<
   "landingDrafts" | "activeLandingDraftId"
 >;
 
+export type StagedLandingMirror = (
+  windowId: string,
+  draft: PerWindowLandingDraft,
+) => boolean;
+
 interface LocatedLandingDraft {
   readonly windowId: string;
   readonly draft: PerWindowLandingDraft;
@@ -1267,6 +1272,14 @@ export class DesktopStateStore {
     accountId: string,
     draftId: string,
   ): PendingLandingReturnLookup {
+    return this.lookupLandingSource(accountId, draftId, null);
+  }
+
+  lookupLandingSource(
+    accountId: string,
+    draftId: string,
+    mirror: StagedLandingMirror | null,
+  ): PendingLandingReturnLookup {
     const owner = credentialAccountHash(accountId);
     const busy = this.durableWindowSnapshots() === null;
     const fence = this.clearFence?.clearFence();
@@ -1285,23 +1298,24 @@ export class DesktopStateStore {
     if (
       Object.hasOwn(this.payload.pendingLandingWrites ?? {}, draftId) ||
       Object.hasOwn(section?.pendingLandingWrites ?? {}, draftId) ||
-      locateLandingDraft(this.unclaimedLanding, draftId) !== null ||
+      locateLandingDraft(this.unclaimedLanding, draftId, null) !== null ||
       this.pendingLandingClaims.some(
         (claim) =>
           claim.owner === owner &&
-          locateLandingDraft(claim.windows, draftId) !== null,
+          locateLandingDraft(claim.windows, draftId, null) !== null,
       )
     )
       return { kind: "held" };
 
-    const saved = locateLandingDraft(section?.windows ?? {}, draftId);
-    const live = locateLandingDraft(this.payload.windows, draftId);
+    const saved = locateLandingDraft(section?.windows ?? {}, draftId, mirror);
+    const live = locateLandingDraft(this.payload.windows, draftId, mirror);
     if (
       this.writingLanding !== null &&
       !isDeepStrictEqual(
         locateLandingDraft(
           this.writingLanding.sections?.[owner]?.windows ?? {},
           draftId,
+          mirror,
         ),
         live,
       )
@@ -3330,11 +3344,12 @@ export class DesktopStateStore {
 function locateLandingDraft(
   windows: Readonly<Record<string, LandingRows>>,
   draftId: string,
+  mirror: StagedLandingMirror | null,
 ): LocatedLandingDraft | "duplicate" | null {
   let found: LocatedLandingDraft | null = null;
   for (const [windowId, snapshot] of Object.entries(windows)) {
     for (const draft of snapshot.landingDrafts) {
-      if (draft.id !== draftId) continue;
+      if (draft.id !== draftId || mirror?.(windowId, draft)) continue;
       if (found !== null) return "duplicate";
       found = { windowId, draft };
     }
