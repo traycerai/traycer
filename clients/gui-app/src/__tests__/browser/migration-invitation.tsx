@@ -8,6 +8,7 @@ import {
   SERVES_EVERY_INSTALLED_MAJOR,
 } from "@traycer/protocol/framework/capability-manifest";
 import { EpicMigrationModal } from "@/components/epic-canvas/dialogs/epic-migration-modal";
+import { PENDING_CLOUD_CHATS } from "@/components/migration-lesson/test-support/pending-cloud-chat-answer";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { FirstTaskLandingGuide } from "@/components/onboarding/first-task-guide";
 import { Toaster } from "@/components/ui/sonner";
@@ -190,7 +191,10 @@ export function MigrationInvitation() {
       {open && tabOpen ? (
         <EpicSessionContext value={handle}>
           <EpicSessionHostClientContext value={client}>
-            <EpicMigrationModal tabId={tabId} />
+            <EpicMigrationModal
+              tabId={tabId}
+              cloudChats={PENDING_CLOUD_CHATS}
+            />
           </EpicSessionHostClientContext>
         </EpicSessionContext>
       ) : null}

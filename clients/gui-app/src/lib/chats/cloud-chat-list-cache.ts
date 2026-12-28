@@ -5,6 +5,7 @@ import type { ChatRecordDelta } from "@traycer-clients/shared/host-transport/cha
 import type {
   CloudChatSummaryV16,
   ListCloudChatsResponseV16,
+  ListCloudChatsResponseV17,
 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import {
@@ -111,13 +112,30 @@ export function invalidateCloudChatList(
   });
 }
 
-/**
- * The cached answer, with the place a delta last stated for each chat it holds
- * in another one. Only the answer of the read this starts takes these over:
- * any other answer drops them, and they go with the cache entry.
- */
-interface CachedCloudChatList extends ListCloudChatsResponseV16 {
+/** The cached answer, with what this app noted beside it. */
+export interface CachedCloudChatList extends ListCloudChatsResponseV17 {
+  /**
+   * The place a delta last stated for each chat it holds in another one. Only
+   * the answer of the read this starts takes these over: any other answer drops
+   * them, and they go with the cache entry.
+   */
   readonly statedPlaces?: Map<string, string>;
+  /** The answer itself: what is written over `chats` meanwhile is not in it. */
+  readonly lastRead?: CloudChatListRead;
+}
+
+interface CloudChatListRead {
+  readonly chats: readonly CloudChatSummaryV16[];
+  /**
+   * The newest task session there was as it was asked for. The key names no
+   * session, so an answer outlives the opening of the task it is of.
+   */
+  readonly askedIn: number;
+  /**
+   * How many reads of the entry had failed by then. A write to the entry clears
+   * its error, but not its `errorUpdateCount`.
+   */
+  readonly failuresBefore: number;
 }
 
 /** What a chat is, what it stands under, and the bot of a thread. */
