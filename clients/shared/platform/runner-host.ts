@@ -3080,7 +3080,8 @@ export interface HostControllerStatus {
    * The last ensure (a converge: launch, background or one a person asked
    * for) that ended `failed`, with the CLI's message and error code, or
    * `null`. Desktop main owns its lifetime: set by every failed ensure and
-   * cleared by the next one that ends `ok`, or once the host is reachable, so
+   * cleared by the next success or reachable host (a Windows handoff
+   * refusal needs a reachable host new enough for this app), so
    * a surface can show why the host is not up without keeping a copy of its
    * own that outlives the failure.
    */
@@ -3108,10 +3109,26 @@ export interface HostControllerStatus {
   readonly olderHostUpdate?: OlderHostUpdateState | null;
 }
 
+/** The local host's /activity report. Terminal counts have no session IDs. */
+export interface OlderHostActivity {
+  readonly workingAgents: readonly {
+    readonly epicId: string;
+    readonly agentId: string;
+  }[];
+  readonly activeTerminalAgents: number;
+  readonly busyTerminals: number;
+  readonly pendingCreates: number;
+}
+
 /** See `HostControllerStatus.olderHostUpdate`. */
 export type OlderHostUpdateState =
   /** The host has work in progress. `message` is the refusal, for the prompt to end it. */
-  | { readonly kind: "host-busy"; readonly message: string }
+  | {
+      readonly kind: "host-busy";
+      readonly message: string;
+      /** Display only. The update gate makes its own decision. */
+      readonly activity?: OlderHostActivity | "idle" | null;
+    }
   /** Whether there is a newer host could not be found out. */
   | { readonly kind: "check-failed" }
   /** The release list has no newer host for this computer. */
@@ -3151,6 +3168,11 @@ export interface HostEnsureFailure {
 // `"activate"` - Force submits `activateInstalled{force}`, never a retry
 // of the consumed apply/pin.
 export type BusyContinuation = "retry-with-force" | "activate";
+
+export const WINDOWS_HOST_REOPEN_REQUIRED = {
+  code: "E_WINDOWS_HOST_REOPEN_REQUIRED",
+  message: "Traycer needs to reopen to update the host on this computer.",
+} as const;
 
 export const HOST_LOGIN_ITEM_APPROVAL_REQUIRED = {
   code: "E_HOST_LOGIN_ITEM_APPROVAL_REQUIRED",
@@ -3453,6 +3475,8 @@ export interface IHostManagement {
   // desktop main process (it has no live subscription in `HostController`
   // itself; see `host-controller-status-broadcast.ts`).
   readonly getHostControllerStatus: () => Promise<HostControllerStatus>;
+  /** Available on desktop. Main checks the local refusal again before quitting. */
+  readonly reopenForHostUpdate?: () => Promise<void>;
   // Idempotently converges the host to reachable (post-auth provisioning,
   // manual retry, Force restart). `force` skips the busy check.
   readonly convergeReady: (

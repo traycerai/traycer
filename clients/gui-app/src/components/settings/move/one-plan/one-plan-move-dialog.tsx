@@ -62,10 +62,12 @@ import {
 import {
   buildMoveReview,
   destinationLabel,
+  personalMoveIntro,
   plannedMoveCount,
   type MoveReviewDestination,
 } from "@/components/settings/move/one-plan/move-review-model";
 import {
+  MoveIntro,
   OnePlanMoveDialogFrame,
   OnePlanMoveReviewView,
 } from "@/components/settings/move/one-plan/one-plan-move-review";
@@ -393,6 +395,7 @@ function OnePlanMoveRouteBody(props: {
     return (
       <LoadingPlanView
         title={`Move ${hostName}`}
+        intro={personalMoveIntro(destination.kind)}
         onBack={onBack}
         onClose={onClose}
       />
@@ -1089,6 +1092,7 @@ function PlannedRouteSession(props: {
   if (reviewed === null) {
     return renderUnreadPlan({
       title: `Move ${hostName} to ${dn}`,
+      intro: personalMoveIntro(reviewDestination.kind),
       pending: planQuery.isPending,
       fetching: planQuery.fetchStatus !== "idle",
       error: planQuery.error,
@@ -1430,6 +1434,7 @@ function shouldReadPlacement(
 
 function renderUnreadPlan(input: {
   readonly title: string;
+  readonly intro: readonly string[];
   readonly pending: boolean;
   readonly fetching: boolean;
   readonly error: Error | null;
@@ -1449,6 +1454,7 @@ function renderUnreadPlan(input: {
     return (
       <LoadingPlanView
         title={input.title}
+        intro={input.intro}
         onBack={input.onBack}
         onClose={input.onClose}
       />
@@ -1681,6 +1687,7 @@ function planFailureMessage(error: Error | null): string {
 
 function LoadingPlanView(props: {
   readonly title: string;
+  readonly intro: readonly string[];
   readonly onBack: (() => void) | null;
   readonly onClose: () => void;
 }): ReactNode {
@@ -1694,6 +1701,7 @@ function LoadingPlanView(props: {
         className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-5 py-4"
         data-testid="one-plan-move-loading"
       >
+        <MoveIntro lines={props.intro} />
         <Skeleton className="h-16 w-full rounded-xl" />
         <Skeleton className="h-28 w-full rounded-xl" />
       </div>

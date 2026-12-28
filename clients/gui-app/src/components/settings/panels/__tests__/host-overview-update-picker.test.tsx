@@ -1749,11 +1749,11 @@ describe("<HostSettingsPanel /> Overview updates — version picker", () => {
     // stable, and sees an RC row only because the user ticked the box. Gating
     // the copy on `upToDate` alone would have narrated that state with a
     // mechanism the host is not subject to.
-    const base = multiVersionManifest(["2.0.0-rc.1", "1.9.0"]);
+    const base = multiVersionManifest(["3.2.0-rc.1", "3.1.0"]);
     const fixture = buildOverviewHostFixture({
       hostId: "host-a",
       isLocalMachine: true,
-      hostVersion: "1.9.0",
+      hostVersion: "3.1.0",
       overrideHandlers: {
         "host.update.check": () =>
           Promise.resolve({
@@ -1762,7 +1762,7 @@ describe("<HostSettingsPanel /> Overview updates — version picker", () => {
             includePreReleasesSource: "explicit-include" as const,
             // `latest` is the STABLE the host is already on; the RC is newer
             // but is not what the stable channel points at.
-            manifest: { ...base, latest: "1.9.0" },
+            manifest: { ...base, latest: "3.1.0" },
           }),
       },
     });
@@ -1775,7 +1775,7 @@ describe("<HostSettingsPanel /> Overview updates — version picker", () => {
     // On the newest stable, so the answer is the quiet "latest": no card, and
     // the version list's installed row wears `latest` beside `installed`.
     const rows = within(await screen.findByTestId("host-version-rows"));
-    const installed = rowFor(rows.getAllByRole("listitem"), "1.9.0");
+    const installed = rowFor(rows.getAllByRole("listitem"), "3.1.0");
     expect(installed.textContent).toContain("latest");
     expect(installed.textContent).toContain("installed");
     expect(screen.queryByTestId("host-overview-answer-card")).toBeNull();
@@ -1785,10 +1785,10 @@ describe("<HostSettingsPanel /> Overview updates — version picker", () => {
 
     // The RC the user asked to see is still there and still installable — the
     // gate changes the sentence, never the manual route.
-    const row = rowFor(rows.getAllByRole("listitem"), "2.0.0-rc.1");
+    const row = rowFor(rows.getAllByRole("listitem"), "3.2.0-rc.1");
     expect(
       within(row)
-        .getByRole("button", { name: "Install 2.0.0-rc.1" })
+        .getByRole("button", { name: "Install 3.2.0-rc.1" })
         .hasAttribute("disabled"),
     ).toBe(false);
   });

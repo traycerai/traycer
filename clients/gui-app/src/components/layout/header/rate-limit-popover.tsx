@@ -119,8 +119,7 @@ import {
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 import { useRouterState } from "@tanstack/react-router";
 import { isSettingsPath } from "@/stores/tabs/kinds/settings";
-import { useTabsStore } from "@/stores/tabs/store";
-import { flattenStripItemRefs } from "@/stores/tabs/layout";
+import { useSettingsTabVisible } from "@/hooks/settings/use-settings-tab-visible";
 import {
   formatUnavailableReason,
   resolvePopoverProviderRateLimitState,
@@ -1151,15 +1150,7 @@ function RateLimitPopoverHostHeader(props: {
   const settingsRouteOpen = useRouterState({
     select: (state) => isSettingsPath(state.location.pathname),
   });
-  const settingsTabVisible = useTabsStore((state) => {
-    const item = state.items.find(
-      (candidate) => candidate.id === state.activeItemId,
-    );
-    return (
-      item !== undefined &&
-      flattenStripItemRefs(item).some((ref) => ref.kind === "settings")
-    );
-  });
+  const settingsTabVisible = useSettingsTabVisible();
   const settingsVisible =
     settingsOverlayOpen || settingsRouteOpen || settingsTabVisible;
   return (

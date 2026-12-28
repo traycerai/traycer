@@ -2,9 +2,11 @@ import { useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { toast } from "sonner";
 import { ActionToastContent } from "@/components/layout/bridges/action-toast-content";
+import { OfferToastContent } from "@/components/layout/bridges/offer-toast-content";
 import { Toaster } from "@/components/ui/sonner";
 import { GETTING_STARTED } from "@/components/settings/panels/getting-started-settings.definitions";
 import { epicAccessToast } from "@/lib/toast/channels";
+import { useOffersBehindSettings } from "@/lib/toast/offers-behind-settings";
 import { setMobileApp } from "@/lib/mobile-app";
 import {
   MOVE_INVITATION_TOAST_ID,
@@ -21,7 +23,7 @@ function publishAccessNotice(): void {
 function publishMoveInvitation(): void {
   markMoveInvitationShown();
   toast(
-    <ActionToastContent
+    <OfferToastContent
       toastId={MOVE_INVITATION_TOAST_ID}
       eyebrow={null}
       title={GETTING_STARTED.definitions.move.label}
@@ -41,9 +43,41 @@ function publishMoveInvitation(): void {
   );
 }
 
+function publishUpdateThenImport(): void {
+  const shared = {
+    eyebrow: null,
+    description: "Example",
+    onAction: () => undefined,
+    onLater: null,
+  };
+  const options = { description: null, duration: Infinity, cancel: null };
+  toast(
+    <ActionToastContent
+      {...shared}
+      toastId="update"
+      title="Update ready"
+      actionLabel="Restart"
+    />,
+    { ...options, id: "update" },
+  );
+  toast(
+    <OfferToastContent
+      {...shared}
+      toastId="import"
+      title="Import sessions"
+      actionLabel="Import work…"
+    />,
+    { ...options, id: "import" },
+  );
+}
+
 export function ToastAccessNoticeInvitationFixture(): React.ReactElement {
   useEffect(() => {
     const order = new URLSearchParams(window.location.search).get("order");
+    if (order === "update-then-import") {
+      publishUpdateThenImport();
+      return;
+    }
     if (order === "invitation-first") {
       publishMoveInvitation();
       publishAccessNotice();
@@ -53,7 +87,30 @@ export function ToastAccessNoticeInvitationFixture(): React.ReactElement {
     publishMoveInvitation();
   }, []);
 
-  return <Toaster />;
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() =>
+          useOffersBehindSettings.setState((state) => ({
+            behind: !state.behind,
+          }))
+        }
+      >
+        Settings
+      </button>
+      <button
+        type="button"
+        style={{ position: "fixed", right: 60, bottom: 50 }}
+        onClick={() => {
+          document.title = "Control pressed";
+        }}
+      >
+        Covered control
+      </button>
+      <Toaster />
+    </>
+  );
 }
 
 setMobileApp(

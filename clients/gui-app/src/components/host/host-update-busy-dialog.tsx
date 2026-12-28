@@ -1,7 +1,10 @@
+import { useEffect } from "react";
+import { OlderHostSessions } from "./older-host-sessions";
 import { toast } from "sonner";
 import type {
   ActivateInstalledOk,
   BusyContinuation,
+  OlderHostUpdateState,
   HostActivationDeferTarget,
   MutationOutcome,
 } from "@traycer-clients/shared/platform/runner-host";
@@ -29,6 +32,10 @@ export interface HostUpdateBusyDialogProps {
       { readonly kind: "host" }
     >;
   } | null;
+  readonly olderHostUpdate?: Extract<
+    OlderHostUpdateState,
+    { kind: "host-busy" }
+  > | null;
   readonly isForcing: boolean;
   readonly onForce: () => void;
   readonly onDefer: () => void;
@@ -43,6 +50,35 @@ export interface HostUpdateBusyDialogProps {
   ) => void;
 }
 
+function busyDialogContent(
+  props: HostUpdateBusyDialogProps,
+  disabled: boolean,
+) {
+  const { olderHostUpdate, busy } = props;
+  if (olderHostUpdate) {
+    const activity = olderHostUpdate.activity;
+    if (!activity || activity === "idle") {
+      return {
+        title: "Update this computer?",
+        message: "Couldn't check what's running. Updating now may stop work.",
+        sessions: null,
+      };
+    }
+    return {
+      title: "Host is busy",
+      message: "Updating now will stop this work.",
+      sessions: busy && <OlderHostSessions activity={activity} />,
+    };
+  }
+  return {
+    title: "Host is busy",
+    message: busy?.message ?? "",
+    sessions: busy && (
+      <HostBusyWork disabled={disabled} onNavigate={props.onDefer} />
+    ),
+  };
+}
+
 /**
  * The "Host is busy" dialog of the three update surfaces (the home banner,
  * the app menu and the tray), which used to show one fixed sentence and two
@@ -54,13 +90,21 @@ export function HostUpdateBusyDialog(props: HostUpdateBusyDialogProps) {
   const { busy, onActivateOutcome, onDefer } = props;
   const whenIdle = useRunnerActivateInstalled();
   const activatePending = busy?.continuation === "activate";
+  const idle = busy !== null && props.olderHostUpdate?.activity === "idle";
+  useEffect(() => {
+    if (idle) onDefer();
+  }, [idle, onDefer]);
+  const content = busyDialogContent(
+    props,
+    props.isForcing || whenIdle.isPending,
+  );
   return (
     <HostBusyForceDeferDialog
       purpose="update"
       detail={null}
-      open={busy !== null}
-      title="Host is busy"
-      message={busy?.message ?? ""}
+      open={busy !== null && !idle}
+      title={content.title}
+      message={content.message}
       isForcing={props.isForcing}
       forceLabel={activatePending ? "Force restart" : "Force update"}
       forceDestructive
@@ -107,12 +151,7 @@ export function HostUpdateBusyDialog(props: HostUpdateBusyDialogProps) {
           : null
       }
     >
-      {busy === null ? null : (
-        <HostBusyWork
-          disabled={props.isForcing || whenIdle.isPending}
-          onNavigate={onDefer}
-        />
-      )}
+      {content.sessions}
     </HostBusyForceDeferDialog>
   );
 }

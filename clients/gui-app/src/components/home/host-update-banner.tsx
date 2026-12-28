@@ -4,6 +4,9 @@ import { ArrowDownToLine, X } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { olderHostBusy } from "@/lib/host/older-host-work";
+import { WINDOWS_HOST_REOPEN_REQUIRED } from "@traycer-clients/shared/platform/runner-host";
+import { HostUpdateReopenButton } from "@/components/host/local-host-update-recovery";
 import { HostUpdateBusyDialog } from "@/components/host/host-update-busy-dialog";
 import { cn } from "@/lib/utils";
 import { useLocalUpdateCardDrawn } from "@/stores/host/drawn-door-cover-store";
@@ -218,6 +221,43 @@ function readyUpdateDeferral(
   return status.updateDeferral;
 }
 
+function localHostLabel(entry: HostDirectoryEntry | null): string {
+  return entry?.label ?? "This computer";
+}
+
+function reopenBanner(input: {
+  readonly status: HostControllerStatus | undefined;
+  readonly management: IHostManagement;
+  readonly mutationLane: MutationLaneStatus | null;
+  readonly showOperation: boolean;
+  readonly busy: BusyState | null;
+  readonly className: string | undefined;
+}): ReactNode {
+  const { status, management, mutationLane, showOperation, busy, className } =
+    input;
+  // This banner follows this computer even when a different host is
+  // selected. Retrying the same update cannot restore a missing parent.
+  if (
+    status?.lastEnsureFailure?.code === WINDOWS_HOST_REOPEN_REQUIRED.code &&
+    !status.removedByUser &&
+    management.reopenForHostUpdate &&
+    mutationLane === null &&
+    !showOperation &&
+    busy === null
+  ) {
+    return (
+      <div className={deriveBannerClassName(false, className)}>
+        <span role="status" className="min-w-0 flex-1">
+          {WINDOWS_HOST_REOPEN_REQUIRED.message}
+        </span>
+        <HostUpdateReopenButton reopen={management.reopenForHostUpdate} />
+      </div>
+    );
+  }
+
+  return null;
+}
+
 function HostUpdateBannerInner(props: HostUpdateBannerInnerProps) {
   const { className } = props;
   const snoozeUntilByVersion = useHostUpdateBannerStore(
@@ -236,7 +276,7 @@ function HostUpdateBannerInner(props: HostUpdateBannerInnerProps) {
   // `operationSupersedesControllerStatus` for exactly when it wins.
   const localUpdate = props.localUpdate;
   const localEntry = useReactiveLocalHostEntry();
-  const localHostName = localEntry?.label ?? "This computer";
+  const localHostName = localHostLabel(localEntry);
   // Drives the SHARED local restart flow: cooperative `host.restart` first
   // (which re-asks the host about live work and answers with its current busy
   // verdict), then the existing confirmation. See the Force restart… handler.
@@ -405,9 +445,15 @@ function HostUpdateBannerInner(props: HostUpdateBannerInnerProps) {
     activateInstalledMutation.isPending,
   );
 
-  if (!shouldShow) {
-    return null;
-  }
+  const recovery = reopenBanner({
+    status,
+    management: props.management,
+    mutationLane,
+    showOperation,
+    busy,
+    className,
+  });
+  if (recovery !== null || !shouldShow) return recovery;
 
   // Disables off the mutation lane only (never the download lane) - and off
   // the SHARED lane, not just this banner's own mutations, so a mutation
@@ -496,6 +542,7 @@ function HostUpdateBannerInner(props: HostUpdateBannerInnerProps) {
         }}
       />
       <HostUpdateBusyDialog
+        olderHostUpdate={olderHostBusy(status)}
         busy={busy}
         isForcing={isPending}
         onActivateOutcome={handleActivateOutcome}

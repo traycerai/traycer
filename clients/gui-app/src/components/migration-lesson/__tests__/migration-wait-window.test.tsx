@@ -33,7 +33,8 @@ const FIRST_EPOCH = "lesson-epoch-1";
 const NEXT_EPOCH = "lesson-epoch-2";
 const MIGRATED_AT = 42;
 const NEXT_MIGRATED_AT = 43;
-const UNDER_A_MINUTE = "This usually takes under a minute.";
+const UNDER_A_MINUTE =
+  "This usually takes under a minute. Your chats still run on the same computers.";
 const TAKES_LONG = /^This is taking longer than usual\./;
 
 const navigateMock = vi.hoisted(() => vi.fn());

@@ -45,10 +45,12 @@ import {
   INTRO,
   MAKING,
   SANDBOX_REPLY,
+  SANDBOXES_CLOSED,
   type FloorWords,
   type Words,
 } from "@/components/whats-new/whats-new-words";
 import { startNewTask } from "@/components/task-bots/new-conversation-actions";
+import { useSandboxesAreClosed } from "@/hooks/whats-new/use-sandboxes-are-closed";
 import { openingOnThisDevice } from "@/hooks/whats-new/use-whats-new-claim";
 import { isFramelessDesktop } from "@/components/layout/header/title-bar-drag";
 import { pickNeighborForClose } from "@/components/layout/tabs/use-neighbor-tab-picker";
@@ -372,6 +374,9 @@ export function WhatsNewPage(props: TourInput): ReactNode {
   const rootRef = useRef<HTMLElement | null>(null);
   const visit = useVisit(props, opening, calm);
   const [liftOpen, setLiftOpen] = useState(false);
+  // Asked once for the whole tour, not by each screen. A set-up without the
+  // tour has no floors to ask for.
+  const sandboxesClosed = useSandboxesAreClosed(props.rides);
   useTourOnScreen();
   useVisitKeys(rootRef, visit, liftOpen ? () => setLiftOpen(false) : null);
   const { step, floor } = visit;
@@ -439,6 +444,7 @@ export function WhatsNewPage(props: TourInput): ReactNode {
           bot={bot}
           own={own}
           making={making}
+          sandboxesClosed={sandboxesClosed}
           onMake={() => setMaking(true)}
         />
         <Leave visit={visit} />
@@ -502,6 +508,7 @@ function Telling(props: {
   readonly bot: WhatsNewBot;
   readonly own: readonly OpenChat[];
   readonly making: boolean;
+  readonly sandboxesClosed: boolean;
   readonly onMake: () => void;
 }): ReactNode {
   const { visit, opening, bot, own, making } = props;
@@ -526,6 +533,7 @@ function Telling(props: {
         opening={opening}
         inVersion1={visit.inVersion1}
         setsUp={setsUp}
+        sandboxesClosed={props.sandboxesClosed}
       >
         {step === "end" ? (
           <End
@@ -624,7 +632,12 @@ function DragEdge(): ReactNode {
   return <div className="whats-new-drag" aria-hidden="true" />;
 }
 
-function floorWords(floor: FloorIndex, opening: WhatsNewOpening): FloorWords {
+function floorWords(
+  floor: FloorIndex,
+  opening: WhatsNewOpening,
+  sandboxesClosed: boolean,
+): FloorWords {
+  if (floor === FLOOR.sandboxes && sandboxesClosed) return SANDBOXES_CLOSED;
   const { upgraded, fresh } = FLOORS[floor];
   return opening === "new" ? fresh : upgraded;
 }
@@ -636,13 +649,14 @@ function wordsOf(
   screen: Screen,
   opening: WhatsNewOpening,
   setsUp: boolean,
+  sandboxesClosed: boolean,
 ): Words {
   if (screen === "intro") {
     return setsUp && opening === "new" ? COMING_IN : INTRO[opening];
   }
   if (screen === "end") return END;
   if (screen === "making") return MAKING;
-  return floorWords(screen, opening);
+  return floorWords(screen, opening, sandboxesClosed);
 }
 
 /** A screen's words, over the controls in `children`. */
@@ -651,6 +665,7 @@ function Copy(props: {
   readonly opening: WhatsNewOpening;
   readonly inVersion1: boolean;
   readonly setsUp: boolean;
+  readonly sandboxesClosed: boolean;
   readonly children: ReactNode;
 }): ReactNode {
   const { screen, opening } = props;
@@ -659,7 +674,7 @@ function Copy(props: {
     headingRef.current?.focus({ preventScroll: true });
   }, []);
   const floor = typeof screen === "number" ? screen : null;
-  const words = wordsOf(screen, opening, props.setsUp);
+  const words = wordsOf(screen, opening, props.setsUp, props.sandboxesClosed);
   return (
     <section
       ref={keepNoticesAbove}
@@ -688,7 +703,7 @@ function Copy(props: {
           <p>{words.text}</p>
           {floor === null ? null : (
             <p className="whats-new-start-here">
-              {floorWords(floor, opening).start}
+              {floorWords(floor, opening, props.sandboxesClosed).start}
             </p>
           )}
         </div>
