@@ -18,6 +18,7 @@ import type {
 import { unreadSource } from "@/components/courier/unread-reply";
 import { ChatUnreadScope } from "@/components/courier/courier-thread-provider";
 import { isRecord } from "@/lib/editor/prosemirror-json";
+import { requestScrollToTop } from "@/lib/dom/scroll-to-top-request";
 import { appLogger } from "@/lib/logger";
 import { __getChatSessionRegistryForTests } from "@/lib/registries/chat-session-registry";
 import { QueryClientProvider } from "@tanstack/react-query";
@@ -3348,6 +3349,11 @@ function WindowedFixtureBody(): ReactElement {
       mountNow: (): void => setBlank(false),
       openLastEditor: (): void => flushSync(() => setEditLast("active")),
       askQuestion: (requestId: string): void => host.askQuestion(requestId),
+      tapStatusBar: (): void => {
+        const node = scrollNode();
+        if (!node) throw new Error("missing transcript scroller");
+        requestScrollToTop(node, true);
+      },
       sendToPerson: (text: string): void => host.appendToolTurn(text),
       reportVisibleRange,
       // Ranges requested from now on wait; `releaseRangesIn` answers them all
