@@ -14,15 +14,22 @@ diff --git a/dist/editor/editor.js b/dist/editor/editor.js
  	#selections;
  	#matches;
  	#scrollingToLine;
-@@ -114,8 +116,18 @@
+@@ -114,8 +116,25 @@
  	#retainSearchPanelFocus = false;
  	#fontRemeasureScheduled = false;
  	#themeSelectionRefreshFrame;
 -	#onDeferTokenize = (lines, themeType) => {
 +	#onDeferTokenize = (lines, themeType, recoloring) => {
++		const paintRows = recoloring && !this.#isDiff && this.#renderRange === void 0;
++		// Replacing text nodes would invalidate a live drag, IME or Find range.
++		// Pause before advancing the job so release can replay this same slice.
++		if (paintRows && (this.#isComposing || this.#isContentMouseDown || this.#isGutterMouseDown || this.#contentElement?.hasAttribute("data-defer-recolor"))) {
++			this.#tokenizer?.pauseBackgroundTokenize();
++			return;
++		}
  		this.#fileInstance?.updateRenderCache(lines, themeType);
 +		// A full-file editor has no viewport redraw to pick up deferred colours.
-+		if (recoloring && !this.#isDiff && this.#renderRange === void 0 && !this.#isComposing && !this.#isContentMouseDown && !this.#isGutterMouseDown) {
++		if (paintRows) {
 +			const children = this.#contentElement?.children;
 +			for (const [line, tokens] of lines) {
 +				const row = children?.[line];
@@ -34,7 +41,7 @@ diff --git a/dist/editor/editor.js b/dist/editor/editor.js
  		if (this.#renderRange !== void 0 && this.#renderRange.totalLines !== Infinity) {
  			const { startingLine, totalLines } = this.#renderRange;
  			const endLine = Math.min(startingLine + totalLines, this.#textDocument?.lineCount ?? 0);
-@@ -217,6 +229,46 @@
+@@ -217,6 +236,46 @@
  	}
  	getText() {
  		return this.#textDocument?.getText() ?? "";
@@ -81,7 +88,31 @@ diff --git a/dist/editor/editor.js b/dist/editor/editor.js
  	}
  	getState() {
  		const fileInstance = this.#fileInstance;
-@@ -1527,7 +1579,8 @@
+@@ -779,6 +838,7 @@
+ 				if (e.pointerType !== "mouse") return;
+ 				this.#selectEventDisposes?.forEach((dispose) => dispose());
+ 				this.#selectEventDisposes = void 0;
++				if (this.#isContentMouseDown || this.#isGutterMouseDown) this.#tokenizer?.resumeBackgroundTokenize();
+ 				if (this.#isGutterMouseDown) {
+ 					this.#isGutterMouseDown = false;
+ 					this.#focus();
+@@ -958,6 +1018,7 @@
+ 				if (!targetIsContentElement(e)) return;
+ 				e.preventDefault();
+ 			}),
++			addEventListener(contentEl, "diffs-resume-recolor", () => this.#tokenizer?.resumeBackgroundTokenize()),
+ 			addEventListener(contentEl, "compositionstart", (e) => {
+ 				if (!targetIsContentElement(e)) return;
+ 				this.#isComposing = true;
+@@ -968,6 +1029,7 @@
+ 				this.#shouldIgnoreSelectionChange = false;
+ 				const wasComposing = this.#isComposing;
+ 				this.#isComposing = false;
++				this.#tokenizer?.resumeBackgroundTokenize();
+ 				if (e.data !== "" || !wasComposing) this.#handleInput("insertText", e.data);
+ 			}, { passive: true })
+ 		];
+@@ -1527,7 +1589,8 @@
  		}
  		if (this.#selections !== void 0 || this.#matches !== void 0 || this.#markerRenderer !== void 0) {
  			this.#updateSelections(this.#selections ?? []);
@@ -91,7 +122,7 @@ diff --git a/dist/editor/editor.js b/dist/editor/editor.js
  		}
  		this.#markerRenderer?.removePopover();
  		this.#computeContentOffset(this.#contentElement);
-@@ -1642,6 +1695,7 @@
+@@ -1642,6 +1705,7 @@
  			renderLineAnnotations(newLineAnnotations, contentEl, gutterEl);
  		}
  		if (this.#options.__debug === true) console.log(`[diffs/editor] re-render in: ${round(performance.now() - t2)}ms,`, `tokenize in: ${round(t2 - t)}ms (${dirtyLines.size} dirty lines)`);
@@ -99,7 +130,7 @@ diff --git a/dist/editor/editor.js b/dist/editor/editor.js
  	}
  	#handleInput(inputType, data) {
  		switch (inputType) {
-@@ -2562,7 +2616,7 @@
+@@ -2562,7 +2626,7 @@
  	}
  	#applyChange(change, newSelections, newLineAnnotations, options) {
  		const fileRef = this.getFile();
@@ -108,7 +139,7 @@ diff --git a/dist/editor/editor.js b/dist/editor/editor.js
  		if (fileRef !== void 0 && onChange !== void 0) {
  			const lineAnnotations = newLineAnnotations ?? this.#lineAnnotations;
  			onChange(fileRef, lineAnnotations, {
-@@ -2597,8 +2651,27 @@
+@@ -2597,8 +2661,27 @@
  				} else shouldUpdateBuffer = true;
  			}
  		}
@@ -138,7 +169,7 @@ diff --git a/dist/editor/editor.js b/dist/editor/editor.js
  		if (newSelections !== void 0) {
  			this.#updateSelections(newSelections);
  			if (options?.skipFocus !== true) {
-@@ -2691,8 +2764,7 @@
+@@ -2691,8 +2774,7 @@
  		if (cachedY !== void 0) return cachedY;
  		const lineElement = this.#getLineElement(line);
  		if (lineElement === void 0) return -1;
@@ -293,17 +324,18 @@ diff --git a/dist/editor/tokenizer.js b/dist/editor/tokenizer.js
  		else if (!settled && line < lineCount) {
  			const backgroundLine = crossesRenderRangeEnd && dirtyStart >= viewStart ? renderRangeEndLine : dirtyStart < viewStart && !canReuseCachedStates ? dirtyStart : line;
  			this.#scheduleBackgroundTokenize(backgroundLine, changedLineRanges, changedRangeIndex);
-@@ -511,7 +542,9 @@
+@@ -511,8 +542,10 @@
  			}
  			if (performance.now() - t > 1) break;
  		}
 -		this.#onDeferTokenize(lines, this.#themeType);
 +		const recoloring = this.#recolorFrom !== void 0;
-+		if (recoloring) this.#recolorFrom = line < totalLines ? line : void 0;
 +		this.#onDeferTokenize(lines, this.#themeType, recoloring);
  		if (this.#isStopped || this.#isPaused || jobId !== this.#backgroundJobId) return;
++		if (recoloring) this.#recolorFrom = line < totalLines ? line : void 0;
  		if (settled || line >= totalLines) {
  			const pendingPrebuildEndLine = this.#pendingPrebuildEndLine;
+ 			this.stopBackgroundTokenize();
 diff --git a/dist/components/FileDiff.js b/dist/components/FileDiff.js
 --- a/dist/components/FileDiff.js
 +++ b/dist/components/FileDiff.js

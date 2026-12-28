@@ -379,3 +379,96 @@ test("an early edit resumes colouring rows below an interrupted cold pass", asyn
   await page.keyboard.type("c");
   await checkFile(page, "abc" + text);
 });
+
+async function releaseOverInteraction(page: Page) {
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        function observed(event: MessageEvent<{ type: string } | null>) {
+          if (event.data?.type !== "tokenize") return;
+          window.removeEventListener("message", observed);
+          requestAnimationFrame(() => resolve());
+        }
+        window.addEventListener("message", observed);
+        window.dispatchEvent(new Event("release-grammar"));
+      }),
+  );
+}
+
+test("cold colours preserve both Find ranges after focus leaves the editor", async ({
+  page,
+}) => {
+  await start(page, "cold");
+  await page.keyboard.type("a");
+  await checkFile(page, "a" + original);
+  await page.locator("#find").click();
+  const ranges = () =>
+    page.evaluate(() =>
+      [...CSS.highlights]
+        .filter(([name]) => name.startsWith("traycer-find-"))
+        .flatMap(([, highlight]) =>
+          [...highlight].map((range) =>
+            range instanceof Range ? range.toString() : "",
+          ),
+        ),
+    );
+  await expect.poll(ranges).toEqual(["const", "const"]);
+  await releaseOverInteraction(page);
+  expect(await ranges()).toEqual(["const", "const"]);
+  await page.locator("#find").click();
+  await expect.poll(ranges).toEqual([]);
+  await expect(
+    lines(page).last().locator("span[style]").first(),
+  ).toBeAttached();
+  await checkFile(page, "a" + original);
+});
+
+for (const mode of ["drag", "composition"]) {
+  test(
+    "cold colours reach the untouched row after " + mode,
+    async ({ page, context }) => {
+      await start(page, "cold");
+      await page.keyboard.type("a");
+      await checkFile(page, "a" + original);
+      const last = lines(page).last().locator("span[style]");
+      await expect(last).toHaveCount(0);
+      const cdp = await context.newCDPSession(page);
+      if (mode === "composition") {
+        await cdp.send("Input.imeSetComposition", {
+          text: "日",
+          selectionStart: 1,
+          selectionEnd: 1,
+        });
+      } else {
+        const box = await lines(page)
+          .first()
+          .evaluate((row) => {
+            const text = document
+              .createTreeWalker(row, NodeFilter.SHOW_TEXT)
+              .nextNode();
+            if (!text) throw new Error("No text to drag over");
+            const range = new Range();
+            range.setStart(text, 7);
+            range.setEnd(text, 12);
+            const { left, right, top, height } = range.getBoundingClientRect();
+            return { left, right, y: top + height / 2 };
+          });
+        await page.mouse.move(box.left, box.y);
+        await page.mouse.down();
+        await page.mouse.move(box.right, box.y, { steps: 5 });
+      }
+      await releaseOverInteraction(page);
+      if (mode === "composition")
+        await cdp.send("Input.insertText", { text: "日" });
+      else await page.mouse.up();
+      await page.keyboard.type("bc");
+      await checkFile(
+        page,
+        mode === "composition"
+          ? "a日bc" + original
+          : "a" + original.replace("first", "bc"),
+      );
+      await expect(last.first()).toBeAttached();
+    },
+  );
+}

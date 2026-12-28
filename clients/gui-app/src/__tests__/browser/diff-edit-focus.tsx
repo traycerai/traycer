@@ -324,6 +324,7 @@ if (params.has("file")) harness.worktreeContent = initialText;
 
 function FileEditorFixture() {
   const [wrap, setWrap] = useState(false);
+  const [finding, setFinding] = useState(false);
   const [disk, setDisk] = useState(initialText);
   const surfaceId = "file-editor";
   const session = useFileEditSession({
@@ -335,6 +336,7 @@ function FileEditorFixture() {
   });
   const editing = session.state?.ownerSurfaceId === surfaceId;
   const content = session.state?.draftContent ?? initialText;
+  const active = { line: 1, column: 2, offset: 1, length: 5 };
   const adapter = useDiffClickToEdit({
     surfaceId,
     active: editing,
@@ -368,6 +370,9 @@ function FileEditorFixture() {
           data-read={disk}
           data-attached={String(adapter.attached)}
         />
+        <button id="find" onClick={() => setFinding(!finding)}>
+          {finding ? "Close Find" : "Find const"}
+        </button>
         <button id="wrap" onClick={() => setWrap(true)}>
           Wrap lines
         </button>
@@ -405,7 +410,23 @@ function FileEditorFixture() {
             wordWrap={wrap}
             revealLine={null}
             revealNonce={null}
-            findTarget={null}
+            findTarget={
+              finding
+                ? {
+                    active,
+                    matches: [
+                      active,
+                      {
+                        line: 2,
+                        column: 1,
+                        offset: content.indexOf("\n") + 1,
+                        length: 5,
+                      },
+                    ],
+                    nonce: 1,
+                  }
+                : null
+            }
             onRevealConsumed={() => undefined}
             fileIdentity={null}
           />

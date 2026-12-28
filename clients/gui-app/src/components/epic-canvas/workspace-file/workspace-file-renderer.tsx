@@ -230,6 +230,9 @@ export function WorkspaceFileRenderer(props: {
       block: "center",
       behavior: "auto",
     });
+    // Token replacement collapses live Find ranges. Hold the background
+    // pass until Find releases them, avoiding a file scan per batch.
+    contentRoot.setAttribute("data-defer-recolor", "");
     paintSourceFindHighlights({
       root: contentRoot,
       matches: findTarget.matches,
@@ -238,6 +241,8 @@ export function WorkspaceFileRenderer(props: {
     return () => {
       clearSourceFindHighlights(contentRoot);
       clearDiffsFindMark(container);
+      contentRoot.removeAttribute("data-defer-recolor");
+      contentRoot.dispatchEvent(new Event("diffs-resume-recolor"));
     };
   }, [container, content, findTarget]);
 
