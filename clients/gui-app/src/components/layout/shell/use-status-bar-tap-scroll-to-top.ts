@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { useMotionEnabled } from "@/lib/animation/use-motion-enabled";
 import { requestScrollToTop } from "@/lib/dom/scroll-to-top-request";
+import { readFreshSafeAreaInsets } from "@/lib/safe-area-insets";
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 
 /**
@@ -42,7 +43,7 @@ export function useStatusBarTapScrollToTop(): void {
   }, [motionEnabled, runnerHost]);
 }
 
-/** How far a corner button takes taps beside itself, as its CSS says. */
+/** The gap at the row's start, which the button's CSS reaches over to the glass. */
 const CORNER_GAP_PX = 8;
 
 /** The corner button below a status-bar tap, unless something covers it. */
@@ -50,10 +51,11 @@ function pressableButtonUnder(x: number): HTMLElement | null {
   const buttons = document.querySelectorAll<HTMLElement>(
     "[data-status-bar-press]",
   );
+  const reach = CORNER_GAP_PX + readFreshSafeAreaInsets().left;
   return (
     Array.from(buttons).find((button) => {
       const box = button.getBoundingClientRect();
-      if (box.width === 0 || x < box.left - CORNER_GAP_PX || x > box.right) {
+      if (box.width === 0 || x < box.left - reach || x > box.right) {
         return false;
       }
       return button.contains(

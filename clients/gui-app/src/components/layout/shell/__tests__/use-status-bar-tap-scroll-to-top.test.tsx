@@ -126,6 +126,7 @@ function tapStatusBar(statusBarTap: FakeStatusBarTap): void {
 }
 
 afterEach(() => {
+  document.documentElement.style.removeProperty("--safe-area-inset-left");
   cleanup();
   vi.restoreAllMocks();
   document.body.replaceChildren();
@@ -222,18 +223,18 @@ describe("useStatusBarTapScrollToTop", () => {
   });
 
   describe("over the button in the top left corner", () => {
-    function mountButtonOverPage(covered: boolean) {
+    function mountButtonOverPage(covered: boolean, left: number) {
       const page = makeScrollArea(true);
       const button = document.createElement("button");
       button.setAttribute("data-status-bar-press", "");
       vi.spyOn(button, "getBoundingClientRect").mockReturnValue(
-        new DOMRect(8, 62, 38, 38),
+        new DOMRect(left, 62, 38, 38),
       );
       const press = vi.fn();
       button.addEventListener("click", press);
       document.body.append(button, page.element);
       stubHitTest((x, y) =>
-        !covered && x < 46 && y < 100 ? button : page.element,
+        !covered && x < left + 38 && y < 100 ? button : page.element,
       );
       const statusBarTap = new FakeStatusBarTap();
       mount(statusBarTap);
@@ -243,7 +244,7 @@ describe("useStatusBarTapScrollToTop", () => {
     it.each([1, 24, 46])(
       "presses it for a tap at %d, and scrolls nothing",
       (x) => {
-        const { page, press, statusBarTap } = mountButtonOverPage(false);
+        const { page, press, statusBarTap } = mountButtonOverPage(false, 8);
         act(() => statusBarTap.tap(x));
         expect(press).toHaveBeenCalledTimes(1);
         expect(page.scrollTo).not.toHaveBeenCalled();
@@ -251,14 +252,28 @@ describe("useStatusBarTapScrollToTop", () => {
     );
 
     it.each([47, 300, null])("scrolls to the top for a tap at %s", (x) => {
-      const { page, press, statusBarTap } = mountButtonOverPage(false);
+      const { page, press, statusBarTap } = mountButtonOverPage(false, 8);
       act(() => statusBarTap.tap(x));
       expect(press).not.toHaveBeenCalled();
       expect(page.scrollTo).toHaveBeenCalledTimes(1);
     });
 
+    it("presses it from the glass's edge beside a left inset", () => {
+      const { page, press, statusBarTap } = mountButtonOverPage(false, 70);
+      act(() => statusBarTap.tap(1));
+      expect(press).not.toHaveBeenCalled();
+      document.documentElement.style.setProperty(
+        "--safe-area-inset-left",
+        "62px",
+      );
+      page.scrollTo.mockClear();
+      act(() => statusBarTap.tap(1));
+      expect(press).toHaveBeenCalledTimes(1);
+      expect(page.scrollTo).not.toHaveBeenCalled();
+    });
+
     it("scrolls what covers it", () => {
-      const { page, press, statusBarTap } = mountButtonOverPage(true);
+      const { page, press, statusBarTap } = mountButtonOverPage(true, 8);
       act(() => statusBarTap.tap(24));
       expect(press).not.toHaveBeenCalled();
       expect(page.scrollTo).toHaveBeenCalledTimes(1);
