@@ -80,10 +80,12 @@ const arm = vi.hoisted(() => ({
   pending: false,
   events: [] as HostCommunicationGraphCloudFeedEvent[],
   scope: null as EnvironmentGraphScope | null,
+  environmentIds: ["environment-1"],
 }));
 vi.mock("@/hooks/environment/use-environment-arms", () => ({
   useEnvironmentGraphFeeds: () => ({
     scope: arm.events.length > 0 ? arm.scope : null,
+    environmentIds: arm.events.length > 0 ? arm.environmentIds : [],
     pending: arm.pending || !arm.historySettled,
   }),
 }));
@@ -226,7 +228,6 @@ describe("a held position without a message at or before it", () => {
       poolHostId: POOL_HOST_ID,
       client: new PoolArmClient(),
       viewerId: "user-1",
-      environmentIds: ["environment-1"],
     };
     binding.current = testGraphPool({
       "environment.communicationGraph.readPage": (request) =>

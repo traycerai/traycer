@@ -10,10 +10,8 @@ import {
   commGraphRowsAround,
   type CommGraphTimeCursor,
 } from "@/lib/comm-graph/comm-graph-timeline";
-import type {
-  GraphArmRange,
-  GraphArmRanges,
-} from "@/lib/comm-graph/comm-graph-paged-arms";
+import type { GraphArmRange } from "@/lib/comm-graph/comm-graph-environment-arm";
+import type { GraphArmRanges } from "@/lib/comm-graph/comm-graph-paged-arms";
 import {
   COMM_GRAPH_FIRST_POSITION,
   type CommGraphHeldState,
@@ -36,6 +34,7 @@ export interface CommGraphDrawnArm {
   readonly lifetime: object | null;
   /** How far the graph has taken in the arm's feed, `null` before its first row. */
   readonly appliedThrough: HostCommunicationGraphCloudFeedCursor | null;
+  readonly readScope: object | null;
 }
 
 interface Picture {
@@ -61,6 +60,7 @@ export interface ComposedGraph {
   readonly arrival: CommGraphArrival | null;
   readonly hosts: ReadonlyArray<CommGraphHostState>;
   readonly isMissingArms: boolean;
+  readonly hasReadFailure: boolean;
   readonly pendingEdges: PublishedGraph["pendingEdges"];
   readonly relayHostId: string | null;
   readonly readScope: object | null;
@@ -73,6 +73,7 @@ export const EMPTY_COMPOSED_GRAPH: ComposedGraph = {
   arrival: null,
   hosts: [],
   isMissingArms: false,
+  hasReadFailure: false,
   pendingEdges: null,
   relayHostId: null,
   readScope: null,
@@ -127,7 +128,7 @@ export class CommGraphComposer {
     now: number,
   ): void {
     const { authorized, arm, armsDiscoveryFailed } = sources;
-    const { asked, window } = cloud;
+    const { asked } = cloud;
     const { ranges: arms } = arm;
     const { state, recovery } = readinessOf(cloud, sources);
     this.recovery = recovery;
@@ -139,7 +140,7 @@ export class CommGraphComposer {
       state === "ready"
         ? nextPicture(previous.picture, {
             asked,
-            person: window?.stretch ?? null,
+            person: settledWindow(cloud),
             arms,
             feedScope: cloud.feedScope,
           })
@@ -166,6 +167,7 @@ export class CommGraphComposer {
           : null,
       hosts: stableHosts(previous.hosts, cloud.snapshot.hosts),
       isMissingArms: armsDiscoveryFailed,
+      hasReadFailure: arm.failed || (cloud.exhausted && !cloud.unsupported),
       pendingEdges:
         sources.armsPending || !arm.ready
           ? UNREAD_ARM_EDGES
@@ -192,7 +194,7 @@ function readinessOf(
       ? null
       : knownPlace(cloud.asked, window, arm.ranges, armsSettled);
   const recovery = replayed ? place : null;
-  if (arm.failed) return { state: "failed", recovery };
+  if (arm.failedAfterPage) return { state: "failed", recovery };
   if (!armsReady) {
     return { state: authorized ? "loading" : "unavailable", recovery };
   }
@@ -383,6 +385,7 @@ function sameComposedGraph(a: ComposedGraph, b: ComposedGraph): boolean {
     a.arrival === b.arrival &&
     a.hosts === b.hosts &&
     a.isMissingArms === b.isMissingArms &&
+    a.hasReadFailure === b.hasReadFailure &&
     a.pendingEdges === b.pendingEdges &&
     a.relayHostId === b.relayHostId &&
     a.readScope === b.readScope &&

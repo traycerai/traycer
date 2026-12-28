@@ -9,18 +9,13 @@ export type CommGraphDetailsReader = (
   signal: AbortSignal,
 ) => Promise<ReadonlyMap<string, HostCommunicationGraphEventDetailsV10>>;
 
-export interface CommGraphTeamDetailKey {
-  readonly environmentId: string;
-  readonly eventId: string;
-}
-
 export interface CommGraphTeamDetailsSource {
-  readonly kind: "team";
   readonly scope: object;
   readonly relayHostId: string;
   readonly read:
     | ((
-        rows: ReadonlyArray<CommGraphTeamDetailKey>,
+        environmentId: string,
+        ids: ReadonlyArray<string>,
         signal: AbortSignal,
       ) => Promise<ReadonlyMap<string, HostCommunicationGraphEventDetailsV10>>)
     | null;

@@ -163,6 +163,7 @@ function open(
   arms.push(arm);
   return {
     arm,
+    client,
     messenger,
     streams,
     onRows,
@@ -276,6 +277,48 @@ it("retains the ready window after a failed seek and retries that arm", async ()
   expect(ready.window?.position).toBe(LIVE);
   expect(ready.window?.stretch.rows.map((row) => row.id)).toEqual([1000]);
   expect(ready.lifetime).toBe(shown.lifetime);
+});
+
+it("waits for a catch-up after retrying a terminal tail failure", async () => {
+  const view = open({ [PAGE]: () => page(10, 10) }, LIVE);
+  await view.when((snapshot) => snapshot.state === "ready");
+  view.streams.frame({
+    headVersion: 10,
+    generation: 0,
+    events: [],
+    caughtUp: true,
+  });
+  view.streams.sessions[0].emitFatalWithCode(
+    "CLIENT_CLOSED",
+    "Pool stream stopped",
+  );
+  await view.when((snapshot) => snapshot.state === "failed");
+  view.arm.retry();
+  expect(view.arm.getSnapshot().state).toBe("loading");
+  view.streams.frame({
+    headVersion: 11,
+    generation: 0,
+    events: [message(11)],
+    caughtUp: true,
+  });
+  expect(
+    view.arm.getSnapshot().window?.stretch.rows.map(({ id }) => id),
+  ).toEqual([10, 11]);
+});
+
+it("opens a new page for a refused arm on a replacement pool client", async () => {
+  const view = open({ [PAGE]: () => page(1, 1) }, LIVE);
+  await view.when((snapshot) => snapshot.state === "ready");
+  view.streams.sessions[0].emitFatalWithCode("FORBIDDEN", "Not attached");
+  expect(view.arm.getSnapshot().state).toBe("withdrawn");
+  const streams = new Streams(true);
+  view.arm.bind({ client: view.client, streams });
+  expect(view.arm.getSnapshot().state).toBe("loading");
+  await view.when((snapshot) => snapshot.state === "ready");
+  expect(view.request).toHaveBeenCalledTimes(2);
+  expect(streams.readOpen?.()).toMatchObject({
+    sinceCursor: { ingestVersion: 1, eventId: HEAD },
+  });
 });
 
 it("publishes the recovered stretch after an overflow restarts a failed page", async () => {
@@ -525,6 +568,7 @@ it("keeps the last combined picture until a new arm can prove Home", async () =>
   function discover(environmentIds: ReadonlyArray<string>): void {
     manager.setCompositionSources(claim, {
       authorized: true,
+      allowedEnvironmentIds: environmentIds,
       unavailable: true,
       armsPending: false,
       armsDiscoveryFailed: false,

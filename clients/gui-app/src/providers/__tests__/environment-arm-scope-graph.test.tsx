@@ -19,7 +19,10 @@ import {
   COMM_GRAPH_FIRST_POSITION,
   type CommGraphHeldState,
 } from "@/lib/comm-graph/held-feed";
-import { useCommGraphPlayback } from "@/components/epic-canvas/comm-graph/use-comm-graph-playback";
+import {
+  takeCommGraphSteps,
+  useCommGraphPlayback,
+} from "@/components/epic-canvas/comm-graph/use-comm-graph-playback";
 import { CommGraphNotice } from "@/components/epic-canvas/comm-graph/comm-graph-notice";
 import { useCommGraphHeldFeed } from "@/components/epic-canvas/comm-graph/use-comm-graph-held-feed";
 import { useCommGraphPictureRows } from "@/components/epic-canvas/comm-graph/use-comm-graph-timeline";
@@ -214,6 +217,7 @@ let requests: CommGraphCloudSubscriptionRequest[] = [];
 function openApp(mountFirst: boolean) {
   const latest: {
     positionId: string | undefined;
+    step: () => void;
     pending: boolean | null;
     isWhole: boolean | null;
     isComplete: boolean | null;
@@ -222,6 +226,7 @@ function openApp(mountFirst: boolean) {
     eventIds: ReadonlyArray<string | undefined>;
   } = {
     positionId: undefined,
+    step: () => undefined,
     pending: null,
     isWhole: null,
     isComplete: null,
@@ -238,6 +243,7 @@ function openApp(mountFirst: boolean) {
     const pending = graphPending !== false;
     const failed = graphPending === "failed";
     publish({
+      step: () => takeCommGraphSteps(EPIC, held, 1),
       positionId:
         held.position === null ? undefined : asOfEvents.at(-1)?.eventId,
       eventIds: held.events.map((event) => event.eventId),
@@ -659,6 +665,128 @@ describe("a position held on a team environment's message", () => {
 
   describe("a team's messages, once they are in", () => {
     const BOTH = [TEAM_ROW.eventId, CLOUD_ROW.eventId];
+
+    it("drops a departed team's rows and closes its tail while the replacement directory fails", async () => {
+      const remaining = { teamId: "team-2", slug: "second", avatarUrl: null };
+      const secondRow = teamEvent(2);
+      const client = new PoolArmClient();
+      const signIn = (teams: ReadonlyArray<typeof TEAM>) =>
+        useAuthStore
+          .getState()
+          .setSignedIn(
+            { userId: "user-1", userName: "U", email: "u@example.com" },
+            { userId: "user-1", username: "U" },
+            teams,
+          );
+      signIn([TEAM, remaining]);
+      binding.current = testGraphPool({
+        "environment.communicationGraph.readPage": (request) =>
+          graphPageFrom(
+            [request.environmentId === "environment-1" ? TEAM_ROW : secondRow],
+            request,
+          ),
+      });
+      change({
+        client,
+        support: "supported",
+        environments: {
+          environments: [
+            ...TEAM_ENVIRONMENTS.environments,
+            {
+              environmentId: "environment-2",
+              ownerKind: "organization",
+              ownerId: remaining.teamId,
+            },
+          ],
+        },
+      });
+      const app = openApp(true);
+      await catchUpCloud();
+      await waitFor(() =>
+        expect(app.eventIds).toEqual([
+          TEAM_ROW.eventId,
+          secondRow.eventId,
+          CLOUD_ROW.eventId,
+        ]),
+      );
+      act(() => {
+        edge.write({ ...edge.read(), environments: undefined });
+        signIn([remaining]);
+      });
+
+      expect(app.eventIds).toEqual([secondRow.eventId, CLOUD_ROW.eventId]);
+      expect(client.armSessions.map((session) => session.closed)).toEqual([
+        true,
+        false,
+      ]);
+      change({ listFailed: true });
+      expect(app.eventIds).toEqual([secondRow.eventId, CLOUD_ROW.eventId]);
+    });
+
+    it("blocks playback immediately on interruption, inside the live commit window", async () => {
+      __setCommGraphDataCommitWindowMsForTests(80);
+      const { app, client } = await holdOnTeamRow(true);
+      act(() => client.armSessions[0].emitStatus("reconnecting"));
+      expect(app.history).toBe("loading");
+      act(() => app.step());
+      expect(cursor()).toEqual(ON_TEAM_ROW);
+      act(() => client.armSessions[0].emitStatus("open"));
+      const next = teamEvent(2);
+      await bringTeamPage(client, [next], true);
+      await waitFor(() => expect(cursor()).toEqual(cursorOn(next)));
+    });
+
+    it("remembers a task attachment while the arm scope is absent", async () => {
+      const { app, client } = await holdOnTeamRow(true);
+      act(() => client.armSessions[0].forbid());
+      change({ client: null, support: "unknown" });
+      opening = Promise.withResolvers<void>();
+      act(() => reopenEnvironmentArms(TEAM.teamId, EPIC));
+      change({ client, support: "supported" });
+      opening.resolve();
+      await waitFor(() => expect(app.eventIds).toEqual(BOTH));
+      expect(client.armSessions).toHaveLength(2);
+    });
+
+    it("shows the person and a retry when a team has never supplied a page", async () => {
+      binding.current = testGraphPool({
+        "environment.communicationGraph.readPage": () => {
+          throw new Error("Team page unavailable");
+        },
+      });
+      change({
+        client: new PoolArmClient(),
+        support: "supported",
+        environments: TEAM_ENVIRONMENTS,
+      });
+      const app = openApp(true);
+      await catchUpCloud();
+      await waitFor(() => expect(app.eventIds).toEqual([CLOUD_ROW.eventId]));
+      expect(app.isComplete).toBe(true);
+      expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+    });
+
+    it("begins a team feed at the saved position", async () => {
+      const read = vi.fn((request: Parameters<typeof graphPageFrom>[1]) =>
+        graphPageFrom([TEAM_ROW], request),
+      );
+      binding.current = testGraphPool({
+        "environment.communicationGraph.readPage": read,
+      });
+      change({
+        client: new PoolArmClient(),
+        support: "supported",
+        environments: TEAM_ENVIRONMENTS,
+      });
+      render(<EnvironmentArmScopeMount />);
+      useCommGraphTimelineStore.getState().setCursor(EPIC, ON_TEAM_ROW);
+      openApp(true);
+      await waitFor(() => expect(read).toHaveBeenCalled());
+      expect(read.mock.calls[0][0].cursor).toEqual({
+        capturedAt: TEAM_ROW.capturedAt,
+        eventId: TEAM_ROW.eventId,
+      });
+    });
 
     it("stay while the pool's connection is made anew, complete only once what was missed is in", async () => {
       const { app, client } = await holdOnTeamRow(true);

@@ -18,36 +18,52 @@ import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 
 const MAX_DETAILS = 3_000;
 const MAX_READS_PER_RELAY = 2;
-type PanelEntries = ReadonlyMap<
-  string,
-  HostCommunicationGraphEventDetailsV10 | null
->;
-const NO_ENTRIES: PanelEntries = new Map();
-const NO_ROWS: ReadonlyArray<CommGraphEvent> = [];
+type Feed = string | null;
 type DetailSource = CommGraphDetailsSource | CommGraphTeamDetailsSource;
 type DetailReader = NonNullable<DetailSource["read"]>;
+type PanelEntries = ReadonlyMap<string, HostCommunicationGraphEventDetailsV10>;
 
-interface PanelDetails {
-  readonly scope: object;
-  readonly entries: PanelEntries;
+interface DetailKey {
+  readonly eventId: string;
+  readonly feed: Feed;
+  readonly key: string;
 }
 
 interface DetailBatch {
   readonly scope: object;
   readonly relayHostId: string;
   readonly read: DetailReader;
-  readonly ids: ReadonlyArray<string>;
+  readonly keys: ReadonlyArray<DetailKey>;
 }
 
-interface MissingDetails {
+interface DetailEntry {
+  readonly feed: Feed;
+  readonly scope: object;
+  readonly detail: HostCommunicationGraphEventDetailsV10 | null;
+}
+
+interface DetailFailure {
   readonly scope: object;
   readonly read: DetailReader;
-  readonly ids: ReadonlySet<string>;
 }
 
 interface DetailsForPanel {
   readonly events: ReadonlyArray<CommGraphEvent>;
   readonly retry: (() => void) | null;
+}
+
+function detailKey(row: CommGraphEvent): DetailKey | null {
+  if (!row.detailsMissing || row.eventId === undefined) return null;
+  const { eventId } = row;
+  const feed = row.environmentId ?? null;
+  return { feed, eventId, key: JSON.stringify([feed, eventId]) };
+}
+
+function sourceOf(
+  source: CommGraphDetailsSource | null,
+  feed: Feed,
+): DetailSource | null {
+  return feed === null ? source : (source?.teams ?? null);
 }
 
 /** The text and origin of the rows drawn in the open panel. */
@@ -56,100 +72,69 @@ export function useCommGraphPanelDetails(
   visible: boolean,
 ): DetailsForPanel {
   const source = use(CommGraphDetailsContext);
-  const [personRows, teamRows] = useMemo(() => {
-    const teams = rows.filter(isTeamRow);
-    if (teams.length === 0) return [rows, NO_ROWS];
-    if (teams.length === rows.length) return [NO_ROWS, rows];
-    return [rows.filter((row) => !isTeamRow(row)), teams];
-  }, [rows]);
-  const person = usePanelDetails(personRows, visible, source);
-  const teams = usePanelDetails(teamRows, visible, source?.teams ?? null);
-  const events = useMemo(() => {
-    if (person.events === personRows && teams.events === teamRows) return rows;
-    if (personRows.length === 0) return teams.events;
-    if (teamRows.length === 0) return person.events;
-    const loaded = new Map<string, CommGraphEvent>();
-    for (const event of [...person.events, ...teams.events]) {
-      if (event.eventId !== undefined) loaded.set(event.eventId, event);
-    }
-    return rows.map((row) => {
-      if (row.eventId === undefined) return row;
-      return loaded.get(row.eventId) ?? row;
-    });
-  }, [person.events, personRows, rows, teamRows, teams.events]);
-  const personRetry = person.retry;
-  const teamRetry = teams.retry;
-  const retry = useCallback(() => {
-    personRetry?.();
-    teamRetry?.();
-  }, [personRetry, teamRetry]);
-  return {
-    events,
-    retry: personRetry === null && teamRetry === null ? null : retry,
-  };
-}
-
-function isTeamRow(row: CommGraphEvent): boolean {
-  return typeof row.environmentId === "string";
-}
-
-function usePanelDetails(
-  rows: ReadonlyArray<CommGraphEvent>,
-  visible: boolean,
-  source: DetailSource | null,
-): DetailsForPanel {
-  const scope = source?.scope ?? null;
-  const { entries, setDetails } = useScopedDetails(scope, rows);
-  const [failed, setFailed] = useState<MissingDetails | null>(null);
-  // A released slot can have work waiting even when no cache entry changes.
+  const [entries, setEntries] = useState<ReadonlyMap<string, DetailEntry>>(
+    () => new Map(),
+  );
+  const [failed, setFailed] = useState<ReadonlyMap<string, DetailFailure>>(
+    () => new Map(),
+  );
   const [finished, noteFinished] = useReducer((count: number) => count + 1, 0);
   const runs = useRef(new Map<AbortController, DetailBatch>());
-  const missing = useMemo(
-    () => new Set(missingDetails(rows, entries)),
-    [entries, rows],
+  const wanted = useMemo(
+    () => rows.flatMap((row) => detailKey(row) ?? []),
+    [rows],
   );
-  const failures = failedIds(failed, source);
-  const retry = useCallback(() => setFailed(null), []);
-
-  if (failed !== null) {
-    const retained =
-      failures === null ? [] : [...failures].filter((id) => missing.has(id));
-    if (retained.length !== failed.ids.size) {
-      setFailed(
-        retained.length === 0 ? null : { ...failed, ids: new Set(retained) },
-      );
+  const missing = useMemo(() => {
+    const result = new Map<string, DetailKey>();
+    for (const row of wanted) {
+      if (
+        entries.get(row.key)?.scope !== sourceOf(source, row.feed)?.scope ||
+        !entries.has(row.key)
+      ) {
+        result.set(row.key, row);
+      }
     }
-  }
+    return result;
+  }, [entries, source, wanted]);
+  const failures = useMemo(() => {
+    const result = new Map<string, DetailFailure>();
+    for (const [key, failure] of failed) {
+      const row = missing.get(key);
+      if (row === undefined) continue;
+      const current = sourceOf(source, row.feed);
+      if (current?.scope === failure.scope && current.read === failure.read)
+        result.set(key, failure);
+    }
+    return result;
+  }, [failed, missing, source]);
+  if (failures.size !== failed.size) setFailed(failures);
+
+  const kept = keptEntries(entries, source, wanted);
+  if (kept !== entries) setEntries(kept);
+  const retry = useCallback(() => setFailed(new Map()), []);
 
   const finishBatch = useEffectEvent(
     (batch: DetailBatch, found: PanelEntries | null) => {
       noteFinished();
-      if (scope !== batch.scope) return;
-      const { scope: batchScope, read, ids } = batch;
-
+      const { scope, read, keys } = batch;
+      const current = sourceOf(source, keys[0].feed);
+      if (current?.scope !== scope) return;
       if (found !== null) {
-        setDetails((previous) => {
-          const kept = new Map(
-            previous?.scope === batchScope ? previous.entries : NO_ENTRIES,
-          );
-          for (const id of ids) kept.set(id, found.get(id) ?? null);
-          return { scope: batchScope, entries: kept };
+        setEntries((previous) => {
+          const next = new Map(previous);
+          for (const { key, eventId, feed } of keys)
+            next.set(key, { scope, feed, detail: found.get(eventId) ?? null });
+          return next;
         });
-        return;
+      } else if (current.read === read) {
+        setFailed((previous) => {
+          const next = new Map(previous);
+          for (const { key } of keys) {
+            if (missing.has(key)) next.set(key, { scope, read });
+          }
+          return next;
+        });
       }
-
-      if (source?.read !== read) return;
-      const needed = ids.filter((id) => missing.has(id));
-      if (needed.length === 0) return;
-      setFailed((previous) => ({
-        scope: batchScope,
-        read,
-        ids: new Set(
-          previous?.scope === batchScope && previous.read === read
-            ? [...previous.ids, ...needed]
-            : needed,
-        ),
-      }));
     },
   );
 
@@ -164,125 +149,112 @@ function usePanelDetails(
   useEffect(() => {
     const active = runs.current;
     const pending = new Set<string>();
-    const relayHostId = source?.relayHostId ?? null;
-    let readsForRelay = 0;
+    const readsByRelay = new Map<string, number>();
     for (const [abort, batch] of active) {
       if (
         !visible ||
-        batch.scope !== scope ||
-        !batch.ids.some((id) => missing.has(id))
+        batch.scope !== sourceOf(source, batch.keys[0].feed)?.scope ||
+        !batch.keys.some(({ key }) => missing.has(key))
       ) {
         abort.abort();
         active.delete(abort);
       } else {
-        if (batch.relayHostId === relayHostId) readsForRelay += 1;
-        for (const id of batch.ids) pending.add(id);
+        readsByRelay.set(
+          batch.relayHostId,
+          (readsByRelay.get(batch.relayHostId) ?? 0) + 1,
+        );
+        for (const { key } of batch.keys) pending.add(key);
       }
     }
-    if (
-      !visible ||
-      scope === null ||
-      relayHostId === null ||
-      !source?.read ||
-      readsForRelay >= MAX_READS_PER_RELAY
-    )
-      return;
-    const ids = [...missing].filter(
-      (id) => !pending.has(id) && !failures?.has(id),
-    );
-    if (ids.length === 0) return;
-
-    const abort = new AbortController();
-    const batch = { scope, relayHostId, read: source.read, ids };
-    active.set(abort, batch);
-    void readPanelDetails(source, ids, rows, abort.signal).then(
-      (found) => {
-        if (active.delete(abort)) finishBatch(batch, found);
-      },
-      () => {
-        if (active.delete(abort)) finishBatch(batch, null);
-      },
-    );
-  }, [failures, finished, missing, rows, scope, source, visible]);
+    if (!visible) return;
+    for (const [feed, keys] of waitingByFeed(missing, pending, failures)) {
+      const current = sourceOf(source, feed);
+      if (
+        current === null ||
+        current.relayHostId === null ||
+        current.read === null
+      )
+        continue;
+      const { scope, relayHostId, read } = current;
+      const count = readsByRelay.get(relayHostId) ?? 0;
+      if (count >= MAX_READS_PER_RELAY) continue;
+      const abort = new AbortController();
+      const batch = { scope, relayHostId, read, keys };
+      readsByRelay.set(relayHostId, count + 1);
+      active.set(abort, batch);
+      void readBatch(source, feed, keys, abort.signal).then(
+        (found) => {
+          if (active.delete(abort)) finishBatch(batch, found);
+        },
+        () => {
+          if (active.delete(abort)) finishBatch(batch, null);
+        },
+      );
+    }
+  }, [failures, finished, missing, source, visible]);
 
   const events = useMemo(() => {
-    if (entries.size === 0) return rows;
+    if (kept.size === 0) return rows;
     return rows.map((row) => {
-      if (!row.detailsMissing || row.eventId === undefined) return row;
-      const detail = entries.get(row.eventId);
+      const key = detailKey(row);
+      const detail = key === null ? null : kept.get(key.key)?.detail;
       return detail ? { ...row, ...detail, detailsMissing: false } : row;
     });
-  }, [entries, rows]);
+  }, [kept, rows]);
   return {
     events,
-    retry: visible && failures !== null ? retry : null,
+    retry: visible && failures.size > 0 ? retry : null,
   };
 }
 
-async function readPanelDetails(
-  source: DetailSource,
-  ids: ReadonlyArray<string>,
-  rows: ReadonlyArray<CommGraphEvent>,
+function waitingByFeed(
+  missing: ReadonlyMap<string, DetailKey>,
+  pending: ReadonlySet<string>,
+  failed: ReadonlyMap<string, DetailFailure>,
+): ReadonlyMap<Feed, DetailKey[]> {
+  const waiting = new Map<Feed, DetailKey[]>();
+  for (const [key, row] of missing) {
+    if (pending.has(key) || failed.has(key)) continue;
+    const group = waiting.get(row.feed) ?? [];
+    group.push(row);
+    waiting.set(row.feed, group);
+  }
+  return waiting;
+}
+
+async function readBatch(
+  source: CommGraphDetailsSource | null,
+  feed: Feed,
+  keys: ReadonlyArray<DetailKey>,
   signal: AbortSignal,
 ): Promise<PanelEntries> {
-  if (source.read === null) return NO_ENTRIES;
-  if (!("kind" in source)) return source.read(ids, signal);
-  const wanted = new Set(ids);
-  return source.read(
-    rows.flatMap(({ eventId, environmentId }) =>
-      typeof environmentId === "string" &&
-      eventId !== undefined &&
-      wanted.delete(eventId)
-        ? [{ environmentId, eventId }]
-        : [],
-    ),
-    signal,
-  );
+  const ids = keys.map(({ eventId }) => eventId);
+  const found =
+    feed === null
+      ? source?.read?.(ids, signal)
+      : source?.teams?.read?.(feed, ids, signal);
+  if (found === undefined) throw new Error("No reader for message text");
+  return found;
 }
 
-function failedIds(
-  failed: MissingDetails | null,
-  source: DetailSource | null,
-): ReadonlySet<string> | null {
-  return failed !== null &&
-    failed.scope === source?.scope &&
-    failed.read === source.read
-    ? failed.ids
-    : null;
-}
-
-function missingDetails(
-  rows: ReadonlyArray<CommGraphEvent>,
-  entries: PanelEntries,
-): ReadonlyArray<string> {
-  return rows.flatMap(({ eventId, detailsMissing }) =>
-    !detailsMissing || eventId === undefined || entries.has(eventId)
-      ? []
-      : [eventId],
-  );
-}
-
-function useScopedDetails(
-  scope: object | null,
-  rows: ReadonlyArray<CommGraphEvent>,
-) {
-  const [details, setDetails] = useState<PanelDetails | null>(null);
-  if (details !== null && details.scope !== scope) setDetails(null);
-  if (
-    details !== null &&
-    details.scope === scope &&
-    details.entries.size > MAX_DETAILS
-  ) {
-    const shown = new Set(rows.map(({ eventId }) => eventId));
-    const entries = new Map(details.entries);
-    for (const id of entries.keys()) {
-      if (entries.size <= MAX_DETAILS) break;
-      if (!shown.has(id)) entries.delete(id);
+function keptEntries(
+  entries: ReadonlyMap<string, DetailEntry>,
+  source: CommGraphDetailsSource | null,
+  wanted: ReadonlyArray<DetailKey>,
+): ReadonlyMap<string, DetailEntry> {
+  const visible =
+    entries.size > MAX_DETAILS ? new Set(wanted.map(({ key }) => key)) : null;
+  let next: Map<string, DetailEntry> | null = null;
+  for (const [key, entry] of entries) {
+    if (
+      entry.scope !== sourceOf(source, entry.feed)?.scope ||
+      (visible !== null &&
+        (next ?? entries).size > MAX_DETAILS &&
+        !visible.has(key))
+    ) {
+      next ??= new Map(entries);
+      next.delete(key);
     }
-    if (entries.size < details.entries.size) setDetails({ scope, entries });
   }
-  return {
-    entries: details?.scope === scope ? details.entries : NO_ENTRIES,
-    setDetails,
-  };
+  return next ?? entries;
 }

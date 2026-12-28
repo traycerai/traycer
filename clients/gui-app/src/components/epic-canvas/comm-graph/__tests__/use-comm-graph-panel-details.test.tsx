@@ -152,3 +152,56 @@ it("limits outstanding reads and gathers new rows for the next free slot", async
   expect(resumed.mock.calls[0][1].aborted).toBe(true);
   expect(next.mock.calls[0][1].aborted).toBe(false);
 });
+
+it("keeps a successful team's text when another team fails, even with the same event id", async () => {
+  const read = vi.fn<
+    NonNullable<NonNullable<CommGraphDetailsSource["teams"]>["read"]>
+  >((environmentId) =>
+    environmentId === "y"
+      ? Promise.reject(new Error("Y timed out"))
+      : Promise.resolve(textOf("same", "X text")),
+  );
+  const scope = {};
+  render(
+    detailView(
+      {
+        scope,
+        relayHostId: null,
+        read: null,
+        teams: { scope, relayHostId: "pool", read },
+      },
+      [
+        { ...paged("same", 1, 1), environmentId: "x" },
+        { ...paged("same", 2, 2), environmentId: "y" },
+      ],
+    ),
+  );
+  expect(await screen.findByText("X text")).toBeTruthy();
+  expect(await screen.findByRole("button", { name: "Try again" })).toBeTruthy();
+});
+
+it("counts both kinds of text requests against the same pool limit", () => {
+  const blocked = Promise.withResolvers<Details>();
+  const person = vi.fn<CommGraphDetailsReader>(() => blocked.promise);
+  const team = vi.fn(() => blocked.promise);
+  const scope = {};
+  const source = {
+    scope,
+    relayHostId: "pool",
+    read: person,
+    teams: { scope, relayHostId: "pool", read: team },
+  };
+  const first = paged("first", 1, 1);
+  const second = paged("second", 2, 2);
+  const view = render(detailView(source, [first]));
+  view.rerender(detailView(source, [first, second]));
+  expect(person).toHaveBeenCalledTimes(2);
+  view.rerender(
+    detailView(source, [
+      first,
+      second,
+      { ...paged("third", 3, 3), environmentId: "x" },
+    ]),
+  );
+  expect(team).not.toHaveBeenCalled();
+});

@@ -53,13 +53,15 @@ interface PagedArmPorts extends PagedArmConnection {
   readonly onRows: (rows: ReadonlyArray<StretchRow> | null) => void;
 }
 
-interface PagedArmWindow {
+export interface GraphArmRange {
+  readonly environmentId: string;
+  readonly lifetime: object;
   readonly position: StretchPosition;
   readonly stretch: HeldStretch;
 }
 
 export interface PagedArmSnapshot {
-  readonly window: PagedArmWindow | null;
+  readonly window: GraphArmRange | null;
   readonly lifetime: object | null;
   readonly state: "loading" | "ready" | "failed" | "withdrawn";
   readonly caughtUp: boolean;
@@ -82,6 +84,7 @@ export class PagedEnvironmentGraphArm {
   private tail: EnvironmentArmStream;
   private readonly feed: EnvironmentFeed;
   private readonly stopWatching: () => void;
+  private stopWatchingConnection: () => void;
   private lifetime: object | null = null;
   private caughtUp = false;
   private tailFailed = false;
@@ -91,16 +94,18 @@ export class PagedEnvironmentGraphArm {
   private disposed = false;
   private arrival: CommGraphArrival | null = null;
   private snapshot = LOADING;
+  private readScope = {};
 
   constructor(
     private readonly ports: PagedArmPorts,
     private position: StretchPosition,
-    private readonly onChange: () => void,
+    private readonly onChange: (immediate: boolean) => void,
   ) {
     this.connection = ports;
     this.feed = { epicId: ports.epicId, environmentId: ports.environmentId };
     this.reader = this.newReader();
     this.tail = this.newTail();
+    this.stopWatchingConnection = this.watchConnection();
     this.stopWatching = watchEnvironmentGraph(this.feed, {
       onRefused: () => this.withdraw(),
       onAttached: () => this.reattach(),
@@ -112,15 +117,22 @@ export class PagedEnvironmentGraphArm {
     return this.reader.appliedThrough;
   }
 
+  getReadScope(): object {
+    return this.readScope;
+  }
+
   /** A replacement requester for the same viewer and feed keeps its cursor. */
   bind(connection: PagedArmConnection): void {
     if (this.disposed) return;
     const streamsChanged = this.connection.streams !== connection.streams;
     this.connection = connection;
     if (!streamsChanged) return;
+    this.stopWatchingConnection();
     this.tail.dispose();
     this.tail = this.newTail();
-    if (!this.withdrawn) this.retry();
+    this.stopWatchingConnection = this.watchConnection();
+    if (this.withdrawn) this.reattach();
+    else this.retry();
   }
 
   getSnapshot(): PagedArmSnapshot {
@@ -163,6 +175,7 @@ export class PagedEnvironmentGraphArm {
     this.disposed = true;
     this.clearFeed();
     this.stopWatching();
+    this.stopWatchingConnection();
     this.tail.dispose();
     this.snapshot = LOADING;
   }
@@ -199,6 +212,12 @@ export class PagedEnvironmentGraphArm {
     });
   }
 
+  private watchConnection(): () => void {
+    return this.connection.streams.subscribeAvailabilityRecovered((kind) => {
+      if (kind === "reconnect" && this.withdrawn) this.reattach();
+    });
+  }
+
   private newTail(): EnvironmentArmStream {
     return createEnvironmentGraphTail({
       poolHostId: this.ports.poolHostId,
@@ -216,6 +235,7 @@ export class PagedEnvironmentGraphArm {
         }
       },
       onFailed: () => {
+        this.replaying ||= this.caughtUp;
         this.caughtUp = false;
         this.tailFailed = true;
         this.publish();
@@ -247,6 +267,7 @@ export class PagedEnvironmentGraphArm {
     }
     // On a backlog overflow the reader opens a fresh page and drops the tail.
     if (reader.liveCursor === null) {
+      this.readScope = {};
       this.closeTail();
       this.replaying = false;
       this.publish();
@@ -287,6 +308,7 @@ export class PagedEnvironmentGraphArm {
     this.reader.endTurn();
     this.closeTail();
     this.lifetime = null;
+    this.readScope = {};
     this.arrival = null;
     this.replaying = false;
     this.reader = this.newReader();
@@ -302,18 +324,7 @@ export class PagedEnvironmentGraphArm {
     const previous = this.snapshot;
     const failed = this.tailFailed || this.reader.pageFailed;
     const ready = !failed && !this.replaying && this.reader.isReady();
-    let window = previous.lifetime === this.lifetime ? previous.window : null;
-    if (ready) {
-      this.reader.settle();
-      const { stretch } = this.reader;
-      if (
-        window === null ||
-        window.position !== this.position ||
-        !sameStretchPicture(window.stretch, stretch)
-      ) {
-        window = { position: this.position, stretch };
-      }
-    }
+    const window = this.windowFor(ready);
     const state = armState(this.withdrawn, failed, ready);
     if (
       previous.window === window &&
@@ -331,8 +342,39 @@ export class PagedEnvironmentGraphArm {
       lifetime: this.lifetime,
       arrival: this.arrival,
     };
-    this.onChange();
+    this.onChange(needsImmediateCommit(previous, this.snapshot));
   }
+
+  private windowFor(ready: boolean): GraphArmRange | null {
+    const { lifetime, position, reader } = this;
+    const { window } = this.snapshot;
+    const retained = window?.lifetime === lifetime ? window : null;
+    if (!ready || lifetime === null) return retained;
+    reader.settle();
+    const { stretch } = reader;
+    if (
+      retained?.position === position &&
+      sameStretchPicture(retained.stretch, stretch)
+    )
+      return retained;
+    return {
+      environmentId: this.feed.environmentId,
+      lifetime,
+      position,
+      stretch,
+    };
+  }
+}
+
+function needsImmediateCommit(
+  previous: PagedArmSnapshot,
+  next: PagedArmSnapshot,
+): boolean {
+  return (
+    (previous.lifetime !== null && previous.lifetime !== next.lifetime) ||
+    (previous.state !== next.state && next.state !== "ready") ||
+    (previous.caughtUp && !next.caughtUp)
+  );
 }
 
 function armState(

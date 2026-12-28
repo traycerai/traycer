@@ -42,7 +42,6 @@ import {
   EMPTY_COMPOSED_GRAPH,
   type ComposedGraph,
 } from "@/lib/comm-graph/comm-graph-composition";
-import type { HostCommunicationGraphEventDetailsV10 } from "@traycer/protocol/host/epic/communication-graph";
 import { environmentFeedReads } from "@/lib/comm-graph/comm-graph-feed-reads";
 import { readCommGraphEventDetails } from "@/lib/comm-graph/comm-graph-event-details";
 import { readStretchPage } from "@/lib/comm-graph/held-stretch-page";
@@ -358,7 +357,7 @@ export function useCommGraphComposition(
   // A mounted surface still owns its retained snapshot while authorization
   // is unavailable. Observer ownership also releases an entry that was never
   // authorized to open a transport at all.
-  useEffect(() => {
+  useLayoutEffect(() => {
     observeCommGraphCloudSubscription(cloudTask, cloudClaim);
     return () => {
       releaseCommGraphCloudObserver(cloudTask, cloudClaim);
@@ -392,7 +391,11 @@ export function useCommGraphComposition(
     cloudManager.setOriginHostIds(hostIds);
   }, [cloudManager, hostIds]);
 
-  const { scope: armScope, pending: graphPending } = useEnvironmentGraphFeeds();
+  const {
+    scope: armScope,
+    pending: graphPending,
+    environmentIds: allowedEnvironmentIds,
+  } = useEnvironmentGraphFeeds();
   const viewerId = useAuthStore(
     (state) => state.contextMetadata?.userId ?? null,
   );
@@ -408,17 +411,17 @@ export function useCommGraphComposition(
         : {
             viewerId: armScope.viewerId,
             poolHostId: armScope.poolHostId,
-            environmentIds: armScope.environmentIds,
+            environmentIds: allowedEnvironmentIds,
             streams: armScope.client,
             client: pool,
           },
-    [armScope, pool, viewerId],
+    [allowedEnvironmentIds, armScope, pool, viewerId],
   );
   const awaitsArmClient =
     pool === null &&
     armScope !== null &&
     armScope.viewerId === viewerId &&
-    armScope.environmentIds.length > 0;
+    allowedEnvironmentIds.length > 0;
   const unavailable =
     !cloudAuthorized || (!awaitsList && relays.hostIds.length === 0);
   useLayoutEffect(
@@ -428,12 +431,14 @@ export function useCommGraphComposition(
   useLayoutEffect(() => {
     cloudManager.setCompositionSources(cloudClaim, {
       directory,
+      allowedEnvironmentIds,
       armsPending: graphPending === true || awaitsArmClient,
       armsDiscoveryFailed: graphPending === "failed",
       unavailable,
       authorized: cloudAuthorized,
     });
   }, [
+    allowedEnvironmentIds,
     awaitsArmClient,
     cloudAuthorized,
     cloudClaim,
@@ -556,49 +561,31 @@ function useTeamGraphDetails(input: {
   return useMemo(() => {
     if (scope === null) return null;
     const source: CommGraphTeamDetailsSource = {
-      kind: "team",
       scope,
       relayHostId: POOL_HOST_ID,
       read:
         pool === null
           ? null
-          : async (rows, signal) => {
-              const byEnvironment = new Map<string, string[]>();
-              for (const { eventId, environmentId } of rows) {
-                const ids = byEnvironment.get(environmentId) ?? [];
-                ids.push(eventId);
-                byEnvironment.set(environmentId, ids);
-              }
-              const result = new Map<
-                string,
-                HostCommunicationGraphEventDetailsV10
-              >();
+          : async (environmentId, ids, signal) => {
               const checkScope = (): void => {
                 signal.throwIfAborted();
                 if (
                   cloudManager.isDisposed() ||
-                  cloudManager.getComposedGraph().selectionScope !== scope
+                  cloudManager.getComposedGraph().selectionScope !== scope ||
+                  !cloudManager.drawnArms.some(
+                    (arm) => arm.environmentId === environmentId,
+                  )
                 ) {
                   throw new Error("The graph feed changed");
                 }
               };
-              // A detail slot sends one request at a time, even across teams.
-              for (const [environmentId, ids] of byEnvironment) {
-                checkScope();
-                if (
-                  !cloudManager.drawnArms.some(
-                    (arm) => arm.environmentId === environmentId,
-                  )
-                )
-                  continue;
-                const details = await environmentFeedReads(pool, {
-                  epicId,
-                  environmentId,
-                }).details(ids, signal);
-                for (const [id, detail] of details) result.set(id, detail);
-              }
               checkScope();
-              return result;
+              const details = await environmentFeedReads(pool, {
+                epicId,
+                environmentId,
+              }).details(ids, signal);
+              checkScope();
+              return details;
             },
     };
     return source;

@@ -157,6 +157,7 @@ export interface CommGraphCloudPorts {
 
 interface CommGraphCompositionClaim {
   readonly directory: GraphArmDirectory | null;
+  readonly allowedEnvironmentIds: ReadonlyArray<string>;
   readonly armsPending: boolean;
   readonly armsDiscoveryFailed: boolean;
   readonly authorized: boolean;
@@ -221,8 +222,8 @@ export class CommGraphCloudSubscriptionManager {
     this.paging = this.pagedHistory(null, null);
     this.arms = new CommGraphPagedArmSet(epicId, {
       isKnownChat: ports.isKnownChat,
-      onChange: (withdrawal) => {
-        if (withdrawal) this.commit();
+      onChange: (immediate) => {
+        if (immediate) this.commit();
         else this.requestDataCommit();
       },
       onRows: (environmentId, rows) => {
@@ -290,6 +291,7 @@ export class CommGraphCloudSubscriptionManager {
     if (directory !== null && authorized) this.arms.reconcile(directory);
     else if (!authorized || (!armsPending && !armsDiscoveryFailed))
       this.arms.release();
+    else this.arms.prune(claimInputs.allowedEnvironmentIds);
     const previous = this.composer.snapshot;
     const recovery = this.composer.missingPlace;
     this.publishComposition();
@@ -315,7 +317,7 @@ export class CommGraphCloudSubscriptionManager {
       ({ environmentId, lifetime }) => ({
         environmentId,
         lifetime,
-        appliedThrough: this.arms.appliedThrough(environmentId),
+        ...this.arms.readInfo(environmentId, lifetime),
       }),
     );
   }
