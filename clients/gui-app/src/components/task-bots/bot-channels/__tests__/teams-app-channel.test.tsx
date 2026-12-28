@@ -530,6 +530,57 @@ describe("a connected Teams app name", () => {
   const pin = { ...name, name: "Release Reviewer", followsDisplayName: false };
   const target = { ...BOT, provider: "teams", installKey: INSTALL_KEY };
 
+  it("shows only Cancelling during the write and restores setup if it fails", async () => {
+    const failed = vi.spyOn(toast, "error");
+    const gate = Promise.withResolvers<void>();
+    const server = teamsServer(TEAMS_PAGE_STATES["first-add"].app, {
+      serviceNameByInstall: { [key]: { ...pin, refusal: "INVALID" } },
+      teamsWriteGate: gate.promise,
+      onTeamsWrite: () => ({ kind: "unavailable" }),
+    });
+    const user = setupConnectorUser();
+    const view = open(server);
+    const refused = "Teams doesn't allow this name.";
+    await screen.findByText(refused);
+    const note = /Teams is still setting up this bot/;
+    await screen.findByText(note);
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    try {
+      await waitForTeams(() =>
+        expect(opsOf(server, "teams-app.disconnect")).toHaveLength(1),
+      );
+      const line = await screen.findByText("Cancelling…");
+      expect(
+        line.closest('[role="status"]')?.querySelector('[aria-hidden="true"]'),
+      ).toBeTruthy();
+      expect(screen.queryByText("Adding @Reviewer")).toBeNull();
+      expect(screen.queryByText(note)).toBeNull();
+      expect(screen.queryByRole("button", { name: "Change teams" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
+      expect(screen.queryByText(refused)).toBeNull();
+      server.state.teamsApp = CONNECTED;
+      await readAgain(view);
+      expect(screen.getByText("Cancelling…")).not.toBeNull();
+      expect(
+        screen.queryByRole("button", { name: "More for Teams" }),
+      ).toBeNull();
+      expect(
+        screen.queryByRole("button", { name: "Open in Teams" }),
+      ).toBeNull();
+      server.state.teamsApp = TEAMS_PAGE_STATES["first-add"].app;
+    } finally {
+      gate.resolve();
+    }
+    await waitForTeams(() =>
+      expect(failed).toHaveBeenCalledWith("Couldn't change Teams. Try again."),
+    );
+    expect(screen.getByText("Adding @Reviewer")).not.toBeNull();
+    expect(screen.getByText(refused)).not.toBeNull();
+    expect(screen.getByText(note)).not.toBeNull();
+    expect(screen.getByRole("button", { name: "Change teams" })).not.toBeNull();
+    expect(screen.getByRole("button", { name: "Cancel" })).not.toBeNull();
+  });
+
   it("opens the editor for this install and keeps the applied name after Save", async () => {
     const user = setupConnectorUser();
     const server = teamsServer(CONNECTED, {
@@ -713,6 +764,31 @@ describe("adding a bot with less access", () => {
     await pressTeams(user);
 
     await waitForTeams(() => expect(writes(server)).toHaveLength(2));
+  });
+
+  it("reports a failed Cancel queued before the bot had an install key", async () => {
+    const failed = vi.spyOn(toast, "error");
+    const gate = Promise.withResolvers<void>();
+    const server = teamsServer(NONE_EACH, {
+      teamsWriteGate: gate.promise,
+      onTeamsWrite: (request) =>
+        request.op === "teams-app.submit"
+          ? TEAMS_PAGE_STATES.submitted.app
+          : { kind: "unavailable" },
+    });
+    const user = setupConnectorUser();
+    const view = open(server);
+    await pressTeams(user);
+    await user.click(await screen.findByRole("button", { name: "Cancel" }));
+    try {
+      await screen.findByText("Cancelling…");
+    } finally {
+      gate.resolve();
+    }
+    await waitForTeams(() => expect(view.queryClient.isMutating()).toBe(0));
+    expect(opsOf(server, "teams-app.disconnect")).toHaveLength(1);
+    expect(failed).toHaveBeenCalledWith("Couldn't change Teams. Try again.");
+    expect(screen.getByText("Waiting for a Teams admin")).not.toBeNull();
   });
 
   it("stays cancelled when adding fails after Cancel", async () => {

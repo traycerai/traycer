@@ -1625,6 +1625,26 @@ describe("a request to add the bot to Teams", () => {
     expect(button("Cancel").disabled).toBe(false);
   });
 
+  it("shows only progress while cancelling a Teams request", async () => {
+    const server = await waitingCard();
+    const gate = Promise.withResolvers<void>();
+    server.state.teamsApp = TEAMS_PAGE_STATES.submitted.app;
+    server.state.teamsWriteGate = gate.promise;
+    server.state.onTeamsWrite = () => ({ kind: "unavailable" });
+    await act(() => queryClient.invalidateQueries());
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+    try {
+      await screen.findByText("Cancelling…");
+      expect(screen.queryByRole("button")).toBeNull();
+      expect(screen.queryByText("Needs you")).toBeNull();
+    } finally {
+      act(() => gate.resolve());
+    }
+    await waitFor(() => expect(button("Cancel").disabled).toBe(false));
+    expect(screen.getByText("Needs you")).not.toBeNull();
+    expect(dismissals).toEqual([]);
+  });
+
   it("offers neither a disconnect nor a dismissal on the setup card", async () => {
     await waitingCard();
     expect(screen.queryByRole("button")).toBeNull();

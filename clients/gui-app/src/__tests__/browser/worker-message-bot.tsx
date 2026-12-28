@@ -122,6 +122,13 @@ if (REASON === "unchecked") {
   });
   useDesktopDialogStore.setState({ reportIssueAvailable: true });
 }
+// `?roles=1`: the worker's computer can make a worker a thread or a bot.
+if (PARAMS.get("roles") === "1") {
+  recordNegotiatedHostManifest(HOST_ID, {
+    "epic.previewChatRoleChange": { major: 1, minor: 0 },
+    "epic.changeChatRole": { major: 1, minor: 0 },
+  });
+}
 const NOW = Date.now();
 
 const SETTINGS: ChatRunSettings = {

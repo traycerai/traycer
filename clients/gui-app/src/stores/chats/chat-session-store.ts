@@ -17496,7 +17496,7 @@ function buildChatSessionStore(
           takeOpeningRows((window) =>
             applySkeletonChunk(
               window,
-              skeletonResumeOffers.resolveChunk(
+              skeletonResumeOffers.resolveOpeningChunk(
                 frame.chunk,
                 frame.retainedRows,
               ),
