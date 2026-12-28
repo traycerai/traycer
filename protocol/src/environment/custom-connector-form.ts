@@ -9,8 +9,8 @@ import {
   hideSecrets,
   hideSecretsWith,
   holdsBrokenMark,
-  mistakesMark,
   invalidAddress,
+  mistakesMark,
   isCommandLine,
   isConfigText,
   isPlaceholder,
@@ -879,6 +879,27 @@ function isUnknownWord(text: string): boolean {
   return text.length >= 8 && !/\s/.test(text) && !isCommandLine(text);
 }
 
+/** Read keys and sensitive notes before deciding whether the reader picked
+ * just the first part of a malformed address. Never put those back in the box. */
+function readInput(input: string): PasteReading {
+  const reading = readPaste(input);
+  if (
+    reading.key !== null ||
+    reading.keys.length > 0 ||
+    reading.notes.length > 0 ||
+    reading.servers.some(
+      (server) =>
+        server.key !== "" ||
+        server.keys.length > 0 ||
+        server.headers.length > 0 ||
+        server.notes.length > 0,
+    )
+  )
+    return reading;
+  const text = input.trim();
+  return invalidAddress(text) ? { ...reading, servers: [], text } : reading;
+}
+
 function unreadProblem(text: string): string | null {
   if (isConfigText(text)) return "Couldn't read this config.";
   if (!invalidAddress(text)) return null;
@@ -895,7 +916,11 @@ function takeUnread(
   const problem = text === null ? null : unreadProblem(text);
   if (text !== null && problem !== null)
     return {
-      ...showText(form, text, false),
+      ...showText(
+        form,
+        text,
+        isUnknownWord(text) && webAddress(text) === null && !isConfigText(text),
+      ),
       target: null,
       asCommand: false,
       read: text,
@@ -952,7 +977,7 @@ export function pasteIntoBox(
   // Goes into the box as typed, which keeps it a command. Pasted over all of
   // it, it is read as a new paste.
   if (editsCommand(form) && !replacesAll) return null;
-  const reading = readPaste(pasted);
+  const reading = readInput(pasted);
   const loneKey = reading.servers.length === 0 && reading.key !== null;
   return replacesAll || loneKey || /\n/.test(pasted.trim())
     ? takeReading(form, reading, false)
@@ -1090,8 +1115,11 @@ function settleAddress(
 }
 
 /** Reads text that is in the box without having been pasted over all of it. */
-function readBox(form: CustomConnectorForm, text: string): PasteReading {
-  const reading = readPaste(text);
+function readBox(
+  form: CustomConnectorForm,
+  text: string,
+  reading: PasteReading,
+): PasteReading {
   // The reader knows its own commands. Any other text is one if the person says so.
   return form.asCommand && reading.text !== null && !hasShellOperators(text)
     ? { ...reading, servers: [readCommand(text)], text: null }
@@ -1154,7 +1182,12 @@ export function settleBox(form: CustomConnectorForm): CustomConnectorForm {
   const text = boxText(form);
   if (holdsBrokenMark(text)) return { ...form, target: null, read: "" };
   if (text === form.read) return showSettled(form, text);
-  if (unreadProblem(text) !== null) return takeTyped(form, readPaste(text));
+  const reading = readInput(text);
+  if (
+    isConfigText(text) ||
+    (reading.text !== null && unreadProblem(reading.text) !== null)
+  )
+    return takeTyped(form, reading);
   if (editsCommand(form)) {
     const url = webAddress(text);
     if (url !== null) return settleAddress(showSettled(form, text), text, url);
@@ -1182,8 +1215,8 @@ export function settleBox(form: CustomConnectorForm): CustomConnectorForm {
   if (url !== null) return settleAddress(showSettled(form, text), text, url);
   if (text === "") return { ...form, target: null, read: "" };
   if (form.arrived) {
-    const reading = readBox(form, text);
-    if (!isPlainCommand(text, reading)) return takeTyped(form, reading);
+    const box = readBox(form, text, reading);
+    if (!isPlainCommand(text, box)) return takeTyped(form, box);
   }
   if (form.asCommand || isCommandLine(text)) return settleCommand(form, text);
   // A word that was hidden whole stays hidden.
@@ -1522,7 +1555,8 @@ function boxProblem(form: CustomConnectorForm): CustomConnectorForm | null {
   const { target } = form;
   if (target === null || text !== form.read) {
     const problem = unreadProblem(text);
-    if (problem !== null) return stopped(problem, null);
+    if (problem !== null)
+      return { ...form, errors: { box: problem }, boxOffer: null };
     if (isUnknownWord(text))
       return stopped("Not an address or a command", "key");
     return mayBeCommand(text)
@@ -1671,7 +1705,7 @@ function readBeforeSave(form: CustomConnectorForm): CustomConnectorForm {
     (mode.kind === "edit" && text === savedText(mode.saved).trim())
   )
     return form;
-  const reading = readBox(form, text);
+  const reading = readBox(form, text, readInput(text));
   return reading.text !== null || isPlainCommand(text, reading)
     ? form
     : takeTyped(form, reading);

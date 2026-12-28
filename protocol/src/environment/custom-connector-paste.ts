@@ -649,11 +649,7 @@ function isAddress(value: string): boolean {
 export function webAddress(text: string): string | null {
   const value = text.trim();
   if (value.length > 2048 || /\s/.test(value)) return null;
-  if (/^https?:\/\//i.test(value)) {
-    // URL would silently repair extra slashes and backslashes.
-    if (/^https?:\/\/\//i.test(value) || value.includes("\\")) return null;
-    return isAddress(value) ? value : null;
-  }
+  if (/^https?:\/\//i.test(value)) return isAddress(value) ? value : null;
   if (value.includes("@")) return null;
   const url = LOCAL_SITE.test(value)
     ? `http://${value}`
@@ -666,7 +662,8 @@ export function webAddress(text: string): string | null {
 /** A space may split a host or start instructions after a complete address.
  * For a single-label host, only a key distinguishes the latter. */
 export function invalidAddress(text: string): boolean {
-  const [first = ""] = text.split(/\s/, 1);
+  const [word = ""] = text.split(/\s/, 1);
+  const first = word.replace(/[:,;.)]+$/, "");
   if (
     !/^(?:https?:|[a-z][\w+.-]+:\/\/|(?:localhost|[\w.-]+\.[\w-]+):)/i.test(
       first,
@@ -675,19 +672,17 @@ export function invalidAddress(text: string): boolean {
     !LOCAL_SITE.test(first)
   )
     return false;
+  // URL silently repairs extra slashes and backslashes.
+  if (/^https?:\/\/\//i.test(first) || first.includes("\\")) return true;
   const address = webAddress(first);
   if (address === null) return true;
-  if (text === first) return false;
+  if (word === text) return false;
   const { hostname } = new URL(address);
   // URL normalizes IPv4 to dotted decimal and encloses IPv6 in brackets.
-  if (
-    hostname.includes(".") ||
-    hostname === "localhost" ||
-    hostname.startsWith("[")
-  )
-    return false;
-  return !readProse(text).servers.some(
-    (server) => server.key !== "" || server.keys.length > 0,
+  return (
+    !hostname.includes(".") &&
+    hostname !== "localhost" &&
+    !hostname.startsWith("[")
   );
 }
 
@@ -1846,9 +1841,6 @@ export function readPaste(pasted: string): PasteReading {
     .trim();
   const [, fenced] = /```[\w-]*\s*\n([\s\S]*?)```/.exec(text) ?? [];
   const body = (fenced ?? text).trim().replace(/^`([^`]+)`$/, "$1");
-
-  if (invalidAddress(body))
-    return { servers: [], key: null, keys: [], notes: [], text: body };
 
   const [, variable = "", , assigned = ""] =
     /^(?:export\s+|set\s+)?([A-Za-z_]\w*)=(["']?)(\S+?)\2;?$/.exec(body) ?? [];

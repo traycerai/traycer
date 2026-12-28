@@ -317,12 +317,12 @@ function submit(form: CustomConnectorForm) {
 }
 
 describe("an invalid connector address", () => {
-  it.each([
+  const addresses = [
     "https://wrong address.invalid",
     "https://",
     "https://[::1",
     "https://mcp.linear.app:bad/mcp",
-    "https://example.com:65536",
+    "https://mcp.acme.com:65536",
     "https://bad%host.test",
     "https://256.0.0.1",
     "https:/example.com/mcp",
@@ -331,20 +331,37 @@ describe("an invalid connector address", () => {
     "ftp://example.com/mcp",
     "localhost:99999/mcp",
     "tools.acme.example:bad/mcp",
-  ])("keeps %s in the box without checking or saving it", (text) => {
-    for (const form of [
-      pasted(text),
-      typedByLetter(text),
-      typed(openAddForm(SERVICES), text),
-    ]) {
-      expect(addressToCheck(form)).toBeNull();
-      const result = submit(form);
-      expect(result.step).toBe("stopped");
-      expect(boxText(result.form)).toBe(text);
-      expect(result.form.errors.box).toBe("Enter a valid address");
-      expect(result.form.boxOffer).toBeNull();
-    }
-  });
+  ];
+
+  it.each(addresses)(
+    "keeps a key on the next line after %s out of sight",
+    (address) => {
+      const key = "acme-test-123";
+      const form = pasted(`${address}\n${key}`);
+      expect(
+        [...readable(form), ...readable(submit(form).form)].join("\n"),
+      ).not.toContain(key);
+      expect(form.key).toMatchObject({ kind: "typed", value: key });
+    },
+  );
+
+  it.each(addresses)(
+    "keeps %s in the box without checking or saving it",
+    (text) => {
+      for (const form of [
+        pasted(text),
+        typedByLetter(text),
+        typed(openAddForm(SERVICES), text),
+      ]) {
+        expect(addressToCheck(form)).toBeNull();
+        const result = submit(form);
+        expect(result.step).toBe("stopped");
+        expect(boxText(result.form)).toBe(text);
+        expect(result.form.errors.box).toBe("Enter a valid address");
+        expect(result.form.boxOffer).toBeNull();
+      }
+    },
+  );
 
   it("does not turn a broken address into a command during an edit", () => {
     const saved = savedConnector(
@@ -391,6 +408,12 @@ describe("adding from a paste", () => {
       "https://mcp.acme.com/mcp",
       "",
     ],
+    [
+      "mcp.acme.com: Bearer sk-test-123456789",
+      "https://mcp.acme.com",
+      "sk-test-123456789",
+    ],
+    ["mcp.acme.com: use OAuth", "https://mcp.acme.com", ""],
     ["tools.acme.example/bad path", "https://tools.acme.example/bad", ""],
     ["http://localhost:3000/a b", "http://localhost:3000/a", ""],
     [
@@ -402,6 +425,7 @@ describe("adding from a paste", () => {
     "reads a leading address and any separate key from %s",
     (text, address, key) => {
       const form = pasted(text);
+      expect(form.box).toBe(address);
       expect(boxText(form)).toBe(address);
       expect(form.key).toMatchObject({ kind: "typed", value: key });
       expect(form.errors.box).toBeUndefined();
