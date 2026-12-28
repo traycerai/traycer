@@ -12,6 +12,7 @@ import { toast } from "sonner";
 import type { ChatRecordSummaryV116 } from "@traycer/protocol/host/epic/chat-records";
 import type { EpicMigrationLesson } from "@traycer/protocol/host/epic/migration-lesson";
 import type { StreamFrameEnvelope } from "@traycer/protocol/host-transport/stream-session";
+import * as beforeNowPairModule from "@/components/migration-lesson/before-now-pairs";
 import { hostQueryKeys } from "@/lib/query-keys";
 import { invalidateEpicChatRecords } from "@/hooks/chats/use-epic-chat-records";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -816,6 +817,149 @@ describe("the migration lesson window", () => {
     expect(screen.queryByText("rename me")).toBeNull();
     expect(screen.queryByText("remove me")).toBeNull();
     expect(task.windowNode()).toBe(originalWindow);
+  });
+
+  it("offers Find a chat only above ten chats, and never in the wait", async () => {
+    const bot = (index: number): ChatRecordSummaryV116 => ({
+      ...unknownChat(`search bot ${String(index)}`, HOST_ID, index + 1),
+      chatKind: "bot",
+      oldHistory: { version: 1, state: "unfolded" },
+    });
+    const tenTask = await openTask(
+      taskWithChats(Array.from({ length: 10 }, (_, i) => bot(i))),
+    );
+    await tenTask.waitForWholeList();
+    await tenTask.say(dueLesson(FIRST_MIGRATED_AT + 60, "off"), EPOCH_ONE);
+    await waitFor(() => expect(tenTask.windowNode()).not.toBeNull());
+    expect(screen.queryByRole("searchbox", { name: "Find a chat" })).toBeNull();
+    tenTask.leave();
+
+    const elevenTask = await openTask(
+      taskWithChats(Array.from({ length: 11 }, (_, i) => bot(i))),
+    );
+    await elevenTask.waitForWholeList();
+    await elevenTask.say(dueLesson(FIRST_MIGRATED_AT + 61, "off"), EPOCH_ONE);
+    await waitFor(() => expect(elevenTask.windowNode()).not.toBeNull());
+    const search = screen.getByRole("searchbox", { name: "Find a chat" });
+    fireEvent.change(search, { target: { value: "SEARCH BOT 10" } });
+    expect(
+      screen.getAllByRole("button", { name: "search bot 10" }),
+    ).toHaveLength(2);
+    fireEvent.change(search, { target: { value: "no result" } });
+    expect(screen.getByText("No chat with that name.")).toBeTruthy();
+    elevenTask.leave();
+
+    const waitTask = await openTask({
+      ...taskWithChats(Array.from({ length: 11 }, (_, i) => bot(i))),
+      firstFrameIsMigration: true,
+    });
+    await waitTask.waitForWholeList();
+    await waitTask.saySnapshot({ state: "expected" }, EPOCH_ONE, {
+      state: "running",
+      progress: { phase: "upload", chunksDone: 1, chunksTotal: 3 },
+    });
+    await waitFor(() =>
+      expect(
+        screen.getByRole("dialog", { name: "Migrating your task" }),
+      ).toBeTruthy(),
+    );
+    expect(screen.queryByRole("searchbox", { name: "Find a chat" })).toBeNull();
+  });
+
+  it("finds both bots from one old group on both sides, then removes a taken match", async () => {
+    const parent = {
+      ...unknownChat("old parent", HOST_ID, 1),
+      chatKind: "bot" as const,
+      oldHistory: { version: 1 as const, state: "unfolded" as const },
+    };
+    const promoted = [
+      {
+        ...unknownChat("needle alpha", HOST_ID, 2),
+        chatKind: "bot" as const,
+        oldHistory: {
+          version: 1 as const,
+          state: "unfolded" as const,
+          parentBefore: "old parent",
+        },
+      },
+      {
+        ...unknownChat("needle beta", HOST_ID, 3),
+        chatKind: "bot" as const,
+        oldHistory: {
+          version: 1 as const,
+          state: "unfolded" as const,
+          parentBefore: "old parent",
+        },
+      },
+    ];
+    const otherBots = Array.from({ length: 8 }, (_, i) => ({
+      ...unknownChat(`other ${String(i)}`, HOST_ID, i + 4),
+      chatKind: "bot" as const,
+      oldHistory: { version: 1 as const, state: "unfolded" as const },
+    }));
+    const task = await openTask(
+      taskWithChats([parent, ...promoted, ...otherBots]),
+    );
+    await task.waitForWholeList();
+    await task.say(dueLesson(FIRST_MIGRATED_AT + 63, "off"), EPOCH_ONE);
+    await waitFor(() => expect(task.windowNode()).not.toBeNull());
+    const search = screen.getByRole("searchbox", { name: "Find a chat" });
+    fireEvent.change(search, { target: { value: "NEEDLE" } });
+    expect(
+      screen.getAllByRole("button", { name: "needle alpha" }),
+    ).toHaveLength(2);
+    expect(screen.getAllByRole("button", { name: "needle beta" })).toHaveLength(
+      2,
+    );
+
+    act(() => {
+      task.rig.handle.store.getState().applyChatRecordDeltas([
+        {
+          kind: "remove",
+          epicId: task.epicId,
+          chatId: "needle alpha",
+          ownerUserId: "lesson-viewer",
+          originHostId: HOST_ID,
+          ownerEpoch: 0,
+          reason: "deleted",
+        },
+      ]);
+    });
+    await waitFor(() =>
+      expect(
+        screen.queryAllByRole("button", { name: "needle alpha" }),
+      ).toHaveLength(0),
+    );
+    expect(screen.getAllByRole("button", { name: "needle beta" })).toHaveLength(
+      2,
+    );
+  });
+
+  it("works out Before once when ten identical list answers arrive", async () => {
+    const pairs = vi.spyOn(beforeNowPairModule, "beforeNowPairs");
+    const bot = {
+      ...unknownChat("stable bot", HOST_ID, 1),
+      chatKind: "bot" as const,
+      oldHistory: { version: 1 as const, state: "unfolded" as const },
+    };
+    const task = await openTask(taskWithChats([bot]));
+    await task.waitForWholeList();
+    await task.say(dueLesson(FIRST_MIGRATED_AT + 62, "off"), EPOCH_ONE);
+    await waitFor(() => expect(task.windowNode()).not.toBeNull());
+    expect(pairs).toHaveBeenCalledTimes(1);
+
+    for (let answer = 0; answer < 10; answer += 1) {
+      const { allIds, byId } = task.rig.handle.store.getState().chats;
+      act(() => {
+        task.rig.handle.store.setState({
+          chats: {
+            allIds: [...allIds],
+            byId: Object.fromEntries(allIds.map((id) => [id, { ...byId[id] }])),
+          },
+        });
+      });
+    }
+    expect(pairs).toHaveBeenCalledTimes(1);
   });
 
   it("shows lost items at 30 seconds after three failed list reads", async () => {

@@ -597,6 +597,9 @@ describe("the bots, threads and workers task window", () => {
     expect(screen.getAllByText("1 archived")).toHaveLength(1);
 
     const search = screen.getByRole("searchbox", { name: "Find a chat" });
+    fireEvent.change(search, { target: { value: "worker needle" } });
+    await screen.findByRole("button", { name: "Worker needle" });
+    screen.getByRole("button", { name: "parent" });
     fireEvent.change(search, { target: { value: "WORKER NEEDLE" } });
     await screen.findByRole("button", { name: "Worker needle" });
     screen.getByRole("button", { name: "parent" });

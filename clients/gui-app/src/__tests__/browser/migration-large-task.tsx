@@ -1,0 +1,322 @@
+import { useEffect, type ReactNode } from "react";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
+import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { createRendererContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import {
+  buildConnectionManifest,
+  SERVES_EVERY_INSTALLED_MAJOR,
+} from "@traycer/protocol/framework/capability-manifest";
+import type { ChatKind } from "@traycer/protocol/host/epic/chat-records";
+import { EpicMigrationModal } from "@/components/epic-canvas/dialogs/epic-migration-modal";
+import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { PENDING_CLOUD_CHATS } from "@/components/migration-lesson/test-support/pending-cloud-chat-answer";
+import {
+  hostRpcRegistry,
+  useHostBinding,
+  type HostRpcRegistry,
+} from "@/lib/host";
+import {
+  putChange,
+  roleChangeKey,
+  useRoleChangeStore,
+} from "@/lib/chat-role-change/role-change-store";
+import {
+  EpicSessionContext,
+  EpicSessionHostClientContext,
+  handleHostIds,
+} from "@/lib/registries/epic-session-registry";
+import { ThemeProvider } from "@/providers/theme-provider";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import type { EpicMigrationSlice } from "@/stores/epics/open-epic/store";
+import { absentLaneUnaries } from "@/stores/epics/open-epic/test-support/absent-lane-unaries";
+import {
+  EDITOR_OF_LIVE_TASK,
+  openLaneRig,
+} from "@/stores/epics/open-epic/test-support/lane-arm-rig";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
+import { useWhatsNewStore } from "@/stores/onboarding/whats-new-store";
+import { FixtureProviders } from "./chat-tree-fixture-providers";
+import {
+  createFixtureMessengerFactory,
+  createFixtureSessionHostClient,
+  mountFixturePage,
+} from "./chat-tree-fixture-session";
+import { createPageQueryClient } from "./page-query-client";
+import "@/lib/theme-applier";
+import "@/index.css";
+
+const ME = "large-task-owner";
+const TAB_ID = "large-task-tab";
+const { hostId } = mockLocalHostEntry;
+const NOT_RUNNING = { phase: null, chunksDone: 0, chunksTotal: 0 } as const;
+const WAIT: EpicMigrationSlice = {
+  status: "running",
+  phase: "upload",
+  chunksDone: 1,
+  chunksTotal: 3,
+};
+const mode = new URLSearchParams(location.search).get("mode") ?? "lesson";
+const queryClient = createPageQueryClient();
+const runnerHost = new MockRunnerHost({
+  signInUrl: "http://127.0.0.1:9/sign-in",
+  authnBaseUrl: "http://127.0.0.1:9",
+  localHost: {
+    hostId,
+    websocketUrl: "ws://127.0.0.1:9",
+    version: "2.0.0",
+    pid: 1,
+    systemHostName: "Rowan",
+    displayName: "Rowan",
+    availability: "available",
+  },
+  hosts: [],
+  workspaceFolderPickerPaths: undefined,
+  hasLocalHost: undefined,
+  traycerCli: undefined,
+});
+const handlers: MockHandlerMap<HostRpcRegistry> = {
+  "epic.previewChatRoleChange": () => ({
+    kind: "supported",
+    changes: [{ from: "agent", to: "bot" }],
+    undo: false,
+  }),
+};
+const messengerFactory = createFixtureMessengerFactory({
+  requestIdPrefix: "migration-large-task",
+  extra: handlers,
+});
+const client = createFixtureSessionHostClient({
+  queryClient,
+  requestId: () => crypto.randomUUID(),
+  bearerToken: "migration-large-task-token",
+  handlers,
+});
+recordNegotiatedHostManifest(
+  hostId,
+  buildConnectionManifest(hostRpcRegistry, SERVES_EVERY_INSTALLED_MAJOR),
+);
+useAuthStore
+  .getState()
+  .setSignedIn(
+    { userId: ME, userName: "Owner", email: "owner@example.invalid" },
+    { userId: ME, username: "Owner" },
+    [],
+  );
+useWhatsNewStore.getState().close();
+
+const rig = openLaneRig({ unaries: absentLaneUnaries() });
+const { handle } = rig;
+handleHostIds.set(handle, hostId);
+rig.openLaneSockets();
+rig.deliverStatusSnapshot("epoch", EDITOR_OF_LIVE_TASK);
+rig.deliverStateSnapshot("epoch", "cold", 1);
+useEpicCanvasStore.setState({
+  tabsById: {
+    [TAB_ID]: {
+      tabId: TAB_ID,
+      epicId: handle.epicId,
+      name: "Large task",
+      surfaceMode: { kind: "epic" },
+    },
+  },
+  openTabOrder: [TAB_ID],
+  activeTabId: TAB_ID,
+});
+
+function makeChat(
+  id: string,
+  title: string,
+  chatKind: ChatKind,
+  parentId: string | null,
+  archived = false,
+  isNew = false,
+): ChatProjection {
+  return chatProjection(id, {
+    title,
+    chatKind,
+    parentId,
+    hostId,
+    userId: ME,
+    createdAt: 1,
+    archivedAt: archived ? 2 : null,
+    oldHistory: {
+      version: 1,
+      state: isNew ? "new" : "unfolded",
+      ...(parentId === null ? {} : { parentBefore: parentId }),
+    },
+  });
+}
+
+function madeChats(): ChatProjection[] {
+  const bots = Array.from({ length: 100 }, (_, i) =>
+    makeChat(
+      `bot-${String(i)}`,
+      `Bot ${String(i)}`,
+      "bot",
+      null,
+      false,
+      i >= 94,
+    ),
+  );
+  const workers = Array.from({ length: 596 }, (_, i) => {
+    const parent = i < 340 ? "bot-0" : `bot-${String(1 + ((i - 340) % 93))}`;
+    return makeChat(
+      `worker-${String(i + 1)}`,
+      `Worker ${String(i + 1)}`,
+      "agent",
+      parent,
+    );
+  });
+  const archived = Array.from({ length: 850 }, (_, i) =>
+    makeChat(
+      `archived-${String(i + 1)}`,
+      `Archived ${String(i + 1)}`,
+      "agent",
+      "bot-0",
+      true,
+    ),
+  );
+  return [...bots, ...workers, ...archived];
+}
+
+let currentChats = madeChats();
+function publish(chats: readonly ChatProjection[]): void {
+  currentChats = [...chats];
+  handle.store.setState({
+    chats: {
+      allIds: currentChats.map(({ id }) => id),
+      byId: Object.fromEntries(currentChats.map((chat) => [chat.id, chat])),
+    },
+  });
+}
+publish(currentChats);
+handle.store.setState({
+  hasCurrentStatusSnapshot: true,
+  chatRecordListAuthoritative: true,
+  chatRecordListCycle: handle.store.getState().statusCycle,
+  lesson:
+    mode === "wait"
+      ? { state: "expected" }
+      : { state: "due", migratedAt: 2, hideForOtherTasks: "off" },
+  migration: mode === "wait" ? WAIT : { ...NOT_RUNNING, status: "idle" },
+});
+
+window.__largeTask = {
+  replace: publish,
+  onlyLargeBot() {
+    publish(
+      currentChats.filter(
+        ({ id }) =>
+          id === "bot-0" ||
+          (/^worker-(\d+)$/.test(id) && Number(id.slice(7)) <= 340) ||
+          id.startsWith("archived-"),
+      ),
+    );
+  },
+  makeBot(chatId) {
+    publish(
+      currentChats.map((chat) =>
+        chat.id === chatId
+          ? { ...chat, chatKind: "bot", parentId: null, parentKind: "none" }
+          : chat,
+      ),
+    );
+  },
+  makeManyBots(count) {
+    publish(
+      currentChats.map((chat) => {
+        const match = /^worker-(\d+)$/.exec(chat.id);
+        return match !== null && Number(match[1]) <= count
+          ? { ...chat, chatKind: "bot", parentId: null, parentKind: "none" }
+          : chat;
+      }),
+    );
+  },
+  takeAway(chatId) {
+    publish(currentChats.filter(({ id }) => id !== chatId));
+  },
+  removeFirstWorkers(count) {
+    publish(
+      currentChats.filter((chat) => {
+        const match = /^worker-(\d+)$/.exec(chat.id);
+        return match === null || Number(match[1]) > count;
+      }),
+    );
+  },
+  nameMany(count) {
+    publish(
+      currentChats.map((chat) => {
+        const match = /^worker-(\d+)$/.exec(chat.id);
+        return match !== null && Number(match[1]) <= count
+          ? { ...chat, title: `Bulk worker ${match[1]}` }
+          : chat;
+      }),
+    );
+  },
+  updateTitle(chatId, title) {
+    publish(
+      currentChats.map((chat) =>
+        chat.id === chatId ? { ...chat, title } : chat,
+      ),
+    );
+  },
+  markDone(chatId) {
+    const key = roleChangeKey(ME, handle.epicId);
+    useRoleChangeStore.setState((state) => ({
+      headings: new Map(state.headings).set(key, {
+        order: 1,
+        done: { order: 1, hostId, chatId, place: { kind: "bot" } },
+      }),
+    }));
+  },
+  refuse(chatId) {
+    putChange(roleChangeKey(ME, handle.epicId, chatId), {
+      kind: "refused",
+      refusal: { hostId, reason: "busy", connections: [] },
+      place: null,
+      stood: null,
+      isListLate: false,
+    });
+  },
+  turnIntoLesson() {
+    handle.store.setState({
+      migration: { ...NOT_RUNNING, status: "idle" },
+      lesson: { state: "due", migratedAt: 2, hideForOtherTasks: "off" },
+    });
+  },
+};
+
+function LargeTaskWindow(): ReactNode {
+  const binding = useHostBinding();
+  useEffect(() => {
+    binding?.hostClient.setRequestContext(
+      createRendererContextFixture({
+        bearerToken: "migration-large-task-token",
+      }),
+    );
+  }, [binding]);
+  return (
+    <div className="relative h-safe-dvh w-safe-dvw bg-background text-foreground">
+      <EpicSessionContext value={handle}>
+        <EpicSessionHostClientContext value={client}>
+          <EpicMigrationModal tabId={TAB_ID} cloudChats={PENDING_CLOUD_CHATS} />
+        </EpicSessionHostClientContext>
+      </EpicSessionContext>
+    </div>
+  );
+}
+
+mountFixturePage(() => (
+  <ThemeProvider>
+    <FixtureProviders
+      queryClient={queryClient}
+      runnerHost={runnerHost}
+      messengerFactory={messengerFactory}
+    >
+      <LargeTaskWindow />
+    </FixtureProviders>
+  </ThemeProvider>
+));
