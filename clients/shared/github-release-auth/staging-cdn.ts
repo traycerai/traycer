@@ -28,9 +28,10 @@ const signedGrant = z.object({
 
 type StagingCdnGrant = z.infer<typeof signedGrant>;
 /** Reads one fresh grant. The caching and the 403 retry around it are shared. */
-type StagingCdnGrantSource = (
-  signal: AbortSignal | null,
-) => Promise<StagingCdnGrant>;
+type StagingCdnGrantSource = {
+  (signal: AbortSignal | null): Promise<StagingCdnGrant>;
+  readonly refuseOnAbort?: boolean;
+};
 
 type InFlightStagingCdnGrant = {
   readonly promise: Promise<StagingCdnGrant>;
@@ -118,8 +119,9 @@ const MANAGED_GRANT_REFUSED =
 export function managedHostStagingCdnGrants(
   authnBaseUrl: string,
   readHostToken: () => Promise<string | null>,
+  refuseOnAbort: boolean,
 ): StagingCdnGrantSource {
-  return async (signal) => {
+  const read = async (signal: AbortSignal | null) => {
     const token = await readHostToken();
     const grant =
       token === null
@@ -131,6 +133,8 @@ export function managedHostStagingCdnGrants(
       throw new AuthenticationRequiredError(MANAGED_GRANT_REFUSED);
     return grant;
   };
+  read.refuseOnAbort = refuseOnAbort;
+  return read;
 }
 
 async function requestManagedGrant(
@@ -189,6 +193,7 @@ export function discardStagingCdnGrant(): void {
 function awaitGrantWithSignal(
   inFlight: InFlightStagingCdnGrant,
   signal: AbortSignal | null,
+  refuseOnAbort: boolean,
 ): Promise<StagingCdnGrant> {
   if (signal === null) {
     inFlight.waiters += 1;
@@ -212,6 +217,12 @@ function awaitGrantWithSignal(
       inFlight.waiters -= 1;
       if (inFlight.waiters === 0) {
         inFlight.controller.abort(signal.reason);
+      }
+      // The registry watchdog can end this wait while another caller still
+      // needs the grant. It cannot rely on authn to report the refusal.
+      if (refuseOnAbort) {
+        reject(new AuthenticationRequiredError(MANAGED_GRANT_REFUSED));
+        return;
       }
       reject(
         signal.reason instanceof Error
@@ -283,7 +294,7 @@ async function acquireStagingCdnGrant(
     inFlight = { promise, generation, controller, waiters: 0 };
     refreshInFlight = inFlight;
   }
-  return awaitGrantWithSignal(inFlight, signal);
+  return awaitGrantWithSignal(inFlight, signal, grants.refuseOnAbort === true);
 }
 
 export async function stagingCdnCookie(

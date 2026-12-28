@@ -21,6 +21,8 @@ export interface ReleaseFetchOptions {
   readonly readAuthMode: () => CliAuthMode;
   /** The machine's own unexpired host token for authn's grant, or `null`. */
   readonly readManagedHostToken: () => Promise<string | null>;
+  /** Registry watchdogs end the wait for a grant independently of the shared request. */
+  readonly refuseAbortedManagedGrant?: boolean;
 }
 
 export type ReleaseFetch = (
@@ -68,7 +70,11 @@ export function createReleaseFetch(options: ReleaseFetchOptions): ReleaseFetch {
     try {
       if (parsed.origin === STAGING_CDN_ORIGIN) {
         const grants = managed
-          ? managedHostStagingCdnGrants(authnBaseUrl, readManagedHostToken)
+          ? managedHostStagingCdnGrants(
+              authnBaseUrl,
+              readManagedHostToken,
+              options.refuseAbortedManagedGrant === true,
+            )
           : gitHubStagingCdnGrants(resolver, policy);
         return await fetchStagingCdn(parsed, init, grants);
       }

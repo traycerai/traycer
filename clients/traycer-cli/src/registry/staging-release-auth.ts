@@ -19,6 +19,7 @@ const stagingFetch = createReleaseFetch({
   authnBaseUrl: config.authnBaseUrl,
   readAuthMode: currentCliAuthMode,
   readManagedHostToken,
+  refuseAbortedManagedGrant: true,
 });
 
 export async function registryFetch(

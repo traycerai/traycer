@@ -299,6 +299,42 @@ describe("createReleaseFetch", () => {
     expect(grantLookups).toBe(1);
   });
 
+  it("refuses a registry watchdog during a shared managed grant without cancelling the other waiter", async () => {
+    const started = Promise.withResolvers<void>();
+    const grant = Promise.withResolvers<Response>();
+    const expires = inAnHour();
+    const cookie = grantCookie(expires);
+    const readGrant = vi.fn((_signal: AbortSignal | null | undefined) => {
+      started.resolve();
+      return grant.promise;
+    });
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      if (url === GRANT_URL) return readGrant(init.signal);
+      return new Headers(init.headers).get("cookie") === cookie
+        ? new Response("ok")
+        : new Response(null, { status: 403 });
+    });
+    const registry = createReleaseFetch({
+      environment: "staging",
+      releaseRepo: REPO,
+      authnBaseUrl: AUTHN_BASE_URL,
+      readAuthMode: () => "managed",
+      readManagedHostToken: async () => FAKE_HOST_TOKEN,
+      refuseAbortedManagedGrant: true,
+    });
+    const watchdog = new AbortController();
+    const first = rejection(registry(CDN_URL, { signal: watchdog.signal }));
+    const second = registry(CDN_URL, {});
+    await started.promise;
+    watchdog.abort();
+    const failure = await first;
+    grant.resolve(Response.json({ expires, cookie }));
+    expect((await second).status).toBe(200);
+    expect(readGrant).toHaveBeenCalledTimes(1);
+    expect(readGrant.mock.calls[0][0]?.aborted).toBe(false);
+    expectRefusal(failure, true);
+  });
+
   it("starts a fresh staging CDN grant refresh when a prior in-flight refresh was cancelled", async () => {
     const expires = inAnHour();
     const cookie = grantCookie(expires);
