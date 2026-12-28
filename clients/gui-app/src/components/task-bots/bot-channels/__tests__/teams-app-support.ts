@@ -51,7 +51,7 @@ vi.mock("@/hooks/environment/use-environment-cloud", async (importOriginal) => {
     ...actual,
     useEnvironmentCloud: () => source,
     useCloudSavePress: () => () => ({ cloud: source(), notice: null }),
-    onPressedSignIn: <T,>(
+    onPressedSignIn: <T>(
       _pressed: unknown,
       _method: unknown,
       _message: unknown,
