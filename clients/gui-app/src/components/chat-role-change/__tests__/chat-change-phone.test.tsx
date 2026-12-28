@@ -178,7 +178,7 @@ describe("chat role changes on a phone", () => {
     if (botRow === undefined) throw new Error("Now bot row was not found");
     fireEvent.click(botRow);
     expect(
-      screen.queryByRole("dialog", { name: /^Change ?another bot ?to$/ }),
+      screen.queryByRole("dialog", { name: /^Change to… ?another bot$/ }),
     ).toBeNull();
     expect(botRow.getAttribute("aria-pressed")).toBe("true");
     fireEvent.click(botRow);
@@ -480,6 +480,38 @@ describe("chat role changes on a phone", () => {
     setPhone(390, false);
     const beforeAgain = screen.getByRole("tab", { name: /^Before/ });
     expect(beforeAgain.getAttribute("aria-selected")).toBe("true");
+  });
+
+  it("keeps Before selected when a wide bot choice is canceled", async () => {
+    setPhone(390, false);
+    const rig = await openRoleChangeWindow([parent, worker]);
+    await waitForSupportedAnswer(rig);
+    await showNow();
+    await openWorkers(1);
+    const before = screen.getByRole("tab", { name: /^Before/ });
+    fireEvent.mouseDown(before);
+    await waitFor(() =>
+      expect(before.getAttribute("aria-selected")).toBe("true"),
+    );
+
+    setPhone(1024, false);
+    fireEvent.click(screen.getByRole("button", { name: "Change to… worker" }));
+    fireEvent.click(await screen.findByRole("option", { name: "Make bot…" }));
+    const question = await screen.findByRole("dialog", {
+      name: "Make “worker” a bot?",
+    });
+    fireEvent.click(within(question).getByRole("button", { name: "Cancel" }));
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: "Make “worker” a bot?" }),
+      ).toBeNull(),
+    );
+
+    setPhone(390, false);
+    const beforeAgain = screen.getByRole("tab", { name: /^Before/ });
+    expect(beforeAgain.getAttribute("aria-selected")).toBe("true");
+    expect(rig.host.asked).toHaveLength(0);
+    expect(rig.host.changeRequests).toHaveLength(0);
   });
 
   it("shows an offline refusal under Now after pressing its wide row from Before", async () => {

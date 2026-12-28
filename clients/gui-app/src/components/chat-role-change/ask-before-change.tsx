@@ -25,6 +25,8 @@ export function AskBeforeChange(
     readonly place: ChatRolePlace;
     /** The control it was chosen with, `null` for what had the focus. */
     readonly returnFocusTo: OverlayActivation | null;
+    /** The row is about to say how the change goes. */
+    readonly onSay: (() => void) | null;
     readonly onClose: () => void;
   },
 ): ReactNode {
@@ -58,6 +60,7 @@ export function AskBeforeChange(
       close={onClose}
       onMake={() => {
         onClose();
+        props.onSay?.();
         changeTo(place);
       }}
     />

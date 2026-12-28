@@ -212,7 +212,6 @@ function ChangeButton(
     // Only a focus that is seen brings the button into view again.
     const focusVisible =
       document.activeElement?.matches(":focus-visible") ?? false;
-    onSay?.();
     props.onChoose({
       place: chosen,
       button: opener === null ? null : { opener, focusVisible },
