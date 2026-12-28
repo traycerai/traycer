@@ -20,8 +20,6 @@ import { readShortLandscape } from "@/hooks/ui/use-short-landscape";
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 import { useSessionImportRunStore } from "@/stores/session-import/session-import-run-store";
 import { useFirstTaskGuideStore } from "@/stores/onboarding/first-task-guide-store";
-import { providerSetUp } from "@/components/onboarding/set-up-personal";
-import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
 import { useThisComputer } from "@/components/settings/move/this-computer";
 import { useThisComputersMove } from "@/components/settings/move/use-this-computers-move";
 import { GETTING_STARTED } from "@/components/settings/panels/getting-started-settings.definitions";
@@ -104,8 +102,7 @@ export function FirstTaskChatGuide(props: {
 
 /**
  * The Start toast. The move's invitation is asked once on a computer that
- * runs its own settings, worded as the Getting started card is, and only once
- * a coding agent is signed in there: until then a sign-in is the next step.
+ * runs its own settings, worded as the Getting started card is.
 
  * Once answered, the card is the only place it waits. A computer that runs a
  * team's settings (`team`) or has moved is never asked.
@@ -118,20 +115,11 @@ function GettingStartedToast() {
   );
   const remindersOn = completedAt !== null;
   const move = useThisComputersMove(computer, remindersOn);
-  const asksToMove = move === "not_moved" && !invitationAnswered;
-  const providers = useProvidersListForClient(computer.client, {
-    enabled: asksToMove,
-    subscribed: asksToMove,
-  });
   // No toast until the status answers, so none shows for a moment before
   // another replaces it.
   if (move === "pending") return null;
-  if (asksToMove && providers.isLoading) return null;
   const moveTarget =
-    asksToMove &&
-    computer.hostId !== null &&
-    providers.data !== undefined &&
-    providerSetUp(providers.data.providers)
+    move === "not_moved" && !invitationAnswered && computer.hostId !== null
       ? { hostId: computer.hostId, hostName: computer.hostName }
       : null;
   return <StartToast completedAt={completedAt} moveTarget={moveTarget} />;

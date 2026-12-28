@@ -31,13 +31,8 @@ import {
   setTeamEnvironmentCloudOverride,
   type TeamPageHarness,
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
-import {
-  profile,
-  provider,
-} from "@/components/settings/panels/permissions/__tests__/judge-test-support";
 import { setPhoneLayoutOnly } from "@/lib/mobile-app";
 import {
-  ONBOARDING_REMINDER_TOAST_ID,
   moveInvitationIsOutstanding,
   retireOnboardingReminder,
 } from "@/lib/toast/onboarding-reminder-toast";
@@ -152,17 +147,6 @@ const thisComputer = vi.hoisted((): { current: ThisComputer } => ({
 vi.mock("@/components/settings/move/this-computer", () => ({
   useThisComputer: (): ThisComputer => thisComputer.current,
 }));
-
-/** The accounts of this computer's coding agents, as the host lists them. */
-const agentIsSignedIn = vi.hoisted(() => ({ current: true }));
-function providersAnswer() {
-  const own = profile("ambient", "ambient");
-  const status = agentIsSignedIn.current ? "authenticated" : "unauthenticated";
-  return {
-    native: null,
-    providers: [provider("codex", [{ ...own, auth: { ...own.auth, status } }])],
-  };
-}
 
 vi.mock("sonner", () => ({ toast: toastState }));
 vi.mock("@/lib/settings-navigation", () => ({
@@ -307,7 +291,6 @@ function computerWithStatus(status: EnvironmentStatusResponseV14): void {
   const { client } = buildEnvironmentClient({
     hostId: "old",
     handlers: {
-      "providers.list": providersAnswer,
       "environment.status": () => status,
     },
   });
@@ -328,7 +311,6 @@ function computerWhoseStatusFailsAfterOneRead(
   const { client } = buildEnvironmentClient({
     hostId: "old",
     handlers: {
-      "providers.list": providersAnswer,
       "environment.status": () => {
         reads += 1;
         if (reads > 1) throw new Error("status read failed");
@@ -351,7 +333,6 @@ const NOT_MOVED_STATUS = environmentStatusFixture({
 
 describe("FirstTaskLandingGuide getting-started toast", () => {
   beforeEach(() => {
-    agentIsSignedIn.current = true;
     toastState.mockClear();
     toastState.dismiss.mockClear();
     toastState.reset();
@@ -441,7 +422,6 @@ describe("FirstTaskLandingGuide getting-started toast", () => {
     const { client } = buildEnvironmentClient({
       hostId: "old",
       handlers: {
-        "providers.list": providersAnswer,
         "environment.review": () => {
           reviewReads += 1;
           return {
@@ -524,23 +504,6 @@ describe("FirstTaskLandingGuide getting-started toast", () => {
       "You can move it later in Settings › Getting started.",
       expect.anything(),
     );
-  });
-
-  it("asks for the sign-in before the move", async () => {
-    agentIsSignedIn.current = false;
-    computerWithStatus(NOT_MOVED_STATUS);
-    const { queryClient } = mountGuide();
-
-    await waitFor(() =>
-      expect(
-        toastState.optionsFor(ONBOARDING_REMINDER_TOAST_ID),
-      ).not.toBeNull(),
-    );
-    expect(toastState.optionsFor(MOVE_INVITATION_TOAST_ID)).toBeNull();
-
-    agentIsSignedIn.current = true;
-    await act(() => queryClient.refetchQueries());
-    await expectMoveInvitation();
   });
 
   it("invites an unbound computer even when there is nothing to move", async () => {
@@ -720,7 +683,6 @@ describe("FirstTaskLandingGuide getting-started toast", () => {
       const { client } = buildEnvironmentClient({
         hostId: "old",
         handlers: {
-          "providers.list": providersAnswer,
           "environment.status": () => answer(),
         },
       });
