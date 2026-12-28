@@ -1524,7 +1524,8 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     }
     const serving = this.selection.servingPeer;
     // Ending our own healthy linger is not evidence that the computer went
-    // away. Retract readiness and let the registry speak until the next dial.
+    // away. Ownership governs automatic selection, not relay health.
+    // Existing editor waits keep their own cutoffs in editorRecoveries.
     if (
       idle &&
       evidence.relayWait === null &&
@@ -1537,12 +1538,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       serving.hostId !== hostId &&
       this.hasFleetAnswer &&
       host?.kind === "remote" &&
-      !host.teamOwned &&
-      usesRelay(host.route) &&
-      !this.selection.editorRecoveries?.some(
-        (row) =>
-          row.hostId === hostId && row.deadline > this.options.clock.now(),
-      )
+      usesRelay(host.route)
     ) {
       evidence.relayWait = "idle";
       return;
@@ -3847,7 +3843,6 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       const evidence = this.evidence.get(hostId);
       if (
         !evidence ||
-        evidence.relayWait === "demand" ||
         evidence.nobodySignedIn ||
         lease.dead?.reason === "incompatible"
       )
@@ -3858,19 +3853,22 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
         evidence.refusalStreak >= CONFIRMED_DEATH_REFUSAL_STREAK
       )
         return [];
-      const deadline = evidence.sessionDeadline;
-      // A replacement session clears the loss deadline before the local
-      // outage signal necessarily clears. Keep the other windows' original
-      // cutoffs while that live session still reads restarting-expected.
-      if (
-        deadline === null &&
-        lease.status !== "ready" &&
-        !this.hasLiveSession(hostId)
-      )
-        return [];
+      // A sibling can reconnect and retire before this window gets its
+      // endpoint back. Neither that retirement nor a new reader's demand
+      // starts an editor wait or ends an existing one.
+      const deadline =
+        evidence.relayWait === "demand" ? null : evidence.sessionDeadline;
+      if (deadline === null && previous.length === 0) return [];
       const active = previous.filter(
         (entry) => entry.hostId === hostId && entry.deadline > now,
       );
+      if (
+        active.length > 0 &&
+        this.fleet.hosts.some(
+          (entry) => entry.hostId === hostId && entry.kind === "sandbox",
+        )
+      )
+        return [];
       if (
         deadline !== null &&
         deadline > now &&

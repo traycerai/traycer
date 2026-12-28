@@ -4,7 +4,12 @@ import {
   remoteEntry,
   sandboxFacts,
 } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
-import { fleetHost } from "@traycer-clients/shared/host-selection/__tests__/selection-authority-harness";
+import { SELECTION_AUTHORITY_CONTRACT_VERSION } from "@traycer-clients/shared/host-selection/selection-authority-contract";
+import {
+  createFakeAuthorityClock,
+  createTestAuthority,
+  fleetHost,
+} from "@traycer-clients/shared/host-selection/__tests__/selection-authority-harness";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import {
@@ -244,3 +249,118 @@ it("never defers a sandbox, a different team, a different handle or a cold open"
     ).toBe(false);
   }
 });
+
+it.each([
+  { localAt: 60_000, demand: false },
+  { localAt: 60_000, demand: true },
+  { localAt: 70_000, demand: false },
+  { localAt: 70_000, demand: true },
+])(
+  "keeps the local team draft when the endpoint is missing at $localAt ms (demand=$demand)",
+  ({ localAt, demand }) => {
+    const clock = createFakeAuthorityClock(0);
+    const primary = fleetHost("primary", "remote");
+    const here = { ...fleetHost(hostId, "local"), teamOwned: true };
+    const away = { ...fleetHost(hostId, "remote"), teamOwned: true };
+    const authority = createTestAuthority({
+      clock,
+      initialIdentityKey: "user",
+      initialFleet: {
+        identityGeneration: 0,
+        localHostId: hostId,
+        hosts: [primary, here],
+      },
+    });
+    const { engine, fleet } = authority;
+    const first = {
+      hostId,
+      sessionId: "local",
+      transportKind: "local-ws",
+      hostInstanceId: "one",
+    } as const;
+    const sibling = {
+      hostId,
+      sessionId: "remote",
+      transportKind: "remote-relay",
+      hostInstanceId: "two",
+    } as const;
+    let wait: Wait = { local: null, held: null };
+    const render = (entry: Input["entry"], sessionOpen: boolean) => {
+      const snapshot = engine.snapshot();
+      const result = chatEditorRecovery(wait, {
+        hostId,
+        handle: editor,
+        entry,
+        sessionOpen,
+        allowed: true,
+        leaseReady: snapshot.leases.some(
+          (l) => l.hostId === hostId && l.status === "ready",
+        ),
+        recoveries: snapshot.editorRecoveries ?? [],
+      });
+      wait = result;
+      return result;
+    };
+    try {
+      const a = engine.attach("A", {
+        attachSeq: engine.allocateAttachSeq("A"),
+        callerContractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
+        liveSessions: [
+          first,
+          {
+            hostId: primary.hostId,
+            sessionId: "primary",
+            transportKind: "remote-relay",
+          },
+        ],
+      });
+      if (!a.ok) throw Error("Expected first window");
+      render(local, true);
+      engine.ingestEvidence("A", a.incarnationId, {
+        ...first,
+        kind: "session",
+        transition: "lost",
+        at: clock.now(),
+      });
+      expect(render(rows.booting, false).held?.deadline).toBe(90_000);
+      clock.advance(1000);
+      fleet.publish(0, null, [primary, away]);
+      const b = engine.attach("B", {
+        attachSeq: engine.allocateAttachSeq("B"),
+        callerContractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
+        liveSessions: [sibling],
+      });
+      if (!b.ok) throw Error("Expected second window");
+      expect(render(remote, false).deferRelay).toBe(true);
+      clock.schedule(localAt - clock.now(), () =>
+        fleet.publish(0, hostId, [primary, here]),
+      );
+      clock.advance(60_000);
+      engine.ingestEvidence("B", b.incarnationId, {
+        ...sibling,
+        kind: "session",
+        transition: "lost",
+        at: clock.now(),
+        idleRetirement: true,
+      });
+      if (demand)
+        engine.ingestEvidence("A", a.incarnationId, {
+          kind: "relay-demand",
+          hostId,
+          at: clock.now(),
+        });
+      expect(
+        render(localAt > clock.now() ? remote : rows.booting, false).keepShown,
+      ).toBe(true);
+      clock.advance(89_999 - clock.now());
+      const before = render(rows.booting, false);
+      expect(before.keepShown).toBe(true);
+      expect(before.local?.handle).toBe(editor);
+      expect(before.held?.deadline).toBe(90_000);
+      clock.advance(1);
+      expect(render(rows.booting, false).fallback).toBe(true);
+    } finally {
+      authority.dispose();
+    }
+  },
+);

@@ -327,11 +327,24 @@ describe("the return watch and awake sandboxes with a chat open", () => {
 });
 
 describe("an idle, reachable fleet", () => {
-  async function fleet() {
+  function fleet() {
+    return fleetWithOwners(21, 0);
+  }
+
+  async function fleetWithOwners(personal: number, team: number) {
     const clock = createFakeAuthorityClock(0);
     const primary = "aa-primary";
-    const ids = Array.from({ length: 21 }, (_, index) => "remote-" + index);
-    const hosts = [primary, ...ids].map((id) => fleetHost(id, "remote"));
+    const ids = Array.from(
+      { length: personal + team },
+      (_, index) => "remote-" + index,
+    );
+    const hosts = [
+      fleetHost(primary, "remote"),
+      ...ids.map((id, index) => ({
+        ...fleetHost(id, "remote"),
+        teamOwned: index >= personal,
+      })),
+    ];
     const a = createTestAuthority({
       clock,
       initialIdentityKey: "user-1",
@@ -425,30 +438,53 @@ describe("an idle, reachable fleet", () => {
     },
   );
 
-  it("does not reopen 21 healthy computers over twelve minutes of idle closes", async () => {
-    const { ids, clock, kernel, establish, dispose } = await fleet();
-    try {
-      let count = 0;
-      const answer = (hostId: string) => {
-        const session = "answer-" + count++;
-        establish(hostId, session);
-        clock.schedule(60_000, () => kernel.relayRetired(hostId, session));
-      };
-      ids.forEach(answer);
-      let seen = 0;
-      for (let second = 1; second <= 720; second++) {
-        clock.advance(1000);
-        for (const id of sessions.acquired.slice(seen)) answer(id);
-        seen = sessions.acquired.length;
-      }
-      expect(sessions.acquired).toHaveLength(0);
-      expect(kernel.snapshot().leases.some((l) => l.status === "dead")).toBe(
-        false,
+  it.each([
+    { personal: 21, team: 0, recovered: 0 },
+    { personal: 5, team: 15, recovered: 5 },
+  ])(
+    "does not reopen $personal personal and $team team computers after $recovered early recoveries",
+    async ({ personal, team, recovered }) => {
+      const { ids, clock, kernel, establish, dispose } = await fleetWithOwners(
+        personal,
+        team,
       );
-    } finally {
-      dispose();
-    }
-  });
+      try {
+        let count = 0;
+        const answer = (hostId: string) => {
+          const session = "answer-" + count++;
+          establish(hostId, session);
+          clock.schedule(60_000, () => kernel.relayRetired(hostId, session));
+        };
+        // The first five connections dropped during startup and returned
+        // while their original editor cutoffs were still running.
+        const early = ids.slice(0, recovered);
+        early.forEach((id) => establish(id, "early-" + id));
+        clock.advance(4_340);
+        early.forEach((id) =>
+          kernel.sessionLost(id, "early-" + id, "remote-relay"),
+        );
+        clock.advance(1_000);
+        ids.forEach(answer);
+        let seen = 0;
+        const offline = new Set<string>();
+        for (let second = 1; second <= 780; second++) {
+          clock.advance(1000);
+          for (const lease of kernel.snapshot().leases) {
+            if (lease.dead?.reason === "offline") offline.add(lease.hostId);
+          }
+          for (const id of sessions.acquired.slice(seen)) answer(id);
+          seen = sessions.acquired.length;
+        }
+        expect.soft(sessions.acquired).toHaveLength(0);
+        expect(offline.size).toBe(0);
+        expect(kernel.snapshot().leases.some((l) => l.status === "dead")).toBe(
+          false,
+        );
+      } finally {
+        dispose();
+      }
+    },
+  );
 
   it.each([true, false])(
     "bounds a held grant, including demand before idle close (%s)",

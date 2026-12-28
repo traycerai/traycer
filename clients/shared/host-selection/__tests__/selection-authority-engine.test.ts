@@ -10221,13 +10221,76 @@ describe("idle relay retirement", () => {
     report("sibling", "open");
     clock.advance(60_000);
     report("sibling", "idle");
-    expect(cutoffs()).toEqual([90_000, 151_000]);
+    expect(cutoffs()).toEqual([90_000]);
     clock.advance(29_000);
-    expect(cutoffs()).toEqual([151_000]);
+    expect(cutoffs()).toEqual([]);
     clock.advance(61_000);
-    expect(state()).toBe("dead");
+    expect(state()).toBe("connecting");
     authority.dispose();
   });
+
+  it.each([true, false])(
+    "expires overlapping editor cutoffs independently of later reader demand (teamOwned=%s)",
+    (teamOwned) => {
+      const { authority, clock, report, demand, cutoffs, state } =
+        setupWithFleet([
+          fleetHost("A", "remote"),
+          { ...fleetHost("B", "remote"), teamOwned },
+        ]);
+      report("one", "lost");
+      clock.advance(20_000);
+      report("two", "open");
+      report("two", "lost");
+      report("three", "open");
+      clock.advance(60_000);
+      report("three", "idle");
+      clock.advance(5_000);
+      demand();
+      expect(cutoffs()).toEqual([90_000, 110_000]);
+      clock.advance(5_000);
+      expect(cutoffs()).toEqual([110_000]);
+      clock.advance(20_000);
+      expect(cutoffs()).toEqual([]);
+      clock.advance(64_999);
+      expect(state()).toBe("connecting");
+      clock.advance(1);
+      expect(state()).toBe("dead");
+      authority.dispose();
+    },
+  );
+
+  it.each(["removed", "sandbox", "account", "refused"] as const)(
+    "clears a prior editor cutoff after idle retirement when %s",
+    (event) => {
+      const { authority, clock, report, cutoffs } = setup();
+      report("one", "lost");
+      report("sibling", "open");
+      clock.advance(60_000);
+      report("sibling", "idle");
+      expect(cutoffs()).toContain(90_000);
+      switch (event) {
+        case "removed":
+          authority.fleet.publish(0, null, [fleetHost("A", "remote")]);
+          break;
+        case "sandbox":
+          authority.fleet.publish(0, null, [
+            fleetHost("A", "remote"),
+            { ...fleetHost("B", "remote"), kind: "sandbox" },
+          ]);
+          break;
+        case "account":
+          authority.identity.set("acct-2");
+          break;
+        case "refused": {
+          const reporter = attachReporter(authority.engine, "refusals");
+          killHostWithRefusals(authority.engine, "refusals", reporter, "B");
+          break;
+        }
+      }
+      expect(cutoffs()).toEqual([]);
+      authority.dispose();
+    },
+  );
 
   it("bounds a silent reopen just once without making a new editor recovery on a short successful read", () => {
     const { authority, clock, report, demand, state, cutoffs } = setup();
