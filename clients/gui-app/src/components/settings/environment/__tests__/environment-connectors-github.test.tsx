@@ -370,7 +370,7 @@ describe("GitHub beside the tools read", () => {
       line: "Not connected",
     },
   ] as const)(
-    "keeps active server status above an account showing $line",
+    "keeps active server status and New bot above an account showing $line",
     async ({ account, line }) => {
       const world = newWorld([githubAccount(1, account)]);
       const ended = line === "Not connected";
@@ -384,6 +384,101 @@ describe("GitHub beside the tools read", () => {
         expect(
           within(github).getByRole("button", { name: "Sign in" }),
         ).toBeTruthy();
+      expect(menuOf(github)).toContain("New bot");
+    },
+  );
+
+  const accountCases = {
+    none: [],
+    waiting: [
+      githubAccount(1, {
+        status: "awaiting_approval",
+        statusReason: "github_install_requested",
+      }),
+    ],
+    suspended: [
+      githubAccount(1, { status: "disconnected", reason: "suspended" }),
+    ],
+    ended: [
+      githubAccount(1, { status: "disconnected", reason: "sign_in_ended" }),
+    ],
+    connected: [githubAccount(1, {})],
+  };
+  const another = "Use another account";
+  const unlink = "Unlink my account";
+  const disconnect = "Disconnect for Acme";
+  const remove = "Remove MCP server";
+  const connectedMenu = [another, "Change repositories", unlink, disconnect];
+  const activeMenu = [another, "New bot", unlink, remove];
+  const offMenu = [another, unlink, "Turn on", remove];
+  // The account-only row keeps both Add account and Use another account.
+  const inactive = [
+    ["none", ["Add account"], [another, unlink]],
+    ["active", [], activeMenu],
+    ["off", [], offMenu],
+  ] as const;
+  const actions = [
+    ["none", "none", ["Connect"], []],
+    ["none", "active", ["Choose an account"], ["New bot", remove]],
+    ["none", "off", ["Choose an account"], ["Turn on", remove]],
+    ...inactive.map((row) => ["waiting", ...row] as const),
+    ...inactive.map((row) => ["suspended", ...row] as const),
+    ["ended", "none", ["Sign in"], [another, unlink]],
+    ["ended", "active", ["Sign in"], activeMenu],
+    ["ended", "off", ["Sign in"], offMenu],
+    ["connected", "none", [], connectedMenu],
+    ["connected", "active", [], [...connectedMenu, remove]],
+    ["connected", "off", [], [...connectedMenu, "Turn on", remove]],
+  ] as const;
+  const accountActions = {
+    none: [],
+    waiting: ["Copy message", "Stop waiting"],
+    suspended: ["Unsuspend on GitHub", disconnect],
+    ended: [disconnect],
+    connected: [],
+  };
+  const roles = ["editor", "viewer"] as const;
+  it.each(
+    roles.flatMap((role) =>
+      actions.map(([state, server, buttons, menu]) => ({
+        role,
+        state,
+        server,
+        buttons,
+        menu,
+      })),
+    ),
+  )(
+    "$role actions for $state account and $server server",
+    async ({ role, state, server, buttons, menu }) => {
+      const world = newWorld(accountCases[state]);
+      if (state !== "none")
+        world.signIn = signedInAs(
+          state === "ended" ? "ended" : "linked",
+          "octocat",
+          false,
+        );
+      const servers =
+        server === "none"
+          ? []
+          : [
+              server === "active"
+                ? custom
+                : declaredServer({ ...custom, item: null }),
+            ];
+      world.servers = servers.map((saved) =>
+        oauthAuthnServer(saved, "CONNECTED", true),
+      );
+      const harness = mountGithub(world, role, servers, []);
+      renderPage(harness);
+      await settled(harness);
+      const github = await githubItem();
+      const editor = role === "editor";
+      expect(offeredBy(github)).toEqual(editor ? [...buttons, ...menu] : []);
+      expect(menuOf(github)).toEqual(editor ? menu : []);
+      expect(
+        within(github).queryAllByRole("listitem").flatMap(offeredBy),
+      ).toEqual(editor ? accountActions[state] : []);
     },
   );
 
@@ -653,47 +748,54 @@ describe("GitHub beside the tools read", () => {
     expect(within(github).queryByRole("switch")).toBeNull();
   });
 
-  it("shows Differs on the overriding host on a legacy token server", async () => {
-    const { harness, world } = legacyHarness({
-      accounts: [githubAccount(1, {})],
-      item: true,
-    });
-    world.hosts = [reachableHost];
-    vi.spyOn(harness.auth, "fetchRegisteredHosts").mockResolvedValue({
-      hosts: world.hosts.map((host) => ({
-        ...HOST_LIST_ITEM_GOLDEN_FIXTURE,
-        hostId: host.hostId,
-        displayName: host.hostLabel ?? host.hostId,
-      })),
-    });
-    harness.cloudResponses.set(
-      "GET /api/v3/environments/env-a/host-overrides/summary",
-      () =>
-        json(200, {
-          hosts: [
-            {
-              hostId: reachableHost.hostId,
-              overrideRevision: "1",
-              entries: [
-                {
-                  kind: "mcp_server_toggle",
-                  key: `claude:${legacy.serverId}`,
-                  effectiveEnvOs: null,
-                },
-              ],
-            },
-          ],
-        }),
-    );
-    await teamPageSignedIn();
-    admitCurrentUserToTeamWindow();
-    renderPage(harness);
+  it.each(["editor", "viewer"] as const)(
+    "shows host differences for a %s without granting edit actions",
+    async (role) => {
+      const world = newWorld([githubAccount(1, {})]);
+      world.servers = [
+        { ...authnMcpServer(legacy), status: "CONNECTED", authType: "PAT" },
+      ];
+      const harness = mountGithub(world, role, [legacy], []);
+      world.hosts = [reachableHost];
+      vi.spyOn(harness.auth, "fetchRegisteredHosts").mockResolvedValue({
+        hosts: world.hosts.map((host) => ({
+          ...HOST_LIST_ITEM_GOLDEN_FIXTURE,
+          hostId: host.hostId,
+          displayName: host.hostLabel ?? host.hostId,
+        })),
+      });
+      harness.cloudResponses.set(
+        "GET /api/v3/environments/env-a/host-overrides/summary",
+        () =>
+          json(200, {
+            hosts: [
+              {
+                hostId: reachableHost.hostId,
+                overrideRevision: "1",
+                entries: [
+                  {
+                    kind: "mcp_server_toggle",
+                    key: `claude:${legacy.serverId}`,
+                    effectiveEnvOs: null,
+                  },
+                ],
+              },
+            ],
+          }),
+      );
+      await teamPageSignedIn();
+      admitCurrentUserToTeamWindow();
+      renderPage(harness);
 
-    const github = await githubItem();
-    await waitForOffer(() =>
-      expect(menuOf(github)).toContain("Differs on Mac mini"),
-    );
-  });
+      const github = await githubItem();
+      await waitForOffer(() =>
+        expect(menuOf(github)).toContain("Differs on Mac mini"),
+      );
+      if (role === "viewer")
+        expect(menuOf(github)).toEqual(["Differs on Mac mini"]);
+      else expect(menuOf(github)).toContain("Remove MCP server");
+    },
+  );
 
   it("removes a legacy token server that was never switched on with only the server DELETE", async () => {
     const { writes } = await mountLegacy({

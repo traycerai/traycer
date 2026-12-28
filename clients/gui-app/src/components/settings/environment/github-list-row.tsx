@@ -368,7 +368,9 @@ function GithubSettledHead(
                 view={githubHeadView(standing)}
                 accountItems={props.accountItems}
               />
-            ) : null}
+            ) : (
+              <GithubViewerMenu page={page} servers={props.legacy} />
+            )}
           </>
         }
       />
@@ -526,16 +528,15 @@ function GithubHeadActions(props: {
   const { scope } = connection;
   const signsIn = view.signsInFor !== null;
   const { servers, page } = props;
-  const choose =
-    servers.length > 0 && connection.row?.github.accounts.length === 0;
-  const connected =
-    view.tone === "done" || (choose && servers.some(activeServer));
+  const hasServers = servers.length > 0;
+  const choose = hasServers && connection.row?.github.accounts.length === 0;
+  const showButton = hasServers ? choose || signsIn : view.tone !== "done";
   const pending = useAnyServerWritePending(servers);
   const { extraItems, dialogs } = useServerMenu(servers, page, connection);
   const accountAction = signsIn ? COPY.signIn : COPY.addAccount;
   return (
     <>
-      {!connection.row || (connected && !choose) ? null : (
+      {!connection.row || !showButton ? null : (
         <Button
           type="button"
           variant={view.tone === "failed" ? "default" : "outline"}
@@ -562,7 +563,7 @@ function GithubHeadActions(props: {
           key={JSON.stringify([scope.environmentId, scope.viewerId])}
           connection={connection}
           scope={scope}
-          connected={connected}
+          servers={servers}
           accountItems={props.accountItems}
         />
       )}
@@ -577,16 +578,11 @@ function GithubUserMenu(props: {
   readonly accountItems: readonly ConnectorMenuItem[];
   readonly connection: GithubConnection;
   readonly scope: GithubOperationScope;
-  readonly connected: boolean;
+  readonly servers: readonly ConfigurationConnectorServer[];
 }): ReactNode {
-  const { connection, scope, connected } = props;
+  const { connection, scope, servers } = props;
   const github = connection.row?.github;
-  // A configured hand-added server can connect the row without an App
-  // account. It has no trigger picker, so keep New bot in its menu.
   const newBot = useNewBotItem("github", null);
-  const hasApp = github?.accounts.some(
-    (account) => account.status === "connected",
-  );
   const signIn = github?.signIn;
   const linked = signIn?.status === "linked" || signIn?.status === "ended";
   const [opener, setOpener] = useState<HTMLElement | null>(null);
@@ -618,9 +614,9 @@ function GithubUserMenu(props: {
     });
   };
   const items = githubMenu({
-    newBot: connected && !hasApp ? newBot : null,
+    newBot,
     connection,
-    connected,
+    servers,
     signIn,
     ask,
     accountItems: props.accountItems,
@@ -650,21 +646,27 @@ function GithubUserMenu(props: {
 function githubMenu({
   newBot,
   connection,
-  connected,
+  servers,
   signIn,
   ask,
   accountItems,
 }: {
   readonly accountItems: readonly ConnectorMenuItem[];
   readonly connection: GithubConnection;
-  readonly connected: boolean;
-  readonly newBot: ConnectorMenuItem | null;
+  readonly servers: readonly ConfigurationConnectorServer[];
+  readonly newBot: ConnectorMenuItem;
   readonly signIn: GithubSignIn | undefined;
   readonly ask: (menu: HTMLElement, version: string) => void;
 }): readonly ConnectorMenuItem[] {
   const items: ConnectorMenuItem[] = [];
   const linked = signIn?.status === "linked" || signIn?.status === "ended";
-  if (connected || linked || connection.listNeedsSignIn)
+  const accounts = connection.row?.github.accounts ?? [];
+  const hasApp = accounts.some((account) => account.status === "connected");
+  const anotherAccount =
+    servers.length > 0
+      ? accounts.length > 0
+      : hasApp || linked || connection.listNeedsSignIn;
+  if (anotherAccount)
     items.push({
       label: COPY.anotherAccount,
       opensPanel: false,
@@ -672,7 +674,8 @@ function githubMenu({
       onSelect: connection.anotherAccount,
     });
   items.push(...accountItems.filter((item) => !item.destructive));
-  if (newBot !== null) items.push(newBot);
+  // A hand-added server has no trigger picker, even beside a pending account.
+  if (!hasApp && servers.some(activeServer)) items.push(newBot);
   if (linked && signIn.login !== null)
     items.push({
       label: UNLINK_MY_ACCOUNT,
@@ -735,6 +738,60 @@ function GithubToolsLine(props: {
   );
 }
 
+function ServerDifference({
+  page,
+  server,
+}: {
+  readonly page: ConnectorRowPage;
+  readonly server: ConfigurationConnectorServer;
+}): ReactNode {
+  const difference = page.differences.get(server.serverId);
+  if (!difference) return null;
+  return (
+    <DiffersOnLink
+      inMenu
+      hosts={page.overrideHosts}
+      diffingHostIds={[...difference.keys()]}
+      filteredProviderTargets={difference}
+      tab="providers"
+      providerId={null}
+      segment="connectors"
+      focusKey={server.serverId}
+      returnTo={{ section: "mcp-servers", label: LIST_COPY.title }}
+      hostFilterLabel={server.name}
+      className={undefined}
+    />
+  );
+}
+
+/** A viewer can inspect the host overrides without changing the connector. */
+function GithubViewerMenu({
+  page,
+  servers,
+}: {
+  readonly page: ConnectorRowPage;
+  readonly servers: readonly ConfigurationConnectorServer[];
+}): ReactNode {
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  if (page.canEdit) return null;
+  const different = servers.filter((server) =>
+    page.differences.has(server.serverId),
+  );
+  if (!different.length) return null;
+  const items = different.map((server) => (
+    <ServerDifference key={server.serverId} page={page} server={server} />
+  ));
+  return (
+    <ConnectorMenu
+      name="GitHub"
+      items={[]}
+      pending={false}
+      held={false}
+      extraItems={{ triggerRef, items }}
+    />
+  );
+}
+
 function ServerMenuItems(props: {
   readonly page: ConnectorRowPage;
   readonly server: ConfigurationConnectorServer;
@@ -751,24 +808,9 @@ function ServerMenuItems(props: {
   });
   const effectiveServer = serverWithEnabled(server, shown);
   const name = props.name ?? "MCP server";
-  const difference = page.differences.get(server.serverId);
   return (
     <>
-      {difference === undefined ? null : (
-        <DiffersOnLink
-          inMenu
-          hosts={page.overrideHosts}
-          diffingHostIds={[...difference.keys()]}
-          filteredProviderTargets={difference}
-          tab="providers"
-          providerId={null}
-          segment="connectors"
-          focusKey={server.serverId}
-          returnTo={{ section: "mcp-servers", label: LIST_COPY.title }}
-          hostFilterLabel={server.name}
-          className={undefined}
-        />
-      )}
+      <ServerDifference page={page} server={server} />
 
       {connectorSwitchedOff(effectiveServer) ? (
         <DropdownMenuItem
