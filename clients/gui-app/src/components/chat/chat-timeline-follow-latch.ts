@@ -1388,9 +1388,22 @@ function endAtFieldFocus(
   )
     return end;
   const growth = row.getBoundingClientRect().height - measured;
-  return growth > 0
-    ? Math.max(end, state.contentLength + growth - node.clientHeight)
-    : end;
+  if (growth <= 0) return end;
+  const nextEnd = Math.max(
+    end,
+    state.contentLength + growth - node.clientHeight,
+  );
+  // Opening an earlier card can put its field near the top. If following
+  // the new end would clip it, let the existing field hold keep it in place.
+  const roomAbove =
+    field.getBoundingClientRect().top -
+    node.getBoundingClientRect().top -
+    node.clientTop;
+  // On narrow cards the field replaces a stack of buttons and can start
+  // above the viewport. Bring just that missing part back into view.
+  return nextEnd - node.scrollTop > roomAbove
+    ? Math.min(end, node.scrollTop + roomAbove)
+    : nextEnd;
 }
 
 /** How far the foot of `field` stands above the end of the content, less the
@@ -1447,6 +1460,7 @@ function endLeavesTypedField(
     // measuring above it can move it outside the view in the same frame
     // that the first reply grows below it. Keep that editor anchored too.
     ((box.bottom > top && box.top < top + node.clientHeight) ||
+      field.hasAttribute("data-request-deny-note") ||
       field.closest("[data-mobile-question-editing-card]") !== null) &&
     contentBelowField(field, node, end) >
       typed.contentBelowPx + CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX
