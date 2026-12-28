@@ -2155,6 +2155,8 @@ function loadRuntime(source) {
         pass?.();
       },
       getReaderAnchor: () => undefined,
+      // These scenarios are of a size pass that waits for its frame.
+      hasMisplacedRowInView: () => false,
       maybeUpdateAnchoredEndSpace: () => {},
       resumeReaderAnchor: (ctx) => { ctx.resumes++; },
       updateAdaptiveRender: (ctx) => { ctx.adaptiveReports++; },
@@ -7270,6 +7272,7 @@ recheckReaderAnchor(ctx);`,
           }),
           calculateItemsInView: layout,
           getDeferredSizePassBaseline: () => 0,
+          hasMisplacedRowInView: () => false,
         },
       );
       if (typeof run !== "function") throw new Error("no recalculation");
@@ -7281,6 +7284,100 @@ recheckReaderAnchor(ctx);`,
       expect(frame).toHaveBeenCalledTimes(immediate ? 0 : 1);
     });
 
+    // Rows of 100 px each, a view of 300 px at 1000, and one row whose
+    // measured size the positions don't have yet.
+    it.each([
+      { name: "a row in view grew", index: 11, size: 160, waits: false },
+      { name: "a row in view shrank", index: 11, size: 40, waits: false },
+      {
+        name: "a row above the view grew into it",
+        index: 7,
+        size: 390,
+        waits: false,
+      },
+      {
+        name: "a row above the view grew short of it",
+        index: 7,
+        size: 180,
+        waits: true,
+      },
+      { name: "a row below the view grew", index: 13, size: 160, waits: true },
+      { name: "a row in view settled", index: 11, size: 100.5, waits: true },
+      {
+        name: "a row in view grew before rows with no current position",
+        index: 12,
+        size: 160,
+        staleFrom: 13,
+        waits: true,
+      },
+      {
+        name: "a row in view grew in a grid",
+        index: 11,
+        size: 160,
+        columns: 2,
+        waits: true,
+      },
+    ])(
+      `${file} under the anchor lock, $name: the size pass waits for the frame is $waits`,
+      (scenario) => {
+        const { index, size, waits } = scenario;
+        const source = readFileSync(join(packageDir, file), "utf8");
+        const layout = vi.fn();
+        const frame = vi.fn();
+        const cancel = vi.fn();
+        const lock = { id: "row-10" };
+        const keys = Array.from({ length: 20 }, (_, i) => `row-${String(i)}`);
+        const replaced = new Set(["row-9"]);
+        const ctx = {
+          state: {
+            props: { data: keys, keyExtractor: (key: string) => key },
+            idCache: keys,
+            positions: keys.map((_, i) => i * 100),
+            positionsStaleFrom:
+              "staleFrom" in scenario ? scenario.staleFrom : undefined,
+            sizesKnown: new Map(
+              keys.map((key, i) => [key, i === index ? size : 100]),
+            ),
+            startBuffered: 5,
+            scroll: 1000,
+            scrollLength: 300,
+            mvcpAnchorLock: lock,
+            mvcpDeferredReplaced: replaced,
+            // A pass for rows out of view already waits.
+            scheduledWork: { has: () => true, frame, cancel },
+          },
+        };
+        const run: unknown = runInNewContext(
+          `${sliceFunction(source, "getId")}
+          ${sliceFunction(source, "findPositionIndexAtOrBeforeOffset")}
+          ${sliceFunction(source, "hasMisplacedRowInView")}
+          ${sliceFunction(source, "runOrScheduleMVCPRecalculate")}
+          runOrScheduleMVCPRecalculate`,
+          {
+            getReaderAnchor: () => undefined,
+            getStartOffsetAdjustment: () => 0,
+            peek$: (_ctx: unknown, key: string) =>
+              key === "numColumns" && "columns" in scenario
+                ? scenario.columns
+                : undefined,
+            calculateItemsInView: layout,
+          },
+        );
+        if (typeof run !== "function") throw new Error("no recalculation");
+        Reflect.apply(run, undefined, [ctx]);
+
+        expect(ctx.state.mvcpAnchorLock).toBe(lock);
+        expect(frame).not.toHaveBeenCalled();
+        expect(layout.mock.calls).toEqual(
+          waits ? [] : [[ctx, { doMVCP: true, deferredReplaced: replaced }]],
+        );
+        expect(cancel.mock.calls).toEqual(waits ? [] : [["mvcpRecalculate"]]);
+        expect(ctx.state.mvcpDeferredReplaced).toBe(
+          waits ? replaced : undefined,
+        );
+      },
+    );
+
     it.each([true, false])(
       `${file} handles a locked size pass with replay flag %s`,
       (replaying) => {
@@ -7290,7 +7387,7 @@ recheckReaderAnchor(ctx);`,
         const frames: string[] = [];
         const factory: unknown = runInNewContext(
           `(function (getReaderAnchor, calculateItemsInView, getDeferredSizePassBaseline) { ${body}\n return runOrScheduleMVCPRecalculate; })`,
-          {},
+          { hasMisplacedRowInView: () => false },
         );
         if (typeof factory !== "function") throw new Error("no factory");
         const run: unknown = Reflect.apply(factory, undefined, [
