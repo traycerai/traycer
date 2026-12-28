@@ -1,6 +1,7 @@
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
+import { decodeBase64 } from "./cloud-chat/bytes";
 import { isFieldRecord } from "./preference-field-edits";
 import { z } from "zod";
 import { v5 as uuidv5 } from "uuid";
@@ -84,9 +85,7 @@ function draftSubmissionContent(node: JsonContent): JsonContent {
     const { b64content, byHashEligible: _transport, ...attrs } = node.attrs;
     if (typeof b64content === "string") {
       try {
-        const bytes = Uint8Array.from(atob(b64content), (byte) =>
-          byte.charCodeAt(0),
-        );
+        const bytes = decodeBase64(b64content);
         return {
           ...node,
           attrs: { ...attrs, hash: bytesToHex(sha256(bytes)) },
@@ -108,6 +107,8 @@ export const chatDraftSendSchema = z.strictObject({
   messageId: idSchema,
   clientActionId: idSchema.optional(),
   retriesActionId: idSchema.optional(),
+  /** The chat frame before transport, separate from the editable draft. */
+  wire: z.string().optional(),
   submissionFingerprint: queueEditDraftProofSchema.shape.fingerprint.optional(),
   /** Permitted downgraded wire submission (Focused steer -> after_turn when the session lacks steering). */
   fallbackSubmissionFingerprint:
@@ -183,6 +184,7 @@ export interface ChatDraftTakeProjection {
   readonly actionId: string;
   readonly messageId: string;
   readonly submitted: string;
+  readonly wire?: string | undefined;
   readonly returned: boolean;
   readonly resumed: boolean;
   readonly initialCreate: boolean;

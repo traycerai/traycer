@@ -523,6 +523,7 @@ import type {
   PendingReturn,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import {
+  chatSubscribeClientFrameSchema,
   CHAT_EXPECTATION_MISMATCH_CODE,
   CHAT_EXPECTATION_UNCONFIRMED_CODE,
   CHAT_SET_ASIDE_CODE,
@@ -6269,7 +6270,11 @@ function buildChatSessionStore(
           chatDraftScope,
           input.frame.messageId,
           input.pending.restore?.draftDeliveries,
-          { ...input.frame, retriesActionId: input.retriesActionId },
+          {
+            ...input.frame,
+            retriesActionId: input.retriesActionId,
+            submittedAt: input.pending.submittedAt,
+          },
         )
       ) {
         input.desktopAttempt?.onRefused();
@@ -23634,6 +23639,26 @@ function pendingDraftTakeRunSettings(hostId: string): ChatRunSettings {
   });
 }
 
+/** Older takes only saved the editable document. Never infer a wire frame from it. */
+function readSubmittedFrame(take: ChatDraftTakeProjection) {
+  const { scope, messageId, actionId } = take;
+  const saved = parseMirroredDraftRow(take.wire);
+  const parsed = saved && chatSubscribeClientFrameSchema.safeParse(saved);
+  const frame = parsed?.success ? parsed.data : null;
+  const wire =
+    frame?.kind === "send" &&
+    frame.messageId === messageId &&
+    frame.clientActionId === actionId &&
+    frame.epicId === scope.epicId &&
+    frame.chatId === scope.chatId &&
+    frame.sender.type === "user" &&
+    frame.sender.userId === scope.accountId
+      ? frame
+      : null;
+  if (!wire || typeof saved?.submittedAt !== "number") return null;
+  return { ...wire, submittedAt: saved.submittedAt };
+}
+
 function pendingDraftTakeMessage(
   take: ChatDraftTakeProjection,
   settings: ChatRunSettings,
@@ -23647,23 +23672,49 @@ function pendingDraftTakeMessage(
   const row = parseMirroredDraftRow(submitted);
   const content = jsonContentRecordV100.schema.safeParse(row?.content);
   if (!content.success) return null;
-  const sender = { type: "user" as const, userId: scope.accountId };
-  const accountContext = useAccountContextStore.getState().accountContext;
-  const restore: ChatSendRestore = {
+  const wire = readSubmittedFrame(take);
+  const {
+    sender,
+    accountContext,
+    content: shown,
+    browserAnnotations: annotations,
+    settings: sentSettings,
+    deliveryPolicy,
+    worktreeIntent,
+  } = wire ?? {
+    sender: { type: "user" as const, userId: scope.accountId },
+    accountContext: useAccountContextStore.getState().accountContext,
     content: content.data,
     browserAnnotations: parseBrowserAnnotationRecords(row?.browserAnnotations),
+    settings,
+    deliveryPolicy: null,
+    worktreeIntent: null,
+  };
+  const restore: ChatSendRestore = {
+    content: content.data,
+    browserAnnotations: annotations,
     draftDeliveries: [],
     lifetime,
   };
   const timestamp =
-    typeof row?.lastTouchedAt === "number" ? row.lastTouchedAt : Date.now();
+    wire?.submittedAt ??
+    (typeof row?.lastTouchedAt === "number" ? row.lastTouchedAt : Date.now());
   const pending: PendingChatAction = {
     ...basicPending(actionId, "send"),
     resumedDraftTake: true,
     messageId,
     restore,
     sender,
-    settings,
+    settings: sentSettings,
+    ...(wire && {
+      wireContent: shown,
+      submittedAt: timestamp,
+      worktreeWriteLifetime: lifetime,
+      deliveryPolicy: wire.deliveryPolicy,
+      sentFromHostId: wire.sentFromHostId,
+      restoreWorktreeIntent: wire.worktreeIntent,
+      displayWorktreeIntent: wire.worktreeIntent,
+    }),
     accountContext,
     createdAt: timestamp,
     connectionEpoch,
@@ -23671,15 +23722,15 @@ function pendingDraftTakeMessage(
   const user: PendingUserMessage = {
     clientActionId: actionId,
     messageId,
-    content: content.data,
-    attachments: buildAttachmentsFromJSONContent(content.data),
+    content: shown,
+    attachments: [...buildAttachmentsFromJSONContent(shown), ...annotations],
     sender,
-    settings,
+    settings: sentSettings,
     timestamp,
     restore,
     accountContext,
-    deliveryPolicy: null,
-    restoreWorktreeIntent: null,
+    deliveryPolicy,
+    restoreWorktreeIntent: worktreeIntent,
     hostAcknowledged: false,
   };
   return { pending, user };

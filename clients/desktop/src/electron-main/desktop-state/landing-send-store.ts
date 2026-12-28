@@ -761,10 +761,11 @@ export class LandingSendStore {
     if (!this.retirementReady() || !this.accountEvidenceReady())
       throw new Error("chat sends are not readable");
     const hashes = new Set<string>();
-    for (const { drafts } of [
+    for (const { drafts, wire } of [
       ...this.knownChatSends,
       ...[...this.heldChatSends.values()].map(({ send }) => send),
     ]) {
+      hexHashesIn(wire, hashes);
       for (const { take } of drafts) {
         if (take === undefined) continue;
         hexHashesIn(take.submitted, hashes);
@@ -2231,6 +2232,7 @@ export class LandingSendStore {
       ...current,
       returned: undefined,
       clientActionId: requested.clientActionId,
+      wire: requested.wire,
       retriesActionId: requested.retriesActionId,
     };
     // A restart hands back a refusal still marked retry-preparing. Save the
@@ -2330,6 +2332,9 @@ export class LandingSendStore {
                 actionId: send.clientActionId ?? send.messageId,
                 messageId: send.messageId,
                 submitted: take.submitted,
+                wire: this.chatTakeOwners.has(take.draftId)
+                  ? undefined
+                  : send.wire,
                 returned: hasDisplacedReturn(send),
                 resumed:
                   !this.originatedChatTakes.has(take.draftId) ||

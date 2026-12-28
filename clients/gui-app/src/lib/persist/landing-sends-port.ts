@@ -572,6 +572,7 @@ export function trackDesktopChatDraftSend(
     readonly fallbackDeliveryPolicy?: string | undefined;
     readonly accountContext?: unknown;
     readonly retriesActionId?: string | undefined;
+    readonly submittedAt?: number | undefined;
   },
 ): boolean {
   if (bridge === null) return true;
@@ -586,6 +587,12 @@ export function trackDesktopChatDraftSend(
   };
   return trackChatDraft(scope, messageId, drafts, {
     clientActionId: submission.clientActionId,
+    ...(submission.submittedAt !== undefined &&
+    drafts?.some(
+      (d) => d.source?.address.kind === "chat-composer" && !d.sandboxSendId,
+    )
+      ? { wire: JSON.stringify(submission) }
+      : {}),
     ...(submission.retriesActionId === undefined
       ? {}
       : { retriesActionId: submission.retriesActionId }),
@@ -705,6 +712,7 @@ function trackChatDraft(
     readonly queueEdit?: true;
     readonly clientActionId?: string;
     readonly retriesActionId?: string;
+    readonly wire?: string;
     readonly submissionFingerprint?: string;
     readonly fallbackSubmissionFingerprint?: string;
     readonly queueEditProof?: QueueEditDraftEvidence | undefined;
