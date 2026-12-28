@@ -144,6 +144,10 @@ export function useUnsentSends(
     sendNow.current = send;
   }, [send]);
 
+  useLayoutEffect(() => {
+    if (canAct && messages.length) handle.sendChecks?.checkRows(messages);
+  });
+
   const retry = useCallback(
     (message: UnsentMessage): void => {
       const { messageId } = message;
@@ -282,12 +286,24 @@ export function useUnsentSends(
         {
           deliveryUnknown: message.reason === null && !message.spoken,
           reason: message.reason,
-          retry: canAct && !message.editing ? () => retry(message) : null,
+          retry:
+            canAct && !message.editing
+              ? () => {
+                  handle.sendChecks?.cancel(message.messageId);
+                  retry(message);
+                }
+              : null,
           retrying: retrying.has(message.messageId),
-          edit: () => withdraw(message.messageId, "edit"),
-          remove: () => withdraw(message.messageId, "remove"),
+          edit: () => {
+            handle.sendChecks?.cancel(message.messageId);
+            withdraw(message.messageId, "edit");
+          },
+          remove: () => {
+            handle.sendChecks?.cancel(message.messageId);
+            withdraw(message.messageId, "remove");
+          },
         },
       ]),
     );
-  }, [canAct, messages, retry, retrying, withdraw]);
+  }, [canAct, handle.sendChecks, messages, retry, retrying, withdraw]);
 }

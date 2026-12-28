@@ -264,6 +264,7 @@ type SendFrame = Extract<ChatSubscribeClientFrame, { readonly kind: "send" }>;
 interface ChatStream {
   readonly callbacks: ChatStreamCallbacks;
   readonly sent: readonly ChatSubscribeClientFrame[];
+  sendCheckProtocolSupported?: boolean;
 }
 
 export const streams: ChatStream[] = [];
@@ -282,11 +283,13 @@ export const snapshotMessages: SnapshotMessage[] = [];
 function installChatStreams(): void {
   __setChatStreamClientFactoryForTests((_epicId, _chatId, callbacks) => {
     const sent: ChatSubscribeClientFrame[] = [];
-    streams.push({ callbacks, sent });
+    const stream = { callbacks, sent, sendCheckProtocolSupported: false };
+    streams.push(stream);
     return {
       sendAction: (frame) => {
         sent.push(frame);
       },
+      sendCheckProtocolSupported: () => stream.sendCheckProtocolSupported,
       sameTurnSteeringProtocolSupported: () => true,
       accessPublicationProtocolSupported: () => true,
       autoPermissionModeProtocolSupported: () => true,
