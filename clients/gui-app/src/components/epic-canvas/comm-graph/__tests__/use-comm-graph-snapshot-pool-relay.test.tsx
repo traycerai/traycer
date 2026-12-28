@@ -7,7 +7,7 @@ import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { HostCommunicationGraphCloudFeedEvent } from "@traycer/protocol/host/epic/communication-graph";
-import { useCommGraphSnapshot } from "@/components/epic-canvas/comm-graph/use-comm-graph-snapshot";
+import { useCommGraphHeldFeed } from "@/components/epic-canvas/comm-graph/use-comm-graph-held-feed";
 import { __setCommGraphCloudSubscriptionOpenerForTests } from "@/lib/comm-graph/comm-graph-opener-override";
 import { __resetCommGraphCloudRegistryForTests } from "@/lib/comm-graph/comm-graph-cloud-registry";
 import { __resetCommGraphRegistryForTests } from "@/lib/comm-graph/comm-graph-registry";
@@ -64,7 +64,7 @@ afterEach(() => {
   __setCommGraphDataCommitWindowMsForTests(null);
 });
 
-describe("useCommGraphSnapshot on a task Traycer cloud serves", () => {
+describe("the graph's feed of a task Traycer cloud serves", () => {
   it("dials the pool first and receives the viewer's events through it", async () => {
     const requests: CommGraphCloudSubscriptionRequest[] = [];
     __setCommGraphCloudSubscriptionOpenerForTests((request) => {
@@ -73,7 +73,7 @@ describe("useCommGraphSnapshot on a task Traycer cloud serves", () => {
     });
 
     const { result } = renderHook(() =>
-      useCommGraphSnapshot("epic-1", [], POOL_HOST_ID),
+      useCommGraphHeldFeed("epic-1", [], POOL_HOST_ID),
     );
 
     await waitFor(() => expect(requests).toHaveLength(1));

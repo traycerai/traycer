@@ -129,6 +129,28 @@ export function archivedChats(
   };
 }
 
+/**
+ * What a search for a name leaves of the groups: the chats that have `text` in
+ * theirs, each with the chat at its top.
+ */
+export function groupsWithName(
+  groups: readonly NowGroup[],
+  text: string,
+): readonly NowGroup[] {
+  const wanted = text.toLowerCase();
+  const fits = ({ name }: BeforeNowChat): boolean =>
+    name.toLowerCase().includes(wanted);
+  // The chats a row stood under can be gone, so it is no step further in.
+  const found = (rows: readonly BeforeNowRow[]) =>
+    rows.flatMap(({ chat }) => (fits(chat) ? [{ chat, depth: 0 }] : []));
+  return groups.flatMap(({ top, threads, workers }) => {
+    const group = { top, threads: found(threads), workers: found(workers) };
+    return fits(top) || group.threads.length + group.workers.length > 0
+      ? [group]
+      : [];
+  });
+}
+
 function chatOf(row: BeforeNowRow): BeforeNowChat {
   return row.chat;
 }

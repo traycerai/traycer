@@ -224,6 +224,11 @@ describe("<BrowserSettingsSection /> website sessions", () => {
     fireEvent.click(toggle());
     expect(current.setEnabled).not.toHaveBeenCalled();
     expect(screen.getByText("Stop saving website sessions?")).not.toBeNull();
+    expect(
+      screen.getByText(
+        "Tabs on this desktop may reload signed out. Existing sessions stay saved.",
+      ),
+    ).not.toBeNull();
 
     fireEvent.click(screen.getByTestId("confirm-action"));
 
@@ -435,9 +440,7 @@ describe("<BrowserSettingsSection /> website sessions", () => {
     expect(manager.getByText("example.com")).not.toBeNull();
     fireEvent.click(remove);
     await waitFor(() => expect(manager.queryByText(message)).toBeNull());
-    expect(
-      manager.queryByText("Removed here and on connected computers."),
-    ).toBeNull();
+    expect(manager.queryByText("Removed here.")).toBeNull();
     expect(manager.getByText("example.com")).not.toBeNull();
     expect(refetch).not.toHaveBeenCalled();
   });
@@ -609,9 +612,7 @@ describe("<BrowserSettingsSection /> website sessions", () => {
         within(manager).getByText("No saved website sessions"),
       ).not.toBeNull();
     });
-    expect(
-      within(manager).getByText("Removed here and on connected computers."),
-    ).not.toBeNull();
+    expect(within(manager).getByText("Removed here.")).not.toBeNull();
     expect(
       within(manager).queryByText("Not removed on every computer. Try again."),
     ).toBeNull();

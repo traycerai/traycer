@@ -5,7 +5,7 @@ import {
   type Locator,
   type Page,
 } from "@playwright/test";
-import { fixture, nextFrames } from "./support/fixtures.ts";
+import { centreOf, fixture, nextFrames } from "./support/fixtures.ts";
 import { tabsState } from "./support/mobile-drawer.ts";
 
 const TASK_ID = "fixture-history-2";
@@ -225,6 +225,21 @@ async function expectNoticeButtonReachable(
     };
   });
   expect(state).toEqual({ hasInertAncestor: false, hitInsideNotice: true });
+}
+
+// A finger can land while the notice is entering. Chrome hit-tests the
+// synthesized click again on release, after the notice has settled.
+async function tapEnteringNoticeButton(
+  notice: Locator,
+  button: Locator,
+): Promise<void> {
+  const touch = await touchStartAt(button.page(), [
+    { ...(await centreOf(button)), id: 1 },
+  ]);
+  await notice.evaluate(async (element) => {
+    await Promise.allSettled(element.getAnimations().map((a) => a.finished));
+  });
+  await endTouch(touch);
 }
 
 async function expectDialogButtonReachable(
@@ -665,7 +680,7 @@ test.describe("phone drawer task row menu", () => {
           .filter({ hasText: "Couldn't rename task." });
         const closeButton = notice.getByRole("button");
         await expectNoticeButtonReachable(notice, closeButton);
-        await closeButton.tap();
+        await tapEnteringNoticeButton(notice, closeButton);
         await expect(notice).toHaveCount(0);
         await expect(row).toContainText("Recent 1 · Delta migration");
         await expect(row).not.toContainText("Rejected phone rename");
@@ -752,7 +767,7 @@ test.describe("phone drawer task row menu", () => {
         });
         await expectNoticeButtonReachable(notice, reviewButton);
         await expect(page.getByTestId("sweep-worktrees-dialog")).toHaveCount(0);
-        await reviewButton.tap();
+        await tapEnteringNoticeButton(notice, reviewButton);
 
         const reviewDialog = page.getByTestId("sweep-worktrees-dialog");
         const reviewConfirm = reviewDialog.getByTestId(

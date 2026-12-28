@@ -200,7 +200,6 @@ import {
   type MeasuredElement,
 } from "@/hooks/ui/use-measured-element-height";
 import {
-  FORK_ON_SOURCE_HOST,
   useChatMessageActions,
   type ChatForkParent,
 } from "./use-chat-message-actions";
@@ -212,7 +211,6 @@ import {
   useQueueEditWorkspace,
   type QueueEditWorkspace,
 } from "./use-queue-edit-workspace";
-import type { ChatForkMode } from "@/components/chat/chat-message";
 import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import {
@@ -1865,6 +1863,19 @@ function useChatTileOpenAdmission(input: {
   };
 }
 
+/** A fork can share the open chat's id without sharing its owner's card rights. */
+function chatForProposals(
+  record: ChatProjection | null,
+  ownerUserId: string | undefined,
+): ChatProjection | null {
+  return ownerUserId !== undefined &&
+    record !== null &&
+    record.userId !== null &&
+    record.userId !== ownerUserId
+    ? null
+    : record;
+}
+
 /**
  * The bot a chat's cards read, and whether the person may answer them. The
  * task lists only the person's own chats, so for anyone else the bot is named
@@ -2374,7 +2385,7 @@ function LiveChatTile(props: ChatTileProps) {
     titleOwner.ownerUserId ?? snapshotOwnerUserId ?? undefined;
   const proposals = useTriggerSession({
     chatId: node.id,
-    chat: chatRecord,
+    chat: chatForProposals(chatRecord, liveCloneOwner),
     ownerUserId: liveCloneOwner,
     session: tileSession,
     handle,
@@ -7923,64 +7934,59 @@ function useChatTileSessionViewModel(
       sessionSaysThread,
     ],
   );
-  const {
-    messageActionsFor,
-    forkAtAssistantMessage,
-    cloneChat,
-    continueOnTeamHosts,
-    revertOnEdit,
-  } = useChatMessageActions({
-    dispatchUi,
-    activeInlineEdit,
-    canModifyMessages,
-    sendWaits: sendWait.waits,
-    sendWaitsRefusal,
-    canAct,
-    interviewDeliveryRetryProtocolSupported:
-      state.interviewDeliveryRetryProtocolSupported,
-    currentComposerSettings,
-    editSettings,
-    slashCatalog,
-    mentionRoots: nextSendMentionRoots,
-    fallbackToGlobalMentionRoots: !isFolderlessWorkspace,
-    isActive,
-    currentEpicId,
-    node,
-    chatTitle: projectedChatTitle ?? state.chat?.title ?? null,
-    forkParent,
-    messages: transcript.messages,
-    messageDelivery: state.messageDelivery,
-    setupCardShown,
-    workingRowShown,
-    events: transcript.events,
-    // `transcriptDerived !== null` is the line discriminator: on the legacy
-    // line the window is an inert empty value and `messages`/`events` are
-    // already whole, so handing it over would make the revert scan think it
-    // was looking at an empty transcript and answer "unknown" forever.
-    transcriptWindow: isWindowedTranscript(transcript)
-      ? transcript.transcriptWindow
-      : null,
-    transcripts: handle.transcripts,
-    profile,
-    chatActions,
-    pendingActions: state.pendingActions,
-    acceptedActions: state.acceptedActions,
-    confirmingDeleteMessageId: uiState.confirmingDeleteMessageId,
-    setForkTarget,
-    worktreeBinding: state.worktreeBinding,
-    revertOnEditOpen: uiState.revertOnEditOpen,
-    revertOnEditRevertArtifacts: uiState.revertOnEditRevertArtifacts,
-    messageInput: !inputClosed,
-    // A queued reaction is no message: the edit dialog counts messages.
-    queuedCount: state.queue.items.filter(
-      (item) => !isQueuedPersonReaction(item),
-    ).length,
-    // The same getter the composer's submit and the handoff driver take, and
-    // for the same reason: an edit's image preparation is asynchronous, so the
-    // capability has to be read where it is used rather than captured here.
-    getDraftBlobBridgeSupported,
-    supplyFiles: supplyChatFiles,
-  });
+  const { messageActionsFor, cloneChat, continueOnTeamHosts, revertOnEdit } =
+    useChatMessageActions({
+      dispatchUi,
+      activeInlineEdit,
+      canModifyMessages,
+      sendWaits: sendWait.waits,
+      sendWaitsRefusal,
+      canAct,
+      interviewDeliveryRetryProtocolSupported:
+        state.interviewDeliveryRetryProtocolSupported,
+      currentComposerSettings,
+      editSettings,
+      slashCatalog,
+      mentionRoots: nextSendMentionRoots,
+      fallbackToGlobalMentionRoots: !isFolderlessWorkspace,
+      isActive,
+      currentEpicId,
+      node,
+      chatTitle: projectedChatTitle ?? state.chat?.title ?? null,
+      forkParent,
+      messages: transcript.messages,
+      messageDelivery: state.messageDelivery,
+      setupCardShown,
+      workingRowShown,
+      events: transcript.events,
+      // `transcriptDerived !== null` is the line discriminator: on the legacy
+      // line the window is an inert empty value and `messages`/`events` are
+      // already whole, so handing it over would make the revert scan think it
+      // was looking at an empty transcript and answer "unknown" forever.
+      transcriptWindow: isWindowedTranscript(transcript)
+        ? transcript.transcriptWindow
+        : null,
+      transcripts: handle.transcripts,
+      profile,
+      chatActions,
+      pendingActions: state.pendingActions,
+      acceptedActions: state.acceptedActions,
+      confirmingDeleteMessageId: uiState.confirmingDeleteMessageId,
+      setForkTarget,
+      worktreeBinding: state.worktreeBinding,
+      revertOnEditOpen: uiState.revertOnEditOpen,
+      revertOnEditRevertArtifacts: uiState.revertOnEditRevertArtifacts,
+      messageInput: !inputClosed,
+      // A queued reaction is no message: the edit dialog counts messages.
+      queuedCount: state.queue.items.filter(
+        (item) => !isQueuedPersonReaction(item),
+      ).length,
+      // The same getter the composer's submit and the handoff driver take, and
+      // for the same reason: an edit's image preparation is asynchronous, so the
+      // capability has to be read where it is used rather than captured here.
+      getDraftBlobBridgeSupported,
+      supplyFiles: supplyChatFiles,
+    });
 
   const snapshotTeardownHolders = useOwnerTeardownSnapshot({
     epicId: currentEpicId,
@@ -8630,7 +8636,7 @@ function useChatTileSessionViewModel(
         }
         const armed = evictedSend.holds(send);
         const withdrawn = evictedSend.withdraw(send, edit);
-        if (armed && withdrawn) dropArmedEvictedSend();
+        if (armed && !evictedSend.holds(send)) dropArmedEvictedSend();
         return withdrawn;
       };
       rows.set(send.row.messageId, {
@@ -9638,26 +9644,6 @@ function useChatTileSessionViewModel(
     ],
   );
 
-  const forkPendingInterviewAssistantMessageId =
-    pendingInterview?.assistantMessageId ?? null;
-  const forkFromPendingInterview = useMemo(
-    () =>
-      assistantTask || forkPendingInterviewAssistantMessageId === null
-        ? null
-        : (mode: ChatForkMode) =>
-            forkAtAssistantMessage(
-              forkPendingInterviewAssistantMessageId,
-              mode,
-              pendingInterview?.blockId ?? null,
-              FORK_ON_SOURCE_HOST,
-            ),
-    [
-      assistantTask,
-      forkPendingInterviewAssistantMessageId,
-      forkAtAssistantMessage,
-      pendingInterview?.blockId,
-    ],
-  );
   const lowerInterview = useMemo(
     () => ({
       pending: pendingInterview,
@@ -9666,7 +9652,6 @@ function useChatTileSessionViewModel(
       unanswerableBusy: unanswerableInterviewsBusy,
       onAnswer: handleInterviewAnswer,
       onSkip: handleInterviewSkip,
-      onFork: forkFromPendingInterview,
       highlightedBlockId: composerHighlightBlockId,
       highlightedGeneration: composerHighlightGeneration,
     }),
@@ -9679,7 +9664,6 @@ function useChatTileSessionViewModel(
       unanswerableInterviewsBusy,
       handleInterviewAnswer,
       handleInterviewSkip,
-      forkFromPendingInterview,
     ],
   );
 

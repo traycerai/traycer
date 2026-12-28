@@ -209,7 +209,6 @@ function renderComposerPicker(
           stagingKey={{ surface: "landing", hostId: null, draftId }}
           workspaceSeed={null}
           seedIntent={null}
-          seedIntentOverride={null}
           layout="inline"
           hostScope={hostScope}
         />

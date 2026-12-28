@@ -306,7 +306,7 @@ function SavedLoginsToggleRow(props: {
         open={confirming}
         onOpenChange={setConfirming}
         title="Stop saving website sessions?"
-        description="Open browser tabs reload signed out, and this computer stops saving new session data. Existing sessions stay available until you remove them."
+        description="Tabs on this desktop may reload signed out. Existing sessions stay saved."
         cascadeSummary={null}
         actionLabel="Stop saving"
         isPending={props.saveLogins.pending}
@@ -774,7 +774,7 @@ function SavedWebsiteSessionsManager(props: {
                     setStatus(removed === null ? REMOVE_ALL_FAILED : "");
                     return;
                   }
-                  setStatus("Removed here and on connected computers.");
+                  setStatus("Removed here.");
                   requestAnimationFrame(() => {
                     emptyImportRef.current?.focus();
                   });

@@ -49,7 +49,7 @@ export const connectorBindingListQuerySchema = lazySchema(() =>
 
 /**
  * Allow names the card and the install the person selected, and who gets the
- * events when that is one of the bot's agents. The server owns origin.
+ * events when the card says so. The server owns origin.
  */
 export const connectorBindingAllowRequestSchema = lazySchema(() =>
   connectorBotKeySchema
@@ -60,7 +60,10 @@ export const connectorBindingAllowRequestSchema = lazySchema(() =>
       ...triggerProposalRuleSchema.shape,
       /** What the card says to do with each event. */
       instruction: connectorTriggerInstructionSchema.optional(),
-      /** The agent the card's `to` names; left out when that is the bot. */
+      /**
+       * The agent the card's `to` names, by its chat id, also for the bot itself.
+       * Left out when the card names none: a paused trigger then keeps its own.
+       */
       to: z.strictObject({ chatId: identifier }).optional(),
       /**
        * The trigger the card's `replaces` names, which is changed in its place,

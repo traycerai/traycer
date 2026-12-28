@@ -469,7 +469,6 @@ function renderControlWithDisabled(
           }}
           workspaceSeed={null}
           seedIntent={null}
-          seedIntentOverride={null}
           layout={layout}
           hostScope={{ kind: "active" }}
         />
@@ -521,7 +520,6 @@ function renderControlInWorkspaceRow(rowWidth: number): QueryClient {
               }}
               workspaceSeed={null}
               seedIntent={null}
-              seedIntentOverride={null}
               layout="inline"
               hostScope={{ kind: "active" }}
             />
@@ -567,7 +565,6 @@ function DelayedBranchValidationHarness() {
         stagingKey={{ surface: "landing", hostId: "host-home", draftId: null }}
         workspaceSeed={null}
         seedIntent={null}
-        seedIntentOverride={null}
         layout="stacked"
         hostScope={{ kind: "active" }}
       />
@@ -816,7 +813,6 @@ describe("landing workspace summary empty state", () => {
             }}
             workspaceSeed={null}
             seedIntent={null}
-            seedIntentOverride={null}
             layout="inline"
             hostScope={{ kind: "active" }}
           />
@@ -866,7 +862,6 @@ describe("landing workspace summary empty state", () => {
               }}
               workspaceSeed={null}
               seedIntent={null}
-              seedIntentOverride={null}
               layout={layout}
               hostScope={{ kind: "active" }}
             />

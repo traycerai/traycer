@@ -67,6 +67,10 @@ export function useProvidersEnsurePackForClient(
   >({
     client,
     method: "providers.ensurePack",
+    requiredHostMethodVersion: (variables) =>
+      variables.pack === undefined
+        ? null
+        : { method: "providers.ensurePack", version: { major: 1, minor: 1 } },
     admitDispatch,
     mapVariables: (variables) => variables,
     options: {

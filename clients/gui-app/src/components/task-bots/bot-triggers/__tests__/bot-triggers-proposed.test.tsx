@@ -13,12 +13,15 @@ import { describe, expect, it } from "vitest";
 import type { BotConnectorSettingsRequest } from "@traycer-clients/shared/host-client/bot-connector-settings";
 import type { ConnectorBindingDetails } from "@traycer/protocol/environment/connector-bot-settings";
 import {
+  HOST_ID,
   KEY,
   openWindowWith,
   OWNER_ID,
   setupDialogChannelsHooks,
   writesSettled,
 } from "@/components/task-bots/__tests__/bot-settings-dialog-channels-support";
+import { TriggerProposalLive } from "@/components/chat/segments/trigger-proposal-live";
+import { TriggerProposalProvider } from "@/components/chat/segments/trigger-proposal-provider";
 import { formSaveButton } from "@/components/task-bots/__tests__/bot-settings-dialog-trigger-support";
 import {
   openBotTriggers,
@@ -107,11 +110,7 @@ interface Opening {
   readonly failedUpdates: number;
 }
 
-/**
- * The window the card's Edit opens, over the dialog's own fake server, which
- * answers the Allow here as authn does.
- */
-async function openProposed(opening: Opening) {
+function proposalServer(opening: Pick<Opening, "stored" | "failedUpdates">) {
   const server = createServer({
     bindings: [...opening.stored],
     descriptors: [PAGERDUTY_DESCRIPTOR],
@@ -122,7 +121,7 @@ async function openProposed(opening: Opening) {
   });
   const writes: BotConnectorSettingsRequest[] = [];
   let failures = opening.failedUpdates;
-  const client = new FakeClient((request) => {
+  const client = new FakeClient(async (request) => {
     const origin = server.client.signIn();
     if (origin === null) throw new Error("expected a sign-in");
     if (/^bindings\.(allow|create|update|remove)$/.test(request.op)) {
@@ -130,7 +129,16 @@ async function openProposed(opening: Opening) {
     }
     if (request.op === "bindings.update" && failures > 0) {
       failures -= 1;
-      return Promise.resolve({ kind: "unavailable" });
+      return { kind: "unavailable" };
+    }
+    if (request.op === "bindings.list" && "proposalRef" in request.bot) {
+      const result = await server.client.send(request, origin);
+      if (result.kind !== "ok" || result.answer.op !== "bindings.list")
+        return result;
+      return {
+        kind: "ok",
+        answer: { ...result.answer, proposalDecision: { state: "unseen" } },
+      };
     }
     if (request.op !== "bindings.allow") {
       return server.client.send(request, origin);
@@ -139,7 +147,7 @@ async function openProposed(opening: Opening) {
     const had = server.state.bindings.at(0);
     const { replaces } = write;
     if (replaces !== undefined && replaces.updatedAt !== had?.updatedAt)
-      return Promise.resolve({ kind: "stale" });
+      return { kind: "stale" };
     const binding =
       had === undefined
         ? {
@@ -158,16 +166,21 @@ async function openProposed(opening: Opening) {
                 : had.triggers,
           };
     server.state.bindings = [binding];
-    return Promise.resolve({
+    return {
       kind: "ok",
       answer: {
         op: "bindings.allow",
         binding,
         alreadyAdded: had !== undefined && replaces === undefined,
       },
-    });
+    };
   });
-  openWindowWith({ ...server, client }, OWNER_ID, () =>
+  return { server: { ...server, client }, writes };
+}
+
+async function openProposed(opening: Opening) {
+  const { server, writes } = proposalServer(opening);
+  openWindowWith(server, OWNER_ID, () =>
     openBotTriggers(KEY, document.body, {
       kind: "new",
       provider: "pagerduty",
@@ -224,6 +237,65 @@ async function closed(): Promise<void> {
     expect(useBotSettingsDialogStore.getState().target).toBeNull(),
   );
 }
+
+it.each(["Resume", "Edit"])(
+  "%s in a thread sends events to the main chat when the proposal names the bot",
+  async (action) => {
+    const user = userEvent.setup();
+    const thread = { ...KEY, botChatId: "thread-chat" };
+    const paused = {
+      ...trigger("pd-paused", ["incident.resolved"], HIGH),
+      paused: true,
+      receiverChatId: thread.botChatId,
+    };
+    const { server, writes } = proposalServer({
+      stored: action === "Resume" ? [paused] : [],
+      failedUpdates: 0,
+    });
+    openWindowWith(
+      server,
+      OWNER_ID,
+      <TriggerProposalProvider
+        bot={thread}
+        threadBot={{ key: KEY, hostId: HOST_ID }}
+        hostId={HOST_ID}
+        canEdit
+        canWrite
+        canDismissConnect
+      >
+        <TriggerProposalLive
+          blockId={PROPOSAL.proposalRef}
+          proposal={{
+            catalogueId: "pagerduty",
+            scopeKey: "all",
+            scopeLabel: "All services",
+            eventKind: "incident.resolved",
+            filters: HIGH,
+            reason: "Check resolved incidents.",
+            installSnapshot: PROPOSAL.installSnapshot,
+            dismissed: false,
+            heldBecause: action === "Resume" ? "paused" : undefined,
+            to: "bot",
+          }}
+        />
+      </TriggerProposalProvider>,
+    );
+
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: action })).toHaveProperty(
+        "disabled",
+        false,
+      ),
+    );
+    await user.click(screen.getByRole("button", { name: action }));
+    if (action === "Edit") await save(user);
+    else await writesSettled();
+
+    expect(writes).toMatchObject([
+      { op: "bindings.allow", write: { to: { chatId: KEY.botChatId } } },
+    ]);
+  },
+);
 
 describe("the form a proposed trigger's Edit opens", () => {
   it("has the proposed event and filters ticked, not the usual start", async () => {

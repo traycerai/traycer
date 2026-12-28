@@ -86,6 +86,16 @@ function folded(
   });
 }
 
+function postsByLine(result: FoldedOutsideRows) {
+  return [...result.lines.values()].map((line) =>
+    line.conversations.flatMap((conversation) =>
+      conversation.parts.flatMap((part) =>
+        part.post === null ? [] : [part.post.blockId],
+      ),
+    ),
+  );
+}
+
 describe("outside posts across local midnight", () => {
   it("separates midnight from a required send in the same turn", () => {
     const input = scene(true);
@@ -93,7 +103,7 @@ describe("outside posts across local midnight", () => {
       input.messages[0],
       turn(turnId, midnight - 5000, [
         posted("early", midnight - 3000, "ask"),
-        posted("late", midnight + 2000, "ask"),
+        posted("late", midnight + 2000, "unrelated"),
         { ...reply("must", midnight + 3000, "ask"), reading: "must_read" },
       ]),
       input.messages[2],
@@ -146,16 +156,11 @@ describe("outside posts across local midnight", () => {
       const postParts = firstLine.conversations[0].parts.filter(
         (part) => part.post !== null,
       );
-      expect(new Set(postParts.map((part) => part.row.key)).size).toBe(2);
-      expect(
-        coldLines.map((line) =>
-          line.conversations.flatMap((conversation) =>
-            conversation.parts.flatMap((part) =>
-              part.post === null ? [] : [part.post.blockId],
-            ),
-          ),
-        ),
-      ).toEqual(includeCrossingPost ? [["p", "q"], ["r"]] : [["p", "q"], []]);
+      const expectedPosts = includeCrossingPost ? ["p", "q", "r"] : ["p", "q"];
+      expect(new Set(postParts.map((part) => part.row.key)).size).toBe(
+        expectedPosts.length,
+      );
+      expect(postsByLine(cold)).toEqual([expectedPosts, []]);
       for (const source of [
         drawWorker(input.messages, []),
         drawRun(
@@ -172,6 +177,7 @@ describe("outside posts across local midnight", () => {
           new Set([secondLine.id]),
         );
         expect([...loaded.lines.keys()]).toEqual([...cold.lines.keys()]);
+        expect(postsByLine(loaded)).toEqual([expectedPosts, []]);
         expect(
           loaded.rows.some(
             (row) =>

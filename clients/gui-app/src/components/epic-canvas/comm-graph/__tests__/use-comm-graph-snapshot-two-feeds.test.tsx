@@ -13,7 +13,7 @@ import {
   type HostDirectoryEntry,
 } from "@traycer-clients/shared/host-client/host-directory";
 import type { HostCommunicationGraphCloudFeedEvent } from "@traycer/protocol/host/epic/communication-graph";
-import { useCommGraphSnapshot } from "@/components/epic-canvas/comm-graph/use-comm-graph-snapshot";
+import { useCommGraphHeldFeed } from "@/components/epic-canvas/comm-graph/use-comm-graph-held-feed";
 import {
   PoolArmClient,
   armEvent,
@@ -135,13 +135,13 @@ class CloudFeed {
   }
 }
 
-describe("useCommGraphSnapshot over the person's feed and a team's", () => {
+describe("the graph's feed over the person's feed and a team's", () => {
   let own: CloudFeed;
   let team: CloudFeed;
   let pool: PoolArmClient;
 
   function renderGraph(tabHostId: string) {
-    const hook = renderHook(() => useCommGraphSnapshot(EPIC, [], tabHostId));
+    const hook = renderHook(() => useCommGraphHeldFeed(EPIC, [], tabHostId));
     return {
       latest: () => hook.result.current,
       shown: () => [...idsOf(hook.result.current.events)].sort(),
@@ -226,7 +226,9 @@ describe("useCommGraphSnapshot over the person's feed and a team's", () => {
     async ({ tab, left }) => {
       const graph = renderGraph(tab.hostId);
       armBrings(team.rows);
-      await waitFor(() => expect(graph.latest().isComplete).toBe(true));
+      await waitFor(() =>
+        expect(graph.latest().wholeSnapshot?.isComplete).toBe(true),
+      );
 
       graph.list(left);
       act(() => {
@@ -237,7 +239,7 @@ describe("useCommGraphSnapshot over the person's feed and a team's", () => {
 
       expect(graph.shown()).toEqual(all(own.rows, team.rows));
       expect(graph.shown()).toHaveLength(501 + 41);
-      expect(graph.latest().isComplete).toBe(true);
+      expect(graph.latest().wholeSnapshot?.isComplete).toBe(true);
     },
   );
 
