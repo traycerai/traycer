@@ -1,4 +1,4 @@
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
@@ -9,9 +9,14 @@ import {
   SERVES_EVERY_INSTALLED_MAJOR,
 } from "@traycer/protocol/framework/capability-manifest";
 import type { ChatKind } from "@traycer/protocol/host/epic/chat-records";
+import type { ChatDuringMigration } from "@traycer/protocol/host/epic/chats-during-migration";
+import type { CloudChatSummaryV17 } from "@traycer/protocol/host/epic/cloud-chat-kind";
+import { listCloudChatsResponseV17Schema } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { EpicMigrationModal } from "@/components/epic-canvas/dialogs/epic-migration-modal";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { PENDING_CLOUD_CHATS } from "@/components/migration-lesson/test-support/pending-cloud-chat-answer";
+import type { CloudChatListAnswer } from "@/hooks/chats/use-cloud-chat-queries";
+import { cloudRowOwnedBy } from "@/lib/chats/__tests__/cloud-row-fixtures";
 import {
   hostRpcRegistry,
   useHostBinding,
@@ -78,6 +83,12 @@ const runnerHost = new MockRunnerHost({
   traycerCli: undefined,
 });
 const handlers: MockHandlerMap<HostRpcRegistry> = {
+  "epic.listChatsDuringMigration": () => ({
+    kind: "chats",
+    epicId: handle.epicId,
+    ownerUserId: ME,
+    chats: duringMigration(currentChats),
+  }),
   "epic.previewChatRoleChange": () => ({
     kind: "supported",
     changes: [{ from: "agent", to: "bot" }],
@@ -187,6 +198,62 @@ function madeChats(): ChatProjection[] {
 }
 
 let currentChats = madeChats();
+
+function cloudRow(chat: ChatProjection): CloudChatSummaryV17 {
+  return {
+    ...cloudRowOwnedBy({
+      taskId: handle.epicId,
+      chatId: chat.id,
+      ownerUserId: ME,
+      isOwnedByViewer: true,
+      ownerHostId: hostId,
+    }),
+    title: chat.title,
+    parentChatId: chat.parentId,
+    createdAt: chat.createdAt,
+    isArchived: chat.archivedAt !== null,
+    publicId: null,
+  };
+}
+
+function cloudAnswer(chats: readonly ChatProjection[]): CloudChatListAnswer {
+  const response = listCloudChatsResponseV17Schema.parse({
+    chats: chats.map(cloudRow),
+  });
+  return {
+    errorUpdateCount: 0,
+    isFetching: false,
+    refetch: PENDING_CLOUD_CHATS.refetch,
+    data: {
+      ...response,
+      lastRead: {
+        chats: response.chats,
+        askedIn: handle.store.getState().ingestFenceIdentity,
+        failuresBefore: 0,
+      },
+    },
+  };
+}
+
+function duringMigration(
+  chats: readonly ChatProjection[],
+): ChatDuringMigration[] {
+  return chats.map((chat) => ({
+    chatId: chat.id,
+    title: chat.title,
+    parentChatId: chat.parentId,
+    createdAt: chat.createdAt,
+    archived: chat.archivedAt !== null,
+    role:
+      chat.chatKind === "bot"
+        ? { kind: "bot" }
+        : chat.chatKind === "agent"
+          ? { kind: "agent" }
+          : null,
+    canChoose: false,
+  }));
+}
+
 function publish(chats: readonly ChatProjection[]): void {
   currentChats = [...chats];
   handle.store.setState({
@@ -295,6 +362,7 @@ window.__largeTask = {
 
 export function LargeTaskWindow(): ReactNode {
   const binding = useHostBinding();
+  const [cloudChats] = useState(() => cloudAnswer(currentChats));
   useEffect(() => {
     binding?.hostClient.setRequestContext(
       createRendererContextFixture({
@@ -306,7 +374,7 @@ export function LargeTaskWindow(): ReactNode {
     <div className="relative h-safe-dvh w-safe-dvw bg-background text-foreground">
       <EpicSessionContext value={handle}>
         <EpicSessionHostClientContext value={client}>
-          <EpicMigrationModal tabId={TAB_ID} cloudChats={PENDING_CLOUD_CHATS} />
+          <EpicMigrationModal tabId={TAB_ID} cloudChats={cloudChats} />
         </EpicSessionHostClientContext>
       </EpicSessionContext>
     </div>
