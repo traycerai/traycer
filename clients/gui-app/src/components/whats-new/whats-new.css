@@ -2749,6 +2749,11 @@
     height: calc(var(--tall) * 0.066);
   }
 
+  /* Leave room for the directions underneath the computers. */
+  .whats-new-window[data-floor="4"] {
+    height: min(296px, var(--tall) * 0.42);
+  }
+
   .whats-new:has(.whats-new-window[data-floor="4"]) .whats-new-ground {
     top: calc(var(--safe-area-inset-top) + 62px + var(--tall) * 0.355);
   }

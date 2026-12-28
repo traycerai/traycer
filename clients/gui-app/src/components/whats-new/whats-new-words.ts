@@ -35,7 +35,7 @@ const ENVIRONMENT_WORDS: FloorWords = {
   heading: "Set up once. Use everywhere.",
   text: "Your agent accounts, connectors and skills live in Personal, which is yours alone. Every computer in it shares them.",
   start:
-    "On the computer you want to add, open Settings › Environments and press “Move to Personal…”.",
+    "On the computer you want to add, open Settings, press Manage next to Environment, then “Move to Personal…”.",
 };
 const SANDBOX_TEXT =
   "A sandbox is a computer in the cloud. It keeps working while your laptop is shut, sleeps when idle, and wakes when you message its bot.";
