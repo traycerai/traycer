@@ -1,6 +1,9 @@
 import { decideLandingWrite } from "@/lib/drafts/landing-write-decision";
 import { landingSaveScope } from "@/lib/drafts/landing-save-scope";
-import { getNegotiatedHostMethodVersion } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import {
+  getNegotiatedHostMethods,
+  getNegotiatedHostMethodVersion,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { installedLandingBase } from "@/lib/drafts/landing-save-evidence";
 import {
   landingAuthoredDigest,
@@ -2574,25 +2577,35 @@ export function consumeConfirmedLandingDraft(input: {
   }
 }
 
+function emptyCloseRoute(
+  hostId: string,
+  storeId: string,
+): SentLanding["landing"]["route"] {
+  if (storeId === CLOUD_DRAFT_STORE_ID) return "cloud";
+  // Before the first handshake, let cleanup choose on reconnect. The legacy
+  // route reads and compares on 1.0 and binds permanently before a 1.1 write.
+  if (getNegotiatedHostMethods(hostId) === null) return "legacy";
+  const version = getNegotiatedHostMethodVersion(
+    hostId,
+    "drafts.deleteChecked",
+  );
+  return version?.major === 1 && version.minor === 0 ? "legacy" : undefined;
+}
+
 function retireEmptyLandingDraft(
   draft: LandingDraftTab,
   hostId: string | null,
 ): boolean {
   const accountId = currentDraftBlobOwnerId();
-  if (!accountId || !hostId) {
+  const base = hostId && installedLandingBase(draft, hostId);
+  // A first save in flight has no installed version to remove. Retire the
+  // local ID without leaving an unaddressable delete for the next session.
+  if (!accountId || !hostId || !base) {
     if (desktopLandingSends())
       return retireDesktopLandingDraft(draft.id, null, true);
     retirePhoneLandingSend(draft.id, undefined);
     return true;
   }
-  const base = installedLandingBase(draft, hostId);
-  const version = getNegotiatedHostMethodVersion(
-    hostId,
-    "drafts.deleteChecked",
-  );
-  let route: SentLanding["landing"]["route"];
-  if (base?.storeId === CLOUD_DRAFT_STORE_ID) route = "cloud";
-  else if (version?.major === 1 && version.minor === 0) route = "legacy";
   // The installed revision is the only one the editor can discard. Leave
   // outstanding saves and later rows with identical contents untouched.
   const target: SentLanding = {
@@ -2600,12 +2613,12 @@ function retireEmptyLandingDraft(
     hostId,
     landing: {
       operationId: crypto.randomUUID(),
-      storeId: base?.storeId ?? null,
-      expectedRevision: base?.revision ?? null,
-      baseRevision: base?.revision,
-      baseDigest: base?.digest,
+      storeId: base.storeId,
+      expectedRevision: base.revision,
+      baseRevision: base.revision,
+      baseDigest: base.digest,
       contentFingerprint: landingDraftContentFingerprint(draft.content),
-      route,
+      route: emptyCloseRoute(hostId, base.storeId),
     },
   };
   if (desktopLandingSends())

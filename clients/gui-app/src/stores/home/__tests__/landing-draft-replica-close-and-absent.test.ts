@@ -1,4 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  rememberLandingSave,
+  forgetLandingSave,
+} from "@/lib/drafts/landing-save-evidence";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type { DraftDocument } from "@traycer/protocol/host";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -1101,7 +1105,18 @@ describe("landing draft store: closeDraft on empty content routes host delete on
     const deleted: string[] = [];
     setDraftLocalDeleteListener((id) => deleted.push(id));
 
+    const installed = ownEcho("own-empty", null, 2);
+    if (installed.kind !== "landing") throw new Error("expected landing");
+    const mirrorBase = rememberLandingSave(installed, {
+      hostId: "host-a",
+      storeId: crypto.randomUUID(),
+      owner: "user-1",
+      generation: null,
+    });
+    onTestFinished(() => forgetLandingSave("own-empty", "host-a"));
     const draft = baseDraft("own-empty", {
+      mirrorBase,
+      hostRevision: installed.revision,
       content: EMPTY_LANDING_DRAFT_CONTENT,
       origin: "own",
       adoption: { state: "adopted", hostId: "host-a" },

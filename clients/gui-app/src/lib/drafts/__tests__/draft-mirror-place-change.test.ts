@@ -54,6 +54,8 @@ import { resetDraftBlobTransportForTests } from "@/lib/drafts/draft-blob-transpo
 import * as draftBlobTransport from "@/lib/drafts/draft-blob-transport";
 import { captureSentLanding } from "@/lib/persist/confirmed-landing-source";
 import {
+  landingDraftIsRetired,
+  pendingLandingDraftDeleteHostId,
   sentLandingVersion,
   retirePhoneLandingSend,
   resetLandingDraftRetirementsForTests,
@@ -489,6 +491,93 @@ describe("two devices editing one Start draft", () => {
     },
   );
 
+  async function closeOfflineAndRestart() {
+    negotiate(0);
+    const base = startDraft(id, 1, "base", 1);
+    computer.rows = [base];
+    await openOnComputer();
+    releaseDraftMirrorSession(COMPUTER);
+    resetNegotiatedManifests();
+    forgetLandingSave(id, COMPUTER);
+    await useLandingDraftStore.persist.rehydrate();
+    expect(row(id)?.mirrorBase?.revision).toBe(1);
+    useLandingDraftStore
+      .getState()
+      .setDraftContent(id, EMPTY_LANDING_DRAFT_CONTENT, null);
+    useLandingDraftStore.getState().closeDraft(id);
+    await settle();
+    expect(pendingLandingDraftDeleteHostId(id)).toBe(COMPUTER);
+    const receipt = sentLandingVersion(id)?.landing;
+    expect(receipt).toMatchObject({
+      expectedRevision: 1,
+      storeId: computer.storeId,
+    });
+    expect(computer.deletes).toEqual([]);
+    expect(computer.checkedDeletes).toEqual([]);
+
+    resetDraftMirrorCoordinatorForTests();
+    await useLandingDraftStore.persist.rehydrate();
+    return receipt;
+  }
+
+  it.each([
+    { minor: 0, newer: false },
+    { minor: 0, newer: true },
+    { minor: 1, newer: false },
+    { minor: 1, newer: true },
+  ])(
+    "settles an offline empty close after restart on 1.$minor (newer=$newer)",
+    async ({ minor, newer }) => {
+      const receipt = await closeOfflineAndRestart();
+      const other = startDraft(id, 2, "other", 2);
+      if (newer) computer.rows = [other];
+      negotiate(minor);
+      await openOnComputer();
+      expect(pendingLandingDraftDeleteHostId(id)).toBeNull();
+      expect(computer.rows).toEqual(newer ? [other] : []);
+      expect(computer.deletes).toEqual(minor === 0 && !newer ? [id] : []);
+      expect(computer.checkedDeletes).toMatchObject(
+        minor === 1
+          ? [
+              {
+                operationId: receipt?.operationId,
+                expectedRevision: 1,
+                storeId: computer.storeId,
+              },
+            ]
+          : [],
+      );
+      if (newer)
+        expect(useLandingDraftStore.getState().drafts).toMatchObject([
+          { closedOnThisDevice: true, content: typed("other") },
+        ]);
+    },
+  );
+
+  it("never downgrades an offline empty close after a checked dispatch", async () => {
+    await closeOfflineAndRestart();
+    negotiate(1);
+    computer.unavailable = true;
+    await openOnComputer();
+    expect(computer.checkedDeletes).toHaveLength(1);
+    expect(sentLandingVersion(id)?.landing.boundRevision).toBe(1);
+    releaseDraftMirrorSession(COMPUTER);
+    negotiate(0);
+    await openOnComputer();
+    expect(computer.deletes).toEqual([]);
+    expect(pendingLandingDraftDeleteHostId(id)).toBe(COMPUTER);
+    releaseDraftMirrorSession(COMPUTER);
+    negotiate(1);
+    computer.unavailable = false;
+    await openOnComputer();
+    expect(computer.checkedDeletes).toEqual([
+      computer.checkedDeletes[0],
+      computer.checkedDeletes[0],
+    ]);
+    expect(computer.rows).toEqual([]);
+    expect(pendingLandingDraftDeleteHostId(id)).toBeNull();
+  });
+
   it("replays the installed version on empty close after a disconnected session", async () => {
     negotiate(1);
     computer.rows = [startDraft(id, 4, "before", 1)];
@@ -535,6 +624,65 @@ describe("two devices editing one Start draft", () => {
     expect(computer.deletes).toEqual([id]);
     expect(computer.rows).toEqual([]);
   });
+
+  it.each(
+    ["checked", "rc1", "cloud"].flatMap((route) =>
+      ["late", "failed"].map((answer) => ({ route, answer })),
+    ),
+  )(
+    "finishes an empty close without an installed revision on $route ($answer first save)",
+    async ({ route, answer }) => {
+      negotiate(route === "rc1" ? 0 : 1);
+      const open = route === "cloud" ? openInCloud : openOnComputer;
+      const session = await open();
+      const reply = Promise.withResolvers<void>();
+      const started = Promise.withResolvers<void>();
+      cloud.handlers.save = async (request) => {
+        started.resolve();
+        if (answer === "failed") throw new Error("unavailable");
+        const stored = cloud.serve.save(request);
+        await reply.promise;
+        return stored;
+      };
+      computer.beforeSave = () => started.resolve();
+      computer.answersAfter = reply.promise;
+      computer.refusesUpserts = answer === "failed";
+      bindLandingAdoptionHost(COMPUTER);
+      const state = useLandingDraftStore.getState;
+      state().createDraftWithId(id, null);
+      state().setDraftContent(id, typed("clear this"), null);
+      const writing = session.flush([id]);
+      try {
+        await started.promise;
+        if (answer === "failed") await writing;
+        expect(row(id)?.adoption.state).toBe("adopted");
+        expect(row(id)?.mirrorBase).toBeUndefined();
+        state().setDraftContent(id, EMPTY_LANDING_DRAFT_CONTENT, null);
+        state().closeDraft(id);
+      } finally {
+        reply.resolve();
+        await writing;
+      }
+      await session.drainWrites([id]);
+      await settle();
+      releaseDraftMirrorSession(COMPUTER);
+      computer.refusesUpserts = false;
+      const next = await open();
+      await next.refresh();
+      await settle();
+      await next.drainWrites([id]);
+      expect(pendingLandingDraftDeleteHostId(id)).toBeNull();
+      expect(landingDraftIsRetired(id)).toBe(true);
+      expect(row(id)).toBeUndefined();
+      expect([
+        computer.deletes,
+        computer.checkedDeletes,
+        cloud.deletes,
+      ]).toEqual([[], [], []]);
+      const remote = route === "cloud" ? cloud.document(id) : computer.rows[0];
+      expect(remote?.revision).toBe(answer === "late" ? 1 : undefined);
+    },
+  );
 
   function captured() {
     const tab = row(id);
