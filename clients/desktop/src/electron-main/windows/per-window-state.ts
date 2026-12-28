@@ -1863,8 +1863,7 @@ export class PerWindowState {
       id !== windowId &&
       row.mirrorHostId === expected.mirrorHostId &&
       (passiveHostCopy(row) ||
-        (this.isLandingBound(id) &&
-          expected.ownershipEpoch === undefined &&
+        (expected.ownershipEpoch === undefined &&
           row.ownershipEpoch === undefined));
     const source = this.checkLandingSource(
       windowId,
@@ -2524,24 +2523,37 @@ export class PerWindowState {
     row: PerWindowLandingDraft,
     observed: boolean,
   ) {
-    const binding = this.landingBindings.get(peer);
-    if (!binding || !this.isLandingBound(peer)) return undefined;
+    // Mounting the verified writer brings back the account's other window
+    // rows before their renderers bind. They have storage, but no witness
+    // or permission to redirect writes from a previous window lifetime.
+    const owner = this.landingBindings.get(writer);
+    if (!owner || !this.isLandingBound(writer)) return undefined;
+    const binding = this.isLandingBound(peer)
+      ? this.landingBindings.get(peer)
+      : undefined;
+    if (
+      !binding &&
+      !this.store?.getWindowSnapshots()[peer]?.landingDrafts.includes(row)
+    )
+      return undefined;
     const key = siblingKey(peer, row.id);
     const existing = this.siblings.get(key);
-    if (existing) return existing.plan;
-    const witnessed = observed
-      ? this.witnesses.get(JSON.stringify([writer, peer, row.id]))
-      : undefined;
+    if (binding && existing?.current()) return existing.plan;
+    const witnessed =
+      binding && observed
+        ? this.witnesses.get(JSON.stringify([writer, peer, row.id]))
+        : undefined;
     // One incarnation per window and Clear. The ordinary ledger records
     // the reservation. Staging writes the copy and removal in one file.
     const plan = {
       successorId: closingDraftCopyId(peer, row.id, undefined, {
-        openSibling: credentialAccountHash(binding.accountId),
+        openSibling: credentialAccountHash(owner.accountId),
         clear: this.landingClearRevision,
         epoch: row.ownershipEpoch ?? null,
       }),
       ...(witnessed === undefined ? {} : { witnessed }),
     };
+    if (!binding) return plan;
     this.siblings.set(key, {
       windowId: peer,
       plan,
