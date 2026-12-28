@@ -386,7 +386,7 @@ export function IndexedBulkDeleteDialog(props: IndexedBulkDeleteDialogProps) {
     canDelete,
     requiresCurrentSelection,
     isPending: deleting,
-  } = useEpicIndexCheckedDelete(session);
+  } = useEpicIndexCheckedDelete(session, "selection");
   const { known, answer, unavailable, reopened, refresh } = useSelectionOpening(
     props,
     deleting,

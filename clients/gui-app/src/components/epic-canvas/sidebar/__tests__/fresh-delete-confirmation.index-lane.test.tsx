@@ -66,6 +66,7 @@ import {
 } from "@/components/epic-canvas/sidebar/test-support/index-lane-artifacts-section";
 import { TILES_UNTOUCHED } from "@/components/epic-canvas/sidebar/test-support/open-artifact-tiles-in-two-tabs";
 import { useArtifactIndexDisplaySession } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import { HOST_UNKNOWN_OUTCOME_NOTICE } from "@/lib/host/host-write-outcome";
 import { indexPinOf } from "@/stores/epics/artifact-index/artifact-index-store";
 
 /** Holds back frames of only these `kinds`. Returns their release. */
@@ -337,6 +338,49 @@ describe("an artifact row's Delete dialog across a loss of the index's standing"
     const [first, second] = deleteRequests();
     expect(second.actionId).not.toBe(first.actionId);
   });
+
+  it.each(["checked", "legacy", "pending", "lost confirmation"] as const)(
+    "handles a %s delete reply after the row leaves the tree",
+    async (route) => {
+      const legacy = route === "legacy";
+      if (legacy)
+        act(() =>
+          recordNegotiatedHostMethods(
+            mockLocalHostEntry.hostId,
+            LEGACY_COMPUTER,
+          ),
+        );
+      const held = rig.questions.holdNext(
+        legacy ? "deleteArtifact" : "deleteSubtree",
+      );
+      await openRowDialog();
+      fireEvent.click(await confirmEnabled());
+      await held.requested;
+
+      act(() => rig.lane.remove([markerOf("a-1")]));
+      await waitFor(() => {
+        expect(screen.queryByRole("dialog")).toBeNull();
+        expect(screen.queryByText("Spec one")).toBeNull();
+      });
+      expect(rig.queryClient.isMutating()).toBe(1);
+      expect(toasts.messages).toEqual([]);
+
+      if (route === "lost confirmation") loseStanding(rig);
+      act(() => {
+        if (legacy) held.release({ deleted: true });
+        else if (route === "pending") held.release({ outcome: "pending" });
+        else held.release(DELETE_OK);
+      });
+      await waitFor(() => expect(rig.queryClient.isMutating()).toBe(0));
+      expect(toasts.messages).toEqual(
+        route === "pending" || route === "lost confirmation"
+          ? [HOST_UNKNOWN_OUTCOME_NOTICE]
+          : [],
+      );
+      expect(deleteRequests()).toHaveLength(legacy ? 0 : 1);
+      expect(legacyIds()).toHaveLength(legacy ? 1 : 0);
+    },
+  );
 
   it("is disabled while the edit grant is unanswered, and enabled again when they can edit", async () => {
     await openRowDialog();

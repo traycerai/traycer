@@ -155,9 +155,12 @@ async function mount(): Promise<Mounted> {
   await waitFor(() => expect(held.result.current).not.toBeNull());
   const session = held.result.current;
   if (session === null) throw new Error("no index session");
-  const view = renderHook(() => useEpicIndexCheckedDelete(session), {
-    wrapper: SwitchableWrapper,
-  });
+  const view = renderHook(
+    () => useEpicIndexCheckedDelete(session, "selection"),
+    {
+      wrapper: SwitchableWrapper,
+    },
+  );
   return {
     session,
     deleteSubtrees: (authority, targets, picked, selectionIsCurrent) =>

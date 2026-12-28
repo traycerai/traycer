@@ -262,8 +262,10 @@ export function LaneArtifactDeleteDialog(props: {
   const restoreAvailable = useDeletedArtifactsAvailable(useEpicSessionHostId());
   const summary = useSubtreeSummary({ session, nodeId, open, standing });
   const confirming = useRef(false);
-  const { deleteSubtrees, canDelete, isPending } =
-    useEpicIndexCheckedDelete(session);
+  const { deleteSubtrees, canDelete, isPending } = useEpicIndexCheckedDelete(
+    session,
+    "row",
+  );
   const applyDeleted = useApplyCheckedArtifactDeletes(session.epicId, tabId);
   const { current, refresh } = summary;
   const subtreeToken = current?.subtreeToken ?? null;
@@ -294,7 +296,7 @@ export function LaneArtifactDeleteDialog(props: {
       .then(([result]) => {
         if (!action.mayReport()) return;
         if (!action.isCurrent()) {
-          toastIndeterminateHostWrite();
+          if (result.outcome !== "deleted") toastIndeterminateHostWrite();
           return;
         }
         if (result.outcome === "pending") {

@@ -91,6 +91,8 @@ interface DeleteBatch {
   readonly hostId: string;
   readonly requester: HostClient<HostRpcRegistry>;
   readonly isCurrent: () => boolean;
+  /** A successful reply can outlive the single row its own delete removed. */
+  readonly acceptsDetachedReceipt: () => boolean;
   /** Read at each dispatch. A reply to a request already sent stands. */
   readonly mayEdit: () => boolean;
   readonly press: WritePress;
@@ -197,6 +199,8 @@ async function sendCheckedDelete(
         write: batch.press,
         settings: null,
       });
+      if (response.outcome === "deleted" && batch.acceptsDetachedReceipt())
+        return response;
       if (!attempt.isCurrent()) return PENDING;
       if (response.outcome !== "pending") return response;
     } catch (cause: unknown) {
@@ -255,6 +259,8 @@ async function sendLegacyDelete(
       { batch, artifactId, pinIsCurrent, idempotencyKey: crypto.randomUUID() },
       { write: batch.press, settings: null },
     );
+    if (response.deleted && batch.acceptsDetachedReceipt())
+      return { outcome: "deleted" };
     if (!batch.isCurrent()) return PENDING;
     return response.deleted ? { outcome: "deleted" } : { outcome: "notLive" };
   } catch (cause: unknown) {
@@ -287,7 +293,10 @@ function legacyPinGuard(
  * One press supplies the account and backend for every root and every receipt
  * ask, including roots that are still waiting for a dispatch slot.
  */
-export function useEpicIndexCheckedDelete(session: ArtifactIndexSession) {
+export function useEpicIndexCheckedDelete(
+  session: ArtifactIndexSession,
+  source: "row" | "selection",
+) {
   const client = useEpicSessionHostClient();
   const handle = useMaybeOpenEpicHandle();
   const canEdit = isEditableRole(useEpicPermissionRole());
@@ -313,11 +322,13 @@ export function useEpicIndexCheckedDelete(session: ArtifactIndexSession) {
       binding.current = null;
     };
   }, [session, client]);
+  const sameAuthority = (authority: EpicIndexSummaryAuthority): boolean =>
+    client?.getActiveHostId() === authority.hostId &&
+    epicIndexConfirmationOf(session) === authority.confirmation;
   const isCurrent = (authority: EpicIndexSummaryAuthority): boolean =>
     binding.current?.session === session &&
     binding.current.client === client &&
-    client?.getActiveHostId() === authority.hostId &&
-    epicIndexConfirmationOf(session) === authority.confirmation;
+    sameAuthority(authority);
   const mutation = useMutation({
     mutationFn: (batch: DeleteBatch) =>
       mapWithConcurrency(batch.targets, 3, ({ target, pinIsCurrent }) =>
@@ -377,6 +388,14 @@ export function useEpicIndexCheckedDelete(session: ArtifactIndexSession) {
         hostId: authority.hostId,
         requester: client.createRequesterForHostId(authority.hostId),
         isCurrent: current,
+        // The index can remove the row and its dialog before the RPC answers.
+        // Accept only the receipt. Dispatch and UI effects still require the binding.
+        acceptsDetachedReceipt: () =>
+          source === "row" &&
+          binding.current === null &&
+          !writePressEnded(press) &&
+          sameAuthority(authority) &&
+          deleteRoute(authority.hostId) === route,
         mayEdit,
         press,
         targets: targets.map((target) => {
