@@ -405,6 +405,50 @@ describe("epic route record polls across a park (plan C, C1)", () => {
     expect(retry).toHaveBeenCalledTimes(1);
   });
 
+  it("gives an unchecked chat one retry on first display even if the host still lacks evidence", async () => {
+    const { handle, retry } = buildParkableSession();
+    __getOpenEpicRegistryForTests().acquireMounted(EPIC_ID, () => handle);
+    handleHostIds.set(handle, CHAT_HOST_ID);
+    recordNegotiatedHostManifest(CHAT_HOST_ID, {
+      "epic.retryChatMigration": { major: 1, minor: 0 },
+    });
+    const chat = acquireChatLease(CHAT_ID);
+    const answer = () =>
+      chat.store.setState({
+        accessVerdictEpoch: chat.store.getState().connectionEpoch,
+        accessVerdict: { kind: "refused", code: "unchecked-no-evidence" },
+      });
+    answer();
+    render(
+      <EpicSurfaceActiveContext value>
+        <BodyHarness handle={handle} fixture={fixture} />
+      </EpicSurfaceActiveContext>,
+    );
+    expect(retry).not.toHaveBeenCalled();
+    const check = finishedCheck();
+    await act(async () => {
+      handle.store.setState({ chatMigration: check });
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(retry).toHaveBeenCalledTimes(1);
+    act(() =>
+      handle.store.setState({
+        chatMigration: {
+          ...check,
+          result: { ...check.result, runId: 2, outcome: "updating" },
+        },
+      }),
+    );
+    await act(async () => {
+      answer();
+      handle.store.setState({
+        chatMigration: { ...check, result: { ...check.result, runId: 2 } },
+      });
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(retry).toHaveBeenCalledTimes(1);
+  });
+
   it("waits for demand on a visible reconnect and drops a resolved check", () => {
     const { handle } = buildParkableSession();
     __getOpenEpicRegistryForTests().acquireMounted(EPIC_ID, () => handle);
@@ -429,7 +473,7 @@ describe("epic route record polls across a park (plan C, C1)", () => {
     act(() =>
       chat.store.setState({
         accessVerdictEpoch: chat.store.getState().connectionEpoch,
-        accessVerdict: { kind: "refused", code: "unchecked-no-evidence" },
+        accessVerdict: { kind: "refused", code: "unchecked-team" },
       }),
     );
     act(() =>
@@ -490,7 +534,13 @@ describe("epic route record polls across a park (plan C, C1)", () => {
   it.each([
     ["done", "unchecked-unreachable", 1],
     ["could-not-finish", "unchecked-unreachable", 1],
-    ["could-not-finish", "unchecked-no-evidence", 0],
+    ["done", "unchecked-no-evidence", 1],
+    ["could-not-finish", "unchecked-no-evidence", 1],
+    ["done", "unchecked-team", 0],
+    ["done", "not-owner", 0],
+    ["done", "not-live-owner", 0],
+    ["done", "task-denied", 0],
+    ["done", "agent", 0],
   ] as const)(
     "keeps a warm return after %s until this connection answers %s",
     async (outcome, code, expected) => {
@@ -499,7 +549,7 @@ describe("epic route record polls across a park (plan C, C1)", () => {
       handleHostIds.set(handle, CHAT_HOST_ID);
       const check = finishedCheck();
       // A storage failure before listing any chat reports zero counts but
-      // keeps the last unreachable verdict on the chat stream.
+      // keeps the last unchecked verdict on the chat stream.
       const result =
         outcome === "done"
           ? check.result
@@ -596,7 +646,7 @@ describe("epic route record polls across a park (plan C, C1)", () => {
     expect(retry).toHaveBeenCalledTimes(2);
     for (const chat of chats)
       chat.store.setState({
-        accessVerdict: { kind: "refused", code: "unchecked-no-evidence" },
+        accessVerdict: { kind: "refused", code: "unchecked-team" },
       });
     warm.rerender(body(false));
     warm.rerender(body(true));
