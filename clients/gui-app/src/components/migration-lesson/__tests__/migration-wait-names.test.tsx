@@ -493,7 +493,6 @@ describe("migration wait names", () => {
       Promise.resolve(parsedCloudList(rows)),
     );
     await waitForCachedCloudRows(task, 9);
-    await waitForRows(9);
     const queryKey = cloudChatListQueryKey({
       hostId: HOST_ID,
       viewerUserId: "lesson-viewer",
@@ -535,19 +534,61 @@ describe("migration wait names", () => {
       Promise.resolve(parsedCloudList(rows)),
     );
     await waitForCachedCloudRows(task, 9);
-    await waitForRows(9);
     const callsBeforeReplacement = task.cloudListCalls();
     const currentAnswer = deferredCloudList();
     task.setCloudListAnswer(() => currentAnswer.promise);
 
-    await replaceWithExpectedSession(task);
+    const replacement = await openRigWithoutRecordsOfTask(6, task.epicId);
+    await act(async () => {
+      replacement.transport.send({
+        ...lessonSnapshot(
+          {
+            state: "running",
+            progress: { phase: "upload", chunksDone: 1, chunksTotal: 3 },
+          },
+          NEXT_EPOCH,
+          null,
+        ),
+        migration: {
+          state: "running",
+          progress: { phase: "upload", chunksDone: 1, chunksTotal: 3 },
+        },
+      });
+      await replacement.rig.handle.flush();
+    });
+    task.renderAgain({
+      sessionHandle: replacement.rig.handle,
+      sessionPresentation: null,
+    });
+    await waitFor(() => expect(task.windowNode()).not.toBeNull());
+    const queryKey = cloudChatListQueryKey({
+      hostId: HOST_ID,
+      viewerUserId: "lesson-viewer",
+      taskId: TASK_ID,
+    });
+    const currentRead = task.queryClient.invalidateQueries({ queryKey });
     await waitFor(() =>
       expect(task.cloudListCalls()).toBe(callsBeforeReplacement + 1),
+    );
+
+    await act(async () => {
+      replacement.transport.send({
+        ...lessonSnapshot({ state: "expected" }, NEXT_EPOCH, null),
+        migration: {
+          state: "running",
+          progress: { phase: "upload", chunksDone: 1, chunksTotal: 3 },
+        },
+      });
+      await replacement.rig.handle.flush();
+    });
+    await waitFor(() =>
+      expect(task.windowNode()?.getAttribute("data-layout")).toBe("banded"),
     );
     await waitForRows(0);
     expect(task.cloudListCalls()).toBe(callsBeforeReplacement + 1);
 
     currentAnswer.resolve(parsedCloudList(rows));
+    await currentRead;
     await waitForCachedCloudRows(task, 9);
     await waitForRows(9);
     expect(task.cloudListCalls()).toBe(callsBeforeReplacement + 1);
