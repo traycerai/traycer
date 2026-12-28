@@ -2,10 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { HtmlSource } from "@traycer/html-source";
 import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schemas";
 import type { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
-import type {
-  CanvasBox,
-  CanvasElementLocator,
-} from "@/lib/sandbox/canvas-bridge";
+import type { CanvasBox } from "@/lib/sandbox/canvas-bridge";
 import { frameCommentStatus } from "@/lib/comments/frame-comment-positions";
 import { stackPinsOnOneSpot } from "@/lib/comments/stack-comment-pins";
 import {
@@ -36,7 +33,16 @@ function usePinFlash(epicId: string) {
   return flash;
 }
 
-type LocateWithoutId = (threadId: string) => CanvasElementLocator | null;
+/** An element of the page, and which of its text a comment is on, if any. */
+export interface PlaceWithoutId {
+  readonly marker: number;
+  readonly range: {
+    readonly start: number;
+    readonly end: number;
+    readonly quotedText: string;
+  } | null;
+}
+type LocateWithoutId = (threadId: string) => PlaceWithoutId | null;
 
 async function commentThreadBox(
   bridge: SandboxBridgeHost,
@@ -44,24 +50,29 @@ async function commentThreadBox(
   locateWithoutId: LocateWithoutId,
 ): Promise<CanvasBox | null> {
   const tid = thread.data.elementId;
-  if (tid === undefined) return null;
-  if (
-    thread.data.anchorKind === "text" &&
-    thread.data.startOffset !== undefined &&
-    thread.data.endOffset !== undefined
-  ) {
-    const box = await bridge.textRangeRect({
-      tid,
-      start: thread.data.startOffset,
-      end: thread.data.endOffset,
-      quotedText: thread.data.quotedText,
-    });
+  if (tid !== undefined) {
+    if (
+      thread.data.anchorKind === "text" &&
+      thread.data.startOffset !== undefined &&
+      thread.data.endOffset !== undefined
+    ) {
+      const box = await bridge.textRangeRect({
+        tid,
+        start: thread.data.startOffset,
+        end: thread.data.endOffset,
+        quotedText: thread.data.quotedText,
+      });
+      if (box !== null) return box;
+    }
+    const box = await bridge.elementBox({ tid });
     if (box !== null) return box;
   }
-  const box = await bridge.elementBox({ tid });
-  if (box !== null) return box;
-  const locator = locateWithoutId(thread.threadId);
-  return locator === null ? null : bridge.elementBox(locator);
+  const place = locateWithoutId(thread.threadId);
+  if (place === null) return null;
+  const { marker, range } = place;
+  return range === null
+    ? bridge.elementBox({ marker })
+    : bridge.textRangeRect({ marker, ...range });
 }
 async function readPinBoxes(
   bridge: SandboxBridgeHost,
@@ -148,7 +159,7 @@ export function FrameCommentPins(props: {
   readonly source: HtmlSource | null;
   readonly bridge: SandboxBridgeHost | null;
   readonly frame: HTMLIFrameElement | null;
-  /** Where a comment's element is in a page that does not have its id. */
+  /** Where a comment is in a page that has no id for its element. */
   readonly locateWithoutId: LocateWithoutId;
   /** Hears which comments' elements a loaded page does not have. */
   readonly onUnplaced: (threadIds: readonly string[]) => void;

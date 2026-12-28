@@ -29,6 +29,12 @@ export { insertTid, setAttribute, setTextContent, setTextNode } from "./edits";
 export { setStyleDeclaration } from "./style";
 export { findLiteralText, textInSourceRange } from "./text";
 export { commentAnchorStatus, type CommentAnchorQuery } from "./comment-anchor";
+export {
+  locatePassage,
+  TEXT_OUTSIDE_PASSAGES,
+  type LocatedPassage,
+  type Passage,
+} from "./passage";
 export { hasSafeStyleUrls } from "./style-urls";
 export {
   readRootCustomProperties,

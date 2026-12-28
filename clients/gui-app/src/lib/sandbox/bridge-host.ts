@@ -688,12 +688,13 @@ export class SandboxBridgeHost {
     );
   }
 
-  textRangeRect(params: {
-    readonly tid: string;
-    readonly start: number;
-    readonly end: number;
-    readonly quotedText?: string;
-  }): Promise<CanvasBox | null> {
+  textRangeRect(
+    params: CanvasElementLocator & {
+      readonly start: number;
+      readonly end: number;
+      readonly quotedText?: string;
+    },
+  ): Promise<CanvasBox | null> {
     return this.canvasRequest("text-range-rect", params).then((result) =>
       canvasRecord(result) ? parseCanvasBox(result.box) : null,
     );

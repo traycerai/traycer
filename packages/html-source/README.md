@@ -52,6 +52,7 @@ if (identified.ok) {
 | `setTextContent(text, locator, newText)`              | Replaces the inner text of an element with only text children.                                                       |
 | `setTextNode(text, locator, index, newText)`          | Replaces a direct text child; zero-based index counts text children only, including whitespace.                      |
 | `findLiteralText(text, locator, quote)`               | First matching source range, or `null`; matches decoded text, then normalized whitespace, across inline descendants. |
+| `locatePassage(text, {quote, before, after})`         | The one place where the quote stands with the words around it, as an element and a range of its text, or `null`.     |
 | `replaceRange(text, {start, end, replacement})`       | `{text, splices}`; low-level primitive without HTML semantics.                                                       |
 
 Every function that takes `text` and a locator also takes an `HtmlSource`, and a

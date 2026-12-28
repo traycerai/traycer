@@ -3171,10 +3171,23 @@ const commentAnchorSchemaPreNoteId = lazySchema(() =>
     textAnchorSchema,
   ]),
 );
-/** The anchor a thread stores, with the drawn item a point is on. */
+/** The words on each side of a quote, "" at an end of the page. */
+const besideQuoteShape = {
+  before: z.string().optional(),
+  after: z.string().optional(),
+};
+/**
+ * The anchor a thread stores, with the drawn item a point is on. A comment on
+ * no element can name the HTML page it is about as `artboard`. With the words
+ * beside its quote it is marked there, for as long as the page has them once.
+ */
 export const commentAnchorSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
-    z.object({ kind: z.literal("artifact") }),
+    z.object({
+      kind: z.literal("artifact"),
+      artboard: z.string().optional(),
+      ...besideQuoteShape,
+    }),
     canvasPointAnchorSchema,
     elementAnchorSchema,
     textAnchorSchema,
@@ -3549,8 +3562,12 @@ const commentThreadDataSchemaPreNoteId = lazySchema(() =>
   }),
 );
 /** 1.4 adds the drawn item a canvas-point anchor is on; 1.3 stays frozen. */
-export const commentThreadDataSchema = lazySchema(() =>
+const commentThreadDataSchemaPreBesideQuote = lazySchema(() =>
   commentThreadDataSchemaPreNoteId.extend({ noteId: z.string().optional() }),
+);
+/** 1.5 adds the words beside the quote of an artifact anchor; 1.4 stays frozen. */
+export const commentThreadDataSchema = lazySchema(() =>
+  commentThreadDataSchemaPreBesideQuote.extend(besideQuoteShape),
 );
 
 export const commentThreadWireSchemaPreAnchor = lazySchema(() =>
@@ -3570,6 +3587,11 @@ export const commentThreadWireSchemaPreCanvasPoint = lazySchema(() =>
 export const commentThreadWireSchemaPreNoteId = lazySchema(() =>
   commentThreadWireSchemaPreAnchor.extend({
     data: commentThreadDataSchemaPreNoteId,
+  }),
+);
+export const commentThreadWireSchemaPreBesideQuote = lazySchema(() =>
+  commentThreadWireSchemaPreAnchor.extend({
+    data: commentThreadDataSchemaPreBesideQuote,
   }),
 );
 export const commentThreadWireSchema = lazySchema(() =>
@@ -3611,6 +3633,12 @@ export const listCommentThreadsResponseSchemaPreNoteId = lazySchema(() =>
   }),
 );
 /** 1.4 adds the drawn item a canvas-point anchor is on; 1.3 stays frozen. */
+export const listCommentThreadsResponseSchemaPreBesideQuote = lazySchema(() =>
+  listCommentThreadsResponseSchemaPreAnchor.extend({
+    threads: z.array(commentThreadWireSchemaPreBesideQuote),
+  }),
+);
+/** 1.5 adds the words beside the quote of an artifact anchor; 1.4 stays frozen. */
 export const listCommentThreadsResponseSchema = lazySchema(() =>
   listCommentThreadsResponseSchemaPreAnchor.extend({
     threads: z.array(commentThreadWireSchema),
