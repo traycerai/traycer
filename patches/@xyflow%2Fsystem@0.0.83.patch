@@ -1,13 +1,15 @@
 diff --git a/dist/esm/index.js b/dist/esm/index.js
-index 200b77265eca746bb1b712e41a9a92ab58f57c6d..1d9d7275ecf8fca17e373759d1dd466a151602cc 100644
+index 200b77265eca746bb1b712e41a9a92ab58f57c6d..7193a4fb84356d6b994a685db4fb74774d98e425 100644
 --- a/dist/esm/index.js
 +++ b/dist/esm/index.js
-@@ -2855,6 +2855,12 @@ function createPanZoomHandler({ zoomPanValues, panOnDrag, onPaneContextMenu, onT
+@@ -2854,11 +2854,18 @@ function createPanZoomStartHandler({ zoomPanValues, onDraggingChange, onPanZoomS
+ function createPanZoomHandler({ zoomPanValues, panOnDrag, onPaneContextMenu, onTransformChange, onPanZoom, }) {
      return (event) => {
          zoomPanValues.usedRightMouseButton = !!(onPaneContextMenu && isRightClickPan(panOnDrag, zoomPanValues.mouseButton ?? 0));
++        const viewport = transformToViewport(event.transform);
          if (!event.sourceEvent?.sync) {
 +            const { reported } = zoomPanValues;
-+            reported.push(event.transform);
++            reported.push(viewport);
 +            // Without a controlled viewport nothing is handed back to clear these.
 +            if (reported.length > 256) {
 +                reported.shift();
@@ -15,11 +17,16 @@ index 200b77265eca746bb1b712e41a9a92ab58f57c6d..1d9d7275ecf8fca17e373759d1dd466a
              onTransformChange([event.transform.x, event.transform.y, event.transform.k]);
          }
          if (onPanZoom && !event.sourceEvent?.internal) {
-@@ -2961,14 +2967,15 @@ function XYPanZoom({ domNode, minZoom, maxZoom, translateExtent, viewport, onPan
+-            onPanZoom?.(event.sourceEvent, transformToViewport(event.transform));
++            onPanZoom?.(event.sourceEvent, viewport);
+         }
+     };
+ }
+@@ -2961,14 +2968,15 @@ function XYPanZoom({ domNode, minZoom, maxZoom, translateExtent, viewport, onPan
          timerId: undefined,
          panScrollTimeout: undefined,
          isPanScrolling: false,
-+        // Transforms reported to the app that it has yet to hand back through `syncViewport`.
++        // Viewports reported to the app that it has yet to hand back through `syncViewport`.
 +        reported: [],
      };
      const bbox = domNode.getBoundingClientRect();
@@ -34,7 +41,7 @@ index 200b77265eca746bb1b712e41a9a92ab58f57c6d..1d9d7275ecf8fca17e373759d1dd466a
       */
      let cachedExtent = [
          [0, 0],
-@@ -3013,7 +3020,8 @@ function XYPanZoom({ domNode, minZoom, maxZoom, translateExtent, viewport, onPan
+@@ -3013,7 +3021,8 @@ function XYPanZoom({ domNode, minZoom, maxZoom, translateExtent, viewport, onPan
      // public functions
      function update({ noWheelClassName, noPanClassName, onPaneContextMenu, userSelectionActive, panOnScroll, panOnDrag, panOnScrollMode, panOnScrollSpeed, preventScrolling, zoomOnPinch, zoomOnScroll, zoomOnDoubleClick, panActivationKeyPressed = false, zoomActivationKeyPressed, lib, onTransformChange, connectionInProgress, paneClickDistance, selectionOnDrag, }) {
          if (userSelectionActive && !zoomPanValues.isZoomingOrPanning) {
@@ -44,7 +51,7 @@ index 200b77265eca746bb1b712e41a9a92ab58f57c6d..1d9d7275ecf8fca17e373759d1dd466a
          }
          const isPanOnScroll = panOnScroll && !zoomActivationKeyPressed && !userSelectionActive;
          d3ZoomInstance.clickDistance(selectionOnDrag ? Infinity : !isNumeric(paneClickDistance) || paneClickDistance < 0 ? 0 : paneClickDistance);
-@@ -3091,6 +3099,7 @@ function XYPanZoom({ domNode, minZoom, maxZoom, translateExtent, viewport, onPan
+@@ -3091,6 +3100,7 @@ function XYPanZoom({ domNode, minZoom, maxZoom, translateExtent, viewport, onPan
      }
      function destroy() {
          d3ZoomInstance.on('zoom', null);
@@ -52,7 +59,7 @@ index 200b77265eca746bb1b712e41a9a92ab58f57c6d..1d9d7275ecf8fca17e373759d1dd466a
      }
      async function setViewportConstrained(viewport, extent, translateExtent) {
          const nextTransform = viewportToTransform(viewport);
-@@ -3109,9 +3118,20 @@ function XYPanZoom({ domNode, minZoom, maxZoom, translateExtent, viewport, onPan
+@@ -3109,9 +3119,21 @@ function XYPanZoom({ domNode, minZoom, maxZoom, translateExtent, viewport, onPan
          if (d3Selection) {
              const nextTransform = viewportToTransform(viewport);
              const currentTransform = d3Selection.property('__zoom');
@@ -69,23 +76,26 @@ index 200b77265eca746bb1b712e41a9a92ab58f57c6d..1d9d7275ecf8fca17e373759d1dd466a
 +            /*
 +             * A controlled viewport comes back an effect late. When a gesture has moved on by then,
 +             * the late one would take d3-zoom back, and the gesture would carry on from there.
++             * Only the very object that was reported counts: the app can ask for equal coordinates.
 +             */
-+            const echo = reported.findIndex(({ x, y, k }) => k === viewport.zoom && x === viewport.x && y === viewport.y);
++            const echo = reported.indexOf(viewport);
 +            reported.splice(0, echo === -1 ? reported.length : echo + 1);
 +            if (reported.length === 0) {
                  // eslint-disable-next-line @typescript-eslint/ban-ts-comment
                  // @ts-ignore
                  d3ZoomInstance?.transform(d3Selection, nextTransform, null, { sync: true });
 diff --git a/dist/esm/index.mjs b/dist/esm/index.mjs
-index 200b77265eca746bb1b712e41a9a92ab58f57c6d..1d9d7275ecf8fca17e373759d1dd466a151602cc 100644
+index 200b77265eca746bb1b712e41a9a92ab58f57c6d..7193a4fb84356d6b994a685db4fb74774d98e425 100644
 --- a/dist/esm/index.mjs
 +++ b/dist/esm/index.mjs
-@@ -2855,6 +2855,12 @@ function createPanZoomHandler({ zoomPanValues, panOnDrag, onPaneContextMenu, onT
+@@ -2854,11 +2854,18 @@ function createPanZoomStartHandler({ zoomPanValues, onDraggingChange, onPanZoomS
+ function createPanZoomHandler({ zoomPanValues, panOnDrag, onPaneContextMenu, onTransformChange, onPanZoom, }) {
      return (event) => {
          zoomPanValues.usedRightMouseButton = !!(onPaneContextMenu && isRightClickPan(panOnDrag, zoomPanValues.mouseButton ?? 0));
++        const viewport = transformToViewport(event.transform);
          if (!event.sourceEvent?.sync) {
 +            const { reported } = zoomPanValues;
-+            reported.push(event.transform);
++            reported.push(viewport);
 +            // Without a controlled viewport nothing is handed back to clear these.
 +            if (reported.length > 256) {
 +                reported.shift();
@@ -93,11 +103,16 @@ index 200b77265eca746bb1b712e41a9a92ab58f57c6d..1d9d7275ecf8fca17e373759d1dd466a
              onTransformChange([event.transform.x, event.transform.y, event.transform.k]);
          }
          if (onPanZoom && !event.sourceEvent?.internal) {
-@@ -2961,14 +2967,15 @@ function XYPanZoom({ domNode, minZoom, maxZoom, translateExtent, viewport, onPan
+-            onPanZoom?.(event.sourceEvent, transformToViewport(event.transform));
++            onPanZoom?.(event.sourceEvent, viewport);
+         }
+     };
+ }
+@@ -2961,14 +2968,15 @@ function XYPanZoom({ domNode, minZoom, maxZoom, translateExtent, viewport, onPan
          timerId: undefined,
          panScrollTimeout: undefined,
          isPanScrolling: false,
-+        // Transforms reported to the app that it has yet to hand back through `syncViewport`.
++        // Viewports reported to the app that it has yet to hand back through `syncViewport`.
 +        reported: [],
      };
      const bbox = domNode.getBoundingClientRect();
@@ -112,7 +127,7 @@ index 200b77265eca746bb1b712e41a9a92ab58f57c6d..1d9d7275ecf8fca17e373759d1dd466a
       */
      let cachedExtent = [
          [0, 0],
-@@ -3013,7 +3020,8 @@ function XYPanZoom({ domNode, minZoom, maxZoom, translateExtent, viewport, onPan
+@@ -3013,7 +3021,8 @@ function XYPanZoom({ domNode, minZoom, maxZoom, translateExtent, viewport, onPan
      // public functions
      function update({ noWheelClassName, noPanClassName, onPaneContextMenu, userSelectionActive, panOnScroll, panOnDrag, panOnScrollMode, panOnScrollSpeed, preventScrolling, zoomOnPinch, zoomOnScroll, zoomOnDoubleClick, panActivationKeyPressed = false, zoomActivationKeyPressed, lib, onTransformChange, connectionInProgress, paneClickDistance, selectionOnDrag, }) {
          if (userSelectionActive && !zoomPanValues.isZoomingOrPanning) {
@@ -122,7 +137,7 @@ index 200b77265eca746bb1b712e41a9a92ab58f57c6d..1d9d7275ecf8fca17e373759d1dd466a
          }
          const isPanOnScroll = panOnScroll && !zoomActivationKeyPressed && !userSelectionActive;
          d3ZoomInstance.clickDistance(selectionOnDrag ? Infinity : !isNumeric(paneClickDistance) || paneClickDistance < 0 ? 0 : paneClickDistance);
-@@ -3091,6 +3099,7 @@ function XYPanZoom({ domNode, minZoom, maxZoom, translateExtent, viewport, onPan
+@@ -3091,6 +3100,7 @@ function XYPanZoom({ domNode, minZoom, maxZoom, translateExtent, viewport, onPan
      }
      function destroy() {
          d3ZoomInstance.on('zoom', null);
@@ -130,7 +145,7 @@ index 200b77265eca746bb1b712e41a9a92ab58f57c6d..1d9d7275ecf8fca17e373759d1dd466a
      }
      async function setViewportConstrained(viewport, extent, translateExtent) {
          const nextTransform = viewportToTransform(viewport);
-@@ -3109,9 +3118,20 @@ function XYPanZoom({ domNode, minZoom, maxZoom, translateExtent, viewport, onPan
+@@ -3109,9 +3119,21 @@ function XYPanZoom({ domNode, minZoom, maxZoom, translateExtent, viewport, onPan
          if (d3Selection) {
              const nextTransform = viewportToTransform(viewport);
              const currentTransform = d3Selection.property('__zoom');
@@ -147,8 +162,9 @@ index 200b77265eca746bb1b712e41a9a92ab58f57c6d..1d9d7275ecf8fca17e373759d1dd466a
 +            /*
 +             * A controlled viewport comes back an effect late. When a gesture has moved on by then,
 +             * the late one would take d3-zoom back, and the gesture would carry on from there.
++             * Only the very object that was reported counts: the app can ask for equal coordinates.
 +             */
-+            const echo = reported.findIndex(({ x, y, k }) => k === viewport.zoom && x === viewport.x && y === viewport.y);
++            const echo = reported.indexOf(viewport);
 +            reported.splice(0, echo === -1 ? reported.length : echo + 1);
 +            if (reported.length === 0) {
                  // eslint-disable-next-line @typescript-eslint/ban-ts-comment

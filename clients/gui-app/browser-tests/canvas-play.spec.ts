@@ -1671,39 +1671,14 @@ test.describe("a two-finger pinch on the canvas", () => {
   }) => {
     await open(page);
     const boardA = page.locator('iframe[title="A"]');
-    const flow = await page
-      .getByRole("application", { name: "Canvas workspace" })
-      .boundingBox();
     const boxBefore = await boardA.boundingBox();
-    if (flow === null || boxBefore === null)
-      throw new Error("the canvas is not shown");
-    const start = { x: flow.x + 500, y: flow.y + flow.height - 120 };
-
-    // Touches sent from out here cannot be timed to land in that gap, so the
-    // page sends its own: right as the timer the first move set hands the
-    // zoom over, and again once React has caught up.
-    await page.evaluate(async (middle) => {
-      const pane = document.querySelector(".react-flow__pane");
-      if (pane === null) throw new Error("the canvas is not mounted");
-      const send = (type: string, right: number, halfGap: number): void => {
-        const fingers = [-halfGap, halfGap].map(
-          (offset, index) =>
-            new Touch({
-              identifier: index + 1,
-              target: pane,
-              clientX: middle.x + right + offset,
-              clientY: middle.y,
-            }),
-        );
-        pane.dispatchEvent(
-          new TouchEvent(type, {
-            bubbles: true,
-            cancelable: true,
-            touches: type === "touchend" ? [] : fingers,
-            changedTouches: fingers,
-          }),
-        );
-      };
+    if (boxBefore === null) throw new Error("board A has no box");
+    const start = await installFingers(page);
+    // The second move lands right as the timer the first one set hands the
+    // zoom over, and the third once React has caught up.
+    await page.evaluate(async () => {
+      const send = (window as FingersWindow).__sendFingers;
+      if (send === undefined) throw new Error("the fingers are not installed");
       send("touchstart", 0, 40);
       const setTimer = window.setTimeout;
       await new Promise<void>((movedOn) => {
@@ -1713,14 +1688,17 @@ test.describe("a two-finger pinch on the canvas", () => {
             movedOn();
             send("touchmove", 8, 55);
           }, wait)) as typeof window.setTimeout;
-        send("touchmove", 4, 47.5);
-        window.setTimeout = setTimer;
+        try {
+          send("touchmove", 4, 47.5);
+        } finally {
+          window.setTimeout = setTimer;
+        }
       });
       for (let frame = 0; frame < 4; frame += 1)
         await new Promise((next) => requestAnimationFrame(next));
       send("touchmove", 12, 80);
       send("touchend", 12, 80);
-    }, start);
+    });
 
     // The fingers ended 12px to the right and twice as far apart.
     await expect(async () => {
@@ -1730,7 +1708,104 @@ test.describe("a two-finger pinch on the canvas", () => {
       expect(box.y).toBeCloseTo(start.y + (boxBefore.y - start.y) * 2, 0);
     }).toPass({ intervals: [50, 100], timeout: 2000 });
   });
+
+  // Both page switches leave right behind a pinch that is still on the layer.
+  // The first pinch passes through the coordinates the new page opens at; for
+  // the second, React Flow has those drawn already.
+  for (const [when, panned] of [
+    ["the pinch before it passed through that view", 30],
+    ["the pinch before it began at that view", 0],
+  ] as const) {
+    test(`opens a new page at its own view when ${when}`, async ({ page }) => {
+      await open(page);
+      const viewport = page.locator(".react-flow__viewport");
+      const drawn = () => viewport.evaluate((el) => el.style.transform);
+      const opening = await drawn();
+      const middle = await installFingers(page);
+      if (panned !== 0) {
+        await page.mouse.move(middle.x, middle.y);
+        await page.mouse.wheel(panned, 0);
+        await expect.poll(drawn).not.toBe(opening);
+      }
+      await page.getByRole("button", { name: "Pages", exact: true }).click();
+      const newPage = page.getByRole("button", { name: "New page" });
+      await newPage.evaluate((button, back) => {
+        const send = (window as FingersWindow).__sendFingers;
+        if (send === undefined)
+          throw new Error("the fingers are not installed");
+        send("touchstart", 0, 60);
+        send("touchmove", 0, 90);
+        send("touchmove", back, 60);
+        send("touchmove", back, 120);
+        send("touchend", back, 120);
+        (button as HTMLElement).click();
+      }, panned);
+      await expect(page.locator('iframe[title="A"]')).toHaveCount(0);
+      await waitForSettle(page);
+      // Lifting the fingers reports the pinch once more, a task later.
+      await nextFrames(page, 4);
+      // A new page opens at the view this canvas opened with.
+      expect(await drawn()).toBe(opening);
+      // The next gesture starts from there too.
+      await page.evaluate(() => {
+        const send = (window as FingersWindow).__sendFingers;
+        send?.("touchstart", 0, 60);
+        send?.("touchmove", 10, 60);
+        send?.("touchend", 10, 60);
+      });
+      const place = (transform: string) =>
+        page.evaluate((value) => {
+          const { a, e, f } = new DOMMatrix(value);
+          return { zoom: a, x: Math.round(e), y: Math.round(f) };
+        }, transform);
+      const { zoom, x, y } = await place(opening);
+      await expect
+        .poll(async () => place(await drawn()))
+        .toEqual({ zoom, x: x + 10, y });
+    });
+  }
 });
+
+type FingersWindow = Window & {
+  __sendFingers?: (type: string, right: number, halfGap: number) => void;
+};
+
+/**
+ * Lets the page put two fingers on empty canvas itself, for moves that have to
+ * land at a moment touches sent from out here cannot be timed to. Returns the
+ * point between the fingers.
+ */
+async function installFingers(page: Page): Promise<{ x: number; y: number }> {
+  const flow = await page
+    .getByRole("application", { name: "Canvas workspace" })
+    .boundingBox();
+  if (flow === null) throw new Error("the canvas has no box");
+  const middle = { x: flow.x + 500, y: flow.y + flow.height - 120 };
+  await page.evaluate((at) => {
+    const pane = document.querySelector(".react-flow__pane");
+    if (pane === null) throw new Error("the canvas is not mounted");
+    (window as FingersWindow).__sendFingers = (type, right, halfGap) => {
+      const fingers = [-halfGap, halfGap].map(
+        (offset, index) =>
+          new Touch({
+            identifier: index + 1,
+            target: pane,
+            clientX: at.x + right + offset,
+            clientY: at.y,
+          }),
+      );
+      pane.dispatchEvent(
+        new TouchEvent(type, {
+          bubbles: true,
+          cancelable: true,
+          touches: type === "touchend" ? [] : fingers,
+          changedTouches: fingers,
+        }),
+      );
+    };
+  }, middle);
+  return middle;
+}
 
 // The fixture seeds one element thread on each of boards A and B
 // (`data-tid="name"`), a local-homed epic (no cloud verdict needed) with an
