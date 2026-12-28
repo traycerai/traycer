@@ -199,7 +199,9 @@ export function mirrorComputer(
   messenger.setHandlerAtVersion(
     "drafts.deleteChecked",
     { major: 1, minor: 1 },
-    ({ draftId, expectedRevision, operationId }) => {
+    ({ draftId, expectedRevision, operationId, storeId }) => {
+      if (storeId !== computer.storeId)
+        return { operationId, status: "unavailable" as const };
       if (rows.get(draftId)?.revision !== expectedRevision)
         return { operationId, status: "conflict" as const };
       computer.deletes.push(draftId);
