@@ -28,9 +28,17 @@ const signedGrant = z.object({
 
 type StagingCdnGrant = z.infer<typeof signedGrant>;
 /** Reads one fresh grant. The caching and the 403 retry around it are shared. */
-type StagingCdnGrantSource = (
-  signal: AbortSignal | null,
-) => Promise<StagingCdnGrant>;
+type StagingCdnGrantSource = {
+  readonly managed: boolean;
+  readonly request: (signal: AbortSignal | null) => Promise<StagingCdnGrant>;
+};
+
+/** Distinguish a registry deadline from a caller cancelling its own request. */
+export class RegistryWatchdogAbort extends DOMException {
+  constructor() {
+    super("This operation was aborted", "AbortError");
+  }
+}
 
 type InFlightStagingCdnGrant = {
   readonly promise: Promise<StagingCdnGrant>;
@@ -48,7 +56,10 @@ export function gitHubStagingCdnGrants(
   resolver: GitHubReleaseCredentialResolver,
   policy: GitHubReleaseAuthPolicy,
 ): StagingCdnGrantSource {
-  return (signal) => readGitHubGrant(resolver, policy, signal);
+  return {
+    managed: false,
+    request: (signal) => readGitHubGrant(resolver, policy, signal),
+  };
 }
 
 async function readGitHubGrant(
@@ -119,17 +130,20 @@ export function managedHostStagingCdnGrants(
   authnBaseUrl: string,
   readHostToken: () => Promise<string | null>,
 ): StagingCdnGrantSource {
-  return async (signal) => {
-    const token = await readHostToken();
-    const grant =
-      token === null
-        ? null
-        : await requestManagedGrant(authnBaseUrl, token, signal).catch(
-            () => null,
-          );
-    if (grant === null)
-      throw new AuthenticationRequiredError(MANAGED_GRANT_REFUSED);
-    return grant;
+  return {
+    managed: true,
+    request: async (signal) => {
+      const token = await readHostToken();
+      const grant =
+        token === null
+          ? null
+          : await requestManagedGrant(authnBaseUrl, token, signal).catch(
+              () => null,
+            );
+      if (grant === null)
+        throw new AuthenticationRequiredError(MANAGED_GRANT_REFUSED);
+      return grant;
+    },
   };
 }
 
@@ -186,9 +200,20 @@ export function discardStagingCdnGrant(): void {
   refreshInFlight = null;
 }
 
+// A registry deadline ends only this wait. The shared grant request can
+// still serve another caller, so it cannot classify this waiter's failure.
+function grantWaitFailure(signal: AbortSignal, managed: boolean): Error {
+  if (managed && signal.reason instanceof RegistryWatchdogAbort)
+    return new AuthenticationRequiredError(MANAGED_GRANT_REFUSED);
+  return signal.reason instanceof Error
+    ? signal.reason
+    : new DOMException("The operation was aborted.", "AbortError");
+}
+
 function awaitGrantWithSignal(
   inFlight: InFlightStagingCdnGrant,
   signal: AbortSignal | null,
+  managed: boolean,
 ): Promise<StagingCdnGrant> {
   if (signal === null) {
     inFlight.waiters += 1;
@@ -197,11 +222,7 @@ function awaitGrantWithSignal(
     });
   }
   if (signal.aborted) {
-    return Promise.reject(
-      signal.reason instanceof Error
-        ? signal.reason
-        : new DOMException("The operation was aborted.", "AbortError"),
-    );
+    return Promise.reject(grantWaitFailure(signal, managed));
   }
   inFlight.waiters += 1;
   return new Promise<StagingCdnGrant>((resolve, reject) => {
@@ -213,11 +234,7 @@ function awaitGrantWithSignal(
       if (inFlight.waiters === 0) {
         inFlight.controller.abort(signal.reason);
       }
-      reject(
-        signal.reason instanceof Error
-          ? signal.reason
-          : new DOMException("The operation was aborted.", "AbortError"),
-      );
+      reject(grantWaitFailure(signal, managed));
     };
     signal.addEventListener("abort", onAbort, { once: true });
     void inFlight.promise.then(
@@ -262,13 +279,12 @@ async function acquireStagingCdnGrant(
   let inFlight = refreshInFlight;
   if (inFlight === null || inFlight.controller.signal.aborted) {
     if (signal?.aborted) {
-      throw signal.reason instanceof Error
-        ? signal.reason
-        : new DOMException("The operation was aborted.", "AbortError");
+      throw grantWaitFailure(signal, grants.managed);
     }
     const generation = grantGeneration;
     const controller = new AbortController();
-    const promise = grants(controller.signal)
+    const promise = grants
+      .request(controller.signal)
       .then((grant) => {
         if (grantGeneration === generation && !controller.signal.aborted) {
           cached = grant;
@@ -283,7 +299,7 @@ async function acquireStagingCdnGrant(
     inFlight = { promise, generation, controller, waiters: 0 };
     refreshInFlight = inFlight;
   }
-  return awaitGrantWithSignal(inFlight, signal);
+  return awaitGrantWithSignal(inFlight, signal, grants.managed);
 }
 
 export async function stagingCdnCookie(

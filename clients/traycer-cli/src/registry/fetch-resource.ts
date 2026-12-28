@@ -6,6 +6,7 @@ import { hashFileSha256 } from "../installer/sha256";
 import { isDiskFullError } from "../store/disk-room";
 import { MLDSA_SIDECAR_MAX_BYTES } from "@traycer-clients/shared/release-verify/mldsa";
 import { oversizeMldsaSidecarError, readMldsaSidecarFile } from "./mldsa";
+import { RegistryWatchdogAbort } from "@traycer-clients/shared/github-release-auth/staging-cdn";
 import { registryFetch } from "./staging-release-auth";
 
 // Tiny resource fetcher used by the registry client. Supports the two
@@ -828,7 +829,7 @@ function createWatchdog(opts: {
     if (timer !== null) clearTimeout(timer);
     timer = setTimeout(() => {
       opts.onTimeout();
-      opts.controller.abort();
+      opts.controller.abort(new RegistryWatchdogAbort());
     }, opts.timeoutMs);
   };
   reset();

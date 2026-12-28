@@ -2,7 +2,7 @@ import type { CliAuthMode } from "@traycer/protocol/config/managed-cli-auth";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createReleaseFetch, ReleaseAuthRequiredError } from "../release-fetch";
 import { clearGitHubReleaseListingCache } from "..";
-import { discardStagingCdnGrant } from "../staging-cdn";
+import { discardStagingCdnGrant, RegistryWatchdogAbort } from "../staging-cdn";
 import { STAGING_RELEASE_TOKEN_ENV } from "../types";
 
 const REPO = "traycerai/traycer-internal";
@@ -298,6 +298,63 @@ describe("createReleaseFetch", () => {
     ]);
     expect(grantLookups).toBe(1);
   });
+
+  it.each(["watchdog", "caller"])(
+    "keeps the shared managed grant alive when the first waiter stops (%s)",
+    async (cause) => {
+      const expires = inAnHour();
+      const cookie = grantCookie(expires);
+      const started = Promise.withResolvers<AbortSignal>();
+      const release = Promise.withResolvers<void>();
+      const { releaseFetch, readManagedHostToken } = staging(
+        "managed",
+        FAKE_HOST_TOKEN,
+        REPO,
+      );
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string, init: RequestInit) => {
+          if (url === GRANT_URL) {
+            if (!init.signal) throw new Error("Expected a grant signal");
+            started.resolve(init.signal);
+            await release.promise;
+            return Response.json({ expires, cookie });
+          }
+          return new Response(null, {
+            status:
+              new Headers(init.headers).get("cookie") === cookie ? 200 : 403,
+          });
+        }),
+      );
+
+      const first = new AbortController();
+      const second = new AbortController();
+      const joined = vi.spyOn(second.signal, "addEventListener");
+      const stopped = rejection(
+        releaseFetch(CDN_URL, { signal: first.signal }),
+      );
+      const grantSignal = await started.promise;
+      const remaining = releaseFetch(CDN_URL, { signal: second.signal });
+      await vi.waitFor(() =>
+        expect(joined).toHaveBeenCalledWith("abort", expect.any(Function), {
+          once: true,
+        }),
+      );
+
+      const reason =
+        cause === "watchdog"
+          ? new RegistryWatchdogAbort()
+          : new Error("caller cancelled");
+      first.abort(reason);
+      const error = await stopped;
+      release.resolve();
+      if (cause === "watchdog") expectRefusal(error, true);
+      else expect(error).toBe(reason);
+      expect(grantSignal.aborted).toBe(false);
+      expect((await remaining).status).toBe(200);
+      expect(readManagedHostToken).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it("starts a fresh staging CDN grant refresh when a prior in-flight refresh was cancelled", async () => {
     const expires = inAnHour();

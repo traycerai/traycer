@@ -562,6 +562,7 @@ describe("registryFetch on a managed host", () => {
     await authnStarted;
     await vi.advanceTimersByTimeAsync(10_000);
     expectManagedRefusal(await outcome);
+    expect(fetch).toHaveBeenCalledTimes(2); // One CDN request and one grant.
   });
 
   it("reports the caller's cancellation during the authn call as a cancellation", async () => {
