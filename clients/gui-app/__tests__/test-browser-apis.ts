@@ -5,6 +5,7 @@ import { createFakeBridgePair } from "@traycer-clients/shared/replica-runtime/wo
 import { createFakeWorkerTarget } from "@traycer-clients/shared/replica-runtime/worker/test-support/fake-worker-target";
 import { startEpicRuntimeWorkerHost } from "@/stores/epics/open-epic/runtime/worker/epic-runtime-worker-host";
 import { __setEpicRuntimeWorkerFactoryForTests } from "@/lib/registries/epic-runtime-worker-factory-slot";
+import { installMockResizeObserver } from "./test-resize-observer";
 
 // ── Landing browser open reservations, for every jsdom suite ───────────────
 //
@@ -271,14 +272,6 @@ if (typeof HTMLElement !== "undefined") {
   };
 }
 
-class MockResizeObserver implements ResizeObserver {
-  observe(): void {}
-
-  unobserve(): void {}
-
-  disconnect(): void {}
-}
-
 /** `(max-width: 767px)` / `(min-width: 768px)`, integers or decimals. */
 const PREFIXED_WIDTH_QUERY = /^\(\s*(max|min)-width:\s*(\d+(?:\.\d+)?)px\s*\)$/;
 /** `(orientation: landscape)` / `(orientation: portrait)`, from the viewport's shape. */
@@ -356,11 +349,7 @@ export function installMockLocalStorage(): Storage {
 // Vitest reruns setup files for each test file while reusing fork processes.
 // Reset this global every time so a suite with a controllable observer cannot
 // leak it into the unrelated test file that happens to run next in the worker.
-Object.defineProperty(globalThis, "ResizeObserver", {
-  configurable: true,
-  writable: true,
-  value: MockResizeObserver,
-});
+installMockResizeObserver();
 
 if (typeof globalThis.IntersectionObserver === "undefined") {
   class MockIntersectionObserver implements IntersectionObserver {
