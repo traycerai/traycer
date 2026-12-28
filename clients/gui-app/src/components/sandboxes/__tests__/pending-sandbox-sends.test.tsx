@@ -147,6 +147,8 @@ import {
   resetDraftBlobTransportForTests,
 } from "@/lib/drafts/draft-blob-transport";
 import { HANDOFF_IMAGE_RESOLUTION_TIMEOUT_MS } from "@/lib/drafts/unrecorded-prompt-handoff";
+import { hostQueryKeys } from "@/lib/query-keys";
+import { rereadMountedQueries } from "@/lib/host/reread-mounted-queries";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -1536,6 +1538,151 @@ describe("a send waiting for the requested agent on its sandbox", () => {
     },
   );
 
+  it.each([
+    "scoped success",
+    "full success",
+    "tied login",
+    "tied environment",
+  ] as const)(
+    "omits the repeat on conflicting evidence at dispatch (%s)",
+    async (change) => {
+      vi.useFakeTimers();
+      const queries = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      try {
+        recordNegotiatedHostManifest(SANDBOX_HOST, {
+          "providers.list": { major: 10, minor: 24 },
+        });
+        const { useProvidersListForClient } = await vi.importActual<
+          typeof providersListQuery
+        >("@/hooks/providers/use-providers-list-query");
+        const pending = waitingCodexList("no-home");
+        const admitted = waitingCodexList("admitted");
+        const login: ProvidersListResponse = {
+          ...admitted,
+          providers: admitted.providers.map((row) => ({
+            ...row,
+            authPending: false,
+            profiles: row.profiles.map((profile) => ({
+              ...profile,
+              auth: WORK_PROFILE.auth,
+            })),
+          })),
+        };
+        const first = deferred<ProvidersListResponse>();
+        const later = deferred<ProvidersListResponse>();
+        const scoped: RequestOfMethod<HostRpcRegistry, "providers.list">[] = [];
+        let fullReads = 0;
+        const { client } = codexCatalogClient(
+          () => codexCatalog(true),
+          (params) => {
+            if ("onlyProvider" in params && params.onlyProvider === "codex") {
+              scoped.push(params);
+              return scoped.length === 1 ? first.promise : later.promise;
+            }
+            fullReads += 1;
+            return fullReads === 1 ? pending : later.promise;
+          },
+        );
+        const attempts = vi.fn();
+        const { result, unmount } = renderHook(
+          () => {
+            const full = useProvidersListForClient(client, {
+              enabled: true,
+              subscribed: true,
+            });
+            const account = useFirstMessageDefaultProfileId({
+              requestId: SEND_ID,
+              pendingSandbox: {
+                hintBuilt: attempts,
+                fullEntryHash: full.entryHash,
+              },
+              active: true,
+              client,
+              hostId: SANDBOX_HOST,
+              harnessId: "codex",
+              profileId: "work",
+              accountFollowsDefault: true,
+              providers: full.data,
+              providerUpdatedAt: full.dataUpdatedAt,
+              harnesses: CODEX_READY.harnesses,
+              catalogUpdatedAt: 0,
+            });
+            return { account, full };
+          },
+          {
+            wrapper: ({ children }) => (
+              <QueryClientProvider client={queries}>
+                {children}
+              </QueryClientProvider>
+            ),
+          },
+        );
+        const scope = hostQueryKeys.methodScope(SANDBOX_HOST, "providers.list");
+        const scopedQuery = () =>
+          queries.getQueryCache().find({
+            queryKey: scope,
+            exact: false,
+            predicate: (query) => query.queryKey.at(-1) === SEND_ID,
+          });
+        const refresh = () => rereadMountedQueries(queries, scope);
+        if (change === "scoped success") {
+          await advanceReadinessClock(101);
+          expect(result.current.full.data).toEqual(pending);
+          // Re-read from the success notification, before React commits this answer.
+          const named = scopedQuery();
+          const stop = queries.getQueryCache().subscribe((event) => {
+            if (
+              event.type === "updated" &&
+              event.action.type === "success" &&
+              event.query === named
+            ) {
+              stop();
+              void refresh();
+            }
+          });
+          first.resolve(login);
+        } else if (change === "full success") {
+          first.resolve(pending);
+          await advanceReadinessClock(101);
+          const full = queries
+            .getQueryCache()
+            .get(result.current.full.entryHash);
+          if (!full) throw new Error("Missing full list");
+          act(() => {
+            queries.setQueryData(full.queryKey, login);
+            void refresh();
+          });
+        } else {
+          first.resolve(
+            change === "tied login"
+              ? login
+              : { ...pending, profileRecordsEnvironmentId: "other" },
+          );
+          await advanceReadinessClock(100);
+          expect(scopedQuery()?.state.dataUpdatedAt).toBe(
+            result.current.full.dataUpdatedAt,
+          );
+          // The full list still wins for selection.
+          expect(result.current.account.waiting).toBe(true);
+          void refresh();
+        }
+        await advanceReadinessClock(100);
+        expect(fullReads).toBe(2);
+        expect(scoped).toEqual([
+          { native: null, onlyProvider: "codex", waitingProfileId: "work" },
+          { native: null, onlyProvider: "codex" },
+        ]);
+        expect(attempts.mock.calls).toEqual([[1]]);
+        unmount();
+      } finally {
+        queries.clear();
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it("vetoes a repeat on newer scoped evidence and stops refreshing after expiry", async () => {
     vi.useFakeTimers();
     const queries = new QueryClient({
@@ -1548,6 +1695,13 @@ describe("a send waiting for the requested agent on its sandbox", () => {
       const pending = waitingCodexList("no-home");
       const attempts = vi.fn();
       const fullAt = Date.now() - 1;
+      const queryKey = hostQueryKeys.method<HostRpcRegistry, "providers.list">(
+        SANDBOX_HOST,
+        "providers.list",
+        { native: null },
+      );
+      queries.setQueryData(queryKey, pending, { updatedAt: fullAt });
+      const fullEntryHash = queries.defaultQueryOptions({ queryKey }).queryHash;
       const read = vi
         .fn(
           (_params: RequestOfMethod<HostRpcRegistry, "providers.list">) =>
@@ -1559,7 +1713,9 @@ describe("a send waiting for the requested agent on its sandbox", () => {
         (sandbox: boolean) =>
           useFirstMessageDefaultProfileId({
             requestId: sandbox ? SEND_ID : "landing",
-            ...(sandbox ? { pendingSandbox: { hintBuilt: attempts } } : {}),
+            ...(sandbox
+              ? { pendingSandbox: { hintBuilt: attempts, fullEntryHash } }
+              : {}),
             active: true,
             client,
             hostId: SANDBOX_HOST,

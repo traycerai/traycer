@@ -1,4 +1,8 @@
-import type { RefetchOptions } from "@tanstack/react-query";
+import {
+  useQueryClient,
+  type QueryCache,
+  type RefetchOptions,
+} from "@tanstack/react-query";
 import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
 import {
   isProfileEnabled,
@@ -37,7 +41,10 @@ const WAITING_PROFILE_REQUIREMENT = {
 
 interface FirstMessageAccountInput extends DeferredDefaultProfileInput {
   /** Only a held sandbox chat can repeat its priority hint. */
-  readonly pendingSandbox?: { readonly hintBuilt: (attempt: 1 | 2) => void };
+  readonly pendingSandbox?: {
+    readonly fullEntryHash: string;
+    readonly hintBuilt: (attempt: 1 | 2) => void;
+  };
   readonly client: HostClient<HostRpcRegistry> | null;
 }
 
@@ -139,6 +146,18 @@ function stillNeedsFolder(
   );
 }
 
+// A cache success can trigger another read before React commits the answer.
+// Compare both the value (including same-ms changes) and its ordering stamp.
+function stillCurrent(
+  cache: QueryCache,
+  hash: string,
+  data: FirstMessageAccountInput["providers"],
+  updatedAt: number,
+): boolean {
+  const state = cache.get(hash)?.state;
+  return state?.dataUpdatedAt === updatedAt && state.data === data;
+}
+
 function useScopedProvider(input: FirstMessageAccountInput, expired: boolean) {
   const { client, requestId } = input;
   const { onlyProvider, waitingProfileId, arriving } =
@@ -152,7 +171,8 @@ function useScopedProvider(input: FirstMessageAccountInput, expired: boolean) {
     environment: string | undefined;
     repeated: boolean;
   } | null>(null);
-  const repeatable = useRef(false);
+  const cache = useQueryClient().getQueryCache();
+  const mayRepeat = useRef<() => boolean>(() => false);
   const scoped = useHostQuery<HostRpcRegistry, "providers.list">({
     client: onlyProvider === null ? null : client,
     method: "providers.list",
@@ -177,7 +197,7 @@ function useScopedProvider(input: FirstMessageAccountInput, expired: boolean) {
         if (
           !input.pendingSandbox ||
           first.repeated ||
-          !repeatable.current ||
+          !mayRepeat.current() ||
           first.client !== client ||
           first.hostId !== input.hostId ||
           first.provider !== onlyProvider ||
@@ -220,27 +240,39 @@ function useScopedProvider(input: FirstMessageAccountInput, expired: boolean) {
     const first = hint.current;
     if (first?.requestId === requestId && first.environment === undefined)
       first.environment = environment ?? scopedEnvironment;
-    repeatable.current =
-      input.pendingSandbox !== undefined &&
-      input.active &&
-      !expired &&
-      waitingProfileId !== null &&
-      arriving === waitingProfileId &&
-      environment !== undefined &&
-      first?.environment === environment &&
-      stillNeedsFolder(
+    const sandbox = input.pendingSandbox;
+    mayRepeat.current = () => false;
+    if (
+      !sandbox ||
+      !input.active ||
+      expired ||
+      waitingProfileId === null ||
+      arriving !== waitingProfileId ||
+      environment === undefined ||
+      first?.environment !== environment ||
+      !stillNeedsFolder(
         input.providers,
         onlyProvider,
         waitingProfileId,
         environment,
-      ) &&
-      (scoped.dataUpdatedAt <= input.providerUpdatedAt ||
-        stillNeedsFolder(
-          scoped.data,
-          onlyProvider,
-          waitingProfileId,
-          environment,
-        ));
+      )
+    )
+      return;
+    // Ties still favor the full list for selection. A priority hint needs
+    // agreement from any equally recent scoped answer as well.
+    const { data, dataUpdatedAt, entryHash } = scoped;
+    if (
+      dataUpdatedAt >= input.providerUpdatedAt &&
+      !stillNeedsFolder(data, onlyProvider, waitingProfileId, environment)
+    )
+      return;
+    mayRepeat.current = () =>
+      stillCurrent(
+        cache,
+        sandbox.fullEntryHash,
+        input.providers,
+        input.providerUpdatedAt,
+      ) && stillCurrent(cache, entryHash, data, dataUpdatedAt);
   });
   // A missing row in a partial answer says nothing about the carried account.
   // Keep the last answer visible to the disabled-login guard even after

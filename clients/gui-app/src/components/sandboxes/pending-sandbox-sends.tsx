@@ -2027,6 +2027,7 @@ function useRequestedAgentOnHost(input: {
   const launchReady = baseReadiness?.kind === "ready";
   const defaultAccount = useFirstMessageDefaultProfileId({
     pendingSandbox: {
+      fullEntryHash: providers.entryHash,
       hintBuilt: (attempt) =>
         markSandboxDelivery(send.id, attempt === 1 ? "hint1" : "hint2"),
     },
