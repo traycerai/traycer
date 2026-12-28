@@ -53,6 +53,7 @@ const UNSEEN_UNTIL_LIT = "not-group-data-lit/chat-row:hidden";
 export function ChatChangeRowEnd(props: {
   readonly chatId: string;
   readonly phone: PhoneRow | null;
+  readonly onSay: (() => void) | null;
 }): ReactNode {
   const epicId = useEpicStore((state) => state.epicId);
   const chat = useEpicStore((state) => chatRow(state.chats.byId, props.chatId));
@@ -62,6 +63,7 @@ export function ChatChangeRowEnd(props: {
       chat={chat}
       hostId={chat.hostId}
       phone={props.phone}
+      onSay={props.onSay}
     />
   );
 }
@@ -71,6 +73,8 @@ interface RowEndProps {
   readonly chat: ChatProjection;
   readonly hostId: string;
   readonly phone: PhoneRow | null;
+  /** The row is about to say how a press went. */
+  readonly onSay: (() => void) | null;
 }
 
 function RowEnd(props: RowEndProps): ReactNode {
@@ -90,10 +94,8 @@ function RowEnd(props: RowEndProps): ReactNode {
       tabIndex={-1}
       style={isUnderName ? { paddingLeft: phone.nameStart } : undefined}
       className={cn(
-        "flex min-w-0 items-center gap-2 pr-2 text-muted-foreground outline-none empty:hidden",
-        isUnderName
-          ? "basis-full flex-wrap pb-2"
-          : "ml-auto @max-2xl:flex-wrap @max-2xl:justify-end @max-2xl:pl-2",
+        "outline-none ml-auto flex min-w-0 items-center gap-2 pr-2 text-muted-foreground empty:hidden @max-2xl:flex-wrap @max-2xl:justify-end @max-2xl:pl-2",
+        isUnderName && "basis-full flex-wrap pb-2 @max-2xl:justify-start",
       )}
     >
       {onItsWay === null ? null : (
@@ -168,6 +170,7 @@ function ChangeButton(
   const changeTo = (place: ChatRolePlace): void => {
     const chats = [{ id, kind: chatKind }];
     if (phone === null) props.onPress();
+    props.onSay?.();
     void changeChatRole({ epicId, hostId, chats, place }, wayTo(hostId));
   };
   const name = displayTitle(chat.title, chatKind);
@@ -187,6 +190,7 @@ function ChangeButton(
   const listKey = JSON.stringify([standingOf(chat), isOff]);
   const pressInstead = isOff
     ? () => {
+        props.onSay?.();
         refuseWhileOff(epicId, hostId, chat);
       }
     : null;

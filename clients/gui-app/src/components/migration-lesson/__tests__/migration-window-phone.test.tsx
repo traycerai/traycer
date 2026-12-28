@@ -247,11 +247,20 @@ describe("the migration window on a phone", () => {
       EPOCH,
     );
     nextMigration += 1;
-    await waitFor(() =>
-      expect(screen.getByRole("tab", { name: /^Before/ })).toBe(before),
-    );
+    act(() => {
+      task.rig.handle.store.setState({
+        migration: {
+          status: "idle",
+          phase: null,
+          chunksDone: 0,
+          chunksTotal: 0,
+        },
+      });
+    });
+    await screen.findByRole("heading", { name: "What changed in this task" });
     expect(task.windowNode()).toBe(windowNode);
-    expect(before.getAttribute("aria-selected")).toBe("true");
+    const lessonBefore = screen.getByRole("tab", { name: /^Before/ });
+    expect(lessonBefore.getAttribute("aria-selected")).toBe("true");
 
     await task.sendFrame(
       parsed({

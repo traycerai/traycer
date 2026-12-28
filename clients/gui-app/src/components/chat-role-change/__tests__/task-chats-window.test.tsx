@@ -7,9 +7,17 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useState } from "react";
 import type { ReactNode } from "react";
 import { Toaster } from "sonner";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { QueryClient } from "@tanstack/react-query";
+import {
+  RouterContextProvider,
+  createMemoryHistory,
+  createRouter,
+  type RouterHistory,
+} from "@tanstack/react-router";
 import type { ChatRecordSummaryV116 } from "@traycer/protocol/host/epic/chat-records";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { invalidateEpicChatRecords } from "@/hooks/chats/use-epic-chat-records";
@@ -56,6 +64,12 @@ import {
   openTaskChatsWindow,
 } from "@/stores/task-bots/task-chats-window-store";
 import { ThemeProvider } from "@/providers/theme-provider";
+import { useSystemBack } from "@/components/layout/shell/use-system-back";
+import { RunnerHostProvider } from "@/providers/runner-host-provider";
+import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-host";
+import { routeTree } from "@/routeTree.gen";
+import type { AppRouter } from "@/router";
+import { useAuthStore } from "@/stores/auth/auth-store";
 
 const phoneLayout = vi.hoisted(() => ({ enabled: false }));
 vi.mock("@/hooks/ui/use-mobile-viewport", async (importOriginal) => ({
@@ -217,6 +231,32 @@ function chatTile(chat: ChatRecordSummaryV116): EpicCanvasTileRef {
   };
 }
 
+class FakeSystemBack {
+  private readonly handlers = new Set<() => void>();
+  readonly minimize = vi.fn(async (): Promise<void> => {});
+
+  onBack(handler: () => void): { readonly dispose: () => void } {
+    this.handlers.add(handler);
+    return { dispose: () => this.handlers.delete(handler) };
+  }
+
+  press(): void {
+    for (const handler of this.handlers) handler();
+  }
+}
+
+function routerFor(history: RouterHistory): AppRouter {
+  return createRouter({
+    routeTree,
+    history,
+    context: {
+      queryClient: new QueryClient(),
+      getAuthSnapshot: () => useAuthStore.getState(),
+      getHostClient: () => null,
+    },
+  });
+}
+
 function renderMenu(rig: RoleChangeRig, tabId: string): void {
   render(
     <DropdownMenu open>
@@ -265,7 +305,69 @@ async function waitPastAnyAnswer(rig: RoleChangeRig): Promise<void> {
   await act(() => vi.advanceTimersByTimeAsync(PAST_ANY_ANSWER_MS));
 }
 
+async function waitForSupportedAnswer(rig: RoleChangeRig): Promise<void> {
+  await waitFor(() =>
+    expect(
+      readSupportedChanges(
+        rig.queryClient,
+        ROLE_CHANGE_VIEWER,
+        rig.epicId,
+        ROLE_CHANGE_HOST_ID,
+      )?.kind,
+    ).toBe("supported"),
+  );
+}
+
 describe("the bots, threads and workers task window", () => {
+  it("system Back closes a worker choice, then the task window, without leaving", async () => {
+    phoneLayout.enabled = true;
+    const rig = await openTaskForMountedWindow();
+    const systemBack = new FakeSystemBack();
+    const history = createMemoryHistory({ initialEntries: ["/", "/task"] });
+    const back = vi.spyOn(history, "back");
+    const router = routerFor(history);
+    function BackWindow(): ReactNode {
+      useSystemBack();
+      const [open, setOpen] = useState(true);
+      return open ? (
+        <ThemeProvider>
+          <TaskChatsWindow
+            epicId={rig.rig.epicId}
+            tabId={rig.tabId}
+            onClose={() => setOpen(false)}
+          />
+        </ThemeProvider>
+      ) : null;
+    }
+    render(
+      <RunnerHostProvider runnerHost={createFakeRunnerHost({ systemBack })}>
+        <RouterContextProvider router={router}>
+          {rig.rig.wrapper({ children: <BackWindow /> })}
+        </RouterContextProvider>
+      </RunnerHostProvider>,
+    );
+    await screen.findByRole("dialog", { name: "Bots, threads and workers" });
+    await waitForSupportedAnswer(rig.rig);
+    await openWorkers(1);
+    fireEvent.click(screen.getByRole("button", { name: "worker" }));
+    await screen.findByRole("dialog", { name: /^Change ?worker ?to$/ });
+
+    act(() => systemBack.press());
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: /^Change/ })).toBeNull(),
+    );
+    await waitFor(() => expect(document.body.style.pointerEvents).toBe("auto"));
+
+    act(() => systemBack.press());
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: "Bots, threads and workers" }),
+      ).toBeNull(),
+    );
+    expect(back).not.toHaveBeenCalled();
+    expect(systemBack.minimize).not.toHaveBeenCalled();
+  });
+
   it("opens from the task menu, searches to a worker, changes it, and closes on Done", async () => {
     phoneLayout.enabled = true;
     const { rig, tabId } = await openTaskForMountedWindow();

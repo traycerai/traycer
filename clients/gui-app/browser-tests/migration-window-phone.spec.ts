@@ -37,6 +37,7 @@ const CHATS_WINDOW = {
 } as const;
 
 const PHONE = { width: 360, height: 640 };
+const UPPER_EDGE = 47;
 const LOWER_EDGE = 34;
 
 test.use({ hasTouch: true });
@@ -76,6 +77,13 @@ for (const { name, viewport, letters } of [
     for (const shown of MIGRATION_WINDOWS) {
       const dialog = await openWindow(page, "migration-window-phone", shown);
       await page.addStyleTag({ content: `html { font-size: ${letters}; }` });
+      const foot = shown.foot.map((label) =>
+        dialog.getByRole("button", { name: label }),
+      );
+      for (const control of foot) {
+        await expect(control).toBeVisible();
+        expect(await isHitAtCentre(control)).toBe(true);
+      }
       await dialog.evaluate((element) => {
         element.scrollTop = element.scrollHeight;
       });
@@ -83,9 +91,7 @@ for (const { name, viewport, letters } of [
       for (const control of [
         dialog.getByRole("tab", { name: /^Before/ }),
         dialog.getByRole("tab", { name: shown.now }),
-        ...shown.foot.map((label) =>
-          dialog.getByRole("button", { name: label }),
-        ),
+        ...foot,
       ]) {
         await expect(control).toBeVisible();
         expect(await isHitAtCentre(control)).toBe(true);
@@ -105,15 +111,19 @@ test("the installed app's windows fill a wide screen and stay clear of its lower
       "migration-window-phone-installed",
       shown,
     );
-    await setInsets(page, { top: 0, left: 0, right: 0 });
+    await setInsets(page, { top: UPPER_EDGE, left: 0, right: 0 });
     await page.addStyleTag({
       content: `:root { --safe-area-inset-bottom: ${String(LOWER_EDGE)}px !important; }`,
     });
+    await page.evaluate(() => window.dispatchEvent(new Event("resize")));
     await expect(dialog).toHaveCSS("border-radius", "0px");
     // It grows into its place as it opens.
     await expect
       .poll(() => boxOf(dialog))
       .toMatchObject({ x: 0, width: screen.width });
+    const windowBox = await boxOf(dialog);
+    expect(windowBox.y).toBeGreaterThanOrEqual(UPPER_EDGE);
+    expect(windowBox.y + windowBox.height).toBe(screen.height);
     const lowest = await boxOf(
       dialog.getByRole("button", { name: shown.foot.at(-1) }),
     );
@@ -153,6 +163,20 @@ test("each tab comes back where it was left, and a chat pressed under Before is 
   await expect(
     dialog.getByRole("button", { name: "Webhook handler" }),
   ).toHaveAttribute("aria-pressed", "true");
+
+  await dialog.evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+  });
+  await nextFrames(page, 2);
+  await before.click();
+  await expect(before).toHaveAttribute("aria-selected", "true");
+  await dialog.getByRole("button", { name: "Webhook handler" }).click();
+  await expect(now).toHaveAttribute("aria-selected", "true");
+  const jumpedWorker = dialog.getByRole("button", {
+    name: "Webhook handler",
+  });
+  await expect(jumpedWorker).toHaveAttribute("aria-pressed", "true");
+  expect(await isHitAtCentre(jumpedWorker)).toBe(true);
 });
 
 test("a tap on a worker brings its list up, a scroll over it does not, and a tap beside or a pull closes it", async ({

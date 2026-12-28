@@ -32,22 +32,21 @@ export function MigrationFooter(props: {
   readonly children: ReactNode;
 }): ReactNode {
   const isPhone = useIsMobileViewport();
-  return (
-    // On a phone the window scrolls as a whole, under this line.
-    <div
-      className={
-        isPhone
-          ? "sticky bottom-0 z-10 mt-auto shrink-0 bg-popover"
-          : "contents"
-      }
+  const footer = (
+    <DialogFooter
+      ref={keepMigrationButtonsClear}
+      className="flex-row flex-wrap items-center justify-end"
     >
-      <DialogFooter
-        ref={keepMigrationButtonsClear}
-        className="flex-row flex-wrap items-center justify-end"
-      >
-        {props.children}
-      </DialogFooter>
+      {props.children}
+    </DialogFooter>
+  );
+  // On a phone the window scrolls as a whole, under this line.
+  return isPhone ? (
+    <div className="sticky bottom-0 z-10 mt-auto shrink-0 bg-popover">
+      {footer}
     </div>
+  ) : (
+    footer
   );
 }
 

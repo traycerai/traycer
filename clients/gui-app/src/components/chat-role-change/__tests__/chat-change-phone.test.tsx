@@ -6,6 +6,7 @@ import {
   renderHook,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
@@ -78,6 +79,26 @@ function tapWorker(): void {
   const row = rows.at(-1);
   if (row === undefined) throw new Error("Now worker row was not found");
   fireEvent.click(row);
+}
+
+function panelOf(tab: HTMLElement): HTMLElement {
+  const id = tab.getAttribute("aria-controls");
+  if (id === null) throw new Error("tab has no panel id");
+  const panel = document.getElementById(id);
+  if (panel === null) throw new Error("tab panel is missing");
+  return panel;
+}
+
+function resizeWindow(width: number, height: number): void {
+  Object.defineProperty(window, "innerWidth", {
+    configurable: true,
+    value: width,
+  });
+  Object.defineProperty(window, "innerHeight", {
+    configurable: true,
+    value: height,
+  });
+  fireEvent.resize(window);
 }
 
 async function waitForSupportedAnswer(rig: RoleChangeRig): Promise<void> {
@@ -164,7 +185,10 @@ describe("chat role changes on a phone", () => {
   it("only lights a teammate's chat and sends no request", async () => {
     setPhone(390, false);
     const teammate = roleChangeChat("teammate", {
-      chatKind: "bot",
+      chatKind: "agent",
+      parentChatId: "parent",
+      parentKind: "chat",
+      ownerUserId: "teammate-owner",
       createdAt: 3,
     });
     const rig = await openRoleChangeWindow([parent, worker, teammate]);
@@ -182,8 +206,15 @@ describe("chat role changes on a phone", () => {
         },
       })),
     );
+    await waitForSupportedAnswer(rig);
     await showNow();
-    await openWorkers(1);
+    await openWorkers(2);
+    tapWorker();
+    await screen.findByRole("dialog", { name: /^Change ?worker ?to$/ });
+    await userEvent.setup().keyboard("{Escape}");
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: /^Change/ })).toBeNull(),
+    );
     const row = screen.getByRole("button", { name: "teammate" });
     fireEvent.click(row);
     expect(row.getAttribute("aria-pressed")).toBe("true");
@@ -334,10 +365,147 @@ describe("chat role changes on a phone", () => {
         screen.queryByRole("dialog", { name: /^Change ?worker ?to$/ }),
       ).toBeNull(),
     );
-    expect(workerRow.getAttribute("aria-pressed")).toBe("true");
+    const wideWorkerRow = screen
+      .getAllByRole("button", { name: /^worker(?:\s|$)/ })
+      .at(-1);
+    if (wideWorkerRow === undefined)
+      throw new Error("wide Now worker row was not found");
+    expect(wideWorkerRow.getAttribute("aria-pressed")).toBe("true");
     const [parentRow] = screen.getAllByRole("button", { name: "parent" });
     fireEvent.click(parentRow);
     expect(parentRow.getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("keeps a change and its refusal under Now after resizing from Before", async () => {
+    setPhone(390, false);
+    const rig = await openRoleChangeWindow([parent, worker]);
+    await waitForSupportedAnswer(rig);
+    await showNow();
+    await openWorkers(1);
+    const before = screen.getByRole("tab", { name: /^Before/ });
+    fireEvent.mouseDown(before);
+    await waitFor(() =>
+      expect(before.getAttribute("aria-selected")).toBe("true"),
+    );
+
+    setPhone(1024, false);
+    fireEvent.click(screen.getByRole("button", { name: "Change to… worker" }));
+    fireEvent.click(
+      await screen.findByRole("option", { name: "A bot of its own" }),
+    );
+    await waitFor(() => expect(rig.host.asked).toHaveLength(1));
+
+    setPhone(390, false);
+    const now = screen.getByRole("tab", { name: /^Now/ });
+    await waitFor(() => expect(now.getAttribute("aria-selected")).toBe("true"));
+    expect(within(panelOf(now)).getByText("Changing")).toBeTruthy();
+
+    rig.host.respondNext({
+      kind: "change",
+      epicId: rig.epicId,
+      mark: "role-change-mark",
+      maxChats: 200,
+      stopped: null,
+      chats: [
+        {
+          chatId: "worker",
+          status: "refused",
+          reason: "busy",
+          connections: [],
+        },
+      ],
+    });
+    expect(
+      await within(panelOf(now)).findByText("Couldn't change: it is busy", {
+        exact: true,
+      }),
+    ).toBeTruthy();
+    within(panelOf(now)).getByRole("button", { name: "Try again: worker" });
+  });
+
+  it("keeps Before selected when a wide Now row is lit and the phone narrows", async () => {
+    setPhone(390, false);
+    const rig = await openRoleChangeWindow([parent, worker]);
+    await waitForSupportedAnswer(rig);
+    await showNow();
+    await openWorkers(1);
+    const before = screen.getByRole("tab", { name: /^Before/ });
+    fireEvent.mouseDown(before);
+    await waitFor(() =>
+      expect(before.getAttribute("aria-selected")).toBe("true"),
+    );
+
+    setPhone(1024, false);
+    const workerRow = screen.getAllByRole("button", { name: "worker" }).at(-1);
+    if (workerRow === undefined)
+      throw new Error("wide worker row was not found");
+    fireEvent.click(workerRow);
+    expect(workerRow.getAttribute("aria-pressed")).toBe("true");
+
+    setPhone(390, false);
+    const beforeAgain = screen.getByRole("tab", { name: /^Before/ });
+    expect(beforeAgain.getAttribute("aria-selected")).toBe("true");
+  });
+
+  it("shows an offline refusal under Now after pressing its wide row from Before", async () => {
+    setPhone(390, false);
+    const rig = await openRoleChangeWindow([parent, worker]);
+    await waitForSupportedAnswer(rig);
+    await showNow();
+    await openWorkers(1);
+    const before = screen.getByRole("tab", { name: /^Before/ });
+    fireEvent.mouseDown(before);
+    await waitFor(() =>
+      expect(before.getAttribute("aria-selected")).toBe("true"),
+    );
+
+    setPhone(1024, false);
+    act(() => rig.turnComputerOff());
+    fireEvent.click(screen.getByRole("button", { name: "Change to… worker" }));
+    expect(rig.host.asked).toHaveLength(0);
+
+    setPhone(390, false);
+    const now = screen.getByRole("tab", { name: /^Now/ });
+    await waitFor(() => expect(now.getAttribute("aria-selected")).toBe("true"));
+    await within(panelOf(now)).findByText(
+      "Couldn't change: Studio Mac is offline",
+      { exact: true },
+    );
+  });
+
+  it("keeps the installed choice through a height resize and closes it on a width resize", async () => {
+    const oldWidth = window.innerWidth;
+    const oldHeight = window.innerHeight;
+    try {
+      resizeWindow(390, 844);
+      setPhone(390, true);
+      const rig = await openRoleChangeWindow([parent, worker]);
+      await waitForSupportedAnswer(rig);
+      await showNow();
+      await openWorkers(1);
+      tapWorker();
+      const sheet = await screen.findByRole("dialog", {
+        name: /^Change ?worker ?to$/,
+      });
+
+      resizeWindow(390, 390);
+      expect(screen.getByRole("dialog", { name: /^Change ?worker ?to$/ })).toBe(
+        sheet,
+      );
+      resizeWindow(844, 390);
+      await waitFor(() =>
+        expect(
+          screen.queryByRole("dialog", { name: /^Change ?worker ?to$/ }),
+        ).toBeNull(),
+      );
+      const row = screen
+        .getAllByRole("button", { name: /^worker(?:\s|$)/ })
+        .at(-1);
+      if (row === undefined) throw new Error("Now worker row was not found");
+      expect(row.getAttribute("aria-pressed")).toBe("true");
+    } finally {
+      resizeWindow(oldWidth, oldHeight);
+    }
   });
 
   it("puts a busy refusal under the worker and retries the same place", async () => {

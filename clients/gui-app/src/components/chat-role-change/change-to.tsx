@@ -1,4 +1,5 @@
 import {
+  useEffect,
   useImperativeHandle,
   useState,
   type ReactNode,
@@ -57,7 +58,7 @@ export function ChangeTo(props: {
         className="w-[min(90vw,20rem)]"
         onOpenAutoFocus={focusList}
       >
-        <p className="px-3 pt-2.5 font-semibold">
+        <p className="flex min-w-0 px-3 pt-2.5 font-semibold whitespace-pre">
           <ChangeNameTo name={name} />
         </p>
         <Places
@@ -94,6 +95,18 @@ export function ChangeToSheet(props: {
     },
     [canOpen, onPressInstead],
   );
+  // Turning the phone closes it. A keyboard changes only the height.
+  useEffect(() => {
+    if (!open) return;
+    const width = window.innerWidth;
+    const closeIfTurned = (): void => {
+      if (window.innerWidth !== width) setOpen(false);
+    };
+    window.addEventListener("resize", closeIfTurned);
+    return () => {
+      window.removeEventListener("resize", closeIfTurned);
+    };
+  }, [open]);
   const name = displayTitle(props.chat.title, props.chat.chatKind ?? "chat");
   return (
     <Drawer direction="bottom" open={open} onOpenChange={setOpen}>
@@ -108,7 +121,7 @@ export function ChangeToSheet(props: {
         onOpenAutoFocus={focusList}
       >
         <DrawerHeader>
-          <DrawerTitle>
+          <DrawerTitle className="flex min-w-0 whitespace-pre">
             <ChangeNameTo name={name} />
           </DrawerTitle>
         </DrawerHeader>
@@ -128,11 +141,11 @@ export function ChangeToSheet(props: {
 /** Only the name is cut. */
 function ChangeNameTo({ name }: { readonly name: string }): ReactNode {
   return (
-    <span className="flex min-w-0 whitespace-pre">
+    <>
       <span className="shrink-0">Change </span>
       <TruncatedTextWithTooltip text={name} className="truncate" />
       <span className="shrink-0"> to</span>
-    </span>
+    </>
   );
 }
 

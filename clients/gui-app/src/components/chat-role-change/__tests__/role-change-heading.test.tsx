@@ -178,7 +178,7 @@ describe("the role-change heading", () => {
       parentKind: "chat",
     });
     const rig = await openRoleChangeWindow([parent, other, worker]);
-    render(<ChatChangeRowEnd chatId="worker" phone={null} />, {
+    render(<ChatChangeRowEnd chatId="worker" phone={null} onSay={null} />, {
       wrapper: rig.wrapper,
     });
     const started = startWorkerChange(rig, "worker");

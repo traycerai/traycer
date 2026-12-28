@@ -126,10 +126,9 @@ export function EpicMigrationModal(props: EpicMigrationModalProps): ReactNode {
       data-fills-screen={isPhone || undefined}
       data-mobile-shell-touch-scope={isPhone ? "" : undefined}
       className={cn(
-        "group/dialog-content overflow-x-hidden overflow-y-auto bg-popover text-ui-sm text-popover-foreground",
-        isPhone
-          ? "inset-0 size-full translate-none overscroll-contain rounded-none shadow-none ring-0"
-          : "h-184 max-h-[calc(100%-2rem)] w-[min(66rem,calc(100%-2rem))]",
+        "group/dialog-content h-184 max-h-[calc(100%-2rem)] w-[min(66rem,calc(100%-2rem))] overflow-x-hidden overflow-y-auto bg-popover text-ui-sm text-popover-foreground",
+        isPhone &&
+          "inset-0 size-full max-h-none translate-none overscroll-contain rounded-none shadow-none ring-0",
       )}
     >
       {isLesson ? (

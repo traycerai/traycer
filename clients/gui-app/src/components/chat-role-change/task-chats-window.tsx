@@ -26,6 +26,7 @@ import { lessonChats } from "@/components/migration-lesson/lesson-chats";
 import { NotKnownChatLine } from "@/components/migration-lesson/not-known-chat-line";
 import { useLessonRows } from "@/components/migration-lesson/use-lesson-rows";
 import { taskChatIdentity } from "@/components/task-bots/chat-authority";
+import { useBlockingLayerClaim } from "@/components/layout/shell/blocking-layer-claim";
 import { useTabSurfaceActivity } from "@/components/layout/tab-surface-activity-hooks";
 import { useChatInActivePane } from "@/components/task-bots/task-panel/use-task-bots";
 import { Button } from "@/components/ui/button";
@@ -52,7 +53,6 @@ import {
   useDoneChange,
 } from "@/lib/chat-role-change/role-change-store";
 import { useEpicShown } from "@/lib/epic-selectors";
-import { cn } from "@/lib/utils";
 import {
   closeTaskChatsWindow,
   useTaskChatsWindowStore,
@@ -171,6 +171,8 @@ function Content(props: {
   const wanted = search.trim();
   const found = wanted === "" ? groups : groupsWithName(groups, wanted);
   const isPhone = useIsMobileViewport();
+  // The list from below takes the page's barrier with it when it closes.
+  useBlockingLayerClaim(isPhone);
   return (
     <DialogContent
       layout="banded"
@@ -188,10 +190,11 @@ function Content(props: {
         <DialogTitle size="lg">{TITLE}</DialogTitle>
         {/* The header keeps room for a close button, which is not here. */}
         <InputGroup
-          className={cn(
-            "-mr-7 grow",
-            isPhone ? "basis-full short-landscape:basis-0" : "max-w-60 basis-0",
-          )}
+          className={
+            isPhone
+              ? "-mr-7 grow basis-full short-landscape:basis-0"
+              : "-mr-7 grow max-sm:basis-full sm:max-w-60 sm:basis-0"
+          }
         >
           <InputGroupAddon align="inline-start">
             <Search className="size-4" aria-hidden />

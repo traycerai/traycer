@@ -1,5 +1,6 @@
 import {
   Fragment,
+  useCallback,
   useId,
   useRef,
   type ComponentType,
@@ -63,6 +64,7 @@ export interface PhoneRow {
 type NowRowEnd = ComponentType<{
   readonly chatId: string;
   readonly phone: PhoneRow | null;
+  readonly onSay: (() => void) | null;
 }>;
 
 /** Which side a phone shows, where there is room for one. */
@@ -101,6 +103,9 @@ export function BeforeNowView(props: {
     ...actions,
     notKnownLine: props.notKnownLine,
     nowRowEnd: props.nowRowEnd,
+    onSay: () => {
+      shown.onSideChange("now");
+    },
     showsNumbers,
     isSearched: false,
     isPhone,
@@ -218,6 +223,7 @@ export function NowView(props: {
     ...listActions(groups, state, props.onStateChange),
     notKnownLine: props.notKnownLine,
     nowRowEnd: props.nowRowEnd,
+    onSay: null,
     showsNumbers: props.count !== null,
     isSearched: props.isSearched,
     isPhone,
@@ -478,6 +484,11 @@ interface ListActions extends BeforeNowState {
 interface List extends ListActions {
   readonly notKnownLine: ((chat: BeforeNowChat) => ReactNode) | null;
   readonly nowRowEnd: NowRowEnd | null;
+  /**
+   * A row under Now is about to say how a press went. A phone shows that side
+   * then, also a window that gets narrow later.
+   */
+  readonly onSay: (() => void) | null;
   readonly showsNumbers: boolean;
   /** It holds what was searched for, and shows all of it. */
   readonly isSearched: boolean;
@@ -546,10 +557,6 @@ function changeOf(
   return null;
 }
 
-function scrollIntoSight(row: HTMLButtonElement | null): void {
-  row?.scrollIntoView({ block: "nearest" });
-}
-
 function ChatRow(props: {
   readonly chat: BeforeNowChat;
   readonly side: BeforeNowSide;
@@ -565,6 +572,14 @@ function ChatRow(props: {
   const descriptionId = useId();
   const opens = useRef<(() => void) | null>(null);
   const lit = list.lit?.chatId === chat.id;
+  // Each press on the other side makes a new one, also for the same chat.
+  const litFromOtherSide = lit && list.lit.from !== side ? list.lit : null;
+  const scrollIntoSight = useCallback(
+    (row: HTMLButtonElement | null) => {
+      if (litFromOtherSide !== null) row?.scrollIntoView({ block: "nearest" });
+    },
+    [litFromOtherSide],
+  );
   const RowEnd = side === "now" ? list.nowRowEnd : null;
   const phone: PhoneRow | null = list.isPhone
     ? {
@@ -583,7 +598,7 @@ function ChatRow(props: {
       )}
     >
       <button
-        ref={lit && list.lit.from !== side ? scrollIntoSight : undefined}
+        ref={scrollIntoSight}
         type="button"
         aria-pressed={lit}
         aria-describedby={
@@ -620,7 +635,9 @@ function ChatRow(props: {
           </span>
         )}
       </button>
-      {RowEnd === null ? null : <RowEnd chatId={chat.id} phone={phone} />}
+      {RowEnd === null ? null : (
+        <RowEnd chatId={chat.id} phone={phone} onSay={list.onSay} />
+      )}
     </div>
   );
 }
