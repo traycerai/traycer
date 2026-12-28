@@ -9,11 +9,24 @@ export type CommGraphDetailsReader = (
   signal: AbortSignal,
 ) => Promise<ReadonlyMap<string, HostCommunicationGraphEventDetailsV10>>;
 
+export interface CommGraphTeamDetailsSource {
+  readonly scope: object;
+  readonly relayHostId: string;
+  readonly read:
+    | ((
+        environmentId: string,
+        ids: ReadonlyArray<string>,
+        signal: AbortSignal,
+      ) => Promise<ReadonlyMap<string, HostCommunicationGraphEventDetailsV10>>)
+    | null;
+}
+
 /** The person-feed relay for the graph surface that contains this panel. */
 export interface CommGraphDetailsSource {
   readonly scope: object;
   readonly relayHostId: string | null;
   readonly read: CommGraphDetailsReader | null;
+  readonly teams?: CommGraphTeamDetailsSource;
 }
 
 export const CommGraphDetailsContext =
@@ -26,8 +39,6 @@ export const CommGraphSelectionScopeContext = createContext<object | null>(
 
 /** Where a pair's panel gets the messages from before the graph's own. */
 export interface CommGraphPairSource extends CommGraphPairGraph {
-  /** The feeds the graph draws from. With others, what was read is not whole. */
-  readonly feeds: string;
   /** `null` while no computer can be asked. */
   readonly read: CommGraphPairReader | null;
   /** Follows every message the feeds bring, until told to stop. */

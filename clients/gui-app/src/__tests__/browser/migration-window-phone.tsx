@@ -89,7 +89,11 @@ const runnerHost = new MockRunnerHost({
 const handlers: MockHandlerMap<HostRpcRegistry> = {
   "epic.previewChatRoleChange": () => ({
     kind: "supported",
-    changes: [{ from: "agent", to: "bot" }],
+    changes: [
+      { from: "agent", to: "thread" },
+      { from: "agent", to: "bot" },
+      { from: "thread", to: "bot" },
+    ],
     undo: false,
   }),
 };
@@ -154,6 +158,7 @@ function chat(
 
 const chats = [
   chat("plan", "Stripe plan", "bot", null),
+  { ...chat("refunds", "Refund rules", "thread", "plan"), threadOf: "plan" },
   chat("handler", "Webhook handler", "agent", "plan"),
   chat("tests", "Webhook tests", "agent", "plan"),
   // More than a phone shows at once.

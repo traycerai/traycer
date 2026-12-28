@@ -27,6 +27,7 @@ export interface StretchPlace {
 export type StretchRow = CommGraphEvent & {
   readonly eventId: string;
   readonly ingestVersion: number;
+  readonly environmentId: string | null;
   /**
    * Which end is in the other task. `undefined` on a row from the live feed,
    * which does not say, and on no row from a page.

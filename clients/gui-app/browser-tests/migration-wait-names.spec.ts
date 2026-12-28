@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { fixture, isHitAtCentre } from "./support/fixtures.ts";
+import { fixture, isHitAtCentre, nextFrames } from "./support/fixtures.ts";
 
 interface SeedChat {
   readonly id: string;
@@ -1406,7 +1406,7 @@ test.describe("phone wait names", () => {
       await expect(beforeTab).toHaveAttribute("aria-selected", "true");
       const before = await panelFor(dialog, "Before");
       await scrollTo(dialog, 1250);
-      await phonePlace(before);
+      const beforeTurn = await phonePlace(before);
 
       await page.setViewportSize({ width: 670, height: 375 });
       await expect
@@ -1415,6 +1415,7 @@ test.describe("phone wait names", () => {
         )
         .toEqual([670, 375]);
       const afterTurn = await phonePlace(before);
+      expect([beforeTurn.id, afterTurn.id]).not.toContain("n0");
       const visible = await visiblePhoneChatIds(before);
       const renamedId = visible.at(1);
       if (renamedId === undefined)
@@ -1431,6 +1432,70 @@ test.describe("phone wait names", () => {
       await expectSamePhonePlace(before, afterTurn);
     });
   }
+
+  test("a wide window in between starts both phone tabs at their beginning", async ({
+    page,
+  }) => {
+    const chats = chatsWithoutParents(200);
+    await open(page, chats, PHONE.width, PHONE.height);
+    const dialog = page.getByRole("dialog");
+    const afterTab = tabFor(dialog, "After");
+    await scrollTo(dialog, 1250);
+    await afterTab.tap();
+    await expect(afterTab).toHaveAttribute("aria-selected", "true");
+    const beforeTab = tabFor(dialog, "Before");
+    await beforeTab.tap();
+    await expect(beforeTab).toHaveAttribute("aria-selected", "true");
+    await scrollTo(dialog, 2200);
+    await afterTab.tap();
+    await expect(afterTab).toHaveAttribute("aria-selected", "true");
+
+    await page.setViewportSize({ width: 1024, height: PHONE.height });
+    await expect(dialog.getByRole("tab")).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: /^Chat number/ }).first(),
+    ).toBeVisible();
+    await page.setViewportSize({ width: PHONE.width, height: PHONE.height });
+    await expect(dialog.getByRole("tab")).toHaveCount(2);
+    await expect(
+      page.getByRole("button", { name: /^Chat number/ }).first(),
+    ).toBeVisible();
+    await nextFrames(page, 2);
+    expect(await dialog.evaluate((element) => element.scrollTop)).toBe(0);
+
+    const beforeAgain = tabFor(dialog, "Before");
+    await beforeAgain.tap();
+    await expect(beforeAgain).toHaveAttribute("aria-selected", "true");
+    await nextFrames(page, 2);
+    expect(await dialog.evaluate((element) => element.scrollTop)).toBe(0);
+  });
+
+  test("returning to the wide window starts its list at the top", async ({
+    page,
+  }) => {
+    const chats = chatsWithoutParents(200);
+    await open(page, chats, 1024, PHONE.height);
+    const list = await listFor(page);
+    await scrollTo(list, 1250);
+    expect(await list.evaluate((element) => element.scrollTop)).toBeGreaterThan(
+      0,
+    );
+
+    await page.setViewportSize({ width: PHONE.width, height: PHONE.height });
+    const dialog = page.getByRole("dialog");
+    await expect(dialog.getByRole("tab")).toHaveCount(2);
+    await expect(
+      page.getByRole("button", { name: /^Chat number/ }).first(),
+    ).toBeVisible();
+    await page.setViewportSize({ width: 1024, height: PHONE.height });
+    await expect(dialog.getByRole("tab")).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: /^Chat number/ }).first(),
+    ).toBeVisible();
+    await nextFrames(page, 2);
+    const wideList = await listFor(page);
+    expect(await wideList.evaluate((element) => element.scrollTop)).toBe(0);
+  });
 
   for (const step of ["wait", "lesson"] as const) {
     test(`a keyboard jump moves focus to its chat in the ${step}`, async ({

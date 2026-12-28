@@ -168,19 +168,6 @@ vi.mock(
 vi.mock("@/lib/host/use-durable-stream-transport", () => ({
   useDurableStreamTransportFactory: () => vi.fn(),
 }));
-vi.mock("@/hooks/environment/use-environment-arms", () => {
-  const arm = {
-    events: [],
-    historySettled: true,
-    failed: false,
-    arrivals: [],
-    histories: [],
-  };
-  return {
-    useEnvironmentArmGraphEvents: () => arm,
-    useEnvironmentArmChats: () => [],
-  };
-});
 vi.mock(
   "@/components/epic-canvas/renderers/use-close-canvas-tile-with-nested-focus",
   () => ({

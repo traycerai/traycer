@@ -12,8 +12,10 @@ import userEvent from "@testing-library/user-event";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import {
   asBot,
+  asThreadUnder,
   changedAnswer,
   chooseFor,
+  makeRoleChangeRig,
   openRoleChangeWindow,
   findSentence,
   openWorkers,
@@ -60,6 +62,13 @@ const worker = roleChangeChat("worker", {
   parentKind: "chat",
   createdAt: 2,
 });
+const thread = roleChangeChat("thread", {
+  chatKind: "thread",
+  parentChatId: "parent",
+  parentKind: "chat",
+  threadOf: "parent",
+  createdAt: 3,
+});
 
 function setPhone(width: number, installed: boolean): void {
   act(() => {
@@ -76,11 +85,27 @@ async function showNow(): Promise<void> {
 }
 
 function tapWorker(): HTMLElement {
-  const rows = screen.getAllByRole("button", { name: /^worker(?:\s|$)/ });
-  const row = rows.at(-1);
-  if (row === undefined) throw new Error("Now worker row was not found");
+  return tapNowRow("worker");
+}
+
+function tapNowRow(name: string): HTMLElement {
+  const row = screen
+    .getAllByRole("button", { name: new RegExp(`^${name}(?:\\s|$)`) })
+    .at(-1);
+  if (row === undefined) throw new Error(`Now ${name} row was not found`);
   fireEvent.click(row);
   return row;
+}
+
+/** Taps the chat's row and gives its list from below. */
+async function openSheet(
+  name: string,
+): Promise<{ readonly row: HTMLElement; readonly list: HTMLElement }> {
+  const row = tapNowRow(name);
+  const list = await screen.findByRole("dialog", {
+    name: new RegExp(`^Change to… ?${name}$`),
+  });
+  return { row, list };
 }
 
 async function chooseMakeBot(): Promise<void> {
@@ -122,6 +147,22 @@ async function waitForSupportedAnswer(rig: RoleChangeRig): Promise<void> {
       )?.kind,
     ).toBe("supported"),
   );
+}
+
+/** A task whose computer makes every change that this app offers. */
+async function openWithThread(): Promise<RoleChangeRig> {
+  const rig = await makeRoleChangeRig([parent, worker, thread]);
+  rig.host.setSupported(rig.epicId, {
+    kind: "supported",
+    changes: [
+      { from: "agent", to: "thread" },
+      { from: "agent", to: "bot" },
+      { from: "thread", to: "bot" },
+    ],
+    undo: false,
+  });
+  await rig.render();
+  return rig;
 }
 
 async function finishChange(rig: RoleChangeRig): Promise<void> {
@@ -178,7 +219,7 @@ describe("chat role changes on a phone", () => {
     if (botRow === undefined) throw new Error("Now bot row was not found");
     fireEvent.click(botRow);
     expect(
-      screen.queryByRole("dialog", { name: /^Change ?another bot ?to$/ }),
+      screen.queryByRole("dialog", { name: /^Change to… ?another bot$/ }),
     ).toBeNull();
     expect(botRow.getAttribute("aria-pressed")).toBe("true");
     fireEvent.click(botRow);
@@ -233,37 +274,91 @@ describe("chat role changes on a phone", () => {
     expect(rig.host.changeRequests).toHaveLength(0);
   });
 
-  it("asks before making a worker a bot and Cancel returns focus to its row", async () => {
-    setPhone(390, false);
-    const rig = await openRoleChangeWindow([parent, worker]);
-    await waitForSupportedAnswer(rig);
-    await showNow();
-    await openWorkers(1);
-    const row = tapWorker();
-    const list = await screen.findByRole("dialog", {
-      name: /^Change to… ?worker$/,
-    });
-    fireEvent.click(within(list).getByRole("option", { name: "Make bot…" }));
-
-    expect(
-      screen.queryByRole("dialog", { name: /^Change to… ?worker$/ }),
-    ).toBeNull();
-    const question = await screen.findByRole("dialog", {
-      name: "Make “worker” a bot?",
-    });
-    expect(rig.host.asked).toHaveLength(0);
-    expect(rig.host.changeRequests).toHaveLength(0);
-
-    fireEvent.click(within(question).getByRole("button", { name: "Cancel" }));
-    await waitFor(() =>
+  it.each([
+    { chat: "worker", offers: ["Make thread…", "Make bot…"], to: "thread" },
+    { chat: "worker", offers: ["Make thread…", "Make bot…"], to: "bot" },
+    { chat: "thread", offers: ["Make bot…"], to: "bot" },
+  ])(
+    "asks before making a $chat a $to, and Cancel returns focus to its row",
+    async ({ chat, offers, to }) => {
+      setPhone(390, false);
+      const rig = await openWithThread();
+      await waitForSupportedAnswer(rig);
+      await showNow();
+      await openWorkers(1);
+      const { row, list } = await openSheet(chat);
       expect(
-        screen.queryByRole("dialog", { name: "Make “worker” a bot?" }),
-      ).toBeNull(),
-    );
-    expect(document.activeElement).toBe(row);
-    expect(rig.host.asked).toHaveLength(0);
-    expect(rig.host.changeRequests).toHaveLength(0);
-  });
+        within(list)
+          .getAllByRole("option")
+          .map((entry) => entry.textContent),
+      ).toEqual(offers);
+      fireEvent.click(
+        within(list).getByRole("option", { name: `Make ${to}…` }),
+      );
+
+      expect(screen.queryByRole("dialog", { name: /^Change to…/ })).toBeNull();
+      const title = `Make “${chat}” a ${to}?`;
+      const question = await screen.findByRole("dialog", { name: title });
+      expect(rig.host.asked).toHaveLength(0);
+
+      fireEvent.click(within(question).getByRole("button", { name: "Cancel" }));
+      await waitFor(() =>
+        expect(screen.queryByRole("dialog", { name: title })).toBeNull(),
+      );
+      expect(document.activeElement).toBe(row);
+      expect(rig.host.asked).toHaveLength(0);
+      expect(rig.host.changeRequests).toHaveLength(0);
+    },
+  );
+
+  it.each([
+    {
+      chat: "worker",
+      to: "thread",
+      asks: /will become a thread under parent\./,
+      place: { kind: "thread", botChatId: "parent", parentChatId: "parent" },
+      after: [parent, asThreadUnder(worker, "parent", "parent"), thread],
+      done: "worker is a thread of parent now",
+    },
+    {
+      chat: "thread",
+      to: "bot",
+      asks: /Its nested threads will stay with it\./,
+      place: { kind: "bot" },
+      after: [parent, worker, asBot(thread)],
+      done: "thread is a bot now",
+    },
+  ])(
+    "makes a tapped $chat a $to once the question is answered",
+    async ({ chat, to, asks, place, after, done }) => {
+      setPhone(390, false);
+      const rig = await openWithThread();
+      await waitForSupportedAnswer(rig);
+      await showNow();
+      await openWorkers(1);
+      const { list } = await openSheet(chat);
+      fireEvent.click(
+        within(list).getByRole("option", { name: `Make ${to}…` }),
+      );
+      const question = await screen.findByRole("dialog", {
+        name: `Make “${chat}” a ${to}?`,
+      });
+      within(question).getByText(asks);
+      fireEvent.click(
+        within(question).getByRole("button", { name: `Make ${to}` }),
+      );
+      await waitFor(() => expect(rig.host.asked).toHaveLength(1));
+      rig.host.respondNext(previewChange(rig.epicId, [chat]));
+      await waitFor(() => expect(rig.host.changeRequests).toHaveLength(1));
+      expect(rig.host.changeRequests[0]).toMatchObject({
+        chatIds: [chat],
+        place,
+      });
+      rig.host.setListChats(after);
+      rig.host.respondNext(changedAnswer([chat], { statuses: undefined }));
+      await findSentence(done);
+    },
+  );
 
   it("closes the list when the computer can do less after a new connection, and opens none after it", async () => {
     setPhone(390, false);
@@ -480,6 +575,38 @@ describe("chat role changes on a phone", () => {
     setPhone(390, false);
     const beforeAgain = screen.getByRole("tab", { name: /^Before/ });
     expect(beforeAgain.getAttribute("aria-selected")).toBe("true");
+  });
+
+  it("keeps Before selected when a wide bot choice is canceled", async () => {
+    setPhone(390, false);
+    const rig = await openRoleChangeWindow([parent, worker]);
+    await waitForSupportedAnswer(rig);
+    await showNow();
+    await openWorkers(1);
+    const before = screen.getByRole("tab", { name: /^Before/ });
+    fireEvent.mouseDown(before);
+    await waitFor(() =>
+      expect(before.getAttribute("aria-selected")).toBe("true"),
+    );
+
+    setPhone(1024, false);
+    fireEvent.click(screen.getByRole("button", { name: "Change to… worker" }));
+    fireEvent.click(await screen.findByRole("option", { name: "Make bot…" }));
+    const question = await screen.findByRole("dialog", {
+      name: "Make “worker” a bot?",
+    });
+    fireEvent.click(within(question).getByRole("button", { name: "Cancel" }));
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: "Make “worker” a bot?" }),
+      ).toBeNull(),
+    );
+
+    setPhone(390, false);
+    const beforeAgain = screen.getByRole("tab", { name: /^Before/ });
+    expect(beforeAgain.getAttribute("aria-selected")).toBe("true");
+    expect(rig.host.asked).toHaveLength(0);
+    expect(rig.host.changeRequests).toHaveLength(0);
   });
 
   it("shows an offline refusal under Now after pressing its wide row from Before", async () => {

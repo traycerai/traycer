@@ -176,6 +176,11 @@ export class RecordFingerprintMemo {
    */
   private readonly assistantFields = new WeakMap<OpenMessage, string | null>();
 
+  /** Exact cached size for conditional range planning. A miss must never encode a body. */
+  cachedByteLength(record: FingerprintedRecord): number | undefined {
+    return this.fingerprints.get(record)?.byteLength;
+  }
+
   /** This record's fingerprint, computing it on the first ask. */
   lookup(record: FingerprintedRecord): RecordFingerprint {
     const remembered = this.fingerprints.get(record);

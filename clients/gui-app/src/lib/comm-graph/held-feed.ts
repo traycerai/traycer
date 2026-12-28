@@ -81,6 +81,7 @@ export interface CommGraphHeldFeed {
   readonly state: CommGraphHeldState;
   /** The list of team environments could not be read. */
   readonly isMissingArms?: boolean;
+  readonly hasReadFailure?: boolean;
   /** Whether a position was ever `ready`. Before that nothing here is complete. */
   readonly opened: boolean;
   /** The newest message that arrived while the task was open. */

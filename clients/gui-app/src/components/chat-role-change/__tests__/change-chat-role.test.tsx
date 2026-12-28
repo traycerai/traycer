@@ -181,7 +181,7 @@ describe("the role change sender", () => {
     await findSentence("worker is a bot now");
   });
 
-  it("shows Try again after a second changed-since-asked refusal", async () => {
+  it("leaves only a new choice after a second changed-since-asked refusal", async () => {
     const rig = await openRoleChangeWindow([parent, worker]);
     await openWorkers(1);
     const started = rig.startChange({
@@ -215,8 +215,11 @@ describe("the role change sender", () => {
       await screen.findByText("Couldn't change: it was changed somewhere else"),
     ).not.toBeNull();
     expect(
-      screen.getByRole("button", { name: "Try again: worker" }),
+      screen.getByRole("button", { name: "Change to… worker" }),
     ).not.toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Try again: worker" }),
+    ).toBeNull();
     expect(rig.host.asked).toHaveLength(2);
   });
 
@@ -452,7 +455,7 @@ describe("the role change sender", () => {
     expect(rig.host.changeRequests).toHaveLength(1);
   });
 
-  it("lets the person try again when the by-id read fails", async () => {
+  it("leaves only a new choice when the by-id read fails", async () => {
     const rig = await openRoleChangeWindow([parent, worker]);
     rig.host.respondNext(previewChange(rig.epicId, ["worker"]));
     await openWorkers(1);
@@ -474,8 +477,11 @@ describe("the role change sender", () => {
     });
     await screen.findByText("Couldn't change: it was changed somewhere else");
     expect(
-      screen.getByRole("button", { name: "Try again: worker" }),
+      screen.getByRole("button", { name: "Change to… worker" }),
     ).not.toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Try again: worker" }),
+    ).toBeNull();
     expect(
       rig.host.previewRequests.filter(({ kind }) => kind === "change"),
     ).toHaveLength(1);

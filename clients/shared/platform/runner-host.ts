@@ -632,10 +632,14 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
     route: SkillsRoute,
     body: object,
   ): Promise<SkillsRequestResult>;
-  getSandboxCosts(bearerToken: string): Promise<SandboxCostsFetchResult>;
+  getSandboxCosts(
+    bearerToken: string,
+    timezone: string | null,
+  ): Promise<SandboxCostsFetchResult>;
   getSandboxCost(
     bearerToken: string,
     sandboxId: string,
+    timezone: string | null,
   ): Promise<SandboxCostFetchResult>;
   /** One sandbox by id, a destroyed one included. Never throws. */
   getSandbox(

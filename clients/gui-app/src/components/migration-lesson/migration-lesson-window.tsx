@@ -96,7 +96,12 @@ export function MigrationLessonContent(props: {
         </div>
         {canSearch ? <FindAChat value={search} onChange={setSearch} /> : null}
       </DialogHeader>
-      <ChatPullArea groups={groups}>
+      <ChatPullArea
+        groups={groups}
+        onSay={() => {
+          props.shown.onSideChange("now");
+        }}
+      >
         {(pull) => (
           <BeforeNowView
             shown={props.shown}

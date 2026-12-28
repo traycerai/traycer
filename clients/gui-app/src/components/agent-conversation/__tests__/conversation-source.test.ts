@@ -274,7 +274,7 @@ describe("conversationSource", () => {
 
     const wide = opened({ a: new Set(a), b: new Set(["bot-b"]) }, PERSON);
 
-    expect(pairOf(wide).read.reads).toEqual([
+    expect(pairOf(wide).read.reads).toMatchObject([
       { sides: { a, b: ["bot-b"] }, before: null },
     ]);
   });

@@ -349,10 +349,14 @@ export interface DesktopPreloadBridge {
     route: SkillsRoute,
     body: object,
   ): Promise<SkillsRequestResult>;
-  getSandboxCosts(bearerToken: string): Promise<SandboxCostsFetchResult>;
+  getSandboxCosts(
+    bearerToken: string,
+    timezone: string | null,
+  ): Promise<SandboxCostsFetchResult>;
   getSandboxCost(
     bearerToken: string,
     sandboxId: string,
+    timezone: string | null,
   ): Promise<SandboxCostFetchResult>;
   getSandbox(
     bearerToken: string,
@@ -1620,15 +1624,19 @@ export class DesktopRunnerHost implements IRunnerHost {
     return this.bridge.skillsRequest(bearerToken, route, body);
   }
 
-  getSandboxCosts(bearerToken: string): Promise<SandboxCostsFetchResult> {
-    return this.bridge.getSandboxCosts(bearerToken);
+  getSandboxCosts(
+    bearerToken: string,
+    timezone: string | null,
+  ): Promise<SandboxCostsFetchResult> {
+    return this.bridge.getSandboxCosts(bearerToken, timezone);
   }
 
   getSandboxCost(
     bearerToken: string,
     sandboxId: string,
+    timezone: string | null,
   ): Promise<SandboxCostFetchResult> {
-    return this.bridge.getSandboxCost(bearerToken, sandboxId);
+    return this.bridge.getSandboxCost(bearerToken, sandboxId, timezone);
   }
 
   getSandbox(

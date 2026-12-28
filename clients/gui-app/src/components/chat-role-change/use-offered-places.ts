@@ -4,13 +4,14 @@ import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { useChatRowPowers } from "@/lib/bots-in-tasks/use-chat-powers";
 import {
-  isOwnWorker,
+  isOwnWorkerOrThread,
   offeredPlaces,
   useComputerIsOff,
   useLacksRoleChange,
   useSupportedChanges,
   type OfferedPlace,
 } from "@/lib/chat-role-change/supported-changes";
+import { workerThreadPlace } from "@/lib/chat-role-change/worker-thread-place";
 import { isEditableRole } from "@/lib/epic-permissions";
 import { useEpicPermissionRole } from "@/lib/epic-selectors";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
@@ -49,8 +50,12 @@ export function useOfferedPlaces({
   const mayEdit = isEditableRole(useEpicPermissionRole());
   const isAssistants = useIsAssistantTask(epicId);
   const isListWhole = useEpicStore((state) => wholeChatList(state) !== null);
+  const hasThreadPlace = useEpicStore(
+    (state) => workerThreadPlace(state, chat.id) !== null,
+  );
   if (
-    !isOwnWorker(chat) ||
+    chat.chatKind === undefined ||
+    !isOwnWorkerOrThread(chat) ||
     powers !== "full" ||
     !mayEdit ||
     isAssistants ||
@@ -59,6 +64,8 @@ export function useOfferedPlaces({
   )
     return null;
   if (supported === null) return isOff && !lacksChange ? [] : null;
-  const offered = offeredPlaces(supported, "agent");
+  const offered = offeredPlaces(supported, chat.chatKind).filter(
+    (place) => place !== "thread" || hasThreadPlace,
+  );
   return offered.length === 0 ? null : offered;
 }

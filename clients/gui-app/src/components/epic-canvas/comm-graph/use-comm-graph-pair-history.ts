@@ -16,8 +16,7 @@ import {
   trimCommGraphPairHistory,
   withCommGraphPairArrivals,
   withCommGraphPairAsked,
-  withCommGraphPairFailure,
-  withCommGraphPairPage,
+  withCommGraphPairPages,
   type CommGraphPairHistory,
 } from "@/lib/comm-graph/comm-graph-pair-history";
 import {
@@ -72,7 +71,7 @@ interface PairListInput {
 
 /** What the panel shows, and what that was made from. */
 interface PairList {
-  readonly feeds: string | null;
+  readonly feeds: CommGraphPairSource["feeds"] | null;
   readonly history: CommGraphPairHistory | null;
   /** The two parts of `events`; `null` while those are an earlier list's. */
   readonly parts: {
@@ -229,15 +228,21 @@ function usePairReads(input: {
     const settle: ChangeHistory = (next) => {
       if (!abort.signal.aborted) change(next);
     };
-    // Before the page is asked for: it can lack what comes from then on.
+    // Before a page is asked for: it can lack what comes from then on.
     const arrivals: StretchRow[] = [];
     const stopWatching = watchPair((rows) => arrivals.push(...(rows ?? [])));
-    void read(pair, reading.before, abort.signal).then(
-      (page) =>
-        settle((current) =>
-          withCommGraphPairPage(current, reading, page, arrivals),
+    const { before, feeds } = reading;
+    void Promise.all(
+      feeds.map((feed) =>
+        read(pair, { feed, before }, abort.signal).then(
+          (page) => [feed, page] as const,
+          () => [feed, null] as const,
         ),
-      () => settle((current) => withCommGraphPairFailure(current, reading)),
+      ),
+    ).then((pages) =>
+      settle((current) =>
+        withCommGraphPairPages(current, reading, new Map(pages), arrivals),
+      ),
     );
     return () => {
       stopWatching?.();

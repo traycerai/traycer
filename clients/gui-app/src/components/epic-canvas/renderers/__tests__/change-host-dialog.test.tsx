@@ -35,6 +35,8 @@ import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import type { HostRpcRegistry } from "@/lib/host";
 import type { TileOpenIntent } from "@/lib/canvas/tile-open/intent";
 import { ChangeHostDialog } from "@/components/epic-canvas/renderers/change-host-dialog";
+import { useChatOfferOwner } from "@/components/epic-canvas/renderers/use-chat-clone-offer";
+import { registerChatCloneOpener } from "@/lib/chats/chat-clone-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   getChatLiveMove,
@@ -78,6 +80,7 @@ const harness = vi.hoisted(() => ({
   sandboxes: [] as SandboxSummary[],
   environments: [] as EnvironmentListResponse["environments"],
   bindings: new Map<string, EnvironmentHostBinding>(),
+  ownSettingsHostIds: [] as string[],
   failedHostIds: [] as string[],
   retryFailed: vi.fn(),
   runnerHost: null as MockRunnerHost | null,
@@ -138,6 +141,7 @@ vi.mock("@/hooks/host/use-selection-authority-attached", () => ({
 }));
 vi.mock("@/hooks/chats/use-cloud-chat-queries", () => ({
   useCloudChatViewerId: () => "viewer-1",
+  useCloudChatList: () => ({ isLoading: true, failureCount: 0 }),
 }));
 vi.mock("@/hooks/environment/use-environment-list-query", () => ({
   useEnvironmentListQuery: () => ({
@@ -151,7 +155,7 @@ vi.mock("@/hooks/environment/use-host-environment-bindings-query", () => ({
   readsHostBindingsFromPool: () => true,
   useHostEnvironmentBindings: () => ({
     byHostId: harness.bindings,
-    ownSettingsHostIds: [],
+    ownSettingsHostIds: harness.ownSettingsHostIds,
     failedHostIds: harness.failedHostIds,
     retryFailed: harness.retryFailed,
   }),
@@ -177,10 +181,10 @@ vi.mock("@/lib/sandboxes/sandbox-wake", async (importOriginal) => ({
 vi.mock("@/components/epic-canvas/renderers/use-chat-clone-offer", async () => {
   const { useState } = await import("react");
   return {
-    useChatOfferOwner: () => ({
+    useChatOfferOwner: vi.fn(() => ({
       ownerUserId: harness.owner,
       isLoading: harness.ownerLoading,
-    }),
+    })),
     useChatCloneOffer: () => {
       const [cloning, setCloning] = useState(false);
       return {
@@ -204,6 +208,7 @@ const CHAT = {
   tabId: "tab-1",
   chatId: "chat-1",
   sourceHostId: SOURCE_HOST_ID,
+  sourceTileInstanceId: "tile-1",
 };
 
 const OPERATION_ID = "5f0b1d1e-5c3a-4a55-9b52-2f1e0c9a7d11";
@@ -322,6 +327,7 @@ beforeEach(() => {
   harness.bindings = new Map([
     [TARGET_HOST_ID, personalBinding(TARGET_HOST_ID)],
   ]);
+  harness.ownSettingsHostIds = [];
   harness.failedHostIds = [];
   harness.owner = VIEWER_ID;
   harness.ownerLoading = false;
@@ -427,9 +433,7 @@ describe("choosing a computer", () => {
       </EpicSessionContext.Provider>,
     );
 
-    expect(
-      screen.getByText("Choose a computer to continue this thread."),
-    ).toBeTruthy();
+    expect(screen.getByText("Choose where to move this thread.")).toBeTruthy();
   });
 
   it("offers only Clone when no host of the environment qualifies, and closes once it has cloned", () => {
@@ -484,6 +488,148 @@ describe("choosing a computer", () => {
       screen.getByText("Update Traycer on Old Mac to move this agent."),
     ).toBeTruthy();
     expect(screen.queryByRole("option")).toBeNull();
+  });
+
+  it.each(["native", "converted"])(
+    "explains a Local pick immediately for a %s bot while another computer is unanswered",
+    async (origin) => {
+      const real = await vi.importActual<
+        typeof import("@/components/epic-canvas/renderers/use-chat-clone-offer")
+      >("@/components/epic-canvas/renderers/use-chat-clone-offer");
+      vi.mocked(useChatOfferOwner).mockImplementation(real.useChatOfferOwner);
+      onTestFinished(() => {
+        vi.mocked(useChatOfferOwner).mockReset();
+      });
+      const task = openStoreForTest({
+        epicId: CHAT.epicId,
+        userId: VIEWER_ID,
+        factories: silentLaneFactories(),
+        writeCommand: null,
+      });
+      onTestFinished(() => task.dispose());
+      const bot: ChatProjection = {
+        ...threadRow(CHAT.chatId),
+        chatKind: "bot",
+        userId: VIEWER_ID,
+        oldHistory:
+          origin === "converted"
+            ? {
+                version: 1,
+                state: "folded",
+                messageId: "last-old-reply",
+                at: 1,
+              }
+            : undefined,
+      };
+      task.store.setState({
+        chats: { allIds: [bot.id], byId: { [bot.id]: bot } },
+      });
+      harness.bindings.clear();
+      harness.ownSettingsHostIds = [TARGET_HOST_ID];
+      harness.directory.push(computer("other", "Other"));
+      const fork = vi.fn();
+      onTestFinished(registerChatCloneOpener(CHAT, fork));
+      render(
+        <EpicSessionContext.Provider value={task}>
+          <QueryClientProvider client={queryClient}>
+            <Opener chat={CHAT} pickedHostId={TARGET_HOST_ID} />
+          </QueryClientProvider>
+        </EpicSessionContext.Provider>,
+      );
+      expect(
+        screen.getByText(/uses its own settings.*receive this bot/),
+      ).toBeTruthy();
+      fireEvent.click(button("Fork conversation"));
+      expect(fork).toHaveBeenCalledTimes(1);
+      expect(closed).toHaveBeenCalledTimes(1);
+      expect(harness.clone).not.toHaveBeenCalled();
+      expect(request).not.toHaveBeenCalled();
+    },
+  );
+
+  it("withdraws Fork if only another pane of this chat remains", () => {
+    harness.bindings.clear();
+    harness.ownSettingsHostIds = [TARGET_HOST_ID];
+    const unregister = registerChatCloneOpener(CHAT, vi.fn());
+    onTestFinished(unregister);
+    onTestFinished(
+      registerChatCloneOpener(
+        { ...CHAT, sourceTileInstanceId: "tile-2" },
+        vi.fn(),
+      ),
+    );
+    openDialog(TARGET_HOST_ID);
+    expect(button("Fork conversation")).toBeTruthy();
+    act(unregister);
+    expect(noButton("Fork conversation")).toBe(true);
+  });
+
+  it("keeps alternatives selectable and offers Fork when the pick stays unanswered", () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    onTestFinished(registerChatCloneOpener(CHAT, vi.fn()));
+    harness.directory.push(computer("other", "Other"));
+    openDialog("other");
+    expect(screen.getByRole("option", { name: /This Mac/ })).toBeTruthy();
+    expect(noButton("Fork conversation")).toBe(true);
+    act(() => {
+      vi.advanceTimersByTime(5000);
+    });
+    expect(screen.getByText(/check the computer you picked/)).toBeTruthy();
+    expect(button("Fork conversation")).toBeTruthy();
+    fireEvent.click(screen.getByRole("option", { name: /This Mac/ }));
+    expect(
+      screen.getByRole("dialog", { name: "Move to This Mac?" }),
+    ).toBeTruthy();
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("keeps the Local explanation when only an unrelated computer is slow", () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    onTestFinished(registerChatCloneOpener(CHAT, vi.fn()));
+    harness.directory.push(
+      computer("local", "Linux"),
+      computer("other", "Other"),
+    );
+    harness.ownSettingsHostIds = ["local"];
+    openDialog("local");
+    act(() => {
+      vi.advanceTimersByTime(5000);
+    });
+    expect(screen.getByText(/uses its own settings/)).toBeTruthy();
+    expect(screen.getByRole("option", { name: /This Mac/ })).toBeTruthy();
+    expect(noButton("Fork conversation")).toBe(true);
+  });
+
+  it("bounds an unanswered lookup and accepts a late answer without moving", () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    harness.bindings.clear();
+    onTestFinished(registerChatCloneOpener(CHAT, vi.fn()));
+    const view = openDialog(TARGET_HOST_ID);
+    expect(screen.getByText("Looking for computers…")).toBeTruthy();
+    act(() => {
+      vi.advanceTimersByTime(5000);
+    });
+    expect(screen.getByText(/check which computers/)).toBeTruthy();
+    expect(button("Fork conversation")).toBeTruthy();
+    expect(noButton("Move")).toBe(true);
+
+    harness.bindings.set(TARGET_HOST_ID, personalBinding(TARGET_HOST_ID));
+    view.rerender(
+      <QueryClientProvider client={queryClient}>
+        <Opener chat={CHAT} pickedHostId={TARGET_HOST_ID} />
+      </QueryClientProvider>,
+    );
+    expect(button("Move").disabled).toBe(false);
+    expect(request).not.toHaveBeenCalled();
   });
 
   it("goes straight to the question for a host picked elsewhere", () => {

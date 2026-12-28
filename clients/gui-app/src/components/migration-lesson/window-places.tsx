@@ -50,6 +50,9 @@ export class WindowPlaces extends Component<Shown, unknown, number> {
     const { side, lit } = this.props;
     const isPress = lit !== null && lit !== prev.lit && lit.from !== side;
     const phone = phoneAround(this.mark.current);
+    // The other form starts at its beginning, each time.
+    if (phone === null) this.sides.clear();
+    else this.wide.current = null;
     if (isPress || phone === null) return;
     const { scroller, tabs } = phone;
     const rows = placesOfRows(scroller);

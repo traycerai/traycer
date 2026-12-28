@@ -574,7 +574,7 @@ describe("HeldStretchReader failures", () => {
     { side: "newer", failing: 1, otherFirst: false },
     { side: "newer", failing: 1, otherFirst: true },
   ])(
-    "reports a failed first $side read once (the other landing first: $otherFirst)",
+    "cancels the opening when its first $side read fails (other landed: $otherFirst)",
     async ({ failing, otherFirst }) => {
       const { cloud, reader } = begun(new Cloud(10, 2), atMessage(5), 3, 3);
       const out = cloud.out();
@@ -583,57 +583,16 @@ describe("HeldStretchReader failures", () => {
       const error = new Error("no answer");
 
       if (otherFirst) await other.send();
-      const sent = cloud.calls.length;
       await failed.fail(error);
       if (!otherFirst) await other.send();
 
+      expect(other.signal.aborted).toBe(true);
       expect(cloud.failures).toEqual([error]);
-      // The page that was in may have led to a read on; the failure does not.
-      // A page that was still out opens the live feed when it lands.
-      await cloud.sendAll();
-      expect(cloud.calls).toHaveLength(sent);
-      expect(cloud.joins).toHaveLength(1);
+      expect(cloud.joins).toEqual([]);
+      expect(heldIds(reader)).toEqual([]);
       expect(reader.isReady()).toBe(false);
     },
   );
-
-  it.each([
-    { side: "older", failing: 0 },
-    { side: "newer", failing: 1 },
-  ])(
-    "joins the live feed when the first $side read fails after the other page is in",
-    async ({ failing }) => {
-      // Pages large enough that no further read is out to open the feed.
-      const cloud = new Cloud(10, 500);
-      const reader = cloud.reader(atMessage(5), 3, 3);
-      const joinsWhenTold: number[] = [];
-      reader.beginTurn({
-        ...cloud.turn(reader),
-        onReadFailed: () => joinsWhenTold.push(cloud.joins.length),
-      });
-      const out = cloud.out();
-
-      await out[1 - failing].send();
-      await out[failing].fail(new Error("no answer"));
-
-      expect(cloud.joins).toEqual([headAt(10)]);
-      // Before the report, on which the turn's owner may end the turn.
-      expect(joinsWhenTold).toEqual([1]);
-    },
-  );
-
-  it("takes the live feed's rows after a failed read", async () => {
-    const { cloud, reader } = begun(new Cloud(10, 2), atMessage(5), 3, 3);
-    const [older, newer] = cloud.out();
-    await older.fail(new Error("no answer"));
-    await newer.send();
-
-    cloud.rows.push(paged("a-late", 55, 11));
-    cloud.deliver(reader);
-
-    expect(heldIds(reader)).toEqual(["a-late", rowId(6), rowId(7)]);
-    expect(cloud.calls).toHaveLength(2);
-  });
 
   it("reports two needed reads that fail once", async () => {
     const { cloud } = begun(new Cloud(10, 2), atMessage(5), 3, 3);
@@ -1066,15 +1025,14 @@ describe("HeldStretchReader overflow and deletion", () => {
   });
 
   /**
-   * Opened at a place, told of a failed read, then asked for live, whose own
-   * stretch cannot hold what comes over the feed before its first page.
+   * Opened at a place, then asked for live. That read fails while the
+   * active tail keeps bringing rows that the unheard stretch cannot place.
    */
   async function overflowedAfterReport(error: Error): Promise<Opened> {
-    const { cloud, reader } = begun(new Cloud(30, 4), atMessage(5), 2, 2);
-    const [older, newer] = cloud.out();
-    await older.fail(error);
-    await newer.send();
+    const { cloud, reader } = await ready(new Cloud(30, 4), atMessage(5), 2, 2);
     reader.ask(LIVE, null);
+    const [head] = cloud.out();
+    await head.fail(error);
     expect(cloud.failures).toEqual([error]);
     expect(cloud.out()).toEqual([]);
 
