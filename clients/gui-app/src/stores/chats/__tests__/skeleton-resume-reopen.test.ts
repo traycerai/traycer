@@ -1,3 +1,4 @@
+import { selectProviderUsage } from "@/components/epic-canvas/renderers/chat-tile-session-state";
 import { emitOpeningText } from "./opening-text-frames";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
@@ -551,7 +552,7 @@ it("reopens Focused without loading the metered turn and clears credits after a 
     h.callbacks().onWindowedSnapshot(reopened);
     const session = h.handle.store.getState();
     expect(session.events).toEqual([]);
-    expect(session.liveProviderUsage).toEqual(current);
+    expect(selectProviderUsage(session)).toEqual(current);
     const next = bootstrapSnapshot(2, 0);
     const switched = {
       ...next,
@@ -562,7 +563,7 @@ it("reopens Focused without loading the metered turn and clears credits after a 
       },
     };
     h.callbacks().onWindowedSnapshot(switched);
-    expect(h.handle.store.getState().liveProviderUsage).toBeNull();
+    expect(selectProviderUsage(h.handle.store.getState())).toBeUndefined();
     expect(
       h.handle.store.getState().transcriptDerived?.latestAssistantUsage,
     ).toEqual(prior);

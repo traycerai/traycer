@@ -2913,7 +2913,8 @@ export interface ChatSessionState {
    * message.updated, Cursor via SendOptions.onDelta.
    */
   readonly liveTurnUsage: TokenUsage | null;
-  readonly liveProviderUsage?: ProviderUsage | null;
+  /** Undefined uses the transcript. Null is a newer turn's explicit clear. */
+  readonly liveProviderUsage?: ProviderUsage | null | undefined;
   /**
    * Local-only worktree binding projected from the host's SQLite layer.
    * `null` until the host decides a binding for this owner. Populated by
@@ -9605,7 +9606,6 @@ function buildChatSessionStore(
           // route swap. The chip falls back to messages[last].usage
           // (which the new snapshot just refreshed) until the next
           // live `usage.updated` arrives.
-          liveProviderUsage: null,
           liveTurnUsage: null,
           // Over the slices above: a withdrawn opening takes every local copy
           // of itself with it in this same update (see
@@ -15454,6 +15454,7 @@ function buildChatSessionStore(
           frame,
           // The host's answer to a person's write lands with the transcript.
           {
+            liveProviderUsage: undefined,
             personWrite: personWriteOf(frame.snapshot),
             ...accessPublicationFromSnapshot(frame.snapshot),
             ...nextSnapshotHistory(frame.snapshot),
@@ -15521,6 +15522,7 @@ function buildChatSessionStore(
           codexGoal: frame.snapshot.codexGoal ?? null,
           transcriptWindow: emptyTranscriptWindow(),
           transcriptDerived: null,
+          liveProviderUsage: undefined,
           // The rest of the windowed line's aux state, back to its initial
           // values: nothing reads either once `transcriptDerived` is null,
           // but a LATER re-upgrade must start from the same blank state a
@@ -17430,7 +17432,7 @@ function buildChatSessionStore(
           ...nextSnapshotHistory(frame.snapshot),
           ...acceptedWindowedSnapshotState(frame.snapshot, snapshotAccepted),
           transcriptDerived: frame.snapshot.derived,
-          liveProviderUsage: frame.snapshot.derived.latestProviderUsage ?? null,
+          liveProviderUsage: undefined,
           // Seated at arrival on both paths: a card reads its block from the
           // transcript, so an entry ahead of its row draws nothing.
           pendingRequests: frame.snapshot.pendingRequests,
@@ -17665,7 +17667,9 @@ function buildChatSessionStore(
             ? {}
             : {
                 transcriptDerived: derived,
-                liveProviderUsage: derived.latestProviderUsage ?? null,
+                ...(activeTurnId === null
+                  ? { liveProviderUsage: undefined }
+                  : {}),
               }),
           ...(changedPoolWindow
             ? { poolSnapshotSubscriptionId: poolWindowId() }
@@ -18742,9 +18746,7 @@ function buildChatSessionStore(
               activeTurn: frame.activeTurn,
               messages: nextMessages,
             }),
-            ...(turnIdChanged
-              ? { liveProviderUsage: null, liveTurnUsage: null }
-              : {}),
+            ...usageAfterTransition(turnIdChanged, nextTurnId),
           };
         });
         returnReconciledDraftSends(returnedDraftSends);
@@ -20198,7 +20200,7 @@ function buildChatSessionStore(
       hashOnlyRecoveries: {},
       currentComposerSettings: null,
       liveAssistantMessage: null,
-      liveProviderUsage: null,
+      liveProviderUsage: undefined,
       liveTurnUsage: null,
       worktreeBinding: null,
       missingWorktreePaths: [],
@@ -25418,6 +25420,18 @@ function usageUpdateMatchesTurn(
   return true;
 }
 
+// Keep completed credits through the idle transition until the next
+// authoritative reading arrives. A new turn supersedes both live values.
+function usageAfterTransition(
+  changed: boolean,
+  nextTurnId: string | null,
+): Partial<ChatSessionState> {
+  if (!changed) return {};
+  return nextTurnId === null
+    ? { liveTurnUsage: null }
+    : { liveTurnUsage: null, liveProviderUsage: null };
+}
+
 function applyContentDelta(
   state: ChatSessionState,
   event: Exclude<OpenRuntimeEvent, { type: "image_resolution.updated" }>,
@@ -25433,7 +25447,7 @@ function applyContentDelta(
   // pollute the new turn's chip.
   if (event.type === "usage.updated") {
     return usageUpdateMatchesTurn(state, event.turnId, targetTurnId)
-      ? { liveTurnUsage: event.usage }
+      ? { liveTurnUsage: event.usage, liveProviderUsage: null }
       : {};
   }
   // `turn.started` opens a new turn - drop the previous turn's live
@@ -25448,7 +25462,7 @@ function applyContentDelta(
       targetTurnId,
     );
     if (
-      (state.liveTurnUsage === null && !state.liveProviderUsage) ||
+      (state.liveTurnUsage === null && state.liveProviderUsage === null) ||
       !usageUpdateMatchesTurn(state, event.turnId, targetTurnId)
     ) {
       return partial;

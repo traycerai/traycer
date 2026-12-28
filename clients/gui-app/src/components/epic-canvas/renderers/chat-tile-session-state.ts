@@ -991,6 +991,16 @@ export function findUnanswerableInterviews(
   return unanswerable;
 }
 
+export function selectProviderUsage(
+  state: Pick<ChatSessionState, "liveProviderUsage" | "transcriptDerived">,
+) {
+  // A turn can clear its predecessor before the host publishes new derived
+  // state. Only an untouched live value falls back to the drawn transcript.
+  return state.liveProviderUsage === undefined
+    ? state.transcriptDerived?.latestProviderUsage
+    : (state.liveProviderUsage ?? undefined);
+}
+
 /**
  * The context chip's usage number.
  *
