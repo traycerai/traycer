@@ -1,123 +1,338 @@
-import { useState, type ReactNode } from "react";
-import { displayTitle } from "@/lib/display-title";
+import { useEffect, useRef, type ReactNode } from "react";
 import {
-  canonicalIndexLevelKey,
-  confirmedLevelArtifact,
+  composeRequestAbort,
+  untilAborted,
+} from "@traycer-clients/shared/auth/request-abort";
+import { UNARY_RESPONSE_TIMEOUT_MS } from "@traycer-clients/shared/host-transport/remote/config";
+import type { EpicIndexSelection } from "@traycer/protocol/host/epic/index-questions";
+import {
+  EPIC_INDEX_MAX_ROWS_PER_RANGE,
+  type EpicIndexArtifact,
+  type EpicIndexLevelKey,
+} from "@traycer/protocol/host/epic/index-subscribe";
+import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
+import { useApplyArtifactDeletes } from "@/hooks/epic/use-apply-artifact-deletes";
+import {
+  unavailableArtifactDelete,
+  useEpicIndexArtifactDelete,
+} from "@/hooks/epic/use-epic-index-artifact-delete";
+import { beginArtifactDeletionCards } from "@/lib/artifacts/own-artifact-deletion-cards";
+import { toastIndeterminateHostWrite } from "@/lib/host/host-write-notice";
+import { toastFromHostError } from "@/lib/host-error-toast";
+import {
+  deleteArtifactSelection,
+  hasArtifactAncestor,
+} from "@/lib/artifacts/delete-artifact-selection";
+import {
+  toastFromOwnerHostBatchWriteFailuresWithUnconfirmed,
+  type OwnerHostBatchWriteOutcome,
+} from "@/lib/owner-host-write-error-toast";
+import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
+import {
+  confirmedLevelArtifacts,
+  currentIndexPinAnswer,
   indexLevelOf,
-  indexLevelRowAt,
-  type IndexLevelRowAt,
+  type ArtifactIndexState,
+  type IndexLevel,
 } from "@/stores/epics/artifact-index/artifact-index-store";
 import {
   useArtifactIndexSelection,
   useSidebarArtifactIndexTree,
   type SidebarIndexTree,
 } from "./artifact-index-selection-context";
-import {
-  IndexedBulkDeleteDialog,
-  type IndexedDeleteSelection,
-  type SingleSelectedArtifact,
-} from "./indexed-bulk-delete-dialog";
 import { IndexedBulkDeleteRequestContext } from "./indexed-bulk-delete-request";
+import { sidebarBulkDeleteCopy } from "./sidebar-bulk-delete-copy";
 
-function readHeldTitle(
-  index: SidebarIndexTree,
-  target: SingleSelectedArtifact,
-): string | null {
-  const state = index.session.store.getState();
-  if (!state.indexConfirmed) return null;
-  let known: IndexLevelRowAt | null;
-  if ("position" in target) {
-    const key = canonicalIndexLevelKey({
-      position: target.position,
-      sort: index.sort,
-    });
-    const level = indexLevelOf(state, key);
-    // The leading folders locate the single artifact while the count holds.
-    if (
-      level === null ||
-      level.folders === null ||
-      level.total !== level.folders + 1
-    )
-      return null;
-    known = indexLevelRowAt(level, level.folders);
-  } else {
-    const place = index.tree.servedLayout.currentArtifacts.get(
-      target.artifactId,
-    );
-    if (place === undefined) return null;
-    const level = indexLevelOf(state, place.level);
-    if (level === null) return null;
-    known = indexLevelRowAt(level, place.offset);
+async function nextIndexState(
+  session: ArtifactIndexSession,
+  previous: ArtifactIndexState,
+  signal: AbortSignal,
+): Promise<ArtifactIndexState> {
+  const next = Promise.withResolvers<ArtifactIndexState>();
+  const stop = session.store.subscribe(next.resolve);
+  try {
+    const current = session.store.getState();
+    if (current !== previous) next.resolve(current);
+    return await untilAborted(next.promise, signal);
+  } finally {
+    stop();
   }
-  if (known?.current !== true || known.row.row !== "artifact") return null;
-  const { id } = known.row.artifact;
-  if ("artifactId" in target && id !== target.artifactId) return null;
-  const answered = confirmedLevelArtifact(state, id);
-  return answered === null ? null : displayTitle(answered.title, answered.kind);
 }
 
-/** The Artifacts header opens the dialog beside the section it acts on. */
+function appendSelectedRange(
+  level: IndexLevel,
+  confirmation: number,
+  window: { readonly start: number; readonly end: number },
+  artifacts: EpicIndexArtifact[],
+): number {
+  let offset = window.start;
+  const { end } = window;
+  for (const range of level.ranges) {
+    if (
+      range.revision !== level.revision ||
+      range.answeredUnder !== confirmation ||
+      range.start > offset ||
+      range.start + range.rows.length <= offset
+    )
+      continue;
+    for (const row of range.rows.slice(
+      offset - range.start,
+      end - range.start,
+    )) {
+      if (row.row === "artifact") artifacts.push(row.artifact);
+      offset++;
+    }
+    if (offset === end) break;
+  }
+  return offset;
+}
+
+/** Ask the computer for the rows of a selected level, one range at a time. */
+async function readSelectedLevel(
+  session: ArtifactIndexSession,
+  key: EpicIndexLevelKey,
+  signal: AbortSignal,
+  current: () => boolean,
+): Promise<readonly EpicIndexArtifact[]> {
+  const hold = session.holdLevel(key);
+  try {
+    let state = session.store.getState();
+    let revision: string | null = null;
+    let confirmation = state.indexConfirmations;
+    let offset = 0;
+    let artifacts: EpicIndexArtifact[] = [];
+    while (!signal.aborted) {
+      if (!current()) throw unavailableArtifactDelete();
+      const level = indexLevelOf(state, hold.canonicalKey);
+      if (
+        state.indexConfirmed &&
+        level?.coverage.state === "covered" &&
+        level.revision !== null &&
+        level.total !== null &&
+        level.folders !== null
+      ) {
+        if (
+          confirmation !== state.indexConfirmations ||
+          revision !== level.revision
+        ) {
+          revision = level.revision;
+          confirmation = state.indexConfirmations;
+          artifacts = [];
+          offset = level.folders;
+        }
+        if (offset === level.total) return artifacts;
+        const end = Math.min(
+          offset + EPIC_INDEX_MAX_ROWS_PER_RANGE,
+          level.total,
+        );
+        offset = appendSelectedRange(
+          level,
+          confirmation,
+          { start: offset, end },
+          artifacts,
+        );
+        if (offset === level.total) return artifacts;
+        hold.setWindow({
+          start: offset,
+          end: Math.min(offset + EPIC_INDEX_MAX_ROWS_PER_RANGE, level.total),
+        });
+      }
+      state = await nextIndexState(session, state, signal);
+    }
+    signal.throwIfAborted();
+    return artifacts;
+  } finally {
+    hold.release();
+  }
+}
+
+function readKnownParents(
+  state: ArtifactIndexState,
+): Map<string, string | null> {
+  const parents = new Map(
+    Array.from(confirmedLevelArtifacts(state), (row) => [row.id, row.parentId]),
+  );
+  for (const pin of Object.values(state.pins)) {
+    const answer = currentIndexPinAnswer(state, pin);
+    if (answer?.state !== "live") continue;
+    let parent: string | null = null;
+    for (const step of answer.row.ancestors) {
+      if (step.step !== "artifact") continue;
+      parents.set(step.id, parent);
+      parent = step.id;
+    }
+    parents.set(answer.row.artifact.id, answer.row.artifact.parentId);
+  }
+  return parents;
+}
+
+async function readSelectedArtifacts(
+  index: SidebarIndexTree,
+  selection: EpicIndexSelection,
+  signal: AbortSignal,
+  current: () => boolean,
+) {
+  const picked = new Set(selection.include);
+  const excluded = new Set(selection.exclude);
+  const parents = readKnownParents(index.session.store.getState());
+  for (const position of selection.positions) {
+    const rows = await readSelectedLevel(
+      index.session,
+      { position, sort: index.sort },
+      signal,
+      current,
+    );
+    for (const row of rows) {
+      parents.set(row.id, row.parentId);
+      if (!excluded.has(row.id)) picked.add(row.id);
+    }
+  }
+  for (const [id, parent] of readKnownParents(index.session.store.getState()))
+    parents.set(id, parent);
+  return { ids: [...picked], parents };
+}
+
 export function IndexedBulkDeleteScope(props: {
   readonly tabId: string;
   readonly children: ReactNode;
 }) {
   const index = useSidebarArtifactIndexTree();
   const selection = useArtifactIndexSelection();
-  const [confirmation, setConfirmation] = useState<{
-    readonly selection: IndexedDeleteSelection;
-    readonly opener: HTMLElement;
-    readonly session: SidebarIndexTree["session"];
-    readonly tabId: string;
-    readonly revision: number;
-  } | null>(null);
-  if (index === null || selection === null) return props.children;
-  const requestDelete = (opener: HTMLElement): void => {
+  const session = index?.session ?? null;
+  const indexDelete = useEpicIndexArtifactDelete(session);
+  const applyDeleted = useApplyArtifactDeletes(
+    session?.epicId ?? "",
+    props.tabId,
+  );
+  const inFlight = useRef<AbortController | null>(null);
+  useEffect(() => () => inFlight.current?.abort(), [session, props.tabId]);
+
+  const capture = (): (() => Promise<void>) | null => {
     if (
-      !index.session.store.getState().indexConfirmed ||
-      selection.selectedCount === 0
+      index === null ||
+      selection === null ||
+      selection.selectedCount === 0 ||
+      inFlight.current !== null
     )
-      return;
+      return null;
+    const action = indexDelete.begin();
+    if (action === null) {
+      toastFromHostError(
+        unavailableArtifactDelete(),
+        "Couldn't delete artifact.",
+      );
+      return null;
+    }
     const revision = selection.readSelectionRevision();
-    setConfirmation((previous) => {
-      if (previous?.session === index.session && previous.tabId === props.tabId)
-        return previous;
-      return {
-        selection,
-        opener,
-        revision,
-        session: index.session,
-        tabId: props.tabId,
-      };
-    });
+    const abort = new AbortController();
+    inFlight.current = abort;
+    return async () => {
+      try {
+        const budget = composeRequestAbort(
+          abort.signal,
+          UNARY_RESPONSE_TIMEOUT_MS,
+        );
+        const stopWatching = action.watchInvalidation(() => abort.abort());
+        const { ids: targets, parents } = await readSelectedArtifacts(
+          index,
+          selection.selection,
+          budget.signal,
+          action.current,
+        ).finally(() => {
+          stopWatching();
+          budget.clear();
+        });
+        if (!action.current()) throw unavailableArtifactDelete();
+        if (abort.signal.aborted) return;
+        const cards = beginArtifactDeletionCards(props.tabId, targets, null);
+        try {
+          let standing = index.session.store.getState();
+          let latestParents = parents;
+          const answers = await deleteArtifactSelection({
+            ids: targets,
+            parents,
+            send: action.send,
+            writeQueue: null,
+            goesWith: (id, ancestor) => {
+              const state = index.session.store.getState();
+              if (standing !== state) {
+                standing = state;
+                latestParents = new Map([
+                  ...parents,
+                  ...readKnownParents(state),
+                ]);
+              }
+              return hasArtifactAncestor(latestParents, id, ancestor);
+            },
+          });
+          const deleted = new Set<string>();
+          const definite: OwnerHostBatchWriteOutcome[] = [];
+          let unknown = 0;
+          answers.forEach((result, id) => {
+            if (result.outcome === "unknown") {
+              unknown++;
+              return;
+            }
+            if (result.outcome === "deleted") deleted.add(id);
+            definite.push({
+              kind: "artifact",
+              hostId: action.hostId,
+              selectedRows: 1,
+              error: result.outcome === "refused" ? result.error : null,
+            });
+          });
+          if (
+            action.mayReport() &&
+            unknown > 0 &&
+            definite.every(({ error }) => error === null)
+          ) {
+            toastIndeterminateHostWrite();
+          } else if (action.mayReport()) {
+            toastFromOwnerHostBatchWriteFailuresWithUnconfirmed(
+              definite,
+              { beforeDispatch: 0, afterDispatch: unknown },
+              sidebarBulkDeleteCopy,
+            );
+          }
+          if (deleted.size > 0) action.invalidateDeletedArtifacts();
+          if (!action.current()) return;
+          applyDeleted(
+            [...deleted].filter((id) => !action.restoredAfterPress(id)),
+          );
+          if (
+            deleted.size === targets.length &&
+            selection.readSelectionRevision() === revision
+          )
+            selection.cancelSelection();
+          else if (deleted.size > 0)
+            selection.dropDeletedRoots(deleted, revision);
+        } finally {
+          cards.release();
+        }
+      } catch {
+        if (action.mayReport() && (!abort.signal.aborted || !action.current()))
+          toastFromHostError(
+            unavailableArtifactDelete(),
+            "Couldn't delete artifact.",
+          );
+      } finally {
+        inFlight.current = null;
+      }
+    };
   };
+
+  const mutation = usePressCapturedMutation(capture, {
+    retry: false,
+    mutationFn: async (_variables: void, run) => run?.(),
+  });
+  const remove = () => {
+    if (inFlight.current === null && !mutation.isPending) mutation.mutate();
+  };
+  const pending = mutation.isPending;
+
   return (
-    <IndexedBulkDeleteRequestContext.Provider value={requestDelete}>
+    <IndexedBulkDeleteRequestContext.Provider value={{ remove, pending }}>
       {props.children}
-      {confirmation === null ||
-      confirmation.session !== index.session ||
-      confirmation.tabId !== props.tabId ? null : (
-        <IndexedBulkDeleteDialog
-          session={index.session}
-          tabId={props.tabId}
-          snapshot={confirmation.selection}
-          currentSelection={selection.selection}
-          returnFocusTo={confirmation.opener}
-          readHeldTitle={(target) => readHeldTitle(index, target)}
-          selectionIsCurrent={() =>
-            confirmation.session === index.session &&
-            confirmation.tabId === props.tabId &&
-            confirmation.revision === selection.readSelectionRevision()
-          }
-          onClose={() => setConfirmation(null)}
-          onDeletedSelection={selection.cancelSelection}
-          onRootsEnded={(ended) =>
-            selection.dropEndedPicks(ended, confirmation.revision)
-          }
-          onRootsDeleted={(roots) =>
-            selection.dropDeletedRoots(roots, confirmation.revision)
-          }
-        />
-      )}
     </IndexedBulkDeleteRequestContext.Provider>
   );
 }

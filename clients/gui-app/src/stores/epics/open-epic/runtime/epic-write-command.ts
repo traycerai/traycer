@@ -196,6 +196,7 @@ export type EpicWriteCommandIntent =
   | {
       readonly kind: "delete-artifact";
       readonly artifactId: string;
+      readonly fromSelection?: true;
       readonly confirmedWitness?: DeleteAdoptionWitness | null;
     }
   | {

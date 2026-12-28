@@ -37,6 +37,7 @@ export interface ArtifactRowMenuInput {
   readonly renameIdentity?: LaneArtifactIdentity | null;
   /** The row's export runs; the row holds it, so it outlasts the menu. */
   readonly exportPending: boolean;
+  readonly deletePending: boolean;
   readonly onExport: (input: EpicExportArtifactsInput) => void;
   readonly onShare: () => void;
   readonly onStartRename: () => void;
@@ -78,6 +79,7 @@ function useArtifactRowMenuEntries(
     canMutate,
     renameBusy,
     exportPending,
+    deletePending,
     onExport,
     onStartRename,
     onPerformDelete,
@@ -199,8 +201,16 @@ function useArtifactRowMenuEntries(
       kind: "item",
       id: "delete",
       label: "Delete",
-      icon: <Trash2 className="size-3.5" />,
-      disabled: !canMutate,
+      icon: deletePending ? (
+        <AgentSpinningDots
+          className={undefined}
+          testId={`epic-sidebar-delete-menu-progress-${nodeId}`}
+          variant={undefined}
+        />
+      ) : (
+        <Trash2 className="size-3.5" />
+      ),
+      disabled: !canMutate || deletePending,
       disabledTooltip: null,
       variant: "destructive",
       testIds: {

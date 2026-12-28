@@ -1,3 +1,4 @@
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 /**
  * The phone's Delete and Rename on a browsed or found artifact row, pressed
  * before the row's pin has an answer or left open across a hold. Neither waits
@@ -28,7 +29,6 @@ import {
   recordNegotiatedHostMethods,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import { DEFAULT_TRANSPORT_RETRY_POLICY } from "@traycer-clients/shared/host-transport/retrying-messenger";
 import type { EpicIndexSearchTitlesResponse } from "@traycer/protocol/host/epic/index-questions";
 import { SwitcherArtifactsList } from "@/components/epic-canvas/mobile/switcher-artifacts-list";
 import {
@@ -44,10 +44,7 @@ import {
   disposeIndexLaneRig,
   type IndexLaneRig,
 } from "@/lib/host/test-support/index-lane-session-rig";
-import {
-  EpicSessionContext,
-  handleHostIds,
-} from "@/lib/registries/epic-session-registry";
+import { handleHostIds } from "@/lib/registries/epic-session-registry";
 import { confirmedLevelArtifact } from "@/stores/epics/artifact-index/artifact-index-store";
 import { listedArtifactsOf } from "@/lib/registries/artifact-record-port";
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
@@ -184,10 +181,6 @@ let handle: OpenedStoreForTest | null = null;
 /** The store of the task `TaskList` draws. */
 let task: OpenEpicStoreHandle | null = null;
 
-function confirmButton(): HTMLElement {
-  return within(screen.getByRole("dialog")).getByTestId("confirm-action");
-}
-
 beforeEach(() => {
   holder.search = INACTIVE_SEARCH;
   toasts.messages.length = 0;
@@ -234,264 +227,6 @@ afterEach(() => {
   disposeIndexLaneRig();
 });
 
-describe("the phone's Delete on an artifact row", () => {
-  async function drawResult(find: () => void, id: string): Promise<void> {
-    if (handle === null) throw new Error("no store");
-    find();
-    render(
-      <EpicSessionContext.Provider value={handle}>
-        <SwitcherArtifactsList
-          epicId={EPIC_ID}
-          tabId={TAB_ID}
-          onClose={() => undefined}
-        />
-      </EpicSessionContext.Provider>,
-      { wrapper: rig.Wrapper },
-    );
-    const row = await screen.findByTestId(`switcher-artifact-row-${id}`);
-    await waitFor(() => expect(isDisabled(row)).toBe(false));
-  }
-
-  async function openDelete(id: string): Promise<void> {
-    fireEvent.pointerDown(screen.getByTestId(`switcher-more-${id}`), {
-      button: 0,
-    });
-    fireEvent.click(await screen.findByTestId(`switcher-delete-${id}`));
-    await screen.findByRole("dialog");
-    await waitFor(() => expect(isDisabled(confirmButton())).toBe(false));
-  }
-
-  it.each([
-    {
-      from: "a search hit",
-      find: searchFinds,
-      title: "Delete selected item?",
-    },
-    {
-      from: "a type-filter result",
-      find: typeFilterFinds,
-      title: 'Delete "Far ticket"?',
-    },
-  ])(
-    "sends one checked delete for $from on the summary alone, before the row's pin has an answer",
-    async ({ find, title }) => {
-      await drawResult(find, TARGET);
-      act(() => rig.lane.session.hold());
-
-      await openDelete(TARGET);
-      expect(rig.lane.session.deliveredOfKind("pins")).toEqual([]);
-      within(screen.getByRole("dialog")).getByText(title);
-      fireEvent.click(confirmButton());
-
-      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-      expect(
-        rig.questions
-          .requests("deleteSubtree")
-          .map((request) => [request.artifactId, request.subtreeToken]),
-      ).toEqual([[TARGET, "token-far"]]);
-      expect(rig.questions.requests("deleteArtifact")).toEqual([]);
-    },
-  );
-
-  it("names a search hit in Delete only by its pin's title, and leaves the hit as the search drew it", async () => {
-    act(() =>
-      rig.lane.upsert([
-        entryOf(TARGET, {
-          kind: "ticket",
-          title: "Renamed far",
-          parentId: "p-1",
-        }),
-      ]),
-    );
-    await drawResult(searchFinds, TARGET);
-    act(() => rig.lane.session.hold());
-
-    await openDelete(TARGET);
-    within(screen.getByRole("dialog")).getByText("Delete selected item?");
-    act(() => rig.lane.session.resume());
-
-    await within(screen.getByRole("dialog")).findByText(
-      'Delete "Renamed far"?',
-    );
-    expect(isDisabled(confirmButton())).toBe(false);
-    within(screen.getByTestId(`switcher-artifact-row-${TARGET}`)).getByText(
-      "Far ticket",
-    );
-  });
-
-  it("keeps a Search Delete title while the pin drops from content to row", async () => {
-    await drawResult(searchFinds, TARGET);
-    const session =
-      getEpicSessionController().readArtifactIndexSession(EPIC_ID);
-    if (session === null) throw new Error("expected the index session");
-    const releaseContent = session.acquirePin(TARGET, "content");
-    await waitFor(() =>
-      expect(session.store.getState().pins[TARGET]?.answer).toMatchObject({
-        state: "live",
-        content: { coverage: "unavailable" },
-      }),
-    );
-    await openDelete(TARGET);
-    const dialog = within(screen.getByRole("dialog"));
-    dialog.getByText('Delete "Far ticket"?');
-
-    act(() => {
-      rig.lane.session.hold();
-      releaseContent();
-    });
-    await waitFor(() =>
-      expect(session.store.getState().pins[TARGET]?.answer).toMatchObject({
-        state: "live",
-        content: null,
-      }),
-    );
-
-    dialog.getByText('Delete "Far ticket"?');
-    expect(isDisabled(confirmButton())).toBe(false);
-    const grades = rig.lane.session
-      .sentOfKind("pin")
-      .flatMap((frame) => frame.pins)
-      .filter((pin) => pin.artifactId === TARGET)
-      .map((pin) => pin.grade);
-    expect(grades).toEqual(["content", "row"]);
-  });
-
-  interface HeldTypeAnswer {
-    readonly release: (response: EpicIndexSearchTitlesResponse) => void;
-  }
-
-  it.each([
-    {
-      from: "the Type results are",
-      supply: (type: HeldTypeAnswer) => type.release(typeAnswer("Renamed far")),
-    },
-    { from: "the row's pin is", supply: () => rig.lane.session.resume() },
-  ])(
-    "names no title for a Type result kept from before a hold until $from answered, with Delete enabled before and after",
-    async ({ supply }) => {
-      await drawResult(typeFilterFinds, TARGET);
-      act(() => rig.lane.setIndexConfirmed(false));
-      const type = rig.questions.holdNext("searchTitles");
-      act(() => {
-        rig.lane.upsert([
-          entryOf(TARGET, {
-            kind: "ticket",
-            title: "Renamed far",
-            parentId: "p-1",
-          }),
-        ]);
-        rig.lane.setIndexConfirmed(true);
-        rig.lane.session.hold();
-      });
-      await type.requested;
-
-      await openDelete(TARGET);
-      within(screen.getByRole("dialog")).getByText("Delete selected item?");
-      act(() => supply(type));
-
-      await within(screen.getByRole("dialog")).findByText(
-        'Delete "Renamed far"?',
-      );
-      expect(isDisabled(confirmButton())).toBe(false);
-    },
-  );
-
-  it("names no title for a browse row whose level has moved until it is read again, and leaves the row as it was drawn", async () => {
-    await drawResult(() => undefined, "p-1");
-    rig.lane.mode = "queued";
-    act(() =>
-      rig.lane.upsert([
-        entryOf("p-1", { kind: "spec", title: "Renamed parent" }),
-      ]),
-    );
-
-    await openDelete("p-1");
-    within(screen.getByRole("dialog")).getByText("Delete selected item?");
-    const row = screen.getByTestId("switcher-artifact-row-p-1");
-    within(row).getByText("Parent");
-    act(() => rig.lane.flush());
-
-    await within(screen.getByRole("dialog")).findByText(
-      'Delete "Renamed parent"?',
-    );
-  });
-
-  it("names no title for a browse row read before a hold until its pin is answered, though its level still counts it current", async () => {
-    await drawResult(() => undefined, "p-1");
-    const lane = rig.lane.session;
-    const deliver = lane.deliver.bind(lane);
-    const pins: Parameters<typeof deliver>[0][] = [];
-    vi.spyOn(lane, "deliver").mockImplementation((frame) => {
-      if (frame.kind === "pins") pins.push(frame);
-      else if (frame.kind !== "levelsChanged") deliver(frame);
-    });
-    act(() => {
-      rig.lane.setIndexConfirmed(false);
-      rig.lane.upsert([
-        entryOf("p-1", { kind: "spec", title: "Renamed parent" }),
-      ]);
-      rig.lane.setIndexConfirmed(true);
-    });
-
-    await openDelete("p-1");
-    within(screen.getByRole("dialog")).getByText("Delete selected item?");
-    within(screen.getByTestId("switcher-artifact-row-p-1")).getByText("Parent");
-    act(() => {
-      for (const frame of pins) deliver(frame);
-    });
-
-    await within(screen.getByRole("dialog")).findByText(
-      'Delete "Renamed parent"?',
-    );
-    within(screen.getByTestId("switcher-artifact-row-p-1")).getByText("Parent");
-    expect(isDisabled(confirmButton())).toBe(false);
-  });
-
-  it("asks for a pending checked delete's receipt again after the row's pin says it is gone, and closes on its answer", async () => {
-    const wait = Promise.withResolvers<void>();
-    const sleep = vi
-      .spyOn(DEFAULT_TRANSPORT_RETRY_POLICY, "sleep")
-      .mockReturnValueOnce(wait.promise)
-      .mockReturnValue(new Promise(() => undefined));
-    const first = rig.questions.holdNext("deleteSubtree");
-    await drawResult(searchFinds, TARGET);
-    await openDelete(TARGET);
-    fireEvent.click(confirmButton());
-    await first.requested;
-    act(() => first.release({ outcome: "pending" }));
-    await waitFor(() => expect(sleep).toHaveBeenCalledTimes(1));
-
-    act(() => rig.lane.remove([markerOf(TARGET)]));
-    expect(screen.queryByRole("dialog")).not.toBeNull();
-    act(() => wait.resolve());
-
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    const [sent, ...again] = rig.questions.requests("deleteSubtree");
-    expect(again).toEqual([sent]);
-    expect(toasts.messages).toEqual([]);
-  });
-
-  it("waits for an unchecked delete's reply when the row's pin says it is gone first, and reports nothing unconfirmed", async () => {
-    act(() =>
-      recordNegotiatedHostMethods(mockLocalHostEntry.hostId, [
-        "epic.deleteArtifact",
-      ]),
-    );
-    await drawResult(searchFinds, TARGET);
-    await openDelete(TARGET);
-    const reply = rig.questions.holdNext("deleteArtifact");
-    fireEvent.click(confirmButton());
-    await reply.requested;
-
-    act(() => rig.lane.remove([markerOf(TARGET)]));
-    expect(screen.queryByRole("dialog")).not.toBeNull();
-    act(() => reply.release({ deleted: true }));
-
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(toasts.messages).toEqual([]);
-  });
-});
-
 /** The list on the task's own session, whose writes reach the computer. */
 function TaskList(): ReactNode {
   const opened = useMaybeOpenEpicHandle();
@@ -511,6 +246,110 @@ function TaskList(): ReactNode {
     />
   );
 }
+
+it("keeps a paged row's pending Delete when it remounts", async () => {
+  const reply = rig.questions.holdNext("deleteArtifact");
+  const view = render(<TaskList />, { wrapper: rig.Wrapper });
+  const row = "switcher-artifact-row-p-1";
+  const indicator = "switcher-delete-progress-p-1";
+  const deleteItem = "switcher-delete-p-1";
+  const openMenu = async () =>
+    fireEvent.pointerDown(await screen.findByTestId("switcher-more-p-1"), {
+      button: 0,
+    });
+
+  await openMenu();
+  fireEvent.click(await screen.findByTestId(deleteItem));
+  await reply.requested;
+  await screen.findByTestId(indicator);
+  view.rerender(null);
+  expect(screen.queryByTestId(row)).toBeNull();
+  view.rerender(<TaskList />);
+  await screen.findByTestId(indicator);
+
+  await openMenu();
+  const pendingItem = await screen.findByTestId(deleteItem);
+  expect(isDisabled(pendingItem)).toBe(true);
+  fireEvent.click(pendingItem);
+  act(() => reply.release({ deleted: false }));
+  await waitFor(() => expect(isDisabled(pendingItem)).toBe(false));
+  expect(rig.questions.requests("deleteArtifact")).toHaveLength(1);
+});
+
+it("clears the phone row's Delete progress on a lost reply and a replaced session", async () => {
+  const first = rig.questions.holdNext("deleteArtifact");
+  render(<TaskList />, { wrapper: rig.Wrapper });
+  const actions = () => screen.findByTestId("switcher-more-p-1");
+  const pressDelete = async () => {
+    fireEvent.pointerDown(await actions(), { button: 0 });
+    fireEvent.click(await screen.findByTestId("switcher-delete-p-1"));
+  };
+  const indicator = "switcher-delete-progress-p-1";
+  await pressDelete();
+  await first.requested;
+  await screen.findByTestId(indicator);
+  expect(screen.getByTestId("switcher-artifact-row-p-1").textContent).toContain(
+    "Parent",
+  );
+  fireEvent.pointerDown(await actions(), { button: 0 });
+  const deleteItem = await screen.findByRole("menuitem", { name: "Delete" });
+  expect(isDisabled(deleteItem)).toBe(true);
+  expect(
+    within(deleteItem).getByTestId("switcher-delete-menu-progress-p-1"),
+  ).toBeTruthy();
+  act(() =>
+    first.reject(
+      new HostRpcError({
+        code: "E_IDEMPOTENCY_OUTCOME_UNKNOWN",
+        message: "The delete reply is no longer replayable.",
+        requestId: "lost-phone-delete",
+        method: "epic.deleteArtifact",
+        fatalDetails: null,
+      }),
+    ),
+  );
+  await waitFor(() => expect(screen.queryByTestId(indicator)).toBeNull());
+
+  const second = rig.questions.holdNext("deleteArtifact");
+  expect(isDisabled(deleteItem)).toBe(false);
+  expect(
+    within(deleteItem).queryByTestId("switcher-delete-menu-progress-p-1"),
+  ).toBeNull();
+  fireEvent.click(deleteItem);
+  await second.requested;
+  await screen.findByTestId(indicator);
+  act(() => rig.lane.changeAuthorityEpoch("after-row-delete"));
+  act(() => rig.serveCurrentEpoch());
+  await waitFor(() => expect(screen.queryByTestId(indicator)).toBeNull());
+  expect(await actions()).toBeTruthy();
+  act(() => second.release({ deleted: false }));
+});
+
+it.each([
+  { source: "Search", find: searchFinds },
+  { source: "the Type filter", find: typeFilterFinds },
+])(
+  "sends one Delete from $source while the row's pin waits",
+  async ({ find }) => {
+    const reply = rig.questions.holdNext("deleteArtifact");
+    find();
+    render(<TaskList />, { wrapper: rig.Wrapper });
+    await screen.findByTestId(`switcher-artifact-row-${TARGET}`);
+    act(() => rig.lane.session.hold());
+
+    fireEvent.pointerDown(
+      await screen.findByTestId(`switcher-more-${TARGET}`),
+      { button: 0 },
+    );
+    fireEvent.click(await screen.findByTestId(`switcher-delete-${TARGET}`));
+
+    expect((await reply.requested).artifactId).toBe(TARGET);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(rig.questions.requests("deleteArtifact")).toHaveLength(1);
+    expect(rig.questions.requests("deleteSubtree")).toEqual([]);
+    act(() => reply.release({ deleted: true }));
+  },
+);
 
 describe("the phone's Rename on an artifact row", () => {
   it("does not rename a replacement from a Type result retained while the fresh page is in flight", async () => {

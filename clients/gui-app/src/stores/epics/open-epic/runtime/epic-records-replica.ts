@@ -647,14 +647,18 @@ export function createEpicRecordsReplica(
     // A gesture may depend on an earlier optimistic move or delete. The
     // displayed metadata can veto that capture; its values cannot prove it.
     const displayed = sink.read();
-    const displayedBaseline = captureAdoptionBaseline(
-      {
-        taskId: raw.taskId,
-        title: displayed.epic.title,
-        artifacts: displayed.artifacts,
-      },
-      intent,
-    );
+    let projected = {
+      taskId: raw.taskId,
+      title: displayed.epic.title,
+      artifacts: displayed.artifacts,
+    };
+    // For adoption, a queued delete can change a later command's scope even
+    // while its rows are still visible.
+    for (const entry of overlay.overlay().values()) {
+      if (entry.kind === "delete" && !entry.landed)
+        projected = applyStructuralAdoptionOverlay(projected, entry);
+    }
+    const displayedBaseline = captureAdoptionBaseline(projected, intent);
     return displayedBaseline !== null &&
       matchesAdoptionBaseline(baseline, displayedBaseline)
       ? baseline
@@ -748,16 +752,16 @@ export function createEpicRecordsReplica(
         ? [entry]
         : [];
     });
-    return captureDependentAdoptionProof(
-      raw,
-      {
-        taskId: raw.taskId,
-        title: displayed.epic.title,
-        artifacts: displayed.artifacts,
-      },
-      intent,
-      earlier,
-    );
+    let projected = {
+      taskId: raw.taskId,
+      title: displayed.epic.title,
+      artifacts: displayed.artifacts,
+    };
+    for (const entry of earlier) {
+      if (entry.kind === "delete")
+        projected = applyStructuralAdoptionOverlay(projected, entry);
+    }
+    return captureDependentAdoptionProof(raw, projected, intent, earlier);
   }
 
   function creditConfirmedPredecessors(
@@ -887,7 +891,6 @@ export function createEpicRecordsReplica(
             ...stamp,
             kind: "delete",
             baseline: true,
-            hideAfterAcknowledgement: intent.confirmedWitness !== undefined,
           },
     );
     return true;
@@ -1077,11 +1080,7 @@ export function createEpicRecordsReplica(
     return true;
   }
 
-  function stampArtifactDelete(
-    requestId: string,
-    artifactId: string,
-    hideAfterAcknowledgement: boolean,
-  ): boolean {
+  function stampArtifactDelete(requestId: string, artifactId: string): boolean {
     if (isDisposed()) return false;
     if (!isWritablePermissionRole(session.writeGateRole())) return false;
     if (!Object.hasOwn(sink.read().artifacts.byId, artifactId)) return false;
@@ -1090,7 +1089,6 @@ export function createEpicRecordsReplica(
       requestId,
       nodeId: artifactId,
       baseline: true,
-      hideAfterAcknowledgement,
       landed: false,
     });
     return true;
@@ -1111,11 +1109,7 @@ export function createEpicRecordsReplica(
           ) !== null
         );
       case "delete-artifact":
-        return stampArtifactDelete(
-          commandId,
-          intent.artifactId,
-          intent.confirmedWitness !== undefined,
-        );
+        return stampArtifactDelete(commandId, intent.artifactId);
       case "reparent-artifact":
         return (
           beginReparentMutationWithId(

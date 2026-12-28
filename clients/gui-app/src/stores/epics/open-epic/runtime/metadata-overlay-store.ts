@@ -639,11 +639,7 @@ export function createMetadataOverlayStore(
 
   function finishDelete(commandId: string, confirmed: boolean): void {
     const entry = pending.get(commandId);
-    if (
-      confirmed &&
-      entry?.kind === "delete" &&
-      entry.hideAfterAcknowledgement
-    ) {
+    if (confirmed && entry?.kind === "delete") {
       const acknowledged = { ...entry, deleteAcknowledged: true as const };
       if (writeSend?.mutation === entry)
         writeSend = { ...writeSend, mutation: acknowledged };

@@ -12,13 +12,7 @@ import {
   type ServedTask,
   storeReaches,
 } from "./whole-list-records-hold-test-support";
-import {
-  act,
-  fireEvent,
-  screen,
-  waitFor,
-  within,
-} from "@testing-library/react";
+import { act, fireEvent, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { AUTHENTICATED_USER_FIXTURE_ID as USER_ID } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -45,7 +39,7 @@ describe.each([
 ])(
   "a whole-list task's sidebar while its $stream stream reopens",
   ({ hold }) => {
-    it("keeps the bulk selection and confirms after membership recovers", async () => {
+    it("keeps the selection and queues one bulk Delete during the hold without a dialog", async () => {
       const task = await serveWholeListTask();
       fireEvent.pointerDown(
         await screen.findByRole("button", { name: "More artifact actions" }),
@@ -56,30 +50,19 @@ describe.each([
       );
       fireEvent.click(screen.getByTestId(`epic-sidebar-select-${ARTIFACT_ID}`));
       const count = screen.getByTestId("epic-sidebar-artifact-selection-count");
-      expect(count.textContent).toBe("1 selected");
-      fireEvent.click(
-        screen.getByRole("button", { name: "Delete 1 selected artifact" }),
-      );
-      const dialog = await screen.findByRole("dialog");
 
-      const recover = await hold(task);
+      await hold(task);
 
-      expect(screen.getByRole("dialog")).toBe(dialog);
       expect(screen.getByTestId("epic-sidebar-artifact-selection-count")).toBe(
         count,
       );
       expect(count.textContent).toBe("1 selected");
-      const confirm = within(dialog).getByRole<HTMLButtonElement>("button", {
-        name: "Delete",
-      });
-      expect(confirm.disabled).toBe(true);
-      fireEvent.click(confirm);
       expect(queuedWrites()).toBe("[]");
+      fireEvent.click(
+        screen.getByRole("button", { name: "Delete 1 selected artifact" }),
+      );
 
-      await recover();
-      await waitFor(() => expect(confirm.disabled).toBe(false));
-      fireEvent.click(confirm);
-
+      expect(screen.queryByRole("dialog")).toBeNull();
       await expectOneQueuedDelete();
     });
   },
