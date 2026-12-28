@@ -205,7 +205,8 @@ export function stayAfterAnswer(slot: OpenRequestsShownSlot): void {
 
 /** The person moved the conversation themselves: a wheel, a touch, a scroll
  *  key or the scrollbar, never the app's own scroll. */
-export function noteReaderMoved(slot: OpenRequestsShownSlot): void {
+export function noteReaderMoved(slot: OpenRequestsShownSlot | null): void {
+  if (slot === null) return;
   stayAfterAnswer(slot);
   if (slot.store.getState().place?.scrolled === false)
     updatePlace(slot, () => ({ scrolled: true }));

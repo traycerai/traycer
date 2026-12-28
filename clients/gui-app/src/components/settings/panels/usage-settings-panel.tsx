@@ -6,7 +6,7 @@ import { SettingsPageLoading } from "@/components/settings/settings-page-loading
 import { useAccountHostScope } from "@/components/settings/host-scope/use-host-scope";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import { useUsageSummarySupported } from "@/hooks/usage-analytics/use-usage-summary-support";
-import { useAddressableHostId } from "@/hooks/host/use-addressable-host-id";
+import { useAccountUsageClient } from "@/hooks/usage-analytics/use-account-usage-client";
 import { useHostNegotiatedMethodVersion } from "@/hooks/host/use-host-negotiated-method-version";
 import { UsageSummaryPanel } from "@/components/usage-analytics/usage-summary-panel";
 import {
@@ -17,29 +17,13 @@ import {
   useUsageOwnerControl,
   type UsageOwnerControl,
 } from "@/hooks/usage-analytics/use-usage-owner-control";
-import {
-  POOL_HOST_ID,
-  POOL_HOST_LABEL,
-} from "@traycer-clients/shared/host-client/host-directory";
-import {
-  useHostBinding,
-  useHostClient,
-  type HostRpcRegistry,
-} from "@/lib/host";
-import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
-import { useServingPeerHostId } from "@/lib/host/serving-decision";
+import { POOL_HOST_LABEL } from "@traycer-clients/shared/host-client/host-directory";
+import type { HostRpcRegistry } from "@/lib/host";
 import {
   authorizesCloudCapability,
   useAuthStore,
 } from "@/stores/auth/auth-store";
-import {
-  isTeamComputer,
-  readProcessHostRpcTierPlan,
-} from "@traycer-clients/shared/host-client/host-rpc-routing";
-import {
-  useRequesterHost,
-  useRequesterHostId,
-} from "@/hooks/host/use-requester-host-id";
+import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 
 /**
  * The route / modal entry point. `host.usage.summary` is an OPTIONAL RPC
@@ -72,24 +56,8 @@ import {
  * on.
  */
 export function UsageSettingsPanel(): ReactNode {
-  const addressableHostId = useAddressableHostId();
-  const cloudAuthorized = useAuthStore((state) =>
-    authorizesCloudCapability(state.status),
-  );
-  const surfaceClient = useHostClient();
-  const computer = useRequesterHost(surfaceClient);
-  const needsPool =
-    cloudAuthorized && computer !== null && isTeamComputer(computer);
-  const poolServes = useServingPeerHostId() === POOL_HOST_ID;
-  const viaPool = poolServes || needsPool;
-  const noPool = needsPool && readProcessHostRpcTierPlan().pool === null;
-  const activeHostId = viaPool ? POOL_HOST_ID : addressableHostId;
-  const binding = useHostBinding();
-  const client = useMemo(() => {
-    if (!viaPool) return surfaceClient;
-    if (noPool) return null;
-    return resolveNamedHostClient(binding, POOL_HOST_ID);
-  }, [binding, viaPool, noPool, surfaceClient]);
+  const { client, activeHostId, viaPool, cloudAuthorized, needsPool } =
+    useAccountUsageClient();
   const scope = useAccountHostScope();
   // Names come from the scope's merged host model - the union of the runtime
   // directory and the account's registry (see SETTINGS.md's "One host

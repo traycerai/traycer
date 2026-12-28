@@ -873,7 +873,7 @@ test("the bots button opens and closes the list under its row, and keeps the foc
 }) => {
   await open(page, "settled");
   const bots = buttonIn(page, "slack", "3 bots");
-  const first = buttonIn(page, "slack", "Release bot");
+  const first = buttonIn(page, "slack", "Edit Release bot");
 
   await bots.press("Enter");
 
@@ -1745,6 +1745,63 @@ test("a bot's row stays inside its connector on a phone", async ({ page }) => {
   }
 });
 
+for (const width of [320, 360, 390]) {
+  test(`Settings keeps the bot name inside the edit row beside More at ${width}px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await openSettingsDialog(page, "discordPause");
+    await buttonIn(page, "discord", "1 bot").click();
+    const title = "Checkout Reviewer";
+    const name = connector(page, "discord").getByText(title, { exact: true });
+    const edit = buttonIn(page, "discord", `Edit ${title}`);
+    const more = buttonIn(page, "discord", `More for ${title}`);
+    await expect(more).toBeVisible();
+    await page.evaluate(() => document.fonts.ready);
+    const text = await box(name);
+    const button = await box(edit);
+    const menu = await box(more);
+    expect(
+      await name.evaluate(
+        (node) =>
+          node.scrollHeight <= node.clientHeight && node.clientWidth > 0,
+      ),
+    ).toBe(true);
+    expect(button.top).toBeLessThanOrEqual(text.top);
+    expect(button.left).toBeLessThanOrEqual(text.left);
+    expect(button.bottom).toBeGreaterThanOrEqual(text.bottom);
+    expect(menu.left >= text.right || menu.bottom <= text.top).toBe(true);
+    expect(menu.right).toBeLessThanOrEqual(button.right);
+    await expectNothingBeyond(page);
+    await edit.click({ trial: true });
+    await edit.press("Tab");
+    await expect(more).toBeFocused();
+    await more.click();
+    await expect(
+      page.getByText("Remove from Discord", { exact: true }),
+    ).toBeVisible();
+    await expect(page.getByText("Pause", { exact: true })).toBeVisible();
+  });
+}
+
+test("a long bot name in Settings takes at most two lines and keeps its full text", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 900 });
+  await openSettingsDialog(page, "manyBots");
+  await buttonIn(page, "discord", "30 bots").click();
+  const name = connector(page, "discord").getByText(/^acme_production/u);
+  await expect(name).toBeVisible();
+  const title = await name.innerText();
+  await expect(buttonIn(page, "discord", `Edit ${title}`)).toBeVisible();
+  const lines = await name.evaluate(
+    (node) =>
+      node.getBoundingClientRect().height /
+      parseFloat(getComputedStyle(node).lineHeight),
+  );
+  expect(lines).toBeCloseTo(2, 1);
+});
+
 test("a bot picked for a connector leaves focus off the page body", async ({
   page,
 }) => {
@@ -2115,16 +2172,28 @@ for (const [scene, id, title, actions] of [
       expect(
         await name.evaluate((node) => node.scrollWidth <= node.clientWidth),
       ).toBe(true);
+      const row = await box(bot);
+      const stack =
+        row.right - row.left <
+        size.font * (scene === "pagerDutyPaused" ? 18 : 14);
       for (const action of actions) {
         const control = await box(
           bot.getByRole("button", { name: action, exact: true }),
         );
-        if (
-          scene === "pagerDutyPaused" &&
-          (size.font === 20 || size.width === 320)
-        ) {
-          const paused = await box(bot.getByText("Paused", { exact: true }));
-          expect(control.top).toBeGreaterThanOrEqual(paused.bottom);
+        if (scene !== "pagerDutyPaused") {
+          expect(control.left).toBeGreaterThanOrEqual(row.left);
+          expect(control.right).toBeLessThanOrEqual(row.right);
+          if (action === "More for Release notes")
+            expect(control.left).toBeGreaterThanOrEqual(text.right);
+          else {
+            expect(control.left).toBeLessThanOrEqual(text.left);
+            expect(control.right).toBeGreaterThanOrEqual(text.right);
+          }
+          continue;
+        }
+        if (stack) {
+          const lastLine = await box(bot.getByText("Paused", { exact: true }));
+          expect(control.top).toBeGreaterThanOrEqual(lastLine.bottom);
         } else {
           expect(control.left).toBeGreaterThanOrEqual(text.right);
           expect(
@@ -2504,7 +2573,7 @@ test("on a desktop ⋯ stays in the line of buttons", async ({ page }) => {
 });
 
 for (const [scene, id, count, control] of [
-  ["settled", "slack", "3 bots", /^Release bot/],
+  ["settled", "slack", "3 bots", /^Edit Release bot/],
   ["openNow", "sentry", "1 bot", "Edit Incident triage"],
 ] as const) {
   test(`${id}'s open list of bots and its focus stay through a re-read`, async ({
@@ -2630,39 +2699,59 @@ for (const width of [390, 1440]) {
   });
 }
 
-for (const width of [1280, 390]) {
-  test(`Discord pause and resume keep the bot controls usable at ${width}px`, async ({
+for (const [surface, width] of [
+  ["Settings", 1280],
+  ["Settings", 640],
+  ["Settings", 390],
+  ["Settings", 350],
+  ["Settings", 320],
+  ["standalone", 390],
+] as const) {
+  test(`Discord pause and resume keep the bot controls usable in ${surface} at ${width}px`, async ({
     page,
   }) => {
     await page.setViewportSize({ width, height: 844 });
-    if (width === 390) await open(page, "discordPause");
+    if (surface === "standalone") await open(page, "discordPause");
     else await openSettingsDialog(page, "discordPause");
     const row = connector(page, "discord");
     await buttonIn(page, "discord", "1 bot").click();
+    // A bot below the fold only loads its menu when it comes into view.
+    const name = row.getByText("Checkout Reviewer", { exact: true });
+    await name.scrollIntoViewIfNeeded();
+    const edit = buttonIn(page, "discord", "Edit Checkout Reviewer");
     const menu = buttonIn(page, "discord", "More for Checkout Reviewer");
+    await edit.hover();
     await menu.click();
     const action = (name: string) =>
       item(page, name).or(page.getByRole("button", { name, exact: true }));
-    await expect(action("Pause in Discord")).toBeVisible();
-    await action("Pause in Discord").click();
+    await expect(action("Pause")).toBeVisible();
+    await action("Pause").click();
     const paused = row.getByText("Paused", { exact: true });
-    const resume = buttonIn(page, "discord", "Resume Checkout Reviewer");
-    const edit = buttonIn(page, "discord", "Edit Checkout Reviewer");
+    const resume = action("Resume");
+
     await expect(paused).toBeVisible();
-    const title = await boxOf(
-      row.getByText("Checkout Reviewer", { exact: true }),
-    );
+    const title = await boxOf(name);
     const status = await boxOf(paused);
-    if (width === 390)
+    if (width < 640)
       expect(status.y).toBeGreaterThanOrEqual(title.y + title.height - 1);
-    for (const button of [resume, edit, menu]) {
+    await menu.scrollIntoViewIfNeeded();
+    const menuBox = await box(menu);
+    expect(
+      menuBox.left >= title.x + title.width || menuBox.bottom <= title.y,
+    ).toBe(true);
+    expect(menuBox.right).toBeLessThanOrEqual((await box(edit)).right);
+    for (const button of [edit, menu]) {
       await expect(button).toBeInViewport({ ratio: 1 });
       expect(
         await button.evaluate((node) => node.scrollWidth <= node.clientWidth),
       ).toBe(true);
     }
+    await edit.hover();
+    await menu.click();
     await resume.click();
-    await expect(edit).toBeFocused();
+    await expect(paused).toHaveCount(0);
+    await expect(menu).toBeFocused();
+    await edit.hover();
     await menu.click();
     await expect(action("Remove from Discord")).toBeVisible();
   });

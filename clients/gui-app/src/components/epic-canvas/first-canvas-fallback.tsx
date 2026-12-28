@@ -74,7 +74,12 @@ export function SavedPane(props: {
   readonly engaged: boolean;
 }) {
   const scope = use(ScopeContext);
-  const selection = useFirstSelection(props.tile, props.paneId, props.slot);
+  const selection = useFirstSelection(
+    props.tile,
+    props.paneId,
+    props.slot,
+    false,
+  );
   const pending = selection !== null;
   usePanelWait(
     scope?.epicId ?? "",

@@ -6,6 +6,7 @@ import { ConnectorMarkImage } from "@/components/settings/environment/connector-
 /** A provider mark for a conversation without implying a person authored it. */
 export function ExternalProviderMark(props: {
   readonly provider: string;
+  readonly inline?: boolean;
 }): ReactNode {
   const { provider } = props;
   const name = connectorProviderLabel(provider);
@@ -22,6 +23,7 @@ export function ExternalProviderMark(props: {
             ? provider
             : (connectorCatalogueIdForProvider(provider) ?? provider)
         }
+        inline={props.inline}
         className="size-3.5"
         fallback={name.slice(0, 1)}
       />

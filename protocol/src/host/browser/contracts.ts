@@ -12,7 +12,11 @@
  * separately served major.
  */
 import { z } from "zod";
-import { defineRpcContract } from "@traycer/protocol/framework/index";
+import {
+  defineRpcContract,
+  defineDowngradePath,
+  defineUpgradePath,
+} from "@traycer/protocol/framework/index";
 import { defineStreamRpcContract } from "@traycer/protocol/framework/versioned-stream-rpc";
 import {
   BROWSER_CDP_V211_COMMAND_KINDS,
@@ -3969,9 +3973,6 @@ export const browserSavedLoginSitesResponseSchema = lazySchema(() =>
       .strict(),
   ]),
 );
-export type BrowserSavedLoginSitesResponse = z.infer<
-  typeof browserSavedLoginSitesResponseSchema
->;
 
 /**
  * Names only, never values (spec section 7.3). The host projects
@@ -3984,6 +3985,74 @@ export const browserSavedLoginSitesV10 = defineRpcContract({
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: browserSavedLoginSitesRequestSchema,
   responseSchema: browserSavedLoginSitesResponseSchema,
+});
+
+// Both 1.0 arms reject unknown keys. Keep the old wire shape intact and
+// project the caller's removal status away for an older app.
+const savedLoginRemovalSchema = lazySchema(() =>
+  z
+    .object({
+      attemptId: z.string().min(1),
+      state: z.enum(["working", "incomplete", "finished"]),
+    })
+    .strict(),
+);
+export type BrowserSavedLoginRemoval = z.infer<typeof savedLoginRemovalSchema>;
+
+// An absent field is an older host. Null means the host checked and has
+// no removal to report for this caller.
+const browserSavedLoginSitesResponseSchemaV20 = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    z
+      .object({
+        kind: z.literal("sealed"),
+        removal: savedLoginRemovalSchema.nullish(),
+      })
+      .strict(),
+    z
+      .object({
+        kind: z.literal("sites"),
+        sites: z.array(browserSavedLoginSiteSchema),
+        removal: savedLoginRemovalSchema.nullish(),
+      })
+      .strict(),
+  ]),
+);
+export type BrowserSavedLoginSitesResponse = z.infer<
+  typeof browserSavedLoginSitesResponseSchemaV20
+>;
+
+export const browserSavedLoginSitesV20 = defineRpcContract({
+  method: "browser.savedLoginSites",
+  schemaVersion: { major: 2, minor: 0 } as const,
+  requestSchema: browserSavedLoginSitesRequestSchema,
+  responseSchema: browserSavedLoginSitesResponseSchemaV20,
+});
+
+export const browserSavedLoginSitesUpgrade = defineUpgradePath<
+  typeof browserSavedLoginSitesV10,
+  typeof browserSavedLoginSitesV20
+>({
+  from: browserSavedLoginSitesV10.schemaVersion,
+  to: browserSavedLoginSitesV20.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+export const browserSavedLoginSitesDowngrade = defineDowngradePath<
+  typeof browserSavedLoginSitesV20,
+  typeof browserSavedLoginSitesV10
+>({
+  from: browserSavedLoginSitesV20.schemaVersion,
+  to: browserSavedLoginSitesV10.schemaVersion,
+  downgradeRequest: (request) => ({ ok: true, value: request }),
+  downgradeResponse: (response) => ({
+    ok: true,
+    value:
+      response.kind === "sealed"
+        ? { kind: "sealed" }
+        : { kind: "sites", sites: response.sites },
+  }),
 });
 
 const browserScreencastFormatSchema = lazySchema(() => z.enum(["jpeg"]));

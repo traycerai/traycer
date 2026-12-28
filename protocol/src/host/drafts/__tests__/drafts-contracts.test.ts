@@ -22,7 +22,9 @@ import {
   POOL_FILE_MAX_BYTES,
   draftDialectKindOf,
   draftDocumentSchema,
+  draftsDeleteCheckedRequestSchemaV11,
   draftsDeleteCheckedV10,
+  draftsDeleteCheckedV11,
   draftsDeleteForHostV10,
   draftsDeleteV10,
   draftsListForHostRequestSchema,
@@ -227,6 +229,50 @@ describe("drafts unary contracts", () => {
     }
   });
 
+  it("adds the landing kind to checked delete at 1.1 only", () => {
+    const line = hostRpcRegistry["drafts.deleteChecked"][1];
+    expect(line.versions[1].contract).toBe(draftsDeleteCheckedV11);
+    const composer = {
+      storeId: "00000000-0000-4000-8000-000000000001",
+      hostId: "host",
+      draftId: "draft-1",
+      expectedRevision: 1,
+      operationId: "00000000-0000-4000-8000-000000000002",
+    };
+    const landing = { ...composer, kind: "landing" };
+    for (const request of [composer, landing]) {
+      expect(draftsDeleteCheckedRequestSchemaV11.parse(request)).toEqual(
+        request,
+      );
+    }
+    expect(
+      draftsDeleteCheckedRequestSchemaV11.safeParse({
+        ...landing,
+        extra: true,
+      }).success,
+    ).toBe(false);
+    expect(
+      line.versions[0].contract.requestSchema.safeParse(landing).success,
+    ).toBe(false);
+
+    const prepareFor10 = (request: object) =>
+      prepareRequestPayload(
+        hostRpcRegistry["drafts.deleteChecked"],
+        { major: 1, minor: 1 },
+        { major: 1, minor: 0 },
+        request,
+        "req-delete-10",
+        "drafts.deleteChecked",
+      );
+    expect(prepareFor10(composer)).toEqual({
+      onWireVersion: { major: 1, minor: 0 },
+      onWirePayload: composer,
+    });
+    expect(() => prepareFor10(landing)).toThrow(
+      expect.objectContaining({ code: "DOWNGRADE_UNSUPPORTED" }),
+    );
+  });
+
   it("accepts only a scoped checked delete and its operation result", () => {
     const line = hostRpcRegistry["drafts.deleteChecked"][1];
     expect(line.versions[0].contract).toBe(draftsDeleteCheckedV10);
@@ -371,7 +417,7 @@ describe("drafts unary contracts", () => {
     > = {
       "drafts.upsert": { major: 2, minor: 1 },
       "drafts.delete": { major: 1, minor: 0 },
-      "drafts.deleteChecked": { major: 1, minor: 0 },
+      "drafts.deleteChecked": { major: 1, minor: 1 },
       "drafts.list": { major: 2, minor: 2 },
       "drafts.retract": { major: 1, minor: 0 },
       "drafts.putBlob": { major: 1, minor: 2 },

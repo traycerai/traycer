@@ -1022,7 +1022,7 @@ test.describe("reply streaming keeps a newly asked current card visible", () => 
       const requestId = await sharedPage.evaluate(() => window.__needYou.ask());
       const card = await selectRequestFromList(sharedPage, requestId);
       if (answer === "typed") {
-        await card.getByRole("button", { name: /Other/ }).click();
+        await card.getByRole("button", { name: "Something else" }).click();
         await card
           .locator('[contenteditable="true"]')
           .fill("Use the sample file I attached.");

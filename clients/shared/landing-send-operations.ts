@@ -47,6 +47,20 @@ export type DisplacedDraftRecovery = z.infer<
 export function chatRecoveryDraftId(actionId: string): string {
   return uuidv5(`chat-teardown:${actionId}:recovered`, uuidv5.URL);
 }
+
+/** Replay of the same window close must name the same independent draft. */
+export function closingDraftCopyId(
+  windowId: string,
+  draftId: string,
+  editId: string | undefined,
+  content: unknown,
+): string {
+  return uuidv5(
+    canonicalJson(["closing-draft", windowId, draftId, editId, content]),
+    uuidv5.URL,
+  );
+}
+
 const queueEditDraftProofSchema = z.strictObject({
   messageId: idSchema,
   fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
@@ -192,9 +206,59 @@ export interface ChatDraftTakeProjection {
   readonly clearRevision: number;
 }
 
+export interface LandingSiblingRecovery {
+  /** The saved copy has since left this window or changed independently. */
+  readonly displaced?: true;
+  readonly successorId: string;
+  readonly savedFingerprint: string;
+  readonly savedEditId: string | null;
+  readonly kept: boolean;
+}
+
+/** Compare the source row, with image hashes and the chosen destination,
+ * independently of the window, selection, and publication bookkeeping. */
+export function closingDraftContent(row: unknown) {
+  if (!isFieldRecord(row))
+    throw new Error("Expected a projected landing draft");
+  const {
+    id: _id,
+    ownershipEpoch: _epoch,
+    mirrorHostId: _host,
+    closedOnThisDevice: _here,
+    closed: _closed,
+    lastTouchedAt: _time,
+    selection: _caret,
+    localContentEditId: _editId,
+    localContentEdit: _dirty,
+    retainedEdit: _retained,
+    workspaceSeedPending: _seed,
+    sendDuringEdit: _send,
+    ...projected
+  } = row;
+  const fields: Record<string, unknown> = { ...projected };
+  if (isFieldRecord(fields.returnedSandbox)) {
+    const { createTaskId: _task, ...destination } = fields.returnedSandbox;
+    fields.returnedSandbox = { ...destination, clientRequestId: null };
+  }
+  const device = fields.deviceOnly;
+  if (isFieldRecord(device) && isFieldRecord(device.intro)) {
+    const { openedAt: _opened, ...intro } = device.intro;
+    fields.deviceOnly = { ...device, intro };
+  }
+  return fields;
+}
+
+export function landingSiblingFingerprint(row: unknown): string {
+  const fields = closingDraftContent(row);
+  // A copy makes the source's implicit settings key explicit.
+  if (isFieldRecord(row)) fields.runSettingsKey ??= row.id;
+  return bytesToHex(sha256(utf8ToBytes(canonicalJson(fields))));
+}
+
 /** Captured at Start dispatch. A move or rollback changes the owning incarnation. */
 const confirmedLandingDraftSourceSchema = z.strictObject({
   kind: z.enum(["row", "after-clear"]),
+  submittedFingerprint: landingFingerprintSchema.optional(),
   ownershipEpoch: idSchema.nullable(),
   writeAdmissionId: z.number().int().positive(),
   clearRevision: z.number().int().nonnegative(),
@@ -204,6 +268,7 @@ export type ConfirmedLandingDraftSource = z.infer<
 >;
 
 export const landingSendsRequestSchema = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("landing-sibling"), draftId: idSchema }),
   z.strictObject({ kind: z.literal("list") }),
   z.strictObject({
     kind: z.literal("pending-composer-saves"),
@@ -236,6 +301,10 @@ export const landingSendsRequestSchema = z.discriminatedUnion("kind", [
     expected: draftRestoreExpectationSchema,
     /** Claimed durably with the saved row, once across every window. */
     claim: chatDraftRestoreClaimSchema.optional(),
+  }),
+  z.strictObject({
+    kind: z.literal("read-claimed-draft"),
+    claim: chatDraftRestoreClaimSchema,
   }),
   z.strictObject({
     kind: z.literal("acknowledge-draft-restore"),
@@ -446,6 +515,10 @@ export interface PendingComposerSave {
 }
 export type LandingSendsResponse =
   | {
+      readonly kind: "landing-sibling";
+      readonly recovery: LandingSiblingRecovery | null;
+    }
+  | {
       readonly kind: "pending-composer-saves";
       readonly saves: readonly PendingComposerSave[];
       readonly row: string | null;
@@ -476,7 +549,20 @@ export type LandingSendsResponse =
    * A restore of the same claim was saved already; nothing was written.
    * `acknowledged` is false while the host has not been told it landed.
    */
-  | { readonly kind: "draft-restore-claimed"; readonly acknowledged: boolean }
+  | {
+      readonly kind: "draft-restore-claimed";
+      readonly acknowledged: boolean;
+      readonly restored?: { readonly draftId: string; readonly editId: string };
+    }
+  | { readonly kind: "claimed-draft-taken" }
+  | { readonly kind: "draft-take-waiting" }
+  | {
+      readonly kind: "claimed-draft";
+      readonly acknowledged: boolean;
+      readonly restoredEditId: string;
+      readonly draftId: string;
+      readonly row: string;
+    }
   | {
       readonly kind: "chat-draft-takes";
       readonly takes: readonly ChatDraftTakeProjection[];

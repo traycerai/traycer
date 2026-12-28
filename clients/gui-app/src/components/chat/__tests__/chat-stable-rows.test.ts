@@ -43,6 +43,21 @@ function rebuildArray(
 }
 
 describe("computeStableChatTimelineRows", () => {
+  it("refreshes a turn when an outside event joins it", () => {
+    const original = makeMessage(0, "assistant");
+    const state = computeStableChatTimelineRows(
+      [original],
+      EMPTY_STABLE_CHAT_TIMELINE_ROWS_STATE,
+    );
+    const joined = { ...original, joiningOutside: true };
+    const next = computeStableChatTimelineRows([joined], state);
+    expect(next.result[0]).toBe(joined);
+    expect(computeStableChatTimelineRows([{ ...joined }], next)).toBe(next);
+    expect(computeStableChatTimelineRows([original], next).result[0]).toBe(
+      original,
+    );
+  });
+
   it("treats an attribution-only external sender update as a changed row", () => {
     const externalMessage: NonNullable<ChatMessage["externalMessage"]> = {
       sender: { displayName: "Ada", provider: "slack" },
@@ -330,6 +345,34 @@ describe("computeStableChatTimelineRows", () => {
     expect(next).toBe(state);
     expect(next.result).toBe(state.result);
     expect(next.byId).toBe(state.byId);
+  });
+
+  it("compares a rebuilt split reply order once across all its siblings", () => {
+    const messages = Array.from({ length: 20 }, (_, i) =>
+      makeMessage(i, "assistant"),
+    );
+    const ids = messages.map((row) => row.id);
+    const withOrder = (splitTurnRowIds: readonly string[]) =>
+      messages.map((row) => ({ ...row, splitTurnRowIds }));
+    const state = computeStableChatTimelineRows(
+      withOrder(ids),
+      EMPTY_STABLE_CHAT_TIMELINE_ROWS_STATE,
+    );
+    let reads = 0;
+    const copy = [...ids];
+    Object.defineProperty(copy, 0, {
+      get() {
+        reads++;
+        return ids[0];
+      },
+    });
+    expect(computeStableChatTimelineRows(withOrder(copy), state)).toBe(state);
+    expect(reads).toBe(1);
+    const changed = [...ids].reverse();
+    const next = computeStableChatTimelineRows(withOrder(changed), state);
+    expect(next.result.every((row) => row.splitTurnRowIds === changed)).toBe(
+      true,
+    );
   });
 
   it("handles insertions while keeping unaffected earlier row references", () => {

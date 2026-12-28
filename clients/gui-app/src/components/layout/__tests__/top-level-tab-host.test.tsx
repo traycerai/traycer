@@ -2284,7 +2284,6 @@ describe("TopLevelTabHost: a background epic's pending interview card cannot sna
                     isBusy={false}
                     onSubmit={() => null}
                     onSkip={null}
-                    onFork={null}
                     navigationHighlighted={false}
                   />
                 </TooltipProvider>

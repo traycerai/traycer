@@ -1,3 +1,7 @@
+import {
+  savedPlaceName,
+  savedWriterName,
+} from "@traycer/protocol/environment/connector-provider-labels";
 import type {
   ConnectorProposalStamp,
   TriggerProposalStamp,
@@ -237,6 +241,7 @@ export function neutralToolCallCopy(
     deferredTriggerProposal: undefined,
     webhook: undefined,
     nextSteps: undefined,
+    reading: undefined,
     skillChange: undefined,
     connectorPost: undefined,
     connectorLine: undefined,
@@ -368,6 +373,7 @@ export function toolCallCopy(block: ToolCallBlock): ToolCallBlock {
       payload === "send" && message?.externalReply !== undefined
         ? externalReplyCopy(message.externalReply)
         : undefined,
+    reading: payload === "send" ? block.reading : undefined,
     nextSteps:
       payload === "send" && message?.nextSteps !== undefined
         ? [...message.nextSteps]
@@ -598,9 +604,11 @@ function requestListeningCopy(
 
 function messagePlaceCopy(
   place: ExternalMessagePlace,
+  sender: ExternalSender,
 ): Every<ExternalMessagePlace> {
   return {
     ...outsidePlaceCopy(place),
+    name: savedPlaceName(sender, place),
     shared: place.shared,
     thread: place.thread,
     threadTitle: place.threadTitle,
@@ -2137,7 +2145,7 @@ function payloadCopy(payload: PersonWrittenPayload): UserPayload {
     case "slack": {
       const linked = payload.author.traycerUserId;
       const author: Every<SlackAuthor> = {
-        displayName: payload.author.displayName,
+        displayName: savedWriterName(payload.author),
         // A linked author is drawn as the member; only an unlinked one by
         // their Slack account.
         slackUserId: linked === null ? payload.author.slackUserId : NEUTRAL_ID,
@@ -2163,7 +2171,7 @@ function payloadCopy(payload: PersonWrittenPayload): UserPayload {
     }
     case "external": {
       const sender: Every<ExternalSender> = {
-        displayName: payload.sender.displayName,
+        displayName: savedWriterName(payload.sender),
         provider: payload.sender.provider,
         standing: undefined,
         detail: payload.sender.detail,
@@ -2187,11 +2195,14 @@ function payloadCopy(payload: PersonWrittenPayload): UserPayload {
             ? undefined
             : webhookRequestCopy(payload.webhook),
         writer: undefined,
+        workerAnswer: payload.workerAnswer
+          ? { ...payload.workerAnswer }
+          : undefined,
         deliveryId: payload.deliveryId,
         place:
           payload.place === undefined
             ? undefined
-            : messagePlaceCopy(payload.place),
+            : messagePlaceCopy(payload.place, payload.sender),
         note:
           payload.note === undefined
             ? undefined
@@ -2263,6 +2274,7 @@ function neutralPayload(
         textAuthor: undefined,
         webhook: undefined,
         writer: undefined,
+        workerAnswer: undefined,
         deliveryId: undefined,
         place: undefined,
         note: undefined,

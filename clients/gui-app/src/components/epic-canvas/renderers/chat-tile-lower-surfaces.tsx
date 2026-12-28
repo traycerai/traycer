@@ -1,8 +1,25 @@
+import { OlderComputerNotice } from "./older-computer-notice";
 import {
   useChatCloneOffer,
   useMayMoveChat,
   type ChatOfferSource,
 } from "./use-chat-clone-offer";
+import { CHAT_EDITOR_CLASS } from "@/components/chat/composer/composer-frame";
+import { COMPOSER_EDITOR_CLASSNAME } from "@/components/home/composer/composer-editor-classnames";
+import { ComposerContentRenderer } from "@/components/chat/composer/content-renderer";
+import { normalizeComposerContentWithSelection } from "@/lib/composer/composer-content-normalizer";
+import { containsImageAtoms } from "@/lib/composer/image-atoms";
+import type { JsonContent } from "@traycer/protocol/common/registry";
+import { ImageAttachmentWarning } from "@/components/chat/composer/image-attachment-warning";
+import { useGuiHarnessModelsQueryForClient } from "@/hooks/harnesses/use-gui-harness-catalog";
+import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
+import { findSelectedModel } from "@/components/home/data/landing-options";
+import { selectedModelRejectsImageAttachments } from "@/lib/composer/chat-run-settings";
+import {
+  selectComposerDraft,
+  useComposerDraftStore,
+} from "@/stores/composer/composer-draft-store";
+import { useHeldComposerFact } from "@/stores/composer/held-composer-draft";
 import { FirstComposerContext } from "@/components/chat/chat-first-paint";
 import { dropStartupKeysFor } from "@/lib/composer/startup-keys";
 import { PoolComposerActions } from "@/components/composer/pool-composer-actions";
@@ -23,8 +40,10 @@ import {
   useId,
   useLayoutEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
+  type RefObject,
 } from "react";
 import { Lock, X } from "lucide-react";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
@@ -42,16 +61,19 @@ import {
 } from "@/lib/bots-in-tasks/chat-powers";
 import { HostUpdateAction } from "@/components/settings/host-scope/host-update-required-action";
 import { useHostAnswersNow } from "@/hooks/chats/use-chat-move-destinations";
-import { useHostReachability } from "@/hooks/agent/use-host-reachability";
-import { olderComputerNotice } from "@/lib/bots-in-tasks/older-computer";
 import {
   OlderComputerCloneAction,
   type NoticeChat,
 } from "./older-computer-clone-action";
-import { useChatTileHostLabel } from "./use-chat-tile-host-label";
 import { QueuedMessageStagesContext } from "@/components/chat/queued-message-stages";
 import { CHAT_COMPUTER_RETURN } from "./published-chat-lock-reason";
+import {
+  PaneActivationFocusIntentContext,
+  usePaneActivationFocusIntent,
+  type PaneActivationFocusIntent,
+} from "@/components/epic-canvas/pane-activation";
 import { MessageBotButton } from "./message-bot-button";
+import { WorkerRoleMenu } from "@/components/chat-role-change/worker-role-menu";
 import {
   ChatReadOnlyReasonContext,
   type ChatReadOnlyReason,
@@ -73,7 +95,6 @@ import type {
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { InterviewAnswer } from "@traycer/protocol/persistence/epic/schemas";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
-import type { ChatForkMode } from "@/components/chat/chat-message";
 import {
   type ChatComposerProps,
   type ChatComposerSideChatInput,
@@ -351,6 +372,8 @@ export interface ChatLowerAccessState {
   readonly awayDraft?: string | null;
   /** The serving host has a copy, not authority over the owner's workspace. */
   readonly isCopy: boolean;
+  /** The owner's published copy can give way to a live message box. */
+  readonly reserveComposer?: boolean;
   readonly isViewer: boolean;
   /**
    * The chat's sandboxes offer this person Open only. Unlike `isViewer`, a
@@ -466,9 +489,6 @@ export interface ChatLowerInterviewState {
     reason: string,
     draftAnswers: ReadonlyArray<InterviewAnswer> | undefined,
   ) => string | null;
-  // Branch the chat at the pending question (see ChatForkMode). null when the
-  // pending interview has no stable fork boundary.
-  readonly onFork: ((mode: ChatForkMode) => void) | null;
   /** External jump targeting the pending composer card, or null when none. */
   readonly highlightedBlockId: string | null;
   /** Advances on each jump so a repeat to the same card restarts the pulse. */
@@ -791,11 +811,13 @@ const ChatLowerInteractionSurfacesBody = memo(
     // Read here rather than inside the dock: the same counts decide the dock's
     // Background section and the spacing of everything below it. Scoped to the
     // tile's bound host - that is the host the tile opened the session under,
-    // and a same-id chat on another machine is a different agent.
+    // and a same-id chat on another machine is a different agent. A copy opened
+    // no session, so one held there under its id is not this chat's.
+    const sessionHostId = props.access.isCopy ? null : props.hostId;
     const runningManagedCommands = useRunningManagedCommandsForChat({
       epicId: props.epicId,
       chatId: props.chatId,
-      hostId: props.hostId,
+      hostId: sessionHostId,
     });
     const runningManagedCommandCount = runningManagedCommands.length;
     // A second read rather than a bigger first one: the sets overlap, so this is
@@ -806,7 +828,7 @@ const ChatLowerInteractionSurfacesBody = memo(
     const heldManagedCommands = useHeldManagedCommandsForChat({
       epicId: props.epicId,
       chatId: props.chatId,
-      hostId: props.hostId,
+      hostId: sessionHostId,
     });
     const heldManagedCommandCount = heldManagedCommands.length;
     // A third read of the same slice, for the one thing the running list cannot
@@ -817,7 +839,7 @@ const ChatLowerInteractionSurfacesBody = memo(
     const managedCommands = useManagedCommandsForChat(
       props.epicId,
       props.chatId,
-      props.hostId,
+      sessionHostId,
     );
     const backgroundFailureToken = useMemo(
       () => failedManagedCommandPulseToken(managedCommands),
@@ -828,7 +850,7 @@ const ChatLowerInteractionSurfacesBody = memo(
     const portForwards = usePortForwardsForChat({
       epicId: props.epicId,
       chatId: props.chatId,
-      hostId: props.hostId,
+      hostId: sessionHostId,
     });
     const portForwardCount = portForwards.length;
     const backgroundVisible = chatBackgroundSectionVisible({
@@ -1593,8 +1615,58 @@ const ChatComposerRegion = memo(function ChatComposerRegion(props: {
   readonly layout: ComposerSurfaceLayout;
 }): ReactNode {
   const { model, layout } = props;
-  return <ComposerSurface model={model} layout={layout} />;
+  const regionRef = useRef<HTMLDivElement>(null);
+  const focusIntent = useFocusStaysAsBoxComes(
+    regionRef,
+    model.access.messageInput,
+  );
+  return (
+    <div ref={regionRef} className="contents">
+      <PaneActivationFocusIntentContext value={focusIntent}>
+        <ComposerSurface model={model} layout={layout} />
+      </PaneActivationFocusIntentContext>
+    </div>
+  );
 });
+
+/**
+ * Keeps the message box from taking the focus by itself when it comes for a
+ * chat that was a worker until then, and the focus is elsewhere.
+ */
+function useFocusStaysAsBoxComes(
+  regionRef: RefObject<HTMLDivElement | null>,
+  boxOpen: boolean,
+): PaneActivationFocusIntent {
+  const parentIntent = usePaneActivationFocusIntent();
+  // The bar without another reason is the worker's.
+  const isWorker = useContext(ChatReadOnlyReasonContext) === null && !boxOpen;
+  const wasWorkerRef = useRef(false);
+  const focusElsewhereRef = useRef<Element | null>(null);
+  useLayoutEffect(() => {
+    focusElsewhereRef.current =
+      boxOpen && wasWorkerRef.current
+        ? focusedOutside(regionRef.current)
+        : null;
+    wasWorkerRef.current = isWorker;
+  }, [boxOpen, isWorker, regionRef]);
+  return useMemo(
+    () => ({
+      mark: parentIntent.mark,
+      shouldYieldAutoFocus: () =>
+        parentIntent.shouldYieldAutoFocus() ||
+        (focusElsewhereRef.current !== null &&
+          focusElsewhereRef.current === document.activeElement),
+    }),
+    [parentIntent],
+  );
+}
+
+/** What has the focus outside `region`: not the page, nor a pane around it. */
+function focusedOutside(region: Element | null): Element | null {
+  const active = document.activeElement;
+  if (region === null || active === null) return null;
+  return active.contains(region) || region.contains(active) ? null : active;
+}
 
 /**
  * What takes the composer's place: the chat's state line (with the pool's
@@ -1622,6 +1694,7 @@ function composerStandIn(
   }
   if (showPoolActions) {
     const explanation = poolActionsExplanation(model, layout);
+    const actions = <PoolChatActions model={model} />;
     return (
       <>
         {explanation}
@@ -1629,7 +1702,11 @@ function composerStandIn(
           topSpacing={explanation === null ? layout.topSpacing : "connected"}
           bottomSpacing="normal"
         >
-          <PoolChatActions model={model} />
+          {explanation === null && model.access.reserveComposer ? (
+            <ComposerPlaceholder reserve={model}>{actions}</ComposerPlaceholder>
+          ) : (
+            actions
+          )}
         </ComposerSlotShell>
       </>
     );
@@ -1663,9 +1740,8 @@ function poolActionsExplanation(
     <AgentChatNotice
       topSpacing={layout.topSpacing}
       turn={model.turn}
-      chat={noticeChatOf(model)}
+      model={model}
       workspace={null}
-      onRetryAccess={model.access.onRetryAccess}
     />
   );
 }
@@ -1841,9 +1917,8 @@ function ComposerSurface(props: {
           <AgentChatNotice
             topSpacing="connected"
             turn={model.turn}
-            chat={noticeChatOf(model)}
+            model={model}
             workspace={model.composer.workspaceControls}
-            onRetryAccess={model.access.onRetryAccess}
           />
         )}
       </>
@@ -1864,9 +1939,8 @@ function ComposerSurface(props: {
           <AgentChatNotice
             topSpacing={belowSpacing}
             turn={model.turn}
-            chat={noticeChatOf(model)}
+            model={model}
             workspace={null}
-            onRetryAccess={model.access.onRetryAccess}
           />
         ) : null}
         <ComposerSlotShell
@@ -1882,7 +1956,6 @@ function ComposerSurface(props: {
             isBusy={model.interview.isBusy}
             onSubmit={answerable ? model.interview.onAnswer : null}
             onSkip={answerable ? model.interview.onSkip : null}
-            onFork={model.access.canAct ? model.interview.onFork : null}
             epicId={model.composer.currentEpicId}
             hostId={tabHostId}
             navigationHighlighted={
@@ -1919,9 +1992,8 @@ function ComposerSurface(props: {
         <AgentChatNotice
           topSpacing={belowSpacing}
           turn={model.turn}
-          chat={noticeChatOf(model)}
+          model={model}
           workspace={model.composer.workspaceControls}
-          onRetryAccess={model.access.onRetryAccess}
         />
       </>
     );
@@ -2039,6 +2111,112 @@ function useStartupKeysOnRefusal(model: ComposerSurfaceModel): void {
   }, [tile, refused]);
 }
 
+// A published copy can only use what this computer already knows. Never
+// wake a harness or fetch an attachment to measure a draft.
+function DraftImageWarning({
+  hostId,
+  settings,
+}: {
+  readonly hostId: string;
+  readonly settings: ChatRunSettings;
+}) {
+  const client = useHostClientForHostId(hostId);
+  const catalog = useGuiHarnessModelsQueryForClient(
+    client,
+    settings.harnessId,
+    null,
+    { enabled: false, subscribed: true, profileId: settings.profileId ?? null },
+  );
+  const selected = findSelectedModel(catalog.data?.models ?? [], {
+    harnessId: settings.harnessId,
+    profileId: settings.profileId ?? null,
+    modelSlug: settings.model,
+  });
+  return selectedModelRejectsImageAttachments(selected) ? (
+    <ImageAttachmentWarning />
+  ) : null;
+}
+
+const draftDocument = (content: JsonContent): JsonContent => content;
+
+// Lay out the saved document in the editor's column without mounting an editor.
+// The toolbar takes 11.5 spacing units, the gap 3 and the workspace row 7
+// plus two borders. The editor itself supplies the minimum and the scroll cap.
+function DraftSpace({ model }: { readonly model: ComposerSurfaceModel }) {
+  const address = noticeChatOf(model);
+  const held = useHeldComposerFact(address, draftDocument);
+  const saved = useComposerDraftStore(
+    (state) => selectComposerDraft(state.drafts, address)?.content,
+  );
+  const draft = held ?? saved;
+  const content = useMemo(
+    () =>
+      draft === undefined
+        ? null
+        : normalizeComposerContentWithSelection(draft, null).content,
+    [draft],
+  );
+  const images = useMemo(
+    () => content !== null && containsImageAtoms(content),
+    [content],
+  );
+  const settings =
+    model.composer.sessionSettingsSeed ?? model.composer.fallbackSettingsSeed;
+  return (
+    <div
+      aria-hidden="true"
+      inert
+      className="invisible col-start-1 row-start-1 min-w-0"
+    >
+      <div className="px-4 pt-4 pb-[calc(--spacing(21.5)+2px)]">
+        {images ? <div className="h-14 mb-2" /> : null}
+        <div
+          data-composer-draft-space=""
+          className={cn(COMPOSER_EDITOR_CLASSNAME, CHAT_EDITOR_CLASS)}
+        >
+          {content === null ? null : (
+            <ComposerContentRenderer
+              content={content}
+              variant="draft"
+              testId={undefined}
+              className={undefined}
+            />
+          )}
+        </div>
+      </div>
+      {images && settings !== null ? (
+        <DraftImageWarning hostId={model.ownerHostId} settings={settings} />
+      ) : null}
+    </div>
+  );
+}
+
+function ComposerPlaceholder(props: {
+  readonly reserve: ComposerSurfaceModel | "empty" | null;
+  readonly children: ReactNode;
+}) {
+  const focusLayout = useContext(ComposerFocusLayoutContext);
+  const reserve = focusLayout ? null : props.reserve;
+  const notice = (
+    <div className="col-start-1 row-start-1 flex min-w-0 flex-col justify-end gap-3">
+      {props.children}
+    </div>
+  );
+  if (reserve === null) return notice;
+  if (reserve === "empty")
+    return (
+      <div className="flex min-h-[calc(--spacing(34.5)+2px)] flex-col justify-end">
+        {notice}
+      </div>
+    );
+  return (
+    <div className="grid grid-cols-1">
+      <DraftSpace model={reserve} />
+      {notice}
+    </div>
+  );
+}
+
 /**
  * The composer slot of a chat that takes no person's message: an agent's chat,
  * one read-only while the task's chats are updated, or one on an older
@@ -2051,37 +2229,30 @@ function useStartupKeysOnRefusal(model: ComposerSurfaceModel): void {
 function AgentChatNotice(props: {
   readonly topSpacing: ChatLowerSurfaceTopSpacing;
   readonly turn: ChatLowerTurnState | null;
-  /** The chat the notice stands for, which an older computer's Clone copies. */
-  readonly chat: NoticeChat;
+  readonly model: ComposerSurfaceModel;
   /** Where the chat runs, under the notice; `null` where a card follows it. */
   readonly workspace: ReactNode;
-  readonly onRetryAccess: (() => void) | undefined;
 }): ReactNode {
-  const { turn } = props;
+  const { turn, model } = props;
+  const chat = noticeChatOf(model);
   const status = turn?.activeTurnStatus ?? null;
   const migrationReason = useContext(ChatReadOnlyReasonContext);
   const chatKind = useTileChatTitleKind();
   const notice =
     migrationReason === "task-moving" ? (
-      <TaskMovingNotice epicId={props.chat.epicId} />
+      <TaskMovingNotice epicId={chat.epicId} />
     ) : (
       readOnlyChatNotice(migrationReason, chatKind)
     );
+  let reserve: ComposerSurfaceModel | "empty" | null = null;
+  if (props.workspace !== null) {
+    if (model.access.reserveComposer) reserve = model;
+    else if (migrationReason === "updating") reserve = "empty";
+  }
   const olderHostId = olderNoticeHostId(migrationReason);
-  const focusLayout = useContext(ComposerFocusLayoutContext);
-  // Keep the last message in place when an update unlocks the composer.
-  // Its empty box takes 24.5 spacing units, the gap 3 and the workspace
-  // row 7 plus two borders. Never mount an editor to measure it here.
-  const reserveComposer =
-    migrationReason === "updating" && props.workspace !== null && !focusLayout;
   return (
     <ComposerSlotShell topSpacing={props.topSpacing} bottomSpacing="normal">
-      <div
-        className={cn(
-          "flex flex-col gap-3",
-          reserveComposer && "min-h-[calc(--spacing(34.5)+2px)] justify-end",
-        )}
-      >
+      <ComposerPlaceholder reserve={reserve}>
         <ReadOnlyComposerNotice
           notice={notice}
           actions={
@@ -2103,9 +2274,9 @@ function AgentChatNotice(props: {
               <AgentChatReasonActions
                 migrationReason={migrationReason}
                 chatKind={chatKind}
-                chat={props.chat}
+                chat={chat}
                 olderHostId={olderHostId}
-                onRetryAccess={props.onRetryAccess}
+                onRetryAccess={model.access.onRetryAccess}
               />
             </>
           }
@@ -2113,7 +2284,7 @@ function AgentChatNotice(props: {
         {props.workspace === null ? null : (
           <ComposerReadonlyWorkspaceModeRow workspaceSlot={props.workspace} />
         )}
-      </div>
+      </ComposerPlaceholder>
     </ComposerSlotShell>
   );
 }
@@ -2130,7 +2301,13 @@ function AgentChatReasonActions(props: {
     return (
       <>
         <OlderComputerClone chat={chat} hostId={null} />
-        <MessageBotButton epicId={chat.epicId} chatId={chat.chatId} />
+        {/* On a phone, or in a bar narrower than 36rem (a split pane), the
+            sentence keeps the bar's width and these take a line of their own
+            under it, at the right. */}
+        <div className="flex shrink-0 justify-end gap-2 empty:hidden max-md:basis-full @max-[36rem]/read-only-notice:basis-full">
+          <MessageBotButton epicId={chat.epicId} chatId={chat.chatId} />
+          <WorkerRoleMenu chatId={chat.chatId} />
+        </div>
       </>
     );
   }
@@ -2257,7 +2434,7 @@ function readOnlyChatNotice(
   if (reason === "access-unconfirmed") return unconfirmedAccessNotice(chatKind);
   if (reason === "access-unavailable") return unavailableAccessNotice(chatKind);
   if (reason === "task-moving") return TASK_MOVING_MESSAGE;
-  return <OlderComputerNotice hostId={reason.hostId} />;
+  return <OlderComputerNotice hostId={reason.hostId} chatKind={chatKind} />;
 }
 
 /** A moving task's chat, naming where the task goes. */
@@ -2265,19 +2442,6 @@ function TaskMovingNotice(props: { readonly epicId: string }): ReactNode {
   const toName = useTaskMoveFreeze(props.epicId)?.toName ?? null;
   if (toName === null) return TASK_MOVING_MESSAGE;
   return `This task is moving to ${toName}. You can message its bots when it is done.`;
-}
-
-/**
- * What a chat on an older computer says, naming that computer. Named here, and
- * only while it shows, so no other chat asks after its host's name.
- */
-function OlderComputerNotice(props: { readonly hostId: string }): ReactNode {
-  const reachability = useHostReachability(props.hostId);
-  const chatKind = useTileChatTitleKind();
-  return olderComputerNotice(
-    useChatTileHostLabel(reachability, props.hostId),
-    chatKind,
-  );
 }
 
 /** Report for a chat that could not be checked. */
@@ -2394,9 +2558,8 @@ function ViewerComposerSurface(props: {
       <AgentChatNotice
         topSpacing={layout.topSpacing}
         turn={null}
-        chat={noticeChatOf(model)}
+        model={model}
         workspace={model.composer.workspaceControls}
-        onRetryAccess={model.access.onRetryAccess}
       />
     );
   }
@@ -2409,7 +2572,9 @@ function ViewerComposerSurface(props: {
   }
   return (
     <ComposerSlotShell topSpacing={layout.topSpacing} bottomSpacing="normal">
-      <div className="flex flex-col gap-3">
+      <ComposerPlaceholder
+        reserve={model.access.reserveComposer ? model : null}
+      >
         <ReadOnlyComposerNotice
           notice={model.access.readOnlyNotice}
           actions={
@@ -2432,7 +2597,7 @@ function ViewerComposerSurface(props: {
             workspaceSlot={model.composer.workspaceControls}
           />
         )}
-      </div>
+      </ComposerPlaceholder>
     </ComposerSlotShell>
   );
 }

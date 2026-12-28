@@ -786,6 +786,7 @@ describe("decideHostRpcDispatch", () => {
   it.each([
     "epic.retryChatMigration",
     "epic.listChatsDuringMigration",
+    "epic.chatChoices",
   ] as const)(
     "requires a computer for %s even when the pool advertises it",
     (method) => {

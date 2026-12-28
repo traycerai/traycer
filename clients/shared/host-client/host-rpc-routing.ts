@@ -796,6 +796,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   "epic.batchUpdateRoles": "addressed-peer",
   "epic.changeChatRole": "target-host",
   "epic.chatBackupStatus": "target-host",
+  "epic.chatChoices": "target-host",
   "epic.chatPublicationState": "target-host",
   "epic.chatReplicaRead": "target-host",
   "epic.continueSubagent": "target-host",

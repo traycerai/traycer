@@ -267,13 +267,18 @@ function pixels(length: string): number {
  * off-screen inside a tall assistant turn, or not mounted until an activity
  * group opens. If the scroller or row is absent, stop and wait for
  * `onRowMount` (Find's rule). While the row is mounted, retry until the flash
- * deadline — a late `setOpen` must still be able to center the card.
+ * deadline — a late `setOpen` must still be able to center the card. Aborting
+ * `takenBack` ends the wait: the reader took back the jump that asked for it.
  */
 export function useChatNavigationBlockReveal(args: {
   readonly rowIndexByKeyRef: RefObject<ReadonlyMap<string, number>>;
   readonly getScroller: () => HTMLElement | null;
 }): {
-  readonly requestReveal: (messageId: string, blockId: string) => void;
+  readonly requestReveal: (
+    messageId: string,
+    blockId: string,
+    takenBack: AbortSignal | undefined,
+  ) => void;
   readonly clearReveal: () => void;
   readonly onRowMount: (messageId: string) => void;
 } {
@@ -281,6 +286,7 @@ export function useChatNavigationBlockReveal(args: {
   const pendingRef = useRef<{
     readonly messageId: string;
     readonly blockId: string;
+    readonly takenBack: AbortSignal | undefined;
     readonly generation: number;
     readonly expiresAt: number;
   } | null>(null);
@@ -304,7 +310,7 @@ export function useChatNavigationBlockReveal(args: {
     (generation: number): void => {
       const pending = pendingRef.current;
       if (pending === null || pending.generation !== generation) return;
-      if (Date.now() >= pending.expiresAt) {
+      if (pending.takenBack?.aborted || Date.now() >= pending.expiresAt) {
         pendingRef.current = null;
         return;
       }
@@ -343,13 +349,18 @@ export function useChatNavigationBlockReveal(args: {
   }, [attempt]);
 
   const requestReveal = useCallback(
-    (messageId: string, blockId: string): void => {
+    (
+      messageId: string,
+      blockId: string,
+      takenBack: AbortSignal | undefined,
+    ): void => {
       cancelFrame();
       generationRef.current += 1;
       const generation = generationRef.current;
       pendingRef.current = {
         messageId,
         blockId,
+        takenBack,
         generation,
         expiresAt: Date.now() + CHAT_NAVIGATION_HIGHLIGHT_DURATION_MS,
       };

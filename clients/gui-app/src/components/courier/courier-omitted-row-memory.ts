@@ -325,7 +325,7 @@ export function extendVisibleOrdinalRangeForHydratedOmittedRows(input: {
     dependentOmittedRowIds,
     exchangePeers,
   } = input;
-  if (range === null || transcript === null) return range;
+  if (range === null || range.runs || transcript === null) return range;
   const omittedEnd = dependentOmittedRowIds.size === 0 ? 0 : nextDrawnOrdinal;
   const end = Math.min(
     transcript.rowCount,

@@ -1,5 +1,6 @@
-import { keepNoticesAbove } from "@/components/ui/notice-clearance";
+import { ImageAttachmentWarning } from "./image-attachment-warning";
 import type { ShowTabBlocked } from "./use-draft-handover";
+import { ChatModelContext } from "@/components/chat/chat-model-label";
 import { useUnconfirmedDraft } from "@/hooks/chats/reconnect-draft-notice";
 import type { DesktopDraftAttempt } from "@/lib/persist/landing-sends-port";
 import { useHoldChatPaint } from "@/components/chat/chat-first-paint";
@@ -225,7 +226,14 @@ import {
   type ComposerFilesSupply,
 } from "./use-chat-composer-submit";
 import { NO_LOCAL_SLASH_COMMANDS } from "@/hooks/composer/use-slash-commands";
-import { sideChatSlashCommands } from "@/lib/chats/side-chat-command";
+import {
+  ChatOpencodeLineContext,
+  useChatOpencodeLine,
+} from "@/hooks/harnesses/chat-opencode-line-context";
+import {
+  sideChatSlashCommands,
+  startsSidePrompt,
+} from "@/lib/chats/side-chat-command";
 import { MISSING_PROFILE_MESSAGE } from "@traycer-clients/shared/host-transport/profile-lifecycle-rejection";
 import {
   continueOnTerminalOffered,
@@ -233,7 +241,11 @@ import {
   type ProviderReauthGate,
   type ProviderReauthReason,
 } from "./use-provider-reauth-gate";
-import { useProviderPackGateForClient } from "@/hooks/providers/use-provider-pack-gate";
+import {
+  useComposerPackGate,
+  type ComposerPackGate,
+} from "@/components/home/hooks/use-composer-pack-gate";
+import { NewBotNotice } from "@/components/epic-canvas/sidebar/new-bot-pack-failure";
 import { useProfileRateLimitSwitchPrompt } from "./use-profile-rate-limit-switch-prompt";
 import { useRefreshProvidersListOnTurn } from "@/hooks/providers/use-refresh-providers-list-on-turn";
 import { useChatAgentSkillsScope } from "@/hooks/harnesses/use-agent-skills-query";
@@ -526,9 +538,8 @@ function ProfileDisabledRecovery(props: {
  * switch decides. `refusal` is that notice, while no pack hint outranks it.
  */
 function useAgentRunGate(input: {
-  readonly hostClient: HostClient<HostRpcRegistry> | null;
+  readonly packGate: ComposerPackGate;
   readonly harnessId: GuiHarnessId | null;
-  readonly focused: boolean;
   readonly restingSandbox: ChatBoxSandbox | null;
   readonly remedies: SandboxAgentRemedies;
 }): {
@@ -536,9 +547,9 @@ function useAgentRunGate(input: {
   readonly blocked: boolean;
   readonly refusal: ComposerHostNoticeState | null;
 } {
-  const { hostClient, harnessId, focused, remedies } = input;
+  const { packGate, harnessId, remedies } = input;
   const restingHostId = input.restingSandbox?.sandbox.hostId ?? null;
-  const packGate = useProviderPackGateForClient(hostClient, harnessId, focused);
+
   const restingAgentGate = useRestingSandboxAgentGate({
     ...remedies,
     resting: restingHostId !== null,
@@ -553,6 +564,7 @@ function useAgentRunGate(input: {
 }
 
 function useChatComposerProviderGates(input: {
+  readonly packGate: ComposerPackGate;
   readonly hostClient: HostClient<HostRpcRegistry> | null;
   readonly hostId: string;
   readonly harnessId: GuiHarnessId;
@@ -582,9 +594,8 @@ function useChatComposerProviderGates(input: {
     active,
   );
   const agentRunGate = useAgentRunGate({
-    hostClient: client,
-    harnessId: harnessId,
-    focused: active,
+    packGate: input.packGate,
+    harnessId,
     restingSandbox,
     remedies: input.remedies,
   });
@@ -740,6 +751,7 @@ function useChatComposerToolbar(input: ChatComposerToolbarInput): {
     {
       hostClient,
       hostId: input.hostId,
+      verifyOnPackChangeOnly: true,
       // Auto-mode's sticky clamp needs the live session's own negotiated line.
       chatLineCarriesAutoMode: input.autoPermissionModeProtocolSupported,
       ultracodeCarried:
@@ -888,7 +900,10 @@ function useFileAdmission(
 }
 
 function ChatComposerImpl(
-  props: ChatComposerProps & { readonly sandboxSendRefusal: string | null },
+  props: ChatComposerProps & {
+    readonly sidePrompt: boolean | undefined;
+    readonly sandboxSendRefusal: string | null;
+  },
 ) {
   const awaitsAccess = props.awaitsAccess !== undefined;
   const {
@@ -1186,8 +1201,15 @@ function ChatComposerImpl(
     restingSandbox,
     onCancelMessage: cancelMessage,
   });
+  const packGate = useComposerPackGate(
+    toolbarStore,
+    { hostId: tabHostId, client: runHostClient },
+    harnessId,
+    focused,
+  );
   const { reauthGate, profileEligibility, agentRunGate, rateLimitPrompt } =
     useChatComposerProviderGates({
+      packGate,
       hostClient: runHostClient,
       hostId: tabHostId,
       harnessId,
@@ -1251,7 +1273,6 @@ function ChatComposerImpl(
     draftHasImages,
     selectedModel,
   );
-  const unsupportedImagesMessage = imageAttachmentWarning(imagesUnsupported);
   const tileChatKind = useTileChatTitleKind();
 
   // The side-chat command is offered exactly where it can be honored: stamped
@@ -1414,46 +1435,52 @@ function ChatComposerImpl(
   );
   const { sendNotice, noteKey, repeatsRefusal } =
     useSendNotice(sendDisabledNotice);
-  const { submitDraft, steerConflict, annotationPreparationPending, handover } =
-    useChatComposerSubmit({
-      taskId,
-      editorReadyTick,
-      activeBox: focused,
-      readBoxRevision,
-      draftAddress,
-      draftStored: openingDraft === undefined,
-      textOnly: textOnlyBox.textOnly,
-      editorRef,
-      pickerStore,
-      toolbarStore,
-      activeTurnStatus,
-      steerCapable,
-      steerEnabled,
-      steerByDefault,
-      hasStagedWorktreeIntent,
-      steerProtocolSupported,
-      getActiveTurnForSteer,
-      hasPendingApprovals,
-      sendDisabled: dispatchBlocked,
-      sendDisabledHint: sendBlockedHint,
-      sendNoticeRef: sendNotice,
-      workspaceBlocked,
-      imagesUnsupported,
-      imageJobs,
-      isIngestingImages,
-      attachmentPreparationPending: pastePending,
-      getDraftBlobBridgeSupported,
-      supplyFiles,
-      getQueuedSteerRestartConfirmationSupported,
-      getSteerWithOtherSettingsEndsTurn,
-      onSubmitMessage: submitWithGuide,
-      onSideChat,
-      targetHostId: tabHostId,
-      // The queued prompt this composer is pointed at, which is also what the
-      // tile's `onSubmitMessage` chooses its destination from - so it is part
-      // of the submit intent a preparation has to re-check before delivering.
-      queueEditTargetId: editingQueueItemId,
-    });
+  const {
+    canWaitForStop,
+    submitDraft,
+    steerConflict,
+    annotationPreparationPending,
+    handover,
+  } = useChatComposerSubmit({
+    sidePrompt: props.sidePrompt,
+    taskId,
+    editorReadyTick,
+    activeBox: focused,
+    readBoxRevision,
+    draftAddress,
+    draftStored: openingDraft === undefined,
+    textOnly: textOnlyBox.textOnly,
+    editorRef,
+    pickerStore,
+    toolbarStore,
+    activeTurnStatus,
+    steerCapable,
+    steerEnabled,
+    steerByDefault,
+    hasStagedWorktreeIntent,
+    steerProtocolSupported,
+    getActiveTurnForSteer,
+    hasPendingApprovals,
+    sendDisabled: dispatchBlocked,
+    sendDisabledHint: sendBlockedHint,
+    sendNoticeRef: sendNotice,
+    workspaceBlocked,
+    imagesUnsupported,
+    imageJobs,
+    isIngestingImages,
+    attachmentPreparationPending: pastePending,
+    getDraftBlobBridgeSupported,
+    supplyFiles,
+    getQueuedSteerRestartConfirmationSupported,
+    getSteerWithOtherSettingsEndsTurn,
+    onSubmitMessage: submitWithGuide,
+    onSideChat,
+    targetHostId: tabHostId,
+    // The queued prompt this composer is pointed at, which is also what the
+    // tile's `onSubmitMessage` chooses its destination from - so it is part
+    // of the submit intent a preparation has to re-check before delivering.
+    queueEditTargetId: editingQueueItemId,
+  });
   const { clear: clearHandover, onTabBlocked } = handover;
   useImperativeHandle(props.tabBlockedRef, () => onTabBlocked, [onTabBlocked]);
   const handleEditorInput = useCallback(
@@ -1531,11 +1558,13 @@ function ChatComposerImpl(
   // re-checks it at dispatch, so this composer never re-renders when the
   // model catalog resolves.
   const { canSubmit, maySubmit, sendOffHint } = composerSubmitAvailability({
+    canWaitForStop,
     dispatchBlocked,
     awaitsAccess,
     sendBlockedHint,
-    activeTurnStatus,
     hasPendingApprovals,
+    activeTurnStatus,
+    editingQueueItemId,
     sendDisabled: sendBlocked,
     workspaceBlocked,
     imagesUnsupported,
@@ -1549,8 +1578,10 @@ function ChatComposerImpl(
   // full-screen editor over a reply that just started is the wrong thing to
   // be looking at. Gated the way the send button is, so a submit the composer
   // refuses outright leaves the draft where the user is looking at it.
+  const dismissLastSignIn = use(ChatModelContext)?.dismissLastSignIn;
   const handleSubmitDraft = useCallback(
     (source: ChatComposerSubmitSource): void => {
+      dismissLastSignIn?.();
       if (repeatsRefusal()) return;
       if (startsSandboxOnly && maySubmit) {
         onStartSandbox?.("send");
@@ -1566,6 +1597,7 @@ function ChatComposerImpl(
       if (maySubmit) setComposerExpanded(false);
     },
     [
+      dismissLastSignIn,
       maySubmit,
       onStartSandbox,
       repeatsRefusal,
@@ -1592,7 +1624,7 @@ function ChatComposerImpl(
   const introPlaceholder = useIntroChoiceSubmit({
     key: taskId,
     editorRef,
-    canSubmit: maySubmit,
+    canSubmit: maySubmit && activeTurnStatus !== "stopping",
     editorReadyTick,
     sendGate: introSendGate,
     submit: handleSubmitFromButton,
@@ -1703,13 +1735,18 @@ function ChatComposerImpl(
               }
             />
           ) : null}
+          <NewBotNotice
+            client={runHostClient}
+            hostId={tabHostId}
+            harnessId={harnessId}
+            pack={packGate.pack}
+          />
           <SandboxAgentRefusalNotice
             notice={agentRunGate.refusal}
             cancelledMessages={cancelledMessages}
           />
           {topSlot}
           <div
-            ref={keepNoticesAbove}
             data-composer-stack=""
             className="relative flex flex-col gap-3"
             onKeyDownCapture={noteKey}
@@ -1824,16 +1861,7 @@ function ChatComposerImpl(
               ) : null}
             </ComposerTileIdProvider>
           </div>
-          {unsupportedImagesMessage === null ? null : (
-            <output
-              aria-live="polite"
-              aria-atomic="true"
-              className="mt-2 text-ui-xs text-destructive"
-              data-testid="composer-image-unsupported-message"
-            >
-              {unsupportedImagesMessage}
-            </output>
-          )}
+          {imagesUnsupported ? <ImageAttachmentWarning /> : null}
         </div>
       </div>
       <SteerSettingsConflictDialog
@@ -2078,10 +2106,42 @@ function focusedProviderRefreshInputs(
   return { harnessId, hostId };
 }
 
+function useComposerLine(props: ChatComposerProps) {
+  const line = useChatOpencodeLine();
+  const address =
+    props.onSideChat !== null && line !== null
+      ? { epicId: props.currentEpicId, chatId: props.taskId }
+      : undefined;
+  // Crop atoms are appended to the live document on submit, even when
+  // the held editor text is newer than the document saved in the store.
+  const hasCrop = useComposerDraftStore(
+    (state) =>
+      address !== undefined &&
+      selectComposerDraft(state.drafts, address)?.browserAnnotations.some(
+        (record) => record.imageHash !== null && record.imageFileName !== null,
+      ) === true,
+  );
+  const held = useHeldComposerFact(address, (content) =>
+    startsSidePrompt(content, hasCrop),
+  );
+  const saved = useComposerDraftStore(
+    (state) =>
+      address !== undefined &&
+      startsSidePrompt(
+        selectComposerDraft(state.drafts, address)?.content ??
+          EMPTY_COMPOSER_DRAFT.content,
+        hasCrop,
+      ),
+  );
+  const sidePrompt = address === undefined ? undefined : (held ?? saved);
+  return { line: sidePrompt ? null : line, sidePrompt };
+}
+
 export const ChatComposer = memo(function ChatComposer(
   props: ChatComposerProps,
 ) {
   const tabHostId = useTabHostId();
+  const { line: composerLine, sidePrompt } = useComposerLine(props);
   // Only a chat kept behind the screen has two states to tell apart.
   const listsAskedApart = use(SurfacePresenceContext) !== null;
   const { restingSandbox, onStartSandbox } = props;
@@ -2110,10 +2170,13 @@ export const ChatComposer = memo(function ChatComposer(
   return (
     <AsleepSandboxContext value={asleep}>
       <ListsAskedApartContext value={listsAskedApart}>
-        <ChatComposerImpl
-          {...props}
-          sandboxSendRefusal={props.sandboxSendRefusal ?? null}
-        />
+        <ChatOpencodeLineContext value={composerLine}>
+          <ChatComposerImpl
+            {...props}
+            sidePrompt={sidePrompt}
+            sandboxSendRefusal={props.sandboxSendRefusal ?? null}
+          />
+        </ChatOpencodeLineContext>
       </ListsAskedApartContext>
     </AsleepSandboxContext>
   );
@@ -2178,13 +2241,9 @@ function imageAttachmentsUnsupported(
   return draftHasImages && selectedModelRejectsImageAttachments(selectedModel);
 }
 
-function imageAttachmentWarning(imagesUnsupported: boolean): string | null {
-  if (!imagesUnsupported) return null;
-  return "Attached images are not supported by the selected model. Remove images or switch models.";
-}
-
 interface CanSubmitDraftArgs {
   readonly activeTurnStatus: ChatActiveTurn["status"] | null;
+  readonly editingQueueItemId: string | null;
   readonly hasPendingApprovals: boolean;
   readonly sendDisabled: boolean | undefined;
   readonly workspaceBlocked: boolean;
@@ -2286,6 +2345,7 @@ function fallbackControlsCanAct(sendDisabled: boolean | undefined): boolean {
 
 function composerSubmitAvailability(
   args: CanSubmitDraftArgs & {
+    readonly canWaitForStop: boolean;
     readonly dispatchBlocked: boolean;
     /** An unsent chat's box holds a message no stored row records. */
     readonly unsentSubmittable: boolean;
@@ -2304,7 +2364,7 @@ function composerSubmitAvailability(
     args.draftHasFiles ||
     args.unsentSubmittable;
   const canSubmit =
-    args.activeTurnStatus !== "stopping" &&
+    (args.activeTurnStatus !== "stopping" || args.canWaitForStop) &&
     !args.hasPendingApprovals &&
     !args.sendDisabled &&
     !args.workspaceBlocked &&

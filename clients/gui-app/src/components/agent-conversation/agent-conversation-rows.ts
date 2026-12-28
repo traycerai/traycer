@@ -28,6 +28,13 @@ export interface AgentConversation {
 
 const ROW_PREFIX = "agent-conversation:";
 
+/** The id of the row `event` is drawn as. */
+export function conversationRowId(
+  event: Pick<CommGraphEvent, "hostId" | "id">,
+): string {
+  return `${ROW_PREFIX}${event.hostId}:${String(event.id)}`;
+}
+
 /**
  * Each message's row, by the log row it is drawn from: a log row is never
  * rewritten, so its row is built once, and traffic between other chats or a
@@ -56,7 +63,7 @@ export function agentConversation(
     let row = rowByEvent.get(event);
     if (row === undefined) {
       row = conversationRow(
-        `${ROW_PREFIX}${event.hostId}:${String(event.id)}`,
+        conversationRowId(event),
         event.messageText ?? "",
         event.timestamp,
       );
@@ -90,22 +97,6 @@ export function isConversationMessage(
     (sides.a.has(sender) && sides.b.has(receiver)) ||
     (sides.b.has(sender) && sides.a.has(receiver))
   );
-}
-
-/**
- * The order the pair's own read shows its messages in: by when each was sent,
- * then by event id. Its pages are cut in this order, so an older page always
- * goes above the one it was read past.
- */
-export function compareBySentTime(
-  a: CommGraphEvent,
-  b: CommGraphEvent,
-): number {
-  if (a.timestamp !== b.timestamp) return a.timestamp - b.timestamp;
-  const aEventId = a.eventId ?? "";
-  const bEventId = b.eventId ?? "";
-  if (aEventId === bEventId) return 0;
-  return aEventId < bEventId ? -1 : 1;
 }
 
 function sameConversation(a: AgentConversation, b: AgentConversation): boolean {

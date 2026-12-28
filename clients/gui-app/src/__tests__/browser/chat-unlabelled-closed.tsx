@@ -1,3 +1,10 @@
+import {
+  entryOf,
+  indexStreamClientFactory,
+} from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
+import { FakeEpicIndexLane } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
+import { createArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
+import { ArtifactIndexSessionContext } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import { QUESTION } from "./chat-interview-fixture";
 import { useMobileHeaderStore } from "@/stores/layout/mobile-header-store";
 import { createPersistentMemoryHistory } from "@/lib/persistent-history";
@@ -40,6 +47,10 @@ import {
   readComposerDraftSnapshot,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
+import {
+  APP_FONT_WAIT_LIMIT_MS,
+  waitForAppFonts,
+} from "@/lib/wait-for-app-fonts";
 import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
 import {
   keepStartupKeys,
@@ -114,7 +125,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { parseChatModelLook } from "@/stores/epics/canvas/tile-schema/chat-model-look";
 import type { ChatMigrationResult } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
-import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { openStoreForTestAtHost } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import "@/lib/theme-applier";
 import "@/index.css";
 import {
@@ -169,6 +180,7 @@ declare global {
     __rejectSave?: () => () => (string | number | null)[];
     __allowSave?: () => void;
     __readSaved?: () => string;
+    __releaseArtifacts?: () => void;
     __botListReady?: () => void;
     __cancelOpen?: () => void;
     __restoreChat?: {
@@ -204,6 +216,20 @@ const OWNER_ID = "owner-unlabelled-closed";
 const EPIC_ID = options.has("fixed")
   ? assistantTaskIdFor(OWNER_ID)
   : "epic-unlabelled-closed";
+function heldArtifactPage() {
+  if (!options.has("holdArtifacts")) return null;
+  const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "queued" });
+  if (options.has("plan"))
+    lane.upsert([entryOf("plan", { title: "Rollout plan" })]);
+  window.__releaseArtifacts = () => lane.flush();
+  return createArtifactIndexSession({
+    epicId: EPIC_ID,
+    streamClientFactory: indexStreamClientFactory(lane),
+    schedule: queueMicrotask,
+    now: () => 0,
+  });
+}
+const heldIndex = heldArtifactPage();
 const CHAT_ID = "chat-unlabelled-closed";
 const OTHER_ID = "chat-other-bot";
 
@@ -557,12 +583,15 @@ __setChatStreamClientFactoryForTests((_epicId, chatId, callbacks) => {
   };
 });
 
-const SESSION = openStoreForTest({
-  epicId: EPIC_ID,
-  userId: OWNER_ID,
-  factories: silentLaneFactories(),
-  writeCommand: null,
-});
+const SESSION = openStoreForTestAtHost(
+  {
+    epicId: EPIC_ID,
+    userId: OWNER_ID,
+    factories: silentLaneFactories(),
+    writeCommand: null,
+  },
+  HOST_ID,
+);
 handleHostIds.set(SESSION, HOST_ID);
 if (!options.has("arm")) getOpenEpicRegistry().acquire(EPIC_ID, () => SESSION);
 
@@ -1130,7 +1159,7 @@ if (options.has("shell")) {
     SESSION.store.setState({
       chatRecordListAuthoritative: false,
       artifactRecordMode: {
-        pair: "state1",
+        pair: heldIndex ? "state2Index1" : "state1",
         authorityEpoch: "epoch",
         replicaGeneration: 1,
         cycle: 1,
@@ -1341,11 +1370,15 @@ function FirstTask() {
                 ) : null}
                 {options.has("panel") ? (
                   <BrowserSessionsProvider epicId={EPIC_ID}>
-                    <EpicSidebarColumn
-                      epicId={EPIC_ID}
-                      tabId={tabId}
-                      side="left"
-                    />
+                    <ArtifactIndexSessionContext
+                      value={ready ? heldIndex : null}
+                    >
+                      <EpicSidebarColumn
+                        epicId={EPIC_ID}
+                        tabId={tabId}
+                        side="left"
+                      />
+                    </ArtifactIndexSessionContext>
                   </BrowserSessionsProvider>
                 ) : null}
                 {landing ? (
@@ -1457,7 +1490,11 @@ const router = createRouter({
     ? createPersistentMemoryHistory("/", null)
     : createMemoryHistory({ initialEntries: ["/"] }),
 });
-createRoot(container).render(<RouterProvider router={router} />);
+const root = createRoot(container);
+// The app renders only once its font is ready, so the fixture does too.
+void waitForAppFonts(document.fonts, APP_FONT_WAIT_LIMIT_MS).then(() => {
+  root.render(<RouterProvider router={router} />);
+});
 
 window.__unlabelledClosed = {
   ready: true,

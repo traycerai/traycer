@@ -112,3 +112,21 @@ export const CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR = 74;
  * an `openingTranscriptState` frame ends it before.
  */
 export const CHAT_SUBSCRIBE_OPENING_TRANSCRIPT_MINOR = 75;
+
+/** Outside activity on both indexes and the reading mark on accepted replies. */
+export const CHAT_SUBSCRIBE_OUTSIDE_ACTIVITY_MINOR = 76;
+
+/** The opening list may include the same person's chats on other hosts. */
+export const CHAT_SUBSCRIBE_OPENING_ELSEWHERE_MINOR = 77;
+
+/** A worker’s confirmed service answer on the receiving chat’s row. */
+export const CHAT_SUBSCRIBE_WORKER_ANSWER_MINOR = 78;
+
+/** A range may confirm a complete running turn held on this attachment. */
+export const CHAT_SUBSCRIBE_HELD_TURN_MINOR = 79;
+
+/** A read-only check for a send whose acceptance was lost on disconnect. */
+export const CHAT_SUBSCRIBE_SEND_CHECK_MINOR = 80;
+
+/** turn.completed can carry provider readings without token counts. */
+export const CHAT_SUBSCRIBE_PROVIDER_USAGE_MINOR = 81;

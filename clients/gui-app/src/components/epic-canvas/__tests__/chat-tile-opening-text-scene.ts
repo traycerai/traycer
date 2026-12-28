@@ -2,6 +2,8 @@
  * A chat's tile between the text its host sends ahead of the first snapshot
  * and that snapshot, for `chat-tile-opening-text*.test.tsx`.
  */
+import { installTilePaint } from "./tile-paint-support";
+import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { expect, vi } from "vitest";
 import { act, screen } from "@testing-library/react";
 import { settleLegendList } from "@/components/chat/__tests__/legend-list-test-environment";
@@ -19,6 +21,7 @@ import {
   loadingState,
   NEWEST,
   openPagedTile,
+  resetPagedTileTest,
   type TileStream,
 } from "./chat-tile-paged-scene";
 import { CHAT_ARTIFACT, EPIC_ID } from "./chat-tile-queue-edit-harness";
@@ -100,3 +103,15 @@ export async function openOnText(shown: Shown): Promise<Opened> {
 export const box = (): HTMLElement => screen.getByTestId("composer-editor");
 
 export const ADDRESS = { epicId: EPIC_ID, chatId: CHAT_ARTIFACT.id };
+
+export function resetOpeningTile() {
+  resetPagedTileTest();
+  watchHostCalls(BOX_LISTS, Promise.resolve());
+  installTilePaint();
+}
+
+export function task() {
+  const handle = __getOpenEpicRegistryForTests().get(EPIC_ID);
+  if (!handle) throw new Error("expected the open task");
+  return handle;
+}

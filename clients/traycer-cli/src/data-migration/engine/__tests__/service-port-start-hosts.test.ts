@@ -67,9 +67,13 @@ const controller = vi.hoisted(() => () => ({
   },
 }));
 
+const homeBinding = vi.hoisted(() => ({
+  runsThisHome: true,
+}));
+
 vi.mock("../../../service/home-binding", async (importOriginal) => ({
   ...(await importOriginal<typeof HomeBindingModule>()),
-  serviceManagerRunsThisHome: () => true,
+  serviceManagerRunsThisHome: () => homeBinding.runsThisHome,
 }));
 vi.mock("../../../service/platforms/macos", async (importOriginal) => ({
   ...(await importOriginal<typeof MacosModule>()),
@@ -123,10 +127,31 @@ describe.skipIf(process.platform === "win32")(
     const scope = harnessScope();
 
     beforeEach(() => {
+      homeBinding.runsThisHome = true;
       scheduler.demands.length = 0;
       scheduler.running.clear();
       scheduler.comesUp.clear();
       scheduler.atEdge = async () => undefined;
+    });
+
+    it("skips Scheduled Task quiesce and host starts when Task Scheduler runs another home", async () => {
+      homeBinding.runsThisHome = false;
+      const h = await scope.create();
+      const production = serviceLabelFor("production");
+      const port = windowsServiceRelocationPort();
+      const quiesce = await port.planQuiesce({
+        sourceRoot: h.sourceRoot,
+        destinationRoot: h.destinationRoot,
+      });
+      expect(quiesce).toEqual({ actions: [], blockers: [] });
+      const blockers = await port.startHosts(
+        h.destinationRoot,
+        [taskAction(production, "quiesce")],
+        () => undefined,
+        () => undefined,
+      );
+      expect(blockers).toEqual([]);
+      expect(scheduler.demands).toEqual([]);
     });
 
     it("starts each quiesced registration's host from the given folder, in ledger order and its own slot, past an ordinary start failure", async () => {

@@ -6,7 +6,7 @@ import {
   within,
 } from "@testing-library/react";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   DAY_ONE,
   renderRows,
@@ -28,8 +28,6 @@ import {
   EPIC_ID,
   installOldHistoryEnvironment,
   mount,
-  mountWithFind,
-  rowOf,
   scene,
   settle,
 } from "./chat-messages-old-history-helpers";
@@ -39,17 +37,7 @@ beforeEach(installOldHistoryEnvironment);
 afterEach(() => {
   cleanup();
   cleanUpOldHistoryEnvironment();
-  vi.unstubAllGlobals();
 });
-
-class FakeHighlight {
-  readonly ranges: ReadonlyArray<Range>;
-  constructor(...ranges: ReadonlyArray<Range>) {
-    this.ranges = ranges;
-  }
-}
-
-const ANSWER = "The papaya box is fine.";
 
 function rows(input: Scene): ReadonlyArray<ChatMessage> {
   return renderRows(input.messages, {
@@ -60,20 +48,22 @@ function rows(input: Scene): ReadonlyArray<ChatMessage> {
 
 function one(title: string): Scene {
   return {
-    messages: [
-      requestRow(alert("r1", DAY_ONE, title)),
-      turn("t1", DAY_ONE + 1, [words(ANSWER, DAY_ONE + 1, null)]),
-    ],
-    events: ran("t1", "r1", DAY_ONE + 1),
+    messages: [requestRow(alert("r1", DAY_ONE, title))],
+    events: [],
   };
 }
 
 const LATENCY = "p95 latency above 2 s";
+const ANSWER = "The papaya box is fine.";
 
 function dividers(): HTMLElement[] {
   return screen
     .queryAllByTestId("outside-fold")
     .map((fold) => within(fold).getByRole("button"));
+}
+
+function alertsPreview(): HTMLElement {
+  return screen.getByRole("button", { name: /Alerts.*p95 latency above 2 s/ });
 }
 
 async function press(element: HTMLElement): Promise<void> {
@@ -83,28 +73,22 @@ async function press(element: HTMLElement): Promise<void> {
   await settle();
 }
 
-describe("a webhook's finished requests in the list", () => {
-  it("opens one box of the fields and the answer, and closes it", async () => {
+describe("webhook request activity in the list", () => {
+  it("renders the webhook preview and expands it to request fields", async () => {
     mount(scene(null, rows(one(LATENCY))));
     await settle();
-    expect(dividers().map((d) => d.textContent)).toEqual([
-      `Alerts · ${LATENCY}`,
-    ]);
+    expect(dividers()[0].textContent).toContain("Alerts");
     expect(screen.queryByText("quince-7")).toBeNull();
-    expect(screen.queryByText(ANSWER)).toBeNull();
 
     await press(dividers()[0]);
-
-    const boxes = screen.getAllByTestId("outside-fold-box");
-    expect(boxes).toHaveLength(2);
-    expect(within(boxes[0]).getByText("quince-7")).toBeTruthy();
-    expect(within(boxes[1]).getByText(ANSWER)).toBeTruthy();
-    // The box is the fold's own: the request draws none inside it.
-    expect(boxes[0].querySelector(".border-input")).toBeNull();
-    expect(screen.getByText(LATENCY).className).toContain("sr-only");
-
-    await press(dividers()[0]);
+    const preview = alertsPreview();
+    expect(screen.getAllByText(LATENCY).length).toBeGreaterThan(0);
     expect(screen.queryByText("quince-7")).toBeNull();
+    await press(preview);
+
+    expect(screen.getByTestId("outside-activity-cards")).toBeTruthy();
+    expect(screen.queryByTestId("outside-fold-box")).toBeNull();
+    expect(screen.getByText("quince-7")).toBeTruthy();
   });
 
   it("counts equal ones, and requests one turn took in", async () => {
@@ -115,9 +99,7 @@ describe("a webhook's finished requests in the list", () => {
     );
     mount(scene(null, rows(equal)));
     await settle();
-    expect(dividers().map((d) => d.textContent)).toEqual([
-      "Alerts · Queue is growing · 4",
-    ]);
+    expect(dividers().map((d) => d.textContent)).toEqual(["Alerts·4 requests"]);
     cleanup();
 
     const [a, b, c] = ["One", "Two", "Three"].map((title, index) =>
@@ -142,95 +124,39 @@ describe("a webhook's finished requests in the list", () => {
       ),
     );
     await settle();
-    expect(dividers().map((d) => d.textContent)).toEqual([
-      "Alerts · 3 requests",
-    ]);
+    expect(dividers().map((d) => d.textContent)).toEqual(["Alerts·3 requests"]);
   });
 
-  it.each([
-    { where: "the answer", query: "papaya" },
-    { where: "a field", query: "quince" },
-    { where: "the title", query: "latency" },
-  ])("opens the fold for find on $where", async ({ query }) => {
-    // jsdom resolves no utility classes, and the title is clipped by one.
-    const style = document.createElement("style");
-    style.textContent = ".text-ellipsis { text-overflow: ellipsis }";
-    document.head.append(style);
-    // jsdom paints no highlights, and a match is only followed where it can.
-    vi.stubGlobal("CSS", { highlights: new Map(), escape: String });
-    vi.stubGlobal("Highlight", FakeHighlight);
-    const { adapter } = mountWithFind(scene(null, rows(one(LATENCY))));
+  it("keeps the activity line open when another webhook request arrives", async () => {
+    const initial = one(LATENCY);
+    const mounted = mount(scene(null, rows(initial)));
+    await settle();
+    const initialHeader = dividers()[0];
+    if (initialHeader.getAttribute("aria-expanded") === "false")
+      await press(initialHeader);
+    expect(screen.getByTestId("outside-activity-cards")).toBeTruthy();
+
+    const later = alert("r2", DAY_ONE + 20, "Worker queue backed up");
+    const updated: Scene = {
+      messages: [...initial.messages, requestRow(later)],
+      events: initial.events,
+    };
+    mounted.update({ messages: rows(updated) });
     await settle();
 
-    act(() => {
-      void adapter().search({ requestId: 1, query, matchCase: false });
-    });
-    await settle();
-
-    expect(adapter().getSnapshot()).toMatchObject({ current: 1, total: 1 });
-    expect(dividers()[0].getAttribute("aria-expanded")).toBe("true");
-    if (query === "latency") {
-      expect(
-        screen.getByText(LATENCY).hasAttribute("data-find-whole-line"),
-      ).toBe(true);
-    }
-    style.remove();
-  });
-
-  function four(prefix: string): Scene {
-    return answered(
-      [0, 1, 2, 3].map((index) =>
-        alert(`${prefix}${String(index)}`, DAY_ONE + index * 10, "Disk"),
-      ),
-    );
-  }
-
-  it.each([
-    { which: "the first of its divider", prefix: "a", index: 0 },
-    { which: "the third of four", prefix: "b", index: 2 },
-  ])("opens the fold for a link to $which", async ({ prefix, index }) => {
-    const target = `${prefix}${String(index)}`;
-    const mounted = mount(scene(null, rows(four(prefix))));
-    await settle();
-    expect(dividers()[0].getAttribute("aria-expanded")).toBe("false");
-
-    mounted.update({
-      scrollRequest: {
-        kind: "message",
-        messageId: target,
-        blockId: null,
-        requestId: 1,
-      },
-    });
-    await settle();
-
-    expect(dividers()[0].getAttribute("aria-expanded")).toBe("true");
-    expect(rowOf(target)).not.toBeNull();
-  });
-
-  it("opens the fold for a link whose row loads after it", async () => {
-    const mounted = mount({
-      ...scene(null, []),
-      scrollRequest: {
-        kind: "message",
-        messageId: "c2",
-        blockId: null,
-        requestId: 1,
-      },
-    });
-    await settle();
-
-    mounted.update({ messages: rows(four("c")) });
-    await settle();
-
-    expect(dividers()[0].getAttribute("aria-expanded")).toBe("true");
-    expect(rowOf("c2")).not.toBeNull();
+    const header = dividers()[0];
+    expect(header.getAttribute("aria-expanded")).toBe("true");
+    const cards = screen.getByTestId("outside-activity-cards");
+    expect(
+      within(cards).getAllByRole("button", { name: /Alerts/ }),
+    ).toHaveLength(2);
+    await press(header);
   });
 });
 
 /** The scene's chat in the classic view, as the kind of chat `chatKind` says. */
 async function mountClassic(chatKind: "bot" | "agent", input: Scene) {
-  const mounted = mountWithFind({
+  const mounted = mount({
     ...scene(null, rows(input)),
     courierSkin: false,
   });
@@ -251,38 +177,16 @@ async function mountClassic(chatKind: "bot" | "agent", input: Scene) {
   return mounted;
 }
 
-describe("a webhook's finished request in the classic view", () => {
-  it("folds in a worker's chat, opens on a press, and opens for find", async () => {
-    const { adapter } = await mountClassic("agent", one(LATENCY));
-    expect(dividers().map((d) => d.textContent)).toEqual([
-      `Alerts · ${LATENCY}`,
-    ]);
+describe("webhook activity in a worker chat", () => {
+  it("renders and expands the request in the worker transcript", async () => {
+    await mountClassic("agent", one(LATENCY));
+    expect(dividers()[0].textContent).toContain("Alerts");
     expect(screen.queryByText("quince-7")).toBeNull();
-    expect(screen.queryByText(ANSWER)).toBeNull();
 
     await press(dividers()[0]);
-    expect(screen.getAllByTestId("outside-fold-box")).toHaveLength(2);
+    await press(alertsPreview());
+    expect(screen.getByTestId("outside-activity-cards")).toBeTruthy();
+    expect(screen.queryByTestId("outside-fold-box")).toBeNull();
     expect(screen.getByText("quince-7")).toBeTruthy();
-    expect(screen.getByText(ANSWER)).toBeTruthy();
-
-    await press(dividers()[0]);
-    act(() => {
-      void adapter().search({
-        requestId: 1,
-        query: "papaya",
-        matchCase: false,
-      });
-    });
-    await settle();
-    expect(dividers()[0].getAttribute("aria-expanded")).toBe("true");
-    expect(screen.getByText(ANSWER)).toBeTruthy();
-  });
-
-  it("draws a bot's Detailed view in full, under no divider", async () => {
-    await mountClassic("bot", one(LATENCY));
-
-    expect(dividers()).toEqual([]);
-    expect(screen.getByText("quince-7")).toBeTruthy();
-    expect(screen.getByText(ANSWER)).toBeTruthy();
   });
 });

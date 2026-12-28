@@ -1,3 +1,5 @@
+import type { JsonContent } from "@traycer/protocol/common/registry";
+import { installFrameReader } from "./support/painted-frames";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import {
   centreOf,
@@ -12,6 +14,7 @@ import {
   expectTextStays,
   fontsLoaded,
   framesOfOpening,
+  SAME_PLACE_PX,
   TILE,
   WATCHED_FRAMES,
 } from "./support/opening-frames";
@@ -39,9 +42,10 @@ const CHATS = [
 
 /** Opens the tile on a chat whose host has sent nothing yet. */
 async function openTile(page: Page, query: string): Promise<void> {
-  await page.goto(
-    `${fixture("courier-old-chat-eye")}?uneven=60&held&ahead=24${query}`,
-  );
+  const rows = query.includes("&resumeNotices")
+    ? "uneven=116&held&ahead=126"
+    : "uneven=60&held&ahead=24";
+  await page.goto(`${fixture("courier-old-chat-eye")}?${rows}${query}`);
   await page.waitForFunction(() => window.__eyeProbe?.ready === true);
   await expect(page.getByTestId("chat-tile")).toBeAttached();
   await fontsLoaded(page);
@@ -63,6 +67,41 @@ async function answer(page: Page): Promise<void> {
   await page.evaluate(() => window.__eyeProbe?.answer());
   await nextFrames(page, 2 * WATCHED_FRAMES);
 }
+
+test("resuming the index keeps the last reply after a Traycer notice still in every frame", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 777 });
+  await openTile(page, "&detailed&history=unfolded&resumeNotices");
+  const frames = await framesOfOpening(page, TILE, async () => {
+    await sendText(page);
+    await expect(
+      page.getByRole("button", {
+        name: /From Traycer The reader did not see reply 115/,
+      }),
+    ).toBeInViewport();
+    await expect(
+      page.getByText("The final reply after the notice."),
+    ).toBeInViewport();
+    await nextFrames(page, WATCHED_FRAMES);
+    await answer(page);
+    await page.evaluate(() => window.__eyeProbe?.finishResume());
+    await nextFrames(page, WATCHED_FRAMES);
+    await page.evaluate(() => window.__eyeProbe?.finishResume());
+    await nextFrames(page, WATCHED_FRAMES);
+  });
+  expectNoBlankFrame(frames);
+  const seen = frames.filter((frame) => frame.seen);
+  expect(seen[0].inView).toContain("assistant:message-new-reply-turn");
+  expect
+    .soft(await page.evaluate(() => window.__eyeProbe?.resumeCounts()))
+    .toEqual({
+      snapshots: 1,
+      resnapshots: 0,
+      resumed: 1,
+    });
+  expectTextStays(frames);
+});
 
 /** Scrolls the rows by `deltaY`, and waits for those that come into view. */
 async function scrollRows(page: Page, deltaY: number): Promise<void> {
@@ -122,6 +161,366 @@ const PRESSES: readonly {
     opens: (page) => page.getByRole("dialog", { name: "Fork bot" }),
   },
 ];
+
+async function watchLastReply(page: Page) {
+  await installFrameReader(page);
+  return page.evaluateHandle(() => {
+    const frames = new Map<
+      number,
+      { top: number; overlap: number; withEditor: boolean } | null
+    >();
+    const stop = window.__inEveryFrame((frame) => {
+      const reply = document.querySelector(
+        '[data-row-key="assistant:message-new-reply-turn"]',
+      );
+      const editor = document.querySelector('[data-testid="composer-editor"]');
+      const box = editor?.closest("[data-composer-shell]") ?? editor;
+      if (
+        !reply?.checkVisibility({
+          opacityProperty: true,
+          visibilityProperty: true,
+        })
+      ) {
+        frames.set(frame, null);
+        return;
+      }
+      // The retry row changes the top of the pane. Measure against the window.
+      const { top, bottom } = reply.getBoundingClientRect();
+      frames.set(frame, {
+        top,
+        withEditor: editor !== null,
+        overlap: bottom - (box?.getBoundingClientRect().top ?? innerHeight),
+      });
+    });
+    return () => {
+      stop();
+      const values = [...frames.values()];
+      return values.slice(values.findIndex((value) => value !== null));
+    };
+  });
+}
+
+const reviewDraft =
+  "Can you review the last change to the notes, and let me know if it is ready to send to everyone? Thanks!";
+const multilineDraft = Array.from(
+  { length: 8 },
+  (_, index) => `${index + 1}. ${reviewDraft}`,
+).join("\n");
+
+function bulletList(count: number): JsonContent {
+  return {
+    type: "doc",
+    content: [
+      {
+        type: "bulletList",
+        content: Array.from({ length: count }, (_, index) => ({
+          type: "listItem",
+          content: [
+            {
+              type: "paragraph",
+              content: [
+                {
+                  type: "text",
+                  text: `Review the output for step ${index + 1}`,
+                },
+              ],
+            },
+          ],
+        })),
+      },
+    ],
+  };
+}
+const listDraft = bulletList(5);
+const longListDraft = bulletList(10);
+function chipDraft(
+  chip: JsonContent,
+  before: string,
+  after: string,
+): JsonContent {
+  return {
+    type: "doc",
+    content: [
+      {
+        type: "paragraph",
+        content: [
+          { type: "text", text: before },
+          chip,
+          { type: "text", text: after },
+        ],
+      },
+    ],
+  };
+}
+const pictureDraft = chipDraft(
+  {
+    type: "imageAttachment",
+    attrs: {
+      id: "screenshot",
+      fileName: "screen.png",
+      mimeType: "image/png",
+      size: 68,
+      b64content:
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
+    },
+  },
+  "See ",
+  " Review this screenshot",
+);
+const mentionDraft = chipDraft(
+  {
+    type: "mention",
+    attrs: {
+      contextType: "file",
+      id: "app.ts",
+      path: "app.ts",
+      relPath: "app.ts",
+      pathKind: "file",
+    },
+  },
+  "Please check the latest file ",
+  " for me now.",
+);
+const fileDraft = chipDraft(
+  {
+    type: "fileAttachment",
+    attrs: {
+      id: "notes",
+      fileName: "notes.pdf",
+      hash: "ab".repeat(32),
+      mediaType: "application/pdf",
+      size: 48213,
+    },
+  },
+  "Please check the latest file ",
+  " for me.",
+);
+// The composer stores pasted headings as bold paragraphs.
+const blocksDraft: JsonContent = {
+  type: "doc",
+  content: [
+    {
+      type: "paragraph",
+      content: [{ type: "text", text: "Output", marks: [{ type: "bold" }] }],
+    },
+    {
+      type: "blockquote",
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            { type: "text", text: "See the example" },
+            { type: "hardBreak" },
+            { type: "text", text: "below" },
+          ],
+        },
+      ],
+    },
+    { type: "paragraph" },
+    { type: "codeBlock", content: [{ type: "text", text: "first\nsecond" }] },
+    {
+      type: "paragraph",
+      content: [{ type: "text", text: "Check this output" }],
+    },
+  ],
+};
+async function expectRestoredDraft(
+  page: Page,
+  editor: Locator,
+  draft: string | JsonContent,
+  unsupported: boolean,
+) {
+  if (typeof draft === "string")
+    await expect(editor).toHaveText(draft, { useInnerText: true });
+  else if (draft === listDraft || draft === longListDraft)
+    await expect(editor.locator("li")).toHaveCount(
+      draft === listDraft ? 5 : 10,
+    );
+  else if (draft === pictureDraft) {
+    await expect(
+      page.locator("[data-composer-attachment-strip]"),
+    ).toBeVisible();
+    await expect(
+      page.getByTestId("composer-image-unsupported-message"),
+    ).toHaveCount(unsupported ? 1 : 0);
+  } else if (draft === blocksDraft) {
+    await expect(editor.locator("strong")).toHaveText("Output");
+    await expect(editor.locator("blockquote br")).toHaveCount(1);
+    await expect(editor.locator("pre")).toHaveText("first\nsecond");
+  } else
+    await expect(editor).toContainText(
+      draft === fileDraft ? "notes.pdf" : "app.ts",
+    );
+}
+
+for (const { title, width, draft, timing } of [
+  {
+    title: "a saved draft",
+    width: 1280,
+    draft: "Review the notes at https://example.test/notes",
+    timing: "reconnecting",
+  },
+  {
+    title: "a draft wrapping on a narrow phone",
+    width: 360,
+    draft: reviewDraft,
+    timing: "saved",
+  },
+  {
+    title: "several paragraphs on a phone",
+    width: 412,
+    draft: multilineDraft,
+    timing: "saved",
+  },
+  {
+    title: "several paragraphs on desktop",
+    width: 1280,
+    draft: multilineDraft,
+    timing: "saved",
+  },
+  {
+    title: "a draft arriving with the editor",
+    width: 412,
+    draft: multilineDraft,
+    timing: "late",
+  },
+  { title: "a list on a phone", width: 412, draft: listDraft, timing: "saved" },
+  {
+    title: "a list on desktop",
+    width: 1280,
+    draft: listDraft,
+    timing: "saved",
+  },
+  {
+    title: "a long list on desktop",
+    width: 1280,
+    draft: longListDraft,
+    timing: "saved",
+  },
+  {
+    title: "a picture on a phone",
+    width: 360,
+    draft: pictureDraft,
+    timing: "saved",
+  },
+  {
+    title: "a picture on a model without image input",
+    width: 360,
+    draft: pictureDraft,
+    timing: "unsupported",
+  },
+  {
+    title: "a file mention on a phone",
+    width: 360,
+    draft: mentionDraft,
+    timing: "saved",
+  },
+  {
+    title: "a file attachment on a phone",
+    width: 360,
+    draft: fileDraft,
+    timing: "saved",
+  },
+  {
+    title: "a quote and code on desktop",
+    width: 1280,
+    draft: blocksDraft,
+    timing: "saved",
+  },
+  { title: "a set-aside notice", width: 1280, draft: "", timing: "refused" },
+]) {
+  test.describe(title, () => {
+    test.use({ viewport: { width, height: 860 }, hasTouch: width < 768 });
+    test("the last reply stays above the message area when the computer replaces a published copy", async ({
+      page,
+    }) => {
+      // A set-aside chat opens in Detailed. Keep that view throughout.
+      await openTile(
+        page,
+        "&history=new&fromCopy" +
+          (timing === "unsupported" ? "&noImages" : "") +
+          (timing === "refused" ? "&detailed&lateKind=set-aside" : ""),
+      );
+      if (timing === "saved" || timing === "unsupported")
+        await page.evaluate(
+          (text) => window.__eyeProbe?.saveDraft(text),
+          draft,
+        );
+      const film = await watchLastReply(page);
+      await sendText(page);
+      const editor = page.getByTestId("composer-editor");
+      await expect(
+        page.getByText(/Showing the last published copy/i),
+      ).toBeVisible();
+      await expect(
+        page.getByRole("button", { name: "Retry", exact: true }),
+      ).toBeVisible();
+      await expect(editor).toHaveCount(0);
+      await expect(
+        page.getByText("Noted: Now add a tag to it"),
+      ).toBeInViewport();
+      if (timing === "reconnecting") {
+        // Keep the computer offline for two seconds of painted frames.
+        await page.waitForFunction(
+          (start) => performance.now() - start >= 2000,
+          await page.evaluate(() => performance.now()),
+        );
+        await page.evaluate(
+          (text) => window.__eyeProbe?.saveDraft(text),
+          draft,
+        );
+      }
+      await page.evaluate(() => window.__eyeProbe?.restoreComputer());
+      await expect(
+        page.getByText(/Reconnecting to your computer/),
+      ).toBeVisible();
+      if (timing === "late") {
+        await page.evaluate(
+          (text) =>
+            new Promise<void>((resolve) => {
+              requestAnimationFrame(() => {
+                window.__eyeProbe?.saveDraft(text);
+                window.__eyeProbe?.answer();
+                resolve();
+              });
+            }),
+          draft,
+        );
+        await nextFrames(page, 2 * WATCHED_FRAMES);
+      } else await answer(page);
+      if (timing === "refused") {
+        await expect(
+          page.getByText(/couldn't be updated to the new version/),
+        ).toBeVisible();
+        await expect(editor).toHaveCount(0);
+      } else {
+        await expectRestoredDraft(
+          page,
+          editor,
+          draft,
+          timing === "unsupported",
+        );
+        await expect(editor).toBeVisible();
+      }
+      const frames = await film.evaluate((read) => read());
+      expect(frames).not.toContain(null);
+      const seen = frames.filter((value) => value !== null);
+
+      expect
+        .soft(
+          Math.max(...seen.map((frame) => frame.overlap)),
+          "reply pixels under the editor",
+        )
+        .toBeLessThanOrEqual(0);
+      // A newly received draft may move the text once, before the draft paints.
+      const steady =
+        timing === "late" ? seen.filter((frame) => frame.withEditor) : seen;
+      expect(steady.length).toBeGreaterThan(WATCHED_FRAMES);
+      const tops = steady.map((frame) => frame.top);
+      expect(Math.max(...tops) - Math.min(...tops)).toBeLessThan(SAME_PLACE_PX);
+    });
+  });
+}
 
 for (const { device, size } of DEVICES) {
   test.describe(device, () => {

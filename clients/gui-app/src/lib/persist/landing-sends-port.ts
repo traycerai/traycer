@@ -236,6 +236,12 @@ function callLandingRetirement(
   }
 }
 
+/** A missing reply cannot authorize dropping a live editor. */
+export function desktopLandingSibling(draftId: string) {
+  const reply = callLandingRetirement({ kind: "landing-sibling", draftId });
+  return reply.kind === "landing-sibling" ? reply.recovery : undefined;
+}
+
 export function desktopLandingDraftIsDelivered(draftId: string): boolean {
   return desktopLandingDraftAdmission(draftId) === "retired";
 }
@@ -291,6 +297,46 @@ export function authorDesktopDraft(edit: AuthoredDraftEdit, accountId: string) {
   return result.kind === "draft-authored" ? result : null;
 }
 
+// Keep the exact receipt with this window's claim until its waiting row
+// is gone. A late projection can settle it even when IPC cannot be read.
+const restoreStamps = new WeakMap<
+  ChatDraftRestoreClaim,
+  { readonly draftId: string; readonly editId: string }
+>();
+
+export function claimedDesktopDraftSettled(
+  claim: ChatDraftRestoreClaim,
+  current: {
+    readonly draftId: string | null;
+    readonly draftEditId?: string | undefined;
+  },
+): boolean {
+  const stamp = restoreStamps.get(claim);
+  if (!stamp) return false;
+  return (
+    (stamp.draftId === current.draftId &&
+      stamp.editId === current.draftEditId) ||
+    desktopLandingDraftAdmission(stamp.draftId) === "retired"
+  );
+}
+
+export function readClaimedDesktopDraft(claim: ChatDraftRestoreClaim) {
+  const answer = callLandingRetirement({ kind: "read-claimed-draft", claim });
+  if (answer.kind === "claimed-draft") {
+    restoreStamps.set(claim, {
+      draftId: answer.draftId,
+      editId: answer.restoredEditId,
+    });
+    return answer;
+  }
+  if (
+    answer.kind === "claimed-draft-taken" ||
+    answer.kind === "draft-take-waiting"
+  )
+    return answer;
+  return null;
+}
+
 export type DesktopDraftRestore =
   | {
       readonly kind: "restored";
@@ -336,9 +382,9 @@ export function restoreDesktopDraft(
       editId: answer.editId,
       row: answer.row,
     };
-  return answer.kind === "draft-restore-claimed"
-    ? { kind: "claimed", acknowledged: answer.acknowledged }
-    : { kind: "refused" };
+  if (answer.kind !== "draft-restore-claimed") return { kind: "refused" };
+  if (claim && answer.restored) restoreStamps.set(claim, answer.restored);
+  return { kind: "claimed", acknowledged: answer.acknowledged };
 }
 
 /**

@@ -257,7 +257,6 @@ const INTERVIEW_QUESTION: InterviewQuestion = {
 const ANSWERABLE_CARD: PendingInterviewView = {
   blockId: "interview-block",
   questions: [INTERVIEW_QUESTION],
-  assistantMessageId: null,
 };
 
 const STATE_LINE: ChatStateLine = {
@@ -282,7 +281,6 @@ function interviewState(
     unanswerableBusy: false,
     onAnswer: () => null,
     onSkip: () => null,
-    onFork: null,
     highlightedBlockId: null,
     ...overrides,
   };

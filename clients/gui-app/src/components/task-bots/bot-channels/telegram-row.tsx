@@ -29,6 +29,7 @@ import { useTelegramPersonLinkMutation } from "@/hooks/bot-connectors/use-telegr
 import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 import { useWriteSlot } from "@/hooks/use-write-slot";
+import type { LinkKind } from "@/lib/links/link-kind";
 import { useOpenLink } from "@/lib/links/open-link";
 import { isMobileApp } from "@/lib/mobile-app";
 import { ChannelSwitch, ChannelTitle } from "./channel-row";
@@ -51,6 +52,7 @@ type Connected = Extract<TelegramStanding, { readonly kind: "connected" }>;
 /** A link for the phone to scan, null while it is made. */
 interface Scan {
   readonly url: string | null;
+  readonly kind: LinkKind;
 }
 
 interface ScanPanel {
@@ -78,22 +80,22 @@ function useInTelegram(
   const link = useTelegramPersonLinkMutation();
   const slot = useWriteSlot<"open">();
   const here = isMobileApp() || installed.data === true;
-  const show = (url: string | null): void => {
+  const show = (scan: Scan): void => {
     closeListening();
-    setScan({ url });
+    setScan(scan);
   };
   return {
     opening: slot.holder !== null,
     open: () => {
       const release = slot.take("open");
       if (release === null) return;
-      if (!here) show(null);
+      if (!here) show({ url: null, kind: "service" });
       link.mutate(connected.installKey, {
         onSuccess: (url) => {
           if (!alive()) return;
           if (here) void openLink(url, "service", null);
           // A panel closed meanwhile stays closed.
-          else setScan((now) => (now?.url === null ? { url } : now));
+          else setScan((now) => (now?.url === null ? { ...now, url } : now));
         },
         onError: () => {
           setScan((now) => (now?.url === null ? null : now));
@@ -105,7 +107,7 @@ function useInTelegram(
     addToGroup: () => {
       const url = `https://t.me/${connected.username}?startgroup=true`;
       if (here) void openLink(url, "auth", null);
-      else show(url);
+      else show({ url, kind: "auth" });
     },
   };
 }
@@ -359,8 +361,9 @@ function ConnectedControls(
           onClose={() => panel.setScan(null)}
         >
           <TelegramScan
-            text="Scan to open it on your phone"
+            title="Continue in Telegram"
             url={panel.scan.url}
+            kind={panel.scan.kind}
           >
             {null}
           </TelegramScan>

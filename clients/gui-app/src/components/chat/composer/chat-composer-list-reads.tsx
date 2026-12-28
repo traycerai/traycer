@@ -22,7 +22,11 @@ import { useProvidersReadModelRoutesQuery } from "@/hooks/providers/use-provider
 import { useSandboxTraycerModels } from "@/hooks/sandboxes/use-sandbox-traycer-models-query";
 import type { HostRpcRegistry } from "@/lib/host";
 import { providerCliIdForHarness } from "@/lib/provider-ordering";
-import type { ComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
+import { discoveringPackLine } from "@/components/providers/provider-pack-readiness";
+import {
+  currentNewBotPack,
+  type ComposerToolbarStore,
+} from "@/stores/composer/composer-toolbar-store";
 
 const NO_PROFILES = [] as const;
 
@@ -76,9 +80,15 @@ function AskForLists(props: ChatComposerListReadsProps): ReactNode {
   const cloudModels = resting && selection.harnessId === "traycer";
   useProvidersListForClient(hostClient, toolbar);
   useGuiHarnessesQueryForClient(hostClient, toolbar);
-  const asksHostModels = toolbarAsks && !cloudModels;
+  // This reader must wake the same model slot the retained box follows.
+  const pack = useStore(toolbarStore, (state) =>
+    currentNewBotPack(state, props.hostId),
+  );
+  const discovering = discoveringPackLine(pack, selection.harnessId);
+  const asksHostModels = toolbarAsks && !cloudModels && !discovering;
   useGuiHarnessModelsQueryForClient(hostClient, selection.harnessId, null, {
     profileId: selection.profileId,
+    line: pack?.line ?? null,
     enabled: asksHostModels,
     subscribed: asksHostModels,
   });

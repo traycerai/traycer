@@ -771,6 +771,12 @@ describe("sandbox confirm dialogs", () => {
       expect(
         screen.getByTestId("confirm-destructive-dialog").textContent,
       ).toContain("Destroying ends 1 agent and 1 terminal.");
+      expect(
+        screen.getByTestId("confirm-destructive-dialog").textContent,
+      ).not.toMatch(/bots?.*stop|stop.*bots?/iu);
+      expect(
+        screen.getByTestId("confirm-destructive-dialog").textContent,
+      ).toMatch(/published history.*remain|published.*history.*stay/iu);
     });
 
     it("says every running session ends when the count is unknown", () => {
@@ -799,7 +805,7 @@ describe("sandbox confirm dialogs", () => {
   });
   describe("Destroy, by what runs on the sandbox", () => {
     const TAIL =
-      "The disk is not recoverable; files on it were never synced anywhere. Published conversations stay readable.";
+      "The disk and its files are lost. Published chat history stays readable.";
 
     it("names the live split, then lists the named sessions and gives the caption, with no count line", () => {
       mocks.report = liveSessionReport(
@@ -862,6 +868,7 @@ describe("sandbox confirm dialogs", () => {
         expect(
           screen.getByText(`Nothing is running on it. ${TAIL}`),
         ).toBeDefined();
+        expect(screen.queryByText(/bots? stop working/u)).toBeNull();
         expect(screen.queryByTestId("sandbox-confirm-sessions")).toBeNull();
       },
     );
@@ -1266,7 +1273,7 @@ describe("sandbox confirm dialogs", () => {
     });
     const POD_NAME = "Auto (Pod 2)";
     const TAIL =
-      "The disk is not recoverable; files on it were never synced anywhere. Published conversations stay readable.";
+      "The disk and its files are lost. Published chat history stays readable.";
     const SHELLS = "Destroying this pod ends any running shells.";
 
     function renderPodDestroy(

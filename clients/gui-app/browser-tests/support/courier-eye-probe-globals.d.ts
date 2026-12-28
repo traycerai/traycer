@@ -6,8 +6,23 @@
 interface Window {
   __eyeProbe?: {
     readonly ready: boolean;
+    readonly finishResume: () => void;
+    readonly resumeCounts: () => {
+      snapshots: number;
+      resnapshots: number;
+      resumed: number;
+    };
+    readonly finishIndex: () => void;
+    readonly sendGap: () => void;
+    readonly reads: readonly number[][];
+    readonly indexPending: () => boolean;
+    readonly gapPending: () => boolean;
     readonly answer: () => void;
     readonly sendText: () => void;
+    readonly restoreComputer: () => void;
+    readonly saveDraft: (
+      draft: string | import("@traycer/protocol/common/registry").JsonContent,
+    ) => void;
     readonly refuse: () => void;
     readonly sent: () => readonly string[];
     readonly setWorking: (turnId: string | null) => void;

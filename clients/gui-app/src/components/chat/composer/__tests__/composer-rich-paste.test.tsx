@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { Editor } from "@tiptap/core";
 import { DOMSerializer } from "@tiptap/pm/model";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import { clipboard } from "@/editor-core/links/__tests__/artifact-clipboard-support";
 import { isAuthoredComposerUpdate } from "@/lib/composer/composer-authored-edit";
 import type { SlashCommand } from "@/lib/composer/types";
 
@@ -324,6 +325,80 @@ describe("composer rich clipboard paste", () => {
         source: "Composer",
       },
     );
+  });
+
+  it("keeps the selection when the only structured attachment is unavailable", () => {
+    const editor = makeEditorWithPastedImagePresence(
+      KNOWN_SLASH_NAMES,
+      () => false,
+      () => undefined,
+    );
+    editor.commands.setContent("keep this draft");
+    editor.commands.setTextSelection({ from: 6, to: 10 });
+    const { doc, selection } = editor.state;
+    pasteComposerContent(editor, hashOnlyImageContentWithText("missing", ""));
+    expect(mocks.reportableErrorToast).toHaveBeenCalledOnce();
+    expect(editor.state.doc.eq(doc)).toBe(true);
+    expect(editor.state.selection.eq(selection)).toBe(true);
+  });
+
+  it("preserves blank-line pastes at the caret and over a selection", () => {
+    const source = makeEditor(KNOWN_SLASH_NAMES);
+    const editor = makeEditor(KNOWN_SLASH_NAMES);
+    for (const count of [1, 2]) {
+      source.commands.setContent({
+        type: "doc",
+        content: Array.from({ length: count }, () => ({ type: "paragraph" })),
+      });
+      source.commands.selectAll();
+      const clip = clipboard();
+      clip.send(source, "copy");
+      for (const to of [2, 3]) {
+        const tail = to === 2 ? "bc" : "c";
+        const selection = { from: 2, to };
+        const blank = "\n".repeat(count);
+        editor.commands.setContent("abc");
+        editor.commands.setTextSelection(selection);
+        pastePlainText(editor, blank);
+        expect(editor.state.doc.toString()).toBe(`doc(paragraph("a${tail}"))`);
+
+        editor.commands.setContent("abc");
+        editor.commands.setTextSelection(selection);
+        clip.send(editor, "paste");
+        expect(editor.state.doc.toString()).toBe(
+          count === 1
+            ? `doc(paragraph("a${tail}"))`
+            : `doc(paragraph("a"), paragraph("${tail}"))`,
+        );
+
+        const code = makeCodeBlockEditor("abc");
+        code.commands.setTextSelection(selection);
+        pastePlainText(code, blank);
+        expect(code.state.doc.firstChild?.textContent).toBe(`a${blank}${tail}`);
+      }
+    }
+  });
+
+  it("keeps a line break next to a picture the composer refuses", () => {
+    const editor = makeEditor(KNOWN_SLASH_NAMES);
+    editor.commands.setContent("abc");
+    editor.commands.setTextSelection({ from: 2, to: 3 });
+    const clip = clipboard();
+    clip.data.setData("text/html", '<p></p><p></p><img src="x.png">');
+    clip.send(editor, "paste");
+    expect(editor.state.doc.toString()).toBe(
+      'doc(paragraph("a"), paragraph("c"))',
+    );
+  });
+
+  it("keeps the selection when Markdown parses to no content", () => {
+    const editor = makeEditor(KNOWN_SLASH_NAMES);
+    editor.commands.setContent("keep this draft");
+    editor.commands.setTextSelection({ from: 6, to: 10 });
+    const { doc, selection } = editor.state;
+    pastePlainText(editor, "[reference]: https://example.org");
+    expect(editor.state.doc.eq(doc)).toBe(true);
+    expect(editor.state.selection.eq(selection)).toBe(true);
   });
 
   it("filters hash-only images copied directly as editor HTML", () => {
@@ -648,6 +723,23 @@ describe("composer rich clipboard paste", () => {
         },
       ],
     });
+  });
+
+  it("keeps selected code when an HTML-only paste contains no usable content", () => {
+    const editor = makeCodeBlockEditor("keep this code");
+    editor.commands.setTextSelection({ from: 6, to: 10 });
+    const { doc, selection } = editor.state;
+    fireEvent.paste(editor.view.dom, {
+      clipboardData: {
+        files: [],
+        items: [],
+        types: ["text/html"],
+        getData: (type: string) =>
+          type === "text/html" ? '<img src="x.png">' : "",
+      },
+    });
+    expect(editor.state.doc.eq(doc)).toBe(true);
+    expect(editor.state.selection.eq(selection)).toBe(true);
   });
 
   it("keeps every line of a multi-line plain text paste inside a code block", () => {
@@ -1138,7 +1230,7 @@ function hashOnlyImageContentWithIdAndText(
               size: 3,
             },
           },
-          { type: "text", text },
+          ...(text.length > 0 ? [{ type: "text", text }] : []),
         ],
       },
     ],

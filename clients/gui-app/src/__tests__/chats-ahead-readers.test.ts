@@ -98,6 +98,8 @@ const ACTS: Readonly<Record<string, string>> = {
     "drawn where the task alone is read",
   "components/epic-canvas/sidebar/new-conversation-modal.tsx":
     "drawn where the task alone is read",
+  "components/migration-lesson/use-migration-lesson-window.ts":
+    "drawn where the task alone is read",
   "components/task-bots/bot-channels/jira-listening.tsx":
     "drawn in the bot settings, where the task alone is read",
   "components/task-bots/bot-people/bot-service-audience.tsx":
@@ -106,8 +108,6 @@ const ACTS: Readonly<Record<string, string>> = {
     "drawn where the task alone is read",
   "components/task-bots/bot-triggers/webhook/bot-webhooks.tsx":
     "drawn in the bot settings, where the task alone is read",
-  "components/task-bots/task-panel/thread-placement-dialog.tsx":
-    "the row menu closes the item that opens it",
 };
 
 const SRC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");

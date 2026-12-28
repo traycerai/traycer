@@ -950,6 +950,7 @@ function PermissionActions(props: {
         <Input
           variant="inset"
           id={noteId}
+          data-request-deny-note=""
           ref={takeFocusFromDeny}
           value={note}
           disabled={session.busy}

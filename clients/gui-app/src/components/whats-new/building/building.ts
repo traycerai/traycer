@@ -8,11 +8,10 @@ import {
   drawBehind,
   drawBoxes,
   drawInFront,
-  LAPTOP_SHUTS,
   RESIDENTS,
-  SANDBOX_SLEEPS,
   SANDBOXES,
   type Caller,
+  type HeavyWork,
   type Resident,
 } from "./living";
 import {
@@ -75,7 +74,7 @@ const LIFT_X = -26;
 /** Where the person's bot stops on each floor, and what it stands on. */
 const STOPS = [150, 48, 62, 88, 62, SANDBOXES[0]];
 const STEPS_UP = [10, 0, 0, 0, 0, 8];
-/** On the roof it waits by the laptop, until that is shut. */
+/** On the roof it stays by the laptop, up to the last screen. */
 const STOP_BY_THE_LAPTOP = 100;
 /** In the setup it stands beside the boxes it brings in. */
 const STOP_BY_THE_BOXES = 118;
@@ -275,11 +274,9 @@ export function createBuilding(options: {
     return clock - lampOnAt;
   }
 
-  /** Pixel's sandbox, once its work is done and until it gets a message. */
-  function sandboxSleeps(): boolean {
-    if (scene.step !== FLOOR.sandboxes || !scene.lamp || scene.woken)
-      return false;
-    return calm || roomTime(FLOOR.sandboxes) > SANDBOX_SLEEPS;
+  function heavyWork(): HeavyWork {
+    if (scene.step !== FLOOR.sandboxes) return "running";
+    return scene.sent ? "sending" : "waiting";
   }
 
   /** Who stands on a floor: on the first one, the person's own agents. */
@@ -335,7 +332,7 @@ export function createBuilding(options: {
         caller,
         opening: scene.opening,
         lit: awake,
-        asleep: sandboxSleeps(),
+        work: heavyWork(),
       },
       roomTime(floor),
     );
@@ -450,15 +447,10 @@ export function createBuilding(options: {
     drawLift();
     const onStep = clamp((bot.x - 104) / 36, 0, 1) * STEPS_UP[bot.floor];
     const drawOwnBot = (feet: number): void =>
-      drawBot(
-        { x: bot.x, feet, cell: 3 },
-        scene.look,
-        sandboxSleeps() ? "away" : "working",
-        {
-          phase: 0,
-          hops: bot.walking && Math.abs(bot.x - LIFT_X) > 1,
-        },
-      );
+      drawBot({ x: bot.x, feet, cell: 3 }, scene.look, "working", {
+        phase: 0,
+        hops: bot.walking && Math.abs(bot.x - LIFT_X) > 1,
+      });
     if (!bySign) drawOwnBot(bot.y - onStep);
     for (let floor = 0; floor < FLOOR_COUNT; floor++) {
       world.save();
@@ -728,10 +720,8 @@ export function createBuilding(options: {
 
   function goalStop(): number {
     if (scene.step === "work") return STOP_BY_THE_BOXES;
-    const byTheLaptop =
-      scene.step === FLOOR.sandboxes &&
-      (!scene.lamp || roomTime(FLOOR.sandboxes) < LAPTOP_SHUTS);
-    return byTheLaptop ? STOP_BY_THE_LAPTOP : STOPS[goalFloor()];
+    if (scene.step === FLOOR.sandboxes) return STOP_BY_THE_LAPTOP;
+    return STOPS[goalFloor()];
   }
 
   /** The ceiling goes up once the bot is there, and comes down as it leaves. */

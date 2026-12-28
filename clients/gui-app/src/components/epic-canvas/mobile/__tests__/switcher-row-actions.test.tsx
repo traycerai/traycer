@@ -544,8 +544,6 @@ describe("artifact export", () => {
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).not.toBe(0);
 
-    // A leaf has nothing nested to carry. Checked while the menu is open:
-    // selecting an item closes it, after which every item is absent.
     expect(
       screen.queryByTestId(`switcher-export-nested-pdf-${ARTIFACT_NODE_ID}`),
     ).toBeNull();

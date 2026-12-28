@@ -18,17 +18,14 @@ import {
   rowSnapshot,
 } from "./connector-switch-test-support";
 import type { TeamPageHarness } from "./team-configuration-test-support";
-import { choose, connectorNamed } from "./connector-list-test-support";
+import { choose, connectorNamed, menuOf } from "./connector-list-test-support";
 import {
   MCP_SERVERS_PATH,
   SELECTED_TOOLS_SERVER_ID,
   githubAccount,
   githubRow,
 } from "./environment-connectors-support";
-import {
-  accountItem,
-  json,
-} from "./environment-connectors-github-test-support";
+import { json } from "./environment-connectors-github-test-support";
 import {
   CUSTOM_NAME,
   answerWith,
@@ -477,42 +474,34 @@ describe("connector switch immediate display and redraw isolation", () => {
     );
   });
 
-  it("hides Turn on at once on a legacy GitHub line, moves focus to the menu, and never flashes Off", async () => {
+  it("holds GitHub's menu through Turn on and the reread, retaining focus and the account summary", async () => {
     const harness = mountLegacyGithubWorld();
-    const line = await openConnectors(harness, () =>
-      accountItem(connectorNamed("GitHub"), LEGACY_GITHUB_NAME),
-    );
-
-    const drawn = drawnFromNow(() => lineSnapshot(line, LEGACY_GITHUB_NAME));
+    const line = await openConnectors(harness, () => connectorNamed("GitHub"));
+    const drawn = drawnFromNow(() => lineSnapshot(line, "GitHub"));
     const write = holdNext(harness, `PUT ${ITEMS_PATH}`);
-    const turnOn = within(line).getByRole("button", {
-      name: `Turn on ${LEGACY_GITHUB_NAME}`,
-    });
-
-    fireEvent.click(turnOn);
+    choose(line, "Turn on");
     await write.asked();
 
     const more = within(line).getByRole("button", {
-      name: `More for ${LEGACY_GITHUB_NAME}`,
+      name: "More for GitHub",
     });
-    expect(lineSnapshot(line, LEGACY_GITHUB_NAME)).toBe("on|no-btn|held/spin");
+    expect(lineSnapshot(line, "GitHub")).toBe("on|no-btn|held/spin");
     expect(document.activeElement).toBe(more);
 
     const reread = holdNext(harness, SERVERS_READ);
     write.release(null);
     await reread.asked();
-    expect(lineSnapshot(line, LEGACY_GITHUB_NAME)).toBe("on|no-btn|held/spin");
+    expect(lineSnapshot(line, "GitHub")).toBe("on|no-btn|held/spin");
 
     reread.release(null);
     await waitFor(() =>
-      expect(lineSnapshot(line, LEGACY_GITHUB_NAME)).toBe(
-        "on|no-btn|free/idle",
-      ),
+      expect(lineSnapshot(line, "GitHub")).toBe("on|no-btn|free/idle"),
     );
     await settled(harness);
     expect(document.activeElement).toBe(more);
+    expect(menuOf(line)).not.toContain("Turn on");
     expect(drawn).toEqual([
-      "off|btn-enabled|free/idle",
+      "on|no-btn|free/idle",
       "on|no-btn|held/spin",
       "on|no-btn|free/idle",
     ]);

@@ -3,6 +3,11 @@
  * Detailed view and draws less of each.
  */
 import "./chat-tile-queue-edit-stubs";
+import {
+  outsideRow,
+  priya,
+  DAY_ONE,
+} from "@/components/courier/__tests__/courier-outside-folds-support";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { act, fireEvent, screen, within } from "@testing-library/react";
 import type { Message } from "@traycer/protocol/persistence/epic/messages";
@@ -90,6 +95,19 @@ async function afterNewMessages(
 }
 
 describe("a jump in the Focused view", () => {
+  it("opens a linked arrival inside a folded line without leaving Focused", async () => {
+    const arrivals = Array.from({ length: 6 }, (_, i) =>
+      outsideRow(priya("ask" + i, DAY_ONE + i)),
+    );
+    await openFocused([opening(), ...arrivals]);
+    expect(screen.getByTestId("outside-fold")).toBeTruthy();
+    expect(mountedRow("ask0")).toBeNull();
+    jumpTo({ kind: "message", messageId: "ask0" });
+    await settleLegendList();
+    expect(readCourierDetailedView(CHAT_ARTIFACT.id, "new")).toBe(false);
+    expect(mountedRow("ask0")).not.toBeNull();
+  });
+
   it("lands a loaded message of the person's and stops following the end", async () => {
     const messages = personTurns();
     await openFocused(messages);

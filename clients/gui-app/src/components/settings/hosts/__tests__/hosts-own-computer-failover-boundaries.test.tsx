@@ -12,6 +12,7 @@ import {
   installThreeAccountComputers,
   installThreeComputerAuthority,
   mountOwnHostSettingsTree,
+  ownAccountItem,
   openOwnLocalUpdates,
   setFailOwnStatus,
   setRegistryOffline,
@@ -25,6 +26,7 @@ import {
   renderHook,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, describe, expect, it } from "vitest";
@@ -55,6 +57,7 @@ import {
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useHostsPageStore } from "@/stores/settings/hosts-page-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
+import { HOST_UPDATE_REQUIRED_DETAIL } from "@/components/settings/host-scope/host-health";
 
 describe("Settings does not infer another computer's environment from failover", () => {
   afterEach(cleanupSettingsHostTest);
@@ -79,6 +82,77 @@ describe("Settings does not infer another computer's environment from failover",
     expectNoRemoteHostControls();
     expect(screen.queryByTestId("host-scope-vanished")).toBeNull();
   });
+
+  it.each(["listed", "unknown"] as const)(
+    "shows the incompatible local host after compatible host lists settle (%s registry)",
+    async (registryState) => {
+      const tree = mountOwnHostSettingsTree();
+      installThreeAccountComputers();
+      installRemoteEnvironmentClients();
+      world.registry = world.registry.flatMap((item) => {
+        if (item.hostId !== WINDOW_HOST_ID) return [item];
+        return registryState === "unknown"
+          ? []
+          : [{ ...item, status: { ...item.status, appVersion: "1.5.5" } }];
+      });
+      world.directory = [
+        { ...mockLocalHostEntry, version: "1.5.5" },
+        ...world.directory.filter((entry) => entry.hostId !== WINDOW_HOST_ID),
+      ];
+      world.minimumHostVersion = "2.0.0";
+      const authority = installThreeComputerAuthority();
+      authority.reportIncompatible(WINDOW_HOST_ID, {
+        code: "PROTOCOL_MAJOR_MISMATCH",
+        hostVersion: "1.5.5",
+        minSupportedVersion: "2.0.0",
+        clientCompatibility: null,
+      });
+      syncAuthorityOptions(authority);
+      useSettingsEnvironmentPickStore.setState({ pick: null });
+      useHostsPageStore.setState({ tab: "updates" });
+      render(tree());
+
+      await waitForRemoteStatusAnswer(AWAY_HOST_ID);
+      await waitForRemoteStatusAnswer(OTHER_HOST_ID);
+      await waitFor(() => expectUnresolvedOwnDefault(), FAST_WAIT);
+      await waitFor(() => {
+        const identity = screen.getByTestId("host-identity-card");
+        expect(
+          within(identity).getByTestId("host-identity-name-row").textContent,
+        ).toContain(MAC_NAME);
+        expect(
+          within(identity).getByTestId("host-identity-health").textContent,
+        ).toContain("Update required");
+        const facts = within(identity).getByTestId("host-identity-fact-line");
+        expect(facts.textContent).toContain("v1.5.5");
+        expect(facts.textContent).toContain(HOST_UPDATE_REQUIRED_DETAIL);
+        expect(
+          within(facts).getByTestId("host-scope-update-host"),
+        ).not.toBeNull();
+      }, FAST_WAIT);
+      expect(screen.queryByTestId("environment-source-loading")).toBeNull();
+      expect(authority.snapshot().targetHostId).toBe(WINDOW_HOST_ID);
+      expectNoRemoteHostControls();
+
+      await act(() => {
+        world.registry = [
+          ownAccountItem("connectable"),
+          ...world.registry.filter((item) => item.hostId !== WINDOW_HOST_ID),
+        ];
+        world.directory = [
+          { ...mockLocalHostEntry, version: "99.0.0" },
+          ...world.directory.filter((entry) => entry.hostId !== WINDOW_HOST_ID),
+        ];
+        const recoveredAuthority = installThreeComputerAuthority();
+        syncAuthorityOptions(recoveredAuthority);
+        return Promise.resolve();
+      });
+      await waitFor(() => {
+        expectOwnUpdatesOnly();
+        expect(screen.queryByTestId("host-scope-update-host")).toBeNull();
+      }, FAST_WAIT);
+    },
+  );
 
   it("keeps an offline registry-only own host as the unresolved default", async () => {
     const tree = mountOwnHostSettingsTree();

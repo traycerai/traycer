@@ -346,10 +346,8 @@ export function useRequestPlaceUpkeep(
     const takeBackJump = goTo(entries, next);
     if (takeBackJump !== null) {
       const takeBack = (): void => {
-        const there =
-          !takeBackJump() &&
-          pane !== null &&
-          isRequestInView(pane, entries[next]);
+        takeBackJump();
+        const there = pane !== null && isRequestInView(pane, entries[next]);
         updatePlace(slot, ({ landing }) =>
           there ? { takeBack: null } : { ...from, landing },
         );

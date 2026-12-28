@@ -1,9 +1,23 @@
+import { beginArtifactDeletionCards } from "@/lib/artifacts/own-artifact-deletion-cards";
+import {
+  type ArtifactPageAnswer,
+  useFirstArtifactPage,
+} from "../first-artifacts";
+import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
+import {
+  canonicalIndexLevelKey,
+  indexCanAnswerLanding,
+  indexLevelOf,
+} from "@/stores/epics/artifact-index/artifact-index-store";
+import type { SidebarIndexTree } from "./artifact-index-selection-context";
+import { useRefreshArtifactMembership } from "@/hooks/epic/use-refresh-artifact-membership";
 import { useFirstChatPending } from "@/components/epic-canvas/first-chat-pending";
 import {
   useSnapshotLoading,
   useSnapshotShown,
 } from "@/components/epic-canvas/snapshots/snapshot-loading-context-value";
 import {
+  ArtifactIndexAcquiringContext,
   useArtifactIndexDisplaySession,
   useArtifactIndexSession,
 } from "@/stores/epics/artifact-index/artifact-index-session-context";
@@ -22,7 +36,6 @@ import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id"
 import { ComputerNeededState } from "@/components/host/computer-needed-state";
 import { applyAccountWrite } from "@/lib/persist/preference-storage";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
-import { pruneRecoveryTiles } from "@/lib/tab-recovery/history";
 import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
 import {
   BotsRailAdd,
@@ -147,6 +160,7 @@ import { DropLine } from "@/components/ui/drop-line";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   DEFAULT_LEFT_PANEL_ID,
+  useMainPanelCollapsed,
   useActiveLeftPanelId,
   useAcknowledgedRootCreatePending,
   useArtifactTypeFilter,
@@ -196,13 +210,17 @@ import {
   type EpicTreeRecord,
 } from "@/lib/epic-selectors";
 import {
+  ARTIFACT_DELETE_WAITING_FOR_LIST,
   describeTreeDeleteDisclosure,
   selectionDescendantCounts,
 } from "@/lib/epic-tree-cascade";
 import { useHasOpenCommentThread } from "@/hooks/comments/use-frame-comment-threads";
 import { useArtifactCommentTarget } from "@/hooks/epic/use-artifact-comment-target";
 import { useEpicStore, useMaybeEpicStore } from "@/hooks/use-epic-store";
-import { projectionDisplaysArtifactRecords } from "@/lib/registries/artifact-index-seam";
+import {
+  projectionDisplaysArtifactRecords,
+  projectionHasCurrentArtifactMembership,
+} from "@/lib/registries/artifact-index-seam";
 import { artifactSubtreeIds } from "@/stores/epics/open-epic/artifact-record";
 import { captureDeleteConfirmation } from "@/stores/epics/open-epic/runtime/epic-write-adoption-baseline";
 import { isEditableRole, mutationDisabledHint } from "@/lib/epic-permissions";
@@ -273,6 +291,8 @@ import {
 } from "@/components/ui/dropdown-menu";
 import {
   Fragment,
+  useRef,
+  type RefObject,
   use,
   useEffect,
   useLayoutEffect,
@@ -1004,20 +1024,26 @@ export function EpicLeftPanelLoneSection(props: {
   );
 }
 
-function PanelBodyDropRegion(props: {
+function PanelBodyDropRegion({
+  bodyRef,
+  covered,
+  children,
+}: {
   readonly children: ReactNode;
   readonly covered?: boolean;
+  readonly bodyRef?: RefObject<HTMLDivElement | null>;
 }) {
   return (
     <div
-      inert={props.covered}
+      ref={bodyRef}
+      inert={covered}
       className={cn(
         "flex min-h-0 flex-1 flex-col overflow-hidden",
-        props.covered && "invisible",
+        covered && "invisible",
       )}
     >
       <div className="flex min-h-0 flex-1 flex-col overflow-auto">
-        {props.children}
+        {children}
       </div>
     </div>
   );
@@ -1342,7 +1368,103 @@ interface SectionProps {
 function LeftPanelSectionContent(props: SectionProps) {
   if (props.panel.Body === ArtifactsPanelBody)
     return <ArtifactSection {...props} />;
+  if (props.panel.Body === ArtifactsLoadingPanelBody)
+    return <PanelSection {...props} page="waiting" />;
   return <PanelSection {...props} />;
+}
+
+// Read the section's own outstanding work only. The cover also waits for the
+// chat, so using the cover here would leave the two waiting for each other.
+function useArtifactPagePending(
+  index: SidebarIndexTree | null,
+  projected: boolean,
+) {
+  const active = useArtifactIndexSession();
+  const acquiring = use(ArtifactIndexAcquiringContext);
+  const unavailable = useMaybeEpicStore(
+    (state) => state.accessLost || state.epicDeleted !== null,
+    false,
+  );
+  const selecting = useMaybeEpicStore(
+    (state) =>
+      !state.snapshotLoaded &&
+      !state.reloading &&
+      (projected ||
+        (state.artifactRecordMode === null &&
+          state.artifactRecordDisplayMode === null)) &&
+      canAnswer(state.hostTransportStatus) &&
+      canAnswer(state.recordsTransportStatus) &&
+      canAnswer(state.controlTransportStatus),
+    false,
+  );
+  const canRead = useSyncExternalStore(
+    active?.store.subscribe ?? noIndexSubscription,
+    () => {
+      if (!active || index?.session !== active) return false;
+      const state = active.store.getState();
+      if (!indexCanAnswerLanding(state)) return false;
+      const root = indexLevelOf(
+        state,
+        canonicalIndexLevelKey({
+          position: { kind: "root" },
+          sort: index.sort,
+        }),
+      );
+      return (
+        !root ||
+        root.coverage.state === "covered" ||
+        root.coverage.acquiring === true
+      );
+    },
+  );
+  if (unavailable) return false;
+  if (index) return canRead;
+  return acquiring || selecting;
+}
+
+function noIndexSubscription() {
+  return () => {};
+}
+function canAnswer(connection: string) {
+  return connection === "connecting" || connection === "open";
+}
+
+function useFirstPageReport(index: SidebarIndexTree | null) {
+  const [presented, setPresented] = useState<
+    SidebarIndexTree["session"] | null
+  >(null);
+  const [unavailable, setUnavailable] = useState<
+    SidebarIndexTree["session"] | null
+  >(null);
+  const report = useCallback(
+    (
+      session: SidebarIndexTree["session"],
+      status: "presented" | "unavailable",
+    ) => {
+      if (status === "presented") setPresented(session);
+      else setUnavailable(session);
+    },
+    [],
+  );
+  return {
+    report,
+    presented: presented === index?.session,
+    unavailable: unavailable === index?.session,
+  };
+}
+
+function pageAnswer(waiting: boolean, canWait: boolean) {
+  if (!waiting) return "ready";
+  return canWait ? "waiting" : "bypass";
+}
+
+function needsFirstRows(index: SidebarIndexTree, showEmptyOpening: boolean) {
+  return (
+    index.tree.rootTotal !== 0 &&
+    !(showEmptyOpening && index.tree.rootTotal === null) &&
+    index.pendingCreates.size === 0 &&
+    index.outstandingCreateCount === 0
+  );
 }
 
 function ArtifactSection(props: SectionProps) {
@@ -1352,34 +1474,42 @@ function ArtifactSection(props: SectionProps) {
   const projected = useDrawsProjectedArtifacts(showEmptyOpening);
   const shown = useSnapshotShown();
   const { snapshotFetchError } = useSnapshotLoading();
-  const [presented, setPresented] = useState<
-    NonNullable<typeof index>["session"] | null
-  >(null);
+  const { report, presented, unavailable } = useFirstPageReport(index);
+  const canWait =
+    useArtifactPagePending(index, projected) &&
+    snapshotFetchError === null &&
+    !unavailable;
   if (index !== null) {
-    const empty =
-      index.tree.rootTotal === 0 ||
-      (showEmptyOpening && index.tree.rootTotal === null);
-    const pending =
-      index.pendingCreates.size > 0 || index.outstandingCreateCount > 0;
-    // A folded section has no viewport to report its first page. Keep the
-    // header usable so Search can open it and start the page request.
-    const waiting =
-      !props.collapsed && !empty && !pending && presented !== index.session;
+    const waitingForRows =
+      !props.collapsed && !presented && needsFirstRows(index, showEmptyOpening);
+    const waiting = waitingForRows && canWait;
     return (
-      <FirstArtifactPageContext value={waiting ? setPresented : null}>
-        <PanelSection {...props} waiting={chatPending || waiting} measure />
+      <FirstArtifactPageContext value={waiting ? report : null}>
+        <PanelSection
+          {...props}
+          waiting={chatPending || waiting}
+          page={pageAnswer(waitingForRows, canWait)}
+          measure
+        />
       </FirstArtifactPageContext>
     );
   }
   const waiting =
     snapshotFetchError === null && (!projected || (!shown && !hasHandoff));
-  return <PanelSection {...props} waiting={chatPending || waiting} />;
+  return (
+    <PanelSection
+      {...props}
+      waiting={chatPending || waiting}
+      page={pageAnswer(waiting, canWait)}
+    />
+  );
 }
 
 function PanelSection(
   props: SectionProps & {
     readonly waiting?: boolean;
     readonly measure?: boolean;
+    readonly page?: ArtifactPageAnswer;
   },
 ) {
   const panel = props.waiting
@@ -1412,6 +1542,42 @@ function PanelSection(
   );
 }
 
+// Only the layout knows which sections it actually draws. A loading
+// section expects a reader too. A collapsed or absent section has no body.
+function ArtifactBody(
+  props: SectionProps & {
+    readonly page: ArtifactPageAnswer;
+    readonly covered: boolean;
+    readonly children: ReactNode;
+  },
+) {
+  const visible = usePaneVisible();
+  const collapsed = useMainPanelCollapsed(props.tabId);
+  const hidden = useArtifactTreeHidden(props.epicId, props.tabId);
+  const [empty, setEmpty] = useState(false);
+  const area = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const node = area.current;
+    if (!node || props.page !== "waiting") return;
+    const observer = new ResizeObserver(([entry]) => {
+      const { width, height } = entry.contentRect;
+      setEmpty(width === 0 || height === 0);
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [props.page]);
+  useFirstArtifactPage(
+    props.epicId,
+    props.tabId,
+    visible && !collapsed && !hidden && !empty ? props.page : "bypass",
+  );
+  return (
+    <PanelBodyDropRegion bodyRef={area} covered={props.covered}>
+      {props.children}
+    </PanelBodyDropRegion>
+  );
+}
+
 // Keep the index reader laid out while covered, so it requests the
 // visible page even when the root total arrives before the rows.
 function SectionBody(
@@ -1419,15 +1585,21 @@ function SectionBody(
     readonly Body: LeftPanelDefinition["Body"];
     readonly waiting?: boolean;
     readonly measure?: boolean;
+    readonly page?: ArtifactPageAnswer;
   },
 ) {
   const Body = props.Body;
-  const body = (
-    <PanelBodyDropRegion
+  const content = <Body epicId={props.epicId} tabId={props.tabId} />;
+  const body = props.page ? (
+    <ArtifactBody
+      {...props}
+      page={props.page}
       covered={props.measure === true && props.waiting === true}
     >
-      <Body epicId={props.epicId} tabId={props.tabId} />
-    </PanelBodyDropRegion>
+      {content}
+    </ArtifactBody>
+  ) : (
+    <PanelBodyDropRegion>{content}</PanelBodyDropRegion>
   );
   if (!props.measure) return body;
   return (
@@ -1925,7 +2097,18 @@ function SidebarBulkDeleteController(props: {
     });
     return describeBlockedChatWrites(blockedTitles);
   }, [chatsById, pendingDeleteIds, recordById, tree]);
-  const blockedDeleteReason = botBlockedReason ?? routeBlockedReason;
+  const currentList = useEpicStore(projectionHasCurrentArtifactMembership);
+  const includesArtifact = pendingBulkDeleteIds?.some(
+    (id) =>
+      sidebarDeleteTargetForRecord(recordById.get(id))?.kind === "artifact",
+  );
+  useRefreshArtifactMembership(includesArtifact === true);
+  const blockedDeleteReason =
+    botBlockedReason ??
+    routeBlockedReason ??
+    (includesArtifact && !currentList
+      ? ARTIFACT_DELETE_WAITING_FOR_LIST
+      : null);
 
   const confirmedArtifacts = useEpicStore((state) =>
     pendingDeleteIds !== null ? state.artifacts : null,
@@ -1939,7 +2122,12 @@ function SidebarBulkDeleteController(props: {
     }
     // The dialog's confirm is already disabled while this is non-null; the
     // check is here too because a keyboard submit is not the button.
-    if (blockedDeleteReason !== null || readUnavailable()) return;
+    if (
+      blockedDeleteReason !== null ||
+      readUnavailable() ||
+      (includesArtifact && !projectionHasCurrentArtifactMembership(now))
+    )
+      return;
     const deleteIds = sidebarBulkDeleteIds({
       ids: pendingDeleteIds,
       tree,
@@ -1991,10 +2179,8 @@ function SidebarBulkDeleteController(props: {
         ? artifactSubtreeIds(deleteArtifactsSnapshot, target.id)
         : [target.id],
     );
-    markedIdsByTarget.forEach((ids) => {
-      ids.forEach((id) => {
-        markArtifactSelfDeleted(id);
-      });
+    targets.forEach((target) => {
+      if (target.kind !== "artifact") markArtifactSelfDeleted(target.id);
     });
     setDeletePending(true);
     const agentHostId = (target: (typeof targets)[number]): string | null =>
@@ -2002,18 +2188,39 @@ function SidebarBulkDeleteController(props: {
         ? (chatsById[target.id]?.hostId ?? sessionHostId)
         : (recordById.get(target.id)?.hostId ?? sessionHostId);
     void Promise.allSettled(
-      targets.map((target) => {
+      targets.map((target, index) => {
         switch (target.kind) {
-          case "artifact":
-            return deleteArtifact.mutateAsync({
-              epicId: props.epicId,
-              artifactId: target.id,
-              ...captureDeleteConfirmation({
-                taskId: props.epicId,
+          case "artifact": {
+            const cards = beginArtifactDeletionCards(
+              props.tabId,
+              markedIdsByTarget[index],
+              epicHandle,
+            );
+            return deleteArtifact
+              .mutateAsync({
+                epicId: props.epicId,
                 artifactId: target.id,
-                artifacts: confirmedArtifacts,
-              }),
-            });
+                ...captureDeleteConfirmation({
+                  taskId: props.epicId,
+                  artifactId: target.id,
+                  artifacts: confirmedArtifacts,
+                }),
+              })
+              .then(
+                (reply) => {
+                  if (reply.deleted) {
+                    const { markArtifactSelfDeleted } =
+                      useEpicCanvasStore.getState();
+                    cards.acknowledge().forEach(markArtifactSelfDeleted);
+                  } else cards.release();
+                  return reply;
+                },
+                (error: unknown) => {
+                  cards.release();
+                  throw error;
+                },
+              );
+          }
           case "chat":
             return deleteChat.mutateAsync({
               epicId: props.epicId,
@@ -2089,18 +2296,16 @@ function SidebarBulkDeleteController(props: {
         const successfulIds = targets.flatMap((target, index) =>
           results[index].status === "fulfilled" ? [target.id] : [],
         );
+        // A row can be restored while a different member of the batch waits.
+        const liveArtifacts = epicHandle.store.getState().artifacts.byId;
         const successfulArtifactSubtreeIds = new Set(
           targets.flatMap((target, index) =>
             target.kind === "artifact" && results[index].status === "fulfilled"
-              ? markedIdsByTarget[index]
+              ? markedIdsByTarget[index].filter(
+                  (id) => !Object.hasOwn(liveArtifacts, id),
+                )
               : [],
           ),
-        );
-        pruneRecoveryTiles(
-          (tile, epicId) =>
-            epicId === props.epicId &&
-            tile.type !== "chat" &&
-            successfulArtifactSubtreeIds.has(tile.id),
         );
         const hasUnresolvedSelection = results.some(
           (result) => result.status === "rejected",
@@ -2112,10 +2317,10 @@ function SidebarBulkDeleteController(props: {
         // close every successfully-deleted open tab raw, then compute and
         // commit the post-batch focus target exactly once.
         // Agent mutation hooks already closed the owning host's tiles.
-        const openTargets = targets.flatMap((target, index) => {
+        const openTargets = targets.flatMap((target) => {
           if (
             target.kind !== "artifact" ||
-            results[index].status !== "fulfilled"
+            !successfulArtifactSubtreeIds.has(target.id)
           )
             return [];
           const found = findOpenArtifactInTab(props.tabId, target.id);
@@ -2137,12 +2342,12 @@ function SidebarBulkDeleteController(props: {
             "user",
           );
         }
-        targets.forEach((_target, index) => {
-          if (results[index].status === "rejected") {
-            markedIdsByTarget[index].forEach((id) => {
-              unmarkArtifactSelfDeleted(id);
-            });
-          }
+        targets.forEach((target, index) => {
+          if (
+            target.kind !== "artifact" &&
+            results[index].status === "rejected"
+          )
+            unmarkArtifactSelfDeleted(target.id);
         });
         clearSelectedIds(successfulIds);
         if (!hasUnresolvedSelection) {
@@ -2167,6 +2372,7 @@ function SidebarBulkDeleteController(props: {
     deleteChat,
     deletePending,
     epicHandle,
+    includesArtifact,
     markArtifactSelfDeleted,
     navigateNested,
     pendingDeleteIds,

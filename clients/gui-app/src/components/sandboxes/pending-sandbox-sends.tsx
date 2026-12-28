@@ -1500,11 +1500,23 @@ function PendingSendDelivery(
   const { agentsAnswered, providersAnswered } = requested;
   useEffect(() => {
     if (delivering)
-      markSandboxDeliveryReadiness(send.id, environment, {
-        agents: agentsAnswered,
-        providers: providersAnswered,
-      });
-  }, [delivering, send.id, environment, agentsAnswered, providersAnswered]);
+      markSandboxDeliveryReadiness(
+        send.id,
+        environment,
+        {
+          agents: agentsAnswered,
+          providers: providersAnswered,
+        },
+        stage,
+      );
+  }, [
+    delivering,
+    send.id,
+    environment,
+    agentsAnswered,
+    providersAnswered,
+    stage,
+  ]);
   const waitingForEarlierRequest = usePreparingDeliveries((running) => {
     const earlier = running.get(send.id);
     return earlier !== undefined && !sameHandoffTarget(earlier, stage);

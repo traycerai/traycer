@@ -1,3 +1,5 @@
+import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
+import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 /**
  * When the composer lets go of a pick it held through an install: only once a
  * harness list read begun after the install ended has answered. The list query
@@ -5,6 +7,9 @@
  */
 import { useLayoutEffect, type ReactNode } from "react";
 import {
+  queryOptions,
+  hashKey,
+  useQuery,
   notifyManager,
   QueryClient,
   QueryClientProvider,
@@ -20,33 +25,47 @@ import {
 } from "@traycer/protocol/host/index";
 import type { ProviderManagedInstallState } from "@traycer/protocol/host/provider-schemas";
 import type { HostRpcRegistry } from "@/lib/host";
-import type * as GuiHarnessCatalog from "@/hooks/harnesses/use-gui-harness-catalog";
+import { guiAgentModelOptionSchema } from "@traycer/protocol/host/agent/gui/unary-schemas";
+import {
+  earlyStartSettings,
+  stillReadyAfterCapture,
+} from "@/stores/composer/composer-toolbar-store";
 import type { ProvidersListResponse } from "@traycer/protocol/host/provider-schemas";
 
 /** The composer's host's providers list; `undefined` while not read yet. */
 const providerList: {
+  cached?: boolean;
+  blocked?: Promise<void> | null;
   value: Pick<ProvidersListResponse, "providers"> | undefined;
 } = { value: { providers: [] } };
 
 vi.mock("@/hooks/providers/use-providers-list-query", () => ({
-  useProvidersListForClient: () => ({
-    data: providerList.value,
-    isError: false,
-  }),
+  useProvidersListForClient: (client: HostClient<HostRpcRegistry>) => {
+    // The test delivers changes directly. Reconnect also requires a real
+    // query entry so the host sweep can read this computer's providers.
+    const queryKey = ["host", client.getActiveHostId(), "providers.list", null];
+    const { refetch } = useQuery(
+      queryOptions({
+        queryKey,
+        enabled: false,
+        queryFn: async () => {
+          await providerList.blocked;
+          return providerList.value ?? null;
+        },
+      }),
+    );
+    return {
+      isFetchedAfterMount: !providerList.cached,
+      data: providerList.value,
+      isError: false,
+      refetch,
+      entryHash: hashKey(queryKey),
+    };
+  },
 }));
 vi.mock("@/hooks/sandboxes/use-sandbox-traycer-models-query", () => ({
   useSandboxTraycerModels: () => ({ data: undefined }),
 }));
-vi.mock(
-  "@/hooks/harnesses/use-gui-harness-catalog",
-  async (importOriginal) => ({
-    ...(await importOriginal<typeof GuiHarnessCatalog>()),
-    useGuiHarnessModelsQueryForClient: () => ({
-      data: undefined,
-      isError: false,
-    }),
-  }),
-);
 vi.mock("@/hooks/command-palette/use-register-composer-controls", () => ({
   useRegisterFocusedComposerControls: () => undefined,
 }));
@@ -79,8 +98,25 @@ interface HarnessRead {
 }
 
 const reads: HarnessRead[] = [];
+const models: Array<(available: boolean) => void> = [];
+const saved = guiAgentModelOptionSchema.parse({
+  harnessId: "pi",
+  slug: "saved-model",
+  label: "Saved model",
+  description: null,
+  contextWindow: null,
+  maxOutputTokens: null,
+  defaultReasoningEffort: null,
+  supportedReasoningEfforts: [],
+  defaultServiceTier: null,
+  supportedServiceTiers: [],
+  metadata: { supportsImages: true },
+});
 
-function buildHostClient(hostId: string): HostClient<HostRpcRegistry> {
+function buildHostClient(
+  hostId: string,
+  queryClient: QueryClient,
+): HostClient<HostRpcRegistry> {
   const entry = {
     hostId,
     label: hostId,
@@ -92,7 +128,8 @@ function buildHostClient(hostId: string): HostClient<HostRpcRegistry> {
   let requests = 0;
   const spine = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
-    invalidator: { invalidateHostScope: () => {} },
+    schedulingPolicy: hostRpcSchedulingPolicy,
+    invalidator: createHostQueryInvalidator(queryClient),
     findHostById: (id) => (id === hostId ? entry : null),
     messenger: new MockHostMessenger<HostRpcRegistry>({
       registry: hostRpcRegistry,
@@ -101,6 +138,14 @@ function buildHostClient(hostId: string): HostClient<HostRpcRegistry> {
         return `${hostId}-${String(requests)}`;
       },
       handlers: {
+        "agent.gui.listModels": ({ harnessId }) =>
+          harnessId !== "pi"
+            ? { harnessId, models: [] }
+            : new Promise((resolve) => {
+                models.push((available) =>
+                  resolve({ harnessId, models: available ? [saved] : [] }),
+                );
+              }),
         "agent.gui.listHarnesses": () =>
           new Promise((resolve, reject) => {
             reads.push({
@@ -109,6 +154,7 @@ function buildHostClient(hostId: string): HostClient<HostRpcRegistry> {
                 resolve({
                   harnesses: [
                     harnessRow("claude", {}),
+                    harnessRow("pi", { available: !cannotRun.includes("pi") }),
                     harnessRow("codex", {
                       available: !cannotRun.includes("codex"),
                     }),
@@ -160,13 +206,13 @@ function setPack(
 }
 
 /** The composer with codex picked and still downloading. */
-function mountHeldPick() {
+function mountHeldPick(newBot: boolean) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
   const clients = {
-    "host-a": buildHostClient("host-a"),
-    "host-b": buildHostClient("host-b"),
+    "host-a": buildHostClient("host-a", queryClient),
+    "host-b": buildHostClient("host-b", queryClient),
   };
   const surface: {
     hostId: keyof typeof clients;
@@ -177,7 +223,12 @@ function mountHeldPick() {
   } = {
     hostId: "host-a",
     active: true,
-    seed: fallbackSeedSource(null, null),
+    seed: fallbackSeedSource(
+      newBot
+        ? { ...PICKED_SETTINGS, harnessId: "pi", model: "saved-model" }
+        : null,
+      null,
+    ),
     beforeEffects: null,
   };
 
@@ -196,7 +247,7 @@ function mountHeldPick() {
     );
   }
 
-  setPack("codex", { status: "downloading", percent: 40 });
+  if (!newBot) setPack("codex", { status: "downloading", percent: 40 });
   const hook = renderHook(
     () =>
       useComposerToolbarStore(null, surface.seed, null, {
@@ -212,6 +263,8 @@ function mountHeldPick() {
   const toolbar = () => hook.result.current.getState();
   return {
     queryClient,
+    toolbar,
+    clients,
     surface,
     rerender: () => hook.rerender(),
     /** The person's own pick, which may not be the agent shown. */
@@ -242,7 +295,7 @@ interface PickChanges {
 
 /** {@link mountHeldPick} once its list has answered with who cannot run. */
 async function mountHeldPickWithList(cannotRun: ReadonlyArray<GuiHarnessId>) {
-  const composer = mountHeldPick();
+  const composer = mountHeldPick(false);
   await waitFor(() => expect(reads).toHaveLength(1));
   act(() => reads[0].answer(cannotRun));
   await waitFor(() => expect(composer.listed()).toBe(true));
@@ -276,7 +329,7 @@ describe("the composer's hold on a pick after its install ends", () => {
   });
 
   it("does not take the answer of a first read already under way when the install ends", async () => {
-    const composer = mountHeldPick();
+    const composer = mountHeldPick(false);
     await waitFor(() => expect(reads).toHaveLength(1));
 
     setPack("codex", { status: "installed" });
@@ -713,5 +766,346 @@ describe("the composer's hold on a pick after its install ends", () => {
     act(() => reads[2].answer([]));
     await waitFor(() => expect(composer.held()).toBe(false));
     expect(composer.shown()).toBe("codex");
+  });
+});
+
+describe("New bot with a remembered Pi model", () => {
+  beforeEach(() => {
+    reads.length = 0;
+    models.length = 0;
+    providerList.blocked = null;
+    providerList.cached = false;
+    providerList.value = undefined;
+  });
+  afterEach(cleanup);
+  it("keeps the pick if the harness and empty models answer before providers, including failure", async () => {
+    const bot = mountHeldPick(true);
+    await waitFor(() => expect(models).toHaveLength(1));
+    act(() => {
+      reads[0].answer(["pi"]);
+      models[0](false);
+    });
+    await queriesNotified();
+    expect(bot.toolbar().selection).toMatchObject({
+      harnessId: "pi",
+      modelSlug: "saved-model",
+    });
+    for (const row of [
+      {
+        ...providerRow("pi", { status: "downloading", percent: null }),
+        availabilityPending: true,
+      },
+      providerRow("pi", {
+        status: "error",
+        reason: "network",
+        message: "offline",
+        retryAtMs: null,
+      }),
+    ]) {
+      providerList.value = { providers: [row] };
+      bot.rerender();
+      expect(bot.toolbar().selection).toMatchObject({
+        harnessId: "pi",
+        modelSlug: "saved-model",
+      });
+      expect(earlyStartSettings(bot.toolbar())).toBeNull();
+    }
+    bot.pick("codex");
+    expect(bot.shown()).toBe("codex");
+  });
+  it("reads Pi once after activation and ignores the pre-install model answer", async () => {
+    providerList.value = {
+      providers: [providerRow("pi", { status: "downloading", percent: 20 })],
+    };
+    const bot = mountHeldPick(true);
+    await waitFor(() => expect(models).toHaveLength(1));
+    act(() => reads[0].answer(["pi"]));
+    await queriesNotified();
+    providerList.value = {
+      providers: [providerRow("pi", { status: "installed" })],
+    };
+    bot.rerender();
+    await waitFor(() => expect(reads).toHaveLength(2));
+    act(() => reads[1].answer([]));
+    await queriesNotified();
+    await waitFor(() => expect(models).toHaveLength(2));
+    expect(earlyStartSettings(bot.toolbar())).toBeNull();
+    act(() => models[1](true));
+    await queriesNotified();
+    expect(earlyStartSettings(bot.toolbar())?.model).toBe("saved-model");
+    act(() => models[0](false));
+    await queriesNotified();
+    expect(bot.toolbar().selectedModel?.label).toBe("Saved model");
+    expect(models).toHaveLength(2);
+  });
+
+  it("checks again if the first provider answer already has the pack after an empty catalog", async () => {
+    const bot = mountHeldPick(true);
+    await waitFor(() => expect(models).toHaveLength(1));
+    act(() => {
+      reads[0].answer(["pi"]);
+      models[0](false);
+    });
+    await queriesNotified();
+    providerList.value = {
+      providers: [providerRow("pi", { status: "installed" })],
+    };
+    bot.rerender();
+    await waitFor(() => expect(models).toHaveLength(2));
+    act(() => {
+      reads[1].answer([]);
+      models[1](true);
+    });
+    await queriesNotified();
+    expect(earlyStartSettings(bot.toolbar())?.model).toBe("saved-model");
+  });
+  it.each([true, false])(
+    "rejects a late model response (%s) when providers first answers installed",
+    async (available) => {
+      const bot = mountHeldPick(true);
+      await waitFor(() => expect(models).toHaveLength(1));
+      act(() => reads[0].answer([]));
+      await queriesNotified();
+      providerList.value = {
+        providers: [providerRow("pi", { status: "installed" })],
+      };
+      bot.rerender();
+      act(() => models[0](available));
+      await queriesNotified();
+      expect(earlyStartSettings(bot.toolbar())).toBeNull();
+      await waitFor(() => expect(models).toHaveLength(2));
+      act(() => {
+        reads[1].answer([]);
+        models[1](true);
+      });
+      await queriesNotified();
+      expect(earlyStartSettings(bot.toolbar())?.model).toBe("saved-model");
+    },
+  );
+
+  it.each([true, false])(
+    "requires the next computer's provider answer even with cached models (%s)",
+    async (listed) => {
+      providerList.value = {
+        providers: [providerRow("pi", { status: "installed" })],
+      };
+      const bot = mountHeldPick(true);
+      await waitFor(() => expect(models).toHaveLength(1));
+      act(() => {
+        reads[0].answer([]);
+        models[0](true);
+      });
+      await queriesNotified();
+      expect(earlyStartSettings(bot.toolbar())?.model).toBe("saved-model");
+      for (const query of bot.queryClient.getQueryCache().getAll()) {
+        const [scope, host, method, ...rest] = query.queryKey;
+        if (host !== "host-a" || !query.state.data) continue;
+        const data =
+          method === "agent.gui.listModels" && !listed
+            ? { harnessId: "pi", models: [] }
+            : query.state.data;
+        const key = [scope, "host-b", method, ...rest];
+        if (query.meta)
+          bot.queryClient.setQueryDefaults(key, { meta: query.meta });
+        bot.queryClient.setQueryData(key, data);
+      }
+      providerList.cached = true;
+      const stalled = Promise.withResolvers<void>();
+      providerList.blocked = stalled.promise;
+      bot.surface.hostId = "host-b";
+      bot.rerender();
+      expect(earlyStartSettings(bot.toolbar())).toBeNull();
+      await waitFor(() => expect(models.length).toBeGreaterThan(1));
+      await queriesNotified();
+      act(() => {
+        for (const read of reads) read.answer([]);
+        for (const model of models) model(true);
+      });
+      await queriesNotified();
+      expect(earlyStartSettings(bot.toolbar())).toBeNull();
+      stalled.resolve();
+      await waitFor(() =>
+        expect(earlyStartSettings(bot.toolbar())?.model).toBe("saved-model"),
+      );
+    },
+  );
+  it("keeps recovery evidence when a poll started before reconnect reports installed", async () => {
+    providerList.value = {
+      providers: [providerRow("pi", { status: "downloading", percent: null })],
+    };
+    const bot = mountHeldPick(true);
+    await waitFor(() => expect(models).toHaveLength(1));
+    act(() => {
+      reads[0].answer([]);
+      models[0](false);
+    });
+    await queriesNotified();
+    const stalled = Promise.withResolvers<void>();
+    providerList.blocked = stalled.promise;
+    act(() =>
+      bot.clients["host-a"].notifyHostAvailabilityRecovered(
+        "host-a",
+        "reconnect",
+      ),
+    );
+    await queriesNotified();
+    providerList.value = {
+      providers: [providerRow("pi", { status: "installed" })],
+    };
+    bot.rerender();
+    await waitFor(() => expect(models).toHaveLength(2));
+    act(() => {
+      for (const read of reads) read.answer([]);
+      models[1](true);
+    });
+    await queriesNotified();
+    expect(earlyStartSettings(bot.toolbar())).toBeNull();
+    stalled.resolve();
+    await waitFor(() =>
+      expect(earlyStartSettings(bot.toolbar())?.model).toBe("saved-model"),
+    );
+  });
+  it("rechecks a warm pick on reveal after reconnecting off screen", async () => {
+    providerList.value = {
+      providers: [providerRow("pi", { status: "installed" })],
+    };
+    const bot = mountHeldPick(true);
+    await waitFor(() => expect(models).toHaveLength(1));
+    act(() => {
+      reads[0].answer([]);
+      models[0](true);
+    });
+    await queriesNotified();
+    expect(earlyStartSettings(bot.toolbar())?.model).toBe("saved-model");
+    bot.surface.active = false;
+    bot.rerender();
+    act(() =>
+      bot.clients["host-a"].notifyHostAvailabilityRecovered(
+        "host-a",
+        "reconnect",
+      ),
+    );
+    await queriesNotified();
+    expect(models).toHaveLength(1);
+    bot.surface.active = true;
+    bot.rerender();
+    await waitFor(() => expect(models).toHaveLength(2));
+    expect(earlyStartSettings(bot.toolbar())).toBeNull();
+    act(() => {
+      reads.at(-1)?.answer([]);
+      models[1](true);
+    });
+    await waitFor(() =>
+      expect(earlyStartSettings(bot.toolbar())?.model).toBe("saved-model"),
+    );
+  });
+  it("blocks capture custody on the reconnect event before React commits", async () => {
+    providerList.value = {
+      providers: [providerRow("pi", { status: "installed" })],
+    };
+    const bot = mountHeldPick(true);
+    await waitFor(() => expect(models).toHaveLength(1));
+    act(() => {
+      reads[0].answer([]);
+      models[0](true);
+    });
+    await queriesNotified();
+    const before = bot.toolbar();
+    expect(earlyStartSettings(before)?.model).toBe("saved-model");
+    let ready: boolean | undefined;
+    const stop = bot.clients["host-a"].onChange((event) => {
+      if (event.reason === "availability-recovered")
+        ready = stillReadyAfterCapture(before, bot.toolbar());
+    });
+    act(() =>
+      bot.clients["host-a"].notifyHostAvailabilityRecovered(
+        "host-a",
+        "reconnect",
+      ),
+    );
+    await queriesNotified();
+    stop();
+    expect(ready).toBe(false);
+  });
+  it("keeps the reconnect provider check while changing accounts", async () => {
+    providerList.value = {
+      providers: [providerRow("pi", { status: "installed" })],
+    };
+    const bot = mountHeldPick(true);
+    await waitFor(() => expect(models).toHaveLength(1));
+    act(() => {
+      reads[0].answer([]);
+      models[0](true);
+    });
+    await queriesNotified();
+    const stalled = Promise.withResolvers<void>();
+    providerList.blocked = stalled.promise;
+    act(() =>
+      bot.clients["host-a"].notifyHostAvailabilityRecovered(
+        "host-a",
+        "reconnect",
+      ),
+    );
+    await waitFor(() => expect(models).toHaveLength(2));
+    bot.surface.seed = fallbackSeedSource(
+      {
+        ...PICKED_SETTINGS,
+        harnessId: "pi",
+        profileId: "work",
+        model: "saved-model",
+      },
+      bot.clients["host-a"],
+    );
+    bot.rerender();
+    await waitFor(() => expect(models.length).toBeGreaterThan(2));
+    await queriesNotified();
+    act(() => {
+      for (const read of reads) read.answer([]);
+      for (const model of models) model(true);
+    });
+    await queriesNotified();
+    expect(earlyStartSettings(bot.toolbar())).toBeNull();
+    stalled.resolve();
+    await waitFor(() =>
+      expect(earlyStartSettings(bot.toolbar())?.profileId).toBe("work"),
+    );
+  });
+  it("checks only the selected computer on reconnect and rejects a retained list with an error", async () => {
+    providerList.value = {
+      providers: [providerRow("pi", { status: "installed" })],
+    };
+    const bot = mountHeldPick(true);
+    await waitFor(() => expect(models).toHaveLength(1));
+    act(() => {
+      reads[0].answer([]);
+      models[0](true);
+    });
+    await queriesNotified();
+    expect(earlyStartSettings(bot.toolbar())?.model).toBe("saved-model");
+    act(() =>
+      bot.clients["host-a"].notifyHostAvailabilityRecovered(
+        "host-b",
+        "reconnect",
+      ),
+    );
+    await queriesNotified();
+    expect(models).toHaveLength(1);
+    act(() =>
+      bot.clients["host-a"].notifyHostAvailabilityRecovered(
+        "host-a",
+        "reconnect",
+      ),
+    );
+    await waitFor(() => expect(models).toHaveLength(2));
+    await queriesNotified();
+    expect(reads).toHaveLength(2);
+    expect(earlyStartSettings(bot.toolbar())).toBeNull();
+    act(() => {
+      reads[1].fail();
+      models[1](true);
+    });
+    await queriesNotified();
+    expect(earlyStartSettings(bot.toolbar())).toBeNull();
+    expect(bot.toolbar().selection.modelSlug).toBe("saved-model");
   });
 });

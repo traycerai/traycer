@@ -23,6 +23,7 @@ import type {
   ChatLocateRowResponse,
 } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
 import { BOTS_VIEW_RULE_VERSION } from "@traycer/protocol/persistence/chat-transcript/bots-view";
+import { anchorErrorCopy } from "@traycer/protocol/persistence/chat-transcript/focused-copies";
 import type { Message } from "@traycer/protocol/persistence/epic/messages";
 import {
   advanceLegendListFrames,
@@ -46,7 +47,6 @@ import {
 } from "@/lib/registries/chat-session-registry";
 import type { ChatStreamClientHandle } from "@/stores/chats/chat-session-store";
 import {
-  chatTranscriptJumpKey,
   type ChatTranscriptJumpTarget,
   useChatTranscriptJumpStore,
 } from "@/stores/chats/chat-transcript-jump-store";
@@ -163,11 +163,15 @@ function reduced(
 ): Message[] {
   return messages.flatMap((message): Message[] => {
     if (message.role !== "assistant") return [message];
-    const blocks = message.blocks.filter(
-      (block) =>
-        (block.type !== "tool_call" || block.toolName !== "Read") &&
-        (block.type !== "subagent" || message.messageId === runningMessageId),
-    );
+    const blocks = message.blocks
+      .filter(
+        (block) =>
+          (block.type !== "tool_call" || block.toolName !== "Read") &&
+          (block.type !== "subagent" || message.messageId === runningMessageId),
+      )
+      .map((block) =>
+        block.type === "error" ? anchorErrorCopy(block, false) : block,
+      );
     return blocks.length === 0 ? [] : [{ ...message, blocks }];
   });
 }
@@ -210,6 +214,8 @@ interface Opened {
 
 /** The tile on a host that answers with the Focused index, then the full one. */
 interface Scene {
+  /** The fork boundary of the whole chat, including turns Focused hides. */
+  readonly latestForkableAssistantMessageId?: string | null;
   readonly messages: ReadonlyArray<Message>;
   /** The assistant record of the turn that is running, if one is. */
   readonly runningMessageId: string | null;
@@ -246,7 +252,11 @@ async function openDense(scene: Scene): Promise<Opened> {
       if (!first && !scene.detailedAnswers) return;
       emitPaged(
         stream,
-        first ? focused : detailed,
+        {
+          ...(first ? focused : detailed),
+          latestForkableAssistantMessageId:
+            scene.latestForkableAssistantMessageId ?? null,
+        },
         first ? focusedTailFrom : detailedTailFrom,
         [],
       );
@@ -338,7 +348,7 @@ beforeEach(() => {
   evictChatTabStateForEpic(EPIC_ID);
   hostState.turnRunning = false;
   useToolOpenStore.setState({ openIds: new Set() });
-  useChatTranscriptJumpStore.setState({ requestsByChatId: {} });
+  useChatTranscriptJumpStore.setState({ requestsByTileId: {} });
   useSubagentOpenStore.setState({ openIds: new Set() });
   subagentOpenInitializedScopes.delete(CHAT_ARTIFACT.instanceId);
   evictSubagentOpenStoresForEpic(EPIC_ID);
@@ -438,12 +448,7 @@ describe("a jump in the Focused view over the Focused index", () => {
     await serveRanges(session, focused);
     expect(mountedRow("message-person")).toBeNull();
 
-    const takeBack = useChatTranscriptJumpStore
-      .getState()
-      .requestJump(CHAT_ARTIFACT.hostId, CHAT_ARTIFACT.id, {
-        kind: "message",
-        messageId: "message-person",
-      });
+    const takeBack = jumpTo({ kind: "message", messageId: "message-person" });
     await settleLegendList();
     const before = scrollTop();
     expect(
@@ -453,156 +458,19 @@ describe("a jump in the Focused view over the Focused index", () => {
       ),
     ).toBe(true);
 
-    act(() => {
-      expect(takeBack()).toBe(true);
-    });
+    act(takeBack);
     await serveRanges(session, focused);
 
     expect(scrollTop()).toBe(before);
     expect(
-      useChatTranscriptJumpStore.getState().requestsByChatId[
-        chatTranscriptJumpKey(CHAT_ARTIFACT.hostId, CHAT_ARTIFACT.id)
+      useChatTranscriptJumpStore.getState().requestsByTileId[
+        CHAT_ARTIFACT.instanceId
       ],
     ).toBeUndefined();
     const handle = __getChatSessionRegistryForTests()
       .listHandles()
       .find((each) => each.chatId === CHAT_ARTIFACT.id);
-    expect(handle?.store.getState().jumpTargetOrdinal).toBeNull();
-  });
-
-  it("stops a taken jump before its row arrives even after two later jumps are stopped", async () => {
-    const messages = longChat();
-    const { focused, session } = await openDense({
-      ...allLoaded(messages),
-      scrollHeight: 40_000,
-    });
-    const target = ordinalIn(focused, "message-person");
-    locate = () => ({
-      found: true,
-      ordinal: target,
-      epoch: FOCUSED_EPOCH,
-      rowId: "message-person",
-      blockId: null,
-    });
-    await serveRanges(session, focused);
-    expect(mountedRow("message-person")).toBeNull();
-    const before = scrollTop();
-    const key = chatTranscriptJumpKey(CHAT_ARTIFACT.hostId, CHAT_ARTIFACT.id);
-    let requestId: number | null = null;
-    let takeBack: (() => boolean) | null = null;
-    let takeBackResult: boolean | null = null;
-    const laterStops: boolean[] = [];
-    const unsubscribe = useChatTranscriptJumpStore.subscribe(
-      (state, previous) => {
-        const id = requestId;
-        if (
-          id === null ||
-          previous.requestsByChatId[key]?.requestId !== id ||
-          state.requestsByChatId[key] !== undefined
-        )
-          return;
-        queueMicrotask(() => {
-          act(() => {
-            if (takeBack === null) throw new Error("the jump was not parked");
-            takeBackResult = takeBack();
-            laterStops.push(
-              useChatTranscriptJumpStore
-                .getState()
-                .requestJump(CHAT_ARTIFACT.hostId, CHAT_ARTIFACT.id, {
-                  kind: "message",
-                  messageId: "message-person",
-                })(),
-            );
-            laterStops.push(
-              useChatTranscriptJumpStore
-                .getState()
-                .requestJump("another-host", "another-chat", {
-                  kind: "message",
-                  messageId: "message-person",
-                })(),
-            );
-          });
-        });
-      },
-    );
-
-    act(() => {
-      takeBack = useChatTranscriptJumpStore
-        .getState()
-        .requestJump(CHAT_ARTIFACT.hostId, CHAT_ARTIFACT.id, {
-          kind: "message",
-          messageId: "message-person",
-        });
-      const request =
-        useChatTranscriptJumpStore.getState().requestsByChatId[key];
-      if (request === undefined) throw new Error("the jump was not parked");
-      requestId = request.requestId;
-    });
-    await settleLegendList();
-    await waitFor(() => expect(takeBackResult).toBe(false));
-    unsubscribe();
-    expect(laterStops).toEqual([true, true]);
-    await serveRanges(session, focused);
-    await settleLegendList();
-
-    expect(scrollTop()).toBe(before);
-    expect(highlighted()).toBe(0);
-    const handle = __getChatSessionRegistryForTests()
-      .listHandles()
-      .find((each) => each.chatId === CHAT_ARTIFACT.id);
-    expect(handle?.store.getState().jumpTargetOrdinal).toBeNull();
-
-    jumpTo({ kind: "message", messageId: "message-person" });
-    await settleLegendList();
-
-    expectLandedOn("message-person");
-    expect(highlighted()).toBe(1);
-  });
-
-  it("does not give a taken-back jump to the new Detailed list", async () => {
-    const messages = longChat();
-    const { focused } = await openDense({
-      ...allLoaded(messages),
-      detailedTailFrom: 190,
-      detailedAnswers: false,
-    });
-    await serveRanges(streams[0], focused);
-    await wheelTo(12_000);
-    const before = scrollTop();
-    act(() => {
-      setCourierDetailedView(CHAT_ARTIFACT.id, true);
-    });
-    await waitFor(() => expect(streams).toHaveLength(2));
-
-    const key = chatTranscriptJumpKey(CHAT_ARTIFACT.hostId, CHAT_ARTIFACT.id);
-    const takeBack = useChatTranscriptJumpStore
-      .getState()
-      .requestJump(CHAT_ARTIFACT.hostId, CHAT_ARTIFACT.id, {
-        kind: "message",
-        messageId: "message-person",
-      });
-    const jump = useChatTranscriptJumpStore.getState().requestsByChatId[key];
-    if (jump === undefined) throw new Error("the jump was not parked");
-    await waitFor(() => {
-      expect(
-        useChatTranscriptJumpStore.getState().requestsByChatId[key],
-      ).toBeUndefined();
-    });
-    expect(takeBack()).toBe(false);
-    expect(scrollTop()).toBe(before);
-
-    act(() => {
-      emitPaged(streams[1], detailedChat(messages), 190, []);
-    });
-    await settleLegendList();
-    await serveRanges(streams[1], detailedChat(messages));
-    await settleLegendList();
-
-    expect(highlighted()).toBe(0);
-    const handle = __getChatSessionRegistryForTests()
-      .listHandles()
-      .find((each) => each.chatId === CHAT_ARTIFACT.id);
-    expect(handle?.store.getState().jumpTargetOrdinal).toBeNull();
+    expect(handle?.store.getState().heldJumpOrdinals).toEqual([]);
   });
 
   it("keeps Focused when a message has not arrived", async () => {
@@ -611,6 +479,138 @@ describe("a jump in the Focused view over the Focused index", () => {
     await settleLegendList();
     expect(readCourierDetailedView(CHAT_ARTIFACT.id, "new")).toBe(false);
   });
+
+  const movedCut = assistantRecord("cut", 129, [
+    {
+      type: "error",
+      blockId: "cut-block",
+      timestamp: 129,
+      status: "errored",
+      message: "This answer stopped when the chat moved to another computer.",
+      code: "HOST_SHUTDOWN",
+      recoverable: true,
+      failure: null,
+    },
+  ]);
+
+  it("hides the moved warning when the bot says Working before a turn id arrives", async () => {
+    const { session } = await openDense(allLoaded([opening(), movedCut]));
+    expect(rowOf("assistant:turn-cut").textContent).toContain("Session ended");
+    act(() =>
+      session.callbacks.onTurnStateChanged({
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ARTIFACT.id,
+        kind: "turnStateChanged",
+        activeTurn: null,
+        runStatus: "running",
+        turnInProgress: true,
+      }),
+    );
+    await settleLegendList();
+    expect(document.body.textContent).toContain("Working");
+    expect(document.body.textContent).not.toContain("Session ended");
+    expect(mountedRow("assistant:turn-cut")).toBeNull();
+  });
+
+  it("keeps the moved ending in both views when a later turn is only in Detailed", async () => {
+    await openDense({
+      ...allLoaded([opening(), ...sends(24, 2), movedCut, silentTurn()]),
+      latestForkableAssistantMessageId: "message-silent",
+    });
+    const check = async () => {
+      jumpTo({ kind: "message", messageId: "cut" });
+      await settleLegendList();
+      expect(rowOf("assistant:turn-cut").textContent).toContain(
+        "Session ended",
+      );
+    };
+    await check();
+    await showDetailed();
+    await check();
+  });
+
+  it.each([
+    {
+      scenario: "a hidden Read",
+      resumed: true,
+      boundary: "message-silent",
+      code: "TURN_ENDING_UNRECORDED",
+    },
+    {
+      scenario: "a lagging boundary",
+      code: "TURN_ENDING_UNRECORDED",
+      resumed: true,
+      boundary: "cut",
+    },
+    {
+      scenario: "a hidden Read without a fork boundary",
+      code: "HOST_SHUTDOWN",
+      resumed: true,
+      boundary: null,
+    },
+    {
+      scenario: "a chat still waiting",
+      resumed: false,
+      boundary: "cut",
+      code: "TURN_ENDING_UNRECORDED",
+    },
+    {
+      scenario: "an older visible fork boundary",
+      code: "HOST_SHUTDOWN",
+      resumed: false,
+      boundary: "message-send-25",
+    },
+  ])(
+    "shows the session ending across views for $scenario",
+    async ({ resumed, boundary, code }) => {
+      const stopped = "Stopped when Traycer closed.";
+      const waiting = stopped + " It continues when Traycer opens again.";
+      const cut = assistantRecord("cut", 129, [
+        {
+          type: "error",
+          blockId: "cut-block",
+          timestamp: 129,
+          status: "completed",
+          message: waiting,
+          code,
+          recoverable: true,
+          failure: null,
+        },
+      ]);
+      const messages = [opening(), ...sends(24, 2), cut];
+      if (resumed) messages.push(silentTurn());
+      await openDense({
+        ...allLoaded(messages),
+        latestForkableAssistantMessageId: boundary,
+      });
+
+      async function ending() {
+        jumpTo({ kind: "message", messageId: "cut" });
+        await settleLegendList();
+        const row = rowOf("assistant:turn-cut");
+        const details = within(row).queryByText("Details")?.closest("button");
+        if (details && details.getAttribute("aria-expanded") !== "true") {
+          fireEvent.click(details);
+          await settleLegendList();
+        }
+        expect(row.textContent).toContain("Session ended");
+        expect(document.body.textContent).toContain(stopped);
+        return document.body.textContent.includes(waiting) ? waiting : stopped;
+      }
+
+      const first = await ending();
+      await showDetailed();
+      const detailed = await ending();
+      act(() => setCourierDetailedView(CHAT_ARTIFACT.id, false));
+      await settleLegendList();
+      const back = await ending();
+      const expected = resumed ? stopped : waiting;
+      if (!resumed || boundary === "message-silent")
+        expect(first).toBe(expected);
+      expect([detailed, back]).toEqual([expected, expected]);
+    },
+  );
 
   const hiddenAnswer: ChatLocateRowResponse = {
     found: false,
@@ -752,25 +752,12 @@ describe("a jump in the Focused view over the Focused index", () => {
 
   it("takes back a hidden link before the new Detailed list loads", async () => {
     const finishLoading = await openWithDetailedWaiting();
-    const key = chatTranscriptJumpKey(CHAT_ARTIFACT.hostId, CHAT_ARTIFACT.id);
-    const takeBack = useChatTranscriptJumpStore
-      .getState()
-      .requestJump(CHAT_ARTIFACT.hostId, CHAT_ARTIFACT.id, {
-        kind: "message",
-        messageId: hiddenLink,
-      });
-    await waitFor(() => {
-      expect(
-        useChatTranscriptJumpStore.getState().requestsByChatId[key],
-      ).toBeUndefined();
-    });
+    const takeBack = jumpTo({ kind: "message", messageId: hiddenLink });
     await settleLegendList();
     expect(readCourierDetailedView(CHAT_ARTIFACT.id, "new")).toBe(true);
     expect(focusedOnScreen()).toBe(true);
 
-    act(() => {
-      expect(takeBack()).toBe(false);
-    });
+    act(takeBack);
     await finishLoading();
 
     expect(focusedOnScreen()).toBe(false);
@@ -1300,21 +1287,9 @@ describe("a jump in the Focused view over the Focused index", () => {
     };
   }
 
-  /** Until the tile has the row of the parked jump, and no longer. */
-  async function untilTakenUp(): Promise<void> {
-    const parked = () =>
-      Object.values(useChatTranscriptJumpStore.getState().requestsByChatId);
-    for (let turn = 0; turn < 50 && parked().length > 0; turn += 1) {
-      await advanceLegendListTime(1);
-    }
-    expect(parked()).toEqual([]);
-    // The tile takes the landing up once the request is spent.
-    await advanceLegendListTime(1);
-  }
-
   async function press(target: ChatTranscriptJumpTarget): Promise<void> {
     jumpTo(target);
-    await untilTakenUp();
+    await settleLegendList();
   }
 
   it.each(JUMPS)(

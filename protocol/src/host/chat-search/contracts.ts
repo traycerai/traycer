@@ -9,6 +9,7 @@ import {
   chatSearchResponseSchema,
   chatSearchResponseSchemaV10,
   chatSearchResponseSchemaV12,
+  chatSearchResponseSchemaV13,
 } from "@traycer/protocol/host/chat-search/schemas";
 
 /**
@@ -74,7 +75,7 @@ export const chatSearchV13 = defineRpcContract({
   method: "chat.search",
   schemaVersion: { major: 1, minor: 3 } as const,
   requestSchema: chatSearchRequestSchema,
-  responseSchema: chatSearchResponseSchema,
+  responseSchema: chatSearchResponseSchemaV13,
 });
 
 export const chatSearchUpgradeV12ToV13 = defineUpgradePath<
@@ -95,4 +96,22 @@ export const chatSearchUpgradeV12ToV13 = defineUpgradePath<
       mark: null,
     })),
   }),
+});
+
+/** 1.4 adds display attribution to individual message hits. */
+export const chatSearchV14 = defineRpcContract({
+  method: "chat.search",
+  schemaVersion: { major: 1, minor: 4 } as const,
+  requestSchema: chatSearchRequestSchema,
+  responseSchema: chatSearchResponseSchema,
+});
+
+export const chatSearchUpgradeV13ToV14 = defineUpgradePath<
+  typeof chatSearchV13,
+  typeof chatSearchV14
+>({
+  from: chatSearchV13.schemaVersion,
+  to: chatSearchV14.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
 });

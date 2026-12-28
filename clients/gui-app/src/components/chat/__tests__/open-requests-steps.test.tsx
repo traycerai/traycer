@@ -20,7 +20,7 @@ import { disposeAllChatSessions } from "@/lib/registries/chat-session-registry";
 import { useChatDockOpenStore } from "@/stores/chats/chat-dock-open-store";
 import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
 import {
-  chatTranscriptJumpKey,
+  type ChatTranscriptJumpRequest,
   useChatTranscriptJumpStore,
 } from "@/stores/chats/chat-transcript-jump-store";
 import {
@@ -138,11 +138,12 @@ const SIGNOFF = question("signoff", "Signoff");
 const QUESTIONS = [CURRENCY, REGION, ACCOUNT, DEPLOY, SIGNOFF] as const;
 
 let session: RequestSession;
+const JUMP_TILE_ID = "request-fixture-tile";
 let shownSlot: OpenRequestsShownSlot | null = null;
 const hiddenRequests = new Set<string>();
 
 function resetStores(): void {
-  useChatTranscriptJumpStore.setState({ requestsByChatId: {} });
+  useChatTranscriptJumpStore.setState({ requestsByTileId: {} });
   useChatDockOpenStore.setState({
     openByChat: new Map(),
     queueCollapsedByHostChat: new Map(),
@@ -252,6 +253,7 @@ function scopedWithReader(
       <ThemeProvider>
         <ChatAttachmentScopeContext.Provider
           value={{
+            transcriptJump: { tileInstanceId: JUMP_TILE_ID, publicId: null },
             epicId,
             chatId,
             hostId: "host-a",
@@ -417,10 +419,20 @@ function wait(milliseconds: number): void {
   });
 }
 
+/** This tile's jump that has not landed or been taken back. */
+function pendingJump() {
+  return useChatTranscriptJumpStore.getState().requestsByTileId[JUMP_TILE_ID];
+}
+
+function parkedJump(): ChatTranscriptJumpRequest {
+  const jump = pendingJump();
+  if (jump === undefined) throw new Error("no jump is parked");
+  return jump;
+}
+
 function jumpedTo(chatId: string) {
-  return useChatTranscriptJumpStore.getState().requestsByChatId[
-    chatTranscriptJumpKey("host-a", chatId)
-  ]?.target;
+  const jump = pendingJump();
+  return jump?.chatId === chatId ? jump.target : undefined;
 }
 
 function currentCard(blockId: string): HTMLElement {
@@ -543,9 +555,7 @@ describe("stepping through open requests", () => {
     expect(words()).toBe("4 need you");
     wait(1_200);
 
-    expect(jumpedTo(REQUEST_IDS.chatId)).toMatchObject({
-      blockId: REGION.blockId,
-    });
+    expect(pendingJump()).toBeUndefined();
     expect(words()).toBe("4 need you");
   });
 
@@ -559,9 +569,7 @@ describe("stepping through open requests", () => {
     expect(words()).toBe("4 need you");
     wait(1_200);
 
-    expect(jumpedTo(REQUEST_IDS.chatId)).toMatchObject({
-      blockId: REGION.blockId,
-    });
+    expect(pendingJump()).toBeUndefined();
     expect(words()).toBe("4 need you");
   });
 
@@ -574,9 +582,7 @@ describe("stepping through open requests", () => {
     refuseAnswer(REGION);
     wait(1_200);
 
-    expect(jumpedTo(REQUEST_IDS.chatId)).toMatchObject({
-      blockId: REGION.blockId,
-    });
+    expect(pendingJump()).toBeUndefined();
     expect(words()).toBe("4 need you");
   });
 
@@ -589,9 +595,7 @@ describe("stepping through open requests", () => {
     refuseAnswer(CURRENCY);
     wait(100);
 
-    expect(jumpedTo(REQUEST_IDS.chatId)).toMatchObject({
-      blockId: CURRENCY.blockId,
-    });
+    expect(pendingJump()).toBeUndefined();
     expect(words()).toBe("2 need you");
   });
 
@@ -602,9 +606,7 @@ describe("stepping through open requests", () => {
     seat([REGION, ACCOUNT]);
     wait(1_200);
 
-    expect(jumpedTo(REQUEST_IDS.chatId)).toMatchObject({
-      blockId: CURRENCY.blockId,
-    });
+    expect(pendingJump()).toBeUndefined();
     expect(words()).toBe("2 need you");
   });
 
@@ -715,9 +717,7 @@ describe("stepping through open requests", () => {
     expect(words()).toBe("1 of 3");
     wait(1_200);
 
-    expect(jumpedTo(REQUEST_IDS.chatId)).toMatchObject({
-      blockId: CURRENCY.blockId,
-    });
+    expect(pendingJump()).toBeUndefined();
     expect(words()).toBe("2 need you");
   });
 
@@ -730,9 +730,7 @@ describe("stepping through open requests", () => {
     seat([CURRENCY, ACCOUNT]);
     wait(600);
 
-    expect(jumpedTo(REQUEST_IDS.chatId)).toMatchObject({
-      blockId: REGION.blockId,
-    });
+    expect(pendingJump()).toBeUndefined();
     expect(words()).toBe("2 need you");
   });
 
@@ -746,9 +744,7 @@ describe("stepping through open requests", () => {
     seat([CURRENCY, ACCOUNT]);
     wait(1_200);
 
-    expect(jumpedTo(REQUEST_IDS.chatId)).toMatchObject({
-      blockId: REGION.blockId,
-    });
+    expect(pendingJump()).toBeUndefined();
     expect(words()).toBe("2 need you");
   });
 
@@ -759,9 +755,7 @@ describe("stepping through open requests", () => {
     screen.getByRole("textbox", { name: "Message" }).focus();
     wait(1_200);
 
-    expect(jumpedTo(REQUEST_IDS.chatId)).toMatchObject({
-      blockId: CURRENCY.blockId,
-    });
+    expect(pendingJump()).toBeUndefined();
     expect(document.activeElement).toBe(
       screen.getByRole("textbox", { name: "Message" }),
     );
@@ -780,9 +774,7 @@ describe("stepping through open requests", () => {
     editor.focus();
     wait(1_200);
 
-    expect(jumpedTo(REQUEST_IDS.chatId)).toMatchObject({
-      blockId: CURRENCY.blockId,
-    });
+    expect(pendingJump()).toBeUndefined();
     expect(shadow.activeElement).toBe(editor);
     expect(words()).toBe("2 need you");
     host.remove();
@@ -795,14 +787,10 @@ describe("stepping through open requests", () => {
     fireEvent.click(chip());
     wait(1_200);
     expect(screen.getByTestId("open-requests-list")).toBeDefined();
-    expect(jumpedTo(REQUEST_IDS.chatId)).toMatchObject({
-      blockId: CURRENCY.blockId,
-    });
+    expect(pendingJump()).toBeUndefined();
     fireEvent.click(chip());
     wait(1_200);
-    expect(jumpedTo(REQUEST_IDS.chatId)).toMatchObject({
-      blockId: CURRENCY.blockId,
-    });
+    expect(pendingJump()).toBeUndefined();
   });
 
   it("leaves the answer in place when the request list was already open", () => {
@@ -816,9 +804,7 @@ describe("stepping through open requests", () => {
     wait(1_200);
 
     expect(screen.getByTestId("open-requests-list")).toBeDefined();
-    expect(jumpedTo(REQUEST_IDS.chatId)).toMatchObject({
-      blockId: REGION.blockId,
-    });
+    expect(pendingJump()).toBeUndefined();
     expect(words()).toBe("2 need you");
   });
 
@@ -862,9 +848,7 @@ describe("stepping through open requests", () => {
     wait(1_200);
 
     expect(screen.getByTestId("open-requests-sheet")).toBeDefined();
-    expect(jumpedTo(REQUEST_IDS.chatId)).toMatchObject({
-      blockId: REGION.blockId,
-    });
+    expect(pendingJump()).toBeUndefined();
   });
 
   it("stays put when another dock list opens and remains put after it closes", () => {
@@ -880,18 +864,14 @@ describe("stepping through open requests", () => {
         });
     });
     wait(1_200);
-    expect(jumpedTo(REQUEST_IDS.chatId)).toMatchObject({
-      blockId: CURRENCY.blockId,
-    });
+    expect(pendingJump()).toBeUndefined();
     act(() => {
       useChatDockOpenStore
         .getState()
         .setWorkerList(REQUEST_IDS.epicId, REQUEST_IDS.chatId, null);
     });
     wait(1_200);
-    expect(jumpedTo(REQUEST_IDS.chatId)).toMatchObject({
-      blockId: CURRENCY.blockId,
-    });
+    expect(pendingJump()).toBeUndefined();
   });
 
   it("keeps the answer in place when the phone sheet opens before it settles", () => {
@@ -905,9 +885,7 @@ describe("stepping through open requests", () => {
     wait(1_200);
 
     expect(screen.getByTestId("open-requests-sheet")).toBeDefined();
-    expect(jumpedTo(REQUEST_IDS.chatId)).toMatchObject({
-      blockId: CURRENCY.blockId,
-    });
+    expect(pendingJump()).toBeUndefined();
     expect(words()).toBe("2 need you");
   });
 
@@ -920,9 +898,7 @@ describe("stepping through open requests", () => {
     wait(1_200);
 
     expect(screen.getByTestId("open-requests-sheet")).toBeDefined();
-    expect(jumpedTo(REQUEST_IDS.chatId)).toMatchObject({
-      blockId: CURRENCY.blockId,
-    });
+    expect(pendingJump()).toBeUndefined();
   });
 
   it("keeps the answer in place when the phone sheet opens and closes before settlement", () => {
@@ -939,9 +915,7 @@ describe("stepping through open requests", () => {
     wait(1_200);
 
     expect(screen.queryByTestId("open-requests-sheet")).toBeNull();
-    expect(jumpedTo(REQUEST_IDS.chatId)).toMatchObject({
-      blockId: CURRENCY.blockId,
-    });
+    expect(pendingJump()).toBeUndefined();
   });
 
   it("keeps the answer in place when a dock list opens before settlement", () => {
@@ -954,9 +928,7 @@ describe("stepping through open requests", () => {
     wait(1_200);
 
     expect(screen.getByTestId("open-requests-list")).toBeDefined();
-    expect(jumpedTo(REQUEST_IDS.chatId)).toMatchObject({
-      blockId: CURRENCY.blockId,
-    });
+    expect(pendingJump()).toBeUndefined();
   });
 
   it("keeps the answer in place when a dock list opens and closes before settlement", () => {
@@ -969,9 +941,7 @@ describe("stepping through open requests", () => {
     seat([REGION, ACCOUNT]);
     wait(1_200);
 
-    expect(jumpedTo(REQUEST_IDS.chatId)).toMatchObject({
-      blockId: CURRENCY.blockId,
-    });
+    expect(pendingJump()).toBeUndefined();
     expect(words()).toBe("2 need you");
   });
 
@@ -987,9 +957,7 @@ describe("stepping through open requests", () => {
     seat([REGION, ACCOUNT]);
     wait(1_200);
 
-    expect(jumpedTo(REQUEST_IDS.chatId)).toMatchObject({
-      blockId: CURRENCY.blockId,
-    });
+    expect(pendingJump()).toBeUndefined();
     expect(words()).toBe("2 need you");
   });
 
@@ -1002,9 +970,7 @@ describe("stepping through open requests", () => {
     seat([REGION, ACCOUNT]);
     wait(1_200);
 
-    expect(jumpedTo(REQUEST_IDS.chatId)).toMatchObject({
-      blockId: CURRENCY.blockId,
-    });
+    expect(pendingJump()).toBeUndefined();
   });
 
   it("stays after a key press while the answer is waiting to settle", () => {
@@ -1016,9 +982,7 @@ describe("stepping through open requests", () => {
     seat([REGION, ACCOUNT]);
     wait(1_200);
 
-    expect(jumpedTo(REQUEST_IDS.chatId)).toMatchObject({
-      blockId: CURRENCY.blockId,
-    });
+    expect(pendingJump()).toBeUndefined();
   });
 
   it("continues after a held key repeats while the answer is waiting to settle", () => {
@@ -1046,9 +1010,7 @@ describe("stepping through open requests", () => {
     seat([REGION, ACCOUNT]);
     wait(1_200);
 
-    expect(jumpedTo(REQUEST_IDS.chatId)).toMatchObject({
-      blockId: CURRENCY.blockId,
-    });
+    expect(pendingJump()).toBeUndefined();
   });
 
   it("stops when a person scrolls after answering, with the answered card still in view", () => {
@@ -1063,9 +1025,7 @@ describe("stepping through open requests", () => {
     fireEvent.scroll(pane);
     wait(1_200);
 
-    expect(jumpedTo(REQUEST_IDS.chatId)).toMatchObject({
-      blockId: CURRENCY.blockId,
-    });
+    expect(pendingJump()).toBeUndefined();
     expect(words()).toBe("2 need you");
   });
 
@@ -1102,11 +1062,7 @@ describe("stepping through open requests", () => {
       press("Answer currency");
       wait(1_200);
 
-      const parked =
-        useChatTranscriptJumpStore.getState().requestsByChatId[
-          chatTranscriptJumpKey("host-a", REQUEST_IDS.chatId)
-        ];
-      if (parked === undefined) throw new Error("the next jump was not parked");
+      const parked = parkedJump();
       expect(parked.takenBack.aborted).toBe(false);
       expect(parked.target).toEqual({ kind: "block", blockId: REGION.blockId });
 
@@ -1133,11 +1089,7 @@ describe("stepping through open requests", () => {
     press("Next request");
     press("Answer currency");
     wait(1_200);
-    const parked =
-      useChatTranscriptJumpStore.getState().requestsByChatId[
-        chatTranscriptJumpKey("host-a", REQUEST_IDS.chatId)
-      ];
-    if (parked === undefined) throw new Error("the next jump was not parked");
+    const parked = parkedJump();
 
     seat([ACCOUNT]);
 
@@ -1149,11 +1101,7 @@ describe("stepping through open requests", () => {
   it("takes back the picked jump when someone else settles the current request", () => {
     renderOwn(QUESTIONS.slice(0, 3));
     press("Next request");
-    const parked =
-      useChatTranscriptJumpStore.getState().requestsByChatId[
-        chatTranscriptJumpKey("host-a", REQUEST_IDS.chatId)
-      ];
-    if (parked === undefined) throw new Error("the picked jump was not parked");
+    const parked = parkedJump();
 
     seat([REGION, ACCOUNT]);
 
@@ -1179,12 +1127,7 @@ describe("stepping through open requests", () => {
 
     press("Next request");
     expect(jumpedTo(PARENT)).toMatchObject({ blockId: CURRENCY.blockId });
-    const parked =
-      useChatTranscriptJumpStore.getState().requestsByChatId[
-        chatTranscriptJumpKey("host-a", PARENT)
-      ];
-    if (parked === undefined)
-      throw new Error("the own-request jump was not parked");
+    const parked = parkedJump();
     press("Next request");
 
     expect(parked.takenBack.aborted).toBe(true);
@@ -1240,16 +1183,12 @@ describe("stepping through open requests", () => {
     press("Next request");
     press("Answer currency");
     wait(1_200);
-    const jump =
-      useChatTranscriptJumpStore.getState().requestsByChatId[
-        chatTranscriptJumpKey("host-a", REQUEST_IDS.chatId)
-      ];
-    if (jump === undefined) throw new Error("the next jump was not parked");
+    const jump = parkedJump();
 
     act(() => {
       useChatTranscriptJumpStore
         .getState()
-        .consumeJump("host-a", REQUEST_IDS.chatId, jump.requestId);
+        .finishJump(JUMP_TILE_ID, jump.requestId);
     });
     placeCurrentCardInView(REGION.blockId);
     fireEvent.keyDown(window, { key: "ArrowDown" });
@@ -1269,11 +1208,7 @@ describe("stepping through open requests", () => {
         ?.getAttribute("data-block-id"),
     ).toBe(REGION.blockId);
     expect(words()).toBe("1 of 2");
-    expect(
-      useChatTranscriptJumpStore.getState().requestsByChatId[
-        chatTranscriptJumpKey("host-a", REQUEST_IDS.chatId)
-      ],
-    ).toBeUndefined();
+    expect(pendingJump()).toBeUndefined();
   });
 
   it("returns to the count when a taken next jump is out of view on input", () => {
@@ -1281,16 +1216,12 @@ describe("stepping through open requests", () => {
     press("Next request");
     press("Answer currency");
     wait(1_200);
-    const jump =
-      useChatTranscriptJumpStore.getState().requestsByChatId[
-        chatTranscriptJumpKey("host-a", REQUEST_IDS.chatId)
-      ];
-    if (jump === undefined) throw new Error("the next jump was not parked");
+    const jump = parkedJump();
 
     act(() => {
       useChatTranscriptJumpStore
         .getState()
-        .consumeJump("host-a", REQUEST_IDS.chatId, jump.requestId);
+        .finishJump(JUMP_TILE_ID, jump.requestId);
     });
     block(REGION.blockId).getBoundingClientRect = () => rect(-400, -200);
     fireEvent.keyDown(window, { key: "ArrowDown" });
@@ -1351,13 +1282,7 @@ describe("stepping through open requests", () => {
       leave();
       wait(1_200);
 
-      expect(
-        useChatTranscriptJumpStore.getState().requestsByChatId[
-          chatTranscriptJumpKey("host-a", REQUEST_IDS.chatId)
-        ],
-      ).toMatchObject({
-        target: { kind: "block", blockId: CURRENCY.blockId },
-      });
+      expect(pendingJump()).toBeUndefined();
       expect(words()).toBe("2 need you");
     },
   );
@@ -1397,9 +1322,7 @@ describe("stepping through open requests", () => {
     press("Answer region");
     wait(1_200);
 
-    expect(jumpedTo(REQUEST_IDS.chatId)).toMatchObject({
-      blockId: REGION.blockId,
-    });
+    expect(pendingJump()).toBeUndefined();
     expect(words()).toBe("1 needs you");
 
     cleanup();
@@ -1934,11 +1857,7 @@ describe("stepping through open requests", () => {
   it("returns to the count on Escape", () => {
     renderOwn(QUESTIONS.slice(0, 3));
     press("Next request");
-    const parked =
-      useChatTranscriptJumpStore.getState().requestsByChatId[
-        chatTranscriptJumpKey("host-a", REQUEST_IDS.chatId)
-      ];
-    if (parked === undefined) throw new Error("the jump was not parked");
+    const parked = parkedJump();
     const next = screen.getByRole("button", { name: "Next request" });
     fireEvent.keyDown(next, { key: "Escape" });
     expect(parked.takenBack.aborted).toBe(true);

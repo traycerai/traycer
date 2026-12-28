@@ -16,10 +16,7 @@ import { ResolvedThemeContext } from "@/providers/use-resolved-theme";
 import { disposeAllChatSessions } from "@/lib/registries/chat-session-registry";
 import { coolAllEpics } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { useChatDockOpenStore } from "@/stores/chats/chat-dock-open-store";
-import {
-  chatTranscriptJumpKey,
-  useChatTranscriptJumpStore,
-} from "@/stores/chats/chat-transcript-jump-store";
+import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import {
   choiceField,
   fileEditPermissionRequest,
@@ -105,6 +102,7 @@ import {
 } from "@/components/chat/open-requests-shown";
 
 const SCOPE = {
+  transcriptJump: { tileInstanceId: "request-fixture-tile", publicId: null },
   epicId: EPIC,
   chatId: PARENT,
   hostId: "host-a",
@@ -193,7 +191,7 @@ beforeEach(() => {
   mocks.handles.clear();
   mocks.phone = false;
   mocks.settingsHost = null;
-  useChatTranscriptJumpStore.setState({ requestsByChatId: {} });
+  useChatTranscriptJumpStore.setState({ requestsByTileId: {} });
   resetDockStore();
 });
 
@@ -229,14 +227,14 @@ describe("OpenRequestsReader with a child agent's request", () => {
     fireEvent.click(screen.getByRole("button", { name: "Next request" }));
     expect(screen.queryByTestId("child-request-slot")).toBeNull();
     const parentJump =
-      useChatTranscriptJumpStore.getState().requestsByChatId[
-        chatTranscriptJumpKey("host-a", PARENT)
+      useChatTranscriptJumpStore.getState().requestsByTileId[
+        "request-fixture-tile"
       ]?.target;
     fireEvent.click(screen.getByRole("button", { name: "Next request" }));
     expect(screen.getByTestId("child-request-slot")).toBeDefined();
     expect(
-      useChatTranscriptJumpStore.getState().requestsByChatId[
-        chatTranscriptJumpKey("host-a", PARENT)
+      useChatTranscriptJumpStore.getState().requestsByTileId[
+        "request-fixture-tile"
       ]?.target,
     ).toEqual(parentJump);
   });

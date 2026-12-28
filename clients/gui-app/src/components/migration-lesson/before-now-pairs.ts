@@ -129,6 +129,46 @@ export function archivedChats(
   };
 }
 
+/**
+ * What a search for a name leaves of the groups: the chats that have `text` in
+ * theirs, each with the chat at its top.
+ */
+export function groupsWithName(
+  groups: readonly NowGroup[],
+  text: string,
+): readonly NowGroup[] {
+  const wanted = text.toLowerCase();
+  const fits = ({ name }: BeforeNowChat): boolean =>
+    name.toLowerCase().includes(wanted);
+  // The chats a row stood under can be gone, so it is no step further in.
+  const found = (rows: readonly BeforeNowRow[]) =>
+    rows.flatMap(({ chat }) => (fits(chat) ? [{ chat, depth: 0 }] : []));
+  return groups.flatMap(({ top, threads, workers }) => {
+    const group = { top, threads: found(threads), workers: found(workers) };
+    return fits(top) || group.threads.length + group.workers.length > 0
+      ? [group]
+      : [];
+  });
+}
+
+/** The chat and all that goes along with it, nothing for one not among them. */
+export function chatWithAllUnder(
+  groups: readonly NowGroup[],
+  chatId: string,
+): readonly BeforeNowChat[] {
+  for (const { top, threads, workers } of groups) {
+    const chats = [top, ...[...threads, ...workers].map(chatOf)];
+    const first = chats.find(({ id }) => id === chatId);
+    if (first === undefined) continue;
+    const found = new Set([first]);
+    // A set also walks what is added to it meanwhile.
+    for (const { id } of found)
+      for (const chat of chats) if (chat.isUnder === id) found.add(chat);
+    return [...found];
+  }
+  return [];
+}
+
 function chatOf(row: BeforeNowRow): BeforeNowChat {
   return row.chat;
 }
