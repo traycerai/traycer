@@ -541,6 +541,32 @@ describe("the Artifacts header's Export on the index lane", () => {
     ]);
   });
 
+  it("opens bulk Export during a reconnect for two shown Markdown documents", async () => {
+    stream.servePlan([
+      entry("a-1", null),
+      entry("a-3", null),
+      endFrame({ entries: 2, skipped: 0, authorityEpoch: PLAN_EPOCH }),
+    ]);
+    await openSelection();
+    await select("a-1", "a-3");
+
+    act(() => rig.lane.setIndexConfirmed(false));
+    expect(isDisabled(exportButton())).toBe(false);
+    fireEvent.keyDown(exportButton(), { key: "Enter" });
+    const item = await screen.findByTestId(
+      "epic-sidebar-export-selected-markdown",
+    );
+    expect(isDisabled(item)).toBe(false);
+    fireEvent.click(item);
+    expect(stream.plans).toEqual([]);
+
+    act(() => rig.lane.setIndexConfirmed(true));
+    expect(Object.values(await savedArchive()).sort()).toEqual([
+      "Body of a-1",
+      "Body of a-3",
+    ]);
+  });
+
   it("exports two selected Markdown artifacts as one ZIP read from one plan, asking the computer nothing", async () => {
     stream.servePlan([
       entry("a-1", null),
@@ -729,19 +755,26 @@ describe("the Artifacts header's Export on the index lane", () => {
     expect(stream.opened).toEqual([]);
   });
 
-  it("keeps the selection export closed for one Markdown artifact and one file", async () => {
-    rig.lane.upsert([entryOf("f-1", { kind: "file", title: "File one" })]);
-    await openSelection();
-    await select("a-1", "f-1");
+  it.each([
+    { held: false, standing: "connected" },
+    { held: true, standing: "reconnecting" },
+  ])(
+    "keeps the selection export closed for one Markdown artifact and one file while $standing",
+    async ({ held }) => {
+      rig.lane.upsert([entryOf("f-1", { kind: "file", title: "File one" })]);
+      await openSelection();
+      await select("a-1", "f-1");
+      if (held) act(() => rig.lane.setIndexConfirmed(false));
 
-    fireEvent.keyDown(exportButton(), { key: "Enter" });
+      fireEvent.keyDown(exportButton(), { key: "Enter" });
 
-    expect(isDisabled(exportButton())).toBe(true);
-    expect(
-      screen.queryByTestId("epic-sidebar-export-selected-markdown"),
-    ).toBeNull();
-    expect(stream.opened).toEqual([]);
-  });
+      expect(isDisabled(exportButton())).toBe(true);
+      expect(
+        screen.queryByTestId("epic-sidebar-export-selected-markdown"),
+      ).toBeNull();
+      expect(stream.opened).toEqual([]);
+    },
+  );
 
   it("offers no export when the negotiated body minor could serve the old room", async () => {
     await openSelection();

@@ -202,6 +202,41 @@ function pinsOutsideSelectedRanges(
   return pending;
 }
 
+/** During a hold, the rows the tree can still draw can prove a positive offer. */
+export function hasHeldMarkdownExportPair(
+  layout: ArtifactIndexTreeLayout,
+  selection: ArtifactIndexSelectionState["selection"],
+): boolean {
+  const include = new Set(selection.include);
+  const exclude = new Set(selection.exclude);
+  const positions = new Set(
+    selection.positions.map(epicIndexSelectionPositionKey),
+  );
+  const markdown = new Set<string>();
+  for (const { level } of layout.levels.values()) {
+    if (level.drawn === null) continue;
+    const selectedLevel = positions.has(
+      epicIndexSelectionPositionKey(level.key.position),
+    );
+    for (const {
+      offset,
+      at: { row },
+    } of level.drawn.loadedRows()) {
+      if (offset >= level.size) break;
+      if (row.row !== "artifact") continue;
+      const { id, kind } = row.artifact;
+      if (
+        isMarkdownArtifactKind(kind) &&
+        (include.has(id) || (selectedLevel && !exclude.has(id)))
+      ) {
+        markdown.add(id);
+        if (markdown.size === 2) return true;
+      }
+    }
+  }
+  return false;
+}
+
 /** A local negative needs evidence for every include and every selected level. */
 export function inspectIndexExportEligibility(
   input: SelectionEvidence,
