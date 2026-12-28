@@ -172,7 +172,18 @@ describe("undoing a choice press", () => {
         true,
       ),
     );
-    await vi.waitFor(() => expect(task(rig).newest?.kind).toBe("choices"));
+    await vi.waitFor(() =>
+      expect(task(rig).newest).toEqual(
+        answerFrom(
+          "m2",
+          [
+            ["a", BOT],
+            ["c", BOT],
+          ],
+          true,
+        ),
+      ),
+    );
     follow();
 
     const takeBack = chooseChats(rig.way, CHATS, ["a"], null);
@@ -270,8 +281,8 @@ describe("undoing a choice press", () => {
           epicId: rig.way.epicId,
           mark: "m1",
           choices: [
-            { chatId: "x", place: WORKER_Z },
             { chatId: "c", place: BOT },
+            { chatId: "x", place: WORKER_Z },
           ],
         });
         rig.respond(
@@ -297,7 +308,8 @@ describe("undoing a choice press", () => {
       chat("x", { role: BOT }),
       chat("g", { role: null }),
       chat("z", { role: BOT }),
-      chat("v", { parentChatId: "z", role: { kind: "agent" } }),
+      chat("q", { role: BOT }),
+      chat("v", { parentChatId: "q", role: { kind: "agent" } }),
     ]);
     changeTaskChoices(
       taskChoicesKey(PERSON_ID, rig.way.epicId, HOST_ID),

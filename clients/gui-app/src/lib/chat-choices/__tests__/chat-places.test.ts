@@ -18,7 +18,6 @@ const BOT: ChatChoicePlace = { kind: "bot" };
 const WORKER_A: ChatChoicePlace = { kind: "agent", botChatId: "a" };
 const WORKER_B: ChatChoicePlace = { kind: "agent", botChatId: "b" };
 const THREAD_A: ChatChoicePlace = { kind: "thread", botChatId: "a" };
-const THREAD_B: ChatChoicePlace = { kind: "thread", botChatId: "b" };
 const WORKER_X: ChatChoicePlace = { kind: "agent", botChatId: "x" };
 const WORKER_Z: ChatChoicePlace = { kind: "agent", botChatId: "z" };
 const WORKER_Q: ChatChoicePlace = { kind: "agent", botChatId: "q" };

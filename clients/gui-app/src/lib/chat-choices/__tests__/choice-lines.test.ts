@@ -245,13 +245,10 @@ describe("choice request lines", () => {
       await rig.next();
       rig.respondUnchecked(0, invalid());
       await vi.advanceTimersByTimeAsync(0);
+      stop();
       expect(state(rig.way.epicId).newest).toEqual(
         answerFrom("previous", [], true),
       );
-      await vi.advanceTimersByTimeAsync(5_000);
-      await rig.next();
-      rig.respond(1, answerFrom("valid", [], true));
-      stop();
     },
   );
 

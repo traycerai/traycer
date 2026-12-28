@@ -25,6 +25,7 @@ import {
 } from "@/lib/chat-choices/__tests__/chat-choices-rig";
 
 const BOT: ChatChoicePlace = { kind: "bot" };
+const AGENT_B: ChatChoicePlace = { kind: "agent", botChatId: "b" };
 const BOTS = chatsOf([
   chat("a", { role: null }),
   chat("b", { role: null }),
@@ -219,8 +220,7 @@ describe("one list and one request for each task and computer", () => {
           : [
               {
                 chatId: "a",
-                place:
-                  mode === "replace" ? { kind: "agent", botChatId: "b" } : BOT,
+                place: mode === "replace" ? AGENT_B : BOT,
                 parentChatId: mode === "replace" ? "b" : null,
                 status: "waiting" as const,
               },
@@ -476,8 +476,8 @@ describe("one list and one request for each task and computer", () => {
       epicId: rig.way.epicId,
       mark: "r1",
       choices: [
-        { chatId: "x", place: workerZ },
         { chatId: "g", place: BOT },
+        { chatId: "x", place: workerZ },
       ],
     });
     rig.respond(
@@ -627,7 +627,9 @@ describe("one list and one request for each task and computer", () => {
   it("clears an old word as soon as its chat is pressed again", async () => {
     const rig = makeRig("choices-word-clears-on-press");
     const wanted: ChatChoicePlace = { kind: "thread", botChatId: "b" };
-    seed(rig.way.epicId, "r0", [["a", BOT]]);
+    seed(rig.way.epicId, "r0", [
+      { chatId: "a", place: BOT, parentChatId: null, status: "waiting" },
+    ]);
     changeTaskChoices(
       taskChoicesKey(PERSON_ID, rig.way.epicId, HOST_ID),
       () => ({
@@ -725,29 +727,27 @@ describe("one list and one request for each task and computer", () => {
         action === "old-place"
           ? chatsOf([chat("x", { role: BOT }), chat("z", { role: BOT })])
           : BOTS;
-      seed(
-        rig.way.epicId,
-        "r0",
-        action === "undo"
-          ? []
-          : action === "old-place"
-            ? [
-                {
-                  chatId,
-                  place: { kind: "agent", botChatId: "z" },
-                  parentChatId: "z",
-                  status: "waiting",
-                },
-              ]
-            : [
-                {
-                  chatId: "a",
-                  place: BOT,
-                  parentChatId: null,
-                  status: "waiting",
-                },
-              ],
-      );
+      const previous: {
+        readonly chatId: string;
+        readonly place: ChatChoicePlace;
+        readonly parentChatId: string | null;
+        readonly status: "waiting";
+      }[] = [];
+      if (action === "old-place")
+        previous.push({
+          chatId,
+          place: { kind: "agent", botChatId: "z" },
+          parentChatId: "z",
+          status: "waiting",
+        });
+      else if (action !== "undo")
+        previous.push({
+          chatId: "a",
+          place: BOT,
+          parentChatId: null,
+          status: "waiting",
+        });
+      seed(rig.way.epicId, "r0", previous);
       rig.connect();
       vi.useFakeTimers();
       if (action === "undo") {
@@ -756,30 +756,29 @@ describe("one list and one request for each task and computer", () => {
         rig.respond(0, answerFrom("kept", [["a", BOT]], true));
         await first;
       }
+      let wanted: ChatChoicePlace | null = { kind: "thread", botChatId: "b" };
+      if (action === "takeback") wanted = null;
+      else if (action === "old-place") wanted = BOT;
       const press =
         action === "undo"
           ? undoLastPress(rig.way, BOTS)
-          : chooseChats(
-              rig.way,
-              chats,
-              [chatId],
-              action === "takeback"
-                ? null
-                : action === "old-place"
-                  ? BOT
-                  : { kind: "thread", botChatId: "b" },
-            );
+          : chooseChats(rig.way, chats, [chatId], wanted);
+      const firstRequestIndex = action === "undo" ? 1 : 0;
       await rig.next();
-      rig.fail(0);
+      rig.fail(firstRequestIndex);
       await vi.advanceTimersByTimeAsync(5_000);
       await rig.next();
-      rig.fail(1);
+      rig.fail(firstRequestIndex + 1);
       await vi.advanceTimersByTimeAsync(5_000);
       await rig.next();
-      expect(rig.requests[1]).toEqual(rig.requests[0]);
-      expect(rig.requests[2]).toEqual(rig.requests[0]);
+      expect(rig.requests[firstRequestIndex + 1]).toEqual(
+        rig.requests[firstRequestIndex],
+      );
+      expect(rig.requests[firstRequestIndex + 2]).toEqual(
+        rig.requests[firstRequestIndex],
+      );
       rig.respond(
-        2,
+        firstRequestIndex + 2,
         choicesAnswer(
           "closed",
           action === "old-place"
@@ -820,7 +819,7 @@ describe("one list and one request for each task and computer", () => {
       }
       rig.reconnect();
       await vi.advanceTimersByTimeAsync(60_000);
-      expect(rig.requests).toHaveLength(3);
+      expect(rig.requests).toHaveLength(firstRequestIndex + 3);
     },
   );
 });
