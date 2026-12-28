@@ -19,7 +19,8 @@ export function MobileMenuButton(props: {
   readonly onClick: () => void;
 }): ReactNode {
   const mark = bellMarkOf(useBellState(), useNotificationsNeedsYouCount());
-  const bellInside = useStatusColumn() === null;
+  const column = useStatusColumn();
+  const bellInside = column === null;
   const unread = bellInside && mark !== null && mark !== "unknown";
   return (
     <Button
@@ -29,6 +30,12 @@ export function MobileMenuButton(props: {
       aria-label={unread ? `${props.label}, unread notifications` : props.label}
       data-testid={props.testId}
       onClick={props.onClick}
+      // The strip over the open Duo is free above it, so it takes taps there.
+      className={
+        column === "open-upright"
+          ? "relative before:absolute before:-left-2 before:right-0 before:-top-7 before:bottom-0"
+          : undefined
+      }
     >
       <span className="relative flex size-6.5 shrink-0 items-center justify-center">
         <PanelLeft className="size-4" aria-hidden />
