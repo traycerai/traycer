@@ -237,6 +237,9 @@ export const CONNECTOR_TRIGGER_ANSWERS_CAPABILITY = "connector-trigger-answers";
  */
 export const CONNECTOR_USAGE_PAUSED_CAPABILITY = "connector-usage-paused";
 
+/** Only readers that ask can accept activity in the strict usage response. */
+export const CONNECTOR_USAGE_ACTIVITY_CAPABILITY = "connector-usage-activity";
+
 /** The computer a bot runs on. */
 export const connectorBotComputerSchema = lazySchema(() =>
   z.strictObject({
@@ -335,6 +338,13 @@ const usageBot = lazySchema(() =>
        */
       paused: z.literal(true).optional(),
       github: githubUsage.optional(),
+      /** Latest incoming or outgoing activity on this service. Absent if unknown. */
+      activity: z
+        .strictObject({
+          lastAt: z.string().datetime({ offset: true }).nullable(),
+          addedAt: z.string().datetime({ offset: true }).nullable(),
+        })
+        .optional(),
       /** The last event that reached the bot. Null before the first one. */
       lastEvent: z
         .strictObject({
