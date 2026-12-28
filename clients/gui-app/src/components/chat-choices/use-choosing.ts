@@ -19,7 +19,6 @@ import {
   choosingMoment,
   type ChoosingMoment,
 } from "@/lib/chat-choices/choosing-moment";
-import { useEpicPermissionRole } from "@/lib/epic-selectors";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 
 /** What is chosen of the person's chats in the wait, and what can be. */
@@ -40,7 +39,6 @@ export function useChoosing(chats: WaitingChats | "none" | null): Choosing {
   const hostId = useEpicSessionHostId();
   const client = useEpicSessionHostClient();
   const keepsChoices = useHostSupportsMethod(hostId, CHOICES_METHOD);
-  const personRole = useEpicPermissionRole();
   const task = useTaskChoices(epicId, hostId ?? "");
   const way = useMemo(
     () =>
@@ -51,7 +49,6 @@ export function useChoosing(chats: WaitingChats | "none" | null): Choosing {
     keepsChoices,
     answer: task.newest,
     chats,
-    personRole,
   });
   return {
     moment,

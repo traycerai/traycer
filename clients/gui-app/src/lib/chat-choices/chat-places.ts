@@ -3,9 +3,7 @@ import type {
   ChatChoicesResponse,
 } from "@traycer/protocol/host/epic/chat-choices";
 import type { ChatDuringMigration } from "@traycer/protocol/host/epic/chats-during-migration";
-import type { PermissionRole } from "@traycer/protocol/host/epic/unary-schemas";
 import { inBotOrder, ownBotRankKey } from "@/lib/bots-in-tasks/bot-order";
-import { isEditableRole } from "@/lib/epic-permissions";
 
 /** One answer of `epic.listChatsDuringMigration`, by chat. */
 export type WaitingChats = ReadonlyMap<string, ChatDuringMigration>;
@@ -69,13 +67,16 @@ export function placeOf(
   return null;
 }
 
-/** The chats the person can choose for now. Each can be chosen as anything. */
+/**
+ * The chats the person can choose for now. Each can be chosen as anything. Their
+ * access is not looked at: their computer gives no such answer without it, and
+ * the app knows no role before the task's records are there.
+ */
 export function chatsToChoose(
   chats: WaitingChats,
   answer: ChatChoicesResponse | null,
-  personRole: PermissionRole | null,
 ): readonly ChatDuringMigration[] {
-  return answer?.kind === "choices" && answer.open && isEditableRole(personRole)
+  return answer?.kind === "choices" && answer.open
     ? [...chats.values()].filter((chat) => chat.canChoose)
     : [];
 }

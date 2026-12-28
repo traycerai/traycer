@@ -1,5 +1,4 @@
 import type { ChatChoicesResponse } from "@traycer/protocol/host/epic/chat-choices";
-import type { PermissionRole } from "@traycer/protocol/host/epic/unary-schemas";
 import {
   chatsToChoose,
   type WaitingChats,
@@ -20,15 +19,14 @@ export function choosingMoment(now: {
   readonly answer: ChatChoicesResponse | null;
   /** `null` until the computer has named them with their roles. */
   readonly chats: WaitingChats | "none" | null;
-  readonly personRole: PermissionRole | null;
 }): ChoosingMoment {
-  const { keepsChoices, answer, chats, personRole } = now;
+  const { keepsChoices, answer, chats } = now;
   if (!keepsChoices || answer?.kind === "none" || chats === "none")
     return "when-done";
   if (chats === null) return "in-a-moment";
   if (!canBecomeAnother(chats)) return "nothing";
   const isRoleKnown = [...chats.values()].some(({ role }) => role !== null);
-  return isRoleKnown && chatsToChoose(chats, answer, personRole).length > 0
+  return isRoleKnown && chatsToChoose(chats, answer).length > 0
     ? "now"
     : "in-a-moment";
 }
