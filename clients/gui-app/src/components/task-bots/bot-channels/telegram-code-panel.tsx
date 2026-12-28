@@ -8,13 +8,13 @@ import type {
   BotTelegram,
   TelegramCode,
 } from "@/hooks/bot-connectors/use-bot-telegram";
-import { useCopyTelegramLink } from "@/hooks/bot-connectors/use-copy-telegram-link";
 import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
 import type { LinkKind } from "@/lib/links/link-kind";
 import { useOpenLink } from "@/lib/links/open-link";
 import { BotEditorOverlay } from "../bot-editor-overlay";
 import { ChannelTitle } from "./channel-row";
 import { ChannelSubmenu } from "./channel-submenu";
+import { copyTelegramLink } from "./copy-telegram-link";
 
 const SCAN = "Or scan with your phone";
 const MINUTE_MS = 60_000;
@@ -117,7 +117,6 @@ export function TelegramCodePanel(props: {
 }): ReactNode {
   const { anchor } = props;
   const { code, renewCode } = props.telegram;
-  const copyLink = useCopyTelegramLink(props.telegram);
   const renew = useEffectEvent(renewCode);
   useEffect(() => {
     if (code === null || code.endsAt >= code.setupEndsAt) return;
@@ -152,7 +151,7 @@ export function TelegramCodePanel(props: {
           variant="outline"
           size="sm"
           disabled={code === null}
-          onClick={copyLink}
+          onClick={() => copyTelegramLink(props.telegram)}
         >
           Copy link
         </Button>

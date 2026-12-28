@@ -11,8 +11,8 @@ import type {
   BotTelegram,
   TelegramSetupStanding,
 } from "@/hooks/bot-connectors/use-bot-telegram";
-import { useCopyTelegramLink } from "@/hooks/bot-connectors/use-copy-telegram-link";
 import type { TelegramCodePress } from "@/hooks/bot-connectors/use-telegram-code-press";
+import { copyTelegramLink } from "./copy-telegram-link";
 import { leaveFocusInPanel } from "./leave-focus-in-panel";
 import { ServiceRowButton } from "./service-row";
 import { TelegramCodePanel } from "./telegram-code-panel";
@@ -155,7 +155,6 @@ function HavingTrouble(props: {
   readonly setAnchor: (element: HTMLButtonElement | null) => void;
 }): ReactNode {
   const { locked, setAnchor, telegram } = props;
-  const copyLink = useCopyTelegramLink(telegram);
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -165,7 +164,9 @@ function HavingTrouble(props: {
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" onCloseAutoFocus={leaveFocusInPanel}>
         <DropdownMenuItem onSelect={props.onOpen}>Open again</DropdownMenuItem>
-        <DropdownMenuItem onSelect={copyLink}>Copy link</DropdownMenuItem>
+        <DropdownMenuItem onSelect={() => copyTelegramLink(telegram)}>
+          Copy link
+        </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
   );
