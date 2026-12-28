@@ -330,6 +330,21 @@ describe("a pair's own older messages", () => {
     ]);
   });
 
+  it("leave out of a page what was deleted before it is taken in", () => {
+    const isDeleted = ({ timestamp }: { readonly timestamp: number }) =>
+      timestamp < 700 || timestamp >= 1_250;
+    const older = follow(withCommGraphPairAsked(readBack()), {
+      ...graphFrom(1_000),
+      isDeleted,
+    });
+    expect(timesOf(land(older, 600).span.rows)).toEqual(timesFrom(700, 1_199));
+
+    const ahead = follow(readBack(), { ...graphFrom(1_100), isDeleted });
+    expect(timesOf(land(ahead, 1_100).span.rows)).toEqual(
+      timesFrom(800, 1_249),
+    );
+  });
+
   it("keep the newest ones for a reader who is back, and can be read again", () => {
     const trimmed = trimCommGraphPairHistory(readBack(), 100);
     if (trimmed === null) throw new Error("expected the newest ones");

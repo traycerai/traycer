@@ -142,9 +142,10 @@ export function withCommGraphPairPage(
   const { ahead, edge, isDeleted, reading, span } = history;
   if (reading !== read) return history;
   const { next } = page;
-  const { rows } = withArrivals(
-    { from: next, to: read.before, rows: page.rows },
-    arrivals.filter((row) => !isDeleted(row)),
+  const range = { from: next, to: read.before, rows: page.rows };
+  // More can be deleted by now than when the page was read.
+  const rows = withArrivals(range, arrivals).rows.filter(
+    (row) => !isDeleted(row),
   );
   const shown = countRowsTo(rows, edge, false);
   // A page on the way down to `span` can reach into it, and bring that again.

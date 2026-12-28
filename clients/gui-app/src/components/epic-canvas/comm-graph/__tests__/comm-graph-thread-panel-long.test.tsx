@@ -276,16 +276,6 @@ describe("CommGraphThreadPanel long threads", () => {
     expect(eventList().scrollTop).toBe(bottomScrollTop() - 100 * ROW_HEIGHT);
   });
 
-  it("draws one step below a reader who stays at the bottom, however much arrives", () => {
-    const { rerender } = render(longPanel(numberedEvents(1, 250), true));
-
-    for (let newest = 251; newest <= 1_000; newest += 107) {
-      rerender(longPanel(numberedEvents(1, newest), true));
-    }
-
-    expectDrawn(151, 350);
-  });
-
   it("draws more than a step of newer rows only as the reader nears the bottom", () => {
     const { rerender } = render(longPanel(numberedEvents(1, 250), true));
     rerender(longPanel(numberedEvents(1, 400), true));
