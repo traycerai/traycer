@@ -1,3 +1,4 @@
+import { KiroProfileSignIn } from "./kiro-profile-dialog";
 import { useSubmittedSecretInput } from "@/hooks/use-submitted-secret-input";
 import {
   SettingsSaveSignInEndedError,
@@ -438,6 +439,7 @@ function ProfileEditAccountSection(props: {
   readonly signInOutcomes: ReauthSignInOutcomes | null;
   readonly recordEnvironmentId: string | null;
 }): ReactNode {
+  if (props.providerId === "kiro") return null;
   if (props.switchingAccount) {
     return (
       <ProviderProfileReauthPanel
@@ -763,6 +765,23 @@ interface ProfileEditDialogProps {
 
 /** One editor: a Save that renames and recolours edits the colour over its own rename. */
 export function ProfileEditDialog(props: ProfileEditDialogProps): ReactNode {
+  const client = useHostClient();
+  if (
+    props.state.providerId === "kiro" &&
+    props.startInReauth &&
+    props.profile.kind === "managed"
+  ) {
+    const hostId = client.getActiveHostId();
+    return props.open && hostId !== null ? (
+      <KiroProfileSignIn
+        key={hostId}
+        state={props.state}
+        hostId={hostId}
+        profileId={props.profile.profileId}
+        onClose={() => props.onOpenChange(false)}
+      />
+    ) : null;
+  }
   return (
     <SettingsSaveEditorProvider>
       <ProfileEditDialogContent {...props} />

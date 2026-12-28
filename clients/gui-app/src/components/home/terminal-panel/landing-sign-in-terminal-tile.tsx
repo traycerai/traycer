@@ -115,6 +115,7 @@ export function LandingSignInTerminalTile(
   if (sessionGone) {
     return (
       <LandingSignInTerminalEnded
+        profileId={tab.originProfileId}
         providerId={providerId}
         hostId={hostId}
         landingPageId={landingPageId}
@@ -162,6 +163,7 @@ export function LandingSignInTerminalTile(
  * the picker rather than offering a button that cannot know what to restart.
  */
 function LandingSignInTerminalEnded(props: {
+  readonly profileId: string | undefined;
   readonly providerId: ProviderId | null;
   readonly hostId: string;
   readonly landingPageId: string;
@@ -180,6 +182,7 @@ function LandingSignInTerminalEnded(props: {
         </span>
       ) : (
         <LandingSignInRestartButton
+          profileId={props.profileId}
           providerId={props.providerId}
           hostId={props.hostId}
           landingPageId={props.landingPageId}
@@ -196,12 +199,14 @@ function LandingSignInTerminalEnded(props: {
 // Split out so the login hook is only instantiated where a provider is
 // actually known - no placeholder id standing in for "we do not know".
 function LandingSignInRestartButton(props: {
+  readonly profileId: string | undefined;
   readonly providerId: ProviderId;
   readonly hostId: string;
   readonly landingPageId: string;
   readonly sessionId: string;
 }): ReactNode {
   const login = useLandingProviderStartTerminalLogin({
+    ...(props.profileId === undefined ? {} : { profileId: props.profileId }),
     providerId: props.providerId,
     hostId: props.hostId,
     // After a host restart the coordinator has no pointer, so it reports

@@ -194,6 +194,7 @@ export function providerSupportsManagedProfiles(
     providerId === "claude-code" ||
     providerId === "codex" ||
     providerId === "grok" ||
+    providerId === "kiro" ||
     providerId === "antigravity"
   );
 }

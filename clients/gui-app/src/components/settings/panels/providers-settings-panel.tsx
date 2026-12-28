@@ -159,6 +159,7 @@ import { isProviderAmbientSignedOut } from "@/lib/providers/provider-ambient-aut
 import { usePersonalHostName } from "@/components/settings/personal/personal-page-context";
 import { computerNameFromLabel } from "@/lib/host/host-name";
 import { providersListQueryKey } from "@/lib/query-keys/providers-query-keys";
+import { KiroProfileDialog } from "./kiro-profile-dialog";
 import { LocalProviderSignInDialog } from "./local-provider-sign-in-dialog";
 import { ProviderApiKeySection } from "./provider-api-key-section";
 import { ProviderEnvOverridesSection } from "./provider-env-overrides-section";
@@ -1435,10 +1436,24 @@ function ProviderDetail({
   // choosing anything, which is why this gate used to read the sticky mode
   // instead of the effective flag.
   const detailPaneInert = !state.enabled;
-  const canAddProfile = providerCanStartProfileOauth(
-    state,
-    isSelectedHostLocal,
+  const canCreateKiroProfile = useHostSupportsMethod(
+    hostId,
+    "providers.createKiroProfile",
   );
+  const accountHost = hostId ?? hostClient.getActiveHostId();
+  const canAddProfile =
+    providerId === "kiro"
+      ? canCreateKiroProfile &&
+        accountHost !== null &&
+        state.candidates.some(
+          (candidate) =>
+            candidate.kind === state.selected.kind &&
+            (state.selected.kind !== "custom" ||
+              state.selected.path === candidate.path) &&
+            candidate.available &&
+            /^(?:kiro-cli )?v?3\./.test(candidate.version ?? ""),
+        )
+      : providerCanStartProfileOauth(state, isSelectedHostLocal);
   const shouldStartInReauth = startsFocusedProfileReauth({
     initialSignIn,
     initialProfileId,
@@ -1523,7 +1538,16 @@ function ProviderDetail({
           />
         )}
       />
-      {addProfileOpen ? (
+      {addProfileOpen && providerId === "kiro" && accountHost !== null ? (
+        <KiroProfileDialog
+          key={accountHost}
+          state={state}
+          hostId={accountHost}
+          onCreated={setSelectedProfileId}
+          onClose={() => setAddProfileOpen(false)}
+        />
+      ) : null}
+      {addProfileOpen && providerId !== "kiro" ? (
         <AddProviderProfileDialog
           target={null}
           targetResult={null}

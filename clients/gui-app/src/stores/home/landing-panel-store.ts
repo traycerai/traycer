@@ -110,6 +110,7 @@ export interface LandingTerminalTabRef {
   readonly origin?: "provider-login";
   /** The provider the sign-in was for; only meaningful with `origin`. */
   readonly originProviderId?: ProviderId;
+  readonly originProfileId?: string;
 }
 
 /** Whether this tab shows a host-created provider sign-in session. */
@@ -727,9 +728,25 @@ export function parseLandingTerminalTabRef(
 // does for a ref written before the provider was recorded).
 function parseProviderLoginOrigin(
   value: Record<string, unknown>,
-): Pick<LandingTerminalTabRef, "origin" | "originProviderId"> {
+): Pick<
+  LandingTerminalTabRef,
+  "origin" | "originProviderId" | "originProfileId"
+> {
   if (value.origin !== "provider-login") return {};
   const providerId = providerIdSchema.safeParse(value.originProviderId);
+  if (value.originProfileId !== undefined) {
+    if (
+      providerId.data !== "kiro" ||
+      typeof value.originProfileId !== "string" ||
+      !value.originProfileId
+    )
+      return { origin: "provider-login" };
+    return {
+      origin: "provider-login",
+      originProviderId: providerId.data,
+      originProfileId: value.originProfileId,
+    };
+  }
   return providerId.success
     ? { origin: "provider-login", originProviderId: providerId.data }
     : { origin: "provider-login" };

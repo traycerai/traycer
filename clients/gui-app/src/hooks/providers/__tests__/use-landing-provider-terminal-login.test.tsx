@@ -219,6 +219,7 @@ describe("useLandingProviderStartTerminalLogin", () => {
         "providers.startTerminalLogin",
         {
           providerId: "reasonix",
+          profileId: null,
           scope: { kind: "independent" },
           cols: 80,
           rows: 24,
@@ -250,6 +251,7 @@ describe("useLandingProviderStartTerminalLogin", () => {
       "providers.startTerminalLogin",
       {
         providerId: "reasonix",
+        profileId: null,
         scope: { kind: "independent" },
         cols: 80,
         rows: 24,
@@ -304,6 +306,47 @@ describe("useLandingProviderStartTerminalLogin", () => {
     expect(providerLoginTerminalProviderId(HOST_ID, "term-new")).toBe(
       "reasonix",
     );
+  });
+
+  it("opens a managed Kiro terminal on the profile created by the account flow", async () => {
+    mocks.startTerminalLoginRequest.mockResolvedValue({
+      sessionId: "kiro-term-new",
+      replacedSessionId: null,
+    });
+    const { wrapper } = makeWrapper();
+    const { result } = renderHook(
+      () =>
+        useLandingProviderStartTerminalLogin({
+          providerId: "kiro",
+          profileId: "kiro-account-created",
+          hostId: HOST_ID,
+          launchedFromSessionId: null,
+        }),
+      { wrapper },
+    );
+
+    act(() => {
+      result.current.start(LANDING_PAGE_ID);
+    });
+    await waitFor(() => expect(result.current.isPending).toBe(false));
+
+    expect(mocks.startTerminalLoginRequest).toHaveBeenCalledWith(
+      "providers.startTerminalLogin",
+      {
+        providerId: "kiro",
+        profileId: "kiro-account-created",
+        scope: { kind: "independent" },
+        cols: 80,
+        rows: 24,
+      },
+    );
+    expect(useLandingPanelStore.getState().tabs).toEqual([
+      expect.objectContaining({
+        sessionId: "kiro-term-new",
+        originProviderId: "kiro",
+        originProfileId: "kiro-account-created",
+      }),
+    ]);
   });
 
   it("opens the panel for whichever landingPageId is passed to start() at press time, not a fixed hook-level id - the hook takes no landingPageId argument", async () => {

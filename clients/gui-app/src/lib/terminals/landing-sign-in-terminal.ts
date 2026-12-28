@@ -40,6 +40,7 @@ export function openLandingSignInTerminal(args: {
   readonly landingPageId: string;
   readonly hostId: string;
   readonly providerId: ProviderId;
+  readonly profileId?: string;
   readonly sessionId: string;
   readonly replacedSessionId: string | null;
   /** The dead sign-in tab a "Start again" was pressed on, if any. */
@@ -80,6 +81,9 @@ export function openLandingSignInTerminal(args: {
     titleSource: "manual",
     origin: "provider-login",
     originProviderId: providerId,
+    ...(args.profileId === undefined
+      ? {}
+      : { originProfileId: args.profileId }),
   });
   // `addTab` activated the tab to show - the new one, or the existing tab for
   // the same session on a retry.
