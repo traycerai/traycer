@@ -141,15 +141,14 @@ function sameList(
   one: ReadonlyMap<string, ChatChoicePlace>,
   two: ReadonlyMap<string, ChatChoicePlace>,
 ): boolean {
+  const placeKey = (place: ChatChoicePlace): string =>
+    place.kind === "bot" ? "bot" : `${place.kind}:${place.botChatId}`;
+
   return (
     one.size === two.size &&
     [...one].every(([id, place]) => {
       const other = two.get(id);
-      return (
-        other !== undefined &&
-        other.kind === place.kind &&
-        (place.kind === "bot" || other.botChatId === place.botChatId)
-      );
+      return other !== undefined && placeKey(other) === placeKey(place);
     })
   );
 }
