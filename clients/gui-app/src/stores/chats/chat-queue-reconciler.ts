@@ -1972,9 +1972,11 @@ export function reconcileTurnSettled(
   // A send with no copy to hand back is never restored or stated. A person's
   // reaction only leaves with its row, which takes its mark away; a spoken
   // message stays in the chat as "Not sent" (`lostSends`).
+  // A saved retry has its own row again as soon as the echo leaves.
+  // Never create a second return path waiting for the composer.
   const handedBack = stranded.filter(
     (message): message is PendingUserMessage & { restore: ChatSendRestore } =>
-      message.restore !== null,
+      message.restore !== null && !message.restore.savedRetry,
   );
   const restorable = handedBack.find(
     (message) => !confirmedMessageIds.has(message.messageId),

@@ -472,7 +472,6 @@ import {
   readUnsentMessage,
   useUnsentMessageStore,
   retireCheckedOffer,
-  retireSavedOffer,
   unsentFolders,
   type UnsentMessage,
 } from "@/stores/chats/unsent-message-store";
@@ -1197,11 +1196,8 @@ type SendActionInput = {
  * restorable composer artifact costs no call-site edits.
  */
 export interface ChatSendRestore {
-  /** Both wire IDs survive Retry. Only this version can pass to the composer. */
-  readonly retryOffer?: {
-    readonly offer: UnsentMessage;
-    readonly bytes: string;
-  };
+  /** The saved row owns recovery for an unproven manual retry on 1.79+. */
+  readonly savedRetry?: true;
   readonly content: JsonContent;
   readonly browserAnnotations: ReadonlyArray<BrowserAnnotationRecord>;
   readonly draftDeliveries?: readonly DesktopDraftDelivery[];
@@ -8493,14 +8489,7 @@ function buildChatSessionStore(
               restore: {
                 content: message.restoreContent,
                 browserAnnotations: message.browserAnnotations,
-                ...(live.supportsSendCheck()
-                  ? {
-                      retryOffer: {
-                        offer: message,
-                        bytes: JSON.stringify(message),
-                      },
-                    }
-                  : {}),
+                ...(live.supportsSendCheck() ? { savedRetry: true } : {}),
               },
             }),
         accountContext: message.accountContext,
@@ -8782,7 +8771,7 @@ function buildChatSessionStore(
           if (!pending) return;
           const withdrawn = pending;
           pending = undefined;
-          retireSendAttempt(withdrawn, "withdrawn");
+          retireSendAttempt(withdrawn);
           observeDesktopChatDraftSends(chatDraftScope, [messageId]);
         };
         const finish = (claim: ChatDraftRestoreClaim | null) => {
@@ -8964,29 +8953,11 @@ function buildChatSessionStore(
       for (const send of lost.resent) resendPending(send, "speech");
     };
 
-    // One attempt can own a local echo, the optimistic queue item and an
-    // offer in storage. Timeout releases the echo only. A committed draft
-    // transfer consumes the exact offer that went out with this attempt.
-    const retireSendAttempt = (
-      send: PendingChatAction | FailedSendRestorationState,
-      outcome: "uncertain" | "handed-back" | "withdrawn",
-    ): void => {
+    // Release only the in-flight attempt. A saved retry already has its
+    // recovery row. Only delivery proof or the person's action consumes it.
+    const retireSendAttempt = (send: PendingChatAction): void => {
       const { messageId, clientActionId } = send;
       if (!messageId) return;
-      const restore = "action" in send ? send.restore : send;
-      const retry = restore?.retryOffer;
-      const lifetime = restore?.lifetime;
-      if (
-        outcome === "handed-back" &&
-        retry &&
-        lifetime &&
-        draftWriteStillCurrent(lifetime)
-      ) {
-        retireSavedOffer(retry.offer, retry.bytes, lifetime.clearRevision, () =>
-          draftWriteStillCurrent(lifetime),
-        );
-      }
-      if (!("action" in send)) return;
       const live = get();
       if (
         live.pendingActions[clientActionId] !== send &&
@@ -9029,9 +9000,9 @@ function buildChatSessionStore(
           return;
         // A retry already has its saved copy. Never replace it or resurrect
         // a withdrawal that happened in another window during the wait.
-        if (!send.restore?.retryOffer && !readUnsentMessage(messageId))
+        if (!send.restore?.savedRetry && !readUnsentMessage(messageId))
           settleLostSends({ unsent: [send], resent: [] });
-        retireSendAttempt(send, "uncertain");
+        retireSendAttempt(send);
       });
     };
 
@@ -22345,9 +22316,6 @@ function buildChatSessionStore(
       ackFailedSendRestoration: (clientActionId) => {
         // The composer TOOK the prompt, so its binding stays staged with it.
         stagingRevisionByRestoredAction.delete(clientActionId);
-        const taken = get().failedSendRestoration;
-        if (taken?.clientActionId === clientActionId)
-          retireSendAttempt(taken, "handed-back");
         const droppedFolders = stageAdoptedQueueEditFolders(clientActionId);
         set((state) => {
           const restoration = state.failedSendRestoration;
@@ -22407,6 +22375,7 @@ function buildChatSessionStore(
           )
         )
           return null;
+        if (savedSetupRetry(state, messageId)) return null;
         return setupFailedRestorationMatch(state, messageId)?.restored ?? null;
       },
       takeSetupFailedRestoration: (messageId) => {
@@ -22416,6 +22385,11 @@ function buildChatSessionStore(
         // withdrawal emits names the same message, and it lands while the
         // view still says pending.
         if (messageDeliveryNames(state.messageDelivery, messageId)) {
+          return null;
+        }
+        const retry = savedSetupRetry(state, messageId);
+        if (retry) {
+          retireSendAttempt(retry);
           return null;
         }
         // STILL QUEUED means there is nothing to restore. Restoring pulls the
@@ -22441,14 +22415,6 @@ function buildChatSessionStore(
           pendingActionMatch,
           acceptedActionMatch,
         } = match;
-        const retry =
-          pendingActionMatch?.entry ??
-          acceptedActionMatch?.entry.unconfirmedSend;
-        if (retry?.restore?.retryOffer) {
-          retireSendAttempt(retry, "handed-back");
-          forgetRefusedContentBlobAcks(options.hostId, restored);
-          return restored;
-        }
         // Clear every restorable slot in lockstep so a duplicate
         // `setup.failed` event cannot double-restore. The action records
         // themselves stay in place - only their `restore` slot is
@@ -25180,6 +25146,30 @@ function forgetRefusedContentBlobAcks(
   content: JsonContent,
 ): void {
   invalidateDraftBlobConfirmations(hostId, blobHashesFromContent(content));
+}
+
+/** Setup failed before delivery. The retry is still in the saved list,
+ * so exposing that row is enough, even if the composer is busy. */
+export function savedSetupRetry(
+  state: ChatSessionState,
+  messageId: string,
+): PendingChatAction | undefined {
+  if (
+    chatSendConfirmed(state, messageId) ||
+    messageDeliveryNames(state.messageDelivery, messageId)
+  )
+    return undefined;
+  const retry =
+    Object.values(state.pendingActions).find(
+      (send) => send.messageId === messageId && send.action === "send",
+    ) ??
+    Object.values(state.acceptedActions).find(
+      (action) =>
+        action.messageId === messageId && awaitingDeliveryProof(action),
+    )?.unconfirmedSend;
+  return retry?.restore?.savedRetry && !retry.messageConfirmedByHost
+    ? retry
+    : undefined;
 }
 
 /**

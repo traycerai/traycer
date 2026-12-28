@@ -1,9 +1,3 @@
-import {
-  giveBackToComposer,
-  readComposerDraftSnapshot,
-  useComposerDraftStore,
-} from "@/stores/composer/composer-draft-store";
-import { reconnectPredecessors } from "@/hooks/chats/use-evicted-chat-send";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   ChatAccessVerdict,
@@ -1045,7 +1039,6 @@ describe("read-only settlement of a lost send", () => {
     },
   );
 
-  const address = { userId: OWNER_ID, epicId: EPIC_ID, chatId: CHAT_ID };
   const turn = (chat: Harness, busy: boolean) =>
     chat.callbacks().onTurnStateChanged({
       kind: "turnStateChanged",
@@ -1076,205 +1069,54 @@ describe("read-only settlement of a lost send", () => {
     return { chat, store, target, check, retry };
   }
 
-  // Each column is an event applied to a fresh instance of the row's state.
-  // Values count the actual manual retry and draft, and test B's predecessor list.
-  const events = [
-    "ack",
-    "proof",
-    "unknown",
-    "idle",
-    "snapshot",
-    "reconnect",
-    "reload",
-    "timeout",
-    "edit",
-    "remove",
-    "retry",
-  ] as const;
-  const held = { copies: 0, free: false };
-  const uncertain = { copies: 1, free: false };
-  const draft = { copies: 1, free: true };
-  const done = { copies: 0, free: true };
-  type Event = (typeof events)[number];
-  type Result = { copies: number; free: boolean };
-  function row(base: Result, exceptions: Partial<Record<Event, Result>>) {
-    return events.map((event) => ({
-      event,
-      expected: exceptions[event] ?? base,
-    }));
-  }
-  const lost = { reconnect: uncertain, reload: uncertain, timeout: uncertain };
-  const table = {
-    sending: row(held, { proof: done, ...lost }),
-    acked: row(held, { proof: done, idle: draft, snapshot: draft, ...lost }),
-    proven: row(done, {}),
-    uncertain: row(uncertain, {
-      proof: done,
-      edit: draft,
-      remove: done,
-      retry: held,
-    }),
-    handedBack: row(draft, {}),
-    edited: row(draft, {}),
-    removed: row(done, {}),
-  };
-  const cases = Object.entries(table).flatMap(([stage, outcomes]) =>
-    outcomes.map((outcome) => ({ stage, ...outcome })),
-  );
-
-  it.each(cases)(
-    "$stage → $event keeps one owner for A and the right order for B",
-    async ({ stage, event, expected }) => {
-      useComposerDraftStore.getState().clearDraft(address);
-      const attempt = await lostRetry(false);
-      let chat = attempt.chat;
-      const { target, check } = attempt;
-      const { messageId } = target;
-      const state = () => chat.handle.store.getState();
-      const edit = () =>
-        state().recoverUnsentMessage(messageId, {
-          kind: "edit",
-          prepareRestore: (message) => () =>
-            giveBackToComposer(
-              address,
-              message.restoreContent,
-              message.browserAnnotations,
-            ),
-        });
-      const remove = () =>
-        state().recoverUnsentMessage(messageId, { kind: "remove" });
-      const handBack = () => {
-        const slot = state().failedSendRestoration;
-        if (
-          slot &&
-          giveBackToComposer(address, slot.content, slot.browserAnnotations)
-        )
-          state().ackFailedSendRestoration(slot.clientActionId);
-      };
-      const enterStage = async () => {
-        if (stage !== "sending") ackSend(chat, target, "accepted");
-        if (stage === "proven") acceptMessage(chat, target);
-        if (stage === "handedBack") {
-          turn(chat, false);
-          handBack();
-        }
-        if (
-          stage === "uncertain" ||
-          stage === "edited" ||
-          stage === "removed"
-        ) {
-          reconnect(chat);
-          if (stage !== "uncertain" || event !== "unknown")
-            answer(chat, lastCheck(chat), "unknown");
-          if (stage === "edited") expect(await edit()).toBe(true);
-          if (stage === "removed") expect(await remove()).toBe(true);
-        }
-      };
-      await enterStage();
-      // Let the previous recovery grant finish releasing before the next user event.
-      await vi.advanceTimersByTimeAsync(0);
-      const actions = {
-        ack: () => ackSend(chat, target, "accepted"),
-        proof: () => acceptMessage(chat, target),
-        unknown: () =>
-          answer(
-            chat,
-            stage === "uncertain" ? lastCheck(chat) : check,
-            "unknown",
-          ),
-        idle: () => {
-          turn(chat, false);
-          handBack();
-        },
-        snapshot: () => {
-          ready(chat, { kind: "allowed" });
-          handBack();
-        },
-        reconnect: () => reconnect(chat),
-        reload: async () => {
-          chat.handle.dispose();
-          await useUnsentMessageStore.persist.rehydrate();
-          chat = openCurrent();
-        },
-        timeout: () =>
-          vi.advanceTimersByTimeAsync(UNCONFIRMED_SEND_DISPLAY_DEADLINE_MS),
-        edit,
-        remove,
-        retry: attempt.retry,
-      };
-      await actions[event]();
-      if (event === "reload" || event === "reconnect") {
-        const current = chat.sent.findLast(
-          (frame) => frame.kind === "checkSend",
-        );
-        if (current) answer(chat, current, "unknown");
+  it.each(["original", "legacy retry"] as const)(
+    "keeps the automatic return for %s",
+    async (mode) => {
+      const chat = openCurrent();
+      chat.line.checks = mode === "original";
+      const target = dispatchSend(chat);
+      if (mode === "legacy retry") {
+        reconnect(chat);
+        expect(
+          await chat.handle.store
+            .getState()
+            .recoverUnsentMessage(target.messageId, {
+              kind: "retry",
+              prepare: (dispatch) => dispatch(sendable(CONTENT)),
+            }),
+        ).toBe(true);
       }
-      await vi.advanceTimersByTimeAsync(0);
-      // Count a retry only if the real recovery grant reaches preparation.
-      // Do not send a frame during the measurement.
-      let copies =
-        readComposerDraftSnapshot(address).content.content?.filter(
-          (block) => block.content?.[0]?.text === "hello host",
-        ).length ?? 0;
-      await state().recoverUnsentMessage(messageId, {
-        kind: "retry",
-        prepare: () => {
-          copies++;
-          return false;
-        },
-      });
-      const free = !reconnectPredecessors(state(), address).includes(messageId);
-      const sends = event === "reload" ? 0 : 2;
-      const manual = event === "retry" && stage === "uncertain";
-      expect({ copies, free, sends: sendFrames(chat).length }).toEqual({
-        ...expected,
-        sends: sends + Number(manual),
-      });
+      ackSend(chat, target, "accepted");
+      turn(chat, false);
+      expect(
+        chat.handle.store.getState().failedSendRestoration?.content,
+      ).toEqual(CONTENT);
+      expect(readUnsentMessage(target.messageId)).toBeNull();
     },
   );
 
   it.each(["idle", "snapshot", "setup"] as const)(
-    "transfers the retry to the box only once on %s",
+    "leaves only the saved retry after %s",
     async (kind) => {
       const { store, chat, target, retry } = await lostRetry(false);
       ackSend(chat, target, "accepted");
       const done = chatSendSettled(store, target.messageId, "retry");
       if (kind === "idle") turn(chat, false);
       if (kind === "snapshot") ready(chat, { kind: "allowed" });
-      if (kind === "setup")
+      if (kind === "setup") {
+        expect(
+          store.getState().peekSetupFailedRestoration(target.messageId),
+        ).toBeNull();
         expect(
           store.getState().takeSetupFailedRestoration(target.messageId),
-        ).toEqual(CONTENT);
-      else {
-        expect(store.getState().failedSendRestoration?.content).toEqual(
-          CONTENT,
-        );
-        expect(readUnsentMessage(target.messageId)?.content).toEqual(CONTENT);
-        store.getState().ackFailedSendRestoration(target.clientActionId);
+        ).toBeNull();
       }
       expect(await done).toBe("refused");
-      expect(readUnsentMessage(target.messageId)).toBeNull();
-      expect(await retry()).toBe(false);
-      expect(sendFrames(chat)).toHaveLength(2);
-    },
-  );
-
-  it.each(["new offer", "failed handback"] as const)(
-    "does not withdraw the row after %s",
-    async (scenario) => {
-      const { store, chat, target } = await lostRetry(false);
-      ackSend(chat, target, "accepted");
-      turn(chat, false);
-      const saved = readUnsentMessage(target.messageId);
-      if (!saved) throw new Error("Missing retry");
-      if (scenario === "new offer") {
-        expect(keepUnsentMessage(saved)).toBe(true);
-        store.getState().ackFailedSendRestoration(target.clientActionId);
-        expect(readUnsentMessage(target.messageId)?.offerId).not.toBe(
-          saved.offerId,
-        );
-      } else store.getState().stateFailedSendRestoration(target.clientActionId);
+      expect(store.getState().failedSendRestoration).toBeNull();
       expect(readUnsentMessage(target.messageId)?.content).toEqual(CONTENT);
+      expect(sendFrames(chat)).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(await retry()).toBe(true);
     },
   );
 

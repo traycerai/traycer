@@ -1,3 +1,4 @@
+import { __getChatSessionRegistryForTests } from "@/lib/registries/chat-session-registry";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import type {
   ChatSubscribeClientFrame,
@@ -29,7 +30,10 @@ export type CheckFrame = ChatCheckSend;
 export type SendStatusFrame = ChatSendStatus;
 export type ChatStream = (typeof streams)[number];
 
-function openWindowedSnapshot(stream: ChatStream): void {
+export function openWindowedSnapshot(stream: ChatStream): void {
+  const live = __getChatSessionRegistryForTests()
+    .peek(CHAT_ADDRESS.epicId, CHAT_ADDRESS.chatId, HOST_ID)
+    ?.store.getState();
   const snapshot = windowedSnapshotWith(
     {
       epicId: CHAT_ADDRESS.epicId,
@@ -45,7 +49,12 @@ function openWindowedSnapshot(stream: ChatStream): void {
       ...snapshot,
       snapshot: {
         ...snapshot.snapshot,
-        chat: { ...snapshot.snapshot.chat, hostId: HOST_ID },
+        worktreeBinding: live?.worktreeBinding ?? null,
+        chat: {
+          ...snapshot.snapshot.chat,
+          hostId: HOST_ID,
+          settings: live?.chat?.settings ?? null,
+        },
         chatRole: { kind: "bot" },
         accessVerdict: { kind: "allowed" },
         publication: { kind: "published" },

@@ -182,7 +182,8 @@ export function keepUnsentMessage(message: UnsentMessage): boolean {
     ...held,
     [messageId]: {
       ...message,
-      ...(message.sendOwnerUserId && message.unconfirmedActionId
+      ...(message.reason !== null ||
+      (message.sendOwnerUserId && message.unconfirmedActionId)
         ? { offerId: uuidv4() }
         : {}),
       content: withImagesByHash(message.content, message.restoreContent),
@@ -261,23 +262,6 @@ export function retireCheckedOffer(
   clearRevision: number,
   current: () => boolean,
 ): boolean {
-  if (
-    !offer.offerId ||
-    !offer.unconfirmedActionId ||
-    offer.reason !== null ||
-    useUnsentMessageStore.getState().unsavedIds.has(offer.messageId)
-  )
-    return false;
-  return retireSavedOffer(offer, expected, clearRevision, current);
-}
-
-/** A manual retry may also come from a refused send with no receipt ID. */
-export function retireSavedOffer(
-  offer: UnsentMessage,
-  expected: string,
-  clearRevision: number,
-  current: () => boolean,
-): boolean {
   const { messageId } = offer;
   const key = recordMapStorageKey(
     persistKey(STORE_KEYS.unsentMessages),
@@ -286,12 +270,16 @@ export function retireSavedOffer(
   const owns = () =>
     current() &&
     readUnsentMessage(messageId) === offer &&
-    JSON.stringify(offer) === expected;
-  if (offer.editing || !owns()) return false;
-  if (useUnsentMessageStore.getState().unsavedIds.has(messageId)) {
-    dropUnsentMessages([messageId]);
-    return readUnsentMessage(messageId) === null;
-  }
+    JSON.stringify(offer) === expected &&
+    !useUnsentMessageStore.getState().unsavedIds.has(messageId);
+  if (
+    !offer.offerId ||
+    !offer.unconfirmedActionId ||
+    offer.editing ||
+    offer.reason !== null ||
+    !owns()
+  )
+    return false;
   try {
     if (desktopUndeliveredSends()) {
       const { value, revision } = readUndeliveredSendAt(key);

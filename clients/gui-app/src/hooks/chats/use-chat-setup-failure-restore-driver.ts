@@ -6,6 +6,7 @@ import {
 } from "@/hooks/chats/use-chat-restore-draft-target";
 import { selectRestorableSetupInterruption } from "@/stores/chats/chat-session-selectors";
 import {
+  savedSetupRetry,
   setupFailedRestorationAwaitsCustody,
   type ChatSessionStoreHandle,
 } from "@/stores/chats/chat-session-store";
@@ -139,6 +140,11 @@ export function useChatSetupFailureRestoreDriver(
     const store = handle.store.getState();
     if (setupFailedRestorationAwaitsCustody(store, interruption.messageId))
       return;
+    if (savedSetupRetry(store, interruption.messageId)) {
+      dedupe.ids.add(eventId);
+      store.takeSetupFailedRestoration(interruption.messageId);
+      return;
+    }
     const address = draftTarget.resolve();
     if (address === null) return;
     const content = store.peekSetupFailedRestoration(interruption.messageId);

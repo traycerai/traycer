@@ -65,6 +65,15 @@ async function open(main: UndeliveredSendsTestMain | null, windowId: string) {
     stream,
     state,
     sends,
+    sendFirst: () =>
+      state().sendMessage({
+        content: sendable(MESSAGE_CONTENT),
+        sender: { type: "user", userId: USER },
+        settings: PICKED_SETTINGS,
+        attachments: [],
+        deliveryPolicy: "auto",
+        restore: { content: MESSAGE_CONTENT, browserAnnotations: [] },
+      }),
     readUnsentMessage,
     confirmed: (id: string) => chatSendConfirmed(state(), id),
     close: chat.handle.dispose,
@@ -93,6 +102,76 @@ async function open(main: UndeliveredSendsTestMain | null, windowId: string) {
 }
 
 for (const storage of ["browser", "desktop"] as const) {
+  it(
+    storage +
+      " keeps a refused row across refresh and idle without a storage handback",
+    async () => {
+      const main =
+        storage === "desktop"
+          ? await start(null, nodeUndeliveredSendsFs)
+          : null;
+      const chat = await open(main, "w1");
+      const { useUnsentMessageStore } =
+        await import("@/stores/chats/unsent-message-store");
+      chat.sendFirst();
+      const { messageId } = chat.sends()[0];
+      const key = recordKey("traycer-gui-app:unsent-messages", messageId);
+      const disk = () => (main ? main.read(key) : localStorage.getItem(key));
+      chat.reconnect();
+      chat.answer("unknown");
+      expect(await chat.retry(messageId)).toBe(true);
+      const ack = (index: number, status: "accepted" | "rejected") =>
+        chat.stream.onActionAck({
+          ...frame,
+          kind: "actionAck",
+          action: "send",
+          clientActionId: chat.sends()[index].clientActionId,
+          status,
+          reason: status === "rejected" ? "refused" : null,
+          code: status === "rejected" ? "SEND_REFUSED" : null,
+          backgroundStopTaskIds: [],
+          token: null,
+        });
+      ack(1, "rejected");
+      await vi.waitFor(async () =>
+        expect(await chat.retry(messageId)).toBe(true),
+      );
+      ack(2, "accepted");
+      const refused = chat.readUnsentMessage(messageId);
+      expect(refused?.reason).toBe("refused");
+      expect(refused?.offerId).toBeTruthy();
+      await useUnsentMessageStore.persist.rehydrate();
+      expect(chat.readUnsentMessage(messageId)).toBe(refused);
+      const port = await import("../undelivered-sends-port");
+      const writes = main
+        ? vi.spyOn(port, "writeUndeliveredSends")
+        : vi.spyOn(Storage.prototype, "setItem");
+      try {
+        chat.stream.onTurnStateChanged({
+          ...frame,
+          kind: "turnStateChanged",
+          runStatus: "idle",
+          activeTurn: null,
+          turnInProgress: false,
+          sendWouldQueue: false,
+        });
+        expect(chat.state().failedSendRestoration).toBeNull();
+        expect(writes).not.toHaveBeenCalled();
+      } finally {
+        writes.mockRestore();
+      }
+      expect(disk()).toBe(JSON.stringify(refused));
+      chat.close();
+      const next = await open(main, "w2");
+      expect(next.readUnsentMessage(messageId)?.offerId).toBe(refused?.offerId);
+      expect(
+        await next.state().recoverUnsentMessage(messageId, { kind: "remove" }),
+      ).toBe(true);
+      expect(next.readUnsentMessage(messageId)).toBeNull();
+      expect(next.sends()).toHaveLength(0);
+    },
+  );
+
   it.each(["retry", "reload", "accepted"] as const)(
     storage +
       " retains a manually retried send through a frame ack and a second loss before %s",
@@ -102,14 +181,7 @@ for (const storage of ["browser", "desktop"] as const) {
           ? await start(null, nodeUndeliveredSendsFs)
           : null;
       const chat = await open(main, "w1");
-      chat.state().sendMessage({
-        content: sendable(MESSAGE_CONTENT),
-        sender: { type: "user", userId: USER },
-        settings: PICKED_SETTINGS,
-        attachments: [],
-        deliveryPolicy: "auto",
-        restore: { content: MESSAGE_CONTENT, browserAnnotations: [] },
-      });
+      chat.sendFirst();
       const { messageId, clientActionId } = chat.sends()[0];
       const key = recordKey("traycer-gui-app:unsent-messages", messageId);
       const disk = () => (main ? main.read(key) : localStorage.getItem(key));

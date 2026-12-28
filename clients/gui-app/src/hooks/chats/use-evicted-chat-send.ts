@@ -204,7 +204,7 @@ function savedPredecessors(address: ReconnectAddress) {
     .map(({ messageId, sentAt }) => ({ messageId, sentAt }));
 }
 
-export function reconnectPredecessors(
+function reconnectPredecessors(
   state: ChatSessionState,
   address: ReconnectAddress,
 ) {
