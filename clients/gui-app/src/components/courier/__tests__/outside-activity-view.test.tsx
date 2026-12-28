@@ -7,6 +7,8 @@ import {
   outsideRow,
   priya,
   queuedOutside,
+  posted,
+  turn,
 } from "./courier-outside-folds-support";
 import { foldOutsideActivity } from "../courier-outside-folds";
 import { activityTabLine } from "../outside-activity-tab";
@@ -463,6 +465,65 @@ describe("OutsideActivityView", () => {
         );
       },
     );
+    it.each([
+      ["Show all", null],
+      ["place", JSON.stringify(["slack", ENG.id])],
+    ] as const)(
+      "keeps the original %s tab through requeue and answer, but not cancellation",
+      (_, place) => {
+        const initial = drawRun(
+          [original],
+          { events: [], activeTurn: null },
+          [],
+          asListed,
+        );
+        const lineId = initial.targets.get(id)?.line;
+        if (!lineId) throw new Error("missing original delivery");
+        const tab = { ...NODE, lineId, place, memberKey: id };
+        const restored = parseTileRef(serializeTileRef(tab));
+        if (restored?.type !== "outside-activity")
+          throw new Error("activity tile did not restore");
+        const held = indexedOnly();
+        const answered = drawRun(
+          [
+            {
+              ...outsideRow(priya(queued.messageId, DAY_ONE + 1)),
+              message: { ...original.message, ended: true },
+            },
+            turn("replied", DAY_ONE + 2, [
+              posted("reply", DAY_ONE + 2, queued.messageId),
+            ]),
+          ],
+          { events: [], activeTurn: null },
+          [],
+          asListed,
+        );
+        const cancelled = drawRun(
+          [],
+          {
+            ...run,
+            waitingPersonSends: [
+              queuedOutside("other", "unrelated", "slack", DAY_ONE + 1),
+            ],
+          },
+          [],
+          asListed,
+        );
+        expect(held.targets.get(id)).toBe(held.targets.get(queued.messageId));
+        for (const node of [tab, restored]) {
+          expect(activityTabLine(held, node)).toMatchObject({
+            count: 1,
+            held: 1,
+          });
+          expect(activityTabLine(answered, node)).toMatchObject({
+            count: 1,
+            answered: 1,
+          });
+          expect(activityTabLine(cancelled, node)).toBeUndefined();
+        }
+      },
+    );
+
     it("counts the held delivery once with the original arrival loaded", () => {
       const drawn = drawRun([original], run, [], asListed);
       expect([...drawn.lines.values()]).toMatchObject([

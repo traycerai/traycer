@@ -678,6 +678,10 @@ function linkPart(
   if (part.arrival) targets.set(part.arrival.messageId, target);
   if (row.kind === "hydrated") {
     if (!targets.has(row.model.id)) targets.set(row.model.id, target);
+    // A tab opened before Stop remembers the first arrival, even after the
+    // same delivery is queued or answered under a fresh message id.
+    const delivery = part.arrival && row.model.externalMessage?.deliveryId;
+    if (delivery && !targets.has(delivery)) targets.set(delivery, target);
     for (const segment of assistantTurnPartSegments(
       row.model.segments,
       row.part,
