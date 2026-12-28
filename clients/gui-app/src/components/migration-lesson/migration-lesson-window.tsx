@@ -67,13 +67,13 @@ export function MigrationLessonContent(props: {
   const changeView = (view: BeforeNowState): void => {
     changeLesson(visit, { view });
   };
-  const view = useLightDoneChange(
+  const view = useLightDoneChange({
     epicId,
-    rows.allIds,
+    chatIds: rows.allIds,
     pairs,
-    visit.view,
-    changeView,
-  );
+    view: visit.view,
+    onViewChange: changeView,
+  });
   const [search, setSearch] = useState("");
   const canSearch =
     chats.filter((chat) => !chat.isArchived).length > MOST_WITHOUT_SEARCH;

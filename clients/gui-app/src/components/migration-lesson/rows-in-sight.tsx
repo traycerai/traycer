@@ -87,20 +87,16 @@ interface Part {
   readonly isRow: boolean;
 }
 
-export function isLongList(rows: number): boolean {
-  return rows > MOST_ROWS;
-}
-
 /**
- * Around all rows of one scrolled list. In a long one each run of rows out of
+ * Around all `rows` of one scrolled list. In a long one each run of rows out of
  * sight is one empty block of their height, so the browser lays the list out as
  * if all were there.
  */
 export function LongList(props: {
-  readonly isLong: boolean;
+  readonly rows: number;
   readonly children: ReactNode;
 }): ReactNode {
-  const { isLong } = props;
+  const isLong = props.rows > MOST_ROWS;
   const runs = useRef<Runs>(new Map());
   useLayoutEffect(() => {
     if (isLong) lookAt(runs.current);
@@ -173,7 +169,7 @@ export function RowsInSight(props: {
     }
     runs.set(around, {
       look: (sight) => {
-        const next = drawnFor(around, rows, parts, drawn, sight);
+        const next = drawnFor(around, { rows, parts, drawn }, sight);
         if (next !== drawn) setDrawn(({ touched }) => ({ ...next, touched }));
       },
       touch: (target) => {
@@ -251,14 +247,17 @@ function blockHeight(rows: readonly ListRow[], { extra }: Drawn): string {
   return `calc(${String(rem)}rem + ${String(px)}px)`;
 }
 
-/** What of the `rows` in `around` is in sight, as `parts` of it stand there. */
+/** What of the `rows` is in sight, as `parts` of them stand in `around`. */
 function drawnFor(
   around: HTMLElement,
-  rows: readonly ListRow[],
-  parts: readonly Part[],
-  drawn: Drawn,
+  now: {
+    readonly rows: readonly ListRow[];
+    readonly parts: readonly Part[];
+    readonly drawn: Drawn;
+  },
   sight: Sight,
 ): Drawn {
+  const { rows, parts, drawn } = now;
   let from = rows.length;
   let to = 0;
   const extra = new Map(drawn.extra);
@@ -315,8 +314,7 @@ function lookAt(runs: Runs): void {
 function scrollersAround(runs: Runs): readonly Element[] {
   const [some] = runs.keys();
   const found: Element[] = [];
-  let at = some?.parentElement ?? null;
-  for (; at !== null; at = at.parentElement)
+  for (let at: Element | null = some; at !== null; at = at.parentElement)
     if (/auto|scroll|hidden|clip/.test(getComputedStyle(at).overflowY))
       found.push(at);
   return found;
@@ -327,11 +325,11 @@ const STOPS =
   'a[href], button:enabled:not([tabindex="-1"]), input:enabled:not([tabindex="-1"])';
 
 /**
- * Stands right before a long list, seen only when Tab reaches it. It goes to what
- * comes after the list.
+ * Stands right before a list of so many rows, in front of a long one, and is seen
+ * only when Tab reaches it. It goes to what comes after the list.
  */
-export function SkipList(): ReactNode {
-  return (
+export function SkipList(props: { readonly rows: number }): ReactNode {
+  return props.rows <= MOST_ROWS ? null : (
     <div className="relative">
       <button
         type="button"

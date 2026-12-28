@@ -57,11 +57,16 @@ export function isListOfMany(rows: readonly BeforeNowRow[]): boolean {
 }
 
 /** What an open list shows of its rows, and how many chats it leaves out. */
+export interface ShownRows {
+  readonly rows: readonly BeforeNowRow[];
+  readonly more: number;
+}
+
 export function shownRows(
   { lit, whole, changed }: BeforeNowState,
   id: string,
   rows: readonly BeforeNowRow[],
-): { readonly rows: readonly BeforeNowRow[]; readonly more: number } {
+): ShownRows {
   if (whole.has(id) || !isListOfMany(rows)) return { rows, more: 0 };
   let n = 0;
   const shown = rows.filter(({ chat }) => {

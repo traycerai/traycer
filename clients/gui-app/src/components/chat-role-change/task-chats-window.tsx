@@ -172,7 +172,13 @@ function Content(props: {
           open: new Set([group.top.id]),
         };
   });
-  const view = useLightDoneChange(epicId, rows.allIds, pairs, visit, setView);
+  const view = useLightDoneChange({
+    epicId,
+    chatIds: rows.allIds,
+    pairs,
+    view: visit,
+    onViewChange: setView,
+  });
   const [search, setSearch] = useState("");
   const wanted = search.trim();
   const found = useMemo(

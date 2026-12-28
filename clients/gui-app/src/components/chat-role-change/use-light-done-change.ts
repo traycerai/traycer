@@ -15,15 +15,16 @@ import {
  * the `view` in which that chat is always shown, and so is one whose change is on
  * its way or was refused.
  */
-export function useLightDoneChange(
-  epicId: string,
-  chatIds: readonly string[],
-  pairs: readonly BeforeNowPair[],
-  view: BeforeNowState,
-  onViewChange: (view: BeforeNowState) => void,
-): BeforeNowState {
+export function useLightDoneChange(props: {
+  readonly epicId: string;
+  readonly chatIds: readonly string[];
+  readonly pairs: readonly BeforeNowPair[];
+  readonly view: BeforeNowState;
+  readonly onViewChange: (view: BeforeNowState) => void;
+}): BeforeNowState {
+  const { epicId, pairs, view } = props;
   const showDone = useEffectEvent(({ chatId }: DoneChange) => {
-    onViewChange({
+    props.onViewChange({
       ...withLit(view, pairs, { chatId, from: "before" }),
       changed: new Set([...view.changed, chatId]),
     });
@@ -35,7 +36,7 @@ export function useLightDoneChange(
       }),
     [epicId],
   );
-  const others = useChatsWithChange(epicId, chatIds);
+  const others = useChatsWithChange(epicId, props.chatIds);
   return useMemo(
     () => ({ ...view, changed: new Set([...view.changed, ...others]) }),
     [view, others],
