@@ -1,0 +1,422 @@
+import {
+  POOL_HOST_ID,
+  poolHostDirectoryEntry,
+} from "@traycer-clients/shared/host-client/host-directory";
+import { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import {
+  MockHostMessenger,
+  type MockHandlerMap,
+} from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import { FakeStreamClient } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import type { SchemaVersion } from "@traycer/protocol/framework/index";
+import type {
+  HostCommunicationGraphCloudFeedEvent,
+  HostCommunicationGraphFeedPageResponseV10,
+} from "@traycer/protocol/host/epic/communication-graph";
+import { afterEach, expect, it, vi } from "vitest";
+import {
+  pairCursor,
+  pairEvent,
+  pairPosition,
+} from "@/components/agent-conversation/__tests__/pair-read-fixtures";
+import {
+  PagedEnvironmentGraphArm,
+  type PagedArmSnapshot,
+} from "@/lib/comm-graph/comm-graph-environment-arm";
+import type { StretchPosition } from "@/lib/comm-graph/held-stretch-reader";
+import type { StretchRow } from "@/lib/comm-graph/held-stretch";
+import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
+import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
+
+const PAGE = "environment.communicationGraph.readPage";
+const TAIL = "environment.communicationGraph.subscribe";
+const HEAD = "ffffffff-ffff-7fff-bfff-ffffffffffff";
+const EPIC = "task";
+const ENVIRONMENT = "team";
+const LIVE = { kind: "live" } as const;
+const FIRST = { kind: "first" } as const;
+
+function message(id: number) {
+  return pairEvent({
+    id,
+    from: "sender",
+    to: "receiver",
+    messageText: `Message ${id}`,
+    originRefId: `receipt-${id}`,
+  });
+}
+
+function page(
+  head: number,
+  ...ids: number[]
+): HostCommunicationGraphFeedPageResponseV10 {
+  return {
+    events: ids.map((id) => ({
+      ...message(id),
+      peerEnd: null,
+    })),
+    resumeCursor: { ingestVersion: head, eventId: HEAD },
+    next: null,
+    taskId: EPIC,
+    chats: [],
+  };
+}
+
+function openingAtFirst(): HostCommunicationGraphFeedPageResponseV10 {
+  return {
+    ...page(1000, ...Array.from({ length: 251 }, (_, index) => index + 1)),
+    next: pairPosition(251),
+  };
+}
+
+class Streams extends FakeStreamClient {
+  readOpen: (() => unknown) | null = null;
+
+  override subscribeWithParamsProvider(
+    method: string,
+    params: (version: SchemaVersion | null) => unknown,
+  ) {
+    this.readOpen = () => params(null);
+    return super.subscribeWithParamsProvider(method, params);
+  }
+
+  frame(input: {
+    readonly headVersion: number;
+    readonly generation: number;
+    readonly events: ReadonlyArray<HostCommunicationGraphCloudFeedEvent>;
+    readonly caughtUp: boolean;
+  }): void {
+    const cursor = input.events.at(-1);
+    this.sessions.at(-1)?.emit(
+      {
+        kind: "events",
+        hasBinaryPayload: false,
+        epicId: EPIC,
+        cursor:
+          cursor === undefined
+            ? null
+            : { ingestVersion: cursor.ingestVersion, eventId: cursor.eventId },
+        ...input,
+      },
+      null,
+    );
+  }
+}
+
+const arms: PagedEnvironmentGraphArm[] = [];
+afterEach(() => {
+  for (const arm of arms.splice(0)) arm.dispose();
+});
+
+function open(
+  handlers: MockHandlerMap<HostRpcRegistry>,
+  position: StretchPosition,
+) {
+  const pool = poolHostDirectoryEntry("wss://pool.invalid/rpc");
+  if (pool === null) throw new Error("Missing test pool");
+  const messenger = new MockHostMessenger<HostRpcRegistry>({
+    registry: hostRpcRegistry,
+    requestId: () => "page",
+    handlers,
+  });
+  const client = new HostClient<HostRpcRegistry>({
+    registry: hostRpcRegistry,
+    schedulingPolicy: hostRpcSchedulingPolicy,
+    invalidator: { invalidateHostScope: () => undefined },
+    findHostById: (id) => (id === pool.hostId ? pool : null),
+    messenger,
+  });
+  client.setRequestContext(
+    createRequestContextFixture({ origin: "renderer", bearerToken: "viewer" }),
+  );
+  const streams = new Streams(true);
+  const listeners = new Set<(snapshot: PagedArmSnapshot) => void>();
+  const snapshots: PagedArmSnapshot[] = [];
+  const onRows = vi.fn<(rows: ReadonlyArray<StretchRow> | null) => void>();
+  const arm = new PagedEnvironmentGraphArm(
+    {
+      client: client.createRequester(pool),
+      streams,
+      epicId: EPIC,
+      environmentId: ENVIRONMENT,
+      poolHostId: POOL_HOST_ID,
+      isKnownChat: () => true,
+      onRows,
+    },
+    position,
+    () => {
+      const snapshot = arm.getSnapshot();
+      snapshots.push(snapshot);
+      for (const listener of listeners) listener(snapshot);
+    },
+  );
+  arms.push(arm);
+  return {
+    arm,
+    messenger,
+    streams,
+    onRows,
+    snapshots,
+    when(
+      wanted: (snapshot: PagedArmSnapshot) => boolean,
+    ): Promise<PagedArmSnapshot> {
+      const state = arm.getSnapshot();
+      if (wanted(state)) return Promise.resolve(state);
+      return new Promise((resolve) => {
+        const listener = (snapshot: PagedArmSnapshot): void => {
+          if (!wanted(snapshot)) return;
+          listeners.delete(listener);
+          resolve(snapshot);
+        };
+        listeners.add(listener);
+      });
+    },
+  };
+}
+
+it("opens only after the newest page and resumes from its exact applied pair", async () => {
+  const head =
+    Promise.withResolvers<HostCommunicationGraphFeedPageResponseV10>();
+  const view = open({ [PAGE]: () => head.promise }, LIVE);
+  expect(view.streams.subscribes).toEqual([]);
+  head.resolve(page(7, 7));
+  const shown = await view.when((snapshot) => snapshot.state === "ready");
+  expect(
+    view.messenger.calls.map(({ method, params }) => ({ method, params })),
+  ).toEqual([
+    {
+      method: PAGE,
+      params: {
+        epicId: EPIC,
+        environmentId: ENVIRONMENT,
+        direction: "before",
+        cursor: null,
+        includeCursor: false,
+        maxRows: 500,
+        maxBytes: 524_288,
+      },
+    },
+  ]);
+  expect(view.streams.subscribes).toEqual([
+    {
+      method: TAIL,
+      params: {
+        epicId: EPIC,
+        environmentId: ENVIRONMENT,
+        sinceCursor: { ingestVersion: 7, eventId: HEAD },
+      },
+    },
+  ]);
+  view.streams.frame({
+    headVersion: 8,
+    generation: 0,
+    events: [message(8)],
+    caughtUp: false,
+  });
+  view.streams.sessions[0].emitStatus("reconnecting");
+  expect(view.streams.readOpen?.()).toMatchObject({
+    sinceCursor: pairCursor(8),
+  });
+  view.streams.sessions[0].emitStatus("open");
+  view.streams.frame({
+    headVersion: 8,
+    generation: 0,
+    events: [{ ...message(9), ingestVersion: 8 }],
+    caughtUp: true,
+  });
+
+  const state = view.arm.getSnapshot();
+  expect(state.lifetime).toBe(shown.lifetime);
+  expect(state.window?.stretch.rows.map((row) => row.id)).toEqual([7, 8, 9]);
+  expect(
+    view.onRows.mock.calls.map(([rows]) => rows?.map((row) => row.id)),
+  ).toEqual([[8], [9]]);
+  expect(view.arm.appliedThrough).toEqual({ ingestVersion: 8, eventId: HEAD });
+  expect(view.streams.readOpen?.()).toMatchObject({
+    sinceCursor: { ingestVersion: 8, eventId: pairCursor(9).eventId },
+  });
+});
+
+it("retains the ready window after a failed seek and retries that arm", async () => {
+  const needed =
+    Promise.withResolvers<HostCommunicationGraphFeedPageResponseV10>();
+  const read = vi
+    .fn<
+      () =>
+        | HostCommunicationGraphFeedPageResponseV10
+        | Promise<HostCommunicationGraphFeedPageResponseV10>
+    >()
+    .mockImplementationOnce(openingAtFirst)
+    .mockImplementationOnce(() => needed.promise);
+  const view = open({ [PAGE]: read }, FIRST);
+  const shown = await view.when((snapshot) => snapshot.state === "ready");
+  view.arm.ask(LIVE, null);
+  needed.reject(new Error("Pool timeout"));
+  const failed = await view.when((snapshot) => snapshot.state === "failed");
+  expect(failed.window).toBe(shown.window);
+  expect(failed.lifetime).toBe(shown.lifetime);
+
+  read.mockReturnValueOnce(page(1000, 1000));
+  view.arm.retry();
+  const ready = await view.when((snapshot) => snapshot.state === "ready");
+  expect(ready.window?.position).toBe(LIVE);
+  expect(ready.window?.stretch.rows.map((row) => row.id)).toEqual([1000]);
+  expect(ready.lifetime).toBe(shown.lifetime);
+});
+
+it("clears the old feed before starting over on a lower head", async () => {
+  const newPage =
+    Promise.withResolvers<HostCommunicationGraphFeedPageResponseV10>();
+  const read = vi
+    .fn<
+      () =>
+        | HostCommunicationGraphFeedPageResponseV10
+        | Promise<HostCommunicationGraphFeedPageResponseV10>
+    >()
+    .mockReturnValueOnce(page(10, 10))
+    .mockImplementationOnce(() => newPage.promise);
+  const view = open({ [PAGE]: read }, LIVE);
+  const shown = await view.when((snapshot) => snapshot.state === "ready");
+  view.streams.frame({
+    headVersion: 3,
+    generation: 0,
+    events: [],
+    caughtUp: true,
+  });
+  expect(view.arm.getSnapshot()).toMatchObject({
+    state: "loading",
+    window: null,
+    lifetime: null,
+  });
+  expect(view.snapshots.at(-1)).toBe(view.arm.getSnapshot());
+  expect(view.streams.sessions[0].closed).toBe(true);
+  newPage.resolve(page(3, 3));
+  const rebased = await view.when((snapshot) => snapshot.state === "ready");
+  expect(rebased.lifetime).not.toBe(shown.lifetime);
+  expect(rebased.window?.stretch.rows.map((row) => row.id)).toEqual([3]);
+  expect(view.streams.readOpen?.()).toMatchObject({
+    sinceCursor: { ingestVersion: 3, eventId: HEAD },
+  });
+});
+
+it("leaves a refused first arm out and rereads it after attachment", async () => {
+  const read = vi
+    .fn(() => page(0))
+    .mockImplementationOnce(() => {
+      throw new HostRpcError({
+        code: "FORBIDDEN",
+        message: "The task does not belong to this team",
+        requestId: "page",
+        method: PAGE,
+        fatalDetails: null,
+      });
+    });
+  const view = open({ [PAGE]: read }, LIVE);
+  const refused = await view.when((snapshot) => snapshot.state === "withdrawn");
+  expect(refused.window).toBeNull();
+  expect(view.streams.subscribes).toEqual([]);
+  view.arm.reattach();
+  await view.when((snapshot) => snapshot.state === "ready");
+  expect(view.streams.readOpen?.()).toMatchObject({
+    sinceCursor: { ingestVersion: 0, eventId: HEAD },
+  });
+});
+
+it("opens a fresh page on attachment before a late refusal from the old arm", async () => {
+  const read = vi.fn(() => page(2, 2)).mockReturnValueOnce(page(1, 1));
+  const view = open({ [PAGE]: read }, LIVE);
+  const old = await view.when((snapshot) => snapshot.state === "ready");
+  const oldTail = view.streams.sessions[0];
+
+  view.arm.reattach();
+  expect(view.arm.getSnapshot().window).toBeNull();
+  oldTail.emitFatalWithCode("FORBIDDEN", "Previous task attachment");
+  const fresh = await view.when((snapshot) => snapshot.state === "ready");
+
+  expect(fresh.lifetime).not.toBe(old.lifetime);
+  expect(fresh.window?.stretch.rows.map((row) => row.id)).toEqual([2]);
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(view.streams.readOpen?.()).toMatchObject({
+    sinceCursor: { ingestVersion: 2, eventId: HEAD },
+  });
+});
+
+it("keeps rows across generations and withdraws them when membership ends", async () => {
+  const view = open({ [PAGE]: () => page(1, 1) }, LIVE);
+  const shown = await view.when((snapshot) => snapshot.state === "ready");
+  view.streams.frame({
+    headVersion: 1,
+    generation: 1,
+    events: [],
+    caughtUp: true,
+  });
+  expect(view.arm.getSnapshot().window).toBe(shown.window);
+
+  view.streams.sessions[0].emitFatalWithCode(
+    "TEAM_MEMBER_REMOVED",
+    "Left the team",
+  );
+  expect(view.arm.getSnapshot()).toMatchObject({
+    state: "withdrawn",
+    window: null,
+    lifetime: null,
+  });
+  expect(view.streams.sessions[0].closed).toBe(true);
+  expect(view.onRows).toHaveBeenCalledWith(null);
+});
+
+it("withdraws the arm when a speculative page is refused after the picture is ready", async () => {
+  const extra =
+    Promise.withResolvers<HostCommunicationGraphFeedPageResponseV10>();
+  const view = open(
+    {
+      [PAGE]: ({ cursor }) =>
+        cursor === null ? openingAtFirst() : extra.promise,
+    },
+    FIRST,
+  );
+  const shown = await view.when((snapshot) => snapshot.state === "ready");
+  view.arm.ask(FIRST, "newer");
+  expect(view.arm.getSnapshot().window).toBe(shown.window);
+  extra.reject(
+    new HostRpcError({
+      code: "FORBIDDEN",
+      message: "The task was detached",
+      requestId: "page",
+      method: PAGE,
+      fatalDetails: null,
+    }),
+  );
+  const withdrawn = await view.when(
+    (snapshot) => snapshot.state === "withdrawn",
+  );
+  expect(withdrawn.window).toBeNull();
+  expect(view.streams.sessions[0].closed).toBe(true);
+});
+
+it("closes the tail and ignores an outstanding seek when released", async () => {
+  const asked = Promise.withResolvers<void>();
+  const pending =
+    Promise.withResolvers<HostCommunicationGraphFeedPageResponseV10>();
+  const view = open(
+    {
+      [PAGE]: ({ direction }) => {
+        if (direction === "after") return openingAtFirst();
+        asked.resolve();
+        return pending.promise;
+      },
+    },
+    FIRST,
+  );
+  await view.when((snapshot) => snapshot.state === "ready");
+  view.arm.ask(LIVE, null);
+  await asked.promise;
+  view.arm.dispose();
+  expect(view.streams.sessions[0].closed).toBe(true);
+  pending.resolve(page(1000, 1000));
+  await pending.promise;
+  expect(view.arm.getSnapshot().window).toBeNull();
+  expect(view.streams.subscribes).toHaveLength(1);
+});
