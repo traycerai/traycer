@@ -370,6 +370,7 @@ export function useEpicIndexCheckedDelete(
     const selectionAllowsDispatch = () =>
       route === "checked" || legacySelectionIsCurrent();
     if (!selectionAllowsDispatch()) return null;
+    const authorityEpoch = session.store.getState().authorityEpoch;
     const press = takePress();
     const current = () =>
       !writePressEnded(press) &&
@@ -388,13 +389,18 @@ export function useEpicIndexCheckedDelete(
         isCurrent: current,
         // The delete can remove its own row and refresh the index before the reply.
         // Accept only the receipt. Dispatch and UI effects still require the binding.
-        acceptsDetachedReceipt: () =>
-          source === "row" &&
-          binding.current === null &&
-          !writePressEnded(press) &&
-          client.getActiveHostId() === authority.hostId &&
-          session.store.getState().indexConfirmed &&
-          deleteRoute(authority.hostId) === route,
+        acceptsDetachedReceipt: () => {
+          const index = session.store.getState();
+          return (
+            source === "row" &&
+            binding.current === null &&
+            !writePressEnded(press) &&
+            client.getActiveHostId() === authority.hostId &&
+            index.indexConfirmed &&
+            index.authorityEpoch === authorityEpoch &&
+            deleteRoute(authority.hostId) === route
+          );
+        },
         mayEdit,
         press,
         targets: targets.map((target) => {

@@ -340,16 +340,18 @@ describe("an artifact row's Delete dialog across a loss of the index's standing"
   });
 
   it.each([
-    "checked",
-    "legacy",
-    "checked refreshed",
-    "legacy refreshed",
-    "pending",
-    "lost confirmation",
+    ["checked", "unchanged", false],
+    ["legacy", "unchanged", false],
+    ["checked", "refreshed", false],
+    ["legacy", "refreshed", false],
+    ["checked", "replacement", true],
+    ["legacy", "replacement", true],
+    ["checked", "pending", true],
+    ["checked", "unconfirmed", true],
   ] as const)(
-    "handles a %s delete reply after the row leaves the tree",
-    async (route) => {
-      const legacy = route === "legacy" || route === "legacy refreshed";
+    "handles a %s delete reply after the row leaves the tree (%s)",
+    async (route, scenario, warns) => {
+      const legacy = route === "legacy";
       if (legacy)
         act(() =>
           recordNegotiatedHostMethods(
@@ -372,21 +374,21 @@ describe("an artifact row's Delete dialog across a loss of the index's standing"
       expect(rig.queryClient.isMutating()).toBe(1);
       expect(toasts.messages).toEqual([]);
 
-      if (route === "lost confirmation") loseStanding(rig);
-      if (route === "legacy refreshed" || route === "checked refreshed") {
+      if (scenario === "replacement")
+        act(() => rig.lane.changeAuthorityEpoch("replacement-task"));
+      if (scenario === "unconfirmed") loseStanding(rig);
+      if (scenario === "refreshed") {
         loseStanding(rig);
         regainStanding(rig);
       }
       act(() => {
         if (legacy) held.release({ deleted: true });
-        else if (route === "pending") held.release({ outcome: "pending" });
+        else if (scenario === "pending") held.release({ outcome: "pending" });
         else held.release(DELETE_OK);
       });
       await waitFor(() => expect(rig.queryClient.isMutating()).toBe(0));
       expect(toasts.messages).toEqual(
-        route === "pending" || route === "lost confirmation"
-          ? [HOST_UNKNOWN_OUTCOME_NOTICE]
-          : [],
+        warns ? [HOST_UNKNOWN_OUTCOME_NOTICE] : [],
       );
       expect(deleteRequests()).toHaveLength(legacy ? 0 : 1);
       expect(legacyIds()).toHaveLength(legacy ? 1 : 0);
