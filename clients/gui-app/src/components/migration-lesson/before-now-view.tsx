@@ -1218,19 +1218,31 @@ function NowRows(props: {
 }): ReactNode {
   const { pair, nowTitle, list } = props;
   // In the wait a chat not known yet is as high as its old row, so the two are
-  // level while nothing is known of the pair.
+  // level while nothing is known of the pair. An empty row stands beside the fold
+  // of the old ones, where the fold of the workers comes.
   const inside = chatsIn(nowTitle === "After" ? oldChatsInside(pair).rows : []);
-  return shownGroups(pair, list).map((group) => {
+  const groups = shownGroups(pair, list);
+  return groups.map((group, index) => {
     const isLower = group.top.kind === "not-known" && inside.has(group.top);
+    const isBesideFold =
+      isLower && list.foldsBefore && index === 1 && isAlone(groups[0]);
     return (
-      <GroupRows
-        key={group.top.id}
-        group={group}
-        topRow={rowHeight(list.use.isPhone, !isLower)}
-        list={list}
-      />
+      <Fragment key={group.top.id}>
+        {isBesideFold ? (
+          <div aria-hidden className={rowHeight(list.use.isPhone, false)} />
+        ) : null}
+        <GroupRows
+          group={group}
+          topRow={rowHeight(list.use.isPhone, !isLower)}
+          list={list}
+        />
+      </Fragment>
     );
   });
+}
+
+function isAlone({ threads, workers }: NowGroup): boolean {
+  return threads.length === 0 && workers.length === 0;
 }
 
 function GroupRows(props: {
