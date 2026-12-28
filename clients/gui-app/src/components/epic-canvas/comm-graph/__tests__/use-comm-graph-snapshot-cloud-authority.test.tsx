@@ -12,10 +12,8 @@ import {
 import type { HostCommunicationGraphCloudFeedEvent } from "@traycer/protocol/host/epic/communication-graph";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
-import {
-  useCommGraphComposition,
-  useCommGraphSnapshot,
-} from "@/components/epic-canvas/comm-graph/use-comm-graph-snapshot";
+import { useCommGraphHeldFeed } from "@/components/epic-canvas/comm-graph/use-comm-graph-held-feed";
+import { useCommGraphComposition } from "@/components/epic-canvas/comm-graph/use-comm-graph-snapshot";
 import { listedComputer } from "@/lib/comm-graph/__tests__/listed-computers";
 import { __setCommGraphCloudSubscriptionOpenerForTests } from "@/lib/comm-graph/comm-graph-opener-override";
 import {
@@ -88,7 +86,7 @@ function cloudEvent(
   };
 }
 
-describe("useCommGraphSnapshot cloud authority", () => {
+describe("the graph's feed and cloud authority", () => {
   beforeEach(() => {
     // Frames publish as they are applied: these cases read the snapshot in
     // the tick they push in.
@@ -128,7 +126,7 @@ describe("useCommGraphSnapshot cloud authority", () => {
       return { close: vi.fn() };
     });
 
-    renderHook(() => useCommGraphSnapshot("epic-1", ["origin-a"], null));
+    renderHook(() => useCommGraphHeldFeed("epic-1", ["origin-a"], null));
 
     // Pending: the relay has not answered yet.
     await waitFor(() => expect(cloudRequests).toHaveLength(1));
@@ -147,7 +145,7 @@ describe("useCommGraphSnapshot cloud authority", () => {
       return { close: vi.fn() };
     });
 
-    renderHook(() => useCommGraphSnapshot("epic-1", ["origin-a"], null));
+    renderHook(() => useCommGraphHeldFeed("epic-1", ["origin-a"], null));
     await waitFor(() => expect(cloudRequests).toHaveLength(1));
 
     act(() => cloudRequests[0].handlers.onStatus("unsupported"));
@@ -163,7 +161,7 @@ describe("useCommGraphSnapshot cloud authority", () => {
   it("ignores rows already cached in the local manager from a prior session", async () => {
     // Simulates upgrading from a build that still fed the local fan-in: an
     // epic can carry a populated, detached local manager from before this
-    // change. `useCommGraphSnapshot` must never read it, in any cloud state.
+    // change. The graph's feed must never read it, in any cloud state.
     const staleClaim = {};
     const staleClose = vi.fn();
     // `acquireCommGraphSubscription` requires the registry entry to already
@@ -213,7 +211,7 @@ describe("useCommGraphSnapshot cloud authority", () => {
     });
 
     const { result } = renderHook(() =>
-      useCommGraphSnapshot("epic-1", ["origin-a"], null),
+      useCommGraphHeldFeed("epic-1", ["origin-a"], null),
     );
     // Pending: the stale row must not leak in before the relay answers.
     expect(result.current.events).toEqual([]);
@@ -243,7 +241,7 @@ describe("useCommGraphSnapshot cloud authority", () => {
     });
 
     const { result } = renderHook(() =>
-      useCommGraphSnapshot("epic-1", ["origin-a"], null),
+      useCommGraphHeldFeed("epic-1", ["origin-a"], null),
     );
     await waitFor(() => expect(cloudRequests).toHaveLength(1));
     act(() => {
@@ -296,7 +294,7 @@ describe("useCommGraphSnapshot cloud authority", () => {
     expect(result.current.hosts[0]?.status).toBe("live");
   });
 
-  it("reports initialHistoryCaughtUp false after a bounded snapshot and true only once onCaughtUp fires", async () => {
+  it("is not opened by a bounded snapshot, only once onCaughtUp fires", async () => {
     // Snapshot and caught-up progress are distinct wire frames - a bounded
     // initial snapshot is not itself a completeness claim, and the hook must
     // not treat the two as one signal.
@@ -307,7 +305,7 @@ describe("useCommGraphSnapshot cloud authority", () => {
     });
 
     const { result } = renderHook(() =>
-      useCommGraphSnapshot("epic-1", ["origin-a"], null),
+      useCommGraphHeldFeed("epic-1", ["origin-a"], null),
     );
     await waitFor(() => expect(cloudRequests).toHaveLength(1));
 
@@ -318,7 +316,7 @@ describe("useCommGraphSnapshot cloud authority", () => {
     expect(result.current.events.map((event) => event.eventId)).toEqual([
       "cloud-event",
     ]);
-    expect(result.current.initialHistoryCaughtUp).toBe(false);
+    expect(result.current.opened).toBe(false);
 
     act(() =>
       cloudRequests[0].handlers.onCaughtUp(
@@ -326,7 +324,7 @@ describe("useCommGraphSnapshot cloud authority", () => {
         20,
       ),
     );
-    expect(result.current.initialHistoryCaughtUp).toBe(true);
+    expect(result.current.opened).toBe(true);
   });
 
   it("rebases a held local cursor onto the equivalent canonical cloud row", async () => {
@@ -336,7 +334,7 @@ describe("useCommGraphSnapshot cloud authority", () => {
       return { close: vi.fn() };
     });
 
-    renderHook(() => useCommGraphSnapshot("epic-1", ["origin-a"], null));
+    renderHook(() => useCommGraphHeldFeed("epic-1", ["origin-a"], null));
     await waitFor(() => expect(cloudRequests).toHaveLength(1));
     // A cursor persisted by a build that still read the local plane - the
     // migration path this reconciliation exists for.
@@ -390,7 +388,7 @@ describe("useCommGraphSnapshot cloud authority", () => {
       return { close: vi.fn() };
     });
 
-    renderHook(() => useCommGraphSnapshot("epic-1", ["origin-a"], null));
+    renderHook(() => useCommGraphHeldFeed("epic-1", ["origin-a"], null));
     await waitFor(() => expect(cloudRequests).toHaveLength(1));
     const localEvent = {
       id: 9,
@@ -454,7 +452,7 @@ describe("useCommGraphSnapshot cloud authority", () => {
       return { close: vi.fn() };
     });
 
-    renderHook(() => useCommGraphSnapshot("epic-1", ["origin-a"], null));
+    renderHook(() => useCommGraphHeldFeed("epic-1", ["origin-a"], null));
     await waitFor(() => expect(cloudRequests).toHaveLength(1));
     const localCursor = {
       timestamp: 3_000,
@@ -500,7 +498,7 @@ describe("useCommGraphSnapshot cloud authority", () => {
     });
     useAuthStore.getState().setUnverifiedSession(PROFILE, CONTEXT);
 
-    renderHook(() => useCommGraphSnapshot("epic-1", ["origin-a"], null));
+    renderHook(() => useCommGraphHeldFeed("epic-1", ["origin-a"], null));
 
     // No history authority and no local plane to serve the unverified
     // session either - the relay is simply not claimed without a verdict.
@@ -535,7 +533,7 @@ describe("useCommGraphSnapshot cloud authority", () => {
     });
 
     renderHook(() =>
-      useCommGraphSnapshot("epic-1", ["offline-origin-a"], null),
+      useCommGraphHeldFeed("epic-1", ["offline-origin-a"], null),
     );
 
     await waitFor(() => expect(cloudRequests).toHaveLength(1));
@@ -584,7 +582,7 @@ describe("useCommGraphSnapshot cloud authority", () => {
     });
 
     renderHook(() =>
-      useCommGraphSnapshot("epic-1", ["offline-origin-a"], null),
+      useCommGraphHeldFeed("epic-1", ["offline-origin-a"], null),
     );
 
     await waitFor(() => expect(cloudRequests).toHaveLength(1));
@@ -643,7 +641,7 @@ describe("useCommGraphSnapshot cloud authority", () => {
       directoryEntry("relay-a", { websocketUrl: null }),
     ];
     const { rerender } = renderHook(() =>
-      useCommGraphSnapshot("epic-1", ["relay-a"], null),
+      useCommGraphHeldFeed("epic-1", ["relay-a"], null),
     );
     expect(cloudRequests).toHaveLength(0);
 
@@ -668,7 +666,7 @@ describe("useCommGraphSnapshot cloud authority", () => {
       directoryEntry("relay-a", { publicKey: "public-key-a" }),
     ];
     const { rerender } = renderHook(() =>
-      useCommGraphSnapshot("epic-1", ["relay-a"], null),
+      useCommGraphHeldFeed("epic-1", ["relay-a"], null),
     );
     expect(cloudRequests).toHaveLength(0);
 
@@ -692,7 +690,7 @@ describe("useCommGraphSnapshot cloud authority", () => {
 
     directoryEntries.current = [directoryEntry("relay-a", undefined)];
     const { rerender } = renderHook(() =>
-      useCommGraphSnapshot("epic-1", ["relay-a"], null),
+      useCommGraphHeldFeed("epic-1", ["relay-a"], null),
     );
     await waitFor(() => expect(cloudRequests).toHaveLength(1));
 
@@ -720,7 +718,7 @@ describe("useCommGraphSnapshot cloud authority", () => {
         return { close: vi.fn() };
       });
 
-      renderHook(() => useCommGraphSnapshot("epic-1", ["origin-a"], "zzz-tab"));
+      renderHook(() => useCommGraphHeldFeed("epic-1", ["origin-a"], "zzz-tab"));
 
       await waitFor(() => expect(cloudRequests).toHaveLength(1));
       // Falsification: delete the tab-host hoist at the end of the
@@ -743,7 +741,7 @@ describe("useCommGraphSnapshot cloud authority", () => {
       });
 
       renderHook(() =>
-        useCommGraphSnapshot("epic-1", ["origin-a"], "absent-from-directory"),
+        useCommGraphHeldFeed("epic-1", ["origin-a"], "absent-from-directory"),
       );
 
       await waitFor(() => expect(cloudRequests).toHaveLength(1));
@@ -769,7 +767,7 @@ describe("useCommGraphSnapshot cloud authority", () => {
       });
 
       const { rerender } = renderHook(() =>
-        useCommGraphSnapshot("epic-1", ["origin-a"], "zzz-tab-remote"),
+        useCommGraphHeldFeed("epic-1", ["origin-a"], "zzz-tab-remote"),
       );
       await waitFor(() => expect(cloudRequests).toHaveLength(1));
       expect(cloudRequests[0].hostId).toBe("zzz-tab-remote");
@@ -806,7 +804,7 @@ describe("useCommGraphSnapshot cloud authority", () => {
       });
 
       const { rerender } = renderHook(() =>
-        useCommGraphSnapshot("epic-1", ["origin-a"], "zzz-tab"),
+        useCommGraphHeldFeed("epic-1", ["origin-a"], "zzz-tab"),
       );
       await waitFor(() => expect(cloudRequests).toHaveLength(1));
       expect(cloudRequests[0].hostId).toBe("zzz-tab");
@@ -840,7 +838,7 @@ describe("useCommGraphSnapshot cloud authority", () => {
         directoryEntry("aaa-origin", { websocketUrl: null }),
       ];
       const { rerender } = renderHook(() =>
-        useCommGraphSnapshot("epic-1", ["aaa-origin"], "zzz-tab"),
+        useCommGraphHeldFeed("epic-1", ["aaa-origin"], "zzz-tab"),
       );
       await waitFor(() => expect(cloudRequests).toHaveLength(1));
       expect(cloudRequests[0].hostId).toBe("aaa-origin");

@@ -1,5 +1,11 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { Info } from "lucide-react";
 import { afterEach, describe, expect, it } from "vitest";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import {
+  CommGraphCanvasControls,
+  type CommGraphLegend,
+} from "@/components/epic-canvas/comm-graph/comm-graph-canvas-controls";
 import { OfficeHoverSupplement } from "@/components/epic-canvas/comm-graph/office/office-hover-supplement";
 import { OfficeLegend } from "@/components/epic-canvas/comm-graph/office/office-legend";
 
@@ -94,9 +100,25 @@ describe("OfficeHoverSupplement", () => {
   });
 });
 
+const LEGEND: CommGraphLegend = {
+  label: "What the office signals mean",
+  Icon: Info,
+  Legend: OfficeLegend,
+};
+
+function renderLegend() {
+  render(
+    <TooltipProvider>
+      <CommGraphCanvasControls top={null} actions={[]} legend={LEGEND}>
+        {null}
+      </CommGraphCanvasControls>
+    </TooltipProvider>,
+  );
+}
+
 describe("OfficeLegend", () => {
   it("starts collapsed, so the key never covers the floor unasked", () => {
-    render(<OfficeLegend />);
+    renderLegend();
 
     expect(screen.queryByTestId("comm-graph-office-legend-card")).toBeNull();
     expect(
@@ -107,7 +129,7 @@ describe("OfficeLegend", () => {
   });
 
   it("opens on demand and explains the postures and the envelopes", () => {
-    render(<OfficeLegend />);
+    renderLegend();
 
     fireEvent.click(screen.getByTestId("comm-graph-office-legend-toggle"));
 
@@ -150,7 +172,7 @@ describe("OfficeLegend", () => {
   });
 
   it("closes again on a second press", () => {
-    render(<OfficeLegend />);
+    renderLegend();
     const toggle = screen.getByTestId("comm-graph-office-legend-toggle");
 
     fireEvent.click(toggle);

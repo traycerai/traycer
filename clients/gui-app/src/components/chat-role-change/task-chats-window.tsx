@@ -180,7 +180,7 @@ function Content(props: {
       className={
         isPhone
           ? "flex flex-col"
-          : "flex h-150 flex-col sm:max-w-[min(42rem,calc(100%-2rem),var(--safe-area-width))]"
+          : "flex h-[min(88dvh,37.5rem)] flex-col sm:max-w-[min(42rem,calc(100%-2rem),var(--safe-area-width))]"
       }
     >
       <AskWhatCanChange epicId={epicId} hostIds={hostIds} />

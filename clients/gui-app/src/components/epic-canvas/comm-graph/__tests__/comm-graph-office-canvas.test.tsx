@@ -164,6 +164,8 @@ import type {
   CommGraphTileViewState,
 } from "@/stores/epics/canvas/types";
 import type { TileFindAdapter } from "@/stores/tile-find";
+import { CommGraphTileLayout } from "@/components/epic-canvas/comm-graph/comm-graph-layout";
+import { CommGraphViewModeToggle } from "@/components/epic-canvas/comm-graph/comm-graph-view-mode-toggle";
 import type { CommGraphOfficeCanvasProps } from "@/components/epic-canvas/comm-graph/office/comm-graph-office-canvas";
 import { OfficeStaticLayer } from "@/components/epic-canvas/comm-graph/office/office-static-layer";
 import { useThemeLibraryStore } from "@/stores/settings/theme-library-store";
@@ -175,6 +177,8 @@ import {
 } from "@/lib/comm-graph/office/office-lod";
 import { NAME_TAG_LINE_HEIGHT } from "@/components/epic-canvas/comm-graph/office/office-name-tags";
 import { OFFICE_LABEL_HALO_PX } from "@/components/epic-canvas/comm-graph/office/office-label-space";
+import { commGraphForeignEndAmong } from "@/lib/comm-graph/comm-graph-model";
+import { heldFeedOf } from "@/lib/comm-graph/__tests__/held-feed-fixture";
 
 const OFFICE_VIEW: CommGraphTileViewState = {
   x: 0,
@@ -341,37 +345,42 @@ function officeElement(
   options: OfficeRenderOptions,
   overrides: Partial<CommGraphOfficeCanvasProps>,
 ) {
+  const listed = overrides.agents ?? [ORCHESTRATOR, REVIEWER];
   return (
     <CommGraphOfficeCanvas
       epicId="epic-1"
       tileInstanceId="comm-graph-instance-1"
       agents={[ORCHESTRATOR, REVIEWER]}
-      epicAgents={overrides.agents ?? [ORCHESTRATOR, REVIEWER]}
+      epicAgents={listed}
       placedEvents={options.events}
       asOfEvents={options.events}
       agentIds={visibleIds}
       position={null}
       events={options.events}
+      foreignEndOf={commGraphForeignEndAmong(visibleIds)}
+      held={heldFeedOf({})}
       hosts={[]}
       initialHistoryCaughtUp={false}
       playing={options.playing ?? false}
       pulse={options.pulse}
       pulseKey={options.pulseKey}
       modeToggle={null}
+      notice={null}
       view={OFFICE_VIEW}
       officeView={OFFICE_VIEWS.floor}
       ready
       onRegisterFlush={vi.fn()}
       viewPicker={null}
       onCameraChange={vi.fn()}
-      canOpenAgentForEvent={() => true}
       canJump={() => false}
       onJump={vi.fn()}
       canJumpToSender={() => false}
       onJumpToSender={vi.fn()}
       canJumpToCreated={() => false}
       onJumpToCreated={vi.fn()}
-      onOpenAgent={vi.fn()}
+      openerOf={(agentId) =>
+        listed.some((one) => one.id === agentId) ? vi.fn() : null
+      }
       {...overrides}
     />
   );
@@ -588,6 +597,7 @@ function envelopeRect(visibleIds: ReadonlySet<string>): OfficeRect {
   const statusById = new Map<string, OfficeAgentStatus>();
   const base: OfficeSceneInput = {
     agents,
+
     visibleAgentIds: visibleIds,
     statusById,
     partition: shownOfficePopulation({
@@ -606,6 +616,7 @@ function envelopeRect(visibleIds: ReadonlySet<string>): OfficeRect {
     // parallel scene stays the identical question if the base step changes.
     stepMs: BASE_STEP_MS / 1,
     cursorMs: null,
+    cursorEventId: null,
     clockMs: 0,
     openRequestsByReceiver: new Map(),
     playing: false,
@@ -640,6 +651,7 @@ function sceneWhereabouts(
   const ids = new Set(agents.map((agent) => agent.id));
   scene.sync({
     agents,
+
     visibleAgentIds: ids,
     statusById,
     partition: shownOfficePopulation({
@@ -652,6 +664,7 @@ function sceneWhereabouts(
     pulseKey: null,
     stepMs: BASE_STEP_MS / 1,
     cursorMs: null,
+    cursorEventId: null,
     clockMs: 0,
     openRequestsByReceiver: new Map(),
     playing: false,
@@ -876,6 +889,48 @@ describe("CommGraphOfficeCanvas", () => {
     ).toBe("Lookalike");
   });
 
+  it("tells an agent's panel how far the feed reaches and which end is in another task", () => {
+    // Both ids are agents here, so only the told answer finds the foreign end.
+    const events: ReadonlyArray<CommGraphEvent> = [
+      {
+        ...REQUEST_EVENT,
+        id: 7,
+        senderAgentId: REVIEWER.id,
+        receiverAgentId: ORCHESTRATOR.id,
+        peerEpicId: "epic-peer-123456789",
+      },
+    ];
+    render(
+      withQueryClient(
+        officeElement(
+          new Set([ORCHESTRATOR.id, REVIEWER.id]),
+          { ...STATIC_OFFICE, events },
+          {
+            foreignEndOf: () => "sender",
+            held: heldFeedOf({ older: "more" }),
+          },
+        ),
+      ),
+    );
+
+    fireEvent.click(
+      screen.getByTestId(`comm-graph-office-agent-${ORCHESTRATOR.id}`),
+    );
+
+    expect(
+      screen.getByTestId("comm-graph-agent-panel-older-note").textContent,
+    ).toBe("Earlier messages are not loaded");
+    expect(
+      screen.getByTestId("comm-graph-detail-row-host-1-7").textContent,
+    ).toContain("Task epic-pee");
+    expect(
+      screen.getByTestId("comm-graph-detail-host-1-7-receiver"),
+    ).toBeDefined();
+    expect(
+      screen.queryByTestId("comm-graph-detail-host-1-7-sender"),
+    ).toBeNull();
+  });
+
   it("closes the detail panel when its agent drops out of the as-of visible set", () => {
     const both = new Set([ORCHESTRATOR.id, REVIEWER.id]);
     const view = render(
@@ -905,15 +960,118 @@ describe("CommGraphOfficeCanvas", () => {
     expect(screen.queryByText("Reviewer")).toBeNull();
   });
 
+  it("does not run the clock of a floor held at a position", () => {
+    const { step } = installCanvas();
+    const now = vi.spyOn(Date, "now").mockReturnValue(60_000);
+    const syncSpy = vi.spyOn(OfficeScene.prototype, "sync");
+    render(
+      withQueryClient(
+        officeElement(new Set([ORCHESTRATOR.id]), STATIC_OFFICE, {
+          position: { timestamp: 5_000, hostId: "host-1", id: 1 },
+        }),
+      ),
+    );
+    setIntersecting(true);
+
+    now.mockReturnValue(120_000);
+    step();
+    step();
+
+    expect(syncSpy.mock.lastCall?.[0].clockMs).toBe(5_000);
+  });
+
+  describe("a tile that is resized with nothing else changing", () => {
+    const SMALL = { width: 800, height: 600 };
+    const LARGE = { width: 1200, height: 700 };
+    const HELD = { timestamp: 5_000, hostId: "host-1", id: 1 };
+
+    /** An office at a paused position, drawn at {@link SMALL}. */
+    function pausedOffice() {
+      const { step } = installCanvas();
+      vi.spyOn(Date, "now").mockReturnValue(60_000);
+      render(
+        withQueryClient(
+          officeElement(new Set([ORCHESTRATOR.id]), STATIC_OFFICE, {
+            position: HELD,
+          }),
+        ),
+      );
+      setIntersecting(true);
+      setCanvasSize(SMALL);
+      step();
+      step();
+      const sync = vi.spyOn(OfficeScene.prototype, "sync");
+      const frames = vi.spyOn(OfficeScene.prototype, "frame");
+      const synced = () =>
+        sync.mock.calls.map(([input]) => ({
+          viewport: input.viewport,
+          clockMs: input.clockMs,
+        }));
+      return { step, synced, frames };
+    }
+
+    it("syncs the scene once with the new size on the next frame and draws it, at the cursor's clock", () => {
+      const { step, synced, frames } = pausedOffice();
+
+      setCanvasSize(LARGE);
+      step();
+
+      expect(synced()).toEqual([{ viewport: LARGE, clockMs: 5_000 }]);
+      expect(frames).toHaveBeenCalled();
+
+      step();
+      step();
+
+      expect(synced()).toHaveLength(1);
+    });
+
+    it("syncs nothing for a hidden tile's 0x0, and the size it comes back with", () => {
+      const { step, synced } = pausedOffice();
+
+      setCanvasSize({ width: 0, height: 0 });
+      step();
+      setCanvasSize({ width: 800, height: 0 });
+      step();
+      setCanvasSize({ width: 0, height: 600 });
+      step();
+
+      expect(synced()).toEqual([]);
+
+      setCanvasSize(LARGE);
+      step();
+
+      expect(synced()).toEqual([{ viewport: LARGE, clockMs: 5_000 }]);
+    });
+
+    it("draws again once synced where the frame that read the new size had been drawn", () => {
+      const { step, synced, frames } = pausedOffice();
+      const container = screen.getByTestId("comm-graph-office-canvas");
+      vi.spyOn(container, "getBoundingClientRect").mockReturnValue(
+        DOMRect.fromRect(LARGE),
+      );
+      // A new pixel ratio sends no resize event: a frame reads the box itself,
+      // after it has synced.
+      vi.stubGlobal("devicePixelRatio", 2);
+
+      step();
+      expect(synced()).toEqual([]);
+      frames.mockClear();
+      step();
+
+      expect(synced()).toEqual([{ viewport: LARGE, clockMs: 5_000 }]);
+      expect(frames).toHaveBeenCalled();
+    });
+  });
+
   it("lists a panel's messages from the position, drawn or not, and opens whoever they name", () => {
-    const onOpenAgent = vi.fn();
+    const opened = vi.fn<(agentId: string) => void>();
     render(
       withQueryClient(
         officeElement(new Set([ORCHESTRATOR.id]), STATIC_OFFICE, {
           agents: [ORCHESTRATOR],
           epicAgents: [ORCHESTRATOR, REVIEWER],
           asOfEvents: [REQUEST_EVENT],
-          onOpenAgent,
+          openerOf: (agentId) => () => opened(agentId),
         }),
       ),
     );
@@ -925,7 +1083,7 @@ describe("CommGraphOfficeCanvas", () => {
     expect(panel.textContent).toContain("take a look");
     fireEvent.click(within(panel).getByRole("button", { name: /Reviewer/ }));
 
-    expect(onOpenAgent).toHaveBeenCalledWith(REVIEWER);
+    expect(opened).toHaveBeenCalledWith(REVIEWER.id);
   });
 
   it("registers a Find adapter that searches the agents on the floor", async () => {
@@ -980,6 +1138,48 @@ describe("CommGraphOfficeCanvas", () => {
     });
 
     expect(screen.getByTestId("comm-graph-agent-panel")).toBeDefined();
+  });
+
+  it("returns the focus to the view toggle from a panel that Find opened", async () => {
+    render(
+      withQueryClient(
+        <CommGraphTileLayout bar={null}>
+          {officeElement(
+            new Set([ORCHESTRATOR.id, REVIEWER.id]),
+            STATIC_OFFICE,
+            {
+              modeToggle: (
+                <CommGraphViewModeToggle mode="office" onModeChange={vi.fn()} />
+              ),
+            },
+          )}
+        </CommGraphTileLayout>,
+      ),
+    );
+    setIntersecting(true);
+    // Elsewhere on the canvas as Find shows its match, pressing nothing.
+    const floor = screen.getByRole("img", {
+      name: "Office view of the communication graph",
+    });
+    act(() => floor.focus());
+    await act(async () => {
+      await latestFindAdapter().search({
+        requestId: 6,
+        query: "e",
+        matchCase: false,
+      });
+      await latestFindAdapter().next();
+    });
+    expect(document.activeElement).toBe(floor);
+
+    const close = screen.getByRole("button", { name: "Close details" });
+    act(() => close.focus());
+    fireEvent.click(close);
+
+    expect(screen.queryByTestId("comm-graph-agent-panel")).toBeNull();
+    expect(document.activeElement).toBe(
+      screen.getByTestId("comm-graph-mode-office"),
+    );
   });
 
   it("opens the pair thread when an envelope in flight is clicked", () => {
@@ -1096,20 +1296,15 @@ describe("CommGraphOfficeCanvas", () => {
           officeElement(
             new Set([ORCHESTRATOR.id, REVIEWER.id]),
             { ...STATIC_OFFICE, playing },
-            {},
+            { position: { timestamp: 1_000, hostId: "host-1", id: 1 } },
           ),
         ),
       );
-      act(() => {
-        useCommGraphTimelineStore
-          .getState()
-          .setCursor("epic-1", { timestamp: 1_000, hostId: "host-1", id: 1 });
-      });
 
       expect(screen.queryByTestId("comm-graph-office-cursor-chip")).toBeNull();
       expect(screen.queryByText(/paused at/i)).toBeNull();
       expect(screen.queryByText(/replaying/i)).toBeNull();
-      // ANTI-VACUITY: the canvas really mounted with a cursor set, so "no
+      // ANTI-VACUITY: the canvas really mounted at a held position, so "no
       // chip" is a fact about this floor and not about a render that never
       // reached the state the chip needed.
       expect(screen.getByTestId("comm-graph-office-zoom-in")).toBeDefined();
@@ -2395,41 +2590,6 @@ describe("CommGraphOfficeCanvas", () => {
     }
   });
 
-  it("caps the controls row to the pane with fluid opposing insets and lets it wrap, pointer-events-auto punched through per control (Findings 32 and 33)", () => {
-    // Codex: at the 240px minimum split the floor is only ~168px wide, and
-    // the view-picker group plus the mode-toggle buttons no longer fit on one
-    // line - pinned only to the right the row overflowed LEFT and, under the
-    // container's overflow-hidden, clipped the view picker itself. The
-    // cap is opposing spacing-token insets (`inset-x-2`), never a raw-rem
-    // max-width, per the GUI fluid-sizing rule. jsdom lays nothing out, so
-    // this asserts the utility classes rather than measured geometry - the
-    // established pattern for Tailwind layout classes.
-    render(
-      withQueryClient(
-        officeElement(new Set([ORCHESTRATOR.id, REVIEWER.id]), STATIC_OFFICE, {
-          modeToggle: (
-            <button type="button" data-testid="office-mode-toggle-probe">
-              Mode
-            </button>
-          ),
-        }),
-      ),
-    );
-
-    const modeProbe = screen.getByTestId("office-mode-toggle-probe");
-    const modeWrapper = modeProbe.parentElement;
-    if (modeWrapper === null) throw new Error("mode toggle has no wrapper");
-    expect(modeWrapper.className).toContain("pointer-events-auto");
-
-    const row = modeWrapper.parentElement;
-    if (row === null) throw new Error("mode toggle wrapper has no parent row");
-    expect(row.className).toContain("inset-x-2");
-    // No raw-rem cap on this layout surface.
-    expect(row.className).not.toContain("max-w-[calc");
-    expect(row.className).toContain("flex-wrap");
-    expect(row.className).toContain("pointer-events-none");
-  });
-
   it("leaves nothing read-only in the bottom-left corner for a gesture to snag on (Finding 36)", () => {
     // The bottom-left overlay (auto/catch-up/LOD chips +
     // zoom group) kept the default pointer-events on its wrapper, so a pan or
@@ -2497,6 +2657,7 @@ describe("CommGraphOfficeCanvas", () => {
     ]);
     scene.sync({
       agents,
+
       visibleAgentIds: ids,
       statusById,
       partition: shownOfficePopulation({
@@ -2509,6 +2670,7 @@ describe("CommGraphOfficeCanvas", () => {
       pulseKey: null,
       stepMs: BASE_STEP_MS,
       cursorMs: null,
+      cursorEventId: null,
       clockMs: 0,
       openRequestsByReceiver: new Map(),
       playing: false,
@@ -3078,11 +3240,21 @@ describe("CommGraphOfficeCanvas", () => {
 
   it("stands the floor at the position's time and names who is not there from the messages ahead", () => {
     const syncSpy = vi.spyOn(OfficeScene.prototype, "sync");
+    act(() => {
+      useCommGraphTimelineStore
+        .getState()
+        .setCursor("epic-1", { timestamp: 9_000, hostId: "host-1", id: 2 });
+    });
     render(
       withQueryClient(
         officeElement(new Set([ORCHESTRATOR.id]), STATIC_OFFICE, {
           placedEvents: [REQUEST_EVENT],
-          position: { timestamp: 5_000, hostId: "host-1", id: 1 },
+          position: {
+            timestamp: 5_000,
+            hostId: "host-1",
+            id: 1,
+            eventId: "row-1",
+          },
         }),
       ),
     );
@@ -3092,110 +3264,8 @@ describe("CommGraphOfficeCanvas", () => {
     expect(input?.partition.members.get(ORCHESTRATOR.id)?.named).toBe(false);
     expect(input?.partition.members.get(REVIEWER.id)?.named).toBe(true);
     expect(input?.cursorMs).toBe(5_000);
+    expect(input?.cursorEventId).toBe("row-1");
     expect(input?.clockMs).toBe(5_000);
-  });
-
-  it("does not run the clock of a floor held at a position", () => {
-    const { step } = installCanvas();
-    const now = vi.spyOn(Date, "now").mockReturnValue(60_000);
-    const syncSpy = vi.spyOn(OfficeScene.prototype, "sync");
-    render(
-      withQueryClient(
-        officeElement(new Set([ORCHESTRATOR.id]), STATIC_OFFICE, {
-          position: { timestamp: 5_000, hostId: "host-1", id: 1 },
-        }),
-      ),
-    );
-    setIntersecting(true);
-
-    now.mockReturnValue(120_000);
-    step();
-    step();
-
-    expect(syncSpy.mock.lastCall?.[0].clockMs).toBe(5_000);
-  });
-
-  describe("a tile that is resized with nothing else changing", () => {
-    const SMALL = { width: 800, height: 600 };
-    const LARGE = { width: 1200, height: 700 };
-    const HELD = { timestamp: 5_000, hostId: "host-1", id: 1 };
-
-    /** An office at a paused position, drawn at {@link SMALL}. */
-    function pausedOffice() {
-      const { step } = installCanvas();
-      vi.spyOn(Date, "now").mockReturnValue(60_000);
-      render(
-        withQueryClient(
-          officeElement(new Set([ORCHESTRATOR.id]), STATIC_OFFICE, {
-            position: HELD,
-          }),
-        ),
-      );
-      setIntersecting(true);
-      setCanvasSize(SMALL);
-      step();
-      step();
-      const sync = vi.spyOn(OfficeScene.prototype, "sync");
-      const frames = vi.spyOn(OfficeScene.prototype, "frame");
-      const synced = () =>
-        sync.mock.calls.map(([input]) => ({
-          viewport: input.viewport,
-          clockMs: input.clockMs,
-        }));
-      return { step, synced, frames };
-    }
-
-    it("syncs the scene once with the new size on the next frame and draws it, at the cursor's clock", () => {
-      const { step, synced, frames } = pausedOffice();
-
-      setCanvasSize(LARGE);
-      step();
-
-      expect(synced()).toEqual([{ viewport: LARGE, clockMs: 5_000 }]);
-      expect(frames).toHaveBeenCalled();
-
-      step();
-      step();
-
-      expect(synced()).toHaveLength(1);
-    });
-
-    it("syncs nothing for a hidden tile's 0x0, and the size it comes back with", () => {
-      const { step, synced } = pausedOffice();
-
-      setCanvasSize({ width: 0, height: 0 });
-      step();
-      setCanvasSize({ width: 800, height: 0 });
-      step();
-      setCanvasSize({ width: 0, height: 600 });
-      step();
-
-      expect(synced()).toEqual([]);
-
-      setCanvasSize(LARGE);
-      step();
-
-      expect(synced()).toEqual([{ viewport: LARGE, clockMs: 5_000 }]);
-    });
-
-    it("draws again once synced where the frame that read the new size had been drawn", () => {
-      const { step, synced, frames } = pausedOffice();
-      const container = screen.getByTestId("comm-graph-office-canvas");
-      vi.spyOn(container, "getBoundingClientRect").mockReturnValue(
-        DOMRect.fromRect(LARGE),
-      );
-      // A new pixel ratio sends no resize event: a frame reads the box itself,
-      // after it has synced.
-      vi.stubGlobal("devicePixelRatio", 2);
-
-      step();
-      expect(synced()).toEqual([]);
-      frames.mockClear();
-      step();
-
-      expect(synced()).toEqual([{ viewport: LARGE, clockMs: 5_000 }]);
-      expect(frames).toHaveBeenCalled();
-    });
   });
 
   it.each([
@@ -3328,7 +3398,7 @@ describe("CommGraphOfficeCanvas", () => {
   });
 
   it("names and opens an end of the pair that is not on the floor", () => {
-    const onOpenAgent = vi.fn();
+    const opened = vi.fn<(agentId: string) => void>();
     const both = new Set([ORCHESTRATOR.id, REVIEWER.id]);
     const view = render(
       withQueryClient(officeElement(both, STATIC_OFFICE, {})),
@@ -3351,7 +3421,7 @@ describe("CommGraphOfficeCanvas", () => {
         officeElement(new Set([ORCHESTRATOR.id]), IN_FLIGHT, {
           agents: [ORCHESTRATOR],
           epicAgents: [ORCHESTRATOR, REVIEWER],
-          onOpenAgent,
+          openerOf: (agentId) => () => opened(agentId),
         }),
       ),
     );
@@ -3361,7 +3431,7 @@ describe("CommGraphOfficeCanvas", () => {
     fireEvent.click(
       within(panel).getAllByRole("button", { name: /Reviewer/ })[0],
     );
-    expect(onOpenAgent).toHaveBeenCalledWith(REVIEWER);
+    expect(opened).toHaveBeenCalledWith(REVIEWER.id);
   });
 
   it("pans to an agent found through Find, aimed from the seat book (scene.locate), not a pixel result", async () => {
@@ -5043,6 +5113,8 @@ function officeElementWithView(
       agentIds={visibleIds}
       position={null}
       events={[]}
+      foreignEndOf={commGraphForeignEndAmong(visibleIds)}
+      held={heldFeedOf({})}
       epicAgents={agents}
       placedEvents={[]}
       asOfEvents={[]}
@@ -5052,20 +5124,20 @@ function officeElementWithView(
       pulse={null}
       pulseKey={null}
       modeToggle={null}
+      notice={null}
       view={FIXED_CAMERA_VIEW}
       officeView={officeView}
       ready
       onRegisterFlush={vi.fn()}
       viewPicker={null}
       onCameraChange={vi.fn()}
-      canOpenAgentForEvent={() => true}
       canJump={() => false}
       onJump={vi.fn()}
       canJumpToSender={() => false}
       onJumpToSender={vi.fn()}
       canJumpToCreated={() => false}
       onJumpToCreated={vi.fn()}
-      onOpenAgent={vi.fn()}
+      openerOf={() => null}
       {...overrides}
     />
   );
@@ -5706,6 +5778,7 @@ describe("CommGraphOfficeCanvas fixups 1 and 2 - renderer projection, semantic z
     }): OfficeSceneInput {
       return {
         agents: args.agents,
+
         visibleAgentIds: args.ids,
         statusById: new Map(),
         partition: shownOfficePopulation({
@@ -5718,6 +5791,7 @@ describe("CommGraphOfficeCanvas fixups 1 and 2 - renderer projection, semantic z
         pulseKey: null,
         stepMs: BASE_STEP_MS,
         cursorMs: null,
+        cursorEventId: null,
         clockMs: 0,
         openRequestsByReceiver: new Map(),
         playing: args.playing,
@@ -7040,6 +7114,7 @@ describe("CommGraphOfficeCanvas fixups 1 and 2 - renderer projection, semantic z
       const probeStatusById = new Map<string, OfficeAgentStatus>();
       probe.sync({
         agents,
+
         visibleAgentIds: ids,
         statusById: probeStatusById,
         partition: shownOfficePopulation({
@@ -7052,6 +7127,7 @@ describe("CommGraphOfficeCanvas fixups 1 and 2 - renderer projection, semantic z
         pulseKey: null,
         stepMs: BASE_STEP_MS,
         cursorMs: null,
+        cursorEventId: null,
         clockMs: 0,
         openRequestsByReceiver: new Map(),
         playing: false,
@@ -7739,6 +7815,7 @@ describe("CommGraphOfficeCanvas fixup 2 - real Towers semantic zoom", () => {
     const scene = new OfficeScene(OFFICE_VIEWS.towers, null);
     scene.sync({
       agents,
+
       visibleAgentIds: new Set(agents.map((person) => person.id)),
       statusById,
       partition: shownOfficePopulation({
@@ -7751,6 +7828,7 @@ describe("CommGraphOfficeCanvas fixup 2 - real Towers semantic zoom", () => {
       pulseKey: null,
       stepMs: BASE_STEP_MS,
       cursorMs: null,
+      cursorEventId: null,
       clockMs: 0,
       openRequestsByReceiver: new Map(),
       playing: false,
@@ -7996,6 +8074,7 @@ describe("CommGraphOfficeCanvas fixup 2 - real Towers semantic zoom", () => {
       const scene = new OfficeScene(OFFICE_VIEWS.towers, null);
       scene.sync({
         agents,
+
         visibleAgentIds: new Set(agents.map((person) => person.id)),
         statusById,
         partition: shownOfficePopulation({
@@ -8008,6 +8087,7 @@ describe("CommGraphOfficeCanvas fixup 2 - real Towers semantic zoom", () => {
         pulseKey: null,
         stepMs: BASE_STEP_MS,
         cursorMs: null,
+        cursorEventId: null,
         clockMs: 0,
         openRequestsByReceiver: new Map(),
         playing: false,
