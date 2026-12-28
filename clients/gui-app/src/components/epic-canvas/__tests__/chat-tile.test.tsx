@@ -21431,29 +21431,111 @@ describe("<ChatTile />", () => {
       });
     });
 
+    async function heldServiceMessage() {
+      const { DAY_ONE, ENG, outsideRow, priya } =
+        await import("@/components/courier/__tests__/courier-outside-folds-support");
+      const persisted = outsideRow({
+        ...priya("outside-held", DAY_ONE),
+        ended: false,
+        place: ENG,
+      });
+      if (persisted.message.kind !== "external") {
+        throw new Error("expected an outside-service message");
+      }
+      const message = {
+        ...persisted.message,
+        deliveryId: "slack-message-a",
+      };
+      return waitingPrompt("outside-held", {
+        message,
+        status: "paused",
+        delivery: "next_turn",
+        targetTurnId: null,
+      });
+    }
+
+    it.each([
+      ["owner", false],
+      ["viewer", false],
+      ["owner", true],
+      ["viewer", true],
+    ] as const)(
+      "restores held service messages and their permissions in Show all (%s, chat mounted %s)",
+      async (access, mounted) => {
+        const { OutsideActivityTile } =
+          await import("@/components/courier/outside-activity-tile");
+        const { makeOutsideActivityTileRef } =
+          await import("@/stores/epics/canvas/tile-schema/outside-activity-tile");
+        const item = await heldServiceMessage();
+        chatHarness.teardown();
+        chatHarness.installWithSettings(access, [item], QUEUED_SETTINGS);
+        const node = makeOutsideActivityTileRef({
+          epicId: EPIC_ID,
+          hostId: HOST_ID,
+          chatId: CHAT_ARTIFACT.id,
+          ownerUserId: undefined,
+          courier: true,
+          lineId: "service",
+          memberKey: "message-outside-held",
+          day: 0,
+          place: null,
+          name: "Slack",
+          filter: "all",
+        });
+        render(
+          chatTileProviders(
+            new QueryClient({
+              defaultOptions: { queries: { retry: false, gcTime: 0 } },
+            }),
+            <>
+              {mounted ? (
+                <ChatTile
+                  node={CHAT_ARTIFACT}
+                  viewTabId="source"
+                  tileId="chat"
+                  isActive
+                />
+              ) : null}
+              <div data-testid="place-tab">
+                <OutsideActivityTile
+                  node={node}
+                  epicId={EPIC_ID}
+                  viewTabId={CHAT_TILE_TAB_ID}
+                />
+              </div>
+            </>,
+            HOST_ID,
+          ),
+        );
+        await settleLegendList();
+        const tab = within(screen.getByTestId("place-tab"));
+        const entry = await tab.findByRole("button", { name: /Priya Shah/ });
+        fireEvent.click(entry);
+        await settleLegendList();
+        expect(
+          tab.getByText("Held", { selector: '[aria-hidden="true"]' }),
+        ).toBeTruthy();
+        const cancel = { name: "Cancel held message" };
+        if (access === "viewer") {
+          expect(tab.queryByRole("button", cancel)).toBeNull();
+          return;
+        }
+        fireEvent.click(tab.getByRole("button", cancel));
+        expect(chatHarness.sent.at(-1)).toMatchObject({
+          kind: "queueCancel",
+          queueItemId: "queue-outside-held",
+        });
+        expect(tab.queryByRole("button", cancel)).toBeNull();
+        emitQueue({ status: "idle", items: [] });
+        await settleLegendList();
+        expect(tab.queryByRole("button", { name: /Priya Shah/ })).toBeNull();
+      },
+    );
+
     it.each(["owner", "viewer"] as const)(
       "offers cancellation of a held outside-service message only with permission (%s)",
       async (access) => {
-        const { DAY_ONE, ENG, outsideRow, priya } =
-          await import("@/components/courier/__tests__/courier-outside-folds-support");
-        const persisted = outsideRow({
-          ...priya("outside-held", DAY_ONE),
-          ended: false,
-          place: ENG,
-        });
-        if (persisted.message.kind !== "external") {
-          throw new Error("expected an outside-service message");
-        }
-        const message = {
-          ...persisted.message,
-          deliveryId: "slack-message-a",
-        };
-        const item = waitingPrompt("outside-held", {
-          message,
-          status: "paused",
-          delivery: "next_turn",
-          targetTurnId: null,
-        });
+        const item = await heldServiceMessage();
         chatHarness.teardown();
         chatHarness.installWithSettings(access, [item], QUEUED_SETTINGS);
         renderChatTile();

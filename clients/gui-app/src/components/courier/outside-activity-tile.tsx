@@ -1,4 +1,16 @@
 import {
+  type TranscriptQueueState,
+  heldPromptActions,
+  transcriptQueue,
+} from "@/components/chat/transcript-queue";
+import {
+  isWaitingServiceMessage,
+  splitWaitingPersonSends,
+} from "@/components/chat/chat-queue-utils";
+import { HeldSendContext } from "@/components/chat/waiting-send-context";
+import { useChatActions } from "@/hooks/chats/use-chat-actions";
+import { queueItemsInFlight } from "@/stores/chats/queue-edit-custody";
+import {
   useCallback,
   useEffect,
   useMemo,
@@ -27,6 +39,7 @@ import { ProposalEditContext } from "@/components/chat/segments/trigger-proposal
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import {
   chatMoveActiveHere,
+  chatTileCanAct,
   chatProposalRights,
   liveBotProposalOwner,
   sessionLetsAct,
@@ -203,6 +216,35 @@ function ActivitySession(
   const hostLetsAct = useStore(handle.store, (s) =>
     sessionLetsAct(s, servingHostId),
   );
+  const queueState = useStore(
+    handle.store,
+    useShallow((s) => ({
+      queue: s.queue,
+      drainingQueueItems: s.drainingQueueItems,
+      pendingActions: s.pendingActions,
+      acceptedActions: s.acceptedActions,
+    })),
+  );
+  const { queue, pendingActions } = queueState;
+  const connectionStatus = useStore(handle.store, (s) => s.connectionStatus);
+  const { queueCancel } = useChatActions(handle);
+  const canCancel = chatTileCanAct(
+    connectionStatus,
+    hostLetsAct,
+    useAuthStore((s) => s.profile !== null),
+  );
+  const heldSends = useMemo(
+    () =>
+      courier
+        ? heldPromptActions(
+            queue,
+            true,
+            queueItemsInFlight(pendingActions),
+            canCancel ? (item) => queueCancel(item.queueItemId) : null,
+          )
+        : null,
+    [courier, queue, pendingActions, canCancel, queueCancel],
+  );
   const chat = useChatById(chatId);
   const { canEdit } = chatProposalRights({
     chat,
@@ -248,28 +290,31 @@ function ActivitySession(
               <ProposalEditContext value={hostLetsAct ? canEdit : false}>
                 <CourierSkinContext value={courier}>
                   <CourierChatScopeContext value={courier ? scope : null}>
-                    <ActivityGroupOpenStoreProvider
-                      key={node.filter}
-                      store={null}
-                    >
-                      {published &&
-                      (published.complete || legacyMember === undefined) ? (
-                        <OutsideActivityView
-                          node={node}
-                          onDemand={store.getState().holdTranscriptOrdinals}
-                          onFilter={(filter) =>
-                            setFilter(viewTabId, node.instanceId, filter)
-                          }
-                          line={published}
-                        />
-                      ) : (
-                        <RestoredActivity
-                          {...props}
-                          store={store}
-                          legacyMember={legacyMember}
-                        />
-                      )}
-                    </ActivityGroupOpenStoreProvider>
+                    <HeldSendContext value={heldSends}>
+                      <ActivityGroupOpenStoreProvider
+                        key={node.filter}
+                        store={null}
+                      >
+                        {published &&
+                        (published.complete || legacyMember === undefined) ? (
+                          <OutsideActivityView
+                            node={node}
+                            onDemand={store.getState().holdTranscriptOrdinals}
+                            onFilter={(filter) =>
+                              setFilter(viewTabId, node.instanceId, filter)
+                            }
+                            line={published}
+                          />
+                        ) : (
+                          <RestoredActivity
+                            {...props}
+                            store={store}
+                            legacyMember={legacyMember}
+                            queueState={queueState}
+                          />
+                        )}
+                      </ActivityGroupOpenStoreProvider>
+                    </HeldSendContext>
                   </CourierChatScopeContext>
                 </CourierSkinContext>
               </ProposalEditContext>
@@ -288,7 +333,9 @@ function RestoredActivity({
   viewTabId,
   store,
   legacyMember,
+  queueState,
 }: TileProps & {
+  readonly queueState: TranscriptQueueState;
   readonly store: StoreApi<ChatSessionState>;
   readonly legacyMember: string | undefined;
 }): ReactNode {
@@ -315,9 +362,17 @@ function RestoredActivity({
     input.liveAssistantMessage,
     courier,
   );
+  const waitingPersonSends = useMemo(() => {
+    if (!courier) return undefined;
+    const projected = transcriptQueue(queueState, input.messages);
+    return splitWaitingPersonSends(projected, true).waiting.filter(
+      isWaitingServiceMessage,
+    );
+  }, [courier, queueState, input.messages]);
   const displayedMessages = useRenderedMessages(
     {
       ...input,
+      waitingPersonSends,
       liveAssistantMessage,
       epicId,
       ownerId: chatId,
