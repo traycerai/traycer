@@ -14,6 +14,7 @@ import {
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, vi } from "vitest";
+import type { ReactNode } from "react";
 import {
   poolHostDirectoryEntry,
   POOL_HOST_ID,
@@ -28,7 +29,10 @@ import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { bodySeed } from "@/lib/host/test-support/fake-index-export-stream-client";
 import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import { epicStateSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/state-subscribe";
+import {
+  epicStateSubscribeServerFrameSchemaV11,
+  epicStateSubscribeServerFrameSchemaV18,
+} from "@traycer/protocol/host/epic/state-subscribe";
 import { EPIC_ID, TAB_ID, Sidebar } from "./whole-list-records-hold-sidebar";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { taskPanelLayout } from "@/components/task-bots/task-panel/__tests__/task-panel-virtual-layout";
@@ -239,6 +243,7 @@ function wholeList() {
 }
 
 export interface ServedTask {
+  readonly endpoint: FakePoolEndpoint;
   readonly wire: SubscribeWatch;
   readonly status: ServedSubscription;
   records: ServedSubscription;
@@ -246,7 +251,14 @@ export interface ServedTask {
 }
 
 /** Mounts the sidebar over the pool transport and serves it the whole list. */
-async function serveWholeListTask(): Promise<ServedTask> {
+function serveWholeListTask(): Promise<ServedTask> {
+  return serveWholeListWith(<Sidebar />, `epic-sidebar-item-${ARTIFACT_ID}`);
+}
+
+export async function serveWholeListWith(
+  content: ReactNode,
+  rowTestId: string,
+): Promise<ServedTask> {
   const endpoint = new FakePoolEndpoint("wss://pool.test/whole-list-hold", {
     omittedStreamMethods: [],
     acknowledgeOpen: true,
@@ -296,7 +308,7 @@ async function serveWholeListTask(): Promise<ServedTask> {
       <TooltipProvider>
         <EpicSessionLifecycleBridge>
           <TestEpicSessionTab epicId={EPIC_ID} tabId={TAB_ID}>
-            <Sidebar />
+            {content}
           </TestEpicSessionTab>
         </EpicSessionLifecycleBridge>
       </TooltipProvider>
@@ -315,8 +327,30 @@ async function serveWholeListTask(): Promise<ServedTask> {
   act(() =>
     records.socket.sendStreamFrame(records.streamId, wholeList(), null),
   );
-  await screen.findByTestId(`epic-sidebar-item-${ARTIFACT_ID}`);
-  return { wire, status, records, queries };
+  await screen.findByTestId(rowTestId);
+  return { endpoint, wire, status, records, queries };
+}
+
+export function deliverWholeListRemoval(task: ServedTask, title: string): void {
+  const record = laneArtifactRecord({
+    id: ARTIFACT_ID,
+    kind: "spec",
+    title,
+    parentId: null,
+    revision: 2,
+  });
+  const delta = epicStateSubscribeServerFrameSchemaV18.parse({
+    kind: "delta",
+    hasBinaryPayload: false,
+    authorityEpoch: AUTHORITY_EPOCH,
+    seq: 1,
+    epicMeta: null,
+    artifactUpserts: [],
+    artifactTombstones: [{ ...record, deletedAt: "2026-12-28T13:32:00.000Z" }],
+    commentThreadUpserts: [],
+    commentThreadRemovals: [],
+  });
+  task.records.socket.sendStreamFrame(task.records.streamId, delta, null);
 }
 
 /** Serves the newly opened records subscription and then the export's body. */

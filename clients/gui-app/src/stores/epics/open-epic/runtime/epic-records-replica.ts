@@ -125,8 +125,11 @@ export interface EpicRecordsReplica {
     command: CommandRecord<EpicWriteCommandIntent>,
     baseline: EpicWriteAdoptionBaseline,
   ): boolean;
+  captureDeleteSendWitness(
+    intent: Extract<EpicWriteCommandIntent, { kind: "delete-artifact" }>,
+  ): DeleteAdoptionWitness | null;
   validateDeleteConfirmation(
-    intent: EpicWriteCommandIntent,
+    intent: Extract<EpicWriteCommandIntent, { kind: "delete-artifact" }>,
     baseline: DeleteAdoptionWitness,
   ): boolean;
   stampDependentWriteAdoption(input: DependentWriteAdoptionInput): boolean;
@@ -680,8 +683,34 @@ export function createEpicRecordsReplica(
     return current !== null && matchesAdoptionBaseline(baseline, current);
   }
 
+  function deleteWitnessAfterAcknowledgedMoves(
+    raw: EpicWriteAdoptionRawState,
+    intent: Extract<EpicWriteCommandIntent, { kind: "delete-artifact" }>,
+  ): DeleteAdoptionWitness | null {
+    const current = captureAdoptionBaseline(
+      {
+        ...raw,
+        artifacts: applyPendingOverlayToArtifacts(
+          raw.artifacts,
+          overlay.acknowledgedReparents(),
+        ),
+      },
+      intent,
+    );
+    return current?.kind === "delete-artifact" ? current : null;
+  }
+
+  function captureDeleteSendWitness(
+    intent: Extract<EpicWriteCommandIntent, { kind: "delete-artifact" }>,
+  ): DeleteAdoptionWitness | null {
+    const raw = readAdoptionRawState();
+    return raw === null
+      ? null
+      : deleteWitnessAfterAcknowledgedMoves(raw, intent);
+  }
+
   function validateDeleteConfirmation(
-    intent: EpicWriteCommandIntent,
+    intent: Extract<EpicWriteCommandIntent, { kind: "delete-artifact" }>,
     baseline: DeleteAdoptionWitness,
   ): boolean {
     const raw = readAdoptionRawState();
@@ -699,16 +728,7 @@ export function createEpicRecordsReplica(
       )
     )
       return false;
-    const current = captureAdoptionBaseline(
-      {
-        ...raw,
-        artifacts: applyPendingOverlayToArtifacts(
-          raw.artifacts,
-          overlay.acknowledgedReparents(),
-        ),
-      },
-      intent,
-    );
+    const current = deleteWitnessAfterAcknowledgedMoves(raw, intent);
     return current !== null && matchesAdoptionBaseline(baseline, current);
   }
 
@@ -1137,6 +1157,7 @@ export function createEpicRecordsReplica(
     captureWriteAdoptionBaseline,
     captureDependentWriteAdoption,
     validateWriteAdoption,
+    captureDeleteSendWitness,
     validateDeleteConfirmation,
     validateEarlierWriteOverlays,
     stampDependentWriteAdoption,

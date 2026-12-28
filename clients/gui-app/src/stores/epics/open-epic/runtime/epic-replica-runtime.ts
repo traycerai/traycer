@@ -1030,13 +1030,27 @@ export function createEpicReplicaRuntime(
         : null;
     records.overlay.beginWriteSend(command.commandId, sentTitle);
     if (intent.kind === "delete-artifact") {
-      const witness = intent.confirmedWitness;
-      if (
-        witness?.taskId === epicId &&
-        witness.artifact.id === intent.artifactId
-      ) {
-        records.overlay.beginDelete(command.commandId, witness);
-      }
+      records.overlay.beginDelete(command.commandId, () => {
+        const witness = intent.confirmedWitness;
+        if (witness !== undefined) {
+          return witness?.taskId === epicId &&
+            witness.artifact.id === intent.artifactId
+            ? witness
+            : null;
+        }
+        // Only correlate a first send or an attempt known to have stayed
+        // unsent. A resumed whole list may still be missing changes.
+        if (
+          command.mayHaveRun === true ||
+          artifactMembershipNeedsSnapshot ||
+          recordsAuthority === null ||
+          recordsAuthority !== statusAuthority ||
+          currentArtifactRecordMode?.pair === "state2Index1"
+        ) {
+          return null;
+        }
+        return records.captureDeleteSendWitness(intent);
+      });
     }
     try {
       const result = await writeCommandSender.send(

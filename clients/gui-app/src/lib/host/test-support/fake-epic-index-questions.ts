@@ -1,6 +1,6 @@
 /**
- * A host that answers the `epic.index.*` questions and the checked delete, for suites whose
- * components ask them through a real host client.
+ * A host that serves the index questions and artifact writes used by suites
+ * whose components call them through a real host client.
  *
  *   const questions = createFakeEpicIndexQuestions(queryClient);
  *   setTestEpicSessionHostClientResolver(() => questions.hostClient);
@@ -10,8 +10,8 @@
  *   questions.requests("searchTitles"); // its requests so far, in order
  *   questions.allRequests(); // every request the fake serves so far
  *
- * `deleteArtifact` is the unchecked `epic.deleteArtifact` a computer without
- * the checked delete is asked instead; it answers `{ deleted }`.
+ * `deleteArtifact` and `renameArtifact` serve the plain artifact writes.
+ * Tests can hold their replies independently.
  *
  * - Each request is checked against the method's request schema when it
  *   arrives, and each answer against its response schema before it is
@@ -38,6 +38,10 @@ import {
   deleteArtifactResponseSchema,
   type DeleteArtifactRequest,
   type DeleteArtifactResponse,
+  renameArtifactRequestSchema,
+  renameArtifactResponseSchema,
+  type RenameArtifactRequest,
+  type RenameArtifactResponse,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import {
   epicIndexDeleteSubtreeRequestSchema,
@@ -98,6 +102,10 @@ interface QuestionContracts {
   readonly deleteSubtree: {
     readonly request: EpicIndexDeleteSubtreeRequest;
     readonly response: EpicIndexDeleteSubtreeResponse;
+  };
+  readonly renameArtifact: {
+    readonly request: RenameArtifactRequest;
+    readonly response: RenameArtifactResponse;
   };
   readonly deleteArtifact: {
     readonly request: DeleteArtifactRequest;
@@ -201,6 +209,7 @@ export function createFakeEpicIndexQuestions(
     firstOpenable: [],
     deleteSubtree: [],
     deleteArtifact: [],
+    renameArtifact: [],
   };
   const arrivals: unknown[] = [];
   const answers: { [Name in EpicIndexQuestionName]?: Answer<Name> } = {};
@@ -219,6 +228,7 @@ export function createFakeEpicIndexQuestions(
     firstOpenable: [],
     deleteSubtree: [],
     deleteArtifact: [],
+    renameArtifact: [],
   };
   let requestCount = 0;
 
@@ -247,7 +257,7 @@ export function createFakeEpicIndexQuestions(
       if (failure !== undefined) throw new Error(failure);
       const answer = answers[name];
       if (answer === undefined) {
-        throw new Error(`No answer is set for epic.index.${name}.`);
+        throw new Error(`No answer is set for ${name}.`);
       }
       return contract.response.parse(
         typeof answer === "function" ? answer(request) : answer,
@@ -285,6 +295,10 @@ export function createFakeEpicIndexQuestions(
       "epic.index.deleteSubtree": serve("deleteSubtree", {
         request: epicIndexDeleteSubtreeRequestSchema,
         response: epicIndexDeleteSubtreeResponseSchema,
+      }),
+      "epic.renameArtifact": serve("renameArtifact", {
+        request: renameArtifactRequestSchema,
+        response: renameArtifactResponseSchema,
       }),
       "epic.deleteArtifact": serve("deleteArtifact", {
         request: deleteArtifactRequestSchema,

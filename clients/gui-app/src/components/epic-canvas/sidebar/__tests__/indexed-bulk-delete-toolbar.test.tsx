@@ -20,11 +20,19 @@ import {
   entryOf,
   markerOf,
 } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
+import { AUTHENTICATED_USER_FIXTURE_ID } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import {
   recordNegotiatedHostMethods,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { SwitcherArtifactsList } from "@/components/epic-canvas/mobile/switcher-artifacts-list";
+import {
+  deriveEpicWriteCommandAlert,
+  summarizeEpicWriteCommands,
+} from "@/lib/epic-sync-pill-state";
+import { epicMutationKeys } from "@/lib/query-keys";
+import { useArtifactIndexDisplaySession } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import { EpicLeftPanelLoneSection } from "@/components/epic-canvas/sidebar/epic-sidebar";
 import {
@@ -36,6 +44,7 @@ import { useEpicSidebarExpansionStore } from "@/stores/epics/epic-sidebar-expans
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { usePanelHeaderMenuStore } from "@/stores/epics/panel-header-menu-store";
 import { usePanelHeaderSearchStore } from "@/stores/epics/panel-header-search-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 
 const notices = vi.hoisted(() => ({ messages: [] as string[] }));
@@ -945,3 +954,114 @@ describe("the Artifacts header's Delete on the index lane", () => {
     );
   });
 });
+
+function PagedPhone() {
+  const index = useArtifactIndexDisplaySession();
+  if (index === null) return null;
+  return (
+    <SwitcherArtifactsList
+      epicId={EPIC_ID}
+      tabId={TAB_ID}
+      onClose={() => undefined}
+    />
+  );
+}
+
+it.each(["row menu", "selection", "phone"] as const)(
+  "keeps the saved rename when the paged %s Delete arrives first",
+  async (surface) => {
+    const authBefore = useAuthStore.getState();
+    const viewer = AUTHENTICATED_USER_FIXTURE_ID;
+    useAuthStore.setState({
+      status: "signed-in",
+      profile: { userId: viewer, userName: viewer, email: viewer },
+      contextMetadata: { userId: viewer, username: viewer },
+    });
+    recordNegotiatedHostMethods(mockLocalHostEntry.hostId, [
+      ...DELETE_METHODS,
+      "epic.renameArtifact",
+    ]);
+    const rename = rig.questions.holdNext("renameArtifact");
+    const reply = rig.questions.holdNext("deleteArtifact");
+    const id = "a-1";
+    const phone = surface === "phone";
+    try {
+      if (phone) {
+        render(<PagedPhone />, { wrapper: rig.Wrapper });
+      } else {
+        renderArtifactSection(TAB_ID);
+      }
+      const row = phone
+        ? `switcher-artifact-row-${id}`
+        : `epic-sidebar-item-${id}`;
+      await screen.findByTestId(row);
+      const { handle } = getEpicSessionController().readTabSnapshot(
+        EPIC_ID,
+        TAB_ID,
+      );
+      if (handle === null) throw new Error("expected the task's open session");
+      const state = handle.store.getState;
+      const title = "Saved before Delete";
+      const renameId = await act(() =>
+        state().enqueueWriteCommand({
+          kind: "rename-artifact",
+          artifactId: id,
+          title,
+        }),
+      );
+      if (renameId === null) throw new Error("expected the rename to queue");
+      expect(await rename.requested).toEqual({
+        epicId: EPIC_ID,
+        artifactId: id,
+        title,
+      });
+      const renamed = state().waitForWriteCommand(renameId);
+      await act(async () => {
+        rename.release({ updated: true });
+        await renamed;
+      });
+      expect(await renamed).toMatchObject({ state: "committed" });
+
+      if (surface === "selection") {
+        await chooseSelectArtifactsInView(
+          screen.getByTestId("artifact-view-a"),
+        );
+        fireEvent.click(await screen.findByTestId(`epic-sidebar-select-${id}`));
+        await pressDelete();
+      } else {
+        const prefix = phone ? "switcher" : "epic-sidebar";
+        fireEvent.pointerDown(
+          await screen.findByTestId(`${prefix}-more-${id}`),
+          { button: 0 },
+        );
+        fireEvent.click(await screen.findByTestId(`${prefix}-delete-${id}`));
+      }
+      expect(await reply.requested).toEqual({
+        epicId: EPIC_ID,
+        artifactId: id,
+      });
+      const deleteMutations = {
+        mutationKey: epicMutationKeys.deleteArtifact(),
+      };
+      expect(rig.queryClient.isMutating(deleteMutations)).toBeGreaterThan(0);
+      act(() => rig.lane.remove([markerOf(id)]));
+      await waitFor(() => expect(screen.queryByTestId(row)).toBeNull());
+      act(() => reply.release({ deleted: true }));
+      await waitFor(() =>
+        expect(rig.queryClient.isMutating(deleteMutations)).toBe(0),
+      );
+      expect(
+        state().writeCommands.find((command) => command.commandId === renameId)
+          ?.state,
+      ).toBe("committed");
+      expect(
+        deriveEpicWriteCommandAlert(
+          summarizeEpicWriteCommands(state().writeCommands),
+        ),
+      ).toBeNull();
+      expect(notices.messages).toEqual([]);
+    } finally {
+      useAuthStore.setState(authBefore, true);
+    }
+  },
+);

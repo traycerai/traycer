@@ -349,12 +349,19 @@ function ownTombstone(
   );
 }
 
-async function runOwnDelete(
-  hostId: string,
-  scope: Scope,
-  field: Field,
-  order: Order,
-): Promise<void> {
+async function runOwnDelete({
+  hostId,
+  scope,
+  field,
+  order,
+  entryPoint,
+}: {
+  readonly hostId: string;
+  readonly scope: Scope;
+  readonly field: Field;
+  readonly order: Order;
+  readonly entryPoint: "confirmed" | "row" | "selection";
+}): Promise<void> {
   const rig = openRig(hostId, undefined);
   try {
     const cascade = scope === "cascade";
@@ -363,15 +370,17 @@ async function runOwnDelete(
     const targetId = scope === "cascade" ? childId : rootId;
     const fieldCommand = fieldIntent(field, targetId, scope);
     const fieldWriteId = await commit(rig, fieldCommand, hostId);
-    const witness = captureDeleteConfirmation({
-      taskId: epoch,
-      artifactId: rootId,
-      artifacts: rig.handle.store.getState().artifacts,
-    });
     const deleteIntent: EpicWriteCommandIntent = {
       kind: "delete-artifact",
       artifactId: rootId,
-      ...witness,
+      ...(entryPoint === "confirmed"
+        ? captureDeleteConfirmation({
+            taskId: epoch,
+            artifactId: rootId,
+            artifacts: rig.handle.store.getState().artifacts,
+          })
+        : {}),
+      ...(entryPoint === "selection" ? { fromSelection: true } : {}),
     };
     const deletion = await enqueueAndDispatch(rig, deleteIntent);
     const deleteOutcome = rig.handle.store
@@ -515,7 +524,31 @@ const cases = [
 it.each(cases)(
   "preserves the committed receipt for $name",
   async ({ hostId, scope, field, order }) => {
-    await runOwnDelete(hostId, scope, field, order);
+    await runOwnDelete({
+      hostId,
+      scope,
+      field,
+      order,
+      entryPoint: "confirmed",
+    });
+  },
+);
+
+it.each([
+  { entryPoint: "row", scope: "direct", field: "rename" },
+  { entryPoint: "selection", scope: "cascade", field: "rename" },
+  { entryPoint: "row", scope: "direct", field: "move" },
+  { entryPoint: "selection", scope: "cascade", field: "move" },
+] as const)(
+  "keeps a committed $field when an immediate $entryPoint Delete frame arrives first",
+  async ({ entryPoint, scope, field }) => {
+    await runOwnDelete({
+      hostId: host,
+      scope,
+      field,
+      order: "frame-first",
+      entryPoint,
+    });
   },
 );
 
