@@ -20,7 +20,10 @@ import { TruncatedTextWithTooltip } from "@/components/settings/truncated-text-w
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { ThreadMark } from "@/components/task-bots/thread-mark";
 import { WorkerMark } from "@/components/task-bots/worker-mark";
-import { useListPlace } from "@/components/migration-lesson/list-place";
+import {
+  useListPlace,
+  type DrawnWait,
+} from "@/components/migration-lesson/list-place";
 import { countOf } from "@/lib/task-bots/bot-rules-copy";
 import { cn } from "@/lib/utils";
 
@@ -54,6 +57,11 @@ const GREY_ROW = "flex min-w-0 items-center gap-2 pr-2";
 
 type NowTitle = "After" | "Now";
 
+interface Archived {
+  readonly before: number;
+  readonly now: number;
+}
+
 /**
  * A task's chats as they stood before on the left, and as bots with their
  * threads and workers on the right. It draws the pairs it is given. Only a face
@@ -68,7 +76,7 @@ export function BeforeNowView(props: {
   /** Whether every chat is there, so that they can be counted. */
   readonly showsNumbers: boolean;
   /** How many archived chats each side leaves out. */
-  readonly archived: { readonly before: number; readonly now: number } | null;
+  readonly archived: Archived | null;
   /** What stands under the name of a chat not known yet, on the right. */
   readonly notKnownLine: ((chat: BeforeNowChat) => ReactNode) | null;
   /** What stands at the end of a chat's row, on the right. */
@@ -76,7 +84,7 @@ export function BeforeNowView(props: {
   /** `null` where no chat can be pulled. */
   readonly pull: NowPull | null;
 }): ReactNode {
-  const { archived, showsNumbers } = props;
+  const { showsNumbers } = props;
   const groups = props.pairs.flatMap((pair) => pair.now);
   const list: List = {
     ...listActions(groups, props.state, props.onStateChange),
@@ -87,35 +95,27 @@ export function BeforeNowView(props: {
     isSearched: false,
     showOtherRow: scrollIntoSight,
   };
-  const chatCount = props.pairs.reduce((n, p) => n + countChats(p.before), 0);
   return (
     <BeforeNowHalves
       spoken={changeOf(groups, props.state)}
-      beforeCount={showsNumbers ? countOf(chatCount, "chat") : null}
+      beforeCount={showsNumbers ? beforeCounts(props.pairs) : null}
       nowTitle="Now"
       nowCount={showsNumbers ? nowCounts(props.pairs) : null}
       nowSlot={props.nowSlot}
       pull={props.pull}
-      waitPairs={null}
+      wait={null}
     >
       {props.pairs.map((pair) => (
         <PairRows key={pair.id} pair={pair} nowTitle="Now" list={list} />
       ))}
-      {showsNumbers &&
-      archived !== null &&
-      archived.before + archived.now > 0 ? (
-        <div className={PAIR}>
-          <ArchivedLine count={archived.before} />
-          <ArchivedLine count={archived.now} />
-        </div>
-      ) : null}
+      {showsNumbers ? <ArchivedPair archived={props.archived} /> : null}
     </BeforeNowHalves>
   );
 }
 
 /**
  * The same view while the task migrates, with the chats whose names are known.
- * Grey shapes stand there while there are none.
+ * Grey shapes stand there while there are none and more can come.
  */
 export function BeforeNowWait(props: {
   readonly pairs: readonly BeforeNowPair[];
@@ -123,36 +123,41 @@ export function BeforeNowWait(props: {
   readonly onStateChange: (state: BeforeNowState) => void;
   /** What stands at the end of the heading of After. */
   readonly nowSlot: ReactNode;
+  /** Whether every chat is there and it is known what each becomes. */
+  readonly showsNumbers: boolean;
+  readonly archived: Archived;
   readonly spoken: string | null;
 }): ReactNode {
-  const { pairs } = props;
+  const { pairs, state, showsNumbers } = props;
   const groups = pairs.flatMap((pair) => pair.now);
   const list: List = {
-    ...listActions(groups, props.state, props.onStateChange),
+    ...listActions(groups, state, props.onStateChange),
     notKnownLine: null,
     nowRowEnd: null,
     pull: null,
-    showsNumbers: false,
+    // The workers of a bot are told from its roles alone.
+    showsNumbers: true,
     isSearched: false,
     showOtherRow: undefined,
   };
   return (
     <BeforeNowHalves
       spoken={props.spoken}
-      beforeCount={null}
+      beforeCount={showsNumbers ? beforeCounts(pairs) : null}
       nowTitle="After"
-      nowCount={null}
+      nowCount={showsNumbers ? nowCounts(pairs) : null}
       nowSlot={props.nowSlot}
       pull={null}
-      waitPairs={pairs}
+      wait={{ pairs, state }}
     >
-      {pairs.length === 0 ? (
+      {pairs.length === 0 && !showsNumbers ? (
         <GreyShapes />
       ) : (
         pairs.map((pair) => (
           <PairRows key={pair.id} pair={pair} nowTitle="After" list={list} />
         ))
       )}
+      {showsNumbers ? <ArchivedPair archived={props.archived} /> : null}
     </BeforeNowHalves>
   );
 }
@@ -163,10 +168,13 @@ function PairRows(props: {
   readonly list: List;
 }): ReactNode {
   const { pair, nowTitle, list } = props;
-  // In the wait a chat not known yet stands on the line of its old row.
+  // In the wait a chat not known yet is as high as its old row, so the two are
+  // level while nothing is known of the pair.
   const lowerRows = new Set(
     nowTitle === "After"
-      ? pair.before.flatMap(({ chat, depth }) => (depth > 0 ? [chat] : []))
+      ? pair.before.flatMap(({ chat, depth }) =>
+          depth > 0 && chat.kind === "not-known" ? [chat] : [],
+        )
       : [],
   );
   return (
@@ -185,7 +193,7 @@ function PairRows(props: {
             list={list}
           />
         ))}
-        <MovedLine pair={pair} />
+        <MovedLine pair={pair} nowTitle={nowTitle} />
       </div>
     </div>
   );
@@ -277,11 +285,10 @@ function BeforeNowHalves(props: {
   readonly nowSlot: ReactNode;
   readonly pull: NowPull | null;
   /** What the wait draws, `null` in the lesson. */
-  readonly waitPairs: readonly BeforeNowPair[] | null;
+  readonly wait: DrawnWait | null;
   readonly children: ReactNode;
 }): ReactNode {
-  const { waitPairs } = props;
-  const { viewRef, listRef, onScroll } = useListPlace(waitPairs);
+  const { viewRef, listRef, onScroll } = useListPlace(props.wait);
   const overHeading = props.pull?.overHeading ?? null;
   const isPulling = overHeading !== null;
   return (
@@ -329,7 +336,7 @@ function BeforeNowHalves(props: {
           onScroll={onScroll}
           className={cn(
             "relative min-h-0 flex-1 overflow-y-auto",
-            waitPairs !== null && "[overflow-anchor:none]",
+            props.wait !== null && "[overflow-anchor:none]",
             isPulling && ROWS_WHILE_PULLING,
           )}
         >
@@ -424,8 +431,8 @@ interface List extends ListActions {
   /** It holds what was searched for, and shows all of it. */
   readonly isSearched: boolean;
   /**
-   * Brings the other row of the pressed chat into sight. Not in the wait: it
-   * stands beside it there, and drawn anew it would scroll the list back to it.
+   * Brings the other row of the pressed chat into sight. Not in the wait: an
+   * answer can draw that row anew, and it would scroll the list to it then.
    */
   readonly showOtherRow: ((row: HTMLButtonElement | null) => void) | undefined;
 }
@@ -782,21 +789,50 @@ function Elbow(props: {
 }
 
 /** Where the chats of a pair went that has none left of its own. */
-function MovedLine(props: { readonly pair: BeforeNowPair }): ReactNode {
+function MovedLine(props: {
+  readonly pair: BeforeNowPair;
+  readonly nowTitle: NowTitle;
+}): ReactNode {
   const { before, movedUnder } = props.pair;
   if (movedUnder === null) return null;
+  const { name } = movedUnder;
   const isThread = firstCounted(before)?.kind === "thread";
+  const words =
+    props.nowTitle === "After"
+      ? {
+          thread: `Will be a thread of ${name}`,
+          worker: `Will work for ${name}`,
+        }
+      : { thread: `A thread of ${name} now`, worker: `Works for ${name} now` };
   return (
     <p className={cn("flex items-center px-2 text-muted-foreground", TOP_ROW)}>
       <TruncatedTextWithTooltip
-        text={
-          isThread
-            ? `A thread of ${movedUnder.name} now`
-            : `Works for ${movedUnder.name} now`
-        }
+        text={isThread ? words.thread : words.worker}
         className="truncate"
       />
     </p>
+  );
+}
+
+/** How many chats stood there before. */
+function beforeCounts(pairs: readonly BeforeNowPair[]): string {
+  return countOf(
+    pairs.reduce((n, pair) => n + countChats(pair.before), 0),
+    "chat",
+  );
+}
+
+/** The last line, with the archived chats that are left out. */
+function ArchivedPair(props: {
+  readonly archived: Archived | null;
+}): ReactNode {
+  const { archived } = props;
+  if (archived === null || archived.before + archived.now === 0) return null;
+  return (
+    <div className={PAIR}>
+      <ArchivedLine count={archived.before} />
+      <ArchivedLine count={archived.now} />
+    </div>
   );
 }
 

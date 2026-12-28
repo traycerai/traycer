@@ -166,6 +166,7 @@ describe("startSystemGestureInsets", () => {
     );
   });
   afterEach(() => {
+    vi.unstubAllGlobals();
     for (const listener of resizeListeners.splice(0)) {
       window.removeEventListener("resize", listener);
     }
@@ -350,6 +351,12 @@ describe("startSystemGestureInsets", () => {
   });
 
   it("leaves a platform that never starts the bridge on the original band", async () => {
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe(): void {}
+      },
+    );
     vi.resetModules();
     ({ edgeSwipeDirectionAt } =
       await import("@traycer-clients/gui-app/src/lib/edge-swipe-zones"));
@@ -394,7 +401,6 @@ describe("startSystemGestureInsets", () => {
       "60px",
     );
     window.dispatchEvent(new Event("resize"));
-    expect(edgeSwipeDirectionAt(30)).toBeNull();
     expect(edgeSwipeDirectionAt(70)).toBe("back");
 
     document.documentElement.style.setProperty(

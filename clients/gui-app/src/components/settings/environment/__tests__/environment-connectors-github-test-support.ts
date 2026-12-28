@@ -37,7 +37,11 @@ import { EnvironmentMcpServersPage } from "@/components/settings/environment/env
 import ConnectorSettingsVisit from "@/components/settings/environment/connector-settings-visit";
 import { deliverConnectorReturn } from "@/components/settings/environment/connector-return-broker";
 import { connectorServicesEnvironmentKey } from "@/hooks/environment/use-connector-services";
-import { negotiateMethods, reachableHost } from "./mcp-skills-test-support";
+import {
+  declaredServer,
+  negotiateMethods,
+  reachableHost,
+} from "./mcp-skills-test-support";
 import type { EnvironmentListResponseV11 } from "@traycer/protocol/host/environment/contracts";
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import type { ConfigurationSource } from "@/components/settings/environment/configuration-source";
@@ -96,10 +100,30 @@ export function spinners(scope: HTMLElement): Element[] {
   return [...scope.querySelectorAll(SPINNER)];
 }
 
+export const savedGithubServer = declaredServer({
+  serverId: "srv-old-github",
+  name: "Old GitHub",
+  url: "https://api.githubcopilot.com/mcp",
+  credential: {
+    kind: "oauth",
+    secretId: null,
+    secretName: null,
+    owned: false,
+  },
+});
+
 /** One account GitHub has not connected yet: a request waiting for an owner. */
 export const WAITING_ACCOUNT = githubAccount(1, {
   status: "awaiting_approval",
   statusReason: "github_install_requested",
+});
+export const SUSPENDED_ACCOUNT = githubAccount(1, {
+  status: "disconnected",
+  reason: "suspended",
+});
+export const SIGN_IN_ENDED_ACCOUNT = githubAccount(1, {
+  status: "disconnected",
+  reason: "sign_in_ended",
 });
 /** One account a GitHub owner approved, not yet connected here. */
 export const APPROVED_ACCOUNT = githubAccount(1, {

@@ -35,6 +35,7 @@ import {
   useMobileTranscriptQuestionEditing,
   useMobileTranscriptQuestionView,
 } from "@/hooks/ui/use-mobile-question-editing";
+import type { StatusColumn } from "@/lib/layout/status-column";
 import { setPhoneLayoutOnly } from "@/lib/mobile-app";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
@@ -64,7 +65,10 @@ const mockSession = vi.hoisted<{ handle: ChatSessionStoreHandle | null }>(
   () => ({ handle: null }),
 );
 
-vi.mock("@/lib/registries/chat-session-registry", () => ({
+vi.mock("@/lib/registries/chat-session-registry", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/lib/registries/chat-session-registry")
+  >()),
   useExistingChatSessionHandle: () => mockSession.handle,
 }));
 vi.mock("@/hooks/epics/use-collaborator-display-name", () => ({
@@ -105,6 +109,13 @@ vi.mock("@/components/notifications/mobile-notifications-button", () => ({
   MobileNotificationsButton: () => (
     <button type="button" aria-label="Notifications" />
   ),
+}));
+const duo = vi.hoisted<{ column: StatusColumn | null }>(() => ({
+  column: null,
+}));
+vi.mock("@/lib/layout/status-column", () => ({
+  readStatusColumn: () => duo.column,
+  useStatusColumn: () => duo.column,
 }));
 vi.mock("@/components/layout/status-bar/app-status-bar", () => ({
   AppStatusBar: () => <div data-testid="app-status-bar" />,
@@ -164,6 +175,7 @@ afterEach(() => {
   cleanup();
   session.handle.dispose();
   mockSession.handle = null;
+  duo.column = null;
   useAuthStore.setState({ profile: null });
   setPhoneLayoutOnly(false);
   window.innerWidth = width;
@@ -371,6 +383,19 @@ describe("mobile question editing of a transcript question", () => {
     expect(
       screen.getByRole("status", { name: "chat-retained" }).textContent,
     ).toBe("at rest");
+  });
+
+  it("hides the iPhone Duo's rail with the header, and brings it back after", async () => {
+    duo.column = "open";
+    await openTextQuestion(<button type="button">Outside</button>);
+    settle();
+    expect(screen.queryByRole("button", { name: "Usage limits" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Notifications" })).toBeNull();
+
+    focus(screen.getByRole("button", { name: "Outside" }));
+    settle();
+    expect(screen.getByRole("button", { name: "Usage limits" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Notifications" })).toBeTruthy();
   });
 
   it("never drops the layout while the static answer box becomes the editor", async () => {

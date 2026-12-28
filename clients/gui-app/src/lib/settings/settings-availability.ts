@@ -293,12 +293,6 @@ export function isAlertsSystemGroupAvailable(
   );
 }
 
-export function isMobileSwipeRowAvailable(
-  context: SettingsAvailabilityContext,
-): boolean {
-  return context.mobileApp;
-}
-
 /**
  * General › Traycer Desktop — the desktop app's own version and update check /
  * download / restart controls (`DesktopAppUpdatesBridge`). Absent on mobile and

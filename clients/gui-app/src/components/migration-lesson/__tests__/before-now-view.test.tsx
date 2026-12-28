@@ -14,7 +14,10 @@ import {
   type BeforeNowChat,
   type BeforeNowPair,
 } from "@/components/migration-lesson/before-now-pairs";
-import { BeforeNowView } from "@/components/migration-lesson/before-now-view";
+import {
+  BeforeNowView,
+  BeforeNowWait,
+} from "@/components/migration-lesson/before-now-view";
 import { NOTHING_LIT_OR_OPEN } from "@/components/migration-lesson/before-now-state";
 import type { BeforeNowState } from "@/components/migration-lesson/before-now-state";
 import { dropLibraryStylesheets } from "@/__tests__/drop-library-stylesheets";
@@ -37,6 +40,21 @@ function View(props: {
       notKnownLine={null}
       nowRowEnd={null}
       pull={null}
+    />
+  );
+}
+
+function WaitView(props: { readonly pairs: readonly BeforeNowPair[] }) {
+  const [state, setState] = useState<BeforeNowState>(NOTHING_LIT_OR_OPEN);
+  return (
+    <BeforeNowWait
+      pairs={props.pairs}
+      state={state}
+      onStateChange={setState}
+      nowSlot="You can change chats when this finishes"
+      showsNumbers={false}
+      archived={{ before: 0, now: 0 }}
+      spoken={null}
     />
   );
 }
@@ -209,6 +227,41 @@ describe("<BeforeNowView />", () => {
     ]);
     render(<View pairs={pairs} nowSlot={null} />);
     expect(screen.getAllByText("Works for target-bot now")).toHaveLength(1);
+  });
+
+  it("predicts the destination for a worker during the wait", () => {
+    const pairs = beforeNowPairs([
+      { ...chat("moved-worker", "worker", null), isUnder: "worker-bot" },
+      chat("worker-bot", "bot", null),
+    ]);
+    render(<WaitView pairs={pairs} />);
+    expect(screen.getByText("Will work for worker-bot")).toBeTruthy();
+  });
+
+  it("predicts the destination for a thread during the wait", () => {
+    const pairs = beforeNowPairs([
+      {
+        ...chat("moved-thread", "thread", null),
+        isUnder: "thread-bot",
+        threadOf: "thread-bot",
+      },
+      chat("thread-bot", "bot", null),
+    ]);
+    render(<WaitView pairs={pairs} />);
+    expect(screen.getByText("Will be a thread of thread-bot")).toBeTruthy();
+  });
+
+  it("uses the lesson's current wording for a moved thread", () => {
+    const pairs = beforeNowPairs([
+      {
+        ...chat("moved-thread", "thread", null),
+        isUnder: "thread-bot",
+        threadOf: "thread-bot",
+      },
+      chat("thread-bot", "bot", null),
+    ]);
+    render(<View pairs={pairs} nowSlot={null} />);
+    expect(screen.getByText("A thread of thread-bot now")).toBeTruthy();
   });
 
   it("pressing a worker under Before opens its bot under Now and lights both rows", () => {
