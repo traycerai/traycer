@@ -1,4 +1,3 @@
-import { beginArtifactDeletionCards } from "@/lib/artifacts/own-artifact-deletion-cards";
 import {
   type ArtifactPageAnswer,
   useFirstArtifactPage,
@@ -10,7 +9,6 @@ import {
   indexLevelOf,
 } from "@/stores/epics/artifact-index/artifact-index-store";
 import type { SidebarIndexTree } from "./artifact-index-selection-context";
-import { useRefreshArtifactMembership } from "@/hooks/epic/use-refresh-artifact-membership";
 import { useFirstChatPending } from "@/components/epic-canvas/first-chat-pending";
 import {
   useSnapshotLoading,
@@ -28,14 +26,12 @@ import {
 } from "./artifact-index-selection-context";
 import { ArtifactIndexSelectionProvider } from "./artifact-index-selection-provider";
 import { ArtifactIndexTreePanelBody } from "./artifact-index-tree-panel";
-import { IndexedBulkDeleteRequestContext } from "./indexed-bulk-delete-request";
 import { IndexedBulkDeleteScope } from "./indexed-bulk-delete-scope";
+import { IndexedBulkDeleteRequestContext } from "./indexed-bulk-delete-request";
 import { IndexedBulkExportActions } from "./indexed-bulk-export-actions";
 import { ArtifactAttentionCount } from "@/components/task-bots/task-panel/task-attention-scope";
-import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
 import { ComputerNeededState } from "@/components/host/computer-needed-state";
 import { applyAccountWrite } from "@/lib/persist/preference-storage";
-import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
 import {
   BotsRailAdd,
@@ -94,7 +90,6 @@ import { DeletedArtifactsOpenMenuItem } from "@/components/epic-canvas/deleted-a
 import { FileTreeWorkspacePicker } from "@/components/epic-canvas/sidebar/file-tree-workspace-picker";
 import { FileTreePanelBodyForWorkspace } from "@/components/epic-canvas/sidebar/epic-sidebar-file-tree";
 import { WorkspacePickerWithOpener } from "@/components/worktree/workspace-picker-with-opener";
-import { useEpicNestedFocusNavigation } from "@/hooks/epic/use-epic-nested-focus-navigation";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { useWorktreeListBindingsForEpicForClient } from "@/hooks/worktree/use-worktree-list-bindings-for-epic-query";
 import {
@@ -105,20 +100,11 @@ import {
 } from "@/hooks/host/use-surface-host-pin";
 import { isBrowsable } from "@/lib/worktree/worktree-row-browsable";
 import { useCanvasHostId } from "@/components/epic-canvas/hooks/use-canvas-host-id";
-import { useDeletedArtifactsAvailable } from "@/hooks/epic/use-deleted-artifacts-available";
 import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
-import {
-  describeBlockedChatWrites,
-  readChatWriteRoute,
-  resolveChatWriteRoute,
-  useChatsByIdForWriteRoute,
-} from "@/hooks/epic/use-chat-write-route";
 import { requestArtifactEditorFocus } from "@/lib/artifacts/pending-editor-focus";
 import { openProjectedSidebarNodeInTabWhenAvailable } from "@/components/epic-canvas/sidebar/open-projected-sidebar-node";
 import { type EpicNodeRef } from "@/stores/epics/canvas/types";
-import { getCurrentNestedFocusTarget } from "@/lib/epic-nested-focus-route";
-import { EMPTY_CANVAS } from "@/stores/epics/canvas/canvas-state";
 import { LeftPanelSectionHeader } from "@/components/epic-canvas/sidebar/epic-sidebar-header";
 import { BotsRailFilter } from "@/components/task-bots/task-panel/task-panel-bots-filter";
 import {
@@ -142,11 +128,6 @@ import {
   useMaybeOpenEpicHandle,
   useOpenEpicHandle,
 } from "@/providers/use-open-epic-handle";
-import {
-  botDeleteBlock,
-  describeBotDeleteBlock,
-} from "@/lib/task-bots/bot-delete-guard";
-import { beginBotsDelete, settleBotDelete } from "@/lib/task-bots/bot-leaving";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { OpeningList } from "@/components/task-bots/task-panel/task-panel-parts";
@@ -194,10 +175,8 @@ import {
   useEpicSidebarExpansionStore,
 } from "@/stores/epics/epic-sidebar-expansion-store";
 import {
-  findOpenArtifactInTab,
   useActiveEpicArtifactId,
   useActiveEpicArtifactRef,
-  useEpicCanvasStore,
 } from "@/stores/epics/canvas/store";
 import {
   useAncestorIds,
@@ -205,24 +184,17 @@ import {
   useEpicConnectionStatus,
   useEpicPermissionRole,
   useEpicSnapshotMeta,
-  useEpicTreeIndex,
   useRootIds,
-  type EpicTreeRecord,
 } from "@/lib/epic-selectors";
-import {
-  ARTIFACT_DELETE_WAITING_FOR_LIST,
-  describeTreeDeleteDisclosure,
-  selectionDescendantCounts,
-} from "@/lib/epic-tree-cascade";
 import { useHasOpenCommentThread } from "@/hooks/comments/use-frame-comment-threads";
 import { useArtifactCommentTarget } from "@/hooks/epic/use-artifact-comment-target";
-import { useEpicStore, useMaybeEpicStore } from "@/hooks/use-epic-store";
+import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import {
   projectionDisplaysArtifactRecords,
-  projectionHasCurrentArtifactMembership,
+  wholeListArtifactAnswer,
 } from "@/lib/registries/artifact-index-seam";
-import { artifactSubtreeIds } from "@/stores/epics/open-epic/artifact-record";
-import { captureDeleteConfirmation } from "@/stores/epics/open-epic/runtime/epic-write-adoption-baseline";
+import type { ArtifactsSlice } from "@/stores/epics/open-epic/types";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { isEditableRole, mutationDisabledHint } from "@/lib/epic-permissions";
 import { useEpicExportArtifacts } from "@/hooks/epic/use-epic-export-artifacts-mutation";
 import {
@@ -230,15 +202,13 @@ import {
   resolveMenuDisabledPresentation,
 } from "@/lib/disabled-presentation";
 import { displayTitle } from "@/lib/display-title";
-import { useEpicDeleteChatInBatch } from "@/hooks/epic/use-epic-chat-mutations";
 import {
   toastFromOwnerHostBatchWriteFailuresWithUnconfirmed,
   type OwnerHostBatchWriteOutcome,
 } from "@/lib/owner-host-write-error-toast";
 import { toHostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { toastIndeterminateHostWrite } from "@/lib/host/host-write-notice";
 import { sidebarBulkDeleteCopy } from "./sidebar-bulk-delete-copy";
-
-import { subscribeRecordWriteRouting } from "@/lib/host/owner-gone-write-routing";
 
 import {
   ExpiredEpicWriteOutcomeError,
@@ -251,6 +221,7 @@ import {
 import {
   DEFAULT_EPIC_NODE_NAMES,
   isCreatableArtifactKind,
+  isEpicArtifactKind,
   isMarkdownArtifactKind,
   type EpicNodeKind,
 } from "@/lib/artifacts/node-display";
@@ -282,7 +253,14 @@ import { PrPanelBody } from "@/components/epic-canvas/pr/pr-panel-body";
 import { LinkTargetProvider } from "@/lib/links/link-target-provider";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
-import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
+import { Separator } from "@/components/ui/separator";
+import {
+  deleteArtifactSelection,
+  hasArtifactAncestor,
+  type ArtifactDeleteOutcome,
+} from "@/lib/artifacts/delete-artifact-selection";
+import { beginArtifactDeletionCards } from "@/lib/artifacts/own-artifact-deletion-cards";
+import { useApplyArtifactDeletes } from "@/hooks/epic/use-apply-artifact-deletes";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -291,7 +269,6 @@ import {
 } from "@/components/ui/dropdown-menu";
 import {
   Fragment,
-  useRef,
   type RefObject,
   use,
   useEffect,
@@ -299,6 +276,7 @@ import {
   useSyncExternalStore,
   useMemo,
   useState,
+  useRef,
   useCallback,
   type ComponentType,
   type ReactNode,
@@ -306,9 +284,6 @@ import {
 import { SplitResizeHandle } from "@/components/epic-canvas/canvas/resize-handle";
 import {
   isSidebarBulkSelectionPanelId,
-  sidebarBulkDeleteIds,
-  sidebarBulkDeleteSelectedRows,
-  sidebarBulkDeleteSelectionOrder,
   SidebarBulkSelectionProvider,
   useSidebarBulkSelection,
   type SidebarBulkSelectionValue,
@@ -1334,10 +1309,6 @@ function LeftPanelSection(props: {
           collapsible={props.collapsible}
           collapsed={props.collapsed}
         />
-        <SidebarBulkDeleteController
-          epicId={props.epicId}
-          tabId={props.tabId}
-        />
       </SidebarBulkSelectionProvider>
     );
   }
@@ -2008,455 +1979,6 @@ function CommentsPanelSubtitle(props: LeftPanelSlotProps) {
 // (derived from ADDABLE_TYPES in add-node-dropdown), so root and child menus
 // can't drift.
 
-type SidebarDeleteTargetKind = "artifact" | "chat";
-
-interface SidebarDeleteTarget {
-  readonly id: string;
-  readonly kind: SidebarDeleteTargetKind;
-}
-
-function SidebarBulkDeleteController(props: {
-  readonly epicId: string;
-  readonly tabId: string;
-}) {
-  const selection = useSidebarBulkSelection();
-  const liveRecords = useEpicArtifactRecords();
-  const tree = useEpicTreeIndex();
-  const epicHandle = useOpenEpicHandle();
-  const navigateNested = useEpicNestedFocusNavigation();
-  const closeCanvasTab = useEpicCanvasStore((s) => s.closeCanvasTab);
-  const markArtifactSelfDeleted = useEpicCanvasStore(
-    (s) => s.markArtifactSelfDeleted,
-  );
-  const unmarkArtifactSelfDeleted = useEpicCanvasStore(
-    (s) => s.unmarkArtifactSelfDeleted,
-  );
-  // `null`: this controller deletes EVERY selected row, so there is no one
-  // artifact it speaks for. It reads its own `deletePending` off the
-  // selection store rather than the hook's flag.
-  const deleteArtifact = useEpicDeleteArtifactInBatch();
-  // The batch reports its agents' failures once, below, so a selection
-  // spanning several unreachable hosts reads as that and not as one host.
-  const deleteChat = useEpicDeleteChatInBatch();
-  const sessionHostId = useEpicSessionHostId();
-  const restoreAvailable = useDeletedArtifactsAvailable(sessionHostId);
-  const chatsById = useChatsByIdForWriteRoute();
-  const recordById = useMemo(
-    () => new Map(liveRecords.map((record) => [record.id, record])),
-    [liveRecords],
-  );
-  const {
-    pendingDeleteIds,
-    deletePending,
-    closeDeleteDialog,
-    setDeletePending,
-    clearSelectedIds,
-    cancelSelection,
-  } = selection;
-  const { unavailable: deleteUnavailable, readUnavailable } =
-    useBulkDeleteUnavailable(pendingDeleteIds, recordById);
-
-  // The bulk path dispatches `epic.deleteChat` per row, so it needs the same
-  // gate the per-row menus have. It REFUSES AS A WHOLE rather than deleting
-  // what it can: a partial delete of a confirmed multi-select is the worse
-  // failure, because that is exactly where a user is least likely to notice
-  // the one row that silently remained.
-  // A bot the task cannot lose is never in the batch: the whole delete is
-  // refused, naming the bot.
-  const pendingBulkDeleteIds = useMemo(
-    () =>
-      pendingDeleteIds === null
-        ? null
-        : sidebarBulkDeleteIds({
-            ids: pendingDeleteIds,
-            tree,
-            isAgentId: (id) => isAgentRecord(recordById.get(id)),
-          }),
-    [pendingDeleteIds, recordById, tree],
-  );
-  const botBlockedReason = useEpicStore((state) => {
-    if (pendingBulkDeleteIds === null) return null;
-    const block = botDeleteBlock(state, pendingBulkDeleteIds);
-    return block === null ? null : describeBotDeleteBlock(state, block);
-  });
-  const routeBlockedReason = useMemo(() => {
-    if (pendingDeleteIds === null) return null;
-    const blockedTitles = sidebarBulkDeleteIds({
-      ids: pendingDeleteIds,
-      tree,
-      isAgentId: (id) => isAgentRecord(recordById.get(id)),
-    }).flatMap((id) => {
-      const record = recordById.get(id);
-      if (record === undefined || record.type !== "chat") return [];
-      const route = resolveChatWriteRoute({
-        chatsById,
-        isChatRow: true,
-        nodeId: id,
-      });
-      return route === "unavailable" ? [record.name] : [];
-    });
-    return describeBlockedChatWrites(blockedTitles);
-  }, [chatsById, pendingDeleteIds, recordById, tree]);
-  const currentList = useEpicStore(projectionHasCurrentArtifactMembership);
-  const includesArtifact = pendingBulkDeleteIds?.some(
-    (id) =>
-      sidebarDeleteTargetForRecord(recordById.get(id))?.kind === "artifact",
-  );
-  useRefreshArtifactMembership(includesArtifact === true);
-  const blockedDeleteReason =
-    botBlockedReason ??
-    routeBlockedReason ??
-    (includesArtifact && !currentList
-      ? ARTIFACT_DELETE_WAITING_FOR_LIST
-      : null);
-
-  const confirmedArtifacts = useEpicStore((state) =>
-    pendingDeleteIds !== null ? state.artifacts : null,
-  );
-  const handleConfirmDelete = useCallback(() => {
-    if (pendingDeleteIds === null || deletePending) return;
-    const now = epicHandle.store.getState();
-    if (!projectionDisplaysArtifactRecords(now)) {
-      closeDeleteDialog();
-      return;
-    }
-    // The dialog's confirm is already disabled while this is non-null; the
-    // check is here too because a keyboard submit is not the button.
-    if (
-      blockedDeleteReason !== null ||
-      readUnavailable() ||
-      (includesArtifact && !projectionHasCurrentArtifactMembership(now))
-    )
-      return;
-    const deleteIds = sidebarBulkDeleteIds({
-      ids: pendingDeleteIds,
-      tree,
-      isAgentId: (id) => isAgentRecord(recordById.get(id)),
-    });
-    // The bots this deletes are leaving from here on, so no other delete or
-    // archive of one of them starts meanwhile.
-    const leavingBots = beginBotsDelete(props.epicId, now, deleteIds);
-    if (leavingBots === null) return;
-    const settleBots = (deletedIds: ReadonlySet<string>): void => {
-      for (const botId of leavingBots) {
-        settleBotDelete(
-          props.epicId,
-          botId,
-          epicHandle.store,
-          deletedIds.has(botId),
-        );
-      }
-    };
-    if (botDeleteBlock(now, deleteIds) !== null) {
-      settleBots(new Set());
-      return;
-    }
-    const selectedRows = sidebarBulkDeleteSelectedRows({
-      ids: pendingDeleteIds,
-      tree,
-      isAgentId: (id) => isAgentRecord(recordById.get(id)),
-    });
-    const selectionOrder = sidebarBulkDeleteSelectionOrder({
-      ids: pendingDeleteIds,
-      tree,
-      isAgentId: (id) => isAgentRecord(recordById.get(id)),
-    });
-    // The rows the dialog asked about ("Delete N selected ...?").
-    const confirmedRows = pendingDeleteIds.length;
-    const targets = deleteIds.flatMap((id) => {
-      const target = sidebarDeleteTargetForRecord(recordById.get(id));
-      return target === null ? [] : [target];
-    });
-    if (targets.length === 0) {
-      settleBots(new Set());
-      closeDeleteDialog();
-      return;
-    }
-    const deleteArtifactsSnapshot =
-      confirmedArtifacts ?? epicHandle.store.getState().artifacts;
-    const markedIdsByTarget = targets.map((target) =>
-      target.kind === "artifact"
-        ? artifactSubtreeIds(deleteArtifactsSnapshot, target.id)
-        : [target.id],
-    );
-    targets.forEach((target) => {
-      if (target.kind !== "artifact") markArtifactSelfDeleted(target.id);
-    });
-    setDeletePending(true);
-    const agentHostId = (target: (typeof targets)[number]): string | null =>
-      target.kind === "chat"
-        ? (chatsById[target.id]?.hostId ?? sessionHostId)
-        : (recordById.get(target.id)?.hostId ?? sessionHostId);
-    void Promise.allSettled(
-      targets.map((target, index) => {
-        switch (target.kind) {
-          case "artifact": {
-            const cards = beginArtifactDeletionCards(
-              props.tabId,
-              markedIdsByTarget[index],
-              epicHandle,
-            );
-            return deleteArtifact
-              .mutateAsync({
-                epicId: props.epicId,
-                artifactId: target.id,
-                ...captureDeleteConfirmation({
-                  taskId: props.epicId,
-                  artifactId: target.id,
-                  artifacts: confirmedArtifacts,
-                }),
-              })
-              .then(
-                (reply) => {
-                  if (reply.deleted) {
-                    const { markArtifactSelfDeleted } =
-                      useEpicCanvasStore.getState();
-                    cards.acknowledge().forEach(markArtifactSelfDeleted);
-                  } else cards.release();
-                  return reply;
-                },
-                (error: unknown) => {
-                  cards.release();
-                  throw error;
-                },
-              );
-          }
-          case "chat":
-            return deleteChat.mutateAsync({
-              epicId: props.epicId,
-              chatId: target.id,
-              hostId: agentHostId(target),
-            });
-        }
-      }),
-    )
-      .then((settled) => {
-        const results = settled.map((result) =>
-          result.status === "fulfilled" && !result.value.deleted
-            ? {
-                status: "rejected" as const,
-                reason: new Error("Deletion was refused."),
-              }
-            : result,
-        );
-        settleBots(
-          new Set(
-            targets.flatMap((target, index) =>
-              results[index].status === "fulfilled" ? [target.id] : [],
-            ),
-          ),
-        );
-        // In selection order, not dispatch order: the notice lists refusal
-        // advice in the order it first appears in the selection.
-        const selectionPosition = (index: number): number =>
-          selectionOrder.get(targets[index].id) ?? index;
-        // The dialog asked about every confirmed row. One that vanished
-        // before the delete was sent has no request standing for it - nor
-        // its cascade's weight - so it stays in that count, unconfirmed:
-        // never deleted and never failed.
-        const representedRows = targets.reduce(
-          (sum, target) => sum + (selectedRows.get(target.id) ?? 1),
-          0,
-        );
-        let unknownRows = 0;
-        toastFromOwnerHostBatchWriteFailuresWithUnconfirmed(
-          targets
-            .flatMap((target, index) => {
-              const result = results[index];
-              const rowCount = selectedRows.get(target.id) ?? 1;
-              let error: OwnerHostBatchWriteOutcome["error"] = null;
-              if (result.status === "rejected") {
-                const reason: unknown = result.reason;
-                if (reason instanceof ExpiredEpicWriteOutcomeError) {
-                  unknownRows += rowCount;
-                  return [];
-                }
-                error =
-                  reason instanceof PoolReplacementAbandonedWriteError
-                    ? reason
-                    : toHostRpcError(reason, sidebarDeleteMethod(target.kind));
-              }
-              const isArtifact = target.kind === "artifact";
-              const outcome: OwnerHostBatchWriteOutcome = {
-                kind: isArtifact ? "artifact" : "agent",
-                hostId: isArtifact ? sessionHostId : agentHostId(target),
-                selectedRows: rowCount,
-                error,
-              };
-              return [{ position: selectionPosition(index), outcome }];
-            })
-            .sort((left, right) => left.position - right.position)
-            .map(({ outcome }) => outcome),
-          {
-            beforeDispatch: Math.max(0, confirmedRows - representedRows),
-            afterDispatch: unknownRows,
-          },
-          sidebarBulkDeleteCopy(targets),
-        );
-        const successfulIds = targets.flatMap((target, index) =>
-          results[index].status === "fulfilled" ? [target.id] : [],
-        );
-        // A row can be restored while a different member of the batch waits.
-        const liveArtifacts = epicHandle.store.getState().artifacts.byId;
-        const successfulArtifactSubtreeIds = new Set(
-          targets.flatMap((target, index) =>
-            target.kind === "artifact" && results[index].status === "fulfilled"
-              ? markedIdsByTarget[index].filter(
-                  (id) => !Object.hasOwn(liveArtifacts, id),
-                )
-              : [],
-          ),
-        );
-        const hasUnresolvedSelection = results.some(
-          (result) => result.status === "rejected",
-        );
-        // Closing several tabs is one focus-relevant change, not N: closing
-        // each through its own `prepareCloseCanvasTabFocusTarget` call would
-        // let an intermediate iteration's fallback focus (e.g. the next
-        // still-being-deleted tab) get pushed as a route entry. Instead,
-        // close every successfully-deleted open tab raw, then compute and
-        // commit the post-batch focus target exactly once.
-        // Agent mutation hooks already closed the owning host's tiles.
-        const openTargets = targets.flatMap((target) => {
-          if (
-            target.kind !== "artifact" ||
-            !successfulArtifactSubtreeIds.has(target.id)
-          )
-            return [];
-          const found = findOpenArtifactInTab(props.tabId, target.id);
-          return found === null ? [] : [found];
-        });
-        if (openTargets.length > 0) {
-          navigateNested(
-            props.epicId,
-            props.tabId,
-            () => {
-              openTargets.forEach((found) => {
-                closeCanvasTab(props.tabId, found.paneId, found.instanceId);
-              });
-              const canvas =
-                useEpicCanvasStore.getState().canvasByTabId[props.tabId] ??
-                EMPTY_CANVAS;
-              return getCurrentNestedFocusTarget(canvas);
-            },
-            "user",
-          );
-        }
-        targets.forEach((target, index) => {
-          if (
-            target.kind !== "artifact" &&
-            results[index].status === "rejected"
-          )
-            unmarkArtifactSelfDeleted(target.id);
-        });
-        clearSelectedIds(successfulIds);
-        if (!hasUnresolvedSelection) {
-          cancelSelection();
-        } else {
-          closeDeleteDialog();
-        }
-      })
-      .finally(() => {
-        setDeletePending(false);
-      });
-  }, [
-    blockedDeleteReason,
-    chatsById,
-    confirmedArtifacts,
-    sessionHostId,
-    cancelSelection,
-    clearSelectedIds,
-    closeCanvasTab,
-    closeDeleteDialog,
-    deleteArtifact,
-    deleteChat,
-    deletePending,
-    epicHandle,
-    includesArtifact,
-    markArtifactSelfDeleted,
-    navigateNested,
-    pendingDeleteIds,
-    props.epicId,
-    props.tabId,
-    readUnavailable,
-    recordById,
-    setDeletePending,
-    tree,
-    unmarkArtifactSelfDeleted,
-  ]);
-
-  // Memoized for the same reason `blockedDeleteReason` above is: this
-  // controller subscribes to `useEpicArtifactRecords()`, whose identity moves
-  // on every chat-stream token, so an un-memoized walk of the whole
-  // selection's subtree would re-run several times a second while the dialog
-  // is open during a turn.
-  const disclosure = useMemo(() => {
-    const nodeIds = pendingDeleteIds ?? [];
-    return describeTreeDeleteDisclosure({
-      kind: "artifact",
-      selectedCount: new Set(nodeIds).size,
-      descendantsByKind: selectionDescendantCounts(tree, nodeIds),
-      restoreAvailable,
-    });
-  }, [pendingDeleteIds, restoreAvailable, tree]);
-
-  return (
-    <ConfirmDestructiveDialog
-      blockedReason={blockedDeleteReason ?? (deleteUnavailable ? "" : null)}
-      open={pendingDeleteIds !== null}
-      onOpenChange={(open) => {
-        if (!open) closeDeleteDialog();
-      }}
-      title={describeSidebarBulkDeleteTitle(pendingDeleteIds, recordById)}
-      description={disclosure.description}
-      cascadeSummary={disclosure.cascadeSummary}
-      cascadeNestedUnder={disclosure.cascadeNestedUnder}
-      actionLabel="Delete"
-      isPending={deletePending}
-      onConfirm={handleConfirmDelete}
-    />
-  );
-}
-
-function isAgentRecord(record: EpicTreeRecord | undefined): boolean {
-  return record !== undefined && record.type === "chat";
-}
-
-function sidebarDeleteMethod(
-  kind: SidebarDeleteTargetKind,
-): "epic.deleteArtifact" | "epic.deleteChat" {
-  return kind === "artifact" ? "epic.deleteArtifact" : "epic.deleteChat";
-}
-
-function sidebarDeleteTargetForRecord(
-  record: EpicTreeRecord | undefined,
-): SidebarDeleteTarget | null {
-  if (record === undefined) return null;
-  if (record.type === "chat") {
-    return { id: record.id, kind: "chat" };
-  }
-  return { id: record.id, kind: "artifact" };
-}
-
-function describeSidebarBulkDeleteTitle(
-  ids: readonly string[] | null,
-  recordById: ReadonlyMap<string, EpicTreeRecord>,
-): string {
-  if (ids === null || ids.length === 0) return "";
-  if (ids.length === 1) {
-    const record = recordById.get(ids[0]);
-    return record === undefined
-      ? "Delete selected item?"
-      : `Delete "${record.name}"?`;
-  }
-  return `Delete ${ids.length} selected ${artifactRowNoun(ids.length)}?`;
-}
-
-/**
- * The noun naming selected artifact rows in user-facing copy. `count` selects
- * number: the delete button is enabled from one row, so a plural-only noun
- * would read "Delete 1 selected artifacts".
- */
 function artifactRowNoun(count: number): string {
   return count === 1 ? "artifact" : "artifacts";
 }
@@ -3027,51 +2549,6 @@ function ArtifactHeaderActions(
   );
 }
 
-function useBulkDeleteUnavailable(
-  ids: readonly string[] | null,
-  recordById: ReadonlyMap<string, EpicTreeRecord>,
-) {
-  const sessionHostId = useEpicSessionHostId();
-  const tree = useEpicTreeIndex();
-  const chatsById = useChatsByIdForWriteRoute();
-  const localHostId = useReactiveLocalHostId();
-  const deleteIds = useMemo(() => {
-    if (ids === null || ids.length === 0) return [];
-    return sidebarBulkDeleteIds({
-      ids,
-      tree,
-      isAgentId: (id) => isAgentRecord(recordById.get(id)),
-    });
-  }, [ids, recordById, tree]);
-  // Each row's own Delete rule: a row whose computer cannot take the delete
-  // disables the whole action, whoever serves, and so does an unadopted row
-  // on Traycer cloud. On a computer the confirmation names unadopted rows
-  // instead (`blockedDeleteReason`).
-  const readUnavailable = useCallback(() => {
-    const servedByCloud =
-      useSelectionAuthorityStore.getState().servingPeer?.kind === "pool";
-    return deleteIds.some((id) => {
-      const route = readChatWriteRoute({
-        chatsById,
-        isChatRow: isAgentRecord(recordById.get(id)),
-        nodeId: id,
-        sessionHostId,
-        method: "epic.deleteChat",
-        readLocalHostId: () => localHostId,
-      });
-      return (
-        route === "computer-needed" ||
-        (servedByCloud && route === "unavailable")
-      );
-    });
-  }, [chatsById, deleteIds, localHostId, recordById, sessionHostId]);
-  const unavailable = useSyncExternalStore(
-    subscribeRecordWriteRouting,
-    readUnavailable,
-  );
-  return { unavailable, readUnavailable };
-}
-
 function SidebarBulkSelectionActions(props: LeftPanelSlotProps) {
   const lane = useArtifactIndexSelection();
   if (lane !== null) return <IndexedBulkSelectionActions {...props} />;
@@ -3101,27 +2578,20 @@ function IndexedBulkSelectionActions(props: LeftPanelSlotProps) {
             type: index.allSelected ? "deselectAll" : "selectAll",
           })
         }
-        cancelDisabled={false}
+        cancelDisabled={requestDelete?.pending === true}
         cancelSelection={selection.cancelSelection}
       />
       <IndexedBulkExportActions index={index} />
-      <Button
-        type="button"
-        variant="destructive-ghost"
-        size="icon-sm"
-        aria-label={
-          selection.selectedCount > 0
-            ? `Delete ${selection.selectedCount} selected ${artifactRowNoun(selection.selectedCount)}`
-            : "Delete selected artifacts"
-        }
-        data-testid="epic-sidebar-delete-selected-artifacts"
-        disabled={
-          requestDelete === null || selection.selectedCount === 0 || !canMutate
-        }
-        onClick={(event) => requestDelete?.(event.currentTarget)}
-      >
-        <Trash2 className="size-4" />
-      </Button>
+      <Separator
+        orientation="vertical"
+        className="mx-1 h-4 data-vertical:self-center"
+      />
+      <ArtifactSelectionDeleteButton
+        selectedCount={selection.selectedCount}
+        pending={requestDelete?.pending === true}
+        disabled={requestDelete === null || !canMutate}
+        onDelete={requestDelete?.remove}
+      />
     </div>
   );
 }
@@ -3143,8 +2613,6 @@ function LegacyBulkSelectionActions(props: LeftPanelSlotProps) {
     () => new Map(records.map((record) => [record.id, record])),
     [records],
   );
-  const { unavailable: deleteUnavailable, readUnavailable } =
-    useBulkDeleteUnavailable(selection.selectedVisibleIds, recordById);
   const selectedArtifacts = selection.selectedVisibleIds.flatMap((id) => {
     const record = recordById.get(id);
     // Bulk document export requires Markdown bodies.
@@ -3221,10 +2689,15 @@ function LegacyBulkSelectionActions(props: LeftPanelSlotProps) {
         </DropdownMenuContent>
       </DropdownMenu>
 
+      <Separator
+        orientation="vertical"
+        className="mx-1 h-4 data-vertical:self-center"
+      />
       <SidebarBulkDeleteButton
+        epicId={props.epicId}
+        tabId={props.tabId}
         selection={selection}
-        disabled={!canMutate || deleteUnavailable}
-        readUnavailable={readUnavailable}
+        disabled={!canMutate}
       />
     </div>
   );
@@ -3282,33 +2755,216 @@ function BulkSelectionHeaderControls(props: {
   );
 }
 
+function openArtifactsByDeleteRoot(
+  tabId: string,
+  artifacts: ArtifactsSlice,
+  roots: readonly string[],
+): ReadonlyMap<string, string[]> {
+  const open = useEpicCanvasStore.getState().canvasByTabId[tabId];
+  const byRoot = new Map<string, string[]>();
+  if (open === undefined) return byRoot;
+  const selected = new Set(roots);
+  for (const tile of Object.values(open.tilesByInstanceId)) {
+    if (tile === undefined || !isEpicArtifactKind(tile.type)) continue;
+    const visited = new Set<string>();
+    let id: string | null = tile.id;
+    while (id !== null && !visited.has(id)) {
+      if (selected.has(id)) {
+        const matches = byRoot.get(id);
+        if (matches === undefined) byRoot.set(id, [tile.id]);
+        else matches.push(tile.id);
+        break;
+      }
+      visited.add(id);
+      id = Object.hasOwn(artifacts.byId, id)
+        ? artifacts.byId[id].parentId
+        : null;
+    }
+  }
+  return byRoot;
+}
+
 function SidebarBulkDeleteButton(props: {
+  readonly epicId: string;
+  readonly tabId: string;
   readonly selection: SidebarBulkSelectionValue;
   readonly disabled: boolean;
-  readonly readUnavailable: () => boolean;
 }) {
-  const { selection } = props;
+  const { epicId, tabId, selection } = props;
+  const handle = useOpenEpicHandle();
+  const deleteArtifact = useEpicDeleteArtifactInBatch();
+  const hostId = useEpicSessionHostId();
+  const applyDeleted = useApplyArtifactDeletes(epicId, tabId);
+  const busy = useRef(false);
+
+  const removeSelected = async (): Promise<void> => {
+    const ids = selection.selectedVisibleIds;
+    if (
+      busy.current ||
+      props.disabled ||
+      ids.length === 0 ||
+      !projectionDisplaysArtifactRecords(handle.store.getState())
+    )
+      return;
+    busy.current = true;
+    selection.setDeletePending(true);
+    try {
+      const snapshot = handle.store.getState().artifacts;
+      const openIdsByRoot = openArtifactsByDeleteRoot(tabId, snapshot, ids);
+      const cards = new Map(
+        [...openIdsByRoot].map(([root, openIds]) => [
+          root,
+          beginArtifactDeletionCards(tabId, [root, ...openIds], handle),
+        ]),
+      );
+      const parents = new Map(
+        snapshot.allIds.map((id) => [id, snapshot.byId[id].parentId]),
+      );
+      let lastArtifacts = snapshot;
+      let lastParents = parents;
+      const settled = await deleteArtifactSelection({
+        ids,
+        parents,
+        writeQueue: {
+          isDeleted: (id) =>
+            wholeListArtifactAnswer(handle.store.getState(), id) === "deleted",
+          acknowledgeInheritedDelete: (id) => {
+            const { markArtifactSelfDeleted } = useEpicCanvasStore.getState();
+            cards.get(id)?.acknowledge().forEach(markArtifactSelfDeleted);
+            cards.delete(id);
+          },
+        },
+        goesWith: (id, ancestor) => {
+          const artifacts = handle.store.getState().artifacts;
+          if (artifacts !== lastArtifacts) {
+            lastArtifacts = artifacts;
+            lastParents = new Map(
+              artifacts.allIds.map((id) => [id, artifacts.byId[id].parentId]),
+            );
+          }
+          return (
+            !Object.hasOwn(artifacts.byId, id) ||
+            hasArtifactAncestor(lastParents, id, ancestor)
+          );
+        },
+        send: async (
+          artifactId,
+        ): Promise<
+          ArtifactDeleteOutcome<
+            NonNullable<OwnerHostBatchWriteOutcome["error"]>
+          >
+        > => {
+          const mark =
+            cards.get(artifactId) ??
+            beginArtifactDeletionCards(tabId, [artifactId], handle);
+          cards.delete(artifactId);
+          try {
+            const { deleted } = await deleteArtifact.mutateAsync({
+              epicId,
+              artifactId,
+            });
+            if (!deleted) throw new Error("Deletion was refused.");
+            const { markArtifactSelfDeleted } = useEpicCanvasStore.getState();
+            mark.acknowledge().forEach(markArtifactSelfDeleted);
+            return { outcome: "deleted" };
+          } catch (reason: unknown) {
+            mark.release();
+            if (reason instanceof ExpiredEpicWriteOutcomeError)
+              return { outcome: "unknown" };
+            return {
+              outcome: "refused",
+              error:
+                reason instanceof PoolReplacementAbandonedWriteError
+                  ? reason
+                  : toHostRpcError(reason, "epic.deleteArtifact"),
+            };
+          }
+        },
+      });
+      const deleted: string[] = [];
+      const definite: OwnerHostBatchWriteOutcome[] = [];
+      let unknown = 0;
+      for (const [id, result] of settled) {
+        if (result.outcome === "deleted") {
+          cards.get(id)?.acknowledge();
+          deleted.push(id);
+        } else {
+          cards.get(id)?.release();
+          if (result.outcome === "unknown") {
+            unknown++;
+            continue;
+          }
+        }
+        definite.push({
+          kind: "artifact",
+          hostId,
+          selectedRows: 1,
+          error: result.outcome === "refused" ? result.error : null,
+        });
+      }
+      if (unknown > 0 && definite.every(({ error }) => error === null)) {
+        toastIndeterminateHostWrite();
+      } else {
+        toastFromOwnerHostBatchWriteFailuresWithUnconfirmed(
+          definite,
+          { beforeDispatch: 0, afterDispatch: unknown },
+          sidebarBulkDeleteCopy,
+        );
+      }
+      const live = handle.store.getState().artifacts.byId;
+      applyDeleted(deleted.filter((id) => !Object.hasOwn(live, id)));
+      selection.clearSelectedIds(deleted);
+    } finally {
+      busy.current = false;
+      selection.setDeletePending(false);
+    }
+  };
+
+  return (
+    <ArtifactSelectionDeleteButton
+      selectedCount={selection.selectedCount}
+      pending={selection.deletePending}
+      disabled={props.disabled}
+      onDelete={() => void removeSelected()}
+    />
+  );
+}
+
+function ArtifactSelectionDeleteButton({
+  selectedCount,
+  pending,
+  disabled,
+  onDelete,
+}: {
+  readonly selectedCount: number;
+  readonly pending: boolean;
+  readonly disabled: boolean;
+  readonly onDelete: (() => void) | undefined;
+}) {
   return (
     <Button
       type="button"
       variant="destructive-ghost"
-      size="icon-sm"
+      size="icon-sm-touch"
       aria-label={
-        selection.selectedCount > 0
-          ? `Delete ${selection.selectedCount} selected ${artifactRowNoun(selection.selectedCount)}`
-          : `Delete selected ${artifactRowNoun(0)}`
+        selectedCount > 0
+          ? `Delete ${selectedCount} selected ${artifactRowNoun(selectedCount)}`
+          : "Delete selected artifacts"
       }
-      data-testid={`epic-sidebar-delete-selected-${selection.panelId}`}
-      disabled={
-        selection.selectedCount === 0 ||
-        selection.deletePending ||
-        props.disabled
-      }
-      onClick={() => {
-        if (!props.readUnavailable()) selection.requestDeleteSelected();
-      }}
+      aria-busy={pending}
+      data-testid="epic-sidebar-delete-selected-artifacts"
+      disabled={selectedCount === 0 || pending || disabled}
+      onClick={onDelete}
     >
-      <Trash2 className="size-4" />
+      {pending ? (
+        <AgentSpinningDots
+          className={undefined}
+          testId="epic-sidebar-delete-selection-progress"
+          variant={undefined}
+        />
+      ) : (
+        <Trash2 className="size-4" />
+      )}
     </Button>
   );
 }
