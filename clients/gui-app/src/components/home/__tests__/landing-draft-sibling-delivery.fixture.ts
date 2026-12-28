@@ -16,7 +16,8 @@ import {
   mountMarkedEditor,
 } from "./marked-draft-move-desktop.fixture";
 import { openBoundLandingWindow } from "./bound-landing-window.fixture";
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen } from "@testing-library/react";
+import { untilAborted } from "@traycer-clients/shared/auth/request-abort";
 import { expect, vi } from "vitest";
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
 import {
@@ -218,25 +219,27 @@ export async function checkSiblingDelivery(
     writes.mockRestore();
     lookup.mockRestore();
   });
-  desktop.hold(DESTINATION);
-  expect(
-    writer.landingSends.call({
-      kind: "retire-draft",
-      draftId: id,
-      clearRevision: 0,
-      deleteTarget: { hostId: TEST_HOST_ID, accountId: ACCOUNT },
-      hostDeleted: false,
-      hostDelivered: true,
-      confirmedAccountId: ACCOUNT,
-      confirmedSource: {
-        submittedFingerprint: landingSiblingFingerprint(submitted),
-        kind: "row",
+  function send() {
+    desktop.hold(DESTINATION);
+    expect(
+      writer.landingSends.call({
+        kind: "retire-draft",
+        draftId: id,
         clearRevision: 0,
-        ownershipEpoch: null,
-        writeAdmissionId,
-      },
-    }).kind,
-  ).toBe("draft-retired");
+        deleteTarget: { hostId: TEST_HOST_ID, accountId: ACCOUNT },
+        hostDeleted: false,
+        hostDelivered: true,
+        confirmedAccountId: ACCOUNT,
+        confirmedSource: {
+          submittedFingerprint: landingSiblingFingerprint(submitted),
+          kind: "row",
+          clearRevision: 0,
+          ownershipEpoch: null,
+          writeAdmissionId,
+        },
+      }).kind,
+    ).toBe("draft-retired");
+  }
   async function deliverNotice() {
     if (lane === "unavailable" || delayed || lane.startsWith("lost "))
       act(() => editor.insertPlainText(" unsent"));
@@ -279,8 +282,6 @@ export async function checkSiblingDelivery(
       );
     }
   }
-  await deliverNotice();
-  if (lane === "duplicate") act(() => dropRetiredLandingDrafts(new Set([id])));
   function expectHidden(copyId: string) {
     const inventory = listDraftInventory({
       scope: { surface: "landing", activeDraftId: id },
@@ -299,17 +300,18 @@ export async function checkSiblingDelivery(
   async function finishEdit() {
     if (releaseWork) {
       try {
-        await waitFor(() =>
-          expect(
-            useLandingDraftStore.getState().drafts.some((d) => d.id !== id),
-          ).toBe(true),
-        );
+        // The handed copy is published by the completed window write.
+        await desktop.disk.flush();
+        expect(
+          useLandingDraftStore.getState().drafts.some((d) => d.id !== id),
+        ).toBe(true);
         const copy = desktop.windows.get(DESTINATION).landingDrafts.at(0);
         if (!copy || copy.id === id) throw new Error("missing kept copy");
         if (lane === "saved") {
           expectHidden(copy.id);
           unavailable = false;
-          await waitFor(() => expect(answered).toBe(true));
+          await vi.advanceTimersByTimeAsync(300);
+          expect(answered).toBe(true);
           expectHidden(copy.id);
         } else {
           expect(
@@ -347,14 +349,14 @@ export async function checkSiblingDelivery(
     if (delayed) {
       const drain = drainLandingSiblingSaves();
       try {
-        await saved.promise;
+        await untilAborted(saved.promise, signal);
         const copy = desktop.windows.get(DESTINATION).landingDrafts.at(0);
         if (!copy || copy.id === id) throw new Error("missing committed copy");
         if (lane === "late ack") {
           expectHidden(copy.id);
         } else {
           separate = copy.id;
-          await update(DESTINATION, {
+          const directWrite = update(DESTINATION, {
             landingAdmissionId: writeAdmissionId,
             landingDraftEdits: [
               {
@@ -369,6 +371,9 @@ export async function checkSiblingDelivery(
               },
             ],
           });
+          // Direct writes bypass the projection fixture's fake-clock flush.
+          await desktop.disk.flush();
+          await directWrite;
         }
         act(() => applyLandingHostDelete(id));
         expect(draftRuntimeRegistry.isCurrentRuntime(runtime)).toBe(true);
@@ -376,13 +381,10 @@ export async function checkSiblingDelivery(
       } finally {
         gate.resolve();
       }
+      vi.setTimerTickMode("nextTimerAsync");
+      await untilAborted(drain, signal);
       if (separate)
-        await waitFor(() =>
-          expect(desktop.windows.get(DESTINATION).landingDrafts).toHaveLength(
-            2,
-          ),
-        );
-      await drain;
+        expect(desktop.windows.get(DESTINATION).landingDrafts).toHaveLength(2);
       expect(desktop.windows.get(DESTINATION).landingDrafts).toMatchObject([
         ...independentRows(),
         { content: runtime.store.getState().content },
@@ -398,14 +400,34 @@ export async function checkSiblingDelivery(
       act(() => editor.insertPlainText(" 完"));
     }
   }
-  await finishEdit();
-  const snapshot = runtime.store.getState();
+  async function deliverAndObserveRemoval() {
+    // Subscribe before delivery so an immediate removal is observed too.
+    const removed = Promise.withResolvers<void>();
+    const stop = useLandingDraftStore.subscribe(({ drafts }) => {
+      if (!drafts.some((draft) => draft.id === id)) removed.resolve();
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      send();
+      await deliverNotice();
+      if (lane === "duplicate")
+        act(() => dropRetiredLandingDrafts(new Set([id])));
+      await finishEdit();
+      const snapshot = runtime.store.getState();
+      // Permit composition end and lost-IPC retries to run on the fake clock.
+      if (!delayed) vi.setTimerTickMode("nextTimerAsync");
+      await untilAborted(removed.promise, signal);
+      return snapshot;
+    } finally {
+      stop();
+      vi.useRealTimers();
+    }
+  }
+  const snapshot = await deliverAndObserveRemoval();
   const kept = !["same", "older", "sent copy"].includes(lane);
   if (kept) expect(snapshot.content).not.toEqual(INITIAL);
-  await waitFor(() =>
-    expect(
-      useLandingDraftStore.getState().drafts.some((d) => d.id === id),
-    ).toBe(false),
+  expect(useLandingDraftStore.getState().drafts.some((d) => d.id === id)).toBe(
+    false,
   );
   const rows = useLandingDraftStore
     .getState()
