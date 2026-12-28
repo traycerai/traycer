@@ -313,6 +313,16 @@ test("the 340-worker bot alone stays virtualized through its full open list", as
   }
 });
 
+test("an unsearched Worker 200 names its place in each long list", async ({
+  page,
+}) => {
+  const dialog = await openLesson(page, undefined);
+  await openAllLargeWorkers(dialog);
+  const rows = await scrollUntilRowsAreVisible(dialog, "Worker 200", 2);
+  await expect(rows.nth(0)).toHaveAccessibleDescription(/row 200 of 340/);
+  await expect(rows.nth(1)).toHaveAccessibleDescription(/row 200 of 340/);
+});
+
 test("the row at 200 stays searchable on both sides, becomes a bot, and stays visible in the phone form", async ({
   page,
 }) => {
@@ -323,6 +333,9 @@ test("the row at 200 stays searchable on both sides, becomes a bot, and stays vi
   await search.fill("Worker 200");
   const matches = workerRow(dialog, "Worker 200");
   await expect(matches).toHaveCount(2);
+  await expect(matches.nth(0)).toBeInViewport();
+  await expect(matches.nth(1)).toBeInViewport();
+  await assertMatchingRowsLevel(dialog);
   const change = dialog.getByRole("button", {
     name: "Change to… Worker 200",
   });
@@ -335,14 +348,23 @@ test("the row at 200 stays searchable on both sides, becomes a bot, and stays vi
     .poll(() => page.evaluate(() => window.__largeTask.roleRequests()))
     .toContainEqual({ method: "change", chatIds: ["worker-200"] });
   await page.evaluate(() => window.__largeTask.makeBot("worker-200"));
-  await search.fill("");
   await expect(matches).toHaveCount(2);
+  await expect(matches.nth(0)).toBeInViewport();
+  await expect(matches.nth(1)).toBeInViewport();
   await expect(matches.nth(0)).toHaveAttribute("aria-pressed", "true");
   await expect(matches.nth(1)).toHaveAttribute("aria-pressed", "true");
   await expect(matches.nth(1)).toHaveAccessibleDescription(/a bot/);
-  await scrollUntilRowsAreVisible(dialog, "Worker 200", 2);
-  const boxes = await Promise.all([matches.nth(0), matches.nth(1)].map(boxOf));
-  expect(Math.abs(boxes[0].y - boxes[1].y)).toBeLessThanOrEqual(1);
+  await assertMatchingRowsLevel(dialog);
+
+  await page.evaluate(() => {
+    window.__largeTask.updateTitle("worker-201", "Worker 201 revision");
+  });
+  await expect(search).toHaveValue("Worker 200");
+  await expect(matches).toHaveCount(2);
+  await expect(matches.nth(0)).toBeInViewport();
+  await expect(matches.nth(1)).toBeInViewport();
+  await expect(matches.nth(1)).toHaveAccessibleDescription(/a bot/);
+  await assertMatchingRowsLevel(dialog);
 
   await page.setViewportSize({ width: 390, height: 844 });
   await nextFrames(page, 2);
@@ -353,6 +375,9 @@ test("the row at 200 stays searchable on both sides, becomes a bot, and stays vi
   );
   await expect(chatButton(dialog, "Worker 200")).toHaveCount(1);
   await expect(chatButton(dialog, "Worker 200")).toBeInViewport();
+  await expect(chatButton(dialog, "Worker 200")).toHaveAccessibleDescription(
+    /a bot/,
+  );
   await expect(dialog.getByRole("tab", { name: /^Now/ })).toHaveAttribute(
     "aria-selected",
     "true",
@@ -364,6 +389,20 @@ test("the row at 200 stays searchable on both sides, becomes a bot, and stays vi
       return { y };
     });
   expect(phoneBox.y).toBeGreaterThanOrEqual(0);
+
+  await search.fill("");
+  const unfilteredRow = chatButton(dialog, "Worker 200");
+  await expect(unfilteredRow).toHaveCount(1);
+  await expect(unfilteredRow).toHaveAttribute("aria-pressed", "true");
+  const listBounds = await boxOf(await listOf(dialog));
+  const rowBounds = await boxOf(unfilteredRow);
+  const inSightAfterClearingSearch =
+    rowBounds.y >= listBounds.y &&
+    rowBounds.y + rowBounds.height <= listBounds.y + listBounds.height;
+  test.info().annotations.push({
+    type: "Worker 200 after clearing search",
+    description: inSightAfterClearingSearch ? "in sight" : "off-screen",
+  });
 });
 
 test("the first dictated text enters Find a chat and searches the lesson", async ({

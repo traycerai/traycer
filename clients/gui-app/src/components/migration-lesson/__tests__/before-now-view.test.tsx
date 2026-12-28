@@ -189,23 +189,37 @@ describe("<BeforeNowView />", () => {
   );
 
   it.each([
-    { children: 12, more: null },
-    { children: 13, more: "Show 3 more" },
-  ])("opens $children workers with the right fold", ({ children, more }) => {
-    render(
-      <View pairs={beforeNowPairs(oldGroup(children, 0))} nowSlot={null} />,
-    );
-    const fold = screen.getByRole("button", {
-      name: `${String(children)} workers`,
-    });
-    fireEvent.click(fold);
-    expect(screen.getAllByRole("button", { name: "child-1" })).toHaveLength(2);
-    expect(
-      screen
-        .queryAllByRole("button", { name: /^Show .* more$/ })
-        .map((row) => row.textContent),
-    ).toEqual(more === null ? [] : [more]);
-  });
+    { children: 12, more: null, place: null },
+    { children: 13, more: "Show 3 more", place: "row 1 of 13" },
+  ])(
+    "opens $children workers with the right fold and row place",
+    ({ children, more, place }) => {
+      render(
+        <View pairs={beforeNowPairs(oldGroup(children, 0))} nowSlot={null} />,
+      );
+      const fold = screen.getByRole("button", {
+        name: `${String(children)} workers`,
+      });
+      fireEvent.click(fold);
+      expect(screen.getAllByRole("button", { name: "child-1" })).toHaveLength(
+        2,
+      );
+      expect(
+        screen
+          .queryAllByRole("button", { name: /^Show .* more$/ })
+          .map((row) => row.textContent),
+      ).toEqual(more === null ? [] : [more]);
+      const row = within(
+        screen.getAllByRole("group", { name: "Now" })[0],
+      ).getByRole("button", { name: "child-1" });
+      const descriptionId = row.getAttribute("aria-describedby");
+      const description = document.getElementById(
+        descriptionId ?? "",
+      )?.textContent;
+      if (place === null) expect(description).not.toMatch(/row \d+ of \d+/);
+      else expect(description).toContain(place);
+    },
+  );
 
   it("opens a long old list on both sides and folds it back to ten on reopen", () => {
     render(<View pairs={beforeNowPairs(oldGroup(331, 1))} nowSlot={null} />);
