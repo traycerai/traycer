@@ -8505,74 +8505,142 @@ function preferFresherHeldMessages(
     );
   });
   if (substitutions.size === 0) return messages;
-  return messages.map((message, index) => {
-    const held = substitutions.get(index);
-    if (
-      !held ||
-      held === message ||
-      index === messages.length - 1 ||
-      held.role !== "assistant" ||
-      message.role !== "assistant"
-    )
-      return held ?? message;
-    const chosen = withoutMisplacedPosts(held, message, messages, index);
-    if (chosen !== held && chosen !== message)
-      witnesses?.carryRewrittenCopy(held, chosen);
-    return chosen;
-  });
+  const chosen = messages.map(
+    (message, index) => substitutions.get(index) ?? message,
+  );
+  // Resolve the continuation first. It may itself be a newer held copy.
+  for (let index = chosen.length - 1; index >= 0; index--) {
+    if (chosen[index] !== messages[index])
+      reconcileCheckingPosts(messages, chosen, index, witnesses);
+  }
+  return chosen;
+}
+
+interface ServedPost {
+  readonly at: number;
+  readonly offset: number;
+  readonly post: Extract<OpenContentBlock, { type: "tool_call" }>;
+}
+
+function findServedPost(
+  messages: readonly OpenMessage[],
+  index: number,
+  blockId: string,
+  sendId: string,
+): ServedPost | null {
+  const source = messages[index];
+  if (source.role !== "assistant") return null;
+  const turn = assistantTurnKey(source);
+  for (let at = index; at < messages.length; at++) {
+    const owner = messages[at];
+    if (owner.role !== "assistant" || assistantTurnKey(owner) !== turn)
+      continue;
+    const offset = owner.blocks.findIndex((other) => other.blockId === blockId);
+    if (offset < 0) continue;
+    const post = owner.blocks[offset];
+    if (post.type === "tool_call" && post.connectorPost?.sendId === sendId)
+      return { at, offset, post };
+  }
+  return null;
 }
 
 // A checking delta can beat the snapshot of a steer split. It carries no
 // message ID, so it lands on the last assistant record the client knows.
-// Once the host places the same send on a later record of the turn, undo
-// that write and its version bump on the copy we would keep. Otherwise
-// the extra checking mark makes the frozen record look newer even after Stop.
-function withoutMisplacedPosts(
-  held: Extract<OpenMessage, { role: "assistant" }>,
-  served: Extract<OpenMessage, { role: "assistant" }>,
+// Move that write and its version bump only once the chosen continuation
+// holds the same send. Otherwise a newer text delta there can hide the post.
+function reconcileCheckingPosts(
   messages: readonly OpenMessage[],
+  chosen: OpenMessage[],
   index: number,
-): OpenMessage {
-  const turn = assistantTurnKey(served);
-  const siblings = messages.filter(
-    (other, at) =>
-      at > index &&
-      other.role === "assistant" &&
-      assistantTurnKey(other) === turn,
-  );
-  if (siblings.length === 0) return held;
-  let owners: ReadonlyMap<string, OpenContentBlock> | undefined;
-  const misplaced = new Set<OpenContentBlock>();
-  for (const block of held.blocks) {
+  witnesses: ImageWitnessStore | null,
+): void {
+  const held = chosen[index];
+  const served = messages[index];
+  if (held.role !== "assistant" || served.role !== "assistant") return;
+  let moved = 0;
+  let blocks: OpenContentBlock[] | undefined;
+  for (const [i, block] of held.blocks.entries()) {
     if (
       block.type !== "tool_call" ||
       block.connectorPost?.status !== "checking"
     )
       continue;
-    owners ??= contentBlocksById(siblings);
-    const owner = owners.get(block.blockId);
-    if (
-      owner?.type === "tool_call" &&
-      owner.connectorPost?.sendId === block.connectorPost.sendId
-    )
-      misplaced.add(block);
+    const owner = findServedPost(
+      messages,
+      index,
+      block.blockId,
+      block.connectorPost.sendId,
+    );
+    if (!owner) continue;
+    if (owner.at === index) {
+      // The stamp may settle before the snapshot includes our newer text.
+      if (owner.post.connectorPost?.status === "checking") continue;
+      blocks ??= [...held.blocks];
+      blocks[i - moved] = owner.post;
+    } else if (keepPostOnContinuation(chosen, owner, witnesses)) {
+      blocks ??= [...held.blocks];
+      blocks.splice(i - moved, 1);
+      moved++;
+    }
   }
-  if (misplaced.size === 0) return held;
-  const blocks = held.blocks.filter((block) => !misplaced.has(block));
+  if (!blocks) return;
+  chosen[index] = correctedPostRecord(held, served, blocks, witnesses);
+}
+
+type PostRecord = Extract<OpenMessage, { role: "assistant" }>;
+
+function correctedPostRecord(
+  held: PostRecord,
+  served: PostRecord,
+  blocks: OpenContentBlock[],
+  witnesses: ImageWitnessStore | null,
+): PostRecord {
   if (
     jsonValuesEqual(blocks, served.blocks) &&
     jsonValuesEqual(held.imageResolutions, served.imageResolutions)
   )
     return served;
   const version = held.blocksVersion;
+  const moved = held.blocks.length - blocks.length;
   const corrected = {
     ...held,
     blocks,
     ...(version === undefined
       ? {}
-      : { blocksVersion: Math.max(0, version - misplaced.size) }),
+      : { blocksVersion: Math.max(0, version - moved) }),
   };
-  return heldCopyIsBehindServed(corrected, served) ? served : corrected;
+  if (heldCopyIsBehindServed(corrected, served)) return served;
+  witnesses?.carryRewrittenCopy(held, corrected);
+  return corrected;
+}
+
+function keepPostOnContinuation(
+  chosen: OpenMessage[],
+  { at, post, offset }: ServedPost,
+  witnesses: ImageWitnessStore | null,
+): boolean {
+  const target = chosen[at];
+  if (target.role !== "assistant") return false;
+  const existing = target.blocks.find(
+    (block) => block.blockId === post.blockId,
+  );
+  if (existing)
+    return (
+      existing.type === "tool_call" &&
+      existing.connectorPost?.sendId === post.connectorPost?.sendId
+    );
+  const blocks = [...target.blocks];
+  blocks.splice(offset, 0, post);
+  const corrected = {
+    ...target,
+    blocks,
+    ...(target.blocksVersion === undefined
+      ? {}
+      : { blocksVersion: target.blocksVersion + 1 }),
+  };
+  witnesses?.carryRewrittenCopy(target, corrected);
+  chosen[at] = corrected;
+  return true;
 }
 
 /**

@@ -195,3 +195,80 @@ it("keeps an unconfirmed send on the earlier record when another moves across a 
     harness.handle.dispose();
   }
 });
+
+it.each(["checking", "posted"] as const)(
+  "keeps a %s post on the continuation alongside newer text",
+  (status) => {
+    const harness = createHarness("focused", true);
+    try {
+      const stream = streamAt(harness.session, 0);
+      const assistants = () =>
+        harness.handle.store
+          .getState()
+          .messages.filter((m) => m.role === "assistant");
+      publish(stream, [first, before], false);
+      receivePost(stream, checking);
+      // A publication read that began before the send can finish after its
+      // delta. The next text is already on the continuation when the host
+      // tells us the send also belongs there.
+      const split = steer(second.messageId, 53);
+      publish(
+        stream,
+        [
+          first,
+          before,
+          second,
+          { ...after, blocks: [split], blocksVersion: 1 },
+        ],
+        false,
+      );
+      for (const delta of status === "checking" ? ["later"] : ["lat", "er"]) {
+        stream.callbacks.onBlockDelta({
+          kind: "blockDelta",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ID,
+          event: { type: "text.delta", blockId: "more", timestamp: 55, delta },
+        });
+      }
+      const text = { type: "text", blockId: "more", text: "later" };
+      const version = status === "checking" ? 2 : 3;
+      expect(assistants()).toMatchObject([
+        { blocks: [...before.blocks, { blockId: checking.blockId }] },
+        { blocksVersion: version, blocks: [split, text] },
+      ]);
+      const stamp = status === "checking" ? checking : arrived;
+      publish(
+        stream,
+        [
+          first,
+          before,
+          second,
+          { ...after, blocks: [split, stamp], blocksVersion: version },
+        ],
+        false,
+      );
+      expect(assistants()).toMatchObject([
+        before,
+        { messageId: after.messageId, blocks: [split, stamp, text] },
+      ]);
+      // The receipt can settle before the publication catches up to the text.
+      publish(
+        stream,
+        [
+          first,
+          before,
+          second,
+          { ...after, blocksVersion: 3, blocks: [split, arrived] },
+        ],
+        false,
+      );
+      expect(assistants()).toMatchObject([
+        before,
+        { messageId: after.messageId, blocks: [split, arrived, text] },
+      ]);
+    } finally {
+      harness.handle.dispose();
+    }
+  },
+);
