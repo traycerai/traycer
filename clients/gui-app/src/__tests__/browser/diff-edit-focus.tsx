@@ -280,10 +280,25 @@ export function DiffEditFocusFixture() {
           data-worker-quiet="false"
           data-write-count="0"
           data-comparison-identity={harness.comparisonIdentity}
+          data-status={editing.state?.status}
+          data-model={editing.state?.draftContent}
+          data-saved={harness.worktreeContent}
           data-saved-line={harness.worktreeContent.split("\n")[29]}
           data-stale={editing.stale ? "true" : "false"}
           data-activation-error={editing.notice ?? ""}
         />
+        <button
+          id="rewrite"
+          onClick={() => {
+            harness.worktreeContent = "agent-" + harness.worktreeContent;
+            harness.notify();
+          }}
+        >
+          Rewrite file
+        </button>
+        <button id="use-disk" onClick={editing.useDisk}>
+          Use disk
+        </button>
         <div id="tile">
           <FileDiffContent
             diff={DIFF}

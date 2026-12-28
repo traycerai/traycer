@@ -17,7 +17,7 @@ import { fixture, type Point, nextFrames } from "./support/fixtures.ts";
 // whether a drag / double-click / triple-click selection is still there once
 // the gesture has settled, whether a keystroke survives autosave's refetch and
 // a tile resize with the SAME editor still focused - all of that is layout and
-// input dispatch, and jsdom has neither. Six claims, each on its own page
+// input dispatch, and jsdom has neither. Seven claims, each on its own page
 // load:
 //
 //   - end-of-file context expands, collapses and expands again;
@@ -26,7 +26,8 @@ import { fixture, type Point, nextFrames } from "./support/fixtures.ts";
 //   - keystrokes land, and focus and caret survive autosave and a resize;
 //   - keys typed the moment the editor attaches land in order, the caret
 //     after them;
-//   - a failed redraw leaves the next insertion and autosave in order.
+//   - a failed redraw leaves the next insertion and autosave in order;
+//   - Use disk discards an edit even before Git reports a new comparison.
 //
 // The input is real: mouse gestures and key presses dispatched by Chrome, not
 // simulated events.
@@ -747,4 +748,33 @@ test("a redraw failure in an editable diff preserves the next insertion and auto
   await expect(lineThirty(page)).toHaveText(expected);
   await expect(testState(page)).toHaveAttribute("data-saved-line", expected);
   expect(errors).toHaveLength(1);
+});
+
+test("Use disk discards an expanded row's draft before the Git comparison changes", async ({
+  page,
+}) => {
+  await openEditor(page);
+  const state = testState(page);
+  await page.locator("#rewrite").dispatchEvent("click");
+  await page.keyboard.type("a");
+  await expect(state).toHaveAttribute("data-status", "conflict");
+  const disk = await state.getAttribute("data-saved");
+  if (!disk?.startsWith("agent-")) throw new Error("Missing outside edit");
+  await page.locator("#use-disk").click();
+  await expect(state).toHaveAttribute("data-status", "clean");
+  await expect(state).toHaveAttribute("data-model", disk);
+  if ((await lineThirty(page).count()) === 0) await expandTrailingContext(page);
+  const point = await lineClickPoint(page);
+  await page.mouse.click(point.x, point.y);
+  await expect(diffRoot(page).locator("[data-caret]")).toBeAttached();
+  const { character } = await lineCaret(page);
+  const text = disk.split("\n")[29];
+  expect(await lineThirty(page).textContent()).toBe(text);
+  await page.keyboard.type("h");
+  const edited = text.slice(0, character) + "h" + text.slice(character);
+  const expected = disk.replace(text, edited);
+  await expect(lineThirty(page)).toHaveText(edited);
+  await expect(state).toHaveAttribute("data-model", expected);
+  await expect(state).toHaveAttribute("data-saved", expected);
+  await expect(state).toHaveAttribute("data-status", "clean");
 });
