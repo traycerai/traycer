@@ -22,6 +22,12 @@ import { NOTHING_LIT_OR_OPEN } from "@/components/migration-lesson/before-now-st
 import type { BeforeNowState } from "@/components/migration-lesson/before-now-state";
 import { dropLibraryStylesheets } from "@/__tests__/drop-library-stylesheets";
 
+const phoneLayout = vi.hoisted(() => ({ enabled: false }));
+vi.mock("@/hooks/ui/use-mobile-viewport", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks/ui/use-mobile-viewport")>()),
+  useIsMobileViewport: () => phoneLayout.enabled,
+}));
+
 function View(props: {
   readonly pairs: readonly BeforeNowPair[];
   readonly nowSlot: string | null;
@@ -31,6 +37,7 @@ function View(props: {
   const [state, setState] = useState<BeforeNowState>(NOTHING_LIT_OR_OPEN);
   return (
     <BeforeNowView
+      shown={{ side: "now", onSideChange: () => undefined }}
       pairs={props.pairs}
       state={state}
       onStateChange={setState}
@@ -48,12 +55,29 @@ function WaitView(props: { readonly pairs: readonly BeforeNowPair[] }) {
   const [state, setState] = useState<BeforeNowState>(NOTHING_LIT_OR_OPEN);
   return (
     <BeforeNowWait
+      shown={{ side: "now", onSideChange: () => undefined }}
       pairs={props.pairs}
       state={state}
       onStateChange={setState}
       nowSlot="You can change chats when this finishes"
       showsNumbers={false}
       archived={{ before: 0, now: 0 }}
+      spoken={null}
+    />
+  );
+}
+
+function PhoneWaitView(props: { readonly showsNumbers: boolean }) {
+  const [state, setState] = useState<BeforeNowState>(NOTHING_LIT_OR_OPEN);
+  return (
+    <BeforeNowWait
+      shown={{ side: "now", onSideChange: () => undefined }}
+      pairs={[]}
+      state={state}
+      onStateChange={setState}
+      nowSlot="Waiting for chats"
+      showsNumbers={props.showsNumbers}
+      archived={{ before: 2, now: 1 }}
       spoken={null}
     />
   );
@@ -80,7 +104,40 @@ function chat(
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  phoneLayout.enabled = false;
   dropLibraryStylesheets();
+});
+
+function panelOf(tab: HTMLElement): HTMLElement {
+  const id = tab.getAttribute("aria-controls");
+  if (id === null) throw new Error("tab has no panel id");
+  const panel = document.getElementById(id);
+  if (panel === null) throw new Error("tab panel is missing");
+  return panel;
+}
+
+function greyShapeBars(panel: HTMLElement): NodeListOf<HTMLSpanElement> {
+  return panel.querySelectorAll<HTMLSpanElement>(
+    '[aria-hidden] span[style*="rem"]',
+  );
+}
+
+it("shows archived counts instead of grey shapes only while phone chat numbers are shown", () => {
+  phoneLayout.enabled = true;
+  const mounted = render(<PhoneWaitView showsNumbers />);
+  const before = panelOf(screen.getByRole("tab", { name: /^Before/ }));
+  const after = panelOf(screen.getByRole("tab", { name: /^After/ }));
+
+  expect(greyShapeBars(before)).toHaveLength(0);
+  expect(greyShapeBars(after)).toHaveLength(0);
+  expect(within(before).getByText("2 archived")).toBeTruthy();
+  expect(within(after).getByText("1 archived")).toBeTruthy();
+
+  mounted.rerender(<PhoneWaitView showsNumbers={false} />);
+  expect(greyShapeBars(before).length).toBeGreaterThan(0);
+  expect(greyShapeBars(after).length).toBeGreaterThan(0);
+  expect(within(before).queryByText("2 archived")).toBeNull();
+  expect(within(after).queryByText("1 archived")).toBeNull();
 });
 
 describe("<BeforeNowView />", () => {

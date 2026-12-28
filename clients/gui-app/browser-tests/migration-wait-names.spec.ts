@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { fixture } from "./support/fixtures.ts";
+import { fixture, isHitAtCentre } from "./support/fixtures.ts";
 
 interface SeedChat {
   readonly id: string;
@@ -26,6 +26,8 @@ interface RowPlace {
   readonly id: string;
   readonly top: number;
 }
+
+const PHONE = { width: 390, height: 844 };
 
 const longChatName =
   "Compare every refund, dispute and chargeback path of the old checkout with the new one, and write down each place where totals can differ";
@@ -102,6 +104,10 @@ function chatsForCount(count: number): SeedChat[] {
   });
 }
 
+function chatsWithoutParents(count: number): SeedChat[] {
+  return chatsForCount(count).map((chat) => ({ ...chat, parentId: null }));
+}
+
 async function answer(page: Page, chats: readonly SeedChat[]): Promise<void> {
   await page.evaluate(
     `window.migrationWaitNames.answer(${JSON.stringify(chats)}, [])`,
@@ -148,9 +154,14 @@ async function open(
   await page.getByRole("dialog").waitFor({ timeout: 40_000 });
   if (chats === null) {
     await expect(page.locator("[data-old-row]")).toHaveCount(0);
-    await expect(
-      page.getByRole("dialog").getByRole("heading", { name: "Before" }),
-    ).toBeVisible();
+    const dialog = page.getByRole("dialog");
+    if (width < 768) {
+      await expect(tabFor(dialog, "Before")).toBeVisible();
+    } else {
+      await expect(
+        dialog.getByRole("heading", { name: "Before" }),
+      ).toBeVisible();
+    }
     return;
   }
   await answer(page, chats);
@@ -781,6 +792,102 @@ async function expectSamePlace(
   ).toBeLessThanOrEqual(1);
 }
 
+/** Its tab says how many chats there are once they can be counted. */
+function tabFor(dialog: Locator, title: string): Locator {
+  return dialog.getByRole("tab", { name: new RegExp(`^${title}`) });
+}
+
+async function panelFor(dialog: Locator, title: string): Promise<Locator> {
+  const id = await tabFor(dialog, title).getAttribute("aria-controls");
+  if (id === null) throw new Error(`tab ${title} has no panel id`);
+  return dialog.locator(`[id="${id}"]`);
+}
+
+async function phonePlace(panel: Locator): Promise<RowPlace> {
+  return panel.evaluate((element) => {
+    const dialog = element.closest<HTMLElement>('[data-slot="dialog-content"]');
+    const bar = dialog?.querySelector<HTMLElement>("[data-tabs-bar]");
+    if (dialog === null || bar === null || bar === undefined) {
+      throw new Error("the phone panel has no dialog or tab bar");
+    }
+    const top = bar.getBoundingClientRect().bottom;
+    const bottom = dialog.getBoundingClientRect().bottom;
+    const row = [
+      ...element.querySelectorAll<HTMLElement>("[data-old-row]"),
+    ].find((candidate) => {
+      const box = candidate.getBoundingClientRect();
+      return box.bottom > top + 0.5 && box.top < bottom;
+    });
+    if (row === undefined) throw new Error("no visible chat below the tabs");
+    return {
+      id: row.dataset.oldRow ?? "",
+      top: row.getBoundingClientRect().top - top,
+    };
+  });
+}
+
+async function visiblePhoneChatIds(panel: Locator): Promise<string[]> {
+  return panel.evaluate((element) => {
+    const dialog = element.closest<HTMLElement>('[data-slot="dialog-content"]');
+    const bar = dialog?.querySelector<HTMLElement>("[data-tabs-bar]");
+    if (dialog === null || bar === null || bar === undefined) {
+      throw new Error("the phone panel has no dialog or tab bar");
+    }
+    const top = bar.getBoundingClientRect().bottom;
+    const bottom = dialog.getBoundingClientRect().bottom;
+    return [...element.querySelectorAll<HTMLElement>("[data-old-row]")]
+      .filter((row) => {
+        const box = row.getBoundingClientRect();
+        return box.bottom > top + 0.5 && box.top < bottom;
+      })
+      .map((row) => row.dataset.oldRow ?? "");
+  });
+}
+
+async function expectSamePhonePlace(
+  panel: Locator,
+  initial: RowPlace,
+): Promise<void> {
+  await expect.poll(() => phonePlace(panel)).toMatchObject({ id: initial.id });
+  expect(
+    Math.abs((await phonePlace(panel)).top - initial.top),
+  ).toBeLessThanOrEqual(1);
+}
+
+/** Not every phone's browser holds a scroll place by itself, as this one does. */
+async function holdNoPlace(page: Page): Promise<void> {
+  await page.addStyleTag({ content: "* { overflow-anchor: none !important }" });
+}
+
+async function placeChatUnderTabs(row: Locator): Promise<void> {
+  const dialog = row.locator('xpath=ancestor::*[@data-slot="dialog-content"]');
+  // The tabs are at the top of the window only once it is scrolled.
+  await scrollTo(
+    dialog,
+    await dialog.evaluate(
+      (element) => element.scrollHeight - element.clientHeight,
+    ),
+  );
+  const current = await dialog.evaluate((element) => element.scrollTop);
+  await scrollTo(
+    dialog,
+    Math.round(current + (await rowTopBelowTabs(row)) - 2),
+  );
+}
+
+async function rowTopBelowTabs(row: Locator): Promise<number> {
+  return row.evaluate((chat) => {
+    const dialog = chat.closest<HTMLElement>('[data-slot="dialog-content"]');
+    const bar = dialog?.querySelector<HTMLElement>("[data-tabs-bar]");
+    if (bar === null || bar === undefined) {
+      throw new Error("the phone dialog has no tab bar");
+    }
+    return (
+      chat.getBoundingClientRect().top - bar.getBoundingClientRect().bottom
+    );
+  });
+}
+
 test("After names line up with Before and long names do not scroll sideways", async ({
   page,
 }) => {
@@ -1182,6 +1289,501 @@ test("A chat lit near the end does not pull the list back", async ({
   expect(await list.evaluate((element) => element.scrollTop)).toBe(
     initialScrollTop,
   );
+});
+
+test.describe("phone wait names", () => {
+  test.use({ hasTouch: true });
+
+  for (const disableAnchoring of [false, true]) {
+    test(`a parent arriving above the visible chats keeps the first chat in place with browser anchoring ${disableAnchoring ? "off" : "on"}`, async ({
+      page,
+    }) => {
+      const chats = chatsWithoutParents(48).map((chat) =>
+        chat.id === "n17" ? { ...chat, parentId: "late-parent" } : chat,
+      );
+      await open(page, chats, PHONE.width, PHONE.height);
+      if (disableAnchoring) await holdNoPlace(page);
+      const dialog = page.getByRole("dialog");
+      const after = await panelFor(dialog, "After");
+      await scrollTo(dialog, 1250);
+      const beforeParent = await phonePlace(after);
+      expect(beforeParent.id).toBe("n18");
+
+      await answer(page, [
+        ...chats,
+        {
+          id: "late-parent",
+          name: "Late parent",
+          parentId: null,
+          createdAt: 1,
+          archived: false,
+        },
+      ]);
+      await expect(
+        after.getByRole("button", { name: "Late parent", exact: true }),
+      ).toBeVisible();
+      await expectSamePhonePlace(after, beforeParent);
+    });
+
+    test(`both tab places survive the lesson with browser anchoring ${disableAnchoring ? "off" : "on"}`, async ({
+      page,
+    }) => {
+      const chats = chatsWithoutParents(200);
+      await open(page, chats, PHONE.width, PHONE.height);
+      if (disableAnchoring) await holdNoPlace(page);
+      const dialog = page.getByRole("dialog");
+      const after = await panelFor(dialog, "After");
+      await scrollTo(dialog, 1250);
+      const afterPlace = await phonePlace(after);
+
+      const beforeTab = tabFor(dialog, "Before");
+      await beforeTab.tap();
+      await expect(beforeTab).toHaveAttribute("aria-selected", "true");
+      const before = await panelFor(dialog, "Before");
+      // Its first look: the tabs stay at the top, over its first chat.
+      expect((await phonePlace(before)).id).toBe("n0");
+      expect(
+        await dialog.evaluate((element) => element.scrollTop),
+      ).toBeGreaterThan(0);
+      await scrollTo(dialog, 2200);
+      const beforePlace = await phonePlace(before);
+
+      const afterTab = tabFor(dialog, "After");
+      await afterTab.tap();
+      await expect(afterTab).toHaveAttribute("aria-selected", "true");
+      await expectSamePhonePlace(after, afterPlace);
+      await showLesson(page, chats);
+      const now = await panelFor(dialog, "Now");
+      await expect(tabFor(dialog, "Now")).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+      await expectSamePhonePlace(now, afterPlace);
+
+      const lessonBeforeTab = tabFor(dialog, "Before");
+      await lessonBeforeTab.tap();
+      await expect(lessonBeforeTab).toHaveAttribute("aria-selected", "true");
+      await expectSamePhonePlace(await panelFor(dialog, "Before"), beforePlace);
+    });
+
+    test(`deleting earlier chats preserves the inactive tab place with browser anchoring ${disableAnchoring ? "off" : "on"}`, async ({
+      page,
+    }) => {
+      const chats = chatsWithoutParents(200);
+      await open(page, chats, PHONE.width, PHONE.height);
+      if (disableAnchoring) await holdNoPlace(page);
+      const dialog = page.getByRole("dialog");
+      const after = await panelFor(dialog, "After");
+      await scrollTo(dialog, 1250);
+      const afterPlace = await phonePlace(after);
+      const beforeTab = tabFor(dialog, "Before");
+      await beforeTab.tap();
+      await expect(beforeTab).toHaveAttribute("aria-selected", "true");
+      const before = await panelFor(dialog, "Before");
+      await scrollTo(dialog, 2200);
+      const beforePlace = await phonePlace(before);
+
+      await answer(page, chats.slice(7));
+      await expect(
+        before.getByRole("button", { name: "Chat number 1", exact: true }),
+      ).toHaveCount(0);
+      await expectSamePhonePlace(before, beforePlace);
+      const afterTab = tabFor(dialog, "After");
+      await afterTab.tap();
+      await expect(afterTab).toHaveAttribute("aria-selected", "true");
+      await expectSamePhonePlace(after, afterPlace);
+    });
+
+    test(`a rename after turning the phone keeps the visible row with browser anchoring ${disableAnchoring ? "off" : "on"}`, async ({
+      page,
+    }) => {
+      const chats = chatsWithoutParents(48);
+      await open(page, chats, PHONE.width, PHONE.height);
+      if (disableAnchoring) await holdNoPlace(page);
+      const dialog = page.getByRole("dialog");
+      const beforeTab = tabFor(dialog, "Before");
+      await beforeTab.tap();
+      await expect(beforeTab).toHaveAttribute("aria-selected", "true");
+      const before = await panelFor(dialog, "Before");
+      await scrollTo(dialog, 1250);
+      await phonePlace(before);
+
+      await page.setViewportSize({ width: 670, height: 375 });
+      await expect
+        .poll(() =>
+          page.evaluate(() => [window.innerWidth, window.innerHeight]),
+        )
+        .toEqual([670, 375]);
+      const afterTurn = await phonePlace(before);
+      const visible = await visiblePhoneChatIds(before);
+      const renamedId = visible.at(1);
+      if (renamedId === undefined)
+        throw new Error("expected another visible Before chat to rename");
+      await answer(
+        page,
+        chats.map((chat) =>
+          chat.id === renamedId ? { ...chat, name: "Renamed chat" } : chat,
+        ),
+      );
+      await expect(
+        before.getByRole("button", { name: "Renamed chat", exact: true }),
+      ).toBeVisible();
+      await expectSamePhonePlace(before, afterTurn);
+    });
+  }
+
+  for (const step of ["wait", "lesson"] as const) {
+    test(`a keyboard jump moves focus to its chat in the ${step}`, async ({
+      page,
+    }) => {
+      const chats = [
+        {
+          id: "plan",
+          name: "Plan checkout",
+          parentId: null,
+          createdAt: 1,
+          archived: false,
+        },
+        {
+          id: "webhook",
+          name: "Webhook handler",
+          // In the wait its parent arrives later, which draws its row anew.
+          parentId: step === "wait" ? "late-parent" : "plan",
+          createdAt: 2,
+          archived: false,
+        },
+        {
+          id: "webhook-tests",
+          name: "Webhook tests",
+          parentId: "webhook",
+          createdAt: 3,
+          archived: false,
+        },
+        ...chatsWithoutParents(9).map((chat, index) => ({
+          ...chat,
+          id: `extra-${String(index)}`,
+          createdAt: index + 10,
+        })),
+      ];
+      await open(page, chats, PHONE.width, PHONE.height);
+      const dialog = page.getByRole("dialog");
+      if (step === "lesson") {
+        await showLesson(page, chats);
+        await expect(tabFor(dialog, "Now")).toBeVisible();
+      }
+
+      await page.keyboard.press("Tab");
+      await page.keyboard.press("ArrowLeft");
+      const beforeTab = tabFor(dialog, "Before");
+      await expect(beforeTab).toBeFocused();
+      for (let index = 0; index < 3; index += 1) {
+        await page.keyboard.press("Tab");
+      }
+      const before = await panelFor(dialog, "Before");
+      const target = before.getByRole("button", {
+        name: "Webhook handler",
+        exact: true,
+      });
+      await expect(target).toBeFocused();
+      await page.keyboard.press("Enter");
+      const shownName = step === "wait" ? "After" : "Now";
+      const shownTab = tabFor(dialog, shownName);
+      await expect(shownTab).toHaveAttribute("aria-selected", "true");
+      const shown = await panelFor(dialog, shownName);
+      const lit = shown.getByRole("button", {
+        name: "Webhook handler",
+        exact: true,
+      });
+      await expect(lit).toHaveAttribute("aria-pressed", "true");
+      await expect(lit).toBeFocused();
+      await page.keyboard.press("Tab");
+      await expect(
+        shown.getByRole("button", { name: "Webhook tests", exact: true }),
+      ).toBeFocused();
+
+      if (step === "wait") {
+        await shownTab.focus();
+        await expect(shownTab).toBeFocused();
+        await answer(page, [
+          ...chats,
+          {
+            id: "late-parent",
+            name: "Late parent",
+            parentId: null,
+            createdAt: 0,
+            archived: false,
+          },
+        ]);
+        await expect(
+          shown.getByRole("button", { name: "Late parent", exact: true }),
+        ).toBeVisible();
+        await expect(shownTab).toBeFocused();
+      }
+    });
+  }
+
+  test("After and Before show the same names, and a Before tap lights its chat under After", async ({
+    page,
+  }) => {
+    const chats = chatsForCount(48);
+    await open(page, chats, PHONE.width, PHONE.height);
+    const dialog = page.getByRole("dialog");
+    const afterTab = tabFor(dialog, "After");
+    await expect(afterTab).toHaveAttribute("aria-selected", "true");
+    const after = await panelFor(dialog, "After");
+    const afterRows = after.getByRole("button");
+    await expect(afterRows).toHaveCount(chats.length);
+    const namesAfter = await afterRows.allTextContents();
+
+    const beforeTab = tabFor(dialog, "Before");
+    await beforeTab.tap();
+    await expect(beforeTab).toHaveAttribute("aria-selected", "true");
+    const before = await panelFor(dialog, "Before");
+    const beforeRows = before.getByRole("button");
+    await expect(beforeRows).toHaveCount(chats.length);
+    expect(await beforeRows.allTextContents()).toEqual(namesAfter);
+
+    const late = before.getByRole("button", {
+      name: "Chat number 48",
+      exact: true,
+    });
+    const maxScroll = await dialog.evaluate(
+      (element) => element.scrollHeight - element.clientHeight,
+    );
+    await scrollTo(dialog, maxScroll);
+    await expect(late).toBeVisible();
+    await late.tap();
+    await expect(afterTab).toHaveAttribute("aria-selected", "true");
+    const lit = after.getByRole("button", {
+      name: "Chat number 48",
+      exact: true,
+    });
+    await expect(lit).toHaveAttribute("aria-pressed", "true");
+    expect(await isHitAtCentre(lit)).toBe(true);
+  });
+
+  for (const side of ["Before", "After"] as const) {
+    test(`the lesson keeps a chat under the tabs when ${side} is shown`, async ({
+      page,
+    }) => {
+      // Now folds the workers, and is still long enough to scroll that far.
+      const chats = chatsForCount(240);
+      await open(page, chats, PHONE.width, PHONE.height);
+      const dialog = page.getByRole("dialog");
+      const selectedTab = tabFor(dialog, side);
+      await selectedTab.tap();
+      await expect(selectedTab).toHaveAttribute("aria-selected", "true");
+      const shown = await panelFor(dialog, side);
+      const chat = shown.getByRole("button", {
+        name: "Chat number 25",
+        exact: true,
+      });
+      await placeChatUnderTabs(chat);
+      const initialTop = await rowTopBelowTabs(chat);
+      expect(initialTop).toBeGreaterThanOrEqual(0);
+      expect(initialTop).toBeLessThan(8);
+
+      await showLesson(page, chats);
+      const lessonTabName = side === "After" ? "Now" : "Before";
+      const lessonTab = tabFor(dialog, lessonTabName);
+      await expect(lessonTab).toHaveAttribute("aria-selected", "true");
+      const lesson = await panelFor(dialog, lessonTabName);
+      const lessonChat = lesson.getByRole("button", {
+        name: "Chat number 25",
+        exact: true,
+      });
+      await expect(lessonChat).toBeVisible();
+      expect(
+        Math.abs((await rowTopBelowTabs(lessonChat)) - initialTop),
+      ).toBeLessThanOrEqual(1);
+    });
+  }
+
+  test("a chat pressed under Before comes into sight in the lesson, also a second time", async ({
+    page,
+  }) => {
+    const chats = chatsForCount(240);
+    await open(page, chats, PHONE.width, PHONE.height);
+    const dialog = page.getByRole("dialog");
+    await showLesson(page, chats);
+
+    const beforeTab = tabFor(dialog, "Before");
+    await beforeTab.tap();
+    await expect(beforeTab).toHaveAttribute("aria-selected", "true");
+    const before = await panelFor(dialog, "Before");
+    const target = before.getByRole("button", {
+      name: "Chat number 121",
+      exact: true,
+    });
+    await placeChatUnderTabs(target);
+    await expect(target).toBeVisible();
+    await target.tap();
+
+    const nowTab = tabFor(dialog, "Now");
+    await expect(nowTab).toHaveAttribute("aria-selected", "true");
+    const now = await panelFor(dialog, "Now");
+    const lit = now.getByRole("button", {
+      name: "Chat number 121",
+      exact: true,
+    });
+    await expect(lit).toHaveAttribute("aria-pressed", "true");
+    expect(await isHitAtCentre(lit)).toBe(true);
+
+    const end = await dialog.evaluate(
+      (element) => element.scrollHeight - element.clientHeight,
+    );
+    await scrollTo(dialog, end);
+    await beforeTab.tap();
+    await expect(beforeTab).toHaveAttribute("aria-selected", "true");
+    await expect(target).toBeVisible();
+    await target.tap();
+
+    await expect(nowTab).toHaveAttribute("aria-selected", "true");
+    expect(await isHitAtCentre(lit)).toBe(true);
+  });
+
+  test("a chat added above the visible After names leaves them in place", async ({
+    page,
+  }) => {
+    const chats = chatsForCount(48);
+    await open(page, chats, PHONE.width, PHONE.height);
+    await holdNoPlace(page);
+    const dialog = page.getByRole("dialog");
+    const after = await panelFor(dialog, "After");
+    const maxScroll = await dialog.evaluate(
+      (element) => element.scrollHeight - element.clientHeight,
+    );
+    await scrollTo(dialog, Math.min(420, maxScroll));
+    const initial = await phonePlace(after);
+
+    const withAdded = [
+      {
+        id: "added-above",
+        name: "New chat above",
+        parentId: null,
+        createdAt: 5,
+        archived: false,
+      },
+      ...chats,
+    ];
+    await answer(page, withAdded);
+    await expect(
+      after.getByRole("button", { name: "New chat above", exact: true }),
+    ).toBeVisible();
+    await expectSamePhonePlace(after, initial);
+  });
+
+  test("the start stays at zero through a new chat and the lesson", async ({
+    page,
+  }) => {
+    const chats = chatsForCount(48);
+    await open(page, chats, PHONE.width, PHONE.height);
+    const dialog = page.getByRole("dialog");
+    await expect
+      .poll(() => dialog.evaluate((element) => element.scrollTop))
+      .toBe(0);
+    const withAdded = [
+      {
+        id: "added-first",
+        name: "First new chat",
+        parentId: null,
+        createdAt: 5,
+        archived: false,
+      },
+      ...chats,
+    ];
+    await answer(page, withAdded);
+    const after = await panelFor(dialog, "After");
+    await expect(
+      after.getByRole("button", { name: "First new chat", exact: true }),
+    ).toBeVisible();
+    expect(await dialog.evaluate((element) => element.scrollTop)).toBe(0);
+
+    await showLesson(page, withAdded);
+    await expect(tabFor(dialog, "Now")).toBeVisible();
+    expect(await dialog.evaluate((element) => element.scrollTop)).toBe(0);
+  });
+
+  test("a late chat lit under Before does not pull the visible After names back", async ({
+    page,
+  }) => {
+    const chats = [
+      ...chatsForCount(48),
+      {
+        id: "late",
+        name: "Late chat",
+        parentId: "late-parent",
+        createdAt: 500,
+        archived: false,
+      },
+    ];
+    await open(page, chats, PHONE.width, PHONE.height);
+    await holdNoPlace(page);
+    const dialog = page.getByRole("dialog");
+    const beforeTab = tabFor(dialog, "Before");
+    await beforeTab.tap();
+    await expect(beforeTab).toHaveAttribute("aria-selected", "true");
+    const before = await panelFor(dialog, "Before");
+    const late = before.getByRole("button", {
+      name: "Late chat",
+      exact: true,
+    });
+    const end = await dialog.evaluate(
+      (element) => element.scrollHeight - element.clientHeight,
+    );
+    await scrollTo(dialog, end);
+    await late.tap();
+    const after = await panelFor(dialog, "After");
+    await expect(tabFor(dialog, "After")).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    await expect(
+      after.getByRole("button", { name: "Late chat", exact: true }),
+    ).toHaveAttribute("aria-pressed", "true");
+
+    const middle = await dialog.evaluate(
+      (element) => (element.scrollHeight - element.clientHeight) / 2,
+    );
+    await scrollTo(dialog, middle);
+    const initial = await phonePlace(after);
+    const withParent = [
+      ...chats,
+      {
+        id: "late-parent",
+        name: "Late parent",
+        parentId: null,
+        createdAt: 490,
+        archived: false,
+      },
+    ];
+    await answer(page, withParent);
+    await expect(
+      after.getByRole("button", { name: "Late parent", exact: true }),
+    ).toHaveCount(1);
+    await expectSamePhonePlace(after, initial);
+  });
+
+  test("the first names start at the first chat, wherever the grey shapes were scrolled", async ({
+    page,
+  }) => {
+    await open(page, null, 360, 320);
+    const dialog = page.getByRole("dialog");
+    await tabFor(dialog, "Before").tap();
+    const end = await dialog.evaluate(
+      (element) => element.scrollHeight - element.clientHeight,
+    );
+    await scrollTo(dialog, end);
+
+    await answer(page, chatsForCount(48));
+    const before = await panelFor(dialog, "Before");
+    const first = before.getByRole("button", {
+      name: "Chat number 1",
+      exact: true,
+    });
+    await expect(first).toBeVisible();
+    expect(await rowTopBelowTabs(first)).toBeGreaterThanOrEqual(0);
+  });
 });
 
 test("The lesson starts at its first chat after grey shapes were scrolled", async ({

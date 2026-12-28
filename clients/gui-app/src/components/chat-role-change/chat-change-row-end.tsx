@@ -1,6 +1,9 @@
 import { useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { AskBeforeChange } from "@/components/chat-role-change/ask-before-change";
-import { ChangeTo } from "@/components/chat-role-change/change-to";
+import {
+  ChangeTo,
+  ChangeToSheet,
+} from "@/components/chat-role-change/change-to";
 import { useChangeTo } from "@/components/chat-role-change/use-change-to";
 import { useComputerName } from "@/components/chat-role-change/use-computer-name";
 import {
@@ -8,6 +11,7 @@ import {
   useOfferedPlaces,
   type ChatOnComputer,
 } from "@/components/chat-role-change/use-offered-places";
+import type { PhoneRow } from "@/components/migration-lesson/before-now-view";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import type { OverlayActivation } from "@/components/ui/overlay-focus-return";
@@ -43,12 +47,19 @@ const UNSEEN_UNTIL_POINTED_AT =
 /** Beside "Try again", which must not move away from the pointer. */
 const UNSEEN_UNTIL_LIT = "not-group-data-lit/chat-row:hidden";
 
-/** "Change to…" at the end of a chat's row, and how its last press went. */
+/**
+ * "Change to…" at the end of a chat's row, and how its last press went. On a
+ * phone a tap on the row stands in for the button.
+ */
 export function ChatChangeRowEnd(props: {
   readonly chatId: string;
+  readonly phone: PhoneRow | null;
+  readonly onSay: (() => void) | null;
 }): ReactNode {
   const row = useChatOnComputer(props.chatId);
-  return row === null ? null : <RowEnd {...row} />;
+  return row === null ? null : (
+    <RowEnd {...row} phone={props.phone} onSay={props.onSay} />
+  );
 }
 
 /** What was chosen from the list, and the button that opened the list. */
@@ -57,32 +68,46 @@ interface Chosen {
   readonly button: OverlayActivation | null;
 }
 
-function RowEnd(props: ChatOnComputer): ReactNode {
-  const { epicId, chat, hostId } = props;
+interface RowEndProps extends ChatOnComputer {
+  readonly phone: PhoneRow | null;
+  /** The row is about to say how a press went. */
+  readonly onSay: (() => void) | null;
+}
+
+function RowEnd(props: RowEndProps): ReactNode {
+  const { epicId, chat, hostId, phone } = props;
   const change = useChatChange(epicId, chat);
   const end = useRef<HTMLDivElement>(null);
   const [chosen, setChosen] = useState<Chosen | null>(null);
+  const onItsWay = change?.kind === "on-its-way" ? change : null;
+  const refused = change?.kind === "refused" ? change : null;
+  const takesLong = useTakesLong(onItsWay);
+  const isUnderName = phone !== null && (refused !== null || takesLong);
   return (
     <div
       ref={end}
       tabIndex={-1}
-      className="outline-none ml-auto flex min-w-0 items-center gap-2 pr-2 text-muted-foreground empty:hidden @max-2xl:flex-wrap @max-2xl:justify-end @max-2xl:pl-2"
+      style={isUnderName ? { paddingLeft: phone.nameStart } : undefined}
+      className={cn(
+        "outline-none ml-auto flex min-w-0 items-center gap-2 pr-2 text-muted-foreground empty:hidden @max-2xl:flex-wrap @max-2xl:justify-end @max-2xl:pl-2",
+        isUnderName && "basis-full flex-wrap pb-2 @max-2xl:justify-start",
+      )}
     >
-      {change?.kind === "on-its-way" ? (
-        <OnItsWay sentAt={change.sentAt} hostId={hostId} />
-      ) : (
-        <>
-          {change === null ? null : <RefusalNote refusal={change.refusal} />}
-          <ChangeButton
-            {...props}
-            refused={change}
-            onChoose={setChosen}
-            // The button goes, and would take the focus with it.
-            onTryAgain={() => {
-              end.current?.focus();
-            }}
-          />
-        </>
+      {onItsWay === null ? null : (
+        <OnItsWay takesLong={takesLong} hostId={hostId} />
+      )}
+      {refused === null ? null : <RefusalNote refusal={refused.refusal} />}
+      {onItsWay !== null && phone === null ? null : (
+        <ChangeButton
+          {...props}
+          isChanging={onItsWay !== null}
+          refused={refused}
+          onChoose={setChosen}
+          // The button goes, and would take the focus with it.
+          onTryAgain={() => {
+            end.current?.focus();
+          }}
+        />
       )}
       {chosen === null ? null : (
         <AskBeforeChange
@@ -98,22 +123,23 @@ function RowEnd(props: ChatOnComputer): ReactNode {
   );
 }
 
+function useTakesLong(change: ChangeOnItsWay | null): boolean {
+  const sentAt = change?.sentAt ?? null;
+  return useDeadlineReached(sentAt === null ? null : sentAt + LONG_AFTER_MS);
+}
+
 function RefusalNote({ refusal }: { readonly refusal: Refusal }): ReactNode {
   const computer = useComputerName(refusal.hostId);
   return <Note>{refusalWords(refusal, { computer })}</Note>;
 }
 
 function OnItsWay(props: {
-  readonly sentAt: ChangeOnItsWay["sentAt"];
+  readonly takesLong: boolean;
   readonly hostId: string;
 }): ReactNode {
-  const { sentAt } = props;
-  const takesLong = useDeadlineReached(
-    sentAt === null ? null : sentAt + LONG_AFTER_MS,
-  );
   const isOff = useComputerIsOff(props.hostId);
   const computer = hostLabelAtSentenceStart(useComputerName(props.hostId));
-  if (takesLong)
+  if (props.takesLong)
     return (
       <Note>
         This chat is being changed{isOff ? `. ${computer} is offline` : null}
@@ -139,14 +165,19 @@ function Note(props: { readonly children: ReactNode }): ReactNode {
   );
 }
 
+function withAnotherTry(refused: RefusedChange | null): RefusedChange | null {
+  return refused !== null && canTryAgain(refused.refusal) ? refused : null;
+}
+
 function ChangeButton(
-  props: ChatOnComputer & {
+  props: RowEndProps & {
+    readonly isChanging: boolean;
     readonly refused: RefusedChange | null;
     readonly onChoose: (chosen: Chosen) => void;
     readonly onTryAgain: () => void;
   },
 ): ReactNode {
-  const { epicId, chat, hostId, refused } = props;
+  const { epicId, chat, hostId, phone, refused, onSay } = props;
   const offered = useOfferedPlaces(props);
   const isOff = useComputerIsOff(hostId);
   const changeTo = useChangeTo(props);
@@ -155,8 +186,7 @@ function ChangeButton(
   // This list has no thread to choose.
   if (!isOff && !offered.includes("bot")) return null;
   const name = displayTitle(chat.title, chat.chatKind);
-  const again =
-    refused !== null && canTryAgain(refused.refusal) ? refused : null;
+  const again = withAnotherTry(refused);
   const place = again?.place ?? null;
   const tryAgain =
     place?.kind === "bot" ? (
@@ -165,32 +195,52 @@ function ChangeButton(
         // Asked when it was pressed first, and this is the same change.
         onClick={() => {
           props.onTryAgain();
+          onSay?.();
           changeTo(place);
         }}
       />
     ) : null;
+  const choose = (chosen: ChatRolePlace, opener: HTMLElement | null): void => {
+    // Only a focus that is seen brings the button into view again.
+    const focusVisible =
+      document.activeElement?.matches(":focus-visible") ?? false;
+    onSay?.();
+    props.onChoose({
+      place: chosen,
+      button: opener === null ? null : { opener, focusVisible },
+    });
+  };
+  const pressInstead = isOff
+    ? () => {
+        onSay?.();
+        refuseWhileOff(epicId, hostId, chat);
+      }
+    : null;
+  if (phone !== null)
+    return (
+      <>
+        {tryAgain}
+        <ChooseAgain name={name} refused={again} tap={phone.opens} />
+        <ChangeToSheet
+          // An open list closes when the chat moves or its computer goes off.
+          key={JSON.stringify([standingOf(chat), isOff])}
+          chat={chat}
+          tap={phone.opens}
+          canOpen={!props.isChanging}
+          onChoose={choose}
+          onPressInstead={pressInstead}
+        />
+      </>
+    );
   const list = (
     <ChangeTo
       // An open list closes when the chat moves.
       key={standingOf(chat)}
       chat={chat}
       onChoose={(chosen) => {
-        const opener = button.current;
-        // Only a focus that is seen brings the button into view again.
-        const focusVisible =
-          document.activeElement?.matches(":focus-visible") ?? false;
-        props.onChoose({
-          place: chosen,
-          button: opener === null ? null : { opener, focusVisible },
-        });
+        choose(chosen, button.current);
       }}
-      onPressInstead={
-        isOff
-          ? () => {
-              refuseWhileOff(epicId, hostId, chat);
-            }
-          : null
-      }
+      onPressInstead={pressInstead}
     >
       {again === null || place !== null ? (
         <Button
@@ -217,6 +267,23 @@ function ChangeButton(
       {tryAgain}
       {list}
     </>
+  );
+}
+
+/** "Try again" where nothing was chosen yet: it does what a tap on the row does. */
+function ChooseAgain(props: {
+  readonly name: string;
+  readonly refused: RefusedChange | null;
+  readonly tap: PhoneRow["opens"];
+}): ReactNode {
+  if (props.refused === null || props.refused.place !== null) return null;
+  return (
+    <TryAgain
+      name={props.name}
+      onClick={(event) => {
+        props.tap.current?.(event.currentTarget);
+      }}
+    />
   );
 }
 
