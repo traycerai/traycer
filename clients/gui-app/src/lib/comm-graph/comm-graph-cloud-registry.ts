@@ -179,7 +179,7 @@ function recoverGraphPlace(
     if (readCommGraphTimelineEpicState(epicId).cursor === asked) {
       reconcileCommGraphCloudAuthorityCursor(
         epicId,
-        mergeHeldRanges(arms.map(({ range }) => range)).rows,
+        mergeHeldRanges(arms.map(({ stretch }) => stretch)).rows,
         canFallback,
       );
     }

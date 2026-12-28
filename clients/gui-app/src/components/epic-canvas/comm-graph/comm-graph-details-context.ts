@@ -9,11 +9,29 @@ export type CommGraphDetailsReader = (
   signal: AbortSignal,
 ) => Promise<ReadonlyMap<string, HostCommunicationGraphEventDetailsV10>>;
 
+export interface CommGraphTeamDetailKey {
+  readonly environmentId: string;
+  readonly eventId: string;
+}
+
+export interface CommGraphTeamDetailsSource {
+  readonly kind: "team";
+  readonly scope: object;
+  readonly relayHostId: string;
+  readonly read:
+    | ((
+        rows: ReadonlyArray<CommGraphTeamDetailKey>,
+        signal: AbortSignal,
+      ) => Promise<ReadonlyMap<string, HostCommunicationGraphEventDetailsV10>>)
+    | null;
+}
+
 /** The person-feed relay for the graph surface that contains this panel. */
 export interface CommGraphDetailsSource {
   readonly scope: object;
   readonly relayHostId: string | null;
   readonly read: CommGraphDetailsReader | null;
+  readonly teams?: CommGraphTeamDetailsSource;
 }
 
 export const CommGraphDetailsContext =

@@ -11,8 +11,8 @@ import {
 import type { HostCommunicationGraphEventDetailsV10 } from "@traycer/protocol/host/epic/communication-graph";
 import {
   CommGraphDetailsContext,
-  type CommGraphDetailsReader,
   type CommGraphDetailsSource,
+  type CommGraphTeamDetailsSource,
 } from "@/components/epic-canvas/comm-graph/comm-graph-details-context";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 
@@ -23,6 +23,9 @@ type PanelEntries = ReadonlyMap<
   HostCommunicationGraphEventDetailsV10 | null
 >;
 const NO_ENTRIES: PanelEntries = new Map();
+const NO_ROWS: ReadonlyArray<CommGraphEvent> = [];
+type DetailSource = CommGraphDetailsSource | CommGraphTeamDetailsSource;
+type DetailReader = NonNullable<DetailSource["read"]>;
 
 interface PanelDetails {
   readonly scope: object;
@@ -32,13 +35,13 @@ interface PanelDetails {
 interface DetailBatch {
   readonly scope: object;
   readonly relayHostId: string;
-  readonly read: CommGraphDetailsReader;
+  readonly read: DetailReader;
   readonly ids: ReadonlyArray<string>;
 }
 
 interface MissingDetails {
   readonly scope: object;
-  readonly read: CommGraphDetailsReader;
+  readonly read: DetailReader;
   readonly ids: ReadonlySet<string>;
 }
 
@@ -53,6 +56,48 @@ export function useCommGraphPanelDetails(
   visible: boolean,
 ): DetailsForPanel {
   const source = use(CommGraphDetailsContext);
+  const [personRows, teamRows] = useMemo(() => {
+    const teams = rows.filter(isTeamRow);
+    if (teams.length === 0) return [rows, NO_ROWS];
+    if (teams.length === rows.length) return [NO_ROWS, rows];
+    return [rows.filter((row) => !isTeamRow(row)), teams];
+  }, [rows]);
+  const person = usePanelDetails(personRows, visible, source);
+  const teams = usePanelDetails(teamRows, visible, source?.teams ?? null);
+  const events = useMemo(() => {
+    if (person.events === personRows && teams.events === teamRows) return rows;
+    if (personRows.length === 0) return teams.events;
+    if (teamRows.length === 0) return person.events;
+    const loaded = new Map<string, CommGraphEvent>();
+    for (const event of [...person.events, ...teams.events]) {
+      if (event.eventId !== undefined) loaded.set(event.eventId, event);
+    }
+    return rows.map((row) => {
+      if (row.eventId === undefined) return row;
+      return loaded.get(row.eventId) ?? row;
+    });
+  }, [person.events, personRows, rows, teamRows, teams.events]);
+  const personRetry = person.retry;
+  const teamRetry = teams.retry;
+  const retry = useCallback(() => {
+    personRetry?.();
+    teamRetry?.();
+  }, [personRetry, teamRetry]);
+  return {
+    events,
+    retry: personRetry === null && teamRetry === null ? null : retry,
+  };
+}
+
+function isTeamRow(row: CommGraphEvent): boolean {
+  return typeof row.environmentId === "string";
+}
+
+function usePanelDetails(
+  rows: ReadonlyArray<CommGraphEvent>,
+  visible: boolean,
+  source: DetailSource | null,
+): DetailsForPanel {
   const scope = source?.scope ?? null;
   const { entries, setDetails } = useScopedDetails(scope, rows);
   const [failed, setFailed] = useState<MissingDetails | null>(null);
@@ -119,7 +164,6 @@ export function useCommGraphPanelDetails(
   useEffect(() => {
     const active = runs.current;
     const pending = new Set<string>();
-    const read = source?.read;
     const relayHostId = source?.relayHostId ?? null;
     let readsForRelay = 0;
     for (const [abort, batch] of active) {
@@ -139,7 +183,7 @@ export function useCommGraphPanelDetails(
       !visible ||
       scope === null ||
       relayHostId === null ||
-      !read ||
+      !source?.read ||
       readsForRelay >= MAX_READS_PER_RELAY
     )
       return;
@@ -149,9 +193,9 @@ export function useCommGraphPanelDetails(
     if (ids.length === 0) return;
 
     const abort = new AbortController();
-    const batch = { scope, relayHostId, read, ids };
+    const batch = { scope, relayHostId, read: source.read, ids };
     active.set(abort, batch);
-    void read(ids, abort.signal).then(
+    void readPanelDetails(source, ids, rows, abort.signal).then(
       (found) => {
         if (active.delete(abort)) finishBatch(batch, found);
       },
@@ -159,7 +203,7 @@ export function useCommGraphPanelDetails(
         if (active.delete(abort)) finishBatch(batch, null);
       },
     );
-  }, [failures, finished, missing, scope, source, visible]);
+  }, [failures, finished, missing, rows, scope, source, visible]);
 
   const events = useMemo(() => {
     if (entries.size === 0) return rows;
@@ -175,9 +219,30 @@ export function useCommGraphPanelDetails(
   };
 }
 
+async function readPanelDetails(
+  source: DetailSource,
+  ids: ReadonlyArray<string>,
+  rows: ReadonlyArray<CommGraphEvent>,
+  signal: AbortSignal,
+): Promise<PanelEntries> {
+  if (source.read === null) return NO_ENTRIES;
+  if (!("kind" in source)) return source.read(ids, signal);
+  const wanted = new Set(ids);
+  return source.read(
+    rows.flatMap(({ eventId, environmentId }) =>
+      typeof environmentId === "string" &&
+      eventId !== undefined &&
+      wanted.delete(eventId)
+        ? [{ environmentId, eventId }]
+        : [],
+    ),
+    signal,
+  );
+}
+
 function failedIds(
   failed: MissingDetails | null,
-  source: CommGraphDetailsSource | null,
+  source: DetailSource | null,
 ): ReadonlySet<string> | null {
   return failed !== null &&
     failed.scope === source?.scope &&

@@ -10,24 +10,21 @@ import {
   commGraphRowsAround,
   type CommGraphTimeCursor,
 } from "@/lib/comm-graph/comm-graph-timeline";
-import {
-  createArmRowIndex,
-  type EnvironmentArmGraph,
-} from "@/lib/comm-graph/compose-comm-graph-events";
+import type {
+  GraphArmRange,
+  GraphArmRanges,
+} from "@/lib/comm-graph/comm-graph-paged-arms";
 import {
   COMM_GRAPH_FIRST_POSITION,
   type CommGraphHeldState,
 } from "@/lib/comm-graph/held-feed";
 import {
-  heldRangeFromMemory,
   mergeHeldRanges,
   type HeldRange,
 } from "@/lib/comm-graph/held-feed-merge";
 import {
-  sameStretchEdge,
   withDeletedBelow,
   type HeldStretch,
-  type StretchRow,
 } from "@/lib/comm-graph/held-stretch";
 
 export const COMM_GRAPH_ARRIVAL_MS = 1_400;
@@ -41,31 +38,19 @@ export interface CommGraphDrawnArm {
   readonly appliedThrough: HostCommunicationGraphCloudFeedCursor | null;
 }
 
-interface ArmHistory {
-  readonly key: string;
-  readonly environmentId: string;
-  readonly lifetime: object | null;
-  readonly rows: ReadonlyArray<StretchRow>;
-}
-
-interface ArmWindow {
-  readonly key: string;
-  readonly environmentId: string;
-  readonly lifetime: object | null;
-  readonly range: HeldRange;
-}
-
 interface Picture {
   readonly position: CommGraphTimeCursor | null;
   readonly asked: CommGraphTimeCursor | null;
   readonly person: HeldStretch | null;
   readonly feedScope: object | null;
-  readonly arms: ReadonlyArray<ArmWindow>;
+  readonly arms: ReadonlyArray<GraphArmRange>;
   readonly range: HeldRange;
 }
 
 export interface CommGraphCompositionSources {
-  readonly arm: EnvironmentArmGraph;
+  readonly arm: GraphArmRanges;
+  readonly armsPending: boolean;
+  readonly armsDiscoveryFailed: boolean;
   readonly unavailable: boolean;
   readonly authorized: boolean;
 }
@@ -94,10 +79,12 @@ export const EMPTY_COMPOSED_GRAPH: ComposedGraph = {
   selectionScope: null,
 };
 
+const UNREAD_ARM_EDGES = { older: "more", newer: "more" } as const;
+
 interface Recovery {
   readonly asked: CommGraphTimeCursor;
   readonly window: HeldRange;
-  readonly arms: ReadonlyArray<ArmWindow>;
+  readonly arms: ReadonlyArray<GraphArmRange>;
   readonly beforeFirst: boolean;
   readonly armsSettled: boolean;
 }
@@ -108,78 +95,13 @@ export const UNDELIVERABLE_STATUSES: ReadonlySet<CommGraphHostStatus> = new Set(
 
 /** The complete picture belongs to the retained feed, even between tiles. */
 export class CommGraphComposer {
-  private indexArm = createArmRowIndex();
-  private sources: CommGraphCompositionSources | null = null;
-  private histories: EnvironmentArmGraph["histories"] = [];
-  private arms: ReadonlyArray<ArmHistory> = [];
-  private windowedAt: CommGraphTimeCursor | null | undefined;
-  private windows: ReadonlyArray<ArmWindow> = [];
   private selectionFeed: object | null = null;
   private selectionScope = {};
   private published = EMPTY_COMPOSED_GRAPH;
   private recovery: Recovery | null = null;
   private lastArrivalOrder = 0;
 
-  /** Returns what the drawn arms have brought since, in no order. */
-  setSources(sources: CommGraphCompositionSources): ReadonlyArray<StretchRow> {
-    this.sources = sources;
-    const { histories } = sources.arm;
-    if (sameHistories(this.histories, histories)) {
-      // A cursor can go on with no message that the person may read.
-      this.histories = histories;
-      return [];
-    }
-    const arrived = this.arrivedSince(histories);
-    // An arm without a lifetime has brought nothing that could be selected.
-    const isWithdrawn = this.histories.some(
-      (arm) => arm.lifetime !== null && !hasArmLifetime(histories, arm),
-    );
-    if (isWithdrawn) this.selectionScope = {};
-    this.histories = histories;
-    this.arms = histories.map(({ key, environmentId, lifetime, events }) => ({
-      key,
-      environmentId,
-      lifetime,
-      rows: this.indexArm(events, environmentId),
-    }));
-    this.windowedAt = undefined;
-    return arrived;
-  }
-
-  private arrivedSince(
-    histories: EnvironmentArmGraph["histories"],
-  ): ReadonlyArray<StretchRow> {
-    return histories.filter(this.isDrawnArm).flatMap((arm) => {
-      const before = this.histories.find(({ key }) => key === arm.key);
-      // An arm only ever adds to its events.
-      return this.indexArm(
-        arm.events.slice(before?.events.length),
-        arm.environmentId,
-      );
-    });
-  }
-
-  private readonly isDrawnArm = (
-    arm: Pick<ArmWindow, "key" | "lifetime">,
-  ): boolean => hasArmLifetime(this.published.picture?.arms ?? [], arm);
-
-  get drawnArms(): ReadonlyArray<CommGraphDrawnArm> {
-    return this.histories
-      .filter(this.isDrawnArm)
-      .map(({ environmentId, lifetime, cursor }) => ({
-        environmentId,
-        lifetime,
-        appliedThrough: cursor,
-      }));
-  }
-
   releaseSources(cloud: PublishedGraph): void {
-    this.sources = null;
-    this.histories = [];
-    this.arms = [];
-    this.windows = [];
-    this.windowedAt = undefined;
-    this.indexArm = createArmRowIndex();
     this.recovery = null;
     const previous = this.published;
     this.published = {
@@ -200,16 +122,19 @@ export class CommGraphComposer {
 
   publish(
     cloud: PublishedGraph,
+    sources: CommGraphCompositionSources,
     personArrival: CommGraphArrival | null,
     now: number,
   ): void {
-    if (this.sources === null) return;
-    const { authorized, arm } = this.sources;
+    const { authorized, arm, armsDiscoveryFailed } = sources;
     const { asked, window } = cloud;
-    const arms = this.windowsAt(asked);
-    const { state, recovery } = readinessOf(cloud, arms, this.sources);
+    const { ranges: arms } = arm;
+    const { state, recovery } = readinessOf(cloud, sources);
     this.recovery = recovery;
     const previous = this.published;
+    if (previous.picture?.arms.some((drawn) => !hasArmLifetime(arms, drawn))) {
+      this.selectionScope = {};
+    }
     const picture =
       state === "ready"
         ? nextPicture(previous.picture, {
@@ -228,6 +153,10 @@ export class CommGraphComposer {
     const arrival = newestArrival([personArrival, ...arm.arrivals]);
     if (arrival !== null)
       this.lastArrivalOrder = Math.max(this.lastArrivalOrder, arrival.order);
+    const personPendingEdges =
+      picture === null
+        ? stableEdges(previous.pendingEdges, cloud.pendingEdges)
+        : null;
     const next: ComposedGraph = {
       picture,
       state,
@@ -236,83 +165,76 @@ export class CommGraphComposer {
           ? activeArrival(picture, arrival, now)
           : null,
       hosts: stableHosts(previous.hosts, cloud.snapshot.hosts),
-      isMissingArms: arm.failed,
+      isMissingArms: armsDiscoveryFailed,
       pendingEdges:
-        picture === null
-          ? stableEdges(previous.pendingEdges, cloud.pendingEdges)
-          : null,
+        sources.armsPending || !arm.ready
+          ? UNREAD_ARM_EDGES
+          : personPendingEdges,
       relayHostId: cloud.relayHostId,
       readScope,
       selectionScope: this.selectionScope,
     };
     if (!sameComposedGraph(next, previous)) this.published = next;
   }
-
-  private windowsAt(
-    asked: CommGraphTimeCursor | null,
-  ): ReadonlyArray<ArmWindow> {
-    if (asked === this.windowedAt) return this.windows;
-    this.windows = this.arms.map((arm) => {
-      const { key, environmentId, lifetime, rows } = arm;
-      const prior = this.windows.find(
-        (window) => window.key === key && window.lifetime === lifetime,
-      );
-      const range = heldRangeFromMemory(rows, asked);
-      return prior !== undefined && sameRange(prior.range, range)
-        ? prior
-        : { key, environmentId, lifetime, range };
-    });
-    this.windowedAt = asked;
-    return this.windows;
-  }
 }
 
 function readinessOf(
   cloud: PublishedGraph,
-  arms: ReadonlyArray<ArmWindow>,
   sources: CommGraphCompositionSources,
-) {
-  const { authorized, arm, unavailable } = sources;
+): { readonly state: CommGraphHeldState; readonly recovery: Recovery | null } {
+  if (!sources.authorized) return { state: "unavailable", recovery: null };
+  const { arm, armsPending, unavailable } = sources;
   const { asked, window } = cloud;
-  const armsSettled = arm.historySettled && !arm.pending;
-  const replayed = authorized && cloud.snapshot.initialHistoryCaughtUp;
   const settled = cloud.settled && window !== null && window.asked === asked;
-  const place = settled ? knownPlace(asked, window.stretch, arms) : null;
-  const beforeFirst = place?.beforeFirst === true;
-  const onlyArms = armsSettled && canDrawOnlyArms(cloud, arms, unavailable);
-  const canDraw = arm.failed || (armsSettled && (!beforeFirst || replayed));
-  const recovery =
-    replayed && place !== null ? { ...place, arms, armsSettled } : null;
+  const replayed = cloud.snapshot.initialHistoryCaughtUp;
+  const armsReady = arm.ready && !armsPending;
+  const armsSettled = armsReady && arm.caughtUp && !sources.armsDiscoveryFailed;
+  const place = settled
+    ? knownPlace(asked, window.stretch, arm.ranges, armsSettled)
+    : null;
+  const recovery = replayed ? place : null;
+  if (arm.failed) return { state: "failed", recovery };
+  if (!armsReady) return { state: "loading", recovery };
+  const canDraw =
+    sources.armsDiscoveryFailed ||
+    place?.beforeFirst !== true ||
+    (replayed && armsSettled);
+  const ready = settled
+    ? canDraw
+    : canDrawOnlyArms(cloud, arm.ranges, unavailable);
   return {
     recovery,
-    state: stateOf(cloud, unavailable, onlyArms || (settled && canDraw)),
+    state: stateOf(cloud, unavailable, ready),
   };
 }
 
 function knownPlace(
   asked: CommGraphTimeCursor | null,
   window: HeldStretch,
-  arms: ReadonlyArray<ArmWindow>,
-): Omit<Recovery, "arms" | "armsSettled"> | null {
+  arms: ReadonlyArray<GraphArmRange>,
+  armsSettled: boolean,
+): Recovery | null {
   if (asked === null || asked === COMM_GRAPH_FIRST_POSITION) return null;
   return {
     asked,
     window,
+    arms,
+    armsSettled,
     beforeFirst:
       precedes(window, asked) &&
-      arms.every(({ range }) => precedes(range, asked)),
+      arms.every(({ stretch }) => precedes(stretch, asked)),
   };
 }
 
 function canDrawOnlyArms(
   cloud: PublishedGraph,
-  arms: ReadonlyArray<ArmWindow>,
+  arms: ReadonlyArray<GraphArmRange>,
   unavailable: boolean,
 ): boolean {
   return (
     !cloud.supplied &&
     (cloud.exhausted || unavailable) &&
-    arms.some(({ range }) => range.rows.length > 0)
+    arms.some(({ stretch }) => stretch.rows.length > 0)
   );
 }
 
@@ -327,21 +249,6 @@ function stableHosts(
     )
     ? a
     : b;
-}
-
-function sameHistories(
-  a: EnvironmentArmGraph["histories"],
-  b: EnvironmentArmGraph["histories"],
-): boolean {
-  return (
-    a.length === b.length &&
-    a.every(
-      (entry, index) =>
-        entry.key === b[index].key &&
-        entry.lifetime === b[index].lifetime &&
-        entry.events === b[index].events,
-    )
-  );
 }
 
 function precedes(range: HeldRange, asked: CommGraphTimeCursor): boolean {
@@ -383,7 +290,7 @@ function pictureOf(
   position: CommGraphTimeCursor | null,
 ): Picture {
   const { person, arms } = parts;
-  const ranges = arms.map(({ range }) => range);
+  const ranges = arms.map(({ stretch }) => stretch);
   if (person !== null) ranges.unshift(person);
   const range = mergeHeldRanges(ranges);
   if (position === COMM_GRAPH_FIRST_POSITION) {
@@ -396,7 +303,7 @@ function pictureOf(
 /** Withdrawals still apply while the next complete picture is being read. */
 function keepPicture(
   previous: Picture | null,
-  arms: ReadonlyArray<ArmWindow>,
+  arms: ReadonlyArray<GraphArmRange>,
   cloud: PublishedGraph,
 ): Picture | null {
   if (previous === null) return null;
@@ -415,21 +322,12 @@ function keepPicture(
 }
 
 function hasArmLifetime(
-  arms: ReadonlyArray<Pick<ArmWindow, "key" | "lifetime">>,
-  arm: Pick<ArmWindow, "key" | "lifetime">,
+  arms: ReadonlyArray<GraphArmRange>,
+  arm: GraphArmRange,
 ): boolean {
   return arms.some(
-    ({ key, lifetime }) => key === arm.key && lifetime === arm.lifetime,
-  );
-}
-
-function sameRange(a: HeldRange, b: HeldRange): boolean {
-  return (
-    sameStretchEdge(a.older, b.older) &&
-    sameStretchEdge(a.newer, b.newer) &&
-    (a.rows === b.rows ||
-      (a.rows.length === b.rows.length &&
-        a.rows.every((row, index) => row === b.rows[index])))
+    ({ environmentId, lifetime }) =>
+      environmentId === arm.environmentId && lifetime === arm.lifetime,
   );
 }
 

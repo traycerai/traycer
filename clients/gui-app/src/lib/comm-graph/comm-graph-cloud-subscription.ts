@@ -1,10 +1,13 @@
 import {
   COMM_GRAPH_ARRIVAL_MS,
   CommGraphComposer,
-  type CommGraphCompositionSources,
-  type CommGraphDrawnArm,
   type ComposedGraph,
+  type CommGraphDrawnArm,
 } from "@/lib/comm-graph/comm-graph-composition";
+import {
+  CommGraphPagedArmSet,
+  type GraphArmDirectory,
+} from "@/lib/comm-graph/comm-graph-paged-arms";
 import {
   COMM_GRAPH_PICTURE_AHEAD,
   COMM_GRAPH_PICTURE_BEHIND,
@@ -152,6 +155,14 @@ export interface CommGraphCloudPorts {
   readonly isKnownChat: (chatId: string) => boolean;
 }
 
+interface CommGraphCompositionClaim {
+  readonly directory: GraphArmDirectory | null;
+  readonly armsPending: boolean;
+  readonly armsDiscoveryFailed: boolean;
+  readonly authorized: boolean;
+  readonly unavailable: boolean;
+}
+
 /**
  * One retained cloud-authoritative feed per epic. Relay hosts are transport
  * choices only: changing one never changes the graph authority, event set, or
@@ -181,6 +192,8 @@ export class CommGraphCloudSubscriptionManager {
   private events: ReadonlyArray<CommGraphEvent> = [];
   private lastArrival: CommGraphArrival | null = null;
   private readonly composer = new CommGraphComposer();
+  private readonly arms: CommGraphPagedArmSet;
+  private compositionClaim: CommGraphCompositionClaim | null = null;
   private pulseTimer: number | null = null;
   private readonly dataCommitWindowMs: number;
   private dataCommitTimer: number | null = null;
@@ -206,6 +219,23 @@ export class CommGraphCloudSubscriptionManager {
     this.onRowsPruned = onRowsPruned;
     this.dataCommitWindowMs = dataCommitWindowMs;
     this.paging = this.pagedHistory(null, null);
+    this.arms = new CommGraphPagedArmSet(epicId, {
+      isKnownChat: ports.isKnownChat,
+      onChange: (withdrawal) => {
+        if (withdrawal) this.commit();
+        else this.requestDataCommit();
+      },
+      onRows: (environmentId, rows) => {
+        if (
+          rows === null ||
+          this.composer.snapshot.picture?.arms.some(
+            (arm) => arm.environmentId === environmentId,
+          )
+        ) {
+          this.tellRows(rows);
+        }
+      },
+    });
     this.relay = new CommGraphCloudRelay(
       epicId,
       (turn) => this.openPageTurn(turn),
@@ -219,7 +249,9 @@ export class CommGraphCloudSubscriptionManager {
     if (paging.requested === position && paging.toward === toward) return;
     paging.requested = position;
     paging.toward = toward;
-    paging.reader.ask(stretchPosition(position), toward);
+    const place = stretchPosition(position);
+    paging.reader.ask(place, toward);
+    this.arms.ask(place, toward);
     this.commit();
   }
 
@@ -240,18 +272,24 @@ export class CommGraphCloudSubscriptionManager {
   releaseCompositionSources(claim: object): void {
     if (!this.graphClaims.delete(claim) || this.graphClaims.size !== 0) return;
     this.clearPulseTimer();
+    this.arms.release();
+    this.compositionClaim = null;
     this.composer.releaseSources(this.publishedGraph);
     this.notifyListeners();
   }
 
   setCompositionSources(
     claim: object,
-    sources: CommGraphCompositionSources,
+    claimInputs: CommGraphCompositionClaim,
   ): void {
     if (this.disposed) return;
     this.graphClaims.add(claim);
-    const arrived = this.composer.setSources(sources);
-    if (arrived.length > 0) this.tellRows(arrived);
+    this.compositionClaim = claimInputs;
+    const { directory, authorized, armsPending, armsDiscoveryFailed } =
+      claimInputs;
+    if (directory !== null && authorized) this.arms.reconcile(directory);
+    else if (!authorized || (!armsPending && !armsDiscoveryFailed))
+      this.arms.release();
     const previous = this.composer.snapshot;
     const recovery = this.composer.missingPlace;
     this.publishComposition();
@@ -273,13 +311,18 @@ export class CommGraphCloudSubscriptionManager {
   }
 
   get drawnArms(): ReadonlyArray<CommGraphDrawnArm> {
-    return this.composer.drawnArms;
+    return (this.composer.snapshot.picture?.arms ?? []).map(
+      ({ environmentId, lifetime }) => ({
+        environmentId,
+        lifetime,
+        appliedThrough: this.arms.appliedThrough(environmentId),
+      }),
+    );
   }
 
   /**
    * Follows every row the person's feed and the drawn arms bring, whatever time
-   * it is from and whether the graph holds it. Of an arm that is drawn from now
-   * on, it tells what comes past `drawnArms`' `appliedThrough`.
+   * it is from and whether the graph holds it.
    */
   watchRows(watcher: CommGraphRowWatcher): () => void {
     this.rowWatchers.add(watcher);
@@ -293,6 +336,10 @@ export class CommGraphCloudSubscriptionManager {
   }
 
   retry(): void {
+    if (this.arms.readRanges().failed) {
+      this.arms.retry();
+      return;
+    }
     if (!this.isAttached()) return;
     this.detach();
     this.attach();
@@ -346,6 +393,7 @@ export class CommGraphCloudSubscriptionManager {
   ): void {
     if (!this.isAttached() || this.disposed) return;
     this.paging.reader.refreshKnownChats(mayHaveChanged);
+    this.arms.refreshKnownChats(mayHaveChanged);
   }
 
   setOriginHostIds(hostIds: ReadonlyArray<string>): void {
@@ -403,6 +451,8 @@ export class CommGraphCloudSubscriptionManager {
     this.clearDataCommitTimer();
     this.clearPulseTimer();
     this.graphClaims.clear();
+    this.arms.release();
+    this.compositionClaim = null;
     this.composer.releaseSources(this.publishedGraph);
     this.listeners.clear();
   }
@@ -792,9 +842,16 @@ export class CommGraphCloudSubscriptionManager {
   }
 
   private publishComposition(): void {
+    const claim = this.compositionClaim;
+    if (claim === null) return;
     const previous = this.composer.snapshot.arrival;
     const now = Date.now();
-    this.composer.publish(this.publishedGraph, this.lastArrival, now);
+    this.composer.publish(
+      this.publishedGraph,
+      { ...claim, arm: this.arms.readRanges() },
+      this.lastArrival,
+      now,
+    );
     const { arrival } = this.composer.snapshot;
     if (arrival === previous && this.pulseTimer !== null) return;
     this.clearPulseTimer();

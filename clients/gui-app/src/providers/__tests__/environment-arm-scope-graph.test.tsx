@@ -26,10 +26,9 @@ import { useCommGraphPictureRows } from "@/components/epic-canvas/comm-graph/use
 import {
   PoolArmClient,
   armEvent,
-  eventsFrame,
 } from "@/hooks/environment/__tests__/arm-pool-test-support";
 import {
-  useEnvironmentArmGraphEvents,
+  reopenEnvironmentArms,
   useEnvironmentGraphFeeds,
 } from "@/hooks/environment/use-environment-arms";
 import { __resetCommGraphCloudRegistryForTests } from "@/lib/comm-graph/comm-graph-cloud-registry";
@@ -49,6 +48,27 @@ import {
   readCommGraphTimelineEpicState,
   useCommGraphTimelineStore,
 } from "@/stores/epics/comm-graph-timeline-store";
+
+import { pairCursor } from "@/components/agent-conversation/__tests__/pair-read-fixtures";
+import {
+  graphPageFrom,
+  teamPageFrame,
+  testGraphPool,
+  TEAM_PAGE_HEAD_ID,
+} from "@/hooks/environment/__tests__/graph-pool-pages";
+import type { HostRpcRegistry } from "@/lib/host";
+import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
+
+const binding = vi.hoisted(() => ({
+  current: null as Pick<
+    HostRuntimeBinding<HostRpcRegistry>,
+    "hostClient"
+  > | null,
+}));
+vi.mock("@/lib/host", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host")>()),
+  useHostBinding: () => binding.current,
+}));
 
 /** What the mount reads of the pool, changed by a case as the app would. */
 interface PoolEdge {
@@ -170,7 +190,7 @@ const CLOUD_ROW: HostCommunicationGraphCloudFeedEvent = {
   ...armEvent("cloud-1", 200),
   originHostId: "origin-a",
 };
-const TEAM_ROW = armEvent("team-1", 1);
+const TEAM_ROW = teamEvent(1);
 const ON_TEAM_ROW = cursorOn(TEAM_ROW);
 
 function cursorOn(
@@ -214,7 +234,9 @@ function openApp(mountFirst: boolean) {
     const held = useCommGraphHeldFeed(EPIC, ["origin-a"], null);
     const { asOfEvents } = useCommGraphPictureRows(held);
     useCommGraphPlayback(EPIC, held);
-    const { pending, failed } = useEnvironmentArmGraphEvents(EPIC);
+    const { pending: graphPending } = useEnvironmentGraphFeeds();
+    const pending = graphPending !== false;
+    const failed = graphPending === "failed";
     publish({
       positionId:
         held.position === null ? undefined : asOfEvents.at(-1)?.eventId,
@@ -256,35 +278,49 @@ async function catchUpCloud(): Promise<void> {
   });
 }
 
-/** The newest stream `client` was asked for hands over its whole history. */
-function bringTeamRow(client: PoolArmClient): void {
-  bringTeamRows(client, [TEAM_ROW]);
+let opening: PromiseWithResolvers<void>;
+let teamRows: Map<string, HostCommunicationGraphCloudFeedEvent>;
+
+function teamEvent(version: number): HostCommunicationGraphCloudFeedEvent {
+  return armEvent(pairCursor(version).eventId, version);
+}
+
+function bringTeamRow(client: PoolArmClient): Promise<void> {
+  return bringTeamPage(client, [TEAM_ROW], true);
 }
 
 function bringTeamRows(
   client: PoolArmClient,
   events: ReadonlyArray<HostCommunicationGraphCloudFeedEvent>,
-): void {
-  bringTeamPage(client, events, true);
+): Promise<void> {
+  return bringTeamPage(client, events, true);
 }
 
-function bringTeamPage(
+async function bringTeamPage(
   client: PoolArmClient,
   events: ReadonlyArray<HostCommunicationGraphCloudFeedEvent>,
   caughtUp: boolean,
-): void {
-  const session = client.armSessions[client.armSessions.length - 1];
-  act(() => {
-    session.emit(
-      eventsFrame({
-        epicId: EPIC,
-        generation: 0,
-        events: [...events],
-        caughtUp,
-      }),
-      null,
-    );
+): Promise<void> {
+  const active = client.armSessions.at(-1);
+  const arrivals = events.filter((event) => !teamRows.has(event.eventId));
+  await act(() => {
+    for (const event of events) teamRows.set(event.eventId, event);
+    opening.resolve();
+    return opening.promise;
   });
+  const session = client.armSessions.at(-1);
+  if (session === undefined)
+    throw new Error("Expected a stream after the page");
+  const head = Math.max(
+    0,
+    ...[...teamRows.values()].map((row) => row.ingestVersion),
+  );
+  act(() =>
+    session.emit(
+      teamPageFrame(EPIC, session === active ? arrivals : [], head, caughtUp),
+      null,
+    ),
+  );
 }
 
 function change(next: Partial<PoolEdge>): void {
@@ -312,7 +348,7 @@ async function holdOnTeamRow(mountFirst: boolean) {
   });
   const app = openApp(mountFirst);
   await catchUpCloud();
-  bringTeamRow(client);
+  await bringTeamRow(client);
   act(() => {
     useCommGraphTimelineStore.getState().setCursor(EPIC, ON_TEAM_ROW);
   });
@@ -324,6 +360,14 @@ describe("a position held on a team environment's message", () => {
   beforeEach(() => {
     __setCommGraphDataCommitWindowMsForTests(0);
     requests = [];
+    opening = Promise.withResolvers<void>();
+    teamRows = new Map();
+    binding.current = testGraphPool({
+      "environment.communicationGraph.readPage": async (request) => {
+        await opening.promise;
+        return graphPageFrom([...teamRows.values()], request);
+      },
+    });
     setPagedGraphOpenerForTests((request) => {
       requests.push(request);
       return { close: vi.fn() };
@@ -373,7 +417,7 @@ describe("a position held on a team environment's message", () => {
       expect(next.armSessions).toHaveLength(1);
       expect(cursor()).toEqual(ON_TEAM_ROW);
 
-      bringTeamRow(next);
+      await bringTeamRow(next);
       expect(cursor()).toEqual(ON_TEAM_ROW);
       expect(app.positionId).toBe(TEAM_ROW.eventId);
     },
@@ -387,8 +431,8 @@ describe("a position held on a team environment's message", () => {
     it.each(ORDERS)(
       "waits for the team's messages while the pool's client is replaced, with $order",
       async ({ mountFirst }) => {
-        const held = armEvent("team-held", heldAt);
-        const later = armEvent("team-later", 300);
+        const held = teamEvent(heldAt);
+        const later = teamEvent(300);
         const client = new PoolArmClient();
         change({
           client,
@@ -397,7 +441,7 @@ describe("a position held on a team environment's message", () => {
         });
         openApp(mountFirst);
         await catchUpCloud();
-        bringTeamRows(client, [held, later]);
+        await bringTeamRows(client, [held, later]);
         // Fake from here on: `waitFor` above needs the real ones.
         vi.useFakeTimers();
         const visited: Array<string | null> = [];
@@ -421,7 +465,7 @@ describe("a position held on a team environment's message", () => {
         expect(readCommGraphTimelineEpicState(EPIC).playing).toBe(true);
 
         change({ support: "supported" });
-        bringTeamRows(next, [held, later]);
+        await bringTeamRows(next, [held, later]);
         passTick();
         passTick();
         passTick();
@@ -447,7 +491,7 @@ describe("a position held on a team environment's message", () => {
       act(() => useAuthStore.setState({ status: "signed-in" }));
       expect(cursor()).toEqual(ON_TEAM_ROW);
 
-      bringTeamRow(client);
+      await bringTeamRow(client);
       expect(cursor()).toEqual(ON_TEAM_ROW);
       expect(app.positionId).toBe(TEAM_ROW.eventId);
     },
@@ -462,7 +506,7 @@ describe("a position held on a team environment's message", () => {
       expect(cursor()).toEqual(ON_TEAM_ROW);
 
       change({ environments: TEAM_ENVIRONMENTS, listFailed: false });
-      bringTeamRow(client);
+      await bringTeamRow(client);
       expect(cursor()).toEqual(ON_TEAM_ROW);
       expect(app.positionId).toBe(TEAM_ROW.eventId);
     },
@@ -591,7 +635,10 @@ describe("a position held on a team environment's message", () => {
     { outcome: "delivers", end: bringTeamRow },
     {
       outcome: "is refused",
-      end: (client: PoolArmClient) => act(() => client.armSessions[0].forbid()),
+      end: async (client: PoolArmClient) => {
+        await bringTeamRows(client, []);
+        act(() => client.armSessions[0].forbid());
+      },
     },
   ])("waits for a team's arm until it $outcome", async ({ end }) => {
     const client = new PoolArmClient();
@@ -605,7 +652,7 @@ describe("a position held on a team environment's message", () => {
     // The arm has delivered nothing.
     expect(app.isWhole).toBe(false);
 
-    end(client);
+    await end(client);
 
     await waitFor(() => expect(app.isWhole).toBe(true));
   });
@@ -629,15 +676,20 @@ describe("a position held on a team environment's message", () => {
         eventIds: BOTH,
         history: "loading",
         isComplete: false,
-        isWhole: true,
+        isWhole: false,
       });
 
-      bringTeamPage(client, [armEvent("missed-1", 2)], false);
+      await bringTeamPage(client, [teamEvent(2)], false);
       expect(app).toMatchObject({ history: "loading", isComplete: false });
 
-      bringTeamPage(client, [armEvent("missed-2", 3)], true);
+      await bringTeamPage(client, [teamEvent(3)], true);
       expect(app).toMatchObject({
-        eventIds: [TEAM_ROW.eventId, "missed-1", "missed-2", CLOUD_ROW.eventId],
+        eventIds: [
+          TEAM_ROW.eventId,
+          teamEvent(2).eventId,
+          teamEvent(3).eventId,
+          CLOUD_ROW.eventId,
+        ],
         history: "ready",
         isComplete: true,
       });
@@ -741,7 +793,7 @@ describe("a position held on a team environment's message", () => {
     });
 
     it.each(["FORBIDDEN", "TEAM_MEMBER_REMOVED"])(
-      "go on the refusal %s, and are asked for once more on the pool's next connection",
+      "go on the refusal %s and start with a fresh page on attachment",
       async (code) => {
         const { app, client } = await holdOnTeamRow(true);
 
@@ -755,13 +807,19 @@ describe("a position held on a team environment's message", () => {
         change({ support: "unknown" });
         change({ support: "supported" });
 
-        // The task can have become the team's since.
+        expect(client.armSessions).toHaveLength(1);
+
+        opening = Promise.withResolvers<void>();
+        act(() => reopenEnvironmentArms(TEAM.teamId, EPIC));
+        expect(app.history).toBe("loading");
+        await bringTeamRow(client);
         expect(client.armSessions).toHaveLength(2);
         expect(client.subscribes[1].params).toMatchObject({
-          sinceCursor: null,
+          sinceCursor: {
+            ingestVersion: TEAM_ROW.ingestVersion,
+            eventId: TEAM_PAGE_HEAD_ID,
+          },
         });
-        expect(app.history).toBe("loading");
-        bringTeamRow(client);
         expect(app).toMatchObject({ eventIds: BOTH, history: "ready" });
       },
     );
@@ -780,7 +838,7 @@ describe("a position held on a team environment's message", () => {
       expect(app.eventIds).toEqual([]);
       expect(notice()).toBe("Loading messages");
 
-      bringTeamRow(client);
+      await bringTeamRow(client);
 
       expect(app.eventIds).toEqual(BOTH);
       expect(notice()).toBe("");
@@ -810,7 +868,7 @@ describe("a position held on a team environment's message", () => {
       expect(cursor()).toEqual(COMM_GRAPH_FIRST_POSITION);
 
       change({ environments: TEAM_ENVIRONMENTS });
-      bringTeamRow(client);
+      await bringTeamRow(client);
 
       await waitFor(() => expect(cursor()).toEqual(ON_TEAM_ROW));
       expect(app).toMatchObject({ eventIds: BOTH, history: "ready" });
@@ -848,7 +906,7 @@ describe("a position held on a team environment's message", () => {
       const client = new PoolArmClient();
       change({ client, support: "supported", environments: TEAM_ENVIRONMENTS });
       const app = openApp(true);
-      bringTeamRow(client);
+      await bringTeamRow(client);
 
       await waitFor(() => expect(app.history).toBe("failed"));
       expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
@@ -876,7 +934,7 @@ describe("a position held on a team environment's message", () => {
       expect(notice()).toBe("Loading messages");
 
       change({ environments: TEAM_ENVIRONMENTS });
-      bringTeamRow(client);
+      await bringTeamRow(client);
       expect(app).toMatchObject({ eventIds: BOTH, history: "ready" });
       expect(notice()).toBe("");
     });

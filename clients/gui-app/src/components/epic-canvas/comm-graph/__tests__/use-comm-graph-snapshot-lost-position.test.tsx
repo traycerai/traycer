@@ -37,6 +37,29 @@ import {
 } from "@/stores/epics/comm-graph-timeline-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
+import { pairCursor } from "@/components/agent-conversation/__tests__/pair-read-fixtures";
+import {
+  graphPageFrom,
+  teamPageFrame,
+  testGraphPool,
+} from "@/hooks/environment/__tests__/graph-pool-pages";
+import { PoolArmClient } from "@/hooks/environment/__tests__/arm-pool-test-support";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import type { EnvironmentGraphScope } from "@/hooks/environment/use-environment-arms";
+import type { HostRpcRegistry } from "@/lib/host";
+import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
+
+const binding = vi.hoisted(() => ({
+  current: null as Pick<
+    HostRuntimeBinding<HostRpcRegistry>,
+    "hostClient"
+  > | null,
+}));
+vi.mock("@/lib/host", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host")>()),
+  useHostBinding: () => binding.current,
+}));
+
 const openTransportStub = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/host/use-durable-stream-transport", () => ({
   useDurableStreamTransportFactory: () => openTransportStub,
@@ -55,22 +78,13 @@ vi.mock("@/hooks/host/use-listed-hosts", async () => {
 const arm = vi.hoisted(() => ({
   historySettled: true,
   pending: false,
-  failed: false,
   events: [] as HostCommunicationGraphCloudFeedEvent[],
-  arrivals: [],
+  scope: null as EnvironmentGraphScope | null,
 }));
 vi.mock("@/hooks/environment/use-environment-arms", () => ({
-  useEnvironmentArmGraphEvents: () => ({
-    ...arm,
-    histories: [
-      {
-        key: "test-arm",
-        environmentId: "environment-1",
-        lifetime: null,
-        cursor: null,
-        events: arm.events,
-      },
-    ],
+  useEnvironmentGraphFeeds: () => ({
+    scope: arm.events.length > 0 ? arm.scope : null,
+    pending: arm.pending || !arm.historySettled,
   }),
 }));
 
@@ -101,6 +115,20 @@ function cloudRow(
     peerEpicId: null,
     historicalUpload: false,
   };
+}
+
+const TEAM_EVENT_ID = pairCursor(7).eventId;
+
+async function catchUpArm() {
+  const scope = arm.scope;
+  if (scope === null || !(scope.client instanceof PoolArmClient))
+    throw new Error("Expected a team stream client");
+  const { client } = scope;
+  await waitFor(() => expect(client.armSessions).toHaveLength(1));
+  const head = arm.events.at(-1)?.ingestVersion ?? 0;
+  act(() =>
+    client.armSessions[0].emit(teamPageFrame(EPIC, [], head, true), null),
+  );
 }
 
 const ROWS = [cloudRow("row-1", 1, 1_000), cloudRow("row-2", 2, 2_000)];
@@ -194,6 +222,16 @@ describe("a held position without a message at or before it", () => {
     arm.historySettled = true;
     arm.pending = false;
     arm.events = [];
+    arm.scope = {
+      poolHostId: POOL_HOST_ID,
+      client: new PoolArmClient(),
+      viewerId: "user-1",
+      environmentIds: ["environment-1"],
+    };
+    binding.current = testGraphPool({
+      "environment.communicationGraph.readPage": (request) =>
+        graphPageFrom(arm.events, request),
+    });
     __resetCommGraphCloudRegistryForTests();
     __resetCommGraphRegistryForTests();
   });
@@ -348,12 +386,13 @@ describe("a held position without a message at or before it", () => {
     expect(held()).toEqual({ cursor: SAVED, playing: true });
 
     arm.events = [
-      { ...cloudRow("row-env", 7, 1_500), originHostId: "env-host" },
+      { ...cloudRow(TEAM_EVENT_ID, 7, 1_500), originHostId: "env-host" },
     ];
     view.rerender();
+    await catchUpArm();
 
     expect(held()).toEqual({
-      cursor: { ...SAVED, eventId: "row-env" },
+      cursor: { ...SAVED, eventId: TEAM_EVENT_ID },
       playing: true,
     });
   });
@@ -406,7 +445,7 @@ describe("a held position without a message at or before it", () => {
       saved: { timestamp: 1_000, hostId: "origin-a", id: 1 },
       eventId: "row-1",
     },
-    { feed: "team", saved: SAVED, eventId: "row-env" },
+    { feed: "team", saved: SAVED, eventId: TEAM_EVENT_ID },
   ])(
     "keeps queued steps while resolving a saved $feed position",
     async ({ saved, eventId }) => {
@@ -417,7 +456,7 @@ describe("a held position without a message at or before it", () => {
       const before = readCommGraphTimelineEpicState(EPIC);
       expect(before.pendingSteps).toEqual([1]);
 
-      if (eventId === "row-env") {
+      if (eventId === TEAM_EVENT_ID) {
         arm.events = [
           {
             ...cloudRow(eventId, saved.id, saved.timestamp),
@@ -425,6 +464,7 @@ describe("a held position without a message at or before it", () => {
           },
         ];
         view.rerender();
+        await catchUpArm();
       }
       finish();
 

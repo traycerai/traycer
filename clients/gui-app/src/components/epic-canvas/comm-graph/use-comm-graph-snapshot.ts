@@ -35,12 +35,15 @@ import {
 import type {
   CommGraphDetailsSource,
   CommGraphPairSource,
+  CommGraphTeamDetailsSource,
 } from "@/components/epic-canvas/comm-graph/comm-graph-details-context";
 import { useCommGraphPairSource } from "@/components/epic-canvas/comm-graph/use-comm-graph-pair-source";
 import {
   EMPTY_COMPOSED_GRAPH,
   type ComposedGraph,
 } from "@/lib/comm-graph/comm-graph-composition";
+import type { HostCommunicationGraphEventDetailsV10 } from "@traycer/protocol/host/epic/communication-graph";
+import { environmentFeedReads } from "@/lib/comm-graph/comm-graph-feed-reads";
 import { readCommGraphEventDetails } from "@/lib/comm-graph/comm-graph-event-details";
 import { readStretchPage } from "@/lib/comm-graph/held-stretch-page";
 import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
@@ -81,7 +84,7 @@ import { useHostDiscoveryFailed } from "@/hooks/host/use-host-discovery-conclude
 import { useListedHosts } from "@/hooks/host/use-listed-hosts";
 import { useRemoteSessionsPollReadiness } from "@/hooks/host/use-remote-sessions-poll-readiness";
 export { UNDELIVERABLE_STATUSES } from "@/lib/comm-graph/comm-graph-composition";
-import { useEnvironmentArmGraphEvents } from "@/hooks/environment/use-environment-arms";
+import { useEnvironmentGraphFeeds } from "@/hooks/environment/use-environment-arms";
 
 /**
  * Where the task's history stands for a reader that must not draw from part
@@ -232,7 +235,7 @@ export function useCommGraphRelays(
 
 /**
  * Who relays the shared graph, of all that could. In a build with a pool its
- * arms bring every team's messages (`useEnvironmentArmGraphEvents`), so the
+ * arms bring every team's messages from the pool, so the
  * relay reads the person's feed alone: through the person's own computers, and
  * the pool behind them where it does not lead. A team's computer would bring
  * another feed, in which the cursor of this one means nothing.
@@ -389,7 +392,33 @@ export function useCommGraphComposition(
     cloudManager.setOriginHostIds(hostIds);
   }, [cloudManager, hostIds]);
 
-  const arm = useEnvironmentArmGraphEvents(epicId);
+  const { scope: armScope, pending: graphPending } = useEnvironmentGraphFeeds();
+  const viewerId = useAuthStore(
+    (state) => state.contextMetadata?.userId ?? null,
+  );
+  const pool = useMemo(
+    () =>
+      binding === null ? null : resolveNamedHostClient(binding, POOL_HOST_ID),
+    [binding],
+  );
+  const directory = useMemo(
+    () =>
+      armScope === null || armScope.viewerId !== viewerId || pool === null
+        ? null
+        : {
+            viewerId: armScope.viewerId,
+            poolHostId: armScope.poolHostId,
+            environmentIds: armScope.environmentIds,
+            streams: armScope.client,
+            client: pool,
+          },
+    [armScope, pool, viewerId],
+  );
+  const awaitsArmClient =
+    pool === null &&
+    armScope !== null &&
+    armScope.viewerId === viewerId &&
+    armScope.environmentIds.length > 0;
   const unavailable =
     !cloudAuthorized || (!awaitsList && relays.hostIds.length === 0);
   useLayoutEffect(
@@ -398,11 +427,21 @@ export function useCommGraphComposition(
   );
   useLayoutEffect(() => {
     cloudManager.setCompositionSources(cloudClaim, {
-      arm,
+      directory,
+      armsPending: graphPending === true || awaitsArmClient,
+      armsDiscoveryFailed: graphPending === "failed",
       unavailable,
       authorized: cloudAuthorized,
     });
-  }, [arm, cloudAuthorized, cloudClaim, cloudManager, unavailable]);
+  }, [
+    awaitsArmClient,
+    cloudAuthorized,
+    cloudClaim,
+    cloudManager,
+    directory,
+    graphPending,
+    unavailable,
+  ]);
 
   const graph = useSyncExternalStore(
     (listener) => cloudManager.subscribe(listener),
@@ -418,6 +457,12 @@ export function useCommGraphComposition(
         : null,
     [binding, relayHostId],
   );
+  const teamDetails = useTeamGraphDetails({
+    pool,
+    cloudManager,
+    epicId,
+    scope: cloudAuthorized ? graph.selectionScope : null,
+  });
   const readDetails = useGraphDetailsReader({
     client,
     cloudAuthorized,
@@ -425,6 +470,7 @@ export function useCommGraphComposition(
     epicId,
     relayHostId,
     scope: readScope,
+    teams: teamDetails,
   });
   const pairSource = useCommGraphPairSource({
     client,
@@ -442,11 +488,29 @@ function useGraphDetailsReader(input: {
   readonly epicId: string;
   readonly relayHostId: string | null;
   readonly scope: object | null;
+  readonly teams: CommGraphTeamDetailsSource | null;
 }): CommGraphDetailsSource | null {
-  const { client, cloudAuthorized, cloudManager, epicId, relayHostId, scope } =
-    input;
+  const {
+    client,
+    cloudAuthorized,
+    cloudManager,
+    epicId,
+    relayHostId,
+    scope,
+    teams,
+  } = input;
   return useMemo((): CommGraphDetailsSource | null => {
-    if (!cloudAuthorized || scope === null) return null;
+    if (!cloudAuthorized) return null;
+    if (scope === null) {
+      return teams === null
+        ? null
+        : {
+            scope: teams.scope,
+            relayHostId: null,
+            read: null,
+            teams,
+          };
+    }
     const checkScope = (): void => {
       if (cloudManager.isDisposed() || cloudManager.getReadScope() !== scope) {
         throw new Error("The graph feed changed");
@@ -455,6 +519,7 @@ function useGraphDetailsReader(input: {
     return {
       scope,
       relayHostId,
+      ...(teams === null ? {} : { teams }),
       read:
         client === null
           ? null
@@ -470,7 +535,74 @@ function useGraphDetailsReader(input: {
               return details;
             },
     };
-  }, [client, cloudAuthorized, cloudManager, epicId, relayHostId, scope]);
+  }, [
+    client,
+    cloudAuthorized,
+    cloudManager,
+    epicId,
+    relayHostId,
+    scope,
+    teams,
+  ]);
+}
+
+function useTeamGraphDetails(input: {
+  readonly pool: HostClient<HostRpcRegistry> | null;
+  readonly cloudManager: CommGraphCloudSubscriptionManager;
+  readonly epicId: string;
+  readonly scope: object | null;
+}): CommGraphTeamDetailsSource | null {
+  const { pool, cloudManager, epicId, scope } = input;
+  return useMemo(() => {
+    if (scope === null) return null;
+    const source: CommGraphTeamDetailsSource = {
+      kind: "team",
+      scope,
+      relayHostId: POOL_HOST_ID,
+      read:
+        pool === null
+          ? null
+          : async (rows, signal) => {
+              const byEnvironment = new Map<string, string[]>();
+              for (const { eventId, environmentId } of rows) {
+                const ids = byEnvironment.get(environmentId) ?? [];
+                ids.push(eventId);
+                byEnvironment.set(environmentId, ids);
+              }
+              const result = new Map<
+                string,
+                HostCommunicationGraphEventDetailsV10
+              >();
+              const checkScope = (): void => {
+                signal.throwIfAborted();
+                if (
+                  cloudManager.isDisposed() ||
+                  cloudManager.getComposedGraph().selectionScope !== scope
+                ) {
+                  throw new Error("The graph feed changed");
+                }
+              };
+              // A detail slot sends one request at a time, even across teams.
+              for (const [environmentId, ids] of byEnvironment) {
+                checkScope();
+                if (
+                  !cloudManager.drawnArms.some(
+                    (arm) => arm.environmentId === environmentId,
+                  )
+                )
+                  continue;
+                const details = await environmentFeedReads(pool, {
+                  epicId,
+                  environmentId,
+                }).details(ids, signal);
+                for (const [id, detail] of details) result.set(id, detail);
+              }
+              checkScope();
+              return result;
+            },
+    };
+    return source;
+  }, [pool, cloudManager, epicId, scope]);
 }
 
 /**

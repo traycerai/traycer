@@ -25,6 +25,8 @@ import {
   PagedEnvironmentGraphArm,
   type PagedArmSnapshot,
 } from "@/lib/comm-graph/comm-graph-environment-arm";
+import { CommGraphCloudSubscriptionManager } from "@/lib/comm-graph/comm-graph-cloud-subscription";
+import { COMM_GRAPH_FIRST_POSITION } from "@/lib/comm-graph/held-feed";
 import type { StretchPosition } from "@/lib/comm-graph/held-stretch-reader";
 import type { StretchRow } from "@/lib/comm-graph/held-stretch";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
@@ -110,10 +112,7 @@ afterEach(() => {
   for (const arm of arms.splice(0)) arm.dispose();
 });
 
-function open(
-  handlers: MockHandlerMap<HostRpcRegistry>,
-  position: StretchPosition,
-) {
+function poolWire(handlers: MockHandlerMap<HostRpcRegistry>) {
   const pool = poolHostDirectoryEntry("wss://pool.invalid/rpc");
   if (pool === null) throw new Error("Missing test pool");
   const messenger = new MockHostMessenger<HostRpcRegistry>({
@@ -133,12 +132,20 @@ function open(
   );
   const request = vi.spyOn(client, "requestForWithOptions");
   const streams = new Streams(true);
+  return { client: client.createRequester(pool), messenger, request, streams };
+}
+
+function open(
+  handlers: MockHandlerMap<HostRpcRegistry>,
+  position: StretchPosition,
+) {
+  const { client, messenger, request, streams } = poolWire(handlers);
   const listeners = new Set<(snapshot: PagedArmSnapshot) => void>();
   const snapshots: PagedArmSnapshot[] = [];
   const onRows = vi.fn<(rows: ReadonlyArray<StretchRow> | null) => void>();
   const arm = new PagedEnvironmentGraphArm(
     {
-      client: client.createRequester(pool),
+      client,
       streams,
       epicId: EPIC,
       environmentId: ENVIRONMENT,
@@ -485,4 +492,104 @@ it("closes the tail and ignores an outstanding seek when released", async () => 
   await pending.promise;
   expect(view.arm.getSnapshot().window).toBeNull();
   expect(view.streams.subscribes).toHaveLength(1);
+});
+
+it("keeps the last combined picture until a new arm can prove Home", async () => {
+  const second =
+    Promise.withResolvers<HostCommunicationGraphFeedPageResponseV10>();
+  const third =
+    Promise.withResolvers<HostCommunicationGraphFeedPageResponseV10>();
+  const { client, streams } = poolWire({
+    [PAGE]: ({ environmentId }) => {
+      if (environmentId === "one") return page(30, 10, 30);
+      return environmentId === "two" ? second.promise : third.promise;
+    },
+  });
+  const manager = new CommGraphCloudSubscriptionManager(
+    EPIC,
+    {
+      open: () => {
+        throw new Error("No person feed");
+      },
+      read: () => Promise.reject(new Error("No person feed")),
+      isKnownChat: () => true,
+    },
+    () => undefined,
+    0,
+  );
+  const claim = {};
+  const watched: Array<number | null> = [];
+  manager.watchRows((rows) =>
+    watched.push(...(rows?.map((row) => row.id) ?? [null])),
+  );
+  function discover(environmentIds: ReadonlyArray<string>): void {
+    manager.setCompositionSources(claim, {
+      authorized: true,
+      unavailable: true,
+      armsPending: false,
+      armsDiscoveryFailed: false,
+      directory: {
+        client,
+        streams,
+        environmentIds,
+        poolHostId: POOL_HOST_ID,
+        viewerId: "viewer",
+      },
+    });
+  }
+  function nextReady(): Promise<void> {
+    return new Promise((resolve) => {
+      const stop = manager.subscribe(() => {
+        if (manager.getComposedGraph().state !== "ready") return;
+        stop();
+        resolve();
+      });
+    });
+  }
+  try {
+    const first = nextReady();
+    discover(["one"]);
+    await first;
+    const shown = manager.getComposedGraph().picture;
+    expect(shown?.range.rows.map((row) => row.id)).toEqual([10, 30]);
+    expect(shown?.position).toBeNull();
+
+    discover(["one", "two"]);
+    manager.seek(COMM_GRAPH_FIRST_POSITION, "newer");
+    expect(manager.getComposedGraph()).toMatchObject({
+      state: "loading",
+      picture: shown,
+    });
+    streams.frame({
+      headVersion: 31,
+      events: [message(31)],
+      caughtUp: true,
+      generation: 0,
+    });
+    expect(watched).toEqual([31]);
+    expect(manager.getComposedGraph().picture).toBe(shown);
+
+    const settled = nextReady();
+    second.resolve(page(20, 5, 20));
+    await settled;
+    expect(manager.getComposedGraph().picture).toMatchObject({
+      position: { id: 5 },
+      range: {
+        rows: [{ id: 5 }, { id: 10 }, { id: 20 }, { id: 30 }, { id: 31 }],
+      },
+    });
+    expect(streams.subscribes).toHaveLength(2);
+
+    discover(["one", "two", "three"]);
+    streams.sessions[1].emitFatalWithCode(
+      "TEAM_MEMBER_REMOVED",
+      "Left the team",
+    );
+    expect(manager.getComposedGraph().state).toBe("loading");
+    const withdrawn = manager.getComposedGraph().picture;
+    expect(withdrawn?.position).toMatchObject({ id: 5 });
+    expect(withdrawn?.range.rows.map((row) => row.id)).toEqual([10, 30, 31]);
+  } finally {
+    manager.dispose();
+  }
 });

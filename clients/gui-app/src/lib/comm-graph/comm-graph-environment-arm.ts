@@ -1,19 +1,5 @@
-import type { z } from "zod";
-import { acquireHostConnection } from "@traycer-clients/shared/host-client/host-connection-registry";
-import {
-  isReopenableHostStreamClose,
-  TEAM_MEMBER_REMOVED_FATAL_CODE,
-  type ReopenLane,
-} from "@traycer-clients/shared/host-client/host-connection-reconnect-engine";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import { hostRefusalOf } from "@traycer-clients/shared/host-transport/host-door-state";
-import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
-import type {
-  IStreamSession,
-  StreamCloseReason,
-} from "@traycer-clients/shared/host-transport/i-stream-session";
-import { environmentCommunicationGraphSubscribeServerFrameSchema } from "@traycer/protocol/host/environment/arm-streams";
 import type { HostCommunicationGraphCloudFeedCursor } from "@traycer/protocol/host/epic/communication-graph";
 import type {
   HostRpcRegistry,
@@ -37,21 +23,29 @@ import {
   type StretchRow,
   type StretchSide,
 } from "@/lib/comm-graph/held-stretch";
-import { readEnvironmentStretchPage } from "@/lib/comm-graph/held-stretch-page";
+import {
+  readEnvironmentStretchPage,
+  type EnvironmentFeed,
+} from "@/lib/comm-graph/held-stretch-page";
 import {
   HeldStretchReader,
   type StretchPosition,
 } from "@/lib/comm-graph/held-stretch-reader";
 
-type ArmFrame = Extract<
-  z.infer<typeof environmentCommunicationGraphSubscribeServerFrameSchema>,
-  { kind: "events" }
->;
+import { watchEnvironmentGraph } from "@/lib/environment-arm/environment-graph-access";
+import {
+  createEnvironmentGraphTail,
+  type EnvironmentGraphFrame,
+} from "@/lib/environment-arm/environment-graph-tail";
+import type { EnvironmentArmStream } from "@/lib/environment-arm/environment-arm-stream";
 
-interface PagedArmPorts {
-  readonly poolHostId: string;
+export interface PagedArmConnection {
   readonly client: HostClient<HostRpcRegistry>;
   readonly streams: IHostStreamClient<HostStreamRpcRegistry>;
+}
+
+interface PagedArmPorts extends PagedArmConnection {
+  readonly poolHostId: string;
   readonly epicId: string;
   readonly environmentId: string;
   readonly isKnownChat: (chatId: string) => boolean;
@@ -83,13 +77,16 @@ const LOADING: PagedArmSnapshot = {
 /** One environment feed. Its owner releases it with the task's last graph. */
 export class PagedEnvironmentGraphArm {
   private reader: HeldStretchReader;
+  private connection: PagedArmConnection;
   private toward: StretchSide | null = null;
-  private session: IStreamSession | null = null;
-  private readonly reopen: ReopenLane;
-  private readonly releaseConnection: () => void;
+  private tail: EnvironmentArmStream;
+  private readonly feed: EnvironmentFeed;
+  private readonly stopWatching: () => void;
   private lifetime: object | null = null;
   private caughtUp = false;
   private tailFailed = false;
+  private replaying = false;
+  private applyingFrame = false;
   private withdrawn = false;
   private disposed = false;
   private arrival: CommGraphArrival | null = null;
@@ -100,18 +97,30 @@ export class PagedEnvironmentGraphArm {
     private position: StretchPosition,
     private readonly onChange: () => void,
   ) {
-    const connection = acquireHostConnection(ports.poolHostId);
-    this.releaseConnection = () => connection.release();
-    this.reopen = connection.reconnect.openReopenLane(
-      () => this.openTail(),
-      (reason) => !isWithdrawal(reason) && isReopenableHostStreamClose(reason),
-    );
+    this.connection = ports;
+    this.feed = { epicId: ports.epicId, environmentId: ports.environmentId };
     this.reader = this.newReader();
+    this.tail = this.newTail();
+    this.stopWatching = watchEnvironmentGraph(this.feed, {
+      onRefused: () => this.withdraw(),
+      onAttached: () => this.reattach(),
+    });
     this.begin();
   }
 
   get appliedThrough(): HostCommunicationGraphCloudFeedCursor | null {
     return this.reader.appliedThrough;
+  }
+
+  /** A replacement requester for the same viewer and feed keeps its cursor. */
+  bind(connection: PagedArmConnection): void {
+    if (this.disposed) return;
+    const streamsChanged = this.connection.streams !== connection.streams;
+    this.connection = connection;
+    if (!streamsChanged) return;
+    this.tail.dispose();
+    this.tail = this.newTail();
+    if (!this.withdrawn) this.retry();
   }
 
   getSnapshot(): PagedArmSnapshot {
@@ -137,6 +146,7 @@ export class PagedEnvironmentGraphArm {
   retry(): void {
     if (this.disposed || this.withdrawn) return;
     this.tailFailed = false;
+    this.replaying ||= this.caughtUp;
     this.closeTail();
     this.begin();
     this.publish();
@@ -152,8 +162,8 @@ export class PagedEnvironmentGraphArm {
     if (this.disposed) return;
     this.disposed = true;
     this.clearFeed();
-    this.reopen.dispose();
-    this.releaseConnection();
+    this.stopWatching();
+    this.tail.dispose();
     this.snapshot = LOADING;
   }
 
@@ -173,25 +183,15 @@ export class PagedEnvironmentGraphArm {
     if (this.disposed) return;
     const { reader } = this;
     reader.ask(this.position, this.toward);
-    const { client, epicId, environmentId } = this.ports;
     reader.beginTurn({
       read: (read, signal) =>
         readEnvironmentStretchPage(
-          client,
-          { epicId, environmentId },
+          this.connection.client,
+          this.feed,
           read,
           signal,
-        ).catch((error: unknown) => {
-          // A look-ahead can be refused while its stretch is already ready.
-          if (
-            this.reader === reader &&
-            !signal.aborted &&
-            isPageWithdrawal(error)
-          )
-            this.withdraw();
-          throw error;
-        }),
-      follow: () => this.openTail(),
+        ),
+      follow: () => this.tail.open(),
       onPageAccepted: () => {
         this.lifetime ??= {};
       },
@@ -199,80 +199,33 @@ export class PagedEnvironmentGraphArm {
     });
   }
 
-  private openTail(): void {
-    const { reader } = this;
-    const openedAt = reader.liveCursor;
-    if (this.disposed || this.withdrawn || openedAt === null) return;
-    this.closeTail();
-    const { streams, epicId, environmentId } = this.ports;
-    let session: IStreamSession;
-    try {
-      session = streams.subscribeWithParamsProvider(
-        "environment.communicationGraph.subscribe",
-        () => ({
-          epicId,
-          environmentId,
-          sinceCursor: reader.liveCursor ?? openedAt,
-        }),
-      );
-    } catch {
-      this.tailClosed(null);
-      return;
-    }
-    this.session = session;
-    let generation = -1;
-    session.onServerFrame((envelope, binaryPayload) => {
-      if (this.session !== session) return;
-      const parsed =
-        environmentCommunicationGraphSubscribeServerFrameSchema.safeParse(
-          envelope,
-        );
-      if (!parsed.success || binaryPayload !== null) {
-        session.requestReconnect();
-        return;
-      }
-      const frame = parsed.data;
-      if (frame.kind === "pong" || frame.generation < generation) return;
-      generation = frame.generation;
-      this.reopen.resetBackoff();
-      this.tailFailed = false;
-      this.takeFrame(frame);
-    });
-    session.onStatusChange((status, reason, _retry, continuity) => {
-      if (this.session !== session) return;
-      if (status === "open") {
-        if (continuity !== "continued") generation = -1;
-        return;
-      }
-      if (status === "closed") {
-        this.tailClosed(reason);
-        return;
-      }
-      if (continuity !== "held" && this.caughtUp) {
+  private newTail(): EnvironmentArmStream {
+    return createEnvironmentGraphTail({
+      poolHostId: this.ports.poolHostId,
+      client: this.connection.streams,
+      feed: this.feed,
+      readSinceCursor: () => this.reader.liveCursor,
+      appliedThrough: () => this.reader.appliedThrough,
+      onFrame: (frame) => this.takeFrame(frame),
+      onReplaced: () => this.restartFeed(),
+      onInterrupted: (held) => {
+        if (!held && this.caughtUp) {
+          this.replaying = true;
+          this.caughtUp = false;
+          this.publish();
+        }
+      },
+      onFailed: () => {
         this.caughtUp = false;
+        this.tailFailed = true;
         this.publish();
-      }
+      },
     });
   }
 
-  private tailClosed(reason: StreamCloseReason | null): void {
-    if (isWithdrawal(reason)) {
-      this.withdraw();
-      return;
-    }
-    this.caughtUp = false;
-    this.reopen.scheduleAfterClose(reason);
-    this.tailFailed = !isReopenableHostStreamClose(reason);
-    this.publish();
-  }
-
-  private takeFrame(frame: ArmFrame): void {
+  private takeFrame(frame: EnvironmentGraphFrame): void {
+    this.tailFailed = false;
     const { reader } = this;
-    const applied = reader.appliedThrough;
-    if (applied !== null && frame.headVersion < applied.ingestVersion) {
-      this.restartFeed();
-      return;
-    }
     const previous = reader.liveCursor;
     const rows = frame.events
       .filter((event) => isCursorAfter(event, previous))
@@ -284,22 +237,30 @@ export class PagedEnvironmentGraphArm {
         peerEnd: undefined,
       }));
     const wasCaughtUp = this.caughtUp;
-    reader.takeRows(rows, frame.cursor);
+    this.applyingFrame = true;
+    try {
+      reader.takeRows(rows, frame.cursor);
+      if (reader.liveCursor !== null && frame.caughtUp)
+        reader.caughtUp(frame.cursor, frame.headVersion);
+    } finally {
+      this.applyingFrame = false;
+    }
     // On a backlog overflow the reader opens a fresh page and drops the tail.
     if (reader.liveCursor === null) {
       this.closeTail();
+      this.replaying = false;
       this.publish();
-      this.ports.onRows(null);
+      if (!this.disposed && this.reader === reader) this.ports.onRows(null);
       return;
     }
-    if (frame.caughtUp) reader.caughtUp(frame.cursor, frame.headVersion);
+    if (frame.caughtUp) this.replaying = false;
     this.caughtUp = wasCaughtUp || frame.caughtUp;
     const arrival = wasCaughtUp
       ? rows.findLast((row) => !row.historicalUpload)
       : undefined;
     if (arrival !== undefined) this.arrival = commGraphArrival(arrival);
     if (rows.length > 0) this.ports.onRows(rows);
-    this.publish();
+    if (this.reader === reader) this.publish();
   }
 
   private restartFeed(): void {
@@ -327,22 +288,20 @@ export class PagedEnvironmentGraphArm {
     this.closeTail();
     this.lifetime = null;
     this.arrival = null;
+    this.replaying = false;
     this.reader = this.newReader();
   }
 
   private closeTail(): void {
-    const session = this.session;
-    this.session = null;
     this.caughtUp = false;
-    this.reopen.scheduleAfterClose(null);
-    session?.close();
+    this.tail.close();
   }
 
   private publish(): void {
-    if (this.disposed) return;
+    if (this.disposed || this.applyingFrame) return;
     const previous = this.snapshot;
     const failed = this.tailFailed || this.reader.pageFailed;
-    const ready = !failed && this.reader.isReady();
+    const ready = !failed && !this.replaying && this.reader.isReady();
     let window = previous.lifetime === this.lifetime ? previous.window : null;
     if (ready) {
       this.reader.settle();
@@ -384,21 +343,4 @@ function armState(
   if (withdrawn) return "withdrawn";
   if (failed) return "failed";
   return ready ? "ready" : "loading";
-}
-
-function isWithdrawal(reason: StreamCloseReason | null): boolean {
-  if (reason?.kind !== "fatalError") return false;
-  const { code, doorReason } = reason.details;
-  return (
-    code === TEAM_MEMBER_REMOVED_FATAL_CODE ||
-    (code === "FORBIDDEN" && doorReason === undefined)
-  );
-}
-
-function isPageWithdrawal(error: unknown): boolean {
-  return (
-    error instanceof HostRpcError &&
-    error.code === "FORBIDDEN" &&
-    hostRefusalOf(error) === null
-  );
 }
