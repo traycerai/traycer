@@ -6,7 +6,6 @@ import {
   chatsToChoose,
   choicesWith,
   placeOf,
-  standingChats,
 } from "@/lib/chat-choices/chat-places";
 import { ownBotRankKey } from "@/lib/bots-in-tasks/bot-order";
 import {
@@ -18,7 +17,6 @@ import {
 const BOT: ChatChoicePlace = { kind: "bot" };
 const WORKER_A: ChatChoicePlace = { kind: "agent", botChatId: "a" };
 const WORKER_B: ChatChoicePlace = { kind: "agent", botChatId: "b" };
-const THREAD_A: ChatChoicePlace = { kind: "thread", botChatId: "a" };
 const WORKER_X: ChatChoicePlace = { kind: "agent", botChatId: "x" };
 const WORKER_Z: ChatChoicePlace = { kind: "agent", botChatId: "z" };
 const WORKER_Q: ChatChoicePlace = { kind: "agent", botChatId: "q" };
@@ -105,44 +103,6 @@ describe("where chats will be during migration", () => {
     expect(placeOf("c", chats, new Map())).toEqual(WORKER_A);
     expect(placeOf("c", chats, choices)).toEqual(WORKER_B);
     expect(placeOf("grey", chats, new Map())).toBeNull();
-  });
-
-  it("uses the answer's parent for chosen chats and keeps standing chats where they were", () => {
-    const chats = chatsOf([
-      chat("a", { role: BOT }),
-      chat("b", { parentChatId: "a", role: { kind: "agent" } }),
-      chat("c", { role: null }),
-      chat("d", { role: BOT }),
-      chat("unknown", { role: null }),
-      chat("origin", {
-        parentChatId: "a",
-        role: { kind: "thread", botChatId: "a" },
-        canChoose: false,
-      }),
-      chat("nested-thread", {
-        parentChatId: "origin",
-        role: { kind: "thread", botChatId: "a" },
-        canChoose: false,
-      }),
-    ]);
-    const answer = choicesAnswer(
-      "m1",
-      [{ chatId: "b", place: WORKER_A, parentChatId: "c", status: "waiting" }],
-      true,
-    );
-    const standing = standingChats(chats, answer);
-
-    expect(standing.get("b")).toEqual({ place: WORKER_A, parentChatId: "c" });
-    expect(standing.get("d")).toEqual({ place: BOT, parentChatId: null });
-    expect(standing.get("a")).toEqual({ place: BOT, parentChatId: null });
-    expect(standing.get("unknown")).toEqual({
-      place: null,
-      parentChatId: null,
-    });
-    expect(standing.get("nested-thread")).toEqual({
-      place: THREAD_A,
-      parentChatId: "a",
-    });
   });
 
   it("offers bots in sidebar order, excluding selected, archived, unknown, and still-under choices", () => {

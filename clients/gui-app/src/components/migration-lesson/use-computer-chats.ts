@@ -1,4 +1,7 @@
-import type { ChatDuringMigration } from "@traycer/protocol/host/epic/chats-during-migration";
+import type {
+  ChatDuringMigration,
+  ListChatsDuringMigrationResponse,
+} from "@traycer/protocol/host/epic/chats-during-migration";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import {
   useCloudChatHasCloudAuthorization,
@@ -50,6 +53,8 @@ export function useComputerChats(
 ): ComputerChats & {
   /** Whether `chats` answer the last request, so that their roles count. */
   readonly isAnswered: boolean;
+  /** The computer cannot be asked for them, or its last answer has none. */
+  readonly namesNone: boolean;
 } {
   const { tries, failures, mayAsk, mayCount } = now;
   const { epicId } = useOpenEpicHandle();
@@ -74,18 +79,31 @@ export function useComputerChats(
       retryOnMount: false,
     },
   });
-  const said =
-    answer.isSuccess &&
-    answer.data.kind === "chats" &&
-    answer.data.epicId === epicId &&
-    answer.data.ownerUserId === personId
-      ? answer.data.chats
-      : null;
+  const said = answer.isSuccess
+    ? ownChats(answer.data, epicId, personId)
+    : null;
   const before = answer.isPending && mayStay ? held.chats : NO_CHATS;
   return {
     tries,
     failures,
     chats: mayShow ? (said ?? before) : NO_CHATS,
     isAnswered: mayShow && said !== null,
+    namesNone:
+      canAnswer === false ||
+      answer.isError ||
+      (answer.isSuccess && said === null),
   };
+}
+
+/** The chats of an answer, `null` for one without, or about somebody else. */
+function ownChats(
+  answer: ListChatsDuringMigrationResponse,
+  epicId: string,
+  personId: string,
+): readonly ChatDuringMigration[] | null {
+  return answer.kind === "chats" &&
+    answer.epicId === epicId &&
+    answer.ownerUserId === personId
+    ? answer.chats
+    : null;
 }

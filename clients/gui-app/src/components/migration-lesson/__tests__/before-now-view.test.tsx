@@ -66,6 +66,7 @@ function WaitView(props: { readonly pairs: readonly BeforeNowPair[] }) {
       nowSlot="You can change chats when this finishes"
       showsNumbers={false}
       archived={{ before: 0, now: 0 }}
+      nowRowEnd={null}
       spoken={null}
     />
   );
@@ -82,6 +83,7 @@ function PhoneWaitView(props: { readonly showsNumbers: boolean }) {
       nowSlot="Waiting for chats"
       showsNumbers={props.showsNumbers}
       archived={{ before: 2, now: 1 }}
+      nowRowEnd={null}
       spoken={null}
     />
   );

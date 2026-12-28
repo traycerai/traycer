@@ -69,37 +69,6 @@ export function placeOf(
   return null;
 }
 
-/** Where a chat will stand. */
-export interface StandingChat {
-  /** `null` while it is not known. */
-  readonly place: ChatChoicePlace | null;
-  /**
-   * The chat right above it, `null` for none. For a chosen chat its computer
-   * says it: a worker can keep its place under another worker of the bot.
-   */
-  readonly parentChatId: string | null;
-}
-
-export function standingChats(
-  chats: WaitingChats,
-  answer: ChatChoicesResponse | null,
-): ReadonlyMap<string, StandingChat> {
-  const choices = choicesOf(answer);
-  const standing = new Map<string, StandingChat>();
-  for (const [chatId, { parentChatId }] of chats) {
-    const place = placeOf(chatId, chats, choices);
-    standing.set(chatId, {
-      place,
-      // A thread stands under its bot, also when it was started in another one.
-      parentChatId: place?.kind === "agent" ? parentChatId : botIn(place),
-    });
-  }
-  if (answer?.kind === "choices")
-    for (const { chatId, place, parentChatId } of answer.choices)
-      standing.set(chatId, { place, parentChatId });
-  return standing;
-}
-
 /** The chats the person can choose for now. Each can be chosen as anything. */
 export function chatsToChoose(
   chats: WaitingChats,

@@ -4,6 +4,7 @@ import { Check } from "lucide-react";
 import type { EpicMigrationPhase } from "@traycer/protocol/host/epic/subscribe";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
+import { ChoosingLine } from "@/components/chat-choices/choosing-line";
 import { ChangeWhenDone } from "@/components/chat-role-change/change-when-done";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
 import type { BeforeNowSide } from "@/components/migration-lesson/before-now-state";
@@ -24,6 +25,7 @@ import {
   STEP_LABELS,
 } from "@/components/migration-lesson/wait-progress";
 import { WindowPlaces } from "@/components/migration-lesson/window-places";
+import { keptWords } from "@/lib/chat-choices/choice-words";
 import { createReportIssueContext } from "@/lib/report-issue-context";
 import { WAITING_FOR_CONNECTION } from "@/lib/connection-copy";
 import { ownValue } from "@/lib/own-value";
@@ -49,6 +51,7 @@ const TITLE_ERROR = "Migration didn't finish";
 const TITLE_NOT_ALLOWED = "This task needs an update";
 const WAIT_DESCRIPTION =
   "Chats an agent started inside another chat become workers. All others become bots.";
+const CAN_CHOOSE = "You can already make any chat a bot, a thread or a worker.";
 const BODY_RUNNING =
   "This usually takes under a minute. Your chats still run on the same computers.";
 // It does not promise to go on by itself: a task kept only on a computer is
@@ -215,6 +218,7 @@ function BigMigration(
   const hostId = useEpicSessionHostId();
   const close = useCloseTask(props.tabId);
   const retry = useRetryMigration();
+  const kept = keptWords(list.choosing, wait === null);
   const closeButton = (
     <Button type="button" variant="ghost" onClick={close}>
       Close
@@ -225,11 +229,22 @@ function BigMigration(
       <MigrationWaitContent
         shown={props.shown}
         title={TITLE_RUNNING}
-        description={WAIT_DESCRIPTION}
+        description={
+          list.choosing.moment === "now"
+            ? `${WAIT_DESCRIPTION} ${CAN_CHOOSE}`
+            : WAIT_DESCRIPTION
+        }
         list={list}
-        nowSlot={hostId === null ? null : <ChangeWhenDone hostId={hostId} />}
+        nowSlot={
+          <ChoosingLine
+            whenDone={
+              hostId === null ? null : <ChangeWhenDone hostId={hostId} />
+            }
+            hasFailed={false}
+          />
+        }
         spoken={null}
-        line={props.line}
+        line={kept === null ? props.line : `${props.line} ${kept}`}
       >
         {closeButton}
         <MigrationProgress name={TITLE_RUNNING} progress={wait.progress} />
@@ -243,9 +258,9 @@ function BigMigration(
       title={TITLE_ERROR}
       description={failure.reason}
       list={list}
-      nowSlot={null}
+      nowSlot={<ChoosingLine whenDone={null} hasFailed />}
       spoken={`${TITLE_ERROR}. ${failure.reason}`}
-      line={failure.reassurance}
+      line={[failure.reassurance, kept].filter(Boolean).join(" ") || null}
     >
       {closeButton}
       <ReportFailure message={failure.message} />

@@ -1,9 +1,16 @@
-import { useRef, useState, type ComponentProps, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { AskBeforeChange } from "@/components/chat-role-change/ask-before-change";
 import {
   ChangeTo,
   ChangeToSheet,
 } from "@/components/chat-role-change/change-to";
+import {
+  ChangeToButton,
+  ChangingDots,
+  Note,
+  RowEndLine,
+  TryAgain,
+} from "@/components/chat-role-change/row-end-parts";
 import { useComputerName } from "@/components/chat-role-change/use-computer-name";
 import {
   useChatOnComputer,
@@ -12,8 +19,6 @@ import {
 } from "@/components/chat-role-change/use-offered-places";
 import { useSameChangeAgain } from "@/components/chat-role-change/use-same-change-again";
 import type { PhoneRow } from "@/components/migration-lesson/before-now-view";
-import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
-import { Button } from "@/components/ui/button";
 import type { OverlayActivation } from "@/components/ui/overlay-focus-return";
 import { useDeadlineReached } from "@/hooks/use-deadline-reached";
 import { refuseWhileOff } from "@/lib/chat-role-change/change-chat-role";
@@ -32,23 +37,12 @@ import {
 import { workerThreadPlace } from "@/lib/chat-role-change/worker-thread-place";
 import { displayTitle } from "@/lib/display-title";
 import { hostLabelAtSentenceStart } from "@/lib/host/host-name";
-import { cn } from "@/lib/utils";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import type { ChatRolePlace } from "@traycer/protocol/host/epic/chat-role-change";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
 /** A change that was sent takes long after this. */
 const LONG_AFTER_MS = 10_000;
-
-/**
- * Takes no room from the name until the row is pointed at, or lit. Where there
- * is no pointer or little room, only a lit row has it.
- */
-const UNSEEN_UNTIL_POINTED_AT =
-  "not-group-hover/chat-row:not-group-data-lit/chat-row:not-focus-visible:not-aria-expanded:absolute not-group-hover/chat-row:not-group-data-lit/chat-row:not-focus-visible:not-aria-expanded:opacity-0 @max-2xl:not-group-data-lit/chat-row:hidden pointer-coarse:not-group-data-lit/chat-row:hidden";
-
-/** Beside "Try again", which must not move away from the pointer. */
-const UNSEEN_UNTIL_LIT = "not-group-data-lit/chat-row:hidden";
 
 /**
  * "Change to…" at the end of a chat's row, and how its last press went. On a
@@ -87,15 +81,7 @@ function RowEnd(props: RowEndProps): ReactNode {
   const takesLong = useTakesLong(onItsWay);
   const isUnderName = phone !== null && (refused !== null || takesLong);
   return (
-    <div
-      ref={end}
-      tabIndex={-1}
-      style={isUnderName ? { paddingLeft: phone.nameStart } : undefined}
-      className={cn(
-        "outline-none ml-auto flex min-w-0 items-center gap-2 pr-2 text-muted-foreground empty:hidden @max-2xl:flex-wrap @max-2xl:justify-end @max-2xl:pl-2",
-        isUnderName && "basis-full flex-wrap pb-2 @max-2xl:justify-start",
-      )}
-    >
+    <RowEndLine ref={end} underName={isUnderName ? phone.nameStart : null}>
       {onItsWay === null ? null : (
         <OnItsWay takesLong={takesLong} hostId={hostId} />
       )}
@@ -124,7 +110,7 @@ function RowEnd(props: RowEndProps): ReactNode {
           }}
         />
       )}
-    </div>
+    </RowEndLine>
   );
 }
 
@@ -154,24 +140,7 @@ function OnItsWay(props: {
         This chat is being changed{isOff ? `. ${computer} is offline` : null}
       </Note>
     );
-  return (
-    <Note>
-      <AgentSpinningDots
-        className={undefined}
-        testId={undefined}
-        variant="typing"
-      />
-      <span className="sr-only">Changing</span>
-    </Note>
-  );
-}
-
-function Note(props: { readonly children: ReactNode }): ReactNode {
-  return (
-    <span role="status" className="min-w-0 text-ui-xs">
-      {props.children}
-    </span>
-  );
+  return <ChangingDots />;
 }
 
 function ChangeButton(
@@ -238,6 +207,8 @@ function ChangeButton(
         />
       </>
     );
+  const seenBesideReason = tryAgain === null ? "always" : "when-lit";
+  const seen = refused === null ? "when-pointed-at" : seenBesideReason;
   const list = (
     <ChangeTo
       // An open list closes when the chat moves.
@@ -250,20 +221,7 @@ function ChangeButton(
       onPressInstead={pressInstead}
     >
       {refused === null || refused.place !== null ? (
-        <Button
-          ref={button}
-          type="button"
-          variant="outline"
-          size="xs"
-          aria-label={`Change to… ${name}`}
-          className={cn(
-            "my-0.5",
-            refused === null && UNSEEN_UNTIL_POINTED_AT,
-            tryAgain !== null && UNSEEN_UNTIL_LIT,
-          )}
-        >
-          Change to…
-        </Button>
+        <ChangeToButton ref={button} name={name} seen={seen} />
       ) : (
         <TryAgain ref={button} name={name} />
       )}
@@ -291,22 +249,5 @@ function ChooseAgain(props: {
         props.tap.current?.(event.currentTarget);
       }}
     />
-  );
-}
-
-function TryAgain({
-  name,
-  ...props
-}: { readonly name: string } & ComponentProps<typeof Button>): ReactNode {
-  return (
-    <Button
-      type="button"
-      variant="underlined"
-      size="inline-xs"
-      aria-label={`Try again: ${name}`}
-      {...props}
-    >
-      Try again
-    </Button>
   );
 }

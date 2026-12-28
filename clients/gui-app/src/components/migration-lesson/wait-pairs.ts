@@ -1,11 +1,21 @@
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
+import type { ChatChoicesResponse } from "@traycer/protocol/host/epic/chat-choices";
 import type { ChatDuringMigration } from "@traycer/protocol/host/epic/chats-during-migration";
 import {
   beforeNowPairs,
   type BeforeNowChat,
   type BeforeNowPair,
 } from "@/components/migration-lesson/before-now-pairs";
+import {
+  choicesOf,
+  placeOf,
+  samePlace,
+  type Choices,
+  type WaitingChats,
+} from "@/lib/chat-choices/chat-places";
 import { displayTitle } from "@/lib/display-title";
+
+const NOTHING_CHOSEN: Choices = new Map();
 
 /**
  * One person's chats of the task that migrates, oldest first: those the server
@@ -58,9 +68,47 @@ export function waitChats(
     });
 }
 
-function kindOf(role: ChatDuringMigration["role"]): BeforeNowChat["kind"] {
+function kindOf(
+  role: { readonly kind: "bot" | "agent" | "thread" } | null,
+): BeforeNowChat["kind"] {
   if (role === null) return "not-known";
   return role.kind === "agent" ? "worker" : role.kind;
+}
+
+/**
+ * The same chats, each chosen one where the `answer` of their `computer` has it.
+ * What stands under such a chat goes along. Only a thread does not: it stays with
+ * its bot, also when it was started in a chat that goes to another one.
+ */
+export function withChoices(
+  chats: readonly BeforeNowChat[],
+  computer: WaitingChats,
+  answer: ChatChoicesResponse | null,
+): readonly BeforeNowChat[] {
+  if (answer?.kind !== "choices") return chats;
+  const choices = choicesOf(answer);
+  const chosen = new Map(answer.choices.map((each) => [each.chatId, each]));
+  const goesAway = (chatId: string): boolean =>
+    !samePlace(
+      placeOf(chatId, computer, choices),
+      placeOf(chatId, computer, NOTHING_CHOSEN),
+    );
+  return chats.map((chat) => {
+    const choice = chosen.get(chat.id);
+    if (choice !== undefined) {
+      const { place, parentChatId } = choice;
+      return {
+        ...chat,
+        kind: kindOf(place),
+        isUnder: parentChatId,
+        threadOf: place.kind === "thread" ? place.botChatId : null,
+      };
+    }
+    const { kind, isUnder } = chat;
+    return kind === "thread" && isUnder !== null && goesAway(isUnder)
+      ? { ...chat, isUnder: null }
+      : chat;
+  });
 }
 
 /** Whether it is known of every chat in the numbers what it becomes. */
