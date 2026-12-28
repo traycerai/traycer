@@ -96,6 +96,17 @@ async function readMidList(list: Locator) {
   });
 }
 
+/** The rows are changed before the click is over. */
+async function press(page: Page, name: string): Promise<void> {
+  await page.getByRole("button", { name }).click();
+}
+
+async function scrollToNewest(list: Locator): Promise<void> {
+  await list.evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+  });
+}
+
 async function expectRowAt(
   list: Locator,
   place: { readonly testId: string; readonly top: number },
@@ -148,9 +159,47 @@ test.describe("communication graph message panel", () => {
     const list = await openPanel(page);
     const place = await readMidList(list);
 
-    await page.getByRole("button", { name: "Add newer rows" }).click();
-    await expect(rowNumbered(list, 350)).toBeAttached();
+    await press(page, "Add newer rows");
 
+    await expect(list.getByTestId(/^comm-graph-detail-row-/)).toHaveCount(100);
+    await expectRowAt(list, place);
+    // They are drawn as the reader comes near them.
+    await scrollToNewest(list);
+    await expect(rowNumbered(list, 350)).toBeAttached();
+  });
+
+  test("leaves the reader mid-list when late messages come in below", async ({
+    page,
+  }) => {
+    const list = await openPanel(page);
+    const place = await readMidList(list);
+
+    await press(page, "Add late messages");
+
+    await expect(rowNumbered(list, 1_001)).toBeAttached();
+    await expect(list.getByTestId(/^comm-graph-detail-row-/)).toHaveCount(100);
+    await expectRowAt(list, place);
+  });
+
+  test("stays at the newest row, or at the reader's, as the texts come in", async ({
+    page,
+  }) => {
+    const list = await openPanel(page);
+    await press(page, "Texts");
+    await expect(list.getByTestId(/^comm-graph-detail-preview-/)).toHaveCount(
+      0,
+    );
+    await scrollToNewest(list);
+
+    await press(page, "Texts");
+    await expect(list.getByTestId(/^comm-graph-detail-preview-/)).toHaveCount(
+      100,
+    );
+    await expect(rowNumbered(list, 250)).toBeInViewport({ ratio: 1 });
+
+    await press(page, "Texts");
+    const place = await readMidList(list);
+    await press(page, "Texts");
     await expectRowAt(list, place);
   });
 
@@ -164,7 +213,7 @@ test.describe("communication graph message panel", () => {
     });
     const place = await readMidList(list);
 
-    await page.getByRole("button", { name: "Drop the oldest rows" }).click();
+    await press(page, "Drop the oldest rows");
     await expect(rowNumbered(list, 170)).toHaveCount(0);
     await expect(rowNumbered(list, 171)).toBeAttached();
 
