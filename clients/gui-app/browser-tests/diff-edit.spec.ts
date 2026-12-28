@@ -821,6 +821,233 @@ for (const kind of ["expanded", "untracked"]) {
   });
 }
 
+async function openInsertion(page: Page) {
+  await page.goto(fixture("diff-edit-focus") + "?insertion");
+  return readInsertion(page);
+}
+
+async function readInsertion(page: Page) {
+  const row = diffRoot(page).locator(
+    '[data-additions] [data-content] > [data-line="24"]',
+  );
+  await expect(row).toHaveText("const editedValue = 'new value';");
+  const saved = await testState(page).getAttribute("data-saved");
+  if (saved === null) throw new Error("Missing worktree contents");
+  return {
+    row,
+    saved,
+    reverted: saved.replace("const editedValue = 'new value';\n", ""),
+  };
+}
+
+test("a reverted insertion needs a fresh click and keeps typing and undo through Git refresh", async ({
+  page,
+}) => {
+  const { row, reverted } = await openInsertion(page);
+  await replaceWorktree(page, reverted);
+  await row.click({ position: { x: 10, y: 8 } });
+  const state = testState(page);
+  const current = diffRoot(page).locator('[data-content] > [data-line="24"]');
+  await expect(state).toHaveAttribute("data-attach-count", "1");
+  await expect(current).toHaveText("const value25 = 25;");
+  await page.keyboard.type("x");
+  await expect(state).toHaveAttribute("data-change-count", "0");
+  await current.click({ position: { x: 1, y: 8 } });
+  await expect(diffRoot(page).locator("[data-caret]")).toBeAttached();
+  // Let the real autosave land inside the word, before Git refreshes.
+  await page.keyboard.type("he", { delay: 110 });
+  await expect(state).toHaveAttribute(
+    "data-saved",
+    reverted.replace("const value25", "heconst value25"),
+  );
+  await page.keyboard.type("llo", { delay: 110 });
+  const hello = reverted.replace("const value25", "helloconst value25");
+  await expect(state).toHaveAttribute("data-saved", hello);
+  await expect(state).toHaveAttribute("data-worker-quiet", "true");
+  const settledReads = async () =>
+    Number(await state.getAttribute("data-contents-settled-count"));
+  const beforeRefresh = await settledReads();
+  await page.evaluate(() =>
+    window.dispatchEvent(new Event("refresh-comparison")),
+  );
+  await expect(state).toHaveAttribute(
+    "data-live-patch",
+    /\+helloconst value25/,
+  );
+  await expect.poll(settledReads).toBeGreaterThan(beforeRefresh);
+  await expect(current).toHaveText("helloconst value25 = 25;");
+  await expect(diffRoot(page).locator("[data-caret]")).toBeAttached();
+  await page.keyboard.type(" world", { delay: 110 });
+  await expect(state).toHaveAttribute(
+    "data-saved",
+    hello.replace("helloconst", "hello worldconst"),
+  );
+  await expect(state).toHaveAttribute("data-attach-count", "1");
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(state).toHaveAttribute("data-saved", reverted);
+});
+
+test("a reverted insertion keeps unsaved typing in the comparison", async ({
+  page,
+}) => {
+  const { row, reverted } = await openInsertion(page);
+  await row.click({ position: { x: 1, y: 8 } });
+  await expect(diffRoot(page).locator("[data-caret]")).toBeAttached();
+  await page.keyboard.type("h");
+  await replaceWorktree(page, reverted);
+  const state = testState(page);
+  await expect(state).toHaveAttribute("data-status", "conflict");
+  await expect(row).toHaveText("hconst editedValue = 'new value';");
+  await expect(state).toHaveAttribute("data-saved", reverted);
+});
+
+for (const conflict of [true, false]) {
+  test(`recovery after a reverted insertion preserves the journal ${conflict ? "with" : "without"} a conflict`, async ({
+    page,
+  }) => {
+    await page.goto(
+      fixture("diff-edit-focus") +
+        "?insertion&recover" +
+        (conflict ? "&conflict" : ""),
+    );
+    const state = testState(page);
+    await page.locator("#recover").click();
+    await expect(state).toHaveAttribute("data-recovery-ready", "true");
+    await page.reload();
+    const root = diffRoot(page);
+    const { row, saved, reverted } = await readInsertion(page);
+    const draft = saved
+      .replace("value30", "restored30")
+      .replace("value50", "restored50");
+    await replaceWorktree(page, reverted);
+    await row.click({ position: { x: 1, y: 8 } });
+    await expect(state).toHaveAttribute("data-status", "recovering");
+    await page.evaluate(() => window.dispatchEvent(new Event("read-recovery")));
+    await expect(state).toHaveAttribute("data-model", draft);
+    const current = root.locator('[data-content] > [data-line="24"]').last();
+    if (conflict) {
+      await expect(state).toHaveAttribute("data-status", "conflict");
+    } else {
+      await expect(state).toHaveAttribute("data-attach-count", "1");
+    }
+    await current.click({ position: { x: 1, y: 8 } });
+    await page.keyboard.type("q");
+    const expected = conflict
+      ? draft
+      : draft.replace("const editedValue", "qconst editedValue");
+    await expect(state).toHaveAttribute("data-model", expected);
+    if (conflict) {
+      await expect(root.locator("[contenteditable=true]")).toHaveCount(0);
+      await expect(state).toHaveAttribute("data-saved", reverted);
+    }
+    await expect(state).toHaveAttribute("data-recovery-status", "persisted");
+    await page.evaluate(() =>
+      window.dispatchEvent(new Event("inspect-journal")),
+    );
+    await expect(state).toHaveAttribute("data-journal", expected);
+    await page.evaluate(() => window.dispatchEvent(new Event("release-write")));
+    if (conflict) await page.locator("#keep-mine").click();
+    await expect(state).toHaveAttribute("data-saved", expected);
+    await expect(row).toHaveText(expected.split("\n")[23]);
+    await expect(root.locator("[data-caret]")).toBeAttached();
+  });
+}
+
+async function replaceWorktree(page: Page, contents: string): Promise<void> {
+  await page.evaluate(
+    (content) =>
+      window.dispatchEvent(
+        new CustomEvent("replace-worktree", { detail: content }),
+      ),
+    contents,
+  );
+}
+
+async function prependLine(page: Page): Promise<string> {
+  const original = await testState(page).getAttribute("data-saved");
+  if (original === null) throw new Error("Missing worktree contents");
+  const outside = "const extra = -1;\n" + original;
+  await replaceWorktree(page, outside);
+  return outside;
+}
+
+for (const number of [24, 145]) {
+  test(`an outside insertion before a click on line ${number} needs a fresh click`, async ({
+    page,
+  }) => {
+    await page.goto(fixture("diff-edit-focus") + "?moved");
+    const root = diffRoot(page);
+    const state = testState(page);
+    const row = (line: number) =>
+      root.locator(`[data-additions] [data-content] > [data-line="${line}"]`);
+    if (number === 145) await root.locator(TRAILING_EXPANDER).first().click();
+    const shown = await row(number).innerText();
+    const outside = await prependLine(page);
+    await row(number).click({ position: { x: 12, y: 8 } });
+    await expect(state).toHaveAttribute("data-attach-count", "1");
+    await page.keyboard.type("h");
+    await expect(state).toHaveAttribute("data-change-count", "0");
+    await expect(state).toHaveAttribute("data-model", outside);
+    await expect(state).toHaveAttribute("data-saved", outside);
+    if (number === 145 && (await row(146).count()) === 0)
+      await root.locator(TRAILING_EXPANDER).first().click();
+    await expect(row(number + 1)).toHaveText(shown);
+    await row(number + 1).click({ position: { x: 1, y: 8 } });
+    await expect(root.locator("[data-caret]")).toBeAttached();
+    await page.keyboard.type("h");
+    const expected = outside.replace(shown, "h" + shown);
+    await expect(row(number + 1)).toHaveText("h" + shown);
+    await expect(state).toHaveAttribute("data-model", expected);
+    await expect(state).toHaveAttribute("data-saved", expected);
+  });
+}
+
+test("an outside insertion with identical text at the click keeps the numbered line", async ({
+  page,
+}) => {
+  await page.goto(fixture("diff-edit-focus") + "?duplicate");
+  const root = diffRoot(page);
+  const line = root.locator(
+    '[data-additions] [data-content] > [data-line="24"]',
+  );
+  await expect(line).toHaveText("const editedValue = 'new value';");
+  await prependLine(page);
+  await line.click({ position: { x: 1, y: 8 } });
+  await expect(root.locator("[data-caret]")).toBeAttached();
+  await page.keyboard.type("h");
+  await expect(line).toHaveText("hconst editedValue = 'new value';");
+  await expect(testState(page)).toHaveAttribute("data-write-count", "1");
+  const saved = await testState(page).getAttribute("data-saved");
+  expect(saved?.split("\n").slice(23, 25)).toEqual([
+    "hconst editedValue = 'new value';",
+    "const editedValue = 'new value';",
+  ]);
+});
+
+test("a fresh click at the start of a shortened file accepts the next key", async ({
+  page,
+}) => {
+  await page.goto(fixture("diff-edit-focus"));
+  const root = diffRoot(page);
+  const state = testState(page);
+  const lines = root.locator("[data-additions] [data-content] > [data-line]");
+  await lines.first().click({ position: { x: 9, y: 7 } });
+  await expect(root.locator("[data-caret]")).toBeAttached();
+  await replaceWorktree(page, "external");
+  await page.keyboard.type("a");
+  await expect(state).toHaveAttribute("data-status", "conflict");
+  await page.locator("#use-disk").click();
+  await expect(state).toHaveAttribute("data-status", "clean");
+  await expect(root.locator('[contenteditable="true"]')).toHaveCount(0);
+  await lines.first().click({ position: { x: 9, y: 7 } });
+  await expect(state).toHaveAttribute("data-attach-count", "2");
+  await expect(lines).toHaveText(["external"]);
+  await lines.first().click({ position: { x: 1, y: 7 } });
+  await expect(root.locator("[data-caret]")).toBeAttached();
+  await page.keyboard.type("h");
+  await expect(state).toHaveAttribute("data-saved", "hexternal");
+});
+
 test("reopening an unedited comparison sends no diff to the worker", async ({
   page,
 }) => {

@@ -250,9 +250,10 @@ async function assertLibraryAcceptsHydratedDiff(
   document.body.appendChild(container);
   const instance = new FileDiffCore({}, undefined, true);
   instance.hydrate({ fileDiff: first, fileContainer: container });
-  const editor = new Editor<undefined>({});
+  const attached = Promise.withResolvers<void>();
+  const editor = new Editor<undefined>({ onAttach: () => attached.resolve() });
   const detach = editor.edit(instance);
-  await wait(50);
+  await attached.promise;
   expect(applyEditError(editor)).toBeNull();
   if (second !== null) {
     expect(second.isPartial).toBe(false);
@@ -402,6 +403,41 @@ describe("<DiffContentPrimitive /> edit hydration (real @pierre/diffs)", () => {
     const rehydrated = requireCapturedFileDiff();
     await assertLibraryAcceptsHydratedDiff(hydrated, rehydrated);
   });
+
+  it.each([
+    {
+      position: "inside the hunk",
+      oldFile: CHANGE_OLD,
+      contents: "external",
+      added: 1,
+      deleted: 3,
+    },
+    {
+      position: "before the unchanged tail",
+      oldFile: { ...CHANGE_OLD, contents: CHANGE_OLD.contents + "fourth\n" },
+      contents: CHANGE_NEW.contents,
+      added: 3,
+      deleted: 4,
+    },
+  ])(
+    "rebuilds the edited rows when the disk file ends $position",
+    async ({ oldFile, contents, added, deleted }) => {
+      renderPrimitive({
+        patch: CHANGE_PATCH,
+        cacheScope: "original-comparison",
+        editSession: {
+          oldFile,
+          newFile: { ...CHANGE_NEW, contents },
+        },
+      });
+      const diff = requireCapturedFileDiff();
+      expect(diff.additionLines.join("")).toBe(contents);
+      expect(diff.hunks).toMatchObject([
+        { additionCount: added, deletionCount: deleted },
+      ]);
+      await assertLibraryAcceptsHydratedDiff(diff, null);
+    },
+  );
 
   it("keeps a real non-empty change diff in FileDiff when host metadata incorrectly says zero bytes", () => {
     render(

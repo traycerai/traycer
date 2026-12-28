@@ -28,6 +28,7 @@ import { useFileEditSession } from "@/hooks/workspace/use-file-edit-session";
 import { GitDiffEditStatusContent } from "@/components/epic-canvas/git-diff/git-diff-edit-status";
 import { FileDiffContent } from "@/components/epic-canvas/git-diff/file-diff-content";
 import {
+  displayedGitDiff,
   useGitDiffEditing,
   type GitDiffEditingModel,
 } from "@/components/epic-canvas/git-diff/git-diff-editing";
@@ -45,8 +46,10 @@ const blankLineFixture = params.has("blank");
 const FILE_NAME = blankLineFixture ? "notes.txt" : "src/wrapped-lines.ts";
 const RUNNING_DIR = "/work/repo";
 const long = params.has("long");
-const OLD_CONTENT = createFileContents(false);
 const NEW_CONTENT = params.has("empty") ? "" : createFileContents(true);
+const OLD_CONTENT = params.has("insertion")
+  ? NEW_CONTENT.replace("const editedValue = 'new value';\n", "")
+  : createFileContents(false);
 const context = long ? 1770 : 115;
 const PATCH = createTwoFilesPatch(
   FILE_NAME,
@@ -76,7 +79,7 @@ const FILE: GitChangedFile = {
   status: untracked ? "untracked" : "modified",
   stage: untracked ? "untracked" : "unstaged",
   insertions: 1,
-  deletions: 1,
+  deletions: params.has("insertion") ? 0 : 1,
   isBinary: false,
   sizeBytes: NEW_CONTENT.length,
   stagedOid: "staged",
@@ -87,6 +90,10 @@ function createFileContents(changed: boolean): string {
   if (blankLineFixture) return changed ? "alpha\n\nbeta" : "alpha\nold\nbeta";
   return Array.from({ length: long ? 3000 : 220 }, (_, index) => {
     const lineNumber = index + 1;
+    if (params.has("moved") && lineNumber === 138 && changed)
+      return "const edited138 = 138;";
+    if (params.has("duplicate") && lineNumber === 23)
+      return "const editedValue = 'new value';";
     if (lineNumber === 24) {
       return changed
         ? "const editedValue = 'new value';"
@@ -105,13 +112,21 @@ async function stageRecovery() {
   await journal.save(fileEditIdentityKey(identity), {
     version: 2,
     identity,
-    baselineRevision: await fileContentRevision(OLD_CONTENT),
+    baselineRevision: await fileContentRevision(
+      params.has("conflict") ? NEW_CONTENT : OLD_CONTENT,
+    ),
     contentRevision: 1,
     draftContent: NEW_CONTENT.replace("value30", "restored30").replace(
       "value50",
       "restored50",
     ),
   });
+  document
+    .querySelector("#test-state")
+    ?.setAttribute("data-recovery-ready", "true");
+}
+
+if (params.has("recover")) {
   // Hold the real journal read until the recovering render has committed.
   const load = journal.load;
   const gate = new Promise<void>((resolve) =>
@@ -123,15 +138,30 @@ async function stageRecovery() {
       return load(key);
     },
   });
-  document
-    .querySelector("#test-state")
-    ?.setAttribute("data-recovery-ready", "true");
+  window.addEventListener("inspect-journal", () => {
+    void journal.load(fileEditIdentityKey(identity)).then((entry) => {
+      document
+        .querySelector("#test-state")
+        ?.setAttribute("data-journal", entry?.draftContent ?? "");
+    });
+  });
 }
+
+// Keep the recovery entry available until the test has read it back.
+const writeGate =
+  params.has("recover") && params.has("insertion")
+    ? new Promise<void>((resolve) =>
+        window.addEventListener("release-write", () => resolve(), {
+          once: true,
+        }),
+      )
+    : undefined;
 
 const harness = {
   active: true,
   version: 0,
   comparisonIdentity: "cmp-1",
+  diff: DIFF,
   worktreeContent: NEW_CONTENT,
   contentsSettledCount: 0,
   writeCount: 0,
@@ -147,6 +177,28 @@ const harness = {
     for (const listener of this.listeners) listener();
   },
 };
+
+window.addEventListener("replace-worktree", (event) => {
+  if (!(event instanceof CustomEvent) || typeof event.detail !== "string")
+    return;
+  harness.worktreeContent = event.detail;
+  harness.notify();
+});
+
+window.addEventListener("refresh-comparison", () => {
+  harness.comparisonIdentity = "refreshed";
+  harness.diff = {
+    ...DIFF,
+    worktreeOid: harness.comparisonIdentity,
+    patch: createTwoFilesPatch(
+      FILE_NAME,
+      FILE_NAME,
+      OLD_CONTENT,
+      harness.worktreeContent,
+    ),
+  };
+  harness.notify();
+});
 
 let requestSeq = 0;
 const queryClient = createAppQueryClient();
@@ -174,6 +226,7 @@ const spine = new HostClient({
         return response;
       },
       "workspace.writeFile": async (params) => {
+        if (writeGate) await writeGate;
         const currentRevision = await fileContentRevision(
           harness.worktreeContent,
         );
@@ -230,7 +283,7 @@ function useFixtureEditing(surfaceId: string) {
     surfaceId,
     isActive: harness.active,
     interactionEnabled: true,
-    currentDiff: DIFF,
+    currentDiff: harness.diff,
     currentComparisonIdentity: harness.comparisonIdentity,
     resumeDetachedDraft: false,
   });
@@ -255,6 +308,12 @@ function GitView({
   readonly editing: GitDiffEditingModel;
   readonly editSession: GitDiffEditingModel["editSession"];
 }) {
+  const diff = displayedGitDiff(
+    editing.active,
+    editing.pinnedDiff,
+    harness.diff,
+  );
+  if (!diff) throw new Error("Missing comparison");
   return (
     <div
       id={id}
@@ -263,7 +322,7 @@ function GitView({
       }
     >
       <FileDiffContent
-        diff={DIFF}
+        diff={diff}
         fileIdentity={null}
         isEmptyFile={FILE.sizeBytes === 0}
         mode={params.has("unified") ? "unified" : "split"}
@@ -386,7 +445,11 @@ export function DiffEditFocusFixture() {
           data-write-count="0"
           data-comparison-identity={harness.comparisonIdentity}
           data-status={editing.state?.status}
+          data-recovery-status={editing.state?.recoveryStatus}
           data-model={editing.state?.draftContent}
+          data-live-patch={
+            harness.diff === DIFF ? undefined : harness.diff.patch
+          }
           data-saved={harness.worktreeContent}
           data-saved-line={harness.worktreeContent.split("\n")[29]}
           data-stale={editing.stale ? "true" : "false"}
