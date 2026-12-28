@@ -65,8 +65,13 @@ describe("providerSetUp", () => {
       true,
     ],
     [
-      "an ambient profile alone, even signed in",
+      "this computer's own sign-in",
       [providerWith([withProfile("ambient", "authenticated")], NO_KEY)],
+      true,
+    ],
+    [
+      "this computer's own sign-in, signed out",
+      [providerWith([withProfile("ambient", "unauthenticated")], NO_KEY)],
       false,
     ],
     [
