@@ -554,53 +554,95 @@ test("A pressed Before worker keeps its place while its bot opens above it", asy
   await expectSamePlace(list, outer, initial);
 });
 
-test("Roles arriving in the middle of sixty chats keep the first visible Before row in place", async ({
-  page,
-}) => {
-  const chats = chatsForCount(60);
-  const uncertain = chats.map((chat) => ({
-    chatId: chat.id,
-    title: chat.name,
-    parentChatId: chat.parentId,
-    createdAt: chat.createdAt,
-    archived: chat.archived,
-    canChoose: false,
-    role: null,
-  }));
-  await open(page, chats, 1440, 900);
-  await answerWithComputer(page, chats, uncertain);
-  const list = await listFor(page);
-  const outer = outerFor(list);
-  await scrollTo(list, 875);
-  const initial = await firstVisibleRow(list, outer);
-  await answerWithComputer(
-    page,
-    chats,
-    chats.map((chat) => {
-      let role: ComputerChat["role"];
-      if (chat.parentId !== null) {
-        role = { kind: "agent" };
-      } else if (["n6", "n12", "n18", "n24"].includes(chat.id)) {
-        role = { kind: "thread", botChatId: "n0" };
-      } else {
-        role = { kind: "bot" };
-      }
-      return {
+for (const litWorker of [false, true] as const) {
+  test(
+    litWorker
+      ? "Roles arriving keep a lit worker visible and the first Before row in place"
+      : "Roles arriving in the middle of sixty chats keep the first visible Before row in place",
+    async ({ page }) => {
+      const chats = chatsForCount(60);
+      const uncertain = chats.map((chat) => ({
         chatId: chat.id,
         title: chat.name,
         parentChatId: chat.parentId,
         createdAt: chat.createdAt,
         archived: chat.archived,
         canChoose: false,
-        role,
-      };
-    }),
+        role: null,
+      }));
+      await open(page, chats, 1440, 900);
+      await answerWithComputer(page, chats, uncertain);
+      const list = await listFor(page);
+      const outer = outerFor(list);
+      await scrollTo(list, 875);
+      const before = page.getByRole("group", { name: "Before" });
+      const litWorkerName = "Chat number 34";
+      if (litWorker) {
+        const worker = before.getByRole("button", { name: litWorkerName });
+        await expect(worker).toBeVisible();
+        await expect
+          .poll(async () => {
+            const workerBox = await worker.boundingBox();
+            const listBounds = await list.evaluate((element) => {
+              const box = element.getBoundingClientRect();
+              const top = box.top + element.clientTop;
+              return { top, bottom: top + element.clientHeight };
+            });
+            return (
+              workerBox !== null &&
+              workerBox.y >= listBounds.top &&
+              workerBox.y + workerBox.height <= listBounds.bottom
+            );
+          })
+          .toBe(true);
+        await worker.click();
+        await expect(worker).toHaveAttribute("aria-pressed", "true");
+      }
+      const initial = await firstVisibleRow(list, outer);
+      await answerWithComputer(
+        page,
+        chats,
+        chats.map((chat) => {
+          let role: ComputerChat["role"];
+          if (chat.parentId !== null) {
+            role = { kind: "agent" };
+          } else if (["n6", "n12", "n18", "n24"].includes(chat.id)) {
+            role = { kind: "thread", botChatId: "n0" };
+          } else {
+            role = { kind: "bot" };
+          }
+          return {
+            chatId: chat.id,
+            title: chat.name,
+            parentChatId: chat.parentId,
+            createdAt: chat.createdAt,
+            archived: chat.archived,
+            canChoose: false,
+            role,
+          };
+        }),
+      );
+      await expect(
+        page.getByText("6 bots, 4 threads, 50 workers", { exact: true }),
+      ).toBeVisible();
+      await expectSamePlace(list, outer, initial);
+      if (litWorker) {
+        const afterGroup = page.getByRole("group", { name: "After" }).filter({
+          has: page.getByRole("button", { name: litWorkerName }),
+        });
+        const worker = afterGroup.getByRole("button", {
+          name: litWorkerName,
+        });
+        await expect(worker).toBeVisible();
+        await expect(worker).toHaveAttribute("aria-pressed", "true");
+        await expect(worker.locator("..")).toHaveAttribute("data-lit", "true");
+        await expect(
+          afterGroup.getByRole("button", { name: "5 workers" }),
+        ).toHaveAttribute("aria-expanded", "true");
+      }
+    },
   );
-  await expect(
-    page.getByText("6 bots, 4 threads, 50 workers", { exact: true }),
-  ).toBeVisible();
-  await expectSamePlace(list, outer, initial);
-});
+}
 
 test("The lesson keeps the open worker fold, selected chat and list place", async ({
   page,

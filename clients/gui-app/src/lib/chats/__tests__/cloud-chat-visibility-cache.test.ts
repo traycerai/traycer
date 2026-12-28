@@ -55,6 +55,7 @@ describe("reconcileCloudChatSummary", () => {
     const lastRead = {
       chats: [summary("chat-1", "private", VIEWER)],
       askedIn: 17,
+      askedAt: 1234,
       failuresBefore: 3,
     };
     queryClient.setQueryData(listKey(), {

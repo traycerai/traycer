@@ -27,6 +27,7 @@ import {
   recordFor,
   replaceWithExpectedSession,
   type CloudListResponse,
+  type ListResponse,
   type OpenedTask,
 } from "@/components/migration-lesson/test-support/lesson-task-rig";
 import { cloudRowOwnedBy } from "@/lib/chats/__tests__/cloud-row-fixtures";
@@ -275,6 +276,13 @@ async function waitForRows(count: number): Promise<void> {
   await waitFor(() => expect(sideRows("Before")).toHaveLength(count));
 }
 
+async function waitForCounts(chats: string, roles: string): Promise<void> {
+  await waitFor(() => {
+    expect(screen.getByText(chats)).toBeTruthy();
+    expect(screen.getByText(roles)).toBeTruthy();
+  });
+}
+
 beforeEach(() => {
   useWhatsNewStore.getState().close();
 });
@@ -344,8 +352,7 @@ describe("migration wait computer chats", () => {
       );
     await openWait({ ...EMPTY_WAIT_OPTIONS, server: rows, computer: chats });
     await waitForRows(9);
-    expect(screen.getByText("9 chats")).toBeTruthy();
-    expect(screen.getByText("5 bots, 4 workers")).toBeTruthy();
+    await waitForCounts("9 chats", "5 bots, 4 workers");
     expect(sideNames("Before")).toEqual(chats.map(({ title }) => title));
   });
 
@@ -400,8 +407,7 @@ describe("migration wait computer chats", () => {
     await waitForRows(2);
     expect(sideNames("Before")).toEqual(["Server chat", "Local chat"]);
     expect(sideNames("After")).toEqual(["Server chat", "Local chat"]);
-    expect(screen.getByText("2 chats")).toBeTruthy();
-    expect(screen.getByText("2 bots")).toBeTruthy();
+    await waitForCounts("2 chats", "2 bots");
     expect(task.computerChatsCalls()).toBe(1);
     expect(task.cloudListCalls()).toBe(1);
   });
@@ -445,6 +451,9 @@ describe("migration wait computer chats", () => {
     expect(sideNames("Before")).toEqual(["Server chat", "Local chat"]);
     expect(sideNames("After")).toEqual(["Server chat", "Local chat"]);
     expect(screen.queryByText("1 chat")).toBeNull();
+    expect(screen.queryByText("2 chats")).toBeNull();
+    expect(screen.queryByText("1 bot")).toBeNull();
+    expect(screen.queryByText("2 bots")).toBeNull();
     expect(task.computerChatsCalls()).toBe(1);
     await act(async () => {
       pending.resolve(parsedCloud(server));
@@ -453,8 +462,7 @@ describe("migration wait computer chats", () => {
     await waitForRows(2);
     expect(sideNames("Before")).toEqual(["Server chat", "Local chat"]);
     expect(sideNames("After")).toEqual(["Server chat", "Local chat"]);
-    expect(screen.getByText("2 chats")).toBeTruthy();
-    expect(screen.getByText("2 bots")).toBeTruthy();
+    await waitForCounts("2 chats", "2 bots");
     expect(task.computerChatsCalls()).toBe(1);
     expect(task.cloudListCalls()).toBe(1);
   });
@@ -521,11 +529,117 @@ describe("migration wait computer chats", () => {
       held.resolve(parsedCloud([]));
       await held.promise;
     });
-    await waitFor(() => expect(screen.getByText("1 chat")).toBeTruthy());
-    expect(screen.getByText("1 bot")).toBeTruthy();
+    await waitForCounts("1 chat", "1 bot");
     expect(sideNames("Before")).toEqual(["Local bot"]);
     expect(sideNames("After")).toEqual(["Local bot"]);
     expect(task.cloudListCalls()).toBe(2);
+  });
+
+  it("counts only a server read that was asked for after Retry", async () => {
+    const localBot = computerChat({
+      chatId: "local-bot",
+      createdAt: 1,
+      parentChatId: null,
+      role: { kind: "bot" },
+      archived: false,
+      title: "Local bot",
+    });
+    const serverBot = computerChat({
+      chatId: "server",
+      createdAt: 0,
+      parentChatId: null,
+      role: { kind: "bot" },
+      archived: false,
+      title: "Server chat",
+    });
+    const server = [
+      ownChat({
+        chatId: "server",
+        createdAt: 0,
+        parentChatId: null,
+        title: "Server chat",
+        archived: false,
+      }),
+    ];
+    const pending = deferred<ComputerChatsResponse>();
+    const task = await openWait({
+      ...EMPTY_WAIT_OPTIONS,
+      server,
+      computer: [serverBot, localBot],
+    });
+    await waitForRows(2);
+    expect(task.cloudListCalls()).toBe(1);
+    expect(task.computerChatsCalls()).toBe(1);
+    await waitForCounts("2 chats", "2 bots");
+    const queryKey = cloudChatListQueryKey({
+      hostId: HOST_ID,
+      viewerUserId: "lesson-viewer",
+      taskId: TASK_ID,
+    });
+    const held = deferred<CloudListResponse>();
+    const callsBeforeHeldRead = task.cloudListCalls();
+    task.setCloudListAnswer(() => held.promise);
+    const heldRead = task.queryClient.invalidateQueries({ queryKey });
+    await waitFor(() =>
+      expect(task.cloudListCalls()).toBe(callsBeforeHeldRead + 1),
+    );
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(Date.now() + 1));
+    await task.sendFrame(
+      parsed({
+        kind: "migrationFailed",
+        authorityEpoch: NEXT_EPOCH,
+        epicId: task.epicId,
+        reason: "SOURCE",
+      }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() =>
+      expect(task.rig.handle.store.getState().migration.retryIsUnanswered).toBe(
+        true,
+      ),
+    );
+    await waitFor(() => expect(task.retries()).toHaveLength(1));
+    await act(async () => {
+      task.retries()[0].accept();
+      await task.rig.handle.flush();
+    });
+    task.setComputerChatsAnswer(() => pending.promise);
+    await task.sendFrame(
+      parsed({
+        kind: "migrationStarted",
+        authorityEpoch: NEXT_EPOCH,
+        epicId: task.epicId,
+      }),
+    );
+    await waitFor(() => expect(task.computerChatsCalls()).toBe(2));
+    await act(async () => {
+      pending.resolve(computerAnswer([serverBot, localBot]));
+      await pending.promise;
+    });
+    await waitForRows(2);
+    expect(sideNames("Before")).toEqual(["Server chat", "Local bot"]);
+    expect(sideNames("After")).toEqual(["Server chat", "Local bot"]);
+    expect(screen.queryByText("2 chats")).toBeNull();
+    expect(screen.queryByText("2 bots")).toBeNull();
+
+    await act(async () => {
+      held.resolve(parsedCloud(server));
+      await heldRead;
+    });
+    expect(screen.queryByText("2 chats")).toBeNull();
+    expect(screen.queryByText("2 bots")).toBeNull();
+    task.setCloudListAnswer(() => Promise.resolve(parsedCloud(server)));
+    const callsBeforeCurrentRead = task.cloudListCalls();
+    const currentRead = task.queryClient.invalidateQueries({ queryKey });
+    await waitFor(() =>
+      expect(task.cloudListCalls()).toBe(callsBeforeCurrentRead + 1),
+    );
+    await currentRead;
+    await waitForCounts("2 chats", "2 bots");
+    expect(sideNames("Before")).toEqual(["Server chat", "Local bot"]);
+    expect(sideNames("After")).toEqual(["Server chat", "Local bot"]);
+    expect(task.cloudListCalls()).toBe(callsBeforeHeldRead + 2);
   });
 
   it("keeps only the server names when the computer answers none", async () => {
@@ -574,8 +688,7 @@ describe("migration wait computer chats", () => {
     await waitForRows(1);
     expect(sideNames("Before")).toEqual(["Local chat"]);
     expect(sideNames("After")).toEqual(["Local chat"]);
-    expect(screen.getByText("1 chat")).toBeTruthy();
-    expect(screen.getByText("1 bot")).toBeTruthy();
+    await waitForCounts("1 chat", "1 bot");
     expect(task.computerChatsCalls()).toBe(1);
   });
 
@@ -630,7 +743,9 @@ describe("migration wait computer chats", () => {
     await waitForRows(2);
     expect(screen.getAllByText("Other computer chat")).toHaveLength(2);
     expect(screen.queryByText("1 chat")).toBeNull();
+    expect(screen.queryByText("2 chats")).toBeNull();
     expect(screen.queryByText("1 bot")).toBeNull();
+    expect(screen.queryByText("2 bots")).toBeNull();
   });
 
   it.each(["server first", "computer first"] as const)(
@@ -785,7 +900,7 @@ describe("migration wait computer chats", () => {
     expect(task.computerChatsCalls()).toBe(2);
   });
 
-  it("restores the computer's roles and totals when a same-connection retry answers", async () => {
+  it("restores the computer's roles but waits for a server read after Retry for totals", async () => {
     const chats = [
       computerChat({
         chatId: "bot",
@@ -830,8 +945,10 @@ describe("migration wait computer chats", () => {
       retryAnswer.resolve(computerAnswer(chats));
       await retryAnswer.promise;
     });
-    await waitFor(() => expect(screen.getByText("1 chat")).toBeTruthy());
-    expect(screen.getByText("1 bot")).toBeTruthy();
+    await waitFor(() => expect(sideRows("After")).toHaveLength(1));
+    expect(screen.queryByText("1 chat")).toBeNull();
+    expect(screen.queryByText("1 bot")).toBeNull();
+    expect(screen.getAllByTestId("bot-mascot-bot")).toHaveLength(2);
     expect(task.computerChatsCalls()).toBe(2);
     expect(task.cloudListCalls()).toBe(1);
   });
@@ -870,7 +987,9 @@ describe("migration wait computer chats", () => {
     ).toBeTruthy();
     expect(sideNames("Before")).toEqual(["Local bot"]);
     expect(sideNames("After")).toEqual(["Local bot"]);
-    expect(screen.getAllByTestId("bot-mascot-bot")).toHaveLength(1);
+    await waitFor(() =>
+      expect(screen.getAllByTestId("bot-mascot-bot")).toHaveLength(2),
+    );
     expect(task.computerChatsCalls()).toBe(2);
   });
 
@@ -901,25 +1020,6 @@ describe("migration wait computer chats", () => {
     task.setComputerChatsAnswer(() => second.promise);
     await replaceWithExpectedSession(task, NEXT_EPOCH);
     await waitFor(() => expect(task.computerChatsCalls()).toBe(2));
-    const observed = observeAddedName("Old attempt chat");
-    observed.start();
-    await act(async () => {
-      first.resolve(
-        computerAnswer([
-          computerChat({
-            chatId: "old",
-            createdAt: 1,
-            parentChatId: null,
-            role: { kind: "bot" },
-            archived: false,
-            title: "Old attempt chat",
-          }),
-        ]),
-      );
-      await first.promise;
-    });
-    await waitForRows(0);
-    expect(observed.stop()).toBe(false);
     await act(async () => {
       second.resolve(
         computerAnswer([
@@ -938,9 +1038,76 @@ describe("migration wait computer chats", () => {
     await waitForRows(1);
     expect(sideNames("Before")).toEqual(["Current retry chat"]);
     expect(sideNames("After")).toEqual(["Current retry chat"]);
-    expect(screen.getByText("1 chat")).toBeTruthy();
-    expect(screen.getByText("1 bot")).toBeTruthy();
+    const observed = observeAddedName("Old attempt chat");
+    observed.start();
+    await act(async () => {
+      first.resolve(
+        computerAnswer([
+          computerChat({
+            chatId: "old",
+            createdAt: 1,
+            parentChatId: null,
+            role: { kind: "bot" },
+            archived: false,
+            title: "Old attempt chat",
+          }),
+        ]),
+      );
+      await first.promise;
+    });
+    expect(observed.stop()).toBe(false);
+    expect(sideNames("Before")).toEqual(["Current retry chat"]);
+    expect(sideNames("After")).toEqual(["Current retry chat"]);
+    expect(screen.queryByText("1 chat")).toBeNull();
+    expect(screen.queryByText("1 bot")).toBeNull();
     expect(task.computerChatsCalls()).toBe(2);
+  });
+
+  it("waits for an unknown method manifest before asking the computer", async () => {
+    resetNegotiatedManifests();
+    const chats = [
+      computerChat({
+        chatId: "bot",
+        createdAt: 1,
+        parentChatId: null,
+        role: { kind: "bot" },
+        archived: false,
+        title: "Local bot",
+      }),
+    ];
+    const task = await openTask({
+      ...defaultTask(),
+      epicId: TASK_ID,
+      firstFrameIsMigration: true,
+      cloudListAnswer: () => Promise.resolve(parsedCloud([])),
+      computerChatsAnswer: () => Promise.resolve(computerAnswer(chats)),
+    });
+    await task.saySnapshot(undefined, EPOCH, {
+      state: "running",
+      progress: { phase: "upload", chunksDone: 1, chunksTotal: 3 },
+    });
+    await task.saySnapshot({ state: "expected" }, NEXT_EPOCH, {
+      state: "running",
+      progress: { phase: "upload", chunksDone: 1, chunksTotal: 3 },
+    });
+    await waitFor(() =>
+      expect(task.windowNode()?.getAttribute("data-layout")).toBe("banded"),
+    );
+    expect(task.computerChatsCalls()).toBe(0);
+    expect(sideRows("Before")).toHaveLength(0);
+
+    act(() =>
+      recordNegotiatedHostMethods(HOST_ID, [
+        ...BASE_COMPUTER_METHODS,
+        "epic.listChatsDuringMigration",
+      ]),
+    );
+    await waitFor(() => expect(task.computerChatsCalls()).toBe(1));
+    await waitForRows(1);
+    await waitForCounts("1 chat", "1 bot");
+    expect(sideNames("Before")).toEqual(["Local bot"]);
+    expect(sideNames("After")).toEqual(["Local bot"]);
+    expect(task.computerChatsCalls()).toBe(1);
   });
 
   it("asks the computer only when its method was negotiated", async () => {
@@ -993,8 +1160,7 @@ describe("migration wait computer chats", () => {
     await waitForRows(1);
     expect(sideNames("Before")).toEqual(["Local bot"]);
     expect(sideNames("After")).toEqual(["Local bot"]);
-    expect(screen.getByText("1 chat")).toBeTruthy();
-    expect(screen.getByText("1 bot")).toBeTruthy();
+    await waitForCounts("1 chat", "1 bot");
     expect(task.computerChatsCalls()).toBe(1);
     await task.drop();
     task.setComputerChatsAnswer(() => second.promise);
@@ -1013,9 +1179,250 @@ describe("migration wait computer chats", () => {
       second.resolve(computerAnswer(chats));
       await second.promise;
     });
-    await waitFor(() => expect(screen.getByText("1 chat")).toBeTruthy());
-    expect(screen.getByText("1 bot")).toBeTruthy();
+    await waitForCounts("1 chat", "1 bot");
     expect(task.computerChatsCalls()).toBe(2);
+  });
+
+  it("ignores a new computer name returned after the status stream drops", async () => {
+    const held = deferred<ComputerChatsResponse>();
+    const current = deferred<ComputerChatsResponse>();
+    const server = [
+      ownChat({
+        chatId: "prior",
+        createdAt: 1,
+        parentChatId: null,
+        title: "Prior chat",
+        archived: false,
+      }),
+    ];
+    const prior = computerChat({
+      chatId: "prior",
+      createdAt: 1,
+      parentChatId: null,
+      role: { kind: "bot" },
+      archived: false,
+      title: "Prior chat",
+    });
+    const late = computerChat({
+      chatId: "late",
+      createdAt: 2,
+      parentChatId: null,
+      role: { kind: "agent" },
+      archived: false,
+      title: "Late chat",
+    });
+    const task = await openWait({
+      ...EMPTY_WAIT_OPTIONS,
+      server,
+      computer: [],
+      answer: () => held.promise,
+    });
+    await waitForRows(1);
+    expect(sideNames("Before")).toEqual(["Prior chat"]);
+    expect(task.computerChatsCalls()).toBe(1);
+    const dropped = task.drop();
+    held.resolve(computerAnswer([prior, late]));
+    await dropped;
+    await held.promise;
+    expect(task.rig.handle.store.getState().hasCurrentStatusSnapshot).toBe(
+      false,
+    );
+    expect(sideNames("Before")).toEqual(["Prior chat"]);
+    expect(sideNames("After")).toEqual(["Prior chat"]);
+    expect(screen.queryByText("1 chat")).toBeNull();
+    expect(screen.queryByText("1 bot")).toBeNull();
+
+    task.setComputerChatsAnswer(() => current.promise);
+    await task.reconnectFrame(
+      parsed({
+        kind: "permissionChanged",
+        authorityEpoch: NEXT_EPOCH,
+        securityEpoch: 2,
+        permissionRole: "editor",
+      }),
+    );
+    await task.saySnapshot({ state: "expected" }, NEXT_EPOCH, {
+      state: "running",
+      progress: { phase: "upload", chunksDone: 1, chunksTotal: 3 },
+    });
+    await waitFor(() => expect(task.computerChatsCalls()).toBe(2));
+    await act(async () => {
+      current.resolve(computerAnswer([prior, late]));
+      await current.promise;
+    });
+    await waitForRows(2);
+    expect(sideNames("Before")).toEqual(["Prior chat", "Late chat"]);
+    await waitForCounts("2 chats", "1 bot, 1 worker");
+  });
+
+  it("keeps the auto-opened worker fold closed after the person closes it", async () => {
+    const server = [
+      ownChat({
+        chatId: "bot",
+        createdAt: 0,
+        parentChatId: null,
+        title: "Bot",
+        archived: false,
+      }),
+      ownChat({
+        chatId: "worker",
+        createdAt: 1,
+        parentChatId: null,
+        title: "Lit worker",
+        archived: false,
+      }),
+    ];
+    const answer = deferred<ComputerChatsResponse>();
+    const task = await openWait({
+      ...EMPTY_WAIT_OPTIONS,
+      server,
+      computer: [],
+      answer: () => answer.promise,
+    });
+    await waitForRows(2);
+    const beforeWorker = sideRows("Before").find((row) =>
+      row.textContent.includes("Lit worker"),
+    );
+    if (beforeWorker === undefined)
+      throw new Error("the worker row was not rendered");
+    fireEvent.click(beforeWorker);
+    await act(async () => {
+      answer.resolve(
+        computerAnswer([
+          computerChat({
+            chatId: "bot",
+            createdAt: 0,
+            parentChatId: null,
+            role: { kind: "bot" },
+            archived: false,
+            title: "Bot",
+          }),
+          computerChat({
+            chatId: "worker",
+            createdAt: 1,
+            parentChatId: "bot",
+            role: { kind: "agent" },
+            archived: false,
+            title: "Lit worker",
+          }),
+        ]),
+      );
+      await answer.promise;
+    });
+    await waitForRows(2);
+    const after = screen.getAllByRole("group", { name: "After" })[0];
+    const fold = within(after).getByRole("button", { name: "1 worker" });
+    await waitFor(() =>
+      expect(fold.getAttribute("aria-expanded")).toBe("true"),
+    );
+    expect(
+      within(after).getByRole("button", { name: "Lit worker" }),
+    ).toBeTruthy();
+    fireEvent.click(fold);
+    expect(fold.getAttribute("aria-expanded")).toBe("false");
+    await task.sendFrame(
+      parsed({
+        kind: "migrationProgress",
+        authorityEpoch: NEXT_EPOCH,
+        epicId: task.epicId,
+        phase: "upload",
+        chunksDone: 2,
+        chunksTotal: 3,
+      }),
+    );
+    expect(fold.getAttribute("aria-expanded")).toBe("false");
+    task.leave();
+    task.comeBack();
+    await waitForRows(2);
+    expect(task.computerChatsCalls()).toBe(1);
+    const returnedFold = within(
+      screen.getAllByRole("group", { name: "After" })[0],
+    ).getByRole("button", { name: "1 worker" });
+    expect(returnedFold.getAttribute("aria-expanded")).toBe("false");
+    const returnedWorker = sideRows("Before").find((row) =>
+      row.textContent.includes("Lit worker"),
+    );
+    expect(returnedWorker?.getAttribute("aria-pressed")).toBe("true");
+    expect(returnedWorker?.parentElement?.getAttribute("data-lit")).toBe(
+      "true",
+    );
+  });
+
+  it("does not retry a transient computer failure until a new connection", async () => {
+    const task = await openWait({
+      ...EMPTY_WAIT_OPTIONS,
+      server: [],
+      computer: [],
+      answer: () =>
+        Promise.reject(rpcError("epic.listChatsDuringMigration", "RPC_ERROR")),
+    });
+    await waitFor(() => expect(task.computerChatsCalls()).toBe(1));
+    vi.useFakeTimers();
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(task.computerChatsCalls()).toBe(1);
+    vi.useRealTimers();
+    task.leave();
+    task.comeBack();
+    await waitFor(() => expect(screen.getByRole("progressbar")).toBeTruthy());
+    expect(task.computerChatsCalls()).toBe(1);
+    await task.drop();
+    await task.reconnect({ state: "expected" }, NEXT_EPOCH);
+    await waitFor(() => expect(task.computerChatsCalls()).toBe(2));
+  });
+
+  it("drops computer names when the returned computer lacks the list method", async () => {
+    const server = [
+      ownChat({
+        chatId: "server",
+        createdAt: 0,
+        parentChatId: null,
+        title: "Server chat",
+        archived: false,
+      }),
+    ];
+    const local = computerChat({
+      chatId: "local",
+      createdAt: 1,
+      parentChatId: null,
+      role: { kind: "bot" },
+      archived: false,
+      title: "Local chat",
+    });
+    const task = await openWait({
+      ...EMPTY_WAIT_OPTIONS,
+      server,
+      computer: [
+        computerChat({
+          chatId: "server",
+          createdAt: 0,
+          parentChatId: null,
+          role: { kind: "bot" },
+          archived: false,
+          title: "Server chat",
+        }),
+        local,
+      ],
+    });
+    await waitForRows(2);
+    resetNegotiatedManifests();
+    recordNegotiatedHostMethods(HOST_ID, BASE_COMPUTER_METHODS);
+    await task.drop();
+    await task.reconnectFrame(
+      parsed({
+        kind: "permissionChanged",
+        authorityEpoch: NEXT_EPOCH,
+        securityEpoch: 2,
+        permissionRole: "editor",
+      }),
+    );
+    await task.saySnapshot({ state: "expected" }, NEXT_EPOCH, {
+      state: "running",
+      progress: { phase: "upload", chunksDone: 1, chunksTotal: 3 },
+    });
+    await waitForRows(1);
+    expect(sideNames("Before")).toEqual(["Server chat"]);
+    expect(sideNames("After")).toEqual(["Server chat"]);
+    expect(task.computerChatsCalls()).toBe(1);
   });
 
   it("waits for the new connection's status snapshot before asking the computer", async () => {
@@ -1031,8 +1438,8 @@ describe("migration wait computer chats", () => {
     ];
     const task = await openWait({ ...EMPTY_WAIT_OPTIONS, computer: chats });
     await waitForRows(1);
+    await waitForCounts("1 chat", "1 bot");
     expect(task.computerChatsCalls()).toBe(1);
-    expect(screen.getByText("1 bot")).toBeTruthy();
 
     await task.drop();
     await task.reconnectFrame(
@@ -1045,7 +1452,7 @@ describe("migration wait computer chats", () => {
     );
     expect(task.computerChatsCalls()).toBe(1);
     expect(sideNames("Before")).toEqual(["Local bot"]);
-    expect(screen.getByText("1 bot")).toBeTruthy();
+    expect(screen.queryByText("1 bot")).toBeNull();
 
     await task.saySnapshot({ state: "expected" }, NEXT_EPOCH, {
       state: "running",
@@ -1085,8 +1492,8 @@ describe("migration wait computer chats", () => {
       expect(task.windowNode()?.getAttribute("data-layout")).toBe("banded"),
     );
     await waitForRows(1);
+    await waitForCounts("1 chat", "1 bot");
     expect(task.computerChatsCalls()).toBe(1);
-    expect(screen.getByText("1 bot")).toBeTruthy();
     const before = task.rig.handle.store.getState();
 
     task.leave();
@@ -1099,8 +1506,7 @@ describe("migration wait computer chats", () => {
     await waitFor(() => expect(task.computerChatsCalls()).toBe(2));
     expect(sideNames("Before")).toEqual(["Local bot"]);
     expect(sideNames("After")).toEqual(["Local bot"]);
-    expect(screen.getByText("1 chat")).toBeTruthy();
-    expect(screen.getByText("1 bot")).toBeTruthy();
+    await waitForCounts("1 chat", "1 bot");
     expect(task.computerChatsCalls()).toBe(2);
   });
 
@@ -1139,8 +1545,20 @@ describe("migration wait computer chats", () => {
         title: "Local bot",
       }),
     ];
-    const task = await openWait({ ...EMPTY_WAIT_OPTIONS, computer: chats });
-    await waitForRows(1);
+    const task = await openWait({
+      ...EMPTY_WAIT_OPTIONS,
+      server: [
+        ownChat({
+          chatId: "server-chat",
+          createdAt: 0,
+          parentChatId: null,
+          title: "Server chat",
+          archived: false,
+        }),
+      ],
+      computer: chats,
+    });
+    await waitForRows(2);
     expect(task.computerChatsCalls()).toBe(1);
     const queryKey = cloudChatListQueryKey({
       hostId: HOST_ID,
@@ -1187,8 +1605,7 @@ describe("migration wait computer chats", () => {
     await waitForRows(1);
     expect(sideNames("Before")).toEqual(["Local bot"]);
     expect(sideNames("After")).toEqual(["Local bot"]);
-    expect(screen.getByText("1 chat")).toBeTruthy();
-    expect(screen.getByText("1 bot")).toBeTruthy();
+    await waitForCounts("1 chat", "1 bot");
     expect(task.computerChatsCalls()).toBe(1);
     const queryKey = cloudChatListQueryKey({
       hostId: HOST_ID,
@@ -1428,8 +1845,7 @@ describe("migration wait computer chats", () => {
     await waitForRows(1);
     expect(sideNames("Before")).toEqual(["Selected computer chat"]);
     expect(sideNames("After")).toEqual(["Selected computer chat"]);
-    expect(screen.getByText("1 chat")).toBeTruthy();
-    expect(screen.getByText("1 bot")).toBeTruthy();
+    await waitForCounts("1 chat", "1 bot");
     expect(task.computerChatsCalls()).toBe(2);
   });
 
@@ -1559,6 +1975,72 @@ describe("migration wait computer chats", () => {
     await waitForRows(1);
     expect(sideNames("Before")).toEqual(["Deleted on computer"]);
     expect(sideNames("After")).toEqual(["Deleted on computer"]);
+  });
+
+  it("keeps the certain computer roles while the lesson waits for the task chat list", async () => {
+    const bot = computerChat({
+      chatId: "bot",
+      createdAt: 1,
+      parentChatId: null,
+      role: { kind: "bot" },
+      archived: false,
+      title: "Local bot",
+    });
+    const pendingList = deferred<ListResponse>();
+    recordNegotiatedHostMethods(HOST_ID, [
+      ...BASE_COMPUTER_METHODS,
+      "epic.listChatsDuringMigration",
+    ]);
+    const task = await openTask({
+      ...defaultTask(),
+      epicId: TASK_ID,
+      firstFrameIsMigration: true,
+      listAnswer: () => pendingList.promise,
+      cloudListAnswer: () => Promise.resolve(parsedCloud([])),
+      computerChatsAnswer: () => Promise.resolve(computerAnswer([bot])),
+    });
+    await task.saySnapshot(undefined, EPOCH, {
+      state: "running",
+      progress: { phase: "upload", chunksDone: 1, chunksTotal: 3 },
+    });
+    await task.saySnapshot({ state: "expected" }, NEXT_EPOCH, {
+      state: "running",
+      progress: { phase: "upload", chunksDone: 1, chunksTotal: 3 },
+    });
+    await waitFor(() =>
+      expect(task.windowNode()?.getAttribute("data-layout")).toBe("banded"),
+    );
+    await waitForRows(1);
+    await waitForCounts("1 chat", "1 bot");
+    expect(task.computerChatsCalls()).toBe(1);
+
+    const waitWindow = task.windowNode();
+    act(() =>
+      task.rig.handle.store.setState({
+        migration: {
+          status: "idle",
+          phase: null,
+          chunksDone: 0,
+          chunksTotal: 0,
+        },
+      }),
+    );
+    await task.say(
+      { state: "due", migratedAt: 87, hideForOtherTasks: "off" },
+      NEXT_EPOCH,
+    );
+    expect(task.rig.handle.store.getState().migration.status).toBe("idle");
+    expect(task.rig.handle.store.getState().hasCurrentStatusSnapshot).toBe(
+      true,
+    );
+    await waitFor(() => expect(task.listCalls()).toBe(1));
+    expect(task.windowNode()).toBe(waitWindow);
+    expect(screen.queryByRole("heading", { name: "Now" })).toBeNull();
+    expect(sideNames("Before")).toEqual(["Local bot"]);
+    expect(sideNames("After")).toEqual(["Local bot"]);
+    await waitForCounts("1 chat", "1 bot");
+    expect(task.computerChatsCalls()).toBe(1);
+    expect(task.listCalls()).toBe(1);
   });
 
   it("ignores an answer after the lesson has taken over", async () => {

@@ -1,9 +1,17 @@
-import { use, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import {
+  use,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import type { EpicMigrationLesson } from "@traycer/protocol/host/epic/migration-lesson";
 import { useMigrationLesson } from "@/components/epic-canvas/use-migration-lesson";
 import {
   beforeNowPairs,
   type BeforeNowChat,
+  type BeforeNowPair,
 } from "@/components/migration-lesson/before-now-pairs";
 import {
   NOTHING_LIT_OR_OPEN,
@@ -46,6 +54,7 @@ import { useWaitRows } from "@/components/migration-lesson/use-wait-rows";
 import {
   rolesAreKnown,
   waitChats,
+  waitPairs,
 } from "@/components/migration-lesson/wait-pairs";
 import {
   FIRST_STEP,
@@ -79,7 +88,6 @@ import type {
   OpenEpicState,
   OpenEpicStoreHandle,
 } from "@/stores/epics/open-epic/store";
-import type { ChatsSlice } from "@/stores/epics/open-epic/types";
 
 /** A save without an answer by then counts as not saved. */
 const SAVE_ANSWER_WITHIN_MS = 10_000;
@@ -111,9 +119,12 @@ export interface MigrationLessonWindow {
 }
 
 /** What the list of the wait shows, and of its failure. */
-export interface WaitList extends Omit<MigrationWait, "session" | "progress"> {
+export interface WaitList extends Pick<
+  MigrationWait,
+  "beganIn" | "computer" | "view"
+> {
   readonly chats: readonly BeforeNowChat[];
-  /** Whether the server's list is whole and it is known what each chat becomes. */
+  /** Whether both lists have answered this try, with what each chat becomes. */
   readonly isWhole: boolean;
   readonly onViewChange: (view: BeforeNowState) => void;
 }
@@ -174,6 +185,7 @@ export function useMigrationLessonWindow(
     session,
     wait,
     shows: waitWindow.shows,
+    settled: moment.settled,
     computerIsAtIt: next === "wait" && isAtIt(migration, moment.settled),
   });
   useOpenWhenDue(
@@ -318,36 +330,57 @@ function useWaitList(
     readonly session: number;
     readonly wait: MigrationWait | null;
     readonly shows: WaitOrFailure["shows"];
+    readonly settled: boolean;
     readonly computerIsAtIt: boolean;
   },
 ): WaitList {
   const { wait } = now;
-  const beganIn = wait?.beganIn ?? now.session;
+  const {
+    beganIn,
+    triedAt,
+    computer: held,
+    view: heldView,
+  } = wait ?? {
+    beganIn: now.session,
+    triedAt: 0,
+    computer: NOTHING_SAID,
+    view: NOTHING_LIT_OR_OPEN,
+  };
   // Only a failure has no progress, so the first wait after it is a new try.
   const isNewTry = wait?.progress === null && now.shows === "wait";
-  const { rows, isAnswered } = useWaitRows(cloudChats, beganIn, wait !== null);
-  const held = wait?.computer ?? NOTHING_SAID;
-  const { isAnswered: rolesCount, ...computer } = useComputerChats(
-    held,
-    {
-      tries: held.tries + (isNewTry ? 1 : 0),
-      failures: cloudChats.errorUpdateCount,
-    },
-    now.computerIsAtIt,
+  const { rows, isAnswered } = useWaitRows(
+    cloudChats,
+    beganIn,
+    isNewTry ? Infinity : triedAt,
+    wait !== null,
   );
+  const { isAnswered: rolesCount, ...computer } = useComputerChats(held, {
+    tries: held.tries + (isNewTry ? 1 : 0),
+    failures: cloudChats.errorUpdateCount,
+    mayAsk: now.computerIsAtIt,
+    mayCount: now.computerIsAtIt || (now.settled && wait !== null),
+  });
   const named = useWithoutDeleted(computer.chats);
   const chats = useMemo(
     () => waitChats(rows, named, rolesCount),
     [rows, named, rolesCount],
   );
+  // Only as an answer comes: after it the person can close the bot again.
+  const view =
+    rolesCount && computer.chats !== held.chats
+      ? withLitInSight(heldView, waitPairs(chats))
+      : heldView;
+  useLayoutEffect(() => {
+    if (place !== null && view !== heldView) changeWait(place, view);
+  }, [place, view, heldView]);
   return {
     beganIn,
     computer,
     chats,
     isWhole: isAnswered && rolesAreKnown(chats),
-    view: wait?.view ?? NOTHING_LIT_OR_OPEN,
-    onViewChange: (view) => {
-      if (place !== null) changeWait(place, view);
+    view,
+    onViewChange: (next) => {
+      if (place !== null) changeWait(place, next);
     },
   };
 }
@@ -413,11 +446,11 @@ function useWaitWindow(
 function useKeepWait(
   tabId: string,
   place: string | null,
-  wait: Omit<MigrationWait, "view"> & { readonly shows: boolean },
+  wait: Omit<MigrationWait, "view" | "triedAt"> & { readonly shows: boolean },
 ): void {
   const handle = useOpenEpicHandle();
   const { shows, session, beganIn, progress } = wait;
-  const { request, tries, failures, chats } = wait.computer;
+  const { tries, failures, chats } = wait.computer;
   const step = progress?.step ?? null;
   const percent = progress?.percent ?? null;
   useEffect(() => {
@@ -429,7 +462,7 @@ function useKeepWait(
     keepWait(place, {
       session,
       beganIn,
-      computer: { request, tries, failures, chats },
+      computer: { tries, failures, chats },
       progress: step === null ? null : { step, percent },
     });
   }, [
@@ -440,7 +473,6 @@ function useKeepWait(
     shows,
     step,
     percent,
-    request,
     tries,
     failures,
     chats,
@@ -511,23 +543,25 @@ function useOpenWhenDue(
     openLesson(
       { place, migratedAt, hideForOthers },
       session,
-      viewInLesson(viewOfWait, rows, migratedAt),
+      viewOfWait === null
+        ? null
+        : withLitInSight(
+            viewOfWait,
+            beforeNowPairs(lessonChats(rows, migratedAt)),
+          ),
     );
   }, [mayOpen, place, migratedAt, hideForOthers, session, viewOfWait, handle]);
 }
 
-/** `viewOfWait`, with the bot open that the lit chat is a worker of now. */
-function viewInLesson(
-  viewOfWait: BeforeNowState | null,
-  rows: ChatsSlice,
-  migratedAt: number,
-): BeforeNowState | null {
-  const lit = viewOfWait?.lit ?? null;
-  if (viewOfWait === null || lit === null) return viewOfWait;
-  const groups = beforeNowPairs(lessonChats(rows, migratedAt)).flatMap(
-    (pair) => pair.now,
-  );
-  return { lit, open: openWithChat(viewOfWait.open, groups, lit.chatId) };
+/** `view`, with the bot open that the lit chat is a worker of in `pairs`. */
+function withLitInSight(
+  view: BeforeNowState,
+  pairs: readonly BeforeNowPair[],
+): BeforeNowState {
+  if (view.lit === null) return view;
+  const groups = pairs.flatMap((pair) => pair.now);
+  const open = openWithChat(view.open, groups, view.lit.chatId);
+  return open === view.open ? view : { ...view, open };
 }
 
 function useOtherWindowIsOpen(): boolean {

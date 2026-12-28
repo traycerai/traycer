@@ -66,11 +66,9 @@ describe("waitPairs", () => {
         false,
       ),
     );
-    expect(
-      pairs.flatMap(({ before }) =>
-        before.map(({ chat, depth }) => [chat.id, depth]),
-      ),
-    ).toEqual([["child", 0]]);
+    expect(pairs.flatMap(({ now }) => now.map(({ top }) => top.id))).toEqual([
+      "child",
+    ]);
   });
 
   it("keeps chats with the same title distinct", () => {
@@ -370,7 +368,7 @@ describe("waitChats", () => {
     expect(rolesAreKnown(chats)).toBe(false);
   });
 
-  it("places a thread under its named bot even when another chat is above it", () => {
+  it("places nested threads in their bot group in After", () => {
     const chats = waitChats(
       [],
       [
@@ -381,34 +379,74 @@ describe("waitChats", () => {
           role: { kind: "bot" },
         }),
         computer({
-          chatId: "other",
-          createdAt: 2,
-          parentChatId: null,
-          role: { kind: "bot" },
-        }),
-        computer({
           chatId: "thread",
-          createdAt: 3,
-          parentChatId: "other",
+          createdAt: 2,
+          parentChatId: "bot",
           role: { kind: "thread", botChatId: "bot" },
         }),
         computer({
-          chatId: "uncertain",
-          createdAt: 4,
-          parentChatId: "other",
+          chatId: "nested-thread",
+          createdAt: 3,
+          parentChatId: "thread",
           role: { kind: "thread", botChatId: "bot" },
         }),
       ],
       true,
     );
-    expect(chats.find(({ id }) => id === "thread")).toMatchObject({
-      wasUnder: "other",
-      isUnder: "other",
-      threadOf: "bot",
-    });
-    expect(chats.find(({ id }) => id === "uncertain")).toMatchObject({
-      threadOf: "bot",
-    });
+    const pairs = waitPairs(chats);
+    expect(
+      pairs.flatMap(({ before }) =>
+        before.map(({ chat, depth }) => [chat.id, depth]),
+      ),
+    ).toEqual([
+      ["bot", 0],
+      ["thread", 1],
+      ["nested-thread", 2],
+    ]);
+    expect(
+      pairs.flatMap(({ now }) =>
+        now.flatMap(({ top, threads, workers }) => [
+          [
+            top.id,
+            ...threads.map(({ chat }) => chat.id),
+            ...workers.map(({ chat }) => chat.id),
+          ],
+        ]),
+      ),
+    ).toEqual([["bot", "thread", "nested-thread"]]);
+  });
+
+  it("keeps a thread with an unknown parent at the top of both groups", () => {
+    const chats = waitChats(
+      [
+        row({
+          chatId: "thread",
+          createdAt: 1,
+          parentChatId: "outside-computer",
+          isArchived: false,
+          title: "Thread",
+        }),
+      ],
+      [
+        computer({
+          chatId: "thread",
+          createdAt: 1,
+          parentChatId: null,
+          role: null,
+          title: "Thread",
+        }),
+      ],
+      true,
+    );
+    const pairs = waitPairs(chats);
+    expect(
+      pairs.flatMap(({ before }) =>
+        before.map(({ chat, depth }) => [chat.id, depth]),
+      ),
+    ).toEqual([["thread", 0]]);
+    expect(pairs.flatMap(({ now }) => now.map(({ top }) => [top.id]))).toEqual([
+      ["thread"],
+    ]);
   });
 
   it("joins parents present only in the other list and keeps equal names distinct", () => {
@@ -439,7 +477,7 @@ describe("waitChats", () => {
         computer({
           chatId: "computer-child",
           createdAt: 3,
-          parentChatId: "server-parent",
+          parentChatId: "computer-parent",
           role: { kind: "agent" },
         }),
       ],
@@ -452,8 +490,8 @@ describe("waitChats", () => {
       ),
     ).toEqual([
       ["server-parent", 0],
-      ["computer-child", 1],
       ["computer-parent", 0],
+      ["computer-child", 1],
       ["server-child", 1],
     ]);
     expect(
@@ -501,7 +539,7 @@ describe("waitChats", () => {
     ).toEqual([]);
   });
 
-  it("keeps an archived unknown chat and clears its move when its child becomes a thread", () => {
+  it("keeps an archived unknown chat in After when its child is another bot's thread", () => {
     const chats = waitChats(
       [
         row({
@@ -513,6 +551,14 @@ describe("waitChats", () => {
         }),
       ],
       [
+        computer({
+          chatId: "archived-parent",
+          createdAt: 1,
+          parentChatId: null,
+          role: null,
+          archived: true,
+          title: "Archived parent",
+        }),
         computer({
           chatId: "other-bot",
           createdAt: 2,

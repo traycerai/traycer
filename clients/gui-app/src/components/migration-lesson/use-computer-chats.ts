@@ -1,4 +1,3 @@
-import { isTransientHostRpcFailure } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { ChatDuringMigration } from "@traycer/protocol/host/epic/chats-during-migration";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import {
@@ -8,7 +7,7 @@ import {
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useHostQuery } from "@/hooks/host/use-host-query";
-import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
+import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 
@@ -17,8 +16,6 @@ const NO_CHATS: readonly ChatDuringMigration[] = [];
 
 /** What the task's computer said of the person's own chats in one wait. */
 export interface ComputerChats {
-  /** Names the last request. Only its own answer can count. */
-  readonly request: string | null;
   /** Goes up with each Retry. */
   readonly tries: number;
   /** How many reads of the server's list had failed by the last request. */
@@ -28,7 +25,6 @@ export interface ComputerChats {
 }
 
 export const NOTHING_SAID: ComputerChats = {
-  request: null,
   tries: 0,
   failures: 0,
   chats: NO_CHATS,
@@ -38,6 +34,7 @@ export const NOTHING_SAID: ComputerChats = {
  * The person's own chats as the task's computer has them, with those the server
  * does not know. It is asked once for each connection and each try, and while it
  * has not answered the last request, only the names of the answer before stay.
+ * That is so too from the moment the connection is lost.
  *
  * A failed read of the server's `list` can mean that access was refused. So it
  * takes these names away too, and the computer is asked anew: it looks at the
@@ -45,33 +42,36 @@ export const NOTHING_SAID: ComputerChats = {
  */
 export function useComputerChats(
   held: ComputerChats,
-  now: Pick<ComputerChats, "tries" | "failures">,
-  mayAsk: boolean,
+  now: Pick<ComputerChats, "tries" | "failures"> & {
+    readonly mayAsk: boolean;
+    /** Not without a wait, nor while the connection is lost. */
+    readonly mayCount: boolean;
+  },
 ): ComputerChats & {
   /** Whether `chats` answer the last request, so that their roles count. */
   readonly isAnswered: boolean;
 } {
-  const { tries, failures } = now;
+  const { tries, failures, mayAsk, mayCount } = now;
   const { epicId } = useOpenEpicHandle();
   const session = useEpicStore((state) => state.ingestFenceIdentity);
   const connection = useEpicStore((state) => state.statusCycle);
   const personId = useCloudChatViewerId();
-  const mayUseCloud = useCloudChatHasCloudAuthorization();
-  const canAnswer = useHostSupportsMethod(useEpicSessionHostId(), METHOD);
+  const canAnswer = useHostMethodSupport(useEpicSessionHostId(), METHOD);
+  const mayShow = useCloudChatHasCloudAuthorization() && canAnswer !== false;
   const mayStay = held.failures === failures;
-  const lastRequest = mayStay && held.tries === tries ? held.request : null;
-  const request = mayAsk
+  const request = mayCount
     ? JSON.stringify([personId, session, connection, tries, failures])
-    : lastRequest;
+    : null;
   const answer = useHostQuery<HostRpcRegistry, typeof METHOD>({
     client: useEpicSessionHostClient(),
     method: METHOD,
     params: { epicId },
     cacheKeyIdentity: [request],
     options: {
-      enabled: mayAsk && mayUseCloud && canAnswer && personId !== "",
+      enabled: mayAsk && mayShow && canAnswer === true && personId !== "",
       staleTime: Infinity,
-      retry: (_failureCount, error) => isTransientHostRpcFailure(error),
+      retry: false,
+      retryOnMount: false,
     },
   });
   const said =
@@ -83,10 +83,9 @@ export function useComputerChats(
       : null;
   const before = answer.isPending && mayStay ? held.chats : NO_CHATS;
   return {
-    request,
     tries,
     failures,
-    chats: mayUseCloud ? (said ?? before) : NO_CHATS,
-    isAnswered: mayUseCloud && said !== null,
+    chats: mayShow ? (said ?? before) : NO_CHATS,
+    isAnswered: mayShow && said !== null,
   };
 }

@@ -215,6 +215,8 @@ export interface MigrationWait {
   readonly progress: WaitProgress | null;
   /** The session it began in. A retry goes on with the wait in a new one. */
   readonly beganIn: number;
+  /** When its last retry began, 0 before the first. */
+  readonly triedAt: number;
   readonly computer: ComputerChats;
   readonly view: BeforeNowState;
 }
@@ -230,13 +232,17 @@ export function useMigrationWait(place: string | null): MigrationWait | null {
 
 export function keepWait(
   place: string,
-  wait: Omit<MigrationWait, "view">,
+  wait: Omit<MigrationWait, "view" | "triedAt">,
 ): void {
   useWaits.setState((waits) => {
-    const held = waits.get(place);
-    const view =
-      held?.beganIn === wait.beganIn ? held.view : NOTHING_LIT_OR_OPEN;
-    return new Map(waits).set(place, { ...wait, view });
+    const last = waits.get(place);
+    const held = last?.beganIn === wait.beganIn ? last : null;
+    const isNewTry = held !== null && held.computer.tries < wait.computer.tries;
+    return new Map(waits).set(place, {
+      ...wait,
+      triedAt: isNewTry ? Date.now() : (held?.triedAt ?? 0),
+      view: held?.view ?? NOTHING_LIT_OR_OPEN,
+    });
   }, true);
 }
 

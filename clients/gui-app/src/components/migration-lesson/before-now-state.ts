@@ -21,7 +21,9 @@ export function openWithChat(
   const above = groups.find(({ workers }) =>
     workers.some(({ chat }) => chat.id === chatId),
   );
-  return above === undefined ? open : new Set(open).add(above.top.id);
+  return above === undefined || open.has(above.top.id)
+    ? open
+    : new Set(open).add(above.top.id);
 }
 
 export const NOTHING_LIT_OR_OPEN: BeforeNowState = {

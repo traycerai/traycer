@@ -16,7 +16,7 @@ const NO_CHATS: readonly CloudChatSummary[] = [];
 /** The person's own chats of the server's list. */
 interface WaitRows {
   readonly rows: readonly CloudChatSummary[];
-  /** Whether they are of a good read of this wait, so that none is missing. */
+  /** Whether they are of a good read of this try, so that none is missing. */
   readonly isAnswered: boolean;
 }
 
@@ -25,11 +25,13 @@ interface WaitRows {
  * the last read of the list answered them, and none once a read has failed. An
  * answer asked for before that session can be of a task that had this id earlier.
  * While the wait `isOn` the list is read once more after such an answer: nothing
- * else may read it before the wait ends.
+ * else may read it before the wait ends. An answer asked for before `triedAt`, in
+ * an earlier try of this wait, still gives the names.
  */
 export function useWaitRows(
   list: CloudChatListAnswer,
   beganIn: number,
+  triedAt: number,
   isOn: boolean,
 ): WaitRows {
   const { epicId } = useOpenEpicHandle();
@@ -62,5 +64,8 @@ export function useWaitRows(
       ),
     [answered, epicId, personId, deletions],
   );
-  return { rows, isAnswered: isAnswered && !isOlder };
+  return {
+    rows,
+    isAnswered: isAnswered && !isOlder && read.askedAt >= triedAt,
+  };
 }

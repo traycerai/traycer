@@ -131,6 +131,7 @@ interface CloudChatListRead {
    * session, so an answer outlives the opening of the task it is of.
    */
   readonly askedIn: number;
+  readonly askedAt: number;
   /**
    * How many reads of the entry had failed by then. A write to the entry clears
    * its error, but not its `errorUpdateCount`.
