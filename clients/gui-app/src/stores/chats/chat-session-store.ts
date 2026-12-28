@@ -472,6 +472,7 @@ import {
   readUnsentMessage,
   useUnsentMessageStore,
   retireCheckedOffer,
+  retireSavedOffer,
   unsentFolders,
   type UnsentMessage,
 } from "@/stores/chats/unsent-message-store";
@@ -1196,6 +1197,11 @@ type SendActionInput = {
  * restorable composer artifact costs no call-site edits.
  */
 export interface ChatSendRestore {
+  /** Both wire IDs survive Retry. Only this version can pass to the composer. */
+  readonly retryOffer?: {
+    readonly offer: UnsentMessage;
+    readonly bytes: string;
+  };
   readonly content: JsonContent;
   readonly browserAnnotations: ReadonlyArray<BrowserAnnotationRecord>;
   readonly draftDeliveries?: readonly DesktopDraftDelivery[];
@@ -6096,59 +6102,62 @@ function buildChatSessionStore(
         });
 
   /**
-   * One timer per dispatched send, each firing once at the display deadline.
-   * It changes what the row SAYS and nothing else: the pending action stays
-   * exactly as dispatched, so a late ack or a later snapshot still settles the
-   * send, and nothing here rejects it or sends it again.
+   * A dispatch and its acknowledgement share the original display deadline.
+   * A pending action keeps its late ack. After an ack without proof the
+   * accepted entry instead yields to the saved row at this same deadline.
    */
   const unconfirmedSendTimers = new Set<number>();
   const clearUnconfirmedSendTimers = (): void => {
     for (const timer of unconfirmedSendTimers) window.clearTimeout(timer);
     unconfirmedSendTimers.clear();
   };
-  const armUnconfirmedSendDeadline = (
-    input: Pick<SendActionInput, "get" | "set">,
-    clientActionId: string,
+  const atSendDeadline = (
     submittedAt: number | undefined,
+    expire: () => void,
   ): void => {
     const elapsed =
       submittedAt === undefined ? 0 : Math.max(0, Date.now() - submittedAt);
     const timer = window.setTimeout(
       () => {
         unconfirmedSendTimers.delete(timer);
-        if (disposed) return;
-        const pending = pendingActionForId(
-          input.get().pendingActions,
-          clientActionId,
-        );
-        if (pending === null || pending.action !== "send") return;
-        // `messageAccepted` can arrive ahead of the ack, and it is the host
-        // saying it has the message. Nothing about that send is unconfirmed.
-        if (
-          pending.messageConfirmedByHost ||
-          pending.submittedAt !== submittedAt
-        )
-          return;
-        // The warning belongs to the original press. A delayed snapshot can
-        // still settle the action, but changing connections buys no extra time.
-        if (pending.connectionEpoch !== connectionEpoch) {
-          appLogger.info("[chat] send deadline fired after a reconnect", {
-            chatId: options.chatId,
-            hostId: options.hostId,
-            connectionStatus: input.get().connectionStatus,
-            reason: "send-from-earlier-connection",
-          });
-        }
-        input.set((state) => ({
-          unconfirmedSendActionIds: new Set([
-            ...state.unconfirmedSendActionIds,
-            clientActionId,
-          ]),
-        }));
+        if (!disposed) expire();
       },
       Math.max(0, UNCONFIRMED_SEND_DISPLAY_DEADLINE_MS - elapsed),
     );
     unconfirmedSendTimers.add(timer);
+  };
+  const armUnconfirmedSendDeadline = (
+    input: Pick<SendActionInput, "get" | "set">,
+    clientActionId: string,
+    submittedAt: number | undefined,
+  ): void => {
+    atSendDeadline(submittedAt, () => {
+      const pending = pendingActionForId(
+        input.get().pendingActions,
+        clientActionId,
+      );
+      if (pending === null || pending.action !== "send") return;
+      // `messageAccepted` can arrive ahead of the ack, and it is the host
+      // saying it has the message. Nothing about that send is unconfirmed.
+      if (pending.messageConfirmedByHost || pending.submittedAt !== submittedAt)
+        return;
+      // The warning belongs to the original press. A delayed snapshot can
+      // still settle the action, but changing connections buys no extra time.
+      if (pending.connectionEpoch !== connectionEpoch) {
+        appLogger.info("[chat] send deadline fired after a reconnect", {
+          chatId: options.chatId,
+          hostId: options.hostId,
+          connectionStatus: input.get().connectionStatus,
+          reason: "send-from-earlier-connection",
+        });
+      }
+      input.set((state) => ({
+        unconfirmedSendActionIds: new Set([
+          ...state.unconfirmedSendActionIds,
+          clientActionId,
+        ]),
+      }));
+    });
   };
 
   const flushAttention = (get: () => ChatSessionState): void => {
@@ -8484,6 +8493,14 @@ function buildChatSessionStore(
               restore: {
                 content: message.restoreContent,
                 browserAnnotations: message.browserAnnotations,
+                ...(live.supportsSendCheck()
+                  ? {
+                      retryOffer: {
+                        offer: message,
+                        bytes: JSON.stringify(message),
+                      },
+                    }
+                  : {}),
               },
             }),
         accountContext: message.accountContext,
@@ -8763,9 +8780,9 @@ function buildChatSessionStore(
 
         const withdrawPending = () => {
           if (!pending) return;
-          pending.withdrawal?.abort();
+          const withdrawn = pending;
           pending = undefined;
-          store.setState((state) => withoutLocalSendCopies(state, messageId));
+          retireSendAttempt(withdrawn, "withdrawn");
           observeDesktopChatDraftSends(chatDraftScope, [messageId]);
         };
         const finish = (claim: ChatDraftRestoreClaim | null) => {
@@ -8945,6 +8962,77 @@ function buildChatSessionStore(
         } else keepUnsent(message);
       }
       for (const send of lost.resent) resendPending(send, "speech");
+    };
+
+    // One attempt can own a local echo, the optimistic queue item and an
+    // offer in storage. Timeout releases the echo only. A committed draft
+    // transfer consumes the exact offer that went out with this attempt.
+    const retireSendAttempt = (
+      send: PendingChatAction | FailedSendRestorationState,
+      outcome: "uncertain" | "handed-back" | "withdrawn",
+    ): void => {
+      const { messageId, clientActionId } = send;
+      if (!messageId) return;
+      const restore = "action" in send ? send.restore : send;
+      const retry = restore?.retryOffer;
+      const lifetime = restore?.lifetime;
+      if (
+        outcome === "handed-back" &&
+        retry &&
+        lifetime &&
+        draftWriteStillCurrent(lifetime)
+      ) {
+        retireSavedOffer(retry.offer, retry.bytes, lifetime.clearRevision, () =>
+          draftWriteStillCurrent(lifetime),
+        );
+      }
+      if (!("action" in send)) return;
+      const live = get();
+      if (
+        live.pendingActions[clientActionId] !== send &&
+        live.acceptedActions[clientActionId]?.unconfirmedSend !== send &&
+        live.acceptedActions[clientActionId]?.spokenSend !== send
+      )
+        return;
+      send.withdrawal?.abort();
+      set({
+        ...withoutLocalSendCopies(live, messageId),
+        ...restoredSendOwnership(live, messageId),
+      });
+      commitWholeSetSliceBudget();
+    };
+
+    const awaitDelivery = (
+      send: PendingChatAction | null,
+      frame: ChatActionAckFrame,
+    ): void => {
+      if (
+        !send?.sentWithReceiptSupport ||
+        frame.status !== "accepted" ||
+        send.messageConfirmedByHost
+      )
+        return;
+      const { messageId, clientActionId } = send;
+      atSendDeadline(send.submittedAt, () => {
+        const state = get();
+        const live = state.acceptedActions[clientActionId];
+        if (
+          !messageId ||
+          !Object.hasOwn(state.acceptedActions, clientActionId) ||
+          (live.unconfirmedSend ?? live.spokenSend) !== send ||
+          !awaitingDeliveryProof(live) ||
+          !send.worktreeWriteLifetime ||
+          !draftWriteStillCurrent(send.worktreeWriteLifetime) ||
+          messageDeliveryNames(state.messageDelivery, messageId) ||
+          chatSendConfirmed(state, messageId)
+        )
+          return;
+        // A retry already has its saved copy. Never replace it or resurrect
+        // a withdrawal that happened in another window during the wait.
+        if (!send.restore?.retryOffer && !readUnsentMessage(messageId))
+          settleLostSends({ unsent: [send], resent: [] });
+        retireSendAttempt(send, "uncertain");
+      });
     };
 
     const returnReconciledDraftSends = (
@@ -18311,10 +18399,11 @@ function buildChatSessionStore(
           return;
         }
         if (acknowledgedByCard(frame)) return;
-        noteSendAck(
-          pendingActionForId(get().pendingActions, frame.clientActionId),
-          frame,
+        const acknowledged = pendingActionForId(
+          get().pendingActions,
+          frame.clientActionId,
         );
+        noteSendAck(acknowledged, frame);
         if (frame.action === "queueEdit")
           settleDesktopQueueEditDraft(
             chatDraftScope,
@@ -18633,6 +18722,7 @@ function buildChatSessionStore(
         // write, not every growth.
         commitWholeSetSliceBudget();
         // AFTER the updater above, which is this evidence's last reader.
+        awaitDelivery(acknowledged, frame);
         retireConsumedRetryEvidence(rejectedPending);
         settleUnacknowledgedDeliveryRestore(set, get, frame.clientActionId);
         maybeDispatchPendingBackgroundSessionStop(set, get);
@@ -22255,6 +22345,9 @@ function buildChatSessionStore(
       ackFailedSendRestoration: (clientActionId) => {
         // The composer TOOK the prompt, so its binding stays staged with it.
         stagingRevisionByRestoredAction.delete(clientActionId);
+        const taken = get().failedSendRestoration;
+        if (taken?.clientActionId === clientActionId)
+          retireSendAttempt(taken, "handed-back");
         const droppedFolders = stageAdoptedQueueEditFolders(clientActionId);
         set((state) => {
           const restoration = state.failedSendRestoration;
@@ -22348,6 +22441,14 @@ function buildChatSessionStore(
           pendingActionMatch,
           acceptedActionMatch,
         } = match;
+        const retry =
+          pendingActionMatch?.entry ??
+          acceptedActionMatch?.entry.unconfirmedSend;
+        if (retry?.restore?.retryOffer) {
+          retireSendAttempt(retry, "handed-back");
+          forgetRefusedContentBlobAcks(options.hostId, restored);
+          return restored;
+        }
         // Clear every restorable slot in lockstep so a duplicate
         // `setup.failed` event cannot double-restore. The action records
         // themselves stay in place - only their `restore` slot is
