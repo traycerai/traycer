@@ -8,6 +8,7 @@ import { installCrossWindowRehydrate } from "@/lib/persist/cross-window-rehydrat
 import {
   memberWrittenPreferenceStorage,
   preferenceStorage,
+  type PreferenceSeenMark,
 } from "@/lib/persist/preference-storage";
 
 /**
@@ -21,6 +22,12 @@ export type SeenRecord = Readonly<Record<string, number>>;
 
 export interface KeyedSeenState {
   readonly seen: SeenRecord;
+  /** A desktop write can lose to another window after this window marks its copy. */
+  readonly markSeenWithOutcome: (
+    viewerUserId: string,
+    subject: string,
+    onOutcome: PreferenceSeenMark["onOutcome"],
+  ) => void;
   /** Record that this viewer has seen the notice for this subject. */
   readonly markSeen: (viewerUserId: string, subject: string) => void;
 }
@@ -77,7 +84,9 @@ export function createKeyedSeenStore(storageKey: string, cap: number) {
     persist(
       (set, get, api) => ({
         seen: {},
-        markSeen: (viewerUserId, subject) => {
+        markSeen: (viewerUserId, subject) =>
+          get().markSeenWithOutcome(viewerUserId, subject, undefined),
+        markSeenWithOutcome: (viewerUserId, subject, onOutcome) => {
           const markKey = seenKey(viewerUserId, subject);
           if (Object.hasOwn(get().seen, markKey)) return;
           const seenAt = Date.now();
@@ -86,6 +95,7 @@ export function createKeyedSeenStore(storageKey: string, cap: number) {
               key: storageKey,
               version: CURRENT_PERSIST_VERSION,
               markKey,
+              ...(onOutcome ? { onOutcome } : {}),
               seenAt,
               cap,
             });
