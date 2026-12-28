@@ -179,7 +179,10 @@ describe("a held position without a message at or before it", () => {
         { userId: "user-1", username: "U" },
         [],
       );
-    useCommGraphTimelineStore.setState({ stateByEpicId: {} });
+    useCommGraphTimelineStore.setState({
+      stateByEpicId: {},
+      waitingEpicIds: [],
+    });
     arm.historySettled = true;
     arm.pending = false;
     arm.events = [];
@@ -388,6 +391,60 @@ describe("a held position without a message at or before it", () => {
       playing: true,
     });
   });
+
+  it.each([
+    {
+      feed: "person",
+      saved: { timestamp: 1_000, hostId: "origin-a", id: 1 },
+      eventId: "row-1",
+    },
+    { feed: "team", saved: SAVED, eventId: "row-env" },
+  ])(
+    "keeps queued steps while resolving a saved $feed position",
+    async ({ saved, eventId }) => {
+      arm.historySettled = false;
+      const { view, finish } = await openFeed();
+      act(() => view.result.current.moveTo(saved));
+      act(() => view.result.current.stepForward());
+      const before = readCommGraphTimelineEpicState(EPIC);
+      expect(before.pendingSteps).toEqual([1]);
+
+      if (eventId === "row-env") {
+        arm.events = [
+          {
+            ...cloudRow(eventId, saved.id, saved.timestamp),
+            originHostId: saved.hostId,
+          },
+        ];
+        view.rerender();
+      }
+      finish();
+
+      await waitFor(() =>
+        expect(readCommGraphTimelineEpicState(EPIC)).toMatchObject({
+          cursor: { ...saved, eventId },
+          pendingSteps: [1],
+          jumps: before.jumps,
+        }),
+      );
+
+      arm.historySettled = true;
+      view.rerender();
+
+      await waitFor(() =>
+        expect(readCommGraphTimelineEpicState(EPIC)).toMatchObject({
+          cursor: {
+            timestamp: 2_000,
+            hostId: "origin-a",
+            id: 2,
+            eventId: "row-2",
+          },
+          pendingSteps: [],
+          jumps: before.jumps + 1,
+        }),
+      );
+    },
+  );
 
   const PLAY = [
     { state: "playing", playing: true },
