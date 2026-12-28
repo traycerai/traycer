@@ -1,4 +1,8 @@
-import { providerRow } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+import { ChatOpencodeLineContext } from "@/hooks/harnesses/chat-opencode-line-context";
+import {
+  opencodeProviderRow,
+  providerRow,
+} from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import { WithTestQueryClient } from "@/__tests__/with-test-query-client";
 import {
   act,
@@ -115,6 +119,20 @@ interface PublicationStateResponse {
   readonly publishedThroughTs: number | null;
 }
 
+const openCodeDownload = {
+  data: {
+    providers: [
+      opencodeProviderRow({ status: "downloading", percent: null }, {}),
+    ],
+    native: null,
+  },
+};
+const installedPi = {
+  data: {
+    providers: [providerRow("pi", { status: "installed" })],
+    native: null,
+  },
+};
 const installingProvider = {
   data: {
     providers: [
@@ -128,6 +146,7 @@ const installingProvider = {
 };
 const dialogMocks = vi.hoisted(() => ({
   installingPi: false,
+  agent: "claude" as "claude" | "pi" | "opencode",
   createMutate:
     vi.fn<
       (input: ChatForkCreateInput, options: ChatForkMutationOptions) => void
@@ -339,6 +358,8 @@ vi.mock("@/hooks/host/use-host-query", () => ({
     }
     if (args.method === "providers.list") {
       if (dialogMocks.installingPi) return installingProvider;
+      if (dialogMocks.agent === "opencode") return openCodeDownload;
+      if (dialogMocks.agent === "pi") return installedPi;
       return {
         data: {
           providers: [
@@ -496,7 +517,7 @@ vi.mock("@/hooks/harnesses/use-gui-harness-catalog", () => ({
     data: {
       harnesses: [
         {
-          id: "claude",
+          id: dialogMocks.agent,
           label: "Claude Code",
           available: true,
           error: null,
@@ -519,7 +540,7 @@ vi.mock("@/hooks/harnesses/use-gui-harness-catalog", () => ({
               ? []
               : [
                   {
-                    harnessId: "claude",
+                    harnessId: dialogMocks.agent,
                     slug: dialogMocks.catalogSlug,
                     label: "Claude Opus",
                     description: null,
@@ -861,6 +882,7 @@ describe("ChatForkDialog cross-host routing", () => {
     dialogMocks.capabilityProbeHostIds.clear();
     dialogMocks.modelsLoaded = true;
     dialogMocks.modelsFailed = false;
+    dialogMocks.agent = "claude";
     dialogMocks.catalogSlug = SETTINGS_SEED.model;
     dialogMocks.publicationQuery = { data: undefined };
     dialogMocks.publicationQueryEnabled = false;
@@ -1036,6 +1058,33 @@ describe("ChatForkDialog cross-host routing", () => {
     expect(dialogMocks.selectById).not.toHaveBeenCalled();
   });
 
+  it("checks the destination default pack even inside a line 1 chat", () => {
+    dialogMocks.agent = "opencode";
+    const target = forkTarget({
+      settingsSeed: { ...SETTINGS_SEED, harnessId: "opencode" },
+    });
+    render(
+      <ChatOpencodeLineContext value={1}>
+        <ChatForkDialog {...dialogProps(target, ignoreOpenChange, true)} />
+      </ChatOpencodeLineContext>,
+      { wrapper: WithTestQueryClient },
+    );
+    fillTitle();
+    expect(forkButton().disabled).toBe(true);
+  });
+  it("keeps the cross-host fallback for an installed Pi missing the source model", async () => {
+    dialogMocks.agent = "pi";
+    dialogMocks.catalogSlug = "other-model";
+    renderDialog(
+      forkTarget({ settingsSeed: { ...SETTINGS_SEED, harnessId: "pi" } }),
+      ignoreOpenChange,
+    );
+    fillTitle();
+    fireEvent.click(screen.getByTestId(`fork-host-${OTHER_HOST_ID}`));
+    expect(forkButton().disabled).toBe(false);
+    const request = await submitFork();
+    expect(request.settings.model).toBe("other-model");
+  });
   it("holds the saved model for a same-host fork while its pack is waiting for discovery", () => {
     dialogMocks.installingPi = true;
     try {

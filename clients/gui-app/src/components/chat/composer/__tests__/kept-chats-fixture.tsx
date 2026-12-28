@@ -1,4 +1,5 @@
 /* oxlint-disable react/only-export-components -- Test harness exports helpers alongside its JSX fixtures. */
+import { ThemeProvider } from "@/providers/theme-provider";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor } from "@testing-library/react";
 import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
@@ -43,6 +44,8 @@ export interface KeptChat {
   readonly epicId: string;
   readonly chatId: string;
   readonly folder: string;
+  readonly turnRunning?: boolean;
+  readonly send?: React.ComponentProps<typeof ChatComposer>["onSubmitMessage"];
   /** What stands above the message box: a routing card, say. */
   readonly topSlot: ReactNode;
   /** `wait` while the computer still asks whether the chat may be opened. */
@@ -139,12 +142,12 @@ function KeptChatComposer(props: {
       settingsSeed={settings}
       fallbackSettingsSeed={settings}
       providerFallback={NO_PROVIDER_FALLBACK}
-      onSubmitMessage={() => false}
+      onSubmitMessage={chat.send ?? (() => false)}
       onSideChat={null}
       onSettingsChange={null}
-      activeTurnStatus={null}
-      steerCapable={false}
-      steerProtocolSupported={false}
+      activeTurnStatus={chat.turnRunning ? "running" : null}
+      steerCapable={chat.turnRunning === true}
+      steerProtocolSupported={chat.turnRunning === true}
       autoPermissionModeProtocolSupported={null}
       ultracodeProtocolSupported={false}
       supplyFiles={() => null}
@@ -268,7 +271,9 @@ export function renderKeptChats(
       <HostRuntimeTestProvider>
         <LazyMotion features={domMax}>
           <TooltipProvider>
-            <Window />
+            <ThemeProvider>
+              <Window />
+            </ThemeProvider>
           </TooltipProvider>
         </LazyMotion>
       </HostRuntimeTestProvider>

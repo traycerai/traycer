@@ -751,6 +751,7 @@ function useChatComposerToolbar(input: ChatComposerToolbarInput): {
     {
       hostClient,
       hostId: input.hostId,
+      verifyOnPackChangeOnly: true,
       // Auto-mode's sticky clamp needs the live session's own negotiated line.
       chatLineCarriesAutoMode: input.autoPermissionModeProtocolSupported,
       ultracodeCarried:
@@ -899,7 +900,10 @@ function useFileAdmission(
 }
 
 function ChatComposerImpl(
-  props: ChatComposerProps & { readonly sandboxSendRefusal: string | null },
+  props: ChatComposerProps & {
+    readonly sidePrompt: boolean | undefined;
+    readonly sandboxSendRefusal: string | null;
+  },
 ) {
   const awaitsAccess = props.awaitsAccess !== undefined;
   const {
@@ -1438,6 +1442,7 @@ function ChatComposerImpl(
     annotationPreparationPending,
     handover,
   } = useChatComposerSubmit({
+    sidePrompt: props.sidePrompt,
     taskId,
     editorReadyTick,
     activeBox: focused,
@@ -2107,23 +2112,36 @@ function useComposerLine(props: ChatComposerProps) {
     props.onSideChat !== null && line !== null
       ? { epicId: props.currentEpicId, chatId: props.taskId }
       : undefined;
-  const held = useHeldComposerFact(address, startsSidePrompt);
+  // Crop atoms are appended to the live document on submit, even when
+  // the held editor text is newer than the document saved in the store.
+  const hasCrop = useComposerDraftStore(
+    (state) =>
+      address !== undefined &&
+      selectComposerDraft(state.drafts, address)?.browserAnnotations.some(
+        (record) => record.imageHash !== null && record.imageFileName !== null,
+      ) === true,
+  );
+  const held = useHeldComposerFact(address, (content) =>
+    startsSidePrompt(content, hasCrop),
+  );
   const saved = useComposerDraftStore(
     (state) =>
       address !== undefined &&
       startsSidePrompt(
         selectComposerDraft(state.drafts, address)?.content ??
           EMPTY_COMPOSER_DRAFT.content,
+        hasCrop,
       ),
   );
-  return (held ?? saved) ? null : line;
+  const sidePrompt = address === undefined ? undefined : (held ?? saved);
+  return { line: sidePrompt ? null : line, sidePrompt };
 }
 
 export const ChatComposer = memo(function ChatComposer(
   props: ChatComposerProps,
 ) {
   const tabHostId = useTabHostId();
-  const composerLine = useComposerLine(props);
+  const { line: composerLine, sidePrompt } = useComposerLine(props);
   // Only a chat kept behind the screen has two states to tell apart.
   const listsAskedApart = use(SurfacePresenceContext) !== null;
   const { restingSandbox, onStartSandbox } = props;
@@ -2155,6 +2173,7 @@ export const ChatComposer = memo(function ChatComposer(
         <ChatOpencodeLineContext value={composerLine}>
           <ChatComposerImpl
             {...props}
+            sidePrompt={sidePrompt}
             sandboxSendRefusal={props.sandboxSendRefusal ?? null}
           />
         </ChatOpencodeLineContext>

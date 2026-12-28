@@ -60,6 +60,9 @@ const METHODS = {
 let reads: ListRead[] = [];
 let signedIn = true;
 let installingPi = false;
+let piVersion: string | null = null;
+let holdProviders: Promise<void> | null = null;
+let holdModels: Promise<void> | null = null;
 let usageUpdatedAt: number | null = null;
 let missingFolders: ReadonlyArray<string> = [];
 let requestCounter = 0;
@@ -68,6 +71,13 @@ function read(method: string, names: string | null): void {
   reads.push({ method, names });
 }
 
+function piRows() {
+  if (installingPi)
+    return [providerRow("pi", { status: "downloading", percent: null })];
+  return piVersion
+    ? [providerRow("pi", { status: "installed", version: piVersion })]
+    : [];
+}
 const messenger = new MockHostMessenger<HostRpcRegistry>({
   registry: hostRpcRegistry,
   requestId: () => `kept-chats-${String(++requestCounter)}`,
@@ -78,13 +88,19 @@ const messenger = new MockHostMessenger<HostRpcRegistry>({
         harnesses: [
           harnessRow("claude", {}),
           harnessRow("codex", {}),
-          ...(installingPi ? [harnessRow("pi", { available: false })] : []),
+          ...(installingPi || piVersion
+            ? [harnessRow("pi", { available: !installingPi })]
+            : []),
         ],
       };
     },
-    "agent.gui.listModels": ({ harnessId }) => {
+    "agent.gui.listModels": async ({ harnessId }) => {
       read("agent.gui.listModels", harnessId);
-      return { harnessId, models: [model("default", "Default")] };
+      if (harnessId === "pi" && holdModels) await holdModels;
+      return {
+        harnessId,
+        models: [{ ...model("default", "Default"), harnessId }],
+      };
     },
     "agent.gui.listCommands": ({ harnessId, workingDirectories }) => {
       read("agent.gui.listCommands", workingDirectories[0] ?? null);
@@ -97,14 +113,13 @@ const messenger = new MockHostMessenger<HostRpcRegistry>({
       );
       return { skills: [] };
     },
-    "providers.list": () => {
+    "providers.list": async () => {
       read("providers.list", null);
+      if (holdProviders) await holdProviders;
       const state = claudeState([ambientProfile(signedIn)]);
       return {
         providers: [
-          ...(installingPi
-            ? [providerRow("pi", { status: "downloading", percent: null })]
-            : []),
+          ...piRows(),
           signedIn
             ? state
             : { ...state, auth: { ...state.auth, status: "unauthenticated" } },
@@ -130,19 +145,36 @@ const messenger = new MockHostMessenger<HostRpcRegistry>({
 });
 
 const invalidator = createHostQueryInvalidator(queryClient);
-const spine = new HostClient<HostRpcRegistry>({
-  registry: hostRpcRegistry,
-  // The app's own, or the model and command lists are refused their time limit.
-  schedulingPolicy: hostRpcSchedulingPolicy,
-  invalidator,
-  findHostById: (hostId) => (hostId === ENTRY.hostId ? ENTRY : null),
-  messenger,
-});
-spine.setRequestContext(
-  createRendererContextFixture({ bearerToken: "kept-chats" }),
-);
+function freshSpine() {
+  const spine = new HostClient<HostRpcRegistry>({
+    registry: hostRpcRegistry,
+    // The app's own, or the model and command lists are refused their time limit.
+    schedulingPolicy: hostRpcSchedulingPolicy,
+    invalidator,
+    findHostById: (hostId) => (hostId === ENTRY.hostId ? ENTRY : null),
+    messenger,
+  });
+  spine.setRequestContext(
+    createRendererContextFixture({ bearerToken: "kept-chats" }),
+  );
 
+  return spine;
+}
+let spine = freshSpine();
 export const keptChatsHost = {
+  installedPi: (version: string) => {
+    installingPi = false;
+    piVersion = version;
+  },
+  holdLists: (
+    providers: Promise<void> | null,
+    models: Promise<void> | null,
+  ) => {
+    holdProviders = providers;
+    holdModels = models;
+  },
+  recover: () =>
+    spine.notifyHostAvailabilityRecovered(ENTRY.hostId, "reconnect"),
   installPi: () => {
     installingPi = true;
   },
@@ -183,10 +215,16 @@ export const keptChatsHost = {
     });
   },
   reset: (): void => {
+    // A reconnect sweep is coalesced for ten seconds per HostClient.
+    spine = freshSpine();
+    keptChatsHost.client = spine.createRequester(ENTRY);
     reads = [];
     missingFolders = [];
     signedIn = true;
     installingPi = false;
+    piVersion = null;
+    holdProviders = null;
+    holdModels = null;
     usageUpdatedAt = null;
     queryClient.clear();
     recordNegotiatedHostManifest(ENTRY.hostId, METHODS);

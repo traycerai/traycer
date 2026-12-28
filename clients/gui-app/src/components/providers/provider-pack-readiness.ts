@@ -543,6 +543,7 @@ export function providerPackErrorDetail(
 /** New bot follows the product the person picked, including its engine when
  * that product shares OpenCode. A sibling's top-level slot describes line 1. */
 export interface NewBotPack {
+  readonly installedVersion?: string;
   readonly pack: string | null;
   readonly line: OpencodeLine | null;
   readonly preparing: ProviderPackPreparing | null;
@@ -618,6 +619,16 @@ function hasNewBotFallback(
       ))
   );
 }
+function managedVersion(
+  product: ProviderCliState,
+  state: ProviderManagedInstallState,
+) {
+  return state.status === "installed" &&
+    state.version &&
+    product.selected.kind === "bundled"
+    ? { installedVersion: state.version }
+    : {};
+}
 function selectedPack(
   product: ProviderCliState,
   managed: ProviderManagedLine | undefined,
@@ -641,6 +652,7 @@ function selectedPack(
   return {
     pack,
     line,
+    ...managedVersion(product, state),
     preparing,
     pending: preparing !== null && providerPackBlocksExecution(preparing),
   };

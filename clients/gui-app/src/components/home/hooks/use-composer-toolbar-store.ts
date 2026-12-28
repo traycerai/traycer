@@ -95,6 +95,9 @@ const EMPTY_MODELS: ReadonlyArray<ModelOption> = [];
  * host's harnesses/models.
  */
 export interface ComposerToolbarCatalogScope {
+  /** An open chat can keep sending through a background refresh. A fork
+   * also retains its target host's normal catalog fallback outside installs. */
+  readonly verifyOnPackChangeOnly?: true;
   /**
    * The host this composer runs turns on - a chat tab's bound host, a fork
    * dialog's fixed host, the new-conversation modal's pinned host, the
@@ -370,7 +373,7 @@ export function useComposerToolbarStore(
     harnessId,
     profileId,
     activityEnabled,
-    pack,
+    pack: catalog.verifyOnPackChangeOnly && !pack?.pack ? null : pack,
     cloudTraycer: sandboxRunTarget !== null && harnessId === "traycer",
   });
   // Read the cache regardless of `activityEnabled`. The gate above already does
@@ -394,6 +397,7 @@ export function useComposerToolbarStore(
   });
   const { currentPack, held, keep, pickDownloading, loaded, failed } =
     useInstallation({
+      strict: !catalog.verifyOnPackChangeOnly,
       store,
       hostId,
       hostClient,
@@ -570,6 +574,7 @@ function useNewBotPick(
   return { pick, pack };
 }
 interface Installation {
+  strict: boolean;
   hostClient: HostClient<HostRpcRegistry> | null;
   hostId: string | null;
   activityEnabled: boolean;
@@ -630,36 +635,58 @@ function selectedHarness({ pick, harnessesQuery }: Installation) {
   return pick && harnesses?.find((row) => row.id === pick.harnessId);
 }
 
+function useInstallCheck(
+  input: Installation,
+  managed: boolean,
+  harness: GuiHarnessOption | null | undefined,
+) {
+  const {
+    pack,
+    hostClient,
+    hostId,
+    activityEnabled,
+    store,
+    providers,
+    harnessesQuery,
+    modelsQuery,
+  } = input;
+  const installing =
+    managed &&
+    pack !== null &&
+    pack.pending &&
+    (input.strict || pack.preparing !== null);
+  const matches = managed && confirmed(input, harness);
+  const verifying = useNewBotVerification({
+    strict: input.strict,
+    matches,
+    version: pack?.installedVersion,
+    store,
+    client: hostClient,
+    hostId,
+    active: activityEnabled,
+    managed,
+    installing,
+    cached: managed && needsFreshCatalog(input),
+    providers,
+    harnesses: harnessesQuery,
+    models: modelsQuery,
+  });
+  return managed && (installing || verifying || (input.strict && !matches));
+}
 function useInstallation(input: Installation) {
   const {
-    hostClient,
     hostId,
     activityEnabled,
     store,
     pack,
     providers,
     harnessesQuery,
-    modelsQuery,
     modelsLoaded,
   } = input;
   const list = providers.data;
   const harness = selectedHarness(input);
   const managed = pack !== null && harness?.enabled !== false;
-  const verifying = useNewBotVerification({
-    store,
-    client: hostClient,
-    hostId,
-    active: activityEnabled,
-    managed,
-    installing: managed && pack.pending,
-    cached: managed && needsFreshCatalog(input),
-    providers,
-    harnesses: harnessesQuery,
-    models: modelsQuery,
-  });
-
-  const held =
-    managed && (pack.pending || verifying || !confirmed(input, harness));
+  const held = useInstallCheck(input, managed, harness);
   const legacy = usePickedAgentInstall({
     store,
     hostId,
@@ -671,7 +698,7 @@ function useInstallation(input: Installation) {
     currentPack: managed ? pack : null,
     held,
     pickDownloading: !managed && legacy.downloading,
-    keep: managed ? held : legacy.held,
+    keep: managed ? held || pack.pending : legacy.held,
     loaded: !held && modelsLoaded,
     failed: !held && input.modelsFailed,
   };

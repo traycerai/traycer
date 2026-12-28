@@ -2695,7 +2695,10 @@ function DraftEditor(props: {
             throw new Error(
               "Reconnect to the computer and account that started this draft.",
             );
-          if (!stillReady()) throw new Error("Check the model before sending.");
+          if (!stillReady())
+            throw new FirstSendValidationError(
+              "Check the model before sending.",
+            );
           return create.mutateAsync({
             ...request,
             initialMessage: { ...request.initialMessage, content },

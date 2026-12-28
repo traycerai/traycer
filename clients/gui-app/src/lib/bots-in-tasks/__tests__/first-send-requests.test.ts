@@ -278,6 +278,24 @@ describe("the first Send of a thread draft", () => {
     expect(Object.values(request.overrideMask ?? {}).some(Boolean)).toBe(false);
   });
 
+  it("releases an unissued claim when the pack fails before dispatch", async () => {
+    const r = await rig();
+    const draft = await typed(r, THREAD_TARGET, "still editable");
+    await sendOf(r, draft, () => {
+      throw new r.send.FirstSendValidationError(
+        "Check the model before sending.",
+      );
+    });
+    const editable = await stored(r, draft);
+    expect(editable).toMatchObject({
+      submission: null,
+      issue: null,
+      content: doc("still editable"),
+    });
+    const dispatch = vi.fn<Dispatch>(created(draft));
+    await sendOf(r, editable, dispatch);
+    expect(dispatch).toHaveBeenCalledTimes(1);
+  });
   it("freezes nothing and sends nothing while a chosen setting has no value", async () => {
     const r = await rig();
     const draft = await typed(r, THREAD_TARGET, "hello");
@@ -507,6 +525,18 @@ describe("Retry", () => {
     return { draft, first, request: first.mock.calls[0][0] };
   }
 
+  it("a local refusal on a retry cannot unfreeze a request that may have arrived", async () => {
+    const r = await rig();
+    const { draft, request } = await failedOnce(r, "hello");
+    await sendOf(r, await stored(r, draft), () => {
+      throw new r.send.FirstSendValidationError(
+        "Check the model before sending.",
+      );
+    });
+    const retry = await stored(r, draft);
+    expect(retry.submission?.request).toEqual(request);
+    expect(retry.issue?.retryable).toBe(true);
+  });
   it("sends the same frozen request: same chat, message and action ids", async () => {
     const r = await rig();
     const { draft, request } = await failedOnce(r, "hello");

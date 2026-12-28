@@ -96,6 +96,7 @@ import {
   type ChatComposerSubmitSource,
 } from "@/lib/chats/resolve-steer-submit";
 import {
+  startsSidePrompt,
   splitLeadingSideChatCommand,
   type SideChatCommandName,
 } from "@/lib/chats/side-chat-command";
@@ -184,6 +185,8 @@ export type ComposerFilesSupply = (
 const UNCONFIRMED_SEND = "Couldn't confirm the send. Try again.";
 
 interface UseChatComposerSubmitArgs {
+  /** Which engine this bound chat checked. Undefined when both actions use the default. */
+  readonly sidePrompt?: boolean | undefined;
   readonly editorReadyTick?: number;
   readonly activeBox?: boolean;
   readonly readBoxRevision?: () => number;
@@ -452,6 +455,7 @@ export function useChatComposerSubmit(
 ): ChatComposerSubmitResult {
   const {
     taskId,
+    sidePrompt,
     activeBox,
     readBoxRevision,
     editorReadyTick,
@@ -1109,6 +1113,12 @@ export function useChatComposerSubmit(
         // so it reads the same live document the send would, and the annotation
         // atoms appended above are transparent to the leading-token scan.
         if (onSideChat !== null) {
+          // Chips, held edits and resolved crops must still target the line
+          // whose readiness the composer checked at this press.
+          if (!samePromptTarget(sidePrompt, submittedContent)) {
+            noteRefusedSubmit("after-attachments");
+            return;
+          }
           const sideChat = splitLeadingSideChatCommand(submittedContent);
           if (sideChat !== null) {
             // A `/btw` prompt does NOT go to this chat's stream - it becomes a
@@ -1616,6 +1626,7 @@ export function useChatComposerSubmit(
       waitForReady,
       waitingForPictures,
       pendingStopAtPress,
+      sidePrompt,
       submitBlocked,
       targetHostId,
       taskId,
@@ -1968,6 +1979,15 @@ const EMPTY_ANNOTATION_IMAGES: ReadonlyArray<AnnotationImageAtom> = [];
 
 interface ComposerDraftSidecars {
   readonly annotationRecords: ReadonlyArray<BrowserAnnotationRecord>;
+}
+
+function samePromptTarget(
+  sidePrompt: boolean | undefined,
+  content: JsonContent,
+) {
+  return (
+    sidePrompt === undefined || startsSidePrompt(content, false) === sidePrompt
+  );
 }
 
 /** The deliveries a stored draft is held by; a box with none has none. */

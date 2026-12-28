@@ -42,6 +42,11 @@ import { isHostSwitcherListInteraction } from "@/components/settings/host-scope/
 import { SurfaceActivityProvider } from "@/components/home/composer/surface-activity-context";
 import { useSurfaceActivity } from "@/components/home/composer/surface-activity-hooks";
 import { useFocusedPaneModalOpen } from "@/components/epic-tabs/pane-visibility-context";
+import { ChatModelContext } from "./chat-model-label";
+import {
+  ChatOpencodeLineContext,
+  ChatOpencodeLineHeldContext,
+} from "@/hooks/harnesses/chat-opencode-line-context";
 import { useComposerToolbarStore } from "@/components/home/hooks/use-composer-toolbar-store";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
@@ -238,7 +243,15 @@ export const ChatForkDialog = memo(function ChatForkDialog(
   // its split pane loses focus.
   return (
     <SurfaceActivityProvider active={presentedOpen}>
-      <ChatForkDialogBody {...props} />
+      {/* The destination owns the default engine and model label, even
+          when this dialog is rendered inside the source chat tile. */}
+      <ChatModelContext value={null}>
+        <ChatOpencodeLineHeldContext value={null}>
+          <ChatOpencodeLineContext value={null}>
+            <ChatForkDialogBody {...props} />
+          </ChatOpencodeLineContext>
+        </ChatOpencodeLineHeldContext>
+      </ChatModelContext>
     </SurfaceActivityProvider>
   );
 });
@@ -624,6 +637,7 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
     {
       hostClient: selectedHostClient,
       hostId: selectedHostId,
+      verifyOnPackChangeOnly: true,
       // A fork CREATES a chat; nothing has negotiated a `chat.subscribe` line
       // for it yet, so the harness-catalog line decides `auto` alone.
       chatLineCarriesAutoMode: null,

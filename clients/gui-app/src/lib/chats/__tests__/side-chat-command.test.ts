@@ -336,8 +336,9 @@ it.each(["btw", "side"])(
           },
         ],
       });
-      expect(startsSidePrompt(doc(" "))).toBe(false);
-      expect(startsSidePrompt(doc(" a question"))).toBe(true);
+      expect(startsSidePrompt(doc(" "), false)).toBe(false);
+      expect(startsSidePrompt(doc(" "), true)).toBe(true);
+      expect(startsSidePrompt(doc(" a question"), false)).toBe(true);
     }
   },
 );

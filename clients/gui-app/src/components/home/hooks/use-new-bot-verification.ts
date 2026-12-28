@@ -1,6 +1,6 @@
 import { useStore } from "zustand";
 import type { ComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
-import { use, useLayoutEffect, useRef } from "react";
+import { use, useLayoutEffect, useRef, useState } from "react";
 import {
   notifyManager,
   QueryClientContext,
@@ -11,6 +11,12 @@ import type { HostRpcRegistry } from "@/lib/host";
 import type { SingleHostQueryResult } from "@/hooks/host/use-host-query";
 import { onReadAfterNow, readNow } from "@/lib/query/read-after-now";
 import { useSurfacePresence } from "@/components/epic-tabs/surface-presence";
+
+type Check = "installation" | "recovery" | "both" | null;
+
+function afterRecovery(check: Check): Check {
+  return check === "installation" || check === "both" ? "both" : "recovery";
+}
 
 type Read = Pick<SingleHostQueryResult<unknown>, "entryHash" | "refetch">;
 
@@ -60,6 +66,9 @@ export function useNewBotVerification(input: {
   hostId: string | null;
   active: boolean;
   managed: boolean;
+  strict: boolean;
+  matches: boolean;
+  version: string | undefined;
   installing: boolean;
   cached: boolean;
   providers: Read;
@@ -76,20 +85,39 @@ export function useNewBotVerification(input: {
     ? JSON.stringify([hostId, providerKey, harnessKey, modelKey])
     : null;
   const current = useRef<string | null>(null);
-  const owed = useRef<"installation" | "recovery" | null>(null);
+  const owed = useRef<Check>(null);
   const checking = useStore(store, (state) => state.checkingNewBot === true);
-  const { cached } = input;
+  const { cached, strict, version, matches } = input;
+  const lastVersion = useRef<string | undefined>(undefined);
+  const [needsMatch, setNeedsMatch] = useState(false);
   // A refresh of the same slot changes isFetchedAfterMount. Only a
   // change in scope can turn that initial observation into a new check.
   useLayoutEffect(() => {
-    if (current.current === scope) return;
-    current.current = scope;
-    if (scope && cached && !installing) owed.current = "recovery";
-  }, [scope, cached, installing]);
+    if (current.current !== scope) {
+      current.current = scope;
+      lastVersion.current = undefined;
+      if (!strict) owed.current = null;
+      else if (scope && cached && !installing) owed.current = "recovery";
+      setNeedsMatch(false);
+    }
+    // A host can finish an upgrade while disconnected. Only two known
+    // versions of the same pack establish that the engine changed.
+    const changed =
+      version && lastVersion.current && lastVersion.current !== version;
+    if (version) lastVersion.current = version;
+    if (installing || changed) {
+      owed.current =
+        owed.current === "recovery" || owed.current === "both"
+          ? "both"
+          : "installation";
+      setNeedsMatch(true);
+    }
+  }, [scope, strict, cached, installing, version]);
   useLayoutEffect(() => {
-    const mark = (reason: "installation" | "recovery" | null) => {
+    const mark = (reason: Check) => {
       owed.current = reason;
-      const checkingNewBot = reason !== null;
+      const checkingNewBot =
+        reason !== null && (strict || reason !== "recovery");
       if ((store.getState().checkingNewBot === true) !== checkingNewBot)
         store.setState({ checkingNewBot });
     };
@@ -97,7 +125,6 @@ export function useNewBotVerification(input: {
       mark(null);
       return;
     }
-    if (installing && !owed.current) owed.current = "installation";
     mark(owed.current);
     if (!queryClient || !client || !hostId) return;
     // An off-screen composer must remember a reconnect without starting
@@ -109,7 +136,7 @@ export function useNewBotVerification(input: {
         event.currentHostId !== hostId
       )
         return;
-      owed.current = "recovery";
+      owed.current = afterRecovery(owed.current);
       refresh?.();
     });
     const leave = presence.during(() => {
@@ -121,7 +148,7 @@ export function useNewBotVerification(input: {
           { entryHash: harnessKey, refetch: readHarnesses },
           { entryHash: modelKey, refetch: readModels },
         ];
-        if (owed.current === "recovery")
+        if (owed.current !== "installation")
           reads.push({ entryHash: providerKey, refetch: readProviders });
         cancel = verify(cache, reads, () => mark(null));
       }
@@ -142,6 +169,8 @@ export function useNewBotVerification(input: {
   }, [
     store,
     scope,
+    strict,
+    version,
     installing,
     queryClient,
     presence,
@@ -154,5 +183,8 @@ export function useNewBotVerification(input: {
     readHarnesses,
     readModels,
   ]);
-  return managed && checking;
+  useLayoutEffect(() => {
+    if (matches && !checking && !owed.current) setNeedsMatch(false);
+  }, [matches, checking]);
+  return managed && (checking || (needsMatch && !matches));
 }

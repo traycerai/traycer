@@ -231,7 +231,7 @@ function truncateTitle(text: string): string {
 
 // A side prompt opens a new conversation. A bare command just opens
 // a box, without launching a model. Subscribe to that distinction only.
-export function startsSidePrompt(content: JsonContent) {
+export function startsSidePrompt(content: JsonContent, hasCrop: boolean) {
   const side = splitLeadingSideChatCommand(content);
-  return side !== null && contentIsSubmittable(side.rest);
+  return side !== null && (hasCrop || contentIsSubmittable(side.rest));
 }
