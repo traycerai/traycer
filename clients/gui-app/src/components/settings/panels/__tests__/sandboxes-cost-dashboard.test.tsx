@@ -418,11 +418,15 @@ describe("Settings › Sandboxes cost card", () => {
     expect(screen.getByRole("button", { name: "Alpha" })).toBeDefined();
   });
 
-  it("says usage is unavailable and reads it again on Retry", async () => {
+  it("says usage is unavailable on one line and reads it again on Retry", async () => {
     host.coverage = "unavailable";
     const user = userEvent.setup();
     renderPage(WITH_SANDBOXES);
     await screen.findByText("Sandbox usage unavailable.");
+    expect(screen.queryByTestId("sandboxes-cost-total")).toBeNull();
+    expect(screen.queryByRole("tablist", { name: "Window" })).toBeNull();
+    expect(screen.queryByText("Highest charges")).toBeNull();
+    expect(screen.queryByTestId("sandboxes-cost-see-all")).toBeNull();
 
     host.coverage = "complete";
     await user.click(
@@ -431,6 +435,7 @@ describe("Settings › Sandboxes cost card", () => {
 
     await findTotal("$1.75");
     expect(screen.queryByText("Sandbox usage unavailable.")).toBeNull();
+    expect(screen.getByText("Highest charges")).toBeDefined();
   });
 
   it.each([
