@@ -28,6 +28,8 @@ import {
 export const INDEX_EXPORT_METHOD = "epic.index.exportSelection";
 const BODY_METHOD = "artifact.subscribe";
 const BODY_MOVED = Symbol("bodyMoved");
+const BODY_RETRY = Symbol("bodyRetry");
+const PARALLEL_BODY_READS = 2;
 
 export class ArtifactExportReadDeferred extends Error {
   constructor() {
@@ -166,21 +168,21 @@ function openPlan(
 
 async function readBody(
   client: ExportStreamClient,
-  epicId: string,
-  entry: ExportBodyIdentity,
+  entry: ExportBodyIdentity & { readonly epicId: string },
   signal: AbortSignal,
-): Promise<string | null> {
-  const request = {
-    epicId,
-    artifactId: entry.artifactId,
-    authorityEpoch: entry.authorityEpoch,
-    identityGuard: null,
-  };
+  park: () => boolean,
+): Promise<string | null | typeof BODY_RETRY> {
+  const request = { ...entry, identityGuard: null };
   const open = (): Promise<BodyRead> => {
     signal.throwIfAborted();
     if (!supportsCurrentExportBody(client.getMethodSchemaVersion(BODY_METHOD)))
       return Promise.resolve(null);
-    return waitForBody(client.subscribe(BODY_METHOD, request), entry, signal);
+    return waitForBody(
+      client.subscribe(BODY_METHOD, request),
+      entry,
+      signal,
+      park,
+    );
   };
   const first = await open();
   if (first !== BODY_MOVED) return first;
@@ -190,12 +192,13 @@ async function readBody(
   return reopened === BODY_MOVED ? null : reopened;
 }
 
-type BodyRead = string | null | typeof BODY_MOVED;
+type BodyRead = string | null | typeof BODY_MOVED | typeof BODY_RETRY;
 
 function waitForBody(
   session: IStreamSession,
   entry: ExportBodyIdentity,
   signal: AbortSignal,
+  park: () => boolean,
 ): Promise<BodyRead> {
   const result = Promise.withResolvers<BodyRead>();
   let doc: Y.Doc | null = null;
@@ -244,6 +247,7 @@ function waitForBody(
     if (code === "staleAuthorityEpoch") result.reject(interrupted());
     else if (code === "bodyMoved") result.resolve(BODY_MOVED);
     else if (terminal) result.resolve(null);
+    else if (!park()) result.resolve(BODY_RETRY);
   };
   const onAbort = (): void => result.reject(signal.reason);
   signal.addEventListener("abort", onAbort, { once: true });
@@ -354,23 +358,71 @@ export async function readArtifactExportBodies({
   });
   rememberProgress?.(() => (read > 0 ? result() : null));
 
-  // A waiting body must leave room to read the rest of the branch. Keep the
-  // number of live document leases bounded even for large archives.
-  await mapWithConcurrency(sources, 2, async (source, index) => {
-    await beforeBody?.(source.id, signal);
-    const markdown = await readBody(
-      client,
-      epicId,
-      { artifactId: source.id, authorityEpoch },
-      signal,
+  const abort = new AbortController();
+  const bodySignal = AbortSignal.any([signal, abort.signal]);
+  const parked = new Set<Promise<void>>();
+  let pending = sources.map((source, index) => ({ source, index }));
+
+  const readRound = async () => {
+    const round = pending;
+    pending = [];
+    await mapWithConcurrency(
+      round,
+      PARALLEL_BODY_READS,
+      ({ source, index }) => {
+        const slot = Promise.withResolvers<void>();
+        const task: Promise<void> = (async () => {
+          bodySignal.throwIfAborted();
+          // This await also lets the callback capture the task before it opens
+          // a stream, whose first frame may arrive as soon as we subscribe.
+          await beforeBody?.(source.id, bodySignal);
+          const markdown = await readBody(
+            client,
+            { epicId, artifactId: source.id, authorityEpoch },
+            bodySignal,
+            () => {
+              if (parked.has(task)) return true;
+              if (parked.size >= PARALLEL_BODY_READS) return false;
+              parked.add(task);
+              slot.resolve();
+              return true;
+            },
+          );
+          bodySignal.throwIfAborted();
+          if (markdown === BODY_RETRY) {
+            pending.push({ source, index });
+          } else if (markdown !== null) {
+            artifacts[index] = { ...source, markdown };
+            read += 1;
+          }
+        })()
+          .catch((error: unknown) => abort.abort(error))
+          .finally(() => {
+            parked.delete(task);
+          });
+        return Promise.race([task, slot.promise]);
+      },
     );
-    signal.throwIfAborted();
-    if (markdown !== null) {
-      artifacts[index] = { ...source, markdown };
-      read += 1;
+    bodySignal.throwIfAborted();
+  };
+
+  try {
+    await readRound();
+    while (pending.length > 0) {
+      // Try the overflow after visiting every unread entry. If they are still
+      // unavailable, let one of the two parked subscriptions finish before
+      // reopening them again.
+      await readRound();
+      if (pending.length > 0 && parked.size >= PARALLEL_BODY_READS)
+        await Promise.race(parked);
+      bodySignal.throwIfAborted();
     }
-  });
-  return result();
+    await Promise.all(parked);
+    bodySignal.throwIfAborted();
+    return result();
+  } finally {
+    abort.abort();
+  }
 }
 
 export async function readIndexedArtifactExport(args: {

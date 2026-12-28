@@ -2133,18 +2133,26 @@ function SidebarBulkDeleteController(props: {
         ? (chatsById[target.id]?.hostId ?? sessionHostId)
         : (recordById.get(target.id)?.hostId ?? sessionHostId);
     void Promise.allSettled(
-      targets.map((target) => {
+      targets.map((target, index) => {
         switch (target.kind) {
           case "artifact":
-            return deleteArtifact.mutateAsync({
-              epicId: props.epicId,
-              artifactId: target.id,
-              ...captureDeleteConfirmation({
-                taskId: props.epicId,
+            return deleteArtifact
+              .mutateAsync({
+                epicId: props.epicId,
                 artifactId: target.id,
-                artifacts: confirmedArtifacts,
-              }),
-            });
+                ...captureDeleteConfirmation({
+                  taskId: props.epicId,
+                  artifactId: target.id,
+                  artifacts: confirmedArtifacts,
+                }),
+              })
+              .then((reply) => {
+                if (reply.deleted) {
+                  for (const id of markedIdsByTarget[index])
+                    useEpicCanvasStore.getState().markArtifactSelfDeleted(id);
+                }
+                return reply;
+              });
           case "chat":
             return deleteChat.mutateAsync({
               epicId: props.epicId,
