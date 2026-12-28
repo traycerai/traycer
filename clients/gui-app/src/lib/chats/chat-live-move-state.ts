@@ -406,11 +406,14 @@ export function isChatLiveMoveActiveForHost(chat: ChatServingKey): boolean {
 }
 
 export function useChatLiveMove(
-  epicId: string,
+  epicId: string | null,
   chatId: string,
 ): ChatLiveMoveState | null {
-  const key = keyOf(epicId, chatId);
-  const read = useCallback(() => entries.get(key)?.state ?? null, [key]);
+  const key = epicId === null ? null : keyOf(epicId, chatId);
+  const read = useCallback(
+    () => (key === null ? null : (entries.get(key)?.state ?? null)),
+    [key],
+  );
   return useSyncExternalStore(subscribe, read, read);
 }
 

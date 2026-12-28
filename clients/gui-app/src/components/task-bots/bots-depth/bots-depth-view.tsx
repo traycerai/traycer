@@ -1,3 +1,4 @@
+import { useChatRowMove } from "@/hooks/chats/use-chat-row-move";
 import {
   use,
   useLayoutEffect,
@@ -309,6 +310,7 @@ function BotsDepthBody(props: {
       ) : null}
       {selected !== null && !listFolded ? (
         <BotsDepthWorkers
+          epicId={epicId}
           // A new row starts its list over: the search, the page.
           key={selected.id}
           rows={rows}
@@ -524,7 +526,7 @@ function FrontRow(props: {
         {row.thread === null ? (
           <BotRowBody row={row} epicId={props.epicId} />
         ) : (
-          <ThreadRowBody row={row} thread={row.thread} />
+          <ThreadRowBody epicId={props.epicId} row={row} thread={row.thread} />
         )}
       </button>
     </>
@@ -536,6 +538,7 @@ function BotRowBody(props: {
   readonly epicId: string;
 }): ReactNode {
   const { bot } = props.row;
+  const move = useChatRowMove(props.epicId, bot.chat.id);
   const now = useSampledNow();
   const pausedService = usePausedService(props.epicId, bot.chat.id);
   return (
@@ -551,8 +554,10 @@ function BotRowBody(props: {
           {displayTitle(bot.chat.title, "bot")}
         </span>
         <BotStateMarks
-          state={bot.state}
-          activity={botActivityParts(bot.state, bot.chat, false, now)}
+          state={move?.state ?? bot.state}
+          activity={
+            move?.activity ?? botActivityParts(bot.state, bot.chat, false, now)
+          }
           pausedService={pausedService}
           className="pointer-events-none"
         />
@@ -562,16 +567,24 @@ function BotRowBody(props: {
 }
 
 function ThreadRowBody(props: {
+  readonly epicId: string;
   readonly row: DepthRow;
   readonly thread: TaskThreadSummary;
 }): ReactNode {
-  const { row, thread } = props;
+  const { row } = props;
+  const move = useChatRowMove(props.epicId, props.thread.chat.id);
+  const thread = move?.state ?? props.thread;
   const title = useThreadDisplayTitle(row.chat);
   return (
     <>
       <ThreadMark className="size-3.5" />
       <span className="min-w-0 flex-1 truncate">{title}</span>
-      {thread.activity === "working" ? <WorkingDots /> : null}
+      {thread.activity === "working" ? (
+        <>
+          <WorkingDots />
+          <span className="sr-only">{move?.activity.word ?? "Working"}</span>
+        </>
+      ) : null}
       {thread.activity === "waiting" ? (
         <StatusGlyph
           status="background"
