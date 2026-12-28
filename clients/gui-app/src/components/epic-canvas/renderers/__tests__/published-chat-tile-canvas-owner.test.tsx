@@ -1,3 +1,4 @@
+import { lookupRow } from "@/lib/chats/__tests__/chat-lookup-fixture";
 import {
   cloudPartRequests,
   cloudResolverRequests,
@@ -554,6 +555,76 @@ describe("TabGroupView with the live and published chat renderers", () => {
       ).not.toBeNull();
     },
   );
+
+  it("rejects a namesake’s jump in a published copy whose local record states its public ID", async () => {
+    const authority = createCanvasAuthority("dead");
+    const node = { ...OWNER_NODE, instanceId: "copy-with-stated-public-id" };
+    openCanvasChat(node);
+    renderCanvas();
+    await advanceLegendListTime(0);
+    await waitForCanvasHandle(node, "pool");
+    act(() => {
+      canvas.canvasStreamCallbacks[0].onConnectionStatus(
+        "open",
+        null,
+        null,
+        null,
+      );
+    });
+    act(() => restoreCanvasOwner(authority));
+    await waitFor(() => expect(canvas.canvasStreamCallbacks).toHaveLength(2));
+    await waitForCanvasHandle(node, "owner");
+    act(() => {
+      canvas.canvasStreamCallbacks[1].onConnectionStatus(
+        "closed",
+        FATAL_OWNER_STORE_REFUSAL,
+        null,
+        null,
+      );
+    });
+    expect(await screen.findByText("here is the change")).not.toBeNull();
+
+    const publicId = "agt-published-copy";
+    act(() => {
+      canvas.session.store.getState().applyChatRecordRefs(
+        [
+          lookupRow(node.id, {
+            publicId,
+            ownerUserId: "u-1",
+            originHostId: node.hostId,
+            docResident: true,
+          }),
+        ],
+        null,
+        true,
+        "u-1",
+      );
+    });
+
+    const ask = (id: string) =>
+      act(() => {
+        useChatTranscriptJumpStore.getState().requestJump({
+          tileInstanceId: node.instanceId,
+          chatId: node.id,
+          publicId: id,
+          target: { kind: "message", messageId: "m-assistant" },
+        });
+      });
+    ask("agt-namesake");
+    await advanceLegendListTime(0);
+    expect(
+      useChatTranscriptJumpStore.getState().requestsByTileId[node.instanceId],
+    ).toBeUndefined();
+    expect(
+      document.querySelector('[data-navigation-highlighted="true"]'),
+    ).toBeNull();
+
+    ask(publicId);
+    await advanceLegendListTime(0);
+    expect(
+      document.querySelector('[data-navigation-highlighted="true"]'),
+    ).not.toBeNull();
+  });
 
   it("switches from the held pool view to the refused ready owner copy", async () => {
     const authority = createCanvasAuthority("dead");

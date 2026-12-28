@@ -3491,13 +3491,9 @@ function useQuoteJumpForView(
     parked?.glide !== undefined && parked.glide !== view
       ? parked.requestId
       : null;
-  const retireRef = useRef(retire);
-  useLayoutEffect(() => {
-    retireRef.current = retire;
-  });
   useEffect(() => {
-    if (foreignId !== null) retireRef.current(foreignId);
-  }, [foreignId]);
+    if (foreignId !== null) retire(foreignId);
+  }, [foreignId, retire]);
   return foreignId === null ? parked : undefined;
 }
 
@@ -3921,6 +3917,24 @@ function textStillDrawn(
     : null;
 }
 
+function useClearAbortedScrollRequest(
+  issued: IssuedScrollRequest | null,
+  setIssued: Dispatch<SetStateAction<IssuedScrollRequest | null>>,
+): void {
+  const signal = issued?.request.jump?.signal;
+  useLayoutEffect(() => {
+    if (signal === undefined) return;
+    const clear = () =>
+      setIssued((current) => (current === issued ? null : current));
+    if (signal.aborted) {
+      clear();
+      return;
+    }
+    signal.addEventListener("abort", clear, { once: true });
+    return () => signal.removeEventListener("abort", clear);
+  }, [issued, setIssued, signal]);
+}
+
 /**
  * Hands the tile's body its transcript. Hiding and revealing switch the store
  * it is read from during render, but not the fields, unless the chat missed
@@ -3934,6 +3948,7 @@ function ChatTileTranscriptView(props: ChatTileSessionViewProps) {
   );
   const [issuedScrollRequest, setIssuedScrollRequest] =
     useState<IssuedScrollRequest | null>(null);
+  useClearAbortedScrollRequest(issuedScrollRequest, setIssuedScrollRequest);
   const opening = useViewOpening(
     props,
     courierSkin,
@@ -4208,11 +4223,13 @@ function useDrawnChatJumpIdentity(
     readonly node: { readonly id: string };
   },
   listed: CloudChatSummaryV13 | undefined,
+  copyOwnerHostId: string | undefined,
 ) {
   const drawnChat = useStore(view.drawnSession, (state) => state.chat);
   const chatId = drawnChat?.id ?? listed?.identity.chatId ?? view.node.id;
-  const ownerHostId = drawnChat?.hostId ?? listed?.ownerHostId ?? null;
-  const ownerUserId = drawnChat?.userId ?? listed?.identity.ownerUserId ?? null;
+  const ownerHostId =
+    listed?.ownerHostId ?? copyOwnerHostId ?? drawnChat?.hostId ?? null;
+  const ownerUserId = listed?.identity.ownerUserId ?? drawnChat?.userId ?? null;
   const recordPublicId = useMaybeEpicStore(
     (state) =>
       publicIdOfHeldChat(
@@ -4425,6 +4442,7 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
   const { chatId, publicId: drawnPublicId } = useDrawnChatJumpIdentity(
     view,
     props.cloudChat,
+    props.isLiveSession ? undefined : props.ownerHostId,
   );
   const dropJump = useCallback(() => {
     useChatTranscriptJumpStore.getState().finishJump(jumpInstanceId, null);
@@ -4689,7 +4707,6 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
   // rule is {@link hostLocatorForJumpTarget}'s.
   const hostLocatorTarget = useMemo<TranscriptRowLocator | null>(() => {
     if (transcriptJumpTarget === null) return null;
-    if (!view.ownRowsLoaded) return null;
     return hostLocatorForJumpTarget({
       target: transcriptJumpTarget,
       transcriptWindow: view.transcriptWindow,
@@ -4704,7 +4721,6 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
     view.lower.approvals.pendingApprovals,
     view.lower.approvals.pendingFileEditApprovals,
     view.messages,
-    view.ownRowsLoaded,
     view.transcriptWindow,
   ]);
   const { answer: locateAnswer, poolStream } = useChatTileLocate({
@@ -5036,16 +5052,18 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
 
   // The chat's reactions reach every bubble under it from here, around the
   // whole tile, so no part of the tree below is wrapped for them.
+  const attachmentScopeWithJump = useMemo(
+    () => ({
+      ...attachmentScope,
+      transcriptJump: {
+        tileInstanceId: jumpInstanceId,
+        publicId: drawnPublicId,
+      },
+    }),
+    [attachmentScope, drawnPublicId, jumpInstanceId],
+  );
   const tile = (
-    <ChatAttachmentScopeContext.Provider
-      value={{
-        ...attachmentScope,
-        transcriptJump: {
-          tileInstanceId: jumpInstanceId,
-          publicId: drawnPublicId,
-        },
-      }}
-    >
+    <ChatAttachmentScopeContext.Provider value={attachmentScopeWithJump}>
       <ChatDiffTargetContext.Provider value={diffOpener}>
         <ChatScrollToBlockContext.Provider value={scrollToTranscriptBlock}>
           <SubagentContinueAsChatContext.Provider

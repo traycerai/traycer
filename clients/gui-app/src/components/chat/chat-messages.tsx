@@ -5656,8 +5656,11 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   useLayoutEffect(
     () => () => {
       const pending = pendingScrollRequestLandingRef.current;
-      if (
-        pending?.stopJump ||
+      if (pending?.stopJump) {
+        pendingScrollRequestLandingRef.current = null;
+        pending.stopJump();
+        pending.holdAt?.(null);
+      } else if (
         pending?.unread ||
         pending?.holdAt ||
         pending?.waitingForUnread
@@ -10204,6 +10207,11 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     ],
   );
 
+  const takeFindNavigation = useCallback(() => {
+    onReaderMovedRef.current?.();
+    releaseForExplicitNavigation();
+  }, [releaseForExplicitNavigation]);
+
   // Find scans the records the client HOLDS. On the windowed line that is a
   // subset, so the bar has to say so - a count over a subset presented as a
   // total is wrong in the one direction a reader cannot detect.
@@ -10307,7 +10315,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     openFoldOverRow,
     getScroller,
     scrollToLocation: issueFreeTimelineNavigation,
-    cancelManualNavigation: releaseForExplicitNavigation,
+    cancelManualNavigation: takeFindNavigation,
     getNavigationGeneration: getReaderNavigationGeneration,
     setScrolledActiveUserMessageIdIfChanged,
     openSubagentId: subagentDrillIn.openId,

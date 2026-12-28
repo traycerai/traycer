@@ -1,3 +1,8 @@
+import {
+  TileFindContext,
+  type TileFindContextValue,
+} from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
+import type { TileFindAdapter } from "@/stores/tile-find";
 import { processReleasedHosts } from "@traycer-clients/shared/host-transport/released-sign-on";
 // First, so that it takes the mocked `useHostBinding` below: loaded from inside
 // the runtime's own mock, through the runtime provider, it would get the real one.
@@ -659,6 +664,8 @@ function requestWithOptionsFromHost(
   params: HostRequestParams | undefined,
 ): Promise<unknown> {
   if (method === "chat.locateRow") return locateFromHost(hostId, params);
+  if (method === "epic.readChatAttachment")
+    return requestFromHost(hostId, method, params);
   if (method === "epic.createChat")
     return requestFromHost(hostId, method, params);
   if (method === "drafts.findFiles")
@@ -14538,6 +14545,40 @@ describe("<ChatTile />", () => {
     }
   });
 
+  it("does not re-read an in-flight transcript image when a new message streams in", async () => {
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
+    renderChatTile();
+    await waitForChatTileLoaded();
+    const attachmentReads = () =>
+      workspaceRpcTestState.methods.filter(
+        (method) => method === "epic.readChatAttachment",
+      );
+    act(() => {
+      emitChatSnapshotWithMessages({
+        callbacks: chatHarness.callbacks(),
+        access: "owner",
+        queueItems: [],
+        settings: SESSION_SETTINGS,
+        messages: [hostUserMessageWithImage()],
+        activeTurn: null,
+      });
+    });
+    await waitFor(() => expect(attachmentReads()).toHaveLength(1));
+
+    act(() => {
+      emitChatSnapshotWithMessages({
+        callbacks: chatHarness.callbacks(),
+        access: "owner",
+        queueItems: [],
+        settings: SESSION_SETTINGS,
+        messages: [hostUserMessageWithImage(), deliveredA2aUserMessage()],
+        activeTurn: null,
+      });
+    });
+    await settleLegendList();
+    expect(attachmentReads()).toHaveLength(1);
+  });
+
   // W-10. The helper-level cases in `landing-image-gc-holder-roots` and
   // `composer-holder-image-bytes` drive `useImageContentRoot` directly and
   // release it by UNMOUNTING, which is the park. That is not what Escape or
@@ -23269,7 +23310,13 @@ describe("<ChatTile />", () => {
     });
   });
 
-  it("routes a cold block jump through the pool and scrolls when its row arrives", async () => {
+  it.each([
+    { result: "lands when its row arrives", find: false },
+    {
+      result: "releases the held row when a newer loaded Find hit takes over",
+      find: true,
+    },
+  ])("a cold block jump through the pool $result", async ({ find }) => {
     poolChatRoutingTestState.enabled = true;
     harness.teardown();
     chatHarness.teardown();
@@ -23281,11 +23328,23 @@ describe("<ChatTile />", () => {
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false, gcTime: 0 } },
     });
+    let activeAdapter: TileFindAdapter | null = null;
+    const findContext: TileFindContextValue = {
+      tileInstanceId: CHAT_ARTIFACT.instanceId,
+      registerAdapter: (adapter) => {
+        activeAdapter = adapter;
+        return () => {
+          if (activeAdapter === adapter) activeAdapter = null;
+        };
+      },
+    };
     render(
-      chatTileTestTree(queryClient, true, {
-        ...CHAT_ARTIFACT,
-        ownerUserId: "owner-1",
-      }),
+      <TileFindContext value={findContext}>
+        {chatTileTestTree(queryClient, true, {
+          ...CHAT_ARTIFACT,
+          ownerUserId: "owner-1",
+        })}
+      </TileFindContext>,
     );
     await advanceLegendListTime(0);
     const handle = __getChatSessionRegistryForTests()
@@ -23323,6 +23382,24 @@ describe("<ChatTile />", () => {
       expect(handle?.store.getState().heldJumpOrdinals).toEqual([1]);
     });
 
+    if (find) {
+      await act(async () => {
+        if (activeAdapter === null)
+          throw new Error("Find adapter was not registered");
+        await activeAdapter.search({
+          requestId: 1,
+          query: "Windowed pool message",
+          matchCase: false,
+        });
+      });
+      expect(handle?.store.getState().heldJumpOrdinals).toEqual([]);
+      expect(
+        useChatTranscriptJumpStore.getState().requestsByTileId[
+          CHAT_ARTIFACT.instanceId
+        ],
+      ).toBeUndefined();
+    }
+
     act(() => {
       chatHarness.callbacks().onWindowedSnapshot(
         poolWindowedSnapshot({
@@ -23335,6 +23412,14 @@ describe("<ChatTile />", () => {
     await waitFor(() => {
       expect(screen.getByText("Pool located assistant text")).toBeTruthy();
     });
+    if (find) {
+      expect(
+        document.querySelector(
+          '[data-block-id="pool-located-block"][data-navigation-highlighted="true"]',
+        ),
+      ).toBeNull();
+      return;
+    }
     await waitFor(() => {
       expect(
         document.querySelector(

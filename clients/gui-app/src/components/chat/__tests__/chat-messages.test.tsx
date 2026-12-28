@@ -14529,6 +14529,56 @@ describe("ChatMessages scroll policy", () => {
         expect(held.callCount()).toBe(1);
       });
 
+      it("lets a replacement transcript finish a jump the old list accepted", async () => {
+        const messages = makeCompletedTranscript(30);
+        const target = messages[10];
+        const instanceId = "accepted-jump-replacement";
+        const jumps = useChatTranscriptJumpStore;
+        const current = () => jumps.getState().requestsByTileId[instanceId];
+        const onScrollRequestSettled = vi.fn(() => {
+          const jump = current();
+          if (jump !== undefined)
+            jumps.getState().finishJump(instanceId, jump.requestId);
+        });
+        const options = { messages, instanceId, onScrollRequestSettled };
+        const live = renderChatMessages(options);
+        await settleLegendList();
+        jumps.getState().requestJump({
+          tileInstanceId: instanceId,
+          chatId: "chat",
+          publicId: null,
+          target: { kind: "message", messageId: target.id },
+        });
+        const jump = current();
+        if (jump === undefined) throw new Error("expected a pending jump");
+        const scrollRequest: ChatMessageScrollRequest = {
+          kind: "message",
+          messageId: target.id,
+          blockId: null,
+          requestId: 402,
+          jump,
+        };
+        const held = holdScrollToOffsetWrites(requireList());
+        onTestFinished(() => held.spy.mockRestore());
+        live.rerenderWith({ scrollRequest });
+        expect(held.callCount()).toBe(1);
+
+        live.unmount();
+        expect(onScrollRequestSettled).not.toHaveBeenCalled();
+        expect(current()).toBe(jump);
+        expect(jump.signal.aborted).toBe(false);
+
+        renderChatMessages({ ...options, scrollRequest });
+        await settleLegendList();
+        await waitFor(() => {
+          expect(onScrollRequestSettled).toHaveBeenCalledExactlyOnceWith(
+            402,
+            "landed",
+          );
+        });
+        expect(current()).toBeUndefined();
+      });
+
       it("a pending landing survives an intact conceal and settles while still hidden", async () => {
         const messages = makeCompletedTranscript(30);
         const target = messages[10];
