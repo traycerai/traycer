@@ -237,70 +237,87 @@ describe("undoing a choice press", () => {
     expect(rig.requests).toHaveLength(2);
   });
 
-  it.each([false, true])(
-    "clears Undo when x returns to its suggested worker place (another choice: %s)",
-    async (hasOtherChoice) => {
-      const rig = makeRig(`undo-suggested-worker-${String(hasOtherChoice)}`);
-      const choices = hasOtherChoice
-        ? ([
+  it("has no Undo when the old place was the last choice", async () => {
+    const rig = makeRig("undo-suggested-worker-alone");
+    changeTaskChoices(
+      taskChoicesKey(PERSON_ID, rig.way.epicId, HOST_ID),
+      () => ({ newest: answerFrom("m0", [["x", WORKER_Z]], true) }),
+    );
+    const chats = chatsOf([
+      chat("x", { role: BOT }),
+      chat("z", { role: BOT }),
+      chat("c", { role: null }),
+    ]);
+    rig.connect();
+    const press = chooseChats(rig.way, chats, ["x"], BOT);
+    expect((await rig.next()).request).toEqual({
+      kind: "save",
+      epicId: rig.way.epicId,
+      mark: "m0",
+      choices: [],
+    });
+    rig.respond(0, answerFrom("m1", [], true));
+    await press;
+    expect(task(rig).last).toBeNull();
+    expect(pressToUndo(task(rig))).toBeNull();
+  });
+
+  it("undoes going back to the old place while another choice is left", async () => {
+    const rig = makeRig("undo-suggested-worker-with-other-choice");
+    changeTaskChoices(
+      taskChoicesKey(PERSON_ID, rig.way.epicId, HOST_ID),
+      () => ({
+        newest: answerFrom(
+          "m0",
+          [
             ["x", WORKER_Z],
             ["c", BOT],
-          ] as const)
-        : ([["x", WORKER_Z]] as const);
-      changeTaskChoices(
-        taskChoicesKey(PERSON_ID, rig.way.epicId, HOST_ID),
-        () => ({
-          newest: answerFrom("m0", choices, true),
-        }),
-      );
-      const chats = chatsOf([
-        chat("x", { role: BOT }),
-        chat("z", { role: BOT }),
-        chat("c", { role: null }),
-      ]);
-      rig.connect();
-      const press = chooseChats(rig.way, chats, ["x"], BOT);
-      const first = await rig.next();
-      expect(first.request).toEqual({
-        kind: "save",
-        epicId: rig.way.epicId,
-        mark: "m0",
-        choices: hasOtherChoice ? [{ chatId: "c", place: BOT }] : [],
-      });
-      rig.respond(
-        0,
-        answerFrom("m1", hasOtherChoice ? [["c", BOT]] : [], true),
-      );
-      await press;
-      expect(task(rig).last === null).toBe(!hasOtherChoice);
-      if (hasOtherChoice) {
-        expect(task(rig).last?.chatIds).toEqual(["x"]);
-        const undo = undoLastPress(rig.way, chats);
-        expect((await rig.next()).request).toEqual({
-          kind: "save",
-          epicId: rig.way.epicId,
-          mark: "m1",
-          choices: [
-            { chatId: "c", place: BOT },
-            { chatId: "x", place: WORKER_Z },
           ],
-        });
-        rig.respond(
-          1,
-          answerFrom(
-            "m2",
-            [
-              ["x", WORKER_Z],
-              ["c", BOT],
-            ],
-            true,
-          ),
-        );
-        await undo;
-        expect(task(rig).last).toBeNull();
-      }
-    },
-  );
+          true,
+        ),
+      }),
+    );
+    const chats = chatsOf([
+      chat("x", { role: BOT }),
+      chat("z", { role: BOT }),
+      chat("c", { role: null }),
+    ]);
+    rig.connect();
+    const press = chooseChats(rig.way, chats, ["x"], BOT);
+    expect((await rig.next()).request).toEqual({
+      kind: "save",
+      epicId: rig.way.epicId,
+      mark: "m0",
+      choices: [{ chatId: "c", place: BOT }],
+    });
+    rig.respond(0, answerFrom("m1", [["c", BOT]], true));
+    await press;
+    expect(task(rig).last?.chatIds).toEqual(["x"]);
+
+    const undo = undoLastPress(rig.way, chats);
+    expect((await rig.next()).request).toEqual({
+      kind: "save",
+      epicId: rig.way.epicId,
+      mark: "m1",
+      choices: [
+        { chatId: "c", place: BOT },
+        { chatId: "x", place: WORKER_Z },
+      ],
+    });
+    rig.respond(
+      1,
+      answerFrom(
+        "m2",
+        [
+          ["x", WORKER_Z],
+          ["c", BOT],
+        ],
+        true,
+      ),
+    );
+    await undo;
+    expect(task(rig).last).toBeNull();
+  });
 
   it("undoes the press that moved its thread and carried worker in one save", async () => {
     const rig = makeRig("undo-moved-chats");

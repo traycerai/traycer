@@ -147,6 +147,42 @@ describe("choice request lines", () => {
     ).toBeNull();
   });
 
+  it("ends an in-flight press on sign-out without carrying it into another person's session", async () => {
+    const rig = makeRig("choices-sign-out");
+    vi.useFakeTimers();
+    seed(rig.way.epicId, "r0");
+    rig.connect();
+    const press = chooseChats(rig.way, CHATS, ["a"], BOT);
+    await rig.next();
+    useAuthStore.setState({
+      status: "signed-out",
+      contextMetadata: null,
+      profile: null,
+    });
+    await press;
+    expect(state(rig.way.epicId).onTheWay.size).toBe(0);
+    expect(state(rig.way.epicId).notChosen.has("a")).toBe(false);
+
+    useAuthStore.setState({
+      status: "signed-in",
+      profile: {
+        userId: "another-person",
+        userName: "another-person",
+        email: "other@example.test",
+      },
+      contextMetadata: { userId: "another-person", username: "another-person" },
+    });
+    rig.reconnect();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(rig.requests).toHaveLength(1);
+    expect(
+      readTaskChoices(taskChoicesKey("another-person", rig.way.epicId, HOST_ID))
+        .newest,
+    ).toBeNull();
+    expect(state(rig.way.epicId).onTheWay.size).toBe(0);
+    expect(state(rig.way.epicId).notChosen.has("a")).toBe(false);
+  });
+
   it("ends a press when its task is deleted", async () => {
     const rig = makeRig("choices-task-deleted");
     vi.useFakeTimers();
