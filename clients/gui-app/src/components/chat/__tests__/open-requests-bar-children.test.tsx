@@ -226,17 +226,13 @@ describe("OpenRequestsReader with a child agent's request", () => {
     expect(screen.queryByTestId("child-request-slot")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Next request" }));
     expect(screen.queryByTestId("child-request-slot")).toBeNull();
-    const parentJump =
-      useChatTranscriptJumpStore.getState().requestsByTileId[
-        "request-fixture-tile"
-      ]?.target;
     fireEvent.click(screen.getByRole("button", { name: "Next request" }));
     expect(screen.getByTestId("child-request-slot")).toBeDefined();
     expect(
       useChatTranscriptJumpStore.getState().requestsByTileId[
         "request-fixture-tile"
-      ]?.target,
-    ).toEqual(parentJump);
+      ],
+    ).toBeUndefined();
   });
 
   it("on a phone draws no stack: the list's row for the child opens its card to decide from", () => {
