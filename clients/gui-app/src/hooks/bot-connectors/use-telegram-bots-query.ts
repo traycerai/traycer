@@ -1,3 +1,4 @@
+import { useState } from "react";
 import {
   queryOptions,
   useQuery,
@@ -71,34 +72,41 @@ function activityByBot({
 /**
  * When these bots were last active in Telegram. Apart from the list, which is
  * read every few seconds while a bot waits: this goes through each bot's
- * history. A failed read leaves no times, since bots are removed by them.
+ * history. Bots that leave need no new read, and one that comes back does. A
+ * failed read leaves no times, since bots are removed by them.
  */
 export function useTelegramActivityQuery(
   environmentId: string,
   inTelegram: readonly ConnectorBotKey[] | undefined,
 ): ReadonlyMap<string, ConnectorBotActivity> | undefined {
   const viewer = useBotConnectorViewer();
-  const bots = (inTelegram ?? []).map(usageBotKey).sort();
+  const bots = (inTelegram ?? []).map(usageBotKey);
+  const [covered, setCovered] = useState({ bots, turn: 0 });
+  const came = bots.some((bot) => !covered.bots.includes(bot));
+  if (came || bots.length < covered.bots.length)
+    setCovered({ bots, turn: covered.turn + (came ? 1 : 0) });
   const enabled = viewer.ready && bots.length > 0;
   const { data, isError, refetch } = useQuery(
     queryOptions({
       queryKey: botConnectorQueryKeys.telegramActivity(
         viewer,
         environmentId,
-        bots,
+        covered.turn,
       ),
       meta: signInReadMeta(viewer.userId, null),
       enabled,
       retry: false,
       staleTime: 0,
-      // A bot that left and came back may have been active since.
+      // Opened again, the row reads again, and never joins a read from before:
+      // a bot may have left, come back and been active since.
       gcTime: 0,
-      queryFn: async () => {
+      queryFn: async ({ signal }) => {
         const { telegram } = await sendBotConnectorRead(viewer, {
           op: "bots.telegram",
           environmentId,
           activity: true,
         });
+        signal.throwIfAborted();
         return telegram;
       },
       select: activityByBot,
