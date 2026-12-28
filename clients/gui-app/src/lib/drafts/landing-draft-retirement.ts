@@ -1,4 +1,7 @@
-import type { SentLanding } from "@traycer-clients/shared/landing-send-operations";
+import {
+  canBindLandingRevision,
+  type SentLanding,
+} from "@traycer-clients/shared/landing-send-operations";
 import { appLogger, describeLogError } from "@/lib/logger";
 import {
   desktopLandingSends,
@@ -135,14 +138,16 @@ export function bindSentLandingDelete(
   if (
     !receipt?.pendingDelete ||
     receipt.sentLanding?.landing.operationId !== target.landing.operationId ||
-    receipt.sentLanding.landing.boundRevision !== undefined
+    receipt.sentLanding.accountId !== target.accountId ||
+    receipt.sentLanding.hostId !== target.hostId ||
+    !canBindLandingRevision(receipt.sentLanding.landing, revision)
   )
     return false;
   writeRetirement(draftId, {
     ...receipt,
     sentLanding: {
-      ...target,
-      landing: { ...target.landing, boundRevision: revision },
+      ...receipt.sentLanding,
+      landing: { ...receipt.sentLanding.landing, boundRevision: revision },
     },
   });
   return !volatileRetirements.has(receiptKey(draftId));

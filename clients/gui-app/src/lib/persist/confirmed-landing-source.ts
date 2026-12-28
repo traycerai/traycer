@@ -1,7 +1,7 @@
-import { canonicalJsonSha256 } from "@traycer/protocol/environment/canonical-sha256";
+import { localLandingAuthoredDigest } from "@/lib/drafts/landing-authored-digest";
 import { getNegotiatedHostMethodVersion } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { CLOUD_DRAFT_STORE_ID } from "@/lib/drafts/draft-place";
-import { captureLandingSave } from "@/lib/drafts/landing-save-evidence";
+import { captureSupersededLandingSave } from "@/lib/drafts/landing-save-evidence";
 import { landingPlacementHostId } from "@/lib/drafts/draft-local-edits";
 import {
   landingSiblingFingerprint,
@@ -30,16 +30,29 @@ import {
   type LandingDraftTab,
 } from "@/stores/home/landing-draft-store";
 
-function cloudRevision(row: LandingDraftTab, numbered: boolean) {
-  const submitted =
-    numbered && row.generation === row.syncedGeneration && row.hostRevision > 0;
+function submittedVersion(row: LandingDraftTab) {
+  if (row.origin === "replica") {
+    // A cloud head has a zero host revision. Its publication still names
+    // the exact cloud record the person opened, even with redacted folders.
+    const published = row.publication?.publishedRevision;
+    return {
+      storeId: CLOUD_DRAFT_STORE_ID,
+      expectedRevision: published && published > 0 ? published : null,
+      ...(row.replicaAuthoredDigest
+        ? { baseDigest: row.replicaAuthoredDigest }
+        : {}),
+    };
+  }
+  const saved = captureSupersededLandingSave(row);
+  if (row.numberedBy !== "cloud" || saved?.storeId === CLOUD_DRAFT_STORE_ID)
+    return saved;
   return {
     storeId: CLOUD_DRAFT_STORE_ID,
-    expectedRevision: submitted ? row.hostRevision : null,
+    expectedRevision: row.hostRevision > 0 ? row.hostRevision : null,
   };
 }
 
-/** No listing or save on Send. Freeze the only revision cleanup may ever address. */
+/** Freeze the versions this Send supersedes without waiting for a listing or save. */
 export function captureSentLanding(
   row: LandingDraftTab,
   accountId: string,
@@ -50,30 +63,23 @@ export function captureSentLanding(
       ? row.adoption.hostId
       : landingPlacementHostId());
   if (!hostId) return undefined;
-  const numbered = row.numberedBy === "cloud";
-  const foreign = !numbered && row.origin === "replica";
+  const evidence = submittedVersion(row);
   const version = getNegotiatedHostMethodVersion(
     hostId,
     "drafts.deleteChecked",
   );
   const legacy = version?.major === 1 && version.minor === 0;
   let route: SentLanding["landing"]["route"];
-  if (numbered) route = "cloud";
-  else if (foreign) route = "foreign";
+  if (row.origin === "replica") route = "foreign";
+  else if (evidence?.storeId === CLOUD_DRAFT_STORE_ID) route = "cloud";
   else if (legacy) route = "legacy";
-  const evidence =
-    numbered || foreign
-      ? cloudRevision(row, numbered)
-      : captureLandingSave(row);
   return {
     hostId,
     accountId,
     landing: {
       operationId: crypto.randomUUID(),
       route,
-      ...(foreign || legacy
-        ? { contentDigest: canonicalJsonSha256(row.content) }
-        : {}),
+      contentDigest: localLandingAuthoredDigest(row),
       contentFingerprint: landingDraftContentFingerprint(row.content),
       ...(evidence ?? { storeId: null, expectedRevision: null }),
     },

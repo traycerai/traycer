@@ -137,10 +137,15 @@ function attemptDeliveryDelete(
     draftPlace(hostId, deps.deleteClientFor?.(hostId) ?? null);
   const place = placeFor(deleteTarget.hostId);
   if (deleteTarget.landing) {
+    // No immutable remote address means no work for a retry timer. Keep the
+    // receipt for incoming drafts without confirming an unproven deletion.
+    if (deleteTarget.landing.storeId === null) return null;
     return deleteDeliveredLandingDraft(deleteTarget, draftId, place).then(
       (outcome) => {
         if (
-          outcome !== "failed" &&
+          (outcome === "deleted" ||
+            outcome === "absent" ||
+            outcome === "conflict") &&
           draftMirrorWriteIsCurrent(lifetime) &&
           sendingAccount(deleteTarget) === "signed-in"
         )

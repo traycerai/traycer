@@ -1,4 +1,5 @@
-import { canonicalJsonSha256 } from "@traycer/protocol/environment/canonical-sha256";
+import type { DraftDocument } from "@traycer/protocol/host";
+import { landingAuthoredDigest } from "./landing-authored-digest";
 import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import { getNegotiatedHostMethodVersion } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { SentLanding } from "@traycer-clients/shared/landing-send-operations";
@@ -18,8 +19,27 @@ import type { DraftDeleteOutcome } from "./draft-mirror-session";
 
 type Outcome = DraftDeleteOutcome | "conflict";
 
-/** Never derive an owner's revision from a later read. A replica has only
- * the submitted content, so bind its first matching cloud revision durably. */
+function matchesSentVersion(
+  row: Extract<DraftDocument, { kind: "landing" }>,
+  proof: SentLanding["landing"],
+): boolean {
+  if (proof.outstandingDigest && row.revision === proof.expectedRevision)
+    return landingSaveDigest(row) === proof.outstandingDigest;
+  if (row.revision === proof.baseRevision && proof.baseDigest)
+    return landingAuthoredDigest(row) === proof.baseDigest;
+  if (proof.outstandingDigest) return false;
+  // For an unnumbered replica or rc.1 read, a later revision or edit time
+  // alone can be ignored: all authored fields must still be identical.
+  // A replica with redacted folders cannot establish that equality.
+  if (proof.route === "foreign" && !proof.baseDigest) return false;
+  const digest = landingAuthoredDigest(row);
+  return (
+    digest === proof.contentDigest &&
+    (proof.route !== "foreign" || digest === proof.baseDigest)
+  );
+}
+
+/** Pick only a frozen version and bind that choice before the first checked write. */
 export async function deleteSentLanding(
   draftId: string,
   target: SentLanding,
@@ -50,11 +70,7 @@ export async function deleteSentLanding(
     );
     return version?.major === 1 && version.minor === 0;
   };
-  const matchesRead = (content: unknown, readLegacy: boolean) =>
-    (!readLegacy && route !== "foreign") ||
-    canonicalJsonSha256(content) === landing.contentDigest;
-  const verifyRead = async (readLegacy: boolean): Promise<Outcome | number> => {
-    const expectedRevision = landing.expectedRevision;
+  const verifyRead = async (): Promise<Outcome | number> => {
     const listed = await place.list([draftId]);
     if (!current()) return "failed";
     if (listed.storeId !== storeId) return "conflict";
@@ -68,14 +84,13 @@ export async function deleteSentLanding(
       row.origin !== "own" ||
       row.ownerHostId !== hostId ||
       row.revision <= 0 ||
-      (expectedRevision !== null && row.revision !== expectedRevision) ||
-      (outstandingDigest && landingSaveDigest(row) !== outstandingDigest) ||
-      !matchesRead(row.portable.content, readLegacy)
+      !matchesSentVersion(row, landing)
     )
       return "conflict";
     return row.revision;
   };
-  const needsBinding = route === "legacy" || route === "foreign";
+  const unnumbered = route === "foreign" && landing.expectedRevision === null;
+  const needsBinding = route === "legacy" || unnumbered || !!outstandingDigest;
   const sendChecked = async (
     expectedRevision: number | null,
   ): Promise<Outcome> => {
@@ -101,29 +116,27 @@ export async function deleteSentLanding(
     );
     return current() && typeof answer === "string" ? answer : "failed";
   };
+  const deleteLegacy = async (): Promise<Outcome> => {
+    // rc.1 has no atomic condition on a landing delete. Re-read on every
+    // attempt and refuse the dispatch if the connection has upgraded.
+    if (!legacyLandingDeletePending(draftId, operationId)) return "failed";
+    const removed = await place.delete(
+      draftId,
+      guardHostDispatch(AbortSignal.any([signal]), () => current() && legacy()),
+    );
+    if (!current()) return "failed";
+    return removed.deleted ? "deleted" : "absent";
+  };
   const run = async (): Promise<Outcome> => {
     if (!current()) return "failed";
     let expectedRevision = landing.boundRevision ?? landing.expectedRevision;
     const unbound = landing.boundRevision === undefined;
     const readLegacy = unbound && route === "legacy" && legacy();
-    if (outstandingDigest || readLegacy || (unbound && route === "foreign")) {
-      const checked = await verifyRead(readLegacy);
+    if (unbound && (outstandingDigest || readLegacy || unnumbered)) {
+      const checked = await verifyRead();
       if (typeof checked !== "number") return checked;
-      expectedRevision = checked;
-      if (readLegacy && legacy()) {
-        // rc.1 has no atomic condition on a landing delete. Re-read on every
-        // attempt and refuse the dispatch if the connection has upgraded.
-        if (!legacyLandingDeletePending(draftId, operationId)) return "failed";
-        const removed = await place.delete(
-          draftId,
-          guardHostDispatch(
-            AbortSignal.any([signal]),
-            () => current() && legacy(),
-          ),
-        );
-        if (!current()) return "failed";
-        return removed.deleted ? "deleted" : "absent";
-      }
+      if (!readLegacy || outstandingDigest) expectedRevision = checked;
+      if (readLegacy && legacy()) return deleteLegacy();
     }
     return sendChecked(expectedRevision);
   };

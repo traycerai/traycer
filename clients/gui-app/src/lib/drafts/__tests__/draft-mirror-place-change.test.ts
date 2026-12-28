@@ -7,6 +7,7 @@
  */
 import { landingAuthoredDigest } from "../landing-authored-digest";
 import { CLOUD_DRAFT_STORE_ID } from "../draft-numbering";
+import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
 import { parseLandingDraft } from "../../../../../desktop/src/ipc-contracts/window-state-parsers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen } from "@testing-library/react";
@@ -89,6 +90,7 @@ import {
 } from "@/stores/composer/interview-draft-store";
 import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
 import {
+  adoptLandingDraft,
   applyLandingHostDocument,
   applyLandingDraftDesktopProjection,
   projectLandingDraftForDesktop,
@@ -273,7 +275,9 @@ async function openOnStreamingComputer() {
     streamClient: stream.client,
     timing: { debounceMs: 0, maxWaitMs: 0 },
   });
-  await vi.waitFor(() => expect(subscribed).toHaveBeenCalled());
+  await vi.waitFor(() => expect(subscribed).toHaveBeenCalled(), {
+    interval: 5,
+  });
   await settle();
   return { session, emitFrame: stream.emitFrame };
 }
@@ -294,7 +298,7 @@ async function openInCloud() {
   void session.refresh().then(() => {
     listed = true;
   });
-  await vi.waitFor(() => expect(listed).toBe(true));
+  await vi.waitFor(() => expect(listed).toBe(true), { interval: 5 });
   return session;
 }
 
@@ -424,6 +428,117 @@ describe("two devices editing one Start draft", () => {
     if (!target) throw new Error("missing cleanup");
     return target;
   }
+  it.each(
+    ["rc1", "foreign"].flatMap((route) =>
+      (route === "foreign"
+        ? ["workspace", "text", "equal", "unseen"]
+        : ["workspace", "text", "equal"]
+      ).map((change) => ({
+        route,
+        change,
+      })),
+    ),
+  )(
+    "checks every authored field before deleting a $route row ($change)",
+    async ({ route, change }) => {
+      negotiate(0);
+      const original = startDraft(id, 4, "same", 1);
+      if (original.kind !== "landing") throw new Error("expected landing");
+      const workspace = {
+        folders: ["/a"],
+        primaryPath: "/a",
+        folderInfoByPath: {},
+      };
+      const initial = { ...original, workspace };
+      if (route === "rc1") {
+        computer.rows = [initial];
+        await openOnComputer();
+      } else {
+        applyLandingHostDocument(
+          {
+            ...initial,
+            revision: 0,
+            origin: "replica",
+            workspace: change === "unseen" ? null : workspace,
+            publication: {
+              ...original.publication,
+              publishedRevision: change === "text" ? 4 : null,
+            },
+          },
+          initial.portable.content,
+        );
+      }
+      const target = captured();
+      if (route === "foreign" && change === "text")
+        expect(target.landing.expectedRevision).toBe(4);
+      const newer = {
+        ...initial,
+        revision: 6,
+        lastTouchedAt: 50,
+        workspace:
+          change === "workspace"
+            ? { ...workspace, folders: ["/b"], primaryPath: "/b" }
+            : workspace,
+        portable:
+          change === "text"
+            ? { ...initial.portable, content: typed("from B") }
+            : initial.portable,
+      };
+      if (route === "rc1") computer.rows = [newer];
+      else cloud.put(newer);
+      retirePhoneLandingSend(id, target);
+      const removed = change === "equal";
+      expect(await deleteDeliveredLandingDraft(target, id, null)).toBe(
+        removed ? "deleted" : "conflict",
+      );
+      expect(
+        route === "rc1" ? (computer.rows[0] ?? null) : cloud.document(id),
+      ).toEqual(removed ? null : newer);
+      if (route === "foreign" && change === "text") {
+        expect(cloud.listings).toHaveLength(0);
+        expect(cloud.deletes).toEqual([{ draftId: id, expectedRevision: 4 }]);
+      }
+    },
+  );
+  it.each(["checked", "rc1", "cloud"])(
+    "does not start a %s save after capture while the create is in flight",
+    async (route) => {
+      negotiate(route === "rc1" ? 0 : 1);
+      const initial = startDraft(id, 4, "before", 1);
+      if (route === "cloud") cloud.put(initial);
+      else computer.rows = [initial];
+      const session =
+        route === "cloud" ? await openInCloud() : await openOnComputer();
+      const runtime = draftRuntimeRegistry.attach(id);
+      if (!runtime) throw new Error("missing draft runtime");
+      runtime.setSnapshot(typed("send right now"), null);
+      const attempt = runtime.startSubmission(
+        {
+          refKey: id,
+          activeItemId: null,
+          focusedRefKey: null,
+          layoutRevision: "1",
+        },
+        null,
+      );
+      if (!attempt) throw new Error("no Send");
+      try {
+        const target = captured();
+        expect(runtime.markCreateStarted(attempt)).toBe(true);
+        await session.flush([id]);
+        expect(computer.upsertAttempts.length + cloud.saves.length).toBe(0);
+        retirePhoneLandingSend(id, target);
+        useLandingDraftStore.getState().deleteDraft(id);
+      } finally {
+        runtime.finishSubmission(attempt);
+        draftRuntimeRegistry.detachRuntime(runtime);
+      }
+      await vi.advanceTimersByTimeAsync(60000);
+      await settle();
+      expect([computer.rows, cloud.document(id)]).toEqual([[], null]);
+      expect(computer.upsertAttempts.length + cloud.saves.length).toBe(0);
+    },
+  );
   it.each(["rc1", "checked", "cloud", "foreign"])(
     "retires a single-device %s Send without leaving a second draft",
     async (route) => {
@@ -434,6 +549,7 @@ describe("two devices editing one Start draft", () => {
         if (route === "foreign") {
           const replica = {
             ...initial,
+            publication: { ...initial.publication, publishedRevision: 4 },
             origin: "replica" as const,
             revision: 0,
           };
@@ -494,8 +610,203 @@ describe("two devices editing one Start draft", () => {
       );
       expect(computer.deletes).toEqual([]);
       expect(cloud.deletes).toEqual(
-        route === "cloud" ? [{ draftId: id, expectedRevision: 4 }] : [],
+        route === "rc1" ? [] : [{ draftId: id, expectedRevision: 4 }],
       );
+    },
+  );
+  it.each(["checked", "rc1", "cloud"])(
+    "cleans up the %s base on immediate Send before the debounce",
+    async (route) => {
+      negotiate(route === "rc1" ? 0 : 1);
+      const initial = startDraft(id, 4, "before", 1);
+      if (route === "cloud") cloud.put(initial);
+      else computer.rows = [initial];
+      const session =
+        route === "cloud" ? await openInCloud() : await openOnComputer();
+      useLandingDraftStore
+        .getState()
+        .setDraftContent(id, typed("sent instead"), null);
+      const target = captured();
+      retirePhoneLandingSend(id, target);
+      useLandingDraftStore.getState().deleteDraft(id);
+      await vi.advanceTimersByTimeAsync(60000);
+      await settle();
+      expect([computer.rows, cloud.document(id)]).toEqual([[], null]);
+      await session.refresh();
+      expect(row(id)).toBeUndefined();
+      expect(computer.upsertAttempts.length + cloud.saves.length).toBe(0);
+    },
+  );
+  it.each(
+    ["checked", "rc1", "cloud"].flatMap((route) =>
+      ["lost", "late", "later typing", "competing"].map((answer) => ({
+        route,
+        answer,
+      })),
+    ),
+  )(
+    "keeps only the $route Send while the final save reply is still in flight ($answer)",
+    async ({ route, answer }) => {
+      negotiate(route === "rc1" ? 0 : 1);
+      const initial = startDraft(id, 4, "first", 1);
+      const reply = Promise.withResolvers<void>();
+      if (route === "cloud") {
+        cloud.put(initial);
+        cloud.handlers.save = async (request) => {
+          const stored = cloud.serve.save(request);
+          await reply.promise;
+          if (answer === "lost") throw new Error("lost save reply");
+          return stored;
+        };
+      } else {
+        computer.rows = [initial];
+        computer.answersAfter = reply.promise;
+        computer.loseNextUpsertReply = answer === "lost";
+      }
+      const session =
+        route === "cloud" ? await openInCloud() : await openOnComputer();
+      useLandingDraftStore
+        .getState()
+        .setDraftContent(id, typed("last edit"), null);
+      const writing = session.flush([id]);
+      try {
+        await vi.waitFor(() =>
+          expect(computer.upserts.length + cloud.saves.length).toBe(1),
+        );
+        if (answer === "later typing")
+          useLandingDraftStore
+            .getState()
+            .setDraftContent(id, typed("even later"), null);
+        const target = captured();
+        if (answer === "competing") {
+          const competing = startDraft(
+            id,
+            6,
+            "saved elsewhere",
+            Date.now() + 1,
+          );
+          if (route === "cloud") cloud.put(competing);
+          else computer.rows = [competing];
+        }
+        retirePhoneLandingSend(id, target);
+        useLandingDraftStore.getState().deleteDraft(id);
+        expect(row(id)).toBeUndefined();
+        expect(target.landing.expectedRevision).toBe(5);
+        expect(target.landing.outstandingDigest).toBeDefined();
+      } finally {
+        reply.resolve();
+        await writing;
+      }
+      if (answer === "competing") {
+        await settle();
+        await session.refresh();
+        const survivor =
+          route === "cloud" ? cloud.document(id) : computer.rows[0];
+        expect(survivor).toMatchObject({
+          revision: 6,
+          portable: { content: typed("saved elsewhere") },
+        });
+        expect(
+          computer.deletes.length +
+            computer.checkedDeletes.length +
+            cloud.deletes.length,
+        ).toBe(0);
+        expect(computer.upsertAttempts.length + cloud.saves.length).toBe(1);
+        const copies = () =>
+          useLandingDraftStore
+            .getState()
+            .drafts.filter((item) =>
+              JSON.stringify(item.content).includes("saved elsewhere"),
+            );
+        await vi.waitFor(() => expect(copies()).toHaveLength(1));
+        const copyId = copies()[0].id;
+        expect(copyId).not.toBe(id);
+        await session.refresh();
+        expect(copies().map((copy) => copy.id)).toEqual([copyId]);
+        return;
+      }
+      await vi.waitFor(() =>
+        expect([computer.rows, cloud.document(id)]).toEqual([[], null]),
+      );
+      await session.refresh();
+      expect(row(id)).toBeUndefined();
+      expect(computer.upserts.length + cloud.saves.length).toBe(1);
+      expect(
+        computer.deletes.length +
+          computer.checkedDeletes.length +
+          cloud.deletes.length,
+      ).toBe(1);
+    },
+  );
+  it("keeps a failed rc.1 read pending and never downgrades after using 1.1", async () => {
+    negotiate(0);
+    const original = startDraft(id, 1, "first", 1);
+    computer.rows = [original];
+    await openOnComputer();
+    const target = captured();
+    retirePhoneLandingSend(id, target);
+    computer.onList = () => {
+      throw new Error("lost list");
+    };
+    expect(await deleteDeliveredLandingDraft(target, id, null)).toBe("failed");
+    expect(computer.deletes).toEqual([]);
+    computer.onList = null;
+    negotiate(1);
+    computer.unavailable = true;
+    expect(await deleteDeliveredLandingDraft(target, id, null)).toBe("failed");
+    expect(computer.checkedDeletes).toHaveLength(1);
+    expect(sentLandingVersion(id)?.landing.boundRevision).toBe(1);
+    negotiate(0);
+    expect(await deleteDeliveredLandingDraft(target, id, null)).toBe("failed");
+    expect(computer.deletes).toEqual([]);
+    expect(computer.rows).toEqual([original]);
+    negotiate(1);
+    computer.unavailable = false;
+    const next = sentLandingVersion(id);
+    if (!next) throw new Error("missing frozen command");
+    expect(await deleteDeliveredLandingDraft(next, id, null)).toBe("deleted");
+    expect(computer.checkedDeletes[1]).toEqual(computer.checkedDeletes[0]);
+  });
+
+  it.each(["host", "cloud"])(
+    "retires the first %s save even if Send precedes its answer",
+    async (route) => {
+      negotiate(1);
+      const reply = Promise.withResolvers<void>();
+      const session =
+        route === "cloud" ? await openInCloud() : await openOnComputer();
+      cloud.handlers.save = async (request) => {
+        const stored = cloud.serve.save(request);
+        await reply.promise;
+        return stored;
+      };
+      computer.answersAfter = reply.promise;
+      bindLandingAdoptionHost(COMPUTER);
+      useLandingDraftStore.getState().createDraftWithId(id, null);
+      adoptLandingDraft(id, COMPUTER);
+      useLandingDraftStore
+        .getState()
+        .setDraftContent(id, typed("new draft"), null);
+      const writing = session.flush([id]);
+      try {
+        await vi.waitFor(() =>
+          expect(computer.upserts.length + cloud.saves.length).toBe(1),
+        );
+        const target = captured();
+        retirePhoneLandingSend(id, target);
+        useLandingDraftStore.getState().deleteDraft(id);
+        expect(target.landing.expectedRevision).toBe(1);
+        expect(target.landing.outstandingDigest).toBeDefined();
+      } finally {
+        reply.resolve();
+        await writing;
+      }
+      await vi.waitFor(() =>
+        expect([computer.rows, cloud.document(id)]).toEqual([[], null]),
+      );
+      await session.refresh();
+      expect(row(id)).toBeUndefined();
+      expect(computer.upserts.length + cloud.saves.length).toBe(1);
     },
   );
   function frozen() {
@@ -558,6 +869,7 @@ describe("two devices editing one Start draft", () => {
         },
       };
       if (different) computer.rows = [{ ...submitted, lastTouchedAt: 2 }];
+      retirePhoneLandingSend(id, pending);
       const result = await deleteDeliveredLandingDraft(pending, id, null);
       expect(result).toBe(different ? "conflict" : "deleted");
       expect(computer.checkedDeletes).toHaveLength(different ? 0 : 1);

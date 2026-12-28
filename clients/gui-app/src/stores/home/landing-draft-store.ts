@@ -1,3 +1,4 @@
+import { landingAuthoredDigest } from "@/lib/drafts/landing-authored-digest";
 import {
   allocateLandingDraftId,
   desktopLandingDraftIsDelivered,
@@ -224,6 +225,8 @@ export interface LandingDraftTab {
   readonly runSettingsKey?: string;
   readonly adoption: LandingDraftAdoption;
   readonly hostRevision: number;
+  /** Only an unredacted replica can prove the original folders without a revision. */
+  readonly replicaAuthoredDigest?: string;
   readonly mirrorBase?: DesktopPerWindowLandingDraft["mirrorBase"];
   readonly mirrorOutstanding?: DesktopPerWindowLandingDraft["mirrorOutstanding"];
   /** Who counts `hostRevision` ({@link DraftNumbering}). */
@@ -5762,6 +5765,14 @@ function closeHereForHostDocument(
   );
 }
 
+function replicaEvidence(document: LandingHostDocument) {
+  return document.origin === "replica" &&
+    document.workspace !== null &&
+    !document.publication.publishedRevision
+    ? { replicaAuthoredDigest: landingAuthoredDigest(document) }
+    : {};
+}
+
 /** The row a host document makes, over this window's row of its id. */
 function landingRowFromHostDocument({
   document,
@@ -5818,6 +5829,7 @@ function landingRowFromHostDocument({
       // onto the successor is the coordinator's job before the apply.
       supersedes: null,
       publication: document.publication,
+      ...replicaEvidence(document),
       ...view,
       returnedSandbox: keptReturnedSandbox(existing),
       namedHostId: keptNamedHostId(existing),
@@ -5825,6 +5837,50 @@ function landingRowFromHostDocument({
       ...closeHereForHostDocument(view.closed, existing, omitted),
     },
   };
+}
+
+/** The sent ID stays retired. Keep an independent, initially clean draft
+ * in Drafts so listing the same document cannot publish it to another host. */
+export function installSurvivingLandingDraft(
+  id: string,
+  document: LandingHostDocument,
+): boolean {
+  if (!landingDraftMayRestore(id)) return false;
+  const state = useLandingDraftStore.getState();
+  const existing = state.drafts.find((row) => row.id === id);
+  if (state.omittedDrafts.has(id)) return false;
+  // Repeated listings never take over an opened editor or a local edit.
+  if (
+    existing &&
+    (landingDraftOpenHere(existing) ||
+      existing.generation > 0 ||
+      existing.localContentEditId !== undefined)
+  )
+    return true;
+  const { next, takesHostSelection } = landingRowFromHostDocument({
+    document: { ...document, draftId: id, supersedes: null },
+    content: document.portable.content,
+    existing,
+    omitted: undefined,
+    sameBody:
+      existing !== undefined &&
+      sameJsonContent(existing.content, document.portable.content),
+  });
+  if (!takesHostSelection) return true;
+  const copy: LandingDraftTab = {
+    ...next,
+    ...freshLandingMirrorFields(),
+    numberedBy: undefined,
+    closed: false,
+    closedOnThisDevice: true,
+  };
+  useLandingDraftStore.setState({
+    drafts: existing
+      ? state.drafts.map((row) => (row === existing ? copy : row))
+      : [...state.drafts, copy],
+  });
+  scheduleLandingImageReconcile();
+  return true;
 }
 
 /** A cloud head has no revision and cannot erase an owner's known frontier. */

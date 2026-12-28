@@ -13,7 +13,11 @@ import {
 import { poolEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
 import * as routing from "@traycer-clients/shared/host-client/host-rpc-routing";
 import * as hostRuntime from "@/lib/host/runtime";
-import { rememberLandingSave } from "@/lib/drafts/landing-save-evidence";
+import { CLOUD_DRAFT_STORE_ID } from "@/lib/drafts/draft-place";
+import {
+  landingSaveFor,
+  rememberLandingSave,
+} from "@/lib/drafts/landing-save-evidence";
 import { FakeDraftCloud } from "@/lib/drafts/__tests__/fake-draft-cloud";
 
 import { untilAborted } from "@traycer-clients/shared/auth/request-abort";
@@ -1032,7 +1036,7 @@ describe("home Send across an account change", () => {
           main.view().deliveries.find((item) => item.draftId === draftId),
         ).toMatchObject({
           final: true,
-          deleteTarget: null,
+          deleteTarget: { landing: { storeId: null, expectedRevision: null } },
           sentLanding: { landing: { expectedRevision: null } },
         }),
       );
@@ -1424,9 +1428,93 @@ describe("home Send across an account change", () => {
     });
     return cloud;
   }
-  it.each(["checked", "rc1", "cloud"])(
-    "cleans up only the submitted revision after a desktop %s Send",
-    async (route) => {
+  async function installSavedVersion({
+    draftId,
+    hostId,
+    storeId,
+    content,
+    state,
+    pending,
+    cloudRoute,
+  }: {
+    draftId: string;
+    hostId: string;
+    storeId: string;
+    content: JsonContent;
+    state: string;
+    pending: boolean;
+    cloudRoute: boolean;
+  }) {
+    const listed = landingHostDocument({
+      draftId,
+      ownerHostId: hostId,
+      origin: "own",
+      revision: 4,
+      content:
+        state === "clean"
+          ? content
+          : editorHandleForPrompt("old draft").getJSON(),
+    });
+    expect(applyLandingHostDocument(listed, listed.portable.content)).toBe(
+      true,
+    );
+    const { draftGeneration } = await editBoundDraftBeforeSubmit(
+      draftId,
+      content,
+    );
+
+    landingDraftRememberSynced(
+      draftId,
+      4,
+      state === "clean" ? draftGeneration : 0,
+      {
+        ownerHostId: hostId,
+        numberedBy: cloudRoute ? "cloud" : undefined,
+      },
+    );
+    rememberLandingSave(listed, {
+      hostId,
+      owner: "user-a",
+      storeId: cloudRoute ? CLOUD_DRAFT_STORE_ID : storeId,
+      generation: null,
+    });
+    if (pending) {
+      const base = landingSaveFor(draftId, hostId)?.proof;
+      if (!base) throw new Error("missing acknowledged base");
+      landingDraftRememberSynced(draftId, 4, 0, {
+        ownerHostId: hostId,
+        numberedBy: cloudRoute ? "cloud" : undefined,
+        mirrorBase: base,
+      });
+    }
+    const saving = {
+      ...listed,
+      lastTouchedAt: 2,
+      portable: { ...listed.portable, content: content },
+    };
+    if (pending)
+      rememberLandingSave(saving, {
+        hostId,
+        owner: "user-a",
+        storeId: cloudRoute ? CLOUD_DRAFT_STORE_ID : storeId,
+        generation: draftGeneration,
+      });
+    const stored =
+      state === "outstanding" ? { ...saving, revision: 5 } : listed;
+    return stored;
+  }
+  it.each(
+    ["checked", "rc1", "cloud"].flatMap((route) =>
+      ["clean", "dirty", "outstanding", "uncommitted"].map((state) => ({
+        route,
+        state,
+      })),
+    ),
+  )(
+    "cleans up only the submitted revision after a desktop $route Send ($state)",
+    async ({ route, state }) => {
+      const pending = state === "outstanding" || state === "uncommitted";
+      const expectedRevision = state === "outstanding" ? 5 : 4;
       const storeId = "7b1e74b5-7538-4ad8-b3af-c8905608523c";
       const draftId = "sent-at-revision-four";
       const editor = editorHandleForPrompt(PROMPT);
@@ -1447,7 +1535,7 @@ describe("home Send across an account change", () => {
         "drafts.deleteChecked": (request) => {
           if (
             !("kind" in request) ||
-            request.expectedRevision !== 4 ||
+            request.expectedRevision !== expectedRevision ||
             request.storeId !== storeId ||
             request.draftId !== draftId
           )
@@ -1460,28 +1548,15 @@ describe("home Send across an account change", () => {
       registerPersonalDraftComputers("user-a", [host.hostId]);
       const bound = await installAccountLandingSendsMain(true);
       setLandingPlacementHostReader(() => host.hostId);
-      const listed = landingHostDocument({
-        draftId,
-        ownerHostId: host.hostId,
-        origin: "own",
-        revision: 4,
-        content: editor.getJSON(),
-      });
-      expect(applyLandingHostDocument(listed, editor.getJSON())).toBe(true);
-      const { draftGeneration } = await editBoundDraftBeforeSubmit(
-        draftId,
-        editor.getJSON(),
-      );
       const cloudRoute = route === "cloud";
-      landingDraftRememberSynced(draftId, 4, draftGeneration, {
-        ownerHostId: host.hostId,
-        numberedBy: cloudRoute ? "cloud" : undefined,
-      });
-      rememberLandingSave(listed, {
+      const stored = await installSavedVersion({
+        draftId,
         hostId: host.hostId,
-        owner: "user-a",
         storeId,
-        generation: null,
+        content: editor.getJSON(),
+        state,
+        pending,
+        cloudRoute,
       });
       const { send, settled } = mountLanding(host);
       recordNegotiatedHostManifest(host.hostId, {
@@ -1499,10 +1574,10 @@ describe("home Send across an account change", () => {
       expect(
         bound.desktop.view().deliveries.find((item) => item.draftId === draftId)
           ?.deleteTarget?.landing?.expectedRevision,
-      ).toBe(4);
+      ).toBe(pending ? 5 : 4);
       const cloud = cloudRoute ? bindCloud() : null;
-      if (cloud) cloud.put(listed);
-      else rows = [listed];
+      if (cloud) cloud.put(stored);
+      else rows = [stored];
       const stop = startHeldLandingSends({
         clientFor: () => host.client,
         deleteClientFor: () => host.client,
@@ -1517,7 +1592,7 @@ describe("home Send across an account change", () => {
         );
         expect(rows).toEqual([]);
         if (cloud) {
-          expect(cloud.deletes).toEqual([{ draftId, expectedRevision: 4 }]);
+          expect(cloud.deletes).toEqual([{ draftId, expectedRevision }]);
           expect(cloud.document(draftId)).toBeNull();
         } else {
           expect(
@@ -1528,7 +1603,7 @@ describe("home Send across an account change", () => {
           ).toEqual(
             route === "rc1"
               ? ["drafts.list", "drafts.delete"]
-              : ["drafts.deleteChecked"],
+              : [...(pending ? ["drafts.list"] : []), "drafts.deleteChecked"],
           );
         }
         expect(
@@ -1559,13 +1634,16 @@ describe("home Send across an account change", () => {
     const draftId = "unchanged-foreign-send";
     expect(
       applyLandingHostDocument(
-        landingHostDocument({
-          draftId,
-          ownerHostId: "offline-owner-a",
-          origin: "replica",
-          revision: 0,
-          content: editor.getJSON(),
-        }),
+        {
+          ...landingHostDocument({
+            draftId,
+            ownerHostId: "offline-owner-a",
+            origin: "replica",
+            revision: 0,
+            content: editor.getJSON(),
+          }),
+          workspace: { folders: [], primaryPath: null, folderInfoByPath: {} },
+        },
         editor.getJSON(),
       ),
     ).toBe(true);

@@ -8,7 +8,7 @@ import {
   listCloudDrafts,
   type DraftPlace,
 } from "./draft-place";
-import { landingSaveFor } from "./landing-save-evidence";
+import { landingSaveFor, landingSaveDigest } from "./landing-save-evidence";
 import { draftPlaceKind, rememberDraftPlace } from "./draft-place-kind";
 import { sameDraftNumbering, type DraftNumbering } from "./draft-numbering";
 import { cloudDraftChanges } from "./cloud-draft-changes";
@@ -34,7 +34,13 @@ import {
   endDraftMirrorWrites,
   mirroredDraftWriteSignal,
 } from "./draft-mirror-write-lifetime";
-import type { LandingDraftDeleteTarget } from "@traycer-clients/shared/landing-send-operations";
+import { landingAuthoredDigest } from "./landing-authored-digest";
+import {
+  closingDraftCopyId,
+  landingDraftContentFingerprint,
+  type SentLanding,
+  type LandingDraftDeleteTarget,
+} from "@traycer-clients/shared/landing-send-operations";
 import { readHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-connection-registry";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { VersionedHostRequester } from "@traycer-clients/shared/host-client/host-client";
@@ -146,6 +152,7 @@ import {
   restoreLandingMirrorsAfterAccountChange,
   supersededDraftHoldsLocalWork,
   useLandingDraftStore,
+  installSurvivingLandingDraft,
   type LandingDraftTab,
 } from "@/stores/home/landing-draft-store";
 import {
@@ -1037,7 +1044,7 @@ const sink: DraftMirrorSink = {
       queueUpsert: (document, stillHeld, sessionOwner) =>
         queueHostDocument(
           document,
-          { admitted, stillHeld, stillCurrent, composerInstalls },
+          { admitted, stillHeld, stillCurrent, composerInstalls, storeId },
           sessionOwner,
         ),
       install: () => {
@@ -1424,6 +1431,7 @@ interface WaitingComposerRow {
 
 /** What the rows of one listing share. */
 interface ListingRowContext {
+  readonly storeId: string | null;
   /**
    * The listed drafts main admitted when the listing opened, or `null` for
    * each row to ask. Every install asks again before it writes.
@@ -1612,6 +1620,9 @@ function rejectRetiredDraftDocument(
 }
 
 function handleRejectedDraftDocument(document: DraftDocument): boolean {
+  // A delivery with version evidence belongs exclusively to checked cleanup.
+  if (document.kind === "landing" && sentLandingVersion(document.draftId))
+    return true;
   const retractHost = pendingLandingDraftRetractHostId(document.draftId);
   if (retractHost !== null) {
     void retractDraftThroughHost(retractHost, document.draftId);
@@ -1926,6 +1937,7 @@ function queueHostDocument(
     const installed = applyHostDocument(document, {
       stashImages: null,
       queue: { ...row, queued },
+      storeId: row.storeId,
       stillCurrent: () => row.stillHeld() && row.stillCurrent(),
       sessionOwner,
     }).then((taken) => document.kind !== "chat-composer" || taken);
@@ -1974,6 +1986,105 @@ function checksBeforeDispatch(
   return { admitted: queue.admitted, stillCurrent: queue.stillHeld };
 }
 
+type ListedLanding = Extract<DraftDocument, { kind: "landing" }>;
+
+function sameLandingStore(
+  document: ListedLanding,
+  storeId: string | null,
+  sent: SentLanding,
+) {
+  return (
+    storeId !== null &&
+    storeId === sent.landing.storeId &&
+    document.ownerHostId === sent.hostId &&
+    document.revision > 0
+  );
+}
+
+function isSubmittedLanding(
+  document: ListedLanding,
+  storeId: string | null,
+  sent: SentLanding,
+): boolean {
+  const proof = sent.landing;
+  // A replica without a revision or its original folders cannot prove
+  // equality, even if the displayed text and empty local workspace match.
+  if (
+    proof.route === "foreign" &&
+    proof.expectedRevision === null &&
+    proof.boundRevision === undefined &&
+    !proof.baseDigest
+  )
+    return false;
+  const sameStore = sameLandingStore(document, storeId, sent);
+  // A late reply can expose either the base or our outstanding save. A
+  // different write can occupy the very same revision on the other device.
+  if (proof.contentDigest || proof.baseDigest) {
+    const digest = landingAuthoredDigest(document);
+    if (proof.contentDigest === digest) return true;
+    if (
+      sameStore &&
+      document.revision === proof.baseRevision &&
+      proof.baseDigest === digest
+    )
+      return true;
+  }
+  if (
+    sameStore &&
+    document.revision === proof.expectedRevision &&
+    proof.outstandingDigest
+  )
+    return landingSaveDigest(document) === proof.outstandingDigest;
+  if (proof.contentDigest) return false;
+
+  return matchesOlderReceipt(document, proof, sameStore);
+}
+
+function matchesOlderReceipt(
+  document: ListedLanding,
+  proof: SentLanding["landing"],
+  sameStore: boolean,
+): boolean {
+  // Older receipts lack a digest of the complete authored document.
+  const revision = proof.boundRevision ?? proof.expectedRevision;
+  if (sameStore && revision && revision !== document.revision) return false;
+  return (
+    landingDraftContentFingerprint(document.portable.content) ===
+    proof.contentFingerprint
+  );
+}
+
+async function applySurvivingLanding(
+  document: ListedLanding,
+  context: HostDocumentApplyContext,
+  applySeq: number,
+  sent: SentLanding,
+): Promise<boolean> {
+  if (isSubmittedLanding(document, context.storeId ?? null, sent)) return false;
+  const { stillCurrent, sessionOwner } = context;
+  const { draftId } = document;
+  if (
+    (await prefetchDocumentBlobs(document, applySeq, stillCurrent)) !==
+      "continue" ||
+    cloudIngestSeqByDraft.get(draftId) !== applySeq ||
+    !stillCurrent() ||
+    sessionOwner !== sent.accountId ||
+    currentDraftBlobOwnerId() !== sessionOwner ||
+    sentLandingVersion(draftId)?.landing.operationId !==
+      sent.landing.operationId
+  )
+    return false;
+  // The operation survives a restart. Every listing and stream event for
+  // that delivery addresses the same independent local draft.
+  const id = closingDraftCopyId(
+    sent.accountId,
+    draftId,
+    sent.landing.operationId,
+    "listed",
+  );
+  return installSurvivingLandingDraft(id, document);
+}
+
 async function applyHeldHostDocument(
   document: DraftDocument,
   context: HostDocumentApplyContext,
@@ -1995,6 +2106,10 @@ async function applyHeldHostDocument(
   const applySeq = cloudIngestSeq;
   if (queue !== null && applyWaitsAcrossTask(document))
     queue.composerInstalls.install();
+  if (document.kind === "landing") {
+    const sent = sentLandingVersion(document.draftId);
+    if (sent) return applySurvivingLanding(document, context, applySeq, sent);
+  }
   const admitted = queue === null ? null : queue.admitted;
   if (rejectRetiredDraftDocument(document, admitted)) return false;
   if (composerDraftWriteIsRetired(document.draftId)) {
@@ -2285,6 +2400,7 @@ function collectAllDirtyWrites(hostId: string): readonly DraftDirtyWrite[] {
       supersedesRevision: draft.supersedesRevision,
       write: landingComposerWrite(hostId, draft),
       landingRow: draft,
+      landingSubmitting: () => draftRuntimeRegistry.isSubmitting(draft.id),
       separateLandingEdit: () => {
         const live = useLandingDraftStore
           .getState()
@@ -2503,7 +2619,7 @@ async function retryLandingSend(draftId: string): Promise<void> {
   if (!draftMirrorWriteIsCurrent(lifetime)) return;
   const result = await deleteDeliveredLandingDraft(target, draftId, null);
   if (
-    result !== "failed" &&
+    (result === "deleted" || result === "absent" || result === "conflict") &&
     draftMirrorWriteIsCurrent(lifetime) &&
     sentLandingVersion(draftId)?.landing.operationId ===
       target.landing.operationId

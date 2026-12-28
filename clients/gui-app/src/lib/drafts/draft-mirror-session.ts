@@ -102,6 +102,8 @@ export interface DraftDirtyWrite {
   readonly landingRow?: LandingDraftTab;
   /** Re-key this open landing editor only while it still belongs to this mirror. */
   readonly separateLandingEdit?: () => string | null;
+  /** Send already chose the last version it can retire. Resume only on refusal. */
+  readonly landingSubmitting?: () => boolean;
   readonly composerGeneration?: () => number | null;
   readonly composerEditId?: string | undefined;
   readonly claimComposerSave?: (
@@ -2164,6 +2166,10 @@ export class DraftMirrorSession {
   ): Promise<void> {
     const draftId = entry.write.draftId;
     if (this.writeIsRetired(draftId)) return Promise.resolve();
+    if (entry.landingSubmitting?.()) {
+      this.scheduleRetry(draftId);
+      return Promise.resolve();
+    }
     if (
       (entry.composerGeneration || entry.write.kind === "landing") &&
       entry.write.revision > 0 &&
@@ -2534,7 +2540,10 @@ export class DraftMirrorSession {
     // this write is waiting there, so gate again at actual RPC dispatch.
     if (!this.isCurrentWrite(signal) || this.writeIsRetired(draftId))
       return null;
-    if (pendingPhoneDraftWrite(draftId) !== null) {
+    if (
+      entry.landingSubmitting?.() ||
+      pendingPhoneDraftWrite(draftId) !== null
+    ) {
       this.scheduleRetry(draftId);
       return null;
     }

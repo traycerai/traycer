@@ -14,7 +14,10 @@ import {
 const idSchema = z.string().min(1).max(256);
 const landingFingerprintSchema = z.string().min(1).max(64);
 export const landingDeleteProofSchema = z.strictObject({
-  // A legacy owner may upgrade. A replica has no cloud revision until read.
+  // A legacy owner may upgrade. An outstanding save can leave either its
+  // exact successor or the last acknowledged base on the server.
+  baseRevision: z.int().positive().optional(),
+  baseDigest: z.string().length(64).optional(),
   route: z.enum(["legacy", "foreign", "cloud"]).optional(),
   boundRevision: z.int().positive().optional(),
   contentDigest: z.string().length(64).optional(),
@@ -25,6 +28,22 @@ export const landingDeleteProofSchema = z.strictObject({
   contentFingerprint: landingFingerprintSchema,
 });
 export type LandingDeleteProof = z.infer<typeof landingDeleteProofSchema>;
+
+/** Only an unnumbered replica needs to learn a new revision from a read.
+ * Otherwise the choice is limited to the versions saved with this Send. */
+export function canBindLandingRevision(
+  proof: LandingDeleteProof,
+  revision: number,
+): boolean {
+  if (proof.boundRevision !== undefined) return false;
+  if (proof.route === "foreign")
+    return proof.expectedRevision === null && !!proof.baseDigest;
+  if (proof.outstandingDigest)
+    return (
+      revision === proof.expectedRevision || revision === proof.baseRevision
+    );
+  return proof.route === "legacy" && revision === proof.expectedRevision;
+}
 
 export const sentLandingSchema = z.strictObject({
   hostId: idSchema,

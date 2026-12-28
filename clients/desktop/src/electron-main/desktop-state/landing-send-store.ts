@@ -13,6 +13,7 @@ import { dirname, join } from "node:path";
 import { hexHashesIn } from "../draft-images/draft-image-store";
 import {
   UNSENT_EDIT_PREFIX,
+  canBindLandingRevision,
   sentLandingSchema,
   type SentLanding,
   chatDraftRestoreClaimSchema,
@@ -3810,12 +3811,7 @@ export class LandingSendStore {
           target?.hostId !== hostId ||
           target.accountId !== accountId ||
           proof?.operationId !== bind.operationId ||
-          proof.boundRevision !== undefined ||
-          !(
-            proof.route === "foreign" ||
-            (proof.route === "legacy" &&
-              proof.expectedRevision === bind.revision)
-          )
+          !canBindLandingRevision(proof, bind.revision)
         : target !== null)
     )
       return unchanged({ kind: "stale", view: this.viewOf(state) });
