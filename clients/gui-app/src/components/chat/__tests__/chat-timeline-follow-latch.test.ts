@@ -5635,8 +5635,9 @@ describe("useChatTimelineFollowLatch", () => {
     );
 
     /** A followed chat at its end, 500 px high of 1500, with the caret in the
-     *  answer of its last row: 150 px of it, and nothing below. */
-    function mountAnswerRow() {
+     *  answer of its last row: 150 px of it, and nothing below. The list places
+     *  its rows from the foot of its header. */
+    function mountAnswerRow(headerPx: number) {
       const mounted = mountHeldFollowing();
       const { node, listRef } = mounted;
       const { content, place } = installContentLayout(node);
@@ -5644,7 +5645,7 @@ describe("useChatTimelineFollowLatch", () => {
       const field = row.appendChild(document.createElement("textarea"));
       place(field, { offset: 1400, height: 60 });
       listRef.setRowElement(FAKE_LAST_ROW_KEY, row);
-      listRef.setLastRowTop(1350);
+      listRef.setLastRowTop(1350 - headerPx);
       listRef.setRowSize(FAKE_LAST_ROW_KEY, 150);
       listRef.setContentLength(1500);
       field.focus();
@@ -5654,16 +5655,26 @@ describe("useChatTimelineFollowLatch", () => {
     // The browser takes the view down to the new end by itself, so no
     // correction is left to notice what came in below the field.
     it.each([
-      { name: "older messages come in shorter", reply: 0 },
-      { name: "a reply comes in that adds less than they lost", reply: 60 },
+      { name: "older messages come in shorter", reply: 0, headerPx: 0 },
+      {
+        name: "a reply comes in that adds less than they lost",
+        reply: 60,
+        headerPx: 0,
+      },
+      {
+        name: "a reply comes in as the list's header goes",
+        reply: 60,
+        headerPx: 150,
+      },
     ])(
       "leaves a focused answer in place at the end the browser clamps to when $name",
-      ({ reply }) => {
+      ({ reply, headerPx }) => {
         const { node, listRef, result, onFollowIntentChange, field, place } =
-          mountAnswerRow();
+          mountAnswerRow(headerPx);
 
         place(field, { offset: 1100, height: 60 });
         listRef.setLastRowTop(1050);
+        if (reply > 0) listRef.setRowTop("reply", 1200);
         listRef.setContentLength(1200 + reply);
         shim.setGeometry(node, {
           scrollTop: 700 + reply,
@@ -5681,7 +5692,7 @@ describe("useChatTimelineFollowLatch", () => {
     );
 
     it("keeps following at the end when the view gets more room than the chat needs", () => {
-      const { node, result, onFollowIntentChange } = mountAnswerRow();
+      const { node, result, onFollowIntentChange } = mountAnswerRow(0);
 
       shim.setGeometry(node, {
         scrollTop: 0,
@@ -5695,7 +5706,7 @@ describe("useChatTimelineFollowLatch", () => {
 
     it("keeps following at the end when the answer gets shorter before the list measures it", () => {
       const { node, listRef, result, onFollowIntentChange, field, place } =
-        mountAnswerRow();
+        mountAnswerRow(0);
 
       place(field, { offset: 1400, height: 20 });
       result.current.followEndIfPermitted();

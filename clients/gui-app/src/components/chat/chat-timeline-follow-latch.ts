@@ -1373,8 +1373,8 @@ interface TypedField {
    *  started to follow (`contentBelowField`). Taking the caret in a held view,
    *  only what fits below it in the view. */
   readonly contentBelowPx: number;
-  /** The same as the list lays it out (`listedBelowField`), when it can say. */
-  readonly listedBelowPx: number | null;
+  /** What the list lays out below it, read at the same time. */
+  readonly listedBelow: ListedBelow | null;
   /** Follow stopped to keep it in place, and the reader has not moved the
    *  view since. */
   readonly held: boolean;
@@ -1426,14 +1426,26 @@ function contentBelowField(
   );
 }
 
-/** How much the list lays out below the row `field` is in. Unlike the distance
- *  on screen, neither room to spare in the view nor a row that has changed
- *  size and is yet to be measured adds to it: only what comes in below does. */
+/** The rows below the row a field is in, and their height once the list has
+ *  measured the last of them. */
+interface ListedBelow {
+  readonly rows: number;
+  readonly heightPx: number | null;
+}
+
+/** What the list lays out below the row `field` is in. Unlike the distance on
+ *  screen, neither room to spare in the view nor a row that has changed size
+ *  and is yet to be measured adds to it: only what comes in below does. */
 function listedBelowField(
   list: LegendListRef,
   field: HTMLElement,
-): number | null {
+): ListedBelow | null {
   const state = list.getState();
+  const footOf = (index: number): number | null => {
+    const top = state.positionAtIndex(index);
+    const size = state.sizeAtIndex(index);
+    return top === undefined || size === undefined ? null : top + size;
+  };
   for (
     let index = state.startBuffered;
     index <= state.endBuffered;
@@ -1441,11 +1453,13 @@ function listedBelowField(
   ) {
     const row: unknown = state.elementAtIndex(index);
     if (!(row instanceof HTMLElement) || !row.contains(field)) continue;
-    const top = state.positionAtIndex(index);
-    const size = state.sizeAtIndex(index);
-    return top === undefined || size === undefined
-      ? null
-      : state.contentLength - top - size;
+    const last = state.data.length - 1;
+    const foot = footOf(index);
+    const end = footOf(last);
+    return {
+      rows: last - index,
+      heightPx: foot === null || end === null ? null : end - foot,
+    };
   }
   return null;
 }
@@ -1501,12 +1515,15 @@ function isMoreListedBelow(
   typed: TypedField | null,
 ): boolean {
   const field = focusedField(typed);
-  if (field === null || typed === null || typed.listedBelowPx === null)
-    return false;
-  const listed = listedBelowField(list, field);
+  const before = typed?.listedBelow ?? null;
+  if (field === null || before === null) return false;
+  const now = listedBelowField(list, field);
+  if (now === null) return false;
+  if (now.rows > before.rows) return true;
   return (
-    listed !== null &&
-    listed > typed.listedBelowPx + CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX
+    now.heightPx !== null &&
+    before.heightPx !== null &&
+    now.heightPx > before.heightPx + CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX
   );
 }
 
@@ -3515,7 +3532,7 @@ export function useChatTimelineFollowLatch(
                   node,
                   chatTimelineContentEnd(list, node),
                 ),
-                listedBelowPx: listedBelowField(list, field),
+                listedBelow: listedBelowField(list, field),
                 held: false,
               }
             : null;
@@ -6337,7 +6354,7 @@ export function useChatTimelineFollowLatch(
                 node,
                 endAtFieldFocus(target, list, node),
               ),
-          listedBelowPx: listedBelowField(list, target),
+          listedBelow: listedBelowField(list, target),
           held,
         };
       }
