@@ -99,6 +99,9 @@ it("sends the exact chosen place, draws it under After, keeps Before, and can un
       ],
     },
   ]);
+  expect(screen.getByRole("dialog").textContent).toContain(
+    "Your change is applied at the end.",
+  );
 
   fireEvent.click(screen.getByRole("button", { name: "Undo" }));
   await waitFor(() =>
@@ -151,36 +154,59 @@ it("keeps earlier choice when a later choice is undone and counts the kept choic
 });
 
 it("keeps the old row while a save is unanswered and disables other presses", async () => {
+  let saveCount = 0;
   let resolveSave = (_answer: MigrationChatChoicesResponse): void => {
-    throw new Error("save answer was not held");
+    throw new Error("the second save answer was not held");
   };
+  let current: MigrationChatChoicesResponse = choicesAnswer("m1", [], true);
   const computer = (
     request: MigrationChatChoicesRequest,
   ): Promise<MigrationChatChoicesResponse> => {
-    if (request.kind === "save")
-      return new Promise<MigrationChatChoicesResponse>((resolve) => {
-        resolveSave = resolve;
-      });
-    return Promise.resolve(choicesAnswer("m1", [], true));
+    if (request.kind === "read") return Promise.resolve(current);
+    saveCount += 1;
+    if (saveCount === 1) {
+      current = choicesAnswer(
+        "m2",
+        request.choices.map((choice) => ({
+          ...choice,
+          parentChatId:
+            choice.place.kind === "bot" ? null : choice.place.botChatId,
+          status: "waiting",
+        })),
+        true,
+      );
+      return Promise.resolve(current);
+    }
+    return new Promise<MigrationChatChoicesResponse>((resolve) => {
+      resolveSave = resolve;
+    });
   };
   const task = await openChoosingTask({
     chats: choosingChats(),
     chatChoicesAnswer: computer,
   });
   await choose("Load test", "Checkout page redesign", undefined);
+  await screen.findByRole("button", { name: "Undo" });
+  await choose("Refund edge cases", "Checkout page redesign", undefined);
   await waitFor(() => expect(screen.getByText("Changing")).toBeTruthy());
   expect(screen.getByText("Changing")).toBeTruthy();
-  const otherChange = screen.getByRole("button", {
-    name: /Change to… Refund edge cases/,
-  });
-  expect(otherChange.hasAttribute("disabled")).toBe(true);
+  expect(
+    screen.getByRole("button", { name: "Undo" }).hasAttribute("disabled"),
+  ).toBe(true);
+  expect(choosingLine()).toContain("Load test will be a worker");
   act(() =>
     resolveSave(
       choicesAnswer(
-        "m2",
+        "m3",
         [
           {
             chatId: "load",
+            place: { kind: "agent", botChatId: "checkout" },
+            parentChatId: "checkout",
+            status: "waiting",
+          },
+          {
+            chatId: "refund",
             place: { kind: "agent", botChatId: "checkout" },
             parentChatId: "checkout",
             status: "waiting",
@@ -191,9 +217,12 @@ it("keeps the old row while a save is unanswered and disables other presses", as
     ),
   );
   await waitFor(() =>
-    expect(choosingLine()).toContain("Load test will be a worker"),
+    expect(choosingLine()).toContain("Refund edge cases will be a worker"),
   );
   expect(
+    screen.getByRole("button", { name: "Undo" }).hasAttribute("disabled"),
+  ).toBe(false);
+  expect(
     task.chatChoiceRequests().filter(({ kind }) => kind === "save"),
-  ).toHaveLength(1);
+  ).toHaveLength(2);
 });
