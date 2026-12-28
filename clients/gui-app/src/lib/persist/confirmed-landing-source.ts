@@ -48,7 +48,12 @@ function submittedVersion(row: LandingDraftTab) {
     return saved;
   return {
     storeId: CLOUD_DRAFT_STORE_ID,
-    expectedRevision: row.hostRevision > 0 ? row.hostRevision : null,
+    // Older local records have no saved base. A dirty editor can receive a
+    // newer placement and revision without taking the other device's text.
+    expectedRevision:
+      row.generation === row.syncedGeneration && row.hostRevision > 0
+        ? row.hostRevision
+        : null,
   };
 }
 

@@ -2774,34 +2774,47 @@ export class PerWindowState {
       !this.ownsLandingIncarnation(windowId, draftId, slot.epoch)
     )
       return false;
-    const { successorId } = slot.plan;
-    const current = rows.get(successorId);
+    const fingerprint = landingSiblingFingerprint(next);
+    const repeat = sequence === previous;
     if (
-      this.delivered?.retiredState(successorId) !== "live" ||
+      repeat &&
+      (!slot.kept ||
+        editId !== slot.savedEditId ||
+        fingerprint !== slot.savedFingerprint)
+    )
+      return false;
+    if (
+      !slot.kept &&
+      editId === slot.savedEditId &&
+      fingerprint === slot.savedFingerprint
+    )
+      return false;
+    let { successorId } = slot.plan;
+    let current = rows.get(successorId);
+    const state = this.delivered?.retiredState(successorId);
+    if (!state || state === "unknown") return false;
+    const diverged =
+      state !== "live" ||
       this.transferredDrafts.has(successorId) ||
       (slot.kept
         ? !current ||
           (slot.savedEditId !== null &&
             current.localContentEditId !== slot.savedEditId) ||
           landingSiblingFingerprint(current) !== slot.savedFingerprint
-        : current !== undefined)
-    )
-      return false;
-    const fingerprint = landingSiblingFingerprint(next);
-    if (sequence === previous) {
+        : current !== undefined);
+    if (diverged) {
+      // Keep the independent edit intact. Save the full late edit now,
+      // even if this writer closes before it learns the replacement ID.
+      successorId = randomUUID();
       if (
-        !slot.kept ||
-        editId !== slot.savedEditId ||
-        fingerprint !== slot.savedFingerprint
+        rows.has(successorId) ||
+        this.delivered?.retiredState(successorId) !== "live"
       )
         return false;
-    } else {
-      if (
-        !slot.kept &&
-        editId === slot.savedEditId &&
-        fingerprint === slot.savedFingerprint
-      )
-        return false;
+      slot.plan = { successorId };
+      current = undefined;
+    }
+    if (!repeat || diverged) {
       rows.set(
         successorId,
         independentCopy(

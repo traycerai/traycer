@@ -579,6 +579,27 @@ describe("two devices editing one Start draft", () => {
       );
     },
   );
+  it("never takes a cloud revision learned only by merging placement into a dirty upgrade", async () => {
+    const previous = startDraft(id, 4, "first", 1);
+    const newer = startDraft(id, 6, "elsewhere", 3);
+    if (previous.kind !== "landing" || newer.kind !== "landing")
+      throw new Error("expected landing");
+    const base = { ...previous, numberedBy: "cloud" as const };
+    const remote = { ...newer, numberedBy: "cloud" as const };
+    applyLandingHostDocument(base, previous.portable.content);
+    useLandingDraftStore
+      .getState()
+      .setDraftContent(id, typed("sent here"), null);
+    applyLandingHostDocument(remote, newer.portable.content);
+    expect(textOf(id)).toContain("sent here");
+    expect(row(id)?.hostRevision).toBe(6);
+    cloud.put(newer);
+    const target = captured();
+    retirePhoneLandingSend(id, target);
+    await deleteDeliveredLandingDraft(target, id, null);
+    expect(cloud.document(id)).toEqual(newer);
+    expect(cloud.deletes).toEqual([]);
+  });
   it.each(["rc1", "cloud", "foreign"])(
     "preserves the newer %s row",
     async (route) => {

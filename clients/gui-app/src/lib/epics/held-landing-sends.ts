@@ -139,7 +139,12 @@ function attemptDeliveryDelete(
   if (deleteTarget.landing) {
     // No immutable remote address means no work for a retry timer. Keep the
     // receipt for incoming drafts without confirming an unproven deletion.
-    if (deleteTarget.landing.storeId === null) return null;
+    if (
+      deleteTarget.landing.storeId === null ||
+      (deleteTarget.landing.expectedRevision === null &&
+        deleteTarget.landing.route !== "foreign")
+    )
+      return null;
     return deleteDeliveredLandingDraft(deleteTarget, draftId, place).then(
       (outcome) => {
         if (
