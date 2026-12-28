@@ -124,7 +124,10 @@ import {
   type BeginMarkedDraftMove,
   registerMarkedDraftMoves,
 } from "./marked-draft-moves";
-import { registerWindowsIpc } from "./windows-ipc";
+import {
+  registerWindowsIpc,
+  shouldPreserveClosedWindowSnapshot,
+} from "./windows-ipc";
 import { registerOwnershipIpc } from "./ownership-ipc";
 import { registerEpicVisibilityIpc } from "./epic-visibility-ipc";
 import {
@@ -1510,13 +1513,20 @@ export class RunnerIpcBridge {
       readonly reviewOnly: boolean;
     },
   ): Promise<readonly WindowUnsyncedSnapshot[]> {
-    const targets = this.windowRegistry
-      .records()
-      .filter(
-        (record) =>
-          (windowId === null || record.windowId === windowId) &&
-          this.appLifecycleReadyWindowIds.has(record.windowId),
-      );
+    const windows = this.windowRegistry.records();
+    // A mid-session close retires the window ID that owns the file journal.
+    const saveFileEdits =
+      windowId !== null &&
+      !options.reviewOnly &&
+      !shouldPreserveClosedWindowSnapshot({
+        quitting: this.quitState.isQuitting(),
+        remainingWindowCount: windows.length - 1,
+      });
+    const targets = windows.filter(
+      (record) =>
+        (windowId === null || record.windowId === windowId) &&
+        this.appLifecycleReadyWindowIds.has(record.windowId),
+    );
     const reviewedSyncableByWindow = new Map<
       string,
       Map<string, UnsyncedEditsSnapshotEntry>
@@ -1545,11 +1555,10 @@ export class RunnerIpcBridge {
     try {
       await Promise.all(
         targets.map(async (record) => {
-          const answered = await this.requestWindowSnapshot(
-            record,
-            timeoutMs,
-            options,
-          );
+          const answered = await this.requestWindowSnapshot(record, timeoutMs, {
+            reviewOnly: options.reviewOnly,
+            saveFileEdits,
+          });
           if (answered !== null) {
             const reviewed = new Map<string, UnsyncedEditsSnapshotEntry>();
             for (const entry of answered) {
@@ -1996,6 +2005,7 @@ export class RunnerIpcBridge {
     timeoutMs: number,
     options: {
       readonly reviewOnly: boolean;
+      readonly saveFileEdits: boolean;
     },
   ): Promise<UnsyncedEditsSnapshot | null> {
     const requestId = randomUUID();
@@ -2036,6 +2046,7 @@ export class RunnerIpcBridge {
           {
             requestId,
             ...(options.reviewOnly ? { reviewOnly: true } : {}),
+            ...(options.saveFileEdits ? { saveFileEdits: true } : {}),
           },
         )
       ) {
