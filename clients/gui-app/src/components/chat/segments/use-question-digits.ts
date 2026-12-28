@@ -1,8 +1,5 @@
-import { use, useEffect, useRef } from "react";
-import {
-  currentPlace,
-  OpenRequestsShownContext,
-} from "@/components/chat/open-requests-shown";
+import { useEffect, useRef } from "react";
+import { conversationFoot } from "@/components/chat/use-request-place";
 import { useTabBodySelected } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import {
   usePaneFocused,
@@ -12,6 +9,7 @@ import { isEditableEventTarget } from "@/lib/keybindings/editable-target";
 
 const CHAT = "[data-chat-keyboard-scroll-scope]";
 const PAGE = "[data-open-question]";
+const CURRENT_PAGE = `[data-current-request] ${PAGE}`;
 const OVERLAY =
   'dialog[open], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]';
 
@@ -55,17 +53,27 @@ function onScreen(node: Element, whole: boolean): boolean {
   return right > left && bottom > top;
 }
 
+/** Whether the reader sees `node` of a question: it is on the screen, above the
+ * dock and the message box. */
+function inSight(node: Element, whole: boolean): boolean {
+  if (!onScreen(node, whole)) return false;
+  const pane = node.closest("[data-chat-pane]");
+  if (pane === null) return true;
+  const { top, bottom } = node.getBoundingClientRect();
+  return (whole ? bottom : top) <= conversationFoot(pane);
+}
+
 // An edge of the card can be in view while every choice is still hidden.
 // Select one page first, then require the numbered row itself to be visible.
 // The request the person went to comes before a later one: it is the marked one.
 function numberedPage(chat: Element): Element | undefined {
-  const current = chat.querySelector(`[data-current-request] ${PAGE}`);
-  if (current !== null && onScreen(current, false)) return current;
+  const current = chat.querySelector(CURRENT_PAGE);
+  if (current !== null && inSight(current, false)) return current;
   let latest: Element | undefined;
   let time = -Infinity;
   for (const page of chat.querySelectorAll<HTMLElement>(PAGE)) {
     const asked = Number(page.dataset.openQuestion);
-    if (asked < time || !onScreen(page, false)) continue;
+    if (asked < time || !inSight(page, false)) continue;
     latest = page;
     time = asked;
   }
@@ -76,7 +84,6 @@ function mayAnswer(
   page: Element,
   card: Element,
   event: KeyboardEvent,
-  stepping: boolean,
 ): boolean {
   const active = document.activeElement;
   if (!ownsFocus(event.composedPath()[0], card) || !ownsFocus(active, card))
@@ -89,15 +96,10 @@ function mayAnswer(
     )
   )
     return false;
-  // From the arrows a digit is for the request they stand at or for none: its
-  // card may still be on its way in, or be a permission, with another question
-  // in view.
-  if (
-    stepping &&
-    active?.closest(REQUEST_CONTROLS) &&
-    !page.closest("[data-current-request]")
-  )
-    return false;
+  // From the chip or an arrow a digit is for the question they stand at, never
+  // for another one in view.
+  if (active?.closest(REQUEST_CONTROLS))
+    return chat.querySelector(CURRENT_PAGE) === page;
   // Clicking a question's text focuses its bubble. Keep the digit there
   // even if the reader has since scrolled that question out of view.
   const scope =
@@ -146,7 +148,6 @@ export function useQuestionDigits(open: boolean) {
   const focused = usePaneFocused();
   const selected = useTabBodySelected();
   const paneFocusedNow = usePaneFocusProbe();
-  const requests = use(OpenRequestsShownContext);
   useEffect(() => {
     if (!open || !selected) return;
     function keyDown(event: KeyboardEvent) {
@@ -154,13 +155,7 @@ export function useQuestionDigits(open: boolean) {
       const page = pageRef.current;
       const card = page?.closest("[data-request-card]");
       if (!page || !card) return;
-      const place = requests?.store.getState().place ?? null;
-      const stepping = currentPlace(place) !== null;
-      if (
-        !focused ||
-        !paneFocusedNow() ||
-        !mayAnswer(page, card, event, stepping)
-      )
+      if (!focused || !paneFocusedNow() || !mayAnswer(page, card, event))
         return;
       const button = page.querySelector<HTMLButtonElement>(
         `button[aria-keyshortcuts="${event.key}"]`,
@@ -168,12 +163,12 @@ export function useQuestionDigits(open: boolean) {
       // A tall row can show only a border or blank padding. The shortcut
       // belongs to its visible number, not the row's hit area.
       const hint = page.querySelector(`[data-question-number="${event.key}"]`);
-      if (!button || button.disabled || !hint || !onScreen(hint, true)) return;
+      if (!button || button.disabled || !hint || !inSight(hint, true)) return;
       event.preventDefault();
       button.click();
     }
     window.addEventListener("keydown", keyDown);
     return () => window.removeEventListener("keydown", keyDown);
-  }, [open, focused, selected, paneFocusedNow, requests]);
+  }, [open, focused, selected, paneFocusedNow]);
   return pageRef;
 }
