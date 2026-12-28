@@ -477,40 +477,82 @@ for (const mode of ["drag", "composition"]) {
   );
 }
 
-test("cold colours resume when dragging selected text ends without pointerup", async ({
-  page,
-}) => {
-  await start(page, "cold");
-  await page.keyboard.type("a");
-  await checkFile(page, "a" + original);
-  const { left, right, y } = await firstWordBox(page);
-  const middle = (left + right) / 2;
-  await page.mouse.dblclick(middle, y);
-  await expect(
-    page.locator("diffs-container [data-selection-range]").first(),
-  ).toBeAttached();
-  const events = await page.evaluateHandle(() => {
-    const recorded: string[] = [];
-    for (const type of ["dragstart", "pointercancel", "pointerup", "dragend"]) {
-      document.addEventListener(type, () => recorded.push(type), true);
-    }
-    return recorded;
-  });
-  await page.mouse.move(middle, y);
-  await page.mouse.down();
-  await page.mouse.move(right + 50, y, { steps: 8 });
-  await releaseOverInteraction(page);
-  await expect(lines(page).last().locator("span[style]")).toHaveCount(0);
-  await page.mouse.up();
-  await expect
-    .poll(() => events.jsonValue())
-    .toEqual(["dragstart", "pointercancel", "dragend"]);
-  await expect(
-    lines(page).last().locator("span[style]").first(),
-  ).toBeAttached();
-  await checkFile(page, "a" + original);
-});
-
+for (const finish of ["drop", "lost dragend"]) {
+  test(
+    "cold colours resume when dragging selected text ends with " + finish,
+    async ({ page }) => {
+      await start(page, "cold");
+      await page.keyboard.type("a");
+      await checkFile(page, "a" + original);
+      const { left, right, y } = await firstWordBox(page);
+      const middle = (left + right) / 2;
+      await page.mouse.dblclick(middle, y);
+      await expect(
+        page.locator("diffs-container [data-selection-range]").first(),
+      ).toBeAttached();
+      const events = await page.evaluateHandle(() => {
+        const recorded: string[] = [];
+        for (const type of [
+          "dragstart",
+          "pointercancel",
+          "pointerup",
+          "dragend",
+        ]) {
+          document.addEventListener(type, () => recorded.push(type), true);
+        }
+        window.addEventListener("blur", () => recorded.push("blur"), {
+          once: true,
+        });
+        return recorded;
+      });
+      await page.mouse.move(middle, y);
+      await page.mouse.down();
+      await page.mouse.move(right + 50, y, { steps: 8 });
+      const source = await lines(page)
+        .first()
+        .evaluateHandle((row) =>
+          document.createTreeWalker(row, NodeFilter.SHOW_TEXT).nextNode(),
+        );
+      await page.evaluate((loseEnd) => {
+        // Moving focus to another frame blurs this window during the drag.
+        const frame = document.createElement("iframe");
+        document.body.append(frame);
+        frame.contentWindow?.focus();
+        if (loseEnd)
+          window.addEventListener(
+            "dragend",
+            (event) => event.stopPropagation(),
+            { capture: true, once: true },
+          );
+      }, finish === "lost dragend");
+      await releaseOverInteraction(page);
+      await expect(lines(page).last().locator("span[style]")).toHaveCount(0);
+      expect(await source.evaluate((node) => node?.isConnected)).toBe(true);
+      expect(await events.jsonValue()).toEqual([
+        "dragstart",
+        "pointercancel",
+        "blur",
+      ]);
+      await page.mouse.up();
+      if (finish === "lost dragend") {
+        await page.mouse.move(1, 1);
+        await page.mouse.down();
+        await expect(
+          lines(page).last().locator("span[style]").first(),
+        ).toBeAttached();
+        await page.mouse.up();
+      } else {
+        await expect
+          .poll(() => events.jsonValue())
+          .toEqual(["dragstart", "pointercancel", "blur", "dragend"]);
+      }
+      await expect(
+        lines(page).last().locator("span[style]").first(),
+      ).toBeAttached();
+      await checkFile(page, "a" + original);
+    },
+  );
+}
 for (const end of ["blur", "return"]) {
   test(
     "cold colours recover after a selection drag with " + end,
