@@ -207,7 +207,6 @@ function interviewState(
     unanswerableBusy: false,
     onAnswer: () => null,
     onSkip: () => null,
-    onFork: null,
     highlightedBlockId: null,
     ...overrides,
   };

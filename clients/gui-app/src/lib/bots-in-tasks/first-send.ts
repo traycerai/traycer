@@ -46,8 +46,6 @@ import {
   appendImageAttachmentAtoms,
   stripInlineImageHashes,
 } from "@/lib/composer/image-atoms";
-import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
-import { prefixedThreadTitle } from "./thread-title";
 import { buildQuoteBlockquote } from "@/components/chat/quote/append-quote-to-draft";
 
 /** The most of an anchor message a thread away from its bot quotes. */
@@ -229,16 +227,6 @@ function withAnchorQuote(
   };
 }
 
-function draftTitle(draft: ChatDraft, content: JsonContent): string {
-  const prefix = draft.fork?.titlePrefix ?? null;
-  // A draft saved by a build before `anchorTitle` reads as untitled.
-  if (prefix === null) return draft.anchorTitle ?? "";
-  return prefixedThreadTitle(
-    prefix,
-    extractPlainTextFromComposerJSONContent(content),
-  );
-}
-
 function freeze(
   draft: ChatDraft,
   input: FirstSend,
@@ -264,7 +252,8 @@ function freeze(
       epicId,
       hostId,
       chatId,
-      title: draftTitle(draft, content),
+      // A draft saved by a build before `anchorTitle` reads as untitled.
+      title: draft.anchorTitle ?? "",
       parentId: thread?.botChatId ?? null,
       ...opening,
       ...ownWorkspace(input),

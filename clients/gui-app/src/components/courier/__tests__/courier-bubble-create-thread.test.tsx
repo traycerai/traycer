@@ -527,7 +527,6 @@ describe("a bubble in a thread's conversation", () => {
           carriedInterviews: "settled",
           sourceOwnerUserId: "owner-1",
         },
-        titlePrefix: null,
       },
       startMessage: { from: "bot", text: "hello" },
       submission: null,

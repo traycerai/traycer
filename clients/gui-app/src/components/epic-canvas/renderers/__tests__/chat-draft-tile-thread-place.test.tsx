@@ -408,7 +408,6 @@ describe("ChatDraftTile thread computer and folders", () => {
             sourceOwnerUserId: null,
           },
           worktreeIntent: null,
-          titlePrefix: null,
         },
       }));
     }, {});

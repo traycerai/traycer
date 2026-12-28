@@ -13,7 +13,6 @@ import {
   type HostRpcError,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { readNextBotHostId } from "@/hooks/host/use-new-bot-host-pin";
-import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
 import { displayTitle } from "@/lib/display-title";
 import type { NegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-version";
 import {
@@ -57,13 +56,12 @@ import { chatPowersNotice } from "./chat-powers";
 import { readChatPowers } from "./use-chat-powers";
 import { TASK_UPDATING_MESSAGE } from "@/lib/chats/task-updating-copy";
 import {
-  prefixedThreadTitle,
   threadNameFromAnchor,
   threadPreviewLine,
   threadPreviewTitle,
 } from "./thread-title";
 
-export { prefixedThreadTitle, threadPreviewLine, threadPreviewTitle };
+export { threadPreviewLine, threadPreviewTitle };
 
 /** The bot message a thread is branched from. */
 export interface BotThreadAnchor {
@@ -120,12 +118,6 @@ export interface ThreadFork {
   readonly forkSource: CreateChatForkSourceV11;
   /** The source thread's own workspace, or `null` for the bot's folders. */
   readonly worktreeIntent: WorktreeIntent | null;
-  /**
-   * Preamble prepended to the thread's title (e.g. `"Cross Question"` ->
-   * `"Cross Question - …"`), or `null` to leave the thread untitled until its
-   * first message names it on the host.
-   */
-  readonly titlePrefix: string | null;
 }
 
 function openDraft(
@@ -189,13 +181,7 @@ function openDraft(
       start,
     ).then((draft) => {
       if (!stillOpen()) return closeChatDraft(userId, draft.id);
-      const initialTitle =
-        fork === null || fork.titlePrefix === null
-          ? (anchorTitle ?? "")
-          : prefixedThreadTitle(
-              fork.titlePrefix,
-              extractPlainTextFromComposerJSONContent(draft.content),
-            );
+      const initialTitle = anchorTitle ?? "";
       open({
         type: "chat-draft",
         id: draft.id,
@@ -407,19 +393,59 @@ export function createTaskBotWithDraft(
 }
 
 export function startFreshThread(taskId: string, botChatId: string): void {
-  createBotThread(taskId, botChatId, null, null);
+  createBotThread(taskId, botChatId, null);
 }
 
+/**
+ * Open the person's thread from `anchor` when the app knows of one, with its
+ * box as it is; otherwise open a draft of a new one, created at its first Send.
+ * `null` makes a fresh thread. The assistant task starts none.
+ */
 export function createBotThread(
   taskId: string,
   botChatId: string,
   anchor: BotThreadAnchor | null,
-  fork: ThreadFork | null,
 ): void {
-  createBotThreadWithDraft(taskId, botChatId, anchor, {
-    draft: null,
-    fork,
+  if (anchor !== null) {
+    const chats = getOpenEpicRegistry().peek(taskId)?.store.getState()
+      .chats.byId;
+    const existing =
+      chats === undefined
+        ? null
+        : viewersThreadAt(chats, botChatId, anchor.messageId);
+    if (existing !== null) {
+      openThread(taskId, existing.id, null);
+      return;
+    }
+  }
+  openThreadDraft({
+    taskId,
+    botChatId,
+    anchor,
+    fork: null,
     startMessage: anchor,
+  });
+}
+
+/**
+ * Open a draft of an unanchored sibling thread of `botChatId`, forked from an
+ * existing thread of the same bot. The assistant task starts none.
+ */
+export function createForkedBotThread(
+  taskId: string,
+  botChatId: string,
+  start: {
+    readonly fork: ThreadFork;
+    /** Shown over the draft's box, unless it has no text; `null` for none. */
+    readonly startMessage: ThreadStartMessage | null;
+  },
+): void {
+  openThreadDraft({
+    taskId,
+    botChatId,
+    anchor: null,
+    fork: start.fork,
+    startMessage: start.startMessage,
   });
 }
 
@@ -493,35 +519,14 @@ export function viewersThreadAt(
   return earliest;
 }
 
-/**
- * For a plain anchored open, open the person's thread from `anchor` when the
- * app knows of one, with its box as it is; otherwise open a draft of a new
- * one, created at its first Send. `null` makes a fresh thread. The assistant
- * task starts none.
- */
-export function createBotThreadWithDraft(
-  taskId: string,
-  botChatId: string,
-  anchor: BotThreadAnchor | null,
-  start: {
-    readonly draft: JsonContent | null;
-    readonly fork: ThreadFork | null;
-    /** Shown over the draft's box, unless it has no text; `null` for none. */
-    readonly startMessage: ThreadStartMessage | null;
-  },
-): void {
-  if (anchor !== null && start.fork === null && start.draft === null) {
-    const chats = getOpenEpicRegistry().peek(taskId)?.store.getState()
-      .chats.byId;
-    const existing =
-      chats === undefined
-        ? null
-        : viewersThreadAt(chats, botChatId, anchor.messageId);
-    if (existing !== null) {
-      openThread(taskId, existing.id, null);
-      return;
-    }
-  }
+function openThreadDraft(input: {
+  readonly taskId: string;
+  readonly botChatId: string;
+  readonly anchor: BotThreadAnchor | null;
+  readonly fork: ThreadFork | null;
+  readonly startMessage: ThreadStartMessage | null;
+}): void {
+  const { taskId, botChatId, anchor, fork, startMessage } = input;
   if (taskId === readAssistantTaskId()) {
     toast.error(ASSISTANT_TASK_THREAD_MESSAGE);
     return;
@@ -535,13 +540,13 @@ export function createBotThreadWithDraft(
         anchorAt:
           anchor === null || anchor.at === null ? null : Math.round(anchor.at),
       },
-      fork: start.fork,
+      fork,
       anchorTitle: anchorTitle(anchor),
       anchorText: anchor?.text ?? null,
-      startMessage: shownStartMessage(start.startMessage),
+      startMessage: shownStartMessage(startMessage),
       hostIds: null,
     },
-    start.draft,
+    null,
   );
 }
 
@@ -567,10 +572,10 @@ export type SideConversation =
 const FORK: SideConversation = { kind: "fork" };
 
 /**
- * Where `/btw`, `/side` and Cross Question send a fork of `chatId`: the same
- * place as an explicit Fork ({@link forkDestinationOf}), except that the
- * person's own bot asked from another computer than its own, or from a chat
- * that is not that person's, is refused rather than forked without a word.
+ * Where `/btw` and `/side` send a fork of `chatId`: the same place as an
+ * explicit Fork ({@link forkDestinationOf}), except that the person's own bot
+ * asked from another computer than its own, or from a chat that is not that
+ * person's, is refused rather than forked without a word.
  */
 export function sideConversationOf(
   taskId: string,

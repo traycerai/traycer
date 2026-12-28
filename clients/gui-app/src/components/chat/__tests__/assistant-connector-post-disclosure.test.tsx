@@ -63,7 +63,6 @@ function renderPost(connectorPost: ConnectorPostStamp) {
       segment={postedTool(connectorPost)}
       backgroundToolBlockIds={new Set()}
       nextStepActions={null}
-      forkAction={null}
       interviewDeliveryRetry={null}
       harnessId={null}
       turnId={null}
