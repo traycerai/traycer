@@ -116,6 +116,14 @@ export const botConnectorQueryKeys = {
     ...scopeParts(scope),
     environmentId,
   ],
+  /** When each of them was last active there. */
+  telegramActivity: (
+    scope: BotConnectorReadScope,
+    environmentId: string,
+  ): readonly unknown[] => [
+    ...botConnectorQueryKeys.telegramBots(scope, environmentId),
+    "activity",
+  ],
   proposal: (
     scope: BotConnectorReadScope,
     bot: ConnectorBotKey,

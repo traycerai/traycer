@@ -3,7 +3,9 @@ import {
   useQuery,
   type UseQueryResult,
 } from "@tanstack/react-query";
+import type { ConnectorBotActivity } from "@traycer/protocol/environment/connector-bindings";
 import type { TelegramBotsResponse } from "@traycer/protocol/environment/connector-telegram";
+import { usageBotKey } from "@traycer/protocol/environment/connector-usage";
 import {
   botConnectorRefusal,
   retryBotConnectorRead,
@@ -41,6 +43,7 @@ export function useTelegramBotsQuery(
         const { telegram } = await sendBotConnectorRead(viewer, {
           op: "bots.telegram",
           environmentId,
+          activity: false,
         });
         return telegram;
       },
@@ -52,4 +55,44 @@ export function useTelegramBotsQuery(
       !(query.isError && botConnectorRefusal(query.error) === "not_found"),
   );
   return query;
+}
+
+function activityByBot({
+  taken,
+}: TelegramBotsResponse): ReadonlyMap<string, ConnectorBotActivity> {
+  return new Map(
+    taken.flatMap((bot) =>
+      bot.activity === undefined ? [] : [[usageBotKey(bot), bot.activity]],
+    ),
+  );
+}
+
+/**
+ * When this person's bots in Telegram were last active there. Apart from the
+ * list, which is read every few seconds while a bot waits: this goes through
+ * each bot's history.
+ */
+export function useTelegramActivityQuery(
+  environmentId: string,
+): ReadonlyMap<string, ConnectorBotActivity> | undefined {
+  const viewer = useBotConnectorViewer();
+  const { data } = useQuery(
+    queryOptions({
+      queryKey: botConnectorQueryKeys.telegramActivity(viewer, environmentId),
+      meta: signInReadMeta(viewer.userId, null),
+      enabled: viewer.ready,
+      retry: false,
+      staleTime: 0,
+      queryFn: async () => {
+        const { telegram } = await sendBotConnectorRead(viewer, {
+          op: "bots.telegram",
+          environmentId,
+          activity: true,
+        });
+        return telegram;
+      },
+      select: activityByBot,
+    }),
+  );
+  return data;
 }

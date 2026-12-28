@@ -17,6 +17,7 @@ import type {
   BotConnectorSettingsRequest,
   BotConnectorSettingsResult,
 } from "@traycer-clients/shared/host-client/bot-connector-settings";
+import type { ConnectorBotActivity } from "@traycer/protocol/environment/connector-bindings";
 import type { ConnectorEditableBot } from "@traycer/protocol/environment/connector-bot-settings";
 import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/connector-installs";
 import type { TelegramState } from "@traycer/protocol/environment/connector-telegram";
@@ -151,6 +152,8 @@ interface TelegramServerState {
   staleWaiting: readonly ConnectorEditableBot[];
   /** Answers every `bots.telegram` with this instead. */
   listFailure: "not_found" | "unavailable" | null;
+  /** Bots whose times the server knows. A server from before sends none. */
+  readonly activity: Map<string, ConnectorBotActivity>;
   /** Holds each `bots.telegram` answer until it settles. */
   listGate: Promise<void> | null;
   cancelFails: boolean;
@@ -178,6 +181,7 @@ function telegramServer(): TelegramServer {
     unreadableChats: new Set(),
     staleWaiting: [],
     listFailure: null,
+    activity: new Map(),
     listGate: null,
     cancelFails: false,
     dismissFails: false,
@@ -191,7 +195,7 @@ function telegramServer(): TelegramServer {
     const state = stateOf(chatId);
     return state.kind === "waiting" ? state.setupId : TELEGRAM_SETUP_ID;
   };
-  const list = (): BotConnectorSettingsResult => {
+  const list = (timed: boolean): BotConnectorSettingsResult => {
     if (server.listFailure !== null) return { kind: server.listFailure };
     const waiting = BOTS.filter(
       (bot) =>
@@ -212,7 +216,12 @@ function telegramServer(): TelegramServer {
             botName: bot.title,
             setupId: setupOf(bot.botChatId),
           })),
-          taken: connected.map(keyOf),
+          taken: connected.map((bot) => {
+            const activity = server.activity.get(bot.botChatId);
+            return timed && activity !== undefined
+              ? { ...keyOf(bot), activity }
+              : keyOf(bot);
+          }),
         },
       },
     };
@@ -311,7 +320,7 @@ function telegramServer(): TelegramServer {
       }
       if (request.op !== "bots.telegram") return answer(request);
       await server.listGate;
-      return list();
+      return list(request.activity);
     },
   };
   const sent = (op: BotConnectorSettingsRequest["op"]) =>
@@ -656,6 +665,48 @@ describe("Telegram in the list of connectors", () => {
       botChatId: RELEASE.botChatId,
       initialTab: "channels",
     });
+  });
+
+  it("says when each was last active and filters by it", async () => {
+    const server = telegramServer();
+    for (const bot of BOTS)
+      server.states.set(bot.botChatId, telegramConnected({}));
+    server.activity.set(BUILD.botChatId, { lastAt: STAMP, addedAt: null });
+    server.activity.set(RELEASE.botChatId, {
+      lastAt: null,
+      addedAt: new Date().toISOString(),
+    });
+    await openPage(server, "editor");
+    const row = connectorNamed("Telegram");
+    await addButton("3 bots");
+
+    await within(row).findByText(/^Active .+ ago$/u);
+    expect(within(row).getAllByText("Never active")).toHaveLength(1);
+    expect(within(row).getByText("Docs bot")).toBeTruthy();
+    await setupConnectorUser().click(
+      within(row).getByRole("button", { name: "Filter" }),
+    );
+    await setupConnectorUser().click(screen.getByText("Over 2 days ago"));
+    expect(within(row).getByText("Build bot")).toBeTruthy();
+    expect(within(row).queryByText("Release bot")).toBeNull();
+    expect(within(row).queryByText("Docs bot")).toBeNull();
+  });
+
+  it("shows no times and no filter with a server that doesn't know them", async () => {
+    const server = telegramServer();
+    server.states.set(BUILD.botChatId, telegramConnected({}));
+    await openPage(server, "editor");
+    const row = connectorNamed("Telegram");
+    await addButton("1 bot");
+
+    await within(row).findByText("Build bot");
+    await waitFor(() =>
+      expect(server.sent("bots.telegram")).toContainEqual(
+        expect.objectContaining({ activity: true }),
+      ),
+    );
+    expect(within(row).queryByText(/active/iu)).toBeNull();
+    expect(within(row).queryByRole("button", { name: "Filter" })).toBeNull();
   });
 
   it("offers only the bots that aren't there, and counts the ones this person can't edit", async () => {
