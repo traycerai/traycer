@@ -8,6 +8,7 @@
  */
 import type { HostCommunicationGraphCloudFeedCursor } from "@traycer/protocol/host/epic/communication-graph";
 import {
+  HeldCardDemand,
   openStretch,
   placeOfStretchRow,
   stretchReads,
@@ -68,6 +69,7 @@ interface StretchReaderNeeds {
 
 /** A stretch, and the position it is held for. */
 interface Holding {
+  readonly cards: HeldCardDemand;
   stretch: HeldStretch;
   position: StretchPosition;
   toward: StretchSide | null;
@@ -255,7 +257,7 @@ export class HeldStretchReader {
     for (const holding of this.holdings()) {
       holding.stretch = withChatKnowledgeChanged(
         holding.stretch,
-        this.needs.isKnownChat,
+        this.viewOf(holding),
         mayHaveChanged,
       );
     }
@@ -307,7 +309,7 @@ export class HeldStretchReader {
     }
   }
 
-  private viewOf({ position, toward, stretch }: Holding): StretchView {
+  private viewOf({ position, toward, stretch, cards }: Holding): StretchView {
     const { ahead, behind, isKnownChat } = this.needs;
     const first = position.kind === "first" ? stretch.rows[0] : undefined;
     return {
@@ -317,6 +319,7 @@ export class HeldStretchReader {
       behind,
       ahead,
       isKnownChat,
+      cards,
     };
   }
 
@@ -483,6 +486,7 @@ function holdingFor(
 ): Holding {
   return {
     stretch: withDeletedBelow(openStretch(targetOf(position)), deletedBelow),
+    cards: new HeldCardDemand(),
     position,
     toward,
   };

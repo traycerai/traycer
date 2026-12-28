@@ -5,6 +5,7 @@ import {
   type CommGraphCloudPorts,
 } from "@/lib/comm-graph/comm-graph-cloud-subscription";
 import { commGraphDataCommitWindowMs } from "@/lib/comm-graph/comm-graph-data-commit-window";
+import { mergeHeldRanges } from "@/lib/comm-graph/held-feed-merge";
 import { compareCommGraphSortKeys } from "@/lib/comm-graph/comm-graph-events";
 import { accountUserId, useAuthStore } from "@/stores/auth/auth-store";
 import { dropCommGraphRowOpenKeys } from "@/stores/epics/comm-graph-row-open-store";
@@ -12,6 +13,8 @@ import {
   commGraphEpicIdsWithPendingSteps,
   dropCommGraphPendingSteps,
   readCommGraphTimelineEpicState,
+  reconcileCommGraphCloudAuthorityCursor,
+  returnCommGraphToLive,
   useCommGraphTimelineStore,
 } from "@/stores/epics/comm-graph-timeline-store";
 
@@ -130,11 +133,18 @@ function seekWithTimeline(
     previous.cursor,
     previous.playing && previous.cursor !== null ? "newer" : null,
   );
-  return useCommGraphTimelineStore.subscribe((state, before) => {
+  const stopRecovering = manager.subscribe(() =>
+    recoverGraphPlace(epicId, manager),
+  );
+  const stopSeeking = useCommGraphTimelineStore.subscribe((state, before) => {
     if (state.stateByEpicId[epicId] === before.stateByEpicId[epicId]) return;
     const next = readCommGraphTimelineEpicState(epicId);
-    if (next.cursor === previous.cursor && next.playing === previous.playing)
+    if (next.cursor === previous.cursor && next.playing === previous.playing) {
+      const changed = next.pendingSteps !== previous.pendingSteps;
+      previous = next;
+      if (changed) recoverGraphPlace(epicId, manager);
       return;
+    }
     const last = previous.cursor;
     previous = next;
     const { cursor, playing } = next;
@@ -147,6 +157,40 @@ function seekWithTimeline(
         compareCommGraphSortKeys(cursor, last) < 0 ? "older" : "newer",
       );
   });
+  return () => {
+    stopSeeking();
+    stopRecovering();
+  };
+}
+
+/** Resolve an old or deleted place once per feed, however many tiles read it. */
+function recoverGraphPlace(
+  epicId: string,
+  manager: CommGraphCloudSubscriptionManager,
+): void {
+  const place = manager.composeRecovery;
+  if (place === null) return;
+  const { asked, window, arms, beforeFirst, armsSettled } = place;
+  const current = readCommGraphTimelineEpicState(epicId);
+  if (current.cursor !== asked) return;
+  const canFallback = armsSettled && current.pendingSteps.length === 0;
+  if (asked.eventId === undefined) {
+    reconcileCommGraphCloudAuthorityCursor(epicId, window.rows, false);
+    if (readCommGraphTimelineEpicState(epicId).cursor === asked) {
+      reconcileCommGraphCloudAuthorityCursor(
+        epicId,
+        mergeHeldRanges(arms.map(({ range }) => range)).rows,
+        canFallback,
+      );
+    }
+  }
+  if (
+    beforeFirst &&
+    canFallback &&
+    readCommGraphTimelineEpicState(epicId).cursor === asked
+  ) {
+    returnCommGraphToLive(epicId);
+  }
 }
 
 /** For a task of an ended era, a manager that is disposed already. */

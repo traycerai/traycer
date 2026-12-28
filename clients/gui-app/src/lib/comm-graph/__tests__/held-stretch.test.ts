@@ -1,6 +1,7 @@
 import type { StretchChat } from "@/lib/comm-graph/held-feed";
 import { describe, expect, it } from "vitest";
 import {
+  HeldCardDemand,
   openStretch,
   stretchChat,
   stretchIndexAt,
@@ -46,6 +47,7 @@ function view(change: Partial<StretchView>): StretchView {
     behind: 0,
     ahead: 0,
     isKnownChat: (chatId) => chatId.startsWith("k"),
+    cards: new HeldCardDemand(),
     ...change,
   };
 }

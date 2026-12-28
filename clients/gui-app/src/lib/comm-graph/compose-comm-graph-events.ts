@@ -2,7 +2,7 @@ import type { HostCommunicationGraphCloudFeedEvent } from "@traycer/protocol/hos
 import { normalizeCloudEvent } from "@/lib/comm-graph/comm-graph-cloud-subscription";
 import {
   compareCommGraphEvents,
-  type CommGraphEvent,
+  type CommGraphArrival,
 } from "@/lib/comm-graph/comm-graph-events";
 import type { StretchRow } from "@/lib/comm-graph/held-stretch";
 import { defineComposedView } from "@/lib/view-composition/composed-view";
@@ -45,8 +45,6 @@ export interface EnvironmentArmGraph {
    * to read.
    */
   readonly historySettled: boolean;
-  /** The same of any of its streams: what is held runs to the end, as last read. */
-  readonly historyRead: boolean;
   /**
    * Which arms the task reads is not known yet, or no longer. A sign-in that
    * lapsed takes their events away until it is; a new connection to the pool
@@ -59,9 +57,13 @@ export interface EnvironmentArmGraph {
    * The newest live message of each arm that has had one: neither its history
    * nor what a redial made up for.
    */
-  readonly arrivals: ReadonlyArray<CommGraphEvent>;
+  readonly arrivals: ReadonlyArray<CommGraphArrival>;
 }
 
+const normalizedArmRows = new WeakMap<
+  HostCommunicationGraphCloudFeedEvent,
+  StretchRow
+>();
 const orderedArms = new WeakMap<
   ReadonlyArray<HostCommunicationGraphCloudFeedEvent>,
   ReadonlyArray<StretchRow>
@@ -74,12 +76,18 @@ export function environmentArmGraphRows(
   const cached = orderedArms.get(arm);
   if (cached !== undefined) return cached;
   const ordered = arm
-    .map((event) => ({
-      ...normalizeCloudEvent(event),
-      eventId: event.eventId,
-      ingestVersion: event.ingestVersion,
-      peerEnd: undefined,
-    }))
+    .map((event) => {
+      const kept = normalizedArmRows.get(event);
+      if (kept !== undefined) return kept;
+      const row: StretchRow = {
+        ...normalizeCloudEvent(event),
+        eventId: event.eventId,
+        ingestVersion: event.ingestVersion,
+        peerEnd: undefined,
+      };
+      normalizedArmRows.set(event, row);
+      return row;
+    })
     .sort(compareCommGraphEvents);
   orderedArms.set(arm, ordered);
   return ordered;

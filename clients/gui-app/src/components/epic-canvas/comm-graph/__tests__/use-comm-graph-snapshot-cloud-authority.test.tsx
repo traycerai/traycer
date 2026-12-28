@@ -16,7 +16,6 @@ import type { HostCommunicationGraphCloudFeedEvent } from "@traycer/protocol/hos
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { useCommGraphHeldFeed } from "@/components/epic-canvas/comm-graph/use-comm-graph-held-feed";
-import { useCommGraphComposition } from "@/components/epic-canvas/comm-graph/use-comm-graph-snapshot";
 import { listedComputer } from "@/lib/comm-graph/__tests__/listed-computers";
 import { setPagedGraphOpenerForTests } from "@/lib/comm-graph/__tests__/cloud-page-ports";
 import {
@@ -623,7 +622,7 @@ describe("the graph's feed and cloud authority", () => {
     });
 
     const { result } = renderHook(() =>
-      useCommGraphComposition("epic-1", ["unlisted-origin"], null),
+      useCommGraphHeldFeed("epic-1", ["unlisted-origin"], null),
     );
 
     expect(cloudRequests).toEqual([]);
@@ -639,7 +638,7 @@ describe("the graph's feed and cloud authority", () => {
     });
 
     const { result } = renderHook(() =>
-      useCommGraphComposition("epic-1", [], null),
+      useCommGraphHeldFeed("epic-1", [], null),
     );
     await waitFor(() => expect(cloudRequests).toHaveLength(1));
     expect(cloudRequests[0].hostId).toBe("this-machine");
@@ -648,7 +647,7 @@ describe("the graph's feed and cloud authority", () => {
       cloudRequests[0].handlers.onSnapshot([cloudEvent({})], 20, null);
     });
 
-    expect(result.current.window?.stretch.rows).toHaveLength(1);
+    expect(result.current.events).toHaveLength(1);
   });
 
   it("retries a rejected fallback relay when that same host publishes its endpoint", async () => {
@@ -895,7 +894,7 @@ describe("the graph's feed and cloud authority", () => {
       directoryEntries.current = null;
 
       const { result, rerender } = renderHook(() =>
-        useCommGraphComposition("epic-1", ["aaa-origin"], "zzz-tab"),
+        useCommGraphHeldFeed("epic-1", ["aaa-origin"], "zzz-tab"),
       );
       expect(cloudRequests).toEqual([]);
       expect(result.current.state).toBe("loading");

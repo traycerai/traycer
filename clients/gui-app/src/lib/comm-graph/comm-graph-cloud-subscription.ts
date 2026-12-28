@@ -1,4 +1,10 @@
 import {
+  COMM_GRAPH_ARRIVAL_MS,
+  CommGraphComposer,
+  type CommGraphCompositionSources,
+  type ComposedGraph,
+} from "@/lib/comm-graph/comm-graph-composition";
+import {
   COMM_GRAPH_PICTURE_AHEAD,
   COMM_GRAPH_PICTURE_BEHIND,
 } from "@/lib/comm-graph/comm-graph-picture";
@@ -12,6 +18,8 @@ import type {
 import {
   compareCommGraphEvents,
   EMPTY_COMM_GRAPH_SNAPSHOT,
+  commGraphArrival,
+  type CommGraphArrival,
   type CommGraphEvent,
   type CommGraphHostStatus,
   type CommGraphSnapshot,
@@ -30,6 +38,7 @@ import {
 import { COMM_GRAPH_FIRST_POSITION } from "@/lib/comm-graph/held-feed";
 import {
   placeOfStretchRow,
+  sameStretchPicture,
   stretchIndexAt,
   withDeletedBelow,
   type HeldStretch,
@@ -162,7 +171,9 @@ export class CommGraphCloudSubscriptionManager {
   private deletedBelow = Number.NEGATIVE_INFINITY;
   private paging: PagedHistory;
   private events: ReadonlyArray<CommGraphEvent> = [];
-  private lastArrival: CommGraphEvent | null = null;
+  private lastArrival: CommGraphArrival | null = null;
+  private readonly composer = new CommGraphComposer();
+  private pulseTimer: number | null = null;
   private readonly dataCommitWindowMs: number;
   private dataCommitTimer: number | null = null;
   /** When the snapshot was last published, by any path. */
@@ -206,6 +217,28 @@ export class CommGraphCloudSubscriptionManager {
 
   getPublishedGraph(): PublishedGraph {
     return this.publishedGraph;
+  }
+
+  getComposedGraph(): ComposedGraph {
+    return this.composer.snapshot;
+  }
+
+  get composeRecovery() {
+    return this.composer.missingPlace;
+  }
+
+  setCompositionSources(sources: CommGraphCompositionSources): void {
+    if (this.disposed) return;
+    this.composer.setSources(sources);
+    const previous = this.composer.snapshot;
+    const recovery = this.composer.missingPlace;
+    this.publishComposition();
+    if (
+      this.composer.snapshot !== previous ||
+      this.composer.missingPlace !== recovery
+    ) {
+      this.notifyListeners();
+    }
   }
 
   getReadScope(): object {
@@ -321,6 +354,7 @@ export class CommGraphCloudSubscriptionManager {
     // `detach` publishes, which also cancels a pending data commit - but only
     // when there was something attached to detach.
     this.clearDataCommitTimer();
+    this.clearPulseTimer();
     this.listeners.clear();
   }
 
@@ -483,7 +517,7 @@ export class CommGraphCloudSubscriptionManager {
     });
     if (
       this.lastArrival !== null &&
-      (this.lastArrival.ingestVersion ?? 0) < frontier
+      (this.lastArrival.event.ingestVersion ?? 0) < frontier
     ) {
       this.lastArrival = null;
     }
@@ -495,10 +529,9 @@ export class CommGraphCloudSubscriptionManager {
       this.readThrough.set(turn.hostId, turn.feed);
     }
     if (paging.window !== null) {
-      paging.window = {
-        ...paging.window,
-        stretch: withDeletedBelow(paging.window.stretch, frontier),
-      };
+      const { asked, stretch } = paging.window;
+      const pruned = withDeletedBelow(stretch, frontier);
+      if (pruned !== stretch) paging.window = { asked, stretch: pruned };
     }
     this.onRowsPruned(prunedRowKeys);
     return advanced || prunedRowKeys.size > 0;
@@ -549,11 +582,11 @@ export class CommGraphCloudSubscriptionManager {
     }
     if (
       this.lastArrival !== null &&
-      compareCommGraphEvents(row, this.lastArrival) <= 0
+      compareCommGraphEvents(row, this.lastArrival.event) <= 0
     ) {
       return;
     }
-    this.lastArrival = row;
+    this.lastArrival = commGraphArrival(row);
   }
 
   private applyStatus(
@@ -672,7 +705,7 @@ export class CommGraphCloudSubscriptionManager {
           : null,
       })),
       initialHistoryCaughtUp: this.historyCaughtUp,
-      lastArrival: this.lastArrival,
+      lastArrival: this.lastArrival?.event ?? null,
     };
     this.publishedGraph = {
       snapshot: this.snapshot,
@@ -690,7 +723,37 @@ export class CommGraphCloudSubscriptionManager {
       exhausted: this.relay.isExhausted(),
       unsupported: this.relay.isUnsupported(),
     };
+    this.publishComposition();
+    this.notifyListeners();
+  }
+
+  private notifyListeners(): void {
     for (const listener of Array.from(this.listeners)) listener();
+  }
+
+  private clearPulseTimer(): void {
+    if (this.pulseTimer === null) return;
+    window.clearTimeout(this.pulseTimer);
+    this.pulseTimer = null;
+  }
+
+  private publishComposition(): void {
+    const previous = this.composer.snapshot.arrival;
+    const now = Date.now();
+    this.composer.publish(this.publishedGraph, this.lastArrival, now);
+    const { arrival } = this.composer.snapshot;
+    if (arrival === previous && this.pulseTimer !== null) return;
+    this.clearPulseTimer();
+    if (arrival === null) return;
+    this.pulseTimer = window.setTimeout(
+      () => {
+        this.pulseTimer = null;
+        const before = this.composer.snapshot;
+        this.publishComposition();
+        if (this.composer.snapshot !== before) this.notifyListeners();
+      },
+      arrival.receivedAt + COMM_GRAPH_ARRIVAL_MS - now,
+    );
   }
 
   private publishWindow(): void {
@@ -701,11 +764,11 @@ export class CommGraphCloudSubscriptionManager {
     if (
       paging.window === null ||
       paging.window.asked !== requested ||
-      paging.window.stretch !== stretch
+      !sameStretchPicture(paging.window.stretch, stretch)
     ) {
       paging.window = { asked: requested, stretch };
     }
-    this.events = stretch.rows;
+    this.events = paging.window.stretch.rows;
   }
 }
 

@@ -1,3 +1,4 @@
+import { CommGraphSelectionScopeContext } from "@/components/epic-canvas/comm-graph/comm-graph-details-context";
 const registerFindAdapterMock = vi.hoisted(() =>
   vi.fn<(adapter: TileFindAdapter) => void>(),
 );
@@ -3203,13 +3204,17 @@ describe("CommGraphOfficeCanvas", () => {
     expect(onCameraChange).not.toHaveBeenCalled();
   });
 
-  it("closes the pair thread panel only when the position holds no message of the pair", () => {
+  it("keeps the pair panel open outside its held rows and closes on feed withdrawal", () => {
     const both = new Set([ORCHESTRATOR.id, REVIEWER.id]);
-    const view = render(
-      withQueryClient(officeElement(both, STATIC_OFFICE, {})),
+    const scope = {};
+    const inFeed = (child: ReactNode, value: object) => (
+      <CommGraphSelectionScopeContext value={value}>
+        {withQueryClient(child)}
+      </CommGraphSelectionScopeContext>
     );
+    const view = render(inFeed(officeElement(both, STATIC_OFFICE, {}), scope));
     setIntersecting(true);
-    view.rerender(withQueryClient(officeElement(both, IN_FLIGHT, {})));
+    view.rerender(inFeed(officeElement(both, IN_FLIGHT, {}), scope));
     const rect = envelopeRect(both);
     const surface = screen.getByRole("img", {
       name: "Office view of the communication graph",
@@ -3225,16 +3230,19 @@ describe("CommGraphOfficeCanvas", () => {
 
     // Hiding an end from the floor does not take its messages away.
     view.rerender(
-      withQueryClient(officeElement(new Set([ORCHESTRATOR.id]), IN_FLIGHT, {})),
+      inFeed(officeElement(new Set([ORCHESTRATOR.id]), IN_FLIGHT, {}), scope),
     );
 
     expect(screen.getByTestId("comm-graph-thread-panel")).toBeDefined();
 
     // Back before the pair's first message.
-    view.rerender(
-      withQueryClient(officeElement(both, IN_FLIGHT, { asOfEvents: [] })),
-    );
+    const outside = officeElement(both, IN_FLIGHT, { asOfEvents: [] });
+    view.rerender(inFeed(outside, scope));
+    expect(
+      screen.getByTestId("comm-graph-thread-panel-empty").textContent,
+    ).toContain("Their messages are earlier than the ones loaded here.");
 
+    view.rerender(inFeed(outside, {}));
     expect(screen.queryByTestId("comm-graph-thread-panel")).toBeNull();
   });
 

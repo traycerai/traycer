@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef } from "react";
+import { readCommunicationGraphPairPage } from "@traycer-clients/shared/host-client/communication-graph-reads";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { hostRefusalOf } from "@traycer-clients/shared/host-transport/host-door-state";
@@ -24,7 +25,6 @@ import {
 } from "@/components/agent-conversation/conversation-source";
 import type { CommGraphRelayTurn } from "@/lib/comm-graph/comm-graph-cloud-relay";
 import { readCommGraphEventDetails } from "@/lib/comm-graph/comm-graph-event-details";
-import { readCommGraphPairPage } from "@/lib/comm-graph/comm-graph-pair-page";
 import { readGraphPage } from "@/lib/comm-graph/held-stretch-page";
 import {
   isCursorAfter,
@@ -174,13 +174,12 @@ async function readPages(input: {
               signal: batch.signal,
             });
           }
-          const answer = await readCommGraphPairPage({
+          const answer = await readCommunicationGraphPairPage(
             client,
-            epicId,
-            sides: pair,
-            before,
-            signal: batch.signal,
-          });
+            "host.communicationGraph.readPairPage",
+            { epicId, sides: pair, before, maxRows: 50, maxBytes: 256 * 1024 },
+            { responseTimeoutMs: null, signal: batch.signal },
+          );
           return answer.result === "unavailable" ? "unserved" : answer;
         } catch (error) {
           const failure = readFailureOf(error);

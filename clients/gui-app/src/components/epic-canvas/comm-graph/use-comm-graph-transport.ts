@@ -18,7 +18,10 @@ import {
   type CommGraphHeldFeed,
 } from "@/lib/comm-graph/held-feed";
 import type { CommGraphTimeCursor } from "@/lib/comm-graph/comm-graph-timeline";
-import { commGraphKnownPlace } from "@/lib/comm-graph/comm-graph-transport";
+import {
+  commGraphIsShown,
+  commGraphKnownPlace,
+} from "@/lib/comm-graph/comm-graph-transport";
 import { takeCommGraphSteps } from "@/components/epic-canvas/comm-graph/use-comm-graph-playback";
 import {
   readCommGraphTimelineEpicState,
@@ -140,7 +143,10 @@ export function useCommGraphTransport(
     store.setPlaying(epicId, !current.playing);
   }, [epicId, goToFirst]);
 
-  const place = commGraphKnownPlace(held, cursor);
+  const place =
+    cursor === COMM_GRAPH_FIRST_POSITION && commGraphIsShown(held, cursor)
+      ? held.position
+      : cursor;
   return {
     cursor,
     // The first message's own time is known once it is held.

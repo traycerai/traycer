@@ -430,7 +430,6 @@ vi.mock("@/hooks/environment/use-environment-arms", () => ({
     events: armFixture.events,
     histories: [{ key: "test-arm", events: armFixture.events }],
     historySettled: true,
-    historyRead: true,
     failed: false,
     arrivals: [],
   }),

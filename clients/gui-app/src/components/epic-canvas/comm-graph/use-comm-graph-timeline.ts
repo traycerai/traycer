@@ -23,15 +23,14 @@
  * but makes the canvas static. While live there is no held row, so the pulse is
  * ARRIVAL - and which row that is belongs to the subscription layer, which owns
  * the per-host initialization boundaries that define it
- * (`CommGraphSnapshot.lastArrival`). The projection hook only decides how long
- * it stays lit.
+ * and expiry while the row is held.
  *
  * ONE LIST, NO FILTERS. The density controls went with the sidebar panel and the
  * log is A2A-only, so playback steps through exactly the array this projects.
  * There is no longer a filtered view that could disagree with the graph about
  * what happened.
  */
-import { useEffect, useMemo, useState } from "react";
+import { useMemo } from "react";
 import { useStableItems } from "@/hooks/ui/use-stable-items";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import type { CommGraphHeldFeed } from "@/lib/comm-graph/held-feed";
@@ -58,14 +57,6 @@ import {
   useCommGraphCursor,
   useCommGraphPlaying,
 } from "@/stores/epics/comm-graph-timeline-store";
-
-/**
- * How long an arrival pulse stays lit in live mode. Playback pulses are anchored
- * to each moving cursor step; an arrival has no such anchor, so it decays -
- * otherwise the newest row would sit lit indefinitely and read as "happening
- * now" hours after it happened.
- */
-const LIVE_PULSE_MS = 1_400;
 
 /** The held rows at the held feed's position. */
 export interface CommGraphPictureRows {
@@ -198,30 +189,6 @@ export function useCommGraphTimelineProjection(
     ],
   );
 
-  // WHAT arrived is decided by the subscription layer (it owns the per-host
-  // boundaries); all that is left here is HOW LONG it stays lit. `lastArrival`
-  // is sticky, so the decay is expressed as "this arrival has finished pulsing"
-  // rather than by clearing the fact itself.
-  const [expiredArrivalKey, setExpiredArrivalKey] = useState<string | null>(
-    null,
-  );
-  const arrivalKey =
-    lastArrival === null ? null : commGraphEventKey(lastArrival);
-  useEffect(() => {
-    if (arrivalKey === null) return;
-    const timer = setTimeout(
-      () => setExpiredArrivalKey(arrivalKey),
-      LIVE_PULSE_MS,
-    );
-    return () => {
-      clearTimeout(timer);
-    };
-  }, [arrivalKey]);
-  const arrivalPulseEvent =
-    arrivalKey !== null && arrivalKey !== expiredArrivalKey
-      ? lastArrival
-      : null;
-
   // The as-of prefix ends exactly on the position's row when that exists, so
   // this is a tail check rather than another scan. A paused media transport
   // freezes both progression and animation; retaining the held row only keeps
@@ -234,8 +201,7 @@ export function useCommGraphTimelineProjection(
   })();
   // Neither source while play waits for messages: the picture stands still until
   // they come, and both canvases move their camera after a pulse.
-  const shownPulseEvent =
-    position === null ? arrivalPulseEvent : heldPulseEvent;
+  const shownPulseEvent = position === null ? lastArrival : heldPulseEvent;
   const pulseEvent = isPlayWaiting ? null : shownPulseEvent;
   const pulse = useMemo(
     () => commGraphPulseForEvent(pulseEvent, visibleAgentIds, foreignEndOf),

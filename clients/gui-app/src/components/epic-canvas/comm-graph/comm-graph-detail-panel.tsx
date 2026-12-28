@@ -41,7 +41,6 @@ import {
 } from "@/lib/comm-graph/comm-graph-transport";
 import { CommGraphEventRow } from "@/components/epic-canvas/comm-graph/comm-graph-event-row";
 import { useCommGraphPanelDetails } from "@/components/epic-canvas/comm-graph/use-comm-graph-panel-details";
-import type { CommGraphOlderPages } from "@/components/epic-canvas/comm-graph/use-comm-graph-pair-history";
 import { CommGraphReaderPlace } from "@/components/epic-canvas/comm-graph/comm-graph-reader-place";
 import { useCommGraphCoverBar } from "@/components/epic-canvas/comm-graph/use-comm-graph-cover-bar";
 import { useCommGraphPanelFocus } from "@/components/epic-canvas/comm-graph/use-comm-graph-panel-focus";
@@ -86,8 +85,6 @@ export interface CommGraphDetailPanelProps {
    * where `events` begin at the first message.
    */
   readonly olderNote: string | null;
-  /** Older rows than `events` that can be read, `null` where none ever are. */
-  readonly olderPages: CommGraphOlderPages | null;
   readonly canJump: (event: CommGraphEvent) => boolean;
   readonly onJump: (event: CommGraphEvent) => void;
   /** Sender-side jump to the "Sent message" card - see `CommGraphJump`. */
@@ -251,7 +248,6 @@ export function CommGraphDetailPanel(props: CommGraphDetailPanelProps) {
     held,
     initialHistoryCaughtUp,
     olderNote,
-    olderPages,
     onClose,
     onJump,
     onJumpToCreated,
@@ -263,6 +259,7 @@ export function CommGraphDetailPanel(props: CommGraphDetailPanelProps) {
   const panelWidthPx = useCommGraphPanelWidthPx();
   const eventListRef = useRef<HTMLDivElement | null>(null);
   const { closeRef, panelRef } = useCommGraphPanelFocus();
+  const passRetryFocus = usePassFocusTo(closeRef);
   const buttonsRef = useRef<HTMLDivElement | null>(null);
   useCommGraphCoverBar({ panelRef, buttonsRef, closeRef });
   const widthRange = usePanelWidthRange(panelRef, closeRef);
@@ -296,17 +293,6 @@ export function CommGraphDetailPanel(props: CommGraphDetailPanelProps) {
   const drawMore = (scroll: UIEvent<HTMLDivElement>) => {
     const { clientHeight, scrollHeight, scrollTop } = scroll.currentTarget;
     const below = scrollHeight - clientHeight - scrollTop;
-    const isAtNewest = below <= 1 && drawn.end === drawn.events.length;
-    olderPages?.onReaderMoved(isAtNewest);
-    const next = olderPages?.next;
-    if (
-      !isAtNewest &&
-      scrollTop <= clientHeight &&
-      drawn.start === 0 &&
-      next?.state === "ready"
-    ) {
-      next.load();
-    }
     const start =
       scrollTop > clientHeight
         ? drawn.start
@@ -420,11 +406,6 @@ export function CommGraphDetailPanel(props: CommGraphDetailPanelProps) {
                 {olderNote}
               </p>
             )}
-            <CommGraphOlderPagesControl
-              pages={olderPages}
-              drawnFrom={drawn.start}
-              closeRef={closeRef}
-            />
             {details.retry === null ? null : (
               <div
                 data-comm-graph-list-note=""
@@ -436,6 +417,7 @@ export function CommGraphDetailPanel(props: CommGraphDetailPanelProps) {
                   type="button"
                   size="xs"
                   variant="outline"
+                  ref={passRetryFocus}
                   onClick={details.retry}
                 >
                   Try again
@@ -465,51 +447,6 @@ export function CommGraphDetailPanel(props: CommGraphDetailPanelProps) {
     </aside>
   );
 }
-
-/**
- * Asks for older rows. One control in every state, so that the focus stays on
- * it while they are read.
- */
-function CommGraphOlderPagesControl(props: {
-  readonly pages: CommGraphOlderPages | null;
-  /** How many of the rows at hand stand before the first drawn one. */
-  readonly drawnFrom: number;
-  readonly closeRef: RefObject<HTMLElement | null>;
-}) {
-  const { closeRef, drawnFrom, pages } = props;
-  const passFocus = usePassFocusTo(closeRef);
-  const next = pages?.next ?? null;
-  if (next === null || drawnFrom > 0) return null;
-  const isLoading = next.state === "loading";
-  return (
-    <div
-      data-comm-graph-list-note=""
-      role="status"
-      className="flex items-center gap-2 px-2.5 py-2 text-ui-xs text-muted-foreground"
-    >
-      {next.state === "failed" ? (
-        <span>Earlier messages couldn't be loaded.</span>
-      ) : null}
-      <Button
-        ref={passFocus}
-        type="button"
-        size="xs"
-        variant="outline"
-        aria-disabled={isLoading || undefined}
-        className="aria-disabled:opacity-50"
-        onClick={isLoading ? undefined : next.load}
-      >
-        {OLDER_PAGES_LABEL[next.state]}
-      </Button>
-    </div>
-  );
-}
-
-const OLDER_PAGES_LABEL = {
-  ready: "Earlier messages",
-  loading: "Loading earlier messages…",
-  failed: "Try again",
-} as const;
 
 /**
  * A ref for a control that can go while it has the focus, which `target` then

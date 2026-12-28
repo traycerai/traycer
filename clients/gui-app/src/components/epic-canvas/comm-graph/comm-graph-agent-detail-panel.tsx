@@ -151,7 +151,6 @@ export function CommGraphAgentDetailPanel(
       foreignEndOf={foreignEndOf}
       held={held}
       emptyLabel={`No captured activity for this ${noun} yet. The graph records messages between agents and broker notices.`}
-      olderPages={null}
       olderNote={
         held.older === "more" ? "Earlier messages are not loaded" : null
       }

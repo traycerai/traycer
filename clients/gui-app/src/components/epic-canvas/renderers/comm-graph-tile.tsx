@@ -55,7 +55,7 @@ import {
 import { CommGraphTileLayout } from "@/components/epic-canvas/comm-graph/comm-graph-layout";
 import {
   CommGraphDetailsContext,
-  CommGraphPairSourceContext,
+  CommGraphSelectionScopeContext,
 } from "@/components/epic-canvas/comm-graph/comm-graph-details-context";
 import { CommGraphTransportBar } from "@/components/epic-canvas/comm-graph/comm-graph-transport-bar";
 import {
@@ -639,7 +639,7 @@ export function CommGraphTile(props: CommGraphTileProps) {
     <CommGraphTileLayout
       bar={<CommGraphTransportBar epicId={node.epicId} held={held} />}
     >
-      <CommGraphPairSourceContext value={held.pairSource}>
+      <CommGraphSelectionScopeContext value={held.selectionScope}>
         <CommGraphDetailsContext value={held.readDetails}>
           {node.view.mode === "office" ? (
             <CommGraphOfficeCanvas
@@ -660,7 +660,7 @@ export function CommGraphTile(props: CommGraphTileProps) {
             <CommGraphCanvas {...canvasProps} />
           )}
         </CommGraphDetailsContext>
-      </CommGraphPairSourceContext>
+      </CommGraphSelectionScopeContext>
     </CommGraphTileLayout>
   );
 }

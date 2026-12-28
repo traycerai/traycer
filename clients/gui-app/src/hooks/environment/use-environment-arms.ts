@@ -22,7 +22,10 @@ import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type { PlainTerminalRecord } from "@traycer/protocol/host/terminal/plain-schemas";
 import { publishHeldEnvironmentArmChatReader } from "@/lib/environment-arm/held-environment-arm-chats";
 import { normalizeCloudEvent } from "@/lib/comm-graph/comm-graph-cloud-subscription";
-import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
+import {
+  commGraphArrival,
+  type CommGraphArrival,
+} from "@/lib/comm-graph/comm-graph-events";
 import type { EnvironmentArmGraph } from "@/lib/comm-graph/compose-comm-graph-events";
 import {
   createEnvironmentArmLanes,
@@ -426,16 +429,12 @@ export function useEnvironmentArmTerminals(
 interface GraphState {
   readonly events: readonly HostCommunicationGraphCloudFeedEvent[];
   readonly cursor: HostCommunicationGraphCloudFeedCursor | null;
-  /**
-   * `complete` once a frame of a stream that started from scratch, or resumed
-   * from a cursor this state holds, reached the head the server read;
-   * `ended` once the arm ended and holds nothing.
-   */
-  readonly history: "pending" | "complete" | "ended";
+  /** The arm was refused and gave up what it held. */
+  readonly ended: boolean;
   /** The stream open now has reached the head, so what it brings next is new. */
   readonly live: boolean;
   /** The newest message a live stream brought. */
-  readonly lastArrival: CommGraphEvent | null;
+  readonly lastArrival: CommGraphArrival | null;
 }
 interface GraphFrame {
   readonly events: readonly HostCommunicationGraphCloudFeedEvent[];
@@ -445,7 +444,7 @@ interface GraphFrame {
 const NO_GRAPH: GraphState = Object.freeze({
   events: Object.freeze([]),
   cursor: null,
-  history: "pending",
+  ended: false,
   live: false,
   lastArrival: null,
 });
@@ -455,7 +454,7 @@ const NO_GRAPH: GraphState = Object.freeze({
 const ENDED_GRAPH: GraphState = Object.freeze({
   events: Object.freeze([]),
   cursor: null,
-  history: "ended",
+  ended: true,
   live: false,
   lastArrival: null,
 });
@@ -551,16 +550,9 @@ export function useEnvironmentArmGraphEvents(
                   (event) => !seen.has(event.eventId),
                 );
                 const cursor = frame.cursor ?? state.cursor;
-                // A complete history resumes from its own cursor, so a
-                // redial's backlog is only the gap since then: still complete.
-                const history =
-                  state.history === "complete" || frame.caughtUp
-                    ? "complete"
-                    : "pending";
                 if (
                   fresh.length === 0 &&
                   cursor === state.cursor &&
-                  history === state.history &&
                   live === state.live
                 ) {
                   return state;
@@ -571,12 +563,12 @@ export function useEnvironmentArmGraphEvents(
                 return {
                   events: [...state.events, ...fresh],
                   cursor,
-                  history,
+                  ended: false,
                   live,
                   lastArrival:
                     arrived === undefined
                       ? state.lastArrival
-                      : normalizeCloudEvent(arrived),
+                      : commGraphArrival(normalizeCloudEvent(arrived)),
                 };
               },
             }),
@@ -593,22 +585,19 @@ export function useEnvironmentArmGraphEvents(
     }
   }, [pending, specs]);
   const states = useEnvironmentArmStates(graphLanes, specs, NO_GRAPH);
-  return useMemo(
-    () => ({
+  return useMemo(() => {
+    let events: EnvironmentArmGraph["events"] | null = null;
+    return {
       histories: states.flatMap((state, index) =>
-        state.history === "ended"
-          ? []
-          : [{ key: specs[index].key, events: state.events }],
+        state.ended ? [] : [{ key: specs[index].key, events: state.events }],
       ),
-      events: states.flatMap((state) => state.events),
-      historySettled: states.every(
-        (state) => state.live || state.history === "ended",
-      ),
-      historyRead: states.every((state) => state.history !== "pending"),
+      get events() {
+        return (events ??= states.flatMap((state) => state.events));
+      },
+      historySettled: states.every((state) => state.live || state.ended),
       pending,
       failed: graphPending === "failed",
       arrivals: states.flatMap((state) => state.lastArrival ?? []),
-    }),
-    [graphPending, pending, specs, states],
-  );
+    };
+  }, [graphPending, pending, specs, states]);
 }

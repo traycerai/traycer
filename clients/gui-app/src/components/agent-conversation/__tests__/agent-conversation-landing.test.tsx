@@ -172,7 +172,6 @@ vi.mock("@/hooks/environment/use-environment-arms", () => {
   const arm = {
     events: [],
     historySettled: true,
-    historyRead: true,
     failed: false,
     arrivals: [],
     histories: [],

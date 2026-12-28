@@ -11,18 +11,16 @@
  *
  * Interleaving is free: the rows arrive in the merged array's order. They are
  * every held row of the pair up to the cursor, also the ones older than what the
- * graph draws. A reader who goes back past the first of them is brought older
- * ones by pages.
+ * graph draws.
  */
+import { useState } from "react";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
-import { commGraphAgentLabel } from "@/lib/comm-graph/comm-graph-labels";
 import type {
   CommGraphForeignEndOf,
   CommGraphPairRows,
 } from "@/lib/comm-graph/comm-graph-model";
 import type { CommGraphShownFeed } from "@/lib/comm-graph/comm-graph-transport";
 import { CommGraphDetailPanel } from "@/components/epic-canvas/comm-graph/comm-graph-detail-panel";
-import { useCommGraphPairHistory } from "@/components/epic-canvas/comm-graph/use-comm-graph-pair-history";
 import type { CommGraphAgentOpener } from "@/components/epic-canvas/comm-graph/use-comm-graph-jump";
 
 export interface CommGraphThreadPanelProps {
@@ -65,28 +63,38 @@ export function CommGraphThreadPanel(props: CommGraphThreadPanelProps) {
     openerOf,
     pair,
   } = props;
-  const { events, olderPages } = useCommGraphPairHistory(pair);
+  const [knownNames, setKnownNames] = useState<{
+    readonly a: string | undefined;
+    readonly b: string | undefined;
+  }>({ a: undefined, b: undefined });
+  const a = endNames.get(pair.agentAId) ?? knownNames.a;
+  const b = endNames.get(pair.agentBId) ?? knownNames.b;
+  if (a !== knownNames.a || b !== knownNames.b) setKnownNames({ a, b });
+
   return (
     <CommGraphDetailPanel
       ariaLabel="Messages on this edge"
       testId="comm-graph-thread-panel"
       title={
         <>
-          {commGraphAgentLabel(pair.agentAId, endNames)}
+          {a ?? pair.agentAId}
           {" ⇄ "}
-          {commGraphAgentLabel(pair.agentBId, endNames)}
+          {b ?? pair.agentBId}
         </>
       }
       actions={null}
-      events={events}
+      events={pair.events}
       initialHistoryCaughtUp={initialHistoryCaughtUp}
       epicId={epicId}
       agentNames={agentNames}
       foreignEndOf={foreignEndOf}
       held={held}
-      emptyLabel="No messages on this pair yet."
+      emptyLabel={
+        pair.events.length === 0
+          ? "Their messages are earlier than the ones loaded here."
+          : "No messages on this pair yet."
+      }
       olderNote={null}
-      olderPages={olderPages}
       canJump={canJump}
       onJump={onJump}
       canJumpToSender={canJumpToSender}

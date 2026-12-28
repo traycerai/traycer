@@ -340,6 +340,7 @@ describe("comm-graph cloud subscription registry", () => {
       tellRelayFeeds(task);
       acquirePagedCloudSubscription(task, claim, dial, ["relay-a"]);
 
+      await waitFor(() => expect(dial).toHaveBeenCalledTimes(1));
       act(() => useAuthStore.getState().setSigningIn("device"));
       signIn("user-a");
       await waitFor(() =>

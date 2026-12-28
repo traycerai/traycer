@@ -204,7 +204,7 @@ function openApp(mountFirst: boolean) {
     const held = useCommGraphHeldFeed(EPIC, ["origin-a"], null);
     const { asOfEvents } = useCommGraphPictureRows(held);
     useCommGraphPlayback(EPIC, held);
-    const { pending, failed, historyRead } = useEnvironmentArmGraphEvents(EPIC);
+    const { pending, failed } = useEnvironmentArmGraphEvents(EPIC);
     publish({
       positionId:
         held.position === null ? undefined : asOfEvents.at(-1)?.eventId,
@@ -215,7 +215,6 @@ function openApp(mountFirst: boolean) {
         held.opened &&
         held.older === "end" &&
         held.newer === "end" &&
-        historyRead &&
         (!pending || failed),
       isComplete: held.state === "ready",
       history:

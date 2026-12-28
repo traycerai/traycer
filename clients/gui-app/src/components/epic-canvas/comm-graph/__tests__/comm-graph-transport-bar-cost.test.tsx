@@ -1,3 +1,4 @@
+import { EMPTY_COMPOSED_GRAPH } from "@/lib/comm-graph/comm-graph-composition";
 import { openStretch, type HeldStretch } from "@/lib/comm-graph/held-stretch";
 import { useCommGraphCursor } from "@/stores/epics/comm-graph-timeline-store";
 /**
@@ -46,17 +47,24 @@ vi.mock(
     >()),
     useCommGraphComposition: (epicId: string) => {
       const asked = useCommGraphCursor(epicId);
+      const person = history.stretch;
       return {
-        window: { asked, position: asked, stretch: history.stretch },
-        asked,
-        arms: [],
-        onlyArms: false,
-        lastArrival: null,
-        hosts: [],
-        state: "ready",
+        graph: {
+          ...EMPTY_COMPOSED_GRAPH,
+          state: "ready",
+          picture:
+            person === null
+              ? null
+              : {
+                  asked,
+                  position: asked,
+                  person,
+                  arms: [],
+                  feedScope: null,
+                  range: person,
+                },
+        },
         readDetails: null,
-        readPairPage: null,
-        readScope: null,
         retry: () => undefined,
       };
     },

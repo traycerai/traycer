@@ -199,6 +199,60 @@ describe("CommGraphThreadPanel positions still loading", () => {
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
   });
 
+  it("reads other rows when a detail fails and offers retry only for the missing row shown", async () => {
+    const [a, b] = numberedEvents(1, 2);
+    const first = {
+      ...a,
+      eventId: "first",
+      detailsMissing: true,
+      messageText: null,
+    };
+    const second = {
+      ...b,
+      eventId: "second",
+      detailsMissing: true,
+      messageText: null,
+    };
+    const read = vi
+      .fn<CommGraphDetailsReader>()
+      .mockRejectedValueOnce(new Error("first row unavailable"))
+      .mockResolvedValueOnce(
+        new Map([
+          [
+            "second",
+            {
+              eventId: "second",
+              messageText: "Second row text",
+              originKind: null,
+              originChatId: null,
+              originRefId: null,
+            },
+          ],
+        ]),
+      );
+    const source = { scope: {}, read };
+    const viewOf = (rows: ReadonlyArray<CommGraphEvent>) => (
+      <CommGraphDetailsContext value={source}>
+        {panel(rows, HELD)}
+      </CommGraphDetailsContext>
+    );
+    const view = render(viewOf([first]));
+    expect(
+      await screen.findByRole("button", { name: "Try again" }),
+    ).toBeTruthy();
+
+    view.rerender(viewOf([first, second]));
+    expect(await screen.findByText("Second row text")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+
+    view.rerender(viewOf([second]));
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(read.mock.calls.map(([ids]) => ids)).toEqual([
+      ["first"],
+      ["second"],
+    ]);
+  });
+
   it("moves nothing until the rows asked for come, then opens at them", () => {
     const { rerender } = render(panel(SHOWN, HELD));
     readAt(180);

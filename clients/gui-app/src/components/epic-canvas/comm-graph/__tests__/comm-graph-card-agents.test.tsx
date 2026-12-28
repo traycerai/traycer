@@ -13,7 +13,11 @@ vi.mock("@/components/epic-canvas/comm-graph/use-comm-graph-held-feed", () => ({
   useCommGraphHeldFeed: (): CommGraphTileFeed => {
     const { current } = heldFeed;
     if (current === null) throw new Error("Expected a held graph fixture");
-    return { ...current, pairSource: null, readDetails: null };
+    return {
+      ...current,
+      readDetails: null,
+      selectionScope: null,
+    };
   },
 }));
 

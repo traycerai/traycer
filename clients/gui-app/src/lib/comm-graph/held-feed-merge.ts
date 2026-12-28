@@ -83,18 +83,33 @@ function coveredRows(
   newer: StretchPlace | undefined,
 ): ReadonlyArray<StretchRow> {
   const seen = new Set<string>();
-  return ranges
-    .flatMap(({ rows }) => {
-      const start = older === undefined ? 0 : indexAt(rows, older, false);
-      const stop =
-        newer === undefined ? rows.length : indexAt(rows, newer, true);
-      return rows.slice(start, stop).filter((row) => {
-        if (seen.has(row.eventId)) return false;
-        seen.add(row.eventId);
-        return true;
-      });
-    })
-    .sort(compareCommGraphEvents);
+  const covered = ranges.map(({ rows }) => {
+    const start = older === undefined ? 0 : indexAt(rows, older, false);
+    const stop = newer === undefined ? rows.length : indexAt(rows, newer, true);
+    return rows.slice(start, stop).filter((row) => {
+      if (seen.has(row.eventId)) return false;
+      seen.add(row.eventId);
+      return true;
+    });
+  });
+  return mergeOrdered(covered);
+}
+
+function mergeOrdered(
+  ranges: ReadonlyArray<ReadonlyArray<StretchRow>>,
+): ReadonlyArray<StretchRow> {
+  if (ranges.length <= 1) return ranges.at(0) ?? [];
+  const middle = ranges.length >>> 1;
+  const left = mergeOrdered(ranges.slice(0, middle));
+  const right = mergeOrdered(ranges.slice(middle));
+  const merged: StretchRow[] = [];
+  let a = 0;
+  let b = 0;
+  while (a < left.length && b < right.length) {
+    if (compareCommGraphEvents(left[a], right[b]) <= 0) merged.push(left[a++]);
+    else merged.push(right[b++]);
+  }
+  return merged.concat(left.slice(a), right.slice(b));
 }
 
 /** Finds the edge without walking the part of an arm outside the stretch. */
