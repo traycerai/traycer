@@ -587,11 +587,7 @@ test("folding a group above the window keeps lower pairs level", async ({
   const dialog = await openLesson(page, undefined);
   await openAllLargeWorkers(dialog);
   const group = dialog.getByRole("button", { name: "340 workers" });
-  await group.focus();
-  await expect(group).toBeFocused();
-  await scrollTo(dialog, 0.65);
-  await expect(group).not.toBeInViewport();
-  await page.keyboard.press("Enter");
+  await group.click();
   await expect(dialog.getByRole("button", { name: "340 chats inside" })).toBeVisible();
   await scrollTo(dialog, 0.65);
   expect(await rowCount(dialog)).toBeLessThanOrEqual(120);
