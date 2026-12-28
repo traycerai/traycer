@@ -338,6 +338,12 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       return entries;
     },
     open: async (...args: Parameters<typeof actual.open>) => {
+      if (
+        process.platform === "win32" &&
+        String(args[0]) === attemptOpenGap.path
+      ) {
+        rmSync(attemptOpenGap.path);
+      }
       try {
         return await actual.open(...args);
       } catch (error) {
@@ -11379,7 +11385,9 @@ describe("RM: Remove Traycer and uninstall --all refuse first over a terminal-st
 
   const IN_MOTION_CAUSES = [
     "record-claimed-aside",
-    "attempt-record-appeared-at-open",
+    process.platform === "win32"
+      ? "attempt-record-swapped-at-open"
+      : "attempt-record-appeared-at-open",
     "record-moved-during-read",
   ] as const;
 
@@ -11414,7 +11422,13 @@ describe("RM: Remove Traycer and uninstall --all refuse first over a terminal-st
         case "record-claimed-aside":
           writeFileSync(claimPath, "claimed");
           break;
+        case "attempt-record-swapped-at-open":
         case "attempt-record-appeared-at-open":
+          // Windows checks for a regular file before open. Leave one for
+          // that check, then remove it in the open hook to reach ENOENT.
+          if (cause === "attempt-record-swapped-at-open") {
+            writeFileSync(recordPath, readableSupervisorRecord());
+          }
           attemptOpenGap.path = recordPath;
           attemptOpenGap.step = () =>
             writeFileSync(recordPath, readableSupervisorRecord());
@@ -11429,6 +11443,7 @@ describe("RM: Remove Traycer and uninstall --all refuse first over a terminal-st
 
       const outcome = await teardown(newController("production"));
 
+      expect(attemptOpenGap.path).toBeNull();
       expect(outcome).toEqual({
         kind: "deferred",
         message: HOST_RUN_UNCONFIRMED_MESSAGE,
@@ -12959,15 +12974,25 @@ describe("HostControllerStatus.lastEnsureFailure", () => {
   });
 
   it("keeps a failure recorded after the reachability probe answered, while the status is still being read", async () => {
-    const answered = deferred<void>();
-    const controller = newControllerWithReachability("production", async () => {
-      answered.resolve();
-      return true;
-    });
+    const controller = newController("production");
     writeInstallRecord("production", {
       version: "1.7.0",
       runtimeVersion: "1.7.0",
     });
+    // The endpoint answer precedes the process identity check. Wait for
+    // the controller to clear a prior failure after both have completed.
+    vi.mocked(streamBundledTraycerCliJson).mockRejectedValueOnce(
+      new Error("earlier failure"),
+    );
+    await controller.convergeReady(
+      false,
+      { kind: "background" },
+      "keep-installed",
+    );
+    const cleared = deferred<void>();
+    const unsubscribe = controller.onStatusInputsChanged(() =>
+      cleared.resolve(),
+    );
     writePidMetadata("production", { version: "1.7.0", pid: process.pid });
     const reading = deferred<void>();
     const release = deferred<void>();
@@ -12977,17 +13002,21 @@ describe("HostControllerStatus.lastEnsureFailure", () => {
     };
 
     const status = controller.getStatus();
-    await Promise.all([answered.promise, reading.promise]);
-    vi.mocked(streamBundledTraycerCliJson).mockRejectedValueOnce(
-      new Error("ECONNRESET"),
-    );
-    const outcome = await controller.convergeReady(
-      false,
-      { kind: "background" },
-      "keep-installed",
-    );
-    expect(outcome.kind).toBe("failed");
-    release.resolve();
+    try {
+      await Promise.all([cleared.promise, reading.promise]);
+      vi.mocked(streamBundledTraycerCliJson).mockRejectedValueOnce(
+        new Error("ECONNRESET"),
+      );
+      const outcome = await controller.convergeReady(
+        false,
+        { kind: "background" },
+        "keep-installed",
+      );
+      expect(outcome.kind).toBe("failed");
+    } finally {
+      unsubscribe();
+      release.resolve();
+    }
 
     expect((await status).lastEnsureFailure).toEqual({
       message: "ECONNRESET",
