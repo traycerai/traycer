@@ -160,7 +160,8 @@ vi.mock("@/hooks/host/use-host-query", () => ({
         isError: result.isError,
       };
     }
-    return mocks.listAllForHost();
+    const listing = mocks.listAllForHost();
+    return { ...listing, isPending: !listing.isSuccess };
   },
 }));
 
@@ -203,6 +204,18 @@ function render(ui: ReactNode) {
 
 function osScript(value: string): WorktreeEntryScripts["setup"] {
   return { default: value, macos: null, windows: null, linux: null };
+}
+
+const initialWorktreeScripts = {
+  setup: { ...osScript("other"), linux: "linux only" },
+  teardown: osScript("make clean"),
+};
+
+function answerListing(scripts: WorktreeEntryScripts | null): void {
+  mocks.listAllForHost.mockReturnValue({
+    data: { worktrees: [{ worktreePath: "/wt/a", scripts }] },
+    isSuccess: true,
+  });
 }
 
 function summaryWith(
@@ -366,10 +379,7 @@ describe("<WorktreeScriptsDialog />", () => {
     mocks.supportsSetRepoBranchPrefix.current = true;
     mocks.repoBranchPrefixUpdated.current = true;
     mocks.listAllForHost.mockReset();
-    mocks.listAllForHost.mockReturnValue({
-      data: undefined,
-      isSuccess: false,
-    });
+    answerListing(null);
     mocks.readScriptsAtRef.mockReset();
     mocks.readScriptsAtRef.mockReturnValue({
       data: { scripts: null },
@@ -490,24 +500,13 @@ describe("<WorktreeScriptsDialog />", () => {
   });
 
   it("keeps typed setup and fills untouched scripts when the worktree listing arrives", () => {
+    mocks.listAllForHost.mockReturnValue({ data: undefined, isSuccess: false });
     const { refresh } = renderDialog(IN_EPIC_CONTEXT, summaryWith(null));
     const setup = setupDefaultField();
     setup.focus();
     fireEvent.change(setup, { target: { value: "make build" } });
-    mocks.listAllForHost.mockReturnValue({
-      data: {
-        worktrees: [
-          {
-            worktreePath: "/wt/a",
-            scripts: {
-              setup: { ...osScript("other"), linux: "linux only" },
-              teardown: osScript("make clean"),
-            },
-          },
-        ],
-      },
-      isSuccess: true,
-    });
+    expect(saveScriptsButton().hasAttribute("disabled")).toBe(true);
+    answerListing(initialWorktreeScripts);
     refresh();
 
     expect(setupDefaultField().value).toBe("make build");
@@ -518,6 +517,69 @@ describe("<WorktreeScriptsDialog />", () => {
       setup: { default: "make build", linux: "linux only" },
       teardown: { default: "make clean" },
     });
+  });
+
+  it.each([
+    { name: "a temporarily unreadable file", scripts: null },
+    {
+      name: "another window's changes",
+      scripts: { setup: osScript("new"), teardown: osScript("new teardown") },
+    },
+  ])("keeps the first listing when a refresh returns $name", ({ scripts }) => {
+    answerListing(initialWorktreeScripts);
+    const { refresh } = renderDialog(IN_EPIC_CONTEXT, summaryWith(null));
+    fireEvent.change(setupDefaultField(), { target: { value: "make build" } });
+
+    answerListing(scripts);
+    refresh();
+    fireEvent.click(saveScriptsButton());
+
+    expect(mocks.setRepoScriptsMutate.mock.calls[0][0]).toMatchObject({
+      setup: { default: "make build", linux: "linux only" },
+      teardown: { default: "make clean" },
+    });
+  });
+
+  it("compares with the opening scripts even when the first listing was empty", () => {
+    const { refresh } = renderDialog(IN_EPIC_CONTEXT, summaryWith(null));
+    fireEvent.change(setupDefaultField(), { target: { value: "make build" } });
+    answerListing(initialWorktreeScripts);
+    refresh();
+    fireEvent.change(setupDefaultField(), { target: { value: "" } });
+    expect(saveScriptsButton().hasAttribute("disabled")).toBe(true);
+  });
+
+  it("keeps the source scripts when a background refresh fails", () => {
+    useWorktreeIntentStagingStore
+      .getState()
+      .setIntent(STAGING_KEY, stagedWorktreeIntent(null));
+    const data = { scripts: initialWorktreeScripts };
+    mocks.readScriptsAtRef.mockReturnValue({
+      data,
+      isSuccess: true,
+      isError: false,
+    });
+    const { refresh } = renderDialog(PRE_CREATE_CONTEXT, summaryWith(null));
+    fireEvent.change(setupDefaultField(), { target: { value: "make build" } });
+
+    mocks.readScriptsAtRef.mockReturnValue({
+      data,
+      isSuccess: false,
+      isError: true,
+    });
+    refresh();
+    fireEvent.click(saveScriptsButton());
+
+    expect(
+      useWorktreeIntentStagingStore.getState().intentByKey[KEY_STRING]
+        ?.entries[0],
+    ).toMatchObject({
+      scripts: {
+        setup: { default: "make build", linux: "linux only" },
+        teardown: { default: "make clean" },
+      },
+    });
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("keeps an intentional deletion in staged scripts when the branch read finishes", () => {
@@ -617,7 +679,7 @@ describe("<WorktreeScriptsDialog />", () => {
 
     // summary.scripts is the stale primary-checkout value — it must NOT be
     // seeded when the source-branch read fails.
-    renderDialog(
+    const { refresh } = renderDialog(
       PRE_CREATE_CONTEXT,
       summaryWith({
         setup: osScript("echo primary"),
@@ -626,6 +688,12 @@ describe("<WorktreeScriptsDialog />", () => {
       }),
     );
 
+    mocks.readScriptsAtRef.mockReturnValue({
+      data: { scripts: initialWorktreeScripts },
+      isSuccess: true,
+      isError: false,
+    });
+    refresh();
     expect(setupDefaultField().value).toBe("");
     expect(screen.getByRole("alert")).toBeTruthy();
   });

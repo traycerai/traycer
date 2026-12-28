@@ -211,7 +211,7 @@ function WorktreeScriptsDialogBody(props: {
     effectiveStagedEntry !== null && effectiveStagedEntry.kind === "worktree"
       ? effectiveStagedEntry.scripts
       : null;
-  const seedPending = !branchReadSettled && stagedScripts === null;
+  const waitingForBranch = !branchReadSettled && stagedScripts === null;
 
   const saveMutation = useWorktreeSetRepoScriptsFor(context.hostClient);
   // Radix's Dialog dismissable layer listens for Escape on `document` in the
@@ -235,7 +235,9 @@ function WorktreeScriptsDialogBody(props: {
   const scriptSeed = resolveScriptSeed({
     resolved,
     summary,
-    stagedEntry: effectiveStagedEntry,
+    stagedScripts,
+    listingPending: hostWorktrees.isPending,
+    waitingForBranch,
     worktreeOwnScripts,
     branchScripts,
     branchReadFailed,
@@ -279,7 +281,7 @@ function WorktreeScriptsDialogBody(props: {
       description={environmentDialogDescription(summary, workspacePath)}
       path={descriptor.path}
       scriptSeed={scriptSeed}
-      seedPending={seedPending}
+      seedPending={waitingForBranch}
       errorNote={
         branchReadFailed
           ? "Couldn't read this branch's committed scripts — starting blank. Saving will set new scripts for the worktree."
@@ -616,15 +618,17 @@ function sourceRefForStagedEntry(
 function resolveScriptSeed(input: {
   readonly resolved: ResolvedScriptsTarget;
   readonly summary: WorktreeWorkspaceSummaryV14;
-  readonly stagedEntry: WorktreeFolderIntent | null;
+  readonly stagedScripts: RepoScriptsSeed | null;
+  readonly listingPending: boolean;
+  readonly waitingForBranch: boolean;
   readonly worktreeOwnScripts: RepoScriptsSeed | null;
   readonly branchScripts: RepoScriptsSeed | null;
   readonly branchReadFailed: boolean;
-}): RepoScriptsSeed | null {
+}): RepoScriptsSeed | null | undefined {
   const {
     resolved,
     summary,
-    stagedEntry,
+    stagedScripts,
     worktreeOwnScripts,
     branchScripts,
     branchReadFailed,
@@ -632,17 +636,15 @@ function resolveScriptSeed(input: {
   if (resolved.kind === "existing-worktree") {
     // The worktree's own env, falling back to the repo's scripts if it isn't in
     // the host worktrees list (e.g. an externally-created worktree).
+    if (input.listingPending) return undefined;
     return worktreeOwnScripts ?? summary.scripts;
   }
   if (
     resolved.kind === "new-branch-worktree" ||
     resolved.kind === "checkout-branch-worktree"
   ) {
-    const staged =
-      stagedEntry !== null && stagedEntry.kind === "worktree"
-        ? stagedEntry.scripts
-        : null;
-    if (staged !== null) return staged;
+    if (stagedScripts !== null) return stagedScripts;
+    if (input.waitingForBranch) return undefined;
     // A failed source-branch read must NOT seed the primary checkout (the stale
     // value this flow avoids); start blank and surface the error to the user.
     if (branchReadFailed) return null;

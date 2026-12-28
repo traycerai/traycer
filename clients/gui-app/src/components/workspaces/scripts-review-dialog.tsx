@@ -32,6 +32,24 @@ type ScriptReviewSaveState = "idle" | "saving" | "saved";
 
 const SCRIPT_REVIEW_SAVED_CLOSE_MS = 650;
 
+function useFirstScriptsAnswer(
+  scriptSeed: RepoScriptsSeed | null | undefined,
+  errorNote: string | null,
+) {
+  // A refresh can fail or reflect another window's edits. Keep the first
+  // settled answer for both the displayed fields and the dirty check.
+  const answer =
+    scriptSeed === undefined
+      ? null
+      : {
+          scripts: scriptSeed,
+          errorNote,
+        };
+  const [firstAnswer, setFirstAnswer] = useState(answer);
+  if (firstAnswer === null && answer !== null) setFirstAnswer(answer);
+  return firstAnswer;
+}
+
 /**
  * The agreed setup/teardown editor surface, shared by Settings ▸ Worktrees and
  * the composer's Environment footer. It owns presentation + the save-feedback
@@ -53,7 +71,9 @@ export function ScriptsReviewDialog(props: {
    * two were never set or omitted independently, so the type says so.
    */
   readonly path: { readonly label: string; readonly value: string } | null;
-  readonly scriptSeed: RepoScriptsSeed | null;
+  // An empty answer (null) is final. An outstanding read (undefined)
+  // can still supply untouched fields, so Save must wait.
+  readonly scriptSeed: RepoScriptsSeed | null | undefined;
   // `true` while the seed is still being fetched (e.g. reading a source branch's
   // committed scripts). The fields are replaced by a spinner so the editor never
   // flashes a stale seed before the real one resolves.
@@ -97,7 +117,10 @@ export function ScriptsReviewDialog(props: {
   const [edits, setEdits] = useState<
     Record<keyof RepoScriptsValue, Partial<OsForm>>
   >({ setup: {}, teardown: {} });
-  const initialScripts = repoScriptsValueFromScripts(props.scriptSeed);
+  const firstAnswer = useFirstScriptsAnswer(props.scriptSeed, props.errorNote);
+  const initialScripts = repoScriptsValueFromScripts(
+    firstAnswer?.scripts ?? null,
+  );
   const scripts = {
     setup: { ...initialScripts.setup, ...edits.setup },
     teardown: { ...initialScripts.teardown, ...edits.teardown },
@@ -106,7 +129,6 @@ export function ScriptsReviewDialog(props: {
     useScriptsReviewSave({
       scripts,
       initialScripts,
-      seedPending: props.seedPending,
       onSave: props.onSave,
       onOpenChange: props.onOpenChange,
     });
@@ -140,8 +162,11 @@ export function ScriptsReviewDialog(props: {
                 {props.scriptsNote}
               </p>
             ) : null}
-            <ScriptsErrorNote note={props.errorNote} testId={props.testId} />
-            {props.seedPending ? (
+            <ScriptsErrorNote
+              note={firstAnswer?.errorNote ?? null}
+              testId={props.testId}
+            />
+            {firstAnswer === null && props.seedPending ? (
               <div
                 className="flex min-h-[8rem] items-center justify-center gap-2 text-muted-foreground"
                 data-testid={`${props.testId}-seed-loading`}
@@ -192,7 +217,7 @@ export function ScriptsReviewDialog(props: {
             type="button"
             variant="default"
             size="sm"
-            disabled={!canSave}
+            disabled={!canSave || firstAnswer === null}
             aria-live="polite"
             onClick={handleSave}
           >
@@ -216,7 +241,6 @@ export function ScriptsReviewDialog(props: {
 function useScriptsReviewSave(props: {
   readonly scripts: RepoScriptsValue;
   readonly initialScripts: RepoScriptsValue;
-  readonly seedPending: boolean;
   readonly onSave: (scripts: WorktreeEntryScripts) => Promise<unknown>;
   readonly onOpenChange: (open: boolean) => void;
 }) {
@@ -245,7 +269,7 @@ function useScriptsReviewSave(props: {
   }, [clearSaveTimers]);
 
   const saveBusy = saveState !== "idle";
-  const canSave = !saveBusy && !props.seedPending && scriptsChanged;
+  const canSave = !saveBusy && scriptsChanged;
 
   const handleOpenChange = (nextOpen: boolean): void => {
     if (!nextOpen && saveBusy) return;
