@@ -342,9 +342,16 @@ describe("chat-session-store - held transcript ordinals", () => {
     "original",
     "delta-before-confirmation",
     "delta-after-confirmation",
+    "timeout-late-successes",
+    "advanced-before-confirmation",
   ] as const)(
     "offers certified coverage on a cold scroll range: %s",
     (deliveryOrder) => {
+      if (deliveryOrder === "timeout-late-successes") {
+        vi.useFakeTimers({
+          toFake: ["setTimeout", "clearTimeout", "performance"],
+        });
+      }
       const harness = createHarnessOnLine(79);
       try {
         const blocks: unknown[] = [];
@@ -516,7 +523,12 @@ describe("chat-session-store - held transcript ordinals", () => {
               delta: " arrived on the stream",
             },
           });
-        if (deliveryOrder === "delta-before-confirmation") deliverDelta();
+        if (
+          deliveryOrder === "delta-before-confirmation" ||
+          deliveryOrder === "advanced-before-confirmation"
+        ) {
+          deliverDelta();
+        }
         const unchanged = {
           requestId: second.requestId,
           epoch: second.epoch,
@@ -529,25 +541,28 @@ describe("chat-session-store - held transcript ordinals", () => {
           rowContext: {},
           reachedStart: second.fromOrdinal === 0,
           reachedEnd: second.toOrdinal + 1 === rows.length,
-          heldTurn: { ...second.heldTurn, kind: "unchanged" as const },
+          heldTurn: {
+            ...second.heldTurn,
+            ...(deliveryOrder === "advanced-before-confirmation"
+              ? { blocksVersion: 10 }
+              : {}),
+            kind: "unchanged" as const,
+          },
         };
-        harness.callbacks().onRange({
-          kind: "range",
-          hasBinaryPayload: false,
-          epicId: EPIC_ID,
-          chatId: CHAT_ID,
-          range: unchanged,
-        });
-        if (deliveryOrder === "delta-before-confirmation") {
-          expect(harness.rangeRequests).toHaveLength(3);
-          const retry = harness.rangeRequests.at(-1);
-          expect(retry).toMatchObject({
-            fromOrdinal: second.fromOrdinal,
-            toOrdinal: second.toOrdinal,
-          });
-          expect(retry?.heldTurn).toBeUndefined();
-          expect(hasOrdinalInSpans(harness, second.fromOrdinal)).toBe(false);
-          const count = harness.rangeRequests.length;
+        const receive = () => {
+          if (deliveryOrder === "timeout-late-successes") {
+            // No writes: let the offered range expire just past 30s. The retry
+            // is native, and the original offer still has no seated body.
+            vi.advanceTimersByTime(HYDRATION_REQUEST_TIMEOUT_MS + 100);
+            expect(harness.rangeRequests).toHaveLength(3);
+            const firstRetry = harness.rangeRequests[2];
+            expect(firstRetry).toMatchObject({
+              fromOrdinal: second.fromOrdinal,
+              toOrdinal: second.toOrdinal,
+            });
+            expect(firstRetry.heldTurn).toBeUndefined();
+            expect(hasOrdinalInSpans(harness, second.fromOrdinal)).toBe(false);
+          }
           harness.callbacks().onRange({
             kind: "range",
             hasBinaryPayload: false,
@@ -555,13 +570,88 @@ describe("chat-session-store - held transcript ordinals", () => {
             chatId: CHAT_ID,
             range: unchanged,
           });
-          expect(harness.rangeRequests).toHaveLength(count);
-          expect(hasOrdinalInSpans(harness, second.fromOrdinal)).toBe(false);
-        } else {
-          if (deliveryOrder === "delta-after-confirmation") deliverDelta();
-          expect(hasOrdinalInSpans(harness, second.fromOrdinal)).toBe(true);
-          expect(harness.rangeRequests).toHaveLength(2);
-        }
+          if (deliveryOrder === "timeout-late-successes") {
+            // A syntactically successful unchanged answer from the expired
+            // offered request cannot settle the native retry.
+            expect(hasOrdinalInSpans(harness, second.fromOrdinal)).toBe(false);
+            expect(harness.rangeRequests).toHaveLength(3);
+            const firstRetry = harness.rangeRequests[2];
+
+            // The native retry expires just after its own wait. The subsequent
+            // attempt is also native; its successful body response eventually
+            // seats the row despite there having been no transcript writes.
+            vi.advanceTimersByTime(HYDRATION_REQUEST_TIMEOUT_MS + 1);
+            expect(harness.rangeRequests).toHaveLength(4);
+            const secondRetry = harness.rangeRequests[3];
+            expect(secondRetry).toMatchObject({
+              fromOrdinal: second.fromOrdinal,
+              toOrdinal: second.toOrdinal,
+            });
+            expect(secondRetry.heldTurn).toBeUndefined();
+            // The first native retry's successful body response is now late.
+            // Use this pilot's actual projected records and row IDs.
+            harness.callbacks().onRange({
+              kind: "range",
+              hasBinaryPayload: false,
+              epicId: EPIC_ID,
+              chatId: CHAT_ID,
+              range: {
+                requestId: firstRetry.requestId,
+                epoch: firstRetry.epoch,
+                fromOrdinal: firstRetry.fromOrdinal,
+                rowIds: rows
+                  .slice(firstRetry.fromOrdinal, firstRetry.toOrdinal + 1)
+                  .map((row) => row.rowId),
+                messages,
+                events: [],
+                rowContext: {},
+                reachedStart: firstRetry.fromOrdinal === 0,
+                reachedEnd: firstRetry.toOrdinal + 1 === rows.length,
+              },
+            });
+            expect(hasOrdinalInSpans(harness, second.fromOrdinal)).toBe(true);
+          }
+        };
+        receive();
+        const checkDelivery = () => {
+          if (deliveryOrder === "advanced-before-confirmation") {
+            expect(harness.rangeRequests).toHaveLength(2);
+            expect(hasOrdinalInSpans(harness, second.fromOrdinal)).toBe(true);
+            const writer = harness.handle.store
+              .getState()
+              .transcriptWindow.records.messages.get(
+                assistant.messageId,
+              )?.record;
+            if (writer?.role !== "assistant") {
+              throw new Error("expected current assistant writer in ledger");
+            }
+            expect(writer.blocksVersion).toBe(10);
+          } else if (deliveryOrder === "delta-before-confirmation") {
+            expect(harness.rangeRequests).toHaveLength(3);
+            const retry = harness.rangeRequests.at(-1);
+            expect(retry).toMatchObject({
+              fromOrdinal: second.fromOrdinal,
+              toOrdinal: second.toOrdinal,
+            });
+            expect(retry?.heldTurn).toBeUndefined();
+            expect(hasOrdinalInSpans(harness, second.fromOrdinal)).toBe(false);
+            const count = harness.rangeRequests.length;
+            harness.callbacks().onRange({
+              kind: "range",
+              hasBinaryPayload: false,
+              epicId: EPIC_ID,
+              chatId: CHAT_ID,
+              range: unchanged,
+            });
+            expect(harness.rangeRequests).toHaveLength(count);
+            expect(hasOrdinalInSpans(harness, second.fromOrdinal)).toBe(false);
+          } else if (deliveryOrder !== "timeout-late-successes") {
+            if (deliveryOrder === "delta-after-confirmation") deliverDelta();
+            expect(hasOrdinalInSpans(harness, second.fromOrdinal)).toBe(true);
+            expect(harness.rangeRequests).toHaveLength(2);
+          }
+        };
+        checkDelivery();
         const spanCount =
           harness.handle.store.getState().transcriptWindow.spans.length;
         // A duplicate answer has no pending request and cannot seat twice.

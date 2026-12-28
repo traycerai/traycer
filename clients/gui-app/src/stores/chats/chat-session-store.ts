@@ -10084,7 +10084,7 @@ function buildChatSessionStore(
       readonly sentAt: number;
       readonly connectionEpoch: number;
       readonly viewportRead: boolean;
-      readonly offeredTurn?: boolean;
+      readonly offeredTurn?: HeldTurnOffer;
       backgroundAnswer: boolean;
       readonly answerSearchEnd: number | null;
       /**
@@ -11268,6 +11268,11 @@ function buildChatSessionStore(
       hydrationRequestTimer = window.setTimeout(
         () => {
           if (disposed || inFlightHydrationRequest !== request) return;
+          // An unchanged reply belongs only to its original wait. If the
+          // network is consistently slower than this deadline, repeated
+          // offers would reject every answer. A late ordinary body can seat.
+          if (hydrationRequestMarks.get(request.requestId)?.offeredTurn)
+            heldTurns.clear();
           endHydrationWait(request);
           if (request.foldedOpening) releaseExpiredOpening(request);
           requestPlannedHydration();
@@ -12117,7 +12122,7 @@ function buildChatSessionStore(
           : undefined;
       hydrationRequestMarks.set(
         requestId,
-        offer ? { ...mark, offeredTurn: true } : mark,
+        offer ? { ...mark, offeredTurn: offer } : mark,
       );
       return offer;
     };
@@ -15296,10 +15301,17 @@ function buildChatSessionStore(
     const takeHeldTurnConfirmation = (range: OpenChatRangeResponse): void => {
       const id = range.requestId;
       if (!hydrationRequestMarks.get(id)?.offeredTurn) return;
+      // A delta ahead of the answer may still be buffered for a paint.
+      // Fold it before checking the installed writer and the requested rows.
+      if (inFlightHydrationRequest?.requestId === id) flushBlockDeltas();
       const tracked = inFlightHydrationRequest;
       const { current, sentUnderMark } = retireRangeAnswerMark(range);
       const answered = recovery.closeRange(id);
-      if (tracked?.requestId !== id || !answered || !sentUnderMark) return;
+      if (tracked?.requestId !== id || !answered || !sentUnderMark) {
+        retireObservedTurnWrites();
+        publishReadsSettled();
+        return;
+      }
       clearInFlightHydration();
       settleHeldTurn({
         tracked,
@@ -15309,6 +15321,18 @@ function buildChatSessionStore(
         accepted: current === range,
       });
     };
+
+    const heldWriterMatches = (
+      sentUnderMark: HydrationRequestMark,
+      range: OpenChatRangeResponse,
+    ): boolean =>
+      (sentUnderMark.body === bodyWriteMark &&
+        sentUnderMark.write === activeTurnWriteMark) ||
+      (range.heldTurn?.kind === "unchanged" &&
+        sentUnderMark.offeredTurn !== undefined &&
+        range.heldTurn.blocksVersion >
+          sentUnderMark.offeredTurn.blocksVersion &&
+        activeTurnWriteMark === bodyWriteMark);
 
     // A confirmation can place new aliases only. It must never settle a
     // pending body repair or reinstall the answer that certified the group.
@@ -15331,8 +15355,7 @@ function buildChatSessionStore(
         sentUnderMark.connectionEpoch === connectionEpoch &&
         answered.requestedEpoch === undefined &&
         answered.epoch === before.epoch &&
-        sentUnderMark.body === bodyWriteMark &&
-        sentUnderMark.write === activeTurnWriteMark &&
+        heldWriterMatches(sentUnderMark, range) &&
         !sentUnderMark.chargedTurnRounds;
       const next = sameRead
         ? heldTurns.seat(before, range, heldTurnWriter())

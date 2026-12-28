@@ -478,7 +478,11 @@ export class HeldTurnRanges {
       !current ||
       answer?.kind !== "unchanged" ||
       !sameOffer(current, answer) ||
-      !sameOffer(pending.offer, answer) ||
+      pending.offer.blocksVersion > answer.blocksVersion ||
+      !sameOffer(
+        { ...pending.offer, blocksVersion: answer.blocksVersion },
+        answer,
+      ) ||
       !matchesPlan(response, window, pending.range)
     )
       return null;
