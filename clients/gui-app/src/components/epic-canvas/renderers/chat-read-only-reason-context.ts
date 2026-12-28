@@ -20,7 +20,6 @@ export interface OlderComputerReason {
  * `"unchecked-elsewhere"` offers Report only.
  */
 export type ChatReadOnlyReason =
-  | "checking"
   | "unchecked"
   | "unchecked-elsewhere"
   | "updating"
