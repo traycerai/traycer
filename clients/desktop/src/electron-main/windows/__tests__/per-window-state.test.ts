@@ -569,7 +569,7 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
       }
     });
 
-    it("keeps only the last eight distinct edits redirected from the original across restart", async ({
+    it("keeps the original copy and last seven distinct redirects across restart", async ({
       signal,
     }) => {
       const path = join(tempDir, "redirected.json");
@@ -579,7 +579,7 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
       const expected = {
         draftId: original.id,
         digest: digest(4),
-        earlier: [2, 3, 5, 6, 7, 8, 9].map(digest),
+        earlier: [11, 3, 5, 6, 7, 8, 9].map(digest),
       };
       try {
         await create("writer", original);

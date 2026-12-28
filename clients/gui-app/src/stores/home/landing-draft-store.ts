@@ -5897,6 +5897,24 @@ function landingRowFromHostDocument({
   };
 }
 
+/** A listing can beat the projection that proves main kept the same edit. */
+export function dropUntouchedLandingCopy(
+  id: string,
+  document: LandingHostDocument,
+): void {
+  const row = useLandingDraftStore.getState().drafts.find((d) => d.id === id);
+  if (
+    row &&
+    row.adoption.state === "unadopted" &&
+    !landingDraftOpenHere(row) &&
+    row.generation === 0 &&
+    row.localContentEditId === undefined &&
+    !draftRuntimeRegistry.hasRuntime(id) &&
+    localLandingAuthoredDigest(row) === landingAuthoredDigest(document)
+  )
+    discardProjectedDraft(id);
+}
+
 /** The sent ID stays retired. Keep an independent, initially clean draft
  * in Drafts so listing the same document cannot publish it to another host. */
 export function installSurvivingLandingDraft(

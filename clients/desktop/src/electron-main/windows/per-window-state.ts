@@ -292,10 +292,13 @@ function redirectedSource(
 ) {
   const digest = next.authoredDigest;
   if (!source || source.draftId !== next.id) return {};
-  if (!digest || source.digest === digest) return { keptSource: source };
-  const earlier = [...(source.earlier ?? []), source.digest]
-    .filter((value) => value !== digest)
-    .slice(-MAX_EARLIER_KEPT_EDITS);
+  if (!digest || source.digest === digest || source.earlier?.[0] === digest)
+    return { keptSource: source };
+  const earlier = [...(source.earlier ?? []), source.digest].filter(
+    (value) => value !== digest,
+  );
+  // The first copy may still be the published version after many local edits.
+  if (earlier.length > MAX_EARLIER_KEPT_EDITS) earlier.splice(1, 1);
   return { keptSource: { draftId: next.id, digest, earlier } };
 }
 

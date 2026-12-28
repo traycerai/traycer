@@ -42,15 +42,18 @@ vi.mock("../../../../../desktop/src/electron-main/app/logger", () => ({
 
 describe("delivery to a second open window", () => {
   setupLandingComposerActions();
-  it.for(
-    [0, 1].flatMap((minor) =>
+  it.for([
+    ...[0, 1].flatMap((minor) =>
       [false, true].flatMap((competing) =>
-        [false, true].map((redirect) => ({ minor, competing, redirect })),
+        ["ordinary", "early"].map((order) => ({ minor, competing, order })),
       ),
     ),
-  )(
-    "keeps one published edit after an older Send on delete 1.$minor (newer phone edit=$competing, redirect=$redirect)",
-    async ({ minor, competing, redirect }, { signal }) => {
+    { minor: 1, competing: false, order: "eight" },
+    { minor: 1, competing: false, order: "edited" },
+  ])(
+    "keeps one published edit after an older Send on delete 1.$minor (newer phone edit=$competing, order=$order)",
+    async ({ minor, competing, order }, { signal }) => {
+      const redirect = ["early", "edited"].includes(order);
       const open = (directory: string | null) =>
         openBoundLandingWindow(signal, {
           accountId: ACCOUNT,
@@ -170,6 +173,7 @@ describe("delivery to a second open window", () => {
           adoption: { state: "adopted", hostId: TEST_HOST_ID },
         });
       mirror.bindLandingAdoptionHost(null);
+      if (order === "eight") desktop.hold(DESTINATION);
       const sent = writer.landingSends.call({
         kind: "retire-draft",
         draftId: id,
@@ -187,6 +191,38 @@ describe("delivery to a second open window", () => {
         },
       });
       expect(sent.kind).toBe("draft-retired");
+      const beforeProjection = async () => {
+        if (order === "eight") {
+          for (let i = 0; i < 8; i++) {
+            act(() => editor.insertPlainText(String(i)));
+            runtime.flush();
+            await flushLandingDraftProjection();
+          }
+          act(() => desktop.deliver(DESTINATION));
+        }
+        if (!redirect) return;
+        await host.session.refresh();
+        if (order === "edited") {
+          const listed = state().drafts.find(
+            (row) => row.id !== id && row.closedOnThisDevice,
+          );
+          if (!listed) throw new Error("missing early copy");
+          state().setDraftContent(
+            listed.id,
+            {
+              type: "doc",
+              content: [
+                {
+                  type: "paragraph",
+                  content: [{ type: "text", text: "edited here" }],
+                },
+              ],
+            },
+            null,
+          );
+        }
+      };
+      await beforeProjection();
       resume.resolve();
       await flushLandingDraftProjection();
       await drain();
@@ -195,13 +231,22 @@ describe("delivery to a second open window", () => {
       if (redirect && !competing) {
         expect(
           desktop.windows.get(DESTINATION).landingDrafts.map((d) => d.content),
-        ).toEqual([hostContent()]);
+        ).toContainEqual(hostContent());
       }
       expect(await mirror.deleteDeliveredLandingDraft(target, id, null)).toBe(
         "conflict",
       );
       await host.session.refresh();
       expect(computer.deletes).toEqual([]);
+      if (order === "edited") {
+        expect(state().drafts).toHaveLength(2);
+        expect(
+          state().drafts.some((row) =>
+            JSON.stringify(row.content).includes("edited here"),
+          ),
+        ).toBe(true);
+        return;
+      }
       expect(state().drafts).toHaveLength(competing ? 2 : 1);
       mirror.bindLandingAdoptionHost(TEST_HOST_ID);
       await mirror.adoptUnadoptedLandingDraftsForHost(TEST_HOST_ID, null);
@@ -237,6 +282,16 @@ describe("delivery to a second open window", () => {
       await vi.waitFor(() => expect(computer.deletes).toEqual([id]));
       expect([...computer.rows.keys()]).toEqual([successor]);
       expect(computer.deletes).toEqual([id]);
+      const checkAfterRestart = async () => {
+        if (minor !== 1) return;
+        await flushLandingDraftProjection();
+        await desktop.disk.flush();
+        await bound.close(true);
+        const reopened = await open(desktop.directory);
+        expect(state().drafts.map((row) => row.id)).toEqual([successor]);
+        await reopened.close(true);
+      };
+      await checkAfterRestart();
     },
   );
 });

@@ -155,6 +155,7 @@ import {
   supersededDraftHoldsLocalWork,
   useLandingDraftStore,
   installSurvivingLandingDraft,
+  dropUntouchedLandingCopy,
   type LandingDraftTab,
 } from "@/stores/home/landing-draft-store";
 import {
@@ -2173,7 +2174,16 @@ async function applySurvivingLanding(
     sessions.get(sent.hostId)?.session.retryListing();
     return false;
   }
+  // The operation survives a restart. Every listing and stream event for
+  // that delivery addresses the same independent local draft.
+  const id = closingDraftCopyId(
+    sent.accountId,
+    draftId,
+    sent.landing.operationId,
+    "listed",
+  );
   if (kept) {
+    dropUntouchedLandingCopy(id, document);
     // A failed read leaves both rows for the next listing. On rc.1 only
     // suppress the local duplicate, never delete the extra row by ID.
     await removePublishedSiblingSource(
@@ -2184,14 +2194,6 @@ async function applySurvivingLanding(
     ).catch(() => undefined);
     return false;
   }
-  // The operation survives a restart. Every listing and stream event for
-  // that delivery addresses the same independent local draft.
-  const id = closingDraftCopyId(
-    sent.accountId,
-    draftId,
-    sent.landing.operationId,
-    "listed",
-  );
   return installSurvivingLandingDraft(id, document);
 }
 
