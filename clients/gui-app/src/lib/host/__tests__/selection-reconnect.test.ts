@@ -21,13 +21,14 @@ import {
   useSelectionAuthorityStore as store,
 } from "@/stores/host/selection-authority-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  clearHostDoorState,
+  noteHostDoorState,
+} from "@/stores/host/host-door-state-store";
 import { mountSelectionAuthorityBridge } from "../selection-authority-bridge";
 
 vi.mock("@/hooks/host/use-host-directory-entry", () => ({
   useHostDirectoryEntry: () => null,
-}));
-vi.mock("@/stores/host/host-door-state-store", () => ({
-  useHostDoorState: () => null,
 }));
 
 async function setup() {
@@ -193,6 +194,26 @@ it("switches to the new computer's deadlines when a chat moves during recovery",
   act(() => open("c", "new"));
   chat.rerender({ id: "c", live: true });
   expect(chat.result.current.held).toBeNull();
+});
+
+it("stops recovery while nobody is signed in and resumes it when the door clears", async () => {
+  const { lose } = await setup();
+  onTestFinished(() => clearHostDoorState("b"));
+  const chat = renderHook(() => useRecoveringComputer("b", null, false));
+  act(() => lose("b", "b"));
+  const deadline = chat.result.current.held?.deadline;
+  expect(chat.result.current.recovering).toBe(true);
+  expect(deadline).toBeDefined();
+
+  act(() =>
+    noteHostDoorState({ hostId: "b", kind: "nobody-signed-in", detail: null }),
+  );
+  expect(chat.result.current.recovering).toBe(false);
+  expect(chat.result.current.held).toBeNull();
+
+  act(() => clearHostDoorState("b"));
+  expect(chat.result.current.recovering).toBe(true);
+  expect(chat.result.current.held?.deadline).toBe(deadline);
 });
 
 it("immediately stops holding a revoked computer", async () => {
