@@ -120,12 +120,16 @@ function StopWorkAndUpdate(props: {
         disabled={pending}
         onClick={() => setAsking(true)}
       >
-        Stop agents and update
+        {stopWork.label}
       </Button>
       <HostUpdateBusyDialog
+        olderHostUpdate={stopWork.state}
         busy={
           asking
-            ? { continuation: "retry-with-force", message: stopWork.message }
+            ? {
+                continuation: "retry-with-force",
+                message: stopWork.state.message,
+              }
             : null
         }
         isForcing={pending}

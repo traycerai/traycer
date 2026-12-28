@@ -140,6 +140,7 @@ import {
   type DesktopHostInstallRecord,
   type HostEndpointReachabilityProbe,
 } from "./host-state";
+import { readOlderHostActivity } from "./older-host-activity";
 import { appliedLocalHostCapability } from "./local-host-capability";
 import { readPidMetadataState } from "./host-lifecycle";
 import { getPublishedProcessIdentityVerdict } from "./process-identity";
@@ -1826,6 +1827,25 @@ export class HostController {
       (updateReady || installIndeterminate) && staged !== null
         ? await this.readUpdateDeferral(staged.stageId, noteDeferralError)
         : { value: null, expiresAtMs: null };
+    // A new host can take over before the next update retry. Its normal
+    // host.status RPC owns the dialog as soon as it is compatible again.
+    let olderHostUpdate = this.olderHostUpdate.current;
+    if (
+      olderHostUpdate?.kind === "host-busy" &&
+      runningRuntimeVersion !== null
+    ) {
+      if (!isHostVersionBelow(runningRuntimeVersion, MINIMUM_HOST_VERSION)) {
+        olderHostUpdate = null;
+      } else if (hostEndpoint !== null) {
+        // This read is for display only. An update can finish while we wait.
+        const activity = await readOlderHostActivity(hostEndpoint);
+        const current = this.olderHostUpdate.current;
+        olderHostUpdate =
+          current === olderHostUpdate && activity !== null
+            ? { ...olderHostUpdate, activity }
+            : current;
+      }
+    }
     const status: HostControllerStatus = {
       localAttempt: localAttempt.value,
       download: this.downloadStatus,
@@ -1845,7 +1865,7 @@ export class HostController {
       checkedAt: new Date().toISOString(),
       lastEnsureFailure: this.lastEnsureFailure,
       updateDeferral: updateDeferral.value,
-      olderHostUpdate: this.olderHostUpdate.current,
+      olderHostUpdate,
     };
     const retryStatusFilesOnChangeCheck =
       installIndeterminate ||
@@ -1884,6 +1904,8 @@ export class HostController {
       directRepairs,
       hostEndpoint,
       expiresAtMs: earliestExpiry(
+        // Refresh all open windows together, including after a failed read.
+        olderHostUpdate?.kind === "host-busy" ? Date.now() + 5_000 : null,
         localAttempt.expiresAtMs,
         updateDeferral.expiresAtMs,
       ),

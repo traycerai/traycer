@@ -189,6 +189,13 @@ vi.mock("@traycer-clients/shared/host-client/host-activity-probe", () => ({
   probeHostActivityBusy: vi.fn(async () => false),
 }));
 
+const olderHostActivityRead = vi.hoisted(() => ({
+  read: vi.fn<() => Promise<OlderHostActivity | "idle" | null>>(),
+}));
+vi.mock("../older-host-activity", () => ({
+  readOlderHostActivity: olderHostActivityRead.read,
+}));
+
 vi.mock("../../app/update-preferences", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("../../app/update-preferences")>();
@@ -575,6 +582,7 @@ import {
 } from "../../startup/host-launch-converge";
 import { MINIMUM_HOST_VERSION } from "@traycer/protocol/host/minimum-host-version";
 import { probeHostActivityBusy } from "@traycer-clients/shared/host-client/host-activity-probe";
+import type { OlderHostActivity } from "@traycer-clients/shared/platform/runner-host";
 import { ownProcessStartIdentity } from "@traycer-clients/shared/host-lock/process-identity";
 import { encodeInstallGeneration } from "@traycer-clients/shared/host-version/install-generation";
 import {
@@ -754,6 +762,8 @@ beforeEach(() => {
   vi.mocked(registerHostLoginItem).mockResolvedValue("enabled");
   vi.mocked(unregisterHostLoginItemGuarded).mockResolvedValue(true);
   vi.mocked(probeHostActivityBusy).mockResolvedValue(false);
+  olderHostActivityRead.read.mockReset();
+  olderHostActivityRead.read.mockResolvedValue(null);
   vi.mocked(resolveBundledCliPath).mockResolvedValue(null);
   readSupervisorRunMock.mockReset();
   readSupervisorRunMock.mockResolvedValue({
@@ -21702,6 +21712,60 @@ describe("manual Update now selects the carried archive", () => {
         message: expect.stringContaining("work in progress"),
       });
     });
+  });
+
+  it("refreshes older-host activity on each timed read and skips the helper for compatible hosts", async () => {
+    writeInstallRecord("production", {
+      version: "1.5.4",
+      runtimeVersion: "1.5.4",
+    });
+    writePidMetadata("production", { version: "1.5.4", pid: process.pid });
+    const activity = {
+      workingAgents: [{ agentId: "agent-1", epicId: "epic-1" }],
+      activeTerminalAgents: 0,
+      busyTerminals: 1,
+      pendingCreates: 0,
+    };
+    const oldController = newController("production");
+    oldController.followLaunchUpdate({
+      kind: "busy",
+      continuation: "retry-with-force",
+      message: "busy",
+    });
+    await vi.waitFor(async () => {
+      expect((await oldController.getStatus()).olderHostUpdate?.kind).toBe(
+        "host-busy",
+      );
+    });
+
+    olderHostActivityRead.read
+      .mockClear()
+      .mockResolvedValueOnce(activity)
+      .mockResolvedValueOnce("idle");
+    const first = await oldController.readTimedStatus();
+    expect(first.status.olderHostUpdate).toMatchObject({
+      kind: "host-busy",
+      activity,
+    });
+    expect(olderHostActivityRead.read).toHaveBeenCalledTimes(1);
+    expect(first.expiresAtMs).not.toBeNull();
+    expect(first.expiresAtMs).toBeLessThanOrEqual(Date.now() + 5_000);
+
+    const refreshed = await oldController.readTimedStatus();
+    expect(olderHostActivityRead.read).toHaveBeenCalledTimes(2);
+    expect(refreshed.status.olderHostUpdate).toMatchObject({
+      kind: "host-busy",
+      activity: "idle",
+    });
+
+    writeInstallRecord("production", {
+      version: "2.0.0",
+      runtimeVersion: "2.0.0",
+    });
+    writePidMetadata("production", { version: "2.0.0", pid: process.pid });
+    const compatible = await oldController.readTimedStatus();
+    expect(compatible.status.olderHostUpdate?.kind).not.toBe("host-busy");
+    expect(olderHostActivityRead.read).toHaveBeenCalledTimes(2);
   });
 
   it("tries the start's own update again as the start does, never with the carried archive", async () => {
