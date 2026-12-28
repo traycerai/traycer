@@ -1,3 +1,4 @@
+import { LocalHostUpdateRecovery } from "@/components/host/local-host-update-recovery";
 import { CalmChatWait, ChatRecovery, WaitHeadline } from "../first-chat-wait";
 import { CHAT_SET_ASIDE_CODE } from "@traycer/protocol/host/agent/gui/subscribe";
 import { useContext, type ReactNode } from "react";
@@ -181,8 +182,8 @@ export function ChatTilePreContent(props: {
       report={report}
     />
   );
-  return (
-    <PreContentLayer overTranscript={overTranscript}>
+  const body = (
+    <>
       <CalmChatWait active={calmWait(input, view)} />
       <ChatTilePreContentBody
         testId={props.testId}
@@ -191,6 +192,19 @@ export function ChatTilePreContent(props: {
         waitBeganAt={waitBeganAt}
         actions={actions}
       />
+    </>
+  );
+  return (
+    <PreContentLayer overTranscript={overTranscript}>
+      {["waiting-for-host", "loading", "taking-too-long", "host-gone"].includes(
+        view.kind,
+      ) ? (
+        <LocalHostUpdateRecovery hostId={tabHostId}>
+          {body}
+        </LocalHostUpdateRecovery>
+      ) : (
+        body
+      )}
     </PreContentLayer>
   );
 }

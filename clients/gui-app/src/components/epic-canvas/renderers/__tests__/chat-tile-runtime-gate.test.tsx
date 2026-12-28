@@ -53,8 +53,18 @@ import {
   type ChatTilePreContentFrame,
 } from "../chat-pre-content";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import { RunnerHostContext } from "@/providers/runner-host-context";
+import { createFakeRunnerHost } from "../../../../../__tests__/create-fake-runner-host";
+import {
+  buildOverviewManagement,
+  NOT_INSTALLED_CONTROLLER_STATUS,
+} from "@/components/settings/panels/__tests__/host-overview-test-support";
+import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
 import { olderComputerNotice } from "@/lib/bots-in-tasks/older-computer";
 
+vi.mock("@/hooks/host/use-reactive-local-host-id", () => ({
+  useReactiveLocalHostId: vi.fn(() => null),
+}));
 vi.mock("@/hooks/host/use-host-directory-entry", () => ({
   useHostDirectoryEntry: vi.fn(),
 }));
@@ -239,6 +249,7 @@ function arm(): string | null {
 }
 
 beforeEach(() => {
+  vi.mocked(useReactiveLocalHostId).mockReturnValue(null);
   publishHostVersion(null);
   requestHostUpdate.mockClear();
   vi.mocked(useOlderHostUpdate).mockReturnValue({
@@ -263,6 +274,50 @@ afterEach(() => {
   useSelectionAuthorityStore.getState().reset();
   useDesktopDialogStore.setState(INITIAL_DIALOG_STATE, true);
   forgetEndedSandboxHost(HOST_ID);
+});
+
+it("offers reopen only for the local owner of a chat waiting on the cloud", async () => {
+  vi.mocked(useReactiveLocalHostId).mockReturnValue(HOST_ID);
+  const reopenForHostUpdate = vi.fn(() => Promise.resolve());
+  const hostManagement = buildOverviewManagement({
+    reopenForHostUpdate,
+    getHostControllerStatus: () =>
+      Promise.resolve({
+        ...NOT_INSTALLED_CONTROLLER_STATUS,
+        runningRuntimeVersion: "1.5.4",
+        reachable: true,
+        lastEnsureFailure: {
+          code: "E_WINDOWS_HOST_REOPEN_REQUIRED",
+          message: "Update blocked",
+        },
+      }),
+  });
+  const runner = createFakeRunnerHost({ hostManagement });
+  const frame = frameForHostKind(
+    firstRenderWait(),
+    "checking",
+    vi.fn(),
+    "pool",
+  );
+  const tile = () => (
+    <RunnerHostContext value={runner}>
+      <ChatTilePreContent
+        calmWait="body"
+        chatId="chat-1"
+        testId={TEST_ID}
+        frame={frame}
+        session={session({})}
+      />
+    </RunnerHostContext>
+  );
+  const mounted = render(tile(), { wrapper: WithQueryClient });
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Reopen Traycer" }),
+  );
+  await vi.waitFor(() => expect(reopenForHostUpdate).toHaveBeenCalledTimes(1));
+  vi.mocked(useReactiveLocalHostId).mockReturnValue("another-host");
+  mounted.rerender(tile());
+  expect(screen.queryByRole("button", { name: "Reopen Traycer" })).toBeNull();
 });
 
 describe("<ChatTilePreContent />: a sandbox a member destroyed", () => {

@@ -12804,6 +12804,38 @@ describe("failed outcomes carry the CLI error code", () => {
 // current bytes.
 // ---------------------------------------------------------------------------
 describe("HostControllerStatus.lastEnsureFailure", () => {
+  it("keeps the Windows reopen action while the reachable host is too old", async () => {
+    const controller = newController("production");
+    writeInstallRecord("production", {
+      version: "1.5.4",
+      runtimeVersion: "1.5.4",
+    });
+    vi.mocked(streamBundledTraycerCliJson).mockRejectedValueOnce(
+      Object.assign(
+        new TraycerCliError(
+          "E_SERVICE_CONTROL_FAILED",
+          "Run the command from a terminal outside Traycer.",
+        ),
+        { details: { reason: "windows-host-ancestry" } },
+      ),
+    );
+    const outcome = await controller.convergeReady(
+      false,
+      { kind: "background" },
+      "keep-installed",
+    );
+    expect(outcome).toMatchObject({
+      kind: "failed",
+      message: "Traycer needs to reopen to update the host on this computer.",
+    });
+    writePidMetadata("production", { version: "1.5.4", pid: process.pid });
+    expect((await controller.getStatus()).lastEnsureFailure?.code).toBe(
+      "E_WINDOWS_HOST_REOPEN_REQUIRED",
+    );
+    writePidMetadata("production", { version: "2.0.0-rc.1", pid: process.pid });
+    expect((await controller.getStatus()).lastEnsureFailure).toBeNull();
+  });
+
   it("a failed convergeReady with a TraycerCliError records {message, code}", async () => {
     const controller = newController("production");
     writeInstallRecord("production", {

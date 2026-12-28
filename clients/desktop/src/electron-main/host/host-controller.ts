@@ -1,4 +1,7 @@
-import { HOST_LOGIN_ITEM_APPROVAL_REQUIRED } from "@traycer-clients/shared/platform/runner-host";
+import {
+  HOST_LOGIN_ITEM_APPROVAL_REQUIRED,
+  WINDOWS_HOST_REOPEN_REQUIRED,
+} from "@traycer-clients/shared/platform/runner-host";
 import { randomUUID } from "node:crypto";
 import { app } from "electron";
 import { constants } from "node:fs";
@@ -282,6 +285,14 @@ function restartTargetArgs(target: RestartTargetHost | null): string[] {
 // `host service start` could not start the service: on a packaged Mac whose
 // job launchd no longer has loaded, the start that is left is a register.
 const SERVICE_CONTROL_FAILED_CODE = "E_SERVICE_CONTROL_FAILED";
+function isWindowsHandoffRefusal(err: unknown): boolean {
+  return (
+    err instanceof TraycerCliError &&
+    err.code === SERVICE_CONTROL_FAILED_CODE &&
+    isPlainObject(err.details) &&
+    err.details.reason === "windows-host-ancestry"
+  );
+}
 const LOCK_BUSY_MESSAGE = "Another Traycer process is managing the host.";
 // Another holder started the host, or launchd is admitting it. This outcome
 // stays inside the start-first flow so it can observe and publish that host.
@@ -1802,7 +1813,13 @@ export class HostController {
         appliedLocalHostCapability() === "none",
       ).then(({ reachable, endpoint }) => {
         const version = reachable?.version ?? null;
-        if (version !== null && this.lastEnsureFailure !== null) {
+        // A reachable 1.x host still needs the update that Windows refused.
+        if (
+          version !== null &&
+          this.lastEnsureFailure !== null &&
+          (this.lastEnsureFailure.code !== WINDOWS_HOST_REOPEN_REQUIRED.code ||
+            !isHostVersionBelow(version, MINIMUM_HOST_VERSION))
+        ) {
           this.lastEnsureFailure = null;
           this.notifyStatusInputsChanged();
         }
@@ -5126,6 +5143,14 @@ export class HostController {
 
   private classifyEnsureLikeError<T>(err: unknown): MutationOutcome<T> {
     // For `recordEnsureOutcome`, which runs once this ensure's job returns.
+    if (isWindowsHandoffRefusal(err)) {
+      this.ensureFailureCode = WINDOWS_HOST_REOPEN_REQUIRED.code;
+      return {
+        kind: "failed",
+        message: WINDOWS_HOST_REOPEN_REQUIRED.message,
+        errorCode: WINDOWS_HOST_REOPEN_REQUIRED.code,
+      };
+    }
     this.ensureFailureCode = err instanceof TraycerCliError ? err.code : null;
     return this.classifyMutationSubprocessError(err, "retry-with-force");
   }
@@ -5229,7 +5254,9 @@ export class HostController {
       }
       return {
         kind: "failed",
-        message: hostUpdateFailureMessage(err.code, err.message),
+        message: isWindowsHandoffRefusal(err)
+          ? WINDOWS_HOST_REOPEN_REQUIRED.message
+          : hostUpdateFailureMessage(err.code, err.message),
         errorCode: err.code,
       };
     }

@@ -1129,6 +1129,7 @@ describe("RunnerIpcBridge", () => {
           // These channels are registered by `registerHostManagementIpc`
           // which the bridge invokes during `install()`.
           RunnerHostInvoke.traycerHostControllerStatusGet,
+          RunnerHostInvoke.traycerHostReopenForUpdate,
           RunnerHostInvoke.traycerHostConvergeReady,
           RunnerHostInvoke.traycerHostApplyStaged,
           RunnerHostInvoke.traycerHostActivateInstalled,

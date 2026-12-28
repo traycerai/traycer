@@ -613,6 +613,7 @@ export interface DesktopFileDropsBridge {
  */
 export interface DesktopHostManagementBridge {
   getHostControllerStatus(): Promise<HostControllerStatus>;
+  reopenForHostUpdate(): Promise<void>;
   convergeReady(force: boolean): Promise<MutationOutcome<ConvergeReadyOk>>;
   applyStaged(
     trigger: ApplyStagedTrigger,
@@ -1992,6 +1993,7 @@ function buildDesktopHostManagement(
 ): IHostManagement {
   return {
     getHostControllerStatus: () => managementBridge.getHostControllerStatus(),
+    reopenForHostUpdate: () => managementBridge.reopenForHostUpdate(),
     convergeReady: (force) => managementBridge.convergeReady(force),
     applyStaged: (trigger, force) =>
       managementBridge.applyStaged(trigger, force),
