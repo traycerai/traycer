@@ -10,6 +10,11 @@ import {
   type DesktopStateTestBridge,
 } from "./desktop-state-test-bridge";
 
+const viewer = vi.hoisted(() => ({ id: "viewer" }));
+vi.mock("@/hooks/chats/use-cloud-chat-queries", () => ({
+  readCloudChatViewerId: () => viewer.id,
+}));
+
 const MIRROR_KEY = "traycer-gui-app:composer-mirror-line-seen";
 const BOT_CONFIRMS_KEY = "traycer-gui-app:bot-rules-list-hidden";
 const FOLDERS_KEY = "traycer-gui-app:workspace-folders";
@@ -145,6 +150,7 @@ afterEach(() => {
 
 describe("named preference operations across windows", () => {
   beforeEach(() => {
+    viewer.id = "viewer";
     window.localStorage.clear();
   });
 
@@ -178,6 +184,110 @@ describe("named preference operations across windows", () => {
     expect(marks).toContain("viewer\u0000a");
     expect(marks).toContain("viewer\u0000b");
   });
+
+  it("announces one moved task after the desktop applies its seen mark", async () => {
+    const main = await createMain();
+    await openWindow(main, "window-1");
+    const first = await import("@/stores/task-move/task-move-told-store");
+    await openWindow(main, "window-2");
+    const second = await import("@/stores/task-move/task-move-told-store");
+    const told = vi.fn();
+    vi.spyOn(Date, "now").mockReturnValue(10_000);
+
+    first.tellMoveOnce("viewer", "task", "move", told);
+    second.tellMoveOnce("viewer", "task", "move", told);
+    expect(sentWrites).toHaveLength(2);
+    await Promise.all(sentWrites);
+
+    expect(told).toHaveBeenCalledTimes(1);
+    expect(
+      await reopenedState(main, "traycer-gui-app:task-moves-told"),
+    ).toMatchObject({
+      seen: { "viewer\u0000task\nmove": 10_000 },
+    });
+  });
+
+  it.each([
+    "applied",
+    "unchanged",
+    "refused",
+    "cleared",
+    "new viewer",
+  ] as const)(
+    "waits for the held move mark's own decision (%s)",
+    async (decision) => {
+      const main = await createMain();
+      const record = { value: null, revision: 0 };
+      const mark = vi
+        .spyOn(main.bridge, "markSeen")
+        .mockImplementation(({ requestId }) =>
+          Promise.resolve({
+            requestId,
+            record,
+            outcome: "held" as const,
+          }),
+        );
+      await openWindow(main, "window-1");
+      const { tellMoveOnce } =
+        await import("@/stores/task-move/task-move-told-store");
+      const told = vi.fn();
+      tellMoveOnce("viewer", "task", "move", told);
+      await Promise.all(sentWrites);
+      expect(mark).toHaveBeenCalledOnce();
+      const { id, requestId } = mark.mock.calls[0][0];
+      main.bridge.receive({
+        kind: "record",
+        id,
+        requestId: "other",
+        record,
+        applied: { outcome: "applied" },
+      });
+      expect(told).not.toHaveBeenCalled();
+      if (decision === "new viewer") viewer.id = "second";
+      if (decision === "cleared")
+        main.bridge.receive({
+          kind: "cleared",
+          requestId: "clear",
+          revision: 1,
+        });
+      main.bridge.receive({
+        kind: "record",
+        id,
+        requestId,
+        record,
+        applied:
+          decision === "refused"
+            ? { outcome: "refused", refusal: "stale" }
+            : { outcome: decision === "unchanged" ? "unchanged" : "applied" },
+      });
+      expect(told).toHaveBeenCalledTimes(decision === "applied" ? 1 : 0);
+    },
+  );
+
+  it.each(["failed", "old bridge"] as const)(
+    "handles a move mark with no outcome (%s)",
+    async (mode) => {
+      const main = await createMain();
+      const mark = vi
+        .spyOn(main.bridge, "markSeen")
+        .mockImplementation(({ requestId }) =>
+          mode === "failed"
+            ? Promise.reject(new Error("write failed"))
+            : Promise.resolve({
+                requestId,
+                record: { value: null, revision: 0 },
+              }),
+        );
+      await openWindow(main, "window-1");
+      const { tellMoveOnce } =
+        await import("@/stores/task-move/task-move-told-store");
+      const told = vi.fn();
+      tellMoveOnce("viewer", "task", "move", told);
+      await Promise.all(sentWrites);
+      expect(mark).toHaveBeenCalledOnce();
+      expect(told).toHaveBeenCalledTimes(mode === "failed" ? 0 : 1);
+    },
+  );
 
   it("a window takes back a skipped bot question another window chose, and keeps the other one", async () => {
     const main = await createMain();

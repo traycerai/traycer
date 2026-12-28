@@ -503,6 +503,7 @@ export interface DesktopPreferenceBridge {
 }
 
 export interface PreferenceSeenMark {
+  readonly onOutcome?: OutcomeListener;
   readonly key: string;
   /** The store's persist version, used only when no record exists yet. */
   readonly version: number;
@@ -686,6 +687,7 @@ const localStorageBackend: PreferenceBackend = {
   },
   markSeen: (mark) => {
     editLocalStorageRecord(mark.key, (record) => withSeenMark(record, mark));
+    mark.onOutcome?.({ outcome: "applied" });
   },
   setClearTime: (time) => {
     editLocalStorageRecord(time.key, (record) => withClearTime(record, time));
@@ -2029,7 +2031,13 @@ class DesktopPreferences implements PreferenceBackend {
       return;
     }
     this.sendWrite(
-      { key: mark.key, copy, edit: undefined, local, listener: null },
+      {
+        key: mark.key,
+        copy,
+        edit: undefined,
+        local,
+        listener: mark.onOutcome ?? null,
+      },
       (requestId) =>
         this.bridge.markSeen({
           requestId,
