@@ -9,10 +9,6 @@ import { useShallow } from "zustand/react/shallow";
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
 import type { CloudChatSummaryV17 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { retainKnownCloudChatPublicIds } from "@/lib/chats/compose-task-chat-list";
-import type {
-  HostCommunicationGraphCloudFeedCursor,
-  HostCommunicationGraphCloudFeedEvent,
-} from "@traycer/protocol/host/epic/communication-graph";
 import {
   environmentChatsSubscribeServerFrameSchema,
   environmentChatsSubscribeServerFrameV12Schema,
@@ -21,28 +17,12 @@ import {
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type { PlainTerminalRecord } from "@traycer/protocol/host/terminal/plain-schemas";
 import { publishHeldEnvironmentArmChatReader } from "@/lib/environment-arm/held-environment-arm-chats";
-import { normalizeCloudEvent } from "@/lib/comm-graph/comm-graph-cloud-subscription";
-import {
-  commGraphArrival,
-  type CommGraphArrival,
-} from "@/lib/comm-graph/comm-graph-events";
-import type { EnvironmentArmGraph } from "@/lib/comm-graph/compose-comm-graph-events";
 import {
   createEnvironmentArmLanes,
   type EnvironmentArmLaneSpec,
   type EnvironmentArmLanes,
 } from "@/lib/environment-arm/environment-arm-lanes";
-import {
-  attachEnvironmentGraph,
-  environmentGraphGrant,
-  refuseEnvironmentGraph,
-  watchEnvironmentGraph,
-} from "@/lib/environment-arm/environment-graph-access";
-import {
-  isEnvironmentGraphRefused,
-  parseEnvironmentGraphFrame,
-  type EnvironmentGraphFrame,
-} from "@/lib/environment-arm/environment-graph-tail";
+import { attachEnvironmentGraph } from "@/lib/environment-arm/environment-graph-access";
 
 import {
   accountUserId,
@@ -501,112 +481,11 @@ export function useEnvironmentArmTerminals(
 
 // ---- communication graph -------------------------------------------------- //
 
-interface GraphState {
-  readonly events: readonly HostCommunicationGraphCloudFeedEvent[];
-  readonly cursor: HostCommunicationGraphCloudFeedCursor | null;
-  /** The arm was refused and gave up what it held. */
-  readonly ended: boolean;
-  readonly lifetime: object | null;
-  /** The stream open now has reached the head, so what it brings next is new. */
-  readonly live: boolean;
-  /** The newest message a live stream brought. */
-  readonly lastArrival: CommGraphArrival | null;
-}
-const NO_GRAPH: GraphState = Object.freeze({
-  events: Object.freeze([]),
-  cursor: null,
-  ended: false,
-  lifetime: null,
-  live: false,
-  lastArrival: null,
-});
-// An ended arm has nothing to hand over: it holds no one's history, and waits
-// for none. Reopened, it starts over from `NO_GRAPH`, since its stream then
-// reads the whole graph again.
-const ENDED_GRAPH: GraphState = Object.freeze({
-  events: Object.freeze([]),
-  cursor: null,
-  ended: true,
-  lifetime: null,
-  live: false,
-  lastArrival: null,
-});
-const graphLanes = createEnvironmentArmLanes<
-  GraphState,
-  EnvironmentGraphFrame
->();
-
 /** Where a task's team environments keep their graph feeds. */
 export type EnvironmentGraphScope = Pick<
   EnvironmentArmScope,
   "poolHostId" | "client" | "viewerId"
 >;
-
-function graphLaneSpec(
-  scope: EnvironmentGraphScope,
-  environmentId: string,
-  epicId: string,
-): EnvironmentArmLaneSpec<GraphState, EnvironmentGraphFrame> {
-  const feed = { epicId, environmentId };
-  let grant: object | null = null;
-  return {
-    key: laneKey(
-      "environment.communicationGraph.subscribe",
-      scope,
-      environmentId,
-      epicId,
-    ),
-    poolHostId: scope.poolHostId,
-    client: scope.client,
-    initial: NO_GRAPH,
-    ended: ENDED_GRAPH,
-    reopenedFromEnd: NO_GRAPH,
-    open: (client, readState) => {
-      grant = environmentGraphGrant(feed);
-      return client.subscribeWithParamsProvider(
-        "environment.communicationGraph.subscribe",
-        () => ({ ...feed, sinceCursor: readState().cursor }),
-      );
-    },
-    parse: parseEnvironmentGraphFrame,
-    dropped: (state) => (state.live ? { ...state, live: false } : state),
-    reduce: reduceGraphFrame,
-    onEnded: (reason) => {
-      if (isEnvironmentGraphRefused(reason)) {
-        refuseEnvironmentGraph(feed, grant);
-      }
-    },
-    watch: ({ end, restart }) =>
-      watchEnvironmentGraph(feed, { onRefused: end, onAttached: restart }),
-  };
-}
-
-function reduceGraphFrame(
-  state: GraphState,
-  frame: EnvironmentGraphFrame,
-): GraphState {
-  const live = state.live || frame.caughtUp;
-  const seen = new Set(state.events.map((event) => event.eventId));
-  const fresh = frame.events.filter((event) => !seen.has(event.eventId));
-  const cursor = frame.cursor ?? state.cursor;
-  if (fresh.length === 0 && cursor === state.cursor && live === state.live) {
-    return state;
-  }
-  const arrived = state.live
-    ? fresh.findLast((event) => !event.historicalUpload)
-    : undefined;
-  return {
-    events: [...state.events, ...fresh],
-    cursor,
-    ended: false,
-    lifetime: state.lifetime ?? {},
-    live,
-    lastArrival:
-      arrived === undefined
-        ? state.lastArrival
-        : commGraphArrival(normalizeCloudEvent(arrived)),
-  };
-}
 
 /** The team environments whose graph feeds a surface reads for itself. */
 interface EnvironmentGraphFeeds {
@@ -668,62 +547,4 @@ export function useEnvironmentGraphFeeds(): EnvironmentGraphFeeds {
     useShallow((auth) => readableEnvironmentIds(graphDirectory, auth)),
   );
   return { scope, pending, environmentIds };
-}
-
-/**
- * The task's communication-graph events its team environments recorded, as
- * the pool's environment arm serves them, each exactly once: a stream that
- * redials continues after the last applied cursor.
- */
-export function useEnvironmentArmGraphEvents(
-  epicId: string,
-): EnvironmentArmGraph {
-  const {
-    environmentIds,
-    pending: graphPending,
-    scope,
-  } = useEnvironmentGraphFeeds();
-  const pending = graphPending !== false;
-  const specs = useMemo(
-    () =>
-      scope === null || epicId.length === 0
-        ? []
-        : environmentIds.map((environmentId) => ({
-            environmentId,
-            ...graphLaneSpec(scope, environmentId, epicId),
-          })),
-    [environmentIds, epicId, scope],
-  );
-  // While the pool's connection is made anew, an arm that was refused is let go:
-  // it holds nothing to go on from, and the task can be the team's by the next.
-  useEffect(() => {
-    if (!pending) return;
-    for (const { key } of specs) {
-      if (graphLanes.read(key, NO_GRAPH) === ENDED_GRAPH)
-        graphLanes.reopen(key);
-    }
-  }, [pending, specs]);
-  const states = useEnvironmentArmStates(graphLanes, specs, NO_GRAPH);
-  return useMemo(
-    () => ({
-      histories: states.flatMap((state, index) =>
-        state.ended
-          ? []
-          : [
-              {
-                key: specs[index].key,
-                environmentId: specs[index].environmentId,
-                lifetime: state.lifetime,
-                cursor: state.cursor,
-                events: state.events,
-              },
-            ],
-      ),
-      historySettled: states.every((state) => state.live || state.ended),
-      pending,
-      failed: graphPending === "failed",
-      arrivals: states.flatMap((state) => state.lastArrival ?? []),
-    }),
-    [graphPending, pending, specs, states],
-  );
 }

@@ -981,7 +981,9 @@ export async function chooseFor(chat: string, place: string): Promise<void> {
     await screen.findByRole("button", { name: `Change to… ${chat}` }),
   );
   fireEvent.click(await screen.findByRole("option", { name: place }));
-  fireEvent.click(await screen.findByRole("button", { name: "Make bot" }));
+  fireEvent.click(
+    await screen.findByRole("button", { name: place.replace("…", "") }),
+  );
 }
 
 /** Opens the line the workers of a bot are folded under. */

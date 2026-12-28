@@ -237,10 +237,14 @@ export interface AuthBridgeSurface {
     route: SkillsRoute,
     body: object,
   ): Promise<SkillsRequestResult>;
-  getSandboxCosts(bearerToken: string): Promise<SandboxCostsFetchResult>;
+  getSandboxCosts(
+    bearerToken: string,
+    timezone: string | null,
+  ): Promise<SandboxCostsFetchResult>;
   getSandboxCost(
     bearerToken: string,
     sandboxId: string,
+    timezone: string | null,
   ): Promise<SandboxCostFetchResult>;
   getSandbox(
     bearerToken: string,
@@ -535,17 +539,19 @@ export function buildAuthBridge(): AuthBridgeSurface {
         body,
       ) as Promise<SkillsRequestResult>,
 
-    getSandboxCosts: (bearerToken) =>
+    getSandboxCosts: (bearerToken, timezone) =>
       invokeRunnerHost(
         RunnerHostInvoke.getSandboxCosts,
         bearerToken,
+        timezone,
       ) as Promise<SandboxCostsFetchResult>,
 
-    getSandboxCost: (bearerToken, sandboxId) =>
+    getSandboxCost: (bearerToken, sandboxId, timezone) =>
       invokeRunnerHost(
         RunnerHostInvoke.getSandboxCost,
         bearerToken,
         sandboxId,
+        timezone,
       ) as Promise<SandboxCostFetchResult>,
 
     getSandbox: (bearerToken, sandboxId) =>

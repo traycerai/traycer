@@ -21,7 +21,7 @@ interface PollOptions {
 }
 
 // Vitest's own default timeout.
-const DEFAULT_TIMEOUT_MS = 1_000;
+export const DEFAULT_TIMEOUT_MS = 1_000;
 // Vitest's own margin for an operation that must fail before its task does.
 const BEFORE_TEST_TIMEOUT_MS = 100;
 // Marks a function this file installed. Files that share a worker share `vi`
@@ -39,15 +39,22 @@ function lastingItsTest<Options extends number | PollOptions | undefined>(
     return options;
   }
   if (vi.isFakeTimers()) return options;
-  const test = TestRunner.getCurrentTest();
-  const startTime = test?.result?.startTime;
-  if (test === undefined || startTime === undefined) return options;
-  if (!(test.timeout > 0) || !Number.isFinite(test.timeout)) return options;
+  const remaining = remainingTestWaitMs();
+  if (remaining === undefined) return options;
   // The start is stamped before the test's beforeEach hooks, which its own
   // timeout does not count, so the rest is never cut below Vitest's default.
-  const remaining =
-    startTime + test.timeout - BEFORE_TEST_TIMEOUT_MS - wallClock();
-  return { ...options, timeout: Math.max(remaining, DEFAULT_TIMEOUT_MS) };
+  return {
+    ...(typeof options === "object" ? options : undefined),
+    timeout: Math.max(remaining, DEFAULT_TIMEOUT_MS),
+  };
+}
+
+export function remainingTestWaitMs(): number | undefined {
+  const test = TestRunner.getCurrentTest();
+  const startTime = test?.result?.startTime;
+  if (test === undefined || startTime === undefined) return undefined;
+  if (!(test.timeout > 0) || !Number.isFinite(test.timeout)) return undefined;
+  return startTime + test.timeout - BEFORE_TEST_TIMEOUT_MS - wallClock();
 }
 
 function installed(fn: object): boolean {
