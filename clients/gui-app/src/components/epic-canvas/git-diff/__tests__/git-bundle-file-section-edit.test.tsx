@@ -434,7 +434,7 @@ describe("<BundleFileSection /> editing", () => {
     expect(diffSurfaceState.editableNewFiles[0]).toBe(editableNewFile);
   });
 
-  it("treats a zero-byte untracked aggregate file as empty-editable, activates through the empty-origin path, and autosaves the first typed character to the correct file", async () => {
+  it("keeps the empty untracked file editor in a bundle through its first save", async () => {
     state.stage = "untracked";
     state.sizeBytes = 0;
     state.worktreeContent = "";
@@ -447,17 +447,14 @@ describe("<BundleFileSection /> editing", () => {
           runningDir: "/work/repo",
           filePath: "src/app.ts",
           oldFile: null,
-          newFile: { name: "src/app.ts", contents: "" },
-          worktreeFile: { name: "src/app.ts", contents: "" },
+          newFile: { name: "src/app.ts", contents: state.worktreeContent },
+          worktreeFile: { name: "src/app.ts", contents: state.worktreeContent },
           error: null,
         },
       }),
     );
-    renderBundleFile(true);
+    const rendered = renderBundleFile(true);
 
-    // `isEmptyFile` reaches FileDiffContent before any click - same
-    // computation (`editing.canOfferEdit ? sizeBytes === 0 : false`) as the
-    // single-file tile, threaded through the aggregate section instead.
     await waitFor(() => {
       expect(diffSurfaceState.lastIsEmptyFile).toBe(true);
     });
@@ -486,6 +483,13 @@ describe("<BundleFileSection /> editing", () => {
         content: "X",
       });
     });
+
+    // The first save changes the live size without changing the attached document.
+    state.worktreeContent = "X";
+    state.worktreeOid = "worktree-2";
+    state.sizeBytes = 1;
+    rendered.rerender(bundleFileElement(true));
+    expect(diffSurfaceState.lastIsEmptyFile).toBe(true);
   });
 
   it("keeps a zero-byte staged aggregate file read-only - size alone must not bypass the staged edit gate", async () => {

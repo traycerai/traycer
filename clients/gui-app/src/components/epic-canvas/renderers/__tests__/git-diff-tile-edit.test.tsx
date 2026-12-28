@@ -899,7 +899,7 @@ describe("<GitDiffTile /> editing", () => {
     expect(state.refetchContents).toHaveBeenCalledTimes(2);
   });
 
-  it("treats a zero-byte untracked file as empty-editable, activates through the empty-origin path (no clickable line), and autosaves the first typed character to the correct file", async () => {
+  it("keeps the empty untracked file editor through its first save and follows live size on release", async () => {
     state.stage = "untracked";
     state.sizeBytes = 0;
     state.worktreeContent = "";
@@ -912,8 +912,8 @@ describe("<GitDiffTile /> editing", () => {
           runningDir: "/work/repo",
           filePath: "src/app.ts",
           oldFile: null,
-          newFile: { name: "src/app.ts", contents: "" },
-          worktreeFile: { name: "src/app.ts", contents: "" },
+          newFile: { name: "src/app.ts", contents: state.worktreeContent },
+          worktreeFile: { name: "src/app.ts", contents: state.worktreeContent },
           error: null,
         },
       }),
@@ -925,11 +925,8 @@ describe("<GitDiffTile /> editing", () => {
       stage: "untracked",
       repositoryContext: null,
     });
-    renderTile(untrackedNode, true);
+    const rendered = renderTile(untrackedNode, true);
 
-    // `isEmptyFile` reaches FileDiffContent before any click - it must be
-    // known while still read-only, to decide whether to show the
-    // empty-origin affordance at all.
     await waitFor(() => {
       expect(diffSurfaceState.lastIsEmptyFile).toBe(true);
     });
@@ -958,6 +955,16 @@ describe("<GitDiffTile /> editing", () => {
         content: "X",
       });
     });
+
+    // The first save changes the live size without changing the attached document.
+    state.worktreeContent = "X";
+    state.worktreeOid = "worktree-2";
+    state.sizeBytes = 1;
+    rendered.rerender(tileElement(untrackedNode, true));
+    expect(diffSurfaceState.lastIsEmptyFile).toBe(true);
+
+    rendered.rerender(tileElement(untrackedNode, false));
+    await waitFor(() => expect(diffSurfaceState.lastIsEmptyFile).toBe(false));
   });
 
   it("keeps a zero-byte staged file read-only - size alone must not bypass the staged edit gate", async () => {

@@ -127,6 +127,7 @@ export interface GitDiffEditSession {
 
 export interface GitDiffEditingModel {
   readonly canOfferEdit: boolean;
+  readonly isEmptyFile: boolean;
   readonly active: boolean;
   readonly hydrated: boolean;
   readonly stale: boolean;
@@ -527,6 +528,12 @@ export function useGitDiffEditing(
 
   return {
     canOfferEdit,
+    isEmptyFile: isEmptyGitEditTarget(
+      active,
+      hydration,
+      canOfferEdit,
+      args.file,
+    ),
     active,
     hydrated: hydration !== null,
     stale: active && staleIdentity === args.currentComparisonIdentity,
@@ -851,6 +858,18 @@ export function isGitDiffInteractionEnabled(args: {
     !args.diffIsBinary &&
     !args.diffIsTruncated
   );
+}
+
+function isEmptyGitEditTarget(
+  active: boolean,
+  hydration: GitDiffHydration | null,
+  canOfferEdit: boolean,
+  file: GitChangedFile,
+): boolean {
+  // Keep the renderer paired with the pinned patch. The first save changes
+  // the live size, and switching renderers would drop focus and undo.
+  if (active && hydration !== null) return hydration.newFile.contents === "";
+  return canOfferEdit && file.sizeBytes === 0;
 }
 
 function computeGitDiffEditSession(
