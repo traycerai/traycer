@@ -139,6 +139,7 @@ export interface ChatChoicesRig {
   readonly pending: Pending[];
   next(): Promise<Pending>;
   respond(index: number, answer: ChatChoicesResponse): void;
+  respondUnchecked(index: number, answer: ChatChoicesResponse): void;
   fail(index: number): void;
   connect(): void;
   reconnect(): void;
@@ -221,6 +222,11 @@ export function makeRig(epicId: string): ChatChoicesRig {
       const request = pending.slice(index, index + 1).at(0);
       if (request === undefined) throw new Error(`no request ${String(index)}`);
       request.resolve(chatChoicesResponseSchema.parse(answer));
+    },
+    respondUnchecked: (index, answer) => {
+      const request = pending.slice(index, index + 1).at(0);
+      if (request === undefined) throw new Error(`no request ${String(index)}`);
+      request.resolve(answer);
     },
     fail: (index) => {
       const request = pending.slice(index, index + 1).at(0);

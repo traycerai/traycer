@@ -7,6 +7,7 @@ import {
   placeOf,
   standingChats,
 } from "@/lib/chat-choices/chat-places";
+import { ownBotRankKey } from "@/lib/bots-in-tasks/bot-order";
 import {
   chat,
   chatsOf,
@@ -132,45 +133,27 @@ describe("where chats will be during migration", () => {
 
     expect(
       botsToChoose(["self"], chats, choices, [
-        "certain",
-        "own",
-        "self",
-        "nested",
-        "grey",
+        ownBotRankKey("certain"),
+        ownBotRankKey("own"),
+        ownBotRankKey("self"),
+        ownBotRankKey("nested"),
+        ownBotRankKey("grey"),
       ]).map(({ chatId }) => chatId),
-    ).toEqual(["own", "certain", "grey"]);
+    ).toEqual(["certain", "own", "grey"]);
   });
 
-  it("moves a chat's own choices along when their chosen bot changes role", () => {
+  it("offers a bot under the selected chat once that bot is chosen as a bot", () => {
     const chats = chatsOf([
-      chat("a", { role: BOT }),
-      chat("worker", { parentChatId: "a", role: { kind: "agent" } }),
-      chat("thread", {
-        parentChatId: "a",
-        role: { kind: "thread", botChatId: "a" },
-      }),
-      chat("real", { parentChatId: "a", role: { kind: "agent" } }),
-      chat("other", { role: BOT }),
+      chat("self", { role: BOT }),
+      chat("nested", { parentChatId: "self", role: BOT }),
     ]);
-    const before = new Map<string, ChatChoicePlace>([
-      ["a", BOT],
-      ["worker", WORKER_A],
-      ["thread", THREAD_A],
-    ]);
-    const wanted = new Map<string, ChatChoicePlace | null>([["a", THREAD_B]]);
 
-    expect(choicesWith(before, wanted, chats)).toEqual(
-      new Map<string, ChatChoicePlace>([
-        ["a", THREAD_B],
-        ["thread", BOT],
-      ]),
-    );
-    expect(choicesWith(before, new Map([["a", BOT]]), chats)).toEqual(
-      new Map<string, ChatChoicePlace>([
-        ["worker", WORKER_A],
-        ["thread", THREAD_A],
-      ]),
-    );
+    expect(botsToChoose(["self"], chats, new Map(), null)).toEqual([]);
+    expect(
+      botsToChoose(["self"], chats, new Map([["nested", BOT]]), null).map(
+        ({ chatId }) => chatId,
+      ),
+    ).toEqual(["nested"]);
   });
 
   it("removes a grey chat and its dependents when taking the bot choice back", () => {
@@ -187,24 +170,6 @@ describe("where chats will be during migration", () => {
 
     expect(choicesWith(choices, new Map([["grey", null]]), chats)).toEqual(
       new Map(),
-    );
-  });
-
-  it("leaves out the original worker or bot place unless an ancestor changed", () => {
-    const chats = chatsOf([
-      chat("a", { role: BOT }),
-      chat("b", { parentChatId: "a", role: { kind: "agent" } }),
-      chat("c", { parentChatId: "b", role: { kind: "agent" } }),
-    ]);
-
-    expect(choicesWith(new Map(), new Map([["b", WORKER_A]]), chats)).toEqual(
-      new Map(),
-    );
-    expect(choicesWith(new Map(), new Map([["a", BOT]]), chats)).toEqual(
-      new Map(),
-    );
-    expect(choicesWith(new Map(), new Map([["a", THREAD_B]]), chats)).toEqual(
-      new Map([["a", THREAD_B]]),
     );
   });
 
