@@ -25,15 +25,19 @@ async function expectNoPickedChoice(page: Page): Promise<void> {
   ).toBe(0);
 }
 
+interface QuestionGeometry {
+  readonly paneTop: number;
+  readonly overlayTop: number;
+  readonly numberTop: number;
+  readonly numberBottom: number;
+  readonly questionTop: number;
+}
+
 async function questionGeometry(
   page: Page,
   question: number,
   number: number,
-): Promise<{
-  readonly overlayTop: number;
-  readonly numberBottom: number;
-  readonly questionTop: number;
-}> {
+): Promise<QuestionGeometry> {
   return page.evaluate(
     ({ questionNumber, choiceNumber }) => {
       const pane = document.querySelector<HTMLElement>("[data-chat-pane]");
@@ -56,9 +60,12 @@ async function questionGeometry(
         throw new Error("question page is missing");
       if (hint === null || hint === undefined)
         throw new Error("question number is missing");
+      const number = hint.getBoundingClientRect();
       return {
+        paneTop: pane.getBoundingClientRect().top,
         overlayTop: overlay.getBoundingClientRect().top,
-        numberBottom: hint.getBoundingClientRect().bottom,
+        numberTop: number.top,
+        numberBottom: number.bottom,
         questionTop: question.getBoundingClientRect().top,
       };
     },
@@ -75,26 +82,47 @@ async function focusPage(page: Page): Promise<void> {
   expect(onPage).toBe(true);
 }
 
-/** Polled: a wheel scrolls the page some frames after it is sent. */
-async function expectNumberInSight(
+/**
+ * Scrolls the conversation until `edge` of the question stands `below` px under
+ * the top of the dock, above it when negative. It measures again after each
+ * wheel: a jump that is still landing moves the conversation once more.
+ */
+async function scrollEdgeToDock(
   page: Page,
-  number: number,
-  inSight: boolean,
+  question: number,
+  edge: (at: QuestionGeometry) => number,
+  below: number,
 ): Promise<void> {
   await expect
     .poll(async () => {
-      const at = await questionGeometry(page, 2, number);
-      return at.numberBottom <= at.overlayTop;
+      const at = await questionGeometry(page, question, 3);
+      const distance = edge(at) - at.overlayTop - below;
+      if (Math.abs(distance) > 1) await wheelConversation(page, distance);
+      return Math.abs(distance);
     })
-    .toBe(inSight);
+    .toBeLessThanOrEqual(1);
 }
 
-/** Scrolls question 2, the current one, until the message box covers its third
- *  choice and not its first. */
+/** Whether the number stands between the pane's top and the dock's, not only
+ *  inside the window. */
+async function expectNumberInSight(
+  page: Page,
+  question: number,
+  number: number,
+  inSight: boolean,
+): Promise<void> {
+  const at = await questionGeometry(page, question, number);
+  expect(at.numberTop >= at.paneTop && at.numberBottom <= at.overlayTop).toBe(
+    inSight,
+  );
+}
+
+/** Leaves question 2 the current one, with its third number under the dock and
+ *  its first in sight. */
 async function coverThirdChoice(page: Page): Promise<void> {
-  await wheelConversation(page, -350);
-  await expectNumberInSight(page, 3, false);
-  await expectNumberInSight(page, 1, true);
+  await scrollEdgeToDock(page, 2, (at) => at.numberBottom, 30);
+  await expectNumberInSight(page, 2, 3, false);
+  await expectNumberInSight(page, 2, 1, true);
   await expect(page.locator(CURRENT)).toHaveAttribute(
     "data-block-id",
     "block-question-2",
@@ -102,8 +130,8 @@ async function coverThirdChoice(page: Page): Promise<void> {
 }
 
 async function answerUncoveredThirdChoice(page: Page): Promise<void> {
-  await wheelConversation(page, 350);
-  await expectNumberInSight(page, 3, true);
+  await scrollEdgeToDock(page, 2, (at) => at.numberBottom, -30);
+  await expectNumberInSight(page, 2, 3, true);
   await page.keyboard.press("3");
   await expect(
     page.locator(
@@ -153,7 +181,7 @@ test.describe("number keys and the open requests", () => {
       page.getByRole("button", { name: "Next request" }),
     ).toBeFocused();
     const choice = firstChoice(page, 4);
-    await expect(choice).toBeInViewport();
+    await expectNumberInSight(page, 4, 1, true);
     await page.keyboard.press("1");
     await expectNoPickedChoice(page);
     await page.getByRole("button", { name: "Previous request" }).click();
@@ -170,11 +198,11 @@ test.describe("number keys and the open requests", () => {
     await openWindow(page, 5, "held");
     for (let index = 0; index < 4; index += 1) await next(page);
     const choice = firstChoice(page, 4);
-    await expect(choice).toBeInViewport();
     const chip = page.locator(CHIP);
     await chip.click();
     await expect(page.locator(LIST)).toBeVisible();
     await expect(chip).toBeFocused();
+    await expectNumberInSight(page, 4, 1, true);
     await page.keyboard.press("1");
     await expectNoPickedChoice(page);
     await chip.click();
@@ -193,7 +221,7 @@ test.describe("number keys and the open requests", () => {
       .locator('[data-composer-shell] [contenteditable="true"]')
       .first();
     const choice = firstChoice(page, 1);
-    await expect(choice).toBeInViewport();
+    await expectNumberInSight(page, 1, 1, true);
     await message.click();
     await expect(message).toBeFocused();
     await page.keyboard.press("1");
@@ -208,7 +236,7 @@ test.describe("number keys and the open requests", () => {
     await openWindow(page, 5, "held");
     await next(page);
     const choice = firstChoice(page, 1);
-    await expect(choice).toBeInViewport();
+    await expectNumberInSight(page, 1, 1, true);
     await page.evaluate(() => {
       const request = document.querySelector(
         '[data-block-id="block-question-1"]',
@@ -243,7 +271,7 @@ test.describe("number keys and the open requests", () => {
     await next(page);
     const arrow = page.getByRole("button", { name: "Next request" });
     const choice = firstChoice(page, 1);
-    await expect(choice).toBeInViewport();
+    await expectNumberInSight(page, 1, 1, true);
     await page.evaluate(() => {
       const dialog = document.createElement("div");
       dialog.setAttribute("role", "dialog");
@@ -280,6 +308,7 @@ test.describe("number keys and the open requests", () => {
     await expect(page.locator(CURRENT)).toHaveCount(0);
     const arrow = page.getByRole("button", { name: "Next request" });
     await expect(arrow).toBeFocused();
+    await expectNumberInSight(page, 2, 1, true);
     await page.keyboard.press("1");
     await expectNoPickedChoice(page);
     await next(page);
@@ -301,7 +330,7 @@ test.describe("number keys and the open requests", () => {
     await expect(page.locator(CURRENT)).toHaveCount(0);
     const arrow = page.getByRole("button", { name: "Next request" });
     await expect(arrow).toBeFocused();
-    await expect(firstChoice(page, 2)).toBeInViewport();
+    await expectNumberInSight(page, 2, 1, true);
     await page.keyboard.press("1");
     await expectNoPickedChoice(page);
     await next(page);
@@ -381,12 +410,11 @@ test.describe("number keys and the open requests", () => {
     await page.evaluate(() => window.__needYou.settleElsewhere("question-1"));
     await expect(page.locator(CURRENT)).toHaveCount(0);
     await focusPage(page);
-    await expect(firstChoice(page, 2)).toBeInViewport();
-    const hiddenPage = await questionGeometry(page, 3, 1);
-    expect(hiddenPage.questionTop).toBeGreaterThanOrEqual(
-      hiddenPage.overlayTop,
-    );
-    expect(hiddenPage.questionTop).toBeLessThan(1400);
+    await scrollEdgeToDock(page, 3, (at) => at.questionTop, 10);
+    const hidden = await questionGeometry(page, 3, 1);
+    expect(hidden.questionTop).toBeGreaterThan(hidden.overlayTop);
+    expect(hidden.numberBottom).toBeLessThan(1400);
+    await expectNumberInSight(page, 2, 1, true);
     await page.keyboard.press("1");
     await expect(firstChoice(page, 2)).toHaveAttribute("aria-busy", "true");
   });
