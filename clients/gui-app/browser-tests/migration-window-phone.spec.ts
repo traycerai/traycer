@@ -5,6 +5,7 @@ import {
   fixture,
   isHitAtCentre,
   nextFrames,
+  settledLayer,
 } from "./support/fixtures.ts";
 import { swipeVertically } from "./support/touch.ts";
 import { setInsets } from "./support/viewport-insets.ts";
@@ -205,14 +206,15 @@ test("a tap on a worker brings its list up, a scroll over it does not, and a tap
     .click({ position: { x: 12, y: 12 } });
   await expect(lists).toHaveCount(0);
 
+  await page.clock.install();
   await dialog.getByRole("button", { name: "Webhook tests" }).tap();
   const title = page.getByRole("heading", { name: "Change to… Webhook tests" });
-  // The list takes no pull in the first half second.
-  await expect(async () => {
-    const grip = await centreOf(title);
-    await swipeVertically(page, grip.x, grip.y, PHONE.height - 2);
-    await expect(lists).toHaveCount(0, { timeout: 1_000 });
-  }).toPass();
+  await settledLayer(page, lists);
+  // The drawer takes no pull in the first half second, by the page's clock.
+  await page.clock.fastForward(500);
+  const grip = await centreOf(title);
+  await swipeVertically(page, grip.x, grip.y, PHONE.height - 2);
+  await expect(lists).toHaveCount(0);
   await expect(dialog).toBeVisible();
 });
 
