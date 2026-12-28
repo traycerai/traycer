@@ -286,7 +286,15 @@ function PairRows(props: {
   const { pair, nowTitle, list } = props;
   return (
     <div className={PAIR}>
-      <div role="group" aria-label="Before" className={HALF}>
+      <div
+        role="group"
+        aria-label="Before"
+        // The browser holds the first row in sight, and that is one of Before.
+        className={cn(
+          HALF,
+          list.heldSide === "now" && "[overflow-anchor:none]",
+        )}
+      >
         <OldRows pair={pair} list={list} />
       </div>
       <div role="group" aria-label={nowTitle} className={HALF}>
@@ -735,6 +743,8 @@ interface List {
   readonly toggle: (list: OpenableList) => void;
   /** Shows more chats of an open list, on both sides. */
   readonly showMore: (list: OpenableList) => void;
+  /** The side whose rows stay where they are when both get more. */
+  readonly heldSide: BeforeNowSide;
   readonly pull: NowPull | null;
   /** How many chats there are now. */
   readonly chats: number;
@@ -746,7 +756,7 @@ interface List {
 }
 
 function useList(
-  view: Omit<List, "use" | "toggle" | "showMore" | "chats"> &
+  view: Omit<List, "use" | "toggle" | "showMore" | "heldSide" | "chats"> &
     Pick<RowUse, "notKnownLine" | "nowRowEnd" | "showsOtherRow"> & {
       readonly pairs: readonly BeforeNowPair[];
       readonly onStateChange: (state: BeforeNowState) => void;
@@ -760,6 +770,7 @@ function useList(
   const isPhone = useIsMobileViewport();
   const grip = pull?.grip ?? null;
   const keptSide = isPhone && shown !== null ? shown.side : "before";
+  const [heldSide, setHeldSide] = useState<BeforeNowSide>("before");
   const seen = useMemo(() => withSeen(state, pairs), [state, pairs]);
   // Before the next answer can take one of the rows away.
   useLayoutEffect(() => {
@@ -813,8 +824,10 @@ function useList(
       onStateChange(withToggled(state, pairs, list));
     },
     showMore: (list) => {
+      setHeldSide(list.side);
       onStateChange(withMoreShown(state, pairs, list));
     },
+    heldSide,
     pull,
     chats: chatsOfGroups(groupsOf(pairs)).length,
     showsNumbers: view.showsNumbers,
