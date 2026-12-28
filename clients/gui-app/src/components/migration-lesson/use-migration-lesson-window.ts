@@ -337,12 +337,12 @@ function useWaitList(
   const { wait } = now;
   const {
     beganIn,
-    triedAt,
+    triedIn,
     computer: held,
     view: heldView,
   } = wait ?? {
     beganIn: now.session,
-    triedAt: 0,
+    triedIn: now.session,
     computer: NOTHING_SAID,
     view: NOTHING_LIT_OR_OPEN,
   };
@@ -351,7 +351,7 @@ function useWaitList(
   const { rows, isAnswered } = useWaitRows(
     cloudChats,
     beganIn,
-    isNewTry ? Infinity : triedAt,
+    isNewTry ? Infinity : triedIn,
     wait !== null,
   );
   const { isAnswered: rolesCount, ...computer } = useComputerChats(held, {
@@ -446,7 +446,7 @@ function useWaitWindow(
 function useKeepWait(
   tabId: string,
   place: string | null,
-  wait: Omit<MigrationWait, "view" | "triedAt"> & { readonly shows: boolean },
+  wait: Omit<MigrationWait, "view" | "triedIn"> & { readonly shows: boolean },
 ): void {
   const handle = useOpenEpicHandle();
   const { shows, session, beganIn, progress } = wait;

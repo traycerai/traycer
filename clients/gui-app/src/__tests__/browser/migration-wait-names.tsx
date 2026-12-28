@@ -178,7 +178,6 @@ function answer(
       lastRead: {
         chats: response.chats,
         askedIn: handle.store.getState().ingestFenceIdentity,
-        askedAt: Date.now(),
         failuresBefore: 0,
       },
     },
@@ -224,7 +223,6 @@ export function Page(): ReactNode {
       lastRead: {
         chats: [],
         askedIn: handle.store.getState().ingestFenceIdentity,
-        askedAt: 0,
         failuresBefore: 0,
       },
     },

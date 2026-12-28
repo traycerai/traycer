@@ -154,11 +154,7 @@ describe("useCloudChatList recovery", () => {
     const answer = new Promise<CloudListResponse>((resolve) => {
       resolveAnswer = () => resolve({ chats: [] });
     });
-    let askedAt = 0;
-    const fixture = createFixture(2, () => {
-      askedAt = Date.now();
-      return answer;
-    });
+    const fixture = createFixture(2, () => answer);
     const askedIn = mintIngestFenceIdentity();
     const rendered = renderHook(
       () =>
@@ -176,7 +172,6 @@ describe("useCloudChatList recovery", () => {
     }
     expect(fixture.requests.value).toBe(2);
     expect(rendered.result.current.isFetching).toBe(true);
-    await flushTimers(5_000);
 
     await act(async () => {
       mintIngestFenceIdentity();
@@ -186,7 +181,6 @@ describe("useCloudChatList recovery", () => {
     await flushTimers(0);
 
     expect(rendered.result.current.data?.lastRead?.askedIn).toBe(askedIn);
-    expect(rendered.result.current.data?.lastRead?.askedAt).toBe(askedAt);
     expect(rendered.result.current.data?.chats).toEqual([]);
   });
 });

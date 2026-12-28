@@ -158,6 +158,7 @@ export interface WindowTaskOptions {
   readonly ignoreCloseAbort: boolean;
   readonly epicId: string | undefined;
   readonly firstFrameIsMigration: boolean;
+  readonly queryRetry: boolean | number;
   readonly listAnswer: () => Promise<ListResponse>;
   readonly cloudListAnswer: () => Promise<CloudListResponse>;
   readonly computerChatsAnswer: () => Promise<ComputerChatsResponse>;
@@ -318,7 +319,7 @@ export async function openTask(
   const epicId = rig.handle.epicId;
   const queryClient = new QueryClient({
     defaultOptions: {
-      queries: { retry: false, retryDelay: 0 },
+      queries: { retry: options.queryRetry, retryDelay: 0 },
       mutations: { retry: false },
     },
   });
@@ -774,6 +775,7 @@ export function defaultTask(): WindowTaskOptions {
   return {
     ignoreCloseAbort: false,
     firstFrameIsMigration: false,
+    queryRetry: false,
     epicId: undefined,
     listAnswer: () => Promise.resolve(listOf([])),
     cloudListAnswer: () => Promise.resolve({ chats: [] }),

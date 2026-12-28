@@ -66,6 +66,11 @@ describe("waitPairs", () => {
         false,
       ),
     );
+    expect(
+      pairs.flatMap(({ before }) =>
+        before.map(({ chat, depth }) => [chat.id, depth]),
+      ),
+    ).toEqual([["child", 0]]);
     expect(pairs.flatMap(({ now }) => now.map(({ top }) => top.id))).toEqual([
       "child",
     ]);

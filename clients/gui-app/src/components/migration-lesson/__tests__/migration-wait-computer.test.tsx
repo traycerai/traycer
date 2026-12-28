@@ -46,6 +46,7 @@ const EPOCH = "computer-wait-epoch";
 const NEXT_EPOCH = "computer-wait-next-epoch";
 const TASK_ID = "computer-wait-task";
 const EMPTY_WAIT_OPTIONS = {
+  queryRetry: false,
   server: undefined,
   computer: undefined,
   answer: undefined,
@@ -238,6 +239,7 @@ function sideNames(side: "Before" | "After"): string[] {
 }
 
 async function openWait(options: {
+  readonly queryRetry: boolean | number;
   readonly server: readonly CloudChatSummaryV17[] | undefined;
   readonly computer: readonly ChatDuringMigration[] | undefined;
   readonly answer: (() => Promise<ComputerChatsResponse>) | undefined;
@@ -251,6 +253,7 @@ async function openWait(options: {
     ...defaultTask(),
     epicId: TASK_ID,
     firstFrameIsMigration: true,
+    queryRetry: options.queryRetry,
     cloudListAnswer:
       options.serverAnswer ??
       (() => Promise.resolve(parsedCloud(options.server ?? []))),
@@ -535,112 +538,126 @@ describe("migration wait computer chats", () => {
     expect(task.cloudListCalls()).toBe(2);
   });
 
-  it("counts only a server read that was asked for after Retry", async () => {
-    const localBot = computerChat({
-      chatId: "local-bot",
-      createdAt: 1,
-      parentChatId: null,
-      role: { kind: "bot" },
-      archived: false,
-      title: "Local bot",
-    });
-    const serverBot = computerChat({
-      chatId: "server",
-      createdAt: 0,
-      parentChatId: null,
-      role: { kind: "bot" },
-      archived: false,
-      title: "Server chat",
-    });
-    const server = [
-      ownChat({
+  it.each(["same clock", "clock moved back before Retry"] as const)(
+    "counts only a server read that was asked for after Retry (%s)",
+    async (clockDirection) => {
+      const localBot = computerChat({
+        chatId: "local-bot",
+        createdAt: 1,
+        parentChatId: null,
+        role: { kind: "bot" },
+        archived: false,
+        title: "Local bot",
+      });
+      const serverBot = computerChat({
         chatId: "server",
         createdAt: 0,
         parentChatId: null,
-        title: "Server chat",
+        role: { kind: "bot" },
         archived: false,
-      }),
-    ];
-    const pending = deferred<ComputerChatsResponse>();
-    const task = await openWait({
-      ...EMPTY_WAIT_OPTIONS,
-      server,
-      computer: [serverBot, localBot],
-    });
-    await waitForRows(2);
-    expect(task.cloudListCalls()).toBe(1);
-    expect(task.computerChatsCalls()).toBe(1);
-    await waitForCounts("2 chats", "2 bots");
-    const queryKey = cloudChatListQueryKey({
-      hostId: HOST_ID,
-      viewerUserId: "lesson-viewer",
-      taskId: TASK_ID,
-    });
-    const held = deferred<CloudListResponse>();
-    const callsBeforeHeldRead = task.cloudListCalls();
-    task.setCloudListAnswer(() => held.promise);
-    const heldRead = task.queryClient.invalidateQueries({ queryKey });
-    await waitFor(() =>
-      expect(task.cloudListCalls()).toBe(callsBeforeHeldRead + 1),
-    );
-    vi.useFakeTimers({ toFake: ["Date"] });
-    vi.setSystemTime(new Date(Date.now() + 1));
-    await task.sendFrame(
-      parsed({
-        kind: "migrationFailed",
-        authorityEpoch: NEXT_EPOCH,
-        epicId: task.epicId,
-        reason: "SOURCE",
-      }),
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-    await waitFor(() =>
-      expect(task.rig.handle.store.getState().migration.retryIsUnanswered).toBe(
-        true,
-      ),
-    );
-    await waitFor(() => expect(task.retries()).toHaveLength(1));
-    await act(async () => {
-      task.retries()[0].accept();
-      await task.rig.handle.flush();
-    });
-    task.setComputerChatsAnswer(() => pending.promise);
-    await task.sendFrame(
-      parsed({
-        kind: "migrationStarted",
-        authorityEpoch: NEXT_EPOCH,
-        epicId: task.epicId,
-      }),
-    );
-    await waitFor(() => expect(task.computerChatsCalls()).toBe(2));
-    await act(async () => {
-      pending.resolve(computerAnswer([serverBot, localBot]));
-      await pending.promise;
-    });
-    await waitForRows(2);
-    expect(sideNames("Before")).toEqual(["Server chat", "Local bot"]);
-    expect(sideNames("After")).toEqual(["Server chat", "Local bot"]);
-    expect(screen.queryByText("2 chats")).toBeNull();
-    expect(screen.queryByText("2 bots")).toBeNull();
+        title: "Server chat",
+      });
+      const server = [
+        ownChat({
+          chatId: "server",
+          createdAt: 0,
+          parentChatId: null,
+          title: "Server chat",
+          archived: false,
+        }),
+        ownChat({
+          chatId: "gone",
+          createdAt: 2,
+          parentChatId: null,
+          title: "Gone chat",
+          archived: false,
+        }),
+      ];
+      const pending = deferred<ComputerChatsResponse>();
+      if (clockDirection === "same clock")
+        vi.useFakeTimers({ toFake: ["Date"] });
+      const task = await openWait({
+        ...EMPTY_WAIT_OPTIONS,
+        server,
+        computer: [serverBot, localBot],
+      });
+      await waitForRows(3);
+      expect(task.cloudListCalls()).toBe(1);
+      expect(task.computerChatsCalls()).toBe(1);
+      const queryKey = cloudChatListQueryKey({
+        hostId: HOST_ID,
+        viewerUserId: "lesson-viewer",
+        taskId: TASK_ID,
+      });
+      if (clockDirection === "clock moved back before Retry")
+        vi.useFakeTimers({ toFake: ["Date"] });
+      const held = deferred<CloudListResponse>();
+      const callsBeforeHeldRead = task.cloudListCalls();
+      task.setCloudListAnswer(() => held.promise);
+      const heldRead = task.queryClient.invalidateQueries({ queryKey });
+      await waitFor(() =>
+        expect(task.cloudListCalls()).toBe(callsBeforeHeldRead + 1),
+      );
+      if (clockDirection === "clock moved back before Retry")
+        vi.setSystemTime(new Date(Date.now() - 60 * 60 * 1_000));
+      await task.sendFrame(
+        parsed({
+          kind: "migrationFailed",
+          authorityEpoch: NEXT_EPOCH,
+          epicId: task.epicId,
+          reason: "SOURCE",
+        }),
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+      await waitFor(() =>
+        expect(
+          task.rig.handle.store.getState().migration.retryIsUnanswered,
+        ).toBe(true),
+      );
+      await waitFor(() => expect(task.retries()).toHaveLength(1));
+      await act(async () => {
+        task.retries()[0].accept();
+        await task.rig.handle.flush();
+      });
+      task.setComputerChatsAnswer(() => pending.promise);
+      await task.sendFrame(
+        parsed({
+          kind: "migrationStarted",
+          authorityEpoch: NEXT_EPOCH,
+          epicId: task.epicId,
+        }),
+      );
+      await waitFor(() => expect(task.computerChatsCalls()).toBe(2));
+      await act(async () => {
+        pending.resolve(computerAnswer([serverBot, localBot]));
+        await pending.promise;
+      });
+      await waitForRows(3);
 
-    await act(async () => {
-      held.resolve(parsedCloud(server));
-      await heldRead;
-    });
-    expect(screen.queryByText("2 chats")).toBeNull();
-    expect(screen.queryByText("2 bots")).toBeNull();
-    task.setCloudListAnswer(() => Promise.resolve(parsedCloud(server)));
-    const callsBeforeCurrentRead = task.cloudListCalls();
-    const currentRead = task.queryClient.invalidateQueries({ queryKey });
-    await waitFor(() =>
-      expect(task.cloudListCalls()).toBe(callsBeforeCurrentRead + 1),
-    );
-    await currentRead;
-    await waitForCounts("2 chats", "2 bots");
-    expect(sideNames("Before")).toEqual(["Server chat", "Local bot"]);
-    expect(sideNames("After")).toEqual(["Server chat", "Local bot"]);
-    expect(task.cloudListCalls()).toBe(callsBeforeHeldRead + 2);
-  });
+      await act(async () => {
+        held.resolve(parsedCloud(server.slice(0, 1)));
+        await heldRead;
+      });
+      await waitForRows(2);
+      expect(screen.queryByText("2 chats")).toBeNull();
+      expect(screen.queryByText("2 bots")).toBeNull();
+      if (clockDirection === "clock moved back before Retry")
+        vi.setSystemTime(new Date(Date.now() - 60 * 60 * 1_000));
+      task.setCloudListAnswer(() =>
+        Promise.resolve(parsedCloud(server.slice(0, 1))),
+      );
+      const callsBeforeCurrentRead = task.cloudListCalls();
+      const currentRead = task.queryClient.invalidateQueries({ queryKey });
+      await waitFor(() =>
+        expect(task.cloudListCalls()).toBe(callsBeforeCurrentRead + 1),
+      );
+      await currentRead;
+      await waitForCounts("2 chats", "2 bots");
+      expect(sideNames("Before")).toEqual(["Server chat", "Local bot"]);
+      expect(sideNames("After")).toEqual(["Server chat", "Local bot"]);
+      expect(task.cloudListCalls()).toBe(callsBeforeHeldRead + 2);
+    },
+  );
 
   it("keeps only the server names when the computer answers none", async () => {
     const server = [
@@ -1351,6 +1368,7 @@ describe("migration wait computer chats", () => {
   it("does not retry a transient computer failure until a new connection", async () => {
     const task = await openWait({
       ...EMPTY_WAIT_OPTIONS,
+      queryRetry: 2,
       server: [],
       computer: [],
       answer: () =>

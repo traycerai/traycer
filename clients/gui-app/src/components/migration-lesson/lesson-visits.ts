@@ -14,6 +14,7 @@ import {
   useMaybeOpenEpicHandle,
   useOpenEpicHandle,
 } from "@/providers/use-open-epic-handle";
+import { mintIngestFenceIdentity } from "@/stores/epics/open-epic/ingest-fence-identity";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 
 /** How long another window waits for a lesson that does not open. */
@@ -215,8 +216,8 @@ export interface MigrationWait {
   readonly progress: WaitProgress | null;
   /** The session it began in. A retry goes on with the wait in a new one. */
   readonly beganIn: number;
-  /** When its last retry began, 0 before the first. */
-  readonly triedAt: number;
+  /** As `beganIn`, but a retry takes the next number: only the names outlast it. */
+  readonly triedIn: number;
   readonly computer: ComputerChats;
   readonly view: BeforeNowState;
 }
@@ -232,7 +233,7 @@ export function useMigrationWait(place: string | null): MigrationWait | null {
 
 export function keepWait(
   place: string,
-  wait: Omit<MigrationWait, "view" | "triedAt">,
+  wait: Omit<MigrationWait, "view" | "triedIn">,
 ): void {
   useWaits.setState((waits) => {
     const last = waits.get(place);
@@ -240,7 +241,9 @@ export function keepWait(
     const isNewTry = held !== null && held.computer.tries < wait.computer.tries;
     return new Map(waits).set(place, {
       ...wait,
-      triedAt: isNewTry ? Date.now() : (held?.triedAt ?? 0),
+      triedIn: isNewTry
+        ? mintIngestFenceIdentity()
+        : (held?.triedIn ?? wait.beganIn),
       view: held?.view ?? NOTHING_LIT_OR_OPEN,
     });
   }, true);

@@ -25,13 +25,13 @@ interface WaitRows {
  * the last read of the list answered them, and none once a read has failed. An
  * answer asked for before that session can be of a task that had this id earlier.
  * While the wait `isOn` the list is read once more after such an answer: nothing
- * else may read it before the wait ends. An answer asked for before `triedAt`, in
+ * else may read it before the wait ends. An answer asked for before `triedIn`, in
  * an earlier try of this wait, still gives the names.
  */
 export function useWaitRows(
   list: CloudChatListAnswer,
   beganIn: number,
-  triedAt: number,
+  triedIn: number,
   isOn: boolean,
 ): WaitRows {
   const { epicId } = useOpenEpicHandle();
@@ -66,6 +66,6 @@ export function useWaitRows(
   );
   return {
     rows,
-    isAnswered: isAnswered && !isOlder && read.askedAt >= triedAt,
+    isAnswered: isAnswered && read.askedIn >= triedIn,
   };
 }

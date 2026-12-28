@@ -179,7 +179,7 @@ export function useCloudChatList(
     HostRpcRegistry,
     "epic.listCloudChats",
     CachedCloudChatList,
-    { readonly askedIn: number; readonly askedAt: number }
+    number
   >({
     // The one shared spelling of this key's viewer component -
     // `cloudChatListQueryKey` (the imperative reader's builder) appends the
@@ -192,10 +192,7 @@ export function useCloudChatList(
     // The verdict is re-read at DISPATCH, as the head, part and payload reads
     // do (see `cloudVerdictPreflight`).
     preflight: cloudVerdictPreflight("epic.listCloudChats"),
-    captureRequestContext: () => ({
-      askedIn: newestIngestFenceIdentity(),
-      askedAt: Date.now(),
-    }),
+    captureRequestContext: newestIngestFenceIdentity,
     mapResponse: ({ response, queryClient, queryKey, requestContext }) => {
       const held = queryClient.getQueryState<CachedCloudChatList>(queryKey);
       return {
@@ -208,8 +205,7 @@ export function useCloudChatList(
         ],
         lastRead: {
           chats: response.chats,
-          askedIn: requestContext?.askedIn ?? 0,
-          askedAt: requestContext?.askedAt ?? 0,
+          askedIn: requestContext ?? 0,
           failuresBefore: held?.errorUpdateCount ?? 0,
         },
       };
