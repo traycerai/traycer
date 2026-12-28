@@ -553,6 +553,7 @@ export function createEpicReplicaRuntime(
    */
   let unservedCause: PoolTaskUnserved | null = null;
   let permissionTransition = false;
+  let rolePermissionTransition = false;
   /**
    * Bumped each time the replica is replaced, and stamped on the artifact
    * record mode published under it.
@@ -1706,10 +1707,14 @@ export function createEpicReplicaRuntime(
             (frame.kind === "permissionChanged" &&
               grantedRole(frame.permissionRole) === null) ||
             frame.kind === "epicDeleted";
+          rolePermissionTransition =
+            frame.kind === "permissionChanged" &&
+            grantedRole(frame.permissionRole) !== null;
           try {
             delivery.batch(() => callbacks.onTransition(frame, durability));
           } finally {
             permissionTransition = false;
+            rolePermissionTransition = false;
           }
         },
       }),
@@ -1782,7 +1787,10 @@ export function createEpicReplicaRuntime(
             return;
           }
           // A demotion the status lane states applies before the join.
-          if (statusRole !== null) control.lowerConfirmedRole(statusRole);
+          if (statusRole !== null) {
+            control.lowerConfirmedRole(statusRole);
+            if (rolePermissionTransition) control.notePermissionChange();
+          }
           reconcileLaneRole();
           return;
         }

@@ -337,6 +337,8 @@ export interface EpicControlProjection {
    * cycle has proved, and gates writes.
    */
   readonly confirmedPermissionRole: PermissionRole | null;
+  /** Counts `permission-changed` events that leave a role, even unchanged. */
+  readonly permissionRevision: number;
   /** The authority epoch status has confirmed, or `null` while none is. */
   readonly statusAuthorityEpoch: string | null;
   /**
@@ -534,6 +536,7 @@ export const NO_REFUSED_CHANGES: readonly RefusedChange[] = [];
 export const INITIAL_CONTROL_PROJECTION: EpicControlProjection = Object.freeze({
   permissionRole: null,
   confirmedPermissionRole: null,
+  permissionRevision: 0,
   statusAuthorityEpoch: null,
   connectionStatus: "connecting",
   hostTransportStatus: "connecting",

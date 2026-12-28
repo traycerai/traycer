@@ -27,6 +27,7 @@ import type {
   CollaboratorEntry,
   GetTaskContextsResponse,
   ListEpicCollaboratorsResponse,
+  PermissionRole,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import {
   hostRpcRegistry,
@@ -57,6 +58,7 @@ import {
   __getOpenEpicRegistryForTests,
   EpicSessionContext,
 } from "@/lib/registries/epic-session-registry";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   recentMentionPicks,
@@ -240,6 +242,7 @@ function composer(setup: MenuSetup) {
     openBots,
     close,
     switchTask,
+    handle,
     rows,
     labels,
   };
@@ -326,6 +329,19 @@ function forgetTracyLookups(): void {
   });
   getTaskContexts.mockClear();
   openAssistant.mockClear();
+}
+
+/** What the task's status lane does to its store on a permission change. */
+function changePermission(
+  handle: OpenEpicStoreHandle,
+  role: PermissionRole,
+): void {
+  act(() => {
+    handle.store.setState({
+      permissionRole: role,
+      permissionRevision: handle.store.getState().permissionRevision + 1,
+    });
+  });
 }
 
 function picksRemembered(): number {
@@ -1123,5 +1139,66 @@ describe("Tracy in the @ menu", () => {
     expect(editor.state.doc.textContent).toBe("hello @tra");
     expect(editor.state.selection.from).toBe(cursor);
     expect(submit).not.toHaveBeenCalled();
+  });
+
+  it.each<{ readonly change: string; readonly role: PermissionRole }>([
+    { change: "repeats the same role", role: "owner" },
+    { change: "changes the role", role: "editor" },
+  ])(
+    "reads the access list once, and drops her for a team owner, when a permission event $change",
+    async ({ role }) => {
+      const menu = composer(TWO_BOTS);
+      act(() => {
+        menu.handle.store.setState({ permissionRole: "owner" });
+      });
+      menu.openBots();
+      await highlightTracy(menu);
+      listCollaborators.mockClear();
+      getTaskContexts.mockClear();
+      openAssistant.mockClear();
+      listCollaborators.mockImplementation(() =>
+        access(teamRow("owner", "environment")),
+      );
+
+      changePermission(menu.handle, role);
+      await answered(menu);
+
+      expect(menu.labels()).not.toContain("Tracy");
+      expect(listCollaborators).toHaveBeenCalledTimes(1);
+      expect(getTaskContexts).not.toHaveBeenCalled();
+      expect(openAssistant).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each<{
+    readonly when: string;
+    readonly arrange: (menu: DisturbedMenu) => void;
+  }>([
+    { when: "the menu is closed", arrange: (menu) => menu.close() },
+    {
+      when: "Tracy is switched off",
+      arrange: () => {
+        act(() => {
+          useSettingsStore.setState({ tracyEnabled: false });
+        });
+      },
+    },
+    {
+      when: "it is another task's",
+      arrange: (menu) => menu.switchTask(TEAM_TASK),
+    },
+  ])("reads nothing on a permission event when $when", async ({ arrange }) => {
+    const menu = composer(TWO_BOTS);
+    menu.openBots();
+    await highlightTracy(menu);
+    arrange(menu);
+    await answered(menu);
+    listCollaborators.mockClear();
+
+    changePermission(menu.handle, "editor");
+
+    // A started read counts here at once, before its answer.
+    expect(queryClient.isFetching()).toBe(0);
+    expect(listCollaborators).not.toHaveBeenCalled();
   });
 });
