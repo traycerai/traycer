@@ -6,6 +6,7 @@ export interface HostSwitcherNewRow {
   readonly configurationKey: string;
   /** `New Acme sandbox`, or `New Acme sandbox · needs credits`. */
   readonly label: string;
+  readonly needsCredits?: true;
   /** Shape · price · whose credits. */
   readonly subLine: string;
   /** The sub-line as labelled facts; empty when it is a status, not terms. */

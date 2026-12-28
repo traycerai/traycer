@@ -30,7 +30,11 @@ import {
   HOST_PICKER_ACTION_ROW,
 } from "./host-picker-action-row";
 import { cn } from "@/lib/utils";
-import { configurationLabel } from "@/lib/sandboxes/sandbox-strings";
+import { useRefreshPickerBalances } from "@/hooks/sandboxes/use-refresh-picker-balances";
+import {
+  configurationLabel,
+  NEEDS_CREDITS,
+} from "@/lib/sandboxes/sandbox-strings";
 import type { HostSwitcherComposerMode } from "./host-switcher";
 import {
   captureAccountWriteLifetime,
@@ -44,6 +48,7 @@ export function HostSwitcherNewSandbox(props: {
   readonly onDismiss: () => void;
 }): ReactNode {
   const { composer } = props;
+  useRefreshPickerBalances();
   const [lifetime] = useState(captureAccountWriteLifetime);
   const [previewKey, setPreviewKey] = useState<string | null>(null);
   const key =
@@ -116,7 +121,22 @@ export function HostSwitcherNewSandbox(props: {
           }}
         >
           <Plus className={HOST_PICKER_ACTION_ICON} aria-hidden />
-          <span className="min-w-0 flex-1 truncate">{row.label}</span>
+          {row.needsCredits ? (
+            <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1">
+              <span className="flex min-w-28 flex-1 items-center gap-1 whitespace-nowrap">
+                New{" "}
+                <span className="min-w-0 truncate">
+                  {configurationLabel(row.configuration)}
+                </span>{" "}
+                sandbox
+              </span>
+              <span className="flex shrink-0 gap-1 whitespace-nowrap">
+                · <span className="shrink-0">{NEEDS_CREDITS}</span>
+              </span>
+            </span>
+          ) : (
+            <span className="min-w-0 flex-1 truncate">{row.label}</span>
+          )}
           <span className="sr-only">{row.subLine}</span>
           {picked ? <Check className="size-4 shrink-0" aria-hidden /> : null}
         </button>

@@ -1,8 +1,8 @@
+import { renderWithQueryClient as render } from "@/components/composer/__tests__/composer-query-wrapper";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   cleanup,
   fireEvent,
-  render,
   screen,
   type RenderResult,
 } from "@testing-library/react";
@@ -425,6 +425,38 @@ describe("<HostSwitcher /> New sandbox action", () => {
     ).toBeNull();
     expect(screen.getByTestId("host-switcher-manage-sandboxes")).toBeDefined();
     expect(onPickNew).not.toHaveBeenCalled();
+  });
+
+  it("keeps the needs-credits status visible beside a truncatable team label", () => {
+    const longTeamName = "A very long team name that needs to shorten";
+    const row = composerMode({
+      newRows: [
+        {
+          ...composerMode({}).newRows[1],
+          configuration: { kind: "team", teamName: longTeamName },
+          needsCredits: true,
+          label: `New ${longTeamName} sandbox · needs credits`,
+        },
+      ],
+    }).newRows[0];
+    open({ hosts: [LAPTOP], composer: composerMode({ newRows: [row] }) });
+
+    const button = screen.getByTestId("host-switcher-new-sandbox-team-acme");
+    const needsCredits = screen.getByText("needs credits");
+    expect(button.contains(needsCredits)).toBe(true);
+    expect(needsCredits.classList.contains("shrink-0")).toBe(true);
+    expect(needsCredits.textContent).toBe("needs credits");
+    expect(button.querySelector(".truncate")?.textContent).toContain(
+      longTeamName,
+    );
+  });
+
+  it("keeps Personal as the initially selected new sandbox", () => {
+    open({ hosts: [LAPTOP], composer: composerMode({}) });
+
+    expect(
+      screen.getByLabelText("Sandbox configuration").textContent,
+    ).toContain("Personal");
   });
 
   it("stages the chosen New configuration and checks only its row", () => {
