@@ -387,7 +387,7 @@ export function useSandboxesCostDashboard(input: {
     onWindowDaysChange: setWindowDays,
     loading: flags.loading,
     unavailable: flags.unavailable,
-    canSwitchWindow: host.queryEnabled && hasOwner,
+    canSwitchWindow: query.isEnabled,
     dailyAvailable,
     empty: flags.empty,
     catchingUp: flags.catchingUp,

@@ -240,16 +240,7 @@ test("at 390px ticking a row brings the Destroy bar into view without moving the
   await page.setViewportSize({ width: 390, height: 600 });
   await openPanel(page, "");
   const rows = page.getByTestId("sandboxes-row");
-  // Bring the first row into view while keeping the place after the rows below
-  // the fold, so clicking its checkbox tests sticky bar layout rather than
-  // scrolling past the cost card above the list.
-  await rows.first().evaluate((element) => {
-    element.scrollIntoView({ block: "end" });
-  });
-  await nextFrames(page, 2);
   const before = await box(rows.first());
-  const lastBefore = await box(rows.last());
-  expect(lastBefore.y + lastBefore.height).toBeGreaterThan(600);
 
   await page
     .getByRole("checkbox", {

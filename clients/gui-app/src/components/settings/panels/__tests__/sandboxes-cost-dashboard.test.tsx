@@ -57,13 +57,14 @@ type ResourceRequest = RequestOfMethod<
 
 const mocks = vi.hoisted(() => ({
   client: null as HostClient<HostRpcRegistry> | null,
+  activeHostId: null as string | null,
   openSettings: vi.fn<SystemTabModalApi["openSettings"]>(),
 }));
 
 vi.mock("@/hooks/usage-analytics/use-account-usage-client", () => ({
   useAccountUsageClient: () => ({
     client: mocks.client,
-    activeHostId: mockLocalHostEntry.hostId,
+    activeHostId: mocks.activeHostId,
     viaPool: false,
     cloudAuthorized: true,
     needsPool: false,
@@ -300,6 +301,7 @@ beforeEach(() => {
     roster: [],
   });
   mocks.client = hostClient();
+  mocks.activeHostId = mockLocalHostEntry.hostId;
   mocks.openSettings.mockReset();
   clearEChartsMockInstances();
   clearUsagePageRequest();
@@ -477,10 +479,21 @@ describe("Settings › Sandboxes cost card", () => {
 
   it("omits the window picker on the unavailable line when no host can read usage", async () => {
     mocks.client = null;
+    mocks.activeHostId = null;
     renderPage(WITH_SANDBOXES);
 
     await screen.findByText("Sandbox usage unavailable.");
     expect(screen.queryByRole("tablist", { name: "Window" })).toBeNull();
+  });
+
+  it("omits the window picker on the unavailable line when the host requester is unbound", async () => {
+    mocks.client = hostClient().createRequesterForHostId(null);
+    mocks.activeHostId = null;
+    renderPage(WITH_SANDBOXES);
+
+    await screen.findByText("Sandbox usage unavailable.");
+    expect(screen.queryByRole("tablist", { name: "Window" })).toBeNull();
+    expect(host.requests).toHaveLength(0);
   });
 
   it("keeps the unavailable line and a busy Retry while a refused first read is read again", async () => {

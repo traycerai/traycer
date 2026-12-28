@@ -1146,23 +1146,23 @@ function SandboxSummaryTable(props: {
   readonly onSelect: OnSelectSandbox | null;
 }): ReactNode {
   return (
-    <div className="overflow-x-auto">
-      <table className="w-full text-ui-sm">
-        <thead>
+    <div className="@container/sandbox-table -mx-2 overflow-x-auto">
+      <table className="block w-full border-separate border-spacing-0 text-ui-sm @min-[28rem]/sandbox-table:table">
+        <thead className="sr-only @min-[28rem]/sandbox-table:not-sr-only @min-[28rem]/sandbox-table:table-header-group">
           <tr className="text-ui-xs text-muted-foreground">
-            <th className="pb-1.5 pr-3 text-left font-medium">Sandbox</th>
+            <th className="pb-1.5 pr-3 pl-2 text-left font-medium">Sandbox</th>
             <th className="pb-1.5 pl-3 text-right font-medium whitespace-nowrap">
               Awake
             </th>
             <th className="pb-1.5 pl-3 text-right font-medium whitespace-nowrap">
               Suspended
             </th>
-            <th className="pb-1.5 pl-3 text-right font-medium whitespace-nowrap">
+            <th className="pb-1.5 pr-2 pl-3 text-right font-medium whitespace-nowrap">
               Charged
             </th>
           </tr>
         </thead>
-        <tbody>
+        <tbody className="block @min-[28rem]/sandbox-table:table-row-group">
           {props.rows.map((row) => (
             <SandboxSummaryTableRow
               key={row.sandboxId}
@@ -1178,21 +1178,25 @@ function SandboxSummaryTable(props: {
   );
 }
 
-function SandboxSummaryTableRow(props: {
+const WIDE_CELL_BASE =
+  "@min-[28rem]/sandbox-table:border-t @min-[28rem]/sandbox-table:border-border/60 @min-[28rem]/sandbox-table:py-2";
+const WIDE_CELL_SELECTED =
+  "@min-[28rem]/sandbox-table:border-transparent @min-[28rem]/sandbox-table:bg-foreground/5";
+const DURATION_CELL_CLASS =
+  "text-ui-xs text-muted-foreground tabular-nums whitespace-nowrap before:content-[attr(data-label)] @min-[28rem]/sandbox-table:pl-3 @min-[28rem]/sandbox-table:text-right @min-[28rem]/sandbox-table:text-ui-sm @min-[28rem]/sandbox-table:text-foreground @min-[28rem]/sandbox-table:before:hidden";
+
+function SandboxSummaryRowName(props: {
   readonly row: SandboxUsageRow;
-  readonly loading: boolean;
   readonly selected: boolean;
   readonly onSelect: OnSelectSandbox | null;
 }): ReactNode {
   const { row, onSelect } = props;
   const name = row.name;
-  const report = row.report;
-  let nameCell: ReactNode = name ?? "Unavailable";
   if (name !== undefined && onSelect !== null && row.selectable) {
-    nameCell = (
+    return (
       <button
         type="button"
-        className="text-left underline underline-offset-2"
+        className="block max-w-full truncate text-left underline underline-offset-2 @min-[28rem]/sandbox-table:inline @min-[28rem]/sandbox-table:whitespace-normal"
         data-sandbox-id={row.sandboxId}
         aria-current={props.selected ? "true" : undefined}
         onClick={() => onSelect(row.sandboxId, name)}
@@ -1202,23 +1206,65 @@ function SandboxSummaryTableRow(props: {
     );
   }
   return (
+    <span className="block truncate @min-[28rem]/sandbox-table:inline @min-[28rem]/sandbox-table:whitespace-normal">
+      {name ?? "Unavailable"}
+    </span>
+  );
+}
+
+function SandboxSummaryTableRow(props: {
+  readonly row: SandboxUsageRow;
+  readonly loading: boolean;
+  readonly selected: boolean;
+  readonly onSelect: OnSelectSandbox | null;
+}): ReactNode {
+  const { row, loading, selected } = props;
+  const report = row.report;
+  const wideCell = cn(WIDE_CELL_BASE, selected && WIDE_CELL_SELECTED);
+  const awakeText = loading ? "Loading…" : formatMinutes(report?.awakeMinutes);
+  const suspendedText = loading
+    ? "Loading…"
+    : formatMinutes(report?.suspendedMinutes);
+  const chargeText = loading
+    ? "Loading…"
+    : formatCharge(report?.settledAmountMc);
+  return (
     <tr
       className={cn(
-        "border-t border-border/60",
-        props.selected && "bg-foreground/5",
+        "grid grid-cols-[auto_auto_1fr] items-baseline gap-x-3 gap-y-0.5 border-t border-border/60 px-2 py-2 first:border-t-0 @min-[28rem]/sandbox-table:table-row @min-[28rem]/sandbox-table:border-0 @min-[28rem]/sandbox-table:px-0 @min-[28rem]/sandbox-table:py-0",
+        selected &&
+          "rounded-md border-transparent bg-foreground/5 @min-[28rem]/sandbox-table:rounded-none @min-[28rem]/sandbox-table:bg-transparent",
       )}
-      aria-current={props.selected ? "true" : undefined}
+      aria-current={selected ? "true" : undefined}
       data-sandbox-row-id={row.sandboxId}
     >
-      <td className="py-2 pr-3">{nameCell}</td>
-      <td className="py-2 pl-3 text-right tabular-nums whitespace-nowrap">
-        {props.loading ? "Loading…" : formatMinutes(report?.awakeMinutes)}
+      <td
+        className={cn(
+          "col-span-3 min-w-0 @min-[28rem]/sandbox-table:pr-3 @min-[28rem]/sandbox-table:pl-2",
+          wideCell,
+          selected && "@min-[28rem]/sandbox-table:rounded-l-md",
+        )}
+      >
+        <SandboxSummaryRowName
+          row={row}
+          selected={selected}
+          onSelect={props.onSelect}
+        />
       </td>
-      <td className="py-2 pl-3 text-right tabular-nums whitespace-nowrap">
-        {props.loading ? "Loading…" : formatMinutes(report?.suspendedMinutes)}
+      <td data-label="Awake " className={cn(DURATION_CELL_CLASS, wideCell)}>
+        {awakeText}
       </td>
-      <td className="py-2 pl-3 text-right tabular-nums whitespace-nowrap">
-        {props.loading ? "Loading…" : formatCharge(report?.settledAmountMc)}
+      <td data-label="Suspended " className={cn(DURATION_CELL_CLASS, wideCell)}>
+        {suspendedText}
+      </td>
+      <td
+        className={cn(
+          "text-right font-medium tabular-nums whitespace-nowrap @min-[28rem]/sandbox-table:pr-2 @min-[28rem]/sandbox-table:pl-3 @min-[28rem]/sandbox-table:font-normal",
+          wideCell,
+          selected && "@min-[28rem]/sandbox-table:rounded-r-md",
+        )}
+      >
+        {chargeText}
       </td>
     </tr>
   );
