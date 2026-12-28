@@ -19,6 +19,7 @@ import { readableSummary } from "@/hooks/usage-analytics/use-task-sandbox-view";
 import type { UsageSummaryWindowDays } from "@/hooks/usage-analytics/use-usage-summary-query";
 import type { HostRpcRegistry } from "@/lib/host";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
+import { isMobileApp } from "@/lib/mobile-app";
 import type { SandboxPageConfiguration } from "@/lib/sandboxes/sandbox-row-lines";
 import { lastNCalendarDays } from "@/lib/usage-analytics/day-window";
 import { sandboxRosterName } from "@/lib/usage-analytics/sandbox-roster-name";
@@ -250,7 +251,10 @@ function useTopChargeRows(input: {
     0,
     SANDBOX_DASHBOARD_TOP_ROWS,
   );
+  // The installed mobile app reads no sandbox resources; match Settings › Usage
+  // so every named row here keeps its name when opened there.
   const needsRoster =
+    !isMobileApp() &&
     input.visible &&
     input.client !== null &&
     input.owner.kind !== "none" &&

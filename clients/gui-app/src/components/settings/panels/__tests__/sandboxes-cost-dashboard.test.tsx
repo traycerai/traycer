@@ -25,6 +25,7 @@ import { resourceAnswer } from "@/components/usage-analytics/__tests__/usage-sum
 import { useSandboxesCostDashboard } from "@/hooks/sandboxes/use-sandboxes-cost-dashboard";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
+import { setMobileApp } from "@/lib/mobile-app";
 import type { SandboxPageConfiguration } from "@/lib/sandboxes/sandbox-row-lines";
 import { lastNCalendarDays } from "@/lib/usage-analytics/day-window";
 import { getViewerTimeZone } from "@/lib/usage-analytics/viewer-timezone";
@@ -294,6 +295,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  setMobileApp(false);
   vi.useRealTimers();
   vi.restoreAllMocks();
   clearUsagePageRequest();
@@ -477,6 +479,23 @@ describe("Settings › Sandboxes cost card", () => {
     expect(host.resourceRequests.at(-1)).toMatchObject({
       scope: { kind: "owner", owner: { kind: "mine" } },
     });
+  });
+
+  it("reads no resources and leaves a destroyed sandbox unnamed in the installed mobile app", async () => {
+    setMobileApp(true);
+    host.rows = () => [
+      chargedRow("sbx-gone", [
+        [lastNCalendarDays(1, getViewerTimeZone(), Date.now())[0], 900],
+      ]),
+    ];
+    host.roster = [{ sandboxId: "sbx-gone", label: "Setup build" }];
+
+    renderPage(WITH_SANDBOXES);
+
+    await findTotal("$0.90");
+    expect(host.resourceRequests).toHaveLength(0);
+    expect(screen.getByText("Unavailable")).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Setup build" })).toBeNull();
   });
 
   it("withholds the Today bar across local midnight until the new day answers", async () => {
