@@ -1513,4 +1513,49 @@ for (const view of ["bots", "detailed"]) {
         .toContain("requestDecide q1 deny");
     });
   }
+  for (const width of [790, 390]) {
+    test(`Deny keeps the first of three fields visible near the top in ${view} at ${width}px`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width, height: 820 });
+      await open(
+        page,
+        `view=${view}&botSends=2&unseenSends=1&foldFirstUnread=1&question=permission&questionSession`,
+      );
+      const cards = page.locator("[data-request-card]");
+      for (const id of ["q1", "q2", "q3"]) {
+        await page.evaluate(
+          (key) => window.__chatScrollProbe.askQuestion(key),
+          id,
+        );
+      }
+      await expect(cards).toHaveCount(3);
+      await settle(page, 8);
+      const first = cards.first();
+      const openDeny = first.getByRole("button", {
+        name: "Deny…",
+        exact: true,
+      });
+      const initial = await boxOf(openDeny);
+      // Leave just enough room above the first action for a direct click.
+      await page.setViewportSize({
+        width,
+        height: Math.round(820 - initial.y + 4),
+      });
+      const start = await settle(page, 8);
+      expect(start.fromEnd).toBeLessThanOrEqual(STRICT_BOTTOM_PX);
+      await expect(openDeny).toBeInViewport({ ratio: 1 });
+      const point = await centreOf(openDeny);
+      await page.mouse.click(point.x, point.y);
+      const reason = cards.getByLabel("Tell the agent why (optional)");
+      await expect(reason).toBeFocused();
+      for (const text of ["", "Please wait"]) {
+        if (text) await page.keyboard.type(text);
+        await settle(page, 8);
+        await expect(reason).toHaveValue(text);
+        await expect(reason).toBeInViewport({ ratio: 1 });
+        expect(await isHitAtCentre(reason)).toBe(true);
+      }
+    });
+  }
 }

@@ -397,7 +397,7 @@ describe("useEpicIndexCheckedDelete", () => {
     expect(deleteRequests()).toHaveLength(0);
   });
 
-  it("reports no late success when the confirmation moved while the delete was out", async () => {
+  it("keeps only the receipt when the confirmation moved while the delete was out", async () => {
     const held = rig.questions.holdNext("deleteSubtree");
     const mounted = await mount();
     const authority = authorityOf(mounted.session);
@@ -413,7 +413,7 @@ describe("useEpicIndexCheckedDelete", () => {
     held.release({ outcome: "deleted", descendantsByKind: NO_DESCENDANTS });
     await write;
 
-    expect(results).toEqual([{ outcome: "pending" }]);
+    expect(results).toEqual([{ outcome: "acknowledged" }]);
   });
 
   it("sends no root that was still waiting for a slot once the confirmation moved", async () => {
@@ -449,9 +449,9 @@ describe("useEpicIndexCheckedDelete", () => {
       "a-3",
     ]);
     expect(results.map((result) => result.outcome)).toEqual([
-      "pending",
-      "pending",
-      "pending",
+      "acknowledged",
+      "acknowledged",
+      "acknowledged",
       "pending",
     ]);
   });
@@ -826,9 +826,9 @@ describe("useEpicIndexCheckedDelete", () => {
         "a-3",
       ]);
       expect(results.map((result) => result.outcome)).toEqual([
-        "pending",
-        "pending",
-        "pending",
+        "acknowledged",
+        "acknowledged",
+        "acknowledged",
         "pending",
       ]);
     });
