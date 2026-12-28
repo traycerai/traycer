@@ -804,16 +804,27 @@ async function replaceWorktree(page: Page, contents: string): Promise<void> {
   );
 }
 
-async function prependLine(page: Page): Promise<string> {
+async function insertOutsideLine(
+  page: Page,
+  replaceFirstAt: number | null,
+): Promise<string> {
   const original = await testState(page).getAttribute("data-saved");
   if (original === null) throw new Error("Missing worktree contents");
-  const outside = "const extra = -1;\n" + original;
+  const lines = original.split("\n");
+  if (replaceFirstAt !== null) lines.shift();
+  lines.splice((replaceFirstAt ?? 1) - 1, 0, "const extra = -1;");
+  const outside = lines.join("\n");
   await replaceWorktree(page, outside);
   return outside;
 }
 
-for (const number of [24, 145]) {
-  test(`an outside insertion before a click on line ${number} needs a fresh click`, async ({
+for (const { number, moved, replaceFirstAt } of [
+  { number: 24, moved: 25, replaceFirstAt: null },
+  { number: 145, moved: 146, replaceFirstAt: null },
+  { number: 24, moved: 23, replaceFirstAt: 86 },
+  { number: 145, moved: 144, replaceFirstAt: 189 },
+]) {
+  test(`an outside edit moving line ${number} to ${moved} needs a fresh click`, async ({
     page,
   }) => {
     await page.goto(fixture("diff-edit-focus") + "?moved");
@@ -823,25 +834,45 @@ for (const number of [24, 145]) {
       root.locator(`[data-additions] [data-content] > [data-line="${line}"]`);
     if (number === 145) await root.locator(TRAILING_EXPANDER).first().click();
     const shown = await row(number).innerText();
-    const outside = await prependLine(page);
+    const outside = await insertOutsideLine(page, replaceFirstAt);
     await row(number).click({ position: { x: 12, y: 8 } });
     await expect(state).toHaveAttribute("data-attach-count", "1");
     await page.keyboard.type("h");
     await expect(state).toHaveAttribute("data-change-count", "0");
     await expect(state).toHaveAttribute("data-model", outside);
     await expect(state).toHaveAttribute("data-saved", outside);
-    if (number === 145 && (await row(146).count()) === 0)
+    if (number === 145 && (await row(moved).count()) === 0)
       await root.locator(TRAILING_EXPANDER).first().click();
-    await expect(row(number + 1)).toHaveText(shown);
-    await row(number + 1).click({ position: { x: 1, y: 8 } });
+    await expect(row(number)).toHaveText(outside.split("\n")[number - 1]);
+    await expect(row(moved)).toHaveText(shown);
+    await row(moved).click({ position: { x: 1, y: 8 } });
     await expect(root.locator("[data-caret]")).toBeAttached();
     await page.keyboard.type("h");
     const expected = outside.replace(shown, "h" + shown);
-    await expect(row(number + 1)).toHaveText("h" + shown);
+    await expect(row(moved)).toHaveText("h" + shown);
     await expect(state).toHaveAttribute("data-model", expected);
     await expect(state).toHaveAttribute("data-saved", expected);
   });
 }
+
+test("a CRLF change with tabs and trailing spaces accepts the first click", async ({
+  page,
+}) => {
+  await page.goto(fixture("diff-edit-focus") + "?crlf");
+  const root = diffRoot(page);
+  const line = root.locator(
+    '[data-additions] [data-content] > [data-line="24"]',
+  );
+  const original = await testState(page).getAttribute("data-saved");
+  if (!original) throw new Error("Missing worktree contents");
+  await line.click({ position: { x: 1, y: 8 } });
+  await expect(root.locator("[data-caret]")).toBeAttached();
+  await page.keyboard.type("h");
+  await expect(testState(page)).toHaveAttribute(
+    "data-saved",
+    original.replace("\tconst 日本語", "h\tconst 日本語"),
+  );
+});
 
 test("an outside insertion with identical text at the click keeps the numbered line", async ({
   page,
@@ -852,7 +883,7 @@ test("an outside insertion with identical text at the click keeps the numbered l
     '[data-additions] [data-content] > [data-line="24"]',
   );
   await expect(line).toHaveText("const editedValue = 'new value';");
-  await prependLine(page);
+  await insertOutsideLine(page, null);
   await line.click({ position: { x: 1, y: 8 } });
   await expect(root.locator("[data-caret]")).toBeAttached();
   await page.keyboard.type("h");

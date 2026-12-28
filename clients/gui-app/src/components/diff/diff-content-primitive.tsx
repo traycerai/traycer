@@ -445,11 +445,10 @@ function hydrateFileDiffForEdit(
       hydrated.additionLines.length -
       hunkEnd(last.additionStart, last.additionCount);
     if (newTail >= 0 && newTail === oldTail) return hydrated;
-    const rebuilt = parseDiffFromFile(oldFile, {
+    return parseDiffFromFile(oldFile, {
       ...newFile,
       cacheKey: `${fileDiff.cacheKey}:rebuilt`,
     });
-    return Object.assign(rebuilt, { rebuiltForEdit: true });
   }
   // "new" / "deleted": hydratePartialDiff has no case for these (they carry
   // their full content in the patch already) - build a full, non-partial
