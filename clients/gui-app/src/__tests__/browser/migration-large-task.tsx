@@ -348,6 +348,7 @@ window.__largeTask = {
       kind: "refused",
       refusal: { hostId, reason: "busy", connections: [] },
       place: null,
+      stoodAtPress: null,
       stood: null,
       isListLate: false,
     });
