@@ -638,8 +638,9 @@ function WorkspaceFileTileLive(props: {
   // `editSession.state` below, computed from THIS same decision) to break
   // the circularity; `editSession`'s own subscription already guarantees a
   // re-render whenever this ownership changes, so this read is never stale.
+  const editRuntime = fileEditRuntimeRegistry.get(editIdentity);
   const editingProtected = isWorkspaceFileEditingProtected(
-    fileEditRuntimeRegistry.get(editIdentity),
+    editRuntime,
     editSurfaceId,
   );
   const editEnabled = isWorkspaceFileEditEnabled({
@@ -687,14 +688,10 @@ function WorkspaceFileTileLive(props: {
   // it mounts editable, and onChange later submits that buffer's full
   // content back for autosave. Normalizing it (or the fallback
   // `validatedContent`) here would make the very first edit silently rewrite
-  // every CRLF/lone-CR line ending in the file. Only a read-only projection
-  // (markdown preview, find) may normalize - never what's rendered/seeded.
+  // every CRLF/lone-CR line ending in the file.
   const renderedContent = editSession.state?.draftContent ?? validatedContent;
-  // Find offsets are computed against this normalized copy so CRLF/lone-CR
-  // don't throw off the match position, but it is never rendered or fed to
-  // Diffs - see `renderedContent` above. Memoized: `normalizeWorkspaceFileContent`
-  // scans the whole file with two regexes, and `renderedContent` changes on
-  // every keystroke while actively editing.
+  // Find and read-only text share normalized offsets. Memoize the scan since
+  // the draft changes on every keystroke. Never feed this value to Diffs.
   const findContent = useMemo(
     () =>
       renderedContent === null
@@ -927,6 +924,11 @@ function WorkspaceFileTileLive(props: {
         >
           <WorkspaceFilePreviewContent
             content={renderedContent}
+            normalizedContent={findContent}
+            truncated={truncated}
+            supportsWrite={supportsWrite}
+            hasRuntime={editRuntime !== null}
+            hasSession={editSession.state !== null}
             displayError={displayError}
             reportContext={reportContext}
             fileName={node.name}
@@ -1151,6 +1153,11 @@ function readFileDisplayError(
 }
 
 function WorkspaceFilePreviewContent(props: {
+  readonly normalizedContent: string | null;
+  readonly truncated: boolean;
+  readonly supportsWrite: boolean;
+  readonly hasRuntime: boolean;
+  readonly hasSession: boolean;
   readonly content: string | null;
   readonly displayError: string | null;
   readonly reportContext: ReportIssueContext;
@@ -1218,8 +1225,14 @@ function WorkspaceFilePreviewContent(props: {
     );
   }
 
+  // A detached draft can still be flushing, even after the session goes away.
+  const readOnly =
+    (props.truncated || !props.supportsWrite) &&
+    !props.hasRuntime &&
+    !props.hasSession;
   return (
     <WorkspaceFileRenderer
+      readOnlyContent={readOnly ? props.normalizedContent : null}
       content={props.content}
       language={props.language}
       fileName={props.fileName}

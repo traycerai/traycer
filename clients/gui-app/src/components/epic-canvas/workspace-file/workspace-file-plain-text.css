@@ -1,0 +1,18 @@
+/* Match the Diffs source metrics so changing renderers preserves the reading position. */
+[data-workspace-file-plain-text] {
+  overflow: scroll clip;
+  overscroll-behavior-x: none;
+  padding-block: 8px 5px;
+  font: var(--code-font-size, 13px) / 20px var(--font-mono);
+  tab-size: 2;
+
+  & pre {
+    padding-inline: 1ch;
+  }
+
+  & pre[aria-hidden] {
+    padding-left: 2ch;
+    border-right: 2px solid var(--canvas);
+    color: color-mix(in lab, var(--canvas-foreground) 65%, var(--canvas));
+  }
+}

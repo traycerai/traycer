@@ -123,6 +123,39 @@ afterEach(() => {
 });
 
 describe("<WorkspaceFileRenderer />", () => {
+  it("uses native text only for large, unwrapped plain text outside the editor", () => {
+    const content = "row\n".repeat(1_999) + "end";
+    const base = {
+      content,
+      readOnlyContent: content,
+      fileName: "notes.txt",
+      language: "text",
+      editing: false,
+      editAdapter: createEditAdapter(vi.fn(), undefined),
+      wordWrap: false,
+      revealLine: null,
+      revealNonce: null,
+      findTarget: null,
+      fileIdentity: null,
+      onRevealConsumed: vi.fn(),
+    };
+    const view = render(<WorkspaceFileRenderer {...base} />);
+    const text = view.container.querySelector("[data-plain-text]");
+    expect(text?.childNodes).toHaveLength(1);
+    expect(text?.firstChild?.nodeValue).toBe(content);
+    const shorter = content.slice(4);
+    for (const variant of [
+      { content: shorter, readOnlyContent: shorter },
+      { readOnlyContent: null },
+      { language: "typescript" },
+      { wordWrap: true },
+      { editing: true },
+    ]) {
+      view.rerender(<WorkspaceFileRenderer {...base} {...variant} />);
+      expect(activeDiffsContainer()).not.toBeNull();
+    }
+  });
+
   // Unwrapped, Diffs gives its code area a horizontal scroll box of its own,
   // nested inside the tile's vertical one - the pair a touch drag feeds at the
   // same time. Wrapping is what removes that box, so the two must not drift

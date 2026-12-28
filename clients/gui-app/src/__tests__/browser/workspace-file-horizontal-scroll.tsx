@@ -19,6 +19,8 @@ const CONTENT = Array.from(
 function noop(): void {}
 
 export function WorkspaceFileHorizontalScrollFixture() {
+  const [readOnly, setReadOnly] = useState(false);
+  const [content, setContent] = useState(CONTENT);
   const [wordWrap, setWordWrap] = useState(false);
   const editAdapter = useDiffClickToEdit({
     surfaceId: "workspace-file-horizontal-scroll",
@@ -31,7 +33,11 @@ export function WorkspaceFileHorizontalScrollFixture() {
     onSaveShortcut: noop,
   });
   useLayoutEffect(() => {
-    window.__workspaceFileHorizontalScrollProbe = { setWordWrap };
+    window.__workspaceFileHorizontalScrollProbe = {
+      setWordWrap,
+      setReadOnly,
+      setContent,
+    };
   }, []);
   return (
     <ResolvedThemeContext.Provider
@@ -44,9 +50,10 @@ export function WorkspaceFileHorizontalScrollFixture() {
           className="relative min-h-0 flex-1 overflow-auto"
         >
           <WorkspaceFileRenderer
-            content={CONTENT}
-            fileName={FILE_NAME}
-            language="typescript"
+            content={content}
+            readOnlyContent={readOnly ? content.replace(/\r\n?/g, "\n") : null}
+            fileName={content === CONTENT ? FILE_NAME : "notes.txt"}
+            language={content === CONTENT ? "typescript" : "text"}
             editing={false}
             editAdapter={editAdapter}
             wordWrap={wordWrap}
@@ -66,6 +73,8 @@ declare global {
   interface Window {
     __workspaceFileHorizontalScrollProbe: {
       setWordWrap: (wordWrap: boolean) => void;
+      setReadOnly: (value: boolean) => void;
+      setContent: (value: string) => void;
     };
   }
 }

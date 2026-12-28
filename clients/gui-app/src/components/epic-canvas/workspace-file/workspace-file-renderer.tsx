@@ -1,7 +1,9 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -25,6 +27,8 @@ import {
   paintSourceFindHighlights,
 } from "@/components/epic-canvas/workspace-file/workspace-file-source-find-highlight";
 import type { WorkspaceFileSourceFindTarget } from "@/components/epic-canvas/workspace-file/workspace-file-find-adapter";
+
+import "./workspace-file-plain-text.css";
 
 const WORKSPACE_FILE_UNSAFE_CSS = `${DIFF_PANEL_UNSAFE_CSS}
   [data-line][data-workspace-file-reveal],
@@ -57,6 +61,8 @@ const WORKSPACE_FILE_REVEAL_RETRY_LIMIT = 3;
  */
 export function WorkspaceFileRenderer(props: {
   readonly content: string;
+  /** Normalized text only for a non-writable file without an edit session. */
+  readonly readOnlyContent?: string | null;
   readonly fileName: string;
   readonly language: string;
   readonly editing: boolean;
@@ -138,10 +144,36 @@ export function WorkspaceFileRenderer(props: {
     }),
     [content, fileName, language, cacheKeyGeneration, editing],
   );
+  const plain =
+    !editing && !wordWrap && language === "text"
+      ? (props.readOnlyContent ?? null)
+      : null;
+  const lineCount = useMemo(
+    () => (plain === null ? 0 : plain.split("\n").length),
+    [plain],
+  );
+  // At 2,000 rows the per-line DOM alone can already block a frame for over 100 ms.
+  const compact = lineCount >= 2_000;
+  // Diffs can read layout before mounting its rows. Keep the old scroll
+  // range until then if a reread makes this file editable or wrapping returns.
+  const frame = useRef<HTMLDivElement>(null);
+  const scrollLeft = useRef(0);
+  useLayoutEffect(() => {
+    const host = frame.current;
+    if (host === null) return;
+    if (compact) host.style.minHeight = `${lineCount * 20 + 16}px`;
+    else if (container !== null) {
+      host.style.removeProperty("min-height");
+      if (scrollLeft.current === 0) return;
+      const code = container.shadowRoot?.querySelector("[data-code]");
+      if (code) code.scrollLeft = scrollLeft.current;
+      scrollLeft.current = 0;
+    }
+  }, [compact, container, lineCount]);
   const highlightReady = useDiffsFileHighlightReady({
     file,
     theme: themeName,
-    enabled: !editing,
+    enabled: !editing && !compact,
   });
   const handlePostRender = useCallback(
     (node: HTMLElement, phase: PostRenderPhase): void => {
@@ -250,6 +282,7 @@ export function WorkspaceFileRenderer(props: {
   return (
     <div
       className="min-h-full min-w-full bg-canvas"
+      ref={frame}
       data-diffs-host
       data-diffs-editor-boundary={editing ? "" : undefined}
       data-diff-find-file={props.fileIdentity?.findFilePath}
@@ -257,29 +290,43 @@ export function WorkspaceFileRenderer(props: {
       onKeyDownCapture={editAdapter.onKeyDownCapture}
       onPointerDownCapture={editAdapter.onPointerDownCapture}
     >
-      <DiffEditProvider>
-        <div className="grid">
-          {highlightReady ? (
-            <div className="col-start-1 row-start-1 min-w-0">
-              <File
-                file={file}
-                edit={editing}
-                editorOptions={editAdapter.editorOptions}
-                options={options}
+      {compact && plain !== null ? (
+        <PlainText
+          content={plain}
+          onScrollLeft={(left) => {
+            scrollLeft.current = left;
+          }}
+          lineCount={lineCount}
+          revealLine={revealLine}
+          revealNonce={revealNonce}
+          onRevealConsumed={onRevealConsumed}
+          findTarget={findTarget}
+        />
+      ) : (
+        <DiffEditProvider>
+          <div className="grid">
+            {highlightReady ? (
+              <div className="col-start-1 row-start-1 min-w-0">
+                <File
+                  file={file}
+                  edit={editing}
+                  editorOptions={editAdapter.editorOptions}
+                  options={options}
+                />
+              </div>
+            ) : (
+              <div className="col-start-1 row-start-1">
+                <DiffHighlightLoading testId="workspace-file-highlighting" />
+              </div>
+            )}
+            {showEmptyOriginAffordance ? (
+              <EmptyOriginEditAffordance
+                onActivate={editAdapter.activateEmptyOrigin}
               />
-            </div>
-          ) : (
-            <div className="col-start-1 row-start-1">
-              <DiffHighlightLoading testId="workspace-file-highlighting" />
-            </div>
-          )}
-          {showEmptyOriginAffordance ? (
-            <EmptyOriginEditAffordance
-              onActivate={editAdapter.activateEmptyOrigin}
-            />
-          ) : null}
-        </div>
-      </DiffEditProvider>
+            ) : null}
+          </div>
+        </DiffEditProvider>
+      )}
     </div>
   );
 }
@@ -330,4 +377,92 @@ function clearDiffsLineMark(container: HTMLElement, attribute: string): void {
     .forEach((node) => {
       node.removeAttribute(attribute);
     });
+}
+
+// Without wrapping the gutter and the text advance by the same line height.
+// Keep a final empty line selectable too. Chromium omits a terminal LF without the break.
+function PlainText({
+  onScrollLeft,
+  content,
+  lineCount,
+  revealLine,
+  revealNonce,
+  onRevealConsumed,
+  findTarget,
+}: {
+  readonly onScrollLeft: (left: number) => void;
+  readonly content: string;
+  readonly lineCount: number;
+  readonly revealLine: number | null;
+  readonly revealNonce: number | null;
+  readonly onRevealConsumed: () => void;
+  readonly findTarget: WorkspaceFileSourceFindTargetWithNonce | null;
+}) {
+  const text = useRef<HTMLPreElement>(null);
+  const revealed = useRef<HTMLDivElement>(null);
+  const active = useRef<HTMLDivElement>(null);
+  const numbers = useMemo(
+    () => Array.from({ length: lineCount }, (_, index) => index + 1).join("\n"),
+    [lineCount],
+  );
+
+  useEffect(() => {
+    if (
+      revealLine === null ||
+      revealNonce === null ||
+      revealed.current === null
+    )
+      return;
+    showLine(revealed.current, revealLine, lineCount);
+    onRevealConsumed();
+  }, [lineCount, onRevealConsumed, revealLine, revealNonce]);
+
+  useEffect(() => {
+    const root = text.current;
+    if (findTarget === null || root === null || active.current === null) return;
+    showLine(active.current, findTarget.active.line, lineCount);
+    paintSourceFindHighlights({
+      root,
+      matches: findTarget.matches,
+      activeOffset: findTarget.active.offset,
+    });
+    return () => clearSourceFindHighlights(root);
+  }, [content, findTarget, lineCount]);
+
+  return (
+    <div
+      onScroll={(e) => onScrollLeft(e.currentTarget.scrollLeft)}
+      data-workspace-file-plain-text=""
+    >
+      <div className="relative flex w-max min-w-full overflow-clip">
+        <pre
+          aria-hidden="true"
+          className="sticky left-0 select-none bg-canvas text-right"
+        >
+          {numbers}
+        </pre>
+        <pre ref={text} data-plain-text="">
+          {content}
+          {content.endsWith("\n") && <br />}
+        </pre>
+        <div
+          ref={revealed}
+          hidden
+          className="pointer-events-none absolute inset-x-0 h-[1lh] bg-primary/14"
+        />
+        {findTarget !== null && (
+          <div
+            ref={active}
+            className="pointer-events-none absolute inset-x-0 h-[1lh] bg-primary/20"
+          />
+        )}
+      </div>
+    </div>
+  );
+}
+
+function showLine(marker: HTMLElement, line: number, count: number): void {
+  marker.hidden = false;
+  marker.style.top = `${Math.min(count, Math.max(1, line)) - 1}lh`;
+  marker.scrollIntoView({ block: "center", behavior: "auto" });
 }

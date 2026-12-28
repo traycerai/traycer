@@ -97,11 +97,15 @@ vi.mock(
     WorkspaceFileRenderer: (props: {
       readonly content: string;
       readonly editing: boolean;
+      readonly readOnlyContent: string | null;
       readonly editAdapter: DiffClickToEditAdapter;
     }): ReactNode => {
       state.rendererContent(props.content);
       return (
-        <div>
+        <div
+          data-testid="file-renderer"
+          data-projection={props.readOnlyContent}
+        >
           <button
             type="button"
             onClick={() => {
@@ -165,6 +169,26 @@ describe("<WorkspaceFileTile /> read validity", () => {
   afterEach(() => {
     cleanup();
     fileEditRuntimeRegistry.resetForTesting();
+  });
+
+  it("offers normalized text for a truncated read but never for a live draft", async () => {
+    state.data = { content: "a\r\nb", truncated: true, error: null };
+    renderTile();
+    const projection = () =>
+      screen.getByTestId("file-renderer").getAttribute("data-projection");
+    expect(projection()).toBe("a\nb");
+    state.data = { ...state.data, truncated: false };
+    publishReadState();
+    expect(projection()).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Click source" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Type without blur" }),
+    );
+    expect(currentRuntimeState()?.draftContent).toBe("X");
+    state.data = { ...state.data, truncated: true };
+    publishReadState();
+    expect(projection()).toBeNull();
+    expect(currentRuntimeState()?.draftContent).toBe("X");
   });
 
   it("shows the error surface, no affordance, and never attaches editing for an initial payload error with an empty body", () => {
