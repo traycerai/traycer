@@ -2329,6 +2329,8 @@ const relayedChatPermissionSchema = lazySchema(() =>
   z.object({
     approval: permissionRequestApprovalSchema,
     allowScopes: z.array(permissionRequestAllowScopeSchema),
+    change: chatRequestChangeSchema.optional().catch(undefined),
+    listening: chatRequestListeningSchema.optional().catch(undefined),
     source: z.object({
       epicId: z.string(),
       epicTitle: z.string().nullable(),
