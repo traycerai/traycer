@@ -634,9 +634,14 @@ describe("chatTurnMinimapItems and what a service sent", () => {
         }),
         unloaded("webhook-unloaded", request.externalMessage),
         unloaded("event-unloaded", triggerEvent),
-        placeholder({
-          ...skeletonEntry("notice-unloaded", "user", "Slack is back"),
-          outside: { kind: "end" },
+        hydrated({
+          ...userModel("notice-loaded", "Slack is back"),
+          externalMessage: {
+            sender: { displayName: null, provider: "slack" },
+            replyable: false,
+            late: false,
+            note: { kind: "missed", from: 1, to: 2 },
+          },
         }),
         hydrated({
           ...userModel("person-loaded", "Hello from Slack"),
@@ -645,7 +650,7 @@ describe("chatTurnMinimapItems and what a service sent", () => {
         unloaded("person-unloaded", personInService),
         placeholder(skeletonEntry("typed-2", "user", "second question")),
         placeholder({
-          ...skeletonEntry("request-answer:r-1", "user", "Yes, merge it"),
+          ...skeletonEntry("undelivered-unloaded", "user", "Are you there?"),
           outside: { kind: "end" },
         }),
       ],
@@ -665,7 +670,7 @@ describe("chatTurnMinimapItems and what a service sent", () => {
       { messageId: "person-loaded", rowIndex: 6, endRowIndex: 6 },
       { messageId: "person-unloaded", rowIndex: 7, endRowIndex: 7 },
       { messageId: "typed-2", rowIndex: 8, endRowIndex: 8 },
-      { messageId: "request-answer:r-1", rowIndex: 9, endRowIndex: 9 },
+      { messageId: "undelivered-unloaded", rowIndex: 9, endRowIndex: 9 },
     ]);
   });
 });

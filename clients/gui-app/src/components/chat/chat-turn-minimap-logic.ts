@@ -1,4 +1,3 @@
-import { isRequestAnswerMessageId } from "@traycer/protocol/persistence/chat-transcript/bots-view";
 import {
   outsideCategory,
   type OutsideArrival,
@@ -350,14 +349,13 @@ function isWrittenByPerson(category: OutsideArrival["category"]): boolean {
 }
 
 /**
- * Whether an unloaded user row is an event or a notice from a connected
- * service. A notice ends the outside line, as a person's answer to a request
- * does. An older host's index says neither, so there the row is known once it
- * loads.
+ * Whether the index says an unloaded user row is a service's event. Its `end`
+ * can be a service's notice, an answer to a request or a person's message the
+ * agent never got, and an older host says nothing: those rows are known once
+ * they load.
  */
-function isServiceEntry({ rowId, outside }: RowSkeletonEntry): boolean {
-  if (outside?.kind === "arrival") return !isWrittenByPerson(outside.category);
-  return outside?.kind === "end" && !isRequestAnswerMessageId(rowId);
+function isServiceEventEntry({ outside }: RowSkeletonEntry): boolean {
+  return outside?.kind === "arrival" && !isWrittenByPerson(outside.category);
 }
 
 /**
@@ -384,7 +382,7 @@ function isHumanUserRow(row: TranscriptListRow): boolean {
     row.entry !== null &&
     row.entry.role === "user" &&
     row.entry.sentByAgent !== true &&
-    !isServiceEntry(row.entry) &&
+    !isServiceEventEntry(row.entry) &&
     !isPersonReactionEntry(row.entry)
   );
 }
