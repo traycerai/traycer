@@ -118,47 +118,35 @@ it("keeps another window's text durable when writing the merged replacement fail
   expect((await reopenAfterReload())?.content).toEqual(typed("unsent words"));
 });
 
-it("opens both source records in a fresh window when removing one source fails", async () => {
-  const firstKey = leaveBehind("first-source", "first words", 1);
-  const secondKey = leaveBehind("second-source", "second words", 2);
-  const originalRemoveItem = window.localStorage.removeItem.bind(
-    window.localStorage,
-  );
-  let removedOne = false;
-  const removeItem = vi
-    .spyOn(Storage.prototype, "removeItem")
-    .mockImplementation(function (key: string): void {
-      if (key === secondKey && removedOne)
-        throw new DOMException("storage unavailable", "InvalidStateError");
-      if (key === firstKey) removedOne = true;
-      originalRemoveItem(key);
+it("takes each source once across repeated opens after a failed save and removes only unchanged copies on handoff", () => {
+  saveDraft("changed");
+  const first = leaveBehind("first", "one", 1);
+  const second = leaveBehind("second", "two", 2);
+  const write = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementation(() => {
+      throw new DOMException("quota", "QuotaExceededError");
     });
   try {
     openHeldComposerDraft(CHAT);
+    expect(localStorage.getItem(first)).not.toBeNull();
+    expect(openHeldComposerDraft(CHAT)?.content.content).toEqual([
+      ...(typed("one").content ?? []),
+      ...(typed("two").content ?? []),
+    ]);
   } finally {
-    removeItem.mockRestore();
+    write.mockRestore();
   }
-
-  expect(window.localStorage.getItem(firstKey)).toBeNull();
-  expect(window.localStorage.getItem(secondKey)).not.toBeNull();
-  expect((await reopenAfterReload())?.content.content).toEqual([
-    ...(typed("first words").content ?? []),
-    ...(typed("second words").content ?? []),
-  ]);
-});
-
-it("retires held text after joining it to a newer draft even when the editor must refresh", () => {
-  holdComposerDraft(
-    CHAT,
-    { content: typed("held"), selection: null },
-    typed("saved"),
-  );
-  saveDraft("changed");
+  leaveBehind("second", "edited elsewhere", 2);
+  const updated = localStorage.getItem(second);
   expect(storeHeldComposerDraft(CHAT, HOST)).toBe(false);
   expect(draft().content.content).toEqual([
     ...(typed("changed").content ?? []),
-    ...(typed("held").content ?? []),
+    ...(typed("one").content ?? []),
+    ...(typed("two").content ?? []),
   ]);
+  expect(localStorage.getItem(first)).toBeNull();
+  expect(localStorage.getItem(second)).toBe(updated);
   expect(heldComposerDraft(CHAT)).toBeNull();
 });
 

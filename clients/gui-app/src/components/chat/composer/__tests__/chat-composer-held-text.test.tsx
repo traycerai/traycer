@@ -7,6 +7,8 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { expect, it } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import { storageKeys } from "@/lib/drafts/interview-draft-legacy";
+import { heldComposerDraftKeyPrefix } from "@/lib/persist/keys";
 import { typeInto } from "./composer-editor-dom-support";
 import {
   address,
@@ -15,6 +17,7 @@ import {
   installChatTileStartupHandoffHooks,
   savedDraft,
   TILE,
+  USER,
   tileUi,
 } from "./chat-tile-startup-handoff-test-support";
 
@@ -99,6 +102,25 @@ it("starts from what an earlier run held, and stores it once with what is added"
   view.rerender(box.open);
   expect(composerText()).toBe("held before, and more");
   expect(savedParagraphs()).toEqual(["held before, and more"]);
+});
+
+it("clears the waiting editor when another window took and sent its text", async () => {
+  const box = boxOfWaitingChat();
+  const view = render(box.waiting);
+  typeInto(await screen.findByRole("textbox"), "already sent");
+  expect(composerText()).toBe("already sent");
+  const prefix = heldComposerDraftKeyPrefix(USER, address);
+  const key = storageKeys(localStorage).find((name) => name.startsWith(prefix));
+  if (!key) throw new Error("expected a held draft");
+  act(() => {
+    localStorage.removeItem(key);
+    window.dispatchEvent(new StorageEvent("storage", { key }));
+  });
+
+  box.sayYes();
+  view.rerender(box.open);
+  expect(composerText()).toBe("");
+  expect(savedDraft()).toBeUndefined();
 });
 
 it("takes what is typed before the yes for no edit of the chat's draft until then", async () => {
