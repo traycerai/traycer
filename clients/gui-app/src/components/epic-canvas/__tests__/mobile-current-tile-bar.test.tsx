@@ -489,6 +489,49 @@ describe("<MobileCurrentTileBar trailing={null} />", () => {
       ]);
     });
 
+    it.each(["Enter", "blur"])(
+      "keeps a terminal title draft when its capability becomes unknown before %s",
+      (action) => {
+        terminalAuthority.capability = "capable";
+        terminalAuthority.canMutate = true;
+        terminalAuthority.displayTitle = "Authority title";
+        const bar = () => (
+          <MobileCurrentTileBar
+            epicId="epic-1"
+            tabId="tab-1"
+            inHeader={false}
+            tile={TERMINAL_TILE}
+            onSwitch={null}
+            trailing={null}
+          />
+        );
+        const view = render(bar());
+        hold(screen.getByTestId("mobile-current-tile-title"));
+        const input = () =>
+          screen.getByRole<HTMLInputElement>("textbox", { name: "Tab title" });
+        fireEvent.change(input(), { target: { value: "Unsent title" } });
+        terminalAuthority.capability = "unknown";
+        terminalAuthority.canMutate = false;
+        view.rerender(bar());
+        if (action === "blur") fireEvent.blur(input());
+        else fireEvent.keyDown(input(), { key: "Enter" });
+
+        expect(terminalAuthority.renames).toEqual([]);
+        expect(input().value).toBe("Unsent title");
+        terminalAuthority.capability = "capable";
+        terminalAuthority.canMutate = true;
+        view.rerender(bar());
+        fireEvent.keyDown(input(), { key: "Enter" });
+        expect(terminalAuthority.renames).toEqual([
+          {
+            hostId: "host-A",
+            terminalId: "terminal-1",
+            manualTitle: "Unsent title",
+          },
+        ]);
+      },
+    );
+
     it("drops an open edit when another tile takes the bar", () => {
       seedOwnedChat();
       mountWriteGateFleet({
