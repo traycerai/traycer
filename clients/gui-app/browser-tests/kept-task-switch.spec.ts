@@ -916,9 +916,10 @@ test.describe("return to the task restored at startup", () => {
     // The timestamp can cover the paragraph's center.
     await question.hover({ position: { x: 8, y: 10 } });
     await first.record
-      .getByRole("button", { name: "Edit", exact: true })
+      .getByRole("button", { name: "Message actions" })
       .first()
       .click();
+    await page.getByRole("menuitem", { name: "Edit" }).click();
     const edit = first.record.locator("[data-courier-user-message-editor]");
     await expect(edit.locator('[contenteditable="true"]')).toBeFocused();
     await show(second);
