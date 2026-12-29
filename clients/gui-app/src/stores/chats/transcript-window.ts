@@ -250,138 +250,103 @@ function placedOrdinal(
 }
 
 /**
- * Start with the seats that survived. Rechecking a manifest is not an
- * insertion, even if its anchor disappeared or has yet to be rechecked.
- * Only explicit placement changes and new rows need an insertion point.
+ * Edit the screen list. A predecessor is an instruction in one publication,
+ * never an ongoing dependency. In particular B once following A must not
+ * move B when A is subsequently inserted after B.
  */
 function publishedRows(window: TranscriptWindow, publication: TurnPublication) {
   const previous = window.turnLayout?.rows ?? [];
   const old = new Map(previous.map((row) => [row.rowId, row]));
-  const retained = new Map<string, PublishedRow>();
-  const insert = new Map<string, PublishedRow>();
+  const current = new Map<string, PublishedRow>();
+  const edits = new Map<string, PublishedRow>();
   for (const [turnId, { manifest }] of publication.published) {
     const { placement } = manifest;
     let anchor = placement.afterRowId;
+    let moving = false;
     for (const row of placement.rows) {
       const { rowId, hidden } = row;
       const prior = old.get(rowId);
-      const ordinal = placedOrdinal(window, placement.epoch, row);
       if (prior && publication.frozen.has(turnId)) {
-        retained.set(rowId, prior);
-      } else if (
-        prior &&
-        prior.ordinal === ordinal &&
-        (ordinal !== null || prior.anchor === anchor)
-      ) {
-        retained.set(rowId, { ...prior, anchor, turnId, hidden });
-      } else {
-        insert.set(rowId, {
-          turnId,
+        const indexed = window.skeletonComplete
+          ? skeletonOrdinalByRowId(window.skeleton).get(rowId)
+          : undefined;
+        current.set(
           rowId,
-          hidden,
-          ordinal,
-          anchor,
-          at: ordinal ?? 0,
-        });
+          indexed === undefined
+            ? prior
+            : { ...prior, ordinal: indexed, at: indexed },
+        );
+      } else {
+        const ordinal = placedOrdinal(window, placement.epoch, row);
+        const at = ordinal ?? prior?.at ?? window.rowCount;
+        const seat = { turnId, rowId, hidden, anchor, ordinal, at };
+        current.set(rowId, seat);
+        moving ||= !prior || prior.anchor !== anchor;
+        if (ordinal === null && moving) edits.set(rowId, seat);
       }
       anchor = rowId;
     }
   }
-  return placeChanges(window, previous, retained, insert);
-}
-
-function placeChanges(
-  window: TranscriptWindow,
-  previous: readonly PublishedRow[],
-  retained: ReadonlyMap<string, PublishedRow>,
-  insert: ReadonlyMap<string, PublishedRow>,
-) {
-  const seated: PublishedRow[] = [];
-  // When an anchor itself acquires a new slot, carry the unindexed run
-  // behind it in the order already shown, ahead of any newcomers.
-  const following = new Map<string, PublishedRow>();
-  for (const { rowId } of previous) {
-    const row = retained.get(rowId);
-    if (!row) continue;
-    const anchor = row.anchor;
-    if (
-      row.ordinal === null &&
-      anchor !== null &&
-      (insert.has(anchor) || following.has(anchor))
-    )
-      following.set(rowId, row);
-    else seated.push(row);
-  }
-  if (!insert.size) return seated;
-  return insertPublishedRows(
-    window,
-    seated,
-    following.size ? new Map([...following, ...insert]) : insert,
-  );
-}
-
-function endOfRun(
-  lastChild: ReadonlyMap<string, string>,
-  anchor: string,
-): string {
-  let end = anchor;
-  let child = lastChild.get(end);
-  while (child !== undefined) {
-    end = child;
-    child = lastChild.get(end);
-  }
-  return end;
-}
-
-function insertPublishedRows(
-  window: TranscriptWindow,
-  seated: PublishedRow[],
-  insert: ReadonlyMap<string, PublishedRow>,
-) {
-  // Append a newcomer after its last seated sibling and that sibling's
-  // children. The previous run stays in place, including orphaned rows.
-  const lastChild = new Map<string, string>();
-  const present = new Set(insert.keys());
-  for (const row of seated) {
-    present.add(row.rowId);
-    if (row.ordinal === null && row.anchor !== null)
-      lastChild.set(row.anchor, row.rowId);
-  }
-  const after = new Map<string, PublishedRow[]>();
-  const indexed = skeletonOrdinalByRowId(window.skeleton);
-  for (const row of insert.values()) {
-    const { anchor } = row;
-    if (row.ordinal !== null || anchor === null) seated.push(row);
-    else if (!present.has(anchor)) {
-      seated.push({
-        ...row,
-        at: (indexed.get(anchor) ?? window.rowCount - 1) + 1,
-      });
-    } else {
-      const end = endOfRun(lastChild, anchor);
-      const children = after.get(end) ?? [];
-      children.push(row);
-      after.set(end, children);
-    }
-  }
-  // Stable sort merges new ordinal slots with the previous order.
-  seated.sort(
-    (a, b) =>
-      a.at - b.at || Number(a.ordinal !== null) - Number(b.ordinal !== null),
-  );
-  const rows: PublishedRow[] = [];
-  const stack = seated.reverse();
-  while (stack.length) {
-    const row = stack.pop();
-    if (!row) break;
-    rows.push(row);
-    const children = after.get(row.rowId);
-    if (!children) continue;
-    const at = row.ordinal === null ? row.at : row.ordinal + 1;
-    for (let i = children.length - 1; i >= 0; i--)
-      stack.push({ ...children[i], at });
-  }
+  const rows = mergeIndexedSeats(previous, current);
+  applyPlacementEdits(rows, edits);
   return rows;
+}
+
+// Replace the indexed positions in ordinal order. A row without an index
+// entry keeps its place among the surviving neighbours.
+function mergeIndexedSeats(
+  previous: readonly PublishedRow[],
+  current: Map<string, PublishedRow>,
+) {
+  const rows: PublishedRow[] = [];
+  for (const { rowId } of previous) {
+    const row = current.get(rowId);
+    if (row) rows.push(row);
+    current.delete(rowId);
+  }
+  for (const row of current.values()) if (row.ordinal !== null) rows.push(row);
+  const indexed = rows
+    .filter((row) => row.ordinal !== null)
+    .sort((a, b) => a.at - b.at);
+  let slot = 0;
+  for (let i = 0; i < rows.length; i++)
+    if (rows[i].ordinal !== null) rows[i] = indexed[slot++];
+  return rows;
+}
+
+function applyPlacementEdits(
+  rows: PublishedRow[],
+  edits: Map<string, PublishedRow>,
+) {
+  // Only these edits are new. Process an anchor before rows naming it.
+  // Reverse ties within one frame so adjacent splices preserve wire order.
+  const queue = [...edits.values()].reverse();
+  const waiting = new Map<string, PublishedRow[]>();
+  for (const row of queue) {
+    const { anchor, rowId } = row;
+    if (anchor !== null && edits.has(anchor)) {
+      const deferred = waiting.get(anchor) ?? [];
+      deferred.push(row);
+      waiting.set(anchor, deferred);
+      continue;
+    }
+    edits.delete(rowId);
+    const before = rows.findIndex((seat) => seat.rowId === rowId);
+    let position =
+      anchor === null ? 0 : rows.findIndex((seat) => seat.rowId === anchor) + 1;
+    if (anchor !== null && !position) {
+      if (before < 0) rows.push(row);
+    } else {
+      if (before >= 0) {
+        rows.splice(before, 1);
+        if (before < position) position--;
+      }
+      const previous = position > 0 ? rows[position - 1] : undefined;
+      const at = previous ? previous.at + Number(previous.ordinal !== null) : 0;
+      rows.splice(position, 0, { ...row, at });
+    }
+    for (const child of waiting.get(rowId) ?? []) queue.push(child);
+  }
 }
 
 function publishedSpans(
@@ -707,6 +672,15 @@ function protectedTurns(
   // A requested group can be waiting for its first complete selection.
   // Honour both its new placement and any picture it will replace.
   for (const id of turns.frozen) {
+    // A complete index may relocate a frozen seat before the next
+    // viewport report. Protect the published coordinates as well.
+    const shown = turns.published.get(id);
+    if (
+      shown?.manifest.placement.rows.some((row) =>
+        needed(row.rowId, row.ordinal),
+      )
+    )
+      held.add(id);
     const placement = turns.targets?.get(id)?.manifest.placement;
     if (!placement) continue;
     for (const row of placement.rows) {
