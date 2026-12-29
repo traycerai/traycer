@@ -300,12 +300,10 @@ function movedParent(
 }
 
 /** Artifacts a reparent in flight names, each once, in stamp order. */
-function reparentedIds(overlay: PendingMetadataOverlay): readonly string[] {
-  const ids: string[] = [];
+function reparentedIds(overlay: PendingMetadataOverlay): ReadonlySet<string> {
+  const ids = new Set<string>();
   for (const mutation of overlay.values()) {
-    if (mutation.kind === "reparent" && !ids.includes(mutation.nodeId)) {
-      ids.push(mutation.nodeId);
-    }
+    if (mutation.kind === "reparent") ids.add(mutation.nodeId);
   }
   return ids;
 }
@@ -481,7 +479,7 @@ function insertedRows(
     )
       continue;
     const drawsOn = writesOn(pinned.artifact, writes, publication);
-    if (!reparentedIds(drawsOn.overlay).includes(id)) continue;
+    if (!reparentedIds(drawsOn.overlay).has(id)) continue;
     const parentId = movedParent(id, pinned, drawsOn);
     if (parentId === undefined) continue;
     const position = listedPosition(parentId, pinned.artifact.relativePath);
