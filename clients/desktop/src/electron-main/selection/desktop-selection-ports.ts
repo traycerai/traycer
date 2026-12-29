@@ -1,3 +1,8 @@
+import {
+  BASE_COUNT,
+  BASE_TOTAL_BYTES,
+} from "@traycer/protocol/common/list-check";
+import { ListCheckReader } from "@traycer/protocol/common/list-check-reader";
 import { listVolume } from "@traycer/protocol/common/list-volume";
 import {
   ListReadActivity,
@@ -23,6 +28,8 @@ import {
   isWithinRelayFuseGrace,
   relayFleetRoute,
   type HostListFetchResult,
+  type HostRegistryCheck,
+  type HostRegistryResult,
 } from "@traycer-clients/shared/host-client/remote-fetcher";
 import {
   applyHostKeyPinsGuarded,
@@ -175,7 +182,8 @@ export interface DesktopHostFleetSourceOptions {
     authnBaseUrl: string,
     bearerToken: string,
     read: ListRead,
-  ) => Promise<HostListFetchResult>;
+    check: HostRegistryCheck | void,
+  ) => Promise<HostRegistryResult>;
   /**
    * Hands the FULL registry rows to whoever needs them for display, once per
    * adopted read: the rows this port serves after it, every scope merged (see
@@ -263,6 +271,11 @@ const VERIFICATION_READ_CLAIM_WINDOW_MS = 2_000;
  * `refresh()` like every other caller.
  */
 export class DesktopHostFleetSource implements HostFleetSource {
+  private readonly checks = new ListCheckReader({
+    bytes: BASE_TOTAL_BYTES,
+    count: BASE_COUNT,
+  });
+  private credentialGeneration = 0;
   private readonly activity = new ListReadActivity((counts) =>
     this.options.reportListActivity?.(counts),
   );
@@ -421,6 +434,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
       registryComplete: false,
     };
     this.identitySubscription = options.identity.onChanged(() => {
+      this.checks.clear();
       // Publish the empty fleet for the INCOMING generation immediately: the
       // outgoing account's membership must not be re-published under the new
       // identity, and the engine's own transition has already swapped to
@@ -441,6 +455,8 @@ export class DesktopHostFleetSource implements HostFleetSource {
       void this.refreshLocalIdentity();
     };
     this.onCredentialChange = () => {
+      this.credentialGeneration++;
+      this.checks.clear();
       const snapshot = this.options.authSession.get();
       this.completedVerificationRead = null;
       if (
@@ -826,12 +842,43 @@ export class DesktopHostFleetSource implements HostFleetSource {
       (verificationSink
         ? "desktop-verify:cold-start"
         : "desktop-fleet:reconcile");
-    let result: HostListFetchResult;
+    // A pending newer read does not supersede this one. Recovery is owed
+    // while either scope can still accept the original observation.
+    const current = () =>
+      !this.disposed &&
+      isAuthorized() &&
+      generation === this.options.identity.current().generation &&
+      REGISTRY_SCOPES.some((scope) => {
+        const mark = this.watermarks[scope];
+        return (
+          seq >= mark.seq &&
+          readAtMs >= readTimeFence(mark, { generation, bearer: true }, true)
+        );
+      });
+    let result: HostRegistryResult;
     try {
       result = await this.options.listRegisteredHosts(
         this.options.authnBaseUrl,
         bearerToken,
         read,
+        identity.identityKey === null
+          ? undefined
+          : {
+              reader: this.checks,
+              // Local identity I/O may reverse the order of HTTP dispatch.
+              order: seq,
+              authority: [
+                "bearer",
+                identity.identityKey,
+                generation,
+                this.credentialGeneration,
+              ],
+              current,
+              fallback: (reason) => {
+                this.activity.count(read, `fallback-${reason}`, 1);
+                listVolume.note("hosts", "fallbacks");
+              },
+            },
       );
     } catch (error: unknown) {
       // The cloud read failing must not cost the LOCAL host: its identity was
@@ -848,6 +895,15 @@ export class DesktopHostFleetSource implements HostFleetSource {
         this.reissueIfInitialDiscoveryPending(generation);
       }
       throw error;
+    }
+    if (result.discarded) {
+      if (!isAuthorized()) this.reissueIfInitialDiscoveryPending(generation);
+      this.activity.count(read, "discard", 1);
+      return this.fleetOutcome(
+        generation,
+        REGISTRY_SCOPES,
+        isAuthorized() ? null : seq,
+      );
     }
     if (result.kind !== "ok") {
       this.options.log.debug("[selection-fleet] registry fetch failed", {
@@ -868,21 +924,33 @@ export class DesktopHostFleetSource implements HostFleetSource {
       }
       return { kind: "unavailable" };
     }
-    const adopted = await this.publishAndAdopt(
-      identity,
-      generation,
-      seq,
-      identitySeq,
-      localHostId,
-      scopeRows(result.response, REGISTRY_SCOPES),
-      readAtMs,
-      true,
-      isAuthorized,
-      authSnapshot,
-      verificationSink,
-    );
-    if (!adopted) this.activity.count(read, "discard", 1);
-    else listVolume.note("hosts", "accepted");
+    try {
+      const adopted = await this.publishAndAdopt(
+        identity,
+        generation,
+        seq,
+        identitySeq,
+        localHostId,
+        scopeRows(result.response, REGISTRY_SCOPES),
+        readAtMs,
+        true,
+        isAuthorized,
+        authSnapshot,
+        verificationSink,
+      );
+      if (!adopted) this.activity.count(read, "discard", 1);
+      else {
+        // A push can win one scope during pinning or publication. Only the
+        // two watermarks from this very read authorize a combined base.
+        if (
+          REGISTRY_SCOPES.every((scope) => this.watermarks[scope].seq === seq)
+        )
+          result.candidate?.commit();
+        listVolume.note("hosts", "accepted");
+      }
+    } finally {
+      result.candidate?.discard();
+    }
     return this.fleetOutcome(
       generation,
       REGISTRY_SCOPES,
@@ -1155,6 +1223,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
   }
 
   dispose(): void {
+    this.checks.clear();
     this.activity.close();
     this.disposed = true;
     const displaced = this.pendingVerificationRead;

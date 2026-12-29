@@ -1,6 +1,16 @@
+import {
+  listCheckUnsupported,
+  readListCheckResponse,
+  type ListCheckAttempt,
+  type ListCheckCandidate,
+  type ListCheckFallback,
+  type ListCheckReader,
+  type ListCheckScope,
+} from "@traycer/protocol/common/list-check-reader";
 import { listVolume } from "@traycer/protocol/common/list-volume";
 import {
   LIST_READ_HEADER,
+  retryListRead,
   type ListRead,
 } from "@traycer/protocol/common/list-read";
 import {
@@ -79,12 +89,14 @@ export type HostListFetchResult =
  * it (`parseHostListIncludes` reads only the tokens it knows) and the rows
  * carry no `owner`, which the list reads as the person's own.
  */
+const HOSTS_INCLUDE = "sandboxState,owner,pqKey";
+
 function hostsApiUrl(authnBaseUrl: string): string {
   const url = new URL(
     "api/v3/hosts",
     authnBaseUrl.endsWith("/") ? authnBaseUrl : `${authnBaseUrl}/`,
   );
-  url.searchParams.set("include", "sandboxState,owner,pqKey");
+  url.searchParams.set("include", HOSTS_INCLUDE);
   return url.toString();
 }
 
@@ -117,18 +129,116 @@ export async function fetchRegisteredHostsViaHttpWithSignal(
   return { kind: "ok", response: { ...result.response, hosts: pinned.hosts } };
 }
 
+export interface HostRegistryCheck {
+  reader: ListCheckReader;
+  order?: number;
+  authority: ListCheckScope["authority"];
+  current(): boolean;
+  fallback(reason: ListCheckFallback): void;
+}
+
+export type HostRegistryResult = HostListFetchResult & {
+  readonly candidate?: ListCheckCandidate<HostListResponse>;
+  readonly discarded?: boolean;
+};
+
 /** The caller must apply host key pins before publishing or using these rows. */
 export async function fetchRegisteredHostsUnpinned(
   authnBaseUrl: string,
   bearerToken: string,
   read: ListRead | void,
-): Promise<HostListFetchResult> {
-  return fetchRegisteredHostsUnpinnedWithSignal(
-    authnBaseUrl,
-    bearerToken,
-    null,
-    read,
-  );
+  check: HostRegistryCheck | void,
+): Promise<HostRegistryResult> {
+  if (!check)
+    return fetchRegisteredHostsUnpinnedWithSignal(
+      authnBaseUrl,
+      bearerToken,
+      null,
+      read,
+    );
+
+  const abort = composeRequestAbort(null, HOST_LIST_FETCH_TIMEOUT_MS);
+  const service = authnBaseUrl.endsWith("/")
+    ? authnBaseUrl
+    : `${authnBaseUrl}/`;
+  const label = read ?? "shared-client:user-action";
+  // A newer publication can win before dispatch or between attempts. Only
+  // discard a superseded read when no dispatched request failed.
+  let canDiscard = () => true;
+  let failure: HostListFetchResult = { kind: "network-error" };
+  try {
+    const candidate = await check.reader.read({
+      scope: {
+        operation: "hosts",
+        service,
+        authority: check.authority,
+        query: { include: HOSTS_INCLUDE },
+      },
+      ...(check.order === undefined ? {} : { order: check.order }),
+      current: () => !abort.signal.aborted && check.current(),
+      decode: (body) => hostListResponseSchema.parse(body),
+      fallback: check.fallback,
+      send: async (attempt, dispatch) => {
+        const retry = attempt.kind === "ordinary" && attempt.recovery;
+        const attribution = retry ? retryListRead(label) : label;
+        if (!dispatch()) throw new Error("Registry read superseded");
+        canDiscard = () => false;
+        const response = await sendRegistryRequest(
+          service,
+          bearerToken,
+          abort.signal,
+          attribution,
+          attempt,
+        );
+        if (response.ok) {
+          const answer = await readListCheckResponse(response);
+          // The reader skips decode after supersession. Validate an ordinary
+          // GET here only in that case, so a bad body still counts as a failure.
+          canDiscard = () =>
+            attempt.kind === "conditional" ||
+            (answer.kind === "response" &&
+              hostListResponseSchema.safeParse(answer.body).success);
+          return answer;
+        }
+        if (attempt.kind === "conditional") {
+          const body: unknown =
+            response.status === 400
+              ? await response.json().catch(() => null)
+              : null;
+          const code =
+            body &&
+            typeof body === "object" &&
+            "code" in body &&
+            typeof body.code === "string"
+              ? body.code
+              : null;
+          if (
+            listCheckUnsupported("hosts", response.status, {
+              serviceRefusal: code !== null,
+              code,
+              spentTeamHost: false,
+              hasCodeHeader: false,
+            })
+          ) {
+            void response.body?.cancel().catch(() => undefined);
+            canDiscard = () => true;
+            return { kind: "unsupported" };
+          }
+        }
+        failure = registryFailure(response);
+        throw new Error("Registry read failed");
+      },
+    });
+    return candidate
+      ? { kind: "ok", response: candidate.value, candidate }
+      : !abort.signal.aborted && !check.current() && canDiscard()
+        ? { kind: "network-error", discarded: true }
+        : { kind: "network-error" };
+  } catch {
+    return failure;
+  } finally {
+    abort.clear();
+  }
 }
 
 /** Like the unpinned read, with caller cancellation. */
@@ -152,6 +262,41 @@ export async function fetchRegisteredHostsUnpinnedWithSignal(
   }
 }
 
+function sendRegistryRequest(
+  service: string,
+  bearerToken: string,
+  signal: AbortSignal,
+  read: ListRead,
+  attempt: ListCheckAttempt,
+): Promise<Response> {
+  const conditional = attempt.kind === "conditional";
+  const url = conditional
+    ? new URL(attempt.path.slice(1), service).href
+    : hostsApiUrl(service);
+  const header = listVolume.header(read, true);
+  return listVolume.dispatch(header, () =>
+    fetch(url, {
+      method: conditional ? attempt.method : "GET",
+      headers: {
+        [LIST_READ_HEADER]: header,
+        Authorization: `Bearer ${bearerToken}`,
+        Accept: "application/json",
+        ...(conditional ? { "Content-Type": "application/json" } : {}),
+      },
+      ...(conditional ? { body: attempt.body } : {}),
+      redirect: "manual",
+      signal,
+    }),
+  );
+}
+
+function registryFailure(response: Response): HostListFetchResult {
+  void response.body?.cancel().catch(() => undefined);
+  return response.status === 401 || response.status === 403
+    ? { kind: "unauthorized", status: response.status }
+    : { kind: "network-error" };
+}
+
 async function fetchRegisteredHostsWithSignal(
   authnBaseUrl: string,
   bearerToken: string,
@@ -160,18 +305,12 @@ async function fetchRegisteredHostsWithSignal(
 ): Promise<HostListFetchResult> {
   let response: Response;
   try {
-    const header = listVolume.header(read, true);
-    response = await listVolume.dispatch(header, () =>
-      fetch(hostsApiUrl(authnBaseUrl), {
-        method: "GET",
-        headers: {
-          [LIST_READ_HEADER]: header,
-          Authorization: `Bearer ${bearerToken}`,
-          Accept: "application/json",
-        },
-        redirect: "manual",
-        signal,
-      }),
+    response = await sendRegistryRequest(
+      authnBaseUrl,
+      bearerToken,
+      signal,
+      read,
+      { kind: "ordinary", recovery: false },
     );
   } catch {
     // A thrown `fetch` — transport failure or the per-attempt timeout — is
@@ -179,14 +318,8 @@ async function fetchRegisteredHostsWithSignal(
     return { kind: "network-error" };
   }
 
-  if (response.status === 401 || response.status === 403) {
-    void response.body?.cancel().catch(() => undefined);
-    return { kind: "unauthorized", status: response.status };
-  }
-  if (response.status < 200 || response.status >= 300) {
-    void response.body?.cancel().catch(() => undefined);
-    return { kind: "network-error" };
-  }
+  if (response.status < 200 || response.status >= 300)
+    return registryFailure(response);
 
   let body: unknown;
   try {

@@ -1,3 +1,5 @@
+import type { ListCheckFallback } from "./list-check-reader";
+
 /** Diagnostic only. Neither a credential nor a cache key. */
 export const LIST_READ_HEADER = "x-traycer-list-read";
 
@@ -79,6 +81,14 @@ const reasons = [
 export type ListReason = (typeof reasons)[number];
 export type ListRead = `${(typeof callers)[number]}:${ListReason}`;
 
+/** Preserve caller attribution when a conditional read needs its ordinary operation. */
+export function retryListRead(read: ListRead): ListRead {
+  const separator = read.indexOf(":");
+  return separator < 0
+    ? read
+    : (`${read.slice(0, separator)}:retry` as ListRead);
+}
+
 /** Reject the entire value at both IPC and HTTP boundaries, including duplicates. */
 export function isListRead(value: unknown): value is ListRead {
   if (typeof value !== "string" || value.length > 48) return false;
@@ -107,7 +117,8 @@ export class ListReadActivity {
       | "discard"
       | "trigger"
       | "observers"
-      | "history-overflow",
+      | "history-overflow"
+      | `fallback-${ListCheckFallback}`,
     amount: number,
   ): void {
     if (this.closed) return;
