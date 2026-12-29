@@ -105,26 +105,18 @@ interface ReadDeletions {
 type PageReadOutcome = "accepted" | "retry" | "refused";
 
 export interface ArtifactPageViewportDemand extends ArtifactPageDemand {
-  readonly reducedWindows?: {
-    readonly withoutReadAhead: ArtifactPageDemand["windows"];
-    readonly visible: ArtifactPageDemand["windows"];
-  };
+  readonly withoutReadAhead?: ArtifactPageDemand["windows"];
 }
 
-type WindowStep = "full" | "withoutReadAhead" | "visible";
-
 interface CloudReadSize {
-  step: WindowStep;
-  refusedWindows: readonly ArtifactPageWindow[];
+  refusedWindows: readonly ArtifactPageWindow[] | null;
   blocked: boolean;
   idBatchSize: number;
-  separateIds: boolean;
-  refreshWindowsAt: ArtifactPageRevision | null;
 }
 
 function windowsOverlap(a: ArtifactPageWindow, b: ArtifactPageWindow): boolean {
   if (canonicalIndexLevelKey(a) !== canonicalIndexLevelKey(b)) return false;
-  if (a.limit === 0 || b.limit === 0) return a.limit === b.limit;
+  if (a.limit === 0 || b.limit === 0) return false;
   return a.offset < b.offset + b.limit && b.offset < a.offset + a.limit;
 }
 
@@ -211,6 +203,22 @@ function windowReadStalled(
   return shortWindow;
 }
 
+function oldestLookupFirst(
+  cache: ArtifactPageCache,
+  a: string,
+  b: string,
+): number {
+  const first = cache.ids.get(a);
+  const second = cache.ids.get(b);
+  if (first === undefined) return second === undefined ? 0 : -1;
+  if (second === undefined) return 1;
+  return (
+    first.revision.published - second.revision.published ||
+    first.revision.edits - second.revision.edits ||
+    first.refreshGeneration - second.refreshGeneration
+  );
+}
+
 function plannedRead(
   cache: ArtifactPageCache,
   demand: ArtifactPageDemand,
@@ -233,15 +241,25 @@ function plannedRead(
       });
       return required?.length ? { ...window, points: required } : window;
     });
-  const ids = demand.ids
-    .filter(
-      (id) =>
-        force ||
-        reveal?.artifactId === id ||
-        !artifactPageIdIsReusable(cache, id),
-    )
-    .slice(0, idBatchSize);
-  return { windows, ids, ...(reveal === undefined ? {} : { reveal }) };
+  const ids = demand.ids.filter(
+    (id) =>
+      force ||
+      reveal?.artifactId === id ||
+      !artifactPageIdIsReusable(cache, id),
+  );
+  // When each publication makes every ID due, the first batch must yield
+  // to unanswered and older IDs. An active reveal still owns the first slot.
+  if (idBatchSize < EPIC_INDEX_MAX_IDS && ids.length > idBatchSize)
+    ids.sort(
+      (a, b) =>
+        Number(reveal?.artifactId === b) - Number(reveal?.artifactId === a) ||
+        oldestLookupFirst(cache, a, b),
+    );
+  return {
+    windows,
+    ids: ids.slice(0, idBatchSize),
+    ...(reveal === undefined ? {} : { reveal }),
+  };
 }
 
 /** Records only the named IDs that can arrive ahead of this one reply. */
@@ -380,24 +398,6 @@ export function createArtifactPageSession(
     });
   }
 
-  function separateRead(
-    size: CloudReadSize,
-    cache: ArtifactPageCache,
-    needed: ArtifactPageDemand,
-  ): ArtifactPageDemand {
-    // A window-only read can catch up to a newer ID answer without sending
-    // the oversized combination again.
-    if (
-      demand.windows.length > 0 &&
-      (needed.windows.length > 0 || size.refreshWindowsAt !== null)
-    )
-      return {
-        windows: plannedRead(cache, demand, true, size.idBatchSize).windows,
-        ids: [],
-      };
-    return needed;
-  }
-
   function nextRead(
     scope: ActiveReadSource,
     cache: ArtifactPageCache,
@@ -411,7 +411,6 @@ export function createArtifactPageSession(
       force && hasMissingData(cache),
       idBatchSize,
     );
-    if (size?.separateIds === true) return separateRead(size, cache, needed);
     const { reveal, ...ordinary } = needed;
     if (reveal === undefined) return ordinary;
     if (scope.revealWithView || (force && cache.revision !== null))
@@ -467,20 +466,17 @@ export function createArtifactPageSession(
       sameArtifactPageRevision(revision, drawnRevision)
     )
       return false;
-    const size = scope.size;
-    if (size?.separateIds === true) {
-      if (demand.windows.length === 0) return false;
-      size.refreshWindowsAt = revision;
-    } else {
-      if (
-        input.reveal === undefined ||
-        (demand.windows.length === 0 &&
-          demand.ids.every((id) => input.ids.includes(id)))
-      )
-        return false;
-      // The view and reveal advance together when they fit in one answer.
-      scope.revealWithView = true;
-    }
+    if (input.reveal === undefined) return false;
+    const batchSize = scope.size?.idBatchSize ?? EPIC_INDEX_MAX_IDS;
+    const heldIdsFitTogether =
+      batchSize === EPIC_INDEX_MAX_IDS || demand.ids.length <= batchSize;
+    if (
+      demand.windows.length === 0 &&
+      (!heldIdsFitTogether || demand.ids.every((id) => input.ids.includes(id)))
+    )
+      return false;
+    // The view and reveal advance together when they fit in one answer.
+    scope.revealWithView = true;
     request(scope, false);
     return true;
   }
@@ -506,8 +502,7 @@ export function createArtifactPageSession(
     if (
       !coversRevision(revision, cache.revision) ||
       !coversRevision(revision, flight.noticedRevision) ||
-      !coversRevision(revision, scope.overflowedAt) ||
-      !coversRevision(revision, scope.size?.refreshWindowsAt ?? null)
+      !coversRevision(revision, scope.overflowedAt)
     )
       return "retry";
 
@@ -548,16 +543,11 @@ export function createArtifactPageSession(
     revision: ArtifactPageRevision,
   ): boolean {
     if (sameArtifactPageRevision(revision, cache.revision)) return true;
-    const size = scope.size;
-    const idBatchSize =
-      size?.separateIds === true && input.ids.length === 0
-        ? 0
-        : (size?.idBatchSize ?? EPIC_INDEX_MAX_IDS);
     if (
       artifactPageReadIsCoherent(cache, next, demand, {
         revision,
         windows: input.windows,
-        idBatchSize,
+        idBatchSize: scope.size?.idBatchSize ?? EPIC_INDEX_MAX_IDS,
       })
     )
       return true;
@@ -580,8 +570,6 @@ export function createArtifactPageSession(
       readonly replyTime: ReplyTime | null;
     },
   ): PageReadOutcome {
-    const size = scope.size;
-    if (size !== null && input.windows.length > 0) size.refreshWindowsAt = null;
     // Once a viewport has drawn, grant its reveal the next read even
     // if another notice has meanwhile made the viewport due for refresh.
     const drawn = { ...next, noticedRevision: null };
@@ -738,12 +726,9 @@ export function createArtifactPageSession(
       size:
         source.hostId === POOL_HOST_ID
           ? {
-              step: "full",
-              refusedWindows: [],
+              refusedWindows: null,
               blocked: false,
               idBatchSize: EPIC_INDEX_MAX_IDS,
-              separateIds: false,
-              refreshWindowsAt: null,
             }
           : null,
       abort: new AbortController(),
@@ -761,7 +746,7 @@ export function createArtifactPageSession(
     };
     active = scope;
     if (previous !== null) endAttachment(previous);
-    demand = mergeDemand("full");
+    demand = mergeDemand(false);
     demandKey = JSON.stringify(demand);
     const cache = emptyArtifactPageCache();
     attachmentSerial += 1;
@@ -799,7 +784,6 @@ export function createArtifactPageSession(
           lookup !== null &&
           lookup.request.reveal === undefined &&
           lookup.request.windows.length === 0 &&
-          scope.size?.separateIds !== true &&
           cache.revision !== null &&
           demand.windows.some(
             (window) =>
@@ -834,16 +818,15 @@ export function createArtifactPageSession(
     };
   }
 
-  function mergeDemand(step: WindowStep): ArtifactPageDemand {
+  function mergeDemand(omitReadAhead: boolean): ArtifactPageDemand {
     if (viewports.size === 0 && readWindows.size === 0) return sharedDemand;
     return mergeArtifactPageDemands(
       [
-        ...Array.from(viewports.values(), ({ reducedWindows, ...plan }) => ({
+        ...Array.from(viewports.values(), ({ withoutReadAhead, ...plan }) => ({
           ...plan,
-          windows:
-            step === "full"
-              ? plan.windows
-              : (reducedWindows?.[step] ?? plan.windows),
+          windows: omitReadAhead
+            ? (withoutReadAhead ?? plan.windows)
+            : plan.windows,
         })),
         sharedDemand,
       ],
@@ -857,45 +840,35 @@ export function createArtifactPageSession(
     input: EpicIndexReadRequest,
   ): void {
     const previous = demand;
-    if (input.windows.length > 0) {
-      if (size.step === "full")
-        size.refusedWindows = mergeDemand("withoutReadAhead").windows;
-      const { cache } = store.getState();
-      while (size.step !== "visible") {
-        size.step = size.step === "full" ? "withoutReadAhead" : "visible";
-        demand = mergeDemand(size.step);
-        const next = nextRead(scope, cache, false);
-        if (JSON.stringify(next.windows) !== JSON.stringify(input.windows)) {
-          replaceDemand(previous);
-          return;
-        }
+    if (input.windows.length > 0 && size.refusedWindows === null) {
+      demand = mergeDemand(true);
+      size.refusedWindows = demand.windows;
+      const next = nextRead(scope, store.getState().cache, false);
+      if (JSON.stringify(next.windows) !== JSON.stringify(input.windows)) {
+        replaceDemand(previous);
+        return;
       }
     }
-    if (input.ids.length > 1) {
+    if (input.ids.length > 1)
       size.idBatchSize = Math.floor(input.ids.length / 2);
-    } else if (input.ids.length === 1 && input.windows.length > 0) {
-      size.separateIds = true;
-      size.refreshWindowsAt = store.getState().cache.revision;
-    } else {
-      size.blocked = true;
-    }
+    else size.blocked = true;
     replaceDemand(previous);
   }
 
   function updateDemand(): void {
     const size = active?.size ?? null;
-    if (size !== null && size.step !== "full") {
-      const { windows: visible } = mergeDemand("visible");
+    let plan: ArtifactPageDemand | null = null;
+    if (size !== null && size.refusedWindows !== null) {
+      const view = mergeDemand(true);
       if (
-        !size.refusedWindows.some((a) =>
-          visible.some((b) => windowsOverlap(a, b)),
+        size.refusedWindows.some((refused) =>
+          view.windows.some((window) => windowsOverlap(refused, window)),
         )
-      ) {
-        size.step = "full";
-        size.refusedWindows = [];
-      }
+      )
+        plan = view;
+      else size.refusedWindows = null;
     }
-    const plan = mergeDemand(size?.step ?? "full");
+    plan ??= mergeDemand(false);
     if (JSON.stringify(plan) === demandKey) return;
     if (size !== null) size.blocked = false;
     const previous = demand;

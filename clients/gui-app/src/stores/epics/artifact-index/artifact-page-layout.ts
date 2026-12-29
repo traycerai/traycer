@@ -21,7 +21,6 @@ import {
 } from "./artifact-index-store";
 import {
   planIndexLevelPages,
-  planIndexVisibleRanges,
   type LeadWindow,
 } from "./artifact-index-page-plan";
 import {
@@ -367,12 +366,10 @@ export function planArtifactPageWindows(
     readonly after: number;
     readonly rows: number;
   },
-): Pick<ArtifactPageViewportDemand, "windows" | "reducedWindows"> {
+): Pick<ArtifactPageViewportDemand, "windows" | "withoutReadAhead"> {
   const plans = levelPlans(input);
   const windows: ArtifactPageWindow[] = [];
   const additional: ArtifactPageWindow[] = [];
-  const choices: { grid: ArtifactPageWindow[]; tight: ArtifactPageWindow[] }[] =
-    [];
   for (const { key, total, points, required, lead } of plans.values()) {
     const ranges =
       required.length === 0
@@ -388,12 +385,7 @@ export function planArtifactPageWindows(
       limit: count,
       ...(index === 0 && points.length > 0 ? { points } : {}),
     });
-    const grid = ranges.map(toWindow);
-    windows.push(...grid);
-    choices.push({
-      grid,
-      tight: planIndexVisibleRanges(required, ranges).map(toWindow),
-    });
+    windows.push(...ranges.map(toWindow));
     if (lead === null) continue;
     const extras = planIndexLevelPages(
       [{ window: lead, before: input.before, after: input.after }],
@@ -406,18 +398,11 @@ export function planArtifactPageWindows(
     ))
       additional.push({ ...key, offset: start, limit: count });
   }
-  let spareRanges = EPIC_INDEX_MAX_RANGES - windows.length;
-  const visible = choices.flatMap(({ grid, tight }) => {
-    const extra = tight.length - grid.length;
-    if (extra > spareRanges) return grid;
-    spareRanges -= extra;
-    return tight;
-  });
   return {
     windows: [
       ...windows,
       ...additional.slice(0, EPIC_INDEX_MAX_RANGES - windows.length),
     ],
-    reducedWindows: { withoutReadAhead: windows, visible },
+    withoutReadAhead: windows,
   };
 }

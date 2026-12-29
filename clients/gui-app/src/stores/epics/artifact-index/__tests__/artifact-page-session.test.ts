@@ -3786,14 +3786,11 @@ describe("oversized cloud artifact pages", () => {
     return { cloud, pages, source, attachment: pages.attach(source) };
   }
 
-  function viewport(start: number, visibleOffset: number) {
+  function viewport(start: number) {
     return {
       windows: [root(start, 100), root(start + 100, 100)],
       ids: [],
-      reducedWindows: {
-        withoutReadAhead: [root(start, 100)],
-        visible: [root(visibleOffset, 2)],
-      },
+      withoutReadAhead: [root(start, 100)],
     };
   }
 
@@ -3823,7 +3820,10 @@ describe("oversized cloud artifact pages", () => {
             ? null
             : {
                 artifactId: call.request.reveal.artifactId,
-                result: "unknown",
+                result: "found",
+                steps: [
+                  { position: ROOT_LEVEL.position, offset: 1, total: 1000 },
+                ],
               },
       }),
     );
@@ -3832,33 +3832,35 @@ describe("oversized cloud artifact pages", () => {
   it("drops read-ahead inside the refused pages and restores it after scrolling away", async () => {
     const { cloud, pages, attachment } = setup();
     const view = Symbol();
-    const initial = viewport(0, 80);
+    pages.setReadDemand(Symbol(), root(0, 0));
+    const initial = viewport(200);
     pages.setViewportDemand(view, initial);
     const first = await cloud.nextRead();
-    expect(first.request.windows).toEqual(initial.windows);
+    expect(first.request.windows).toEqual([root(0, 0), ...initial.windows]);
     await first.fail(tooLarge());
     const smaller = await cloud.nextRead();
-    expect(smaller.request.windows).toEqual(
-      initial.reducedWindows.withoutReadAhead,
-    );
+    expect(smaller.request.windows).toEqual([
+      root(0, 0),
+      ...initial.withoutReadAhead,
+    ]);
     finish(smaller, 1);
     await stateMatching(pages, ({ status }) => status === "ready");
 
-    pages.setViewportDemand(view, viewport(0, 95));
+    pages.setViewportDemand(view, viewport(200));
     attachment.notice(notice(revision(2), [], false));
     const refresh = await cloud.nextRead();
-    expect(refresh.request.windows).toEqual([root(0, 100)]);
+    expect(refresh.request.windows).toEqual([root(0, 0), root(200, 100)]);
     finish(refresh, 2);
     await stateMatching(pages, ({ status }) => status === "ready");
 
-    const away = viewport(300, 380);
+    const away = viewport(600);
     pages.setViewportDemand(view, away);
     const normal = await cloud.nextRead();
     expect(normal.request.windows).toEqual(away.windows);
     attachment.close();
   });
 
-  it("keeps shrunken visible windows together across a publication", async () => {
+  it("keeps required windows together after dropping read-ahead across a publication", async () => {
     const { cloud, pages, attachment } = setup();
     const view = Symbol();
     const child = {
@@ -3866,11 +3868,11 @@ describe("oversized cloud artifact pages", () => {
       position: { kind: "artifact", artifactId: "parent" },
     } as const;
     const grid = [root(0, 100), child];
-    const visible = [root(80, 2), { ...child, offset: 3, limit: 2 }];
+    const withReadAhead = [...grid, root(100, 100)];
     pages.setViewportDemand(view, {
-      windows: grid,
+      windows: withReadAhead,
       ids: [],
-      reducedWindows: { withoutReadAhead: grid, visible },
+      withoutReadAhead: grid,
     });
     finish(await cloud.nextRead(), 1);
     const shown = await stateMatching(
@@ -3881,14 +3883,14 @@ describe("oversized cloud artifact pages", () => {
 
     attachment.notice(notice(revision(2), [], false));
     const wide = await cloud.nextRead();
-    expect(wide.request.windows).toEqual(grid);
+    expect(wide.request.windows).toEqual(withReadAhead);
     await wide.fail(tooLarge());
     const smaller = await cloud.nextRead();
-    expect(smaller.request.windows).toEqual(visible);
+    expect(smaller.request.windows).toEqual(grid);
     attachment.notice(notice(revision(3), [], false));
     finish(smaller, 2);
     const refresh = await cloud.nextRead();
-    expect(refresh.request.windows).toEqual(visible);
+    expect(refresh.request.windows).toEqual(grid);
     const drawn = pages.store.getState().cache;
     expect(drawn.revision).toEqual(revision(2));
     expect([...drawn.levels.values()].map(({ revision }) => revision)).toEqual([
@@ -3907,43 +3909,6 @@ describe("oversized cloud artifact pages", () => {
     ).toEqual([revision(3), revision(3)]);
     expect(cloud.read).toHaveBeenCalledTimes(4);
     attachment.close();
-  });
-
-  it("reads the mounted sidebar's exact visible rows after its grid is refused", async () => {
-    const { cloud, pages, attachment } = setup();
-    const view = {
-      sort: ROOT_LEVEL.sort,
-      expanded: new Set<string>(),
-      writes: NO_INDEX_WRITES,
-    };
-    const mounted = renderHook(() =>
-      useArtifactPageTree(pages, view, "tab", () => undefined),
-    );
-    try {
-      const initial = await cloud.nextRead();
-      await act(async () => {
-        finish(initial, 1);
-        await stateMatching(pages, ({ status }) => status === "ready");
-      });
-      act(() =>
-        mounted.result.current.tree.setWindow({ start: 220, end: 223 }),
-      );
-      const grid = await cloud.nextRead();
-      expect(grid.request.windows).toEqual([root(200, 100)]);
-      await act(async () => grid.fail(tooLarge()));
-      const tight = await cloud.nextRead();
-      expect(tight.request.windows).toEqual([root(220, 3)]);
-      await act(async () => {
-        finish(tight, 1);
-        await stateMatching(pages, ({ status }) => status === "ready");
-      });
-      expect(mounted.result.current.tree.rowAt(222)).toMatchObject({
-        row: artifactRow("root-222-1", null),
-      });
-    } finally {
-      mounted.unmount();
-      attachment.close();
-    }
   });
 
   it("accepts the smaller ID batches across revisions and keeps their limit for this attachment", async () => {
@@ -3975,19 +3940,93 @@ describe("oversized cloud artifact pages", () => {
     renewed.close();
   });
 
-  it("keeps the drawing and parks an exact viewport until it changes", async () => {
+  it("accepts every ID in reduced batches while publications keep coming", async () => {
+    const { cloud, pages, attachment } = setup();
+    const ids = ["a", "b", "c", "d", "e", "f"];
+    pages.setDemand({ windows: [], ids });
+    await (await cloud.nextRead()).fail(tooLarge());
+
+    for (const published of [1, 2, 3, 4]) {
+      const call = await cloud.nextRead();
+      expect(call.request.ids).toEqual(
+        published % 2 === 1 ? ["a", "b", "c"] : ["d", "e", "f"],
+      );
+      attachment.notice(notice(revision(published), [], false));
+      finish(call, published);
+      const accepted = await stateMatching(
+        pages,
+        ({ cache }) => cache.revision?.published === published,
+      );
+      for (const id of call.request.ids)
+        expect(accepted.cache.ids.get(id)?.revision).toEqual(
+          revision(published),
+        );
+    }
+    expect([...pages.store.getState().cache.ids.keys()]).toEqual(ids);
+    attachment.close();
+  });
+
+  it("keeps an out-of-order reveal target in a reduced forced ID batch", async () => {
+    const { cloud, pages, attachment } = setup();
+    const reveal = { artifactId: "b", sort: ROOT_LEVEL.sort };
+    pages.setDemand({ windows: [], ids: ["a", "b"], reveal });
+    finish(await cloud.nextRead(), 1);
+    const locate = await cloud.nextRead();
+    expect(locate.request).toMatchObject({ ids: ["b"], reveal });
+    finish(locate, 2);
+
+    const together = await cloud.nextRead();
+    expect(together.request).toMatchObject({ ids: ["a", "b"], reveal });
+    await together.fail(tooLarge());
+    const target = await cloud.nextRead();
+    expect(target.request).toMatchObject({ ids: ["b"], reveal });
+    finish(target, 2);
+
+    const other = await cloud.nextRead();
+    expect(other.request.ids).toEqual(["a"]);
+    finish(other, 2);
+    const ready = await stateMatching(
+      pages,
+      ({ status }) => status === "ready",
+    );
+    expect(ready.cache.reveal?.answer.artifactId).toBe("b");
+    attachment.close();
+  });
+
+  it("loads a new pin after an oversized demand is parked", async () => {
+    const { cloud, pages, attachment } = setup();
+    const readers = createArtifactPageReaders("epic", pages);
+    const release = readers.acquirePin("blocked", "content");
+    try {
+      await (await cloud.nextRead()).fail(tooLarge());
+      expect(pages.store.getState().status).toBe("unavailable");
+      const lookup = readers.awaitPinAnswer("new", "row", null);
+      const next = await cloud.nextRead();
+      expect(next.request.ids).toContain("new");
+      finish(next, 1);
+      expect(await lookup).toMatchObject({
+        state: "live",
+        row: { artifact: { id: "new" } },
+      });
+    } finally {
+      release();
+      readers.dispose();
+      attachment.close();
+    }
+  });
+
+  it("keeps the drawing when a view still exceeds the limit after dropping read-ahead", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const { cloud, pages, attachment } = setup();
     const view = Symbol();
-    pages.setViewportDemand(view, viewport(0, 80));
+    pages.setViewportDemand(view, viewport(0));
     finish(await cloud.nextRead(), 1);
     await stateMatching(pages, ({ status }) => status === "ready");
     attachment.notice(notice(revision(2), [], false));
     await (await cloud.nextRead()).fail(tooLarge());
-    await (await cloud.nextRead()).fail(tooLarge());
-    const exact = await cloud.nextRead();
-    expect(exact.request.windows).toEqual([root(80, 2)]);
-    await exact.fail(tooLarge());
+    const withoutReadAhead = await cloud.nextRead();
+    expect(withoutReadAhead.request.windows).toEqual([root(0, 100)]);
+    await withoutReadAhead.fail(tooLarge());
     expect(pages.store.getState().status).toBe("unavailable");
     expect(rootRows(pages.store.getState())).toContainEqual(
       artifactRow("root-80-1", null),
@@ -3997,12 +4036,12 @@ describe("oversized cloud artifact pages", () => {
     attachment.notice(notice(revision(4), [], false));
     pages.retryMissing();
     await vi.advanceTimersByTimeAsync(60_000);
-    expect(cloud.read).toHaveBeenCalledTimes(4);
+    expect(cloud.read).toHaveBeenCalledTimes(3);
     expect(pages.store.getState().status).toBe("unavailable");
 
-    pages.setViewportDemand(view, viewport(0, 82));
+    pages.setViewportDemand(view, viewport(300));
     const changed = await cloud.nextRead();
-    expect(changed.request.windows).toEqual([root(82, 2)]);
+    expect(changed.request.windows).toEqual([root(300, 100), root(400, 100)]);
     finish(changed, 4);
     await stateMatching(pages, ({ status }) => status === "ready");
     attachment.close();
@@ -4029,51 +4068,96 @@ describe("oversized cloud artifact pages", () => {
     }
   });
 
-  it("keeps a reveal with its target when the window and ID only fit separately", async () => {
+  it("parks a refused view with a singleton and keeps its drawing", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const { cloud, pages, attachment } = setup();
-    const view = Symbol();
-    const reveal = { artifactId: "target", sort: ROOT_LEVEL.sort };
     const windows = [root(0, 2)];
-    pages.setViewportDemand(view, { windows, ids: ["target"], reveal });
-    const initial = await cloud.nextRead();
-    expect(initial.request).toMatchObject({ windows, ids: ["target"] });
-    await initial.fail(tooLarge());
-    const separateView = await cloud.nextRead();
-    expect(separateView.request).toMatchObject({ windows, ids: [] });
-    finish(separateView, 1);
-    const separateReveal = await cloud.nextRead();
-    expect(separateReveal.request).toMatchObject({
-      windows: [],
-      ids: ["target"],
-      reveal,
-    });
-    separateReveal.answer(
-      answer(revision(2), {
-        ids: [{ artifactId: "target", result: "unknown" }],
-        reveal: { artifactId: "target", result: "unknown" },
+    pages.setViewportDemand(Symbol(), { windows, ids: ["target"] });
+    finish(await cloud.nextRead(), 1);
+    const drawn = await stateMatching(
+      pages,
+      ({ status }) => status === "ready",
+    );
+    attachment.notice(notice(revision(2), [], false));
+    const combined = await cloud.nextRead();
+    expect(combined.request).toMatchObject({ windows, ids: ["target"] });
+    await combined.fail(tooLarge());
+    attachment.notice(notice(revision(3), [], false));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(pages.store.getState().status).toBe("unavailable");
+    expect(rootRows(pages.store.getState())).toEqual(rootRows(drawn));
+    expect(cloud.read).toHaveBeenCalledTimes(2);
+    attachment.close();
+  });
+
+  it("loads an ordinary sidebar beside 768 KiB of references within the pool limit", async () => {
+    const { cloud, pages, attachment } = setup();
+    pages.setDemand({ windows: [], ids: ["canvas"] });
+    pages.setViewportDemand(Symbol(), viewport(0));
+
+    const ref = entryOf("object", { kind: "file" }).content;
+    if (ref?.refs !== "object") throw new Error("Expected a file reference");
+    const empty = {
+      refs: "head",
+      head: { files: {}, capturedAt: null },
+    } as const;
+    const bytes = (value: unknown) =>
+      new TextEncoder().encode(JSON.stringify(value)).length;
+    const refBytes = 768 * 1024;
+    const entryBytes = bytes({ "asset-00000.txt": ref.object }) - 1;
+    const available = refBytes - bytes(empty) + 1;
+    const count = Math.floor(available / entryBytes);
+    const files = Object.fromEntries(
+      Array.from({ length: count }, (_, index) => {
+        const padding = index === 0 ? "x".repeat(available % entryBytes) : "";
+        return [
+          `asset-${String(index).padStart(5, "0")}${padding}.txt`,
+          ref.object,
+        ];
       }),
     );
-    const nextView = await cloud.nextRead();
-    expect(nextView.request).toMatchObject({ windows, ids: [] });
-    expect(pages.store.getState().cache.revision).toEqual(revision(1));
-    finish(nextView, 2);
-    const nextReveal = await cloud.nextRead();
-    expect(nextReveal.request).toMatchObject({
-      windows: [],
-      ids: ["target"],
-      reveal,
+    const refs = { ...empty, head: { ...empty.head, files } };
+    expect(bytes(refs)).toBe(refBytes);
+
+    const call = await cloud.nextRead();
+    expect(call.request.windows).toEqual([root(0, 100), root(100, 100)]);
+    const response = answer(revision(1), {
+      windows: call.request.windows.map(({ offset, limit }) => ({
+        total: 1200,
+        folderCount: 0,
+        rows: Array.from({ length: limit }, (_, index) => {
+          const row = artifactRow(String(offset + index), null);
+          return {
+            ...row,
+            artifact: { ...row.artifact, title: "x".repeat(245) },
+          };
+        }),
+        points: [],
+      })),
+      ids: [
+        {
+          artifactId: "canvas",
+          result: "live",
+          row: {
+            artifact: entryOf("canvas", { kind: "canvas" }).artifact,
+            parent: null,
+            childCount: 0,
+            refs,
+          },
+        },
+      ],
     });
-    nextReveal.answer(
-      answer(revision(2), {
-        ids: [{ artifactId: "target", result: "unknown" }],
-        reveal: { artifactId: "target", result: "unknown" },
-      }),
+    const size = bytes(response);
+    expect(size).toBeLessThanOrEqual(1024 * 1024);
+    if (size > 1024 * 1024) await call.fail(tooLarge());
+    else call.answer(response);
+    const ready = await stateMatching(
+      pages,
+      ({ status }) => status === "ready",
     );
-    await stateMatching(pages, ({ status }) => status === "ready");
-    expect(pages.store.getState().cache.reveal?.answer).toEqual({
-      artifactId: "target",
-      result: "unknown",
-    });
+    expect(rootRows(ready)).toHaveLength(200);
+    expect(ready.cache.ids.get("canvas")?.kind).toBe("answer");
+    expect(cloud.read).toHaveBeenCalledTimes(1);
     attachment.close();
   });
 
@@ -4132,7 +4216,7 @@ describe("oversized cloud artifact pages", () => {
     const computer = simulatedHost("epoch-1");
     const pages = createArtifactPageSession("epic", undefined);
     const attachment = pages.attach({ ...computer.source, hostId: "computer" });
-    pages.setViewportDemand(Symbol(), viewport(0, 80));
+    pages.setViewportDemand(Symbol(), viewport(0));
     const original = await computer.nextRead();
     await original.fail(tooLarge());
     await stateMatching(pages, ({ status }) => status === "retrying");

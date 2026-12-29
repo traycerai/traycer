@@ -19,7 +19,6 @@ import {
 import {
   mergeArtifactPageDemands,
   planIndexLevelPages,
-  planIndexVisibleRanges,
   STARTING_LEAD_ROWS,
   STARTING_PAGE_ROWS,
 } from "./artifact-index-page-plan";
@@ -490,10 +489,6 @@ export function createArtifactPageReaders(
           ids: [],
           windows: planned.map(toWindow),
           withoutReadAhead: grid.map(toWindow),
-          visible: planIndexVisibleRanges(
-            windows.map(({ window }) => window),
-            grid,
-          ).map(toWindow),
         },
       ];
     });
@@ -530,19 +525,13 @@ export function createArtifactPageReaders(
     );
     pages.setViewportDemand(owner, {
       ...ordinary,
-      reducedWindows: {
-        withoutReadAhead: mergeArtifactPageDemands(
-          levelPlans.map(({ withoutReadAhead }) => ({
-            windows: withoutReadAhead,
-            ids: [],
-          })),
-          [],
-        ).windows,
-        visible: mergeArtifactPageDemands(
-          levelPlans.map(({ visible }) => ({ windows: visible, ids: [] })),
-          [],
-        ).windows,
-      },
+      withoutReadAhead: mergeArtifactPageDemands(
+        levelPlans.map(({ withoutReadAhead }) => ({
+          windows: withoutReadAhead,
+          ids: [],
+        })),
+        [],
+      ).windows,
     });
     if (pages.store.getState() === state) pageChanged(state, state);
   }
@@ -654,6 +643,7 @@ export function createArtifactPageReaders(
     pages.retryMissing();
     return new Promise((resolve) => {
       const release = acquire(id, grade, true);
+      if (pages.store.getState().status === "unavailable") flush();
       const settle = (result: ArtifactPinOutcome): void => {
         if (!waits.delete(cancel)) return;
         unsubscribe();
