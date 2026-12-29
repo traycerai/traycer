@@ -2021,20 +2021,20 @@ async function installAfterEditorWork(
   const { draftId } = document;
   const busy = () =>
     !signal.aborted && current() && draftRuntimeRegistry.workInFlight(draftId);
-  // A new operation can start in the same turn as the previous release.
-  while (busy()) {
-    await new Promise<void>((resolve) => {
-      const stop = draftRuntimeRegistry.onWorkSettled(resume);
-      signal.addEventListener("abort", resume);
-      function resume() {
-        if (busy()) return;
-        stop();
-        signal.removeEventListener("abort", resume);
-        resolve();
-      }
-    });
-  }
-  return !signal.aborted && current() && applyLandingViewConflict(document);
+  if (!busy())
+    return !signal.aborted && current() && applyLandingViewConflict(document);
+  await new Promise<void>((resolve) => {
+    const stop = draftRuntimeRegistry.onWorkSettled(resume);
+    signal.addEventListener("abort", resume);
+    function resume() {
+      if (busy()) return;
+      stop();
+      signal.removeEventListener("abort", resume);
+      resolve();
+    }
+  });
+  // Another operation can start in the same turn as the previous release.
+  return installAfterEditorWork(document, current, signal);
 }
 
 function dispatchAppliedHostDocument(
