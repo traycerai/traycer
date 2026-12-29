@@ -38,8 +38,8 @@ import {
   type TranscriptWindow,
 } from "@/stores/chats/transcript-window";
 import {
-  imageCardId,
-  isLocalImageCard,
+  isLocalBlockTarget,
+  localBlockTarget,
   segmentBlockChildren,
   segmentContainsBlockId,
   type SegmentBlockNode,
@@ -393,15 +393,13 @@ export function landingOfJumpTarget(input: {
   const { located, messages, target } = input;
   const landed = locatedLanding(located, messages);
   if (target.kind === "block" && target.messageId !== undefined) {
-    const blockId = imageCardId(target.messageId, target.blockId);
-    const rowId = messageIdForBlock(messages, blockId);
-    return rowId === null ? null : { rowId, blockId };
+    return namedBlockLanding(messages, target.messageId, target.blockId);
   }
   if (target.kind === "block" && located.status === "found") {
     const rowId =
       landed?.rowId ??
       input.transcriptWindow?.skeleton.at(located.ordinal)?.rowId;
-    const card = locatedImageCard(messages, rowId, target.blockId);
+    const card = locatedBlock(messages, rowId, target.blockId);
     if (card) return card;
   }
   const blockId =
@@ -410,22 +408,50 @@ export function landingOfJumpTarget(input: {
   return rowId === null ? null : { rowId, blockId };
 }
 
+// The record named by the link is preferred, but a later steer can
+// move the card to a sibling. Only then use the first match elsewhere.
+function namedBlockLanding(
+  messages: readonly ChatMessageModel[],
+  messageId: string,
+  blockId: string,
+): LocatedRow | null {
+  const named = messageIdForTranscriptTarget(messages, messageId);
+  const turnId = messages.find((row) => row.id === named)?.turnId;
+  let sibling: LocatedRow | null = null;
+  let first: LocatedRow | null = null;
+  for (const row of messages) {
+    for (const segment of blocksIn(row.segments)) {
+      if (segment.id !== blockId || !("sourceMessageId" in segment)) continue;
+      const landing = { rowId: row.id, blockId: localBlockTarget(segment) };
+      if (segment.sourceMessageId === messageId) return landing;
+      if (turnId !== undefined && row.turnId === turnId) sibling ??= landing;
+      first ??= landing;
+    }
+  }
+  return sibling ?? first;
+}
+
+function* blocksIn(
+  segments: readonly SegmentBlockNode[],
+): Generator<SegmentBlockNode> {
+  for (const segment of segments) {
+    yield segment;
+    yield* blocksIn(segmentBlockChildren(segment));
+  }
+}
+
 // A host answer can disambiguate the same block id in two rows. An
 // unqualified link still uses the first occurrence, as on legacy windows.
-function locatedImageCard(
+function locatedBlock(
   messages: readonly ChatMessageModel[],
   rowId: string | undefined,
   blockId: string,
 ): LocatedRow | null {
   if (!rowId || messageIdForBlock(messages, blockId) === rowId) return null;
   const row = messages.find((message) => message.id === rowId);
-  for (const segment of row?.segments ?? []) {
-    if (
-      segment.kind === "tool" &&
-      segment.id === blockId &&
-      segment.imageCardId
-    )
-      return { rowId, blockId: segment.imageCardId };
+  for (const segment of blocksIn(row?.segments ?? [])) {
+    if (segment.id === blockId && "sourceMessageId" in segment)
+      return { rowId, blockId: localBlockTarget(segment) };
   }
   return null;
 }
@@ -989,11 +1015,14 @@ function hostLocatorForBlockTarget(input: {
 }): TranscriptRowLocator | null {
   const { target, messages, pendingInterviewBlockId, transcriptWindow } = input;
   const { blockId, messageId } = target;
-  if (isLocalImageCard(transcriptWindow, blockId)) return null;
+  if (isLocalBlockTarget(transcriptWindow, blockId)) return null;
   if (messageId !== undefined) {
-    return messageIdForBlock(messages, imageCardId(messageId, blockId)) === null
-      ? { kind: "message", messageId }
-      : null;
+    if (namedBlockLanding(messages, messageId, blockId)) return null;
+    if (
+      !("turns" in transcriptWindow) ||
+      messageIdForTranscriptTarget(messages, messageId) === null
+    )
+      return { kind: "message", messageId };
   }
   if (
     pendingInterviewBlockId === blockId ||

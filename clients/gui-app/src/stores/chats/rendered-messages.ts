@@ -3,7 +3,7 @@ import {
   type TurnDraft,
   type TurnMessageUpdate,
 } from "@/components/courier/use-focused-live-message";
-import { imageCardId } from "./segment-block-ids";
+import { imageCardId, segmentKey } from "./segment-block-ids";
 import type { TranscriptWindow } from "@/stores/chats/transcript-window";
 import { jsonValuesEqual } from "@/lib/json-values-equal";
 import {
@@ -4164,7 +4164,7 @@ function addAssistantMessageToAccumulator(
     ];
     existing.messageId = message.messageId;
     ownedTurnBlocks(existing).push(...message.blocks);
-    addAssistantImageProjection(
+    addAssistantBlockProjection(
       existing,
       message.blocks,
       assistantImageResolutions(message).map((entry) => ({
@@ -4237,7 +4237,7 @@ function addAssistantMessageToAccumulator(
     imageCardsByHash: new Map(),
   };
   mergeBotRowFields(created, message);
-  addAssistantImageProjection(
+  addAssistantBlockProjection(
     created,
     message.blocks,
     assistantImageResolutions(message).map((entry) => ({
@@ -4249,7 +4249,7 @@ function addAssistantMessageToAccumulator(
   turnAccumulator.set(turnKey, created);
 }
 
-function addAssistantImageProjection(
+function addAssistantBlockProjection(
   acc: AssistantTurnAccumulator,
   blocks: ReadonlyArray<OpenContentBlock>,
   resolutions: ReadonlyArray<AssistantMarkdownImageResolution>,
@@ -4266,7 +4266,6 @@ function addAssistantImageProjection(
     if (match) match.index = match.index === undefined ? offset + i : null;
     const generated =
       block.type === "tool_call" && block.toolName === "image_generation";
-    if (block.type !== "text" && !generated) continue;
     if (acc.blockOwners) {
       // Shared immutable blocks can occur in two different records.
       let occurrence = block;
@@ -4433,7 +4432,7 @@ function addLiveAssistantImageProjection(
     const [onlyMessageId] = liveResolutionMessageIds;
     ownerMessageId = liveResolutionMessageIds.size === 1 ? onlyMessageId : null;
   }
-  addAssistantImageProjection(
+  addAssistantBlockProjection(
     acc,
     liveAssistant.blocks,
     ownerMessageId === null
@@ -6368,6 +6367,15 @@ function placeObjectArtifactCards(
   return ordered;
 }
 
+function setSegmentSource(
+  segment: MessageSegment,
+  sourceMessageId: string,
+): void {
+  segment.sourceMessageId = sourceMessageId;
+  if (segment.kind === "tool" && segment.toolName === "image_generation")
+    segment.imageCardId = imageCardId(sourceMessageId, segment.id);
+}
+
 function buildAssistantSegments(
   blocks: ReadonlyArray<OpenContentBlock>,
   checkpointView: CheckpointManifestView | null,
@@ -6405,6 +6413,7 @@ function buildAssistantSegments(
     return computed;
   };
   for (const block of placeObjectArtifactCards(blocks)) {
+    const sourceMessageId = imageProjection.blockOwners?.get(block);
     if (
       block.type === "error" &&
       codexRetryVisibility(
@@ -6415,6 +6424,7 @@ function buildAssistantSegments(
     ) {
       flat.push({
         id: block.blockId,
+        ...(sourceMessageId === undefined ? {} : { sourceMessageId }),
         kind: "provider_notice",
         status: "streaming",
         noticeKind: "harness_message",
@@ -6430,17 +6440,14 @@ function buildAssistantSegments(
     }
     const segment = blockToSegment(block);
     if (segment === null) continue;
+    if (sourceMessageId !== undefined)
+      setSegmentSource(segment, sourceMessageId);
     if (segment.kind !== "text") {
-      const owner = imageProjection.blockOwners?.get(block);
-      if (segment.kind === "tool" && owner !== undefined)
-        segment.imageCardId = imageCardId(owner, segment.id);
       flat.push(segment);
       continue;
     }
     const key =
-      imageProjection.blockOwners === null
-        ? block.blockId
-        : imageProjection.blockOwners.get(block);
+      imageProjection.blockOwners === null ? block.blockId : sourceMessageId;
     const resolutions =
       key === undefined
         ? NO_IMAGE_RESOLUTIONS
@@ -6577,6 +6584,9 @@ function withToolCardParents(
  */
 function toolCardParent(tool: ToolSegment): SubagentSegment {
   return {
+    ...(tool.sourceMessageId === undefined
+      ? {}
+      : { sourceMessageId: tool.sourceMessageId }),
     id: tool.id,
     kind: "subagent",
     toolImageResults: tool.imageResults,
@@ -7296,10 +7306,12 @@ function dedupeAndFoldRequestRows(rows: ReadonlyArray<MessageSegment>): {
   // Keyed by kind too: a Codex approval can share its command's id.
   const chosen = new Map<string, MessageSegment>();
   const keyOf = (segment: MessageSegment): string | null => {
-    if (segment.kind === "tool")
-      return `tool:${segment.imageCardId ?? segment.id}`;
-    if (segment.kind === "file_change" || segment.kind === "approval")
-      return `${segment.kind}:${segment.id}`;
+    if (
+      segment.kind === "tool" ||
+      segment.kind === "file_change" ||
+      segment.kind === "approval"
+    )
+      return `${segment.kind}:${segmentKey(segment)}`;
     return null;
   };
   const isStamped = (segment: MessageSegment): boolean =>
