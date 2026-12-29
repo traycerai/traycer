@@ -190,7 +190,9 @@ function connectedLine(
 ): string {
   const jiraBots = jiraBotsOf(service);
   if (jiraBots !== undefined && jiraBots.count > 0)
-    return COPY.jiraConnected(jiraBots.siteUrls);
+    return service?.tools?.status === "connected"
+      ? COPY.jiraAndToolsConnected(jiraBots.siteUrls)
+      : COPY.jiraConnected(jiraBots.siteUrls);
   return COPY.connected(connectorShownAccount(service) ?? address);
 }
 
