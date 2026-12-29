@@ -742,13 +742,36 @@ it("shows the outside writer's face, name and place on the left in the activity 
 });
 
 describe("messages from outside, in a bot's thread", () => {
-  it("gives a connection's note the bot's face", async () => {
+  it("shows no bot's face in a person's own chat, folded or open, only the writer's", async () => {
+    mount(
+      scene(null, [
+        ...rowsOf([
+          sentFromOutside(VIEWER_ID, "Dan Kim", 1),
+          changedAccount(connectionNoteId("install-1", "delivery-1"), 2),
+        ]),
+        bubbleRow(1, "Yes, it is green.", 110, false),
+      ]),
+    );
+    await settle();
+    expect(document.querySelector("[data-courier-author]")).toBeNull();
+    expect(document.querySelector(MASCOT)).toBeNull();
+
+    await openOutsideMessages();
+    expect(
+      [...document.querySelectorAll("[data-courier-author]")].map((mark) =>
+        mark.getAttribute("data-courier-author"),
+      ),
+    ).toEqual(["person"]);
+    expect(document.querySelector(MASCOT)).toBeNull();
+    expect(useCourierGroupChatStore.getState().chatIds).not.toHaveProperty(BOT);
+  });
+
+  it("gives a connection's note the bot's face in a team's chat", async () => {
     const id = connectionNoteId("install-1", "delivery-1");
     mount(
-      scene(
-        null,
+      teamScene(
         rowsOf([
-          sentFromOutside(VIEWER_ID, "Dan Kim", 1),
+          sentFromOutside("env_team", "Dan Kim", 1),
           changedAccount(id, 2),
         ]),
       ),

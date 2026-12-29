@@ -94,8 +94,9 @@ const CONTENT_COLUMN = "flex min-w-0 flex-1 flex-col";
  * A row of a bot's conversation. In a chat where more than one person wrote,
  * the bot's rows and other people's sit beside a column that holds the
  * author's face on the row each of their runs opens with, and another
- * person's run opens with their name. The viewer's own rows, and every row of
- * a chat only the viewer wrote in, are drawn as they are.
+ * person's run opens with their name. In a personal chat only a message from
+ * a connected service does, beside its writer's face. The viewer's own rows,
+ * and every row of a chat only the viewer wrote in, are drawn as they are.
  *
  * Every row keeps the same elements whether the chat is a group chat or not,
  * the face column hidden where it holds nothing, so a chat becoming one
@@ -113,7 +114,7 @@ export function CourierRowAuthor(props: {
   const note = isConnectionNote(message);
   const bot = marks.group && (note || message.role === "assistant");
   const author = useRowAuthor(message.id);
-  const other = marks.group && marks.otherPersonRows.has(rowKey);
+  const other = marks.otherPersonRows.has(rowKey);
   const mark = authorMark(bot, other);
   const opensRun = note || marks.authorStart.has(rowKey);
   const botOpens = bot && opensRun;

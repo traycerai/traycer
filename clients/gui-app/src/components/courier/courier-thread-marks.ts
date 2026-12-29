@@ -66,16 +66,17 @@ export interface CourierThreadMarks {
   /**
    * Whether the chat is a team environment's and another person wrote in it: a
    * member other than the viewer, or someone in Slack. Only then, or in a
-   * conversation between two chats, does a run show who wrote it.
+   * conversation between two chats, do the bot's runs show its face.
    */
   readonly group: boolean;
   /** List key of the item each run of the bot or of another person opens on. */
   readonly authorStart: ReadonlySet<string>;
   /**
-   * List key of each message another person wrote, in a group chat, with
-   * their member id: `null` for someone the chat cannot name, a Slack author
-   * with no linked member, or a member who answered one of the bot's requests
-   * whose record does not say which.
+   * List key of each message another person wrote, with their member id:
+   * `null` for someone the chat cannot name, a Slack author with no linked
+   * member, or a member who answered one of the bot's requests whose record
+   * does not say which. In a personal chat only a message from a connected
+   * service is one.
    */
   readonly otherPersonRows: ReadonlyMap<string, string | null>;
   /**
@@ -473,7 +474,6 @@ const activityWriters = new WeakMap<object, boolean>();
 function holdsOtherPersonMessage(
   row: TranscriptListRow,
   authorship: Authorship,
-  teamChat: boolean,
 ): boolean {
   if (row.kind !== "hydrated") return false;
   if (row.activity?.content.kind === "head") {
@@ -490,9 +490,6 @@ function holdsOtherPersonMessage(
     return written;
   }
   if (row.model.role !== "user") return false;
-  // A fork can carry its source's members. A message from a connected service
-  // still has an outside author, even on a personal computer.
-  if (!teamChat && row.model.externalMessage === undefined) return false;
   return (
     !isExternalNoteLine(row.model) &&
     row.model.externalMessage?.webhook === undefined &&
@@ -630,10 +627,9 @@ function isGroupChat(
 ): boolean {
   return (
     context.authors !== null ||
-    (context.teamChat && context.group) ||
-    rows.some((row) =>
-      holdsOtherPersonMessage(row, authorship, context.teamChat),
-    )
+    (context.teamChat &&
+      (context.group ||
+        rows.some((row) => holdsOtherPersonMessage(row, authorship))))
   );
 }
 
@@ -726,7 +722,12 @@ function walkMessage(
     endRun(walk, marks);
     return;
   }
-  const side = marks.group ? personSide(message, authorship) : "you";
+  // In a personal chat only a message from a connected service is another
+  // person's: a fork can carry its source's members.
+  const side =
+    marks.group || message.externalMessage !== undefined
+      ? personSide(message, authorship)
+      : "you";
   walkPersonRow(walk, { key: row.key, at, messageId: message.id, side }, marks);
   if (isPersonBubble(message)) {
     placeTime(
