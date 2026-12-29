@@ -8,7 +8,6 @@
  * denial is respected without nagging, no failure ever escapes, and a tapped
  * push becomes the GUI's activation envelope - buffered across cold start.
  */
-import { createHash } from "node:crypto";
 import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
 import type { AppInfo } from "@capacitor/app";
 import type { DeviceInfo } from "@capacitor/device";
@@ -963,77 +962,52 @@ describe("MobilePushRegistration", () => {
     expect(received).toHaveLength(2);
   });
 
-  const threadRoute = {
-    kind: "artifact",
-    epicId: "epic-1",
-    artifactId: "art-1",
-    threadId: "thread-1",
-  };
-
-  /** How a push names the person it was sent to. */
-  const recipientOf = (userId: string) =>
-    createHash("sha256").update(userId).digest("hex").slice(0, 16);
-
-  it.each([
-    {
-      sentTo: "another account",
-      signedIn: "user-1",
-      recipient: recipientOf("user-2"),
-      opens: "the notification list",
-      payload: {},
-    },
-    {
-      sentTo: "the signed-in person",
-      signedIn: "user-1",
-      recipient: recipientOf("user-1"),
-      opens: "the thread",
-      payload: expect.objectContaining({ route: threadRoute }),
-    },
-    {
-      sentTo: "nobody by name",
-      signedIn: "user-1",
-      recipient: null,
-      opens: "the thread",
-      payload: expect.objectContaining({ route: threadRoute }),
-    },
-    {
-      sentTo: "an account while nobody is signed in",
-      signedIn: null,
-      recipient: recipientOf("user-2"),
-      opens: "the thread",
-      payload: expect.objectContaining({ route: threadRoute }),
-    },
-  ])(
-    "opens $opens for a tapped push sent to $sentTo",
-    async ({ signedIn, recipient, payload }) => {
-      const plugin = fakePlugin({
-        permission: "denied",
-        afterRequest: "denied",
+  it("hands a tapped push's recipient on, keeping two taps in order while the stored sign-in is slow to read", async () => {
+    const plugin = fakePlugin({
+      permission: "denied",
+      afterRequest: "denied",
+    });
+    const { push } = controller({
+      plugin,
+      registerResult: OK,
+      removeResult: OK,
+    });
+    const source = new FakeTokenSource();
+    source.emitSignedIn(credentials("user-1", FRESH_BEARER));
+    push.start(source, NO_RESUME);
+    await drain();
+    const stored = await source.get();
+    let release: () => void = () => undefined;
+    const held = new Promise<StoredCredentials | null>((resolve) => {
+      release = () => resolve(stored);
+    });
+    vi.spyOn(source, "get").mockReturnValue(held);
+    const received: unknown[] = [];
+    const bothArrived = new Promise<void>((resolve) => {
+      push.onClick((payload) => {
+        received.push(payload);
+        if (received.length === 2) resolve();
       });
-      const { push } = controller({
-        plugin,
-        registerResult: OK,
-        removeResult: OK,
-      });
-      const source = new FakeTokenSource();
-      if (signedIn !== null) {
-        source.emitSignedIn(credentials(signedIn, FRESH_BEARER));
-      }
-      push.start(source, NO_RESUME);
-      await drain();
-      const clicked = new Promise<unknown>((resolve) => push.onClick(resolve));
+    });
 
-      plugin.emitAction({
-        entryId: "entry-1",
-        epicId: "epic-1",
-        commentArtifactId: "art-1",
-        commentThreadId: "thread-1",
-        ...(recipient === null ? {} : { recipient }),
-      });
+    plugin.emitAction({
+      entryId: "entry-1",
+      epicId: "epic-1",
+      chatId: null,
+      recipient: "0123456789abcdef",
+    });
+    plugin.emitAction({ entryId: "entry-2", epicId: "epic-2", chatId: null });
+    release();
+    await bothArrived;
 
-      expect(await clicked).toEqual(payload);
-    },
-  );
+    expect(received).toEqual([
+      expect.objectContaining({
+        feed: { source: "cloud", id: "entry-1" },
+        recipient: "0123456789abcdef",
+      }),
+      expect.objectContaining({ feed: { source: "cloud", id: "entry-2" } }),
+    ]);
+  });
 
   it("holds a press handed to it until the GUI subscribes", () => {
     const { push } = controller({

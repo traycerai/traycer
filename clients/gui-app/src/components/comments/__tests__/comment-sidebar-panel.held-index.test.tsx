@@ -117,6 +117,7 @@ async function openThread(): Promise<void> {
         <EpicViewTabContext value={TAB_ID}>
           <CommentSidebarPanel
             epicId={EPIC_ID}
+            viewTabId={TAB_ID}
             activeArtifactId="doc"
             activeArtifactType="ticket"
           />

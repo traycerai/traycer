@@ -1028,7 +1028,8 @@ export function useEpicRouteSynchronization(
   // reverts the panel when the active artifact stops supporting comments.
   // Each (focusedAt, threadId) combination fires once via the de-dupe ref so
   // manual user interactions (closing the comments panel) aren't fought by
-  // stale route state.
+  // stale route state. One the person turned away from while it waited shows
+  // nothing, unless they go back to it.
   const lastDeepLinkRef = useRef<string | null>(null);
   useEffect(() => {
     if (!snapshotLoaded) return;
@@ -1036,15 +1037,17 @@ export function useEpicRouteSynchronization(
     if (focusArtifactId === undefined) return;
     if (!legacyFocusHonorableAfterArtifactActivation) return;
     if (activeArtifactId !== focusArtifactId) return;
+    if (focusRequestRetired) return;
     const key = `${epicId}|${focusedAt ?? ""}|${focusThreadId}`;
     if (lastDeepLinkRef.current === key) return;
-    const type = landingRecords.find(
-      (record) => record.id === focusArtifactId,
-    )?.type;
-    // Its kind decides how the thread is shown in the artifact. A task read
-    // through the index lane knows it only from a live pin: until one answers,
-    // and for an artifact the index does not hold, the link waits unconsumed.
-    if (type === undefined && landingIndex.readsIndex) return;
+    // A task read through the index lane lists an artifact's comments only by
+    // its live pin: until one answers, and for an artifact the index does not
+    // hold, the link waits unconsumed.
+    if (
+      landingIndex.readsIndex &&
+      !landingRecords.some((record) => record.id === focusArtifactId)
+    )
+      return;
     lastDeepLinkRef.current = key;
     openCommentThread(
       {
@@ -1053,7 +1056,6 @@ export function useEpicRouteSynchronization(
         viewTabId: tabId,
         usesModal: usesModalTaskPanel(tabId),
       },
-      type,
       focusThreadId,
     );
   }, [
@@ -1062,6 +1064,7 @@ export function useEpicRouteSynchronization(
     focusArtifactId,
     focusedAt,
     activeArtifactId,
+    focusRequestRetired,
     legacyFocusHonorableAfterArtifactActivation,
     epicId,
     tabId,

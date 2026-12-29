@@ -1,5 +1,4 @@
 import { useCallback } from "react";
-import type { CommentArtifactKind } from "@/lib/comments/artifact-comment-kind";
 import {
   openArtifactComments,
   openCommentThread,
@@ -12,7 +11,6 @@ export interface ActivateCommentThreadTarget {
   readonly artifactId: string;
   /** The epic view tab whose comments surface should come forward. */
   readonly viewTabId: string;
-  readonly artifactType?: CommentArtifactKind;
 }
 
 /**
@@ -31,16 +29,12 @@ export interface ActivateCommentThreadTarget {
 export function useActivateCommentThread(
   target: ActivateCommentThreadTarget,
 ): (threadId: string) => void {
-  const { epicId, artifactId, viewTabId, artifactType } = target;
+  const { epicId, artifactId, viewTabId } = target;
   const usesModal = useUsesModalTaskPanel(viewTabId);
   return useCallback(
     (threadId: string) =>
-      openCommentThread(
-        { epicId, artifactId, viewTabId, usesModal },
-        artifactType,
-        threadId,
-      ),
-    [epicId, artifactId, viewTabId, usesModal, artifactType],
+      openCommentThread({ epicId, artifactId, viewTabId, usesModal }, threadId),
+    [epicId, artifactId, viewTabId, usesModal],
   );
 }
 

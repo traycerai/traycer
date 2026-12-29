@@ -10,7 +10,6 @@ import {
   useContext,
   useEffect,
   useEffectEvent,
-  useId,
   useMemo,
   useState,
   useSyncExternalStore,
@@ -28,6 +27,7 @@ import { useActivateCommentThread } from "@/hooks/comments/use-activate-comment-
 import { useFrameCommentThreads } from "@/hooks/comments/use-frame-comment-threads";
 import { useFrameCommentsEnabled } from "@/hooks/comments/use-frame-comments-enabled";
 import { usePaneFocused } from "@/components/epic-tabs/pane-visibility-context";
+import { useTileBodyVisible } from "@/components/epic-canvas/hooks/use-tile-body-visible";
 import { TileFindContext } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
 import {
   getActiveTileOwner,
@@ -472,10 +472,7 @@ export function CanvasCommentPointPins(props: {
     scope.artifactId,
     "canvas",
   );
-  const activate = useActivateCommentThread({
-    ...scope,
-    artifactType: "canvas",
-  });
+  const activate = useActivateCommentThread(scope);
   const activeThreadId = useActiveThreadId(scope.epicId);
   const pendingStatuses = usePendingCommentStatuses(
     scope.epicId,
@@ -622,7 +619,6 @@ export function CanvasCommentIndex(props: {
   readonly draftOwner: AnchoredDraftOwner;
 }) {
   const { scope, registry, draftOwner } = props;
-  const editorId = useId();
   const view = useSyncExternalStore(registry.subscribe, () => registry.view);
   const adoptedTexts = useSyncExternalStore(
     registry.subscribe,
@@ -634,9 +630,9 @@ export function CanvasCommentIndex(props: {
     scope.artifactType,
   );
   const focused = usePaneFocused();
-  const inActiveTile = useIsActiveTileOwner(
-    useContext(TileFindContext)?.tileInstanceId ?? null,
-  );
+  const tileInstanceId = useContext(TileFindContext)?.tileInstanceId ?? null;
+  const inActiveTile = useIsActiveTileOwner(tileInstanceId);
+  const isOnScreen = useTileBodyVisible();
   const paths = view?.order ?? [];
   const sources = paths.map((path) => view?.sourceForBoard(path) ?? null);
   // Every board of a view is read through one reader.
@@ -702,13 +698,11 @@ export function CanvasCommentIndex(props: {
     return registerCommentEditor({
       epicId: scope.epicId,
       artifactId: scope.artifactId,
-      tileId: editorId,
+      tileInstanceId,
       draftOwner,
-      // An opened thread moves the view it was opened in, of the several that
-      // the panes of a split task can show.
       isActive: focused && inActiveTile,
+      isOnScreen,
       reveal: (threadId) => {
-        if (!focused) return false;
         const thread = threads?.find(
           (candidate) => candidate.threadId === threadId,
         );
@@ -739,10 +733,11 @@ export function CanvasCommentIndex(props: {
   }, [
     scope.epicId,
     scope.artifactId,
-    editorId,
+    tileInstanceId,
     draftOwner,
     focused,
     inActiveTile,
+    isOnScreen,
     threads,
     view,
   ]);

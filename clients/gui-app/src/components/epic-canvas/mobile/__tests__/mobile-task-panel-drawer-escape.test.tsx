@@ -685,8 +685,9 @@ describe("a failed comment and the phone's drawer", () => {
     registerCommentEditor({
       epicId: COMMENT_EPIC_ID,
       artifactId: CANVAS_ID,
-      tileId: CANVAS_TILE,
+      tileInstanceId: CANVAS_TILE,
       isActive: true,
+      isOnScreen: true,
       draftOwner: { tileId: CANVAS_TILE },
       reveal: () => true,
     });

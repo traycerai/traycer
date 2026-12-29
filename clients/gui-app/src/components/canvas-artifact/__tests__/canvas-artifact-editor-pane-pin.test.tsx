@@ -3,6 +3,7 @@ import { routerAdapterFor } from "@/lib/keybindings/router-adapter";
 import { useTabRecoveryHistory } from "@/lib/tab-recovery/history";
 import { reopenClosedTab } from "@/lib/tab-recovery/reopen";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 import {
   resetTabsStoreForTest,
@@ -36,7 +37,11 @@ import { SurfacePresentationBoundary } from "@/components/layout/surface-present
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
 import { useAnchorPositionsStore } from "@/stores/comments/anchor-positions-store";
-import { revealCommentThreadAnchor } from "@/lib/comments/comment-editor-registry";
+import {
+  clearCommentEditorRegistryForTests,
+  requestCommentThreadAnchorReveal,
+} from "@/lib/comments/comment-editor-registry";
+import { putTileInFront } from "@/lib/comments/__tests__/comment-tile-test-support";
 import {
   composerEditorAt,
   typeIntoEditor,
@@ -179,25 +184,30 @@ function EditorInProvider() {
   );
 }
 
-function tree(draftOwner: string): ReactNode {
+/** The canvas as the tile `tileInstanceId` draws it. */
+function tree(tileInstanceId: string): ReactNode {
   return (
-    <QueryClientProvider client={new QueryClient()}>
-      <TooltipProvider>
-        <SurfacePresentationBoundary visible focused>
-          <CanvasSelectionProvider
-            draftOwner={draftOwner}
-            epicId="epic-1"
-            artifactId={ARTIFACT_ID}
-            artifactTitle="Canvas"
-            artifactType="canvas"
-            hostId="host-1"
-            viewTabId="tab-1"
-          >
-            <EditorInProvider />
-          </CanvasSelectionProvider>
-        </SurfacePresentationBoundary>
-      </TooltipProvider>
-    </QueryClientProvider>
+    <TileFindContext
+      value={{ tileInstanceId, registerAdapter: () => () => undefined }}
+    >
+      <QueryClientProvider client={new QueryClient()}>
+        <TooltipProvider>
+          <SurfacePresentationBoundary visible focused>
+            <CanvasSelectionProvider
+              draftOwner={tileInstanceId}
+              epicId="epic-1"
+              artifactId={ARTIFACT_ID}
+              artifactTitle="Canvas"
+              artifactType="canvas"
+              hostId="host-1"
+              viewTabId="tab-1"
+            >
+              <EditorInProvider />
+            </CanvasSelectionProvider>
+          </SurfacePresentationBoundary>
+        </TooltipProvider>
+      </QueryClientProvider>
+    </TileFindContext>
   );
 }
 
@@ -217,6 +227,8 @@ afterEach(() => {
   projections.layout = null;
   listed.threads = [];
   leaveEveryTile();
+  clearCommentEditorRegistryForTests();
+  useCommentThreadsStore.setState({ activeByEpicId: {} });
 });
 
 /** The canvas in two tiles of a split task, which draw the same document. */
@@ -225,13 +237,7 @@ function renderInTwoTiles(
 ): readonly [HTMLElement, HTMLElement] {
   projections.layout = layout;
   const inTile = (tileInstanceId: string): HTMLElement =>
-    render(
-      <TileFindContext
-        value={{ tileInstanceId, registerAdapter: () => () => undefined }}
-      >
-        {tree(tileInstanceId)}
-      </TileFindContext>,
-    ).container;
+    render(tree(tileInstanceId)).container;
   return [inTile("tile-first"), inTile("tile-second")];
 }
 
@@ -633,8 +639,11 @@ describe("a comment on an item drawn on the canvas", () => {
 
     function openThread(threadId: string): void {
       act(() => {
-        expect(revealCommentThreadAnchor("epic-1", ARTIFACT_ID, threadId)).toBe(
-          true,
+        putTileInFront("tab-1", "canvas-tile");
+        useCommentThreadsStore.getState().setActiveThread("epic-1", threadId);
+        requestCommentThreadAnchorReveal(
+          { epicId: "epic-1", artifactId: ARTIFACT_ID, viewTabId: "tab-1" },
+          threadId,
         );
       });
       act(() => {
@@ -944,7 +953,10 @@ describe("a comment on an item drawn on the canvas", () => {
       const [firstSpot, secondSpot] = spots();
       expect(secondSpot).toEqual(firstSpot);
       // The press makes its pane the active one, as it does in the app.
-      act(() => activateTile("tile-second", ARTIFACT_ID));
+      act(() => {
+        activateTile("tile-second", ARTIFACT_ID);
+        putTileInFront("tab-1", "tile-second");
+      });
 
       fireEvent.click(pinIn(panes[1]));
       act(() => {

@@ -1904,6 +1904,13 @@ function holdHelperBot(handle: OpenEpicStoreHandle): void {
 const CHOOSE_WHO = { name: "Choose who to send to" };
 
 function shareableThreads(threads: readonly CommentThreadWire[]) {
+  return threadList(threads, () => undefined);
+}
+
+function threadList(
+  threads: readonly CommentThreadWire[],
+  onActivateThread: (threadId: string) => void,
+) {
   return (
     <QueryClientProvider client={queryClient}>
       <EpicSessionContext value={defaultEpicHandle}>
@@ -1918,7 +1925,7 @@ function shareableThreads(threads: readonly CommentThreadWire[]) {
             anchorPositions={{ positions: new Map() }}
             currentUserId="user-2"
             canModerate={false}
-            onActivateThread={() => undefined}
+            onActivateThread={onActivateThread}
           />
         </EpicViewTabContext>
       </EpicSessionContext>
@@ -2150,6 +2157,7 @@ describe("<CommentSidebarPanel /> managing a thread somebody else started", () =
           <EpicSessionHostClientContext.Provider value={hostClientRef.current}>
             <CommentSidebarPanel
               epicId={EPIC_ID}
+              viewTabId="tab-1"
               activeArtifactId={ARTIFACT_ID}
               activeArtifactType="spec"
             />
@@ -2236,6 +2244,33 @@ describe("<CommentSidebar /> filter on an opened comment", () => {
 
     expect(selectedFilter()).toBe("Resolved");
     expect(screen.getByText("already settled")).toBeTruthy();
+  });
+
+  it("brings the card into view once at each opening, also of the thread open already", () => {
+    const scroll = vi
+      .spyOn(HTMLElement.prototype, "scrollIntoView")
+      .mockImplementation(() => undefined);
+    const list = () =>
+      threadList([open], (threadId) =>
+        useCommentThreadsStore.getState().setFlashThread(EPIC_ID, threadId),
+      );
+    const view = render(list());
+    const header = () =>
+      screen.getByRole("button", { expanded: true, name: /still open/ });
+
+    openThread(open.threadId);
+    expect(scroll).toHaveBeenCalledTimes(1);
+    openThread(open.threadId);
+    expect(scroll).toHaveBeenCalledTimes(2);
+    view.rerender(list());
+    expect(scroll).toHaveBeenCalledTimes(2);
+
+    const toggle = header();
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(toggle);
+    expect(scroll).toHaveBeenCalledTimes(3);
+    scroll.mockRestore();
   });
 
   it("keeps a filter picked while the opened comment is not listed yet", () => {

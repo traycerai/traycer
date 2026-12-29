@@ -19,6 +19,12 @@ import { isMainToWorkerFrame } from "@traycer-clients/shared/replica-runtime/wor
 import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schemas";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 import { CommentThreadCard } from "@/components/comments/comment-thread-card";
+import {
+  clearCommentEditorRegistryForTests,
+  requestCommentThreadAnchorReveal,
+} from "@/lib/comments/comment-editor-registry";
+import { showTiles } from "@/lib/comments/__tests__/comment-tile-test-support";
+import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 import type { EpicNodeRef } from "@/stores/epics/canvas/types";
 import { NO_INDEX_WRITES } from "@/stores/epics/artifact-index/index-write-overlay";
 import { EMPTY_TREE_SLICE } from "@/stores/epics/open-epic/types";
@@ -251,18 +257,25 @@ vi.mock("@/hooks/scroll/use-native-div-scroll-restoration", () => ({
     onScroll: () => undefined,
   }),
 }));
-vi.mock("@/lib/comments/comment-editor-registry", () => ({
-  registerCommentEditor: ({
-    editor,
-  }: {
-    readonly editor: import("@tiptap/core").Editor;
-  }) => {
-    bodyFixture.editor = editor;
-    return () => {
-      bodyFixture.editor = null;
-    };
-  },
-}));
+vi.mock("@/lib/comments/comment-editor-registry", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/lib/comments/comment-editor-registry")
+    >();
+  return {
+    ...actual,
+    registerCommentEditor: (
+      args: Parameters<typeof actual.registerCommentEditor>[0],
+    ) => {
+      bodyFixture.editor = args.editor ?? null;
+      const unregister = actual.registerCommentEditor(args);
+      return () => {
+        bodyFixture.editor = null;
+        unregister();
+      };
+    },
+  };
+});
 vi.mock("@/lib/comments/start-comment-draft", () => ({
   startCommentDraft: () => ({ started: false }),
 }));
@@ -2023,6 +2036,71 @@ describe("saved comment highlights while the thread list loads", () => {
       expect(highlighted()).toEqual(["listed", "pending"]);
     } finally {
       body.unmount();
+      collaboration.awareness.destroy();
+      collaboration.doc.destroy();
+      bodyFixture.fragment = null;
+      bodyFixture.awareness = null;
+      bodyFixture.threads = null;
+      bodyFixture.store = null;
+      bodyFixture.editor = null;
+    }
+  });
+});
+
+describe("an opened thread's place in two Markdown tiles", () => {
+  it("is left to the front tile until that tile's editor is there", async () => {
+    const collaboration = makeDocument([`before ${QUOTE} after`]);
+    seedThreadAnchor(collaboration, "thread-two-tiles", 1, 7);
+    bodyFixture.fragment = collaboration.doc.getXmlFragment("default");
+    bodyFixture.awareness = collaboration.awareness;
+    bodyFixture.threads = [thread(QUOTE, false, "thread-two-tiles")];
+    bodyFixture.store = createBodyStore();
+    const scroll = vi
+      .spyOn(HTMLElement.prototype, "scrollIntoView")
+      .mockImplementation(() => undefined);
+    const tile = (instanceId: string) =>
+      render(
+        <CollabTileBody
+          node={{ ...NODE, instanceId }}
+          viewTabId="view-two-tiles"
+          tileId={instanceId}
+          isActive
+          testId={instanceId}
+        />,
+      );
+    try {
+      showTiles("view-two-tiles", ["tile-front", "tile-behind"], "tile-front");
+      tile("tile-behind");
+      scroll.mockClear();
+
+      act(() => {
+        useCommentThreadsStore
+          .getState()
+          .setActiveThread(EPIC_ID, "thread-two-tiles");
+        requestCommentThreadAnchorReveal(
+          {
+            epicId: EPIC_ID,
+            artifactId: ARTIFACT_ID,
+            viewTabId: "view-two-tiles",
+          },
+          "thread-two-tiles",
+        );
+      });
+      expect(scroll).not.toHaveBeenCalled();
+      const front = tile("tile-front");
+
+      await waitFor(() => expect(scroll).toHaveBeenCalled());
+      expect(
+        scroll.mock.contexts.map(
+          (element) =>
+            element instanceof Node && front.container.contains(element),
+        ),
+      ).toEqual([true]);
+    } finally {
+      cleanup();
+      clearCommentEditorRegistryForTests();
+      useCommentThreadsStore.getState().setActiveThread(EPIC_ID, null);
+      scroll.mockRestore();
       collaboration.awareness.destroy();
       collaboration.doc.destroy();
       bodyFixture.fragment = null;

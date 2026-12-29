@@ -28,6 +28,7 @@ import {
   disposeIndexLaneRig,
   type IndexLaneRig,
 } from "@/lib/host/test-support/index-lane-session-rig";
+import { showTiles } from "@/lib/comments/__tests__/comment-tile-test-support";
 import { registerCommentEditor } from "@/lib/comments/comment-editor-registry";
 import { artifactIndexLaneServed } from "@/lib/registries/artifact-index-seam";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
@@ -193,6 +194,7 @@ function tree(panel: boolean) {
           <EpicViewTabContext value={TAB_ID}>
             <CommentSidebarPanel
               epicId={EPIC_ID}
+              viewTabId={TAB_ID}
               activeArtifactId="doc"
               activeArtifactType="ticket"
             />
@@ -799,16 +801,23 @@ describe("the comments panel while the task's index is held", () => {
     },
   );
 
-  it("opens a thread's anchor during a hold, sending nothing and opening no tile", async () => {
+  it("opens a thread's anchor during a hold in the view's front tile, sending nothing and opening no tile", async () => {
     await openThread();
-    const reveal = vi.fn(() => true);
-    const stop = registerCommentEditor({
-      epicId: EPIC_ID,
-      artifactId: "doc",
-      tileId: "tile-doc",
-      isActive: true,
-      reveal,
-    });
+    showTiles(TAB_ID, ["tile-behind", "tile-front"], "tile-front");
+    const surface = (tileInstanceId: string) => {
+      const reveal = vi.fn(() => true);
+      const stop = registerCommentEditor({
+        epicId: EPIC_ID,
+        artifactId: "doc",
+        tileInstanceId,
+        isActive: true,
+        isOnScreen: true,
+        reveal,
+      });
+      return { reveal, stop };
+    };
+    const behind = surface("tile-behind");
+    const front = surface("tile-front");
     const header = screen.getByText(QUOTED).closest("button");
     if (header === null) throw new Error("no thread header");
     holdAndRender();
@@ -818,10 +827,12 @@ describe("the comments panel while the task's index is held", () => {
     fireEvent.click(header);
     await settle();
 
-    expect(reveal).toHaveBeenCalled();
+    expect(front.reveal).toHaveBeenCalledExactlyOnceWith(THREAD_ID);
+    expect(behind.reveal).not.toHaveBeenCalled();
     expect(sent()).toEqual([]);
     expect(mocks.openTile).not.toHaveBeenCalled();
-    stop();
+    behind.stop();
+    front.stop();
   });
 
   describe.each([false, true])("on a whole list, held: %s", (held) => {

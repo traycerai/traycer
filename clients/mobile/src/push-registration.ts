@@ -44,7 +44,6 @@ import type {
   TokenStoreChange,
 } from "@traycer-clients/shared/platform/runner-host";
 import type { Disposable } from "@traycer-clients/shared/platform/uri-callback";
-import { webCryptoSha256Hex } from "@traycer-clients/shared/cloud-chat/bytes";
 import {
   readAccessTokenExpiryMs,
   readAccessTokenFamilyId,
@@ -61,7 +60,6 @@ import type {
   PushBindingPluginSlice,
   NativeRegisterResult,
 } from "./push-binding";
-import { pushRecipient } from "./delivered-notifications";
 import { approvedBuildAndPhoneDetails } from "./sentry";
 
 /**
@@ -449,7 +447,7 @@ export class MobilePushRegistration {
       .catch(() => this.failProviderRegistration("listener-error"));
     void this.options.plugin
       .addListener("pushNotificationActionPerformed", (action) => {
-        void this.openTappedPush(action.notification.data);
+        this.emitClick(activationPayloadFromPushData(action.notification.data));
       })
       .catch(logPushFailure("attach action listener"));
 
@@ -1080,26 +1078,6 @@ export class MobilePushRegistration {
         }
       },
     };
-  }
-
-  /**
-   * Opens what a tapped push is about. One sent to another account that used
-   * this phone is not in this person's list, so it only opens the list.
-   */
-  private async openTappedPush(data: unknown): Promise<void> {
-    const recipient = isRecord(data) ? readString(data.recipient) : null;
-    const isForAnother =
-      recipient !== null &&
-      (await this.isSignedInAsOther(recipient).catch(() => false));
-    this.emitClick(isForAnother ? {} : activationPayloadFromPushData(data));
-  }
-
-  private async isSignedInAsOther(recipient: string): Promise<boolean> {
-    const userId = await this.signedInUserId();
-    return (
-      userId !== null &&
-      (await pushRecipient(userId, webCryptoSha256Hex)) !== recipient
-    );
   }
 
   /** Hands the GUI a press, held until it subscribes: a tap or a chat link. */
@@ -2038,7 +2016,8 @@ function readString(value: unknown): string | null {
  * told answer, opens the chat there. A row about a comment opens the artifact
  * with that thread. Anything less returns `{}`, which the bridge parses as
  * `unknown` and answers by opening the notification center - the honest
- * fallback, never a dropped tap.
+ * fallback, never a dropped tap. The bridge also decides, by `recipient`, what
+ * a push for another account opens.
  */
 export function activationPayloadFromPushData(data: unknown): unknown {
   const record = isRecord(data) ? data : {};
@@ -2056,12 +2035,14 @@ export function activationPayloadFromPushData(data: unknown): unknown {
     commentPushTarget(record, epicId) ??
     coarsePushRoute(record, epicId, chatId);
   if (entryId === null || route === null) return {};
+  const recipient = readString(record.recipient);
   return {
     kind: "notificationActivation",
     version: 1,
     route,
     feed: { source: "cloud", id: entryId },
     originHostId,
+    ...(recipient === null ? {} : { recipient }),
   };
 }
 

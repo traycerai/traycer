@@ -81,7 +81,11 @@ vi.mock("@/lib/links/open-link", () => ({
 import PptxPreview from "../pptx-preview";
 import { FileCommentContext } from "../../document-preview/file-comment-context";
 import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
-import { revealCommentThreadAnchor } from "@/lib/comments/comment-editor-registry";
+import {
+  clearCommentEditorRegistryForTests,
+  requestCommentThreadAnchorReveal,
+} from "@/lib/comments/comment-editor-registry";
+import { putTileInFront } from "@/lib/comments/__tests__/comment-tile-test-support";
 
 const comments = vi.hoisted(() => ({
   client: null as HostClient<HostRpcRegistry> | null,
@@ -312,6 +316,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  clearCommentEditorRegistryForTests();
   useAnchoredDraftStore.getState().clearDrafts();
   vi.unstubAllGlobals();
   vi.useRealTimers();
@@ -438,6 +443,7 @@ describe("<PptxPreview />", () => {
         [],
       );
     comments.client = host.requester;
+    putTileInFront(scope.viewTabId, scope.tileId);
     render(
       <QueryClientProvider client={queryClient}>
         <EpicSessionContext value={session}>
@@ -499,7 +505,7 @@ describe("<PptxPreview />", () => {
     );
     scroll.mockClear();
     act(() => {
-      revealCommentThreadAnchor(scope.epicId, scope.artifactId, "saved");
+      requestCommentThreadAnchorReveal(scope, "saved");
     });
     expect(scroll).toHaveBeenCalled();
   });
@@ -654,7 +660,10 @@ describe("<PptxPreview />", () => {
       };
       const panes = await Promise.all(["tile", "tile-second"].map(openDeckIn));
       // The press makes its pane the active one, as it does in the app.
-      act(() => activateTile(pressed, comments.scope.artifactId));
+      act(() => {
+        activateTile(pressed, comments.scope.artifactId);
+        putTileInFront(comments.scope.viewTabId, pressed);
+      });
 
       for (const { tileId, pin } of panes)
         if (tileId === pressed) fireEvent.click(pin);
@@ -664,6 +673,64 @@ describe("<PptxPreview />", () => {
       );
     },
   );
+
+  it("leaves a thread's place to the front pane while its deck loads", async () => {
+    const previousThreads = useCommentThreadsStore.getState();
+    const session = openStoreForTest({
+      epicId: comments.scope.epicId,
+      userId: "viewer",
+      factories: silentLaneFactories(),
+      writeCommand: null,
+    });
+    const scroll = vi
+      .spyOn(HTMLElement.prototype, "scrollIntoView")
+      .mockImplementation(() => undefined);
+    onTestFinished(() => {
+      cleanup();
+      session.dispose();
+      scroll.mockRestore();
+      useCommentThreadsStore.setState(previousThreads);
+    });
+    const deckIn = (tileId: string) =>
+      render(
+        <QueryClientProvider client={new QueryClient()}>
+          <EpicSessionContext value={session}>
+            <FileCommentContext value={{ ...comments.scope, tileId }}>
+              <PptxPreview {...baseProps({})} />
+            </FileCommentContext>
+          </EpicSessionContext>
+        </QueryClientProvider>,
+      ).container;
+    putTileInFront(comments.scope.viewTabId, "tile");
+    stubFetchWith(buildPptx(DECK));
+    const behind = deckIn("tile-second");
+    await within(behind).findByRole("button", { name: "Comments, 1 open" });
+    const front = Promise.withResolvers<{ blob: () => Promise<Blob> }>();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => front.promise),
+    );
+    const inFront = deckIn("tile");
+
+    act(() => {
+      useCommentThreadsStore
+        .getState()
+        .setActiveThread(comments.scope.epicId, "saved");
+      requestCommentThreadAnchorReveal(comments.scope, "saved");
+    });
+    expect(scroll).not.toHaveBeenCalled();
+    front.resolve({
+      blob: () => Promise.resolve(new Blob([buildPptx(DECK).slice()])),
+    });
+
+    await waitFor(() => expect(scroll).toHaveBeenCalled());
+    expect(
+      scroll.mock.contexts.map((node) => {
+        const root = node instanceof Node ? node.getRootNode() : null;
+        return root instanceof ShadowRoot && inFront.contains(root.host);
+      }),
+    ).toEqual([true]);
+  });
 
   it("opens an external hyperlink through the markdown link policy", async () => {
     await renderDeck(DECK, {});

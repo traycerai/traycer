@@ -14,6 +14,7 @@ import {
 } from "@tanstack/react-query";
 import { useEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ReactNode } from "react";
 import { toast } from "sonner";
 import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schemas";
 import type {
@@ -28,6 +29,8 @@ import {
   clearCommentEditorRegistryForTests,
   requestCommentThreadAnchorReveal,
 } from "@/lib/comments/comment-editor-registry";
+import { putTileInFront } from "@/lib/comments/__tests__/comment-tile-test-support";
+import { TileFindContext } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 import { usePendingCommentStore } from "@/stores/comments/pending-comment-store";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
@@ -111,12 +114,36 @@ const SOURCE = {
   resolveOutsideReference: () => null,
 };
 
+/** A surface drawn in the tile `tileInstanceId`. */
+function inTile(tileInstanceId: string, surface: ReactNode) {
+  return (
+    <TileFindContext
+      key={tileInstanceId}
+      value={{ tileInstanceId, registerAdapter: () => () => undefined }}
+    >
+      {surface}
+    </TileFindContext>
+  );
+}
+
+/** A thread opened from the list, for the view's front tile to show. */
+function openPlace(threadId: string): void {
+  act(() => {
+    useCommentThreadsStore.getState().setActiveThread("epic-1", threadId);
+    requestCommentThreadAnchorReveal(
+      { epicId: "epic-1", artifactId: "html-1", viewTabId: "tab-1" },
+      threadId,
+    );
+  });
+}
+
 function treeOn(
   client: QueryClient,
   source: SandboxSource & { kind: "artifact" },
   title: string,
 ) {
-  return (
+  return inTile(
+    "html-tile",
     <QueryClientProvider client={client}>
       <TooltipProvider>
         <HtmlArtifactCommentSurface
@@ -138,7 +165,7 @@ function treeOn(
           commentable
         />
       </TooltipProvider>
-    </QueryClientProvider>
+    </QueryClientProvider>,
   );
 }
 
@@ -208,6 +235,7 @@ function file(sha256: string, mediaType: string) {
 }
 
 beforeEach(() => {
+  putTileInFront("tab-1", "html-tile");
   frames.latest = null;
   frames.bridge = null;
   frames.onTidInserted = null;
@@ -629,19 +657,11 @@ describe("<HtmlArtifactCommentSurface /> pages", () => {
     );
     markReady();
 
-    act(() => {
-      useCommentThreadsStore.getState().setActiveThread("epic-1", "thread-css");
-      requestCommentThreadAnchorReveal("epic-1", "html-1", "thread-css");
-    });
+    openPlace("thread-css");
 
     expect(frames.latest?.pageNavigation?.path).toBe("index.html");
 
-    act(() => {
-      useCommentThreadsStore
-        .getState()
-        .setActiveThread("epic-1", "thread-report");
-      requestCommentThreadAnchorReveal("epic-1", "html-1", "thread-report");
-    });
+    openPlace("thread-report");
 
     expect(frames.latest?.pageNavigation?.path).toBe("report.html");
     expect(
@@ -682,12 +702,7 @@ describe("<HtmlArtifactCommentSurface /> pages", () => {
     const visit = frames.latest?.pageNavigation?.visit;
     if (visit === undefined) throw new Error("no visit");
 
-    act(() => {
-      useCommentThreadsStore
-        .getState()
-        .setActiveThread("epic-1", "thread-report");
-      requestCommentThreadAnchorReveal("epic-1", "html-1", "thread-report");
-    });
+    openPlace("thread-report");
 
     expect(frames.latest?.pageNavigation?.path).toBe("report.html");
     expect(frames.latest?.pageNavigation?.visit).toBe(visit + 1);
@@ -853,28 +868,30 @@ describe("<HtmlArtifactCommentSurface /> with a failed comment", () => {
   const surfacesTree = (surfaces: readonly Surface[]) => (
     <QueryClientProvider client={client}>
       <TooltipProvider>
-        {surfaces.map((surface) => (
-          <HtmlArtifactCommentSurface
-            key={surface.id}
-            draftOwner={surface.card ? "chat-tile" : surface.id}
-            commentCardId={surface.card ? surface.id : undefined}
-            epicId="epic-1"
-            artifactId="html-1"
-            artifactTitle="Site"
-            hostId="host-1"
-            viewTabId="tab-1"
-            source={SOURCE}
-            caption={null}
-            height={null}
-            className="h-full w-full"
-            onSize={() => undefined}
-            onStatus={() => undefined}
-            toolbarControls={null}
-            menuItems={null}
-            raiseToComment={surface.card}
-            commentable
-          />
-        ))}
+        {surfaces.map((surface) =>
+          inTile(
+            surface.id,
+            <HtmlArtifactCommentSurface
+              draftOwner={surface.card ? "chat-tile" : surface.id}
+              commentCardId={surface.card ? surface.id : undefined}
+              epicId="epic-1"
+              artifactId="html-1"
+              artifactTitle="Site"
+              hostId="host-1"
+              viewTabId="tab-1"
+              source={SOURCE}
+              caption={null}
+              height={null}
+              className="h-full w-full"
+              onSize={() => undefined}
+              onStatus={() => undefined}
+              toolbarControls={null}
+              menuItems={null}
+              raiseToComment={surface.card}
+              commentable
+            />,
+          ),
+        )}
       </TooltipProvider>
     </QueryClientProvider>
   );

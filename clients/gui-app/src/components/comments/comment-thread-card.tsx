@@ -52,6 +52,7 @@ import { threadQuotedText } from "@/lib/comments/thread-quoted-text";
 import { CommentThreadSendToChat } from "./comment-thread-send-to-chat";
 import { CommentContent } from "./comment-content-renderer";
 import { PendingCommentNotice } from "./pending-comment-notice";
+import { useOpenedNonce } from "@/stores/comments/comment-threads-store";
 import { usePendingComment } from "@/stores/comments/pending-comment-store";
 import {
   discardPendingThreadChange,
@@ -303,22 +304,25 @@ export function CommentThreadCard(props: CommentThreadCardProps) {
   const quotedText = threadQuotedText(artifactType, thread);
 
   // A pin click (or any other activation) expands the card from outside the
-  // sidebar's own scroll, so the list scrolls to the thread it just opened.
-  // Starts false so a card that MOUNTS expanded scrolls too - a pin tap that
-  // opens a closed panel selects the thread before its card exists.
-  const wasExpanded = useRef(false);
-  const scrollOnExpand = useCallback(
+  // sidebar's own scroll, so the list scrolls to the thread it just opened,
+  // again for one that is open already. Starts closed so a card that MOUNTS
+  // expanded scrolls too - a pin tap that opens a closed panel selects the
+  // thread before its card exists.
+  const openedNonce = useOpenedNonce(epicId, thread.threadId);
+  const opening = isExpanded ? openedNonce : "closed";
+  const lastOpening = useRef<typeof opening>("closed");
+  const scrollOnOpening = useCallback(
     (node: HTMLElement | null): void => {
-      const appeared = isExpanded && !wasExpanded.current;
-      wasExpanded.current = isExpanded;
-      if (appeared) node?.scrollIntoView({ block: "nearest" });
+      const isNew = opening !== "closed" && opening !== lastOpening.current;
+      lastOpening.current = opening;
+      if (isNew) node?.scrollIntoView({ block: "nearest" });
     },
-    [isExpanded],
+    [opening],
   );
 
   return (
     <article
-      ref={scrollOnExpand}
+      ref={scrollOnOpening}
       data-slot="comment-thread-card"
       data-resolved={thread.resolved ? "true" : undefined}
       data-expanded={isExpanded ? "true" : undefined}

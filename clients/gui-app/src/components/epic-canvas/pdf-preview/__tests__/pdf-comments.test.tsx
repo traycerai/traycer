@@ -9,15 +9,20 @@ import {
 } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import {
+  clearCommentEditorRegistryForTests,
   requestCommentThreadAnchorReveal,
-  revealCommentThreadAnchor,
 } from "@/lib/comments/comment-editor-registry";
+import {
+  putTileInFront,
+  showTiles,
+} from "@/lib/comments/__tests__/comment-tile-test-support";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
 import {
   activateTile,
   leaveEveryTile,
 } from "@/stores/tile-find/test-support/activate-tile";
+import { markExplicitNestedFocusIntent } from "@/lib/nested-focus-navigation-intent";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import { PdfComments } from "../pdf-comments";
 
@@ -101,6 +106,14 @@ function Surface(props: SurfaceProps) {
   );
 }
 
+/** A thread opened from the list, for the view's front tile to show. */
+function openThreadPlace(threadId: string): void {
+  act(() => {
+    useCommentThreadsStore.getState().setActiveThread(scope.epicId, threadId);
+    requestCommentThreadAnchorReveal(scope, threadId);
+  });
+}
+
 /** One tile's PDF with its comments on, and the page its pins are drawn on. */
 function openCommentsIn(tileId: string): HTMLElement {
   const view = within(
@@ -117,6 +130,7 @@ function openCommentsIn(tileId: string): HTMLElement {
 }
 
 function openComments(): HTMLElement {
+  putTileInFront(scope.viewTabId, scope.tileId);
   return openCommentsIn(scope.tileId);
 }
 
@@ -128,6 +142,7 @@ afterEach(() => {
   useAnchoredDraftStore.getState().clearDrafts();
   useLeftPanelStore.setState(useLeftPanelStore.getInitialState(), true);
   leaveEveryTile();
+  clearCommentEditorRegistryForTests();
 });
 
 it("uses the selected text and page coordinates for the comment draft", () => {
@@ -292,13 +307,9 @@ it("opens a saved pin and reveals it from the sidebar only on its revision", () 
     "saved",
   );
   scroll.mockClear();
-  act(() => {
-    revealCommentThreadAnchor(scope.epicId, scope.artifactId, "earlier");
-  });
+  openThreadPlace("earlier");
   expect(scroll).not.toHaveBeenCalled();
-  act(() => {
-    revealCommentThreadAnchor(scope.epicId, scope.artifactId, "saved");
-  });
+  openThreadPlace("saved");
   expect(scroll).toHaveBeenCalledWith({ top: 65, left: 80 });
 });
 
@@ -315,7 +326,10 @@ it.each(["pdf-tile", "pdf-tile-second"])(
       return { tileId, page, scroll };
     });
     // The press makes its pane the active one, as it does in the app.
-    act(() => activateTile(pressed, scope.artifactId));
+    act(() => {
+      activateTile(pressed, scope.artifactId);
+      putTileInFront(scope.viewTabId, pressed);
+    });
 
     for (const { tileId, page } of panes)
       if (tileId === pressed)
@@ -349,6 +363,7 @@ it.each<{ readonly order: readonly Arrival[] }>([
     useCommentThreadsStore
       .getState()
       .setActiveThread(scope.epicId, savedThread.threadId);
+    putTileInFront(scope.viewTabId, scope.tileId);
     const view = render(surface());
     const scroll = vi.fn();
     screen.getByTestId("pdf-test-viewer").scrollBy = scroll;
@@ -356,11 +371,7 @@ it.each<{ readonly order: readonly Arrival[] }>([
     for (const arrival of order) {
       act(() => {
         if (arrival === "request") {
-          requestCommentThreadAnchorReveal(
-            scope.epicId,
-            scope.artifactId,
-            savedThread.threadId,
-          );
+          requestCommentThreadAnchorReveal(scope, savedThread.threadId);
           return;
         }
         if (arrival === "page count") pageCount = 1;
@@ -371,5 +382,37 @@ it.each<{ readonly order: readonly Arrival[] }>([
     }
 
     expect(scroll).toHaveBeenCalledTimes(1);
+  },
+);
+
+it.each([
+  { what: "stays in the first", goesToSecond: false, scrolls: [1, 0] },
+  { what: "goes to the second", goesToSecond: true, scrolls: [0, 0] },
+])(
+  "leaves a thread's place to the front tile while its pages load, and the person $what",
+  ({ goesToSecond, scrolls }) => {
+    feed.threads = [savedThread];
+    const tiles = ["pdf-tile", "pdf-tile-second"];
+    showTiles(scope.viewTabId, tiles, tiles[0]);
+    const views = tiles.map((tileId, index) => {
+      const view = render(
+        <Surface tileId={tileId} ready={index === 1} pageCount={index} />,
+      );
+      const scroll = vi.fn();
+      within(view.container).getByTestId("pdf-test-viewer").scrollBy = scroll;
+      return { view, scroll };
+    });
+    openThreadPlace(savedThread.threadId);
+
+    if (goesToSecond)
+      act(() => {
+        markExplicitNestedFocusIntent(scope.epicId, scope.viewTabId);
+        showTiles(scope.viewTabId, tiles, tiles[1]);
+      });
+    views[0].view.rerender(<Surface tileId={tiles[0]} ready pageCount={1} />);
+
+    expect(views.map(({ scroll }) => scroll.mock.calls.length)).toEqual(
+      scrolls,
+    );
   },
 );

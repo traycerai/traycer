@@ -5,6 +5,7 @@ import {
   FrameCommentsUnavailable,
 } from "@/components/comments/frame-comments";
 import { usePaneFocused } from "@/components/epic-tabs/pane-visibility-context";
+import { useTileBodyVisible } from "@/components/epic-canvas/hooks/use-tile-body-visible";
 import {
   useActivateCommentThread,
   useOpenArtifactComments,
@@ -146,11 +147,12 @@ export function CommentablePresentation({
   const supported = useFrameCommentsEnabled();
   const threads = useFrameCommentThreads(epicId, artifactId, "file");
   const pendingStatuses = usePendingCommentStatuses(epicId, artifactId);
-  const activate = useActivateCommentThread({ ...scope, artifactType: "file" });
+  const activate = useActivateCommentThread(scope);
   const openComments = useOpenArtifactComments(scope);
   const active = useActiveThreadId(epicId);
   const inActiveTile = useIsActiveTileOwner(tileId);
   const focused = usePaneFocused();
+  const isOnScreen = useTileBodyVisible();
   const [wrapper, setWrapper] = useState<HTMLElement | null>(null);
   const elements = useMemo(
     () => indexElements(wrapper, sha256),
@@ -196,9 +198,10 @@ export function CommentablePresentation({
     const unregister = registerCommentEditor({
       epicId,
       artifactId,
-      tileId,
+      tileInstanceId: tileId,
       draftOwner: { tileId },
       isActive: focused && inActiveTile,
+      isOnScreen,
       reveal(threadId) {
         const node = targets.get(threadId);
         if (node === undefined) return false;
@@ -211,7 +214,16 @@ export function CommentablePresentation({
       unregister();
       report.close();
     };
-  }, [epicId, artifactId, tileId, focused, inActiveTile, targets, threads]);
+  }, [
+    epicId,
+    artifactId,
+    tileId,
+    focused,
+    inActiveTile,
+    isOnScreen,
+    targets,
+    threads,
+  ]);
 
   useEffect(() => {
     if (!commenting) return;

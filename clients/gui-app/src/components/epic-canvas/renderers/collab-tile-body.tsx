@@ -128,6 +128,7 @@ import {
   resolveArtifactEditorBackgroundFocusPosition,
   shouldHandleArtifactEditorBackgroundFocus,
 } from "./artifact-editor-background-focus";
+import { useTileBodyVisible } from "@/components/epic-canvas/hooks/use-tile-body-visible";
 import { EditorFocusBoundary } from "./editor-focus-boundary";
 import type { EditorFocusHandover } from "./editor-focus-handover";
 import {
@@ -950,6 +951,7 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
   const [scrollContainer, setScrollContainer] = useState<HTMLDivElement | null>(
     null,
   );
+  const isOnScreen = useTileBodyVisible();
   const editorRootRef = useRef<HTMLDivElement>(null);
   const headingMinimapRefreshRef = useRef<() => void>(() => undefined);
   const epicId = useOpenEpicId();
@@ -1375,12 +1377,21 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
       registerCommentEditor({
         epicId,
         artifactId: node.id,
-        tileId,
+        tileInstanceId: node.instanceId,
         editor,
         isActive,
+        isOnScreen,
       }),
     );
-  }, [editor, commentsSupported, epicId, node.id, tileId, isActive]);
+  }, [
+    editor,
+    commentsSupported,
+    epicId,
+    node.id,
+    node.instanceId,
+    isActive,
+    isOnScreen,
+  ]);
 
   useEffect(() => {
     if (editor === null || !commentsSupported) return;

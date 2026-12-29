@@ -4,23 +4,45 @@ import {
   type AnchoredCommentDraft,
   type AnchoredDraftOwner,
 } from "@/stores/comments/anchored-draft-store";
+import {
+  lastExplicitNestedFocusIntentSeq,
+  subscribeExplicitNestedFocusIntents,
+} from "@/lib/nested-focus-navigation-intent";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
+import { makeSelectActiveTileRef } from "@/stores/epics/canvas/canvas-selectors";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 
 interface RegisteredCommentEditor {
   readonly reveal: (threadId: string) => boolean;
+  readonly tileInstanceId: string | null;
   readonly isActive: boolean;
+  readonly isOnScreen: boolean;
   readonly draftOwner: AnchoredDraftOwner | undefined;
 }
 
-const editorsByArtifact = new Map<
-  string,
-  Map<string, RegisteredCommentEditor>
->();
+const editorsByArtifact = new Map<string, Set<RegisteredCommentEditor>>();
 
-const pendingReveals = new Map<
-  string,
-  { readonly artifactId: string; readonly threadId: string }
->();
+/** An artifact in one view of its task. */
+export interface CommentThreadPlace {
+  readonly epicId: string;
+  readonly artifactId: string;
+  readonly viewTabId: string;
+}
+
+/**
+ * An opened thread whose place in the artifact is still to be shown. One tile
+ * owes it: the one that was in front as the thread was opened. It waits for
+ * that tile to be on screen and ready, and ends once shown or {@link isOver}.
+ */
+interface PendingReveal extends CommentThreadPlace {
+  readonly threadId: string;
+  readonly tileInstanceId: string;
+  /** The person's last choice of a tile in that view before this. */
+  readonly chosenSeq: number;
+}
+
+/** By task: a thread opened later replaces the one before. */
+const pendingReveals = new Map<string, PendingReveal>();
 let unsubscribePending: (() => void) | null = null;
 const surfaceListeners = new Set<() => void>();
 
@@ -33,6 +55,28 @@ function surfacesChanged(): void {
   for (const listener of surfaceListeners) listener();
 }
 
+function tileInFront(viewTabId: string): string | null {
+  const select = makeSelectActiveTileRef(viewTabId);
+  return select(useEpicCanvasStore.getState())?.instanceId ?? null;
+}
+
+/**
+ * Whether the person opened another thread or closed this one, went to another
+ * tile of the view, or closed it. A tile that comes to the front by itself, as
+ * one can while a task loads, ends nothing.
+ */
+function isOver(pending: PendingReveal): boolean {
+  const { epicId, viewTabId } = pending;
+  const { activeByEpicId } = useCommentThreadsStore.getState();
+  if (activeByEpicId[epicId] !== pending.threadId) return true;
+  const inFront = tileInFront(viewTabId);
+  if (inFront === pending.tileInstanceId) return false;
+  return (
+    inFront === null ||
+    lastExplicitNestedFocusIntentSeq(epicId, viewTabId) > pending.chosenSeq
+  );
+}
+
 function retirePending(epicId: string): void {
   pendingReveals.delete(epicId);
   if (pendingReveals.size === 0) {
@@ -41,37 +85,60 @@ function retirePending(epicId: string): void {
   }
 }
 
-function retryPendingReveal(epicId: string): void {
+function retireOver(): void {
+  for (const [epicId, pending] of pendingReveals)
+    if (isOver(pending)) retirePending(epicId);
+}
+
+function watchPending(): () => void {
+  const unsubscribes = [
+    useCommentThreadsStore.subscribe(retireOver),
+    // A choice of a tile is stamped before the tile changes, or after.
+    useEpicCanvasStore.subscribe(retireOver),
+    subscribeExplicitNestedFocusIntents(retireOver),
+  ];
+  return () => unsubscribes.forEach((unsubscribe) => unsubscribe());
+}
+
+function tryPendingReveal(epicId: string): void {
   const pending = pendingReveals.get(epicId);
   if (pending === undefined) return;
-  if (
-    useCommentThreadsStore.getState().activeByEpicId[epicId] !==
-    pending.threadId
-  ) {
+  const editors = editorsByArtifact.get(
+    registryKey(epicId, pending.artifactId),
+  );
+  const shown = [...(editors ?? [])].some(
+    (editor) =>
+      editor.tileInstanceId === pending.tileInstanceId &&
+      editor.isOnScreen &&
+      editor.reveal(pending.threadId),
+  );
+  if (shown && pendingReveals.get(epicId) === pending) retirePending(epicId);
+}
+
+/**
+ * Shows the place of the task's active thread in the tile in front, once that
+ * tile can: a link can come before its threads, its pages or its frame.
+ */
+export function requestCommentThreadAnchorReveal(
+  place: CommentThreadPlace,
+  threadId: string,
+): void {
+  const { epicId, artifactId, viewTabId } = place;
+  const tileInstanceId = tileInFront(viewTabId);
+  if (tileInstanceId === null) {
     retirePending(epicId);
     return;
   }
-  if (
-    revealCommentThreadAnchor(epicId, pending.artifactId, pending.threadId) &&
-    pendingReveals.get(epicId) === pending
-  )
-    retirePending(epicId);
-}
-
-/** Frame deep links can precede their tile, thread data, or ready bridge. */
-export function requestCommentThreadAnchorReveal(
-  epicId: string,
-  artifactId: string,
-  threadId: string,
-): void {
-  pendingReveals.set(epicId, { artifactId, threadId });
-  unsubscribePending ??= useCommentThreadsStore.subscribe((state) => {
-    for (const [pendingEpicId, pending] of pendingReveals) {
-      if (state.activeByEpicId[pendingEpicId] !== pending.threadId)
-        retirePending(pendingEpicId);
-    }
+  pendingReveals.set(epicId, {
+    epicId,
+    artifactId,
+    viewTabId,
+    threadId,
+    tileInstanceId,
+    chosenSeq: lastExplicitNestedFocusIntentSeq(epicId, viewTabId),
   });
-  retryPendingReveal(epicId);
+  unsubscribePending ??= watchPending();
+  tryPendingReveal(epicId);
 }
 
 function registryKey(epicId: string, artifactId: string): string {
@@ -100,8 +167,11 @@ function findThreadAnchorRange(
 interface CommentEditorScope {
   readonly epicId: string;
   readonly artifactId: string;
-  readonly tileId: string;
+  /** The tile the surface is in, `null` outside every tile. */
+  readonly tileInstanceId: string | null;
   readonly isActive: boolean;
+  /** The task is shown, with the surface's tab in front in its pane. */
+  readonly isOnScreen: boolean;
   /** Whose anchored drafts this surface shows, when it can show any. */
   readonly draftOwner?: AnchoredDraftOwner;
 }
@@ -118,7 +188,7 @@ export type RegisterCommentEditorArgs = CommentEditorScope &
 export function registerCommentEditor(
   args: RegisterCommentEditorArgs,
 ): () => void {
-  const { epicId, artifactId, tileId, isActive, draftOwner } = args;
+  const { epicId, artifactId, tileInstanceId, isActive, isOnScreen } = args;
   const reveal =
     args.reveal ??
     ((threadId: string): boolean => {
@@ -131,20 +201,22 @@ export function registerCommentEditor(
     });
   const key = registryKey(epicId, artifactId);
   const editors =
-    editorsByArtifact.get(key) ?? new Map<string, RegisteredCommentEditor>();
-  editors.set(tileId, { reveal, isActive, draftOwner });
+    editorsByArtifact.get(key) ?? new Set<RegisteredCommentEditor>();
+  const registered: RegisteredCommentEditor = {
+    reveal,
+    tileInstanceId,
+    isActive,
+    isOnScreen,
+    draftOwner: args.draftOwner,
+  };
+  editors.add(registered);
   editorsByArtifact.set(key, editors);
   surfacesChanged();
-  retryPendingReveal(epicId);
+  tryPendingReveal(epicId);
 
   return () => {
-    const currentEditors = editorsByArtifact.get(key);
-    if (currentEditors === undefined) return;
-    if (currentEditors.get(tileId)?.reveal !== reveal) return;
-    currentEditors.delete(tileId);
-    if (currentEditors.size === 0) {
-      editorsByArtifact.delete(key);
-    }
+    editors.delete(registered);
+    if (editors.size === 0) editorsByArtifact.delete(key);
     surfacesChanged();
   };
 }
@@ -172,22 +244,12 @@ function activeFirstEditors(
   artifactId: string,
 ): readonly RegisteredCommentEditor[] {
   const editors = [
-    ...(editorsByArtifact.get(registryKey(epicId, artifactId))?.values() ?? []),
+    ...(editorsByArtifact.get(registryKey(epicId, artifactId)) ?? []),
   ];
   return [
     ...editors.filter((entry) => entry.isActive),
     ...editors.filter((entry) => !entry.isActive),
   ];
-}
-
-export function revealCommentThreadAnchor(
-  epicId: string,
-  artifactId: string,
-  threadId: string,
-): boolean {
-  return activeFirstEditors(epicId, artifactId).some((entry) =>
-    entry.reveal(threadId),
-  );
 }
 
 /**

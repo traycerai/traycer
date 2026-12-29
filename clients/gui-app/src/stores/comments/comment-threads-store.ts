@@ -70,7 +70,7 @@ export interface CommentThreadsStore {
   readonly activeByEpicId: Readonly<Record<string, string | null>>;
   readonly hoverByEpicId: Readonly<Record<string, string | null>>;
   readonly flashByEpicId: Readonly<Record<string, FlashThread | null>>;
-  readonly openedByEpicId: Readonly<Record<string, FlashThread>>;
+  readonly openedByEpicId: Readonly<Record<string, FlashThread | undefined>>;
   readonly draftByEpicId: Readonly<Record<string, DraftRange | null>>;
   readonly artifactByEpicId: Readonly<Record<string, string | null>>;
 
@@ -201,6 +201,17 @@ export function useFlashThread(epicId: string): FlashThread | null {
 
 export function useOpenedThread(epicId: string): FlashThread | undefined {
   return useCommentThreadsStore((s) => s.openedByEpicId[epicId]);
+}
+
+/** Changes each time that thread is opened, `null` while another was last. */
+export function useOpenedNonce(
+  epicId: string,
+  threadId: string,
+): number | null {
+  return useCommentThreadsStore((s) => {
+    const opened = s.openedByEpicId[epicId];
+    return opened?.threadId === threadId ? opened.nonce : null;
+  });
 }
 
 export function useDraftRange(epicId: string): DraftRange | null {

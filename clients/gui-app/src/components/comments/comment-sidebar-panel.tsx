@@ -1,4 +1,3 @@
-import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
 import {
   CanvasCommentDraftContext,
   canvasCommentDraftStore,
@@ -9,10 +8,7 @@ import {
   useEpicLaneCommentThreads,
   useEpicLaneCommentThreadsDroppedAt,
 } from "@/hooks/comments/use-lane-comment-threads";
-import {
-  revealCommentThreadAnchor,
-  requestCommentThreadAnchorReveal,
-} from "@/lib/comments/comment-editor-registry";
+import { requestCommentThreadAnchorReveal } from "@/lib/comments/comment-editor-registry";
 import { isEditableRole } from "@/lib/epic-permissions";
 import {
   useEpicCommentRoomAvailability,
@@ -25,6 +21,8 @@ import { CommentSidebar } from "./comment-sidebar";
 
 export interface CommentSidebarPanelProps {
   readonly epicId: string;
+  /** The view of the task whose artifact it is. */
+  readonly viewTabId: string;
   readonly activeArtifactId: string;
   /** The active tile ref's type: only an artifact's threads are listed. */
   readonly activeArtifactType: string;
@@ -39,8 +37,7 @@ export interface CommentSidebarPanelProps {
  * host scope rather than two wirings that can drift.
  */
 export function CommentSidebarPanel(props: CommentSidebarPanelProps) {
-  const { epicId, activeArtifactId } = props;
-  const viewTabId = useEpicViewTabId();
+  const { epicId, viewTabId, activeArtifactId } = props;
   const artifact = useArtifactCommentTarget(
     activeArtifactId,
     props.activeArtifactType,
@@ -90,13 +87,10 @@ export function CommentSidebarPanel(props: CommentSidebarPanelProps) {
         canModerate={canModerate}
         onActivateThread={(threadId) => {
           setFlashThread(epicId, threadId);
-          if (artifactKind === "canvas" || artifactKind === "file")
-            requestCommentThreadAnchorReveal(
-              epicId,
-              activeArtifactId,
-              threadId,
-            );
-          else revealCommentThreadAnchor(epicId, activeArtifactId, threadId);
+          requestCommentThreadAnchorReveal(
+            { epicId, artifactId: activeArtifactId, viewTabId },
+            threadId,
+          );
         }}
       />
     </CanvasCommentDraftContext>

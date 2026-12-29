@@ -1,18 +1,12 @@
-import type { EpicNodeKind } from "@/lib/artifacts/node-display";
 import {
   requestCommentThreadAnchorReveal,
-  revealCommentThreadAnchor,
+  type CommentThreadPlace,
 } from "@/lib/comments/comment-editor-registry";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import { useMobileTaskPanelStore } from "@/stores/layout/mobile-task-panel-store";
 
-export interface CommentsTarget {
-  readonly epicId: string;
-  /** The artifact the anchor lives in - the scope threads are keyed by. */
-  readonly artifactId: string;
-  /** The epic view tab whose comments surface should come forward. */
-  readonly viewTabId: string;
+export interface CommentsTarget extends CommentThreadPlace {
   /** Whether that tab's task panel is a drawer in front of the task. */
   readonly usesModal: boolean;
 }
@@ -42,21 +36,12 @@ export function openArtifactComments(target: CommentsTarget): void {
  */
 export function openCommentThread(
   target: CommentsTarget,
-  artifactType: EpicNodeKind | undefined,
   threadId: string,
 ): void {
-  const { epicId, artifactId } = target;
+  const { epicId } = target;
   const threads = useCommentThreadsStore.getState();
   threads.setActiveThread(epicId, threadId);
   threads.setFlashThread(epicId, threadId);
   openArtifactComments(target);
-  if (
-    artifactType === "html" ||
-    artifactType === "canvas" ||
-    artifactType === "file"
-  ) {
-    requestCommentThreadAnchorReveal(epicId, artifactId, threadId);
-    return;
-  }
-  revealCommentThreadAnchor(epicId, artifactId, threadId);
+  requestCommentThreadAnchorReveal(target, threadId);
 }

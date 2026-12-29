@@ -317,8 +317,9 @@ describe("the card of a pending comment", () => {
       registerCommentEditor({
         epicId: EPIC_ID,
         artifactId: ARTIFACT_ID,
-        tileId: "tile-now",
+        tileInstanceId: "tile-now",
         isActive: true,
+        isOnScreen: true,
         draftOwner: { tileId: "tile-now" },
         reveal: () => true,
       }),

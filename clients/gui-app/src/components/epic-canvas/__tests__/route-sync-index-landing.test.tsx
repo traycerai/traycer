@@ -96,7 +96,12 @@ import { useMobileTaskPanelStore } from "@/stores/layout/mobile-task-panel-store
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 import { registerCommentEditor } from "@/lib/comments/comment-editor-registry";
-import { resetNestedFocusNavigationIntentsForTests } from "@/lib/nested-focus-navigation-intent";
+import {
+  markExplicitNestedFocusIntent,
+  markReturnedToNestedFocusRequest,
+  nestedFocusRequestIdentity,
+  resetNestedFocusNavigationIntentsForTests,
+} from "@/lib/nested-focus-navigation-intent";
 import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
 import {
   __resetTabSyncCoordinatorForTesting,
@@ -2354,8 +2359,9 @@ describe("where a task read through the index lane lands", () => {
           registerCommentEditor({
             epicId: EPIC_ID,
             artifactId: "page-requested",
-            tileId: "page-instance",
+            tileInstanceId: "page-instance",
             isActive: true,
+            isOnScreen: true,
             reveal,
           }),
         );
@@ -2420,8 +2426,9 @@ describe("where a task read through the index lane lands", () => {
       const unregister = registerCommentEditor({
         epicId: EPIC_ID,
         artifactId: "file-requested",
-        tileId: "file-instance",
+        tileInstanceId: "file-instance",
         isActive: true,
+        isOnScreen: true,
         reveal: scroll,
       });
       onTestFinished(unregister);
@@ -2464,6 +2471,120 @@ describe("where a task read through the index lane lands", () => {
       expect(active).not.toHaveBeenCalled();
     });
   });
+
+  describe.each(["html", "canvas", "spec"] as const)(
+    "a comment link to a restored %s tile while the index has not answered",
+    (kind) => {
+      const linked = { id: "linked", instanceId: "linked-tile" };
+      const other = { id: "other", instanceId: "other-tile" };
+
+      function goTo(tile: { readonly instanceId: string }): void {
+        const canvas = useEpicCanvasStore.getState().canvasByTabId[TAB_ID];
+        const pane = collectPanes(canvas?.root ?? null).find((candidate) =>
+          candidate.tabInstanceIds.includes(tile.instanceId),
+        );
+        if (pane === undefined) throw new Error("expected the open tile");
+        act(() => {
+          markExplicitNestedFocusIntent(EPIC_ID, TAB_ID);
+          useEpicCanvasStore
+            .getState()
+            .setActiveTileTab(TAB_ID, pane.id, tile.instanceId);
+        });
+      }
+
+      function goBackToTheLink(): void {
+        const request = nestedFocusRequestIdentity({
+          focusArtifactId: linked.id,
+          focusAgentPublicId: undefined,
+          focusedAt: 1,
+        });
+        if (request === null) throw new Error("expected the link's request");
+        act(() => markReturnedToNestedFocusRequest(EPIC_ID, TAB_ID, request));
+      }
+
+      it.each([
+        { what: "stays", acts: () => undefined, opens: true },
+        {
+          what: "chooses the same tile again",
+          acts: () => goTo(linked),
+          opens: false,
+        },
+        {
+          what: "chooses the tile and then goes Back to the link",
+          acts: () => {
+            goTo(linked);
+            goBackToTheLink();
+          },
+          opens: true,
+        },
+        {
+          what: "goes to another artifact and returns unprompted by the link",
+          acts: () => {
+            goTo(other);
+            goTo(linked);
+          },
+          opens: false,
+        },
+      ])("opens it: $opens, as the person $what", async ({ acts, opens }) => {
+        useCommentThreadsStore.setState(
+          useCommentThreadsStore.getInitialState(),
+          true,
+        );
+        useLeftPanelStore.setState(useLeftPanelStore.getInitialState(), true);
+        rig.lane.upsert([
+          entryOf(linked.id, { title: "Linked", kind }),
+          entryOf(other.id, { title: "Other", kind }),
+        ]);
+        rig.lane.mode = "queued";
+        useEpicCanvasStore.setState({
+          pendingCreateArtifactIds: new Set([linked.id, other.id]),
+        });
+        for (const { id, instanceId } of [other, linked])
+          useEpicCanvasStore.getState().prepareOpenTileInTabFocusTarget(
+            TAB_ID,
+            makeOpenableNodeRef({
+              id,
+              instanceId,
+              type: kind,
+              name: id,
+              hostId: "host-test",
+            }),
+          );
+        const reveal = vi.fn((_threadId: string) => true);
+        onTestFinished(
+          registerCommentEditor({
+            epicId: EPIC_ID,
+            artifactId: linked.id,
+            tileInstanceId: linked.instanceId,
+            isActive: true,
+            isOnScreen: true,
+            reveal,
+          }),
+        );
+        mount({ focusArtifactId: linked.id, focusThreadId: "thread-1" });
+        await settle(0);
+
+        acts();
+        await act(async () => {
+          rig.lane.flush();
+          await vi.advanceTimersByTimeAsync(0);
+        });
+        await settle(0);
+
+        expect({
+          panel:
+            useLeftPanelStore.getState().getActivePanelId(TAB_ID) ===
+            "comments",
+          thread: useCommentThreadsStore.getState().activeByEpicId[EPIC_ID],
+          revealed: reveal.mock.calls,
+        }).toEqual(
+          opens
+            ? { panel: true, thread: "thread-1", revealed: [["thread-1"]] }
+            : { panel: false, thread: undefined, revealed: [] },
+        );
+      });
+    },
+  );
 
   it("sends no second ask for the first openable artifact when the index is confirmed again after the landing", async () => {
     rig.lane.upsert([entryOf("spec-first", { title: "First spec" })]);
