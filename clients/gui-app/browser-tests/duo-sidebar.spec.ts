@@ -5,7 +5,8 @@ import { swipeHorizontally } from "./support/touch.ts";
 /**
  * The open iPhone Duo on its side: 952 x 669 with an 84pt status column. The
  * sidebar is hidden, and its button or an edge swipe docks it. Beside a second
- * tile, which leaves it no room, both slide it over.
+ * tile, which leaves it no room, both slide it over. Held upright it shows one
+ * tile, so there both always dock it.
  */
 test.use({
   viewport: { width: 952, height: 669 },
@@ -22,20 +23,30 @@ const REST_S = 0.2;
 /** In the content beside the sidebar, below the edge's middle. */
 const BESIDE_EDGE = { x: 10, y: 440 };
 
-/** Turns the screen, whose clock column is at the right only on its side. */
+/** Turns the screen: the clock's column at the right is a strip at the top upright. */
 async function turn(page: Page, upright: boolean): Promise<void> {
   await page.evaluate(
-    (inset) => {
-      document.documentElement.style.setProperty(
-        "--safe-area-inset-right",
-        inset,
-      );
+    ({ right, top }) => {
+      const { style } = document.documentElement;
+      style.setProperty("--safe-area-inset-right", right);
+      style.setProperty("--safe-area-inset-top", top);
     },
-    upright ? "0px" : "84px",
+    upright ? { right: "0px", top: "82px" } : { right: "84px", top: "0px" },
   );
   await page.setViewportSize(
     upright ? { width: 669, height: 952 } : { width: 952, height: 669 },
   );
+}
+
+/** Gives the page an upright iPad's screen, which has no clock column. */
+async function becomeUprightIpad(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    document.documentElement.style.setProperty(
+      "--safe-area-inset-right",
+      "0px",
+    );
+  });
+  await page.setViewportSize({ width: 744, height: 1133 });
 }
 
 /** Shows a second tile, which leaves the docked sidebar no room, or takes it away. */
@@ -256,6 +267,18 @@ test("a swipe docks the sidebar beside the content, as the button does", async (
   await expect(showButton(page)).toBeVisible();
 });
 
+test("held upright, a swipe docks the sidebar beside the content too", async ({
+  page,
+}, testInfo) => {
+  await turn(page, true);
+  await expect(showButton(page)).toBeVisible();
+  await swipeHorizontally(page, 8, 200, 400);
+  await expect(strip(page)).toBeInViewport();
+  await expect(drawer(page)).toHaveCount(0);
+  expect(await contentWidth(page)).toBe(669 - 240);
+  await page.screenshot({ path: testInfo.outputPath("swiped-upright.png") });
+});
+
 test("beside a second tile, a swipe carries the sidebar over the content and a task pick closes it", async ({
   page,
 }, testInfo) => {
@@ -305,8 +328,8 @@ test("beside a second tile, a swipe carries the sidebar over the content and a t
   await expect(showButton(page)).toBeVisible();
 });
 
-for (const upright of [true, false]) {
-  test(`slid over the content ${upright ? "upright" : "beside a second tile"}, the sidebar is as wide as the phone's menu, whatever its docked width`, async ({
+for (const ipad of [true, false]) {
+  test(`slid over the content ${ipad ? "on an upright iPad" : "beside a second tile"}, the sidebar is as wide as the phone's menu, whatever its docked width`, async ({
     page,
   }, testInfo) => {
     await showButton(page).tap();
@@ -317,7 +340,7 @@ for (const upright of [true, false]) {
     await expect.poll(() => stripWidth(page)).toBe(200);
     await page.getByTestId("side-tab-strip-collapse").tap();
     await expect(showButton(page)).toBeVisible();
-    if (upright) await turn(page, true);
+    if (ipad) await becomeUprightIpad(page);
     else await setSecondTile(page, true);
 
     await swipeHorizontally(page, 8, 200, 400);
@@ -333,7 +356,10 @@ for (const upright of [true, false]) {
     await expect(
       strip(page).getByTestId("phone-strip-resize-handle"),
     ).toHaveCount(0);
-    if (upright) {
+    if (ipad) {
+      await expect(
+        strip(page).getByTestId("side-strip-new-task"),
+      ).toBeVisible();
       // The inset under the strip shows the panel's ground. The page's `md:`
       // styles clear the strip's own in the wider frame.
       const grounds = await drawer(page).evaluate((panel) =>
@@ -350,7 +376,7 @@ for (const upright of [true, false]) {
       "data-overlay-surface",
       "closed",
     );
-    if (upright) await turn(page, false);
+    if (ipad) await turn(page, false);
     else await setSecondTile(page, false);
     await showButton(page).tap();
     await expect.poll(() => stripWidth(page)).toBe(200);
@@ -397,8 +423,8 @@ test("New Task is on the rail in both states, once", async ({ page }) => {
     expect(box.x).toBeGreaterThanOrEqual(868);
   }
   await turn(page, true);
-  await expect(rail).toHaveCount(0);
-  await expect(strip(page).getByTestId("side-strip-new-task")).toBeVisible();
+  await expect(newTask).toHaveCount(1);
+  await expect(rail.getByTestId("side-strip-new-task")).toBeInViewport();
 });
 
 test("a second tile hides the docked sidebar, and the button slides it over", async ({
