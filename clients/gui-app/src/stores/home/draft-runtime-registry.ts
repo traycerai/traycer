@@ -873,6 +873,41 @@ export class DraftRuntimeRegistry {
   private generation = 0;
   private displacedLeaseController: AbortController | null = null;
 
+  private readonly editorWaiters = new Set<() => void>();
+
+  private removeRuntime(id: string): void {
+    this.runtimes.delete(id);
+    for (const check of this.editorWaiters) check();
+  }
+
+  /**
+   * A mirror may change editor identity only after local work lands. A layout
+   * cleanup can release the last hold while the inline node is still pending.
+   * Check again on passive detach, removal and retirement. Resume outside
+   * the writer, and check the current runtime in case the tab reopened.
+   */
+  async afterEditorWork<T>(
+    id: string,
+    signal: AbortSignal,
+    run: () => T | Promise<T>,
+  ): Promise<T | undefined> {
+    if (signal.aborted) return;
+    if (!this.workInFlight(id)) return run();
+    const ready = Promise.withResolvers<void>();
+    const check = () => {
+      if (!signal.aborted && this.workInFlight(id)) return;
+      this.editorWaiters.delete(check);
+      stop();
+      signal.removeEventListener("abort", check);
+      ready.resolve();
+    };
+    const stop = this.onWorkSettled(check);
+    this.editorWaiters.add(check);
+    signal.addEventListener("abort", check);
+    await ready.promise;
+    return this.afterEditorWork(id, signal, run);
+  }
+
   configure(source: DraftRuntimeSource): void {
     this.source = source;
   }
@@ -923,8 +958,7 @@ export class DraftRuntimeRegistry {
     if (draftId === null) return;
     const runtime = this.runtimes.get(draftId);
     if (runtime === undefined) return;
-    runtime.detach();
-    if (runtime.canDispose()) this.runtimes.delete(draftId);
+    this.detachRuntime(runtime);
   }
 
   /** Detach only the runtime this surface actually attached. */
@@ -937,7 +971,8 @@ export class DraftRuntimeRegistry {
       return;
     runtime.detach();
     if (runtime.canDispose() && this.runtimes.get(runtime.draftId) === runtime)
-      this.runtimes.delete(runtime.draftId);
+      this.removeRuntime(runtime.draftId);
+    else for (const check of this.editorWaiters) check();
   }
 
   /** The caller captures revision and selection before the earlier guarded flush. */
@@ -963,7 +998,7 @@ export class DraftRuntimeRegistry {
         if (!current() || !runtime.consumeIfIdle()) return false;
         // canConsume requires an idle runtime, so consumeIfIdle has no callback.
         if (this.runtimes.get(runtime.draftId) !== runtime) return false;
-        this.runtimes.delete(runtime.draftId);
+        this.removeRuntime(runtime.draftId);
         return true;
       },
     };
@@ -999,7 +1034,7 @@ export class DraftRuntimeRegistry {
       this.runtimes.get(runtime.draftId) !== runtime
     )
       return false;
-    this.runtimes.delete(runtime.draftId);
+    this.removeRuntime(runtime.draftId);
     witness.unmapped = true;
     runtime.notifyInvalidatedSource();
     return true;
@@ -1032,13 +1067,13 @@ export class DraftRuntimeRegistry {
   releaseMove(runtime: DraftRuntime): void {
     runtime.releaseMove();
     if (this.runtimes.get(runtime.draftId) === runtime && runtime.canDispose())
-      this.runtimes.delete(runtime.draftId);
+      this.removeRuntime(runtime.draftId);
   }
 
   transferSource(runtime: DraftRuntime, snapshot: DraftRuntimeState): boolean {
     if (!this.isCurrentRuntime(runtime) || !runtime.sealTransfer(snapshot))
       return false;
-    this.runtimes.delete(runtime.draftId);
+    this.removeRuntime(runtime.draftId);
     if (snapshot.isSubmitting) this.retiredRuntimes.add(runtime);
     return true;
   }
@@ -1071,7 +1106,7 @@ export class DraftRuntimeRegistry {
     )
       return false;
     this.retiredRuntimes.add(runtime);
-    this.runtimes.delete(runtime.draftId);
+    this.removeRuntime(runtime.draftId);
     return true;
   }
 
@@ -1120,7 +1155,7 @@ export class DraftRuntimeRegistry {
     const runtime = this.runtimes.get(draftId);
     if (runtime === undefined) return;
     runtime.close();
-    if (runtime.canDispose()) this.runtimes.delete(draftId);
+    if (runtime.canDispose()) this.removeRuntime(draftId);
   }
 
   /** Writes every draft's debounced edit now, as a close does for its own. */
@@ -1161,7 +1196,7 @@ export class DraftRuntimeRegistry {
         runtime.canDispose() &&
         this.runtimes.get(attempt.draftId) === runtime
       )
-        this.runtimes.delete(attempt.draftId);
+        this.removeRuntime(attempt.draftId);
     }
   }
 
@@ -1203,7 +1238,7 @@ export class DraftRuntimeRegistry {
     for (const [id, runtime] of previousRuntimes) {
       if (this.runtimes.get(id) !== runtime) continue;
       if (runtime.clearedAway()) this.retiredRuntimes.add(runtime);
-      if (this.runtimes.get(id) === runtime) this.runtimes.delete(id);
+      if (this.runtimes.get(id) === runtime) this.removeRuntime(id);
     }
   }
 
@@ -1224,7 +1259,7 @@ export class DraftRuntimeRegistry {
         runtime.close();
         if (!runtime.canDispose()) this.retiredRuntimes.add(runtime);
       }
-      if (this.runtimes.get(id) === runtime) this.runtimes.delete(id);
+      if (this.runtimes.get(id) === runtime) this.removeRuntime(id);
     }
   }
 
@@ -1257,7 +1292,7 @@ export class DraftRuntimeRegistry {
     for (const [id, runtime] of previousRuntimes) {
       if (this.runtimes.get(id) !== runtime) continue;
       runtime.clearedAway();
-      if (this.runtimes.get(id) === runtime) this.runtimes.delete(id);
+      if (this.runtimes.get(id) === runtime) this.removeRuntime(id);
     }
     for (const runtime of previousRetired) {
       runtime.clearedAway();
