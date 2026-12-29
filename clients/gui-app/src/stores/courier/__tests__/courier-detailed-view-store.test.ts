@@ -35,7 +35,14 @@ function seed(state: Stored): void {
   localStorage.setItem(KEY, JSON.stringify({ state, version: 1 }));
 }
 
-/** A reload: a fresh module graph over the same storage. */
+// These hooks reach most of the app and keep nothing of the view records, so
+// every reload below shares one copy of them instead of loading it all again.
+const historyFact = await vi.hoisted(
+  () => import("@/components/courier/chat-history-fact"),
+);
+vi.mock("@/components/courier/chat-history-fact", () => historyFact);
+
+/** A reload: a fresh copy of the store's modules over the same storage. */
 async function loadStore(): Promise<StoreModule> {
   vi.resetModules();
   return import("../courier-detailed-view-store");
