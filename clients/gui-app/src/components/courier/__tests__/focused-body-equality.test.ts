@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { crossQuestionQuote } from "@/lib/chats/cross-question-quote";
 import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/system-sender";
 import {
   assembleFocusedTurn,
@@ -56,36 +55,6 @@ describe("assembleFocusedTurn", () => {
   });
 });
 
-/** Cross Question's quote of each waiting question, by block id. */
-function waitingQuotes(messages: readonly OpenMessage[]): unknown {
-  return messages.flatMap((message) =>
-    message.role !== "assistant"
-      ? []
-      : message.blocks.flatMap((block) =>
-          block.type !== "interview" || block.status !== "streaming"
-            ? []
-            : [
-                {
-                  blockId: block.blockId,
-                  quote: crossQuestionQuote({
-                    blockId: block.blockId,
-                    status: block.status,
-                    questions: block.questions,
-                    answers: block.answers,
-                    draftAnswers: block.draftAnswers,
-                    outcome: block.outcome,
-                    settlement: block.settlement,
-                    error: block.error,
-                    delivery: block.delivery,
-                    forkedWithoutAnswer:
-                      block.metadata?.["forkedWithoutAnswer"] === true,
-                  }),
-                },
-              ],
-        ),
-  );
-}
-
 it("tells an agent's message whose text the copy left out from an empty one", () => {
   const leftOut = FOCUSED_FIXTURES.flatMap((fixture) => {
     const reduced = reduceChat(fixture.messages, fixture.events, fixture.cut);
@@ -136,14 +105,6 @@ describe.each(FOCUSED_FIXTURES)("focused view: $name", (fixture) => {
     expect(reduced.declined).toEqual(declined);
     expect([...reduced.reducedTurns].sort()).toEqual(
       turnKeys.filter((key) => !(key in declined)).sort(),
-    );
-  });
-
-  it("quotes each waiting question from the copy as from the whole", () => {
-    const reduced = reduceChat(fixture.messages, fixture.events, fixture.cut);
-
-    expect(waitingQuotes(reduced.messages)).toEqual(
-      waitingQuotes(fixture.messages),
     );
   });
 

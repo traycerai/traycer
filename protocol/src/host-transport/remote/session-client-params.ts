@@ -2,7 +2,7 @@ import type {
   ConnectionManifest,
   SchemaVersion,
 } from "@traycer/protocol/framework/index";
-import type { ServedMajorsByMethod } from "@traycer/protocol/framework/capability-manifest";
+import type { ServedStreamVersionsByMethod } from "@traycer/protocol/framework/capability-manifest";
 
 /** Probe sizing for {@link IRemoteSession.wake}. */
 export type WakeProbeTuning = {
@@ -30,7 +30,7 @@ export function clockSkewStreamReason(state: ServerClockState): string {
   return state.verdict;
 }
 
-export type ServedStreamMajors = ServedMajorsByMethod;
+export type ServedStreamMajors = ServedStreamVersionsByMethod;
 
 export type NegotiatedManifestRecorder = (
   hostId: string,

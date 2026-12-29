@@ -32,6 +32,7 @@ import {
   chatSearchOpenTarget,
   type ChatSearchOpenTarget,
   chatSearchLineageLabel,
+  type ChatSearchRoleLabels,
   chatSearchRoleLabels,
   chatSearchSnippetWindow,
   formatMatchCount,
@@ -58,10 +59,11 @@ import { displayTitle } from "@/lib/display-title";
 
 export type { ChatSearchOpenTarget };
 
-export interface ChatSearchExpansionTarget {
+export interface ChatSearchExpansionTarget extends Pick<
+  ChatSearchOpenTarget,
+  "epicId" | "chatId" | "ownerUserId"
+> {
   readonly chatTitle: string;
-  readonly epicId: string;
-  readonly chatId: string;
   readonly best: ChatSearchMessageHit | null;
   readonly matchCount: number;
   readonly expanded: boolean;
@@ -296,6 +298,7 @@ function ChatMatchRow(props: RowProps<ChatSearchChatMatch>) {
             chatTitle: match.title,
             epicId: match.epicId,
             chatId: match.chatId,
+            ownerUserId: match.ownerUserId,
             best: null,
             matchCount: match.messageMatchCount,
             expanded,
@@ -402,6 +405,7 @@ export function MessageMatchRow(props: ChatSearchMessageMatchRowProps) {
             chatTitle: match.title,
             epicId: match.epicId,
             chatId: match.chatId,
+            ownerUserId: match.ownerUserId,
             best: match.best,
             matchCount: match.matchCount,
             expanded,
@@ -504,7 +508,7 @@ export function ChatSearchMessageRow(props: {
       className="relative flex w-full min-w-0 items-baseline gap-2 rounded-sm px-2 py-1.5 text-left text-ui-xs outline-none transition-colors duration-120 hover:bg-foreground/6 active:press-scrim focus-visible:bg-foreground/8 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
     >
       {lead === "role" ? (
-        <span className="shrink-0 text-muted-foreground">{role.short}</span>
+        <ChatSearchWriterLabel role={role} />
       ) : (
         <TooltipWrapper
           label={`In ${chatTitle} · ${role.full}`}
@@ -532,6 +536,25 @@ export function ChatSearchMessageRow(props: {
       ) : null}
       <ChatSearchResultTime at={hit.createdAt} />
     </button>
+  );
+}
+
+export function ChatSearchWriterLabel({
+  role,
+}: {
+  readonly role: ChatSearchRoleLabels;
+}) {
+  return (
+    <TooltipWrapper
+      label={role.full}
+      side="top"
+      sideOffset={undefined}
+      align={undefined}
+    >
+      <span className="max-w-2/5 shrink-0 truncate text-muted-foreground">
+        {role.short}
+      </span>
+    </TooltipWrapper>
   );
 }
 

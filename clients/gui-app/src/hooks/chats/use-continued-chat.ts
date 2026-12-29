@@ -2,10 +2,8 @@ import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { useHostQuery } from "@/hooks/host/use-host-query";
-import {
-  makeChatOpenTileRef,
-  publicIdOfHeldChat,
-} from "@/lib/chats/chat-open-tile-ref";
+import { makeChatOpenTileRef } from "@/lib/chats/chat-open-tile-ref";
+import { publicIdOfHeldChat } from "@/lib/chats/held-chat-public-id";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";

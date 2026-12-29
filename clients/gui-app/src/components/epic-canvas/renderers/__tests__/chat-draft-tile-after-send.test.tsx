@@ -55,6 +55,13 @@ import { messageFiles } from "@/lib/composer/message-files";
 import { queryClient } from "@/lib/query-client";
 import { authQueryKeys } from "@/lib/query-keys";
 
+// These cases exercise the handoff, including workspace resolution, but
+// never interact with the folder picker before Send.
+vi.mock(
+  "@/components/home/host-workspace-selector/host-workspace-selector",
+  () => ({ ActiveHostWorkspaceControls: () => null }),
+);
+
 const toasts = vi.hoisted(() => ({ error: vi.fn() }));
 
 vi.mock("@/lib/reportable-error-toast", () => ({
@@ -247,7 +254,6 @@ async function makeFork(created: MountedTileRig["draft"]): Promise<void> {
         sourceOwnerUserId: null,
       },
       worktreeIntent: null,
-      titlePrefix: null,
     },
   }));
 }

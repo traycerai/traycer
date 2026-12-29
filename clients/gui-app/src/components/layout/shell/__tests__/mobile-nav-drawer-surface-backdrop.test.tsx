@@ -31,6 +31,7 @@ function Harness(props: { readonly open: boolean }) {
         open={props.open}
         onOpenChange={() => undefined}
         widthClassName="w-3/4"
+        groundClassName="bg-popover"
         label="Menu"
         followsOpenDrag={false}
       >

@@ -16,8 +16,6 @@ import {
   connectorBindingWriteSchema,
   connectorBindingAllowRequestSchema,
   connectorBindingDetailsReaderSchema,
-  connectorUnnamedBotResponseReaderSchema,
-  connectorUnnamedBotResponseSchema,
   CONNECTOR_COUNT_LIMIT,
   CONNECTOR_COUNT_SCOPES,
   connectorBotListResponseReaderSchema,
@@ -29,10 +27,7 @@ import {
   readSentryRule,
   sentryRuleById,
 } from "@traycer/protocol/environment/connector-bot-settings";
-import type {
-  BotChannel,
-  ConnectorUnnamedBotResponse,
-} from "@traycer/protocol/environment/connector-bot-settings";
+import type { BotChannel } from "@traycer/protocol/environment/connector-bot-settings";
 
 const NOT_CONNECTED = { provider: "slack", state: "not_connected" } as const;
 
@@ -624,45 +619,6 @@ describe("connector binding wire", () => {
       options: [{ key: "channel:C1", label: "general" }],
       nextCursor: null,
     });
-  });
-});
-
-describe("the answer about Linear's unnamed bot", () => {
-  const bot = { taskId: "task-1", botOwnerKey: "owner-1", botChatId: "c-1" };
-  const older = {
-    kind: "bot",
-    bot,
-    name: "Reviewer",
-    stored: true,
-    canChange: true,
-  };
-  const choice = { bot, name: "Reviewer" };
-
-  it.each([
-    { ...older, choices: [choice] },
-    { kind: "nobody", canChange: false },
-    { kind: "none", canChange: false },
-  ])("is read as $kind, without a newer server's keys", (answer) => {
-    expect(connectorUnnamedBotResponseSchema.parse(answer)).toStrictEqual(
-      answer,
-    );
-    const later = { ...bot, later: true };
-    const read: ConnectorUnnamedBotResponse =
-      connectorUnnamedBotResponseReaderSchema.parse({
-        ...answer,
-        later: true,
-        ...(answer.kind === "bot" && {
-          bot: later,
-          choices: [{ ...choice, bot: later, later: true }],
-        }),
-      });
-    expect(read).toStrictEqual(answer);
-  });
-
-  it("refuses a bot answer that omits choices", () => {
-    expect(
-      connectorUnnamedBotResponseReaderSchema.safeParse(older).success,
-    ).toBe(false);
   });
 });
 

@@ -133,6 +133,38 @@ describe("TabGroupView with the live and published chat renderers", () => {
     waitForCanvasHandle,
   } = canvas;
 
+  it.each([
+    { ranOn: "the chat's own host", shellHostId: OWNER_NODE.hostId, labels: 0 },
+    { ranOn: "the host serving the copy", shellHostId: "host-1", labels: 1 },
+  ])(
+    "labels a published copy's shell against the chat's host: run on $ranOn",
+    async ({ shellHostId, labels }) => {
+      createCanvasAuthority("dead");
+      await clearChatPartCache(undefined);
+      await publishCohort([
+        publishedToolCall("run-shell-1", {
+          toolName: "traycer_run_shell",
+          managedCommand: {
+            event: "started",
+            commandId: "cmd-1",
+            description: "deploy watcher",
+            monitoring: true,
+            cwd: "/work/repo",
+            hostId: shellHostId,
+          },
+        }),
+      ]);
+      openCanvasChat(publishedCanvasChat("host-1"));
+      renderCanvas();
+      await advanceLegendListTime(0);
+
+      expect(await screen.findByText("deploy watcher")).not.toBeNull();
+      expect(
+        screen.queryAllByTestId(/^managed-command-host-pill-/),
+      ).toHaveLength(labels);
+    },
+  );
+
   it("keeps the live pool stream when a real cloud chat press sees negotiated chat.subscribe 1.8", async () => {
     installRealPoolChatTransport();
     createCanvasAuthority("dead");

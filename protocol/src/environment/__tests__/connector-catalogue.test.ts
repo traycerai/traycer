@@ -34,6 +34,14 @@ describe("connector catalogue provider mapping", () => {
     }
   });
 
+  it("does not offer Canva while its sign-in rejects the return address", () => {
+    const ids = [
+      ...CONNECTOR_CATALOGUE,
+      ...CONNECTOR_SERVICE_ONLY_CATALOGUE,
+    ].map((entry) => entry.id);
+    expect(ids).not.toContain("canva");
+  });
+
   it("keeps Telegram, webhook and Traycer scoped to bots", () => {
     const botScopedIds = CONNECTOR_SERVICE_ONLY_CATALOGUE.filter(
       (entry) => entry.connectScope === "bot",

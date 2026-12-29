@@ -1,3 +1,6 @@
+import { moveRow } from "@/lib/chats/__tests__/moving-row-fixture";
+import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
+import { postedJumpForChat } from "@/__tests__/posted-transcript-jump";
 import {
   EPIC_ID,
   HOST_ID,
@@ -43,11 +46,18 @@ import type {
 } from "@traycer/protocol/host/chat-search/schemas";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
-import { useChatSearchStore } from "@/stores/chat-search/chat-search-store";
 import {
-  chatTranscriptJumpKey,
-  useChatTranscriptJumpStore,
-} from "@/stores/chats/chat-transcript-jump-store";
+  ENG,
+  outsideRow,
+  priya,
+} from "@/components/courier/__tests__/courier-outside-folds-support";
+import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
+import {
+  openRequestSession,
+  OWNER_ACCESS,
+  seatRequests,
+} from "@/stores/chats/__tests__/request-test-support";
+import { useChatSearchStore } from "@/stores/chat-search/chat-search-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes, findPaneByRole } from "@/stores/epics/canvas/tile-tree";
 import { requestPanelChatReveal } from "@/stores/epics/sidebar-node-reveal-store";
@@ -164,6 +174,84 @@ describe("TaskPanelBotsTab task search", () => {
     expect(heard).toHaveBeenCalledWith("Escape");
   });
 
+  it.each([1, 3, 4])(
+    "names the outside writer and channel on the first and expanded hits from 1.%i",
+    async (minor) => {
+      const user = userEvent.setup();
+      recordNegotiatedHostManifest(HOST_ID, {
+        "chat.search": { major: 1, minor },
+      });
+      const match = messageMatch(BOT_ID, "user", "Orchid-Delta-9472");
+      const writer = {
+        kind: "external",
+        provider: "slack",
+        displayName: "Mia Chen",
+        place: {
+          kind: "public",
+          name: "#support",
+          thread: null,
+          threadTitle: null,
+        },
+      } satisfies NonNullable<typeof match.best.writer>;
+      const best = { ...match.best, writer: minor === 4 ? writer : undefined };
+      const other = {
+        ...best,
+        messageId: "other",
+        writer: minor === 4 ? { ...writer, displayName: "Ari" } : undefined,
+      };
+      if (minor < 4) {
+        const session = openRequestSession(true);
+        const registry = getChatSessionRegistry();
+        registry.acquire(
+          {
+            epicId: EPIC_ID,
+            chatId: BOT_ID,
+            hostId: HOST_ID,
+            scopeKey: "test",
+          },
+          () => session.handle,
+        );
+        onTestFinished(() => registry.disposeAll());
+        seatRequests(session, OWNER_ACCESS, []);
+        const { chat } = session.handle.store.getState();
+        if (!chat) throw new Error("Expected a loaded chat");
+        session.handle.store.setState({
+          chat: { ...chat, id: BOT_ID, userId: OWNER_ID, hostId: HOST_ID },
+          messages: [best, other].map((hit, i) =>
+            outsideRow({
+              ...priya(hit.messageId, 1),
+              name: i === 0 ? "Mia Chen" : "Ari",
+              place: { ...ENG, name: writer.place.name },
+            }),
+          ),
+        });
+      }
+      panel.searchHandler = (params) =>
+        answer([
+          {
+            ...match,
+            best,
+            matchCount: 2,
+            messages: params.scope.kind === "chat" ? [best, other] : [],
+          },
+        ]);
+      render(<SearchPanel />);
+      await user.type(searchInput(), "Orchid");
+      expect(
+        await screen.findByRole("button", { name: /^Mia Chen · #support:/ }),
+      ).toBeTruthy();
+      await user.click(
+        screen.getByRole("button", { expanded: false, name: /2/ }),
+      );
+      expect(
+        await screen.findByRole("button", { name: /^Ari · #support,/ }),
+      ).toBeTruthy();
+      expect(
+        screen.getByRole("button", { name: /^Mia Chen · #support,/ }),
+      ).toBeTruthy();
+    },
+  );
+
   it("opens a message hit and stores its transcript jump under the session host and chat", async () => {
     const user = userEvent.setup();
     setMessageMatches([messageMatch(BOT_ID, "user", "the matching passage")]);
@@ -186,11 +274,10 @@ describe("TaskPanelBotsTab task search", () => {
         (tile) => tile?.id === BOT_ID,
       ),
     ).toBe(true);
-    expect(
-      useChatTranscriptJumpStore.getState().requestsByChatId[
-        chatTranscriptJumpKey(HOST_ID, BOT_ID)
-      ]?.target,
-    ).toEqual({ kind: "message", messageId: `${BOT_ID}-message` });
+    expect(postedJumpForChat(BOT_ID, HOST_ID)?.target).toEqual({
+      kind: "message",
+      messageId: `${BOT_ID}-message`,
+    });
   });
 
   it("opens a bot's reply hit on a 1.1 host and stores its transcript jump to the bot's message", async () => {
@@ -206,11 +293,7 @@ describe("TaskPanelBotsTab task search", () => {
       "From the bot: the release shipped",
     );
     await user.click(line);
-    expect(
-      useChatTranscriptJumpStore.getState().requestsByChatId[
-        chatTranscriptJumpKey(HOST_ID, BOT_ID)
-      ]?.target,
-    ).toEqual({
+    expect(postedJumpForChat(BOT_ID, HOST_ID)?.target).toEqual({
       kind: "person-reply",
       messageId: `${BOT_ID}-message`,
       snippet: "the release shipped",
@@ -255,11 +338,7 @@ describe("TaskPanelBotsTab task search", () => {
     }
 
     await user.click(lines[0]);
-    expect(
-      useChatTranscriptJumpStore.getState().requestsByChatId[
-        chatTranscriptJumpKey(HOST_ID, BOT_ID)
-      ]?.target,
-    ).toEqual({
+    expect(postedJumpForChat(BOT_ID, HOST_ID)?.target).toEqual({
       kind: "person-reply",
       messageId: `${BOT_ID}-message`,
       snippet: "the release shipped",
@@ -770,11 +849,7 @@ describe("TaskPanelBotsTab task search", () => {
     await waitFor(() => {
       expect(screen.queryByRole("button", { name: /^You,/ })).toBeNull();
     });
-    expect(
-      useChatTranscriptJumpStore.getState().requestsByChatId[
-        chatTranscriptJumpKey(HOST_ID, BOT_ID)
-      ]?.target,
-    ).toBeUndefined();
+    expect(postedJumpForChat(BOT_ID, HOST_ID)?.target).toBeUndefined();
     const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
     expect(
       Object.values(canvas?.tilesByInstanceId ?? {}).some(
@@ -818,11 +893,10 @@ describe("TaskPanelBotsTab task search", () => {
     act(() => deferredSearch.setHeldQuery("release "));
 
     await waitFor(() => {
-      expect(
-        useChatTranscriptJumpStore.getState().requestsByChatId[
-          chatTranscriptJumpKey(HOST_ID, BOT_ID)
-        ]?.target,
-      ).toEqual({ kind: "message", messageId: typed.messageId });
+      expect(postedJumpForChat(BOT_ID, HOST_ID)?.target).toEqual({
+        kind: "message",
+        messageId: typed.messageId,
+      });
     });
     expect(requests).toHaveLength(requestCount);
   });
@@ -910,11 +984,16 @@ describe("TaskPanelBotsTab task search", () => {
     await user.click(
       within(region).getByRole("button", { name: /Lone reply thread/ }),
     );
-    expect(
-      useChatTranscriptJumpStore.getState().requestsByChatId[
-        chatTranscriptJumpKey(HOST_ID, LONE)
-      ]?.target,
-    ).toEqual({
+    const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+    const tiles = Object.values(canvas?.tilesByInstanceId ?? {});
+    const placed = tiles.find(
+      (tile) => tile?.id === LONE && tile.hostId === HOST_ID,
+    );
+    if (placed === undefined)
+      throw new Error("the archived thread did not open");
+    const pending = useChatTranscriptJumpStore.getState().requestsByTileId;
+    expect(Object.keys(pending)).toEqual([placed.instanceId]);
+    expect(pending[placed.instanceId]?.target).toEqual({
       kind: "person-reply",
       messageId: `${LONE}-message`,
       snippet: "the release shipped",
@@ -949,6 +1028,13 @@ describe("TaskPanelBotsTab task search", () => {
     render(<SearchPanel />);
     await user.type(searchInput(), "Needle");
     const row = resultNamed(/Needle helper/);
+    expect((row as HTMLButtonElement).disabled).toBe(true);
+    expect(within(row).getByText("Couldn't be updated")).toBeTruthy();
+    moveRow(EPIC_ID, BOT_ID);
+    expect(within(row).getByTestId("bot-activity-word").textContent).toBe(
+      "Moving",
+    );
+    expect(within(row).queryByText("Couldn't be updated")).toBeNull();
     expect((row as HTMLButtonElement).disabled).toBe(true);
     await user.click(row);
     const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
@@ -1079,11 +1165,11 @@ describe("TaskPanelBotsTab task search", () => {
     expect(secondSearch).toHaveBeenCalledWith(
       expect.objectContaining({ query: "passage" }),
     );
-    const parked = useChatTranscriptJumpStore.getState().requestsByChatId;
-    expect(
-      parked[chatTranscriptJumpKey(OTHER_HOST_ID, FARAWAY_ID)]?.target,
-    ).toEqual({ kind: "message", messageId: `${FARAWAY_ID}-message` });
-    expect(parked[chatTranscriptJumpKey(HOST_ID, FARAWAY_ID)]).toBeUndefined();
+    expect(postedJumpForChat(FARAWAY_ID, OTHER_HOST_ID)?.target).toEqual({
+      kind: "message",
+      messageId: `${FARAWAY_ID}-message`,
+    });
+    expect(postedJumpForChat(FARAWAY_ID, HOST_ID)).toBeUndefined();
   });
 
   it("reads each result with its kind before its title", async () => {
@@ -1225,18 +1311,30 @@ describe("TaskPanelBotsTab task search", () => {
       ).not.toBeNull();
     });
 
-    it("opens an archived thread's message jump on the session host", async () => {
+    it("jumps in the archived thread already open on the session host", async () => {
       const user = userEvent.setup();
       const region = await otherChatResults();
       if (region === null) throw new Error("the other chats are not listed");
 
+      const canvas = useEpicCanvasStore.getState();
+      const tabId = canvas.resolveTargetTabForEpic(EPIC_ID, undefined);
+      canvas.openTileInTab(tabId, {
+        type: "chat",
+        id: LONE_THREAD,
+        instanceId: LONE_THREAD,
+        name: "Lone thread",
+        hostId: HOST_ID,
+      });
+
       await user.click(row(region, "Lone thread"));
 
       expect(
-        useChatTranscriptJumpStore.getState().requestsByChatId[
-          chatTranscriptJumpKey(HOST_ID, LONE_THREAD)
-        ]?.target,
-      ).toEqual({ kind: "message", messageId: `${LONE_THREAD}-message` });
+        useChatTranscriptJumpStore.getState().requestsByTileId[LONE_THREAD]
+          ?.target,
+      ).toEqual({
+        kind: "message",
+        messageId: `${LONE_THREAD}-message`,
+      });
     });
   });
 
@@ -1451,6 +1549,11 @@ describe("TaskPanelBotsTab task search over a teammate's bots", () => {
 
     expect(within(result).getByText("Dana's bot · Read-only")).toBeTruthy();
     expect(within(result).queryByTestId("task-panel-not-updated")).toBeNull();
+    moveRow(EPIC_ID, "their-labelled");
+    expect(within(result).getByTestId("bot-activity-word").textContent).toBe(
+      "Moving",
+    );
+    expect(within(result).queryByText("Dana's bot · Read-only")).toBeNull();
   });
 });
 

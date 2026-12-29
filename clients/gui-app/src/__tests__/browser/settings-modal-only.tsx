@@ -1,6 +1,3 @@
-import { Toaster } from "@/components/ui/sonner";
-import { FakeBrowserViewBridge } from "@/lib/browser-view/__tests__/fake-browser-view-bridge";
-import "./task-notices";
 import { useEffect, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { Dialog as DialogPrimitive } from "radix-ui";
@@ -47,6 +44,7 @@ import {
   type SettingsSectionId,
 } from "@/lib/settings-sections";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
+import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 import type {
@@ -158,36 +156,13 @@ const runnerHost = new FixtureRunnerHost({
   traycerCli: undefined,
 });
 
-const queryClient = createPageQueryClient();
-if (VARIANT.active.section === "browser") {
-  Object.assign(runnerHost, {
-    browserView: new FakeBrowserViewBridge(undefined),
-  });
-  recordNegotiatedHostManifest(
-    FIXTURE_LOCAL_HOST.hostId,
-    buildConnectionManifest(hostRpcRegistry, SERVES_EVERY_INSTALLED_MAJOR),
-  );
-  queryClient.setQueryData(
-    hostQueryKeys.method(
-      FIXTURE_LOCAL_HOST.hostId,
-      "browser.savedLoginSites",
-      {},
-    ),
-    {
-      kind: "sites",
-      sites: ["github.com", "linear.app", "notion.so"].map((domain) => ({
-        domain,
-        lastSeen: Date.now(),
-        contributedByHostId: null,
-      })),
-    },
-  );
-}
 if (VARIANT.installed !== null)
   await runnerHost.tokenStore.signIn(
     { token: SIGN_IN_TOKEN, refreshToken: "settings-modal-only-refresh" },
     credentialsIdentityFromAuthenticatedUser(fixtureUser),
   );
+
+const queryClient = createPageQueryClient();
 
 const FIXTURE_ENVIRONMENT_STATUS = VARIANT.finishMoving
   ? environmentStatusFixture({
@@ -468,7 +443,12 @@ export function Ready(props: { readonly children: ReactNode }): ReactNode {
       window.__settingsModalOnly = undefined;
     };
   }, []);
-  return props.children;
+  // Installed signs in before mount. Wait for openSkillsSettings to supply
+  // the directory and set its pick before the first Personal read.
+  const waiting = useSettingsEnvironmentPickStore(
+    (state) => VARIANT.installed !== null && state.pick === null,
+  );
+  return waiting ? null : props.children;
 }
 
 export function Fixture(): ReactNode {
@@ -501,7 +481,6 @@ function buildRouter() {
     component: () => (
       <Providers>
         <Fixture />
-        <Toaster />
       </Providers>
     ),
   });

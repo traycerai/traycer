@@ -52,8 +52,8 @@ function sendSays(): string | null {
 
 beforeEach(resetPagedTileTest);
 afterEach(() => {
-  vi.restoreAllMocks();
   cleanUpPagedTileTest();
+  vi.restoreAllMocks();
 });
 
 describe.each(VIEWS)(

@@ -29,6 +29,10 @@ import {
   type WaitingSendHarness,
 } from "./waiting-send-harness";
 import {
+  acceptedLocalSend,
+  unacceptedLocalSend,
+} from "./unaccepted-local-send";
+import {
   model,
   skeletonEntry,
   span,
@@ -187,6 +191,111 @@ function kinds(rows: readonly TranscriptListRow[]): string[] {
     row.kind === "hydrated" ? `H:${row.key}` : `P:${row.ordinal}`,
   );
 }
+
+describe.each([undefined, "focused", "worker"] as const)(
+  "an ordinary chat with outsideView %s",
+  (outsideView) => {
+    it.each(
+      [750, 1000, 1250].flatMap((timestamp) =>
+        [false, true].flatMap((invalidated) =>
+          [false, true].map((loaded) => ({ timestamp, invalidated, loaded })),
+        ),
+      ),
+    )(
+      "places unindexed rows around a reply at 1000 (clock $timestamp, invalidated $invalidated, loaded $loaded)",
+      ({ timestamp, invalidated, loaded }) => {
+        const reply = model("older-reply");
+        const window = {
+          ...windowOf({
+            rowCount: 1,
+            spans: loaded ? [span(0, [reply.id])] : [],
+            skeleton: [skeletonEntry(reply.id)],
+            skeletonComplete: true,
+            invalidated,
+          }),
+          outsideView,
+        };
+        const prior = loaded ? "H:older-reply" : "P:0";
+        const check = (row: ChatMessageModel, expected: string[]) => {
+          const rows = transcriptListRows({
+            window:
+              row.id === "provisional"
+                ? { ...window, snapshotProvisionalMessageIds: [row.id] }
+                : window,
+            rendered: loaded ? [reply, row] : [row],
+            splitLongTurns: true,
+            oldHistory: null,
+          });
+          expect(kinds(rows), row.id).toEqual(expected);
+        };
+
+        // A person's clock can lag the host even when the send is new.
+        const send = { messageId: "sending", text: "New", timestamp };
+        check(unacceptedLocalSend(send), [prior, "H:sending"]);
+        check(
+          {
+            ...acceptedLocalSend({ ...send, messageId: "queued" }),
+            waitingForTurn: { queueItemId: "q" },
+          },
+          [prior, "H:queued"],
+        );
+        check(
+          {
+            ...pendingModel("restored"),
+            createdAt: timestamp,
+            statusLabel: "Not sent",
+          },
+          [prior, "H:restored"],
+        );
+
+        // A void index with no live backing withholds these records.
+        check(
+          {
+            ...model("steer:q"),
+            createdAt: timestamp,
+            role: "user",
+            steerBadge: { status: "steered", mode: "safe_point" },
+          },
+          invalidated ? [prior] : [prior, "H:steer:q"],
+        );
+        check(
+          {
+            ...model("assistant:reply"),
+            createdAt: timestamp,
+            segments: [{ ...textSegment("live", "Reply"), isStreaming: true }],
+          },
+          invalidated ? [prior] : [prior, "H:assistant:reply"],
+        );
+        check(
+          {
+            ...model("assistant:action"),
+            createdAt: timestamp,
+            segments: [
+              {
+                kind: "approval",
+                id: "ask",
+                toolName: "bash",
+                description: null,
+                inputSummary: null,
+                inputDetail: null,
+                decision: null,
+              },
+            ],
+          },
+          invalidated ? [prior] : [prior, "H:assistant:action"],
+        );
+
+        // A row carried from an earlier snapshot does have a host time.
+        check(
+          { ...model("provisional"), role: "user", createdAt: timestamp },
+          timestamp < reply.createdAt
+            ? ["H:provisional", prior]
+            : [prior, "H:provisional"],
+        );
+      },
+    );
+  },
+);
 
 describe("transcriptListRows", () => {
   it("keeps a live stopped-turn row visible while the index is invalidated", () => {

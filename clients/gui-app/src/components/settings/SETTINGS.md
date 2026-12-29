@@ -161,12 +161,13 @@ Getting started leads the sidebar in its own unlabeled Guide group, above
 Application. It uses the first settings leader digit; General uses the second.
 A new task offers the checklist through a persistent, dismissible toast once
 the first-task guide ends. Dismissing it is remembered locally across reloads;
-the checklist remains available in Settings. Completed checklists hide the toast.
-While this computer runs its own settings, the move's own invitation stands
+the checklist remains available in Settings.
+When this computer runs its own settings and a coding agent is signed in, the move invitation stands
 there instead, once, under an id of its own (`MOVE_INVITATION_TOAST_ID`), in
-the move card's words: "Move this computer to Personal" · "So your settings
-follow you to every computer and sandbox." · Move to Personal · Later, through
-the import announcement's `ActionToastContent`. Only the person
+the move card's words: "Move this computer to Personal" · "Computers in
+Personal share your settings. Your chats still run on the same computers." · Move to Personal ·
+Later, through the import announcement's `ActionToastContent`. Later says where
+the move waits. Only the person
 takes it down - a status that stops naming a move does not, and the reminder
 never stands in its place. The answer is kept on the
 desktop in its own flag (`moveInvitationAnswered`), not the reminder's, so
@@ -174,11 +175,13 @@ someone who dismissed the reminder long ago is still asked once; it settles
 the reminder too. Afterwards the checklist's move card is the only place the
 move waits. A computer that runs a team's settings, or has moved, is never
 asked (`useThisComputersMove` answers `team`, `moving` or `moved`); a computer whose
-move waits for consent is asked again whatever its planes read. One ask at a time:
-while the invitation is owed, or the move sheet is open, the session-import
-and login-import announcements are held, unclaimed, and show once it is
-answered (`useMoveAskHoldsAnnouncements`); otherwise following the invitation
-would open the sheet under an announcement at the toaster's corner.
+move waits for consent is asked again whatever its planes read. Import offers wait
+while the move invitation is pending or on screen, or either move sheet is open
+(`useMoveAskHoldsAnnouncements`). An offer already on screen stays mounted
+and hidden until the move is answered and the sheet closes. An offer claimed
+during the hold appears afterwards without a second claim. While
+Settings is on screen all three wait behind it (`OfferToastContent`), hidden and
+unanswered.
 
 ## Search
 
@@ -2189,7 +2192,10 @@ buttons, "Start a sandbox" and "Connect a computer"
 
 Here "Start a sandbox" starts a Personal sandbox and opens its Overview
 when ready, except in the tour, where Settings cannot open. In a message box,
-a Personal or team sandbox is placed on the requesting surface instead.
+the sandbox is placed on the requesting surface instead, and only one of the
+task's own owner is offered (`useTaskSandboxScope`): Personal in a person's
+task, the team's in a team's. An offline chat's message box also has "Change
+host" for whoever may move the chat.
 "Back to {name}" is drawn only while a computer serves the app. With none,
 `returnToActive` lands on the first listed computer, which is the card
 already shown. The status bar's, the usage popover's and the resource
@@ -5344,7 +5350,7 @@ policy`, on a team's computer): "Blocked under the team's policy, so it's
   is for, and the editor is headed "Agent selection guide". The native-subagent distinction
   stays in the shared guide output and the host prompt; it is not a second page
   description. The host prompt also describes the existing
-  `traycer_list_harness_models` → `traycer_create_agent` (explicit `harnessId`
+  `traycer_list_harness_models` → `traycer_create_worker` (explicit `harnessId`
   and `model`) → `traycer_send_message` path for routing to a Traycer child.
   A full-height CodeMirror Markdown source editor provides syntax
   highlighting and line numbers, including for Mermaid and wireframe fences.
@@ -7464,18 +7470,24 @@ level`, `Host log level` and the host's log tails described the selected host.
     and off the `local-only` plane; otherwise the page is the Models content
     alone.
     - **Models** is everything the bullets below describe.
-    - **Sandboxes** (`SandboxUsageSummary` with `scope="account"`) leads with
-      "Sandbox charges", which covers every sandbox charged in the period,
-      then lists them largest charge first. The list is read ten at a time
-      from `host.usage.sandboxSummary` (`useSandboxUsagePages`, which a task's
-      list uses too), and "Show more" reads the next page.
-      A row's name selects that sandbox and draws its `ResourceCharts` under
-      the list, with `HistoricalSandboxDetails` for a destroyed one. The
-      owner-wide `host.usage.sandboxResources` read is kept for its roster,
-      which names the destroyed sandboxes; its totals are never drawn. When
-      it fails, the rows it would have named stay, with a Retry under the
-      list. The installed mobile app draws no resource charts, so its rows
-      select nothing.
+    - **Sandboxes** (`SandboxUsageSummary` with `scope="account"`) shows four
+      top figures (**Charged**, **Sandboxes charged**, and when the live
+      sandbox list can answer for the picked owner, **Awake now** and **Awake
+      with nothing running** with **Review** opening Settings › Sandboxes
+      filtered to idle sandboxes), a wide **Cost per day** bar chart shared
+      with Settings › Sandboxes, and the **Highest charges** table read ten
+      at a time from `host.usage.sandboxSummary` (`useSandboxUsagePages`,
+      which a task's list uses too) with "Show more".
+      Selecting a row's name draws that sandbox's own **Cost per day** chart
+      first (from `host.usage.sandboxSummary@2.0` with `sandboxId` and
+      `page: null`), then its `ResourceCharts` and `HistoricalSandboxDetails`
+      for a destroyed one. Row names resolve live `displayName`, then
+      `host.usage.sandboxSummary@2.0`'s `label`, then `"Sandbox"`. The
+      owner-wide `host.usage.sandboxResources` read is kept for `not-offered`
+      detection and `HistoricalSandboxDetails`'s verified roster check; its
+      totals are never drawn. The installed mobile app omits `ResourceCharts`
+      and makes no `sandboxResources` reads, while still allowing a row to
+      show its daily cost chart on `@2.0+` hosts.
   - **Ticket 11 dashboard build-out (t3code shape).** Window picker
     (7/30/90 days) + a date-range label beside it; a cost/token/turns toggle
     in the daily chart's header row, beside its Harness/Model toggle, which

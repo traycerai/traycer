@@ -121,6 +121,8 @@ const PLATFORM_READ_ONLY_EXPORTS = new Set([
   "linux/linuxServiceIsStartable",
   // launchctl print and print-disabled read registration and enabled state.
   "macos/macosServiceIsStartable",
+  "macos/probeLabelLoaded",
+  "macos/probeLabelDisabled",
   // One `ps -o ppid= -p <pid>`: a process-table read the CLI uses to tell
   // whether it runs inside the host's own process tree. It signals nothing.
   "macos/readParentPidWithPs",

@@ -52,7 +52,7 @@ import type {
   HostControllerStatus,
   IHostManagement,
 } from "@traycer-clients/shared/platform/runner-host";
-import { HostUpdateRequiredSlot } from "@/components/settings/panels/host-overview-panel";
+import { HostUpdateRequiredSlot } from "@/components/settings/host-scope/host-update-required-slot";
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { createFakeRunnerHost } from "../../../../../__tests__/create-fake-runner-host";

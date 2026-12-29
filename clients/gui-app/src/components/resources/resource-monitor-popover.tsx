@@ -4816,7 +4816,7 @@ function commitOwnerFocus(args: {
   readonly tabId: string | null;
   readonly name: string | undefined;
   readonly focus: EpicRouteFocus;
-  readonly preparation: EpicPostResolvePreparation;
+  readonly preparation: ResourceTilePreparation;
   readonly navigate: NavigateFn;
   readonly navigateNested: NavigateNestedFocus;
   readonly activeEpicId: string | null;
@@ -4851,9 +4851,14 @@ function commitOwnerFocus(args: {
   );
 }
 
+type ResourceTilePreparation = Exclude<
+  EpicPostResolvePreparation,
+  { kind: "await-record" }
+>;
+
 function prepareResourceTarget(
   tabId: string,
-  preparation: EpicPostResolvePreparation,
+  preparation: ResourceTilePreparation,
 ): NestedFocusTarget | null {
   const canvas = useEpicCanvasStore.getState();
   if (preparation.kind === "open-tile") {

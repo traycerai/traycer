@@ -1,4 +1,4 @@
-import { Extension } from "@tiptap/core";
+import { Extension, isNodeEmpty } from "@tiptap/core";
 import { Plugin, type EditorState, type Transaction } from "@tiptap/pm/state";
 import type { EditorView } from "@tiptap/pm/view";
 import {
@@ -101,23 +101,24 @@ export function createChatPasteHandler(deps: ChatPasteHandlerDeps) {
       const validateAndPasteComposerContent = (
         view: EditorView,
         content: JsonContent,
+        removedAttachment: boolean,
       ): boolean => {
         const hashes = hashOnlyImageHashes(content);
         const hasPastedImageBytes = deps.getHasPastedImageBytes();
         if (hashes.length === 0 || hasPastedImageBytes === null) {
-          return pasteComposerContent(view, content);
+          return pasteComposerContent(view, content, removedAttachment);
         }
         const availableHashes = new Set(
           hashes.filter((hash) => hasPastedImageBytes(hash)),
         );
         if (availableHashes.size === hashes.length) {
-          return pasteComposerContent(view, content);
+          return pasteComposerContent(view, content, removedAttachment);
         }
         const filtered = filterUnavailablePastedImages(
           content,
           availableHashes,
         );
-        const pasted = pasteComposerContent(view, filtered.content);
+        const pasted = pasteComposerContent(view, filtered.content, true);
         if (filtered.removedCount > 0) {
           showUnavailablePastedImageToast(filtered.removedCount);
         }
@@ -135,10 +136,14 @@ export function createChatPasteHandler(deps: ChatPasteHandlerDeps) {
         // renders its b64 immediately and flips to a hash in place when its job
         // resolves. Chat passes a null ingest and inserts base64 nodes verbatim.
         let workingContent = content;
+        let rejectedImage = false;
         if (ingest !== null) {
           const images = collectPastedB64Images(content);
           if (images.length > 0) {
             const outcomes = ingest(images);
+            rejectedImage = outcomes.some(
+              (outcome) => outcome.kind === "rejected",
+            );
             workingContent = applyPastedB64ImageOutcomes(
               workingContent,
               outcomes,
@@ -152,13 +157,21 @@ export function createChatPasteHandler(deps: ChatPasteHandlerDeps) {
         }
         const capped = capPastedFileAttachments(view.state, workingContent);
         showTooManyFilesToast(capped.refusedNames);
-        return validateAndPasteComposerContent(view, capped.content);
+        return validateAndPasteComposerContent(
+          view,
+          capped.content,
+          rejectedImage || capped.refusedNames.length > 0,
+        );
       };
       const pasteSliceWithValidatedImages = (
         view: EditorView,
         slice: Slice,
+        hadImage: boolean,
       ): boolean => {
         const dispatchSlice = (sliceToDispatch: Slice): boolean => {
+          const removedAttachment =
+            hadImage || sliceToDispatch.content.size < slice.content.size;
+          if (isEmptyPaste(sliceToDispatch, removedAttachment)) return true;
           const tr = view.state.tr.replaceSelection(sliceToDispatch);
           view.dispatch(tr.setMeta(COMPOSER_PASTE_META, true).scrollIntoView());
           return true;
@@ -225,7 +238,7 @@ export function createChatPasteHandler(deps: ChatPasteHandlerDeps) {
       return [
         new Plugin({
           props: {
-            handlePaste(view, event) {
+            handlePaste(view, event, parsed) {
               const clipboardData = event.clipboardData;
               if (clipboardData === null) return false;
 
@@ -255,7 +268,11 @@ export function createChatPasteHandler(deps: ChatPasteHandlerDeps) {
               // blocks get hoisted out below it.
               if (view.state.selection.$from.parent.type.spec.code === true) {
                 const codeText = clipboardData.getData("text/plain");
-                if (codeText.length === 0) return false;
+                if (codeText.length === 0)
+                  return isEmptyPaste(
+                    parsed,
+                    /<img\b/i.test(clipboardData.getData("text/html")),
+                  );
                 const tr = view.state.tr.insertText(
                   codeText.replace(/\r\n?/g, "\n"),
                 );
@@ -285,7 +302,11 @@ export function createChatPasteHandler(deps: ChatPasteHandlerDeps) {
                   }),
                   view.state.schema,
                 );
-                return pasteSliceWithValidatedImages(view, slice);
+                return pasteSliceWithValidatedImages(
+                  view,
+                  slice,
+                  sanitized.querySelector("img") !== null,
+                );
               }
 
               const text = clipboardData.getData("text/plain");
@@ -339,6 +360,9 @@ export function createChatPasteHandler(deps: ChatPasteHandlerDeps) {
                 editor.markdown.parse(text),
               );
               if (slice === null) return false;
+              // Blank lines intentionally replace selected text even when Markdown produces no nodes.
+              if (slice.content.size === 0 && text.trim().length > 0)
+                return true;
               const tr = view.state.tr.replaceSelection(
                 normalizeSliceSoftBreaks(slice, view.state.schema),
               );
@@ -551,9 +575,25 @@ function plainSlashFragment(fragment: Fragment, schema: Schema): Fragment {
   return Fragment.fromArray(nodes);
 }
 
-function pasteComposerContent(view: EditorView, content: JsonContent): boolean {
+// A refused attachment can leave one empty wrapper. Two paragraphs still
+// carry a line break, even when both are empty.
+function isEmptyPaste(slice: Slice, removedAttachment: boolean): boolean {
+  return (
+    slice.content.size === 0 ||
+    (removedAttachment &&
+      slice.content.childCount === 1 &&
+      isNodeEmpty(slice.content.child(0)))
+  );
+}
+
+function pasteComposerContent(
+  view: EditorView,
+  content: JsonContent,
+  removedAttachment: boolean,
+): boolean {
   const slice = composerContentSlice(view.state.schema, content);
   if (slice === null) return false;
+  if (isEmptyPaste(slice, removedAttachment)) return true;
   const tr = view.state.tr.replaceSelection(
     normalizeSliceSoftBreaks(slice, view.state.schema),
   );

@@ -10,6 +10,7 @@ import {
   Monitor,
   type LucideIcon,
 } from "lucide-react";
+import { TracyGlyph } from "@/components/bots/tracy-glyph";
 import { ThreadGlyph } from "@/components/task-bots/thread-glyph";
 import type { ReactElement } from "react";
 import { MaterialFileIcon } from "@/components/material-file-icon";
@@ -19,6 +20,7 @@ import {
 } from "@/components/epic-canvas/epic-node-tab-icon";
 import { BrowserFavicon } from "@/components/epic-canvas/browser-favicon";
 import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
+import { isAnyAssistantTaskId } from "@/hooks/epic/use-is-assistant-task";
 import { EPIC_NODE_ICONS } from "@/lib/artifacts/node-display";
 import type {
   MentionPreview,
@@ -196,6 +198,9 @@ export function iconForSuggestion(entry: MentionSuggestionEntry): ReactElement {
       );
     // A bot, thread or agent wears the mark its tab does.
     case "epic-chat":
+      if (isAnyAssistantTaskId(entry.epicId)) {
+        return <TracyGlyph size="xs" className={NODE_ROW_ICON_CLASS} />;
+      }
       return (
         <TaskChatMark
           chat={{ chatId: entry.chatId, ownerUserId: null, hostId: null }}

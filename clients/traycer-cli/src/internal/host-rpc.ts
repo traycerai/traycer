@@ -397,7 +397,13 @@ export async function callHostRpcWithAgentCredential<
       "Host RPC blocked: the agent session carries no capability",
       { environment: config.environment, method },
     );
-    throw signedOutCliError();
+    throw cliError({
+      code: CLI_ERROR_CODES.AUTH_NO_CREDENTIALS,
+      message:
+        "traycer: this shell is missing the agent session credential.\nRun it from the agent's Traycer chat. Task and agent IDs alone don’t grant access.",
+      details: null,
+      exitCode: 1,
+    });
   }
   const { hostRpcRegistry } = await loadHostContract();
   const endpoint = await resolveEndpoint();

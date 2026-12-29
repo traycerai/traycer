@@ -60,6 +60,16 @@ const SANDBOX_VIEW = {
 };
 
 describe("sandbox control plane mirror", () => {
+  it("passes through a disk warning with or without member permission", () => {
+    for (const warning of [
+      { diskWritesUncertain: true },
+      { diskWritesUncertain: true, diskWarningStopId: OPERATION_ID },
+    ]) {
+      expect(
+        sandboxSummarySchema.parse({ ...SANDBOX_VIEW, ...warning }),
+      ).toMatchObject(warning);
+    }
+  });
   it("parses a list of SandboxView rows, unpriced ones included", () => {
     const parsed = sandboxListResponseSchema.parse({
       sandboxes: [SANDBOX_VIEW, { ...SANDBOX_VIEW, priceMcPerHour: null }],

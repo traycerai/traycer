@@ -27,7 +27,6 @@ function mountCarried(kind: ChatTitleKind | null): void {
       <ResolvedInterviewCard
         blockId="interview-carried"
         reviewInput={CARRIED}
-        forkAction={null}
         interviewDeliveryRetry={null}
       />
     </ChatFindForceStoreProvider>

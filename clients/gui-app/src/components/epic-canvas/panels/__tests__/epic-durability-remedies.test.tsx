@@ -18,7 +18,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("@/hooks/epic/use-epic-export-artifacts-mutation", () => ({
-  useEpicExportArtifacts: () => ({
+  useEpicRecoveryExportArtifacts: () => ({
     mutate: mocks.exportMutate,
     isPending: false,
   }),

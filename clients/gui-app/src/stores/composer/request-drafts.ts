@@ -23,7 +23,17 @@ export interface RequestDraft {
   readonly highlight: string | null;
   readonly fields: Readonly<Record<string, FieldDraft>>;
   readonly sent: "send" | "skip" | null;
+  /** A permission's reason for a Deny, and whether its field is open. */
+  readonly denial: { readonly open: boolean; readonly note: string };
 }
+
+const UNTOUCHED: RequestDraft = {
+  page: 0,
+  highlight: null,
+  fields: {},
+  sent: null,
+  denial: { open: false, note: "" },
+};
 
 /**
  * Choices by request id. Outside the card because the windowed transcript
@@ -59,7 +69,7 @@ export function updateRequestDraft(
   useRequestDraftStore.setState((state) => {
     const current = Object.hasOwn(state.drafts, requestId)
       ? state.drafts[requestId]
-      : { fields: {}, sent: null, page: 0, highlight: null };
+      : UNTOUCHED;
     const next = update(current);
     return next === current
       ? state

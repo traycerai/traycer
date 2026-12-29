@@ -64,6 +64,7 @@ export function GitlabUsingBotLine(props: {
 /** What can be done with a bot on GitLab beside opening its settings. */
 export function GitlabUsingBotMenu(props: {
   readonly pause?: ServicePause;
+  readonly rowActions?: import("./connector-bot-list").BotMenuActions;
   readonly bot: ConnectorUsageBot;
 }): ReactNode {
   const { data } = useBotGitlabQuery(botKey(props.bot), true);
@@ -73,10 +74,11 @@ export function GitlabUsingBotMenu(props: {
     onSuccess: null,
     onError: null,
   });
-  if (!props.pause && !data?.bot) return null;
+  if (!props.rowActions && !props.pause && !data?.bot) return null;
   return (
     <ChatBotMenu
       provider="gitlab"
+      {...(props.rowActions ? { rowActions: props.rowActions } : {})}
       bot={props.bot}
       pause={props.pause ?? null}
       installKey={null}

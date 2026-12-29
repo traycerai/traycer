@@ -1,5 +1,11 @@
 import "../../../../__tests__/test-browser-apis";
 import {
+  hostDirectoryEntryModule,
+  runnerOpenExternalLinkModule,
+  streamAuthRevalidatorModule,
+  tabHostIdModule,
+} from "./browser-peek-tile-module-mocks";
+import {
   act,
   cleanup,
   fireEvent,
@@ -18,12 +24,8 @@ import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/h
 import {
   CURRENT_SCREENCAST_LINE,
   emitDialogOpened,
-  hostDirectoryEntryModule,
   liveStream,
-  runnerOpenExternalLinkModule,
   ScreencastLineStreamClient,
-  streamAuthRevalidatorModule,
-  tabHostIdModule,
   type FakeStreamSession,
 } from "./browser-peek-tile-stream-fixture";
 import {

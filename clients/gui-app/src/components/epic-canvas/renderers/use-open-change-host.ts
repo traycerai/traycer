@@ -23,12 +23,16 @@ export function useOpenChangeHost(): (
       openChangeHost({
         ...request,
         mobileTarget,
-        chat:
-          tile?.type === "chat" &&
-          tile.id === chat.chatId &&
-          tile.hostId === chat.sourceHostId
-            ? { ...chat, publicId: tile.publicId ?? chat.publicId }
-            : chat,
+        chat: {
+          ...chat,
+          sourceTileInstanceId: instanceId ?? undefined,
+          publicId:
+            tile?.type === "chat" &&
+            tile.id === chat.chatId &&
+            tile.hostId === chat.sourceHostId
+              ? (tile.publicId ?? chat.publicId)
+              : chat.publicId,
+        },
       });
     },
     [instanceId, mobileTarget],

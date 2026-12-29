@@ -93,7 +93,6 @@ const QUESTION: InterviewQuestion = {
 const ANSWERABLE_CARD: PendingInterviewView = {
   blockId: "streaming-block",
   questions: [QUESTION],
-  assistantMessageId: null,
 };
 
 function render(ui: ReactElement) {
@@ -213,7 +212,6 @@ function interviewState(
     unanswerableBusy: false,
     onAnswer: () => null,
     onSkip: () => null,
-    onFork: null,
     highlightedBlockId: null,
     ...overrides,
   };

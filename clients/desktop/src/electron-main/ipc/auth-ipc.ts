@@ -825,8 +825,13 @@ function registerSandboxControlPlaneIpc(bridge: RunnerIpcBridge): void {
 
   bridge.handleInvoke(
     RunnerHostInvoke.getSandboxCosts,
-    async (_event, bearerToken: unknown) => {
+    async (_event, bearerToken: unknown, timezone: unknown) => {
       assertString(bearerToken, "getSandboxCosts.bearerToken");
+      let validatedTimezone: string | null = null;
+      if (timezone !== undefined && timezone !== null) {
+        assertString(timezone, "getSandboxCosts.timezone");
+        validatedTimezone = timezone;
+      }
       const session = bridge.authSession.get();
       if (
         !session.verified ||
@@ -843,20 +848,32 @@ function registerSandboxControlPlaneIpc(bridge: RunnerIpcBridge): void {
           bearerToken,
           isCurrent: () => bridge.authSession.get() === session,
         },
+        validatedTimezone,
       );
     },
   );
 
   bridge.handleInvoke(
     RunnerHostInvoke.getSandboxCost,
-    async (_event, bearerToken: unknown, sandboxId: unknown) => {
+    async (
+      _event,
+      bearerToken: unknown,
+      sandboxId: unknown,
+      timezone: unknown,
+    ) => {
       assertString(bearerToken, "getSandboxCost.bearerToken");
       assertString(sandboxId, "getSandboxCost.sandboxId");
+      let validatedTimezone: string | null = null;
+      if (timezone !== undefined && timezone !== null) {
+        assertString(timezone, "getSandboxCost.timezone");
+        validatedTimezone = timezone;
+      }
       return fetchSandboxCostViaHttp(
         config.serverBaseUrl,
         bearerToken,
         await iapProxyToken(),
         sandboxId,
+        validatedTimezone,
       );
     },
   );

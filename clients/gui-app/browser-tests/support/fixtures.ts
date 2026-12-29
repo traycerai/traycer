@@ -15,6 +15,18 @@ export function fixture(name: string): string {
   return `/src/__tests__/browser/${name}.html`;
 }
 
+/**
+ * A time zone where it is between noon and 1 pm at `now`, for a
+ * `test.use({ timezoneId })`. A fixture that dates its messages back from the
+ * present crosses midnight when it runs shortly after it, and the "Today"
+ * divider then moves everything below it.
+ */
+export function middayTimeZone(now: Date): string {
+  const ahead = 12 - now.getUTCHours();
+  // These names count the other way: "Etc/GMT-3" is three hours ahead of UTC.
+  return ahead < 0 ? `Etc/GMT+${String(-ahead)}` : `Etc/GMT-${String(ahead)}`;
+}
+
 export interface Point {
   readonly x: number;
   readonly y: number;
@@ -50,6 +62,16 @@ export async function centreOf(locator: Locator): Promise<Point> {
     x: Math.round(box.x + box.width / 2),
     y: Math.round(box.y + box.height / 2),
   };
+}
+
+/** Whether the element owns the input point a centre tap would hit. */
+export function isHitAtCentre(locator: Locator): Promise<boolean> {
+  return locator.evaluate((element) => {
+    const { x, y, width, height } = element.getBoundingClientRect();
+    return element.contains(
+      document.elementFromPoint(x + width / 2, y + height / 2),
+    );
+  });
 }
 
 /**

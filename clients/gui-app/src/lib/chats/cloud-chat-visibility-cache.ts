@@ -8,7 +8,7 @@ import type {
   CloudChatSummaryV17,
   ListCloudChatsResponseV17,
 } from "@traycer/protocol/host/epic/cloud-chat-kind";
-import { publicIdOfHeldChat } from "@/lib/chats/chat-open-tile-ref";
+import { publicIdOfHeldChat } from "@/lib/chats/held-chat-public-id";
 import { cloudChatListQueryKey } from "@/lib/chats/cloud-chat-list-cache";
 import { cloudChatQueryKeys } from "@/lib/query-keys/cloud-chat-query-keys";
 

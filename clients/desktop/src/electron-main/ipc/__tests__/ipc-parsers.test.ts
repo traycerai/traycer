@@ -259,6 +259,18 @@ describe("parseSandboxCreateRequest", () => {
 });
 
 describe("parseSandboxPatchRequest", () => {
+  it("forwards the exact warning Stop", () => {
+    const patch = {
+      displayName: null,
+      idleMinutes: null,
+      destroyAfterRestingMinutes: null,
+      hideDiskWarningForStopId: "stop-a",
+    };
+    expect(parseSandboxPatchRequest(patch)).toEqual(patch);
+    expect(() =>
+      parseSandboxPatchRequest({ ...patch, hideDiskWarningForStopId: "" }),
+    ).toThrow();
+  });
   const VALID = {
     displayName: "renamed",
     idleMinutes: null,

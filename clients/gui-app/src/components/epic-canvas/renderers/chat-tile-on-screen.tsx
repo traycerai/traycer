@@ -1,4 +1,9 @@
-import { useEffect } from "react";
+import { use, useEffect } from "react";
+import {
+  FirstChatInstance,
+  isFirstChatHidden,
+  useFirstChatHidden,
+} from "../first-chat-pending";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
 import type { ChatSurfaceAttentionStore } from "@/components/chat/chat-surface-attention-context";
 import { useTabBodySelected } from "@/components/epic-canvas/canvas/tab-body-selected-context";
@@ -10,6 +15,10 @@ import {
   useBackgroundTranscriptLoad,
   type BackgroundTranscriptWork,
 } from "@/hooks/chats/use-background-transcript";
+import {
+  useAgentSkillsQuery,
+  type AgentSkillsScope,
+} from "@/hooks/harnesses/use-agent-skills-query";
 import { useGuiHarnessCommandsQuery } from "@/hooks/harnesses/use-gui-harness-catalog";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
@@ -66,6 +75,7 @@ interface ChatTileOnScreenProps {
     readonly harnessId: GuiHarnessId;
     readonly profileId: string | null;
     readonly workingDirectories: ReadonlyArray<string>;
+    readonly agentSkills: AgentSkillsScope;
   };
   readonly installs: ChatTileInstalls;
   /** The view of the chat that is not drawn, loaded while this one is seen. */
@@ -94,7 +104,7 @@ export function ChatTileOnScreen(props: ChatTileOnScreenProps): null {
     tabSelected,
     props.isActive,
   );
-  useMeasureElement(dock.element, !visible, dock.setHeight);
+  useMeasureElement(dock.element, !visible, dock.setHeight, "before-paint");
   // Surface visibility for the stream-flush coordinator's tiered flush rate.
   // The same chat rendered by several surfaces rolls up to visible-if-any
   // inside the handle.
@@ -104,11 +114,14 @@ export function ChatTileOnScreen(props: ChatTileOnScreenProps): null {
       handle.clearSurfaceVisibility(viewTabId);
     };
   }, [handle, visible, viewTabId]);
+  const instance = use(FirstChatInstance) ?? "";
+  const covered = useFirstChatHidden(instance);
   // Attention for requests an agent raised: this surface shows the chat, it
   // is the focused one, and the window is visible and has focus. The agent
   // waits briefly for a live answer only while some surface attends.
   useEffect(() => {
-    if (!visible || !focused) return;
+    // The pane can register its cover in layout after this render.
+    if (!visible || !focused || covered || isFirstChatHidden(instance)) return;
     const report = (): void => {
       const now = isDocumentVisible() && document.hasFocus();
       surfaceAttention.setAttending(now);
@@ -125,7 +138,15 @@ export function ChatTileOnScreen(props: ChatTileOnScreenProps): null {
       surfaceAttention.setAttending(false);
       handle.setSurfaceAttending(viewTabId, false);
     };
-  }, [focused, handle, surfaceAttention, viewTabId, visible]);
+  }, [
+    covered,
+    focused,
+    handle,
+    instance,
+    surfaceAttention,
+    viewTabId,
+    visible,
+  ]);
   const asks = chatTileActivationQueryPolicy({
     isCopy: props.isCopy,
     readOnlyNotice: props.readOnlyNotice,
@@ -152,12 +173,17 @@ export function ChatTileOnScreen(props: ChatTileOnScreenProps): null {
   // composer, so they cannot read the catalog off its picker store. Asked for
   // under the predicate of the composer's own read: when both are on, TanStack
   // Query dedupes the subscribers into one fetch.
-  const { harnessId, profileId, workingDirectories } = props.commands;
-  useGuiHarnessCommandsQuery(client, harnessId, workingDirectories, {
-    profileId,
+  const { harnessId, profileId, workingDirectories, agentSkills } =
+    props.commands;
+  const discovers = {
     enabled: asks.discoverActionSlashCommands,
     subscribed: asks.discoverActionSlashCommands,
+  };
+  useGuiHarnessCommandsQuery(client, harnessId, workingDirectories, {
+    profileId,
+    ...discovers,
   });
+  useAgentSkillsQuery(client, harnessId, agentSkills, discovers);
   const { nextStep, sendNow, onMoved } = props.installs;
   useAgentInstallMoved(client, nextStep, visible, onMoved);
   useAgentInstallMoved(client, sendNow, visible, onMoved);

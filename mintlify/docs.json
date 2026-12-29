@@ -98,6 +98,10 @@
             ]
           },
           {
+            "group": "Connectors",
+            "pages": ["connectors/pagerduty"]
+          },
+          {
             "group": "Agents & Models",
             "pages": [
               "agents-and-models/coding-agents",

@@ -202,11 +202,15 @@ function confirmedWindowsServiceHome(): boolean {
   }
 }
 
-function refusal(reason: string) {
+function refusal(reason: string | { reason: "windows-host-ancestry" }) {
+  const message =
+    typeof reason === "string"
+      ? reason
+      : "Run the command from a terminal outside Traycer.";
   return cliError({
     code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
-    message: `Traycer could not continue this command outside the terminal. ${reason}`,
-    details: null,
+    message: `Traycer could not continue this command outside the terminal. ${message}`,
+    details: typeof reason === "string" ? null : reason,
     exitCode: 1,
   });
 }
@@ -485,7 +489,7 @@ async function handoffWindowsCommand(
     throw refusal(
       request.kind === "move"
         ? "Run the move from a terminal outside Traycer."
-        : "Run the command from a terminal outside Traycer.",
+        : { reason: "windows-host-ancestry" },
     );
   }
   if ("requiresInput" in invocation && (await invocation.requiresInput()))

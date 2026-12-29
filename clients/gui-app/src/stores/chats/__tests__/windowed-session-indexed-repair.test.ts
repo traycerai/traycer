@@ -1549,12 +1549,9 @@ describe("indexed positional turn repair", () => {
         const state = store.getState;
         const requestRequired = () => {
           if (owner === "held read") return state().holdTranscriptOrdinal(0);
-          const request =
-            owner === "Find"
-              ? state().requestFindReadOrdinal
-              : state().requestTranscriptOrdinal;
-          request(0);
-          return () => request(null);
+          if (owner !== "Find") return state().holdJumpTranscriptOrdinal(0);
+          state().requestFindReadOrdinal(0);
+          return () => state().requestFindReadOrdinal(null);
         };
         const release = requestRequired();
         const ordinary = latestRequest(harness);

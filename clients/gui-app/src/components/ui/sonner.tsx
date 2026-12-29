@@ -19,14 +19,11 @@ import {
 } from "lucide-react";
 import {
   noticeLift,
-  noticeTop,
-  leftCornerFree,
   subscribeNoticeLift,
 } from "@/components/ui/notice-clearance";
 import { ProgressToastIcon } from "@/components/ui/progress-toast-icon";
 import { cn } from "@/lib/utils";
 import { MOVE_INVITATION_TOAST_ID } from "@/lib/toast/onboarding-reminder-toast";
-import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { isMobileApp } from "@/lib/mobile-app";
 import { getResolvedTheme, subscribeResolvedTheme } from "@/lib/theme-applier";
 import { APP_HEADER_HEIGHT } from "@/components/layout/header/app-header-height";
@@ -99,7 +96,7 @@ const ERROR_TOAST_TEXT_SELECTOR =
 // that position. Size is measured from those lists so toast placement can
 // prefer anchors that miss live browser tiles.
 const SONNER_TOASTER_LIST_SELECTOR = "[data-sonner-toaster]";
-// Narrow windows share the phone app's top position. A notification is
+// The installed phone app shows toasts at the top, where a notification is
 // expected on a phone; sonner derives swipe-up-to-dismiss from the position.
 // The toaster is `fixed` and paints above everything, so it is offset past
 // the app header rather than over it - the header row sits directly under
@@ -115,40 +112,17 @@ const MOBILE_APP_TOASTER_TOP = `calc(var(--safe-area-inset-top) + ${APP_HEADER_H
 // it, and a phone in landscape is wider than that.
 const MOBILE_APP_TOASTER_OFFSET = { top: MOBILE_APP_TOASTER_TOP };
 
-function useNoticeOffset(
-  anchor: ToasterAnchor,
-  atTop: boolean,
-  stackHeight: number,
-): ToasterProps["offset"] {
-  const left = useSyncExternalStore(
-    subscribeNoticeLift,
-    () =>
-      stackHeight > 0 &&
-      !atTop &&
-      anchor === "bottom-right" &&
-      leftCornerFree(stackHeight),
-    () => false,
+// Sonner's own three, and one for each offer that can wait behind Settings: a
+// hidden card still takes its place in the stack.
+const VISIBLE_TOASTS_WITH_HIDDEN_OFFERS = 6;
+
+function visibleToastCount(
+  configured: ToasterProps["visibleToasts"],
+  offerHidden: boolean,
+): number | undefined {
+  return (
+    configured ?? (offerHidden ? VISIBLE_TOASTS_WITH_HIDDEN_OFFERS : undefined)
   );
-  const clearance = useSyncExternalStore(
-    subscribeNoticeLift,
-    () => {
-      if (stackHeight === 0) return null;
-      if (atTop) return noticeTop();
-      return noticeLift(left ? "bottom-left" : anchor, stackHeight);
-    },
-    () => null,
-  );
-  if (atTop) {
-    return clearance === null
-      ? MOBILE_APP_TOASTER_OFFSET
-      : { top: `max(${MOBILE_APP_TOASTER_TOP}, ${String(clearance)}px)` };
-  }
-  const lifted = clearance === null ? undefined : { bottom: clearance };
-  // An inset keeps Sonner's keyed list mounted, retaining the active
-  // notice's focus and timers while a dialog comes and goes.
-  return left
-    ? { ...lifted, right: "calc(100% - var(--width) - var(--offset-left))" }
-    : lifted;
 }
 
 const Toaster = ({ ...props }: ToasterProps) => {
@@ -177,6 +151,9 @@ const Toaster = ({ ...props }: ToasterProps) => {
   // don't re-anchor a toaster a toast is already showing on.
   const toastVisibleRef = useRef(false);
   const [moveInvitationVisible, setMoveInvitationVisible] = useState(false);
+  // A hidden import still occupies a slot. Expand the stack to keep the
+  // other notices readable whether Settings or a move is covering it.
+  const [offerHidden, setOfferHidden] = useState(false);
   // The toaster's own last-measured rect, cached across the `<ol>` mounting
   // and unmounting so a prospective anchor rect never has to hardcode a
   // size - see `toaster-anchor.ts`.
@@ -185,16 +162,14 @@ const Toaster = ({ ...props }: ToasterProps) => {
   // Read at render, not at module load: the phone entry sets it before the
   // first render, which is after this module has been imported.
   const mobileApp = isMobileApp();
-  const narrow = useIsMobileViewport();
-  // Sonner keys the list by position. Replacing it while an action has
-  // focus would send the next Enter back to the composer.
-  const [focusedAtTop, setFocusedAtTop] = useState<boolean | null>(null);
-  const preferredTop = narrow || mobileApp;
-  const atTop = focusedAtTop ?? preferredTop;
-  // Reserve the expanded stack before hover so it never chases the pointer.
-  // While there are no notices, scrolling a chat needs no layout reads.
-  const [stackHeight, setStackHeight] = useState(0);
-  const offset = useNoticeOffset(anchor, atTop, stackHeight);
+  const lift = useSyncExternalStore(
+    subscribeNoticeLift,
+    () => noticeLift(anchor),
+    () => null,
+  );
+  // The phone app's stand at the top, clear of any foot.
+  const lifted = lift === null ? undefined : { bottom: lift };
+  const offset = mobileApp ? MOBILE_APP_TOASTER_OFFSET : lifted;
   const menuOpen = useMobileNavStore((state) => state.open);
 
   const recomputeAnchor = useCallback(() => {
@@ -220,23 +195,6 @@ const Toaster = ({ ...props }: ToasterProps) => {
         toasterSizeRef.current = { width: rect.width, height: rect.height };
       }
       toastVisibleRef.current = first !== null;
-      // Removing the focused notice need not fire blur.
-      if (!section.contains(document.activeElement)) setFocusedAtTop(null);
-      const cards = section.querySelectorAll<HTMLElement>(
-        '[data-sonner-toast][data-visible="true"]',
-      );
-      let height = 0;
-      for (const card of cards) {
-        // Sonner computes both for the open stack even while collapsed.
-        const start = Number.parseFloat(
-          card.style.getPropertyValue("--offset"),
-        );
-        const size = Number.parseFloat(
-          card.style.getPropertyValue("--initial-height"),
-        );
-        height = Math.max(height, (start || 0) + (size || card.offsetHeight));
-      }
-      setStackHeight(height);
       // The invitation can outlive the Start page. Keep timed notices readable
       // beside it, whichever arrived first, until the invitation leaves.
       setMoveInvitationVisible(
@@ -244,13 +202,16 @@ const Toaster = ({ ...props }: ToasterProps) => {
           `[data-action-toast-id="${MOVE_INVITATION_TOAST_ID}"]`,
         ) !== null,
       );
+      setOfferHidden(
+        section.querySelector('[data-offer-behind="true"]') !== null,
+      );
     };
     sync();
     const observer = new MutationObserver(sync);
     observer.observe(section, {
       childList: true,
       subtree: true,
-      attributeFilter: ["style", "data-visible"],
+      attributeFilter: ["data-offer-behind"],
     });
     return () => {
       observer.disconnect();
@@ -259,21 +220,9 @@ const Toaster = ({ ...props }: ToasterProps) => {
 
   useEffect(() => subscribeTileRects(recomputeAnchor), [recomputeAnchor]);
 
-  const expand =
-    props.expand ?? (moveInvitationVisible || (mobileApp && menuOpen));
   const toaster = (
     <DismissableLayer.Branch
       data-slot="toaster-branch"
-      data-compact-notices={narrow && !mobileApp && !expand ? "" : undefined}
-      onFocusCapture={() => setFocusedAtTop(atTop)}
-      onBlurCapture={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget))
-          setFocusedAtTop(null);
-      }}
-      onKeyDown={(event) => {
-        if (event.key === "Escape" && atTop !== preferredTop)
-          setFocusedAtTop(null);
-      }}
       onClick={activateNotificationToastSurface}
       onPointerDownCapture={allowErrorToastTextSelection}
     >
@@ -305,11 +254,15 @@ const Toaster = ({ ...props }: ToasterProps) => {
         }}
         {...props}
         // A stack shows its newest notice alone, and that may be one the menu hides.
-        expand={expand}
+        expand={
+          props.expand ??
+          (moveInvitationVisible || offerHidden || (mobileApp && menuOpen))
+        }
+        visibleToasts={visibleToastCount(props.visibleToasts, offerHidden)}
         theme={props.theme ?? resolvedTheme}
         closeButton={props.closeButton ?? true}
         position={
-          props.position ?? (atTop ? MOBILE_APP_TOASTER_ANCHOR : anchor)
+          props.position ?? (mobileApp ? MOBILE_APP_TOASTER_ANCHOR : anchor)
         }
         offset={props.offset ?? offset}
         mobileOffset={props.mobileOffset ?? offset}

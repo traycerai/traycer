@@ -1,3 +1,4 @@
+import { PRESTART_SETTINGS } from "@/lib/epics/__tests__/new-chat-prestart-fixtures";
 import { writeTransferDraft } from "@/lib/drafts/__tests__/chat-transfer-draft.fixture";
 import { readComposerDraftSnapshot } from "@/stores/composer/composer-draft-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -45,9 +46,14 @@ import {
   endPendingChatMoveOnHost,
   failChatLiveMove,
   getChatLiveMove,
+  readNumberedChatMove,
   resetChatLiveMovesForTests,
 } from "@/lib/chats/chat-live-move-state";
-import { isChatContinuingOnItsHost } from "@/lib/chats/chat-continuing-on-host";
+import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
+import {
+  isChatContinuingOnItsHost,
+  noteHostListRead,
+} from "@/lib/chats/chat-continuing-on-host";
 import {
   relocateMovedChatsInCanvas,
   resolveMovedChatOwnerHostId,
@@ -172,6 +178,7 @@ function wrapper({ children }: { readonly children: ReactNode }): ReactNode {
 
 function useMoveToTarget(): ChatMove {
   return useChatMove({
+    sourceTileInstanceId: "moving-tile",
     epicId: "epic-1",
     chatId: "chat-1",
     sourceHostId: SOURCE_HOST_ID,
@@ -258,6 +265,64 @@ describe("a move in flight", () => {
     ownerHostId: TARGET_HOST_ID,
     ...MOVED_STAY,
   };
+
+  it.each(["snapshot", "failed"] as const)(
+    "settles from the warm destination stream after the tile closes (%s)",
+    async (outcome) => {
+      await pressContinue(accepted);
+      const registry = getChatSessionRegistry();
+      const streams: ChatStreamCallbacks[] = [];
+      const chat = registry.acquire(
+        { ...destination, scopeKey: "moved-chat" },
+        () => ({
+          ...createFixtureChatSession(destination, streams),
+          servingHostId: TARGET_HOST_ID,
+        }),
+      );
+      registry.release(
+        destination.epicId,
+        destination.chatId,
+        destination.hostId,
+      );
+      act(() => {
+        if (outcome === "snapshot") {
+          chat.store.setState({
+            snapshotLoaded: true,
+            connectionStatus: "open",
+            transcriptBaselineEpoch: chat.store.getState().connectionEpoch,
+          });
+        } else {
+          const stream = streams.at(-1);
+          if (!stream) throw new Error("expected a destination stream");
+          stream.onConnectionStatus(
+            "closed",
+            {
+              kind: "fatalError",
+              signInVerdict: null,
+              details: {
+                code: "CHAT_MOVE_FAILED",
+                reason: "Give failed",
+                incompatibleMethods: null,
+                upgradeGuidance: null,
+              },
+            },
+            null,
+            null,
+          );
+        }
+      });
+      const move = getChatLiveMove(destination.epicId, destination.chatId);
+      noteHostListRead(TARGET_HOST_ID, destination.epicId, new Set());
+      expect(isChatContinuingOnItsHost(destination)).toBe(false);
+      if (outcome === "snapshot") expect(move).toBeNull();
+      else {
+        expect(move?.phase).toBe("failed");
+        expect(
+          readNumberedChatMove(destination.epicId, destination.chatId)?.pending,
+        ).toBeNull();
+      }
+    },
+  );
 
   it("holds the destination from the press, and once accepted names it in the cached chat list", async () => {
     const reply = heldReply();
@@ -504,6 +569,7 @@ describe("the transcript a move carries", () => {
       snapshotLoaded: true,
       connectionStatus: "open",
       messages: [sessionMessage],
+      currentComposerSettings: PRESTART_SETTINGS,
       transcriptWindow: focusedWindow,
     });
     owned.views.open("detailed");
@@ -525,6 +591,7 @@ describe("the transcript a move carries", () => {
 
     const move = pressAndReadMove();
 
+    expect(move?.carriedSettings).toEqual(PRESTART_SETTINGS);
     expect(move?.carriedMessages).toEqual([detailedMessage]);
     expect(move?.carriedTranscriptWindow).toBe(detailedWindow);
     owned.dispose();
@@ -538,6 +605,24 @@ describe("the transcript a move carries", () => {
     expect(move?.carriedMessages).toEqual([sessionMessage]);
     expect(move?.carriedTranscriptWindow).toBe(focusedWindow);
     owned.dispose();
+  });
+
+  it("carries the starting tile's cloud copy when the source computer is offline", () => {
+    const session = createFixtureChatSession(source, []);
+    getChatSessionRegistry().acquire(
+      { ...source, tileInstanceId: "moving-tile", scopeKey: "owner-copy" },
+      () => session,
+    );
+    session.store.setState({
+      snapshotLoaded: true,
+      messages: [sessionMessage],
+      currentComposerSettings: PRESTART_SETTINGS,
+      transcriptWindow: sessionWindow,
+    });
+    const move = pressAndReadMove();
+    expect(move?.carriedMessages).toEqual([sessionMessage]);
+    expect(move?.carriedTranscriptWindow).toBe(sessionWindow);
+    expect(move?.carriedSettings).toEqual(PRESTART_SETTINGS);
   });
 
   it("is the session's when the session keeps no window per view", () => {

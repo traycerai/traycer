@@ -19,10 +19,7 @@ import {
 } from "@traycer-clients/shared/host-client/host-connection-registry";
 import { HOST_STREAM_REOPEN_INITIAL_BACKOFF_MS } from "@traycer-clients/shared/host-client/host-connection-reconnect-engine";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
-import {
-  PROVIDER_CATALOG_INVALIDATIONS,
-  PROVIDER_INVALIDATIONS,
-} from "@/hooks/providers/invalidations";
+import { PROVIDER_INVALIDATIONS } from "@/hooks/providers/invalidations";
 import { hostQueryKeys } from "@/lib/query-keys";
 import { createAppQueryClient } from "@/lib/query-client";
 import { ProvidersChangedStreamMount } from "@/providers/providers-changed-stream-mount";
@@ -143,7 +140,17 @@ function seedProviderScopes(queryClient: QueryClient, hostId: string): void {
   }
 }
 
-/** One harness's model and command catalog slots, keyed as `useHostQuery` keys them. */
+/** The reads a change to one provider outdates, each keyed by its harness. */
+const CATALOG_METHODS = [
+  "agent.gui.listModels",
+  "agent.gui.listCommands",
+  "agent.gui.listAgentSkills",
+] as const;
+
+/**
+ * One harness's model, command and agent skill catalog slots, keyed as
+ * `useHostQuery` keys them.
+ */
 function seedCatalogScopes(
   queryClient: QueryClient,
   hostId: string,
@@ -166,6 +173,18 @@ function seedCatalogScopes(
         workingDirectory: null,
         workingDirectories: [],
         profileId: null,
+      },
+    ),
+    { harnessId },
+  );
+  queryClient.setQueryData(
+    hostQueryKeys.method<HostRpcRegistry, "agent.gui.listAgentSkills">(
+      hostId,
+      "agent.gui.listAgentSkills",
+      {
+        harnessId,
+        epicId: "epic-1",
+        chat: { kind: "existing", chatId: "chat-1" },
       },
     ),
     { harnessId },
@@ -195,7 +214,7 @@ function expectCatalogScopesInvalidated(
   harnessId: "claude" | "opencode",
   invalidated: boolean,
 ): void {
-  for (const method of PROVIDER_CATALOG_INVALIDATIONS) {
+  for (const method of CATALOG_METHODS) {
     const states = queryClient
       .getQueryCache()
       .findAll({
@@ -236,6 +255,7 @@ describe("<ProvidersChangedStreamMount />", () => {
     seedProviderScopes(queryClient, "host-B");
     seedCatalogScopes(queryClient, "host-A", "claude");
     seedCatalogScopes(queryClient, "host-A", "opencode");
+    seedCatalogScopes(queryClient, "host-B", "claude");
 
     renderProvidersChangedStreamMount(queryClient);
     expect(providersMountStreamState.opened).toHaveLength(1);
@@ -253,6 +273,7 @@ describe("<ProvidersChangedStreamMount />", () => {
     // (whose cold read spawns a server) are left alone.
     expectCatalogScopesInvalidated(queryClient, "host-A", "claude", true);
     expectCatalogScopesInvalidated(queryClient, "host-A", "opencode", false);
+    expectCatalogScopesInvalidated(queryClient, "host-B", "claude", false);
   });
 
   it("a stale first-fetch response delivered after a changed event cannot overwrite the fresh refetch it triggered", async () => {

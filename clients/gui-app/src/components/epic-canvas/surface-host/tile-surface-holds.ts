@@ -10,7 +10,7 @@ import {
 } from "@/components/epic-canvas/surface-host/hosted-tile-dom";
 
 /** Counted holds on a record, with the record's own listeners. */
-interface TileSurfaceHolds {
+export interface TileSurfaceHolds {
   /** Counts one more until the returned release runs (idempotent). */
   readonly hold: (instanceId: string) => () => void;
   readonly isHeld: (instanceId: string) => boolean;

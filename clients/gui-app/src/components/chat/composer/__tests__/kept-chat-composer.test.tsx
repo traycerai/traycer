@@ -271,6 +271,21 @@ describe("a chat's message box, when its task leaves the screen and returns", ()
     ]);
   });
 
+  it("asks for the skills of its own chat's agent, and only on screen", async () => {
+    keptChatsHost.offerAgentSkills();
+    const chats = renderKeptChats([FIRST, SECOND], FIRST);
+    await chatsSettled();
+    expect(agentSkillReads()).toEqual([
+      "agent.gui.listAgentSkills task-first first",
+    ]);
+
+    chats.show(SECOND);
+    await chatsSettled();
+    expect(agentSkillReads()).toEqual([
+      "agent.gui.listAgentSkills task-second second",
+    ]);
+  });
+
   it("asks for what it names its model from while its computer asks for access, and for what starts an agent only once it may be opened", async () => {
     const access: KeptChat["access"] = createStore(() => ({
       wait: { onConfirmation: () => () => undefined },
@@ -608,6 +623,13 @@ describe("a chat's message box, when its task leaves the screen and returns", ()
     ]);
   });
 });
+
+/** The agents' skills asked for since the last look. */
+function agentSkillReads(): ReadonlyArray<string> {
+  return sorted(keptChatsHost.takeReads()).filter((line) =>
+    line.startsWith("agent.gui.listAgentSkills"),
+  );
+}
 
 /** The model lists asked for since the last look. */
 function modelReads(): ReadonlyArray<string> {

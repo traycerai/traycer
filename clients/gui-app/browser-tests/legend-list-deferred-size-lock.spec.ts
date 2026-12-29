@@ -515,6 +515,116 @@ test.describe("a deferred size pass when its anchor lock is released", () => {
   }
 });
 
+interface DrawnFrame {
+  readonly view: ListView | null;
+  /** Each mounted row, by index: its edges from the scroller's top. */
+  readonly rows: Readonly<Record<number, readonly [number, number]>>;
+}
+
+test.describe("the frame a deferred size pass leaves on screen", () => {
+  /** Resizes rows under the lock and reads the rows twice: as they were drawn
+   *  while the pass waits, and once it has run. */
+  function drawnFrames(
+    page: Page,
+    resizes: readonly RowChange[],
+  ): Promise<{ readonly waiting: DrawnFrame; readonly settled: DrawnFrame }> {
+    return page.evaluate(
+      async ([selector, changes]) => {
+        const nextFrame = (): Promise<void> =>
+          new Promise((resolve) => {
+            requestAnimationFrame(() => resolve());
+          });
+        const read = (): DrawnFrame => {
+          const scroller = document.querySelector<HTMLElement>(selector);
+          if (scroller === null) throw new Error("no scroller");
+          const from = scroller.getBoundingClientRect().top;
+          const rows: Record<number, [number, number]> = {};
+          for (const row of document.querySelectorAll<HTMLElement>(
+            "[data-row]",
+          )) {
+            const index = Number(row.dataset.row?.slice("row-".length));
+            const { top, bottom } = row.getBoundingClientRect();
+            rows[index] = [Math.round(top - from), Math.round(bottom - from)];
+          }
+          return { view: window.__listView?.() ?? null, rows };
+        };
+        await nextFrame();
+        window.__structural?.();
+        for (const { index, height } of changes) {
+          window.__resizeRow?.(index, height);
+        }
+        // Registered before the list's observer puts its pass off to the same
+        // frame, so this reads what was painted without that pass.
+        const waiting = await new Promise<DrawnFrame>((resolve) => {
+          requestAnimationFrame(() => resolve(read()));
+        });
+        while (window.__listView?.()?.framePending === true) await nextFrame();
+        for (let frame = 0; frame < 3; frame++) await nextFrame();
+        return { waiting, settled: read() };
+      },
+      [SCROLLER, resizes] as const,
+    );
+  }
+
+  for (const { name, resizes } of [
+    { name: "a row in view grew", resizes: [{ index: 31, height: 160 }] },
+    { name: "a row in view shrank", resizes: [{ index: 31, height: 40 }] },
+    {
+      name: "the row above the view grew",
+      resizes: [{ index: 29, height: 160 }],
+    },
+    {
+      name: "rows above and in the view grew",
+      resizes: [
+        { index: 29, height: 180 },
+        { index: 30, height: 130 },
+        { index: 32, height: 70 },
+      ],
+    },
+  ]) {
+    test(`${name}: no row covers another or leaves its place`, async ({
+      page,
+    }) => {
+      await open(page);
+      const { waiting, settled } = await drawnFrames(page, resizes);
+      expect(waiting.view).toEqual({
+        lock: { id: ANCHOR },
+        framePending: true,
+      });
+      expect(waiting.rows[30]?.[0]).toBe(0);
+      for (const index of [29, 30, 31, 32]) {
+        expect(waiting.rows[index + 1]?.[0]).toBe(waiting.rows[index]?.[1]);
+      }
+      for (const index of [29, 30, 31, 32, 33]) {
+        expect(settled.rows[index]).toEqual(waiting.rows[index]);
+      }
+    });
+  }
+
+  for (const [scrolled, height] of [
+    [0, 175],
+    [8, 40],
+  ] as const) {
+    test(`with ${String(16 - scrolled)}px of the header in view, a row resized to ${String(height)}px meets the next`, async ({
+      page,
+    }) => {
+      await page.goto(`${fixture("legend-list-deferred-size-lock")}?header=16`);
+      await expect(page.locator('[data-row="row-0"]')).toBeAttached();
+      await writeScrollTop(page, scrolled);
+      await nextFrames(page, 3);
+      const { waiting, settled } = await drawnFrames(page, [
+        { index: 1, height },
+      ]);
+      expect(waiting.view?.framePending).toBe(true);
+      expect(waiting.rows[0]?.[0]).toBe(16 - scrolled);
+      for (const index of [0, 1, 2]) {
+        expect(waiting.rows[index + 1]?.[0]).toBe(waiting.rows[index]?.[1]);
+        expect(settled.rows[index]).toEqual(waiting.rows[index]);
+      }
+    });
+  }
+});
+
 function rowTop(page: Page, id: string): Promise<number | null> {
   return page.evaluate(
     ([selector, rowId]) => {
@@ -2829,4 +2939,51 @@ test("an abandoned width transition cannot move a later unlocked reflow", async 
   await viewSettled(page);
   await expectRowTopAt(page, "row-30", -80);
   await expectRowTopAt(page, "row-31", 300);
+});
+
+test("a deferred measurement above an already followed end adds no second step", async ({
+  page,
+}) => {
+  await openAt(page, "?height=600&draw=500");
+  const list = page.locator(SCROLLER);
+  await list.evaluate((node) => {
+    node.scrollTop = node.scrollHeight;
+  });
+  await expect(page.locator('[data-row="row-59"]')).toBeInViewport();
+  await nextFrames(page, 3);
+  const result = await list.evaluate(async (node) => {
+    const measure = window.__measureRowNow;
+    const prepend = window.__structuralPrepend;
+    const last = node.querySelector('[data-row="row-59"]');
+    if (!measure || !prepend || !last) throw new Error("no fixture");
+    prepend();
+    await new Promise(requestAnimationFrame);
+    const before = node.scrollTop;
+    const top = last.getBoundingClientRect().top;
+    // The chat follows the growing content before the locked pass runs.
+    let followed = 0;
+    const watcher = new MutationObserver(() => {
+      if (node.scrollHeight - node.clientHeight <= before) return;
+      node.scrollTop = node.scrollHeight;
+      followed = node.scrollTop - before;
+      watcher.disconnect();
+    });
+    watcher.observe(node, {
+      attributes: true,
+      attributeFilter: ["style"],
+      subtree: true,
+    });
+    measure(52, 112);
+    const pending = window.__listView?.()?.framePending;
+    await new Promise(requestAnimationFrame);
+    const step = last.getBoundingClientRect().top - top;
+    await new Promise(requestAnimationFrame);
+    return {
+      pending,
+      followed,
+      step,
+      settled: last.getBoundingClientRect().top - top,
+    };
+  });
+  expect(result).toEqual({ pending: true, followed: 12, step: 0, settled: 0 });
 });

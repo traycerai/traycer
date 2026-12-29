@@ -20,6 +20,11 @@ import { useDirectoryFlag } from "@/hooks/host/use-host-discovery-concluded";
 import { useHostNegotiatedMethodVersions } from "@/hooks/host/use-host-negotiated-method-version";
 import { useHostBinding } from "@/lib/host";
 import type { HostDirectoryService } from "@/lib/host/host-directory-service";
+import { useTaskSandboxScope } from "@/hooks/sandboxes/use-task-sandbox-scope";
+import {
+  scopeTakesHost,
+  type TaskSandboxScope,
+} from "@/lib/sandboxes/task-sandbox-scope";
 
 const CONTINUE_METHOD = "chat.continueHere";
 const GIVE_METHOD = "chat.give";
@@ -39,12 +44,18 @@ export interface ChatMoveDestinations {
   readonly offered: readonly HostScopeOption[];
   /** One of the person's own hosts is known to be in another environment, or none. */
   readonly ownComputerLeftOut: boolean;
+  /** Computers known to use Local settings, outside Personal. */
+  readonly ownSettingsHostIds: readonly string[];
+  /** Computers whose environment binding has yet to answer. */
+  readonly pendingHostIds: readonly string[];
   /** The chat's current host, `null` when it is not in this account's list. */
   readonly source: HostScopeOption | null;
   /** The chat's host runs and is known to be too old to hand a chat over. */
   readonly sourceCannotGive: boolean;
   /** The chat belongs to a team's environment, not to a person. */
   readonly teamOwned: boolean;
+  /** A person's chat in a team's task, whose agents run on the team's hosts. */
+  readonly heldByTeamTask: boolean;
   /** Something that could still add a host has not answered. */
   readonly isLoading: boolean;
   /** Something that could add a host failed to answer. */
@@ -121,12 +132,25 @@ function chatOwner(
   );
 }
 
+/** Whether a person's chat is in a task that a team is known to own. */
+function heldByTeamTask(
+  environment: ListedEnvironment | null,
+  scope: TaskSandboxScope,
+): boolean {
+  return (
+    environment?.ownerKind !== "organization" &&
+    scope.kind === "known" &&
+    scope.teamId !== null
+  );
+}
+
 /**
  * Where a chat can move: the hosts in its environment, which is the owner's
  * Personal, or the team's for a team's chat. The server moves a chat nowhere
  * else, so a host whose environment is not known is left out.
  */
 export function useChatMoveDestinations(input: {
+  readonly epicId: string;
   readonly sourceHostId: string;
   /** The chat's owner: a person, or a team's environment. */
   readonly owner: CloneSourceOwner;
@@ -135,6 +159,7 @@ export function useChatMoveDestinations(input: {
   const viewerUserId = useCloudChatViewerId();
   const options = useHostOptions();
   const list = useEnvironmentListQuery(true);
+  const scope = useTaskSandboxScope(input.epicId);
   const environments = list.data?.environments ?? [];
   const source =
     options.hosts.find((host) => host.hostId === sourceHostId) ?? null;
@@ -148,9 +173,9 @@ export function useChatMoveDestinations(input: {
   const candidates = useMemo(
     () =>
       pickableHostOptions(options.hosts, null).filter(
-        (host) => host.hostId !== sourceHostId,
+        (host) => host.hostId !== sourceHostId && scopeTakesHost(scope, host),
       ),
-    [options.hosts, sourceHostId],
+    [options.hosts, scope, sourceHostId],
   );
   // Only a person's own chat has a host whose rows do not say where it stands.
   // With no pool the read goes to the host itself, which has to be there.
@@ -196,11 +221,16 @@ export function useChatMoveDestinations(input: {
     ...bindings.ownSettingsHostIds,
     ...bindings.failedHostIds,
   ]);
+  const pendingHostIds = unplacedIds.filter(
+    (hostId) => !answeredIds.has(hostId),
+  );
   return {
     hosts,
+    pendingHostIds,
     offered: hosts.filter((host) =>
       isHostOptionSelectable(host, "pin", AVAILABLE_HOST_ROW_SURFACE_STATE),
     ),
+    ownSettingsHostIds: bindings.ownSettingsHostIds,
     ownComputerLeftOut: candidates.some(
       (host) =>
         hostOptionTeamOwner(host) === null && inChatEnvironment(host) === false,
@@ -211,11 +241,13 @@ export function useChatMoveDestinations(input: {
       hostAnswersNow(source) &&
       gives.get(sourceHostId) === false,
     teamOwned: environment?.ownerKind === "organization",
+    heldByTeamTask: heldByTeamTask(environment, scope),
     isLoading:
       input.owner.isLoading ||
       options.isLoading ||
       list.isLoading ||
-      unplacedIds.some((hostId) => !answeredIds.has(hostId)),
+      scope.kind === "pending" ||
+      pendingHostIds.length > 0,
     failed:
       options.listsFailed || list.isError || bindings.failedHostIds.length > 0,
     retry: () => {

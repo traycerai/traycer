@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import {
   agentSubtreeDeleteIds,
   describeTreeDeleteDisclosure,
-  selectionDescendantCounts,
   selectNestedAgentsKnown,
   type TreeDeleteDisclosure,
 } from "@/lib/epic-tree-cascade";
@@ -76,32 +75,6 @@ describe("describeTreeDeleteDisclosure", () => {
       includeNestedAgents: false,
       nodeIds,
       nestedAgentsKnown: true,
-    });
-  }
-
-  /** The same, for artifact rows, counted from the tree. */
-  function artifactDelete(
-    tree: TreeSlice,
-    nodeIds: readonly string[],
-  ): TreeDeleteDisclosure {
-    return describeTreeDeleteDisclosure({
-      kind: "artifact",
-      selectedCount: new Set(nodeIds).size,
-      descendantsByKind: selectionDescendantCounts(tree, nodeIds),
-      restoreAvailable: false,
-    });
-  }
-
-  /** The same, where the host serves Deleted artifacts. */
-  function restorableArtifactDelete(
-    tree: TreeSlice,
-    nodeIds: readonly string[],
-  ): TreeDeleteDisclosure {
-    return describeTreeDeleteDisclosure({
-      kind: "artifact",
-      selectedCount: new Set(nodeIds).size,
-      descendantsByKind: selectionDescendantCounts(tree, nodeIds),
-      restoreAvailable: true,
     });
   }
 
@@ -195,170 +168,6 @@ describe("describeTreeDeleteDisclosure", () => {
     });
   });
 
-  describe("artifacts a delete takes with it", () => {
-    it("counts every depth of the subtree, and nothing outside it", () => {
-      const tree = treeFromRecords([
-        makeRecord("root", "spec", null),
-        makeRecord("child-spec", "spec", "root"),
-        makeRecord("g-ticket", "ticket", "child-spec"),
-        makeRecord("g-story", "story", "child-spec"),
-        makeRecord("other", "spec", null),
-        makeRecord("other-ticket", "ticket", "other"),
-      ]);
-
-      expect(artifactDelete(tree, ["root"])).toEqual({
-        description: UNDONE,
-        cascadeSummary: "1 spec, 1 ticket, and 1 story",
-        cascadeNestedUnder: "it",
-      });
-    });
-
-    it("owes no count for an artifact with nothing under it", () => {
-      const tree = treeFromRecords([makeRecord("root", "spec", null)]);
-      expect(artifactDelete(tree, ["root"]).cascadeSummary).toBeNull();
-    });
-
-    it.each([
-      ["2 specs", ["spec", "spec"]],
-      ["1 story", ["story"]],
-      ["2 stories", ["story", "story"]],
-      ["2 pages", ["html", "html"]],
-      ["2 canvases", ["canvas", "canvas"]],
-      ["1 spec and 1 story", ["spec", "story"]],
-      [
-        "1 spec, 2 tickets, and 1 review",
-        ["spec", "ticket", "ticket", "review"],
-      ],
-    ] as const)("words the subtree as %s", (summary, childTypes) => {
-      const tree = treeFromRecords([
-        makeRecord("root", "spec", null),
-        ...childTypes.map((type, index) =>
-          makeRecord(`child-${String(index)}`, type, "root"),
-        ),
-      ]);
-      expect(artifactDelete(tree, ["root"]).cascadeSummary).toBe(summary);
-    });
-
-    /** "ALSO delete" is what the selection does not already name. */
-    it("does not count a descendant that is itself selected", () => {
-      const tree = treeFromRecords([
-        makeRecord("spec-root", "spec", null),
-        makeRecord("ticket-child", "ticket", "spec-root"),
-      ]);
-      expect(artifactDelete(tree, ["spec-root"]).cascadeSummary).toBe(
-        "1 ticket",
-      );
-      expect(artifactDelete(tree, ["spec-root", "ticket-child"])).toEqual({
-        description: UNDONE,
-        cascadeSummary: null,
-        cascadeNestedUnder: "them",
-      });
-    });
-
-    /** Skipping a selected child must not skip its subtree. */
-    it("still counts what hangs under a selected descendant", () => {
-      const tree = treeFromRecords([
-        makeRecord("spec-root", "spec", null),
-        makeRecord("ticket-child", "ticket", "spec-root"),
-        makeRecord("story-grandchild", "story", "ticket-child"),
-      ]);
-      expect(
-        artifactDelete(tree, ["spec-root", "ticket-child"]).cascadeSummary,
-      ).toBe("1 story");
-    });
-
-    it("counts a node reached from two selected roots once", () => {
-      const tree: TreeSlice = {
-        rootIds: ["a", "b"],
-        childrenByParent: { a: ["shared"], b: ["shared"] },
-        nodeById: {
-          a: treeNodeOfType("a", "spec"),
-          b: treeNodeOfType("b", "spec"),
-          shared: treeNodeOfType("shared", "ticket"),
-        },
-      };
-      expect(artifactDelete(tree, ["a", "b"]).cascadeSummary).toBe("1 ticket");
-    });
-
-    it("terminates on a cyclic childrenByParent instead of looping forever", () => {
-      const tree: TreeSlice = {
-        rootIds: ["a"],
-        childrenByParent: { a: ["b"], b: ["a"] },
-        nodeById: {
-          a: treeNodeOfType("a", "spec"),
-          b: treeNodeOfType("b", "ticket"),
-        },
-      };
-      expect(artifactDelete(tree, ["a"]).cascadeSummary).toBe("1 ticket");
-    });
-  });
-
-  /**
-   * A restore takes one artifact, so nested artifacts are not gone for good and
-   * do not come back with their parent either. The sentence says both, and the
-   * count paragraph is untouched.
-   */
-  describe("where the host can bring artifacts back", () => {
-    const tree = treeFromRecords([
-      makeRecord("leaf", "spec", null),
-      makeRecord("other-leaf", "spec", null),
-      makeRecord("parent", "spec", null),
-      makeRecord("ticket", "ticket", "parent"),
-    ]);
-
-    it("offers the restore for one artifact with nothing under it", () => {
-      expect(restorableArtifactDelete(tree, ["leaf"])).toEqual({
-        description: "You can bring it back from Deleted artifacts.",
-        cascadeSummary: null,
-        cascadeNestedUnder: "it",
-      });
-    });
-
-    it("says nested artifacts come back separately, beside their count", () => {
-      expect(restorableArtifactDelete(tree, ["parent"])).toEqual({
-        description:
-          "You can bring it back from Deleted artifacts. Artifacts nested under it come back separately.",
-        cascadeSummary: "1 ticket",
-        cascadeNestedUnder: "it",
-      });
-    });
-
-    it("says a selection comes back one at a time", () => {
-      expect(
-        restorableArtifactDelete(tree, ["leaf", "other-leaf"]).description,
-      ).toBe("You can bring them back one at a time from Deleted artifacts.");
-      expect(
-        restorableArtifactDelete(tree, ["leaf", "parent"]).description,
-      ).toBe(
-        "You can bring them back one at a time from Deleted artifacts. Artifacts nested under them come back separately.",
-      );
-    });
-
-    /** A row the reader also picked is not nested under anything extra. */
-    it("owes no nested sentence when the selection holds the whole subtree", () => {
-      expect(
-        restorableArtifactDelete(tree, ["parent", "ticket"]).description,
-      ).toBe("You can bring them back one at a time from Deleted artifacts.");
-    });
-
-    it("offers nothing for an empty selection", () => {
-      expect(restorableArtifactDelete(tree, []).description).toBe(UNDONE);
-    });
-  });
-
-  /**
-   * The agent record planes can leave a persisted child out of the tree for a
-   * window, so a number read off it would be low. The sentence then names
-   * the consequence and states none - it never tells the reader a child does
-   * not exist, and it never refuses the delete.
-   *
-   * Artifacts have no counterpart here on purpose: the arm takes no readiness
-   * input, because an artifact's subtree is artifacts (the projector is
-   * family-separated) and artifacts are doc-sourced with no record plane to
-   * lag behind. Hedging there would assert destruction on a signal that says
-   * nothing about it - see the artifact cases above, which state their exact
-   * count with no flag to set.
-   */
   describe("while the nested agents have not all arrived", () => {
     function pendingAgentDelete(
       tree: TreeSlice,
@@ -478,15 +287,3 @@ describe("selectNestedAgentsKnown", () => {
     ).toBe(false);
   });
 });
-
-function treeNodeOfType(id: string, type: TreeNode["type"]): TreeNode {
-  return {
-    id,
-    parentId: null,
-    title: id,
-    type,
-    status: null,
-    createdAt: 0,
-    updatedAt: 0,
-  };
-}

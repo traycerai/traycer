@@ -1,3 +1,5 @@
+import { useState } from "react";
+import { z } from "zod";
 import { act, renderHook } from "@testing-library/react";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { ProviderAuth } from "@traycer/protocol/host/provider-schemas";
@@ -7,6 +9,7 @@ import {
   CODEX_READY,
   createChatCalls,
   deferred,
+  deliveryLines,
   mocks,
   mount,
   resolvePendingCreate,
@@ -336,7 +339,50 @@ describe("the one wait a message has", () => {
     profiles: [],
   });
 
+  it.each(["expiry", "account-positive", "other"] as const)(
+    "records the first account release as %s",
+    async (reason) => {
+      const { lines, spend } = deliveryLines();
+      seed(FOLLOWING_DEFAULT);
+      answerHost(SANDBOX_HOST, nothingUsable);
+      mount();
+      await advance(DEFAULT_ACCOUNT_SETTLE_WAIT_MS - 1);
+      expect(createChatCalls()).toEqual([]);
+      spend(DEFAULT_ACCOUNT_SETTLE_WAIT_MS - 1);
+      if (reason !== "expiry")
+        answerHost(
+          SANDBOX_HOST,
+          reason === "account-positive"
+            ? SIGNED_OUT_WITH_PROFILE
+            : { ...nothingUsable, providers: [] },
+        );
+      await advance(100);
+      expect(sentProfileIds()).toEqual(
+        reason === "account-positive" ? ["work", "work"] : [null, null],
+      );
+      expect(lines()).toHaveLength(1);
+      expect(lines()[0]).toMatchObject({
+        agentRelease: reason,
+        hintAttempts: 0,
+      });
+      const timing = z
+        .object({
+          executableMs: z.number().nonnegative(),
+          accountWaitStartMs: z.number().nonnegative(),
+          agentMs: z.number().nonnegative(),
+        })
+        .parse(lines()[0]);
+      expect(timing.executableMs).toBeLessThanOrEqual(
+        timing.accountWaitStartMs,
+      );
+      expect(timing.agentMs - timing.accountWaitStartMs).toBeGreaterThanOrEqual(
+        DEFAULT_ACCOUNT_SETTLE_WAIT_MS - 1,
+      );
+    },
+  );
+
   it("is not restarted by a pause while the agent is not ready", async () => {
+    const { lines } = deliveryLines();
     seed(FOLLOWING_DEFAULT);
     answerHost(SANDBOX_HOST, nothingUsable);
     mount();
@@ -354,6 +400,7 @@ describe("the one wait a message has", () => {
 
     answerHost(SANDBOX_HOST, nothingUsable);
     await expectSentAtOnce(null);
+    expect(lines()[0]).toMatchObject({ agentRelease: "expiry" });
   });
 
   it("is each message's own on the same box", async () => {
@@ -363,18 +410,21 @@ describe("the one wait a message has", () => {
     };
     const hook = renderHook(
       (requestId: string) =>
-        useDeferredDefaultProfileId({
-          requestId,
-          active: true,
-          hostId: SANDBOX_HOST,
-          harnessId: "codex",
-          profileId: null,
-          accountFollowsDefault: true,
-          providers,
-          providerUpdatedAt: 0,
-          harnesses: nothingUsable.harnesses,
-          catalogUpdatedAt: 0,
-        }),
+        useDeferredDefaultProfileId(
+          {
+            requestId,
+            active: true,
+            hostId: SANDBOX_HOST,
+            harnessId: "codex",
+            profileId: null,
+            accountFollowsDefault: true,
+            providers,
+            providerUpdatedAt: 0,
+            harnesses: nothingUsable.harnesses,
+            catalogUpdatedAt: 0,
+          },
+          useState<string | null>(null),
+        ),
       { initialProps: "first" },
     );
     await advance(DEFAULT_ACCOUNT_SETTLE_WAIT_MS);

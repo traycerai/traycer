@@ -6,6 +6,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
+import { useLocalUpdateCardDrawn } from "@/stores/host/drawn-door-cover-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useWhatsNewStore } from "@/stores/onboarding/whats-new-store";
 import {
@@ -28,12 +29,18 @@ vi.mock("@tanstack/react-router", () => ({
   useRouter: () => null,
 }));
 
+vi.mock("@/components/chat-role-change/ask-what-can-change", () => ({
+  AskWhatCanChange: () => null,
+}));
+
 beforeEach(() => {
+  useLocalUpdateCardDrawn.setState(false);
   useWhatsNewStore.getState().close();
 });
 
 afterEach(() => {
   cleanup();
+  useLocalUpdateCardDrawn.setState(false);
   window.localStorage.clear();
   navigateMock.mockReset();
   vi.restoreAllMocks();
@@ -105,6 +112,38 @@ async function failTask(task: OpenedTask) {
 }
 
 describe("migration wait focus", () => {
+  it("returns to a due lesson after suppression and does not reopen a closed lesson", async () => {
+    const { task } = await waitTask();
+    act(() => useLocalUpdateCardDrawn.setState(true));
+    expect(task.windowNode()).toBeNull();
+
+    await sayDueWithLoss(task, 78);
+    await task.refreshList();
+    expect(task.windowNode()).toBeNull();
+    act(() => useLocalUpdateCardDrawn.setState(false));
+    expect(screen.getByRole("heading", { name: "Now" })).not.toBeNull();
+
+    const outsideControl = screen.getByTestId("outside-app-control");
+    outsideControl.focus();
+    act(() => useLocalUpdateCardDrawn.setState(true));
+    expect(task.windowNode()).toBeNull();
+    expect(document.activeElement).toBe(outsideControl);
+    fireEvent.keyDown(window, { key: "Escape" });
+    fireEvent.click(outsideControl);
+    expect(document.activeElement).toBe(outsideControl);
+    act(() => useLocalUpdateCardDrawn.setState(false));
+    expect(screen.getByRole("heading", { name: "Now" })).not.toBeNull();
+
+    const lessonWindow = task.windowNode();
+    if (lessonWindow === null) throw new Error("lesson window was not open");
+    fireEvent.keyDown(lessonWindow, { key: "Escape" });
+    await waitFor(() => expect(task.windowNode()).toBeNull());
+
+    act(() => useLocalUpdateCardDrawn.setState(true));
+    act(() => useLocalUpdateCardDrawn.setState(false));
+    expect(task.windowNode()).toBeNull();
+  });
+
   it("ignores Escape and an outside press during the wait and after failure", async () => {
     const { task, window } = await waitTask();
     if (window === null) throw new Error("wait window was not open");
@@ -250,10 +289,15 @@ describe("migration wait focus", () => {
     const { task, window } = await waitTask();
     // The list read before the migration is old by the time it ends.
     await pass(15_000);
-    task.setListAnswer(() => Promise.reject(new Error("The list is broken")));
+    const refusal = Promise.withResolvers<void>();
+    task.setListAnswer(async () => {
+      await refusal.promise;
+      throw new Error("The list is broken");
+    });
 
     await sayDueWithLoss(task, 76);
     expect(task.windowNode()).toBe(window);
+    refusal.resolve();
     await listFails(task);
 
     await vi.waitFor(() =>

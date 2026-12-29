@@ -442,8 +442,15 @@ export type StopHostMode = "if-idle" | "force";
  * `E_HOST_BUSY`, and stops nothing, while the host has work in progress) or
  * `host restart --force`. Both replace the SUPERVISOR - a service cycle is
  * the one restart an old supervisor cannot turn into a child respawn.
+ * Start and explicit fallback repair may only act on a proven empty slot.
  */
-export type HostRespawnMode = "if-idle" | "force";
+export type HostRespawnMode =
+  | "if-idle"
+  | "force"
+  | {
+      readonly kind: "start" | "enable-fallback";
+      readonly expectedInstallGeneration: string;
+    };
 
 /**
  * How the CLI child is spawned.

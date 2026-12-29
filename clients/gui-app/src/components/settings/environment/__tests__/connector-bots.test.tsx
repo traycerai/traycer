@@ -207,7 +207,9 @@ describe("a connector's bots", () => {
     ).toBeDefined();
     expect(screen.getByText("web · New issues")).toBeDefined();
     expect(screen.getByText("web · Reviews · Paused")).toBeDefined();
-    expect(screen.queryByRole("searchbox")).toBeNull();
+    expect(
+      screen.getByRole("searchbox", { name: "Search bots" }),
+    ).toBeDefined();
   });
   it("counts only the bots set up for GitHub while the others are folded", async () => {
     await renderBots(
@@ -241,7 +243,9 @@ describe("a connector's bots", () => {
       0,
     );
     await user.click(screen.getByRole("button", { name: "Bots" }));
-    expect(screen.queryByRole("searchbox")).toBeNull();
+    expect(
+      screen.getByRole("searchbox", { name: "Search bots" }),
+    ).toBeDefined();
     expect(screen.queryByText("Helper 2")).toBeNull();
     await user.click(
       screen.getByRole("button", { name: "6 more bots answer when named" }),

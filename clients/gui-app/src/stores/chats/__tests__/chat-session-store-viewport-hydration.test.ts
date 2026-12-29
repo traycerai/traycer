@@ -579,7 +579,7 @@ describe("chat session viewport hydration: viewport demand under pressure", () =
         { fromOrdinal: 1, toOrdinal: 8 },
         { fromOrdinal: 2, toOrdinal: 9 },
       ]);
-      harness.handle.store.getState().requestTranscriptOrdinal(0);
+      harness.handle.store.getState().holdJumpTranscriptOrdinal(0);
       const jump = harness.rangeRequests[2];
       expect(harness.rangeRequests).toHaveLength(3);
       expect(jump).toMatchObject({ fromOrdinal: 0, toOrdinal: 0 });
@@ -712,7 +712,7 @@ describe("chat session viewport hydration: bot viewport read-ahead", () => {
     try {
       hydrateIndexedBot(harness, 200);
       const state = harness.handle.store.getState();
-      state.requestTranscriptOrdinal(150);
+      state.holdJumpTranscriptOrdinal(150);
       deliverRequestedRange(harness, harness.rangeRequests[0]);
       const visible = { fromOrdinal: 177, toOrdinal: 180 };
       const hint = { ...visible, readAheadFrom: 100 };
@@ -804,7 +804,7 @@ describe("chat session viewport hydration: bot viewport read-ahead", () => {
     const harness = createViewportHarness();
     try {
       hydrateBot(harness);
-      harness.handle.store.getState().requestTranscriptOrdinal(16);
+      harness.handle.store.getState().holdJumpTranscriptOrdinal(16);
       const seed = harness.rangeRequests[0];
       expect(seed).toMatchObject({ fromOrdinal: 16, toOrdinal: 16 });
       deliverRequestedRange(harness, seed);
@@ -1103,7 +1103,7 @@ describe("chat session viewport hydration: older history lookback", () => {
       const prefetch = truncatedHarness.rangeRequests[0];
       expect(prefetch).toMatchObject({ fromOrdinal: 130, toOrdinal: 179 });
 
-      truncatedHarness.handle.store.getState().requestTranscriptOrdinal(176);
+      truncatedHarness.handle.store.getState().holdJumpTranscriptOrdinal(176);
       expect(truncatedHarness.rangeRequests).toHaveLength(2);
       expect(truncatedHarness.rangeRequests[1]).toMatchObject({
         fromOrdinal: 176,
@@ -1367,7 +1367,7 @@ describe("chat session viewport hydration: older history lookback", () => {
         toOrdinal: 3,
       });
 
-      speculativeHarness.handle.store.getState().requestTranscriptOrdinal(24);
+      speculativeHarness.handle.store.getState().holdJumpTranscriptOrdinal(24);
       expect(speculativeHarness.rangeRequests).toHaveLength(3);
       expect(speculativeHarness.rangeRequests[2]).toMatchObject({
         fromOrdinal: 24,
@@ -1398,7 +1398,7 @@ describe("chat session viewport hydration: older history lookback", () => {
       reportRegular({ fromOrdinal: 10, toOrdinal: 20 });
       expect(regularHarness.rangeRequests).toHaveLength(1);
       reportRegular({ fromOrdinal: 25, toOrdinal: 35 });
-      regularHarness.handle.store.getState().requestTranscriptOrdinal(5);
+      regularHarness.handle.store.getState().holdJumpTranscriptOrdinal(5);
       expect(regularHarness.rangeRequests).toHaveLength(2);
       deliverRequestedRange(regularHarness, regularHarness.rangeRequests[1]);
 
@@ -1649,7 +1649,7 @@ describe("chat session viewport hydration: review fixes", () => {
         }
         if (mode === "deadline")
           vi.advanceTimersByTime(HYDRATION_REQUEST_TIMEOUT_MS / 2);
-        harness.handle.store.getState().requestTranscriptOrdinal(1);
+        harness.handle.store.getState().holdJumpTranscriptOrdinal(1);
         expect(harness.rangeRequests).toHaveLength(5);
         expect(harness.rangeRequests[4]).toMatchObject({
           fromOrdinal: 1,

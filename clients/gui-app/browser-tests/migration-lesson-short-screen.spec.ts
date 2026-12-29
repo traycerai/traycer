@@ -33,33 +33,8 @@ async function expectFooterHitTargets(page: Page): Promise<void> {
   }
 }
 
-async function checkShortScreen(
-  page: Page,
-  viewport: { width: number; height: number },
-): Promise<void> {
-  await page.goto(fixture("migration-lesson-short-screen"));
-  const dialog = page.getByRole("dialog", {
-    name: "What changed in old tasks",
-  });
-  await expect(dialog).toBeVisible();
-  await page.setViewportSize(viewport);
-  await settled(dialog);
-  const view = dialog
-    .getByRole("heading", { name: "Before" })
-    .locator("xpath=ancestor::div[contains(@class, 'overflow-y-auto')][1]");
-  const beforeTests = page
-    .getByRole("group", { name: "Before" })
-    .first()
-    .getByRole("button", { name: "Webhook tests" });
-  const nowTests = page
-    .getByRole("group", { name: "Now" })
-    .first()
-    .getByRole("button", { name: "Webhook tests" });
-  await beforeTests.click();
-  await expect(beforeTests).toHaveAttribute("aria-pressed", "true");
-  await expect(nowTests).toHaveAttribute("aria-pressed", "true");
-  await expectFooterHitTargets(page);
-
+/** `view` scrolls to its end with the wheel, and the footer stays in reach. */
+async function scrollToEnd(page: Page, view: Locator): Promise<void> {
   await view.evaluate((element) => {
     element.scrollTop = 0;
   });
@@ -80,8 +55,47 @@ async function checkShortScreen(
     );
   await nextFrames(page, 2);
   await expectFooterHitTargets(page);
+}
 
-  const innerList = view.locator("div.relative.min-h-0.flex-1.overflow-y-auto");
+async function openShort(
+  page: Page,
+  viewport: { width: number; height: number },
+): Promise<Locator> {
+  await page.goto(fixture("migration-lesson-short-screen"));
+  const dialog = page.getByRole("dialog", {
+    name: "What changed in old tasks",
+  });
+  await expect(dialog).toBeVisible();
+  await page.setViewportSize(viewport);
+  await settled(dialog);
+  return dialog;
+}
+
+test("844×390 keeps lesson controls hit-testable while its view scrolls", async ({
+  page,
+}) => {
+  const dialog = await openShort(page, { width: 844, height: 390 });
+  const view = dialog
+    .getByRole("heading", { name: "Before" })
+    .locator("xpath=ancestor::div[contains(@class, 'overflow-y-auto')][1]");
+  const beforeTests = page
+    .getByRole("group", { name: "Before" })
+    .first()
+    .getByRole("button", { name: "Webhook tests" });
+  const nowTests = page
+    .getByRole("group", { name: "Now" })
+    .first()
+    .getByRole("button", { name: "Webhook tests" });
+  await beforeTests.click();
+  await expect(beforeTests).toHaveAttribute("aria-pressed", "true");
+  await expect(nowTests).toHaveAttribute("aria-pressed", "true");
+  await expectFooterHitTargets(page);
+
+  await scrollToEnd(page, view);
+
+  const innerList = nowTests.locator(
+    "xpath=ancestor::div[contains(@class, 'overflow-y-auto')][1]",
+  );
   const listPoint = await centreOf(innerList);
   await page.mouse.move(listPoint.x, listPoint.y);
   await page.mouse.wheel(0, 2000);
@@ -92,18 +106,28 @@ async function checkShortScreen(
   const point = await centreOf(refund);
   await page.mouse.click(point.x, point.y);
   await expect(refund).toHaveAttribute("aria-pressed", "true");
-}
-
-test("844×390 keeps lesson controls hit-testable while its view scrolls", async ({
-  page,
-}) => {
-  await checkShortScreen(page, { width: 844, height: 390 });
 });
 
-test("320×568 keeps lesson controls hit-testable while its view scrolls", async ({
+test("320×568 keeps lesson controls hit-testable while its window scrolls", async ({
   page,
 }) => {
-  await checkShortScreen(page, { width: 320, height: 568 });
+  const dialog = await openShort(page, { width: 320, height: 568 });
+  const now = dialog.getByRole("tabpanel", { name: "Now" });
+  await dialog.getByRole("tab", { name: "Before" }).click();
+  await dialog
+    .getByRole("tabpanel", { name: "Before" })
+    .getByRole("button", { name: "Webhook tests" })
+    .click();
+  await expect(
+    now.getByRole("button", { name: "Webhook tests" }),
+  ).toHaveAttribute("aria-pressed", "true");
+  await expectFooterHitTargets(page);
+
+  await scrollToEnd(page, dialog);
+  const refund = now.getByRole("button", { name: "Refund edge cases" });
+  await expect(refund).toBeInViewport();
+  await refund.click();
+  await expect(refund).toHaveAttribute("aria-pressed", "true");
 });
 
 test("the lesson view does not scroll on a tall screen", async ({ page }) => {

@@ -589,14 +589,14 @@ vi.mock("../../registry", async (importOriginal) => {
 // `index.ts` is the thing under test on those two pins, not this.
 vi.mock("../../runner/runner", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../runner/runner")>();
-  return {
-    ...actual,
-    runCommand: async (
-      fn: import("../../runner/runner").CommandFn,
-    ): Promise<void> => {
-      await fn(shellContext());
-    },
+  // Windows host commands use the exit-aware runner. Let the same
+  // parser assertions observe its rejection without exiting Vitest.
+  const invoke = async (
+    fn: import("../../runner/runner").CommandFn,
+  ): Promise<void> => {
+    await fn(shellContext());
   };
+  return { ...actual, runCommand: invoke, runCommandWithExit: invoke };
 });
 
 // `resolveUpdatePlan` stays REAL - the advisory plan is under test, and its
@@ -679,6 +679,7 @@ import { hostStagedDir } from "../../store/paths";
 import { CLI_ERROR_CODES, CliError, cliError } from "../../runner/errors";
 import { probeAttemptHolder } from "@traycer-clients/shared/host-update";
 import * as updateOriginBinding from "../update-origin-binding";
+import * as installerModule from "../../installer/install";
 import { describeUpdateLockHolder } from "../update-contender";
 import { SERVICE_KEPT_DISABLED_WARNING } from "../../service/registration-owner";
 import { SERVICE_TASK_NOT_OWNED_MESSAGE } from "../../service/platforms/windows-task-gate";
@@ -12012,4 +12013,211 @@ describe("runHostUpdate - over an update cut off in preparing", () => {
       );
     },
   );
+
+  describe("Windows manual recovery of an interrupted pre-placement upgrade", () => {
+    beforeEach(() => {
+      const platformSpy = vi
+        .spyOn(installerModule, "currentInstallPlatform")
+        .mockReturnValue("win32");
+      return () => {
+        platformSpy.mockRestore();
+      };
+    });
+
+    async function interruptedWindowsUpgrade(): Promise<HostUpdateAttemptRecord> {
+      // Same boot preserves the matching stage while modelling log-off.
+      await cutOffInPreparing("boot-b");
+      await editRecordOnDisk((parsed) => {
+        parsed.continuation = "resume-apply";
+      });
+      mocks.applyHostWithAttempt.mockClear();
+      mocks.stopHostForRestartWithAttempt.mockClear();
+      const record = await requireRecord();
+      expect(record).toMatchObject({
+        phase: "preparing",
+        execution: "active",
+        continuation: "resume-apply",
+        targetVersion: "2.0.0",
+      });
+      return record;
+    }
+
+    it("offers a target-specific manual command when latest is a no-op on the older install", async () => {
+      const record = await interruptedWindowsUpgrade();
+      world.latest = "1.0.0";
+      const before = await readFile(
+        updateAttemptRecordPath(currentHome.value),
+        "utf8",
+      );
+
+      await expect(runUpdate({})).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.HOST_UPDATE_ATTEMPT_ACTIVE,
+        message: expect.stringContaining("traycer host update --release 2.0.0"),
+      });
+
+      expect(await requireRecord()).toEqual(record);
+      expect(
+        await readFile(updateAttemptRecordPath(currentHome.value), "utf8"),
+      ).toBe(before);
+      expect(mocks.applyHostWithAttempt).not.toHaveBeenCalled();
+      expect(mocks.stopHostForRestartWithAttempt).not.toHaveBeenCalled();
+    });
+
+    it("can give advice before sign-in but cannot apply over an unverified running host", async () => {
+      const record = await interruptedWindowsUpgrade();
+      world.latest = "1.0.0";
+      world.identityCompared = false;
+      await expect(runUpdate({})).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.HOST_UPDATE_ATTEMPT_ACTIVE,
+        message: expect.stringContaining("traycer host update --release 2.0.0"),
+      });
+      await expect(
+        runUpdate({ versionRequest: record.targetVersion }),
+      ).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.HOST_UPDATE_ATTEMPT_ACTIVE,
+        message: expect.stringContaining("could not verify the running host"),
+      });
+      expect(await requireRecord()).toEqual(record);
+      expect(mocks.applyHostWithAttempt).not.toHaveBeenCalled();
+      expect(mocks.stopHostForRestartWithAttempt).not.toHaveBeenCalled();
+    });
+
+    it("refuses force without taking over the interrupted update", async () => {
+      const record = await interruptedWindowsUpgrade();
+      await expect(
+        runUpdate({ versionRequest: record.targetVersion, force: true }),
+      ).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.HOST_UPDATE_ATTEMPT_ACTIVE,
+        message: expect.stringContaining("without --force"),
+      });
+      expect(await requireRecord()).toEqual(record);
+      expect(mocks.applyHostWithAttempt).not.toHaveBeenCalled();
+      expect(mocks.stopHostForRestartWithAttempt).not.toHaveBeenCalled();
+    });
+
+    it("does not resume inside the interruption grace period", async () => {
+      await interruptedWindowsUpgrade();
+      await editRecordOnDisk((parsed) => {
+        parsed.updatedAt = new Date().toISOString();
+      });
+      const before = await requireRecord();
+
+      await expect(
+        runUpdate({ versionRequest: "2.0.0" }),
+      ).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.HOST_UPDATE_ATTEMPT_ACTIVE,
+      });
+
+      expect(await requireRecord()).toEqual(before);
+      expect(mocks.applyHostWithAttempt).not.toHaveBeenCalled();
+    });
+
+    it("resumes the recorded target after grace only with positive absent-holder evidence", async () => {
+      await interruptedWindowsUpgrade();
+
+      const outcome = await runUpdate({ versionRequest: "2.0.0" });
+
+      expect(outcome.legacy.version).toBe("2.0.0");
+      expect((await requireRecord()).phase).toBe("complete");
+      expect(mocks.downloadAndStageHostInSegment).not.toHaveBeenCalled();
+    });
+
+    it("leaves a live holder and its attempt untouched", async () => {
+      const record = await interruptedWindowsUpgrade();
+      const before = await readFile(
+        updateAttemptRecordPath(currentHome.value),
+        "utf8",
+      );
+      const held = await acquireUpdateAttemptLock({
+        hostHomeDir: currentHome.value,
+        reason: "host-update",
+        waitMs: 0,
+        pollIntervalMs: 25,
+      });
+      if (held.kind !== "acquired") throw new Error("the lock was not free");
+
+      try {
+        await expect(
+          runUpdate({ versionRequest: "2.0.0" }),
+        ).rejects.toMatchObject({ code: CLI_ERROR_CODES.CLI_LOCK_BUSY });
+      } finally {
+        await held.handle.release();
+      }
+
+      expect(await requireRecord()).toEqual(record);
+      expect(
+        await readFile(updateAttemptRecordPath(currentHome.value), "utf8"),
+      ).toBe(before);
+      expect(mocks.applyHostWithAttempt).not.toHaveBeenCalled();
+      expect(mocks.stopHostForRestartWithAttempt).not.toHaveBeenCalled();
+    });
+
+    it.each(["3.0.0", "2.0.0", null])(
+      "refuses a missing or replaced stage even if the version still matches (%s)",
+      async (replacement) => {
+        await interruptedWindowsUpgrade();
+        await seedStaged(replacement);
+        const before = await requireRecord();
+
+        await expect(
+          runUpdate({ versionRequest: "2.0.0" }),
+        ).rejects.toMatchObject({
+          code: CLI_ERROR_CODES.HOST_UPDATE_ATTEMPT_ACTIVE,
+        });
+
+        expect(await requireRecord()).toEqual(before);
+        expect(mocks.applyHostWithAttempt).not.toHaveBeenCalled();
+        expect(mocks.stopHostForRestartWithAttempt).not.toHaveBeenCalled();
+      },
+    );
+
+    it("refuses when the installed generation changed after the attempt was interrupted", async () => {
+      await interruptedWindowsUpgrade();
+      world.installId = "replacement-install";
+      await seedInstalled("1.0.0");
+      const before = await requireRecord();
+
+      await expect(
+        runUpdate({ versionRequest: "2.0.0" }),
+      ).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.HOST_UPDATE_ATTEMPT_ACTIVE,
+      });
+
+      expect(await requireRecord()).toEqual(before);
+      expect(mocks.applyHostWithAttempt).not.toHaveBeenCalled();
+      expect(mocks.stopHostForRestartWithAttempt).not.toHaveBeenCalled();
+    });
+
+    it.each(["attemptId", "generation", "sequence"] as const)(
+      "refuses when the %s moves after the manual request observed the attempt",
+      async (position) => {
+        const record = await interruptedWindowsUpgrade();
+        const base = fakeRegistry();
+        const movingRegistry: RegistryClient = {
+          ...base,
+          fetchManifest: async () => {
+            await editRecordOnDisk((parsed) => {
+              parsed[position] =
+                position === "attemptId"
+                  ? "0de358fa-fe8c-44b1-ae9b-18807da36f3a"
+                  : record[position] + 1;
+            });
+            return base.fetchManifest();
+          },
+        };
+
+        await expect(
+          runUpdate({
+            versionRequest: record.targetVersion,
+            registryClient: movingRegistry,
+          }),
+        ).rejects.toMatchObject({
+          code: CLI_ERROR_CODES.HOST_UPDATE_ATTEMPT_ACTIVE,
+        });
+
+        expect(mocks.applyHostWithAttempt).not.toHaveBeenCalled();
+        expect(mocks.stopHostForRestartWithAttempt).not.toHaveBeenCalled();
+      },
+    );
+  });
 });
