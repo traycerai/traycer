@@ -25,7 +25,11 @@ import { readComposerDraftSnapshot } from "@/stores/composer/composer-draft-stor
 import { toast } from "sonner";
 
 import { appLogger } from "@/lib/logger";
-import { QueuedMessageStagesContext } from "@/components/chat/queued-message-stages";
+import { parkReconnectDraft } from "@/hooks/chats/reconnect-draft-return";
+import {
+  type QueuedMessageStages,
+  QueuedMessageStagesContext,
+} from "@/components/chat/queued-message-stages";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
 import {
   appendImageAttachmentAtoms,
@@ -92,11 +96,16 @@ import {
   type ChatComposerSubmitSource,
 } from "@/lib/chats/resolve-steer-submit";
 import {
+  startsSidePrompt,
   splitLeadingSideChatCommand,
   type SideChatCommandName,
 } from "@/lib/chats/side-chat-command";
 import type { ComposerPickerStore } from "@/components/chat/composer/picker/composer-picker-store";
-import type { ComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
+import {
+  stillReadyAfterCapture,
+  type ComposerToolbarStore,
+  type ComposerToolbarState,
+} from "@/stores/composer/composer-toolbar-store";
 import type { Attachment } from "@/lib/composer/types";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
@@ -108,6 +117,8 @@ import { readDisplayedComposerDraftId } from "./composer-displayed-draft";
 import { captureComposerDraftDeliveries } from "@/lib/drafts/draft-mirror-coordinator";
 import type { DesktopDraftDelivery } from "@/lib/persist/landing-sends-port";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
+
+import { useDraftHandover, type HandoverStatus } from "./use-draft-handover";
 
 /**
  * A default steer the running turn can't take goes after the turn instead:
@@ -127,6 +138,39 @@ function defaultSteerOrNextTurn(input: {
     : input.policy;
 }
 
+interface LocalStop {
+  readonly id: string;
+  readonly epoch: number;
+}
+
+// A remote Stop has no acknowledgement in this composer. Never adopt a
+// previous acceptance just because a newly opened chat says "stopping".
+function observedLocalStop(
+  previous: LocalStop | undefined,
+  stop: NonNullable<QueuedMessageStages["stop"]>,
+): LocalStop | undefined {
+  if (
+    previous?.epoch === stop.epoch &&
+    (stop.pendingId
+      ? stop.pendingId === previous.id
+      : stop.accepted(previous.id))
+  )
+    return previous;
+  return stop.pendingId ? { id: stop.pendingId, epoch: stop.epoch } : undefined;
+}
+
+function stopDisposition(
+  press: LocalStop,
+  stop: QueuedMessageStages["stop"],
+  waiting: boolean,
+) {
+  if (stop?.epoch !== press.epoch) return "drop";
+  if (stop.pendingId)
+    return waiting && stop.pendingId === press.id ? "wait" : "drop";
+  if (!stop.accepted(press.id)) return "drop";
+  return waiting ? "wait" : "send";
+}
+
 /**
  * Gives the computer that is to run the message its files, or answers `null`
  * while the message would be held for one: it takes that step on delivery. A
@@ -141,6 +185,8 @@ export type ComposerFilesSupply = (
 const UNCONFIRMED_SEND = "Couldn't confirm the send. Try again.";
 
 interface UseChatComposerSubmitArgs {
+  /** Which engine this bound chat checked. Undefined when both actions use the default. */
+  readonly sidePrompt?: boolean | undefined;
   readonly editorReadyTick?: number;
   readonly activeBox?: boolean;
   readonly readBoxRevision?: () => number;
@@ -341,7 +387,20 @@ interface SteerConflictAsked {
   readonly agentSwitch: AgentSwitch | null;
 }
 
+// An explicit pick while files load must not turn the original automatic
+// choice into an explicit one when desktop first sees the draft.
+function automaticAccountAtPress(
+  toolbar: ComposerToolbarState,
+  hostId: string | null,
+): ComposerSubmitAccount | null {
+  return toolbar.catalog.defaultsSignedOutAccount === true &&
+    !toolbar.accountChosen
+    ? { ...toolbar.selection, hostId }
+    : null;
+}
+
 interface PendingSteerConflict {
+  readonly automaticAccount: ComposerSubmitAccount | null;
   readonly press: WritePress;
   // The submit INTENT only - deliberately NOT the resolved `deliveryPolicy`. The
   // policy is re-resolved from the CURRENT connection/turn state at confirmation
@@ -368,6 +427,8 @@ interface PendingSteerConflict {
 }
 
 export interface ChatComposerSubmitResult {
+  readonly canWaitForStop: boolean;
+  readonly handover: HandoverStatus;
   readonly submitDraft: (source: ChatComposerSubmitSource) => void;
   readonly annotationPreparationPending: boolean;
   /**
@@ -394,6 +455,7 @@ export function useChatComposerSubmit(
 ): ChatComposerSubmitResult {
   const {
     taskId,
+    sidePrompt,
     activeBox,
     readBoxRevision,
     editorReadyTick,
@@ -433,15 +495,22 @@ export function useChatComposerSubmit(
   const storedDraft = textOnly ? undefined : draftAddress;
   const appendMessage = useChatStore((state) => state.appendMessage);
   const takeWritePress = useWritePress();
-  const { connectionStatus } = use(QueuedMessageStagesContext);
-  const gate = composerSendRefusal({
+  const { connectionStatus, stop } = use(QueuedMessageStagesContext);
+  const gates = {
     activeTurnStatus,
     hasPendingApprovals,
     sendDisabled,
     workspaceBlocked,
     imagesUnsupported,
     attachmentPreparationPending,
-  });
+  };
+  const gate = composerSendRefusal(gates);
+  // Stop alone can defer a new Send. A real refusal never becomes a send
+  // just because the connection or permission later comes back.
+  const waitingForStop =
+    gate === "stopping" &&
+    queueEditTargetId === null &&
+    composerSendRefusal({ ...gates, activeTurnStatus: null }) === null;
   // LIVE, for the same reason `submitBlockedRef` is: the re-checks that run
   // after an awaited read log from a continuation that holds the closure of the
   // render that started it, and the stream going away is exactly what it is
@@ -583,12 +652,16 @@ export function useChatComposerSubmit(
    * what the ref was for. The tick is consumed by a ref rather than cleared,
    * because clearing state inside an effect body is its own rule.
    */
-  const submitReentry = useRef<{
+  type SubmitReentry = {
+    readonly afterStop?: LocalStop;
+    readonly automaticAccount: ComposerSubmitAccount | null;
+    readonly submittedAt: number;
     readonly source: ChatComposerSubmitSource;
     readonly account: ComposerSubmitAccount | null;
     readonly press: WritePress;
-  } | null>(null);
-  const startingReentryPress = useRef<WritePress | null>(null);
+  };
+  const submitReentry = useRef<SubmitReentry | null>(null);
+  const startingReentry = useRef<SubmitReentry | null>(null);
   const [submitReentryTick, setSubmitReentryTick] = useState(0);
   const handledSubmitReentryTick = useRef(0);
 
@@ -637,11 +710,42 @@ export function useChatComposerSubmit(
     [clearAcceptedDraft, editorRef, storedDraft],
   );
 
+  const handover = useDraftHandover(
+    draftAddress,
+    onSubmitMessage,
+    draftStored && queueEditTargetId === null,
+    { hostId: targetHostId, blocked: gate !== null, toolbarStore },
+  );
+  const { attempt, busy } = handover;
+
   const finalizeSend = useCallback(
-    (input: ChatComposerSubmitInput): boolean => {
+    (
+      input: ChatComposerSubmitInput,
+      automaticAccount: ComposerSubmitAccount | null,
+    ): boolean => {
+      const deferHostDelete = (input.restore.draftDeliveries?.length ?? 0) > 0;
+      const draft = { keepProjection: false };
+      const submit =
+        deferHostDelete && draftStored && targetHostId !== null
+          ? {
+              ...input,
+              parkReconnectDraft: (message: ChatComposerSubmitInput) => {
+                const before = readComposerDraftSnapshot(draftAddress);
+                const parked = parkReconnectDraft(
+                  draftAddress,
+                  targetHostId,
+                  message,
+                );
+                // Main can project a sibling's newer edit during the take.
+                draft.keepProjection =
+                  readComposerDraftSnapshot(draftAddress) !== before;
+                return parked;
+              },
+            }
+          : input;
       const accepted =
         onSubmitMessage !== null
-          ? onSubmitMessage(input)
+          ? attempt(submit, automaticAccount)
           : (appendMessage(taskId, {
               role: "user",
               content: input.content,
@@ -650,13 +754,13 @@ export function useChatComposerSubmit(
               settings: input.settings,
             }),
             true);
+      if (accepted === "refusal-reported") return false;
       if (accepted === false) {
         noteRefusedSubmit("not-accepted");
         return false;
       }
-      const deferHostDelete = (input.restore.draftDeliveries?.length ?? 0) > 0;
       if (accepted === true) {
-        clearAcceptedDraft(deferHostDelete);
+        if (!draft.keepProjection) clearAcceptedDraft(deferHostDelete);
         return true;
       }
       // The tile can defer for consent or for the opening queue's storage
@@ -666,7 +770,10 @@ export function useChatComposerSubmit(
       const sentRevision = readComposerDraftSnapshot(storedDraft).revision;
       void accepted.then((confirmed) => {
         if (!confirmed || sentEdits !== readBoxRevision?.()) return;
-        if (readComposerDraftSnapshot(storedDraft).revision !== sentRevision)
+        if (
+          draft.keepProjection ||
+          readComposerDraftSnapshot(storedDraft).revision !== sentRevision
+        )
           return;
         clearAcceptedDraft(deferHostDelete);
       });
@@ -674,11 +781,15 @@ export function useChatComposerSubmit(
     },
     [
       appendMessage,
-      readBoxRevision,
       clearAcceptedDraft,
-      noteRefusedSubmit,
+      draftAddress,
+      draftStored,
       onSubmitMessage,
+      attempt,
       storedDraft,
+      targetHostId,
+      readBoxRevision,
+      noteRefusedSubmit,
       taskId,
     ],
   );
@@ -686,7 +797,15 @@ export function useChatComposerSubmit(
   // The conditions that block a live submit, shared verbatim between the live
   // `submitDraft` path and the deferred `onRestart` confirm so a guard added to
   // one path can never miss the other.
-  const submitBlocked = useCallback(() => gate !== null, [gate]);
+  // A reconnect invalidates the store synchronously, before the next
+  // render has applied the disabled state to Send.
+  const submitBlocked = useCallback(
+    (pressed: ComposerToolbarState | null) => {
+      const now = toolbarStore.getState();
+      return gate !== null || !stillReadyAfterCapture(pressed ?? now, now);
+    },
+    [gate, toolbarStore],
+  );
   // The LIVE blocking predicate, for the deferred confirmation's continuation.
   // `submitBlocked` is rebuilt per render from props; a continuation holds the
   // one from the render it started in, which is the render before the block.
@@ -741,8 +860,7 @@ export function useChatComposerSubmit(
   // This is an intent to send the visible document. It never owns a copy
   // to dispatch later. Readiness must still find the very same box and text.
   const pendingPress = useRef<{
-    readonly source: ChatComposerSubmitSource;
-    readonly press: WritePress;
+    readonly intent: SubmitReentry;
     readonly current: (
       editor: ComposerPromptEditorHandle,
       stored: boolean,
@@ -768,8 +886,7 @@ export function useChatComposerSubmit(
 
   const waitForReady = useCallback(
     (
-      press: WritePress,
-      source: ChatComposerSubmitSource,
+      intent: SubmitReentry,
       editor: ComposerPromptEditorHandle | null,
       editorContent: JsonContent,
     ) => {
@@ -793,10 +910,9 @@ export function useChatComposerSubmit(
       const incarnation = editor?.getEditorIncarnation() ?? null;
       const model = toolbarStore.getState().selection.modelSlug;
       pendingPress.current = {
-        press,
-        source,
+        intent,
         current: (live, stored) =>
-          !writePressEnded(press) &&
+          !writePressEnded(intent.press) &&
           (lifetime === null
             ? captureDraftOwnerLifetime() === null
             : draftOwnerLifetimeCurrent(lifetime)) &&
@@ -807,7 +923,8 @@ export function useChatComposerSubmit(
             toolbarStore.getState().selection.modelSlug === model) &&
           unchanged(),
       };
-      const reason = editor?.isReady() ? "model" : "editor";
+      let reason = editor?.isReady() ? "model" : "editor";
+      if (waitingForStop) reason = "stop";
       appLogger.info("[composer] submit waiting", {
         chatId: taskId,
         reason: isIngestingImages || imageJobs?.pending ? "image" : reason,
@@ -819,6 +936,7 @@ export function useChatComposerSubmit(
       imageJobs,
       isIngestingImages,
       readBoxRevision,
+      waitingForStop,
       draftStored,
       noteRefusedSubmit,
       storedDraft,
@@ -834,13 +952,36 @@ export function useChatComposerSubmit(
     [gate, imageJobs, isIngestingImages],
   );
 
+  // The acknowledgement and the frame lifting the send gate can arrive
+  // in either order. Keep the local action only while this Stop blocks Send.
+  const [observedStop, setObservedStop] =
+    useState<SubmitReentry["afterStop"]>();
+  const localStop =
+    waitingForStop && connectionStatus === "open" && stop
+      ? observedLocalStop(observedStop, stop)
+      : undefined;
+  if (observedStop !== localStop) setObservedStop(localStop);
+  const pendingStopAtPress = useCallback(
+    (source: ChatComposerSubmitSource, reentry: SubmitReentry | null) =>
+      source === "enter" && reentry === null ? localStop : undefined,
+    [localStop],
+  );
+
   const submitDraft = useCallback(
     (source: ChatComposerSubmitSource): void => {
-      // The account this Send is made as, taken at the press before any wait.
-      // A re-entry is the same Send, so it keeps its press's.
-      const reentryPress = startingReentryPress.current;
-      startingReentryPress.current = null;
-      const press = reentryPress === null ? takeWritePress() : reentryPress;
+      const reentry = startingReentry.current;
+      startingReentry.current = null;
+      if (busy) return;
+      // Re-enter the same press with its original account and send time.
+      const toolbar = toolbarStore.getState();
+      const sendPress: SubmitReentry = reentry ?? {
+        automaticAccount: automaticAccountAtPress(toolbar, targetHostId),
+        submittedAt: Date.now(),
+        source,
+        account: null,
+        press: takeWritePress(),
+      };
+      const { submittedAt, press, automaticAccount } = sendPress;
       // The checks that decide whether there is a message to send at all. A
       // blocked submit runs them too, so an empty composer raises no notice.
       //
@@ -849,15 +990,13 @@ export function useChatComposerSubmit(
       // nothing about whether the user typed a message, and a refused send
       // with a typed message is exactly what the notice is for.
       pendingPress.current = null;
-      const toolbar = toolbarStore.getState();
       const editor = editorRef.current;
       const { annotationRecords } = readDraftSidecars(storedDraft);
-      const editorContent =
-        editor?.getJSON() ?? readComposerDraftSnapshot(storedDraft).content;
+      const editorContent = contentAtPress(editor, storedDraft);
       // A file paste may not have put its first node in the editor yet.
       // Keep the same press as for editor/model startup, including its sign-in.
       if (waitingForPictures()) {
-        waitForReady(press, source, editor, editorContent);
+        waitForReady(sendPress, editor, editorContent);
         return;
       }
       if (
@@ -868,7 +1007,12 @@ export function useChatComposerSubmit(
         })
       )
         return;
-      if (submitBlocked()) {
+      const afterStop = pendingStopAtPress(source, reentry);
+      if (afterStop) {
+        waitForReady({ ...sendPress, afterStop }, editor, editorContent);
+        return;
+      }
+      if (submitBlocked(null)) {
         noteRefusedSubmit("initial");
         return;
       }
@@ -880,7 +1024,7 @@ export function useChatComposerSubmit(
         !editor?.isReady() ||
         composerModelUnresolved(toolbar.selection.modelSlug)
       ) {
-        waitForReady(press, source, editor, editorContent);
+        waitForReady(sendPress, editor, editorContent);
         return;
       }
 
@@ -896,7 +1040,7 @@ export function useChatComposerSubmit(
         // captured predicate would send the prompt and clear the composer
         // against a block that is already in force. Same reason the deferred
         // staged-conflict continuation reads the ref.
-        if (submitBlockedRef.current()) {
+        if (submitBlockedRef.current(toolbar)) {
           noteRefusedSubmit("after-attachments");
           return;
         }
@@ -969,6 +1113,12 @@ export function useChatComposerSubmit(
         // so it reads the same live document the send would, and the annotation
         // atoms appended above are transparent to the leading-token scan.
         if (onSideChat !== null) {
+          // Chips, held edits and resolved crops must still target the line
+          // whose readiness the composer checked at this press.
+          if (!samePromptTarget(sidePrompt, submittedContent)) {
+            noteRefusedSubmit("after-attachments");
+            return;
+          }
           const sideChat = splitLeadingSideChatCommand(submittedContent);
           if (sideChat !== null) {
             // A `/btw` prompt does NOT go to this chat's stream - it becomes a
@@ -1056,7 +1206,11 @@ export function useChatComposerSubmit(
         const deliveryPolicy = defaultSteerOrNextTurn({
           policy: resolveSubmitDeliveryPolicy({
             source,
-            activeTurnStatus: liveSteerInputs.activeTurnStatus,
+            // A returned message may already own the next turn. A press
+            // held through Stop belongs behind it, never inside that turn.
+            activeTurnStatus: sendPress.afterStop
+              ? null
+              : liveSteerInputs.activeTurnStatus,
             steerEnabled: liveSteerInputs.steerEnabled,
             steerProtocolSupported: liveSteerInputs.steerProtocolSupported,
             steerByDefault: liveSteerInputs.steerByDefault,
@@ -1070,6 +1224,7 @@ export function useChatComposerSubmit(
               getSteerWithOtherSettingsEndsTurn?.() !== true),
         });
         const sendInput: ChatComposerSubmitInput = {
+          submittedAt,
           content: submittedContent,
           files,
           contentText: liveContentText,
@@ -1099,7 +1254,10 @@ export function useChatComposerSubmit(
             });
             // Not asking ends the turn this press was made against.
             if (question === null) {
-              finalizeSend({ ...sendInput, restartConfirmed: true });
+              finalizeSend(
+                { ...sendInput, restartConfirmed: true },
+                automaticAccount,
+              );
               return;
             }
             setConflictAsked({
@@ -1108,6 +1266,7 @@ export function useChatComposerSubmit(
               agentSwitch: decision.agentSwitch,
             });
             setPendingConflict({
+              automaticAccount,
               press,
               content: submittedContent,
               files,
@@ -1121,7 +1280,7 @@ export function useChatComposerSubmit(
             return;
           }
         }
-        finalizeSend(sendInput);
+        finalizeSend(sendInput, automaticAccount);
       };
 
       // Hash-only image nodes this client still owes bytes for. A hash the
@@ -1420,11 +1579,7 @@ export function useChatComposerSubmit(
           // existed to produce - one send, current text. Recorded because the
           // direct call this replaced could not be dropped, so the property is
           // new.
-          submitReentry.current = {
-            source,
-            account: submittedAccount,
-            press,
-          };
+          submitReentry.current = { ...sendPress, account: submittedAccount };
           setSubmitReentryTick((tick) => tick + 1);
         },
       ).catch((error: unknown) => {
@@ -1452,6 +1607,7 @@ export function useChatComposerSubmit(
       // returns. Listing them would rebuild the callback for values it no
       // longer reads.
       takeWritePress,
+      busy,
       submitSideChat,
       storedDraft,
       textOnly,
@@ -1469,6 +1625,8 @@ export function useChatComposerSubmit(
       noteRefusedSubmit,
       waitForReady,
       waitingForPictures,
+      pendingStopAtPress,
+      sidePrompt,
       submitBlocked,
       targetHostId,
       taskId,
@@ -1479,6 +1637,18 @@ export function useChatComposerSubmit(
   // before re-entry so another render cannot send the same press twice.
   useLayoutEffect(() => {
     const pending = pendingPress.current;
+    if (pending?.intent.afterStop) {
+      const disposition = stopDisposition(
+        pending.intent.afterStop,
+        connectionStatus === "open" ? stop : undefined,
+        waitingForStop,
+      );
+      if (disposition === "wait") return;
+      if (disposition === "drop" || gate !== null) {
+        pendingPress.current = null;
+        return;
+      }
+    }
     const editor = editorRef.current;
     if (
       !pending ||
@@ -1490,9 +1660,13 @@ export function useChatComposerSubmit(
       return;
     pendingPress.current = null;
     if (!pending.current(editor, draftStored)) return;
-    startingReentryPress.current = pending.press;
-    submitDraft(pending.source);
+    startingReentry.current = pending.intent;
+    submitDraft(pending.intent.source);
   }, [
+    stop,
+    connectionStatus,
+    waitingForStop,
+    gate,
     draftStored,
     imageJobs,
     isIngestingImages,
@@ -1550,7 +1724,7 @@ export function useChatComposerSubmit(
       submitReentryAttempt.current = 0;
       return;
     }
-    startingReentryPress.current = reentry.press;
+    startingReentry.current = reentry;
     submitDraft(reentry.source);
   }, [submitReentryTick, submitDraft, targetHostId, toolbarStore]);
 
@@ -1564,7 +1738,7 @@ export function useChatComposerSubmit(
       // deferred confirm too. If any holds now, the consent cannot be honored -
       // dismiss the dialog (the composer text is kept, so the user can retry once it
       // clears) rather than pushing the send through the guards.
-      if (submitBlocked()) {
+      if (submitBlocked(null)) {
         noteRefusedSubmit("after-confirmation");
         setPendingConflict(null);
         return;
@@ -1597,16 +1771,19 @@ export function useChatComposerSubmit(
           })
         : "auto";
       if (
-        finalizeSend({
-          content: pendingConflict.content,
-          files: pendingConflict.files,
-          contentText: pendingConflict.contentText,
-          attachments: pendingConflict.attachments,
-          settings: pendingConflict.settings,
-          deliveryPolicy,
-          restore: pendingConflict.restore,
-          restartConfirmed: restart,
-        })
+        finalizeSend(
+          {
+            content: pendingConflict.content,
+            files: pendingConflict.files,
+            contentText: pendingConflict.contentText,
+            attachments: pendingConflict.attachments,
+            settings: pendingConflict.settings,
+            deliveryPolicy,
+            restore: pendingConflict.restore,
+            restartConfirmed: restart,
+          },
+          pendingConflict.automaticAccount,
+        )
       ) {
         setPendingConflict(null);
       }
@@ -1697,7 +1874,7 @@ export function useChatComposerSubmit(
             // read-only during the byte read was invisible to it - the old
             // prompt went out and the composer was cleared against a live block.
             // Neither the staged identity nor `resetEpoch` moves for those.
-            if (submitBlockedRef.current()) {
+            if (submitBlockedRef.current(null)) {
               noteRefusedSubmit("after-confirmation");
               setPendingConflict(null);
               return;
@@ -1751,6 +1928,8 @@ export function useChatComposerSubmit(
   }, []);
 
   return {
+    canWaitForStop: localStop !== undefined,
+    handover,
     submitDraft,
     annotationPreparationPending,
     steerConflict: {
@@ -1802,6 +1981,15 @@ interface ComposerDraftSidecars {
   readonly annotationRecords: ReadonlyArray<BrowserAnnotationRecord>;
 }
 
+function samePromptTarget(
+  sidePrompt: boolean | undefined,
+  content: JsonContent,
+) {
+  return (
+    sidePrompt === undefined || startsSidePrompt(content, false) === sidePrompt
+  );
+}
+
 /** The deliveries a stored draft is held by; a box with none has none. */
 function storedDraftDeliveries(
   storedDraft: ChatDraftAddress | undefined,
@@ -1826,6 +2014,14 @@ function readDraftSidecars(
 ): ComposerDraftSidecars {
   const draft = readComposerDraftSnapshot(draftAddress);
   return { annotationRecords: draft.browserAnnotations };
+}
+
+/** Before the editor mounts, keep a press against the displayed stored draft. */
+function contentAtPress(
+  editor: ComposerPromptEditorHandle | null,
+  storedDraft: ChatDraftAddress | undefined,
+): JsonContent {
+  return editor?.getJSON() ?? readComposerDraftSnapshot(storedDraft).content;
 }
 
 function isEmptyComposerSubmit(input: {

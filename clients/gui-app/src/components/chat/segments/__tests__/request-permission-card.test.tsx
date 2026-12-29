@@ -27,10 +27,7 @@ import { ChatAttachmentScopeContext } from "@/components/chat/chat-attachment-sc
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
-import {
-  chatTranscriptJumpKey,
-  useChatTranscriptJumpStore,
-} from "@/stores/chats/chat-transcript-jump-store";
+import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import type { ApprovalSegment } from "@/stores/composer/chat-store";
 import {
   OWNER_ACCESS,
@@ -68,6 +65,7 @@ vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
 import { RequestPermissionCard } from "@/components/chat/segments/request-permission-card";
 
 const SCOPE = {
+  transcriptJump: { tileInstanceId: "request-fixture-tile", publicId: null },
   epicId: REQUEST_IDS.epicId,
   chatId: REQUEST_IDS.chatId,
   hostId: "host-a",
@@ -84,7 +82,7 @@ beforeEach(() => {
   vi.useFakeTimers({ now: 1_700_000_000_000 });
   session = openRequestSession(true);
   mockSession.handle = session.handle;
-  useChatTranscriptJumpStore.setState({ requestsByChatId: {} });
+  useChatTranscriptJumpStore.setState({ requestsByTileId: {} });
   openSettings.mockClear();
   openLink.mockClear();
 });
@@ -173,8 +171,149 @@ function open(
   return request;
 }
 
+function openBrowserActionCard(options: {
+  readonly id: string;
+  readonly allowScopes: readonly ("once" | "chat" | "always")[];
+  readonly hasHostFact?: boolean;
+  readonly rule?: string;
+  readonly reasonText?: string;
+}) {
+  const request = permissionRequest(options.id, {
+    allowScopes: [...options.allowScopes],
+  });
+  if (request.payload.approval.kind !== "tool")
+    throw new Error("expected a browser tool request");
+  const browserCard = chatApprovalStateSchema.parse({
+    ...request.payload.approval.card,
+    toolName: "request_action_confirmation",
+    description: "Bot text: open example.com and use the saved session.",
+    input: {
+      title: "Open example.com",
+      message: "Use the signed-in session in the current browser.",
+      artifact: null,
+    },
+    ...(options.hasHostFact === false
+      ? {}
+      : {
+          displayFacts: [
+            {
+              label: options.rule
+                ? "Browser action"
+                : "Browser action (default rule)",
+              value: "Allow this action in the browser?",
+            },
+          ],
+        }),
+    reason: {
+      rule: options.rule ?? "Blocked",
+      text:
+        options.reasonText ??
+        "The judge blocked this action and gave no reason.",
+      tier: options.rule ? "hard" : null,
+    },
+  });
+  const seated = {
+    ...request,
+    payload: {
+      ...request.payload,
+      approval: { kind: "tool" as const, card: browserCard },
+    },
+  };
+  seatRequests(session, OWNER_ACCESS, [seated]);
+  const stamp = stampOf(request.id, null, null);
+  render(
+    cardOf(stamp, {
+      id: `block-${options.id}`,
+      kind: "approval",
+      toolName: browserCard.toolName,
+      description: browserCard.description,
+      inputSummary: null,
+      inputDetail: null,
+      decision: null,
+      request: stamp,
+    }),
+  );
+  return screen.getByRole("region", {
+    name: "Permission request from the agent",
+  });
+}
+
 describe("RequestPermissionCard open", () => {
-  it("shows a connected Slack post as a plain-language ask with its full message", () => {
+  it("uses the host browser question and keeps bot-written details beneath it", () => {
+    const shell = openBrowserActionCard({
+      id: "browser-action-once",
+      allowScopes: ["once"],
+    });
+    const question = within(shell).getByText(
+      "Allow this action in the browser?",
+    );
+    const title = within(shell).getByText("Open example.com");
+    expect(question).toBeTruthy();
+    expect(title).toBeTruthy();
+    expect(within(shell).getByText("From the bot")).toBeTruthy();
+    expect(within(shell).queryByText("Blocked")).toBeNull();
+    expect(
+      within(shell).getByText(
+        "Use the signed-in session in the current browser.",
+      ),
+    ).toBeTruthy();
+    expect(
+      question.compareDocumentPosition(title) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).not.toBe(0);
+    expect(
+      within(shell)
+        .getAllByRole("button", { name: /^(Allow|Always|Deny)/u })
+        .map((button) => button.textContent),
+    ).toEqual(["Allow", "Deny…"]);
+    expect(
+      within(shell).queryByText(
+        "The judge blocked this action and gave no reason.",
+      ),
+    ).toBeNull();
+  });
+
+  it("keeps Allow once when the browser action request offers wider scopes", () => {
+    const shell = openBrowserActionCard({
+      id: "browser-action-scoped",
+      allowScopes: ["once", "chat", "always"],
+    });
+    expect(
+      within(shell).getByText("Allow this action in the browser?"),
+    ).toBeTruthy();
+    expect(
+      within(shell)
+        .getAllByRole("button", { name: /^(Allow|Always|Deny)/u })
+        .map((button) => button.textContent),
+    ).toEqual(["Allow once", "Allow in this chat", "Always allow", "Deny…"]);
+  });
+
+  it("does not treat a custom browser-tool namesake as a host browser action", () => {
+    const shell = openBrowserActionCard({
+      id: "browser-namesake",
+      allowScopes: ["once"],
+      hasHostFact: false,
+    });
+    expect(
+      within(shell).queryByText("Allow this action in the browser?"),
+    ).toBeNull();
+    expect(within(shell).getByText("request_action_confirmation")).toBeTruthy();
+  });
+
+  it("keeps an actual Blocked rule and its reason on a browser action", () => {
+    const shell = openBrowserActionCard({
+      id: "browser-action-blocked",
+      allowScopes: ["once"],
+      rule: "Blocked",
+      reasonText: "This browser action was blocked by policy.",
+    });
+    expect(within(shell).getByText("Blocked")).toBeTruthy();
+    expect(
+      within(shell).getByText("This browser action was blocked by policy."),
+    ).toBeTruthy();
+  });
+
+  it("shows a connected Slack post as a plain-language ask with its full message, and denies it in the same words", () => {
     const id = "slack-post";
     const base = permissionRequest(id, {});
     if (base.payload.approval.kind !== "tool") throw new Error("not a tool");
@@ -232,6 +371,12 @@ describe("RequestPermissionCard open", () => {
         .getByRole("button", { name: "Details" })
         .getAttribute("aria-expanded"),
     ).toBe("false");
+
+    fireEvent.click(press("Don't post"));
+    fireEvent.change(screen.getByRole("textbox"), {
+      target: { value: "Not yet." },
+    });
+    expect(press("Don't post").getAttribute("type")).toBe("submit");
   });
 
   it("draws the request in a shell with its footer actions and sends Allow once", () => {
@@ -438,6 +583,56 @@ describe("RequestPermissionCard open", () => {
     ]);
   });
 
+  it("keeps a typed denial note across a card remount without taking focus, and Cancel keeps it for the next Deny", () => {
+    const request = permissionRequest("deny-remount", {});
+    seatRequests(session, OWNER_ACCESS, [request]);
+    const stamp = stampOf(request.id, null, null);
+    const view = render(card(stamp));
+
+    fireEvent.click(press("Deny…"));
+    const note = screen.getByRole<HTMLInputElement>("textbox");
+    fireEvent.change(note, {
+      target: { value: "hold the export until legal signs off" },
+    });
+    note.blur();
+    view.unmount();
+    render(card(stamp));
+
+    const restored = screen.getByRole<HTMLInputElement>("textbox");
+    expect(restored.value).toBe("hold the export until legal signs off");
+    expect(document.activeElement).not.toBe(restored);
+
+    fireEvent.click(press("Cancel"));
+    fireEvent.click(press("Deny…"));
+    expect(screen.getByRole<HTMLInputElement>("textbox").value).toBe(
+      "hold the export until legal signs off",
+    );
+  });
+
+  it("keeps one request's denial note away from another card and drops it after settlement", () => {
+    const first = permissionRequest("deny-private-first", {});
+    const second = permissionRequest("deny-private-second", {});
+    seatRequests(session, OWNER_ACCESS, [first]);
+    const view = render(card(stampOf(first.id, null, null)));
+    fireEvent.click(press("Deny…"));
+    fireEvent.change(screen.getByRole("textbox"), {
+      target: { value: "first request only" },
+    });
+
+    seatRequests(session, OWNER_ACCESS, [first, second]);
+    view.rerender(card(stampOf(second.id, null, null)));
+    fireEvent.click(press("Deny…"));
+    expect(screen.getByRole<HTMLInputElement>("textbox").value).toBe("");
+
+    view.rerender(card(stampOf(first.id, null, null)));
+    seatRequests(session, OWNER_ACCESS, []);
+    view.unmount();
+    seatRequests(session, OWNER_ACCESS, [first]);
+    render(card(stampOf(first.id, null, null)));
+    fireEvent.click(press("Deny…"));
+    expect(screen.getByRole<HTMLInputElement>("textbox").value).toBe("");
+  });
+
   it("sends Always allow without drafting a judge rule, and stays open with the host's words when the rule is not saved", () => {
     recordNegotiatedHostMethods("host-a", ["permissionAllows.removeRule"]);
     const request = toolRequestWithReason("always", "soft");
@@ -568,8 +763,8 @@ describe("RequestPermissionCard open", () => {
 
     fireEvent.click(press("Show it"));
     expect(
-      useChatTranscriptJumpStore.getState().requestsByChatId[
-        chatTranscriptJumpKey("host-a", REQUEST_IDS.chatId)
+      useChatTranscriptJumpStore.getState().requestsByTileId[
+        "request-fixture-tile"
       ],
     ).toMatchObject({ target: { kind: "block", blockId: earlier.blockId } });
     cleanup();

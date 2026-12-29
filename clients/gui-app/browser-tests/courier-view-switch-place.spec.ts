@@ -73,10 +73,9 @@ async function expectInView(page: Page, messageId: string): Promise<void> {
 }
 
 /**
- * The first message that `starts` in the view, which is the place the app
- * keeps, or the first that `shows` at all, which is where find begins. They
- * differ while a message above is cut by the top of the view. A sliver of one
- * can be left behind by what only the other view draws between the two.
+ * The first message that `starts` in the view, or the first that `shows` at all,
+ * which is where find begins. They differ while a message above is cut by
+ * the top of the view.
  */
 async function topMessageId(
   page: Page,
@@ -122,13 +121,34 @@ async function topParagraph(page: Page): Promise<string> {
   }, SCROLL);
 }
 
+/** The saved position belongs to the row crossing the 49px reading line.
+ * The next row starting in view can move by an entire intervening reply
+ * when Detailed reveals it. Not the probe's `readingRow`, the first row that
+ * shows: that is the row above while one ends between the top and the line. */
+async function readingMessageId(page: Page): Promise<string> {
+  const id = await page.evaluate((scroll) => {
+    const node = document.querySelector(scroll);
+    if (!node) throw new Error("missing transcript");
+    const line = node.getBoundingClientRect().top + 49;
+    const row = Array.from(
+      node.querySelectorAll<HTMLElement>("[data-message-id]"),
+    ).find((element) => {
+      const box = element.getBoundingClientRect();
+      return box.top <= line && box.bottom > line;
+    });
+    return row?.dataset.messageId;
+  }, SCROLL);
+  if (!id) throw new Error("no message crosses the reading line");
+  return id;
+}
+
 test("a reader scrolled up stays at the same message through both switches", async ({
   page,
 }) => {
   await openAtRest(page, "&turns=160&botSends=12&botSendLines=3&view=bots");
   await pointAtTranscript(page);
   await wheelTranscript(page, -3_000);
-  const messageId = await topMessageId(page, "starts");
+  const messageId = await readingMessageId(page);
   const before = await placeOf(page, messageId);
 
   for (const view of ["detailed", "bots"] as const) {
@@ -140,6 +160,7 @@ test("a reader scrolled up stays at the same message through both switches", asy
       Math.abs(after.top - before.top),
       `${messageId} moved in ${view}`,
     ).toBeLessThanOrEqual(before.height);
+    expect(await readingMessageId(page)).toBe(messageId);
   }
 });
 

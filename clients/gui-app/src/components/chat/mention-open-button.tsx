@@ -77,7 +77,7 @@ import {
 import { displayTitle } from "@/lib/display-title";
 import { useOptionalHostClient, type HostRpcRegistry } from "@/lib/host";
 import { useOpenLink } from "@/lib/links/open-link";
-import { projectionDisplaysArtifactRecords } from "@/lib/registries/artifact-index-seam";
+import { wholeListArtifactAnswer } from "@/lib/registries/artifact-index-seam";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { activateTabIntent } from "@/lib/tab-navigation";
 import { mergeRefs } from "@/lib/merge-refs";
@@ -565,7 +565,7 @@ function heldChatOpening(
   if (row.pendingMove) return CHAT_NOT_READY;
   const opened = (): boolean =>
     isOwnListedChat(row)
-      ? openTaskChat(taskId, row.record.id, mobileTarget)
+      ? openTaskChat(taskId, row.record.id, mobileTarget) !== null
       : openListedTaskChat(
           taskId,
           {
@@ -673,14 +673,10 @@ function ArtifactChip(
     let artifact: Pick<EpicIndexArtifact, "id" | "kind" | "title">;
     if (indexSession === null) {
       const state = handle.store.getState();
-      const artifacts = state.artifacts.byId;
-      if (!Object.hasOwn(artifacts, artifactId)) {
-        // Only a whole list can say an artifact is not in the task.
-        return projectionDisplaysArtifactRecords(state)
-          ? ARTIFACT_GONE
-          : ARTIFACT_NOT_READY;
-      }
-      artifact = artifacts[artifactId];
+      const answer = wholeListArtifactAnswer(state, artifactId);
+      if (answer === "deleted") return ARTIFACT_GONE;
+      if (answer === "unanswered") return ARTIFACT_NOT_READY;
+      artifact = state.artifacts.byId[artifactId];
     } else {
       if (pinned === null || pinned.state === "pending") {
         return ARTIFACT_NOT_READY;

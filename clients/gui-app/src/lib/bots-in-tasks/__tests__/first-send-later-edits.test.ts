@@ -76,6 +76,64 @@ async function prepareSentDraftQueue(draft: ChatDraft, text: string) {
 }
 
 describe("an edit made while the first Send is out", () => {
+  it("keeps the sent picture only for the confirmed thread, even after another edit", async () => {
+    const r = await rig();
+    const { chatPictureScope, withSentPictures, clearSentPictures } =
+      await import("@/lib/attachments/sent-chat-pictures");
+    const { sha256Hex } = await import("@/lib/composer/landing-image-store");
+    const { bytesToBase64 } = await import("@/lib/composer/image-base64");
+    const bytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 1]);
+    const hash = await sha256Hex(bytes);
+    const draft = await r.store.createChatDraft(
+      {
+        ...THREAD_TARGET,
+        thread: { botChatId: BOT, anchorMessageId: "m-1", anchorAt: 3 },
+      },
+      null,
+    );
+    await r.store.editChatDraft(draft, {
+      content: {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [
+              {
+                type: "imageAttachment",
+                attrs: {
+                  id: "one",
+                  fileName: "one.png",
+                  mimeType: "image/png",
+                  b64content: bytesToBase64(bytes),
+                },
+              },
+            ],
+          },
+        ],
+      },
+    });
+    const { dispatch, started, answer } = held();
+    const sending = sendOf(r, await stored(r, draft), dispatch);
+    await started;
+    const read = (chatId: string) =>
+      withSentPictures({
+        scopeKey: chatPictureScope({ hostId: HOST, epicId: EPIC, chatId }),
+        fetch: () => Promise.reject(new Error("still missing")),
+      }).fetch(hash, new AbortController().signal);
+    await expect(read(draft.chatId)).rejects.toThrow("still missing");
+    await r.store.editChatDraft(await stored(r, draft), {
+      content: doc("the next message"),
+    });
+    answer({ chatId: "existing-thread", resolution: "appended" });
+    await sending;
+    await expect(read(draft.chatId)).rejects.toThrow("still missing");
+    await expect(read("existing-thread")).resolves.toEqual({
+      bytes,
+      mediaType: "image/png",
+    });
+    clearSentPictures();
+  });
+
   it("keeps the queued text on its stable sent draft when an anchored thread redirects", async () => {
     const r = await rig();
     const anchor = await r.store.createChatDraft(
@@ -116,6 +174,53 @@ describe("an edit made while the first Send is out", () => {
       chatId: "redirected-thread",
       followUps: [{ text: "follow the redirected thread" }],
     });
+  });
+
+  it("returns queued words and a later edit if readiness is lost before the first RPC", async () => {
+    const r = await rig();
+    const draft = await typed(r, THREAD_TARGET, "opening");
+    const box = await import("@/lib/bots-in-tasks/sent-draft-box");
+    box.takeSentText(draft, draft.content);
+    const pause = Promise.withResolvers<void>();
+    const claimed = Promise.withResolvers<void>();
+    const sending = r.send.sendChatDraft(draft, {
+      settings: null,
+      showsAnotherPick: false,
+      threadIsAway: false,
+      workspaceMode: null,
+      flushLocalDraft: null,
+      readPendingEdit: (latest, destination) =>
+        box.laterEdit(draft, latest, destination),
+      onFlushError: null,
+      dispatch: async () => {
+        claimed.resolve();
+        await pause.promise;
+        throw new r.send.FirstSendValidationError(
+          "Check the model before sending.",
+        );
+      },
+    });
+    await claimed.promise;
+    const { handoffs, scope } = await prepareSentDraftQueue(draft, "queued");
+    box.writeLaterText(draft.id, doc("editing"));
+    pause.resolve();
+    await sending;
+    const saved = await stored(r, draft);
+    expect(saved.submission).toBeNull();
+    expect(saved.issue).toBeNull();
+    expect(saved.content.content).toEqual([
+      ...(doc("opening").content ?? []),
+      ...(doc("queued").content ?? []),
+      ...(doc("editing").content ?? []),
+    ]);
+    expect(
+      handoffs.selectSentDraftQueue(
+        handoffs.useInitialChatHandoffStore.getState(),
+        scope,
+        draft.chatId,
+      ),
+    ).toBeNull();
+    box.forgetSentText(draft.id);
   });
 
   it("keeps a real follow-up queue through refused creation, reload and Retry", async () => {

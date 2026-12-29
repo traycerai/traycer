@@ -1,3 +1,4 @@
+import { RemovalResults, type Batches } from "./use-bot-removal";
 import type { OverlayActivation } from "@/components/ui/overlay-focus-return";
 import { useConnectorServiceRereads } from "@/hooks/environment/use-connector-service-rereads";
 import { SettingsPageLoading } from "@/components/settings/settings-page-loading";
@@ -13,9 +14,10 @@ import {
 } from "@/hooks/environment/use-cancel-connector-approval";
 import { useSlackServiceQuery } from "@/hooks/environment/use-slack-service-query";
 import {
-  useConnectorUsageQuery,
+  useConnectorPageUsage,
   type ConnectorUsageRead,
 } from "@/hooks/bot-connectors/use-connector-usage-query";
+import type { JiraAppBot } from "@/hooks/bot-connectors/use-jira-app-bots-query";
 import { useGitlabAccountsIn } from "@/hooks/environment/use-gitlab-projects";
 import { useHostOverridesSummaryReadQuery } from "@/hooks/environment/use-host-overrides-summary-query";
 import { useEnvironmentReachLine } from "./environment-reach-line";
@@ -39,6 +41,7 @@ import { ConnectorMark } from "@/components/settings/environment/connector-mark"
 import {
   CONNECTOR_CATALOGUE,
   connectorCatalogueName,
+  connectorOffered,
   isGithubMcpUrl,
   type ConnectorCatalogueEntry,
 } from "@traycer/protocol/environment/connector-catalogue";
@@ -128,6 +131,10 @@ import {
   DisconnectJiraDialog,
   type JiraBotAsked,
 } from "./jira-bots";
+import {
+  useFollowedJiraRow,
+  useJiraBotsWaiting,
+} from "./use-jira-bots-waiting";
 import {
   botsStopping,
   attemptFailure,
@@ -243,14 +250,19 @@ export function EnvironmentMcpServersPage(props: {
     );
   }
   const page = (
-    <EnvironmentMcpServers
-      key={`${configurationKey}:${services.viewKey}`}
-      services={services}
-      visit={props.visit}
-    />
+    <BotRemovalResults key={`${configurationKey}:${services.viewKey}`}>
+      <EnvironmentMcpServers services={services} visit={props.visit} />
+    </BotRemovalResults>
   );
   if (props.visit !== undefined) return page;
   return <NewBotWindowHost>{page}</NewBotWindowHost>;
+}
+
+/** A usage outage closes the list. Keep only keys and outcomes on the page,
+ * so names and permissions always come from the rows that return. */
+function BotRemovalResults({ children }: { readonly children: ReactNode }) {
+  const state = useState<Batches>(new Map());
+  return <RemovalResults value={state}>{children}</RemovalResults>;
 }
 
 /** An owner on GitHub has a request, and nobody here can take it further. */
@@ -1189,7 +1201,11 @@ function EnvironmentMcpServers({
     services.isSuccess,
     environmentId,
   );
-  const usage = useConnectorUsageQuery(usageEnvId, services.isAwaited);
+  const {
+    others: usage,
+    github: githubUsage,
+    refused,
+  } = useConnectorPageUsage(usageEnvId, services.isAwaited);
   const slack = useSlackServiceQuery(usageEnvId);
   const [justConnected, setJustConnected] = useState<GithubChoice | null>(null);
   const gitlabAccountsIn = useGitlabAccountsIn(usageEnvId);
@@ -1238,7 +1254,7 @@ function EnvironmentMcpServers({
   const rowPage: ConnectorRowPage = {
     canEdit,
     held: actionsHeld,
-    usage,
+    githubUsage,
     providers,
     overrideHosts: members,
     differences,
@@ -1256,7 +1272,10 @@ function EnvironmentMcpServers({
     name,
   );
   const listedTeams = teamsForList(allListings, teamsRead);
-  const listings = ownAppsListings(allListings, teamsRead.connection);
+  const { listings, ...jiraBots } = useJiraBotsWaiting(
+    ownAppsListings(allListings, teamsRead.connection),
+    { environmentId, canEdit, windowOpen: jiraAsked !== null },
+  );
   const firstBotPicker = useFirstBotPicker({
     environmentId: usageEnvId,
     canEdit,
@@ -1264,6 +1283,11 @@ function EnvironmentMcpServers({
     usage,
   });
   const savedRow = useSavedRow(listings, search, setSearch);
+  useFollowedJiraRow(
+    listings,
+    { open: jiraAsked !== null, settling: jiraBots.settling },
+    (key) => savedRow.note({ key }, null),
+  );
   const { disconnect, setDisconnect } = useServiceDisconnect(
     canEdit &&
       query.isSuccess &&
@@ -1845,7 +1869,11 @@ function EnvironmentMcpServers({
           name={name}
           environmentId={environmentId}
           services={services}
-          rows={combined.rows}
+          rows={combined.rows.filter(
+            ({ catalogueId }) =>
+              connectorOffered(catalogueId) ||
+              listings.some((listing) => listing.catalogueId === catalogueId),
+          )}
           listed={genericServers}
           canEdit={canEdit}
           pending={actionsHeld}
@@ -1865,6 +1893,8 @@ function EnvironmentMcpServers({
   }
   const settings = {
     ...rowPage,
+    usage,
+    usageRefused: refused,
     pageCurrent,
     onToolIssue: (serverId: string, next: ConfigurationWriteIssue) => {
       // Saves on different connectors can settle in the same render.
@@ -1918,8 +1948,11 @@ function EnvironmentMcpServers({
       });
     },
     onAddToTeam: openedAddToTeam,
-    onAddJiraBot: ({ key }: ConnectorListing, opener: HTMLElement): void =>
-      setJiraAsked({ key, opener }),
+    onAddJiraBot: (
+      { key }: ConnectorListing,
+      opener: HTMLElement,
+      goesOnWith: JiraAppBot | null,
+    ): void => setJiraAsked({ key, opener, goesOnWith }),
     teams,
   };
   return (
@@ -1970,6 +2003,7 @@ function EnvironmentMcpServers({
             addingKey={addingKey}
             offersServices={!combinedUnavailable}
             teams={listedTeams}
+            jiraAwaited={jiraBots.awaited}
             saved={savedRow.count}
             search={search}
             onSearch={setSearch}
@@ -1989,9 +2023,10 @@ function askedProviders(
   providers: readonly ProviderId[],
 ): readonly ProviderId[] {
   const servers = listings.flatMap((listing) => reachedServer(listing) ?? []);
-  return providers.filter((provider) =>
-    servers.some((server) => providersUsing(server, [provider]).length > 0),
+  const asked = new Set(
+    servers.flatMap((server) => providersUsing(server, providers)),
   );
+  return providers.filter((provider) => asked.has(provider));
 }
 
 /** The list once its servers are read, settled while nothing is on its way. */

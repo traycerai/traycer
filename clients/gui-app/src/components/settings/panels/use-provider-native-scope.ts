@@ -73,10 +73,10 @@ export function resolveProviderNativeWorkspaceRoot(args: {
 
 /**
  * Shared global/project scope state for provider native-config tabs (MCP,
- * Plugins, Skills). Driven by each domain's `actionScopes.list` so a provider
+ * Plugins). Driven by each domain's `actionScopes.list` so a provider
  * that only advertises one scope does not show a dead second option.
  *
- * Workspace selection is per host (not per tab): switching MCP/Plugins/Skills
+ * Workspace selection is per host (not per tab): switching MCP/Plugins
  * keeps the same project folder, which is the intended consistency.
  */
 export function useProviderNativeScope(

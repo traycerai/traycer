@@ -25,6 +25,7 @@ import {
   type GuardedLandingDraftWriteWitness,
   type LandingDraftTab,
 } from "@/stores/home/landing-draft-store";
+import { captureSentLanding } from "@/lib/persist/confirmed-landing-source";
 import type { PreparedDesktopLandingSource } from "./desktop-landing-handoff";
 
 interface AdmittedDesktopWrite {
@@ -190,6 +191,7 @@ export function prepareDesktopLandingSource(input: {
       snapshot.selection,
     );
     if (claim === null || !claimedRowHeld(exactRow)) return null;
+    const sentLanding = captureSentLanding(exactRow, accountId);
     return {
       row: exactRow,
       runtime,
@@ -198,6 +200,7 @@ export function prepareDesktopLandingSource(input: {
         draftId,
         windowId,
         ownershipEpoch: exactRow.ownershipEpoch ?? null,
+        ...(sentLanding ? { sentLanding } : {}),
         clearRevision,
       },
       accountId,

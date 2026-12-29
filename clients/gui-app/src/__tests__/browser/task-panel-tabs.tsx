@@ -1,14 +1,18 @@
+import { installHostConnectionRegistrySource } from "@traycer-clients/shared/host-client/host-connection-registry";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import { AUTHENTICATED_USER_FIXTURE_ID } from "@traycer-clients/shared/test-fixtures/authenticated-user";
+import { authQueryKeys } from "@/lib/query-keys";
+import { useHostBinding } from "@/lib/host";
 import type { HostRpcRegistry } from "@/lib/host";
 import type {
   ChatSearchMessageMatch,
   ChatSearchRoleFilter,
   ChatSearchTier,
 } from "@traycer/protocol/host/chat-search/schemas";
-import type { CloudChatSummaryV16 } from "@traycer/protocol/host/epic/cloud-chat-kind";
+import type { CloudChatSummaryV17 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
@@ -76,6 +80,7 @@ import { createPageQueryClient } from "./page-query-client";
  * running terminal (the Open tab).
  */
 interface TaskPanelProbe {
+  readonly addThreadWorker: () => void;
   readonly ready: true;
   readonly showPanel: (panelId: string) => void;
   /** Puts the rail in reverse order, whatever panel is shown. */
@@ -96,7 +101,7 @@ declare global {
 
 const EPIC_ID = "task-panel-tabs-epic";
 const HOST_ID = mockLocalHostEntry.hostId;
-const OWNER_ID = "task-panel-tabs-owner";
+const OWNER_ID = AUTHENTICATED_USER_FIXTURE_ID;
 const NOW = Date.now();
 // The person the task's threads are "mine" for.
 useAuthStore.setState({
@@ -140,7 +145,7 @@ function manyMatches(): ChatSearchMessageMatch[] {
     matchCount: 1,
     best: {
       messageId: `task-panel-tabs-many-message-${index}`,
-      tier: "assistant",
+      tier: "user",
       createdAt: NOW - 30_000 - index,
       interAgent: false,
       truncated: false,
@@ -224,7 +229,7 @@ const TERMINAL_HANDLERS: MockHandlerMap<HostRpcRegistry> = {
       params.roleFilter,
     ),
     messageNextCursor: null,
-    indexState: "complete",
+    indexState: params.query === "indexing" ? "partial" : "complete",
   }),
   "terminal.list": () => ({
     sessions: [
@@ -434,7 +439,10 @@ const MANY_THREAD_CHATS = Object.fromEntries(
 const THREAD_CHATS = {
   ...(WITH_MANY ? MANY_THREAD_CHATS : {}),
   "task-panel-tabs-thread": chatProjection("task-panel-tabs-thread", {
-    title: "Review thread",
+    title:
+      new URLSearchParams(window.location.search).get("longThreadTitle") === "1"
+        ? "Review thread with a title long enough to truncate in the delete confirmation"
+        : "Review thread",
     hostId: HOST_ID,
     userId: OWNER_ID,
     chatKind: "thread",
@@ -521,7 +529,7 @@ const SEEDED_CHATS = {
 // before the panel mounts so even the first press sees the same sharing state.
 const CLOUD_THREADS = Object.values(SEEDED_CHATS)
   .filter((chat) => chat.chatKind === "thread")
-  .map((chat): CloudChatSummaryV16 => ({
+  .map((chat): CloudChatSummaryV17 => ({
     ...cloudRowOwnedBy({
       taskId: EPIC_ID,
       chatId: chat.id,
@@ -539,6 +547,7 @@ const CLOUD_THREADS = Object.values(SEEDED_CHATS)
     headSha256: "a".repeat(64),
     publishedAt: chat.updatedAt,
     throughRecordSeq: 1,
+    publicId: null,
   }));
 queryClient.setQueryData(
   cloudChatListQueryKey({
@@ -709,6 +718,24 @@ function openedTiles(): ReadonlyArray<string> {
 let closeCount = 0;
 
 export function Panel(): ReactNode {
+  const auth = useHostBinding()?.auth ?? null;
+  useEffect(() => {
+    installHostConnectionRegistrySource({
+      directory: {
+        findById: (id) => (id === HOST_ID ? mockLocalHostEntry : null),
+        onDirectoryChanged: () => ({ dispose: () => undefined }),
+      },
+      leases: null,
+    });
+    queryClient.setQueryData(
+      authQueryKeys.hostOwnership(auth, OWNER_ID, HOST_ID),
+      {
+        hostId: HOST_ID,
+        owner: { kind: "user", id: OWNER_ID },
+        kind: "personal",
+      },
+    );
+  }, [auth]);
   // The drawer's own close: the real drawer unmounts its panel, so the fixture
   // does too and leaves a marker the specs can wait on.
   const [drawerOpen, setDrawerOpen] = useState(true);
@@ -716,6 +743,23 @@ export function Panel(): ReactNode {
   useEffect(() => {
     window.__taskPanelProbe = {
       ready: true,
+      addThreadWorker: () => {
+        const worker = {
+          ...THREAD_CHATS["task-panel-tabs-agent"],
+          id: "late-worker",
+          title: "Second reviewer",
+        };
+        SESSION.store.setState({
+          chats: {
+            allIds: [...Object.keys(SEEDED_CHATS), worker.id],
+            byId: { ...SEEDED_CHATS, [worker.id]: worker },
+          },
+          tree: fixtureTreeSlice([
+            ...TREE_ENTRIES,
+            { ...worker, type: "chat" },
+          ]),
+        });
+      },
       reverseRail: () => {
         setRailOrder([...LEFT_PANEL_IDS].reverse());
       },

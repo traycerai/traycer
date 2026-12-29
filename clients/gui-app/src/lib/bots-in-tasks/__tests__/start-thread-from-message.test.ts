@@ -1,6 +1,5 @@
 import "./start-thread-stubs";
 import { describe, expect, it, vi } from "vitest";
-import { buildQuoteBlockquote } from "@/components/chat/quote/append-quote-to-draft";
 import type { WorktreeIntent } from "@traycer/protocol/host/worktree-schemas";
 import {
   viewersThreadAt,
@@ -21,59 +20,17 @@ import {
 
 installStartThreadLifecycle();
 
-describe("a thread quoted from a message", () => {
-  const quote = buildQuoteBlockquote({
-    text: "Question?",
-    fenceLanguage: null,
-  });
-
-  it("opens with the quote before an empty paragraph, as a draft nothing was sent for", async () => {
-    const app = await boot();
-    app.putRows([(hostId) => chatRow(BOT_ID, {}, hostId)]);
-
-    app.startThreadWithDraft(
-      { messageId: "anchor", text: "Question?" },
-      { draft: quote, fork: null },
-    );
-    const [tab] = await app.draftTabsOpen(1);
-
-    const draft = await app.storedDraft(tab.ref.id);
-    expect(draft?.content.content).toEqual([
-      quote,
-      expect.objectContaining({ type: "paragraph" }),
-    ]);
-    expect(draft?.thread?.anchorMessageId).toBe("anchor");
-    expect(app.taskChatIds()).toEqual([BOT_ID]);
-  });
-
-  it("opens with only an empty paragraph where no quote is supplied", async () => {
-    const app = await boot();
-    app.putRows([(hostId) => chatRow(BOT_ID, {}, hostId)]);
-
-    app.startThreadWithDraft(
-      { messageId: "anchor", text: "Question?" },
-      { draft: null, fork: null },
-    );
-    const [tab] = await app.draftTabsOpen(1);
-
-    expect((await app.storedDraft(tab.ref.id))?.content.content).toEqual([
-      expect.objectContaining({ type: "paragraph" }),
-    ]);
-  });
-});
-
-describe("a thread forked from its bot or from a thread of it", () => {
+describe("a thread forked from a sibling thread of its bot", () => {
   const BOT_FORK: ThreadFork = {
     forkSource: {
       boundary: "assistantMessage",
       sourceChatId: BOT_ID,
       assistantMessageId: "assistant-1",
-      interviewBlockId: "block-1",
+      interviewBlockId: null,
       carriedInterviews: "settled",
       sourceOwnerUserId: null,
     },
     worktreeIntent: null,
-    titlePrefix: null,
   };
 
   const THREAD_INTENT: WorktreeIntent = {
@@ -87,67 +44,21 @@ describe("a thread forked from its bot or from a thread of it", () => {
     ],
   };
 
-  it("keeps the anchor and the fork source together in the draft, and creates nothing", async () => {
-    const app = await boot();
-    app.putRows([(hostId) => chatRow(BOT_ID, {}, hostId)]);
-
-    app.startForkedThread(
-      { messageId: "block-1", text: "Enable caching?" },
-      BOT_FORK,
-    );
-    const [tab] = await app.draftTabsOpen(1);
-
-    expect(await app.storedDraft(tab.ref.id)).toMatchObject({
-      thread: {
-        botChatId: BOT_ID,
-        anchorMessageId: "block-1",
-        anchorAt: 1_000,
-      },
-      fork: BOT_FORK,
-    });
-    expect(app.taskChatIds()).toEqual([BOT_ID]);
-  });
-
   it("keeps a sibling thread's workspace with an unanchored fork of that thread", async () => {
     const app = await boot();
     app.putRows([(hostId) => chatRow(BOT_ID, {}, hostId)]);
     const fork: ThreadFork = {
       forkSource: { ...BOT_FORK.forkSource, sourceChatId: "sibling-thread" },
       worktreeIntent: THREAD_INTENT,
-      titlePrefix: "Cross Question",
     };
 
-    app.startForkedThread(null, fork);
+    app.startForkedThread(fork);
     const [tab] = await app.draftTabsOpen(1);
 
     const draft = await app.storedDraft(tab.ref.id);
     expect(draft?.thread?.anchorMessageId).toBeNull();
     expect(draft?.fork).toEqual(fork);
-    expect(tab.ref.name).toBe("Cross Question");
-  });
-
-  it("prefixes the draft tab name from the quote when titlePrefix is set", async () => {
-    const app = await boot();
-    app.putRows([(hostId) => chatRow(BOT_ID, {}, hostId)]);
-
-    app.startThreadWithDraft(
-      { messageId: "block-1", text: "Enable caching?" },
-      {
-        draft: {
-          type: "blockquote",
-          content: [
-            {
-              type: "paragraph",
-              content: [{ type: "text", text: "Staging: Enable caching?" }],
-            },
-          ],
-        },
-        fork: { ...BOT_FORK, titlePrefix: "Cross Question" },
-      },
-    );
-    const [tab] = await app.draftTabsOpen(1);
-
-    expect(tab.ref.name).toBe("Cross Question - Staging: Enable caching?");
+    expect(tab.ref.name).toBe("New thread");
   });
 
   it("keeps no fork source from the bot's thread plus or a message's thread", async () => {
@@ -277,57 +188,6 @@ describe("a thread forked from its bot or from a thread of it", () => {
       ),
     ).toEqual([expect.objectContaining({ type: "chat", id: THREAD_ID })]);
   });
-
-  const ANCHORED_QUOTE = buildQuoteBlockquote({
-    text: "Enable caching?",
-    fenceLanguage: null,
-  });
-
-  it.each([
-    {
-      label: "a fork and a draft",
-      fork: BOT_FORK,
-      draft: ANCHORED_QUOTE,
-    },
-    {
-      label: "a fork without a draft",
-      fork: BOT_FORK,
-      draft: null,
-    },
-    {
-      label: "a draft without a fork",
-      fork: null,
-      draft: ANCHORED_QUOTE,
-    },
-  ])(
-    "opens a draft tab instead of the existing anchored thread when given $label",
-    async ({ fork, draft }) => {
-      const app = await boot();
-      app.putRows(EXISTING_ANCHORED_ROWS);
-
-      app.startThreadWithDraft(
-        { messageId: "block-1", text: "Enable caching?" },
-        { draft, fork },
-      );
-      const [tab] = await app.draftTabsOpen(1);
-
-      expect(app.hasChatTab()).toBe(false);
-      const stored = await app.storedDraft(tab.ref.id);
-      expect(stored).toMatchObject({
-        thread: {
-          botChatId: BOT_ID,
-          anchorMessageId: "block-1",
-          anchorAt: 1_000,
-        },
-        fork,
-      });
-      expect(stored?.content.content).toEqual(
-        draft === null
-          ? [expect.objectContaining({ type: "paragraph" })]
-          : [draft, expect.objectContaining({ type: "paragraph" })],
-      );
-    },
-  );
 });
 
 describe("the viewer's threads from one message of a bot", () => {

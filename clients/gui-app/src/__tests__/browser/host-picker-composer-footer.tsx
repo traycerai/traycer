@@ -1,3 +1,5 @@
+import { QueryClientProvider } from "@tanstack/react-query";
+import { createPageQueryClient } from "./page-query-client";
 import type { ReactElement } from "react";
 import { createRoot } from "react-dom/client";
 import { HostSwitcher } from "@/components/settings/host-scope/host-switcher";
@@ -108,4 +110,8 @@ const root = document.querySelector("#root");
 if (root === null) {
   throw new Error("host picker composer footer fixture root missing");
 }
-createRoot(root).render(<Fixture />);
+createRoot(root).render(
+  <QueryClientProvider client={createPageQueryClient()}>
+    <Fixture />
+  </QueryClientProvider>,
+);

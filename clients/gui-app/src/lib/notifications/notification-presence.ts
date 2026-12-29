@@ -30,15 +30,24 @@ export interface FocusedHostNotificationPresence {
   readonly entity: HostNotificationsPresenceEntity;
 }
 
-// A visible transcript can be reading history in either view. Scope this
-// to the tile so a second tab on the same chat keeps its own position.
-const readingHistory = new Set<string>();
+// History and the first-picture cover can overlap on the same tile. Only
+// the last release restores chat presence. Other tabs keep their own position.
+const presenceHolds = new Map<string, number>();
 
 export function holdChatNotificationPresence(instanceId: string): () => void {
-  readingHistory.add(instanceId);
-  notifyPresenceListeners();
+  const count = presenceHolds.get(instanceId) ?? 0;
+  presenceHolds.set(instanceId, count + 1);
+  if (count === 0) notifyPresenceListeners();
+  let released = false;
   return () => {
-    readingHistory.delete(instanceId);
+    if (released) return;
+    released = true;
+    const remaining = (presenceHolds.get(instanceId) ?? 1) - 1;
+    if (remaining > 0) {
+      presenceHolds.set(instanceId, remaining);
+      return;
+    }
+    presenceHolds.delete(instanceId);
     notifyPresenceListeners();
   };
 }
@@ -158,7 +167,7 @@ function readActiveHostNotificationPresence(): FocusedHostNotificationPresence |
   if (activeTab === null || activeTab === undefined) return null;
   const canvas = state.canvasByTabId[activeTab.tabId] ?? EMPTY_CANVAS;
   const active = activeCanvasTile(canvas);
-  if (active?.type === "chat" && readingHistory.has(active.instanceId)) {
+  if (active?.type === "chat" && presenceHolds.has(active.instanceId)) {
     return {
       originHostId: active.hostId,
       entity: { epicId: activeTab.epicId },

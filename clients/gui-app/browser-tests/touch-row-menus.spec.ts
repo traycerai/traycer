@@ -524,15 +524,20 @@ test.describe("coarse pointer rows", () => {
       url: `${fixture("task-panel-tabs")}?drawer=1&sheet=1&view=artifacts&tree=1`,
       rowTestId: "epic-sidebar-item-task-panel-tabs-plan",
       triggerTestId: "epic-sidebar-more-task-panel-tabs-plan",
+      confirmsDelete: false,
     },
     {
       name: "Review thread",
       url: `${fixture("task-panel-tabs")}?drawer=1&sheet=1&view=bots&thread=1&many=0`,
       rowTestId: "task-panel-thread-menu-host-task-panel-tabs-thread",
       triggerTestId: "epic-sidebar-more-task-panel-tabs-thread",
+      confirmsDelete: true,
     },
   ]) {
-    test(`${rowCase.name}: Cancel in the drawer restores its first Tab focus ring`, async ({
+    const action = rowCase.confirmsDelete
+      ? "Cancel in the drawer"
+      : "Delete without confirmation in the drawer";
+    test(`${rowCase.name}: ${action} restores its first Tab focus ring`, async ({
       page,
     }) => {
       await page.clock.install();
@@ -556,13 +561,19 @@ test.describe("coarse pointer rows", () => {
         y: Math.round(deleteBox.y + deleteBox.height / 2),
       });
       const cancel = page.getByRole("button", { name: "Cancel" });
-      await expect(cancel).toBeVisible();
-      const cancelBox = await cancel.boundingBox();
-      if (cancelBox === null) throw new Error("Cancel has no touch position");
-      await touchTapAt(page, {
-        x: Math.round(cancelBox.x + cancelBox.width / 2),
-        y: Math.round(cancelBox.y + cancelBox.height / 2),
-      });
+      if (rowCase.confirmsDelete) {
+        await expect(cancel).toBeVisible();
+        const cancelBox = await cancel.boundingBox();
+        if (cancelBox === null) throw new Error("Cancel has no touch position");
+        await touchTapAt(page, {
+          x: Math.round(cancelBox.x + cancelBox.width / 2),
+          y: Math.round(cancelBox.y + cancelBox.height / 2),
+        });
+      } else {
+        await expect(menu(page)).toHaveCount(0);
+        await expect(row).toBeInViewport();
+        await expect(trigger).toBeFocused();
+      }
       await expect(cancel).toBeHidden();
       expect(
         await trigger.evaluate((node) =>

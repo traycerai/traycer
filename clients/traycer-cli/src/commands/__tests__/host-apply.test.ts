@@ -780,6 +780,35 @@ describe("host apply - the last-attempt record", () => {
     expect(await last()).toMatchObject({ outcome: "refused" });
   });
 
+  it("records the desktop-staged target version when apply refuses with E_HOST_UPDATE_UNCHECKED", async () => {
+    mocks.refusal = cliError({
+      code: CLI_ERROR_CODES.HOST_UPDATE_UNCHECKED,
+      message:
+        "The update wasn't installed: its signature could not be checked now. Try again later.",
+      details: null,
+      exitCode: 1,
+    });
+    await expect(
+      buildHostApplyCommand({
+        force: false,
+        noService: false,
+        expectedStageFingerprint: "fp-700",
+        desktopStagedTarget: "2.0.0-staging.700.gec40a57",
+        respectHold: true,
+        attemptAdoption: null,
+        lifecycleOrigin: "desktop",
+        acceptStoreFormatLoss: false,
+      })(fakeCtx()),
+    ).rejects.toBe(mocks.refusal);
+    expect(await last()).toMatchObject({
+      command: "host apply",
+      initiator: "desktop",
+      outcome: "refused",
+      targetVersion: "2.0.0-staging.700.gec40a57",
+      code: CLI_ERROR_CODES.HOST_UPDATE_UNCHECKED,
+    });
+  });
+
   it("an apply that throws once it has touched the host is failed", async () => {
     mocks.outcome = null;
     await expect(

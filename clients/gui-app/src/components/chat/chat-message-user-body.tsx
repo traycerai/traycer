@@ -69,6 +69,7 @@ import { REFUSING_DROP_ZONE_PROPS } from "@/components/chat/composer/composer-dr
 import { ComposerContentRenderer } from "@/components/chat/composer/content-renderer";
 import { createComposerPickerStore } from "@/components/chat/composer/picker/composer-picker-store";
 import { useComposerPickerItems } from "@/components/chat/composer/picker/use-composer-picker-items";
+import { useChatAgentSkillsScope } from "@/hooks/harnesses/use-agent-skills-query";
 import { NO_LOCAL_SLASH_COMMANDS } from "@/hooks/composer/use-slash-commands";
 import { Button } from "@/components/ui/button";
 import {
@@ -128,7 +129,10 @@ import {
   useCourierPointerBubbles,
   useCourierTouchLine,
 } from "@/components/courier/use-courier-touch-line";
-import { COURIER_PERSON_BUBBLE_WIDTH } from "@/components/courier/courier-cards";
+import {
+  COURIER_DOTS_INSET,
+  COURIER_PERSON_BUBBLE_WIDTH,
+} from "@/components/courier/courier-cards";
 import {
   CourierStampedBubble,
   type CourierBubbleWaiting,
@@ -143,9 +147,11 @@ import { courierIncidentsOf } from "@/components/courier/courier-incidents";
 import { CourierQuietLine } from "@/components/courier/courier-quiet-line";
 import { CourierThreadChip } from "@/components/courier/courier-thread-chips";
 import { CourierPersonMessageReaction } from "@/components/courier/courier-reaction-marks";
-import { useOutsideFoldBox } from "@/components/courier/outside-fold-box";
+import { ActivityTabContentContext } from "@/components/courier/outside-activity-context";
+import { useOutsideConversation } from "@/components/courier/outside-conversation-context";
 import { ConversationWords } from "@/components/chat/conversation-words";
 import { externalBatchContent } from "@/components/chat/external-batch-content";
+import { externalMessageLinks } from "@/components/chat/external-message-links";
 import {
   hasOpenCard,
   missedIncidentsOf,
@@ -216,6 +222,8 @@ import {
 import { useSentMessageSelection } from "./sent-message-selection";
 import {
   type HeldSend,
+  type LocalSend,
+  type ReconnectingSend,
   type UnsentSend,
   useHeldSend,
   useUnsentSend,
@@ -248,10 +256,7 @@ import {
 } from "./segments/reply-expected";
 import { SegmentCard } from "./segments/segment-card";
 import { TraycerNotices } from "./segments/traycer-notices";
-import { TriggerProposalContext } from "./segments/trigger-proposal-context";
 import { WebhookRequest } from "./segments/webhook/webhook-request";
-import { webhookBotOf } from "./segments/webhook/use-thread-bot";
-import { WebhookRequestArrival } from "./segments/webhook/webhook-request-arrival";
 import {
   webhookRequestCopyText,
   webhookRequestParts,
@@ -606,13 +611,13 @@ function ExternalMessageDisplayView(props: ExternalMessageProps): ReactNode {
           </span>
         ) : (
           <span
+            data-chat-find-unit={senderUnitId}
             className={cn("min-w-0 wrap-anywhere", !courierSkin && "flex-1")}
           >
             <ExternalNoteWords
               external={external}
               note={note}
               content={message.content}
-              findUnitId={senderUnitId}
             />
           </span>
         )}
@@ -633,17 +638,14 @@ function ExternalMessageDisplayView(props: ExternalMessageProps): ReactNode {
       )}
     </div>
   );
-  if (courierSkin || line || !isOutsidePerson(external.sender)) return row;
-  return <DetailedOutsideWriter message={message}>{row}</DetailedOutsideWriter>;
+  // The focused timeline supplies its own face at the start of each run.
+  const hasRowAuthor = courierSkin && !use(ActivityTabContentContext);
+  if (hasRowAuthor || line || !isOutsidePerson(external.sender)) return row;
+  return <OutsideWriter message={message}>{row}</OutsideWriter>;
 }
 
-/**
- * In the Detailed view, a message a person wrote outside Traycer: their
- * picture, as a bot's conversation draws it, beside their name line and the
- * message under it, all at the start. Only the reader's own messages and
- * their teammates' stand at the end there.
- */
-function DetailedOutsideWriter(props: {
+/** In Detailed and the activity tab, a person's message starts beside their picture. */
+function OutsideWriter(props: {
   readonly message: ChatMessageModel;
   readonly children: ReactNode;
 }): ReactNode {
@@ -724,12 +726,10 @@ function ExternalWriter(props: {
   );
 }
 
-/** A note's sentence. Find reads who did it, not the words around them. */
 function ExternalNoteWords(props: {
   readonly external: NonNullable<ChatMessageModel["externalMessage"]>;
   readonly note: ExternalMessageNote;
   readonly content: string;
-  readonly findUnitId: string;
 }): ReactNode {
   const bot = useOutsideBot();
   const { who, words } = externalNoteSentence(
@@ -742,12 +742,13 @@ function ExternalNoteWords(props: {
     <>
       {who === null ? null : (
         <>
-          <span data-chat-find-unit={props.findUnitId}>
-            <ExternalWriter name={who} detail={props.external.sender.detail} />
-          </span>{" "}
+          <ExternalWriter
+            name={who}
+            detail={props.external.sender.detail}
+          />{" "}
         </>
       )}
-      <span data-find-skip="">{words}</span>
+      {words}
     </>
   );
 }
@@ -764,7 +765,6 @@ function ExternalEventDisplayView(props: {
 }): ReactNode {
   const { message, sender, event } = props;
   const [card, setCard] = useState<HTMLDivElement | null>(null);
-  const [column, setColumn] = useState<HTMLDivElement | null>(null);
   const courierSkin = useCourierSkin();
   const touch = useCourierTouchLine();
   const scoped = useCourierChatScope() !== null;
@@ -781,13 +781,11 @@ function ExternalEventDisplayView(props: {
     author: userMessageReplyAuthor(message),
     shownSentAt: userMessageShownSentAt(message),
     bubble: card,
-    column,
   };
   return (
     // Nobody in this chat wrote it, so it stands where the others' messages do.
     <CourierOtherPersonContext value>
       <div
-        ref={setColumn}
         className={userMessageColumnClass(courierSkin, true)}
         data-user-message-display=""
         data-courier-bubble-group=""
@@ -837,13 +835,11 @@ function WebhookMessageDisplayView(props: {
 }): ReactNode {
   const { message, request } = props;
   const [box, setBox] = useState<HTMLDivElement | null>(null);
-  const [column, setColumn] = useState<HTMLDivElement | null>(null);
   const courierSkin = useCourierSkin();
   const scoped = useCourierChatScope() !== null;
   const touch = useCourierTouchLine();
-  const session = use(TriggerProposalContext);
   const parts = useMemo(() => webhookRequestParts(request), [request]);
-  const boxed = useOutsideFoldBox() !== null;
+  const inConversation = useOutsideConversation();
   const shownSentAt = userMessageShownSentAt(message);
   const line: Omit<UserMessageCourierInput, "place"> = {
     messageId: message.id,
@@ -857,23 +853,15 @@ function WebhookMessageDisplayView(props: {
     author: parts.name,
     shownSentAt,
     bubble: box,
-    column,
   };
   return (
     // It stands at the row's start in every chat, and so do its actions.
     <CourierOtherPersonContext value>
       <div
-        ref={setColumn}
         className={userMessageColumnClass(courierSkin, true)}
         data-user-message-display=""
         data-courier-bubble-group=""
       >
-        {session === null ? null : (
-          <WebhookRequestArrival
-            bot={webhookBotOf(session).key}
-            receivedAt={shownSentAt}
-          />
-        )}
         <UserMessageSteerBadgeRow badge={visibleUserSteerBadge(message)} />
         <div
           ref={setBox}
@@ -883,7 +871,7 @@ function WebhookMessageDisplayView(props: {
           }
           className={cn(
             "relative w-full min-w-0 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
-            !boxed &&
+            !inConversation &&
               "max-w-lg rounded-xl border border-input bg-foreground/3 px-3.5 py-3",
           )}
         >
@@ -938,6 +926,7 @@ function RequestAnswerBubble(props: {
   const columnClass = cn(
     "flex w-full min-w-0 flex-col",
     otherPerson ? "items-start" : "items-end",
+    courierSkin && COURIER_DOTS_INSET,
   );
   const words = (
     <RequestAnswerContent messageId={props.messageId} recorded={recorded} />
@@ -965,7 +954,9 @@ function RequestAnswerBubble(props: {
       data-user-message-display=""
       data-request-answer=""
     >
-      <div className={userBubbleFrameClass(courierSkin, false)}>{words}</div>
+      <div className={userBubbleFrameClass(courierSkin, false, undefined)}>
+        {words}
+      </div>
     </div>
   );
 }
@@ -1032,7 +1023,6 @@ function ActionableRequestAnswer(props: {
   readonly children: ReactNode;
 }): ReactNode {
   const [bubble, setBubble] = useState<HTMLDivElement | null>(null);
-  const [column, setColumn] = useState<HTMLDivElement | null>(null);
   // Read once for the frame and its focus: off a touch screen the frame keeps
   // a pointer's width, as `useCourierPointerBubbles` has a person's own
   // bubble do in a bot's conversation.
@@ -1049,11 +1039,9 @@ function ActionableRequestAnswer(props: {
     details: false,
     shownSentAt: props.sentAt,
     bubble,
-    column,
   };
   return (
     <div
-      ref={setColumn}
       className={cn(props.columnClass, "group/courier-bubble")}
       data-user-message-display=""
       data-request-answer=""
@@ -1063,7 +1051,7 @@ function ActionableRequestAnswer(props: {
         ref={setBubble}
         data-courier-bubble-box=""
         tabIndex={courierBubbleTabIndex(touch)}
-        className={userBubbleFrameClass(true, !touch)}
+        className={userBubbleFrameClass(true, !touch, undefined)}
       >
         {props.children}
         {otherPerson ? (
@@ -1606,7 +1594,6 @@ function UserMessageDisplayView({
 }): ReactNode {
   const contentRef = useRef<HTMLDivElement | null>(null);
   const [bubble, setBubble] = useState<HTMLDivElement | null>(null);
-  const [column, setColumn] = useState<HTMLDivElement | null>(null);
   // Null until measured, and capped until then: the transcript measures a row
   // in the commit that mounts it, and one first drawn at its full height moves
   // the reader by that height.
@@ -1632,6 +1619,8 @@ function UserMessageDisplayView({
   const held = useHeldSend(message.id);
   const unsent = useUnsentSend(message.id);
   const status = bubbleStatus(message, actions, held, unsent);
+  // A replacement can cross the clamp in the same row. Waiting for
+  // ResizeObserver would paint the new text with the old disclosure.
   useLayoutEffect(() => {
     const el = contentRef.current;
     if (el === null) return;
@@ -1653,11 +1642,14 @@ function UserMessageDisplayView({
       observer.disconnect();
       fonts?.removeEventListener("loadingdone", check);
     };
-  }, [timesShown, batch]);
+  }, [timesShown, batch, message.content, message.structuredContent]);
 
   const displayContent = useMemo(() => {
     const content = userMessageDisplayContent(message);
-    return batch ? externalBatchContent(content) : content;
+    if (batch) return externalBatchContent(content);
+    return message.externalMessage && content
+      ? externalMessageLinks(content)
+      : content;
   }, [message, batch]);
   const replyQuote = useCourierReplyQuote(displayContent);
   const body = (
@@ -1695,12 +1687,10 @@ function UserMessageDisplayView({
     author: userMessageReplyAuthor(message),
     shownSentAt: userMessageShownSentAt(message),
     bubble,
-    column,
   };
 
   return (
     <div
-      ref={setColumn}
       className={userMessageColumnClass(courierSkin, otherPerson)}
       data-user-message-display=""
       data-courier-bubble-group=""
@@ -1721,7 +1711,7 @@ function UserMessageDisplayView({
           copyText,
           touch,
         })}
-        className={userBubbleFrameClass(courierSkin, pointerBubbles)}
+        className={userBubbleFrameClass(courierSkin, pointerBubbles, unsent)}
       >
         <UserMessageBubble onItsWay={status !== null}>
           <UserMessageStamp
@@ -1794,7 +1784,6 @@ function UserMessageDisplayView({
         <UserMessageCourierLine place="edge" {...courierLine} />
       </div>
       <HeldSendActions held={held} />
-      <UnsentSendActions unsent={unsent} />
       <CourierPersonMessageReaction messageId={message.id} />
       <UserMessageCourierLine place="below" {...courierLine} />
       <UserMessageTombstonedProfileSlot sessionAnchor={message.sessionAnchor} />
@@ -1806,7 +1795,7 @@ function bubbleStatus(
   message: ChatMessageModel,
   actions: ChatMessageUserActions | null,
   held: HeldSend | undefined,
-  unsent: UnsentSend | undefined,
+  unsent: LocalSend | undefined,
 ): UserRowStatus | null {
   return held || unsent ? null : userRowStatus(message, actions);
 }
@@ -1835,54 +1824,104 @@ function HeldSendActions({
   );
 }
 
-function UnsentSendActions({
+function RetryUnsentMessage({
   unsent,
 }: {
-  readonly unsent: UnsentSend | undefined;
+  readonly unsent: UnsentSend;
 }): ReactNode {
-  if (!unsent) return null;
   return (
-    <div className="flex max-w-full flex-wrap items-center justify-end gap-1 text-xs">
-      <span
-        aria-hidden={unsent.reason === null}
-        className="min-w-0 text-destructive [overflow-wrap:anywhere]"
-      >
-        {unsent.reason === null ? "Not sent" : `Not sent: ${unsent.reason}`}
-      </span>
+    <Button
+      type="button"
+      variant="muted"
+      size="xs"
+      aria-label={unsent.deliveryUnknown ? undefined : "Retry unsent message"}
+      disabled={unsent.retry === null || unsent.retrying}
+      onClick={unsent.retry ?? undefined}
+    >
+      {unsent.retrying ? (
+        <AgentSpinningDots
+          className={undefined}
+          testId="unsent-retry-spinner"
+          variant={undefined}
+        />
+      ) : null}
+      {unsent.deliveryUnknown ? "Send again" : "Retry"}
+    </Button>
+  );
+}
+
+function EditReconnectingMessage({
+  send,
+}: {
+  readonly send: ReconnectingSend;
+}): ReactNode {
+  const [editFailed, setEditFailed] = useState(false);
+  return (
+    <>
+      {editFailed ? (
+        <span
+          role="alert"
+          className="min-w-0 text-destructive [overflow-wrap:anywhere]"
+        >
+          Couldn’t open it to edit. Try again.
+        </span>
+      ) : null}
       <Button
         type="button"
         variant="muted"
         size="xs"
-        aria-label="Retry unsent message"
-        disabled={unsent.retry === null || unsent.retrying}
-        onClick={unsent.retry ?? undefined}
-      >
-        {unsent.retrying ? (
-          <AgentSpinningDots
-            className={undefined}
-            testId="unsent-retry-spinner"
-            variant={undefined}
-          />
-        ) : null}
-        Retry
-      </Button>
-      <Button
-        type="button"
-        variant="muted"
-        size="xs"
-        aria-label="Edit unsent message"
-        onClick={unsent.edit}
+        onClick={() => {
+          void Promise.resolve(send.edit()).then((ok) => setEditFailed(!ok));
+        }}
       >
         Edit
       </Button>
+    </>
+  );
+}
+
+export function UnsentSendActions({
+  unsent,
+}: {
+  readonly unsent: LocalSend | undefined;
+}): ReactNode {
+  if (!unsent) return null;
+  const waiting = "waiting" in unsent;
+  const failed = !waiting && !unsent.deliveryUnknown;
+  return (
+    <div className="flex max-w-full flex-wrap items-center justify-end gap-1 text-xs">
+      {failed ? (
+        <span
+          aria-hidden={unsent.reason === null}
+          className="min-w-0 text-destructive [overflow-wrap:anywhere]"
+        >
+          {unsent.reason === null ? "Not sent" : `Not sent: ${unsent.reason}`}
+        </span>
+      ) : null}
+      {waiting ? (
+        <EditReconnectingMessage send={unsent} />
+      ) : (
+        <RetryUnsentMessage unsent={unsent} />
+      )}
+      {!waiting ? (
+        <Button
+          type="button"
+          variant="muted"
+          size="xs"
+          aria-label={failed ? "Edit unsent message" : undefined}
+          onClick={unsent.edit}
+        >
+          Edit
+        </Button>
+      ) : null}
       <Button
         type="button"
         variant="muted"
         size="xs"
-        aria-label="Delete unsent message"
+        aria-label={failed ? "Delete unsent message" : undefined}
         onClick={unsent.remove}
       >
-        Delete
+        {failed ? "Delete" : "Remove"}
       </Button>
     </div>
   );
@@ -1933,7 +1972,7 @@ function userMessageColumnClass(
   return cn(
     "group/user-message flex min-w-0 w-full flex-col",
     otherPerson ? "items-start" : "items-end",
-    courierSkin && "group/courier-bubble",
+    courierSkin && cn("group/courier-bubble", COURIER_DOTS_INSET),
   );
 }
 
@@ -1952,12 +1991,19 @@ const USER_BUBBLE_QUOTE =
 function userBubbleFrameClass(
   courierSkin: boolean,
   pointerBubbles: boolean,
+  unsent: LocalSend | undefined,
 ): string {
-  if (!courierSkin) return "relative min-w-0 max-w-full";
   return cn(
-    "relative min-w-0 outline-none",
-    pointerBubbles ? COURIER_PERSON_BUBBLE_WIDTH : "max-w-[86%]",
-    USER_BUBBLE_QUOTE,
+    "relative min-w-0",
+    unsent && "waiting" in unsent && "opacity-70",
+    courierSkin
+      ? [
+          "outline-none",
+          pointerBubbles ? COURIER_PERSON_BUBBLE_WIDTH : "max-w-[86%]",
+          "@max-xs/thread:max-w-full",
+          USER_BUBBLE_QUOTE,
+        ]
+      : "max-w-full",
   );
 }
 
@@ -1992,11 +2038,11 @@ function UserMessageCornerActions(props: UserMessageActionsInput): ReactNode {
 
 /**
  * How far down the corner actions stand: astride the bubble's bottom edge, or
- * in an open fold's box, where the answer follows right under the message, on
+ * in an open conversation, where the answer follows right under the message, on
  * the line of its time.
  */
 function useUserMessageCornerPlace(): string {
-  return useOutsideFoldBox() === null ? "top-full" : "top-2";
+  return useOutsideConversation() ? "top-2" : "top-full";
 }
 
 /** The name and tooltip of "Waiting", by the step a tap on it opens. */
@@ -2078,8 +2124,6 @@ interface UserMessageCourierInput {
   readonly shownSentAt: number;
   /** The bubble's frame, beside which its actions stand. */
   readonly bubble: HTMLElement | null;
-  /** The column the bubble stands in, where the room beside it is measured. */
-  readonly column: HTMLElement | null;
 }
 
 /** Who a reply to a person's message names, as the viewer sees it. */
@@ -2155,7 +2199,6 @@ function CourierUserMessageActionsLine(props: {
       align={props.align}
       actions={userMessageCourierLineActions(props.scope, input, more)}
       bubble={input.bubble}
-      column={input.column}
     />
   );
 }
@@ -2367,13 +2410,7 @@ function ShowMoreToggle({
   return (
     // The time in a bot's conversation takes its own line after it, and the
     // room the text keeps for the time stays whether it is drawn or not.
-    // The capsule of a bubble's actions never stands over it
-    // (`data-courier-capsule-stop`).
-    <div
-      data-courier-stamp-skip=""
-      data-courier-capsule-stop=""
-      className="mt-1 flex justify-center"
-    >
+    <div data-courier-stamp-skip="" className="mt-1 flex justify-center">
       <Button
         type="button"
         variant="muted"
@@ -2462,7 +2499,10 @@ function CourierUserMessageEditor({
   const phone = useIsMobileViewport();
   return (
     <div
-      className="flex w-full min-w-0 flex-col items-end gap-1.5"
+      className={cn(
+        "flex w-full min-w-0 flex-col items-end gap-1.5",
+        COURIER_DOTS_INSET,
+      )}
       data-courier-user-message-editor=""
     >
       <div className={cn("w-full min-w-0", !phone && "max-w-[86%]")}>
@@ -2575,6 +2615,10 @@ function InlineUserMessageEditor(props: {
     mentionRoots: resolvedMentionRoots,
     currentEpicId: editing.currentEpicId,
     currentChatId: editing.currentChatId,
+    agentSkills: useChatAgentSkillsScope(
+      editing.currentEpicId,
+      editing.currentChatId,
+    ),
     isActive: focused,
     // An edited message is re-sent to THIS chat; there is no fork to offer.
     localSlashCommands: NO_LOCAL_SLASH_COMMANDS,
@@ -2649,13 +2693,15 @@ function InlineUserMessageEditor(props: {
     // ComposerMenu is now caret-anchored (portal'd to body, positioned by
     // floating-ui), so it picks the best direction at open-time on its own.
     // No headroom-reserving scroll needed.
-    const scrollSnapshot = captureScrollSnapshot(containerRef.current);
     let attempt = 0;
     const focusWhenReady = (): void => {
       if (!focusedRef.current) {
         focusFrameRef.current = null;
         return;
       }
+      // Loading older messages can move the list between frames. Undo
+      // only the movement caused by this focus attempt.
+      const scrollSnapshot = captureScrollSnapshot(containerRef.current);
       editorRef.current?.focusAtEnd("hold-view");
       restoreScrollSnapshot(scrollSnapshot);
       attempt += 1;

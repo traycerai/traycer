@@ -9,7 +9,11 @@ import type {
 } from "@traycer-clients/shared/platform/runner-host";
 import { useRunnerHost } from "@/providers/use-runner-host";
 import { runnerMutationKeys, runnerQueryKeys } from "@/lib/query-keys";
-import { toastFromRunnerError } from "@/lib/runner-error-toast";
+import {
+  handleHostRestartFailure,
+  useLocalStartTarget,
+  type HostStartTarget,
+} from "@/stores/host/host-start-failure";
 import { toastHostRestartDeclined } from "@/lib/host-restart-toast";
 
 // The force restart offered for an unresponsive host, naming the offer. The
@@ -20,17 +24,21 @@ import { toastHostRestartDeclined } from "@/lib/host-restart-toast";
 export function useRunnerForceRestartUnresponsiveHost(): UseMutationResult<
   HostRestartRequestResult,
   Error,
-  LocalHostUnresponsiveOffer
+  LocalHostUnresponsiveOffer,
+  HostStartTarget
 > {
   const runnerHost = useRunnerHost();
+  const readTarget = useLocalStartTarget();
   const queryClient = useQueryClient();
   const traycerCli = runnerHost.traycerCli;
   return useMutation<
     HostRestartRequestResult,
     Error,
-    LocalHostUnresponsiveOffer
+    LocalHostUnresponsiveOffer,
+    HostStartTarget
   >({
     mutationKey: runnerMutationKeys.forceRestartUnresponsiveHost(),
+    onMutate: () => readTarget(),
     mutationFn: (offer) => runnerHost.forceRestartUnresponsiveHost(offer),
     onSuccess: (result) => {
       if (result.kind === "declined") {
@@ -42,6 +50,11 @@ export function useRunnerForceRestartUnresponsiveHost(): UseMutationResult<
         queryKey: runnerQueryKeys.traycerHostStatus(traycerCli),
       });
     },
-    onError: (err) => toastFromRunnerError(err, "Couldn't restart host"),
+    onError: (err, _offer, target) =>
+      handleHostRestartFailure(
+        runnerHost.hostManagement,
+        target ?? readTarget(),
+        err,
+      ),
   });
 }

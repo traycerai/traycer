@@ -22,6 +22,7 @@ import {
 } from "@/hooks/bot-connectors/bot-connector-settings-client";
 import {
   BotConnectorSettingsError,
+  botConnectorReadsOf,
   refreshBotConnectorReads,
   refreshConnectorUsage,
   retryBotConnectorRead,
@@ -33,7 +34,10 @@ import {
 } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import { sendRecordedPicture } from "@/hooks/bot-connectors/bot-picture-upload";
 import { triggerServiceUnread } from "@/hooks/bot-triggers/bindings-cache";
-import { UNKEYED_BOT } from "@/hooks/bot-triggers/use-bot-connector-bindings";
+import {
+  UNKEYED_BOT,
+  type BotBindingsList,
+} from "@/hooks/bot-triggers/use-bot-connector-bindings";
 import { connectorServicesEnvironmentKey } from "@/hooks/environment/use-connector-services";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import { useWriteSlot } from "@/hooks/use-write-slot";
@@ -55,7 +59,10 @@ export function isGitlabAdding(bot: GitlabBotResponse["bot"]): boolean {
  * `GET /api/connector-bindings/gitlab`: this bot on GitLab. An older server
  * answers `not_found`.
  */
-function botGitlabRead(viewer: BotConnectorViewer, bot: ConnectorBotKey) {
+export function botGitlabRead(
+  viewer: BotConnectorViewer,
+  bot: ConnectorBotKey,
+) {
   return queryOptions<GitlabBotResponse>({
     queryKey: botConnectorQueryKeys.gitlab(viewer, bot),
     meta: signInReadMeta(viewer.userId, null),
@@ -288,6 +295,75 @@ async function runGitlabWrite(
   }
 }
 
+/** What every write to a bot on GitLab shares, wherever it was pressed. */
+function gitlabWriteLane(viewer: BotConnectorViewer, bot: ConnectorBotKey) {
+  return {
+    mutationKey: botConnectorMutationKeys.writeGitlab(viewer, bot),
+    // A write from an editor opened anew waits its turn, so answers land in order.
+    scope: { id: hashAppQueryKey(botConnectorQueryKeys.gitlab(viewer, bot)) },
+  };
+}
+
+/** What the person was told a bot has on GitLab, before removing it. */
+export interface ShownOnGitlab {
+  readonly answer: GitlabBotResponse;
+  readonly triggerIds: readonly string[];
+}
+
+export function gitlabTriggerIds({ bindings }: BotBindingsList): string[] {
+  return bindings.flatMap(({ id, provider }) =>
+    provider === "gitlab" ? [id] : [],
+  );
+}
+
+/**
+ * Whether the bot on GitLab is still the one `shown`. A bot put back there
+ * keeps its account, and so its version: only its new triggers tell.
+ */
+async function isStillShown(
+  { viewer, bot, origin }: PressedGitlabWrite,
+  shown: ShownOnGitlab,
+): Promise<boolean> {
+  const [{ gitlab }, list] = await Promise.all([
+    sendBotConnectorCall(viewer.client, { op: "gitlab.get", bot }, origin),
+    sendBotConnectorCall(viewer.client, { op: "bindings.list", bot }, origin),
+  ]);
+  const { bot: known, connection } = shown.answer;
+  return (
+    (gitlab.bot === null ||
+      (gitlab.bot.version === known?.version &&
+        gitlab.connection?.installKey === connection?.installKey)) &&
+    gitlabTriggerIds(list).every((id) => shown.triggerIds.includes(id))
+  );
+}
+
+/**
+ * Removes a bot whose editor isn't open, with the write its editor sends.
+ * Rejects when the bot stays on GitLab, and sends nothing once it isn't the
+ * one in `shown`, which the person was asked about.
+ */
+export async function removeBotFromGitlab(
+  viewer: BotConnectorViewer,
+  client: QueryClient,
+  bot: ConnectorBotKey,
+  shown: ShownOnGitlab,
+): Promise<void> {
+  const pressed = pressGitlabWrite(viewer, client, bot, undefined);
+  const removal = client
+    .getMutationCache()
+    .build<GitlabBotResponse | null, Error, GitlabWrite, unknown>(client, {
+      ...gitlabWriteLane(viewer, bot),
+      mutationFn: async (write) => {
+        if (!(await isStillShown(pressed, shown))) {
+          void client.invalidateQueries(botConnectorReadsOf(viewer, bot));
+          throw new BotConnectorSettingsError({ kind: "stale" });
+        }
+        return runGitlabWrite(pressed, write);
+      },
+    });
+  await removal.execute({ op: "remove" });
+}
+
 export interface BotGitlabWrites {
   /** The write under way, from its press to its settling. */
   readonly holder: GitlabWrite["op"] | null;
@@ -319,9 +395,7 @@ export function useBotGitlabWrites(
     GitlabWrite,
     PressedGitlabWrite
   >(() => pressGitlabWrite(viewer, client, bot, undefined), {
-    mutationKey: botConnectorMutationKeys.writeGitlab(viewer, bot),
-    // A write from an editor opened anew waits its turn, so answers land in order.
-    scope: { id: hashAppQueryKey(botConnectorQueryKeys.gitlab(viewer, bot)) },
+    ...gitlabWriteLane(viewer, bot),
     mutationFn: (write, pressed) => runGitlabWrite(pressed, write),
   });
   const send = (

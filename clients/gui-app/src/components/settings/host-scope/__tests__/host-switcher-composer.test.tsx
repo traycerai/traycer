@@ -1,8 +1,8 @@
+import { renderWithQueryClient as render } from "@/components/composer/__tests__/composer-query-wrapper";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   cleanup,
   fireEvent,
-  render,
   screen,
   type RenderResult,
 } from "@testing-library/react";
@@ -410,6 +410,25 @@ describe("<HostSwitcher /> composer destination", () => {
   });
 });
 
+describe("<HostSwitcher /> task owner", () => {
+  it("lists no host the task may not use, in the task or elsewhere, but keeps the one in use", () => {
+    open({
+      hosts: [LAPTOP, AWAKE, SUSPENDED],
+      selected: AWAKE,
+      composer: composerMode({
+        inThisTask: [AWAKE, SUSPENDED],
+        offersHost: (host) => host.hostId === LAPTOP.hostId,
+      }),
+    });
+
+    expect(row(LAPTOP.hostId)).toBeTruthy();
+    expect(row(AWAKE.hostId)).toBeTruthy();
+    expect(
+      screen.queryByTestId(`settings-host-switcher-option-${SUSPENDED.hostId}`),
+    ).toBeNull();
+  });
+});
+
 describe("<HostSwitcher /> New sandbox action", () => {
   it("keeps New and its configuration selector outside filtered host results", () => {
     open({ hosts: [LAPTOP], composer: composerMode({}) });
@@ -425,6 +444,14 @@ describe("<HostSwitcher /> New sandbox action", () => {
     ).toBeNull();
     expect(screen.getByTestId("host-switcher-manage-sandboxes")).toBeDefined();
     expect(onPickNew).not.toHaveBeenCalled();
+  });
+
+  it("keeps Personal as the initially selected new sandbox", () => {
+    open({ hosts: [LAPTOP], composer: composerMode({}) });
+
+    expect(
+      screen.getByLabelText("Sandbox configuration").textContent,
+    ).toContain("Personal");
   });
 
   it("stages the chosen New configuration and checks only its row", () => {

@@ -112,6 +112,8 @@ function bootstrapMain(config: BootstrapConfig): void {
   };
 
   const reportSize = (): void => {
+    // The temporary document has no page content to measure.
+    if (config.artifactPage === "waiting") return;
     const height = measureHeight();
     const width = Math.ceil(document.documentElement.scrollWidth);
     if (height === lastHeight && width === lastWidth) return;

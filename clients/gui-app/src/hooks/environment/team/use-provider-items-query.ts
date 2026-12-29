@@ -22,7 +22,6 @@ const PROVIDERS_PAGE: ItemsPage = {
     "provider_auto_judge",
     "provider_options",
     "model_provider_config",
-    "skill_provider_toggle",
   ],
 };
 

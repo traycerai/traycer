@@ -1,6 +1,16 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
-import { centreOf, fixture, nextFrames } from "./support/fixtures.ts";
+import {
+  centreOf,
+  fixture,
+  nextFrames,
+  pageDrawn,
+} from "./support/fixtures.ts";
+import {
+  edgeApart,
+  hoverOutline,
+  hoverUntilOutlined,
+} from "./support/selection-outline.ts";
 
 // Turning Comments on used to swap the served document, which reloaded the
 // page, and a shield over the frame then ate scroll. The page now stays
@@ -157,11 +167,6 @@ async function elementBoxInPage(page: Page, selector: string): Promise<Box> {
   };
 }
 
-/** The hover rectangle. It is the outline without the selection's ring. */
-function hoverOutline(page: Page): Locator {
-  return page.locator("[data-canvas-selection-outline]:not(.ring-1)");
-}
-
 /** The picked element's rectangle. Emphasis is the ring class. */
 function selectionOutline(page: Page): Locator {
   return page.locator("[data-canvas-selection-outline].ring-1");
@@ -176,13 +181,7 @@ async function markerDelta(
   if ((await marker.count()) !== 1) return Number.POSITIVE_INFINITY;
   const box = await marker.boundingBox();
   if (box === null) return Number.POSITIVE_INFINITY;
-  const target = await elementBoxInPage(page, selector);
-  return Math.max(
-    Math.abs(box.x - target.x),
-    Math.abs(box.y - target.y),
-    Math.abs(box.width - target.width),
-    Math.abs(box.height - target.height),
-  );
+  return edgeApart(box, await elementBoxInPage(page, selector));
 }
 
 /** Center of the element's border box, in the test page's coordinates. */
@@ -223,37 +222,12 @@ async function scrollSettled(page: Page): Promise<void> {
     .toBeGreaterThanOrEqual(3);
 }
 
-/** One move to the element's centre. The caller asserts where the outline lands. */
-async function hoverElement(page: Page, selector: string): Promise<void> {
-  const center = await elementCenter(page, selector);
-  await page.mouse.move(center.x, center.y);
-  await expect
-    .poll(() => markerDelta(page, hoverOutline(page), selector))
-    .toBeLessThanOrEqual(2);
-}
-
-/**
- * Resolves once the page in the frame has been drawn. Until then Chrome drops
- * a click sent to its place on the screen, or gives it to the page before it.
- * The page's elements and its script can be there well before that.
- */
-async function pageDrawn(page: Page): Promise<void> {
-  await pageFrame(page)
-    .locator("html")
-    .evaluate(
-      () =>
-        new Promise<void>((resolve) => {
-          const observer = new PerformanceObserver(() => {
-            observer.disconnect();
-            resolve();
-          });
-          observer.observe({ type: "paint", buffered: true });
-        }),
-    );
+function hoverElement(page: Page, selector: string): Promise<void> {
+  return hoverUntilOutlined(page, page, () => elementBoxInPage(page, selector));
 }
 
 async function clickInPage(page: Page, selector: string): Promise<void> {
-  await pageDrawn(page);
+  await pageDrawn(pageFrame(page));
   const center = await elementCenter(page, selector);
   await page.mouse.click(center.x, center.y);
 }
@@ -873,6 +847,120 @@ test("revealing a thread on the other page opens it and Back returns", async ({
   await expect(commentsButton(page)).toHaveAttribute("aria-pressed", "true");
 });
 
+async function revealThread(page: Page, threadId: string): Promise<void> {
+  await page.evaluate((id) => {
+    const probe = (window as ProbeWindow).__commentModeProbe;
+    if (probe === undefined) throw new Error("no comment-mode probe");
+    probe.revealThread(id);
+  }, threadId);
+}
+
+/**
+ * Whether the quoted text itself can be seen: inside the frame's viewport, and
+ * inside the box of the block it is in, which may scroll its own text.
+ */
+async function quoteInView(
+  page: Page,
+  block: string,
+  quote: string,
+): Promise<boolean> {
+  return pageFrame(page)
+    .locator(block)
+    .evaluate((element, text) => {
+      const document = element.ownerDocument;
+      const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        const at = node.textContent?.indexOf(text) ?? -1;
+        if (at === -1) continue;
+        const range = document.createRange();
+        range.setStart(node, at);
+        range.setEnd(node, at + text.length);
+        const quoted = range.getBoundingClientRect();
+        const view = document.documentElement;
+        const around = element.getBoundingClientRect();
+        return (
+          quoted.top >= Math.max(0, around.top) &&
+          quoted.left >= Math.max(0, around.left) &&
+          quoted.bottom <= Math.min(view.clientHeight, around.bottom) &&
+          quoted.right <= Math.min(view.clientWidth, around.right)
+        );
+      }
+      throw new Error(`the page has no text ${text}`);
+    }, quote);
+}
+
+/** A pin's box sits inside the frame's. */
+async function pinInsideFrame(page: Page, threadId: string): Promise<boolean> {
+  const frameBox = await boxOf(frameElement(page));
+  const box = await pin(page, threadId).boundingBox();
+  return (
+    box !== null &&
+    box.x >= frameBox.x &&
+    box.y >= frameBox.y &&
+    box.x + box.width <= frameBox.x + frameBox.width &&
+    box.y + box.height <= frameBox.y + frameBox.height
+  );
+}
+
+const QUOTE_CASES = [
+  {
+    claim: "near the start of a block several windows tall",
+    threadId: "thread-quote-early",
+    block: "#tall-log",
+    quote: "amber token",
+  },
+  {
+    claim: "near the end of a block several windows tall",
+    threadId: "thread-quote-late",
+    block: "#tall-log",
+    quote: "cobalt token",
+  },
+  {
+    claim: "in the middle of a block that scrolls its own text",
+    threadId: "thread-quote-inner",
+    block: "#own-scroll",
+    quote: "olive token",
+  },
+];
+
+for (const { claim, threadId, block, quote } of QUOTE_CASES) {
+  test(`opening a comment on a quote ${claim} brings the quote into view`, async ({
+    page,
+  }) => {
+    await open(page);
+    await revealThread(page, "thread-quotes-top");
+    await expect(pageFrame(page).locator("#quotes-top")).toBeInViewport();
+    await pageDrawn(pageFrame(page));
+    expect(await quoteInView(page, block, quote)).toBe(false);
+
+    await revealThread(page, threadId);
+
+    await expect.poll(() => quoteInView(page, block, quote)).toBe(true);
+    await expect(pin(page, threadId)).toBeVisible();
+    await expect.poll(() => pinInsideFrame(page, threadId)).toBe(true);
+  });
+}
+
+test("opening a comment on a quote brings the quote into view at 150% zoom too", async ({
+  page,
+}) => {
+  await open(page);
+  await revealThread(page, "thread-quotes-top");
+  await expect(pageFrame(page).locator("#quotes-top")).toBeInViewport();
+  await page.keyboard.down("Control");
+  await wheelOnPage(page, ZOOM_TO_150_DELTA);
+  await page.keyboard.up("Control");
+  await expect(zoomReadout(page)).toHaveValue("150%");
+
+  for (const { claim, threadId, block, quote } of QUOTE_CASES) {
+    expect(await quoteInView(page, block, quote), claim).toBe(false);
+    await revealThread(page, threadId);
+    await expect
+      .poll(() => quoteInView(page, block, quote), { message: claim })
+      .toBe(true);
+  }
+});
+
 test("a missing page stays on its stand-in when Comments turns on", async ({
   page,
 }) => {
@@ -894,6 +982,31 @@ test("a missing page stays on its stand-in when Comments turns on", async ({
   await page.getByRole("button", { name: "Go home" }).click();
   await expect(pageFrame(page).locator("#counter")).toBeVisible();
   await expect(page.getByText(MISSING)).toHaveCount(0);
+});
+
+test("Retry stays available from the first failed read through an automatic retry", async ({
+  page,
+}) => {
+  await open(page);
+  const held = Promise.withResolvers<void>();
+  let attempts = 0;
+  await page.route("**/broken.html", async (route) => {
+    attempts += 1;
+    if (attempts === 2) await held.promise;
+    await route.fallback();
+  });
+  await clickInPage(page, "#broken");
+  const notice = page.getByText(UNREACHABLE);
+  const retry = page.getByRole("button", { name: "Retry" });
+  try {
+    await expect(notice).toBeVisible();
+    await retry.focus();
+    await expect.poll(() => attempts).toBe(2);
+    await expect(notice).toBeVisible();
+    await expect(retry).toBeFocused();
+  } finally {
+    held.resolve();
+  }
 });
 
 test("an unreachable page stays on its stand-in when Comments turns on", async ({

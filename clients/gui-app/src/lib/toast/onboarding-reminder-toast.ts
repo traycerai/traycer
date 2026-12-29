@@ -1,4 +1,5 @@
 import { toast } from "sonner";
+import { create } from "zustand";
 
 export const ONBOARDING_REMINDER_TOAST_ID = "traycer-getting-started";
 /**
@@ -7,7 +8,7 @@ export const ONBOARDING_REMINDER_TOAST_ID = "traycer-getting-started";
  */
 export const MOVE_INVITATION_TOAST_ID = "traycer-move-invitation";
 let identityGeneration = 0;
-let invitationOutstanding = false;
+const useInvitation = create(() => ({ outstanding: false }));
 
 /** A retained reminder's actions expire with the identity that created it. */
 export function captureOnboardingReminderIdentity(): () => boolean {
@@ -24,23 +25,28 @@ export function captureOnboardingReminderIdentity(): () => boolean {
  * mounted in between must still know it is not its turn.
  */
 export function moveInvitationIsOutstanding(): boolean {
-  return invitationOutstanding;
+  return useInvitation.getState().outstanding;
+}
+
+/** {@link moveInvitationIsOutstanding}, for a component to follow. */
+export function useMoveInvitationIsOutstanding(): boolean {
+  return useInvitation((state) => state.outstanding);
 }
 
 /** The invitation is up. */
 export function markMoveInvitationShown(): void {
-  invitationOutstanding = true;
+  useInvitation.setState({ outstanding: true });
 }
 
 /** The person answered it: pressed it, said Not now, or ×'d it. */
 export function markMoveInvitationAnswered(): void {
-  invitationOutstanding = false;
+  useInvitation.setState({ outstanding: false });
 }
 
 /** Navigation retains the reminder; identity teardown retires it and its actions. */
 export function retireOnboardingReminder(): void {
   identityGeneration += 1;
-  invitationOutstanding = false;
+  useInvitation.setState({ outstanding: false });
   toast.dismiss(ONBOARDING_REMINDER_TOAST_ID);
   toast.dismiss(MOVE_INVITATION_TOAST_ID);
 }

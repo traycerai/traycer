@@ -36,6 +36,7 @@ import type { EpicCanvasState, EpicViewTab } from "@/stores/epics/canvas/types";
 import {
   isOpenLandingDraft,
   landingDraftLeftToMirror,
+  replacedSiblingId,
   resumableLandingDraftId,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
@@ -166,6 +167,7 @@ export type GuardedDraftEpicResult =
     };
 
 export interface ReplaceDraftWithDraftCommand {
+  readonly preserveSource?: boolean;
   readonly previousDraftId: string;
   readonly nextDraftId: string;
 }
@@ -1849,7 +1851,12 @@ export class TabCommandCoordinator {
           // `replaceLayoutForTransaction` runs: layout and source untouched.
           const forked = useLandingDraftStore
             .getState()
-            .forkDraft(command.previousDraftId, command.nextDraftId);
+            .forkDraft(
+              command.preserveSource
+                ? { preserve: command.previousDraftId }
+                : command.previousDraftId,
+              command.nextDraftId,
+            );
           if (!forked) {
             throw new Error(
               "Tab command draft fork was refused by the landing store",
@@ -1859,9 +1866,10 @@ export class TabCommandCoordinator {
       },
       applyRemovals: () => {
         this.applyExpectedSourceMutation(() => {
-          useLandingDraftStore
-            .getState()
-            .applyHostDelete(command.previousDraftId);
+          const store = useLandingDraftStore.getState();
+          if (command.preserveSource)
+            store.dropLocalMirror(command.previousDraftId);
+          else store.applyHostDelete(command.previousDraftId);
         });
       },
     });
@@ -2670,7 +2678,21 @@ export class TabCommandCoordinator {
         !knownKeys.has(tabRefKey(ref)) &&
         (ref.kind !== "draft" || omittedDrafts.get(ref.id)?.closed !== false),
     );
-    const withoutMissing = removals.reduce(layoutWithRemovedRef, layout);
+    // Rekey a recovered draft before removing missing sources. Removing the
+    // focused tab first would select its neighbour and append the draft.
+    let replaced = layout;
+    for (const row of useLandingDraftStore.getState().drafts) {
+      if (!removals.length) break;
+      const id = replacedSiblingId(row);
+      if (id === undefined || !isOpenLandingDraft(row)) continue;
+      const previous: TabRef = { kind: "draft", id };
+      if (!knownKeys.has(tabRefKey(previous)))
+        replaced = replaceLayoutRef(replaced, {
+          previous,
+          next: { kind: "draft", id: row.id },
+        });
+    }
+    const withoutMissing = removals.reduce(layoutWithRemovedRef, replaced);
     const placedKeys = new Set(
       withoutMissing.items.flatMap(flattenStripItemRefs).map(tabRefKey),
     );

@@ -1,3 +1,5 @@
+import { UnsentSendActions } from "./chat-message-user-body";
+import { useUnsentSend } from "./waiting-send-context";
 import {
   DndContext,
   PointerSensor,
@@ -81,7 +83,12 @@ import {
   MANAGED_COMMAND_OUTPUT_WINDOW_TITLE,
   MANAGED_COMMAND_QUEUED_CHIP_TOOLTIP,
 } from "@/lib/managed-commands/managed-command-copy";
+import {
+  ManagedCommandHostPill,
+  ManagedCommandHostTooltip,
+} from "@/components/managed-commands/managed-command-host-pill";
 import { ManagedCommandMonitorIcon } from "@/components/managed-commands/managed-command-monitor-icon";
+import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { useManagedCommandDoor } from "@/lib/managed-commands/use-managed-command-door";
 import {
   isOptimisticQueuedItem,
@@ -770,11 +777,13 @@ function QueuedMessageRowContent(props: {
   readonly handleSteerNow: () => void;
 }) {
   const item = props.item;
+  const recovery = useUnsentSend(item.kind === "prompt" ? item.messageId : "");
   const showCancelOnly =
     props.showManagedCommandCancel || props.showSignInParkCancel;
   const framed =
     props.showOwnerActions || showCancelOnly || props.canAbortSteer;
   const compact = agentFoldCompact(props.agentFold);
+  const unconfirmed = props.localMark === "unconfirmed";
 
   return (
     <div className="min-w-0 flex-1">
@@ -788,6 +797,7 @@ function QueuedMessageRowContent(props: {
           // what it did.
           "-my-0.5 py-0.5 pr-1 wrap-break-word",
           compact ? CONTENT_SCROLL_COMPACT : CONTENT_SCROLL_FULL,
+          item.kind === "managed-command" && CONTENT_SCROLL_SHELL_TOUCH,
           CHAT_DOCK_PANEL_ROW_TEXT,
         )}
         data-testid="queued-message-content-scroll"
@@ -827,6 +837,15 @@ function QueuedMessageRowContent(props: {
         </QueuedMessageFloatingChrome>
         <QueuedMessageRowText item={item} agentFold={props.agentFold} />
       </div>
+      {isOptimisticQueuedItem(item) ? (
+        <span
+          role="status"
+          className={unconfirmed ? "text-xs text-muted-foreground" : "sr-only"}
+        >
+          {unconfirmed ? "Couldn't check whether this was sent." : "Sending"}
+        </span>
+      ) : null}
+      {unconfirmed ? <UnsentSendActions unsent={recovery} /> : null}
       {/* A folded agent row is one line, its held reason included: the
           reason comes back with the rest of the message when it is unfolded
           (#2441). */}
@@ -842,6 +861,13 @@ function QueuedMessageRowContent(props: {
 
 /** A row's text at its usual three-line cap. */
 const CONTENT_SCROLL_FULL = "max-h-[calc(3lh+--spacing(1))] overflow-y-auto";
+/**
+ * Added for a shell's row on touch, where its host's name wraps in the chip
+ * instead of being cut: three lines would leave the text and Cancel below the
+ * fold.
+ */
+const CONTENT_SCROLL_SHELL_TOUCH =
+  "pointer-coarse:max-h-[calc(6lh+--spacing(1))]";
 /**
  * A folded agent row's box. NOT clipped (#2441): the sender chip
  * and the status toolbar float in this box and are taller than a text line,
@@ -1133,17 +1159,25 @@ export function ManagedCommandBadge(props: {
   readonly hostId: string | null;
 }) {
   const openOutput = useManagedCommandDoor();
+  const chatHostId = use(TabHostContext);
 
   return (
     <TooltipWrapper
-      label={MANAGED_COMMAND_QUEUED_CHIP_TOOLTIP}
+      label={
+        <ManagedCommandHostTooltip
+          shellHostId={props.hostId}
+          chatHostId={chatHostId}
+        >
+          {MANAGED_COMMAND_QUEUED_CHIP_TOOLTIP}
+        </ManagedCommandHostTooltip>
+      }
       side="top"
       sideOffset={6}
       align={undefined}
     >
       <button
         type="button"
-        className="inline-flex shrink-0 items-center gap-1 rounded-sm border border-border/60 bg-muted/60 px-1.5 py-0.5 text-ui-xs font-medium text-muted-foreground enabled:hover:text-foreground"
+        className="inline-flex max-w-full min-w-0 shrink-0 items-center gap-1 rounded-sm border border-border/60 bg-muted/60 px-1.5 py-0.5 text-ui-xs font-medium text-muted-foreground enabled:hover:text-foreground"
         data-testid="queued-managed-command-badge"
         disabled={openOutput === null}
         onClick={() => {
@@ -1163,7 +1197,13 @@ export function ManagedCommandBadge(props: {
             className={undefined}
           />
         )}
-        <span>{MANAGED_COMMAND_OUTPUT_WINDOW_TITLE}</span>
+        <span className="shrink-0">{MANAGED_COMMAND_OUTPUT_WINDOW_TITLE}</span>
+        <ManagedCommandHostPill
+          shellHostId={props.hostId}
+          chatHostId={chatHostId}
+          showTooltip={false}
+          className="max-w-40 shrink text-start pointer-coarse:max-w-full"
+        />
       </button>
     </TooltipWrapper>
   );

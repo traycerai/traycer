@@ -4,6 +4,7 @@ import {
   readEditorOverlayAnchor,
 } from "../../editor-overlay-scope";
 import {
+  type ReactNode,
   lazy,
   Suspense,
   useCallback,
@@ -97,19 +98,6 @@ export function MermaidNodeView(props: NodeViewProps) {
     editable && emptyCode ? EMPTY_PLACEHOLDER : rawCode,
   );
   const [pendingDraft, setPendingDraft] = useState(() => editable && emptyCode);
-  const [render, setRender] = useState<RenderState>({
-    status: "idle",
-    svg: "",
-    error: "",
-  });
-  const [fullscreenOpen, setFullscreenOpen] = useState(false);
-  useEffect(
-    () => observeEditorOverlay(editor, () => () => setFullscreenOpen(false)),
-    [editor],
-  );
-  const openFullscreen = () =>
-    readEditorOverlayAnchor(editor, () => setFullscreenOpen(true));
-
   const activeCode = editing ? draft : rawCode;
 
   const draftRef = useRef(draft);
@@ -260,6 +248,101 @@ export function MermaidNodeView(props: NodeViewProps) {
     };
   }, [draft, editing, editable, pendingDraft, rawCode, commitDraft]);
 
+  const handleToggleEdit = useCallback(() => {
+    if (editing) {
+      // Flush any pending debounce on close.
+      if (attrTimerRef.current !== null) {
+        clearTimeout(attrTimerRef.current.id);
+        attrTimerRef.current = null;
+      }
+      if (pendingDraftRef.current && draftRef.current !== rawCode) {
+        commitDraft(draftRef.current);
+      }
+      setEditing(false);
+      return;
+    }
+    // Opening - seed draft from current code (empty case handled above).
+    draftEdited.current = false;
+    pendingDraftRef.current = rawCode.length === 0;
+    setPendingDraft(rawCode.length === 0);
+    draftRef.current = rawCode.length > 0 ? rawCode : EMPTY_PLACEHOLDER;
+    setDraft(draftRef.current);
+    setEditing(true);
+  }, [rawCode, commitDraft, editing]);
+
+  return (
+    <NodeViewWrapper
+      className={cn("tc-node-mermaid", selected && "is-selected")}
+      data-editing={editing ? "true" : "false"}
+    >
+      <MermaidPreview
+        editor={editor}
+        activeCode={activeCode}
+        editing={editing}
+        editable={editable}
+        handleToggleEdit={handleToggleEdit}
+      >
+        {editing && editable ? (
+          <div className="tc-node-mermaid__editor">
+            <Suspense
+              fallback={
+                <div className="tc-node-block__skeleton" aria-hidden="true">
+                  <AgentSpinningDots
+                    className={undefined}
+                    testId={undefined}
+                    variant={undefined}
+                  />
+                </div>
+              }
+            >
+              <MermaidCodeEditor
+                onSourceView={setSourceView}
+                onSourceUpdate={onSourceUpdate}
+                value={activeCode}
+                onChange={handleDraftChange}
+                onCommit={handleToggleEdit}
+                onCancel={handleToggleEdit}
+                focusOnMount
+                placeholder={EMPTY_PLACEHOLDER}
+              />
+            </Suspense>
+          </div>
+        ) : null}
+      </MermaidPreview>
+    </NodeViewWrapper>
+  );
+}
+
+// Raw code keeps its collaborative text. It shares the renderer and toolbar,
+// never the atom's draft, attribute writes or embedded source editor.
+export function MermaidPreview({
+  editor,
+  activeCode,
+  editing,
+  editable,
+  handleToggleEdit,
+  children,
+}: {
+  readonly editor: NodeViewProps["editor"];
+  readonly activeCode: string;
+  readonly editing: boolean;
+  readonly editable: boolean;
+  readonly handleToggleEdit: () => void;
+  readonly children: ReactNode;
+}) {
+  const [render, setRender] = useState<RenderState>({
+    status: "idle",
+    svg: "",
+    error: "",
+  });
+  const [fullscreenOpen, setFullscreenOpen] = useState(false);
+  useEffect(
+    () => observeEditorOverlay(editor, () => () => setFullscreenOpen(false)),
+    [editor],
+  );
+  const openFullscreen = () =>
+    readEditorOverlayAnchor(editor, () => setFullscreenOpen(true));
+
   // Debounced render - avoids reparsing on every keystroke.
   const renderTimerRef = useRef<number | null>(null);
   const renderTokenRef = useRef(0);
@@ -336,28 +419,6 @@ export function MermaidNodeView(props: NodeViewProps) {
       enabled: render.status === "ready",
     });
 
-  const handleToggleEdit = useCallback(() => {
-    if (editing) {
-      // Flush any pending debounce on close.
-      if (attrTimerRef.current !== null) {
-        clearTimeout(attrTimerRef.current.id);
-        attrTimerRef.current = null;
-      }
-      if (pendingDraftRef.current && draftRef.current !== rawCode) {
-        commitDraft(draftRef.current);
-      }
-      setEditing(false);
-      return;
-    }
-    // Opening - seed draft from current code (empty case handled above).
-    draftEdited.current = false;
-    pendingDraftRef.current = rawCode.length === 0;
-    setPendingDraft(rawCode.length === 0);
-    draftRef.current = rawCode.length > 0 ? rawCode : EMPTY_PLACEHOLDER;
-    setDraft(draftRef.current);
-    setEditing(true);
-  }, [rawCode, commitDraft, editing]);
-
   const ariaLabel = useMemo(
     () => deriveMermaidAriaLabel(activeCode),
     [activeCode],
@@ -371,109 +432,76 @@ export function MermaidNodeView(props: NodeViewProps) {
   );
 
   return (
-    <NodeViewWrapper
-      className={cn("tc-node-mermaid", selected && "is-selected")}
-      data-editing={editing ? "true" : "false"}
-    >
-      <BlockErrorBoundary title="Mermaid block crashed" onCopy={handleCopy}>
-        <EditorOverlayPortal editor={editor}>
-          <MermaidBlockToolbar
-            editing={editing}
-            editable={editable}
-            onToggleEdit={handleToggleEdit}
-            onCopyCode={handleCopy}
-            onDownloadPng={downloadMermaidPng}
-            onSharePng={shareMermaidPng}
-            downloadDisabled={render.status !== "ready" || isDownloading}
-          />
-        </EditorOverlayPortal>
+    <BlockErrorBoundary title="Mermaid block crashed" onCopy={handleCopy}>
+      <EditorOverlayPortal editor={editor}>
+        <MermaidBlockToolbar
+          editing={editing}
+          editable={editable}
+          onToggleEdit={handleToggleEdit}
+          onCopyCode={handleCopy}
+          onDownloadPng={downloadMermaidPng}
+          onSharePng={shareMermaidPng}
+          downloadDisabled={render.status !== "ready" || isDownloading}
+        />
+      </EditorOverlayPortal>
 
-        <figure
-          className="tc-node-mermaid__preview m-0"
-          role={render.status === "pending" ? "img" : undefined}
-          aria-label={render.status === "pending" ? ariaLabel : undefined}
-        >
-          {render.status === "pending" && (
-            <div className="tc-node-block__skeleton" aria-hidden="true">
-              <AgentSpinningDots
-                className={undefined}
-                testId={undefined}
-                variant={undefined}
-              />
-            </div>
-          )}
-          {render.status === "ready" && (
-            <MermaidExpandButton
-              ariaLabel={ariaLabel}
-              onExpand={openFullscreen}
-            >
-              {renderedSvg}
-            </MermaidExpandButton>
-          )}
-          {render.status === "error" && (
-            <div className="tc-node-block__error" role="alert">
-              <div className="tc-node-block__error-title">
-                Mermaid parse error
-              </div>
-              <div className="tc-node-block__error-detail">{render.error}</div>
-              <ReportIssueAction
-                context={createReportIssueContext({
-                  title: "Mermaid parse error",
-                  message: null,
-                  code: null,
-                  source: "Artifact editor",
-                })}
-                presentation="icon"
-                className={undefined}
-              />
-            </div>
-          )}
-          {render.status === "idle" && rawCode.trim().length === 0 && (
-            <div className="tc-node-block__empty">Empty mermaid block</div>
-          )}
-        </figure>
-
-        <EditorOverlayPortal editor={editor}>
-          <MermaidFullscreenDialog
-            open={fullscreenOpen}
-            onOpenChange={setFullscreenOpen}
-            svg={render.svg}
-            code={activeCode}
-            title={ariaLabel}
-            onCopyCode={handleCopy}
-            onDownloadPng={downloadMermaidPng}
-            onSharePng={shareMermaidPng}
-            downloadDisabled={render.status !== "ready" || isDownloading}
-          />
-        </EditorOverlayPortal>
-
-        {editing && editable ? (
-          <div className="tc-node-mermaid__editor">
-            <Suspense
-              fallback={
-                <div className="tc-node-block__skeleton" aria-hidden="true">
-                  <AgentSpinningDots
-                    className={undefined}
-                    testId={undefined}
-                    variant={undefined}
-                  />
-                </div>
-              }
-            >
-              <MermaidCodeEditor
-                onSourceView={setSourceView}
-                onSourceUpdate={onSourceUpdate}
-                value={activeCode}
-                onChange={handleDraftChange}
-                onCommit={handleToggleEdit}
-                onCancel={handleToggleEdit}
-                focusOnMount
-                placeholder={EMPTY_PLACEHOLDER}
-              />
-            </Suspense>
+      <figure
+        className="tc-node-mermaid__preview m-0"
+        role={render.status === "pending" ? "img" : undefined}
+        aria-label={render.status === "pending" ? ariaLabel : undefined}
+      >
+        {render.status === "pending" && (
+          <div className="tc-node-block__skeleton" aria-hidden="true">
+            <AgentSpinningDots
+              className={undefined}
+              testId={undefined}
+              variant={undefined}
+            />
           </div>
-        ) : null}
-      </BlockErrorBoundary>
-    </NodeViewWrapper>
+        )}
+        {render.status === "ready" && (
+          <MermaidExpandButton ariaLabel={ariaLabel} onExpand={openFullscreen}>
+            {renderedSvg}
+          </MermaidExpandButton>
+        )}
+        {render.status === "error" && (
+          <div className="tc-node-block__error" role="alert">
+            <div className="tc-node-block__error-title">
+              Mermaid parse error
+            </div>
+            <div className="tc-node-block__error-detail">{render.error}</div>
+            <ReportIssueAction
+              context={createReportIssueContext({
+                title: "Mermaid parse error",
+                message: null,
+                code: null,
+                source: "Artifact editor",
+              })}
+              presentation="icon"
+              className={undefined}
+            />
+          </div>
+        )}
+        {render.status === "idle" && activeCode.trim().length === 0 && (
+          <div className="tc-node-block__empty">Empty mermaid block</div>
+        )}
+      </figure>
+
+      <EditorOverlayPortal editor={editor}>
+        <MermaidFullscreenDialog
+          open={fullscreenOpen}
+          onOpenChange={setFullscreenOpen}
+          svg={render.svg}
+          code={activeCode}
+          title={ariaLabel}
+          onCopyCode={handleCopy}
+          onDownloadPng={downloadMermaidPng}
+          onSharePng={shareMermaidPng}
+          downloadDisabled={render.status !== "ready" || isDownloading}
+        />
+      </EditorOverlayPortal>
+
+      {children}
+    </BlockErrorBoundary>
   );
 }

@@ -26,7 +26,8 @@ import {
 export function HistoryRowMenuItems(props: {
   readonly item: HistoryItem;
   readonly rights: HistoryRowRights;
-  readonly isOpen: boolean;
+  /** A tab shows the task. Null where the menu offers no background open. */
+  readonly isOpen: boolean | null;
   readonly isRenameBlocked: boolean;
   readonly isPinPending: boolean;
   /** Drawn in a dropdown menu rather than a context menu. */
@@ -85,11 +86,9 @@ export function HistoryRowMenuItems(props: {
         canEdit={rights.canEditTitle}
         dropdown={dropdown}
       />
-      <HistoryOpenInBackgroundMenuItem
-        item={item}
-        isOpen={props.isOpen}
-        dropdown={dropdown}
-      />
+      {props.isOpen === null ? null : (
+        <HistoryOpenInBackgroundMenuItem item={item} isOpen={props.isOpen} />
+      )}
       {props.onOpenInNewWindow === null ? null : (
         <HistoryOpenInNewWindowMenuItem onSelect={props.onOpenInNewWindow} />
       )}

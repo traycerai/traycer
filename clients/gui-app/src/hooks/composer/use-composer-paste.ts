@@ -30,7 +30,10 @@ import type { ImageAttachmentAttrs } from "@/components/chat/composer/editor/ext
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
 import { isHostStorableImageMimeType } from "@/lib/composer/host-storable-image-formats";
 import { bytesToBase64 } from "@/lib/composer/image-base64";
-import { PREPARED_IMAGE_SOURCE_CEILING } from "@/lib/composer/composer-image-preparation-session";
+import {
+  IMAGE_READ_TIMEOUT_MS,
+  PREPARED_IMAGE_SOURCE_CEILING,
+} from "@/lib/composer/composer-image-preparation-session";
 import {
   createComposerImagePreparationSession,
   prepareComposerImageBytesOrRefuse,
@@ -133,7 +136,7 @@ export const IMAGE_MIME_PREFIX = "image/";
  * preparation exists to make attachable.
  */
 export const MAX_IMAGE_SOURCE_BYTES = PREPARED_IMAGE_SOURCE_CEILING;
-export const IMAGE_READ_TIMEOUT_MS = 15_000;
+export { IMAGE_READ_TIMEOUT_MS };
 /**
  * Bound on a single file/URL's `fileDrops` round trip. Without this, a
  * stalled host IPC call never settles `resolveFilePaths`'s `Promise.all`,
@@ -434,7 +437,7 @@ export interface UseComposerPasteResult {
    * for its per-image hash+store+rewrite jobs, which insert nothing themselves —
    * the node is already in the document.
    */
-  runPendingImageJob: (job: ImageJob) => void;
+  runPendingImageJob: (job: ImageJob, nodeId: string | null) => void;
   readonly imageJobs?: ComposerImageJobs;
   isDraggingFiles: boolean;
   dragOverlayVariant: FileTransferDragOverlayVariant | null;
@@ -1079,11 +1082,14 @@ export function useComposerPasteEvents<Attrs>(args: {
   );
 
   const trackPendingImageJob = useCallback(
-    (job: ImageJob) => {
+    (job: ImageJob, nodeId: string | null) => {
       const controller = new AbortController();
+      const release =
+        nodeId === null ? null : imageJobs.trackNode(nodeId, controller);
       controllersRef.current.add(controller);
       setIngestingImages(true);
       void imageJobs.run(controller.signal, job).finally(() => {
+        release?.();
         controllersRef.current.delete(controller);
         if (!activeRef.current) return;
         setIngestingImages(imageJobs.pending);
@@ -1101,8 +1107,10 @@ export function useComposerPasteEvents<Attrs>(args: {
           insert: insertAttrs,
           release: () => undefined,
         } satisfies ComposerImageInsertion<Attrs>);
-      trackPendingImageJob((signal, apply) =>
-        runImageIngest(files, { signal, apply }, imageIngest, insertion),
+      trackPendingImageJob(
+        (signal, apply) =>
+          runImageIngest(files, { signal, apply }, imageIngest, insertion),
+        null,
       );
     },
     [captureImageInsertion, imageIngest, insertAttrs, trackPendingImageJob],
@@ -1144,7 +1152,7 @@ export function useComposerPasteEvents<Attrs>(args: {
                 : "settled",
             );
           }
-        });
+        }, null);
       }),
     [imageIngest, trackPendingImageJob],
   );

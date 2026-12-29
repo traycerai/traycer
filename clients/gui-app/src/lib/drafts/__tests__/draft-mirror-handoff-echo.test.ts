@@ -11,10 +11,7 @@ import type {
 } from "@traycer/protocol/host/drafts/schemas";
 import { expect, it, vi } from "vitest";
 import { drivenDraftStreamClient } from "@/lib/drafts/__tests__/draft-mirror-test-stream";
-import {
-  DRAFT_LIST_OPTIONS,
-  RELEASED_DRAFT_UPSERT_OPTIONS,
-} from "@/lib/drafts/draft-capability";
+import { DRAFT_LIST_OPTIONS } from "@/lib/drafts/draft-capability";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import {
   harness,
@@ -79,6 +76,7 @@ function stored(write: DraftWrite): DraftDocument {
 
 /** A computer that holds its answer to the first save until `answer`. */
 function connect(renderer: Renderer) {
+  const storeId = renderer.checkedLandingHost(HOST_ID);
   const sent = Promise.withResolvers<DraftDocument>();
   const answered = Promise.withResolvers<DraftsUpsertResponse>();
   const subscribed = Promise.withResolvers<void>();
@@ -91,11 +89,11 @@ function connect(renderer: Renderer) {
   messenger.setHandlerAtVersion(
     "drafts.list",
     DRAFT_LIST_OPTIONS.callerVersion,
-    () => ({ drafts: [], tombstones: [], snapshotSeq: 1 }),
+    () => ({ storeId, drafts: [], tombstones: [], snapshotSeq: 1 }),
   );
   messenger.setHandlerAtVersion(
     "drafts.upsert",
-    RELEASED_DRAFT_UPSERT_OPTIONS.callerVersion,
+    { major: 2, minor: 1 },
     ({ draft }) => {
       sent.resolve(stored(draft));
       return answered.promise;

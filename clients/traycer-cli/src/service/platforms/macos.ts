@@ -1,3 +1,5 @@
+import { lstatSync } from "node:fs";
+import { readRegularFileBytesNoFollowSync } from "@traycer/protocol/config/host-update-attempt-fs";
 import { AsyncLocalStorage } from "node:async_hooks";
 import {
   chmod,
@@ -121,7 +123,7 @@ import {
   isServiceMutationAuthorityError,
   verifyServiceMutationAuthority,
 } from "../mutation-authority";
-import { runAtStopTargetEdge } from "../stop-target";
+import { mayEnableDisabledFallback, runAtStopTargetEdge } from "../stop-target";
 import { markRegistrationCommitted } from "../cli-invocation-record";
 import { atServiceInstallEdge, atServiceSpawnEdge } from "../spawn-edge";
 import {
@@ -174,12 +176,26 @@ export function createMacosController(
   runner: ProcessRunner | null,
 ): ServiceController {
   const unverifiedRun: ProcessRunner = runner ?? runCommand;
-  const run: ProcessRunner = async (command, args, options) => {
-    await verifyServiceMutationAuthority();
-    return runAtStopTargetEdge(() => unverifiedRun(command, args, options));
-  };
+  function guardedRunner(repair: InstallServiceOptions | null): ProcessRunner {
+    return async (command, args, options) => {
+      await verifyServiceMutationAuthority();
+      // Check the bytes after the final asynchronous authority read.
+      if (
+        repair !== null &&
+        (args[0] === "enable" || args[0] === "bootstrap")
+      ) {
+        checkFallbackFiles(repair, "written");
+      }
+      return runAtStopTargetEdge(() => unverifiedRun(command, args, options));
+    };
+  }
+  const run = guardedRunner(null);
   return {
-    install: (options) => installService(options, run),
+    install: (options) =>
+      installService(
+        options,
+        mayEnableDisabledFallback() ? guardedRunner(options) : run,
+      ),
     uninstall: (options) => uninstallService(options, run),
     status: (label) => statusService(label, run),
     stop: async (label, options) => {
@@ -203,6 +219,7 @@ export function createMacosController(
     start: (label) => startService(label, run),
     restart: (label) => restartService(label, run),
     hostStartAdoptionLabel: async (label) => {
+      if (mayEnableDisabledFallback()) return label.id;
       const desktopAgent = await probeDesktopAgentOwnership(label, run);
       return desktopAgent?.agentLabelId ?? label.id;
     },
@@ -283,6 +300,22 @@ async function takeoverDesktopRegistration(
   run: ProcessRunner,
 ): Promise<DesktopRegistrationTakeover> {
   const guiTarget = guiDomain();
+  // A disabled override survives unloading the job. Never retire a working
+  // registration or ask a host to stop for a bootstrap launchd will refuse.
+  if (mayEnableDisabledFallback()) {
+    await requireFallbackState(label, run, "disabled");
+    await refuseIfPublishedHostAlive(label, null);
+    return { kind: "not-applicable" };
+  }
+  if ((await takeoverFallbackState(label, run)) === "disabled") {
+    throw cliError({
+      code: CLI_ERROR_CODES.HOST_FALLBACK_DISABLED,
+      message:
+        "The fallback host service is disabled. Enable it in Traycer Desktop to start the host now and at login.",
+      details: { label: label.id },
+      exitCode: 1,
+    });
+  }
   // Both probes fail CLOSED here, unlike the advisory ownership probes the
   // stop/restart paths use. Those collapse a non-zero or thrown `launchctl
   // print` into "not loaded" because for an ownership question an unreadable
@@ -816,7 +849,7 @@ async function printLaunchdTarget(
 // takeover probe's reading without the process evidence only a takeover
 // needs: `absent` only on launchctl's own not-found answer, `indeterminate`
 // for everything that is not an answer.
-async function probeLabelLoaded(
+export async function probeLabelLoaded(
   labelId: string,
   run: ProcessRunner,
 ): Promise<"absent" | "loaded" | "indeterminate"> {
@@ -837,23 +870,50 @@ export async function macosServiceIsStartable(
   ) {
     return false;
   }
-  const { exitCode, stdout } = await runCommand(
-    "launchctl",
-    ["print-disabled", guiDomain()],
-    {
+  return (await probeLabelDisabled(labelId, runCommand)) === "enabled";
+}
+
+// Overrides survive bootout. A missing key means enabled only in a complete
+// listing. Read both labels from one snapshot when deciding on a repair.
+async function disabledServices(
+  run: ProcessRunner,
+): Promise<ReadonlyMap<string, boolean> | null> {
+  try {
+    const result = await run("launchctl", ["print-disabled", guiDomain()], {
       env: undefined,
       cwd: undefined,
       timeoutMs: LAUNCHCTL_CALL_TIMEOUT_MS,
       tolerateNonZeroExit: true,
-    },
-  );
-  if (exitCode !== 0 || !/^\s*disabled services\s*=\s*\{/mu.test(stdout)) {
-    return false;
+    });
+    if (result.exitCode !== 0) return null;
+    const body = /^disabled services\s*=\s*\{([\s\S]*)\}$/u.exec(
+      result.stdout.trim(),
+    )?.[1];
+    if (body === undefined) return null;
+    const entries = new Map<string, boolean>();
+    for (const line of body.split("\n")) {
+      if (!line.trim()) continue;
+      const entry = /^"([^"]+)"\s*=>\s*(disabled|enabled|true|false)$/u.exec(
+        line.trim(),
+      );
+      const key = entry?.[1];
+      if (entry === null || key === undefined || entries.has(key)) return null;
+      entries.set(key, entry[2] === "disabled" || entry[2] === "true");
+    }
+    return entries;
+  } catch (cause) {
+    if (isServiceMutationAuthorityError(cause)) throw cause;
+    return null;
   }
-  const entry = stdout
-    .split("\n")
-    .find((line) => line.trimStart().startsWith(`"${labelId}"`));
-  return entry === undefined || /=>\s*(?:enabled|false)\s*$/u.test(entry);
+}
+
+export async function probeLabelDisabled(
+  labelId: string,
+  run: ProcessRunner,
+): Promise<"disabled" | "enabled" | "unknown"> {
+  const entries = await disabledServices(run);
+  if (entries === null) return "unknown";
+  return entries.get(labelId) === true ? "disabled" : "enabled";
 }
 
 // The CLI label is where a start or relaunch goes whenever no Desktop agent is
@@ -1214,6 +1274,113 @@ async function unloadCliLabelJob(
   });
 }
 
+function fallbackRefusal(label: ServiceLabel): CliError {
+  return cliError({
+    code: CLI_ERROR_CODES.SERVICE_INSTALL_FAILED,
+    message:
+      "Could not confirm that the fallback service is safe to start. Check the host in Traycer Desktop.",
+    details: { label: label.id },
+    exitCode: 1,
+  });
+}
+
+// Desktop's approval check precedes the CLI lock wait. A newer opt-out on
+// its agent rules out takeover, even when the fallback is also disabled.
+async function takeoverFallbackState(
+  label: ServiceLabel,
+  run: ProcessRunner,
+): Promise<"disabled" | "enabled"> {
+  const overrides = await disabledServices(run);
+  if (overrides === null) {
+    throw takeoverProbeIndeterminate(
+      label,
+      label.id,
+      "unknown enabled state",
+      null,
+    );
+  }
+  const agentLabel = smAppServiceAgentLabelId(label);
+  if (overrides.get(agentLabel) === true) {
+    throw cliError({
+      code: CLI_ERROR_CODES.SERVICE_INSTALL_FAILED,
+      message:
+        "Allow Traycer to run in the background under Login Items in System Settings, then try again.",
+      details: { label: label.id, agentLabel },
+      exitCode: 1,
+    });
+  }
+  return overrides.get(label.id) === true ? "disabled" : "enabled";
+}
+
+// Consent covers an unloaded fallback only. Even an idle loaded job can
+// launch a cached definition when enabled. Never unload a competing job here.
+async function requireFallbackState(
+  label: ServiceLabel,
+  run: ProcessRunner,
+  expected: "disabled" | "enabled",
+): Promise<void> {
+  if (
+    (await takeoverFallbackState(label, run)) !== expected ||
+    !(await macosServiceTeardownSettled(label, "disable", run))
+  ) {
+    throw fallbackRefusal(label);
+  }
+}
+
+function fallbackFile(label: ServiceLabel, path: string): string | null {
+  try {
+    const file = readRegularFileBytesNoFollowSync(path, 256 * 1024);
+    if (file.kind === "absent") return null;
+    const info = lstatSync(path);
+    if (
+      file.kind === "bytes" &&
+      info.isFile() &&
+      info.uid === process.getuid?.() &&
+      (info.mode & 0o022) === 0
+    ) {
+      return file.bytes.toString("utf8");
+    }
+  } catch {
+    // An unreadable definition cannot establish ownership.
+  }
+  throw fallbackRefusal(label);
+}
+
+function checkFallbackFiles(
+  options: InstallServiceOptions,
+  phase: "existing" | "written",
+): void {
+  const { label } = options;
+  const launcher = fallbackFile(label, serviceLauncherScriptPath(label));
+  const manifest = fallbackFile(label, serviceManifestPath(label));
+  if (phase === "written") {
+    if (
+      launcher !== buildHostStartLauncherScript(label.id) ||
+      manifest !== buildPlist(options)
+    )
+      throw fallbackRefusal(label);
+    return;
+  }
+  if (
+    launcher !== null &&
+    !launcher.startsWith(
+      "#!/bin/sh\n# Traycer host launcher. Written by 'traycer host service install'",
+    )
+  )
+    throw fallbackRefusal(label);
+  if (manifest === null) return;
+  const args = launchAgentProgramArguments(manifest);
+  const id = /<key>Label<\/key>\s*<string>([^<]+)<\/string>/u.exec(
+    manifest,
+  )?.[1];
+  if (
+    id !== label.id ||
+    args === null ||
+    registeredLaunchAgentInvocation(args, label) === null
+  )
+    throw fallbackRefusal(label);
+}
+
 async function installService(
   options: InstallServiceOptions,
   run: ProcessRunner,
@@ -1273,37 +1440,58 @@ async function installService(
       exitCode: 1,
     });
   }
+  const repair = mayEnableDisabledFallback();
+  if (repair) {
+    if (ownership.kind !== "not-loaded" || agentOwnership.kind !== "not-loaded")
+      throw fallbackRefusal(options.label);
+    await requireFallbackState(options.label, run, "disabled");
+    checkFallbackFiles(options, "existing");
+  }
   // The install edge: the grant is published here, in front of the first
   // write, so a publication that cannot be made leaves the launcher, the
   // plist, a loaded registration and the host it runs exactly as they were.
   // The two ownership probes above only read. The spawn edges below return
   // this same publication.
   await atServiceInstallEdge();
-  // The launcher file must exist (and be executable) before the plist that
-  // points at it is bootstrapped - launchd spawns `ProgramArguments[0]`
-  // directly. `chmod` runs unconditionally after the write because
-  // `writeFile`'s `mode` only applies when the file is created, not when an
-  // existing launcher is rewritten.
   const launcherPath = serviceLauncherScriptPath(options.label);
+  const manifestPath = serviceManifestPath(options.label);
+  const launcher = buildHostStartLauncherScript(options.label.id);
+  const plist = buildPlist(options);
   await verifyServiceMutationAuthority();
   await mkdir(dirname(launcherPath), { recursive: true });
   await verifyServiceMutationAuthority();
-  await writeFile(
-    launcherPath,
-    buildHostStartLauncherScript(options.label.id),
-    "utf8",
-  );
-  await verifyServiceMutationAuthority();
-  await chmod(launcherPath, 0o755);
-  const manifestPath = serviceManifestPath(options.label);
-  await verifyServiceMutationAuthority();
   await mkdir(dirname(manifestPath), { recursive: true });
-  await verifyServiceMutationAuthority();
-  await writeFile(
-    manifestPath,
-    buildPlist({ label: options.label, cli: options.cli }),
-    "utf8",
-  );
+  if (repair) {
+    await replaceDefinitionFile(launcherPath, launcher, 0o755);
+    await replaceDefinitionFile(manifestPath, plist, 0o644);
+    await requireFallbackState(options.label, run, "disabled");
+    try {
+      await run("launchctl", ["enable", serviceTarget], {
+        env: undefined,
+        cwd: undefined,
+        timeoutMs: LAUNCHCTL_CALL_TIMEOUT_MS,
+        tolerateNonZeroExit: false,
+      });
+    } catch (cause) {
+      if (isServiceMutationAuthorityError(cause)) throw cause;
+      throw cliError({
+        code: CLI_ERROR_CODES.SERVICE_INSTALL_FAILED,
+        message:
+          "macOS could not enable the fallback host service. Check Login Items in System Settings.",
+        details: { label: options.label.id },
+        exitCode: 1,
+      });
+    }
+    await requireFallbackState(options.label, run, "enabled");
+  } else {
+    await verifyServiceMutationAuthority();
+    await writeFile(launcherPath, launcher, "utf8");
+    // writeFile's mode would apply only when creating the launcher.
+    await verifyServiceMutationAuthority();
+    await chmod(launcherPath, 0o755);
+    await verifyServiceMutationAuthority();
+    await writeFile(manifestPath, plist, "utf8");
+  }
   // Reload pattern: only `bootout` when there is actually an existing
   // registration to remove, then bootstrap the freshly-written plist.
   // launchd refuses a `bootstrap` of a job it still holds with EALREADY (37),
@@ -1381,11 +1569,9 @@ async function installService(
     });
   } catch (cause) {
     if (isServiceMutationAuthorityError(cause)) throw cause;
-    const raceOwnership = await jobHoldingRefusedBootstrap(
-      cause,
-      serviceTarget,
-      run,
-    );
+    const raceOwnership = repair
+      ? null
+      : await jobHoldingRefusedBootstrap(cause, serviceTarget, run);
     if (raceOwnership === null) {
       throw cliError({
         code: CLI_ERROR_CODES.SERVICE_INSTALL_FAILED,

@@ -12,6 +12,7 @@ import type {
   LegendListRef,
   LegendListState,
 } from "@legendapp/list/react";
+import { activityPartTargetKey } from "@/components/courier/outside-fold-open";
 import { VIEWPORT_ACTIVE_ANCHOR_OFFSET_PX } from "@/components/chat/chat-messages-scroll-helpers";
 import { isEditableEventTarget } from "@/lib/keybindings/editable-target";
 import type { AppLogFields } from "@/lib/logger";
@@ -60,6 +61,7 @@ function isSettledHeldDetail(
 }
 
 interface HeldReaderEvidence {
+  readonly remainder: number;
   readonly node: HTMLElement;
   readonly generation: number;
   readonly key: string;
@@ -162,13 +164,27 @@ export function chatTimelineEndScrollTop(
   list: LegendListRef,
   node: HTMLElement,
 ): number {
+  const end = chatTimelineContentEnd(list, node);
+  return isEndPadded(node) ? Math.max(node.scrollTop, end) : end;
+}
+
+/** Where the content ends, the list's padding past it left out. The view can
+ *  stand beyond it until that padding goes. */
+function chatTimelineContentEnd(
+  list: LegendListRef,
+  node: HTMLElement,
+): number {
   const domEnd = Math.max(0, node.scrollHeight - node.clientHeight);
+  if (!isEndPadded(node)) return domEnd;
+  const listEnd = list.getState().contentLength - node.clientHeight;
+  return Math.max(0, Math.min(domEnd, listEnd));
+}
+
+function isEndPadded(node: HTMLElement): boolean {
   const content = node.querySelector<HTMLElement>(
     `:scope > .${LEGEND_LIST_CONTENT_CONTAINER_CLASS}`,
   );
-  if (content === null || content.style.paddingBottom === "") return domEnd;
-  const listEnd = list.getState().contentLength - node.clientHeight;
-  return Math.max(node.scrollTop, Math.min(domEnd, listEnd));
+  return content !== null && content.style.paddingBottom !== "";
 }
 
 /**
@@ -197,9 +213,8 @@ interface ChatTimelineScrollerMove {
   readonly to: number;
   readonly intended: number;
   readonly cause: ChatTimelineScrollerMoveCause;
-  /** Whether the app made the write (`moveChatTimelineScroller`) or the
-   *  list did. */
-  readonly source: "app" | "list";
+  /** Revealing an answer is a layout adjustment within a held editor. */
+  readonly source: "app" | "answer" | "list";
 }
 
 /** Dispatched on the scroll node for every write the app or the list makes to
@@ -214,6 +229,26 @@ export function moveChatTimelineScroller(
   intendedTop: number,
   move: () => void,
 ): void {
+  announceScrollerWrite(node, intendedTop, move, "app");
+}
+
+export function revealChatTimelineAnswer(node: HTMLElement, top: number): void {
+  announceScrollerWrite(
+    node,
+    top,
+    () => {
+      node.scrollTop = top;
+    },
+    "answer",
+  );
+}
+
+function announceScrollerWrite(
+  node: HTMLElement,
+  intendedTop: number,
+  move: () => void,
+  source: "app" | "answer",
+): void {
   const from = node.scrollTop;
   const fromEnd = node.scrollHeight - node.clientHeight;
   move();
@@ -225,11 +260,47 @@ export function moveChatTimelineScroller(
     // The app writes the offset; only the list changes the range under the
     // view (its end pad), and it says so itself.
     cause: "offset",
-    source: "app",
+    source,
   };
   node.dispatchEvent(
     new CustomEvent(CHAT_TIMELINE_SCROLLER_MOVED_EVENT, { detail }),
   );
+}
+
+interface LeavingQuestion {
+  readonly gap: number;
+  readonly blockId: string;
+  readonly height: number;
+  readonly generation: number;
+}
+
+function questionAtEndShrank(
+  previous: LeavingQuestion,
+  held: HeldReaderEvidence,
+): boolean {
+  if (
+    previous.generation !== held.generation ||
+    !isChatTimelineGeometryMeasurable(held.geometry) ||
+    !isChatTimelineAtStrictBottom(held.geometry)
+  )
+    return false;
+  const card = held.node.querySelector(
+    `[data-block-id="${CSS.escape(previous.blockId)}"] [data-request-card]`,
+  );
+  if (!card) return false;
+  // Another row can shrink in the same layout pass. The card alone must
+  // account for the gap the reader left before either change.
+  const shrink = previous.height - card.getBoundingClientRect().height;
+  return (
+    shrink > 0 &&
+    previous.gap - shrink <= CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX
+  );
+}
+
+const QUESTION_PAGE_LEAVING = "chat-question-page-leaving";
+
+export function announceQuestionPageLeaving(page: Element): void {
+  page.dispatchEvent(new Event(QUESTION_PAGE_LEAVING, { bubbles: true }));
 }
 
 const CHAT_TIMELINE_APP_REVEAL_EVENT = "chat-timeline-app-reveal";
@@ -365,6 +436,16 @@ function isEndAtOrBelowLanding(
   );
 }
 
+function scrollerMoveSource(
+  detail: object,
+): ChatTimelineScrollerMove["source"] {
+  // The list's own announcements name no source.
+  if (!("source" in detail)) return "list";
+  return detail.source === "app" || detail.source === "answer"
+    ? detail.source
+    : "list";
+}
+
 function scrollerMoveOf(event: Event): ChatTimelineScrollerMove | null {
   if (!(event instanceof CustomEvent)) return null;
   const detail: unknown = event.detail;
@@ -392,8 +473,7 @@ function scrollerMoveOf(event: Event): ChatTimelineScrollerMove | null {
   // announcing the clamp its end pad's restore causes.
   const cause: ChatTimelineScrollerMoveCause =
     "cause" in detail && detail.cause === "range" ? "range" : "offset";
-  // The list's own announcements name no source.
-  const source = "source" in detail && detail.source === "app" ? "app" : "list";
+  const source = scrollerMoveSource(detail);
   return { from, fromEnd, to, intended, cause, source };
 }
 
@@ -468,6 +548,9 @@ export interface ChatTimelineFollowLatch {
   /** Arms an explicit programmatic navigation to publish free-scrolling only
    *  if its live geometry actually leaves the strict bottom. */
   readonly beginOwnedFreeNavigation: () => void;
+  /** Records the strict-bottom `maxScroll` an owned free navigation's latest
+   *  command clamped to, or `null` when its target lies above the tail. */
+  readonly noteOwnedFreeNavigationTargetEnd: (targetEnd: number | null) => void;
   /** Keep the block at this landing's reading line until the reader moves. */
   readonly completeOwnedFreeNavigation: (
     readingOffsetPx: number | undefined,
@@ -531,6 +614,11 @@ export interface ChatTimelineFollowLatch {
  *  the text segment the slice starts at; and its top, down from the
  *  viewport's. */
 interface ChatTimelineReaderAnchorRow {
+  /** A part that survives rekeying a synthetic line or preview on prepend. */
+  readonly activity?: {
+    readonly key: string;
+    readonly suffix: string;
+  };
   readonly rowId: string;
   readonly segmentId: string | null;
   readonly screenTop: number;
@@ -553,7 +641,14 @@ interface ChatTimelineReaderAnchorReading {
   readonly rowWidth: number;
 }
 
+interface ReaderView {
+  readonly focused: boolean;
+  readonly index: ReadonlyMap<string, number>;
+}
+
 export interface ChatTimelineReaderAnchorCapture {
+  /** The last drawn order and viewport before a late change of view. */
+  readonly view?: ReaderView & { readonly top: number };
   /** The owner generation it was taken under. */
   readonly generation: number;
   /** Null when the reading line falls on no row a re-index keeps. */
@@ -580,6 +675,8 @@ export type ChatTimelineReaderScrollDirection =
   | "indeterminate";
 
 export interface ChatTimelineReaderGestureIntent {
+  /** Distance requested by a keyboard step, before the browser clamps it. */
+  readonly stepPx?: number;
   readonly direction: ChatTimelineReaderScrollDirection;
   readonly freezeInFlightScroll: boolean;
   readonly publishesReaderPosition: boolean;
@@ -683,6 +780,10 @@ interface ReaderEndTracking {
 }
 
 interface ReaderEndCandidate {
+  /** A remeasurement invalidated the old target before the step landed. */
+  readonly lostRow?: true;
+  readonly shorterBottom?: number;
+  readonly stepPx: number | undefined;
   readonly readerGestureGeneration: number;
   readonly viewportAtGesture: number;
   readonly scrollTopAtGesture: number;
@@ -769,6 +870,7 @@ type ArmedReaderDeparture =
 export const CHAT_TIMELINE_FOLLOW_CORRECTION_MAX_ATTEMPTS = 5;
 
 interface ChatTimelineFollowLatchOptions {
+  readonly readerView?: ReaderView | undefined;
   /** Whether the current reader anchor and rendered transcript prove the tail. */
   readonly isPassiveReattachProven?: (anchorKey: string) => boolean;
   readonly onFollowIntentChange: ((isFollowing: boolean) => void) | undefined;
@@ -1271,9 +1373,56 @@ interface TypedField {
    *  started to follow (`contentBelowField`). Taking the caret in a held view,
    *  only what fits below it in the view. */
   readonly contentBelowPx: number;
+  /** The same at the last write that left the view at the end. Its card can
+   *  settle by a pixel after the field takes the caret, which is no reply. */
+  readonly shownBelowPx: number;
+  /** What the list lays out below it, read at the same time. */
+  readonly listedBelow: ListedBelow | null;
   /** Follow stopped to keep it in place, and the reader has not moved the
    *  view since. */
   readonly held: boolean;
+}
+
+/** The Deny form takes focus as it opens, before the list measures its taller
+ * row. Include that growth in the baseline so the buttons below the field
+ * don't look like an incoming reply when the measurement lands. */
+function endAtFieldFocus(
+  field: HTMLElement,
+  list: LegendListRef,
+  node: HTMLElement,
+): number {
+  const end = chatTimelineContentEnd(list, node);
+  if (!field.hasAttribute("data-request-deny-note")) return end;
+  const key = field.closest<HTMLElement>("[data-row-key]")?.dataset.rowKey;
+  if (!key) return end;
+  const state = list.getState();
+  const index = state.indexByKey(key);
+  if (index === undefined) return end;
+  const measured = state.sizeAtIndex(index);
+  const row: unknown = state.elementAtIndex(index);
+  if (
+    measured === undefined ||
+    !(row instanceof HTMLElement) ||
+    !row.contains(field)
+  )
+    return end;
+  const growth = row.getBoundingClientRect().height - measured;
+  if (growth <= 0) return end;
+  const nextEnd = Math.max(
+    end,
+    state.contentLength + growth - node.clientHeight,
+  );
+  // Opening an earlier card can put its field near the top. If following
+  // the new end would clip it, let the existing field hold keep it in place.
+  const roomAbove =
+    field.getBoundingClientRect().top -
+    node.getBoundingClientRect().top -
+    node.clientTop;
+  // On narrow cards the field replaces a stack of buttons and can start
+  // above the viewport. Bring just that missing part back into view.
+  return nextEnd - node.scrollTop > roomAbove
+    ? Math.min(end, node.scrollTop + roomAbove)
+    : nextEnd;
 }
 
 /** How far the foot of `field` stands above the end of the content, less the
@@ -1284,11 +1433,51 @@ function contentBelowField(
   node: HTMLElement,
   end: number,
 ): number {
-  // Use the same end the correction would land on. The list can be holding
-  // temporary padding when the field takes focus or a reply arrives.
+  // Measured to the end of the content. The list can be holding temporary
+  // padding when the field takes focus or a reply arrives, and older messages
+  // that came in shorter than expected leave the view inside it: counted, it
+  // would read as something new below the field.
   return (
     end - node.scrollTop + node.clientHeight - fieldFootFromEdge(field, node)
   );
+}
+
+/** The rows below the row a field is in, and their height once the list has
+ *  measured the last of them. */
+interface ListedBelow {
+  readonly rows: number;
+  readonly heightPx: number | null;
+}
+
+/** What the list lays out below the row `field` is in. Unlike the distance on
+ *  screen, neither room to spare in the view nor a row that has changed size
+ *  and is yet to be measured adds to it: only what comes in below does. */
+function listedBelowField(
+  list: LegendListRef,
+  field: HTMLElement,
+): ListedBelow | null {
+  const state = list.getState();
+  const footOf = (index: number): number | null => {
+    const top = state.positionAtIndex(index);
+    const size = state.sizeAtIndex(index);
+    return top === undefined || size === undefined ? null : top + size;
+  };
+  for (
+    let index = state.startBuffered;
+    index <= state.endBuffered;
+    index += 1
+  ) {
+    const row: unknown = state.elementAtIndex(index);
+    if (!(row instanceof HTMLElement) || !row.contains(field)) continue;
+    const last = state.data.length - 1;
+    const foot = footOf(index);
+    const end = footOf(last);
+    return {
+      rows: last - index,
+      heightPx: foot === null || end === null ? null : end - foot,
+    };
+  }
+  return null;
 }
 
 /** From the top of the view to the foot of `field`, plus the space kept for
@@ -1315,8 +1504,59 @@ function focusedField(typed: TypedField | null): HTMLElement | null {
     : null;
 }
 
+/** `typed` with where its field stands now, if the view is at the end and that
+ *  is at most a pixel from where the field took the caret. */
+function typedFieldShownAtEnd(
+  typed: TypedField | null,
+  list: LegendListRef | null,
+  node: HTMLElement,
+): TypedField | null {
+  const field = focusedField(typed);
+  if (typed === null || field === null || list === null) return typed;
+  const shownBelowPx = node.clientHeight - fieldFootFromEdge(field, node);
+  const isAtEnd =
+    Math.abs(chatTimelineContentEnd(list, node) - node.scrollTop) <=
+    CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX;
+  const isSettling =
+    Math.abs(shownBelowPx - typed.contentBelowPx) <=
+    CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX;
+  return isAtEnd && isSettling ? { ...typed, shownBelowPx } : typed;
+}
+
+/** The space below a held field at the place it is kept in. Its card can have
+ *  settled by a pixel at the end (`shownBelowPx`), and the person can have seen
+ *  it before or after: halfway between is within a pixel of both, also once the
+ *  browser rounds to a pixel of the screen. Zoomed out, that pixel is too coarse
+ *  for it, and only the place where the field took the caret counts. */
+function heldFieldBelowPx(typed: TypedField): number {
+  return window.devicePixelRatio < 1
+    ? typed.contentBelowPx
+    : (typed.contentBelowPx + typed.shownBelowPx) / 2;
+}
+
+/** How far down from where the browser shows it a held field's place is: the
+ *  part of a pixel lost to rounding. An anchor taken without it would add the
+ *  rounding of the next write to this one. Zoomed out, a field may be left a
+ *  part of a pixel off (`keepTypedFieldInPlace`), and is held where it shows. */
+function heldFieldOffsetPx(
+  typed: TypedField | null,
+  node: HTMLElement,
+): number {
+  const field = focusedField(typed);
+  if (typed?.held !== true || field === null) return 0;
+  if (window.devicePixelRatio < 1) return 0;
+  const offsetPx =
+    node.clientHeight -
+    fieldFootFromEdge(field, node) -
+    heldFieldBelowPx(typed);
+  // Further off, the field has grown or moved since.
+  return Math.abs(offsetPx) <= CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX
+    ? offsetPx
+    : 0;
+}
+
 /** Whether content came in below a field the person is typing in, which
- *  going to the end would carry away: the field is on screen. */
+ *  going to the end would carry away. */
 function endLeavesTypedField(
   typed: TypedField,
   field: HTMLElement,
@@ -1326,10 +1566,32 @@ function endLeavesTypedField(
   const box = field.getBoundingClientRect();
   const top = node.getBoundingClientRect().top + node.clientTop;
   return (
-    box.bottom > top &&
-    box.top < top + node.clientHeight &&
+    // On a phone the card can be the only visible content. Older rows
+    // measuring above it can move it outside the view in the same frame
+    // that the first reply grows below it. Keep that editor anchored too.
+    ((box.bottom > top && box.top < top + node.clientHeight) ||
+      field.hasAttribute("data-request-deny-note") ||
+      field.closest("[data-mobile-question-editing-card]") !== null) &&
     contentBelowField(field, node, end) >
       typed.contentBelowPx + CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX
+  );
+}
+
+/** Whether the list lays out more below the field than when it took the caret. */
+function isMoreListedBelow(
+  list: LegendListRef,
+  typed: TypedField | null,
+): boolean {
+  const field = focusedField(typed);
+  const before = typed?.listedBelow ?? null;
+  if (field === null || before === null) return false;
+  const now = listedBelowField(list, field);
+  if (now === null) return false;
+  if (now.rows > before.rows) return true;
+  return (
+    now.heightPx !== null &&
+    before.heightPx !== null &&
+    now.heightPx > before.heightPx + CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX
   );
 }
 
@@ -1370,7 +1632,7 @@ function nestedScrollerTakes(
 }
 
 interface EndBeforeGrowth {
-  readonly geometry: ChatTimelineScrollGeometry;
+  geometry: ChatTimelineScrollGeometry;
   readonly frame: CSSNumberish | null;
   readonly replacedAt: number;
 }
@@ -1383,6 +1645,132 @@ const RECENT_WHEEL_ENDS = 8;
 interface WheelEndHistory {
   readonly ends: EndBeforeGrowth[];
   last: ReaderEndTracking | null;
+  adjustment: { readonly before: EndBeforeGrowth; delta: number } | null;
+  translated: boolean;
+}
+
+function forgetWheelEnds(history: WheelEndHistory): void {
+  history.ends.length = 0;
+  history.last = null;
+  history.adjustment = null;
+  history.translated = false;
+}
+
+function beforeGrowth(geometry: ChatTimelineScrollGeometry): EndBeforeGrowth {
+  const frame = "timeline" in document ? document.timeline.currentTime : null;
+  return { geometry, frame, replacedAt: performance.now() };
+}
+
+function hasAdjustmentPad(list: LegendListRef): boolean {
+  const content = contentContainerOf(list.getScrollableNode());
+  return content instanceof HTMLElement && content.style.paddingBottom !== "";
+}
+
+// The list can write before it places the rows. Keep the last stationary
+// view until a read (possibly the wheel itself) can check what moved. The
+// difference between one write's end and the next one's start may be native
+// travel, so add only the distance each write actually moved the view.
+function noteWheelAdjustment(
+  history: WheelEndHistory,
+  from: ChatTimelineScrollGeometry | null,
+  move: ChatTimelineScrollerMove,
+): void {
+  if (!history.last) return;
+  if (
+    !from ||
+    !history.last.tailBlock ||
+    move.source !== "list" ||
+    move.cause !== "offset" ||
+    Math.abs(move.intended - move.to) > CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX
+  ) {
+    forgetWheelEnds(history);
+    return;
+  }
+  if (move.to === move.from) return;
+  history.adjustment ??= { before: beforeGrowth(from), delta: 0 };
+  history.adjustment.delta += move.to - move.from;
+}
+
+function sameWheelTarget(
+  list: LegendListRef | null,
+  last: ReaderEndTracking,
+  delta: number,
+): boolean {
+  if (!list || !last.lastRow || !last.tailBlock) return false;
+  const state = list.getState();
+  const index = state.data.length - 1;
+  if (index < 0 || state.keyAtIndex(index) !== last.lastRow.key) return false;
+  const row: unknown = state.elementAtIndex(index);
+  if (!(row instanceof HTMLElement) || !row.contains(last.tailBlock.element))
+    return false;
+  const rowTop = state.positionAtIndex(index);
+  const shift = tailBlockShift(list, last.tailBlock);
+  if (
+    rowTop === undefined ||
+    shift === null ||
+    Math.abs(rowTop - last.lastRow.top - shift) >= 1
+  )
+    return false;
+  // scrollTop rounds the difference between two fractional positions.
+  return delta === 0
+    ? shift === 0
+    : Math.abs(shift - delta) < 1 && shift * delta > 0;
+}
+
+function wheelTargetStayed(
+  list: LegendListRef | null,
+  last: ReaderEndTracking,
+  translated: boolean,
+): boolean {
+  return translated
+    ? sameWheelTarget(list, last, 0)
+    : readerEndShift(list, last) === 0;
+}
+
+// A row re-keyed in place or an estimated row is not evidence here. The
+// recorded paragraph must still be in the same row and have moved with the
+// list. Translate both origin and end once, preserving the input cutoff.
+function applyWheelAdjustment(
+  history: WheelEndHistory,
+  live: ChatTimelineScrollGeometry,
+  list: LegendListRef | null,
+): void {
+  const { adjustment, last, ends } = history;
+  if (!adjustment) return;
+  history.adjustment = null;
+  const { before, delta } = adjustment;
+  const shifted = geometryMovedBy(before.geometry, delta);
+  const height =
+    list && hasAdjustmentPad(list)
+      ? Math.round(list.getState().contentLength)
+      : live.scrollHeight;
+  if (
+    !last ||
+    delta === 0 ||
+    last.targetContentEnd !== before.geometry.scrollHeight ||
+    live.clientHeight !== shifted.clientHeight ||
+    height < shifted.scrollHeight ||
+    !sameWheelTarget(list, last, delta)
+  ) {
+    forgetWheelEnds(history);
+    return;
+  }
+  if (height > shifted.scrollHeight) recordWheelEnd(ends, before);
+  for (const sample of ends)
+    sample.geometry = geometryMovedBy(sample.geometry, delta);
+  history.translated = ends.length > 0;
+  history.last = readerEndTrackingFor(live, list, undefined);
+}
+
+function sameWheelView(
+  from: ChatTimelineScrollGeometry | null,
+  to: ChatTimelineScrollGeometry,
+): from is ChatTimelineScrollGeometry {
+  return (
+    from !== null &&
+    from.scrollTop === to.scrollTop &&
+    from.clientHeight === to.clientHeight
+  );
 }
 
 function noteEndBeforeGrowth(
@@ -1391,6 +1779,17 @@ function noteEndBeforeGrowth(
   to: ChatTimelineScrollGeometry,
   list: LegendListRef | null,
 ): void {
+  if (history.adjustment) {
+    if (!sameWheelView(from, to)) {
+      forgetWheelEnds(history);
+      return;
+    }
+    // The temporary end pad precedes the row placement and outlives it.
+    // Neither the short range nor the padded one was a painted destination.
+    if (list && hasAdjustmentPad(list)) return;
+    applyWheelAdjustment(history, to, list);
+    return;
+  }
   const { ends, last } = history;
   if (last?.targetContentEnd !== to.scrollHeight) {
     history.last = readerEndTrackingFor(to, list, undefined);
@@ -1399,27 +1798,25 @@ function noteEndBeforeGrowth(
   // An image resolving above the final paragraph can move it without
   // moving scrollTop. Only retain ranges whose content stayed in place.
   if (
-    !from ||
-    from.clientHeight !== to.clientHeight ||
-    from.scrollTop !== to.scrollTop ||
+    !sameWheelView(from, to) ||
     from.scrollHeight >= to.scrollHeight ||
     last?.targetContentEnd !== from.scrollHeight ||
-    readerEndShift(list, last) !== 0
+    !wheelTargetStayed(list, last, history.translated)
   ) {
     ends.length = 0;
+    history.translated = false;
     return;
   }
-  recordWheelEnd(ends, from);
+  recordWheelEnd(ends, beforeGrowth(from));
 }
 
 function recordWheelEnd(
   ends: EndBeforeGrowth[],
-  geometry: ChatTimelineScrollGeometry,
+  sample: EndBeforeGrowth,
 ): void {
-  const frame = "timeline" in document ? document.timeline.currentTime : null;
-  if (frame !== null && ends.at(-1)?.frame === frame) return;
+  if (sample.frame !== null && ends.at(-1)?.frame === sample.frame) return;
   if (ends.length === RECENT_WHEEL_ENDS) ends.shift();
-  ends.push({ geometry, frame, replacedAt: performance.now() });
+  ends.push(sample);
 }
 
 function queuedWheelEnds(input: {
@@ -1430,6 +1827,7 @@ function queuedWheelEnds(input: {
   readonly list: LegendListRef | null;
 }): number[] | undefined {
   const { live, wheel, origin, list, history } = input;
+  if (live) applyWheelAdjustment(history, live, list);
   const { ends, last } = history;
   if (
     ends.length === 0 ||
@@ -1439,7 +1837,7 @@ function queuedWheelEnds(input: {
     wheel.deltaY <= 0 ||
     // Layout can change again before the listener runs.
     !last ||
-    readerEndShift(list, last) !== 0
+    !wheelTargetStayed(list, last, history.translated)
   )
     return undefined;
   return ends
@@ -1476,6 +1874,7 @@ function readerEndOffset(
  *  end would reattach and start a correction under the finger. A contact
  *  reattaches only at the live strict end (`reconcileStrictBottom`). */
 function readerEndCandidateFor(input: {
+  readonly stepPx?: number | undefined;
   readonly direction: ChatTimelineReaderScrollDirection;
   readonly geometry: ChatTimelineScrollGeometry | null;
   readonly arm: ArmedReaderDeparture;
@@ -1497,12 +1896,68 @@ function readerEndCandidateFor(input: {
   return {
     readerGestureGeneration: input.readerGestureGeneration,
     viewportAtGesture: geometry.clientHeight,
+    stepPx: input.stepPx,
     scrollTopAtGesture: input.accountedOrigin ?? geometry.scrollTop,
     end: input.tailOutside
       ? null
       : readerEndTrackingFor(geometry, input.list, input.wheelEnds),
     reached: false,
   };
+}
+
+// The browser may clamp a wheel to a shorter range and report its
+// movement only after the next chunk has grown past that range.
+function noteShorterRange(
+  candidate: ReaderEndCandidate | null,
+  geometry: ChatTimelineScrollGeometry,
+): ReaderEndCandidate | null {
+  if (
+    !candidate?.end ||
+    candidate.stepPx === undefined ||
+    candidate.reached ||
+    geometry.clientHeight !== candidate.viewportAtGesture ||
+    geometry.scrollTop !== candidate.scrollTopAtGesture ||
+    geometry.scrollHeight >= candidate.end.targetContentEnd
+  )
+    return candidate;
+  const bottom = maxScrollTop(geometry);
+  if (
+    bottom <= geometry.scrollTop ||
+    bottom > geometry.scrollTop + candidate.stepPx ||
+    bottom === candidate.shorterBottom
+  )
+    return candidate;
+  return { ...candidate, shorterBottom: bottom };
+}
+
+function landedOnShorterRange(
+  candidate: ReaderEndCandidate,
+  geometry: ChatTimelineScrollGeometry,
+): boolean {
+  return (
+    geometry.clientHeight === candidate.viewportAtGesture &&
+    geometry.scrollTop === candidate.shorterBottom
+  );
+}
+
+// A streamed row can get shorter between input and the browser's landing.
+// At the live bottom the step must cover the original or current gap.
+// A shorter intermediate range instead needs an exact observed landing.
+function stepCoversShorterEnd(
+  candidate: ReaderEndCandidate,
+  geometry: ChatTimelineScrollGeometry,
+): boolean {
+  return (
+    candidate.end !== null &&
+    candidate.stepPx !== undefined &&
+    geometry.scrollHeight < candidate.end.targetContentEnd &&
+    isChatTimelineAtStrictBottom(geometry) &&
+    candidate.scrollTopAtGesture + candidate.stepPx >=
+      Math.min(
+        candidate.end.targetContentEnd - candidate.viewportAtGesture,
+        maxScrollTop(geometry),
+      )
+  );
 }
 
 function readerEndArrivalProven(input: {
@@ -1513,20 +1968,33 @@ function readerEndArrivalProven(input: {
   readonly travel: ReaderAnchorTravel | null;
 }): boolean {
   const { candidate, geometry, list, generation, travel } = input;
-  if (candidate === null || candidate.readerGestureGeneration !== generation)
+  if (
+    candidate === null ||
+    readerEndCandidateMet(candidate, geometry, list, generation) !== "met"
+  )
     return false;
   if (candidate.reached) return true;
-  if (readerEndCandidateMet(candidate, geometry, list, generation) !== "met")
-    return false;
   if (travel?.kind !== "gesture" || travel.accountedTop === null) return false;
-  const residual = geometry.scrollTop - travel.accountedTop;
+  return readerTravelReachedEnd(candidate, geometry, list, travel.accountedTop);
+}
+
+function readerTravelReachedEnd(
+  candidate: ReaderEndCandidate,
+  geometry: ChatTimelineScrollGeometry,
+  list: LegendListRef | null,
+  accountedTop: number,
+): boolean {
+  const residual = geometry.scrollTop - accountedTop;
+  if (stepCoversShorterEnd(candidate, geometry)) return residual > 0;
+  if (landedOnShorterRange(candidate, geometry))
+    return residual > 0 && accountedTop === candidate.scrollTopAtGesture;
   if (candidate.end === null)
     return residual > CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX;
   const shift = readerEndShift(list, candidate.end);
   if (shift === null) return false;
   // Only movement shared by the target and accounted origin translates both
   // into the same frame. Unrelated list writes cannot reduce required travel.
-  const accountedShift = travel.accountedTop - candidate.scrollTopAtGesture;
+  const accountedShift = accountedTop - candidate.scrollTopAtGesture;
   const sharedShift =
     Math.sign(shift) *
     Math.min(Math.abs(shift), Math.max(0, Math.sign(shift) * accountedShift));
@@ -1581,6 +2049,12 @@ function readerEndCandidateMet(
   if (candidate.reached) return "met";
   if (candidate.end === null)
     return isChatTimelineAtStrictBottom(geometry) ? "met" : "short";
+  if (
+    stepCoversShorterEnd(candidate, geometry) ||
+    landedOnShorterRange(candidate, geometry)
+  )
+    return "met";
+  if (candidate.lostRow) return "short";
   const shift = readerEndShift(list, candidate.end);
   if (shift === null) return "unreadable";
   return geometry.scrollTop >=
@@ -1998,6 +2472,12 @@ function readerAnchorRowIdentity(
   // The fold stands for rows, not one of them: nothing can be anchored to it.
   if (item.kind === "fold") return null;
   const rowId = item.model.id;
+  const activity = item.activity;
+  if (activity && activity.content.kind !== "thread") {
+    const key = activityPartTargetKey(activity.line.conversations[0].parts[0]);
+    const suffix = item.key.slice(activity.line.id.length);
+    return { rowId, segmentId: null, activity: { key, suffix } };
+  }
   if (rowId === LIVE_ASSISTANT_ROW_ID) return null;
   if (item.key === rowId) return { rowId, segmentId: null };
   const partPrefix = `${rowId}#`;
@@ -2066,17 +2546,48 @@ function readerAnchorReadingAt(
   };
 }
 
+// The preview grows above an open conversation when another event arrives.
+// If both are visible, keep the first message in place. The preview remains
+// a fallback when the thread closes or leaves the window.
+function readingPointInRow(
+  item: TranscriptListRow,
+  rect: DOMRect,
+  readingY: number,
+  anchor: {
+    reading: ChatTimelineReaderAnchorReading | null;
+    firstVisible: ChatTimelineReaderAnchorRow;
+  },
+): number | null {
+  if (rect.top <= readingY && rect.bottom > readingY) return readingY;
+  const edge = anchor.reading?.row ?? anchor.firstVisible;
+  if (!edge.activity || item.kind !== "hydrated") return null;
+  const activity = item.activity;
+  if (activity?.content.kind !== "thread") return null;
+  return edge.rowId === activity.line.id + edge.activity.suffix
+    ? rect.top
+    : null;
+}
+
 // Ordinary scrolling keeps the block at the viewport edge, as the list does.
 // A jump or restore keeps the block at the line the app landed it on until
 // the reader moves the view again.
 function captureReaderAnchor(
   list: LegendListRef,
-  generation: number,
-  landingOffset: number | null,
+  view: ReaderView | undefined,
+  {
+    generation,
+    landingOffset,
+    typed,
+  }: {
+    readonly generation: number;
+    readonly landingOffset: number | null;
+    readonly typed: TypedField | null;
+  },
 ): ChatTimelineReaderAnchorCapture | null {
   const node = list.getScrollableNode();
   if (node.clientHeight <= 0) return null;
   const viewport = node.getBoundingClientRect();
+  const viewportTop = viewport.top - heldFieldOffsetPx(typed, node);
   const readingY =
     viewport.top + Math.min(landingOffset ?? 0, node.clientHeight - 1);
   const state = list.getState();
@@ -2102,9 +2613,13 @@ function captureReaderAnchor(
     }
     const identity = readerAnchorRowIdentity(item);
     if (identity === null) continue;
-    const row = { ...identity, screenTop: rect.top - viewport.top };
+    const row = { ...identity, screenTop: rect.top - viewportTop };
     rows.push(row);
-    if (rect.top <= readingY && rect.bottom > readingY) {
+    const point = readingPointInRow(item, rect, readingY, {
+      reading,
+      firstVisible: rows[0],
+    });
+    if (point !== null) {
       // A landing on a named placeholder targets the row itself. Its top
       // survives loading even when the placeholder and every block in it go
       // away. A reader scrolling through the gap still gets the usual fallback.
@@ -2123,14 +2638,23 @@ function captureReaderAnchor(
               rowWidth: rect.width,
             }
           : readerAnchorReadingAt(row, element, rect, {
-              readingY,
-              viewportTop: viewport.top,
+              readingY: point,
+              viewportTop,
             });
     }
   }
   if (rows.length === 0) return null;
   rows.sort((a, b) => a.screenTop - b.screenTop);
-  return { generation, reading, rows };
+  return {
+    generation,
+    reading,
+    rows,
+    ...capturedView(view, viewport.top),
+  };
+}
+
+function capturedView(view: ReaderView | undefined, top: number) {
+  return view ? { view: { ...view, top } } : {};
 }
 
 interface ReaderAnchorStore {
@@ -2231,6 +2755,45 @@ function armCarriedBy(
         };
   }
   return cause === "range" ? touchArmCarriedBy(arm, delta) : arm;
+}
+
+function clampOwnedFreeNavigationTargetEnd(
+  targetEnd: number | null,
+  geometry: ChatTimelineScrollGeometry,
+): number | null {
+  return targetEnd === null
+    ? null
+    : Math.min(targetEnd, maxScrollTop(geometry));
+}
+
+function carryOwnedFreeNavigationTargetEnd(
+  ownsFreeNavigation: boolean,
+  targetEnd: number | null,
+  delta: number,
+  cause: ChatTimelineScrollerMoveCause,
+): number | null {
+  return ownsFreeNavigation && cause === "range" && targetEnd !== null
+    ? targetEnd + delta
+    : targetEnd;
+}
+
+function classifyOwnedFreeNavigationEndLanding(
+  geometry: ChatTimelineScrollGeometry | null,
+  targetEnd: number | null,
+): "none" | "at-end" | "tail-grew-past-end" {
+  if (geometry === null || !isChatTimelineGeometryMeasurable(geometry)) {
+    return "none";
+  }
+  if (isChatTimelineAtStrictBottom(geometry)) return "at-end";
+  if (
+    targetEnd !== null &&
+    restingScrollTop(geometry) >=
+      targetEnd - CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX &&
+    maxScrollTop(geometry) >= targetEnd
+  ) {
+    return "tail-grew-past-end";
+  }
+  return "none";
 }
 
 /**
@@ -2391,6 +2954,10 @@ export function useChatTimelineFollowLatch(
   } = options;
   const permissionRef = useRef(initialScrollAtEnd);
   const onReaderContactRef = useRef(onReaderContact);
+  const readerViewRef = useRef(options.readerView);
+  useLayoutEffect(() => {
+    readerViewRef.current = options.readerView;
+  }, [options.readerView]);
   const [scrollNode, setScrollNode] = useState<HTMLElement | null>(null);
   const onFollowIntentChangeRef = useRef(onFollowIntentChange);
   const onReaderGestureRef = useRef(onReaderGesture);
@@ -2483,7 +3050,12 @@ export function useChatTimelineFollowLatch(
   const lastObservedGeometryRef = useRef<ChatTimelineScrollGeometry | null>(
     null,
   );
-  const wheelHistoryRef = useRef<WheelEndHistory>({ ends: [], last: null });
+  const wheelHistoryRef = useRef<WheelEndHistory>({
+    ends: [],
+    last: null,
+    adjustment: null,
+    translated: false,
+  });
   // A write announced under a finger read back short of what it asked for:
   // iOS holds it back and lands it after the lift, unannounced.
   const touchWriteMayLandRef = useRef(false);
@@ -2506,6 +3078,9 @@ export function useChatTimelineFollowLatch(
   // until its completion, reader input, an end navigation or unmount. Its
   // arm cannot say so - the navigation's own first report may consume it.
   const ownsFreeNavigationRef = useRef(false);
+  // The strict end an owned free navigation's latest offset write aimed at,
+  // carried with range moves until the navigation finishes or changes hands.
+  const ownedFreeNavigationTargetEndRef = useRef<number | null>(null);
   // The send's void and replacement hold automatic correction: while the
   // transcript window is voided, and through its replacement row-shape commit
   // and the frame after it. The list's content is estimates then, and WebKit reverts,
@@ -2541,6 +3116,7 @@ export function useChatTimelineFollowLatch(
   // A reader's anchor is taken under the generation in force and is good for
   // that generation only.
   const ownerGenerationRef = useRef(1);
+  const questionClampGenerationRef = useRef<number | null>(null);
   // The generation of the anchor the list was last given, until the
   // generation moves past it.
   const suppliedGenerationRef = useRef<number | null>(null);
@@ -2573,6 +3149,7 @@ export function useChatTimelineFollowLatch(
   useLayoutEffect(
     () => () => {
       ownsFreeNavigationRef.current = false;
+      ownedFreeNavigationTargetEndRef.current = null;
       if (readerAnchorSettleFrameRef.current !== null) {
         cancelAnimationFrame(readerAnchorSettleFrameRef.current);
         readerAnchorSettleFrameRef.current = null;
@@ -2644,11 +3221,11 @@ export function useChatTimelineFollowLatch(
       return;
     const list = listRef.current;
     if (!list || list.getState().readerAnchorCaptureBlocked) return;
-    const capture = captureReaderAnchor(
-      list,
-      ownerGenerationRef.current,
-      readerLandingOffsetRef.current,
-    );
+    const capture = captureReaderAnchor(list, readerViewRef.current, {
+      generation: ownerGenerationRef.current,
+      landingOffset: readerLandingOffsetRef.current,
+      typed: typedFieldRef.current,
+    });
     if (capture === null) return;
     expectedScrollTopRef.current ??= restingScrollTop(
       readScrollGeometry(list.getScrollableNode()),
@@ -2726,7 +3303,7 @@ export function useChatTimelineFollowLatch(
   // is retired before anything can hold the view against it, and a new one is
   // taken where the view settles.
   const retireReaderAnchorForMove = useCallback(
-    (reason: "move" | "touch-contact"): boolean => {
+    (reason: "move" | "answer" | "touch-contact"): boolean => {
       const keepLanding =
         reason === "touch-contact" ? readerLandingOffsetRef.current : null;
       if (permissionRef.current) return false;
@@ -2773,9 +3350,11 @@ export function useChatTimelineFollowLatch(
       geometry: ChatTimelineScrollGeometry | null,
       droppedEndWrite: boolean,
     ): void => {
-      if (move.source === "app") {
+      if (move.source !== "list") {
         readerAnchorTravelRef.current = null;
-        retireReaderAnchorForMove("move");
+        // A resize or history load can displace the sole visible card.
+        // Revealing it must not cancel the hold that resumes follow on exit.
+        retireReaderAnchorForMove(move.source === "answer" ? "answer" : "move");
         return;
       }
       const travel = readerAnchorTravelRef.current;
@@ -3019,18 +3598,22 @@ export function useChatTimelineFollowLatch(
         const field = focusedField(typed);
         const list = listRef.current;
         const node = list?.getScrollableNode();
-        typedFieldRef.current =
-          typed !== null && field !== null && list && node
-            ? {
-                ...typed,
-                contentBelowPx: contentBelowField(
-                  field,
-                  node,
-                  chatTimelineEndScrollTop(list, node),
-                ),
-                held: false,
-              }
-            : null;
+        if (typed !== null && field !== null && list && node) {
+          const contentBelowPx = contentBelowField(
+            field,
+            node,
+            chatTimelineContentEnd(list, node),
+          );
+          typedFieldRef.current = {
+            ...typed,
+            contentBelowPx,
+            shownBelowPx: contentBelowPx,
+            listedBelow: listedBelowField(list, field),
+            held: false,
+          };
+        } else {
+          typedFieldRef.current = null;
+        }
       }
       readerAnchorStore.publish({ detached: !isFollowing, capture: null });
       if (!isFollowing) noteReaderAnchorActivity();
@@ -3052,6 +3635,7 @@ export function useChatTimelineFollowLatch(
     const node = listRef.current?.getScrollableNode();
     return (
       evaluatingHeldReaderRef.current &&
+      questionClampGenerationRef.current !== ownerGenerationRef.current &&
       !concealedRef.current &&
       heldReaderMatches(held, node, {
         generation: ownerGenerationRef.current,
@@ -3241,6 +3825,7 @@ export function useChatTimelineFollowLatch(
     (
       intent: ChatTimelineReaderGestureIntent,
       wheel: WheelEvent | null,
+      stepPx: number | undefined,
     ): void => {
       const accountedBeforeInput = expectedScrollTopRef.current;
       const node = listRef.current?.getScrollableNode();
@@ -3273,6 +3858,7 @@ export function useChatTimelineFollowLatch(
       );
       const readerGestureGeneration = readerGestureGenerationRef.current;
       ownsFreeNavigationRef.current = false;
+      ownedFreeNavigationTargetEndRef.current = null;
       cancelActiveCorrection();
       const isTouchContact =
         armedReaderDepartureRef.current?.source === "touch";
@@ -3308,6 +3894,7 @@ export function useChatTimelineFollowLatch(
       // gesture's travel, but only the live chat bottom can finish it.
       const origin = gestureAccountedOrigin(readerAnchorTravelRef.current);
       readerEndCandidateRef.current = readerEndCandidateFor({
+        stepPx,
         direction: intent.direction,
         geometry,
         wheelEnds: queuedWheelEnds({
@@ -3324,6 +3911,8 @@ export function useChatTimelineFollowLatch(
         accountedOrigin: origin,
       });
       wheelHistoryRef.current.ends.length = 0;
+      wheelHistoryRef.current.adjustment = null;
+      wheelHistoryRef.current.translated = false;
       if (
         intent.publishesReaderPosition &&
         blocksAutomaticCorrection &&
@@ -3353,7 +3942,7 @@ export function useChatTimelineFollowLatch(
 
   const noteReaderGesture = useCallback(
     (intent: ChatTimelineReaderGestureIntent): void => {
-      noteReaderInput(intent, null);
+      noteReaderInput(intent, null, intent.stepPx);
     },
     [noteReaderInput],
   );
@@ -3547,8 +4136,7 @@ export function useChatTimelineFollowLatch(
       // A slice can lose the tail without changing its measured height.
       // Its edge cannot be a wheel destination when the slice extends.
       if (permissionRef.current || isTailOutsideList?.() === true) {
-        wheelHistoryRef.current.ends.length = 0;
-        wheelHistoryRef.current.last = null;
+        forgetWheelEnds(wheelHistoryRef.current);
       } else {
         noteEndBeforeGrowth(
           wheelHistoryRef.current,
@@ -3591,6 +4179,9 @@ export function useChatTimelineFollowLatch(
         delta,
         "range",
       );
+      if (ownedFreeNavigationTargetEndRef.current !== null) {
+        ownedFreeNavigationTargetEndRef.current += delta;
+      }
       // The lift a momentum travels from, as at an announced write: the clamp
       // moved the view it is read against, so travel across the clamp is the
       // same travel it was. Left behind, the clamp's own pixels would come off
@@ -3616,15 +4207,18 @@ export function useChatTimelineFollowLatch(
   );
 
   // Puts a field the person types in back where it stood with the view at the
-  // end and nothing yet come in below it.
+  // end and nothing yet come in below it (`heldFieldBelowPx`).
   const keepTypedFieldInPlace = useCallback(
     (typed: TypedField, field: HTMLElement, node: HTMLElement): void => {
-      const moved =
-        fieldFootFromEdge(field, node) +
-        typed.contentBelowPx -
-        node.clientHeight;
-      if (Math.abs(moved) <= CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX) return;
-      const top = node.scrollTop + moved;
+      const belowPx = node.clientHeight - fieldFootFromEdge(field, node);
+      const shownBelowPx =
+        window.devicePixelRatio < 1 ? typed.contentBelowPx : typed.shownBelowPx;
+      const isInPlace = [typed.contentBelowPx, shownBelowPx].every(
+        (seenPx) =>
+          Math.abs(belowPx - seenPx) <= CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX,
+      );
+      if (isInPlace) return;
+      const top = node.scrollTop + heldFieldBelowPx(typed) - belowPx;
       moveChatTimelineScroller(node, top, () => {
         node.scrollTop = top;
       });
@@ -3635,13 +4229,18 @@ export function useChatTimelineFollowLatch(
   );
 
   const holdTypedFieldOnGrowth = useCallback(
-    (list: LegendListRef, node: HTMLElement, end: number): boolean => {
+    (list: LegendListRef, node: HTMLElement): boolean => {
       const typed = typedFieldRef.current;
       const field = focusedField(typed);
       if (
         typed !== null &&
         field !== null &&
-        endLeavesTypedField(typed, field, node, end)
+        endLeavesTypedField(
+          typed,
+          field,
+          node,
+          chatTimelineContentEnd(list, node),
+        )
       ) {
         // The list may hold an end command, or still be opening at the end:
         // both are retired before they can write. Finishing the opening
@@ -3652,8 +4251,9 @@ export function useChatTimelineFollowLatch(
         list.retireReaderAnchor(retired);
         publishingDepartureRef.current = false;
         keepTypedFieldInPlace(typed, field, node);
-        setExplicitFollowIntent(false);
+        // Held first: stopping takes the reader's anchor.
         typedFieldRef.current = { ...typed, held: true };
+        setExplicitFollowIntent(false);
         return true;
       }
       return false;
@@ -3732,9 +4332,9 @@ export function useChatTimelineFollowLatch(
           cancelActiveCorrection();
           return;
         }
-        const end = chatTimelineEndScrollTop(list, node);
         // A new message can arrive between the first write and its recheck.
-        if (holdTypedFieldOnGrowth(list, node, end)) return;
+        if (holdTypedFieldOnGrowth(list, node)) return;
+        const end = chatTimelineEndScrollTop(list, node);
         correction.attempts += 1;
         // Every caller runs before the frame paints (a resize or mutation
         // callback, a layout effect, the row-measure callback, a frame), but
@@ -3807,6 +4407,7 @@ export function useChatTimelineFollowLatch(
     armedReaderDepartureRef.current = null;
     readerMomentumEndRef.current = null;
     ownsFreeNavigationRef.current = false;
+    ownedFreeNavigationTargetEndRef.current = null;
     if (grantFollow("owned-end-navigation")) createActiveCorrection();
   }, [createActiveCorrection, grantFollow, listRef]);
 
@@ -3819,8 +4420,17 @@ export function useChatTimelineFollowLatch(
     readerEndCandidateRef.current = null;
     readerMomentumEndRef.current = null;
     armedReaderDepartureRef.current = { source: "owned-navigation" };
+    ownedFreeNavigationTargetEndRef.current = null;
     ownsFreeNavigationRef.current = true;
   }, [cancelActiveCorrection, retireReaderAnchorForMove]);
+
+  const noteOwnedFreeNavigationTargetEnd = useCallback(
+    (targetEnd: number | null): void => {
+      if (!ownsFreeNavigationRef.current) return;
+      ownedFreeNavigationTargetEndRef.current = targetEnd;
+    },
+    [],
+  );
 
   const completeOwnedEndNavigation = useCallback(
     (didLandAtEnd: boolean): void => {
@@ -3900,7 +4510,14 @@ export function useChatTimelineFollowLatch(
       // animated jump's first frame, a landing clamped at the tail), and its
       // arm may already be spent on a report that arrived late. While it owns
       // the view, its completion reconciles the geometry it settles on.
-      if (ownsFreeNavigationRef.current && !isOwnedLanding) return;
+      if (ownsFreeNavigationRef.current && !isOwnedLanding) {
+        ownedFreeNavigationTargetEndRef.current =
+          clampOwnedFreeNavigationTargetEnd(
+            ownedFreeNavigationTargetEndRef.current,
+            geometry,
+          );
+        return;
+      }
       const isTouchContact = armedDeparture?.source === "touch";
       const touchArrived =
         armedDeparture?.source === "touch" &&
@@ -4004,22 +4621,34 @@ export function useChatTimelineFollowLatch(
     (readingOffsetPx: number | undefined): void => {
       if (!ownsFreeNavigationRef.current) return;
       ownsFreeNavigationRef.current = false;
+      const targetEnd = ownedFreeNavigationTargetEndRef.current;
+      ownedFreeNavigationTargetEndRef.current = null;
       if (armedReaderDepartureRef.current?.source === "owned-navigation") {
         armedReaderDepartureRef.current = null;
       }
-      const node = listRef.current?.getScrollableNode();
+      const list = listRef.current;
+      const node = list?.getScrollableNode();
       const geometry = node ? readScrollGeometry(node) : null;
-      if (
-        geometry !== null &&
-        isChatTimelineGeometryMeasurable(geometry) &&
-        isChatTimelineAtStrictBottom(geometry)
-      ) {
+      const endLanding = classifyOwnedFreeNavigationEndLanding(
+        geometry,
+        targetEnd,
+      );
+      if (endLanding !== "none" && geometry !== null) {
         reconcileStrictBottom(
           geometry,
           true,
           "free-navigation-landed-at-end",
           false,
         );
+        if (
+          endLanding === "tail-grew-past-end" &&
+          permissionRef.current &&
+          isCorrectionSuppressed?.() !== true &&
+          list !== null &&
+          node !== undefined
+        ) {
+          startEndCorrection(list, node);
+        }
         return;
       }
       setFollowIntent(false);
@@ -4032,17 +4661,20 @@ export function useChatTimelineFollowLatch(
     [
       captureReaderAnchorIfFree,
       hasCurrentReaderAnchor,
+      isCorrectionSuppressed,
       listRef,
       noteReaderAnchorActivity,
       oweDepartureAtView,
       reconcileStrictBottom,
       setFollowIntent,
+      startEndCorrection,
     ],
   );
 
   const cancelOwnedFreeNavigation = useCallback((): void => {
     if (!ownsFreeNavigationRef.current) return;
     ownsFreeNavigationRef.current = false;
+    ownedFreeNavigationTargetEndRef.current = null;
     if (armedReaderDepartureRef.current?.source === "owned-navigation") {
       armedReaderDepartureRef.current = null;
     }
@@ -4053,13 +4685,25 @@ export function useChatTimelineFollowLatch(
 
   const tryReattachReader = useCallback(
     (node: HTMLElement, geometry: ChatTimelineScrollGeometry): boolean => {
+      readerEndCandidateRef.current = noteShorterRange(
+        readerEndCandidateRef.current,
+        geometry,
+      );
       const met = readerEndCandidateMet(
         readerEndCandidateRef.current,
         geometry,
         listRef.current,
         readerGestureGenerationRef.current,
       );
-      if (met === "unreadable") readerEndCandidateRef.current = null;
+      if (met === "unreadable") {
+        // Retire the old row even if it later returns to the same size.
+        // An outstanding wheel or key step may still reach the live end.
+        const candidate = readerEndCandidateRef.current;
+        readerEndCandidateRef.current =
+          candidate?.stepPx === undefined
+            ? null
+            : { ...candidate, lostRow: true };
+      }
       if (
         met !== "met" ||
         !readerEndArrivalProven({
@@ -4153,6 +4797,18 @@ export function useChatTimelineFollowLatch(
         readerDepartureScrollTopRef.current = geometry.scrollTop;
         departureAwaitsReportRef.current = null;
         supersedePendingEndCorrection();
+      } else {
+        // A command explicitly clamped to the tail never departs from it when
+        // streaming grows `maxScroll` past `targetEnd` before its report arrives.
+        const targetEnd = ownedFreeNavigationTargetEndRef.current;
+        if (
+          targetEnd !== null &&
+          restingScrollTop(geometry) >=
+            targetEnd - CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX
+        ) {
+          return false;
+        }
+        ownedFreeNavigationTargetEndRef.current = null;
       }
       return true;
     },
@@ -4171,6 +4827,18 @@ export function useChatTimelineFollowLatch(
       publishArmedDeparture(armedDeparture, geometry);
     },
     [isCorrectionSuppressed, publishArmedDeparture],
+  );
+
+  const noteTypedFieldShown = useCallback(
+    (node: HTMLElement | null): void => {
+      if (node === null || !permissionRef.current) return;
+      typedFieldRef.current = typedFieldShownAtEnd(
+        typedFieldRef.current,
+        listRef.current,
+        node,
+      );
+    },
+    [listRef],
   );
 
   // An announced write moves the ledger, a published departure and a
@@ -4214,6 +4882,13 @@ export function useChatTimelineFollowLatch(
         delta,
         move.cause,
       );
+      ownedFreeNavigationTargetEndRef.current =
+        carryOwnedFreeNavigationTargetEnd(
+          ownsFreeNavigationRef.current,
+          ownedFreeNavigationTargetEndRef.current,
+          delta,
+          move.cause,
+        );
       const momentum = readerMomentumEndRef.current;
       if (momentum !== null) {
         readerMomentumEndRef.current = {
@@ -4235,8 +4910,8 @@ export function useChatTimelineFollowLatch(
       // `clientHeight` has not even seen - would be swallowed by that assertion
       // and charged to the reader at the next read. The content height each kind
       // of write leaves behind is in `geometryAfterAnnouncedMove`.
-      wheelHistoryRef.current.ends.length = 0;
       const lastObserved = lastObservedGeometryRef.current;
+      noteWheelAdjustment(wheelHistoryRef.current, lastObserved, move);
       if (lastObserved !== null) {
         lastObservedGeometryRef.current = geometryAfterAnnouncedMove(
           lastObserved,
@@ -4256,8 +4931,14 @@ export function useChatTimelineFollowLatch(
       }
       if (geometry !== null) noteEndWrite(move, geometry);
       noteReaderAnchorWrite(move, geometry, droppedEndWrite);
+      noteTypedFieldShown(node);
     },
-    [isDroppedEndWriteAtOrigin, noteEndWrite, noteReaderAnchorWrite],
+    [
+      isDroppedEndWriteAtOrigin,
+      noteEndWrite,
+      noteReaderAnchorWrite,
+      noteTypedFieldShown,
+    ],
   );
 
   // The first report after a lift that a held-back write may land after: a
@@ -4759,50 +5440,26 @@ export function useChatTimelineFollowLatch(
     ],
   );
 
-  /** A toward-end gesture whose arrival only a read can see. The reader
-   *  wheeled toward the end, the viewport then grew and brought the end up to
-   *  them, and the wheel moved the view nothing - so no scroll report is owed
-   *  and the report path never judges the candidate. Left unseen, the tail
-   *  growing past the arrival leaves them free at an end they asked for and
-   *  reached.
-   *
-   *  A recovering transcript holding reattachment off is answered as
-   *  `reconcileStrictBottom` answers it: the arrival survives as reached, and
-   *  the settle that lifts the hold follows it. */
-  const followReaderEndArrivalOnRead = useCallback(
-    (node: HTMLElement, geometry: ChatTimelineScrollGeometry): boolean => {
-      const met = readerEndCandidateMet(
-        readerEndCandidateRef.current,
-        geometry,
-        listRef.current,
-        readerGestureGenerationRef.current,
+  // Older messages can come in shorter by more than a reply adds: the browser
+  // then takes the view down to the new end by itself, past the field, and no
+  // correction is left to notice the reply. The view is at its end here for
+  // many other reasons, so the list has to say that something came in.
+  const holdTypedFieldAtEnd = useCallback(
+    (readerArrived: boolean): boolean => {
+      const list = listRef.current;
+      const node = list?.getScrollableNode();
+      return (
+        list !== null &&
+        node !== undefined &&
+        !readerArrived &&
+        permissionRef.current &&
+        !isLayoutHeld() &&
+        !armBlocksAutomaticCorrection(armedReaderDepartureRef.current) &&
+        isMoreListedBelow(list, typedFieldRef.current) &&
+        holdTypedFieldOnGrowth(list, node)
       );
-      if (met === "unreadable") readerEndCandidateRef.current = null;
-      if (
-        met !== "met" ||
-        !readerEndArrivalProven({
-          candidate: readerEndCandidateRef.current,
-          geometry,
-          list: listRef.current,
-          generation: readerGestureGenerationRef.current,
-          travel: readerAnchorTravelRef.current,
-        })
-      )
-        return false;
-      if (
-        !permissionRef.current &&
-        (isReattachSuppressed?.() === true ||
-          isCorrectionSuppressed?.() === true)
-      ) {
-        readerEndCandidateRef.current = reachedReaderEnd(
-          readerEndCandidateRef.current,
-          readerGestureGenerationRef.current,
-        );
-        return false;
-      }
-      return tryReattachReader(node, geometry);
     },
-    [isCorrectionSuppressed, isReattachSuppressed, listRef, tryReattachReader],
+    [holdTypedFieldOnGrowth, isLayoutHeld, listRef],
   );
 
   const reconcileMaintenanceAtStrictBottom = useCallback(
@@ -4870,6 +5527,7 @@ export function useChatTimelineFollowLatch(
         }
         return;
       }
+      if (holdTypedFieldAtEnd(observedReaderTravel || momentumArrived)) return;
       // Maintenance can be the only observable boundary after a collapsing
       // row or end-inset change passively clamps the DOM to the strict edge.
       // Reconcile before consulting permission so a stale false latch cannot
@@ -4886,6 +5544,7 @@ export function useChatTimelineFollowLatch(
     [
       cancelActiveCorrection,
       endMetDepartedReader,
+      holdTypedFieldAtEnd,
       isCorrectionSuppressed,
       isReattachSuppressed,
       listRef,
@@ -4915,11 +5574,7 @@ export function useChatTimelineFollowLatch(
           arm?.source === "touch" &&
           touchStep(arm, geometry, list) === "still"
         ) {
-          holdTypedFieldOnGrowth(
-            list,
-            node,
-            chatTimelineEndScrollTop(list, node),
-          );
+          holdTypedFieldOnGrowth(list, node);
         }
         return;
       }
@@ -4976,7 +5631,9 @@ export function useChatTimelineFollowLatch(
       return;
     }
     noteOwedDeparture(geometry);
-    if (followReaderEndArrivalOnRead(node, geometry)) return;
+    // A resize can bring the end to the reader without a scroll report.
+    // Judge the gesture here by the same rule as on a native scroll.
+    if (tryReattachReader(node, geometry)) return;
     if (followReachedReaderEnd(list, node)) return;
     if (followReaderMomentumArrival(node, momentumArrived)) return;
     if (isCorrectionSuppressed?.() === true) return;
@@ -5010,7 +5667,7 @@ export function useChatTimelineFollowLatch(
     startEndCorrection(list, node);
   }, [
     followReachedReaderEnd,
-    followReaderEndArrivalOnRead,
+    tryReattachReader,
     followReaderMomentumArrival,
     forgetCollapsedView,
     isCorrectionSuppressed,
@@ -5136,6 +5793,53 @@ export function useChatTimelineFollowLatch(
     const node = scrollNode;
     if (!node) return;
 
+    let questionExpiry: number | null = null;
+    let leavingQuestion: LeavingQuestion | null = null;
+    const watchingQuestion = (): boolean =>
+      !!readerViewRef.current?.focused &&
+      !permissionRef.current &&
+      !typedFieldRef.current?.held &&
+      !concealedRef.current;
+    const handleQuestionLeaving = (event: Event): void => {
+      if (!watchingQuestion() || !(event.target instanceof Element)) return;
+      const card = event.target.closest("[data-request-card]");
+      if (!card) return;
+      const blockId =
+        card.closest<HTMLElement>("[data-block-id]")?.dataset.blockId;
+      if (!blockId) return;
+      const rect = card.getBoundingClientRect();
+      const viewport = node.getBoundingClientRect();
+      if (rect.top >= viewport.bottom || rect.bottom <= viewport.top) return;
+      const generation = ownerGenerationRef.current;
+      if (
+        leavingQuestion?.blockId !== blockId ||
+        leavingQuestion.generation !== generation ||
+        leavingQuestion.height < rect.height
+      ) {
+        leavingQuestion = {
+          blockId,
+          height: rect.height,
+          gap: distanceFromEnd(readScrollGeometry(node)),
+          generation,
+        };
+      }
+
+      // Away from the end a quiet hold may never be reported again. Allow
+      // the row measurement, content resize and held-reader check to run,
+      // then discard the change before an unrelated shrink can claim it.
+      if (questionExpiry !== null) cancelAnimationFrame(questionExpiry);
+      let frames = 4;
+      const expire = (): void => {
+        questionExpiry = null;
+        if (leavingQuestion === null) return;
+        frames -= 1;
+        if (frames === 0) leavingQuestion = null;
+        else questionExpiry = requestAnimationFrame(expire);
+      };
+      questionExpiry = requestAnimationFrame(expire);
+    };
+    node.addEventListener(QUESTION_PAGE_LEAVING, handleQuestionLeaving);
+
     let heldFrame: number | null = null;
     let renderedContentObserver: MutationObserver | null = null;
     const content = node.querySelector(
@@ -5198,6 +5902,19 @@ export function useChatTimelineFollowLatch(
       heldFrame = requestAnimationFrame(() => {
         heldFrame = null;
         refreshHeldEvidence();
+        const previous = leavingQuestion;
+        const held = heldReaderRef.current;
+        if (previous && held && !held.needsRecheck) {
+          leavingQuestion = null;
+          if (watchingQuestion() && questionAtEndShrank(previous, held)) {
+            // The card brought the end to the reader. Retire the unreachable
+            // position so that later replies cannot restore it. Even an exact
+            // fit is not evidence the reader chose to follow.
+            if (held.remainder > 0) retireReaderAnchorForMove("move");
+            questionClampGenerationRef.current = ownerGenerationRef.current;
+            return;
+          }
+        }
         evaluatingHeldReaderRef.current = true;
         try {
           const replay = pendingReplayRef.current;
@@ -5250,6 +5967,7 @@ export function useChatTimelineFollowLatch(
       heldReaderRef.current = {
         node,
         generation: detail.generation,
+        remainder: detail.remainder,
         key: detail.key,
         geometry: readScrollGeometry(node),
         capture,
@@ -5302,6 +6020,9 @@ export function useChatTimelineFollowLatch(
           publishesReaderPosition: true,
         },
         wheel,
+        wheel?.deltaMode === WheelEvent.DOM_DELTA_PIXEL
+          ? wheel.deltaY
+          : undefined,
       );
       const arm = armedReaderDepartureRef.current;
       if (arm?.source === "gesture" && direction === "away-from-end") {
@@ -5495,6 +6216,7 @@ export function useChatTimelineFollowLatch(
       readerGestureGenerationRef.current += 1;
       lastReaderInputAtRef.current = performance.now();
       ownsFreeNavigationRef.current = false;
+      ownedFreeNavigationTargetEndRef.current = null;
       cancelActiveCorrection();
       readerEndCandidateRef.current = null;
       readerMomentumEndRef.current = null;
@@ -5722,16 +6444,19 @@ export function useChatTimelineFollowLatch(
         isEditableEventTarget(target)
       ) {
         const held = typedFieldRef.current?.held === true;
+        // A held view stands above the end, and stays there.
+        const contentBelowPx = held
+          ? node.clientHeight - fieldFootFromEdge(target, node)
+          : contentBelowField(
+              target,
+              node,
+              endAtFieldFocus(target, list, node),
+            );
         typedFieldRef.current = {
           owner: new WeakRef(target.closest("[data-request-card]") ?? target),
-          // A held view stands above the end, and stays there.
-          contentBelowPx: held
-            ? node.clientHeight - fieldFootFromEdge(target, node)
-            : contentBelowField(
-                target,
-                node,
-                chatTimelineEndScrollTop(list, node),
-              ),
+          contentBelowPx,
+          shownBelowPx: contentBelowPx,
+          listedBelow: listedBelowField(list, target),
           held,
         };
       }
@@ -5873,6 +6598,8 @@ export function useChatTimelineFollowLatch(
         CHAT_TIMELINE_SCROLLER_MOVED_EVENT,
         noteScrollerMoved,
       );
+      if (questionExpiry !== null) cancelAnimationFrame(questionExpiry);
+      node.removeEventListener(QUESTION_PAGE_LEAVING, handleQuestionLeaving);
       node.removeEventListener(CHAT_TIMELINE_APP_REVEAL_EVENT, handleAppReveal);
       window.removeEventListener("keydown", handleTabKeyDown, {
         capture: true,
@@ -6009,6 +6736,7 @@ export function useChatTimelineFollowLatch(
       if (concealedRef.current === concealed) return;
       concealedRef.current = concealed;
       if (concealed) {
+        forgetWheelEnds(wheelHistoryRef.current);
         readerAnchorTravelRef.current = null;
         readerEndCandidateRef.current = null;
         readerMomentumEndRef.current = null;
@@ -6036,6 +6764,7 @@ export function useChatTimelineFollowLatch(
       noteReaderKeyAtEnd,
       beginOwnedEndNavigation,
       beginOwnedFreeNavigation,
+      noteOwnedFreeNavigationTargetEnd,
       completeOwnedFreeNavigation,
       cancelOwnedFreeNavigation,
       completeOwnedEndNavigation,
@@ -6059,6 +6788,7 @@ export function useChatTimelineFollowLatch(
     [
       beginOwnedEndNavigation,
       beginOwnedFreeNavigation,
+      noteOwnedFreeNavigationTargetEnd,
       cancelOwnedFreeNavigation,
       canHoldReaderAnchor,
       closeStructuralHold,

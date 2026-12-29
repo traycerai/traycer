@@ -2,9 +2,7 @@
 // `chat-turn-minimap.test.tsx` suite: that suite never wraps the component in
 // a router, so `useRouter({ warn: false })` resolves to `undefined` there and
 // the dismissal effect never runs at all. This suite supplies a REAL
-// `RouterContextProvider` over a memory history - the same technique
-// `mobile-history-swipe-navigation.test.tsx` uses for the desktop/mobile
-// gesture suites - so `router.history.subscribe` sees genuine navigations
+// `RouterContextProvider` over a memory history, so `router.history.subscribe` sees genuine navigations
 // rather than a mock. Gesture recognition itself is out of scope here; only
 // the wiring from a history notification to `setOpen` is under test.
 import type { LegendListRef } from "@legendapp/list/react";

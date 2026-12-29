@@ -1,5 +1,8 @@
 import { useLayoutEffect, useMemo, useState, type ReactNode } from "react";
-import type { Message } from "@traycer/protocol/persistence/epic/schemas";
+import type {
+  ChatEvent,
+  Message,
+} from "@traycer/protocol/persistence/epic/schemas";
 import { ChatMessages } from "@/components/chat/chat-messages";
 import { useSubagentDrillIn } from "@/components/chat/segments/subagent-open-as-chat";
 import { CourierConversationScope } from "@/components/courier/courier-conversation-scope";
@@ -72,6 +75,7 @@ interface SavedConversationProps {
   readonly botName: string;
   readonly kind: ChatTitleKind;
   readonly messages: ReadonlyArray<Message>;
+  readonly events?: readonly ChatEvent[];
   readonly hidden: HiddenChat | null;
   /** The bot's workers in the task, by id. */
   readonly workers?: Readonly<Record<string, string>>;
@@ -114,7 +118,7 @@ function Conversation(props: SavedConversationProps): ReactNode {
   const rendered = useRenderedMessages(
     {
       messages,
-      events: [],
+      events: props.events ?? [],
       rowContext: {},
       setupCardWindows: [],
       pendingUserMessages: [],
@@ -202,6 +206,7 @@ function Conversation(props: SavedConversationProps): ReactNode {
 
 function openSession({
   botName,
+  kind,
   workers = {},
 }: SavedConversationProps): OpenedStoreForTest {
   const session = openFixtureSession({
@@ -229,7 +234,7 @@ function openSession({
           title: botName,
           hostId: HOST_ID,
           userId: SAVED_CONVERSATION_VIEWER_ID,
-          chatKind: "bot",
+          chatKind: kind === "agent" ? "agent" : "bot",
           createdAt: 1,
           updatedAt: 1,
         }),

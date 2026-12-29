@@ -160,6 +160,39 @@ test("only rows in a narrow list stack their approval fields", async ({
   }
 });
 
+test("a browser host question leads its real pending approval row, with bot text below", async ({
+  page,
+}) => {
+  await page.goto(`${fixture("bot-chat-approval-card")}?scene=browser`);
+  const queue = page.getByTestId("approval-prompt");
+  const row = queue.locator('[data-testid="approval-row"]');
+  await expect(row).toHaveCount(1);
+
+  await expect(row).toContainText("Allow this action in the browser?");
+  await expect(row).toContainText("Open example.com");
+  await expect(row).toContainText(
+    "Use the signed-in session in the current browser.",
+  );
+  await expect(row).not.toContainText(
+    "The judge blocked this action and gave no reason.",
+  );
+  const question = await row
+    .getByText("Allow this action in the browser?", { exact: true })
+    .boundingBox();
+  const title = await row
+    .getByText("Open example.com", { exact: true })
+    .boundingBox();
+  const message = await row
+    .getByText("Use the signed-in session in the current browser.", {
+      exact: true,
+    })
+    .boundingBox();
+  if (question === null || title === null || message === null)
+    throw new Error("The browser approval row has no layout for its prompt");
+  expect(title.y).toBeGreaterThan(question.y);
+  expect(message.y).toBeGreaterThan(title.y);
+});
+
 test("Approve all approves the two answerable approvals and leaves the cautious one and the judge's", async ({
   page,
 }, testInfo) => {

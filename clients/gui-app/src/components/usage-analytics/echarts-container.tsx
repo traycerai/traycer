@@ -10,6 +10,7 @@ import * as echarts from "echarts/core";
 import { SVGRenderer } from "echarts/renderers";
 import type { EChartsType } from "echarts/core";
 import type { DashboardBarOption } from "@/lib/factory-dashboard/dashboard-bar-chart";
+import type { SandboxDailyCostOption } from "@/lib/usage-analytics/sandbox-daily-cost-chart";
 import type { UsageChartOption } from "@/lib/usage-analytics/usage-chart-option";
 
 // Tree-shaken registration: only the pieces the usage chart draws with. The
@@ -27,7 +28,10 @@ echarts.use([
 ]);
 
 export interface EChartsContainerProps {
-  readonly option: UsageChartOption | DashboardBarOption;
+  readonly option:
+    | UsageChartOption
+    | DashboardBarOption
+    | SandboxDailyCostOption;
   readonly className: string;
   /** The chart is a single opaque graphic to assistive tech - name it. */
   readonly ariaLabel: string;

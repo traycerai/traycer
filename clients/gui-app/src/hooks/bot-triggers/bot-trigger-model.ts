@@ -1,4 +1,8 @@
 import {
+  connectorCatalogueIdForProvider,
+  connectorOffered,
+} from "@traycer/protocol/environment/connector-catalogue";
+import {
   connectorBindingWriteSchema,
   type ConnectorBindingDetails,
   type ConnectorBindingRead,
@@ -95,6 +99,11 @@ export function triggerProvider(provider: string): boolean {
   return !CHANNEL_PROVIDERS.has(provider) && provider !== "webhook";
 }
 
+/** A person adds and edits such a trigger. A Traycer trigger only the bot does. */
+export function setByHand(provider: string): boolean {
+  return triggerProvider(provider) && provider !== "traycer";
+}
+
 /**
  * The server filters bindings to the environment's current installs.
  * Channel providers have a separate section in the dialog, and a bot's
@@ -155,6 +164,17 @@ export function serviceLabels(service: BotTriggerServiceAdvertisement) {
       : "";
   const serviceName = account === "" ? provider : `${provider} (${account})`;
   return { provider, account, serviceName };
+}
+
+/** A saved trigger can still need Reconnect when a new one can't be added. */
+export function canAddTrigger({
+  provider,
+  connected,
+}: BotTriggerServiceAdvertisement): boolean {
+  return (
+    connected ||
+    connectorOffered(connectorCatalogueIdForProvider(provider) ?? provider)
+  );
 }
 
 /** A disconnected service can show the rows it retained. */

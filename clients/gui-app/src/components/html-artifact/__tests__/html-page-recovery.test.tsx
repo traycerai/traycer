@@ -86,24 +86,30 @@ function waiting(page: ServedPage, url: string) {
   });
 }
 
-it("waits on the same page with capped backoff, then leaves the loaded document alone", async () => {
+const failureNotice = "Couldn't load this page from its host.";
+
+it("keeps the failure notice through retries and leaves the loaded document alone", async () => {
   render(tab(true));
   await flush();
-  let frame = onScreen("Report");
+  const first = onScreen("Report");
+  let frame = first;
+  waiting(pageIn(frame), frame.src);
+  const notice = screen.getByText(failureNotice);
+  const retry = screen.getByRole("button", { name: "Retry" });
   for (const delay of [1000, 2000, 4000, 8000, 15000, 15000]) {
-    waiting(pageIn(frame), frame.src);
-    expect(screen.getByText("Loading…")).toBeTruthy();
+    if (frame !== first) waiting(pageIn(frame), frame.src);
+    expect(screen.getByRole("button", { name: "Retry" })).toBe(retry);
     await advance(delay - 1);
     expect(onScreen("Report")).toBe(frame);
     await advance(1);
     const next = onScreen("Report");
     expect(next).not.toBe(frame);
     expect(next.src).toContain("index.html");
-    expect(screen.getByText("Loading…")).toBeTruthy();
+    expect(screen.getByText(failureNotice)).toBe(notice);
     frame = next;
   }
   await pageIn(frame).serve();
-  expect(screen.queryByText("Loading…")).toBeNull();
+  expect(screen.queryByText(failureNotice)).toBeNull();
   act(() => task.setState({ hostTransportStatus: "reconnecting" }));
   act(() => task.setState({ hostTransportStatus: "open" }));
   await advance(60_000);
@@ -130,9 +136,7 @@ it("pauses while hidden, wakes on reconnect and stops on a refusal", async () =>
   page.open();
   page.notify("traycer/notifications/page-unreachable", {});
   await advance(60_000);
-  expect(
-    screen.getByText("Couldn't load this page from its host."),
-  ).toBeTruthy();
+  expect(screen.getByText(failureNotice)).toBeTruthy();
   expect(onScreen("Report")).toBe(next);
 });
 
@@ -210,5 +214,5 @@ it("retires the old retry when a new version of the same page starts loading", a
   const retry = onScreen("Report");
   expect(retry).not.toBe(replacement);
   await pageIn(retry).serve();
-  expect(screen.queryByText("Loading…")).toBeNull();
+  expect(screen.queryByText(failureNotice)).toBeNull();
 });

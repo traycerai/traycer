@@ -1,5 +1,4 @@
-import { resolveDiffThemeName } from "@/lib/git/diff-rendering";
-import { useThemeRevision } from "@/providers/use-theme-revision";
+import { useDiffThemeName } from "@/lib/git/diff-rendering";
 import type { DiffsThemeNames } from "@pierre/diffs";
 import { WorkerPoolContext } from "@pierre/diffs/react";
 import {
@@ -73,9 +72,8 @@ export function DiffWorkerPoolProvider(
   props: DiffWorkerPoolProviderProps,
 ): ReactNode {
   const poolSize = useMemo(() => computePoolSize(), []);
-  useThemeRevision();
   const themeContext = use(ResolvedThemeContext);
-  const currentTheme: DiffsThemeNames = resolveDiffThemeName(
+  const currentTheme: DiffsThemeNames = useDiffThemeName(
     themeContext?.resolvedTheme ?? "dark",
   );
   const pool = useSyncExternalStore(
@@ -129,11 +127,10 @@ function ThemeSync(): ReactNode {
   // Defensive: in tests that mount without <ThemeProvider> (e.g. app-shell
   // bridge tests), the context is null. Skip the sync; production always has
   // ThemeProvider above this.
-  useThemeRevision();
   const themeContext = use(ResolvedThemeContext);
   const pool = use(WorkerPoolContext);
   const resolvedTheme = themeContext?.resolvedTheme;
-  const themeName = resolveDiffThemeName(resolvedTheme ?? "dark");
+  const themeName = useDiffThemeName(resolvedTheme ?? "dark");
 
   useEffect(() => {
     if (resolvedTheme === undefined || pool === undefined) return;

@@ -1,4 +1,11 @@
 import "../../../../__tests__/test-browser-apis";
+import {
+  hostDirectoryEntryModule,
+  hostStreamClientForModule,
+  streamAuthRevalidatorModule,
+  tabHostIdModule,
+  runnerOpenExternalLinkModule,
+} from "@/components/browser-tile/__tests__/browser-peek-tile-module-mocks";
 import { act, cleanup, fireEvent, screen } from "@testing-library/react";
 import { buildProviderRouterSource } from "@/providers/__tests__/keybinding-router-source";
 import { renderPeekTile } from "@/components/browser-tile/__tests__/browser-peek-tile-render";
@@ -10,12 +17,7 @@ import {
   clearScreencastOwner,
   agentOpenedHeldHereSessions,
   peekSessions,
-  hostDirectoryEntryModule,
-  hostStreamClientForModule,
   liveStream as fixtureLiveStream,
-  streamAuthRevalidatorModule,
-  tabHostIdModule,
-  runnerOpenExternalLinkModule,
   type FakeStreamSession,
 } from "@/components/browser-tile/__tests__/browser-peek-tile-stream-fixture";
 import { BrowserPeekTile } from "@/components/browser-tile/browser-peek-tile";

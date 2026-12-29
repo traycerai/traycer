@@ -74,8 +74,14 @@ interface WebhookPressState {
     what: WebhookReplaced,
     webhook: ConnectorWebhook,
   ) => void;
-  /** A copy that worked, which also ends what the line says of one that failed. */
-  readonly markCopied: (bindingId: string, part: WebhookCopyPart) => void;
+  /**
+   * A copy that worked, which also ends what the line says of one that failed.
+   * `part` is null for one that gives the tool neither value.
+   */
+  readonly markCopied: (
+    bindingId: string,
+    part: WebhookCopyPart | null,
+  ) => void;
 }
 
 /**

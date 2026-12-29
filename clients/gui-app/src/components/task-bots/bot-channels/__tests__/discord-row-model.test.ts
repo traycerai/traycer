@@ -11,7 +11,14 @@ const SINCE = Date.parse("2026-12-20T09:15:00.000Z");
 const SERVER = { serverId: "1", name: "Alpha" };
 
 function inServer(state: BotInDiscord["state"]): BotInDiscord {
-  return { id: "row-1", server: SERVER, name: "Triage Bot", state };
+  return {
+    canEdit: true,
+    installKey: "K",
+    id: "row-1",
+    server: SERVER,
+    name: "Triage Bot",
+    state,
+  };
 }
 
 const LIVE = inServer({
@@ -23,6 +30,8 @@ const LIVE = inServer({
 });
 
 const PERSON_WAIT: BotInDiscord = {
+  canEdit: true,
+  installKey: null,
   id: "row-1",
   server: null,
   name: "Triage Bot",

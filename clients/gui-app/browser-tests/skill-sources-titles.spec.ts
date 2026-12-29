@@ -133,6 +133,21 @@ test("says the whole sentence in each row on a phone, where there is no room for
   ).toBeLessThanOrEqual(1);
 });
 
+test("shows the full repository name above its menu when the row stacks", async ({
+  page,
+}) => {
+  // The full-width panel needs no allowance for a 195px sidebar.
+  const table = await openSources(page, { width: 125, height: 800 }, "");
+  const row = rowOf(table, HANDLE);
+  const name = row.getByText(HANDLE, { exact: true }).first();
+  const menu = row.getByRole("button", { name: `More for ${HANDLE}` });
+  const title = await boxOf(name);
+  expect((await boxOf(menu)).y).toBeGreaterThanOrEqual(title.y + title.height);
+  expect(
+    await name.evaluate((element) => element.scrollWidth - element.clientWidth),
+  ).toBeLessThanOrEqual(0);
+});
+
 for (const { width, query } of [
   { width: 1144, query: "" },
   { width: 760, query: "" },

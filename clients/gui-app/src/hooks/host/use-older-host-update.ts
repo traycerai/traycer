@@ -20,11 +20,9 @@ import type {
   OlderHostUpdateState,
 } from "@traycer-clients/shared/platform/runner-host";
 
-const AGENTS_WORKING =
-  "Your agents are still working. This computer updates when they finish. If one is waiting for your answer, stop it to update.";
-const STOPPING_AGENTS = "Stopping your agents to update this computer…";
+import { olderHostWork } from "@/lib/host/older-host-work";
+
 const UPDATE_STATE_COPY = {
-  "host-busy": AGENTS_WORKING,
   "check-failed": "Couldn't check for updates. The app tries again on its own.",
   "no-update":
     "No update is available for this computer yet. The app checks again on its own.",
@@ -34,7 +32,8 @@ export interface OlderHostUpdate {
   readonly update: () => void;
   /** Ends the work that holds this computer's update back; `null` without any. */
   readonly stopWork: {
-    readonly message: string;
+    readonly state: Extract<OlderHostUpdateState, { kind: "host-busy" }>;
+    readonly label: string;
     readonly update: () => void;
   } | null;
   readonly pending: boolean;
@@ -120,18 +119,21 @@ function useLocalHostUpdate(local: boolean) {
   const status = useRunnerHostControllerStatusQuery();
   const state = local ? (status.data?.olderHostUpdate ?? null) : null;
   const run = (force: boolean) => apply.mutate({ trigger: "manual", force });
-  // The host stays busy until its agents have stopped.
   const stopping = apply.isPending && apply.variables.force;
   return {
     run,
     pending: apply.isPending,
     error: apply.error,
     stopWork:
-      state?.kind === "host-busy"
-        ? { message: state.message, update: () => run(true) }
+      state?.kind === "host-busy" && state.activity !== "idle"
+        ? {
+            state,
+            label: olderHostWork(state.activity).button,
+            update: () => run(true),
+          }
         : null,
     ...(stopping
-      ? { localStatus: STOPPING_AGENTS, failure: null }
+      ? { localStatus: "Stopping work to update this computer…", failure: null }
       : describeLocalUpdate(local ? apply.data : undefined, state)),
   };
 }
@@ -148,12 +150,21 @@ function describeLocalUpdate(
       failure: { message: state.message, code: state.errorCode },
     };
   }
+  if (state?.kind === "host-busy") {
+    return {
+      localStatus:
+        state.activity === "idle"
+          ? "This computer will update shortly."
+          : olderHostWork(state.activity).status,
+      failure: null,
+    };
+  }
   if (state !== null) {
     return { localStatus: UPDATE_STATE_COPY[state.kind], failure: null };
   }
   if (outcome === undefined) return { localStatus: null, failure: null };
   if (outcome.kind === "busy") {
-    return { localStatus: AGENTS_WORKING, failure: null };
+    return { localStatus: olderHostWork(null).status, failure: null };
   }
   if (outcome.kind === "deferred") {
     return { localStatus: outcome.message, failure: null };

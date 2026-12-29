@@ -593,7 +593,9 @@ describe("Triggers reads that fail", () => {
     });
 
     expect(await screen.findByText("Couldn't load Triggers.")).toBeTruthy();
-    expect(screen.queryByText("Linear")).toBeNull();
+    // The known row stays, and nothing on it can be changed.
+    expect(screen.getByText("Repo One · Push")).toBeTruthy();
+    expect(screen.getByRole("switch").hasAttribute("disabled")).toBe(true);
     expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
 
     server.state.bindingsFailure = null;

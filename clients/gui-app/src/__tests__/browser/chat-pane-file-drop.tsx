@@ -39,6 +39,7 @@ import { useSubagentDrillIn } from "@/components/chat/segments/subagent-open-as-
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
+import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { ChatSessionMessagesSurface } from "@/components/epic-canvas/renderers/chat-tile";
 import type { ChatRestoreContextValue } from "@/components/chat/chat-restore-context-core";
@@ -370,6 +371,7 @@ export function Fixture(): ReactElement {
                   coldRewrittenMessageIds={EMPTY_SET}
                   backgroundItems={state.backgroundItems}
                   scrollRequest={null}
+                  onEndRequestTaken={sampleNoop}
                   onScrollRequestSettled={sampleNoop}
                   systemOverlayActive={false}
                   getMessageActions={() => null}
@@ -466,6 +468,8 @@ const driver: PaneDropDriver = {
   },
   setSkin: (skin) => {
     if (setSkinState === null) throw new Error("the fixture is not mounted");
+    // Simulate a local pick, then deliver its list. A bare skin change is automatic.
+    setCourierDetailedView(CHAT_ID, !skin);
     setSkinState(skin);
   },
   neighbourDrops: () => neighbourDropCount,

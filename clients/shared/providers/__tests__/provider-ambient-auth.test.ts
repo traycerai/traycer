@@ -78,7 +78,7 @@ function signedOutTerminal(managed: readonly ManagedRow[]): ProviderFixture {
 }
 
 describe("defaultProfileForSignedOutTerminal", () => {
-  it.each(["claude-code", "codex", "antigravity", "grok"] as const)(
+  it.each(["claude-code", "codex", "antigravity", "grok", "kiro"] as const)(
     "names the signed-in profile when %s's Terminal login is signed out",
     (providerId) => {
       expect(

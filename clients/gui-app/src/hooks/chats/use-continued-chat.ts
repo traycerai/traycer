@@ -3,6 +3,7 @@ import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import { makeChatOpenTileRef } from "@/lib/chats/chat-open-tile-ref";
+import { publicIdOfHeldChat } from "@/lib/chats/held-chat-public-id";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -83,19 +84,23 @@ export function useReopenContinuedChatTab(tab: {
   const { firstId } = useContinuedChatFirstId(handle, chatId);
   useEffect(() => {
     if (handle === null || firstId === null) return;
-    const chats = handle.store.getState().chats.byId;
-    if (!Object.hasOwn(chats, firstId)) return;
-    const chat = chats[firstId];
+    const { chats, chatRecordRefs } = handle.store.getState();
+    if (!Object.hasOwn(chats.byId, firstId)) return;
+    const chat = chats.byId[firstId];
+    const address = {
+      taskId: handle.epicId,
+      chatId: firstId,
+      ownerHostId: chat.hostId,
+      ownerUserId: chat.userId,
+    };
     useEpicCanvasStore.getState().replacePublishedChatTileInTab(
       viewTabId,
       paneId,
       instanceId,
       makeChatOpenTileRef({
-        taskId: handle.epicId,
-        chatId: firstId,
+        ...address,
+        publicId: publicIdOfHeldChat(address, chatRecordRefs),
         name: chat.title,
-        ownerHostId: chat.hostId,
-        ownerUserId: chat.userId,
         ownerIsUnreachable: false,
         ownerRefusesStore: false,
         sessionHostId: handle.hostId,

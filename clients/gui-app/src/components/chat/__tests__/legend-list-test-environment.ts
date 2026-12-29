@@ -1,8 +1,27 @@
 import { act } from "@testing-library/react";
 import { onTestFinished, vi } from "vitest";
 
-const VIEWPORT_HEIGHT_PX = 700;
-const VIEWPORT_WIDTH_PX = 800;
+const defaultViewport = { width: 800, height: 700 };
+let viewport = defaultViewport;
+let courierActionRoomLayout: "not-laid-out" | "narrow" = "not-laid-out";
+
+/** By default a chat here has room for the buttons; call this for the narrow layout with the dots. */
+export function setNarrowCourierLayout(): void {
+  courierActionRoomLayout = "narrow";
+  onTestFinished(() => {
+    courierActionRoomLayout = "not-laid-out";
+  });
+}
+
+export function setLegendListViewportSize(width: number, height: number): void {
+  viewport = { width, height };
+  vi.stubGlobal("innerHeight", height);
+  vi.stubGlobal("innerWidth", width);
+  onTestFinished(() => {
+    viewport = defaultViewport;
+    vi.unstubAllGlobals();
+  });
+}
 export const ITEM_HEIGHT_PX = 90;
 const SPACER_HEIGHT_PX = 40;
 const LARGE_CONTENT_ROW_COUNT = 400;
@@ -202,7 +221,7 @@ function heightFor(element: HTMLElement): number {
   if (isEmptyBlock(element)) {
     return 0;
   }
-  return VIEWPORT_HEIGHT_PX;
+  return viewport.height;
 }
 
 /**
@@ -244,6 +263,9 @@ function topFor(element: HTMLElement): number {
  * `chat-timeline.test.tsx` and any other suite that mounts a real (unmocked)
  * `@legendapp/list` instance - the old message-list library's testing
  * context had no LegendList equivalent, so this replaces it.
+ * By default the action-room measuring copy has zero width, as an unlaid-out
+ * element does, so its first button layout is retained. Tests that call
+ * `setNarrowCourierLayout` measure it at the viewport width like other elements.
  */
 export function installLegendListViewportMetrics(): void {
   const scrollTopByElement = new WeakMap<HTMLElement, number>();
@@ -252,7 +274,7 @@ export function installLegendListViewportMetrics(): void {
   const getBoundingClientRectSpy = vi
     .spyOn(HTMLElement.prototype, "getBoundingClientRect")
     .mockImplementation(function (this: HTMLElement) {
-      return rectOf(0, topFor(this), VIEWPORT_WIDTH_PX, heightFor(this));
+      return rectOf(0, topFor(this), viewport.width, heightFor(this));
     });
 
   const clientHeightSpy = vi
@@ -262,8 +284,11 @@ export function installLegendListViewportMetrics(): void {
     });
   const clientWidthSpy = vi
     .spyOn(HTMLElement.prototype, "clientWidth", "get")
-    .mockImplementation(function () {
-      return VIEWPORT_WIDTH_PX;
+    .mockImplementation(function (this: HTMLElement) {
+      return this.dataset.testid === "courier-action-room" &&
+        courierActionRoomLayout === "not-laid-out"
+        ? 0
+        : viewport.width;
     });
   const offsetHeightSpy = vi
     .spyOn(HTMLElement.prototype, "offsetHeight", "get")
@@ -273,7 +298,7 @@ export function installLegendListViewportMetrics(): void {
   const offsetWidthSpy = vi
     .spyOn(HTMLElement.prototype, "offsetWidth", "get")
     .mockImplementation(function () {
-      return VIEWPORT_WIDTH_PX;
+      return viewport.width;
     });
   const scrollHeightSpy = vi
     .spyOn(HTMLElement.prototype, "scrollHeight", "get")
@@ -290,7 +315,7 @@ export function installLegendListViewportMetrics(): void {
   const scrollWidthSpy = vi
     .spyOn(HTMLElement.prototype, "scrollWidth", "get")
     .mockImplementation(function () {
-      return VIEWPORT_WIDTH_PX;
+      return viewport.width;
     });
 
   // jsdom's scrollTop setter is a no-op; LegendList's initialScrollAtEnd

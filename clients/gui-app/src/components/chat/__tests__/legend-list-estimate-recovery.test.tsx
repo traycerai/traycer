@@ -1265,6 +1265,43 @@ describe("LegendList estimate recovery", () => {
       expect(scrollNode.scrollTop).toBe(endBefore + first + second);
     });
 
+    // An instant `scrollToEnd` issued from the end writes where the view
+    // already is. It still has to stay held while its target row grows.
+    it("follows a last row that grows right after an instant command that moved nothing", async () => {
+      const listRef = createRef<LegendListRef | null>();
+      render(
+        createTranscriptList(rows(70), listRef, { data: false, size: true }),
+      );
+      act(() => {
+        fireAllResizeObservers();
+      });
+      await settleLegendList();
+      const list = listRef.current;
+      if (list === null) throw new Error("LegendList ref did not mount");
+      act(() => {
+        void list.scrollToEnd({ animated: false });
+      });
+      await settleLegendList();
+      const scrollNode = list.getScrollableNode();
+      const endBefore = scrollNode.scrollTop;
+      expect(endBefore).toBeGreaterThan(0);
+
+      act(() => {
+        void list.scrollToEnd({ animated: false });
+      });
+      await advanceLegendListFrames(1);
+      expect(scrollNode.scrollTop).toBe(endBefore);
+      const before = measured(list.getState().sizeAtIndex(69));
+      act(() => {
+        list.setItemSize("row-69", { height: before + 28, width: 800 });
+      });
+      const grown = measured(list.getState().sizeAtIndex(69)) - before;
+      expect(grown).toBeGreaterThan(0);
+      await advanceLegendListFrames(3);
+
+      expect(scrollNode.scrollTop).toBe(endBefore + grown);
+    });
+
     // A row above the target can also take the content below the view. The list
     // then moves the view to the clamped end by writing its own offset, with no
     // adjust to carry the command's record along, and a browser clamps its

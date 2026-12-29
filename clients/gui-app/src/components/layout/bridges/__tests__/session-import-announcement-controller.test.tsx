@@ -137,10 +137,13 @@ function renderWithReadiness(
 
 function resetStores(): void {
   useAuthStore.setState({ status: "signed-in" });
-  useOnboardingStore.setState({ completedAt: Date.now(), step: 0 });
+  useOnboardingStore.setState({ completedAt: Date.now() });
   useOnboardingTourOpenStore.getState().setOpen(false);
   useFirstTaskGuideStore.getState().prepare();
-  useFeatureAnnouncementsStore.setState({ consumed: {} });
+  useFeatureAnnouncementsStore.setState({
+    consumed: {},
+    claim: useFeatureAnnouncementsStore.getInitialState().claim,
+  });
   window.localStorage.clear();
 }
 
@@ -197,7 +200,7 @@ describe("<SessionImportAnnouncementController />", () => {
   });
 
   it("does not show before onboarding is complete", () => {
-    useOnboardingStore.setState({ completedAt: null, step: 0 });
+    useOnboardingStore.setState({ completedAt: null });
     render(<SessionImportAnnouncementController />);
 
     expect(toastMock).not.toHaveBeenCalled();
@@ -206,7 +209,7 @@ describe("<SessionImportAnnouncementController />", () => {
   it("shows for a user who finished onboarding before the feature existed", async () => {
     // The whole point of the toast: an older install has a completion
     // stamp and no `session-import` record, since the id did not exist.
-    useOnboardingStore.setState({ completedAt: 1, step: 0 });
+    useOnboardingStore.setState({ completedAt: 1 });
     render(<SessionImportAnnouncementController />);
 
     await waitFor(() => {
@@ -254,6 +257,30 @@ describe("<SessionImportAnnouncementController />", () => {
     expect(
       useFeatureAnnouncementsStore.getState().consumed["session-import"],
     ).toBeDefined();
+  });
+
+  it("shows after the move ask when its claim was won while the ask held", async () => {
+    const answer = Promise.withResolvers<boolean>();
+    const claim = vi.fn(() => answer.promise);
+    useFeatureAnnouncementsStore.setState({ claim });
+    const { rerender } = render(<SessionImportAnnouncementController />);
+    expect(claim).toHaveBeenCalledTimes(1);
+
+    moveAskHoldMock.value = true;
+    rerender(<SessionImportAnnouncementController />);
+    await act(async () => {
+      useFeatureAnnouncementsStore.setState({
+        consumed: { "session-import": 1 },
+      });
+      answer.resolve(true);
+      await answer.promise;
+    });
+    expect(toastMock).not.toHaveBeenCalled();
+
+    moveAskHoldMock.value = false;
+    rerender(<SessionImportAnnouncementController />);
+    expect(toastMock).toHaveBeenCalledTimes(1);
+    expect(claim).toHaveBeenCalledTimes(1);
   });
 
   it("keeps a shown announcement up when the move ask begins", async () => {

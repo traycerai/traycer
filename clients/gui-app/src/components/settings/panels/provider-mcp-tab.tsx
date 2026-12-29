@@ -446,7 +446,6 @@ function ProviderMcpTabBody(props: {
   // One of the person's settings: the host forwards Remove as the item's
   // delete, so the confirmation names where it really goes.
   const deleteTargetPersonal = usePersonalEntryApplied(
-    "mcp",
     providerId === "antigravity" ? null : deleteTarget,
     effectiveScope,
   );
@@ -957,7 +956,7 @@ function ProviderMcpTabBody(props: {
       ) : null}
 
       <McpServerList
-        markTarget={{ entryKind: "mcp", providerId, scope: effectiveScope }}
+        markTarget={{ providerId, scope: effectiveScope }}
         canAdd={canAddEffective}
         onAdd={() => {
           setAddOpen(true);
@@ -1724,7 +1723,6 @@ function McpServerRow(props: {
   // One of the person's settings: the host forwards only Remove and the
   // tool switches for it, so turning the server on or off is the dashboard's.
   const personal = usePersonalEntryApplied(
-    "mcp",
     props.markTarget.providerId === "antigravity" ? null : server.name,
     props.markTarget.scope,
   );

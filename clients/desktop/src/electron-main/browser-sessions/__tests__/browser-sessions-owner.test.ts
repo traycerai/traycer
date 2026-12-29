@@ -124,6 +124,14 @@ const SEED: BrowserStorageState = {
   origins: [],
 };
 
+const openPage = {
+  kind: "openTab",
+  hasBinaryPayload: false,
+  requestId: "open-1",
+  sessionId: null,
+  url: "https://example.com/",
+} as const;
+
 function snapshotFrame(): BrowserSessionsServerFrame {
   return { kind: "snapshot", hasBinaryPayload: false, sessions: [] };
 }
@@ -2782,13 +2790,7 @@ describe("the browser.sessions jar plane lives in main", () => {
   it("relays a renderer's tab request onto the stream verbatim", async () => {
     const session = await openLiveStream(harness, registry, "window-1");
 
-    registry.send("window-1", OPEN_REQUEST, {
-      kind: "openTab",
-      hasBinaryPayload: false,
-      requestId: "open-1",
-      sessionId: null,
-      url: "https://example.com/",
-    });
+    registry.send("window-1", OPEN_REQUEST, openPage);
 
     expect(session.framesOfKind("openTab")).toHaveLength(1);
   });
@@ -4169,10 +4171,9 @@ describe("remote desktop lifecycle readiness, capability gating, and acceptance"
     registry.dispose();
   });
 
-  it("tells a home listed with no owner, as the person's own, when a hostless desktop reconnects", async () => {
+  it("keeps browsing without a saved sign-in ledger when an unknown remote reconnects", async () => {
     const harness = createRegistryHarness();
     const homeId = "remote-unowned-row";
-    // An authn that ignores `include=owner` lists the person's homes so.
     const homeEntry = { ...personalRemoteEntry(homeId), owner: null };
     harness.localHostId = null;
     harness.publishDirectoryEntry(homeId, homeEntry);
@@ -4192,13 +4193,9 @@ describe("remote desktop lifecycle readiness, capability gating, and acceptance"
     home.emitStatus("open");
     home.emit(snapshotFrame(), null);
 
-    expect(home.framesOfKind("primaryProfileForgetLedger").at(-1)).toEqual({
-      kind: "primaryProfileForgetLedger",
-      hasBinaryPayload: false,
-      forgetAllAt: 99,
-      domains: [],
-      revision: 3,
-    });
+    expect(home.framesOfKind("primaryProfileForgetLedger")).toEqual([]);
+    registry.send("window-home", { ...OPEN_REQUEST, hostId: homeId }, openPage);
+    expect(home.framesOfKind("openTab")).toEqual([openPage]);
     registry.dispose();
   });
 
@@ -5011,6 +5008,169 @@ describe("a removal from this desktop's own jar", () => {
     issuedAt: 1,
   };
 
+  const personal = personalRemoteEntry("remote");
+  const unknown = { ...personal, owner: null };
+  const remoteKey = { ...OPEN_REQUEST, hostId: personal.hostId };
+
+  it.each(["at lookup", "during resolve", "after open"])(
+    "starts normal personal sync when ownership is confirmed %s, without replaying offline changes",
+    async (when) => {
+      const harness = createRegistryHarness();
+      const { hostId } = personal;
+      harness.resolveHost = async () => personal;
+      const registry = new BrowserSessionsRegistry(harness.deps);
+      harness.jar.primaryRemovals.push({
+        userId: "user-1",
+        hostId,
+        removal: { removalId: "earlier", delta: signOut },
+      });
+      if (when === "after open") {
+        harness.resolveHost = async () => unknown;
+        const prior = await openStreamWithVersion(
+          harness,
+          registry,
+          "window",
+          hostId,
+          7,
+        );
+        registry.send("window", remoteKey, openPage);
+        expect(prior.framesOfKind("openTab")).toEqual([openPage]);
+        harness.jar.emitDelta({
+          ...signOut,
+          cookies: SEED.cookies,
+          issuedAt: 2,
+        });
+        expect(prior.framesOfKind("primaryProfileDelta")).toEqual([]);
+        expect(harness.jar.primaryRemovals).toHaveLength(1);
+        harness.resolveHost = async () => personal;
+      }
+      harness.jar.ledger = {
+        forgetAllAt: 5,
+        domains: [{ domain: "later.example", forgottenAt: 6 }],
+        revision: 3,
+      };
+      harness.jar.emitLedgerChange();
+      if (when === "during resolve") {
+        // The directory has the replacement before the old resolve returns.
+        vi.spyOn(harness.deps.directory, "resolve").mockResolvedValueOnce(
+          unknown,
+        );
+      }
+      const next = harness.nextClient();
+      harness.publishDirectoryEntry(hostId, personal);
+      if (when !== "after open") registry.open("window", remoteKey);
+      const session = (await next).sessions[0];
+      if (when === "after open")
+        expect(harness.clients[0]?.sessions[0]?.closed).toBe(true);
+      if (!session) throw new Error("expected the personal connection");
+      session.negotiatedSchemaVersion = { major: 2, minor: 7 };
+      session.emitStatus("open");
+      // Let the asynchronous device label arrive before the host snapshot.
+      await vi.waitFor(() =>
+        expect(
+          session.framesOfKind("remoteDesktopLifecycleReady"),
+        ).toHaveLength(1),
+      );
+      session.emit(snapshotFrame(), null);
+      registry.send("window", remoteKey, openPage);
+      expect(session.sentFrames).toEqual([
+        {
+          kind: "remoteDesktopLifecycleReady",
+          hasBinaryPayload: false,
+          desktopWindowId: "window",
+          deviceLabel: null,
+        },
+        { kind: "nativeGuestReleaseRouteCapability", hasBinaryPayload: false },
+        {
+          kind: "electronTabLifecycleReady",
+          hasBinaryPayload: false,
+          coLocatedHostId: "host-1",
+          desktopWindowId: "window",
+        },
+        {
+          kind: "primaryProfileForgetLedger",
+          hasBinaryPayload: false,
+          ...harness.jar.ledger,
+        },
+        {
+          kind: "primaryProfileDelta",
+          hasBinaryPayload: false,
+          ...signOut,
+          removalId: "earlier",
+          removalsOnly: true,
+        },
+        openPage,
+      ]);
+      registry.dispose();
+    },
+  );
+
+  it("keeps an unknown remote's accepted partition separate and retires its stream on team discovery", async () => {
+    const harness = createRegistryHarness();
+    harness.resolveHost = async () => unknown;
+    harness.deps = {
+      ...harness.deps,
+      remotePartitions: {
+        ...harness.deps.remotePartitions,
+        captureCookies: async () => [],
+      },
+    };
+    const registry = new BrowserSessionsRegistry(harness.deps);
+    const session = await openStreamWithVersion(
+      harness,
+      registry,
+      "window",
+      unknown.hostId,
+      14,
+    );
+    session.emit(acceptanceFrame("window", true), null);
+    await vi.waitFor(() =>
+      expect(
+        session.framesOfKind("remotePartitionCookiesSnapshot"),
+      ).toHaveLength(1),
+    );
+    session.emit(
+      {
+        kind: "capturePrimaryProfile",
+        hasBinaryPayload: false,
+        requestId: "one",
+        standing: false,
+      },
+      null,
+    );
+    session.emit(
+      {
+        kind: "storeKeyWrapRequest",
+        hasBinaryPayload: false,
+        requestId: "wrap",
+        rawKey: "cmF3S2V5",
+      },
+      null,
+    );
+    harness.jar.emitDelta({
+      ...signOut,
+      cookies: SEED.cookies,
+      removedKeys: [],
+    });
+    harness.jar.emitLedgerChange();
+    expect(harness.jar.captures).toBe(0);
+    expect(harness.jar.wrapped).toEqual([]);
+    registry.send("window", remoteKey, openPage);
+    expect(session.framesOfKind("openTab")).toEqual([openPage]);
+    harness.publishDirectoryEntry(
+      unknown.hostId,
+      remoteEntryOwnedBy(unknown.hostId, TEAM_OWNER),
+    );
+    expect(session.closed).toBe(true);
+    expect(session.sentFrames.map(({ kind }) => kind)).toEqual([
+      "remoteDesktopLifecycleReady",
+      "nativeGuestReleaseRouteCapability",
+      "remotePartitionCookiesSnapshot",
+      "openTab",
+    ]);
+    registry.dispose();
+  });
+
   function removalAnswer(removalId: string): BrowserSessionsServerFrame {
     return {
       kind: "primaryProfileRemovalApplied",
@@ -5624,6 +5784,38 @@ describe("a personal sandbox and the saved logins", () => {
       ),
     ).toEqual([]);
     expect(session.framesOfKind("forgetLogins")).toHaveLength(1);
+    registry.dispose();
+  });
+
+  it("sends a sandbox that refused this desktop the removals made afterwards on the same connection", async () => {
+    const harness = harnessWithHosts([
+      sandboxEntryOwnedBy(SANDBOX_ID, PERSONAL_OWNER),
+    ]);
+    const { registry, session } = await openSandbox(harness);
+    session.emit(acceptanceFrame("window-1", false), null);
+    expect(session.framesOfKind("primaryProfileForgetLedger")).toMatchObject([
+      harness.jar.ledger,
+    ]);
+    harness.jar.emitDelta(SIGN_IN);
+    expect(session.framesOfKind("primaryProfileDelta")).toEqual([]);
+
+    // Remove all, then one site signed in to again and removed by itself.
+    harness.jar.ledger = {
+      forgetAllAt: 99,
+      domains: [{ domain: "later.example", forgottenAt: 120 }],
+      revision: 3,
+    };
+    harness.jar.emitLedgerChange();
+
+    expect(session.framesOfKind("primaryProfileForgetLedger").slice(1)).toEqual(
+      [
+        {
+          kind: "primaryProfileForgetLedger",
+          hasBinaryPayload: false,
+          ...harness.jar.ledger,
+        },
+      ],
+    );
     registry.dispose();
   });
 

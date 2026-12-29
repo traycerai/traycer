@@ -1,3 +1,4 @@
+import { checkedLandingHost } from "@/lib/drafts/__tests__/checked-landing-host";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
@@ -11,6 +12,7 @@ import {
 import { withDraftTestRequestMethods } from "@/lib/drafts/__tests__/draft-test-request-methods";
 import {
   landingDocument,
+  CHECKED_STORE_ID,
   listDraftsOnHost,
   OWNER_HOST_ID,
 } from "@/lib/drafts/__tests__/draft-listing-test-support";
@@ -263,6 +265,8 @@ async function recordOwnerListingWrites(
 ): Promise<readonly DraftWrite[]> {
   const subscribed = Promise.withResolvers<void>();
   const writes: DraftWrite[] = [];
+  checkedLandingHost(OWNER_HOST_ID);
+  const storeId = CHECKED_STORE_ID;
   const session = acquireDraftMirrorSession({
     hostId: OWNER_HOST_ID,
     client: withDraftTestRequestMethods({
@@ -271,6 +275,7 @@ async function recordOwnerListingWrites(
           return Promise.resolve({
             drafts: rows,
             tombstones: [],
+            storeId,
             snapshotSeq: 1,
             scopeId: null,
           });
@@ -447,14 +452,18 @@ describe("landing draft host-mirror bookkeeping", () => {
       .getState()
       .setDraftSettings(draftId, LIVE_CLAUDE_SETTINGS);
 
+    const storeId = checkedLandingHost(hostId);
+    let listed: DraftDocument[] = [];
+    const subscribed = Promise.withResolvers<void>();
     const session = acquireDraftMirrorSession({
       hostId,
       client: withDraftTestRequestMethods({
         request: (method: string, params: unknown) => {
           if (method === "drafts.list") {
             return Promise.resolve({
-              drafts: [],
+              drafts: listed,
               tombstones: [],
+              storeId,
               snapshotSeq: 0,
               scopeId: null,
             });
@@ -464,7 +473,7 @@ describe("landing draft host-mirror bookkeeping", () => {
             return Promise.resolve({
               draft: frozenLandingHostDocument(
                 write.draftId,
-                7,
+                write.revision + 1,
                 FROZEN_CLAUDE_SETTINGS,
               ),
             });
@@ -472,9 +481,10 @@ describe("landing draft host-mirror bookkeeping", () => {
           return Promise.reject(new Error(`unexpected ${method}`));
         },
       }) as never,
-      streamClient: fakeDraftStreamClient(),
+      streamClient: signallingDraftStreamClient(() => subscribed.resolve()),
       timing: { debounceMs: 0, maxWaitMs: 0 },
     });
+    await subscribed.promise;
     await session.flush([draftId]);
 
     const findDraft = (id: string) =>
@@ -516,12 +526,9 @@ describe("landing draft host-mirror bookkeeping", () => {
       ultracode: false,
     });
 
-    expect(
-      applyLandingHostDocument(
-        frozenLandingHostDocument(draftId, 11, null),
-        EMPTY_LANDING_DRAFT_CONTENT,
-      ),
-    ).toBe(true);
+    listed = [frozenLandingHostDocument(draftId, 11, null)];
+    await session.refresh();
+    expect(findDraft(draftId)?.hostRevision).toBe(11);
     expect(settingsOf(draftId)).toBeNull();
 
     useLandingDraftStore
@@ -863,6 +870,7 @@ describe("landing draft host-mirror bookkeeping", () => {
       const hostId = "host-setup-expiry";
       const upserts: string[] = [];
       bindLandingAdoptionHost(hostId);
+      const storeId = checkedLandingHost(hostId);
       const session = acquireDraftMirrorSession({
         hostId,
         client: withDraftTestRequestMethods({
@@ -871,6 +879,7 @@ describe("landing draft host-mirror bookkeeping", () => {
               return Promise.resolve({
                 drafts: [],
                 tombstones: [],
+                storeId,
                 snapshotSeq: 0,
                 scopeId: null,
               });
@@ -1402,7 +1411,7 @@ describe("landing draft host-mirror bookkeeping", () => {
         expect(persistedLandingDraftIds()).not.toContain(oldest.draftId);
 
         await reloadWebLandingAndTabs();
-        await listDraftsOnHost(rows, [], OWNER_HOST_ID);
+        await recordOwnerListingWrites(rows, oldest.draftId);
         resetDraftMirrorCoordinatorForTests();
         const edit = landingDocument(oldest.draftId, 1, "Unsent edit").portable
           .content;

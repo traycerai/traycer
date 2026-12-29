@@ -9,7 +9,6 @@ import type { AuthService } from "@/lib/auth/auth-service";
 import { useAuthService } from "@/lib/host";
 import { authQueryKeys } from "@/lib/query-keys";
 import { signedInUserId, useAuthStore } from "@/stores/auth/auth-store";
-import { useOnboardingStore } from "@/stores/onboarding/onboarding-store";
 import {
   recordWhatsNewOpening,
   useWhatsNewProgressStore,
@@ -56,8 +55,7 @@ export function useWhatsNewTold(): boolean {
   );
   useEffect(() => {
     if (!untold || userId === null || data === undefined) return;
-    const { completedAt } = useOnboardingStore.getState();
-    recordWhatsNewOpening(userId, openingFor(data, completedAt));
+    recordWhatsNewOpening(userId, openingFor(data));
   }, [data, untold, userId]);
   return untold && !isError && failureCount === 0;
 }

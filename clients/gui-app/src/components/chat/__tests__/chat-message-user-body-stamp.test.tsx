@@ -29,8 +29,12 @@ import {
   Conversation,
   Stamped,
 } from "@/components/chat/__tests__/chat-message-user-body-fixture-components";
-import { courierClockLabel } from "@/components/courier/courier-time-label";
-import { courierWidestClockLabel } from "@/components/courier/courier-time-label";
+import {
+  courierBubbleTimeLabel,
+  courierClockLabel,
+  courierDayLabel,
+  courierWidestClockLabel,
+} from "@/components/courier/courier-time-label";
 import type { CourierThreadMarks } from "@/components/courier/courier-thread-marks";
 import { type ReactNode } from "react";
 
@@ -115,11 +119,10 @@ describe("its time in the bubble", () => {
     const { rerender } = render(
       <Stamped bubbles hidden={false} message={sending} />,
     );
+    const expectedLabel = courierBubbleTimeLabel(SENT_AT, Date.now());
     const stamp = screen.getByTestId("courier-bubble-stamp");
-    expect(stamp.querySelector("time")?.textContent).toBe(
-      courierClockLabel(SENT_AT),
-    );
-    expect(stamp.textContent).toBe(courierClockLabel(SENT_AT));
+    expect(stamp.querySelector("time")?.textContent).toBe(expectedLabel);
+    expect(stamp.textContent).toBe(expectedLabel);
 
     rerender(
       <Stamped
@@ -146,10 +149,8 @@ describe("its time in the bubble", () => {
     );
     expect(screen.getByTestId("courier-bubble-stamp")).toBe(stamp);
     expect(screen.queryByTestId("courier-waiting")).toBeNull();
-    expect(stamp.querySelector("time")?.textContent).toBe(
-      courierClockLabel(SENT_AT),
-    );
-    expect(stamp.textContent).toBe(courierClockLabel(SENT_AT));
+    expect(stamp.querySelector("time")?.textContent).toBe(expectedLabel);
+    expect(stamp.textContent).toBe(expectedLabel);
   });
 
   it("keeps the room for its corner the same for a status and for any clock", () => {
@@ -186,10 +187,29 @@ describe("its time in the bubble", () => {
       marksAt(new Date(2026, 5, 10, 12, 0).getTime()),
     );
 
-    expect(sending).toBe(JSON.stringify(courierWidestClockLabel()));
-    expect(waiting).toBe(sending);
+    const now = Date.now();
+    const sendingNow = roomOf(
+      { ...text, statusLabel: "Sending" },
+      marksAt(now),
+    );
+    const waitingFromYesterday = roomOf(
+      { ...text, statusLabel: "Sent" },
+      marksAt(now - 24 * 60 * 60_000),
+    );
+    const justNow = roomOf(text, marksAt(now));
+    const oneMinuteAgo = roomOf(text, marksAt(now - 60_000));
+    const tenMinutesAgo = roomOf(text, marksAt(now - 10 * 60_000));
+
+    const expectedRoom = `${courierDayLabel(SENT_AT, Date.now())} at ${courierWidestClockLabel()}`;
+    expect(sending).toBe(JSON.stringify(expectedRoom));
     expect(beforeNoon).toBe(sending);
     expect(atNoon).toBe(sending);
+    expect(justNow).toBe(JSON.stringify("59 minutes ago"));
+    expect(sendingNow).toBe(justNow);
+    expect(waiting).toBe(justNow);
+    expect(waitingFromYesterday).toBe(justNow);
+    expect(oneMinuteAgo).toBe(justNow);
+    expect(tenMinutesAgo).toBe(justNow);
   });
 
   it("is hidden by the Layout timestamps setting for sending and stored rows, with Waiting in its own room only while held", () => {
@@ -224,33 +244,49 @@ describe("its time in the bubble", () => {
     ).toBe(JSON.stringify("Waiting"));
   });
 
-  it("keeps the room for its corner the same while the message is sent, waiting and taken: the widest clock's, and at least 5.75em", () => {
-    const roomOf = (message: ChatMessageModel) => {
+  it("keeps a 9.2em room for a short time label while sent, waiting and taken", () => {
+    const now = Date.now();
+    const marksAt = (at: number): CourierThreadMarks => ({
+      ...MARKS,
+      personBubbleTime: new Map([
+        ["message-1", { at, label: courierClockLabel(at) }],
+      ]),
+    });
+    const roomOf = (message: ChatMessageModel, marks: CourierThreadMarks) => {
       const { container } = render(
-        <Stamped bubbles hidden={false} message={message} />,
+        <CourierThreadContext value={marks}>
+          <Conversation bubbles>
+            <UserMessageBody actions={null} message={message} />
+          </Conversation>
+        </CourierThreadContext>,
       );
       const frame = container.querySelector<HTMLElement>(
         "[data-courier-stamp-frame]",
       );
       const room = {
         label: frame?.style.getPropertyValue("--courier-stamp"),
-        least: frame?.style.getPropertyValue("--courier-stamp-min"),
+        width: frame?.style.getPropertyValue("--courier-stamp-width"),
       };
       cleanup();
       return room;
     };
     const text = plainUserMessage("Investigate this failure.");
-    const sending = roomOf({ ...text, statusLabel: "Sending" });
-    const waiting = roomOf({ ...text, statusLabel: "Sent" });
-    const taken = roomOf(text);
+    const sending = roomOf({ ...text, statusLabel: "Sending" }, marksAt(now));
+    const waiting = roomOf(
+      { ...text, statusLabel: "Sent" },
+      marksAt(now - 24 * 60 * 60_000),
+    );
+    const taken = roomOf(text, marksAt(now));
 
-    expect(taken.label).toBe(JSON.stringify(courierWidestClockLabel()));
+    expect(taken.label).toBe(JSON.stringify("59 minutes ago"));
     expect(sending).toEqual(taken);
     expect(waiting).toEqual(taken);
     expect(waiting.label).not.toContain("waiting for");
-    // A least width in the time's own em, so a typeface swap or a new
-    // minute leaves the room as it was.
-    expect(taken.least).toBe("5.75em");
+    expect(taken.width).toBe("9.2em");
+
+    const dayAndClock = roomOf(text, marksAt(now - 21 * 24 * 60 * 60_000));
+    expect(dayAndClock.label).toMatch(/\d+ at \d/u);
+    expect(dayAndClock.width).toBe("auto");
   });
 
   it("draws a waiting message's bar in full strength, and a send not yet acknowledged faded with its time", () => {
@@ -278,7 +314,7 @@ describe("its time in the bubble", () => {
     );
     expect(screen.getByTestId("courier-bubble-stamp")).toBe(stamp);
     expect(screen.queryByTestId("courier-waiting")).toBeNull();
-    expect(stamp.textContent).toBe(courierClockLabel(SENT_AT));
+    expect(stamp.textContent).toBe(courierBubbleTimeLabel(SENT_AT, Date.now()));
     expect(
       view.container.querySelector("[data-courier-stamp-body].opacity-55"),
     ).not.toBeNull();
@@ -399,14 +435,13 @@ describe("a message on its way: its time, a thin bar, and the waiting bar while 
         expect(stamp.textContent).toBe("");
         expect(bubble?.textContent).toBe(TEXT);
       } else {
+        const expectedLabel = courierBubbleTimeLabel(SENT_AT, Date.now());
         expect(screen.queryByTestId("courier-waiting")).toBeNull();
-        expect(stamp.textContent).toBe(courierClockLabel(SENT_AT));
+        expect(stamp.textContent).toBe(expectedLabel);
         expect(stamp.querySelector("time")?.getAttribute("datetime")).toBe(
           new Date(SENT_AT).toISOString(),
         );
-        expect(bubble?.textContent).toBe(
-          `${TEXT}${courierClockLabel(SENT_AT)}`,
-        );
+        expect(bubble?.textContent).toBe(`${TEXT}${expectedLabel}`);
       }
     },
   );
@@ -436,9 +471,10 @@ describe("a message on its way: its time, a thin bar, and the waiting bar while 
     const view = render(row(STATES[0].message, null, {}));
     const stamp = screen.getByTestId("courier-bubble-stamp");
     const bar = sendingBar();
+    const expectedLabel = courierBubbleTimeLabel(SENT_AT, Date.now());
     expect(bar).not.toBeNull();
     expect(screen.queryByTestId("courier-waiting")).toBeNull();
-    expect(stamp.textContent).toBe(courierClockLabel(SENT_AT));
+    expect(stamp.textContent).toBe(expectedLabel);
 
     view.rerender(row(STATES[2].message, null, {}));
     expect(screen.getByTestId("courier-bubble-stamp")).toBe(stamp);
@@ -450,7 +486,7 @@ describe("a message on its way: its time, a thin bar, and the waiting bar while 
     view.rerender(row(STATES[3].message, null, {}));
     expect(screen.getByTestId("courier-bubble-stamp")).toBe(stamp);
     expect(screen.queryByTestId("courier-waiting")).toBeNull();
-    expect(stamp.textContent).toBe(courierClockLabel(SENT_AT));
+    expect(stamp.textContent).toBe(expectedLabel);
     expect(sendingBar()).toBeNull();
   });
 

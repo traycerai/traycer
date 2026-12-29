@@ -96,6 +96,17 @@ async function readMidList(list: Locator) {
   });
 }
 
+/** The rows are changed before the click is over. */
+async function press(page: Page, name: string): Promise<void> {
+  await page.getByRole("button", { name }).click();
+}
+
+async function scrollToNewest(list: Locator): Promise<void> {
+  await list.evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+  });
+}
+
 async function expectRowAt(
   list: Locator,
   place: { readonly testId: string; readonly top: number },
@@ -148,9 +159,68 @@ test.describe("communication graph message panel", () => {
     const list = await openPanel(page);
     const place = await readMidList(list);
 
-    await page.getByRole("button", { name: "Add newer rows" }).click();
-    await expect(rowNumbered(list, 350)).toBeAttached();
+    await press(page, "Add newer rows");
 
+    await expect(list.getByTestId(/^comm-graph-detail-row-/)).toHaveCount(100);
+    await expectRowAt(list, place);
+    // They are drawn as the reader comes near them.
+    await scrollToNewest(list);
+    await expect(rowNumbered(list, 350)).toBeAttached();
+  });
+
+  test("leaves the reader mid-list when late messages come in below", async ({
+    page,
+  }) => {
+    const list = await openPanel(page);
+    const place = await readMidList(list);
+
+    await press(page, "Add late messages");
+
+    await expect(rowNumbered(list, 1_001)).toBeAttached();
+    await expect(list.getByTestId(/^comm-graph-detail-row-/)).toHaveCount(100);
+    await expectRowAt(list, place);
+  });
+
+  test("holds the newest row and its focus as late messages come in above it", async ({
+    page,
+  }) => {
+    const list = await openPanel(page);
+    await readMidList(list);
+    await scrollToNewest(list);
+    const newest = rowNumbered(list, 250);
+    await expect(newest).toBeInViewport({ ratio: 1 });
+    const agent = newest.getByRole("button").first();
+    await agent.focus();
+
+    // Not a click, which would take the focus.
+    await page
+      .getByRole("button", { name: "Add late messages" })
+      .dispatchEvent("click");
+
+    await expect(rowNumbered(list, 2_000)).toBeAttached();
+    await expect(newest).toBeInViewport({ ratio: 1 });
+    await expect(agent).toBeFocused();
+  });
+
+  test("stays at the newest row, or at the reader's, as the texts come in", async ({
+    page,
+  }) => {
+    const list = await openPanel(page);
+    await press(page, "Texts");
+    await expect(list.getByTestId(/^comm-graph-detail-preview-/)).toHaveCount(
+      0,
+    );
+    await scrollToNewest(list);
+
+    await press(page, "Texts");
+    await expect(list.getByTestId(/^comm-graph-detail-preview-/)).toHaveCount(
+      100,
+    );
+    await expect(rowNumbered(list, 250)).toBeInViewport({ ratio: 1 });
+
+    await press(page, "Texts");
+    const place = await readMidList(list);
+    await press(page, "Texts");
     await expectRowAt(list, place);
   });
 
@@ -164,10 +234,60 @@ test.describe("communication graph message panel", () => {
     });
     const place = await readMidList(list);
 
-    await page.getByRole("button", { name: "Drop the oldest rows" }).click();
+    await press(page, "Drop the oldest rows");
     await expect(rowNumbered(list, 170)).toHaveCount(0);
     await expect(rowNumbered(list, 171)).toBeAttached();
 
     await expectRowAt(list, place);
+  });
+
+  test.describe("too low for a header", () => {
+    // Under the 8.75rem where the title stands in the list, above the rows.
+    test.use({ viewport: { width: 1280, height: 130 } });
+
+    test("keeps the row under the title where it was as older rows are drawn", async ({
+      page,
+    }) => {
+      const list = await openPanel(page);
+      await list.evaluate((element) => {
+        element.style.overflowAnchor = "none";
+      });
+      const title = list.locator("[data-comm-graph-list-note]");
+      await expect(title).toHaveCount(1);
+
+      const { before, after } = await rowNumbered(list, 151).evaluate(
+        async (row) => {
+          const element = row.parentElement;
+          if (element === null) throw new Error("the row is in no list");
+          const read = () => ({
+            top:
+              row.getBoundingClientRect().top -
+              element.getBoundingClientRect().top,
+            rowsBefore: Array.from(element.children).indexOf(row),
+          });
+          element.scrollTop = 0;
+          // The scroll event, which draws, comes after this reading.
+          const first = read();
+          await new Promise<void>((resolve) => {
+            const observer = new MutationObserver(() => {
+              const older = element.querySelector(
+                '[data-testid="comm-graph-detail-row-host-a-51"]',
+              );
+              if (older === null) return;
+              observer.disconnect();
+              resolve();
+            });
+            observer.observe(element, { childList: true });
+          });
+          return { before: first, after: read() };
+        },
+      );
+
+      // The premise: the title stood above the row, then the older rows did too.
+      expect(before.rowsBefore).toBe(1);
+      expect(before.top).toBeGreaterThan(0);
+      expect(after.rowsBefore).toBe(101);
+      expect(Math.abs(after.top - before.top)).toBeLessThanOrEqual(1);
+    });
   });
 });

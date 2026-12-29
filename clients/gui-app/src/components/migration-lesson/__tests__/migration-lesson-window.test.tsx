@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useSyncExternalStore } from "react";
 import {
   act,
   cleanup,
@@ -28,6 +29,7 @@ import {
   type WindowTaskOptions,
 } from "@/components/migration-lesson/test-support/lesson-task-rig";
 import {
+  HIDDEN_LESSONS,
   lessonSnapshot,
   parsed,
 } from "@/stores/epics/open-epic/test-support/migration-lesson-stream-rig";
@@ -51,14 +53,29 @@ function dueLesson(
 
 const unknownWords = vi.hoisted(() => ({
   openThere: "Open this task there to update it." as string | null,
+  listeners: new Set<() => void>(),
+  subscribe: (listener: () => void) => {
+    unknownWords.listeners.add(listener);
+    return () => unknownWords.listeners.delete(listener);
+  },
+  change: (openThere: string | null) => {
+    unknownWords.openThere = openThere;
+    for (const listener of unknownWords.listeners) listener();
+  },
+}));
+
+vi.mock("@/components/chat-role-change/ask-what-can-change", () => ({
+  AskWhatCanChange: () => null,
 }));
 
 vi.mock("@/components/task-bots/task-panel/use-not-updated-words", () => ({
-  useNotUpdatedWords: () => ({
-    line: "Not updated yet",
-    notice: "",
-    openThere: unknownWords.openThere,
-  }),
+  useNotUpdatedWords: () => {
+    const openThere = useSyncExternalStore(
+      unknownWords.subscribe,
+      () => unknownWords.openThere,
+    );
+    return { line: "Not updated yet", notice: "", openThere };
+  },
 }));
 
 beforeEach(() => {
@@ -71,7 +88,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.useRealTimers();
   useWhatsNewStore.getState().close();
-  unknownWords.openThere = "Open this task there to update it.";
+  unknownWords.change("Open this task there to update it.");
   useAuthStore.setState(useAuthStore.getInitialState(), true);
 });
 
@@ -126,10 +143,12 @@ function taskWithChats(
   chats: readonly ChatRecordSummaryV116[],
 ): WindowTaskOptions {
   return {
+    ...defaultTask(),
     ignoreCloseAbort: false,
     epicId: undefined,
     firstFrameIsMigration: false,
     listAnswer: () => Promise.resolve(listOf(chats)),
+    cloudListAnswer: () => Promise.resolve({ chats: [] }),
     closeAnswer: () => Promise.resolve(saved()),
   };
 }
@@ -536,6 +555,19 @@ describe("the migration lesson window", () => {
     expect(screen.getByTestId("epic-conversion-loss-dialog")).not.toBeNull();
   });
 
+  it.each(HIDDEN_LESSONS)(
+    "shows lost items at once for hidden $lesson.state",
+    async (hidden) => {
+      // A lesson closed before in the same task holds nothing back any more.
+      const epicId = `lost-items-hidden-${hidden.lesson.state}`;
+      const task = await openTask({ ...defaultTask(), epicId });
+      await task.waitForWholeList();
+      await sayWithLostDocument(task, hidden);
+      expect(task.windowNode()).toBeNull();
+      expect(screen.getByTestId("epic-conversion-loss-dialog")).not.toBeNull();
+    },
+  );
+
   it("shows lost items when the current lesson word is none", async () => {
     const listAnswer = deferred<ListResponse>();
     const task = await openTask({
@@ -565,6 +597,39 @@ describe("the migration lesson window", () => {
     expect(task.windowNode()).toBeNull();
     expect(screen.getByTestId("epic-conversion-loss-dialog")).not.toBeNull();
     listAnswer.resolve(listOf([]));
+  });
+
+  it("closes the lesson when due becomes hidden, without saving a close", async () => {
+    const task = await dueTask(FIRST_MIGRATED_AT, "off");
+    await task.say(
+      {
+        state: "hidden",
+        lesson: { state: "due", migratedAt: FIRST_MIGRATED_AT },
+      },
+      EPOCH_ONE,
+    );
+    expect(task.windowNode()).toBeNull();
+    expect(task.closeCalls()).toHaveLength(0);
+  });
+
+  it("opens when hidden due becomes plain due", async () => {
+    const migratedAt = FIRST_MIGRATED_AT + 60;
+    const task = await openTask(defaultTask());
+    await task.waitForWholeList();
+    await task.say(
+      {
+        state: "hidden",
+        lesson: { state: "due", migratedAt },
+      },
+      EPOCH_ONE,
+    );
+    expect(task.rig.handle.store.getState().lesson).toEqual({
+      state: "hidden",
+      lesson: { state: "due", migratedAt },
+    });
+    expect(task.windowNode()).toBeNull();
+    await task.say(dueLesson(migratedAt, "off"), EPOCH_ONE);
+    await waitFor(() => expect(task.windowNode()).not.toBeNull());
   });
 
   it("keeps the lesson open when Learn more is pressed", async () => {
@@ -989,9 +1054,12 @@ describe("the migration lesson window", () => {
       screen.getAllByText("Open this task there to update it."),
     ).toHaveLength(1);
 
-    unknownWords.openThere = null;
-    task.renderAgain({});
-    expect(screen.queryByText("Open this task there to update it.")).toBeNull();
+    unknownWords.change(null);
+    await waitFor(() =>
+      expect(
+        screen.queryByText("Open this task there to update it."),
+      ).toBeNull(),
+    );
     expect(screen.getByText("Not updated yet")).not.toBeNull();
   });
 

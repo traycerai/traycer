@@ -222,7 +222,8 @@ function SlackRowEnd({
             label: "Remove from Slack",
             external: false,
             destructive: true,
-            disabled: disabled || slack.statusUnread,
+            asksRemoval: true,
+            disabled: disabled || slack.statusUnread || slack.statusFetching,
             onSelect: () => setAsking(true),
           },
         ]
@@ -269,7 +270,7 @@ function SlackRowEnd({
         title={`Remove ${handle} from Slack?`}
         description={slackRemovalLine(slack.service)}
         cascadeSummary={null}
-        blockedReason={null}
+        blockedReason={slack.statusFetching ? "" : null}
         actionLabel="Remove"
         isPending={slack.busy}
         onConfirm={() => void slack.remove().then(() => setAsking(false))}

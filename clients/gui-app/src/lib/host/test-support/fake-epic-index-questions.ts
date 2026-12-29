@@ -1,6 +1,6 @@
 /**
- * A host that answers the `epic.index.*` questions and the checked delete, for suites whose
- * components ask them through a real host client.
+ * A host that serves the index questions and artifact writes used by suites
+ * whose components call them through a real host client.
  *
  *   const questions = createFakeEpicIndexQuestions(queryClient);
  *   setTestEpicSessionHostClientResolver(() => questions.hostClient);
@@ -10,8 +10,8 @@
  *   questions.requests("searchTitles"); // its requests so far, in order
  *   questions.allRequests(); // every request the fake serves so far
  *
- * `deleteArtifact` is the unchecked `epic.deleteArtifact` a computer without
- * the checked delete is asked instead; it answers `{ deleted }`.
+ * `deleteArtifact` and `renameArtifact` serve the plain artifact writes.
+ * Tests can hold their replies independently.
  *
  * - Each request is checked against the method's request schema when it
  *   arrives, and each answer against its response schema before it is
@@ -25,7 +25,7 @@
  * - `holdNext` keeps the next request of a question unanswered until
  *   `release` gives it a reply, so a test can land a reply late.
  */
-import type { QueryClient } from "@tanstack/react-query";
+import { QueryObserver, type QueryClient } from "@tanstack/react-query";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { installHostConnectionRegistrySource } from "@traycer-clients/shared/host-client/host-connection-registry";
@@ -38,6 +38,10 @@ import {
   deleteArtifactResponseSchema,
   type DeleteArtifactRequest,
   type DeleteArtifactResponse,
+  renameArtifactRequestSchema,
+  renameArtifactResponseSchema,
+  type RenameArtifactRequest,
+  type RenameArtifactResponse,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import {
   epicIndexDeleteSubtreeRequestSchema,
@@ -70,6 +74,7 @@ import {
 import type { HostRpcRegistry } from "@/lib/host";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
+import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
 
 export const SECOND_HOST_ID = "host-second";
 
@@ -97,6 +102,10 @@ interface QuestionContracts {
   readonly deleteSubtree: {
     readonly request: EpicIndexDeleteSubtreeRequest;
     readonly response: EpicIndexDeleteSubtreeResponse;
+  };
+  readonly renameArtifact: {
+    readonly request: RenameArtifactRequest;
+    readonly response: RenameArtifactResponse;
   };
   readonly deleteArtifact: {
     readonly request: DeleteArtifactRequest;
@@ -139,11 +148,13 @@ export interface FakeEpicIndexQuestions {
   ) => {
     readonly requested: Promise<QuestionContracts[Name]["request"]>;
     readonly release: (response: QuestionContracts[Name]["response"]) => void;
+    readonly reject: (error: Error) => void;
   };
   /** One question's requests received so far, in order. */
   readonly requests: <Name extends EpicIndexQuestionName>(
     name: Name,
   ) => ReadonlyArray<QuestionContracts[Name]["request"]>;
+  readonly artifactDeleteKeys: () => readonly (string | null)[];
   /** Every request received so far, in order. */
   readonly allRequests: () => ReadonlyArray<unknown>;
 }
@@ -151,6 +162,38 @@ export interface FakeEpicIndexQuestions {
 interface Contract<Request, Response> {
   readonly request: { readonly parse: (value: unknown) => Request };
   readonly response: { readonly parse: (value: unknown) => Response };
+}
+
+/** Keep a dispatched question alive after the reader switches keys. */
+export function observeInFlightIndexQuestion(
+  client: QueryClient,
+  name: EpicIndexQuestionName,
+) {
+  const queries = client.getQueryCache().findAll({
+    fetchStatus: "fetching",
+    predicate: ({ queryKey }) =>
+      hostQueryKeys.matchesMethodOnAnyHost(queryKey, `epic.index.${name}`),
+  });
+  if (queries.length !== 1) {
+    throw new Error(`Expected one in-flight epic.index.${name} question`);
+  }
+  const [query] = queries;
+  const observer = new QueryObserver(client, {
+    ...query.options,
+    queryKey: query.queryKey,
+    enabled: false,
+  });
+  const {
+    promise: processed,
+    resolve,
+    reject,
+  } = Promise.withResolvers<unknown>();
+  const unsubscribe = observer.subscribe((result) => {
+    if (result.fetchStatus !== "idle") return;
+    if (result.isSuccess) resolve(result.data);
+    if (result.isError) reject(result.error);
+  });
+  return { processed, unsubscribe };
 }
 
 export function createFakeEpicIndexQuestions(
@@ -166,6 +209,7 @@ export function createFakeEpicIndexQuestions(
     firstOpenable: [],
     deleteSubtree: [],
     deleteArtifact: [],
+    renameArtifact: [],
   };
   const arrivals: unknown[] = [];
   const answers: { [Name in EpicIndexQuestionName]?: Answer<Name> } = {};
@@ -184,6 +228,7 @@ export function createFakeEpicIndexQuestions(
     firstOpenable: [],
     deleteSubtree: [],
     deleteArtifact: [],
+    renameArtifact: [],
   };
   let requestCount = 0;
 
@@ -212,7 +257,7 @@ export function createFakeEpicIndexQuestions(
       if (failure !== undefined) throw new Error(failure);
       const answer = answers[name];
       if (answer === undefined) {
-        throw new Error(`No answer is set for epic.index.${name}.`);
+        throw new Error(`No answer is set for ${name}.`);
       }
       return contract.response.parse(
         typeof answer === "function" ? answer(request) : answer,
@@ -223,6 +268,44 @@ export function createFakeEpicIndexQuestions(
   let hostEntry: HostDirectoryEntry | null = mockLocalHostEntry;
   const rowListeners = new Set<() => void>();
   let registryInstalled = false;
+  const messenger = new MockHostMessenger<HostRpcRegistry>({
+    registry: hostRpcRegistry,
+    requestId: () => `index-question-${String((requestCount += 1))}`,
+    handlers: {
+      "epic.index.resolvePaths": serve("resolvePaths", {
+        request: epicIndexResolvePathsRequestSchema,
+        response: epicIndexResolvePathsResponseSchema,
+      }),
+      "epic.index.searchTitles": serve("searchTitles", {
+        request: epicIndexSearchTitlesRequestSchema,
+        response: epicIndexSearchTitlesResponseSchema,
+      }),
+      "epic.index.summarizeSubtrees": serve("summarizeSubtrees", {
+        request: epicIndexSummarizeSubtreesRequestSchema,
+        response: epicIndexSummarizeSubtreesResponseSchema,
+      }),
+      "epic.index.canExportSelection": serve("canExportSelection", {
+        request: epicIndexCanExportSelectionRequestSchema,
+        response: epicIndexCanExportSelectionResponseSchema,
+      }),
+      "epic.index.firstOpenable": serve("firstOpenable", {
+        request: epicIndexFirstOpenableRequestSchema,
+        response: epicIndexFirstOpenableResponseSchema,
+      }),
+      "epic.index.deleteSubtree": serve("deleteSubtree", {
+        request: epicIndexDeleteSubtreeRequestSchema,
+        response: epicIndexDeleteSubtreeResponseSchema,
+      }),
+      "epic.renameArtifact": serve("renameArtifact", {
+        request: renameArtifactRequestSchema,
+        response: renameArtifactResponseSchema,
+      }),
+      "epic.deleteArtifact": serve("deleteArtifact", {
+        request: deleteArtifactRequestSchema,
+        response: deleteArtifactResponseSchema,
+      }),
+    },
+  });
   const spine = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
     invalidator: createHostQueryInvalidator(queryClient),
@@ -234,40 +317,7 @@ export function createFakeEpicIndexQuestions(
       }
       return null;
     },
-    messenger: new MockHostMessenger<HostRpcRegistry>({
-      registry: hostRpcRegistry,
-      requestId: () => `index-question-${String((requestCount += 1))}`,
-      handlers: {
-        "epic.index.resolvePaths": serve("resolvePaths", {
-          request: epicIndexResolvePathsRequestSchema,
-          response: epicIndexResolvePathsResponseSchema,
-        }),
-        "epic.index.searchTitles": serve("searchTitles", {
-          request: epicIndexSearchTitlesRequestSchema,
-          response: epicIndexSearchTitlesResponseSchema,
-        }),
-        "epic.index.summarizeSubtrees": serve("summarizeSubtrees", {
-          request: epicIndexSummarizeSubtreesRequestSchema,
-          response: epicIndexSummarizeSubtreesResponseSchema,
-        }),
-        "epic.index.canExportSelection": serve("canExportSelection", {
-          request: epicIndexCanExportSelectionRequestSchema,
-          response: epicIndexCanExportSelectionResponseSchema,
-        }),
-        "epic.index.firstOpenable": serve("firstOpenable", {
-          request: epicIndexFirstOpenableRequestSchema,
-          response: epicIndexFirstOpenableResponseSchema,
-        }),
-        "epic.index.deleteSubtree": serve("deleteSubtree", {
-          request: epicIndexDeleteSubtreeRequestSchema,
-          response: epicIndexDeleteSubtreeResponseSchema,
-        }),
-        "epic.deleteArtifact": serve("deleteArtifact", {
-          request: deleteArtifactRequestSchema,
-          response: deleteArtifactResponseSchema,
-        }),
-      },
-    }),
+    messenger,
   });
   spine.setRequestContext(
     createRequestContextFixture({ origin: "renderer", bearerToken: "tok-1" }),
@@ -318,9 +368,17 @@ export function createFakeEpicIndexQuestions(
         requested.resolve(request);
         return answer.promise;
       });
-      return { requested: requested.promise, release: answer.resolve };
+      return {
+        requested: requested.promise,
+        release: answer.resolve,
+        reject: answer.reject,
+      };
     },
     requests: (name) => received[name],
+    artifactDeleteKeys: () =>
+      messenger.calls
+        .filter(({ method }) => method === "epic.deleteArtifact")
+        .map(({ idempotencyKey }) => idempotencyKey),
     allRequests: () => arrivals,
   };
 }

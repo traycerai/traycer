@@ -70,8 +70,6 @@ export interface SettingsAvailabilityContext {
    * whether this shell can save a recording of the music.
    */
   readonly soundtrackRecordingOffered: boolean;
-  /** Whether this staging desktop can read the private track catalog. */
-  readonly soundtrackSetPiecesOffered: boolean;
   /** `soundtrackEnabled`, subscribed: a row that needs Music on follows it. */
   readonly soundtrackOn: boolean;
   /** `tracyEnabled`, subscribed: Tracy's layout choices follow her switch. */
@@ -131,7 +129,7 @@ export function isSoundtrackRowAvailable(
 }
 
 /**
- * Sounds › Soundtrack › Record session — only a dev or staging desktop build
+ * Sounds › Soundtrack › Record session — only a staging desktop build
  * can save one, and says so through its bridge.
  */
 export function isSoundtrackRecordingRowAvailable(
@@ -293,21 +291,6 @@ export function isAlertsSystemGroupAvailable(
     isSystemNotificationsRowAvailable(context) ||
     isPushPermissionRowAvailable(context)
   );
-}
-
-/** Complete-track listening controls exist only on the staging source bridge. */
-export function isSetPiecesRowAvailable(
-  context: SettingsAvailabilityContext,
-): boolean {
-  return (
-    isSoundtrackRowAvailable(context) && context.soundtrackSetPiecesOffered
-  );
-}
-
-export function isMobileSwipeRowAvailable(
-  context: SettingsAvailabilityContext,
-): boolean {
-  return context.mobileApp;
 }
 
 /**

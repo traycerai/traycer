@@ -186,6 +186,7 @@ const WINDOW_ID = "window-1";
  * answers what main then holds, as a reopened window reads it.
  */
 function projectToMainWindow(): {
+  readonly windows: PerWindowState;
   readonly saved: () => Promise<DesktopPerWindowSnapshot>;
 } {
   const windows = new PerWindowState(null);
@@ -194,6 +195,7 @@ function projectToMainWindow(): {
   });
   setLandingDraftDesktopProjectionBridge(projection);
   return {
+    windows,
     saved: async () => {
       await projection.flush();
       return windows.landingProjection(WINDOW_ID);
@@ -462,6 +464,119 @@ describe("useLandingDraftStore", () => {
       drafts.find(({ id }) => id === restoredIfMissing.id)?.content,
     ).toEqual(textContent("returned draft"));
   });
+
+  it.each(["picked", "seeded", "edited then picked"])(
+    "restores desktop fallback pictures only before an editor change (folder %s)",
+    async (action) => {
+      const main = projectToMainWindow();
+      const { windows } = main;
+      const fallback = {
+        id: "fallback",
+        content: desktopTextContent("words"),
+        selection: null,
+        lastTouchedAt: 1,
+        settings: null,
+        workspace: null,
+        workspaceSeedPending: true,
+        closed: null,
+      };
+      const { id } = fallback;
+      const picture: DesktopJsonValue = {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [
+              { type: "text", text: "words" },
+              {
+                type: "imageAttachment",
+                attrs: {
+                  id: "photo",
+                  hash: "a".repeat(64),
+                  fileName: "photo.png",
+                  mimeType: "image/png",
+                  size: 100,
+                },
+              },
+            ],
+          },
+        ],
+      };
+      const upgrade = {
+        token: "upgrade",
+        previousFingerprint: landingDraftContentFingerprint(fallback.content),
+        fingerprint: landingDraftContentFingerprint(picture),
+      };
+      windows.bindDeliveredLandingDrafts({
+        retiredState: () => "live",
+        retirementReady: () => true,
+        deliveryRevision: () => 0,
+        removalsWritten: () => {},
+        onRetirementChange: () => () => {},
+        claimLandingRecoveryWrite: () => upgrade.token,
+        landingRecoveryUpgrades: () => ({ [id]: upgrade }),
+      });
+      await windows.update(WINDOW_ID, {
+        landingDraftEdits: [
+          { kind: "create", draft: fallback, clearRevision: 0 },
+        ],
+        activeLandingDraftId: id,
+      });
+      applyLandingDraftDesktopProjection(await main.saved());
+      const store = useLandingDraftStore.getState;
+      if (action === "edited then picked") {
+        // The same fingerprint after undo must not make a real edit safe.
+        store().setDraftContent(id, textContent("my change"), null);
+        store().setDraftContent(id, textContent("words"), null);
+      }
+      if (action === "seeded") {
+        useWorkspaceFoldersStore
+          .getState()
+          .addResolvedFolders(HOST_A, [{ ...WORKSPACE_B, hostId: HOST_A }]);
+        expect(store().seedUnseededDraft(id, HOST_A)).toBe(true);
+      } else {
+        store().addDraftResolvedFolders(id, [WORKSPACE_B]);
+      }
+      const saved = await main.saved();
+      expect(saved.landingDrafts[0]?.workspace).toMatchObject({
+        folders: [WORKSPACE_B.path],
+      });
+      if (action === "seeded") {
+        expect(saved.landingDrafts[0]?.localContentEdit).toBeUndefined();
+        expect(saved.landingDrafts[0]?.localContentEditId).toBeUndefined();
+      }
+      await windows.update(WINDOW_ID, {
+        landingDraftEdits: [
+          {
+            kind: "create",
+            draft: { ...fallback, content: picture },
+            clearRevision: 0,
+            recovery: {
+              actionId: "recovery",
+              complete: true,
+              scope: {
+                hostId: HOST_A,
+                accountId: BROWSER_OWNER,
+                epicId: "epic",
+                chatId: "chat",
+              },
+            },
+          },
+        ],
+      });
+      const restored = await main.saved();
+      expect(restored.landingRecoveryUpgrades?.[id]).toEqual(
+        action === "edited then picked" ? undefined : upgrade,
+      );
+      if (restored.landingRecoveryUpgrades)
+        applyLandingDraftDesktopProjection(restored);
+      const draft = store().drafts.find((row) => row.id === id);
+      expect(draft?.workspace.folders).toEqual([WORKSPACE_B.path]);
+      expect(draft?.content).toEqual(
+        action === "edited then picked" ? fallback.content : picture,
+      );
+    },
+  );
 
   it.each(["edited", "fingerprint-mismatched"] as const)(
     "does not replace a surviving fallback that is %s",

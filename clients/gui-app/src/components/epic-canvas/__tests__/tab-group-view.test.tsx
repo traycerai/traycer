@@ -1,3 +1,4 @@
+import { beginArtifactDeletionCards } from "@/lib/artifacts/own-artifact-deletion-cards";
 import { localHostCredential } from "@/lib/host/test-support/local-host-credential";
 import { createChatRequestSchemaV16 } from "@traycer/protocol/host/epic/unary-schemas";
 import {
@@ -3717,13 +3718,15 @@ describe("<TabGroupView /> published-copy fallback for a confirmed-absent chat o
     });
 
     /** The open tab's chat, refused by its own host, over a held cloud read. */
-    function renderRefusedChat(): PromiseWithResolvers<void> {
+    function renderRefusedChat(
+      tile: EpicArtifactRef,
+    ): PromiseWithResolvers<void> {
       const answer = Promise.withResolvers<void>();
       testState.refetchCloudChats = vi.fn(() => answer.promise);
       testState.fatalCloseCodeByChatId.set(CHAT.id, "CHAT_NOT_VISIBLE");
       testState.fatalCloseHostId = CHAT.hostId;
       testState.sessionHostId = "host-B";
-      seedCanvas([CHAT], CHAT.instanceId);
+      seedCanvas([tile], tile.instanceId);
       render(
         <QueryClientProvider client={routingMenuQueryClient}>
           <TooltipProvider>
@@ -3755,35 +3758,50 @@ describe("<TabGroupView /> published-copy fallback for a confirmed-absent chat o
         retry: null,
       });
 
-      renderRefusedChat();
+      renderRefusedChat(CHAT);
 
       expect(liveChatSlot(document, CHAT.instanceId)).not.toBeNull();
       expect(testState.mounts.has(PUBLISHED_COPY_TILE_ID)).toBe(false);
       expect(testState.refetchCloudChats).not.toHaveBeenCalled();
     });
 
-    it("follows it to the new computer without ever drawing the published copy", async () => {
-      const answer = renderRefusedChat();
-      expect(liveChatSlot(document, CHAT.instanceId)).not.toBeNull();
+    it.each([undefined, "claimed-chat-id"])(
+      "follows it with public ID %s without ever drawing the published copy",
+      async (publicId) => {
+        const answer = renderRefusedChat({
+          ...CHAT,
+          ...(publicId === undefined ? {} : { publicId }),
+        });
+        expect(liveChatSlot(document, CHAT.instanceId)).not.toBeNull();
 
-      testState.otherCloudRows.push(
-        cloudRow(CHAT.id, "user-1", NEW_HOST, true),
-      );
-      await act(async () => {
-        answer.resolve();
-        await answer.promise;
-      });
+        const moved = {
+          ...cloudRow(CHAT.id, "user-1", NEW_HOST, true),
+          publicId,
+        };
+        testState.otherCloudRows.push(moved);
+        await act(async () => {
+          answer.resolve();
+          await answer.promise;
+        });
 
-      await waitFor(() => {
-        expect(tabHostIds()).toEqual([NEW_HOST]);
-      });
-      expect(testState.mounts.has(PUBLISHED_COPY_TILE_ID)).toBe(false);
-      expect(screen.queryByTestId(`chat-dead-tile-${CHAT.id}`)).toBeNull();
-      expect(testState.refetchCloudChats).toHaveBeenCalledTimes(1);
-    });
+        await waitFor(() => {
+          expect(tabHostIds()).toEqual([NEW_HOST]);
+        });
+        expect(testState.mounts.has(PUBLISHED_COPY_TILE_ID)).toBe(false);
+        expect(screen.queryByTestId(`chat-dead-tile-${CHAT.id}`)).toBeNull();
+        expect(testState.refetchCloudChats).toHaveBeenCalledTimes(1);
+        const canvas = useEpicCanvasStore.getState().canvasByTabId[VIEW_TAB_ID];
+        expect(Object.values(canvas?.tilesByInstanceId ?? {})).toEqual([
+          expect.objectContaining({
+            hostId: NEW_HOST,
+            ...(publicId === undefined ? {} : { publicId }),
+          }),
+        ]);
+      },
+    );
 
     it("draws the published copy only once the read finds no other owner", async () => {
-      const answer = renderRefusedChat();
+      const answer = renderRefusedChat(CHAT);
       expect(testState.mounts.has(PUBLISHED_COPY_TILE_ID)).toBe(false);
 
       await act(async () => {
@@ -7833,7 +7851,7 @@ describe("<TabGroupView /> reading an artifact tab through the index lane", () =
     expect(screen.queryByText("Sign in again")).toBeNull();
   });
 
-  it("draws the tile for a live pin, and says deleted when the pin turns deleted though the projection still holds the artifact", async () => {
+  it("shows a collaborator’s deletion when the pin confirms it and the projection still holds the artifact", async () => {
     const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
     lane.upsert([entryOf(SPEC.id, {})]);
     seedCanvas([SPEC], SPEC.instanceId);
@@ -8123,11 +8141,13 @@ describe("<TabGroupView /> reading an artifact tab through the index lane", () =
     expect(after?.tilesByInstanceId[SPEC.instanceId]).toBeUndefined();
   });
 
-  it("keeps the tile where this device deleted the artifact", async () => {
+  it("keeps the tile while this window closes its own deletion", async () => {
     const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
     lane.remove([markerOf(SPEC.id)]);
     seedCanvas([SPEC], SPEC.instanceId);
-    act(() => useEpicCanvasStore.getState().markArtifactSelfDeleted(SPEC.id));
+    act(() => {
+      beginArtifactDeletionCards(VIEW_TAB_ID, [SPEC.id], null);
+    });
     const { container } = render(laneGroupView(laneSession(lane)));
 
     await waitFor(() =>
@@ -8139,6 +8159,32 @@ describe("<TabGroupView /> reading an artifact tab through the index lane", () =
       container.querySelector('[data-testid="deleted-node-body"]'),
     ).toBeNull();
   });
+  it("shows a later deletion when a restored artifact reuses its old tab instance", async () => {
+    const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+    lane.remove([markerOf(SPEC.id)]);
+    seedCanvas([SPEC], SPEC.instanceId);
+    act(() => {
+      const canvas = useEpicCanvasStore.getState();
+      canvas.markArtifactSelfDeleted(SPEC.id);
+      beginArtifactDeletionCards(VIEW_TAB_ID, [SPEC.id], null);
+      canvas.closeCanvasTab(VIEW_TAB_ID, "group-1", SPEC.instanceId);
+      lane.upsert([entryOf(SPEC.id, {})]);
+      seedCanvas([SPEC], SPEC.instanceId);
+    });
+    const { container } = render(laneGroupView(laneSession(lane)));
+    await waitFor(() =>
+      expect(
+        container.querySelector(`[data-testid="tile-${SPEC.id}"]`),
+      ).not.toBeNull(),
+    );
+    expect(
+      useEpicCanvasStore.getState().selfDeletedArtifactIds.has(SPEC.id),
+    ).toBe(true);
+    act(() => lane.remove([markerOf(SPEC.id)]));
+
+    expect(await screen.findByTestId("deleted-node-body")).toBeTruthy();
+  });
+
   describe("a body held for the current user", () => {
     const HELD_USER = "user-1";
     const opened: OpenedStoreForTest[] = [];

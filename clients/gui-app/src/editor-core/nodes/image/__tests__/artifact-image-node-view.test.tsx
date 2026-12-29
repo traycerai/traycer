@@ -4,6 +4,7 @@
  * node (from prepare) and forwarded to the blob resolver + lightbox.
  */
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -11,13 +12,29 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import type { ReactNode } from "react";
 import { Editor } from "@tiptap/core";
 import { EditorContent, EditorContext } from "@tiptap/react";
 import * as Y from "yjs";
 import { Awareness } from "y-protocols/awareness";
-import { buildArtifactExtensions, deriveCollabUser } from "@/editor-core";
+import {
+  ArtifactLinkPopover,
+  buildArtifactExtensions,
+  deriveCollabUser,
+} from "@/editor-core";
+import { setArtifactEditorEditable } from "@/editor-core/editor-editability";
+import { flushEditorDOM } from "@/editor-core/flush-editor-dom";
+import * as imageActions from "@/lib/images/perform-image-action";
+import { serializeArtifactMarkdown } from "@/lib/artifacts/artifact-export";
 import { ArtifactToolbar } from "@/editor-core/toolbar/artifact-toolbar";
 
 interface AttachmentBlobState {
@@ -51,18 +68,13 @@ vi.mock("@/lib/attachments/use-attachment-blob-src", () => ({
   ) => useAttachmentBlobSrcMock(hash, mediaType, dataUrl),
 }));
 
-function mountImageEditor(attrs: {
-  readonly src: string;
-  readonly alt: string;
-  readonly attachmentHash: string;
-  readonly mediaType: string | null;
-}): Editor {
-  const ydoc = new Y.Doc();
+function createEditor(ydoc: Y.Doc, editable: boolean): Editor {
   const fragment = ydoc.getXmlFragment("default");
   const awareness = new Awareness(ydoc);
   const user = deriveCollabUser({ userName: "I", email: "i@x.io" });
-  const editor = new Editor({
-    editable: true,
+  onTestFinished(() => ydoc.destroy());
+  return new Editor({
+    editable,
     extensions: buildArtifactExtensions({
       doc: ydoc,
       fragment,
@@ -73,6 +85,15 @@ function mountImageEditor(attrs: {
       titlePlaceholderText: "Untitled",
     }),
   });
+}
+
+function mountImageEditor(attrs: {
+  readonly src: string;
+  readonly alt: string;
+  readonly attachmentHash: string;
+  readonly mediaType: string | null;
+}): Editor {
+  const editor = createEditor(new Y.Doc(), true);
   editor.commands.insertContent({
     type: "image",
     attrs,
@@ -285,6 +306,7 @@ describe("ArtifactImageNodeView", () => {
         ),
       ),
     );
+
     const editor = mountImageEditor({
       src: "images/icon.svg",
       alt: "icon",
@@ -329,4 +351,362 @@ describe("ArtifactImageNodeView", () => {
     });
     editor.destroy();
   });
+});
+
+async function openImagePage(
+  attrs: {
+    readonly href: string | null;
+    readonly alt: string;
+    readonly mediaType?: string;
+  },
+  editable: boolean,
+) {
+  const doc = new Y.Doc();
+  const fragment = doc.getXmlFragment("default");
+  const image = new Y.XmlElement("image");
+  image.setAttribute("src", "images/a.png");
+  image.setAttribute("alt", attrs.alt);
+  image.setAttribute("attachmentHash", "hash");
+  image.setAttribute("mediaType", attrs.mediaType ?? "image/png");
+  if (attrs.href !== null) image.setAttribute("href", attrs.href);
+  const paragraph = new Y.XmlElement("paragraph");
+  const after = new Y.XmlText("After");
+  paragraph.insert(0, [after]);
+  fragment.insert(0, [image, paragraph]);
+  const update = vi.fn();
+  doc.on("update", update);
+  const editor = createEditor(doc, editable);
+  const openLink = vi.fn();
+  const client = new QueryClient();
+  const page = (writable: boolean) => (
+    <QueryClientProvider client={client}>
+      <EditorContent editor={editor} />
+      <ArtifactLinkPopover
+        editor={editor}
+        editable={writable}
+        scrollContainer={null}
+        openLink={openLink}
+        onOpenChange={() => undefined}
+      />
+    </QueryClientProvider>
+  );
+  const view = render(page(editable));
+  onTestFinished(() => editor.destroy());
+  await screen.findByText("After");
+  return {
+    editor,
+    fragment,
+    image,
+    after,
+    openLink,
+    update,
+    changeMode: (writable: boolean) => {
+      act(() => setArtifactEditorEditable(editor, writable));
+      view.rerender(page(writable));
+      act(() => {
+        expect(flushEditorDOM(editor.view)).toBe(true);
+      });
+    },
+  };
+}
+
+describe("linked page images", () => {
+  it("opens the picture itself in the editor with the activating mouse button and modifiers", async () => {
+    blobSrcState.value = { status: "ready", src: "blob:http://localhost/map" };
+    const url = "https://example.com/map";
+    const { openLink, update } = await openImagePage(
+      { href: url, alt: "Map" },
+      true,
+    );
+    const image = screen.getByRole("img", { name: "Map" });
+    fireEvent.load(image);
+    const link = screen.getByRole("link", { name: "Map" });
+    expect(link.hasAttribute("href")).toBe(false);
+    expect(screen.queryByRole("button", { name: "Open Map" })).toBeNull();
+    const download = screen.getByRole("button", { name: "Download image" });
+    const action = vi
+      .spyOn(imageActions, "performImageAction")
+      .mockResolvedValue(undefined);
+    onTestFinished(() => {
+      action.mockRestore();
+    });
+    fireEvent.click(download);
+    await waitFor(() =>
+      expect(action).toHaveBeenCalledWith(
+        expect.objectContaining({
+          action: "download",
+          src: "blob:http://localhost/map",
+        }),
+      ),
+    );
+    fireEvent.click(image, { shiftKey: true });
+    expect(openLink).not.toHaveBeenCalled();
+    fireEvent.click(image);
+    fireEvent.click(image, { metaKey: true });
+    fireEvent.click(image, { ctrlKey: true });
+    fireEvent(image, new MouseEvent("auxclick", { bubbles: true, button: 1 }));
+    const external = { kind: "external", url };
+    expect(openLink.mock.calls).toEqual([
+      [
+        external,
+        expect.objectContaining({ button: 0, ctrlKey: false, metaKey: false }),
+      ],
+      [external, expect.objectContaining({ metaKey: true })],
+      [external, expect.objectContaining({ ctrlKey: true })],
+      [external, expect.objectContaining({ button: 1 })],
+    ]);
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [{ status: "loading", src: null }, "Loading image…"],
+    [{ status: "unavailable", src: null }, "Image unavailable"],
+    [
+      { status: "computer-offline", src: null, message: COMPUTER_OFFLINE },
+      COMPUTER_OFFLINE,
+    ],
+  ] as const)(
+    "keeps the viewer link reachable during %s",
+    async (state, message) => {
+      blobSrcState.value = state;
+      const href = "../Next%20Page.md";
+      const { openLink } = await openImagePage({ href, alt: "" }, false);
+      const link = screen.getByRole("link", { name: href });
+      expect(link.tabIndex).toBe(0);
+      expect(link.hasAttribute("href")).toBe(false);
+      fireEvent.click(screen.getByText(message));
+      expect(fireEvent.keyDown(link, { key: "Enter" })).toBe(false);
+      expect(openLink).toHaveBeenCalledTimes(2);
+      expect(openLink).toHaveBeenCalledWith(
+        { kind: "file", path: "../Next Page.md", line: null, col: null },
+        expect.anything(),
+      );
+    },
+  );
+
+  it("keeps native fragment navigation only in a viewer without writing to the open page", async () => {
+    const { changeMode, update, openLink } = await openImagePage(
+      { href: "#section", alt: "Section" },
+      false,
+    );
+    const link = screen.getByRole("link", { name: "Section" });
+    expect(link.getAttribute("href")).toBe("#section");
+    changeMode(true);
+    expect(link.hasAttribute("href")).toBe(false);
+    expect(link.hasAttribute("tabindex")).toBe(false);
+    fireEvent.click(link);
+    changeMode(false);
+    expect(screen.getByRole("link")).toBe(link);
+    expect(link.getAttribute("href")).toBe("#section");
+    expect(link.tabIndex).toBe(0);
+    expect(fireEvent.keyDown(link, { key: "Enter" })).toBe(true);
+    expect(openLink).not.toHaveBeenCalled();
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it("cancels a stale native fragment when a peer removes the link before React redraws", async () => {
+    const { image, openLink } = await openImagePage(
+      { href: "#old", alt: "Map" },
+      false,
+    );
+    const link = screen.getByRole("link");
+    act(() => {
+      image.removeAttribute("href");
+      expect(link.getAttribute("href")).toBe("#old");
+      expect(fireEvent.click(link)).toBe(false);
+    });
+    expect(openLink).not.toHaveBeenCalled();
+    await waitFor(() => expect(screen.queryByRole("link")).toBeNull());
+  });
+
+  it("keeps viewer Enter on the link when a sanitized SVG replaces its placeholder", async () => {
+    const request = Promise.withResolvers<Response>();
+    blobSrcState.value = {
+      status: "ready",
+      src: "blob:http://localhost/badge",
+    };
+    vi.stubGlobal("fetch", () => request.promise);
+    const { openLink } = await openImagePage(
+      {
+        href: "https://badge.example",
+        alt: "Build",
+        mediaType: "image/svg+xml",
+      },
+      false,
+    );
+    screen.getByRole("link", { name: "Build" }).focus();
+    request.resolve(
+      new Response("<svg xmlns='http://www.w3.org/2000/svg'></svg>"),
+    );
+    const badge = await screen.findByRole("img", { name: "Build" });
+    expect(badge.getAttribute("src")).toMatch(/^data:image\/svg\+xml;base64,/);
+    fireEvent.keyDown(document.activeElement ?? document.body, {
+      key: "Enter",
+    });
+    expect(openLink).toHaveBeenCalledWith(
+      { kind: "external", url: "https://badge.example" },
+      expect.anything(),
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("uses the current image address through a peer edit, separately from neighboring text", async () => {
+    const { image, after, openLink } = await openImagePage(
+      { href: "https://old.example", alt: "Map" },
+      true,
+    );
+    const link = screen.getByRole("link", { name: "Map" });
+    act(() => {
+      after.format(0, after.length, { link: { href: "https://text.example" } });
+    });
+    act(() => {
+      image.setAttribute("href", "https://current.example");
+      fireEvent.click(link);
+    });
+    fireEvent.click(screen.getByText("After"));
+    expect(openLink.mock.calls).toEqual([
+      [{ kind: "external", url: "https://current.example" }, expect.anything()],
+      [{ kind: "external", url: "https://text.example" }, expect.anything()],
+    ]);
+  });
+
+  it("keeps viewer Enter on the link when decoding fails", async () => {
+    blobSrcState.value = {
+      status: "ready",
+      src: "blob:http://localhost/broken",
+    };
+    const { openLink } = await openImagePage(
+      { href: "mailto:map@example.org", alt: "Map" },
+      false,
+    );
+    screen.getByRole("link").focus();
+    fireEvent.error(screen.getByRole("img"));
+    expect(screen.getByText("Couldn't display this image.")).toBeTruthy();
+    fireEvent.keyDown(document.activeElement ?? document.body, {
+      key: "Enter",
+    });
+    expect(openLink).toHaveBeenCalledWith(
+      { kind: "external", url: "mailto:map@example.org" },
+      expect.anything(),
+    );
+  });
+
+  it.each(["javascript:alert(1)", "data:text/html,hello"])(
+    "suppresses %s on click and Enter",
+    async (href) => {
+      const { openLink } = await openImagePage({ href, alt: "Map" }, false);
+      const link = screen.getByRole("link");
+      expect(link.hasAttribute("href")).toBe(false);
+      expect(fireEvent.click(link)).toBe(false);
+      expect(fireEvent.keyDown(link, { key: "Enter" })).toBe(false);
+      expect(openLink).not.toHaveBeenCalled();
+    },
+  );
+
+  it("keeps both addresses and escapes table pipes once in export and copy", async () => {
+    const { editor, fragment } = await openImagePage(
+      { href: "a", alt: "" },
+      true,
+    );
+    const first = {
+      type: "image",
+      attrs: { alt: "", src: "a.png", href: "https://a.example" },
+    };
+    const second = {
+      type: "image",
+      attrs: { alt: "B", src: "b.png", href: "../b.md" },
+    };
+    const cell = {
+      type: "image",
+      attrs: {
+        alt: "C|D",
+        src: "c|d.png",
+        href: "../c|d.md",
+        title: "C|D",
+        linkTitle: "Visit|C",
+      },
+    };
+    act(() => {
+      editor.commands.setContent({
+        type: "doc",
+        content: [
+          first,
+          second,
+          {
+            type: "table",
+            content: [
+              {
+                type: "tableRow",
+                content: [{ type: "tableHeader", content: [cell] }],
+              },
+            ],
+          },
+          { type: "paragraph", content: [{ type: "text", text: "After" }] },
+        ],
+      });
+      editor.commands.selectAll();
+    });
+    const markdown = serializeArtifactMarkdown(fragment);
+    expect(markdown).toContain(
+      "[![](a.png)](https://a.example)\n\n[![B](b.png)](../b.md)",
+    );
+    expect(markdown).toContain(
+      '[![C\\|D](c\\|d.png "C\\|D")](../c\\|d.md "Visit\\|C")',
+    );
+    expect(
+      editor.view.serializeForClipboard(editor.state.selection.content()).text,
+    ).toBe(markdown);
+  });
+
+  it.each([
+    [null, '![Map](images/a.png "Harbor \\"A\\"")'],
+    ["../map", '[![Map](images/a.png "Harbor \\"A\\"")](../map "Open")'],
+  ] as const)(
+    "copies hidden picture titles after a sibling edit (href %s)",
+    async (href, expected) => {
+      const { editor, image, fragment } = await openImagePage(
+        { href, alt: "Map" },
+        true,
+      );
+      act(() => {
+        image.setAttribute("title", 'Harbor "A"');
+        if (href !== null) image.setAttribute("linkTitle", "Open");
+      });
+      act(() => {
+        editor.commands.insertContentAt(2, "Edited ");
+        editor.commands.setNodeSelection(0);
+      });
+      expect(serializeArtifactMarkdown(fragment)).toBe(
+        expected + "\n\nEdited After",
+      );
+      expect(
+        editor.view.serializeForClipboard(editor.state.selection.content())
+          .text,
+      ).toBe(expected);
+      expect(editor.getHTML()).not.toContain("Harbor");
+      expect(editor.getHTML()).not.toContain("Open");
+    },
+  );
+
+  it.each([
+    [null, "![Map](images/a.png)"],
+    ["", "[![Map](images/a.png)]()"],
+    ["../A (1).md", "[![Map](images/a.png)](<../A (1).md>)"],
+  ] as const)(
+    "exports and copies the image with href %s",
+    async (href, expected) => {
+      const { editor, fragment } = await openImagePage(
+        { href, alt: "Map" },
+        true,
+      );
+      expect(serializeArtifactMarkdown(fragment)).toBe(expected + "\n\nAfter");
+      act(() => {
+        editor.commands.setNodeSelection(0);
+      });
+      expect(
+        editor.view.serializeForClipboard(editor.state.selection.content())
+          .text,
+      ).toBe(expected);
+    },
+  );
 });

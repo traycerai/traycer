@@ -8,10 +8,8 @@ import type { FakeIndexEntry } from "@traycer-clients/shared/epic-lanes/__testin
 import { indexStreamClientFactory } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
 import { createArtifactRecordPort } from "@/lib/registries/artifact-record-port";
 import type { ArtifactRecordPort } from "@/stores/epics/open-epic/artifact-record";
-import {
-  createArtifactIndexSession,
-  type ArtifactIndexSession,
-} from "@/stores/epics/artifact-index/artifact-index-session";
+import { createArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-stream-session";
+import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
 
 interface Timer {
   readonly at: number;

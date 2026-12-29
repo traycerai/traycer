@@ -338,6 +338,25 @@ afterEach(() => {
 });
 
 describe("a proposed PagerDuty trigger", () => {
+  it("leaves reconnect directions off a disconnected trigger", async () => {
+    mount(
+      pagerdutyServer({ ...UNSEEN, decision: { state: "disconnected" } }),
+      PROPOSAL,
+      true,
+    );
+    await screen.findByText("Not connected");
+  });
+
+  it("offers no connection on a saved card after disconnection", async () => {
+    const server = pagerdutyServer(UNSEEN);
+    server.state.descriptors = {
+      providers: [{ ...PAGERDUTY_DESCRIPTOR, installs: [] }],
+    };
+    mount(server, PROPOSAL, true);
+    await screen.findByText("Unavailable");
+    expect(buttons()).not.toContain("Connect");
+  });
+
   it("reads as a row with words, with Not now, Edit and Allow", async () => {
     mount(pagerdutyServer(UNSEEN), PROPOSAL, true);
 
@@ -791,7 +810,7 @@ describe("a proposed PagerDuty trigger", () => {
           proposal: {
             proposalRef: BLOCK_ID,
             installSnapshot: PROPOSAL.installSnapshot,
-            to: undefined,
+            to: { chatId: BOT.botChatId },
           },
         },
       },

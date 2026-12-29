@@ -237,10 +237,17 @@ function parseChatTileFields(
   value: Record<string, unknown>,
 ): Pick<
   EpicArtifactRef,
-  "ownerUserId" | "localDraftOwnerUserId" | "chatMark" | "modelLabel"
+  | "ownerUserId"
+  | "localDraftOwnerUserId"
+  | "chatMark"
+  | "modelLabel"
+  | "publicId"
 > {
   if (value.type !== "chat") return {};
   return {
+    ...(typeof value.publicId === "string" && value.publicId.length > 0
+      ? { publicId: value.publicId }
+      : {}),
     ...(typeof value.ownerUserId === "string"
       ? { ownerUserId: value.ownerUserId }
       : {}),
@@ -263,6 +270,7 @@ function serializeChatTileFields(
 ): Readonly<Record<string, DesktopJsonValue>> {
   if (node.type !== "chat") return {};
   return {
+    ...(typeof node.publicId === "string" ? { publicId: node.publicId } : {}),
     ...(node.ownerUserId === undefined
       ? {}
       : { ownerUserId: node.ownerUserId }),

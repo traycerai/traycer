@@ -19,7 +19,12 @@ import {
 import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
 import { useCanvasSelectionStore } from "../canvas-selection-store";
 import type { RecordsCanvasLayoutStore } from "../records-canvas-layout-store";
-import { FakePeer, layout, openOn } from "./canvas-peer-test-support";
+import {
+  FakePeer,
+  layout,
+  NOTE_AND_BOARD,
+  openOn,
+} from "./canvas-peer-test-support";
 import {
   BOARD,
   BOARD_HTML,
@@ -81,7 +86,7 @@ interface Canvas {
 
 async function openCanvas(html: string): Promise<Canvas> {
   const peer = new FakePeer(1, "computer");
-  const store = openOn(peer);
+  const store = openOn(peer, NOTE_AND_BOARD);
   // A text is a step to undo only while its board is on the canvas.
   peer.last.snapshot(
     layout({}, { [BOARD]: { x: 0, y: 0, w: 100, h: 100, pos: "V" } }),

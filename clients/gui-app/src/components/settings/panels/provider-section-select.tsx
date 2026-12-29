@@ -7,8 +7,8 @@ import {
   Puzzle,
   Server,
   ShieldCheck,
-  Sparkles,
   SquareTerminal,
+  UserRound,
   type LucideIcon,
 } from "lucide-react";
 import {
@@ -26,6 +26,7 @@ type Section = ProviderTabKey | HostProviderSegment;
 const PROVIDER_SECTION_ICONS: Record<Section, LucideIcon> = {
   account: KeyRound,
   usage: Gauge,
+  "sign-in": UserRound,
   general: SquareTerminal,
   cli: SquareTerminal,
   // Not the sidebar's `KeyRound`: this strip's Account tab already draws a
@@ -38,7 +39,6 @@ const PROVIDER_SECTION_ICONS: Record<Section, LucideIcon> = {
   connectors: Server,
   mcp: Server,
   plugins: Puzzle,
-  skills: Sparkles,
 };
 
 /** The section picker shares the tab list's order and controlled selection. */

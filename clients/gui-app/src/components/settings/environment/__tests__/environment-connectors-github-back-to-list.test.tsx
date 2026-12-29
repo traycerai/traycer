@@ -107,7 +107,7 @@ async function leave(page: Page): Promise<void> {
   const trips = page.runtime.opened.length + 1;
   press(
     screen.getByRole("dialog", { name: LIST_TITLE }),
-    "Use another GitHub account",
+    "Install on another account",
   );
   await waitFor(() => expect(page.runtime.opened).toHaveLength(trips));
   await settled(page.harness);
@@ -166,7 +166,7 @@ function connectInList(login: string): HTMLElement {
   );
 }
 
-describe("coming back from the account list's Use another GitHub account", () => {
+describe("coming back from the account list's Install on another account", () => {
   it("opens the list again, read afresh, over the trip that goes on", async () => {
     const page = await awayFromList();
     const reads = listReads(page);
@@ -253,7 +253,7 @@ describe("coming back from the account list's Use another GitHub account", () =>
     expect(within(github).getByRole("button", { name: "Cancel" })).toBeTruthy();
   });
 
-  it("opens nothing after a trip that Switch GitHub user began", async () => {
+  it("opens nothing after a trip that Switch user began from the account chooser", async () => {
     const world = newWorld([TRIP_ACCOUNT]);
     world.signIn = signedInAs("linked", "octocat", false);
     const page = await mountGithubReturns(world, "editor", {});
@@ -261,7 +261,11 @@ describe("coming back from the account list's Use another GitHub account", () =>
     const github = await githubItem();
     await settled(page.harness);
 
-    choose(github, "Switch GitHub user");
+    page.harness.cloudResponses.set(`GET ${GITHUB_ACCOUNT_PATHS.list}`, () =>
+      listAnswer([]),
+    );
+    choose(github, "Use another account");
+    fireEvent.click(await screen.findByRole("button", { name: "Switch user" }));
     await waitFor(() => expect(page.runtime.opened).toHaveLength(1));
     expect(page.wire.prepares()[0].body.selection).toHaveProperty("github", {
       trip: "switch",
@@ -505,7 +509,7 @@ describe("coming back from the account list's Use another GitHub account", () =>
     expect(connects(page)).toHaveLength(1);
   });
 
-  it("starts a new trip from Use another GitHub account, which opens the list again", async () => {
+  it("starts a new trip from Install on another account, which opens the list again", async () => {
     const page = await backInList();
 
     await leave(page);

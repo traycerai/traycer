@@ -1,9 +1,12 @@
+import { useChatRowMove } from "@/hooks/chats/use-chat-row-move";
 import {
+  use,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type CSSProperties,
+  type MouseEvent,
   type ReactNode,
 } from "react";
 import { PanelRightOpen } from "lucide-react";
@@ -23,6 +26,15 @@ import {
   type TaskChatRow,
   type TaskThreadSummary,
 } from "@/components/task-bots/task-panel/task-bots-model";
+import {
+  PanelListFailure,
+  PanelLoadingRows,
+} from "@/components/task-bots/task-panel/task-panel-parts";
+import {
+  BotListStatusContext,
+  useBotListPresentation,
+} from "@/components/task-bots/task-panel/task-rail-context";
+import { useBotListStatus } from "@/components/task-bots/task-panel/use-bot-list-status";
 import { botActivityParts } from "@/components/task-bots/task-panel/task-thread-state";
 import {
   useOpenTaskBotSummaries,
@@ -30,6 +42,7 @@ import {
   useOpenTaskHoldings,
   useTaskChatFailures,
 } from "@/components/task-bots/task-panel/use-task-bots";
+import { useTaskChatNameDrag } from "@/components/task-bots/task-panel/use-task-panel-chat-drag";
 import { useThreadDisplayTitle } from "@/components/task-bots/task-panel/use-thread-display-title";
 import { ThreadMark } from "@/components/task-bots/thread-mark";
 import { WorkerMark } from "@/components/task-bots/worker-mark";
@@ -99,13 +112,17 @@ export function BotsDepthView(props: {
   readonly viewTabId: string;
 }): ReactNode {
   const chats = useOpenTaskChatRows();
+  // The drawing uses this task's chat records only, without the teammate list.
+  const status = useBotListStatus({ teammates: "complete" });
   return (
     <TaskChatIndicatorScope epicId={props.epicId} chats={chats}>
-      <BotsDepthBody
-        epicId={props.epicId}
-        viewTabId={props.viewTabId}
-        chats={chats}
-      />
+      <BotListStatusContext value={status}>
+        <BotsDepthBody
+          epicId={props.epicId}
+          viewTabId={props.viewTabId}
+          chats={chats}
+        />
+      </BotListStatusContext>
     </TaskChatIndicatorScope>
   );
 }
@@ -121,15 +138,29 @@ function BotsDepthBody(props: {
   const activity = useEpicAgentActivity(epicId);
   const failures = useTaskChatFailures(epicId, chats);
   const summaries = useOpenTaskBotSummaries(epicId);
+  const status = use(BotListStatusContext);
+  const { count, pending } = useBotListPresentation({
+    epicId,
+    tabId: props.viewTabId,
+    first: summaries.at(0)?.chat.id,
+    rowCount: summaries.length,
+  });
   const order = useTaskBotOrder(epicId);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [filter, setFilter] = useState<WorkerFilter>("all");
   const [listFolded, setListFolded] = useState(false);
 
   const { rows, height } = useMemo(
-    () => depthRows(ownBotsInOrder(summaries, (bot) => bot.chat.id, order)),
-    [summaries, order],
+    () =>
+      depthRows(
+        pending ? [] : ownBotsInOrder(summaries, (bot) => bot.chat.id, order),
+      ),
+    [pending, summaries, order],
   );
+  // The panel can show the first bot during Send. This view draws only
+  // recorded rows, so after the first-chat hold it still needs the list status.
+  const awaitingRows = count === null && rows.length === 0;
+  const emptyStatus = pending ? "pending" : status;
   const workers = useMemo(
     () =>
       workersByRow({
@@ -230,7 +261,7 @@ function BotsDepthBody(props: {
             className="absolute top-0 left-0 origin-top-left border border-border bg-background"
             style={{
               width: FRONT_WIDTH,
-              height,
+              height: awaitingRows ? undefined : height,
               transform: frontFaceMatrix(box.lift),
             }}
           >
@@ -239,10 +270,18 @@ function BotsDepthBody(props: {
               style={{ height: HEADING_HEIGHT }}
             >
               <span>Bots</span>
-              <span className="tracking-normal tabular-nums">
-                {String(summaries.length)}
-              </span>
+              {count === null ? null : (
+                <span className="tracking-normal tabular-nums">
+                  {String(count)}
+                </span>
+              )}
             </div>
+            {awaitingRows && emptyStatus === "pending" ? (
+              <PanelLoadingRows />
+            ) : null}
+            {awaitingRows && emptyStatus === "failed" ? (
+              <PanelListFailure list="bots" />
+            ) : null}
             {rows.map((row) => (
               <FrontRow
                 key={row.id}
@@ -273,6 +312,7 @@ function BotsDepthBody(props: {
       ) : null}
       {selected !== null && !listFolded ? (
         <BotsDepthWorkers
+          epicId={epicId}
           // A new row starts its list over: the search, the page.
           key={selected.id}
           rows={rows}
@@ -372,27 +412,13 @@ function RowLane(props: {
         {cover}
         {lane.drawn.map((worker, index) =>
           open ? (
-            <button
+            <LaneWorker
               key={worker.id}
-              type="button"
-              data-testid="bots-depth-lane-worker"
-              data-worker-id={worker.id}
-              className={cn(
-                "pointer-events-auto flex min-w-0 cursor-pointer items-center gap-1.5 overflow-hidden border-s border-border px-1.5 outline-none transition-[width] hover:ring-2 hover:ring-ring/50 hover:ring-inset focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset",
-                SIDE_TONE[states[index]],
-              )}
-              style={{ width: depths.worker }}
-              onClick={(event) => props.onOpenWorker(worker, event)}
-              // A middle press is no click: it reaches the placement as one.
-              onAuxClick={(event) => {
-                if (event.button === 1) props.onOpenWorker(worker, event);
-              }}
-            >
-              <WorkerMark className="size-3.5" />
-              <span className="min-w-0 truncate text-ui-xs text-foreground">
-                {displayTitle(worker.title, "agent")}
-              </span>
-            </button>
+              worker={worker}
+              state={states[index]}
+              width={depths.worker}
+              onOpen={(event) => props.onOpenWorker(worker, event)}
+            />
           ) : (
             <div
               key={worker.id}
@@ -438,6 +464,48 @@ function RowLane(props: {
         )}
       </div>
     </div>
+  );
+}
+
+/** A worker's named block in an open lane: a press opens it, a drag places it. */
+function LaneWorker(props: {
+  readonly worker: TaskChatRow;
+  readonly state: WorkerState;
+  readonly width: number;
+  readonly onOpen: (event: MouseEvent<HTMLButtonElement>) => void;
+}): ReactNode {
+  const { worker } = props;
+  const { setNodeRef, onPointerDown, cursorClass, isDragging } =
+    useTaskChatNameDrag({
+      chatId: worker.id,
+      hostId: worker.hostId,
+      jump: null,
+    });
+  return (
+    <button
+      type="button"
+      data-testid="bots-depth-lane-worker"
+      data-worker-id={worker.id}
+      ref={setNodeRef}
+      className={cn(
+        "pointer-events-auto flex min-w-0 cursor-pointer items-center gap-1.5 overflow-hidden border-s border-border px-1.5 outline-none transition-[width] hover:ring-2 hover:ring-ring/50 hover:ring-inset focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset",
+        SIDE_TONE[props.state],
+        cursorClass,
+        isDragging && "opacity-60",
+      )}
+      style={{ width: props.width }}
+      onPointerDown={onPointerDown}
+      onClick={props.onOpen}
+      // A middle press is no click: it reaches the placement as one.
+      onAuxClick={(event) => {
+        if (event.button === 1) props.onOpen(event);
+      }}
+    >
+      <WorkerMark className="size-3.5" />
+      <span className="min-w-0 truncate text-ui-xs text-foreground">
+        {displayTitle(worker.title, "agent")}
+      </span>
+    </button>
   );
 }
 
@@ -488,7 +556,7 @@ function FrontRow(props: {
         {row.thread === null ? (
           <BotRowBody row={row} epicId={props.epicId} />
         ) : (
-          <ThreadRowBody row={row} thread={row.thread} />
+          <ThreadRowBody epicId={props.epicId} row={row} thread={row.thread} />
         )}
       </button>
     </>
@@ -500,6 +568,7 @@ function BotRowBody(props: {
   readonly epicId: string;
 }): ReactNode {
   const { bot } = props.row;
+  const move = useChatRowMove(props.epicId, bot.chat.id);
   const now = useSampledNow();
   const pausedService = usePausedService(props.epicId, bot.chat.id);
   return (
@@ -515,8 +584,10 @@ function BotRowBody(props: {
           {displayTitle(bot.chat.title, "bot")}
         </span>
         <BotStateMarks
-          state={bot.state}
-          activity={botActivityParts(bot.state, bot.chat, false, now)}
+          state={move?.state ?? bot.state}
+          activity={
+            move?.activity ?? botActivityParts(bot.state, bot.chat, false, now)
+          }
           pausedService={pausedService}
           className="pointer-events-none"
         />
@@ -526,16 +597,24 @@ function BotRowBody(props: {
 }
 
 function ThreadRowBody(props: {
+  readonly epicId: string;
   readonly row: DepthRow;
   readonly thread: TaskThreadSummary;
 }): ReactNode {
-  const { row, thread } = props;
+  const { row } = props;
+  const move = useChatRowMove(props.epicId, props.thread.chat.id);
+  const thread = move?.state ?? props.thread;
   const title = useThreadDisplayTitle(row.chat);
   return (
     <>
       <ThreadMark className="size-3.5" />
       <span className="min-w-0 flex-1 truncate">{title}</span>
-      {thread.activity === "working" ? <WorkingDots /> : null}
+      {thread.activity === "working" ? (
+        <>
+          <WorkingDots />
+          <span className="sr-only">{move?.activity.word ?? "Working"}</span>
+        </>
+      ) : null}
       {thread.activity === "waiting" ? (
         <StatusGlyph
           status="background"

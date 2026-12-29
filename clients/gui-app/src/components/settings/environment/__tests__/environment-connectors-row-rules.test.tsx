@@ -248,10 +248,11 @@ function namesDrawn(step: Step): Set<string> {
     ...SERVICES.filter((service) => {
       if (step.listed.has(service.id)) return true;
       const cell = step.cells.get(service.id) ?? ABSENT;
-      // One that takes only the apps on its own list has no tile to connect it.
+      // A closed service can still have an incident connection without tools.
       if (
         !connectorOffered(service.id) &&
-        cell.tools?.status === "disconnected"
+        (cell.tools === null || cell.tools.status === "disconnected") &&
+        (cell.events === null || cell.events.status === "disconnected")
       )
         return false;
       // A service with no address has a row only for its bots part.

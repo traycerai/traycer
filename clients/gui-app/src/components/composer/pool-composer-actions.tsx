@@ -6,7 +6,9 @@ import {
 
 /** A message box's two buttons, placed on its composer's surface. */
 export function PoolComposerActions(
-  props: ComposerSandboxPlacement,
+  props: ComposerSandboxPlacement & { readonly compact?: boolean },
 ): ReactNode {
-  return <ComputerNeededActions placement={props} />;
+  return (
+    <ComputerNeededActions placement={props} compact={props.compact === true} />
+  );
 }

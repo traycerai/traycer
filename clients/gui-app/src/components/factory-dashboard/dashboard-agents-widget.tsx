@@ -1,5 +1,6 @@
+import { useChatRowMove } from "@/hooks/chats/use-chat-row-move";
 import { useMemo, useState, type CSSProperties, type ReactNode } from "react";
-import { ChevronRight } from "lucide-react";
+import { Bot, ChevronRight } from "lucide-react";
 import type { FactoryAgentsWidgetColumn } from "@traycer/protocol/host/factory-dashboard";
 import { Button } from "@/components/ui/button";
 import { DashboardAgentName } from "@/components/factory-dashboard/dashboard-agent-name";
@@ -22,6 +23,8 @@ import {
   FactoryWidgetCard,
   FactoryWidgetFailed,
 } from "@/components/factory-dashboard/factory-widget-card";
+import { OpenTaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
+import { ThreadMark } from "@/components/task-bots/thread-mark";
 import {
   useAgentStatuses,
   type AgentStatus,
@@ -276,12 +279,18 @@ function AgentFiguresRow(props: {
       data-testid={props.testId}
     >
       <th scope="row" className={cn(LIST_CELL, !strong && "font-normal")}>
-        <span className="flex min-w-0 flex-col gap-0.5">
-          {props.name}
-          <span
-            className={cn("text-ui-xs text-muted-foreground", LIST_ONLY_NARROW)}
-          >
-            {agentCountsLine(figures, columns)}
+        <span className="flex min-w-0 gap-2">
+          {props.agent === null ? null : <AgentMark agent={props.agent} />}
+          <span className="flex min-w-0 flex-col gap-0.5">
+            {props.name}
+            <span
+              className={cn(
+                "text-ui-xs text-muted-foreground",
+                LIST_ONLY_NARROW,
+              )}
+            >
+              {agentCountsLine(figures, columns)}
+            </span>
           </span>
         </span>
       </th>
@@ -471,6 +480,32 @@ function CostByDay(props: {
   );
 }
 
+/**
+ * The mark an agent wears in the task's other lists. A bot whose chat the task
+ * does not hold gets no mascot: its look is unknown, and the one its id gives
+ * could be a different figure from its own.
+ */
+function AgentMark(props: { readonly agent: AgentRow }): ReactNode {
+  const { epicId } = useDashboardTabScope();
+  const { agentId, kind } = props.agent;
+  return (
+    <span className="flex h-lh shrink-0 items-center">
+      <OpenTaskChatMark
+        epicId={epicId}
+        chat={{ chatId: agentId, ownerUserId: null, hostId: null }}
+        className="size-4"
+        fallback={
+          kind === "thread" ? (
+            <ThreadMark className="size-4" />
+          ) : (
+            <Bot className="size-4 text-muted-foreground" aria-hidden />
+          )
+        }
+      />
+    </span>
+  );
+}
+
 /** An agent's name with what it is doing now, and the workers counted in it. */
 function AgentIdentity(props: {
   readonly row: AgentRow;
@@ -496,7 +531,7 @@ function AgentIdentity(props: {
             size="inline"
           />
         </span>
-        <AgentStatusMark status={props.status} />
+        <AgentStatusMark chatId={row.agentId} status={props.status} />
       </span>
       {row.workerCount === 0 && !namesUsage ? null : (
         <span className="flex flex-wrap items-baseline gap-x-2 text-ui-xs text-muted-foreground">
@@ -515,10 +550,14 @@ function AgentIdentity(props: {
 
 /** Live, so it is left out of a copied image, which is not. */
 function AgentStatusMark(props: {
+  readonly chatId: string;
   readonly status: AgentStatus | null;
 }): ReactNode {
   const openChat = useOpenDashboardChat();
   const { status } = props;
+  const { epicId } = useDashboardTabScope();
+  const move = useChatRowMove(epicId, props.chatId);
+  if (move) return <WorkingMark since={null} label={move.activity.word} />;
   if (status === null) return null;
   const { needsYou } = status;
   if (needsYou !== null) {
@@ -538,10 +577,15 @@ function AgentStatusMark(props: {
       </Button>
     );
   }
-  return status.working ? <WorkingMark since={status.workingSince} /> : null;
+  return status.working ? (
+    <WorkingMark since={status.workingSince} label="Working" />
+  ) : null;
 }
 
-function WorkingMark(props: { readonly since: number | null }): ReactNode {
+function WorkingMark(props: {
+  readonly label: string;
+  readonly since: number | null;
+}): ReactNode {
   const { since } = props;
   const nowMs = useNowMs(MINUTE_MS, since !== null);
   const time = since === null ? null : workingTime(nowMs - since);
@@ -551,7 +595,7 @@ function WorkingMark(props: { readonly since: number | null }): ReactNode {
       data-usage-export-exclude=""
     >
       <span aria-hidden className="size-1.5 rounded-full bg-foreground" />
-      {time === null ? "Working" : `Working ${time}`}
+      {time === null ? props.label : `${props.label} ${time}`}
     </span>
   );
 }

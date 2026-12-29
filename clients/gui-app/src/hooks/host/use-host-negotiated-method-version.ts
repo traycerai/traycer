@@ -1,3 +1,4 @@
+import { noSubscription } from "@/hooks/use-store-when";
 import { useCallback, useRef, useSyncExternalStore } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import {
@@ -106,5 +107,8 @@ export function useHostNegotiatedMethodVersions(
     cacheRef.current = { key, versions };
     return versions;
   }, [hostIds, method]);
-  return useSyncExternalStore(subscribeNegotiatedManifests, getSnapshot);
+  return useSyncExternalStore(
+    hostIds.length ? subscribeNegotiatedManifests : noSubscription,
+    getSnapshot,
+  );
 }

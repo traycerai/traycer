@@ -2038,6 +2038,33 @@ describe("ChatMessages fallback announcer (real store, real observer, real ident
     await flushAnnouncer();
     expect(isNewReplyDotVisible()).toBe(false);
     expect(readAloudReplyIds).toHaveBeenLastCalledWith(priorReply.id);
+    const shortcut: ChatMessageModel = {
+      ...makeMessage(15, "assistant"),
+      segments: [
+        {
+          id: "browser",
+          kind: "text",
+          markdown: "Browser · Primary",
+          isStreaming: false,
+          browserSession: {
+            hostId: "studio",
+            sessionId: "trail",
+            tabId: "map",
+            profile: "primary",
+          },
+        },
+      ],
+      completedAt: 1_700_000_000_150,
+      stopped: null,
+      runState: null,
+    };
+    chat.rerenderWith({
+      messages: [...userMessages, priorReply, projectedLine, shortcut],
+      focused: true,
+    });
+    await flushAnnouncer();
+    expect(isNewReplyDotVisible()).toBe(false);
+    expect(readAloudReplyIds).toHaveBeenLastCalledWith(priorReply.id);
     // The positive control, in the same Focused history: a real message to
     // the person after the line-only turn is a reply.
     const realReplyStreaming: ChatMessageModel = {
@@ -2052,6 +2079,7 @@ describe("ChatMessages fallback announcer (real store, real observer, real ident
         ...userMessages,
         priorReply,
         projectedLine,
+        shortcut,
         realReplyStreaming,
       ],
       focused: true,
@@ -2063,6 +2091,7 @@ describe("ChatMessages fallback announcer (real store, real observer, real ident
         ...userMessages,
         priorReply,
         projectedLine,
+        shortcut,
         {
           ...realReplyStreaming,
           completedAt: 1_700_000_000_200,

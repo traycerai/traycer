@@ -1,4 +1,9 @@
-import type { LaunchOptions, Locator, Page } from "@playwright/test";
+import type {
+  FrameLocator,
+  LaunchOptions,
+  Locator,
+  Page,
+} from "@playwright/test";
 
 declare global {
   interface Window {
@@ -13,6 +18,18 @@ declare global {
  */
 export function fixture(name: string): string {
   return `/src/__tests__/browser/${name}.html`;
+}
+
+/**
+ * A time zone where it is between noon and 1 pm at `now`, for a
+ * `test.use({ timezoneId })`. A fixture that dates its messages back from the
+ * present crosses midnight when it runs shortly after it, and the "Today"
+ * divider then moves everything below it.
+ */
+export function middayTimeZone(now: Date): string {
+  const ahead = 12 - now.getUTCHours();
+  // These names count the other way: "Etc/GMT-3" is three hours ahead of UTC.
+  return ahead < 0 ? `Etc/GMT+${String(-ahead)}` : `Etc/GMT-${String(ahead)}`;
 }
 
 export interface Point {
@@ -53,6 +70,34 @@ export async function centreOf(locator: Locator): Promise<Point> {
 }
 
 /**
+ * Resolves once the page in a frame has been drawn. Until then Chrome drops a
+ * click sent to its place on the screen, or gives it to the page before it.
+ * The page's elements and its script can be there well before that.
+ */
+export async function pageDrawn(framed: FrameLocator): Promise<void> {
+  await framed.locator("html").evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        const observer = new PerformanceObserver(() => {
+          observer.disconnect();
+          resolve();
+        });
+        observer.observe({ type: "paint", buffered: true });
+      }),
+  );
+}
+
+/** Whether the element owns the input point a centre tap would hit. */
+export function isHitAtCentre(locator: Locator): Promise<boolean> {
+  return locator.evaluate((element) => {
+    const { x, y, width, height } = element.getBoundingClientRect();
+    return element.contains(
+      document.elementFromPoint(x + width / 2, y + height / 2),
+    );
+  });
+}
+
+/**
  * Resolves once web fonts have loaded and `count` animation frames have been
  * presented, counted page-side. It is the wait for "the browser has laid out
  * and painted what I just changed", and the synchronisation for a NEGATIVE
@@ -78,6 +123,51 @@ export async function nextFrames(page: Page, count: number): Promise<void> {
       requestAnimationFrame(tick);
     });
   }, count);
+}
+
+/**
+ * Bound for a page-side condition wait, matching `expect.timeout` in
+ * `playwright.config.ts` so a stuck wait fails naming its condition instead of
+ * running out the test's 180-second timeout.
+ */
+export const CONDITION_TIMEOUT_MS = 10_000;
+
+/**
+ * Resolves once every finite time-driven CSS transition and animation has
+ * finished and two frames have been presented since. Endless animations
+ * (spinners, pulses) and scroll-driven timelines (`fade-more-below`) do not
+ * hold this up.
+ */
+export async function waitForFiniteAnimations(page: Page): Promise<void> {
+  await page.waitForFunction(
+    () =>
+      document
+        .getAnimations()
+        .every(
+          (animation) =>
+            animation.playState !== "running" ||
+            !(animation.timeline instanceof DocumentTimeline) ||
+            animation.effect === null ||
+            animation.effect.getComputedTiming().iterations === Infinity,
+        ),
+    undefined,
+    { polling: "raf", timeout: CONDITION_TIMEOUT_MS },
+  );
+  await nextFrames(page, 2);
+}
+
+/**
+ * Waits for an overlay (`dialog`, `menu`, popover, sheet or hover card) to be
+ * visible and finish its finite entry animations before measuring layout boxes
+ * or dispatching pointer input by coordinates.
+ */
+export async function settledLayer(
+  page: Page,
+  layer: Locator,
+): Promise<Locator> {
+  await layer.waitFor({ state: "visible", timeout: CONDITION_TIMEOUT_MS });
+  await waitForFiniteAnimations(page);
+  return layer;
 }
 
 /**

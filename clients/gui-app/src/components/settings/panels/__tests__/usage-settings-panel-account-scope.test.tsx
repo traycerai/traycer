@@ -4,6 +4,8 @@ import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import { teamSandboxEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
@@ -25,12 +27,12 @@ const ACTIVE_HOST_ID = mockLocalHostEntry.hostId;
 /** The host the sidebar's Host-group picker is pointed at - dead, and unrelated to this section. */
 const DEAD_PICKED_HOST_ID = "host-that-vanished";
 
+let activeEntry: HostDirectoryEntry = mockLocalHostEntry;
 const liveHostClientSpine = new HostClient<HostRpcRegistry>({
   registry: hostRpcRegistry,
   schedulingPolicy: hostRpcSchedulingPolicy,
   invalidator: { invalidateHostScope: () => undefined },
-  findHostById: (hostId) =>
-    hostId === mockLocalHostEntry.hostId ? mockLocalHostEntry : null,
+  findHostById: (hostId) => (hostId === ACTIVE_HOST_ID ? activeEntry : null),
   messenger: new MockHostMessenger<HostRpcRegistry>({
     registry: hostRpcRegistry,
     requestId: () => "req-1",
@@ -190,6 +192,24 @@ function renderPanel(): void {
 }
 
 describe("<UsageSettingsPanel /> account-group scoping", () => {
+  it("explains where to see usage on a team sandbox in a build without a pool", () => {
+    activeEntry = { ...teamSandboxEntry, hostId: ACTIVE_HOST_ID };
+    const request = vi.spyOn(liveHostClientSpine, "requestForWithOptions");
+    try {
+      recordNegotiatedHostMethods(ACTIVE_HOST_ID, ["host.usage.summary"]);
+      renderPanel();
+      expect(
+        screen.getByText(
+          "To see your usage, switch to Traycer cloud or a personal computer.",
+        ),
+      ).toBeTruthy();
+      expect(request).not.toHaveBeenCalled();
+    } finally {
+      activeEntry = mockLocalHostEntry;
+      request.mockRestore();
+    }
+  });
+
   it("reads account usage from the serving computer even when the sidebar pick is offline", async () => {
     // This section moved from the Host group to Account, but it kept
     // resolving transport and gating through the Host-group picker's REMEMBERED

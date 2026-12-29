@@ -1,3 +1,7 @@
+import {
+  placedTranscriptJump,
+  type TranscriptJumpPlacement,
+} from "@/lib/chats/request-placed-transcript-jump";
 import { useCallback } from "react";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { statedChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
@@ -16,6 +20,7 @@ import {
   openInSidePane,
 } from "@/lib/bots-in-tasks/open-task-pane";
 import {
+  cloudChatIdentity,
   cloudChatOpensLive,
   makeCloudChatOpenTileRef,
 } from "@/lib/chats/chat-open-tile-ref";
@@ -41,7 +46,11 @@ export type CloudChatPane = "bots" | "side";
 export function useOpenCloudTaskChat(
   epicId: string,
   mobileTarget: MobileTileOpenTarget | null,
-): (chat: CloudChatSummaryV13, name: string, pane: CloudChatPane) => void {
+): (
+  chat: CloudChatSummaryV13,
+  name: string,
+  pane: CloudChatPane,
+) => TranscriptJumpPlacement | null {
   const sessionHostId = useEpicSessionHostId() ?? UNKNOWN_HOST_PLACEHOLDER;
   const directory = useHostBinding()?.directory ?? null;
   return useCallback(
@@ -68,9 +77,12 @@ export function useOpenCloudTaskChat(
           ? null
           : replaceCopiesOfListedChat(tabId, ref, chat.identity.ownerUserId);
       const opened = keptCopy ?? ref;
-      if (openInMobileTile(epicId, opened, mobileTarget)) return;
-      if (pane === "bots") openInBotsPane(epicId, opened);
-      else openInSidePane(epicId, opened);
+      const mobile = openInMobileTile(epicId, opened, mobileTarget);
+      const open = pane === "bots" ? openInBotsPane : openInSidePane;
+      return placedTranscriptJump(
+        mobile === null ? open(epicId, opened) : mobile.opened,
+        cloudChatIdentity(chat),
+      );
     },
     [directory, epicId, mobileTarget, sessionHostId],
   );

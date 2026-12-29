@@ -5,7 +5,10 @@ import {
   pointerDragHandleAxisClassName,
   usePointerDragCommit,
 } from "@/components/epic-canvas/canvas/use-pointer-drag-commit";
-import type { MobileSidebarRoom } from "@/components/layout/tabs/mobile-strip-form-context";
+import {
+  useSetMobileSidebarDocked,
+  type MobileSidebarRoom,
+} from "@/components/layout/tabs/mobile-strip-form-context";
 import type { EdgeSide } from "@/lib/layout/layout-arrangement";
 import {
   mobileLevel2BesideOneTile,
@@ -16,18 +19,28 @@ import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
 import {
   SIDE_STRIP_DEFAULT_WIDTH_PX,
   SIDE_STRIP_MIN_WIDTH_PX,
+  SIDE_STRIP_SNAP_TO_RAIL_BELOW_PX,
 } from "./side-strip-tokens";
 
 /** One arrow-key press moves the edge by this much. */
 const KEYBOARD_RESIZE_STEP_PX = 24;
 
 /**
- * Where a finger lands: the handle's press area reaches into the content
- * beside the strip, away from the rows' own trailing controls.
+ * Where a finger lands along the whole edge: 8px over the sidebar, which stops
+ * short of the rows' own trailing controls, and 20px over the content.
  */
-const HANDLE_PRESS_AREA_CLASS: Record<EdgeSide, string> = {
-  left: "right-0 after:left-0 after:w-5 after:translate-x-0",
-  right: "left-0 after:left-auto after:right-0 after:w-5 after:translate-x-0",
+const EDGE_PRESS_AREA_CLASS: Record<EdgeSide, string> = {
+  left: "right-0 after:-left-2 after:w-7 after:translate-x-0",
+  right: "left-0 after:left-auto after:-right-2 after:w-7 after:translate-x-0",
+};
+
+/**
+ * Where a finger lands at the edge's middle, wider than along the rest: 20px
+ * over the sidebar and 28px over the content.
+ */
+const MIDDLE_PRESS_AREA_CLASS: Record<EdgeSide, string> = {
+  left: "-left-5",
+  right: "-right-5",
 };
 
 interface PhoneStripDragState {
@@ -37,6 +50,17 @@ interface PhoneStripDragState {
   readonly storedWidth: number;
   /** What stands beside the strip at the last frame's width, as the layout draws it. */
   beside: string;
+  /** Whether the last frame was past the point where a release puts the sidebar away. */
+  putsAway: boolean;
+}
+
+/**
+ * Whether a drag to this width puts the sidebar away on release: the point
+ * where the desktop strip's drag snaps to its rail, well under the minimum, so
+ * a drag that only reaches the minimum keeps the sidebar.
+ */
+function putsAwayAt(rawWidth: number): boolean {
+  return rawWidth < SIDE_STRIP_SNAP_TO_RAIL_BELOW_PX;
 }
 
 /**
@@ -46,8 +70,10 @@ interface PhoneStripDragState {
  * also written, synchronously, on the frame that carries the width past the
  * point where the column beside the strip changes form, so the column makes
  * way in the frame that needs its room and the pane keeps its minimum
- * throughout. The sidebar has no rail here: a drag stops at the minimum, and
- * the sidebar's button is what puts it away. Double-click resets the width.
+ * throughout. The sidebar has no rail here: its width stops at the minimum,
+ * and a drag carried well past that dims it and, released there, puts it away
+ * as its button does, keeping the person's width. Double-click resets the
+ * width.
  */
 export function PhoneStripResizeHandle(props: {
   readonly edge: EdgeSide;
@@ -56,6 +82,7 @@ export function PhoneStripResizeHandle(props: {
 }): ReactNode {
   const { edge, stripRef, room } = props;
   const dragRef = useRef<PhoneStripDragState | null>(null);
+  const setDocked = useSetMobileSidebarDocked();
   const sign = edge === "right" ? -1 : 1;
   const maxWidth = mobileSidebarMaxWidth(room.contentWidth, room.tiles);
   const widthWithin = (width: number): number =>
@@ -76,13 +103,20 @@ export function PhoneStripResizeHandle(props: {
         startWidth,
         storedWidth: useSideTabStripStore.getState().mobileWidthPx,
         beside: besideAt(startWidth),
+        putsAway: false,
       };
       return true;
     },
     onDragFrame: (deltaPx) => {
       const drag = dragRef.current;
       if (drag === null) return;
-      const nextWidth = widthWithin(drag.startWidth + deltaPx * sign);
+      const rawWidth = drag.startWidth + deltaPx * sign;
+      const nextWidth = widthWithin(rawWidth);
+      const putsAway = putsAwayAt(rawWidth);
+      if (putsAway !== drag.putsAway) {
+        drag.putsAway = putsAway;
+        drag.strip.style.opacity = putsAway ? "0.5" : "";
+      }
       const beside = besideAt(nextWidth);
       if (beside !== drag.beside) {
         drag.beside = beside;
@@ -96,8 +130,17 @@ export function PhoneStripResizeHandle(props: {
       const drag = dragRef.current;
       dragRef.current = null;
       if (drag === null) return;
+      drag.strip.style.opacity = "";
       // The release can be past the last frame's position.
-      const finalWidth = widthWithin(drag.startWidth + deltaPx * sign);
+      const rawWidth = drag.startWidth + deltaPx * sign;
+      if (putsAwayAt(rawWidth)) {
+        // The width is the person's as it was: the strip comes back at it.
+        drag.strip.style.width = `${drag.startWidth}px`;
+        useSideTabStripStore.getState().setMobileWidthPx(drag.storedWidth);
+        setDocked(false);
+        return;
+      }
+      const finalWidth = widthWithin(rawWidth);
       drag.strip.style.width = `${finalWidth}px`;
       // Back where it began, the person's width is as it was, whatever a
       // frame on the way stored: the drawn width can be the narrower one the
@@ -114,6 +157,7 @@ export function PhoneStripResizeHandle(props: {
       const drag = dragRef.current;
       dragRef.current = null;
       if (drag === null) return;
+      drag.strip.style.opacity = "";
       useSideTabStripStore.getState().setMobileWidthPx(drag.storedWidth);
       drag.strip.style.width = `${drag.startWidth}px`;
     },
@@ -143,9 +187,17 @@ export function PhoneStripResizeHandle(props: {
       className={cn(
         "absolute inset-y-0 z-20 focus-visible:bg-ring focus-visible:outline-hidden",
         pointerDragHandleAxisClassName("horizontal"),
-        HANDLE_PRESS_AREA_CLASS[edge],
+        EDGE_PRESS_AREA_CLASS[edge],
         GROUND_RESIZE_HANDLE_LINE_CLASS,
       )}
-    />
+    >
+      <span
+        aria-hidden
+        className={cn(
+          "absolute top-1/2 h-32 w-12 -translate-y-1/2",
+          MIDDLE_PRESS_AREA_CLASS[edge],
+        )}
+      />
+    </div>
   );
 }

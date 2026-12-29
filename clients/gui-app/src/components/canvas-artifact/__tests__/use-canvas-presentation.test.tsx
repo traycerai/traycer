@@ -1,5 +1,7 @@
 import { act, cleanup, render } from "@testing-library/react";
+import { useMemo } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { CanvasLayoutSnapshot } from "@traycer/protocol/persistence/epic/canvas-layout";
 import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
 import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import { useCanvasPresentation } from "../use-canvas-presentation";
@@ -25,6 +27,7 @@ interface PresentationHarnessResult {
   readonly activeFullscreen: string | null;
   readonly setFullscreen: (path: string | null) => void;
   readonly presentationFullscreen: boolean;
+  readonly renderedBoards: readonly string[];
 }
 
 // Built once: a fresh snapshot, size or viewport object on every render
@@ -34,15 +37,20 @@ interface PresentationHarnessResult {
 // when every dependency keeps its identity, exactly as the real editor's own
 // `useState`-held size/viewport do).
 const snapshot = snapshotFromFixture(file);
-const items = canvasPageItems(snapshot, "page-1", null);
+const reordered = snapshotFromFixture({ ...file, order: [B, A] });
 const SIZE = { width: 800, height: 600 };
 const VIEWPORT = { x: 0, y: 0, zoom: 1 };
 
 function Harness(props: {
+  readonly snapshot: CanvasLayoutSnapshot;
   readonly onResult: (result: PresentationHarnessResult) => void;
 }) {
+  const items = useMemo(
+    () => canvasPageItems(props.snapshot, "page-1", null),
+    [props.snapshot],
+  );
   const result = useCanvasPresentation({
-    snapshot,
+    snapshot: props.snapshot,
     items,
     boardByteLengths: null,
     liveSlotBudget: 2,
@@ -56,6 +64,7 @@ function Harness(props: {
     activeFullscreen: result.activeFullscreen,
     setFullscreen: result.setFullscreen,
     presentationFullscreen: result.presentation.fullscreen,
+    renderedBoards: result.renderedBoards.map(([path]) => path),
   });
   return null;
 }
@@ -67,6 +76,7 @@ const NOT_YET_RENDERED: PresentationHarnessResult = {
     throw new Error("the harness has not rendered yet");
   },
   presentationFullscreen: false,
+  renderedBoards: [],
 };
 
 function renderHarness(tabSelected: boolean, paneVisible: boolean) {
@@ -74,30 +84,32 @@ function renderHarness(tabSelected: boolean, paneVisible: boolean) {
   const capture = (result: PresentationHarnessResult): void => {
     latest = result;
   };
-  const view = render(
-    <PaneVisibilityContext.Provider value={paneVisible}>
-      <TabBodySelectedContext.Provider value={tabSelected}>
-        <Harness onResult={capture} />
+  let shown = { tabSelected, paneVisible, snapshot };
+  const tree = () => (
+    <PaneVisibilityContext.Provider value={shown.paneVisible}>
+      <TabBodySelectedContext.Provider value={shown.tabSelected}>
+        <Harness snapshot={shown.snapshot} onResult={capture} />
       </TabBodySelectedContext.Provider>
-    </PaneVisibilityContext.Provider>,
+    </PaneVisibilityContext.Provider>
   );
+  const view = render(tree());
   const rerender = (next: {
     readonly tabSelected: boolean;
     readonly paneVisible: boolean;
   }): void => {
-    view.rerender(
-      <PaneVisibilityContext.Provider value={next.paneVisible}>
-        <TabBodySelectedContext.Provider value={next.tabSelected}>
-          <Harness onResult={capture} />
-        </TabBodySelectedContext.Provider>
-      </PaneVisibilityContext.Provider>,
-    );
+    shown = { ...shown, ...next };
+    view.rerender(tree());
+  };
+  const showSnapshot = (next: CanvasLayoutSnapshot): void => {
+    shown = { ...shown, snapshot: next };
+    view.rerender(tree());
   };
   return {
     get current(): PresentationHarnessResult {
       return latest;
     },
     rerender,
+    showSnapshot,
   };
 }
 
@@ -146,6 +158,25 @@ describe("useCanvasPresentation mount retention", () => {
     harness.rerender({ tabSelected: true, paneVisible: false });
 
     expect(harness.current.liveBoards).toEqual(new Set([A, B]));
+  });
+
+  it("keeps the frames' places through a reorder until they are released, then stands the boards in reading order", () => {
+    vi.useFakeTimers();
+    const harness = renderHarness(true, true);
+    harness.showSnapshot(reordered);
+    harness.rerender({ tabSelected: false, paneVisible: true });
+
+    act(() => {
+      vi.advanceTimersByTime(179_999);
+    });
+    expect(harness.current.renderedBoards).toEqual([A, B]);
+
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    harness.rerender({ tabSelected: true, paneVisible: true });
+
+    expect(harness.current.renderedBoards).toEqual([B, A]);
   });
 });
 

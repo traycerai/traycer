@@ -96,6 +96,7 @@ function history(
 ) {
   const at = Date.now() - options.count * 100 - 60000;
   const stride = dense ? 1 : 6;
+  const pendingImage = new URLSearchParams(location.search).has("pendingImage");
   const messages = Array.from({ length: options.count }, (_, i) => {
     // Focused can show dozens of ordinals in one screen because work
     // between sends appears only in Detailed.
@@ -114,7 +115,9 @@ function history(
     }
     return make(
       "row-" + String(i),
-      "Transcript line " + String(i),
+      pendingImage && i === 683
+        ? "![Held photo](https://example.invalid/reopen.png)"
+        : "Transcript line " + String(i),
       at + i * 100,
     );
   });
@@ -161,7 +164,8 @@ export function createResetHost(options: Options) {
   const subscribers = new Map<ChatStreamCallbacks, boolean>();
   let epoch = 1;
   let stream = 0;
-  let blocked = quietTail;
+  const parkHistory = params.has("parkHistory");
+  let blocked = quietTail || parkHistory;
   const pages: number[][] = [];
   let pending = 0;
   let peak = 0;
@@ -260,6 +264,7 @@ export function createResetHost(options: Options) {
   // the last assistant and adds the already accepted person message.
   const suffixStart = splitAtEnd ? options.count - 1 : options.count;
   function tailSize(bridge: boolean) {
+    if (parkHistory) return 180;
     if (quietTail) return 7 + Number(tailReplies);
     if (params.has("workerSteer")) return 286;
     if (workerHistory) return 64;
@@ -790,7 +795,31 @@ export function createResetHost(options: Options) {
       snapshot(undefined, false, { revision: 0, start: options.count - 2 });
     }
   }
+  let holdOlder = false;
+  let olderAnswer: (() => void) | null = null;
   const driver = {
+    holdOlderPage() {
+      holdOlder = true;
+    },
+    olderPageHeld: () => olderAnswer !== null,
+    releaseOlderPage() {
+      if (!olderAnswer) throw new Error("No older page to release");
+      const release = olderAnswer;
+      olderAnswer = null;
+      release();
+    },
+    replaceVisibleQuestion(ordinal: number) {
+      const message = messages[ordinal];
+      if (message.role !== "user") throw new Error("Expected a question");
+      messages[ordinal] = options.userMessage(
+        message.messageId,
+        "Changed question",
+        message.timestamp,
+      );
+      refreshTurn();
+      snapshot(undefined, false, { revision: 0, start: ordinal });
+      updateRunning(ordinal, 1);
+    },
     workerPiece,
     indexPiece() {
       for (const callbacks of subscribers.keys())
@@ -963,12 +992,18 @@ export function createResetHost(options: Options) {
     range(cb: ChatStreamCallbacks, request: ChatLoadRangeRequest) {
       if (workerHistory && epoch === 1 && through === rows.length)
         pages.push([request.fromOrdinal, request.toOrdinal]);
+      if (holdOlder && subscribers.get(cb) && request.fromOrdinal < 400) {
+        holdOlder = false;
+        olderAnswer = () => answer(cb, request);
+        return;
+      }
       if (quietTail) {
         pages.push([request.fromOrdinal, request.toOrdinal]);
         pending++;
         peak = Math.max(peak, pending);
       }
       if (blocked) {
+        if (parkHistory) pages.push([request.fromOrdinal, request.toOrdinal]);
         rangesHeld++;
         requests.push(() => answer(cb, request));
       } else if (turn && subscribers.get(cb) === options.focused) {

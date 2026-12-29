@@ -14,10 +14,7 @@ import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import {
-  ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION,
-  ANTIGRAVITY_NATIVE_MUTATE_REQUIRED_HOST_VERSION,
-} from "@traycer/protocol/host";
+import { ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION } from "@traycer/protocol/host";
 import type { EnvironmentHostReadResponseV11 } from "@traycer/protocol/host/environment/contracts";
 import type { EnvironmentStatusResponseV14 } from "@traycer/protocol/host/environment-schemas";
 import type {
@@ -26,8 +23,6 @@ import type {
   ProviderMcpCapabilities,
   ProviderNativeCapabilities,
   ProviderPluginsCapabilities,
-  ProviderSkill,
-  ProviderSkillsCapabilities,
 } from "@traycer/protocol/host/provider-native-schemas";
 import {
   DEFAULT_PROVIDER_NATIVE_CAPABILITIES,
@@ -58,18 +53,15 @@ import { AntigravityAccountScopeBar } from "@/components/settings/panels/antigra
 import { tooltipTextNear } from "@/components/ui/__tests__/tooltip-probe";
 import { ProviderMcpTab } from "@/components/settings/panels/provider-mcp-tab";
 import { ProviderPluginsTab } from "@/components/settings/panels/provider-plugins-tab";
-import { ProviderSkillsTab } from "@/components/settings/panels/provider-skills-tab";
 import { ProvidersSettingsPanel } from "@/components/settings/panels/providers-settings-panel";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   NO_NOTICES,
   PERSONAL_ENTRY_LOCKED_TEXT,
   PersonalPageContext,
-  personalRemoveText,
 } from "@/components/settings/personal/personal-page-context";
 import { useProvidersMcpMutate } from "@/hooks/providers/use-providers-mcp-mutate-mutation";
 import { useProvidersPluginsMutate } from "@/hooks/providers/use-providers-plugins-mutate-mutation";
-import { useProvidersSkillsMutate } from "@/hooks/providers/use-providers-skills-mutate-mutation";
 import {
   buildEnvironmentClient,
   environmentStatusFixture,
@@ -92,11 +84,6 @@ const panelMocks = vi.hoisted(() => ({
   hosts: undefined as HostScopeOption[] | undefined,
   unsupportedMethods: new Set<string>(),
   hostRunsEnvironments: false,
-  served: null as {
-    readonly environmentId: string;
-    readonly name: string;
-    readonly team: boolean;
-  } | null,
 }));
 
 const providersChangedStreamStub = vi.hoisted(() => ({
@@ -241,6 +228,7 @@ vi.mock("@/lib/host", async (importOriginal) => {
                 Promise.resolve({ kind: "ok" as const }),
               ),
               getIdentityGeneration: () => 1,
+              onVoiceCallStandingChange: () => ({ dispose: () => undefined }),
               chosenSignIn: () => ({
                 identityGeneration: 1,
                 accountGeneration: 0,
@@ -276,6 +264,7 @@ vi.mock("@/lib/host/runtime", async (importOriginal) => {
                 Promise.resolve({ kind: "ok" as const }),
               ),
               getIdentityGeneration: () => 1,
+              onVoiceCallStandingChange: () => ({ dispose: () => undefined }),
               chosenSignIn: () => ({
                 identityGeneration: 1,
                 accountGeneration: 0,
@@ -424,16 +413,6 @@ vi.mock("@/components/settings/panels/provider-usage-limits-section", () => ({
   ProviderUsageLimitsSection: () => <div data-testid="provider-usage-limits" />,
 }));
 
-vi.mock("@/components/settings/panels/use-skill-environment-route", () => ({
-  useSkillEnvironmentRoute: () => ({
-    served: panelMocks.served,
-    hostRunsEnvironments: panelMocks.hostRunsEnvironments,
-    hostClient: panelMocks.client,
-    writing: false,
-    write: () => Promise.resolve(null),
-  }),
-}));
-
 vi.mock(
   "@/hooks/environment/use-served-environment-row",
   async (importOriginal) => {
@@ -525,25 +504,11 @@ const ANTIGRAVITY_PLUGINS_CAPS: ProviderPluginsCapabilities = {
   openChatsApplyNextMessage: false,
 };
 
-const ANTIGRAVITY_SKILLS_CAPS: ProviderSkillsCapabilities = {
-  actionScopes: {
-    list: ["global", "project"],
-    add: ["global", "project"],
-    create: ["global", "project"],
-    import: ["global", "project"],
-    remove: ["global", "project"],
-    inspect: ["global", "project"],
-    edit: ["global", "project"],
-    update: ["global", "project"],
-  },
-};
-
 const ANTIGRAVITY_FULL_CAPS: ProviderNativeCapabilities = {
   ...DEFAULT_PROVIDER_NATIVE_CAPABILITIES,
-  supportedTabs: ["general", "env", "usage", "mcp", "plugins", "skills"],
+  supportedTabs: ["general", "env", "usage", "mcp", "plugins"],
   mcp: ANTIGRAVITY_MCP_CAPS,
   plugins: ANTIGRAVITY_PLUGINS_CAPS,
-  skills: ANTIGRAVITY_SKILLS_CAPS,
 };
 
 function antigravityProviderState(
@@ -700,7 +665,6 @@ beforeEach(() => {
   panelMocks.hosts = undefined;
   panelMocks.unsupportedMethods.clear();
   panelMocks.hostRunsEnvironments = false;
-  panelMocks.served = null;
   useProvidersFocusStore.setState({
     focusHarnessId: "antigravity",
     focusTab: null,
@@ -853,7 +817,7 @@ describe("resolveAntigravityAccountSelection", () => {
 });
 
 describe("providersNativeQueryKeys Antigravity account isolation", () => {
-  it("isolates MCP, Plugins, PluginIcon, and Skills keys by account selector", () => {
+  it("isolates MCP, Plugins and PluginIcon keys by account selector", () => {
     const terminal = { kind: "terminal" as const };
     const managed1 = { kind: "managed" as const, profileId: "ag-1" };
     const managed2 = { kind: "managed" as const, profileId: "ag-2" };
@@ -911,22 +875,6 @@ describe("providersNativeQueryKeys Antigravity account isolation", () => {
         version: "1.0.0",
       }),
     );
-
-    expect(
-      providersNativeQueryKeys.skillsList(HOST_ID, {
-        providerId: "antigravity",
-        scope: "global",
-        workspaceRoot: null,
-        account: terminal,
-      }),
-    ).not.toEqual(
-      providersNativeQueryKeys.skillsList(HOST_ID, {
-        providerId: "antigravity",
-        scope: "global",
-        workspaceRoot: null,
-        account: managed1,
-      }),
-    );
   });
 });
 
@@ -954,7 +902,7 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
     otherNames: [],
   });
 
-  it("shows MCP, Plugins, and Skills tabs when host meets 10.16/1.6 and hides them below 10.16", async () => {
+  it("shows MCP and Plugins tabs when host meets 10.16/1.6 and hides them below 10.16", async () => {
     const provider = antigravityProviderState([managedProfile, ambientProfile]);
 
     const { queryClient, runnerHost } = setupLivePanelHost({
@@ -980,7 +928,6 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
 
     expect(await screen.findByRole("tab", { name: "MCP" })).toBeTruthy();
     expect(screen.getByRole("tab", { name: "Plugins" })).toBeTruthy();
-    expect(screen.getByRole("tab", { name: "Skills" })).toBeTruthy();
 
     cleanup();
     resetNegotiatedManifests();
@@ -1009,7 +956,6 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
     expect(await screen.findByRole("tab", { name: "CLI & Args" })).toBeTruthy();
     expect(screen.queryByRole("tab", { name: "MCP" })).toBeNull();
     expect(screen.queryByRole("tab", { name: "Plugins" })).toBeNull();
-    expect(screen.queryByRole("tab", { name: "Skills" })).toBeNull();
   });
 
   it("switches native.account on queries & account on mutations via AntigravityAccountScopeBar and discloses Terminal shared ~/.gemini scope", async () => {
@@ -1152,302 +1098,6 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
         mutation: { action: "toggleServer", name: "term_srv", enabled: false },
       },
     });
-  });
-
-  it("renders readOnly skills notice and hides authoring controls for server-runtime accounts", async () => {
-    const provider = antigravityProviderState([ambientProfile]);
-    const { queryClient, runnerHost } = setupLivePanelHost({
-      listVersion: { major: 10, minor: 16 },
-      mutateVersion: { major: 1, minor: 6 },
-      handlers: {
-        "providers.list": (req) => ({
-          providers: [provider],
-          native:
-            req.native?.kind === "skills"
-              ? {
-                  ok: true,
-                  kind: "skills",
-                  skills: [
-                    {
-                      name: "legacy-server-skill",
-                      description: "Read-only skill",
-                      path: "/tmp/ag/config/skills/legacy-server-skill",
-                      source: "provider",
-                    },
-                  ],
-                  readOnly: true,
-                }
-              : null,
-        }),
-        "workspace.readFile": (req) => ({
-          workspacePath: req.workspacePath,
-          filePath: req.filePath,
-          content:
-            "---\nname: legacy-server-skill\ndescription: Read-only skill\n---\n\n# Legacy body\n",
-          truncated: false,
-          error: null,
-        }),
-      },
-    });
-
-    render(
-      <QueryClientProvider client={queryClient}>
-        <RunnerHostProvider runnerHost={runnerHost}>
-          <TooltipProvider>
-            <ProviderSkillsTab
-              state={provider}
-              accountContext={{
-                state: provider,
-                removedProfiles: [],
-                selectedProfileId: null,
-                onSelectedProfileIdChange: () => undefined,
-                onAddProfile: null,
-                canAddProfile: false,
-                addProfileDisabledReason: null,
-                profileEnablementAvailable: false,
-                profileEnablementPending: () => false,
-                onSetProfileEnabled: () => undefined,
-                computerName: null,
-              }}
-            />
-          </TooltipProvider>
-        </RunnerHostProvider>
-      </QueryClientProvider>,
-    );
-
-    expect(
-      await screen.findByTestId("antigravity-server-skills-read-only-notice"),
-    ).toBeTruthy();
-    expect(await screen.findByText("legacy-server-skill")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /add skill/i })).toBeNull();
-    expect(
-      screen.queryByRole("button", { name: /delete legacy-server-skill/i }),
-    ).toBeNull();
-    expect(
-      screen.queryByRole("button", { name: /edit legacy-server-skill/i }),
-    ).toBeNull();
-
-    fireEvent.click(
-      screen.getByRole("button", { name: /^Open legacy-server-skill/ }),
-    );
-    const detail = await screen.findByRole("dialog");
-    expect(await within(detail).findAllByText("Legacy body")).not.toEqual([]);
-    expect(within(detail).queryByRole("button", { name: "Edit" })).toBeNull();
-    expect(within(detail).queryByRole("button", { name: "Remove" })).toBeNull();
-  });
-
-  /** Renders the local sign-in's Skills tab over a host listing `skills`, read-only as `answer` says. */
-  function renderSkillsTabAnswering(
-    answer: () => Promise<boolean> | boolean,
-    skills: readonly ProviderSkill[],
-    handlers: MockHandlerMap<HostRpcRegistry>,
-  ) {
-    const provider = antigravityProviderState([ambientProfile]);
-    const host = setupLivePanelHost({
-      listVersion: { major: 10, minor: 16 },
-      mutateVersion: { major: 1, minor: 6 },
-      handlers: {
-        "providers.list": async (req) => ({
-          providers: [provider],
-          native:
-            req.native?.kind === "skills"
-              ? {
-                  ok: true,
-                  kind: "skills",
-                  skills: [...skills],
-                  readOnly: await answer(),
-                }
-              : null,
-        }),
-        ...handlers,
-      },
-    });
-    render(
-      <QueryClientProvider client={host.queryClient}>
-        <RunnerHostProvider runnerHost={host.runnerHost}>
-          <TooltipProvider>
-            <ProviderSkillsTab
-              state={provider}
-              accountContext={{
-                state: provider,
-                removedProfiles: [],
-                selectedProfileId: null,
-                onSelectedProfileIdChange: () => undefined,
-                onAddProfile: null,
-                canAddProfile: false,
-                addProfileDisabledReason: null,
-                profileEnablementAvailable: false,
-                profileEnablementPending: () => false,
-                onSetProfileEnabled: () => undefined,
-                computerName: null,
-              }}
-            />
-          </TooltipProvider>
-        </RunnerHostProvider>
-      </QueryClientProvider>,
-    );
-    return host;
-  }
-
-  it("offers no skill writes while the account's list is pending, and none once it answers read-only", async () => {
-    const answer = Promise.withResolvers<boolean>();
-    const { messenger } = renderSkillsTabAnswering(
-      () => answer.promise,
-      [],
-      {},
-    );
-
-    await waitFor(() =>
-      expect(
-        messenger.calls.some(
-          (call) =>
-            call.method === "providers.list" &&
-            JSON.stringify(call.params).includes('"skills"'),
-        ),
-      ).toBe(true),
-    );
-    expect(screen.queryByRole("button", { name: /add skill/i })).toBeNull();
-
-    answer.resolve(true);
-    expect(
-      await screen.findByTestId("antigravity-server-skills-read-only-notice"),
-    ).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /add skill/i })).toBeNull();
-  });
-
-  it("an open composer sends nothing once the account turns read-only", async () => {
-    let readOnly = false;
-    const { messenger, queryClient } = renderSkillsTabAnswering(
-      () => readOnly,
-      [],
-      {},
-    );
-    fireEvent.click(await screen.findByRole("button", { name: /^Add skill/ }));
-    fireEvent.click(
-      screen.getByRole("button", { name: "or write one from scratch" }),
-    );
-    fireEvent.change(screen.getByLabelText("Name"), {
-      target: { value: "late-skill" },
-    });
-    fireEvent.change(screen.getByLabelText("Description"), {
-      target: { value: "Written before the account turned read-only." },
-    });
-
-    readOnly = true;
-    await queryClient.refetchQueries();
-    await screen.findByTestId("antigravity-server-skills-read-only-notice");
-    fireEvent.click(screen.getByRole("button", { name: "Create skill" }));
-
-    expect(
-      await within(screen.getByRole("dialog")).findByText(
-        /its skills are read-only here/u,
-      ),
-    ).toBeTruthy();
-    expect(
-      messenger.calls.filter(
-        (call) => call.method === "providers.nativeMutate",
-      ),
-    ).toEqual([]);
-  });
-
-  it("an open Remove confirmation removes nothing once the account turns read-only", async () => {
-    let readOnly = false;
-    const { messenger, queryClient } = renderSkillsTabAnswering(
-      () => readOnly,
-      [
-        {
-          name: "late-skill",
-          description: "Listed while the account could be written.",
-          path: "/tmp/ag/config/skills/late-skill",
-          source: "provider",
-        },
-      ],
-      {},
-    );
-    fireEvent.click(
-      await screen.findByRole("button", { name: /^Open late-skill/ }),
-    );
-    fireEvent.click(
-      within(await screen.findByRole("dialog")).getByRole("button", {
-        name: "Remove",
-      }),
-    );
-    const confirm = await screen.findByRole("dialog", { name: "Remove skill" });
-
-    readOnly = true;
-    await queryClient.refetchQueries();
-    await screen.findByTestId("antigravity-server-skills-read-only-notice");
-    fireEvent.click(within(confirm).getByRole("button", { name: "Remove" }));
-
-    await waitFor(() => {
-      expect(screen.queryByRole("dialog", { name: "Remove skill" })).toBeNull();
-    });
-    expect(
-      await within(screen.getByRole("dialog")).findByText(
-        /its skills are read-only here/u,
-      ),
-    ).toBeTruthy();
-    expect(
-      messenger.calls.filter(
-        (call) => call.method === "providers.nativeMutate",
-      ),
-    ).toEqual([]);
-  });
-
-  it("an import that turns into an install after its inspect sends nothing once the account turns read-only", async () => {
-    let readOnly = false;
-    const inspect = Promise.withResolvers<NativeMutationResult>();
-    let mutations = 0;
-    const { messenger, queryClient } = renderSkillsTabAnswering(
-      () => readOnly,
-      [],
-      {
-        // The inspect waits on the test; anything after it lands at once.
-        "providers.nativeMutate": async () => {
-          mutations += 1;
-          return mutations === 1
-            ? { result: await inspect.promise }
-            : { result: { ok: true, kind: "skills", skills: [] } };
-        },
-      },
-    );
-    fireEvent.click(await screen.findByRole("button", { name: /^Add skill/ }));
-    const composer = screen.getByRole("dialog");
-    fireEvent.change(within(composer).getByLabelText("Skill source"), {
-      target: { value: "owner/repo" },
-    });
-    fireEvent.click(
-      within(composer).getByRole("button", { name: "Add skill" }),
-    );
-    const mutateCalls = () =>
-      messenger.calls.filter(
-        (call) => call.method === "providers.nativeMutate",
-      );
-    await waitFor(() => expect(mutateCalls()).toHaveLength(1));
-
-    readOnly = true;
-    await queryClient.refetchQueries();
-    await screen.findByTestId("antigravity-server-skills-read-only-notice");
-    // One uninstalled candidate: the composer installs it on its own.
-    inspect.resolve({
-      ok: true,
-      kind: "skillsInspect",
-      token: "inspect-token",
-      commitSha: "abc123",
-      candidates: [
-        {
-          name: "late-skill",
-          description: null,
-          relPath: "late-skill",
-          installed: false,
-        },
-      ],
-    });
-
-    expect(
-      await within(composer).findByText(/its skills are read-only here/u),
-    ).toBeTruthy();
-    expect(mutateCalls()).toHaveLength(1);
   });
 
   it("renders blocking MCP upgrade notice and hides Add MCP server for server-runtime accounts", async () => {
@@ -1647,38 +1297,6 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
         }),
       ).rejects.toThrow(HostMethodVersionUnsatisfiedError);
     });
-
-    const skillsHook = renderHook(() => useProvidersSkillsMutate(), {
-      wrapper,
-    });
-    let caughtSkillsError: unknown = null;
-    await act(async () => {
-      try {
-        await skillsHook.result.current.mutateAsync({
-          providerId: "antigravity",
-          scope: "global",
-          workspaceRoot: null,
-          account: { kind: "managed", profileId: "ag-cli" },
-          environmentId: null,
-          mutation: {
-            action: "create",
-            name: "s1",
-            description: "desc",
-            body: "# body",
-            providerScoped: true,
-          },
-          suppressToast: true,
-        });
-      } catch (error) {
-        caughtSkillsError = error;
-      }
-    });
-    expect(caughtSkillsError).toBeInstanceOf(HostMethodVersionUnsatisfiedError);
-    if (caughtSkillsError instanceof HostMethodVersionUnsatisfiedError) {
-      expect(caughtSkillsError.requirement).toEqual(
-        ANTIGRAVITY_NATIVE_MUTATE_REQUIRED_HOST_VERSION,
-      );
-    }
     expect(ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION.version).toEqual({
       major: 10,
       minor: 16,
@@ -2132,146 +1750,10 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
       });
       expect(mutateRequests).toEqual([]);
     });
-
-    it("closes an open skill and the composer, so neither writes to the other account", async () => {
-      const { queryClient, runnerHost } = liveHost(
-        (kind) =>
-          kind === "skills"
-            ? {
-                ok: true,
-                kind: "skills",
-                skills: [
-                  {
-                    name: "shared-skill",
-                    description: "Shared name skill",
-                    path: "/tmp/ag/config/skills/shared-skill",
-                    source: "provider",
-                  },
-                ],
-              }
-            : null,
-        [],
-        { ok: true, kind: "skills", skills: [] },
-      );
-      const view = (state: ProviderCliState) => (
-        <QueryClientProvider client={queryClient}>
-          <RunnerHostProvider runnerHost={runnerHost}>
-            <TooltipProvider>
-              <ProviderSkillsTab
-                state={state}
-                accountContext={accountContextFor(state)}
-              />
-            </TooltipProvider>
-          </RunnerHostProvider>
-        </QueryClientProvider>
-      );
-      const { rerender } = render(view(both));
-
-      fireEvent.click(
-        await screen.findByRole("button", { name: /^Open shared-skill/ }),
-      );
-      expect(await screen.findByRole("dialog")).toBeTruthy();
-      rerender(view(secondOnly));
-      await waitFor(() => {
-        expect(screen.queryByRole("dialog")).toBeNull();
-      });
-
-      fireEvent.click(
-        (await screen.findAllByRole("button", { name: /add skill/i }))[0],
-      );
-      expect(await screen.findByRole("dialog")).toBeTruthy();
-      rerender(view(both));
-      await waitFor(() => {
-        expect(screen.queryByRole("dialog")).toBeNull();
-      });
-    });
-
-    it("installs nothing for an import whose inspect answers after the tab re-resolves to the other account", async () => {
-      const inspect = Promise.withResolvers<NativeMutationResult>();
-      const mutateRequests: RequestOfMethod<
-        HostRpcRegistry,
-        "providers.nativeMutate"
-      >[] = [];
-      const { queryClient, runnerHost } = setupLivePanelHost({
-        listVersion: { major: 10, minor: 16 },
-        mutateVersion: { major: 1, minor: 6 },
-        handlers: {
-          "providers.list": (req) => ({
-            providers: [both],
-            native:
-              req.native?.kind === "skills"
-                ? { ok: true, kind: "skills", skills: [] }
-                : null,
-          }),
-          // The inspect waits on the test; an install would land at once.
-          "providers.nativeMutate": async (req) => {
-            mutateRequests.push(req);
-            return mutateRequests.length === 1
-              ? { result: await inspect.promise }
-              : { result: { ok: true, kind: "skills", skills: [] } };
-          },
-        },
-      });
-      const view = (state: ProviderCliState) => (
-        <QueryClientProvider client={queryClient}>
-          <RunnerHostProvider runnerHost={runnerHost}>
-            <TooltipProvider>
-              <ProviderSkillsTab
-                state={state}
-                accountContext={accountContextFor(state)}
-              />
-            </TooltipProvider>
-          </RunnerHostProvider>
-        </QueryClientProvider>
-      );
-      const { rerender } = render(view(both));
-
-      fireEvent.click(
-        (await screen.findAllByRole("button", { name: /^Add skill/ }))[0],
-      );
-      const composer = screen.getByRole("dialog");
-      fireEvent.change(within(composer).getByLabelText("Skill source"), {
-        target: { value: "owner/repo" },
-      });
-      fireEvent.click(
-        within(composer).getByRole("button", { name: "Add skill" }),
-      );
-      await waitFor(() => expect(mutateRequests).toHaveLength(1));
-
-      rerender(view(secondOnly));
-      await waitFor(() => {
-        expect(screen.queryByRole("dialog")).toBeNull();
-      });
-      // One uninstalled candidate: the composer would install it on its own.
-      inspect.resolve({
-        ok: true,
-        kind: "skillsInspect",
-        token: "inspect-token",
-        commitSha: "abc123",
-        candidates: [
-          {
-            name: "late-skill",
-            description: null,
-            relPath: "late-skill",
-            installed: false,
-          },
-        ],
-      });
-
-      // An install the continuation sent would hold a mutation open until it
-      // is recorded.
-      await waitFor(() => expect(queryClient.isMutating()).toBe(0));
-      expect(mutateRequests).toHaveLength(1);
-    });
   });
 
-  it("hides PersonalEntryMark and AddToPersonalButton on Antigravity MCP and Skills rows under a ready PersonalPageContext and never locks or forwards colliding names", async () => {
+  it("hides PersonalEntryMark and AddToPersonalButton on Antigravity MCP rows under a ready PersonalPageContext and never locks or forwards colliding names", async () => {
     panelMocks.hostRunsEnvironments = true;
-    panelMocks.served = {
-      environmentId: "env_me",
-      name: "Personal",
-      team: false,
-    };
     const provider = antigravityProviderState([managedProfile, ambientProfile]);
     const mutateRequests: RequestOfMethod<
       HostRpcRegistry,
@@ -2319,39 +1801,8 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
               },
             };
           }
-          if (req.native?.kind === "skills") {
-            return {
-              providers: [provider],
-              native: {
-                ok: true,
-                kind: "skills",
-                skills: [
-                  {
-                    name: "shared-skill",
-                    description: "Shared name skill",
-                    path: "/tmp/ag/config/skills/shared-skill",
-                    source: "provider",
-                  },
-                  {
-                    name: "local-skill",
-                    description: "Local provider skill",
-                    path: "/tmp/ag/config/skills/local-skill",
-                    source: "provider",
-                  },
-                ],
-              },
-            };
-          }
           return { providers: [provider], native: null };
         },
-        "workspace.readFile": (req) => ({
-          workspacePath: req.workspacePath,
-          filePath: req.filePath,
-          content:
-            "---\nname: shared-skill\ndescription: Shared name skill\n---\n\n# Shared\n",
-          truncated: false,
-          error: null,
-        }),
         "providers.nativeMutate": (req) => {
           mutateRequests.push(req);
           return {
@@ -2398,11 +1849,6 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
           kind: "mcp_server",
           key: "shared_srv",
           appliedAs: { entryKind: "mcp", name: "shared_srv" },
-        }),
-        itemStatusFixture({
-          kind: "skill",
-          key: "shared-skill",
-          appliedAs: { entryKind: "skills", name: "shared-skill" },
         }),
       ],
     });
@@ -2467,51 +1913,5 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
     expect(
       mutateRequests.some((req) => req.mutation.kind === "promoteToPersonal"),
     ).toBe(false);
-
-    cleanup();
-
-    render(
-      <QueryClientProvider client={queryClient}>
-        <RunnerHostProvider runnerHost={runnerHost}>
-          <TooltipProvider>
-            <PersonalPageContext.Provider value={personalValue}>
-              <ProviderSkillsTab
-                state={provider}
-                accountContext={accountContext}
-              />
-            </PersonalPageContext.Provider>
-          </TooltipProvider>
-        </RunnerHostProvider>
-      </QueryClientProvider>,
-    );
-
-    expect(await screen.findByText("shared-skill")).toBeTruthy();
-    expect(await screen.findByText("local-skill")).toBeTruthy();
-    expect(screen.queryByTestId("personal-entry-mark")).toBeNull();
-    expect(screen.queryByTestId("local-entry-mark")).toBeNull();
-    expect(screen.queryByTestId("add-to-personal")).toBeNull();
-    expect(screen.queryByText(PERSONAL_ENTRY_LOCKED_TEXT)).toBeNull();
-
-    fireEvent.click(screen.getByRole("button", { name: /^Open shared-skill/ }));
-    const editButton = (await screen.findByRole("button", {
-      name: "Edit",
-    })) as HTMLButtonElement;
-    expect(screen.getByRole("dialog")).toBeTruthy();
-    expect(screen.queryByText(PERSONAL_ENTRY_LOCKED_TEXT)).toBeNull();
-    expect(editButton.disabled).toBe(false);
-
-    const removeButton = screen.getByRole("button", {
-      name: "Remove",
-    }) as HTMLButtonElement;
-    expect(removeButton.disabled).toBe(false);
-    fireEvent.click(removeButton);
-
-    expect(await screen.findByText("Remove skill")).toBeTruthy();
-    expect(
-      await screen.findByText(/Delete “shared-skill” from disk\?/),
-    ).toBeTruthy();
-    expect(screen.queryByText(PERSONAL_ENTRY_LOCKED_TEXT)).toBeNull();
-    expect(screen.queryByText(personalRemoveText("shared-skill"))).toBeNull();
-    expect(screen.queryByText(/from every provider on every host/i)).toBeNull();
   });
 });

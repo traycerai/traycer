@@ -17,6 +17,7 @@ import {
   type DevicePreferenceOperation,
 } from "@traycer-clients/shared/device-preference-operations";
 import {
+  COMPOSER_DRAFTS_KEY,
   DRAFT_RECORD_KEYS,
   stripDraftKeyOwner,
 } from "@traycer-clients/shared/draft-entry-operations";
@@ -502,6 +503,7 @@ export interface DesktopPreferenceBridge {
 }
 
 export interface PreferenceSeenMark {
+  readonly onOutcome?: OutcomeListener;
   readonly key: string;
   /** The store's persist version, used only when no record exists yet. */
   readonly version: number;
@@ -684,7 +686,10 @@ const localStorageBackend: PreferenceBackend = {
     window.localStorage.removeItem(key);
   },
   markSeen: (mark) => {
-    editLocalStorageRecord(mark.key, (record) => withSeenMark(record, mark));
+    const applied = editLocalStorageRecord(mark.key, (record) =>
+      withSeenMark(record, mark),
+    );
+    mark.onOutcome?.({ outcome: applied ? "applied" : "unchanged" });
   },
   setClearTime: (time) => {
     editLocalStorageRecord(time.key, (record) => withClearTime(record, time));
@@ -2028,7 +2033,13 @@ class DesktopPreferences implements PreferenceBackend {
       return;
     }
     this.sendWrite(
-      { key: mark.key, copy, edit: undefined, local, listener: null },
+      {
+        key: mark.key,
+        copy,
+        edit: undefined,
+        local,
+        listener: mark.onOutcome ?? null,
+      },
       (requestId) =>
         this.bridge.markSeen({
           requestId,
@@ -3054,7 +3065,21 @@ class DesktopPreferences implements PreferenceBackend {
     record: PreferenceRecord,
   ): void {
     const floor = Math.max(copy.revision, this.snapshotRevision);
-    if (record.revision < floor) return;
+    if (record.revision < floor) {
+      // A write reply can overtake the projection of the edit it saved.
+      // As in hold(), keep the request to project, never the older value.
+      if (
+        key === COMPOSER_DRAFTS_KEY &&
+        record.draftProjection === true &&
+        copy.revision > this.snapshotRevision &&
+        copy.heldEdits.size === 0 &&
+        this.copies.get(key) === copy &&
+        sameRecord(copy.value, copy.served)
+      ) {
+        projectDraftRecord(key, () => routedBaselines.get(key)?.rehydrate());
+      }
+      return;
+    }
     if (
       record.revision === floor &&
       !(
@@ -3445,11 +3470,13 @@ function scanLocalStorage(): PreferenceImportReport {
 function editLocalStorageRecord(
   key: string,
   edit: (record: PreferenceJson | null) => PreferenceJson | null,
-): void {
+): boolean {
   const raw = window.localStorage.getItem(key);
   const current = raw === null ? null : (parsePreferenceJson(raw) ?? null);
   const next = edit(current);
-  if (next !== null) window.localStorage.setItem(key, JSON.stringify(next));
+  if (next === null) return false;
+  window.localStorage.setItem(key, JSON.stringify(next));
+  return true;
 }
 
 /**

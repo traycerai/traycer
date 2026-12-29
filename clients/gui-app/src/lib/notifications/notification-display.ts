@@ -73,6 +73,7 @@ import {
   playNotificationChimeSound,
   type NotificationChimeEventType,
 } from "@/lib/notifications/notification-chime";
+import { readBotAppearance } from "@/lib/task-bots/bot-appearance";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 
 export interface NotificationDisplayTarget {
@@ -841,7 +842,10 @@ function toastSenderMark(
 ): NotificationSenderMark | null {
   if (!content.single) return null;
   const chat = notificationChatOf(content.payload, toastChatSender(content));
-  return chat === null ? null : notificationSenderMark(chat);
+  const mark = chat === null ? null : notificationSenderMark(chat);
+  if (chat === null || mark?.kind !== "bot") return mark;
+  const { epicId } = chat;
+  return { ...mark, appearance: readBotAppearance(epicId, mark.appearance) };
 }
 
 /**

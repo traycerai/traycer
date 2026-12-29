@@ -21,6 +21,7 @@ import {
   MockRunnerHost,
   MockTraycerCli,
 } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
+import { hostListItemToDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { credentialsIdentityFromAuthenticatedUser } from "@traycer-clients/shared/auth/auth-validation";
 import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import { focusedRowClasses } from "@traycer/protocol/persistence/chat-transcript/focused-classes";
@@ -79,6 +80,10 @@ import {
 } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { openStoreForTestAtHost } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { WHOLE_LIST_MODE } from "@/stores/epics/open-epic/test-support/whole-list-mode";
+import {
+  preloadDraftSurfaceProvider,
+  preloadLandingDraftSurface,
+} from "@/stores/tabs/kinds/draft";
 import { tabItemId } from "@/stores/tabs/layout";
 import { useTabsStore } from "@/stores/tabs/store";
 import type { TabRef } from "@/stores/tabs/types";
@@ -99,10 +104,12 @@ import { createPageQueryClient } from "./page-query-client";
  * host says of the first one's text next is the spec's
  * (`window.__earlyRefusal.say`), and so is the snapshot.
  *
+ * `?unknownOwner`: the first registry answer is still pending when the host refuses.
  * `?last`: the refused task is the only open tab.
  * `?slowRoute`: a page the router goes to is not there until the spec lets it.
  */
 const PARAMS = new URLSearchParams(window.location.search);
+const unknownOwner = PARAMS.has("unknownOwner");
 const USER_ID = "early-refusal-user";
 const localHost = {
   hostId: "early-refusal-host",
@@ -400,6 +407,8 @@ const fixtureUser = createAuthenticatedUserFixture({
 
 /** A signed-in window: its host requests carry a bearer the runner accepts. */
 class SignedInRunnerHost extends MockRunnerHost {
+  override readonly poolBaseUrl = "wss://pool.test.invalid/v1/session";
+
   override validateAuthTokenIdentity(bearer: string) {
     return Promise.resolve(
       bearer === SIGN_IN_TOKEN
@@ -422,6 +431,29 @@ await runnerHost.tokenStore.signIn(
   credentialsIdentityFromAuthenticatedUser(fixtureUser),
 );
 
+const registeredComputer = hostListItemToDirectoryEntry(
+  {
+    hostId: localHost.hostId,
+    displayName: localHost.displayName,
+    platform: "linux-x64",
+    kind: "personal",
+    owner: { kind: "user", id: USER_ID },
+    publicKey: "pk",
+    createdAt: "2026-01-01T00:00:00Z",
+    updatePolicy: "manual",
+    status: {
+      connectivity: "connectable",
+      viewerReachability: "unknown",
+      clientCloud: "ok",
+      updateState: "current",
+      appVersion: localHost.version,
+      lastSeenAt: "2026-01-01T00:00:00Z",
+    },
+  },
+  runnerHost.relayBaseUrl,
+);
+const denial = Promise.withResolvers<void>();
+
 const handlers: MockHandlerMap<HostRpcRegistry> = {
   ...sendableCodexHandlers,
   // Who a task's bots are is the cloud's answer, and it is still out.
@@ -435,7 +467,14 @@ const handlers: MockHandlerMap<HostRpcRegistry> = {
           publicationRedirectRevision: null,
         },
   "epic.listCloudChats": () => ({ chats: [] }),
-  "epic.getTaskContexts": () => ({ tasks: {} }),
+  "epic.getTaskContexts": async ({ taskIds }) => {
+    if (!unknownOwner || !taskIds.includes(REFUSED.epicId))
+      return { tasks: {} };
+    await denial.promise;
+    return {
+      tasks: { [REFUSED.epicId]: { status: "unknown", reason: "denied" } },
+    };
+  },
   "host.notifications.indicatorState": () => ({
     epics: {},
     chats: {},
@@ -502,7 +541,12 @@ function buildRouter() {
                   invalidator={null}
                   requestId={null}
                   remoteFetcher={() =>
-                    Promise.resolve({ kind: "hosts", entries: [] })
+                    unknownOwner
+                      ? new Promise<never>(() => undefined)
+                      : Promise.resolve({
+                          kind: "hosts",
+                          entries: [registeredComputer],
+                        })
                   }
                   fallback={null}
                 >
@@ -569,6 +613,8 @@ interface EarlyRefusalApi {
   readonly end: () => void;
   /** The cloud's yes: the whole snapshot. */
   readonly answer: () => void;
+  /** The cloud confirms the person lost access. */
+  readonly deny: () => void;
   /** The router's next page is there. */
   readonly arrive: () => void;
 }
@@ -605,8 +651,15 @@ window.__earlyRefusal = {
       null,
     ),
   answer: () => answer(REFUSED, openStream()),
+  deny: () => denial.resolve(),
   arrive: () => route.resolve(),
 };
+
+// The app has the start page's code before anyone opens it (`warmRouteChunks`).
+await Promise.all([
+  preloadLandingDraftSurface(),
+  preloadDraftSurfaceProvider(),
+]);
 
 const container = document.querySelector("#root");
 if (container === null) throw new Error("early refusal fixture root missing");

@@ -250,7 +250,11 @@ describe("ArtifactRowExport on the index lane", () => {
     rig.lane.upsert([entryOf("a-1", { kind: "spec", title: "Spec a-1" })]);
   });
 
-  it("exports one row from its pinned title and one body read, opening no plan", async () => {
+  it("exports one row with the title and selection from the host plan", async () => {
+    stream.servePlan([
+      entry("a-1", null),
+      endFrame({ entries: 1, skipped: 0, authorityEpoch: PLAN_EPOCH }),
+    ]);
     const session = await confirmedSession();
     await holdConfirmedPin(session, "a-1");
     render(<Row artifactId="a-1" />, { wrapper: Wrapper });
@@ -266,7 +270,13 @@ describe("ArtifactRowExport on the index lane", () => {
     await waitFor(() => expect(saves.blobs).toHaveLength(1));
     expect(saves.names).toEqual(["Spec a-1.md"]);
     expect(await saves.blobs[0].text()).toBe("Body of a-1");
-    expect(stream.plans).toHaveLength(0);
+    expect(stream.plans.map((plan) => plan.request.selection)).toEqual([
+      {
+        kind: "selection",
+        selection: { positions: [], include: ["a-1"], exclude: [] },
+        includeNested: false,
+      },
+    ]);
     expect(stream.bodies.map((body) => body.request)).toEqual([
       {
         epicId: EPIC_ID,
@@ -307,6 +317,10 @@ describe("ArtifactRowExport on the index lane", () => {
   });
 
   it("saves nothing when the one row's body cannot be read", async () => {
+    stream.servePlan([
+      entry("a-1", null),
+      endFrame({ entries: 1, skipped: 0, authorityEpoch: PLAN_EPOCH }),
+    ]);
     stream.serveBodies((body) =>
       body.emitUnavailable("artifactNotFound", true),
     );

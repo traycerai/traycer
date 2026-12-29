@@ -137,11 +137,23 @@ export function dialableHostEndpointFor(
   entry: HostDirectoryEntry | null,
   hasReadySession: boolean,
 ): HostTransportEndpoint | null {
-  if (
-    entry === null ||
-    hostDirectoryEntryNeedsUpdate(entry, MINIMUM_HOST_VERSION)
-  )
-    return null;
+  return dialableEndpoint(hostEndpointDecision(entry, hasReadySession));
+}
+
+export function dialableEndpoint(
+  route: HostTransportEndpoint | null | "update-required",
+): HostTransportEndpoint | null {
+  return route === "update-required" ? null : route;
+}
+
+/** The picker needs the reason for a version refusal as well as the route. */
+export function hostEndpointDecision(
+  entry: HostDirectoryEntry | null,
+  hasReadySession: boolean,
+): HostTransportEndpoint | null | "update-required" {
+  if (entry === null) return null;
+  if (hostDirectoryEntryNeedsUpdate(entry, MINIMUM_HOST_VERSION))
+    return "update-required";
   if (entry.websocketUrl === null) return null;
   if (isConfirmedTransportRefusal(entry, hasReadySession)) return null;
   return { hostId: entry.hostId, websocketUrl: entry.websocketUrl };

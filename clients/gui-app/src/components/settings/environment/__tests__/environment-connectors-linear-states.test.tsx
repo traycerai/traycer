@@ -97,28 +97,28 @@ const CASES: readonly Case[] = [
     linear: { ...LINEAR_ASKED_MINE, ...WITH_TOOLS },
     viewer: "personal",
     line: WAITING,
-    offers: ["Copy link", "Cancel", "Tools", "Reconnect"],
+    offers: ["Copy link again", "Cancel", "Tools", "Reconnect"],
   },
   {
     state: "my link waits",
     linear: LINEAR_ASKED_MINE,
     viewer: "team",
     line: WAITING,
-    offers: ["Copy link", "Cancel"],
+    offers: ["Copy link again", "Cancel"],
   },
   {
     state: "somebody else's link waits",
     linear: LINEAR_ASKED_THEIRS,
     viewer: "personal",
     line: WAITING,
-    offers: ["Cancel", "Reconnect"],
+    offers: ["Reconnect"],
   },
   {
     state: "somebody else's link waits",
     linear: LINEAR_ASKED_THEIRS,
     viewer: "team",
     line: WAITING,
-    offers: ["Cancel"],
+    offers: [],
   },
   {
     state: "the person's approval ended",
@@ -228,7 +228,7 @@ const CASES: readonly Case[] = [
   },
 ];
 
-const UNSET = { bots: [], unnamed: { kind: "none", canChange: true } } as const;
+const UNSET = { bots: [] } as const;
 
 describe("Linear's row in each state", () => {
   it.each(CASES)(

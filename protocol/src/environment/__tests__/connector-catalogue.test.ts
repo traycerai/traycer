@@ -5,6 +5,7 @@ import {
   CONNECTOR_CATALOGUE_PROVIDERS,
   CONNECTOR_SERVICE_ONLY_CATALOGUE,
   connectorCatalogueProvider,
+  connectorOffered,
 } from "../connector-catalogue";
 
 describe("connector catalogue provider mapping", () => {
@@ -34,15 +35,39 @@ describe("connector catalogue provider mapping", () => {
     }
   });
 
-  it("keeps Telegram and webhook scoped to bots", () => {
+  it("does not offer Canva while its sign-in rejects the return address", () => {
+    const ids = [
+      ...CONNECTOR_CATALOGUE,
+      ...CONNECTOR_SERVICE_ONLY_CATALOGUE,
+    ].map((entry) => entry.id);
+    expect(ids).not.toContain("canva");
+  });
+
+  it("keeps closed services in the catalogue for existing connections", () => {
+    expect(
+      CONNECTOR_CATALOGUE.filter(({ id }) => !connectorOffered(id))
+        .map(({ id }) => id)
+        .sort(),
+    ).toEqual([
+      "circleci",
+      "dropbox",
+      "figma",
+      "intercom",
+      "pagerduty",
+      "vercel",
+    ]);
+    expect(connectorCatalogueProvider("pagerduty")).toBe("pagerduty");
+  });
+
+  it("keeps Telegram, webhook and Traycer scoped to bots", () => {
     const botScopedIds = CONNECTOR_SERVICE_ONLY_CATALOGUE.filter(
       (entry) => entry.connectScope === "bot",
     ).map((entry) => entry.id);
 
-    expect(botScopedIds).toEqual(["telegram", "webhook"]);
+    expect(botScopedIds).toEqual(["telegram", "webhook", "traycer"]);
   });
 
-  it("lists Discord, Telegram and Teams under Productivity, webhook under Development", () => {
+  it("gives each service-only entry its category, and Traycer none", () => {
     expect(
       Object.fromEntries(
         CONNECTOR_SERVICE_ONLY_CATALOGUE.map(({ id, category }) => [
@@ -55,6 +80,7 @@ describe("connector catalogue provider mapping", () => {
       teams: "Productivity",
       telegram: "Productivity",
       webhook: "Development",
+      traycer: null,
     });
   });
 });

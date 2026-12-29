@@ -1,4 +1,4 @@
-import { useId, useState, type ReactNode } from "react";
+import { useId, useState, type ReactNode, type Ref } from "react";
 import {
   ArrowDown,
   ChevronDown,
@@ -11,23 +11,21 @@ import {
   type OutcomeTone,
 } from "@/components/chat/segments/request-look";
 import { useLiveActivityPromote } from "@/components/chat/segments/live-activity-promote-context";
-import { useMessageTime } from "@/lib/relative-time";
+import { formatFullTimestamp, useMessageTime } from "@/lib/relative-time";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import { useCourierSkin } from "@/components/courier/courier-skin-context";
+import { useCourierBubbleTimeLabel } from "@/components/courier/courier-time-label";
 import { COURIER_BOT_BUBBLE } from "@/components/courier/courier-cards";
 import {
   type CardFind,
   useCardFind,
   useOpenedByFind,
 } from "@/stores/chats/chat-find-force-store-context";
+import { ServiceCardFrame } from "./service-card";
 import { cn } from "@/lib/utils";
 
-/**
- * Every request an agent raised is drawn in one bubble, whichever path draws
- * it (a chat's transcript, a bot's conversation, the bar's child cards): open
- * while it waits on the person, and once settled the same bubble closed to one
- * faded row that opens to the card the person saw, frozen. A settled request
- * keeps its bubble so it never reads as a work row.
- */
-
+/** Connected services keep their identity and actions visible. Other settled
+ * requests collapse to a verdict that opens the original request. */
 export type RequestKindLabel =
   | "Permission"
   | "Question"
@@ -50,6 +48,8 @@ interface ProposalRequest {
   readonly verdict: string | null;
   /** A longer verdict belongs below the summary so it can wrap. */
   readonly verdictNotice?: ReactNode;
+  /** Extra setup steps, such as a return code or an account picker. */
+  readonly setup?: ReactNode;
   /** On the closed row, to where the verdict took effect. */
   readonly link?: ReactNode;
   readonly body: ReactNode;
@@ -66,6 +66,16 @@ const PROPOSAL_LABEL: Record<ProposalRequest["kind"], string> = {
 
 export type RenderProposalRequest = (request: ProposalRequest) => ReactNode;
 
+const MUTED_VERDICTS = new Set([
+  "Dismissed",
+  "Removed",
+  "Replaced",
+  "Disconnected",
+  "Paused",
+  "Discarded",
+  "Closed",
+]);
+
 export function ProposalRequestShell({
   blockId,
   request,
@@ -78,14 +88,20 @@ export function ProposalRequestShell({
   const find = useCardFind(blockId);
   const { kind, readOnly, verdict, subject, body, footer, verdictNotice } =
     request;
-  const muted =
-    verdict === "Dismissed" ||
-    verdict === "Removed" ||
-    verdict === "Replaced" ||
-    verdict === "Disconnected" ||
-    verdict === "Paused" ||
-    verdict === "Discarded" ||
-    verdict === "Closed";
+  const muted = verdict !== null && MUTED_VERDICTS.has(verdict);
+  if ((kind === "Connector" || kind === "Telegram") && !muted) {
+    return (
+      <ServiceCardFrame
+        label={PROPOSAL_LABEL[kind]}
+        needsAnswer={!readOnly && verdict === null}
+        settled={verdict !== null}
+        actions={request.link ?? footer}
+        details={request.setup ?? verdictNotice ?? null}
+      >
+        {body}
+      </ServiceCardFrame>
+    );
+  }
   return (
     <RequestShell
       find={find}
@@ -140,7 +156,11 @@ export interface RequestSettledHead {
  * the same body and footer, read-only. The body's parts are
  * {@link RequestAsk}, {@link RequestCommand} and {@link RequestWhy}.
  */
-export function RequestShell(props: {
+export function RequestShell({
+  ref,
+  ...props
+}: {
+  readonly ref?: Ref<HTMLElement>;
   /**
    * Drawn without "Needs you": a proposal whose decision the viewer cannot
    * read, or a request that was answered and stays open.
@@ -167,6 +187,7 @@ export function RequestShell(props: {
   }
   return (
     <section
+      ref={ref}
       aria-label={props.label}
       data-find-skip={props.find === null ? "" : undefined}
       data-request-card=""
@@ -225,7 +246,19 @@ function RequestBody(props: {
   );
 }
 
-function reopenLayout(settled: RequestSettledHead) {
+/** What a narrow card moves to a line of its own under the row. */
+function narrowLayout(settled: RequestSettledHead, paged: boolean) {
+  // Beside a pager the time would push the chevron out of the bubble. Its
+  // line lets a click beside it through to the row.
+  if (paged) {
+    return {
+      row: "@max-md:flex-wrap",
+      toggle: "",
+      verdict: "",
+      action:
+        "@max-md:pointer-events-none @max-md:order-last @max-md:w-full @max-md:justify-end @max-md:*:pointer-events-auto",
+    };
+  }
   if (settled.verdict !== "Dismissed" || settled.answerLink === null)
     return { row: "", toggle: "", verdict: "", action: "" };
   return {
@@ -256,7 +289,8 @@ function SettledShell(props: {
   const [open, setOpen] = useOpenedByFind(find, useState(false));
   const bodyId = useId();
   const Icon = settled.icon;
-  const layout = reopenLayout(settled);
+  const paged = open && props.aside !== null;
+  const layout = narrowLayout(settled, paged);
   const trigger = props.kind === "Trigger" || props.kind === "Resume trigger";
   return (
     <section
@@ -332,7 +366,7 @@ function SettledShell(props: {
             </span>
           )}
         </button>
-        {open && props.aside !== null ? (
+        {paged ? (
           <span className="relative z-10 flex shrink-0 items-center gap-2 text-ui-xs text-muted-foreground">
             {props.aside}
           </span>
@@ -341,6 +375,7 @@ function SettledShell(props: {
           answerLink={settled.answerLink}
           at={settled.at}
           actionClass={layout.action}
+          onToggle={() => setOpen(!open)}
         />
         <ChevronDown
           aria-hidden
@@ -371,39 +406,91 @@ function SettledShell(props: {
   );
 }
 
-/** The row's end: the link to the answer, else the time. */
+/**
+ * The row's end: the link to the answer, else the time. It sits above the
+ * row's hit area so the time can be pointed at.
+ */
 function SettledEnd(props: {
   readonly actionClass: string;
   readonly answerLink: ReactNode;
   readonly at: number | null;
+  readonly onToggle: () => void;
 }): ReactNode {
-  if (props.answerLink !== null) {
-    return (
-      <span className={cn("relative z-10 flex shrink-0", props.actionClass)}>
-        {props.answerLink}
-      </span>
-    );
-  }
-  return props.at === null ? null : <RequestTime at={props.at} />;
+  if (props.answerLink === null && props.at === null) return null;
+  return (
+    <span className={cn("relative z-10 flex shrink-0", props.actionClass)}>
+      {props.answerLink}
+      {props.answerLink !== null || props.at === null ? null : (
+        <SettledTime at={props.at} onToggle={props.onToggle} />
+      )}
+    </span>
+  );
+}
+
+/** When a request was settled, written as the messages around it write theirs. */
+function useSettledTimeLabel(at: number): string {
+  const messageTime = useMessageTime(at);
+  const bubbleTime = useCourierBubbleTimeLabel(useCourierSkin() ? at : null);
+  return bubbleTime ?? messageTime;
+}
+
+/** The full date and time, on hover, over what shows the short one. */
+function SettledTimeTitle(props: {
+  readonly at: number;
+  readonly children: ReactNode;
+}): ReactNode {
+  return (
+    <TooltipWrapper
+      label={formatFullTimestamp(props.at)}
+      side="top"
+      align="end"
+      sideOffset={undefined}
+    >
+      {props.children}
+    </TooltipWrapper>
+  );
+}
+
+function SettledTime(props: {
+  readonly at: number;
+  readonly onToggle: () => void;
+}): ReactNode {
+  const label = useSettledTimeLabel(props.at);
+  return (
+    <SettledTimeTitle at={props.at}>
+      {/* eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-noninteractive-element-interactions -- it lies over the row's toggle, which is the keyboard's way to the same. */}
+      <time
+        dateTime={new Date(props.at).toISOString()}
+        onClick={props.onToggle}
+        className={TIME_CLASS}
+      >
+        {label}
+      </time>
+    </SettledTimeTitle>
+  );
 }
 
 /**
- * The link on a settled bubble down to the person's answer: the verb and the
- * day it was given, and an arrow.
+ * The link on a settled bubble down to the person's answer: when it was given
+ * and an arrow, with the verb before them for a screen reader.
  */
 export function RequestAnswerDownLink(props: {
-  readonly label: string;
+  readonly verb: string;
+  readonly at: number;
   readonly onJump: () => void;
 }): ReactNode {
+  const label = useSettledTimeLabel(props.at);
   return (
-    <button
-      type="button"
-      onClick={props.onJump}
-      className="flex items-center gap-1 rounded-sm text-ui-xs whitespace-nowrap text-muted-foreground outline-none pointer-fine:hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/40"
-    >
-      {props.label}
-      <ArrowDown className="size-3" aria-hidden />
-    </button>
+    <SettledTimeTitle at={props.at}>
+      <button
+        type="button"
+        onClick={props.onJump}
+        className="flex items-center gap-1 rounded-sm text-ui-xs whitespace-nowrap text-muted-foreground tabular-nums outline-none pointer-fine:hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/40"
+      >
+        <span className="sr-only">{props.verb}</span> {label}
+        <ArrowDown className="size-3" aria-hidden />
+      </button>
+    </SettledTimeTitle>
   );
 }
 
@@ -434,6 +521,9 @@ export function RequestWhy(props: { readonly children: ReactNode }): ReactNode {
   );
 }
 
+const TIME_CLASS =
+  "shrink-0 text-ui-xs whitespace-nowrap text-muted-foreground tabular-nums";
+
 function RequestTime(props: { readonly at: number }): ReactNode {
   const label = useMessageTime(props.at);
   return (
@@ -441,7 +531,7 @@ function RequestTime(props: { readonly at: number }): ReactNode {
       // Not part of any line's find text.
       data-find-skip=""
       dateTime={new Date(props.at).toISOString()}
-      className="shrink-0 text-ui-xs whitespace-nowrap text-muted-foreground tabular-nums"
+      className={TIME_CLASS}
     >
       {label}
     </time>

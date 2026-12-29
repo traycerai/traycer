@@ -298,7 +298,7 @@ async function backInList(
   await user.click(await addPress());
   await user.click(
     within(await list()).getByRole("button", {
-      name: "Use another GitHub account",
+      name: "Install on another account",
     }),
   );
   await waitFor(() => expect(runtime.opened).toHaveLength(1));

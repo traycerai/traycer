@@ -29,7 +29,8 @@ import {
   type EpicStatusSnapshotFrame,
 } from "@traycer-clients/shared/host-transport/epic-status-stream-client";
 import type { EpicArtifactPair } from "@traycer/protocol/host/epic/artifact-pair";
-import { EPIC_STATUS_ARTIFACT_PAIR_MINOR } from "@traycer/protocol/host/epic/status-subscribe";
+import { EPIC_STATE_ARTIFACT_NOTICES_MINOR } from "@traycer/protocol/host/epic/state-subscribe";
+import { isIndexedArtifactPair } from "@traycer/protocol/host/epic/artifact-pair";
 import {
   timeOpenStream,
   type OpenStreamMark,
@@ -175,7 +176,8 @@ function subscribeProxied(
     ) => {
       if (
         requiredStateVersion !== undefined &&
-        version?.major !== requiredStateVersion.major
+        (version?.major !== requiredStateVersion.major ||
+          version.minor < requiredStateVersion.minor)
       )
         throw new Error("The transport changed the task's selected state line");
       const answer = parseStateOpenParams(
@@ -230,6 +232,7 @@ interface StatusSelectionProof {
   readonly streamId: number;
   readonly cycle: number;
   readonly stateMajor: number;
+  readonly minStateMinor: number;
 }
 
 interface StatusSelectionEvidence {
@@ -334,10 +337,7 @@ export function createStreamProxyHost(
         const version = session.getNegotiatedSchemaVersion();
         const frame =
           version?.major === 1
-            ? parseEpicStatusFrame(
-                envelope,
-                version.minor >= EPIC_STATUS_ARTIFACT_PAIR_MINOR,
-              )
+            ? parseEpicStatusFrame(envelope, version.minor)
             : null;
         const next = selectionEvidenceAfter(frame, statusEvidence);
         if (selectionEvidenceChanged(statusEvidence, next)) {
@@ -345,13 +345,17 @@ export function createStreamProxyHost(
           if (
             next !== null &&
             next.permissionRole !== null &&
-            (next.pair === "state1" || next.pair === "state2Index1")
+            (next.pair === "state1" || isIndexedArtifactPair(next.pair))
           ) {
             nextStatusCycle += 1;
             statusProof = {
               streamId,
               cycle: nextStatusCycle,
               stateMajor: next.pair === "state1" ? 1 : 2,
+              minStateMinor:
+                next.pair === "state2Read1"
+                  ? EPIC_STATE_ARTIFACT_NOTICES_MINOR
+                  : 0,
             };
           } else {
             statusProof = null;
@@ -554,7 +558,8 @@ export function createStreamProxyHost(
               () =>
                 stateSelectionCycle !== undefined &&
                 currentStatus?.cycle === stateSelectionCycle &&
-                currentStatus.stateMajor === requiredStateVersion?.major,
+                currentStatus.stateMajor === requiredStateVersion?.major &&
+                requiredStateVersion.minor >= currentStatus.minStateMinor,
               () =>
                 push(
                   { kind: "stream/state-declaration", streamId },

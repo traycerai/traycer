@@ -17,15 +17,26 @@ import {
   NeedsYouDot,
   OpenRequestsAnnouncer,
   OpenRequestsList,
+  OpenRequestsStepper,
 } from "@/components/chat/open-requests-bar";
-import { OpenRequestsShownContext } from "@/components/chat/open-requests-shown";
+import {
+  currentPlace,
+  OpenRequestsShownContext,
+  placeWords,
+  useOpenRequestPlace,
+  type OpenRequestPlace,
+} from "@/components/chat/open-requests-shown";
 import {
   kindsText,
   openRequestsHeadline,
+  openRequestsLabel,
   requestsSegmentId,
   type OpenRequestEntry,
 } from "@/components/chat/open-requests-text";
 import { useOpenRequests } from "@/components/chat/use-open-requests";
+import type { ChildRequestChat } from "@/components/chat/use-open-chat-requests";
+import { useRequestPlaceUpkeep } from "@/components/chat/use-request-place";
+import { useFullscreenBlocker } from "@/lib/sandbox/overlay-owner";
 import {
   chatDockKey,
   useChatDockOpenStore,
@@ -42,21 +53,35 @@ import {
  */
 export function OpenRequestsReader(): ReactNode {
   const slot = useContext(OpenRequestsShownContext);
-  const { asking, requests, childRequests } = useOpenRequests();
+  const { asking, requests, childRequests, childApprovals } = useOpenRequests();
+  // As in the worker's own chat: nothing fullscreen may cover what a turn waits
+  // for.
+  useFullscreenBlocker(childApprovals.length > 0);
   const read = useMemo<ReadonlyArray<OpenRequestEntry>>(
     () => [
       ...requests.map((request) => ({
+        id: request.id,
+        kind: request.kind,
         request,
         childName: null,
         child: null,
       })),
       ...childRequests.map((entry) => ({
+        id: entry.request.id,
+        kind: entry.request.kind,
         request: entry.request,
         childName: entry.chat.name,
         child: entry,
       })),
+      ...childApprovals.map((entry) => ({
+        id: `${entry.chat.id}:${entry.card.approvalId}`,
+        kind: "permission" as const,
+        request: null,
+        childName: entry.chat.name,
+        child: entry,
+      })),
     ],
-    [requests, childRequests],
+    [requests, childRequests, childApprovals],
   );
   // The feeds hand over new arrays on unrelated updates; the same requests
   // keep the same entries, so nothing downstream draws again for them.
@@ -66,6 +91,10 @@ export function OpenRequestsReader(): ReactNode {
   const chatKey = slot === null ? "" : chatDockKey(slot.epicId, slot.chatId);
   const open = useChatDockRequestsListOpen(chatKey);
   const count = entries.length;
+  const place = useOpenRequestPlace();
+  const stepped = placeWords(place);
+  const mark = useRef<HTMLSpanElement | null>(null);
+  useRequestPlaceUpkeep(entries, mark);
   // The list closes when the requests this reader showed are all settled,
   // not when another pane on the same chat has none to show.
   const showed = useRef(false);
@@ -87,18 +116,18 @@ export function OpenRequestsReader(): ReactNode {
       segmentId: requestsSegmentId(listId),
       icon: <NeedsYouDot />,
       name: "Needs you",
-      text: `${count}`,
+      text: stepped === null ? `${count}` : stepped.replace(" of ", "/"),
       caption: null,
       words: (
-        <span className="text-ui-xs font-medium whitespace-nowrap text-warning-foreground">
-          {openRequestsHeadline(count)}
+        <span className="text-ui-xs font-medium whitespace-nowrap text-warning-foreground tabular-nums">
+          {stepped ?? openRequestsHeadline(count)}
         </span>
       ),
       tone: "attention",
       working: false,
       lineDeltas: null,
       awake: false,
-      label: `${openRequestsHeadline(count)}: ${kinds}`,
+      label: openRequestsLabel(entries, stepped),
       detail: kinds,
       open,
       controls: open ? listId : null,
@@ -106,6 +135,7 @@ export function OpenRequestsReader(): ReactNode {
       toggle: () => {
         useChatDockOpenStore.getState().setRequestsList(chatKey, !open);
       },
+      beside: <OpenRequestsStepper entries={entries} />,
     };
     return {
       section,
@@ -119,21 +149,39 @@ export function OpenRequestsReader(): ReactNode {
         />
       ) : null,
     };
-  }, [chatKey, count, entries, listId, open]);
+  }, [stepped, chatKey, count, entries, listId, open]);
   // Layout, not passive: the segment stands in the commit that reads it.
   useLayoutEffect(() => {
     if (slot === null) return undefined;
-    slot.store.setState({ shown: line === null ? null : { entries, line } });
+    slot.store.setState({
+      shown: line === null ? null : { entries, line },
+    });
     return () => {
       slot.store.setState({ shown: null });
     };
   }, [slot, entries, line]);
   return (
     <>
-      <ChildRequestSessions chats={asking} />
-      <OpenRequestsAnnouncer count={count} />
+      <ChildRequestSessions chats={withCurrentChild(asking, place)} />
+      <span ref={mark} className="contents">
+        <OpenRequestsAnnouncer entries={entries} />
+      </span>
     </>
   );
+}
+
+/**
+ * The chats whose sessions are held: the children `asking`, and the current
+ * request's, whose answered card is still drawn after its last one settled.
+ */
+function withCurrentChild(
+  asking: ReadonlyArray<ChildRequestChat>,
+  place: OpenRequestPlace | null,
+): ReadonlyArray<ChildRequestChat> {
+  const child = currentPlace(place)?.entry.child ?? null;
+  return child === null || asking.some((chat) => chat.id === child.chat.id)
+    ? asking
+    : [...asking, child.chat];
 }
 
 /** The same requests, for the same children, in the same order. */
@@ -145,7 +193,14 @@ function sameEntries(
     a.length === b.length &&
     a.every(
       (entry, at) =>
-        entry.request === b[at].request && entry.childName === b[at].childName,
+        entry.id === b[at].id &&
+        entry.request === b[at].request &&
+        entry.childName === b[at].childName &&
+        waitingCard(entry) === waitingCard(b[at]),
     )
   );
+}
+
+function waitingCard(entry: OpenRequestEntry): object | null {
+  return entry.request === null ? entry.child.card : null;
 }

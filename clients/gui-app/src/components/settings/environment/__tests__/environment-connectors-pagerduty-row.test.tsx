@@ -29,6 +29,7 @@ import { refreshConnectorReturns } from "@/components/settings/environment/conne
 import { BotConnectorSettingsClientContext } from "@/hooks/bot-connectors/bot-connector-settings-client";
 import {
   mountConnectorReturns,
+  offerPagerDuty,
   WIRE_PHASE_ID,
   wireEnvelope,
   wireRefusal,
@@ -104,6 +105,7 @@ function mountPagerDuty(
   role: "editor" | "viewer",
   first: EnvironmentConnectorSummary,
 ) {
+  if (first === NEVER_CONNECTED) offerPagerDuty();
   let pagerDuty = first;
   const harness = mountServiceRows(role, () => [pagerDuty]);
   return {
@@ -159,7 +161,7 @@ async function rowWithUsageRead(
   await pagerDutyRow(line);
   await waitFor(() =>
     expect(send).toHaveBeenCalledWith(
-      expect.objectContaining({ op: "usage.list" }),
+      expect.objectContaining({ op: "usage.list", part: "others" }),
       expect.anything(),
     ),
   );
@@ -262,11 +264,7 @@ describe("PagerDuty's row while its webhook sends nothing", () => {
   });
 
   it("is not hidden by a Connect that failed before the list said connected", async () => {
-    const { harness, change } = mountPagerDuty("editor", {
-      ...disconnectedService("pagerduty"),
-      tools: null,
-      events: { status: "disconnected", installs: [] },
-    });
+    const { harness, change } = mountPagerDuty("editor", NEVER_CONNECTED);
     await mountConnectorReturns(harness, {
       prepare: () => wireRefusal(409, "connector_access_denied", null),
     });
@@ -520,15 +518,19 @@ class UnseenBotUsageClient extends NoBotUsageClient {
   }
 }
 
-/** From now on `client` answers what `next` says, and not before the release. */
+/** Hold the read that counts PagerDuty bots until the release. */
 function holdUsage(client: OneBotUsageClient, next: OneBotUsageClient) {
   const answer = Promise.withResolvers<undefined>();
-  const send = vi.spyOn(client, "send").mockImplementation(async (request) => {
-    await answer.promise;
+  let asked = false;
+  vi.spyOn(client, "send").mockImplementation(async (request) => {
+    if (request.op === "usage.list" && request.part === "others") {
+      asked = true;
+      await answer.promise;
+    }
     return next.send(request);
   });
   return {
-    asked: () => waitFor(() => expect(send).toHaveBeenCalled()),
+    asked: () => waitFor(() => expect(asked).toBe(true)),
     release: () => answer.resolve(undefined),
   };
 }
@@ -616,12 +618,12 @@ describe("PagerDuty's row right after a finished Connect", () => {
           .getAllByRole("button")
           .map((control) => control.getAttribute("aria-label")),
       ).toEqual(["More for PagerDuty"]);
-      expect(within(row).queryByText(/Unknown|bot/u)).toBeNull();
+      expect(within(row).queryByText(/bot/iu)).toBeNull();
 
       release();
 
       const shown = await within(row).findByRole("button", { name: button });
-      expect(within(row).queryByText("Unknown")).toBeNull();
+      expect(within(row).queryByText("Bot count unavailable")).toBeNull();
       await waitFor(() => expect(document.activeElement).toBe(shown));
     },
   );

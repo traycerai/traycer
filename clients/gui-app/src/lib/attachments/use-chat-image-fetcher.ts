@@ -1,3 +1,4 @@
+import { chatPictureScope } from "./sent-chat-pictures";
 import { useCallback, useMemo } from "react";
 
 import {
@@ -452,12 +453,9 @@ function chatAttachmentScopeKey(
   handle: OpenEpicStoreHandle | null,
   scope: ChatAttachmentScopeValue | null,
 ): string {
-  return JSON.stringify([
-    "chat-attachment",
-    scope?.hostId ?? "",
-    scope?.epicId ?? handle?.epicId ?? "",
-    scope?.chatId ?? "",
-  ]);
+  return chatPictureScope(
+    scope ?? { hostId: "", epicId: handle?.epicId ?? "", chatId: "" },
+  );
 }
 
 export type ChatAttachmentByteReader = (

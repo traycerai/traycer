@@ -197,7 +197,6 @@ const INTERVIEW: ChatLowerInterviewState = {
   unanswerableBusy: false,
   onAnswer: () => null,
   onSkip: () => null,
-  onFork: null,
   highlightedBlockId: null,
 };
 const APPROVALS: ChatLowerApprovalsState = {

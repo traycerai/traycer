@@ -151,6 +151,7 @@ export function DeleteBotDialog(props: {
       <div className="flex min-w-0 flex-col gap-2.5 px-5 pt-1.5 pb-5 text-ui-sm">
         <BotGroupLine
           label="Deleted with it"
+          includesHistory
           threads={offer.threads}
           workers={offer.workers}
         />

@@ -467,8 +467,10 @@ describe("non-removal computer access loss keeps drafts until person-scoped deni
     __getOpenEpicRegistryForTests().followedEpics.add(EPIC_ID);
     mountCoordinator();
     await emitSignalAndWaitClose(handle, { accessLost: true });
-    await waitFor(() => expect(asked).toHaveBeenCalled());
     await settleAnswers();
+    // No team-specific toast needs a lookup now, and a moved task never
+    // asks for a draft purge verdict on its old computer's refusal.
+    expect(asked).not.toHaveBeenCalled();
     expect((await journalKeys()).length).toBeGreaterThan(0);
   });
 

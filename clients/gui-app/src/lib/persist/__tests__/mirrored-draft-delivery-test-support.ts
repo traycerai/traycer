@@ -49,6 +49,7 @@ export function composerDoc(text: string) {
 }
 
 export interface Renderer {
+  readonly checkedLandingHost: (hostId: string) => string;
   readonly landingSends: LandingSendsBridge;
   readonly session: import("@/stores/chats/__tests__/chat-session-test-support").LegacyChatSessionHarness;
   readonly chat: typeof import("@/stores/chats/__tests__/chat-session-test-support");
@@ -150,6 +151,9 @@ export function createMirroredDraftDeliveryHarness() {
       composer,
       interview,
       landingDrafts,
+      checkedLandingHost: (
+        await import("@/lib/drafts/__tests__/checked-landing-host")
+      ).checkedLandingHost,
       mirror,
     };
   }
@@ -175,7 +179,7 @@ export function createMirroredDraftDeliveryHarness() {
   return harness;
 }
 
-export function dispatchCaptured(first: Renderer) {
+export function dispatchCaptured(first: Pick<Renderer, "session" | "mirror">) {
   const dispatched = first.session.handle.store.getState().sendMessage({
     content: sendable(MESSAGE_CONTENT),
     sender: { type: "user", userId: target.accountId },
@@ -285,6 +289,7 @@ export function holdComposerProjections(
  * returned `emitDelete` is the stream's delete frame.
  */
 export function mountEchoHost(renderer: Renderer, hostId: string) {
+  const storeId = renderer.checkedLandingHost(hostId);
   const deletes: string[] = [];
   const upserts: DraftWrite[] = [];
   const revisions = new Map<string, number>();
@@ -300,6 +305,7 @@ export function mountEchoHost(renderer: Renderer, hostId: string) {
           return Promise.resolve({
             drafts: [],
             tombstones: [],
+            storeId,
             snapshotSeq: 0,
             scopeId: null,
           });

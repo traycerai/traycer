@@ -4,8 +4,11 @@ import { visibleErrorMessage } from "@/stores/chats/hidden-transcript-notices";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
 import type { AgentFailure } from "@traycer/protocol/persistence/epic/content-blocks";
 import {
-  BOT_COULD_NOT_REPLY,
+  failureWords,
+  codexSignOutHistory,
   errorRowPresentation,
+  isSandboxRefusal,
+  turnRefusalCopyFor,
 } from "@/components/chat/segments/error-row-words";
 import { FallbackManualRungActions } from "@/components/chat/fallback/fallback-manual-rungs";
 import {
@@ -14,7 +17,6 @@ import {
 } from "@/components/chat/fallback/routing-settled-card";
 import {
   isSandboxFrozenRefusal,
-  sandboxRefusalCopyFor,
   type SandboxRefusalCopy,
 } from "@traycer/protocol/host/agent/gui/sandbox-refusal-copy";
 import {
@@ -191,11 +193,9 @@ export function ErrorSegment({
   // why this classification is its own question rather than routing eligibility
   // reused for colour.
   //
-  // A turn a sandbox refused or paused (frozen for lack of credits, and the
-  // secrets track's codes) is an interruption with its own words from
-  // `sandbox-refusal-copy.ts`, in place of the host's message; the report
-  // still carries the raw message and code.
-  const sandboxRefusal = sandboxRefusalCopyFor(code, message);
+  // Refusals show the remedy directly. The report keeps the original code
+  // and message even when a sandbox supplies different words for the row.
+  const refusal = turnRefusalCopyFor(code, message);
   const row = {
     findUnitId,
     message: visibleErrorMessage(code, message),
@@ -207,7 +207,7 @@ export function ErrorSegment({
     failures,
   };
   if (
-    sandboxRefusal !== null &&
+    refusal !== null &&
     payer?.kind === "team" &&
     payer.teamName.length > 0 &&
     isSandboxFrozenRefusal(code, message)
@@ -215,25 +215,25 @@ export function ErrorSegment({
     return (
       <TeamFrozenErrorSegmentRow
         {...row}
-        copy={sandboxRefusal}
+        copy={refusal}
         teamId={payer.teamId}
         teamName={payer.teamName}
       />
     );
   }
   if (
-    sandboxRefusal !== null &&
+    refusal !== null &&
     payer === null &&
     isSandboxFrozenRefusal(code, message)
   ) {
     return (
       <ErrorSegmentRow
         {...row}
-        sandboxRefusal={unknownPayerFrozenRefusalCopy(sandboxRefusal)}
+        refusal={unknownPayerFrozenRefusalCopy(refusal)}
       />
     );
   }
-  return <ErrorSegmentRow {...row} sandboxRefusal={sandboxRefusal} />;
+  return <ErrorSegmentRow {...row} refusal={refusal} />;
 }
 
 function standsForSeveral(
@@ -265,12 +265,62 @@ function TeamFrozenErrorSegmentRow(
   return (
     <ErrorSegmentRow
       {...row}
-      sandboxRefusal={teamFrozenRefusalCopy(copy, teamName, buysTeamCredits)}
+      refusal={teamFrozenRefusalCopy(copy, teamName, buysTeamCredits)}
     />
   );
 }
 
-function ErrorSegmentRow({
+type ResolvedErrorRowProps = ErrorSegmentRowProps & {
+  readonly refusal: SandboxRefusalCopy | null;
+};
+
+function ErrorSegmentRow(props: ResolvedErrorRowProps): ReactNode {
+  const {
+    findUnitId,
+    message,
+    harnessId,
+    failure,
+    code,
+    actions,
+    reportAction,
+    failures,
+    refusal,
+  } = props;
+  const history = codexSignOutHistory(failure?.reason ?? null, message);
+  if (history !== null && failures === undefined) {
+    return (
+      <div className="flex w-full items-start gap-2 text-ui-sm">
+        <div className="min-w-0 flex-1">
+          <span
+            data-chat-find-unit={findUnitId ?? undefined}
+            className="text-muted-foreground"
+          >
+            {history.detail}
+          </span>
+          {actions}
+        </div>
+        {reportAction}
+      </div>
+    );
+  }
+  if (failures !== undefined) {
+    const words = failureWords(failures[failures.length - 1].error);
+    return (
+      <FailureCard
+        failures={failures}
+        refusal={refusal}
+        message={refusal === null ? words.detail : message}
+        title={refusal?.headline ?? words.title}
+        reportAction={reportAction}
+        remedies={<FailureRemedies code={code} harnessId={harnessId} />}
+        actions={actions}
+      />
+    );
+  }
+  return <TranscriptErrorCard {...props} />;
+}
+
+function TranscriptErrorCard({
   findUnitId,
   message,
   harnessId,
@@ -278,38 +328,20 @@ function ErrorSegmentRow({
   code,
   actions,
   reportAction,
-  failures,
-  sandboxRefusal,
-}: ErrorSegmentRowProps & {
-  readonly sandboxRefusal: SandboxRefusalCopy | null;
-}): ReactNode {
+  refusal,
+}: ResolvedErrorRowProps): ReactNode {
   const { presentation, headline } =
-    sandboxRefusal === null
-      ? errorRowPresentation(failure?.reason ?? null, code)
+    refusal === null
+      ? errorRowPresentation(failure?.reason ?? null, code, message)
       : {
           presentation: "interrupted" as const,
-          headline: sandboxRefusal.headline,
+          headline: refusal.headline,
         };
   const interrupted = presentation === "interrupted";
-  if (failures !== undefined) {
-    return (
-      <FailureCard
-        failures={failures}
-        sandboxRefusal={sandboxRefusal}
-        message={message}
-        title={
-          interrupted && headline !== null ? headline : BOT_COULD_NOT_REPLY
-        }
-        reportAction={reportAction}
-        remedies={<FailureRemedies code={code} harnessId={harnessId} />}
-        actions={actions}
-      />
-    );
-  }
   return (
     <div
       data-failure-presentation={presentation}
-      data-sandbox-refusal={sandboxRefusal === null ? undefined : "true"}
+      data-sandbox-refusal={isSandboxRefusal(refusal) ? "true" : undefined}
       className={cn(
         "flex w-full flex-col gap-2 rounded-md border px-3 py-2 text-ui-sm",
         // The status recipe (AGENTS.md "Status colors"), one class per role.
@@ -337,16 +369,15 @@ function ErrorSegmentRow({
               code={code}
             />
             <span className="whitespace-pre-wrap break-words text-foreground/90">
-              {sandboxRefusal === null ? message : sandboxRefusal.description}
+              {refusal === null ? message : refusal.description}
             </span>
-            {sandboxRefusal === null ||
-            sandboxRefusal.hostDetail === null ? null : (
+            {refusal === null || refusal.hostDetail === null ? null : (
               <span
                 data-testid="sandbox-refusal-host-detail"
                 className="whitespace-pre-wrap break-words text-muted-foreground"
               >
                 <span data-find-skip="">Last setup status: </span>
-                {sandboxRefusal.hostDetail}
+                {refusal.hostDetail}
               </span>
             )}
           </div>

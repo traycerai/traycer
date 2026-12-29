@@ -58,6 +58,7 @@ import { dispatch, stage } from "./marked-driver-fixtures";
 const ACCOUNT = "alice";
 const WRITER = "writer";
 const OTHER = "other";
+const THIRD = "third";
 const PENDING_ID = "pending-staged";
 const REVISION = 0;
 const pendingKey = undeliveredSendRecordKey(
@@ -83,6 +84,16 @@ const draft: PerWindowLandingDraft = {
   runSettingsKey: "original-key",
   mirrorHostId: "mirror-1",
 };
+const sentLanding = {
+  accountId: ACCOUNT,
+  hostId: "mirror-1",
+  landing: {
+    storeId: "70e92a44-6a36-49cd-8253-7c612b8d72ad",
+    expectedRevision: 7,
+    operationId: "f2661777-1221-49d8-88f9-c99049663fb6",
+    contentFingerprint: "submitted",
+  },
+};
 /** The unissued marked send its landing left unconfirmed, naming the staged source. */
 const unconfirmed = {
   ...pendingSend({
@@ -92,6 +103,7 @@ const unconfirmed = {
     dispatch: null,
     epicConfirmed: false,
     landingSource: {
+      sentLanding,
       draftId: draft.id,
       windowId: WRITER,
       ownershipEpoch: null,
@@ -108,7 +120,27 @@ const returningRaw = JSON.stringify({
   returnRequested: { saveInDrafts: true, destination: null },
 });
 const movedRaw = JSON.stringify({ ...unconfirmed, createdAt: 1_001 });
-const stageRaw = JSON.stringify({ ...stage, userId: ACCOUNT });
+const newStage = {
+  ...stage,
+  phase: "staged",
+  createdHostId: null,
+  createdSandboxId: null,
+  target: {
+    kind: "new",
+    configuration: { kind: "personal" },
+    name: "sandbox",
+    wakeString: null,
+    shape: {
+      os: "linux",
+      region: "us",
+      cpus: 2,
+      memoryMb: 4096,
+      diskMb: null,
+      idleMinutes: 30,
+      destroyAfterRestingMinutes: null,
+    },
+  },
+};
 /** The confirmed send's create, claimed by its driver and not yet answered. */
 const claim = {
   ...dispatch,
@@ -150,6 +182,7 @@ type IpcHandler = (
 
 /** Real desktop stores and main behind the real IPC handlers, one set per test. */
 interface World {
+  readonly landingSends: LandingSendStore;
   readonly store: DesktopStateStore;
   put(key: string, value: string, expected: string | null): void;
   served(key: string): string | null;
@@ -168,6 +201,15 @@ interface World {
   /** The renderer asking whether the unclaimed source is absent, with the same record. */
   absence(): unknown;
   /** The landing handoff through main's removal of its source: the renderer holds its token. */
+  tryRemove(): Promise<unknown>;
+  writeThird(row: PerWindowLandingDraft): Promise<void>;
+  thirdDrafts(): readonly PerWindowLandingDraft[];
+  openSibling(): Promise<void>;
+  closeSibling(): Promise<void>;
+  reload(): Promise<World>;
+  writeSibling(row: PerWindowLandingDraft): Promise<void>;
+  siblingDrafts(): readonly PerWindowLandingDraft[];
+  readonly removedFrom: string[];
   remove(): Promise<string>;
   /** Main's retirement of the removed source. */
   retireSource(token: string): Promise<unknown>;
@@ -182,8 +224,27 @@ interface World {
   close(): Promise<void>;
 }
 
-async function openWorld(): Promise<World> {
-  const directory = await mkdtemp(join(tmpdir(), "retire-recheck-"));
+async function openWorld(
+  sibling: PerWindowLandingDraft | null | "late" | "handoff",
+  owner: PerWindowLandingDraft,
+): Promise<World> {
+  return loadWorld(
+    sibling,
+    owner,
+    await mkdtemp(join(tmpdir(), "retire-recheck-")),
+  );
+}
+
+async function loadWorld(
+  sibling: PerWindowLandingDraft | null | "late" | "handoff",
+  owner: PerWindowLandingDraft,
+  directory: string,
+): Promise<World> {
+  const stageRaw = JSON.stringify({
+    ...(sibling ? newStage : stage),
+    userId: ACCOUNT,
+  });
+
   const logger = { warn: vi.fn(), error: vi.fn(), info: vi.fn() };
   const session = new DesktopAuthSession();
   session.setVerified(
@@ -224,7 +285,7 @@ async function openWorld(): Promise<World> {
   landingSends.bindDraftAccountSession(session);
   landingSends.load();
   windows.bindDeliveredLandingDrafts(landingSends);
-  await mkdir(join(directory, "undelivered"));
+  await mkdir(join(directory, "undelivered"), { recursive: true });
   const undelivered = new UndeliveredSendsStore({
     directory: join(directory, "undelivered"),
     fs: nodeUndeliveredSendsFs,
@@ -308,35 +369,83 @@ async function openWorld(): Promise<World> {
     expect(response).toMatchObject({ kind: "written" });
   };
 
-  const remove = async (): Promise<string> => {
-    for (const windowId of [WRITER, OTHER]) {
-      expect(accounts.bind(windowId, admission(), ACCOUNT, 0)).toBe(true);
-      expect(
-        await windows.bindLandingAccount(windowId, ACCOUNT, admission()),
-      ).toBe(true);
-    }
-    await windows.update(WRITER, {
+  const removedFrom: string[] = [];
+  windows.on("change", ({ windowId, snapshot }) => {
+    if (snapshot.landingDraftsRemoved?.includes(draft.id))
+      removedFrom.push(windowId);
+  });
+  const bind = async (windowId: string) => {
+    expect(accounts.bind(windowId, admission(), ACCOUNT, 0)).toBe(true);
+    expect(
+      await windows.bindLandingAccount(windowId, ACCOUNT, admission()),
+    ).toBe(true);
+  };
+  await bind(WRITER);
+  await bind(OTHER);
+  const write = async (windowId: string, row: PerWindowLandingDraft) => {
+    const writing = windows.update(windowId, {
       landingAdmissionId: admission(),
-      landingDraftEdits: [{ kind: "create", draft, clearRevision: REVISION }],
+      landingDraftEdits: [
+        { kind: "create", draft: row, clearRevision: REVISION },
+      ],
+    });
+    await store.flush();
+    await writing;
+  };
+  const writeSibling = (row: PerWindowLandingDraft) => write(OTHER, row);
+  const writeThird = async (row: PerWindowLandingDraft) => {
+    await bind(THIRD);
+    await write(THIRD, row);
+  };
+  const tryRemove = async (): Promise<unknown> => {
+    const savingOwner = windows.update(WRITER, {
+      landingAdmissionId: admission(),
+      landingDraftEdits: [
+        { kind: "create", draft: owner, clearRevision: REVISION },
+      ],
       landingLineageEdits: [
         { kind: "link", draftId: draft.id, predecessor: "original-key" },
       ],
     });
+    await store.flush();
+    await savingOwner;
+    if (sibling === "handoff") {
+      await writeThird({
+        ...draft,
+        content: lagging.content,
+        localContentEditId: "synced-edit",
+      });
+      windows.closeWindow(THIRD, [OTHER, WRITER]);
+      await store.flush();
+      expect(windows.get(OTHER).landingDrafts).toMatchObject([
+        {
+          closedOnThisDevice: true,
+          localContentEdit: true,
+          content: lagging.content,
+        },
+      ]);
+    } else if (sibling && sibling !== "late") {
+      await writeSibling(sibling);
+      expect(windows.get(OTHER).landingDrafts).toMatchObject([sibling]);
+    }
     put(pendingKey, unconfirmedRaw, null);
     put(stageKey, stageRaw, null);
     await store.flush();
-    const removed = await send(
-      invokes,
-      RunnerHostInvoke.pendingLandingReturnPrepare,
-      {
-        kind: "remove-source",
-        ...guarded(),
-        expectedSource: windows
-          .get(WRITER)
-          .landingDrafts.find(({ id }) => id === draft.id),
-        command: null,
-      },
-    );
+    if (sibling && typeof sibling !== "string")
+      expect(store.lookupPendingLandingReturn(ACCOUNT, draft.id)).toEqual({
+        kind: "held",
+      });
+    return send(invokes, RunnerHostInvoke.pendingLandingReturnPrepare, {
+      kind: "remove-source",
+      ...guarded(),
+      expectedSource: windows
+        .get(WRITER)
+        .landingDrafts.find(({ id }) => id === draft.id),
+      command: null,
+    });
+  };
+  const remove = async (): Promise<string> => {
+    const removed = await tryRemove();
     expect(removed).toEqual({
       kind: "source-removed",
       token: expect.any(String),
@@ -357,7 +466,43 @@ async function openWorld(): Promise<World> {
       token,
     });
 
+  const stop = async () => {
+    main.dispose();
+    landingSends.dispose();
+    accounts.dispose();
+    await store.flush();
+    await preferences.flush();
+  };
   return {
+    landingSends,
+    writeThird,
+    thirdDrafts: () => windows.get(THIRD).landingDrafts,
+    async reload() {
+      await stop();
+      return loadWorld(sibling, owner, directory);
+    },
+    async closeSibling() {
+      windows.closeWindow(OTHER, [WRITER]);
+      await store.flush();
+    },
+    async openSibling() {
+      const opening = windows.update(OTHER, {
+        landingAdmissionId: admission(),
+        activeLandingDraftId: draft.id,
+        landingDraftEdits: [
+          {
+            kind: "set",
+            draftId: draft.id,
+            ownershipEpoch: null,
+            clearRevision: REVISION,
+            fields: { closedOnThisDevice: null },
+          },
+        ],
+      });
+      await store.flush();
+      await opening;
+      expect(windows.get(OTHER).activeLandingDraftId).toBeNull();
+    },
     store,
     put,
     served: (key: string): string | null => {
@@ -423,6 +568,10 @@ async function openWorld(): Promise<World> {
         kind: "finish",
         pendingId: PENDING_ID,
       }),
+    tryRemove,
+    writeSibling,
+    removedFrom,
+    siblingDrafts: () => windows.get(OTHER).landingDrafts,
     remove,
     retireSource,
     async retire(): Promise<string> {
@@ -432,11 +581,7 @@ async function openWorld(): Promise<World> {
       return token;
     },
     async close() {
-      main.dispose();
-      landingSends.dispose();
-      accounts.dispose();
-      await store.flush();
-      await preferences.flush();
+      await stop();
       await rm(directory, { recursive: true, force: true });
     },
   };
@@ -445,7 +590,7 @@ async function openWorld(): Promise<World> {
 /** One world per test, closed whatever the body does. */
 function withWorld(body: (world: World) => Promise<void>): () => Promise<void> {
   return async () => {
-    const world = await openWorld();
+    const world = await openWorld(null, draft);
     try {
       await body(world);
     } finally {
@@ -453,6 +598,210 @@ function withWorld(body: (world: World) => Promise<void>): () => Promise<void> {
     }
   };
 }
+
+const mirror: PerWindowLandingDraft = { ...draft, closedOnThisDevice: true };
+const lagging: PerWindowLandingDraft = {
+  ...mirror,
+  lastTouchedAt: 0,
+  content: {
+    type: "doc",
+    content: [{ type: "paragraph", content: [{ type: "text", text: "fix" }] }],
+  },
+};
+
+describe("a new sandbox send in two windows", () => {
+  it.each([
+    ["matching", mirror],
+    ["lagging", lagging],
+    ["matching with newer time", { ...mirror, lastTouchedAt: 2 }],
+  ] as const)(
+    "retires the %s closed host mirror on the first send",
+    async (_, copy) => {
+      const world = await openWorld(copy, draft);
+      try {
+        const token = await world.remove();
+        expect(world.absence()).toBe("source-absent");
+        expect(await world.retireSource(token)).toEqual({
+          kind: "source-retired",
+        });
+        await world.store.flush();
+        expect(world.confirm(token)).toMatchObject({ kind: "confirmed" });
+        expect(world.served(pendingKey)).toBe(confirmedRaw);
+        expect(world.drafts()).toEqual([]);
+        expect(world.siblingDrafts()).toEqual([]);
+        expect(world.removedFrom).toEqual([OTHER]);
+        expect(
+          world.store.lookupPendingLandingReturn(ACCOUNT, draft.id),
+        ).toEqual({ kind: "absent" });
+        await world.writeSibling(copy);
+        expect(world.siblingDrafts()).toEqual([]);
+      } finally {
+        await world.close();
+      }
+    },
+  );
+
+  it("keeps the staged Send's exact delete operation after restart", async () => {
+    let world = await openWorld(null, draft);
+    try {
+      const token = await world.retire();
+      expect(world.confirm(token)).toMatchObject({ kind: "confirmed" });
+      expect(world.served(pendingKey)).toBe(confirmedRaw);
+      world = await world.reload();
+      expect(
+        world.landingSends
+          .view()
+          ?.deliveries.find((item) => item.draftId === draft.id)?.deleteTarget,
+      ).toEqual(sentLanding);
+    } finally {
+      await world.close();
+    }
+  });
+  it("sweeps a host copy arriving after source removal but before acceptance", async () => {
+    const world = await openWorld("late", draft);
+    try {
+      const token = await world.remove();
+      await world.writeSibling(lagging);
+      expect(world.siblingDrafts()).toEqual([]);
+      expect(world.absence()).toBe("source-absent");
+      expect(await world.retireSource(token)).toEqual({
+        kind: "source-retired",
+      });
+      await world.store.flush();
+      expect(world.confirm(token)).toMatchObject({ kind: "confirmed" });
+      expect(world.siblingDrafts()).toEqual([]);
+      expect(world.removedFrom).toEqual([OTHER]);
+      expect(world.store.lookupPendingLandingReturn(ACCOUNT, draft.id)).toEqual(
+        { kind: "absent" },
+      );
+    } finally {
+      await world.close();
+    }
+  });
+
+  it("removes both passive siblings before either can hand a short copy back", async () => {
+    const w = await openWorld(lagging, draft);
+    try {
+      await w.writeThird(mirror);
+      await w.remove();
+      expect(w.siblingDrafts()).toEqual([]);
+      expect(w.thirdDrafts()).toEqual([]);
+      expect(w.removedFrom.sort()).toEqual([OTHER, THIRD]);
+      await w.closeSibling();
+      expect(w.drafts()).toEqual([]);
+      expect(w.absence()).toBe("source-absent");
+      expect(w.served(pendingKey)).toBe(unconfirmedRaw);
+      expect(w.recheck()).toBe("held");
+    } finally {
+      await w.close();
+    }
+  });
+  it("retires the open mirror along with passive siblings", async () => {
+    const w = await openWorld(lagging, draft);
+    try {
+      await w.writeThird(draft);
+      await w.remove();
+      expect(w.siblingDrafts()).toEqual([]);
+      expect(w.thirdDrafts()).toEqual([]);
+      expect(w.drafts()).toEqual([]);
+      expect(w.removedFrom.sort()).toEqual([OTHER, THIRD]);
+    } finally {
+      await w.close();
+    }
+  });
+  it("keeps a closing acknowledged edit under its own ID through a sibling's confirmed send", async () => {
+    let w = await openWorld("handoff", draft);
+    try {
+      const token = await w.remove();
+      const copies = w.siblingDrafts();
+      expect(copies).toMatchObject([
+        { content: lagging.content, closedOnThisDevice: true },
+      ]);
+      expect(copies[0]?.id).not.toBe(draft.id);
+      expect(await w.retireSource(token)).toEqual({ kind: "source-retired" });
+      await w.store.flush();
+      expect(w.confirm(token)).toMatchObject({ kind: "confirmed" });
+      expect(w.served(pendingKey)).toBe(confirmedRaw);
+      w = await w.reload();
+      expect(w.drafts()).toEqual([]);
+      expect(w.siblingDrafts()).toEqual(copies);
+    } finally {
+      await w.close();
+    }
+  });
+  it("blocks reopening and a late host list across restart until a refused create gives the full text back once", async () => {
+    let w = await openWorld(lagging, draft);
+    try {
+      await w.remove();
+      await w.openSibling();
+      expect(w.siblingDrafts()).toEqual([]);
+      w = await w.reload();
+      expect(w.absence()).toBe("source-absent");
+      await w.writeThird(lagging);
+      expect(w.thirdDrafts()).toEqual([]);
+      const prepared = await w.prepareReturn();
+      expect(prepared).toMatchObject({ kind: "prepared" });
+      expect(w.finishReturn(prepared)).toBe("committed");
+      expect(w.drafts()).toMatchObject([{ content, closed: true }]);
+      expect(w.drafts()[0]?.id).not.toBe(draft.id);
+      expect(w.siblingDrafts()).toEqual([]);
+      expect(w.thirdDrafts()).toEqual([]);
+    } finally {
+      await w.close();
+    }
+  });
+
+  it.each([
+    ["another open tab", draft, draft],
+    [
+      "a local edit",
+      { ...lagging, localContentEdit: true, localContentEditId: "other-edit" },
+      draft,
+    ],
+    [
+      "a live acknowledged edit",
+      { ...lagging, localContentEditId: "synced-edit" },
+      draft,
+    ],
+    ["a retained edit", { ...mirror, retainedEdit: true }, draft],
+  ] as const)(
+    "saves authored siblings and removes mirrors for %s",
+    async (_, copy, owner) => {
+      const world = await openWorld(copy, owner);
+      try {
+        await world.remove();
+        expect(world.drafts()).toEqual([]);
+        if (copy === draft) expect(world.siblingDrafts()).toEqual([]);
+        else {
+          expect(world.siblingDrafts()).toMatchObject([
+            { content: copy.content, closedOnThisDevice: true },
+          ]);
+          expect(world.siblingDrafts()[0]?.id).not.toBe(draft.id);
+        }
+      } finally {
+        await world.close();
+      }
+    },
+  );
+  it.each([
+    ["a moved row", { ...mirror, ownershipEpoch: "another" }, draft],
+    ["another host", { ...mirror, mirrorHostId: "different" }, draft],
+    ["changed owner text", mirror, { ...draft, content: lagging.content }],
+  ] as const)(
+    "holds %s without dropping either row",
+    async (_, copy, owner) => {
+      const world = await openWorld(copy, owner);
+      try {
+        expect(await world.tryRemove()).toEqual({ kind: "held" });
+        expect(world.drafts()).toMatchObject([owner]);
+        expect(world.siblingDrafts()).toMatchObject([copy]);
+        expect(world.served(pendingKey)).toBe(unconfirmedRaw);
+      } finally {
+        await world.close();
+      }
+    },
+  );
+});
 
 describe("a first send while its window saves something else", () => {
   it(
