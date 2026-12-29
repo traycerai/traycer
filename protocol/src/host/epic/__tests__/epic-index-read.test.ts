@@ -162,6 +162,7 @@ describe("epic.index.read@1.0", () => {
         windows: [valid.windows[0], { ...valid.windows[1], points: [] }],
       },
       { ...valid, ids: [valid.ids[0]] },
+      { ...valid, ids: [valid.ids[1], valid.ids[0]] },
       { ...valid, ids: [...valid.ids, { artifactId: "c", result: "unknown" }] },
       { ...valid, reveal: { ...valid.reveal, artifactId: "b" } },
     ];
@@ -173,6 +174,35 @@ describe("epic.index.read@1.0", () => {
     const { reveal: _reveal, ...withoutReveal } = asked;
     expect(epicIndexReadAnswersRequest(withoutReveal, parsed)).toBe(false);
   });
+
+  it.each([0, 1] as const)(
+    "enforces the requested window limit of %i",
+    (limit) => {
+      const asked = requestSchema.parse({
+        ...request,
+        windows: [{ ...window, limit }],
+      });
+      const replyWithRows = (count: number) =>
+        parseReadAnswer({
+          ...answer,
+          ids: [],
+          reveal: null,
+          windows: [
+            {
+              ...answer.windows[0],
+              points: [],
+              rows: answer.windows[0].rows.slice(0, count),
+            },
+          ],
+        });
+      expect(epicIndexReadAnswersRequest(asked, replyWithRows(limit))).toBe(
+        true,
+      );
+      expect(epicIndexReadAnswersRequest(asked, replyWithRows(limit + 1))).toBe(
+        false,
+      );
+    },
+  );
 
   it("accepts totals-only windows, point probes, IDs and a reveal independently", () => {
     const withPoints = { ...window, points: [artifactPoint, folderPoint] };
@@ -342,6 +372,18 @@ describe("epic.index.read@1.0", () => {
     expect(
       responseSchema.safeParse({ ...preparing, windows: [] }).success,
     ).toBe(false);
+  });
+
+  it("reserves kind on a completed reply and accepts other future fields", () => {
+    expect(
+      responseSchema.safeParse({ ...answer, kind: "preparing" }).success,
+    ).toBe(false);
+    expect(
+      responseSchema.safeParse({ ...answer, kind: "future" }).success,
+    ).toBe(false);
+    expect(responseSchema.parse({ ...answer, futureField: true })).toEqual(
+      answer,
+    );
   });
 
   it("returns window rows, both missing point kinds, IDs and reveal steps", () => {

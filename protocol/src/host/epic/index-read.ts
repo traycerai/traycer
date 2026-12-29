@@ -358,7 +358,17 @@ export const EPIC_INDEX_READ_PREPARATION_WAIT_MS = Math.floor(
 
 export const epicIndexReadResultSchema = lazySchema(() =>
   z.union([
-    epicIndexReadResponseSchema,
+    z
+      .unknown()
+      .refine(
+        (value) =>
+          typeof value !== "object" || value === null || !("kind" in value),
+        {
+          path: ["kind"],
+          message: "A completed page cannot carry a reply kind.",
+        },
+      )
+      .pipe(epicIndexReadResponseSchema),
     z.strictObject({ kind: z.literal("preparing") }),
   ]),
 );
@@ -425,18 +435,23 @@ export function epicIndexReadAnswersRequest(
   request: EpicIndexReadRequest,
   answer: EpicIndexReadResponse,
 ): boolean {
-  if (request.windows.length !== answer.windows.length) return false;
+  if (
+    request.windows.length !== answer.windows.length ||
+    request.ids.length !== answer.ids.length
+  )
+    return false;
   for (const [index, window] of request.windows.entries()) {
-    if ((window.points?.length ?? 0) !== answer.windows[index].points.length) {
+    const returned = answer.windows[index];
+    if (
+      returned.rows.length > window.limit ||
+      returned.points.length !== (window.points?.length ?? 0)
+    )
       return false;
-    }
-  }
-  const remainingIds = new Set(request.ids);
-  for (const item of answer.ids) {
-    if (!remainingIds.delete(item.artifactId)) return false;
   }
   return (
-    remainingIds.size === 0 &&
+    answer.ids.every(
+      ({ artifactId }, index) => artifactId === request.ids[index],
+    ) &&
     request.reveal?.artifactId === answer.reveal?.artifactId &&
     ancestorTableMatches(answer)
   );
