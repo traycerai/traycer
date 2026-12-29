@@ -130,3 +130,10 @@ export type EpicArtifactPair = z.infer<typeof epicArtifactPairSchemaV17>;
  * the peer and never selects a pair.
  */
 export const EPIC_ARTIFACT_PAIR_NOT_SELECTED_CODE = "PAIR_NOT_SELECTED";
+
+/** Both pairs select a projected state lane and bounded artifact records. */
+export function isIndexedArtifactPair(
+  pair: EpicArtifactPair | "none" | null | undefined,
+): pair is "state2Index1" | "state2Read1" {
+  return pair === "state2Index1" || pair === "state2Read1";
+}

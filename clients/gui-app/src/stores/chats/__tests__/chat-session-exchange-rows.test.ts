@@ -1,8 +1,14 @@
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import type { TranscriptIndex } from "@/stores/chats/transcript-window";
+import { TRANSCRIPT_RANGE_MAX_BYTES } from "@traycer/protocol/persistence/chat-transcript/read-range";
+import {
+  isOrdinalSeated,
+  TRANSCRIPT_WINDOW_MAX_BYTES,
+  type TranscriptIndex,
+} from "@/stores/chats/transcript-window";
 import {
   answer,
   createHarness,
+  focusedFrame,
   oneRow,
   streamAt,
   viewsOf,
@@ -13,10 +19,17 @@ import {
   answerAsk,
   askAt,
   chatOf,
+  chatWithLongTexts,
   deliver,
+  snapshotOf,
   WORKER,
 } from "./focused-exchange-chat-fixtures";
-import { indexChanged, type HostTranscript } from "./held-records-host-fixture";
+import {
+  hostAnswer,
+  hostSkeleton,
+  indexChanged,
+  type HostTranscript,
+} from "./held-records-host-fixture";
 
 /** What a chat's windows load of rows only an exchange between agents draws. */
 
@@ -44,6 +57,48 @@ afterEach(() => {
 });
 
 describe("a Focused chat that ends in a worker's rows", () => {
+  it("loads the last drawn row once while the visible history exceeds the budget", () => {
+    const chat = chatWithLongTexts(32, (at) => {
+      if (at === 0) return TRANSCRIPT_WINDOW_MAX_BYTES;
+      // Keep the tail read to one small row, separate from the snapshot.
+      return at === 28 ? TRANSCRIPT_RANGE_MAX_BYTES : 10;
+    });
+    const entries = [...chat.entries];
+    entries[30] = {
+      ...entries[30],
+      focusedClass: "exchange",
+      focusedExchangeAgentIds: [WORKER],
+    };
+    entries[31] = { ...entries[31], focusedClass: "none" };
+    const harness = harnessIn("focused");
+    const stream = streamAt(harness.session, 0);
+    const { getState } = harness.handle.store;
+    answer(stream, focusedFrame(snapshotOf(chat, 31)));
+    getState().reportVisibleTranscriptRange({ fromOrdinal: 0, toOrdinal: 1 });
+    answerLastAsk(stream, chat);
+    expect(getState().transcriptWindow.hydratedBytes).toBeGreaterThan(
+      TRANSCRIPT_WINDOW_MAX_BYTES,
+    );
+
+    stream.callbacks.onSkeletonChunk(
+      hostSkeleton({ ...chat, entries }, 1, { fromOrdinal: 0, toOrdinal: 32 }),
+    );
+    for (let i = 1; i < stream.ranges.length && i <= 10; i++) {
+      const request = askAt(stream, i);
+      const reply = hostAnswer(chat, request, request.epoch);
+      expect(reply.range.truncatedAtOrdinal).toBeUndefined();
+      stream.callbacks.onRange(reply);
+    }
+    expect(stream.ranges.map((r) => [r.fromOrdinal, r.toOrdinal])).toEqual([
+      [0, 0],
+      [29, 29],
+    ]);
+    const window = getState().transcriptWindow;
+    expect(window.skeletonComplete).toBe(true);
+    expect(isOrdinalSeated(window, 0)).toBe(true);
+    expect(isOrdinalSeated(window, 29)).toBe(true);
+  });
+
   it("counts as loaded once the newest row that draws has its body", () => {
     const chat = workerTail();
     const harness = harnessIn("focused");

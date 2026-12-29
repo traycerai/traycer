@@ -7168,7 +7168,14 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
           0,
           scrollNode.scrollHeight - scrollNode.clientHeight,
         );
-        if (index === undefined || !isLaidOutScrollNode(scrollNode)) {
+        // The fold and scroll-to-top both target the head. Before rows
+        // measure, the tail can also be at zero. Remembering it as the
+        // destination would follow the replies as soon as they fill the list.
+        if (
+          !("rowKey" in location) ||
+          index === undefined ||
+          !isLaidOutScrollNode(scrollNode)
+        ) {
           return { clamps: false, maxScroll, mounted: false };
         }
         const state = list.getState();

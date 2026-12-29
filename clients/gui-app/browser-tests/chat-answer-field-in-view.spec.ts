@@ -394,6 +394,19 @@ async function expectFieldInView(page: Page, field: string): Promise<void> {
   expect(inView, "answer field is in the transcript viewport").toBe(true);
 }
 
+function loadedRows(page: Page): Promise<number> {
+  return page.evaluate(() =>
+    (window.__chatScrollProbe.hydratedRange()?.spans ?? []).reduce(
+      (rows, span) => rows + span.toOrdinal - span.fromOrdinal,
+      0,
+    ),
+  );
+}
+
+function scrollHeight(page: Page): Promise<number> {
+  return page.locator(SCROLL).evaluate((node) => node.scrollHeight);
+}
+
 async function prepareAnswer(
   page: Page,
   options: string,
@@ -432,6 +445,46 @@ test.describe("answer field stays in view while the chat grows", () => {
       });
     }
   }
+
+  test("choice answer stays in place at 390px when older rows load after it takes the caret", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(
+      `${fixture("chat-scroll-model")}?line=windowed&view=detailed&question=choice&turns=30&mountLater=1`,
+    );
+    await page.waitForFunction(
+      () =>
+        "__chatScrollProbe" in window &&
+        window.__chatScrollProbe.windowState()?.skeletonComplete,
+    );
+    await page.evaluate(() => {
+      window.__chatScrollProbe.holdRanges();
+      window.__chatScrollProbe.mountNow();
+    });
+    await expect(page.locator(SCROLL)).toBeVisible();
+    await nextFrames(page, 12);
+    await watchField(page);
+    await ask(page, "q1");
+    await focusAnswer(page, true);
+    await page.keyboard.type("Ship it Friday");
+    // The rows come in at another height than the list expected, and the card
+    // settles by a pixel. The reply must not add its own rounding to that.
+    await nextFrames(page, 2);
+    const stop = await checkBaseline(page);
+    const rowsBefore = await loadedRows(page);
+    const heightBefore = await scrollHeight(page);
+    await page.evaluate(() => window.__chatScrollProbe.releaseRanges());
+    await expect.poll(() => loadedRows(page)).toBeGreaterThan(rowsBefore);
+    await expect.poll(() => scrollHeight(page)).not.toBe(heightBefore);
+    await streamUntilGrowth(page);
+    await page.keyboard.type(", shipped soon");
+    await nextFrames(page, 8);
+    await stopStream(page);
+    const samples = await stop();
+    expectStayed(samples, "choice answer after older rows loaded");
+    expect(samples.at(-1)?.text).toContain("shipped soon");
+  });
 
   for (const contact of ["without touch", "under a resting finger"] as const) {
     test(`a bot question stays put from its first paint as older rows load ${contact}`, async ({

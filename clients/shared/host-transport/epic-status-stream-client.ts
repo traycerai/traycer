@@ -185,11 +185,7 @@ export class EpicStatusStreamClient {
     // Text-only by contract, exactly as on the records lane.
     if (binaryPayload !== null) return;
     const version = this.session.getNegotiatedSchemaVersion();
-    const frame =
-      version?.major === 1 &&
-      version.minor === EPIC_STATUS_ARTIFACT_READ_PAIR_MINOR
-        ? parseArtifactReadStatusFrame(envelope)
-        : parseEpicStatusFrame(envelope, this.peerServesArtifactPair());
+    const frame = parseEpicStatusFrame(envelope, version?.minor);
     if (frame === null || frame.kind === "pong") return;
     const servesLegs = this.peerServesDurabilityLegs();
     if (frame.kind === "snapshot") {
@@ -200,21 +196,17 @@ export class EpicStatusStreamClient {
   }
 }
 
-/** The legacy superset preserves optional fields that an older parser strips. */
+/** Selects the closed parser for the negotiated status line. */
 export function parseEpicStatusFrame(
   envelope: StreamFrameEnvelope,
-  servesArtifactPair: boolean,
+  minor: number | undefined,
 ): EpicStatusServerFrame | null {
-  const schema = servesArtifactPair
-    ? epicStatusSubscribeServerFrameSchemaV16
-    : epicStatusSubscribeServerFrameSchemaV13;
+  const schema =
+    minor !== undefined && minor >= EPIC_STATUS_ARTIFACT_READ_PAIR_MINOR
+      ? epicStatusSubscribeServerFrameSchemaV17
+      : minor !== undefined && minor >= EPIC_STATUS_ARTIFACT_PAIR_MINOR
+        ? epicStatusSubscribeServerFrameSchemaV16
+        : epicStatusSubscribeServerFrameSchemaV13;
   const parsed = schema.safeParse(envelope);
-  return parsed.success ? parsed.data : null;
-}
-
-function parseArtifactReadStatusFrame(
-  envelope: StreamFrameEnvelope,
-): EpicStatusServerFrame | null {
-  const parsed = epicStatusSubscribeServerFrameSchemaV17.safeParse(envelope);
   return parsed.success ? parsed.data : null;
 }

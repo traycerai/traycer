@@ -657,7 +657,7 @@ describe("the epic state stream client across host minors", () => {
     );
   });
 
-  it("keeps the words beside a quote on state 2.0", () => {
+  it.each([0, 1])("keeps the words beside a quote on state 2.%i", (minor) => {
     const client = open();
     const snapshot = {
       kind: "snapshot",
@@ -678,7 +678,7 @@ describe("the epic state stream client across host minors", () => {
       epicMeta: null,
       hasBinaryPayload: false,
     };
-    client.setVersion({ major: 2, minor: 0 });
+    client.setVersion({ major: 2, minor });
     client.emit(snapshot);
     client.emit(delta);
 
