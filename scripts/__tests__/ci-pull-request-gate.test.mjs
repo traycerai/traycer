@@ -810,9 +810,12 @@ describe("no workflow filters its own push trigger by path", () => {
 // escapes the same way.
 describe("every path list a CI decision reads from git diff", () => {
   // A comment may name the command it explains, so only real statements count.
+  // A staged list is a local commit's: a CI checkout stages nothing to read.
   const PATH_LIST_DIFF = /git diff[^|)]*--name-only/;
   const isStatement = (line) =>
-    PATH_LIST_DIFF.test(line) && !line.trim().startsWith("#");
+    PATH_LIST_DIFF.test(line) &&
+    !line.trim().startsWith("#") &&
+    !line.includes("git diff --cached ");
   const sites = [];
   for (const { file, workflow } of workflows) {
     for (const [jobId, job] of Object.entries(workflow.jobs)) {
