@@ -533,6 +533,12 @@ test.describe("message actions clear of overlays", () => {
     await page.waitForFunction(
       () => window.__courierBubbleLineRoom?.ready === true,
     );
+    await page.addStyleTag({ content: "html{font-size:20px!important}" });
+    expect(
+      await page.evaluate(
+        () => getComputedStyle(document.documentElement).fontSize,
+      ),
+    ).toBe("20px");
     const group = groupOf(page, "block:w-long-bot");
     const dots = group.getByRole("button", { name: "Message actions" });
     await dots.focus();

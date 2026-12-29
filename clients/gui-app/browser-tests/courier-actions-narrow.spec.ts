@@ -258,3 +258,61 @@ test("reaction, thread, and Send now messages reserve the same right inset", asy
     ).toBeLessThanOrEqual(1);
   }
 });
+
+test("a short own message's date lies inside its bubble in a very narrow split at text size 20", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  for (const width of [240, 250]) {
+    await page.goto(
+      `${fixture("courier-bubble-line-room")}?scene=side&width=${String(width)}&font=20`,
+      { waitUntil: "commit" },
+    );
+    await page.waitForFunction(
+      () => window.__courierBubbleLineRoom?.ready === true,
+    );
+    await page.addStyleTag({ content: "html{font-size:20px!important}" });
+    expect(
+      await page.evaluate(
+        () => getComputedStyle(document.documentElement).fontSize,
+      ),
+    ).toBe("20px");
+    await page.evaluate(() =>
+      window.__courierBubbleLineRoom?.setOwnText("Hello"),
+    );
+    const bubble = page
+      .locator("[data-courier-bubble-box]")
+      .filter({ hasText: "Hello" });
+    await expect(bubble).toHaveCount(1);
+    const time = bubble.locator("time");
+    await expect(time).toHaveText(/\d+ at \d/u);
+    const geometry = await time.evaluate((element) => {
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      const rects = [...range.getClientRects()];
+      const bubble = element.closest<HTMLElement>("[data-courier-bubble-box]");
+      const list = element.closest<HTMLElement>(
+        '[data-testid="chat-messages-scroll"]',
+      );
+      if (bubble === null || list === null || rects.length === 0) {
+        throw new Error("message timestamp geometry is missing");
+      }
+      const bubbleBox = bubble.getBoundingClientRect();
+      const listBox = list.getBoundingClientRect();
+      return rects.map((rect) => ({
+        left: rect.left,
+        right: rect.right,
+        bubbleLeft: bubbleBox.left,
+        bubbleRight: bubbleBox.right,
+        listLeft: listBox.left,
+        listRight: listBox.right,
+      }));
+    });
+    for (const rect of geometry) {
+      expect(rect.left).toBeGreaterThanOrEqual(rect.listLeft);
+      expect(rect.right).toBeLessThanOrEqual(rect.listRight);
+      expect(rect.left).toBeGreaterThanOrEqual(rect.bubbleLeft - 0.5);
+      expect(rect.right).toBeLessThanOrEqual(rect.bubbleRight + 0.5);
+    }
+  }
+});

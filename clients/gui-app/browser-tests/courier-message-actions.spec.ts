@@ -1282,12 +1282,32 @@ test.describe("message actions at the right", () => {
         const marks = page.locator(
           '[data-testid="chat-turn-minimap-hit-strip"]',
         );
-        const dots = page.locator("[data-courier-action-dots]").first();
-        await expect(marks).toHaveCount(1);
+        const ownGroups = page
+          .locator("[data-courier-bubble-group]")
+          .filter({ has: card });
+        await expect(ownGroups).toHaveCount(1);
+        const line = ownGroups.getByTestId("courier-bubble-line");
+        const dots = ownGroups.locator("[data-courier-action-dots]");
+        await card.hover();
+        await expect(line).toHaveCSS("opacity", "1");
         await expect(dots).toBeAttached();
         const marksBox = await boxOf(marks);
         const dotsBox = await boxOf(dots);
         expect(dotsBox.right).toBeLessThanOrEqual(marksBox.left);
+        const hit = await page.evaluate(
+          ({ x, y }) => {
+            const target = document.elementFromPoint(x, y);
+            return (
+              target !== null &&
+              target.closest("[data-courier-action-dots]") !== null
+            );
+          },
+          {
+            x: (dotsBox.left + dotsBox.right) / 2,
+            y: (dotsBox.top + dotsBox.bottom) / 2,
+          },
+        );
+        expect(hit).toBe(true);
       }
     });
   }
