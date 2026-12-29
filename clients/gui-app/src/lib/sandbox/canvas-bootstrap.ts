@@ -98,6 +98,13 @@ export function canvasBootstrap(
       ? element.getBoundingClientRect()
       : contentsRect(element);
   };
+  const rectOfWords = (words: Range): DOMRect => {
+    const { startContainer: start } = words;
+    const holder = start instanceof Element ? start : start.parentElement;
+    return holder === null || isVisible(holder, {})
+      ? words.getBoundingClientRect()
+      : new DOMRect();
+  };
   const hasSize = ({ width, height }: DOMRect): boolean =>
     width > 0 || height > 0;
   const isDrawn = (element: Element): boolean =>
@@ -336,9 +343,7 @@ export function canvasBootstrap(
         ? null
         : commentTextRange(element, offsets.start, offsets.end);
     return {
-      box: boxOf(
-        range?.getBoundingClientRect() ?? element.getBoundingClientRect(),
-      ),
+      box: boxOf(range === null ? rectOf(element) : rectOfWords(range)),
     };
   };
   // The page's text and where in it the text of each node and of each element
@@ -505,7 +510,7 @@ export function canvasBootstrap(
     const range = passageRange(params);
     if (range === null) return { box: null };
     if (params.reveal === true) scrollToRange(range);
-    return { box: boxOf(range.getBoundingClientRect()) };
+    return { box: boxOf(rectOfWords(range)) };
   };
   const describeElement = (
     params: Record<string, unknown>,
@@ -664,15 +669,23 @@ export function canvasBootstrap(
     element.style.scrollMarginTop = scrollMarginTop;
     element.style.scrollMarginBottom = scrollMarginBottom;
   };
+  const placeOf = (params: Record<string, unknown>) => {
+    const element = locate(params);
+    return {
+      box: element === null ? null : boxOf(rectOf(element)),
+      drawn: element !== null && isDrawn(element),
+    };
+  };
+  /** Answers with the element's place as that has left it. */
   const keepElementInView = (params: Record<string, unknown>) => {
     const commented = locate(params);
     const element = commented === null ? undefined : boxedIn(commented);
-    if (!(element instanceof HTMLElement || element instanceof SVGElement))
-      return {};
-    scrollIntoClearView(element);
-    // That scroll can itself bring a sticky bar to the top.
-    scrollIntoClearView(element);
-    return {};
+    if (element instanceof HTMLElement || element instanceof SVGElement) {
+      scrollIntoClearView(element);
+      // That scroll can itself bring a sticky bar to the top.
+      scrollIntoClearView(element);
+    }
+    return placeOf(params);
   };
   // Adopts a source-side tid insertion into the live document, so a first
   // comment resolves its pin here without reloading the board.
@@ -1197,13 +1210,7 @@ export function canvasBootstrap(
     "traycer/canvas/literal-ancestor": literalAncestor,
     "traycer/canvas/text-range-rect": textRangeRect,
     "traycer/canvas/passage-box": passageBox,
-    "traycer/canvas/element-box": (params) => {
-      const element = locate(params);
-      return {
-        box: element === null ? null : boxOf(rectOf(element)),
-        drawn: element !== null && isDrawn(element),
-      };
-    },
+    "traycer/canvas/element-box": placeOf,
     "traycer/canvas/reveal-element": revealElement,
     "traycer/canvas/keep-element-in-view": keepElementInView,
     "traycer/canvas/stamp-tid": stampTid,

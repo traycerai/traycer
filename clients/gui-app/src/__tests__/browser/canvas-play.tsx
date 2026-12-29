@@ -1,6 +1,13 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClientProvider } from "@tanstack/react-query";
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+  RouterProvider,
+} from "@tanstack/react-router";
 import { create, useStore } from "zustand";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -58,6 +65,14 @@ import {
 } from "@/components/epic-canvas/canvas/split-container";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import {
+  Dialog,
+  DialogContent,
+  DialogTitle,
+  DialogTrigger,
+} from "@/components/ui/dialog";
+import { NotificationsBell } from "@/components/notifications/notifications-bell";
+import { TileFindOwnerBridge } from "@/components/epic-canvas/tile-find/tile-find-owner-bridge";
 import { TabGroupView } from "@/components/epic-canvas/canvas/tab-group-view";
 import { TileDockContext } from "@/components/epic-canvas/mobile/tile-dock-context";
 import { SurfacePresentationBoundary } from "@/components/layout/surface-presentation-boundary";
@@ -1490,6 +1505,44 @@ function TaskPane(props: SplitPaneComponentProps): ReactNode {
   );
 }
 
+// `?tabs&overlays` adds what covers a task without leaving it, the bell's
+// notifications and a dialog, and the settings page. The app's own bridge tells
+// the tiles of them, by the route and by what is open.
+const overlaysRouter = query.has("overlays") ? createOverlaysRouter() : null;
+
+function createOverlaysRouter() {
+  const rootRoute = createRootRoute({ component: CanvasPlayFixture });
+  const at = (path: string) =>
+    createRoute({ getParentRoute: () => rootRoute, path });
+  return createRouter({
+    routeTree: rootRoute.addChildren([at("/"), at("/settings")]),
+    history: createMemoryHistory({ initialEntries: ["/"] }),
+  });
+}
+
+function Overlays(): ReactNode {
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => overlaysRouter?.history.push("/settings")}
+      >
+        Settings
+      </button>
+      <Dialog>
+        <DialogTrigger asChild>
+          <button type="button">Open dialog</button>
+        </DialogTrigger>
+        <DialogContent>
+          <DialogTitle>Over the task</DialogTitle>
+        </DialogContent>
+      </Dialog>
+      <NotificationsBell />
+      <TileFindOwnerBridge />
+    </>
+  );
+}
+
 /** The task's split view, and the way to another task and back. */
 function TaskStage(): ReactNode {
   const shown = useTaskShown((state) => state.shown);
@@ -1510,10 +1563,14 @@ function TaskStage(): ReactNode {
         </button>
         <button
           type="button"
-          onClick={() => useTaskShown.setState({ shown: true })}
+          onClick={() => {
+            useTaskShown.setState({ shown: true });
+            overlaysRouter?.history.push("/");
+          }}
         >
           This task
         </button>
+        {overlaysRouter === null ? null : <Overlays />}
       </header>
       <div
         className={shown ? "relative min-h-0 flex-1" : "hidden"}
@@ -1623,7 +1680,11 @@ createRoot(container).render(
                       },
                     }}
                   >
-                    <CanvasPlayFixture />
+                    {overlaysRouter === null ? (
+                      <CanvasPlayFixture />
+                    ) : (
+                      <RouterProvider router={overlaysRouter} />
+                    )}
                   </CanvasArtifactFixtureProvider>
                 </TooltipProvider>
               </TabHostContext.Provider>

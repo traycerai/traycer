@@ -1,6 +1,9 @@
 import { useEffect, useEffectEvent, useRef, type RefObject } from "react";
 import { useArtifactExpanded } from "@/components/artifacts/artifact-expanded-context";
-import { useIsActiveTileOwner } from "@/stores/active-tile-owner";
+import {
+  useIsActiveTileOwner,
+  useIsTileCovered,
+} from "@/stores/active-tile-owner";
 import type { AnchoredDraftOwner } from "@/stores/comments/anchored-draft-store";
 
 /**
@@ -22,6 +25,8 @@ export function useKeyboardOnReturn({
   // A phone, where the box is docked, would raise its keyboard unasked.
   const tileInstanceId = docked ? null : (draft?.tileId ?? null);
   const inUse = useIsActiveTileOwner(tileInstanceId);
+  const covered = useIsTileCovered();
+  const wasCovered = useRef(covered);
   const expanded = useArtifactExpanded();
   const holdsKeyboard = useRef(false);
   // As of just before the last press or key, which is what leads away: a press
@@ -35,8 +40,15 @@ export function useKeyboardOnReturn({
     const tile = document.querySelector(
       `[data-tile-instance-id="${tileInstanceId}"]`,
     );
-    // A return by a press into the tile leaves the keyboard where that put it.
-    if (tile?.contains(document.activeElement) !== true) takeBack();
+    const at = document.activeElement;
+    // A return by a press into the tile leaves the keyboard where that put it,
+    // and so does what closes an overlay, as the button that opened it. What is
+    // still in the overlay itself goes with it.
+    const isPutElsewhere =
+      wasCovered.current &&
+      at !== document.body &&
+      at?.closest('[role="dialog"]') === null;
+    if (tile?.contains(at) !== true && !isPutElsewhere) takeBack();
   });
   useEffect(() => {
     if (!inUse) return;
@@ -71,6 +83,10 @@ export function useKeyboardOnReturn({
       window.removeEventListener("pointerup", release, true);
     };
   }, [inUse, boxRef]);
+  // After the return above has read how it was before.
+  useEffect(() => {
+    wasCovered.current = covered;
+  }, [covered]);
   // Either way the view puts the keyboard on a button of its own.
   useEffect(() => {
     takeBack();

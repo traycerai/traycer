@@ -270,7 +270,9 @@ export function useCanvasCommentedSurface({
         return boardNames.get(selection) ?? boardPath;
       },
       bringIntoView: (draft) => {
-        void inPage.reveal().then(() => moveCanvasTo(draft));
+        void inPage.reveal().then((isOpen) => {
+          if (isOpen) moveCanvasTo(draft);
+        });
       },
       takeWheel: (event) => {
         const stage = stageRef.current;

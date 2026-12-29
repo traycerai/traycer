@@ -57,6 +57,7 @@ import {
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { useArtboardEdit } from "@/components/canvas-artifact/use-artboard-edit";
 import { ComputerNeededState } from "@/components/host/computer-needed-state";
+import { isRelayedGuestFramePress } from "@/lib/guest-frame-press-relay";
 import { isEditableEventTarget } from "@/lib/keybindings/editable-target";
 import { takesEscape } from "@/stores/active-tile-owner";
 import {
@@ -176,23 +177,32 @@ function captureMarkerFrame(
     : undefined;
 }
 
-/** Why the open draft could not be sent: a line to show, or a computer it needs. */
+/**
+ * Why the open draft could not be sent: a line to show, or a computer or its
+ * element, which it needs.
+ */
 type DraftFailure =
   | { readonly draftId: string; readonly text: string }
-  | { readonly draftId: string; readonly computerNeeded: true };
+  | { readonly draftId: string; readonly computerNeeded: true }
+  | { readonly draftId: string; readonly elementNeeded: true };
 
-function DraftFailureLine(props: { readonly failure: DraftFailure }) {
-  if ("text" in props.failure) {
+function DraftFailureLine(props: {
+  readonly failure: DraftFailure;
+  /** Whether that is asked for by now, as the page can tell only once it shows. */
+  readonly selectAgain: boolean;
+}) {
+  const { failure, selectAgain } = props;
+  if ("computerNeeded" in failure)
     return (
-      <p role="alert" className="mb-2 text-ui-xs text-destructive">
-        {props.failure.text}
-      </p>
+      <div className="mb-2">
+        <ComputerNeededState testId="comment-draft-computer-needed" />
+      </div>
     );
-  }
+  const elementText = selectAgain ? SELECT_AGAIN : GO_BACK_TO_ELEMENT;
   return (
-    <div className="mb-2">
-      <ComputerNeededState testId="comment-draft-computer-needed" />
-    </div>
+    <p role="alert" className="mb-2 text-ui-xs text-destructive">
+      {"text" in failure ? failure.text : elementText}
+    </p>
   );
 }
 
@@ -258,6 +268,10 @@ export function AnchoredDraftPopover(
       currentHostClient.current = null;
     };
   }, [hostClient]);
+  const currentSurface = useRef(props.surface);
+  useLayoutEffect(() => {
+    currentSurface.current = props.surface;
+  }, [props.surface]);
   const targetStands = useDraftTargetStands(epicId, draft);
   const createThread = useCreateCommentThreadForClient(hostClient);
   const edit = useArtboardEdit(artifactId, null);
@@ -325,13 +339,16 @@ export function AnchoredDraftPopover(
    * the page, but not on a button there, such as another comment's pin. The
    * draft keeps its words through any other press, also through one that takes
    * the box off screen, and what closes the box's tile asks for itself
-   * (`mayCloseTiles`).
+   * (`mayCloseTiles`). A press inside a page being tried out is told here
+   * without its button, so it can be a middle or a right one, which asks
+   * nothing.
    */
   const letsGoOfPage = (event: PointerEvent): boolean => {
     const [target] = event.composedPath();
     return (
       target instanceof Element &&
       target.closest("button") === null &&
+      !isRelayedGuestFramePress(event) &&
       props.isOnPage(target)
     );
   };
@@ -427,20 +444,30 @@ export function AnchoredDraftPopover(
     surface: props.surface,
     place: box,
   });
+  /**
+   * For a save that did not find the element. The next pick takes the words,
+   * but not from a reader who is away from the element as the answer comes:
+   * they go back to it, and its page then says whether it still has it.
+   */
+  const askForElement = (draftId: string, isAway: boolean): void => {
+    if (!isAway)
+      useAnchoredDraftStore
+        .getState()
+        .updateDraft(epicId, draftId, { selectAgain: true });
+    setFailure({ draftId, elementNeeded: true });
+  };
   const refuseEdit = (
     target: AnchoredCommentDraft,
     { reason, detail }: { readonly reason: string; readonly detail: string },
   ): void => {
+    const { draftId } = target;
     appLogger.warn("[comments] comment not saved", { artifactId, reason });
-    const selectAgain = NEEDS_NEW_PICK.has(reason);
-    if (selectAgain)
-      useAnchoredDraftStore
-        .getState()
-        .updateDraft(epicId, target.draftId, { selectAgain });
-    setFailure({
-      draftId: target.draftId,
-      text: selectAgain ? SELECT_AGAIN : detail,
-    });
+    if (NEEDS_NEW_PICK.has(reason))
+      askForElement(
+        draftId,
+        currentSurface.current.locate(target) === "another-page",
+      );
+    else setFailure({ draftId, text: detail });
   };
   const prepareAnchor = async (
     target: AnchoredCommentDraft,
@@ -520,6 +547,10 @@ export function AnchoredDraftPopover(
     content: JsonContent,
   ): Promise<boolean> => {
     const { updateDraft, clearDraft } = useAnchoredDraftStore.getState();
+    const isPageCurrent =
+      target.selection === null
+        ? undefined
+        : props.captureFrameDocument?.(target.selection.boardPath);
     // Nothing may replace the draft while the page takes its element's id.
     updateDraft(epicId, target.draftId, { submitting: true });
     const saved = await savePendingComment(
@@ -533,13 +564,14 @@ export function AnchoredDraftPopover(
       if (saved === null) return false;
       // Its first comment puts an id on the element in its live page, and a
       // page that is not on show has none.
-      const where = props.surface.locate(target);
-      if (where === "another-page" || where === "not-shown") {
-        setFailure({ draftId: target.draftId, text: GO_BACK_TO_ELEMENT });
-        return true;
-      }
-      updateDraft(epicId, target.draftId, { selectAgain: true });
-      setFailure({ draftId: target.draftId, text: SELECT_AGAIN });
+      const where = currentSurface.current.locate(target);
+      askForElement(
+        target.draftId,
+        where === "another-page" ||
+          where === "not-shown" ||
+          // That place is from the page that left, before the next one shows.
+          (typeof where !== "string" && isPageCurrent?.() === false),
+      );
       return true;
     }
     clearDraft(epicId, target.draftId);
@@ -695,7 +727,10 @@ export function AnchoredDraftPopover(
         </p>
       ) : null}
       {failure?.draftId === draft.draftId ? (
-        <DraftFailureLine failure={failure} />
+        <DraftFailureLine
+          failure={failure}
+          selectAgain={draft.selectAgain === true}
+        />
       ) : null}
       <CommentComposer
         key={draft.draftId}

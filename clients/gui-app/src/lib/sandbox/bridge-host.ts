@@ -724,13 +724,10 @@ export class SandboxBridgeHost {
   }
 
   /** `null` where the page gives no answer, which says nothing of the element. */
-  async elementPlace(
+  elementPlace(
     locator: CanvasElementLocator,
   ): Promise<CanvasElementPlace | null> {
-    const result = await this.canvasRequest("element-box", locator);
-    if (result === null) return null;
-    if (result.box === null) return "not-there";
-    return result.drawn === true ? parseCanvasBox(result.box) : "not-drawn";
+    return this.canvasRequest("element-box", locator).then(parseElementPlace);
   }
 
   revealElement(locator: CanvasElementLocator): Promise<boolean> {
@@ -740,16 +737,17 @@ export class SandboxBridgeHost {
   }
 
   /**
-   * Brings an element into view only if some of it is out of it, and says
-   * whether the page has answered in time.
+   * Brings an element into view only if some of it is out of it, and answers
+   * with its place then. `null` where the page has not answered in time.
    */
-  async keepElementInView(locator: CanvasElementLocator): Promise<boolean> {
-    const result = await this.canvasRequestWithin(
+  keepElementInView(
+    locator: CanvasElementLocator,
+  ): Promise<CanvasElementPlace | null> {
+    return this.canvasRequestWithin(
       "keep-element-in-view",
       locator,
       KEEP_IN_VIEW_TIMEOUT_MS,
-    );
-    return result !== null;
+    ).then(parseElementPlace);
   }
 
   /** Writes a source-inserted tid onto the live element, avoiding a reload. */
@@ -1884,6 +1882,14 @@ export class SandboxBridgeHost {
     if (this.phase === "disposed") return;
     this.options.post(message);
   }
+}
+
+function parseElementPlace(
+  result: Record<string, unknown> | null,
+): CanvasElementPlace | null {
+  if (result === null) return null;
+  if (result.box === null) return "not-there";
+  return result.drawn === true ? parseCanvasBox(result.box) : "not-drawn";
 }
 
 /** `deltaMode` 1 is lines and 2 is pages; a page is read as a few lines. */

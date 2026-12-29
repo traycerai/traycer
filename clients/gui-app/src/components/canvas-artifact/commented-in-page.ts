@@ -23,16 +23,17 @@ export interface CommentedInPage {
   readonly placeOf: (selection: CanvasSelection) => PlaceInPage | undefined;
   /**
    * Has its page scroll to it if it is out of view there, as in a list scrolled
-   * past it. Once answered, `placeOf` has it where that left it.
+   * past it. Once answered, `placeOf` has it where that left it. `false` if the
+   * comment has been closed by then, or this was asked again since.
    */
-  readonly reveal: () => Promise<void>;
+  readonly reveal: () => Promise<boolean>;
   readonly subscribe: (listener: () => void) => () => void;
 }
 
 /** For a view that takes no comments on its pages. */
 export const NO_COMMENTED_PAGES: CommentedInPage = {
   placeOf: () => undefined,
-  reveal: () => Promise.resolve(),
+  reveal: () => Promise.resolve(true),
   subscribe: () => () => undefined,
 };
 
@@ -108,6 +109,7 @@ export function useCommentedInPage({
   } | null>(null);
   const [listeners] = useState(() => new Set<() => void>());
   const revealing = useRef(NO_COMMENTED_PAGES.reveal);
+  const reveals = useRef(0);
   useEffect(() => {
     if (selection === null) return;
     const { boardPath } = selection;
@@ -156,13 +158,16 @@ export function useCommentedInPage({
         return;
       }
       let isNew = true;
-      const measure = async (isWanted: () => boolean): Promise<void> => {
+      const measure = async (
+        question: () => Promise<CanvasElementPlace | null>,
+        isWanted: () => boolean,
+      ): Promise<void> => {
         // A page still loading does not have all of its elements yet.
         if (bridge.status !== "ready") return;
         const isOutOfSight = (): boolean =>
           registry.get(boardPath).frame?.clientWidth === 0;
         const askedOutOfSight = isOutOfSight();
-        const place = await bridge.elementPlace(locator);
+        const place = await question();
         if (!isWanted() || place === null) return;
         // The page after it answered, and does not have its elements.
         if (left(boardPath)) return;
@@ -174,10 +179,19 @@ export function useCommentedInPage({
         if (isNew && typeof place !== "string") shown();
         isNew = false;
       };
-      stopAsking = measureOnLayout(bridge, measure);
+      stopAsking = measureOnLayout(bridge, (isWanted) =>
+        measure(() => bridge.elementPlace(locator), isWanted),
+      );
       revealing.current = async () => {
-        if (await bridge.keepElementInView(locator))
-          await measure(() => asked === now);
+        reveals.current += 1;
+        const reveal = reveals.current;
+        await measure(
+          () => bridge.keepElementInView(locator),
+          () => asked === now,
+        );
+        return (
+          reveal === reveals.current && readNow()?.draftId === draft.draftId
+        );
       };
     };
     const stopPages = registry.subscribe(askPage);

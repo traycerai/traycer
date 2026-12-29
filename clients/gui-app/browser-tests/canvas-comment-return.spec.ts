@@ -396,6 +396,104 @@ test.describe("the keyboard on coming back to a comment", () => {
   });
 });
 
+/** The bell over the task, with its notifications. */
+function bell(page: Page): Locator {
+  return page.getByRole("button", { name: /^Notifications/ });
+}
+
+/** Presses the bell, and waits until its notifications are open, or shut. */
+async function pressBell(page: Page, opens: boolean): Promise<void> {
+  await bell(page).click();
+  await expect(bell(page)).toHaveAttribute("aria-expanded", String(opens));
+}
+
+// What covers the task and then closes is not a return to the comment: the
+// keyboard stays on the control it was put on, and only where it is on nothing
+// does the box take it back.
+test.describe("the keyboard through what covers the task", () => {
+  for (const cover of [
+    {
+      over: "the notifications, shut by the bell",
+      openAndShut: async (page: Page) => {
+        await pressBell(page, true);
+        await pressBell(page, false);
+      },
+      control: bell,
+    },
+    {
+      over: "the notifications, shut by Escape",
+      openAndShut: async (page: Page) => {
+        await pressBell(page, true);
+        await page.keyboard.press("Escape");
+        await expect(bell(page)).toHaveAttribute("aria-expanded", "false");
+      },
+      control: bell,
+    },
+    {
+      over: "the notifications, shut by a press on another control",
+      openAndShut: async (page: Page) => {
+        await pressBell(page, true);
+        await page.getByRole("button", { name: "This task" }).click();
+        await expect(bell(page)).toHaveAttribute("aria-expanded", "false");
+      },
+      control: (page: Page) => page.getByRole("button", { name: "This task" }),
+    },
+    {
+      over: "a dialog opened from outside the tile",
+      openAndShut: async (page: Page) => {
+        await page.getByRole("button", { name: "Open dialog" }).click();
+        const dialog = page.getByRole("dialog", { name: "Over the task" });
+        await dialog.getByRole("button", { name: "Close" }).click();
+        await expect(dialog).toHaveCount(0);
+      },
+      control: (page: Page) =>
+        page.getByRole("button", { name: "Open dialog" }),
+    },
+  ])
+    test(`stays on the control that shut ${cover.over}`, async ({ page }) => {
+      const asked = questions(page);
+      await open(page, "&overlays");
+      await comment(page);
+
+      await cover.openAndShut(page);
+
+      await expect(cover.control(page)).toBeFocused();
+      await expectKeyboardAway(page);
+      await expect(cover.control(page)).toBeFocused();
+      expect(asked).toEqual([]);
+    });
+
+  test("is the box's again once what covered the task is shut with the keyboard on nothing", async ({
+    page,
+  }) => {
+    const asked = questions(page);
+    await open(page, "&overlays");
+    await comment(page);
+    await pressBell(page, true);
+
+    // Beside the buttons over the task, where nothing takes the keyboard.
+    await page.mouse.click(900, 8);
+
+    await expect(bell(page)).toHaveAttribute("aria-expanded", "false");
+    await expectKeyboardBack(page);
+    expect(asked).toEqual([]);
+  });
+
+  // The settings page takes the task's place, so leaving it is a return.
+  test("is the box's again, back from the settings by a press that keeps the keyboard", async ({
+    page,
+  }) => {
+    await open(page, "&overlays");
+    await comment(page);
+    await page.getByRole("button", { name: "Settings" }).click();
+    await expect(field(page)).not.toBeFocused();
+
+    await page.getByRole("button", { name: "This task" }).click();
+
+    await expectKeyboardBack(page);
+  });
+});
+
 test.describe("the keyboard through a drag of the canvas", () => {
   for (const button of ["middle", "right"] as const) {
     test(`is the box's again after a ${button} drag, and after another`, async ({

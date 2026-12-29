@@ -33,6 +33,12 @@ import {
   type Box,
   type Point,
 } from "./support/fixtures.ts";
+import {
+  holdAnswers,
+  installAnswerHold,
+  releaseAnswers,
+  waitForHeldAnswer,
+} from "./support/held-page-answers.ts";
 import { hoverUntilOutlined } from "./support/selection-outline.ts";
 
 // Where the box of a comment being written on a canvas stands: beside what the
@@ -343,6 +349,20 @@ function nameOutOfList(page: Page): Promise<number> {
       const on = name.getBoundingClientRect();
       return Math.max(top - on.top, on.bottom - bottom, 0);
     });
+}
+
+/**
+ * Moves board A's name, and waits until the box has followed. It follows by an
+ * answer its page gives after any that an earlier press on the line asked for,
+ * so the canvas has begun by then whatever move that press makes it.
+ */
+async function moveNameAndFollow(page: Page): Promise<void> {
+  await board(page, "A")
+    .locator(NAME)
+    .evaluate((name: HTMLElement) => {
+      name.style.translate = "20px 0";
+    });
+  await expect.poll(() => offElement(page, NAME)).toBeLessThanOrEqual(1);
 }
 
 /** Takes an element out of board A's page, and answers how to put it back. */
@@ -873,8 +893,8 @@ test.describe("the box's label", () => {
       await label(page).click();
 
       await expect.poll(() => nameOutOfList(page)).toBe(0);
-      await expect.poll(() => offElement(page, NAME)).toBeLessThanOrEqual(1);
       await expect(field(page)).toBeFocused();
+      await moveNameAndFollow(page);
       await waitForViewportSteady(page);
       expect(await boxOf(page.locator(BOARD_A_FRAME))).toEqual(drawn);
     });
@@ -907,18 +927,40 @@ test.describe("the box's label", () => {
 
     await label(page).click();
 
-    // Nothing is to move by itself, so the name is moved: the box follows only
-    // by an answer the page gives after the one the press asked for.
-    await board(page, "A")
-      .locator(NAME)
-      .evaluate((name: HTMLElement) => {
-        name.style.translate = "20px 0";
-      });
-    await expect.poll(() => offElement(page, NAME)).toBeLessThanOrEqual(1);
+    await moveNameAndFollow(page);
     await waitForViewportSteady(page);
     const list = board(page, "A").locator("[data-list]");
     expect(await list.evaluate((element) => element.scrollTop)).toBe(80);
     expect(await boxOf(page.locator(BOARD_A_FRAME))).toEqual(drawn);
+  });
+
+  test("leaves the canvas where it is once the comment is closed before its page has answered a press on the line", async ({
+    page,
+  }) => {
+    await installAnswerHold(page);
+    await openCanvas(page, "");
+    await commentsToggle(page).click();
+    // With nothing typed, so that Escape closes it with no question.
+    await pickOnBoard(page, page, "A", NAME);
+    await expect(field(page)).toBeFocused();
+    // Board A off the pane, and board B still on it.
+    await page.mouse.move(700, 600);
+    await pan(page, page, -450, 0);
+    await waitForViewportSteady(page);
+    const away = await boxOf(page.locator(BOARD_A_FRAME));
+    await holdAnswers(page, "drawn");
+    await label(page).click();
+    await waitForHeldAnswer(page);
+    await page.keyboard.press("Escape");
+    await expect(commentBox(page)).toHaveCount(0);
+
+    await releaseAnswers(page);
+
+    // A board answers in turn, so the app has the press's answer by the time
+    // this one outlines an element.
+    await hoverUntilOutlined(page, page, () => boxOnBoard(page, "B", NAME));
+    await waitForViewportSteady(page);
+    expect(await boxOf(page.locator(BOARD_A_FRAME))).toEqual(away);
   });
 
   test("brings the element back from another board's full view", async ({
@@ -1270,6 +1312,41 @@ test.describe("the box's label", () => {
     await expect(field(page)).toBeFocused();
   });
 });
+
+// A press inside a board being tried out is its page's own. The app is told of
+// it without its button, so it asks nothing of any.
+for (const press of [
+  { button: "middle", opensPopup: false },
+  { button: "right", opensPopup: false },
+  { button: "left", opensPopup: true },
+] as const)
+  test(`keeps a comment's words, asking nothing, through a ${press.button} press inside a board being played`, async ({
+    page,
+  }) => {
+    const asked: string[] = [];
+    page.on("dialog", (dialog) => {
+      asked.push(dialog.message());
+      void dialog.dismiss();
+    });
+    await openCanvas(page, "");
+    await page.getByRole("button", { name: "Play A on canvas" }).click();
+    // From the select tool, so that A goes on playing.
+    await pickOnBoard(page, page, "B", NAME);
+    await page.getByRole("button", { name: "Comment", exact: true }).click();
+    await writeWords(page);
+    const at = await pointOnBoard(page, "A", '[data-tid="open-popup"]');
+
+    await page.mouse.click(at.x, at.y, { button: press.button });
+
+    // The press has reached A's page, and the keyboard with it, by which the
+    // app has been told of it.
+    await expect(page.locator('iframe[title="A"]')).toBeFocused();
+    await expect(board(page, "A").locator('[data-tid="popup"]')).toBeVisible({
+      visible: press.opensPopup,
+    });
+    await expect(field(page)).toHaveText(WORDS);
+    expect(asked).toEqual([]);
+  });
 
 test.describe("a comment on what can no longer be found", () => {
   /** The box says `says`, and keeps its place, its words and the keyboard. */

@@ -10,6 +10,7 @@ import { useBoxBesideSpot } from "@/components/comments/use-box-beside-spot";
 import { pendingDraft } from "@/lib/comments/__tests__/pending-comment-test-support";
 import type { StackedPin } from "@/lib/comments/stack-comment-pins";
 import type { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
+import type { CanvasElementPlace } from "@/lib/sandbox/canvas-bridge";
 import type { AnchoredCommentDraft } from "@/stores/comments/anchored-draft-store";
 import { useCanvasCommentedSurface } from "../canvas-commented-surface";
 import { canvasDrawnItems, noteFrame } from "../canvas-model";
@@ -341,9 +342,14 @@ describe("a comment on an element whose board's page is asked to bring it into v
     });
   });
 
-  it("keeps the place of the element the comment has moved to, when the page answers late for the one before", async () => {
+  function readyBridge(): SandboxBridgeHost {
     const bridge = realBridge();
     vi.spyOn(bridge, "status", "get").mockReturnValue("ready");
+    return bridge;
+  }
+
+  it("keeps the place of the element the comment has moved to, when the page answers late for the one before", async () => {
+    const bridge = readyBridge();
     const before = { x: 0, y: 100, width: 50, height: 20 };
     const after = { x: 0, y: 200, width: 50, height: 20 };
     vi.spyOn(bridge, "elementPlace").mockImplementation((locator) =>
@@ -351,7 +357,7 @@ describe("a comment on an element whose board's page is asked to bring it into v
         "tid" in locator && locator.tid === "before" ? before : after,
       ),
     );
-    const answer = createDeferred<boolean>();
+    const answer = createDeferred<CanvasElementPlace | null>();
     vi.spyOn(bridge, "keepElementInView").mockReturnValue(answer.promise);
     const first = textSelection(null, { tid: "before" });
     const second = textSelection(null, { tid: "after" });
@@ -365,10 +371,74 @@ describe("a comment on an element whose board's page is asked to bring it into v
     await act(() => Promise.resolve());
     expect(inPage.result.current.placeOf(second)).toEqual(after);
     await act(async () => {
-      answer.resolve(true);
+      answer.resolve(before);
       await revealed;
     });
 
     expect(inPage.result.current.placeOf(second)).toEqual(after);
+  });
+
+  it("has the element where its page's scroll left it, from the one answer to that", async () => {
+    const bridge = readyBridge();
+    const before = { x: 0, y: 100, width: 50, height: 20 };
+    const after = { x: 0, y: 200, width: 50, height: 20 };
+    // The page says where the element is once, and never again.
+    vi.spyOn(bridge, "elementPlace")
+      .mockResolvedValueOnce(before)
+      .mockReturnValue(new Promise(() => undefined));
+    vi.spyOn(bridge, "keepElementInView").mockResolvedValue(after);
+    const selection = textSelection(null, {});
+    const draft = pendingDraft({ selection });
+    const inPage = inPageThrough(bridge, () => draft);
+    await act(() => Promise.resolve());
+    expect(inPage.result.current.placeOf(selection)).toEqual(before);
+    const finished = vi.fn<(isOpen: boolean) => void>();
+
+    await act(async () => {
+      void inPage.result.current.reveal().then(finished);
+      await Promise.resolve();
+    });
+
+    expect(finished).toHaveBeenCalledExactlyOnceWith(true);
+    expect(inPage.result.current.placeOf(selection)).toEqual(after);
+  });
+
+  it("moves the canvas only for the last press of a line pressed again before its page has answered", async () => {
+    const bridge = readyBridge();
+    const place = { x: 0, y: 300, width: 400, height: 20 };
+    vi.spyOn(bridge, "elementPlace").mockResolvedValue(place);
+    const answers = [
+      createDeferred<CanvasElementPlace | null>(),
+      createDeferred<CanvasElementPlace | null>(),
+    ];
+    vi.spyOn(bridge, "keepElementInView")
+      .mockReturnValueOnce(answers[0].promise)
+      .mockReturnValueOnce(answers[1].promise);
+    const selection = textSelection(null, {});
+    const draft = pendingDraft({ selection });
+    const inPage = inPageThrough(bridge, () => draft);
+    await act(() => Promise.resolve());
+    const { result } = surfaceOver(
+      {
+        snapshot: layout({}, { [BOARD_PATH]: BOARD["a.html"] }),
+        nodes: [],
+      },
+      inPage.result.current,
+      "",
+    );
+    act(() => result.current.bringIntoView(draft));
+    act(() => result.current.bringIntoView(draft));
+
+    await act(async () => {
+      answers[0].resolve(place);
+      await Promise.resolve();
+    });
+    expect(revealPoint).not.toHaveBeenCalled();
+    await act(async () => {
+      answers[1].resolve(place);
+      await Promise.resolve();
+    });
+
+    expect(revealPoint).toHaveBeenCalledOnce();
   });
 });
