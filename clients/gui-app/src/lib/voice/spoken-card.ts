@@ -428,10 +428,7 @@ function requestApprovalCard(
   key: string,
 ): SpokenCard {
   const { allowScopes, relayed } = request.payload;
-  const asks = readPermission(
-    relayed ?? request.payload,
-    relayed !== undefined,
-  );
+  const asks = readPermission(request.payload);
   if (asks === null) {
     return { kind: "onScreen", key, line: APPROVAL_ON_SCREEN_LINE };
   }
@@ -451,16 +448,11 @@ function requestApprovalCard(
 }
 
 function readPermission(
-  {
-    approval,
-    change,
-    listening,
-  }: Pick<
-    Extract<ChatRequest, { kind: "permission" }>["payload"],
-    "approval" | "change" | "listening"
-  >,
-  relayed: boolean,
+  payload: Extract<ChatRequest, { kind: "permission" }>["payload"],
 ): string | null {
+  const { relayed } = payload;
+  const { approval } = relayed ?? payload;
+  const change = relayed?.change;
   if (change !== undefined) {
     const { toolName, description } = approval.card;
     const post =
@@ -469,6 +461,7 @@ function readPermission(
       oneLine(`${change.question} ${post?.sends ?? change.subject}`),
     );
   }
+  const listening = relayed?.listening;
   if (listening !== undefined) {
     return clipped(
       oneLine(joined([listeningAsk(listening), listeningVolume(listening)])),
@@ -480,7 +473,7 @@ function readPermission(
     approval.card.input,
   );
   if (
-    relayed &&
+    relayed !== undefined &&
     detail?.kind === "command" &&
     !SAYABLE_COMMAND_RE.test(detail.command.trim())
   ) {

@@ -12,6 +12,7 @@ import type {
 } from "@traycer/protocol/persistence/epic/outside-conversation";
 import type { ChatRequestSettlement } from "@traycer/protocol/persistence/epic/content-blocks";
 import { useChatAttachmentScope } from "@/components/chat/chat-attachment-scope-context";
+import { connectorCatalogueName } from "@/components/chat/segments/connector-proposal-policy";
 import { PostApprovalDetails } from "@/components/chat/segments/composer-slot-approval-queue";
 import { RelayedPermissionSource } from "@/components/chat/segments/relayed-permission-source";
 import {
@@ -70,9 +71,6 @@ export function RequestChangeCard(props: {
   const { aside, post, confirmation, ...question } = props;
   const { change, line, requestId, session, settlement } = question;
   const find = useCardFind(requestId);
-  const openLink = useOpenLink();
-  const { url } = change;
-  const service = connectorProviderLabel(change.provider);
   let footer: ReactNode = <ChangeFooter {...question} />;
   if (confirmation !== undefined) {
     footer =
@@ -85,11 +83,6 @@ export function RequestChangeCard(props: {
           always={null}
         />
       );
-  }
-  function openService(event: MouseEvent<HTMLAnchorElement>): void {
-    if (url === null) return;
-    event.preventDefault();
-    void openLink(url, "service", event);
   }
   return (
     <RequestShell
@@ -109,21 +102,13 @@ export function RequestChangeCard(props: {
       {confirmation === undefined ? null : (
         <RelayedPermissionSource source={confirmation.source} />
       )}
-      <ServiceCardHead name={service} catalogueId={change.provider}>
-        <div className="text-ui-xs text-muted-foreground wrap-anywhere">
-          {url === null ? (
-            service
-          ) : (
-            <a
-              href={url}
-              className="underline underline-offset-2"
-              onClick={openService}
-              onAuxClick={onMiddleClick(openService)}
-            >
-              {service}
-            </a>
-          )}
-        </div>
+      <ServiceCardHead
+        name={connectorCatalogueName(change.provider) ?? change.provider}
+        catalogueId={change.provider}
+      >
+        {confirmation === undefined ? null : (
+          <RelayedChangeService change={change} />
+        )}
         <p
           data-chat-find-unit={requestCardFindUnitId(requestId, "asked")}
           className="m-0 font-medium wrap-anywhere text-foreground"
@@ -148,6 +133,37 @@ export function RequestChangeCard(props: {
         </div>
       )}
     </RequestShell>
+  );
+}
+
+function RelayedChangeService({
+  change,
+}: {
+  readonly change: ChatRequestChange;
+}): ReactNode {
+  const openLink = useOpenLink();
+  const { url } = change;
+  const service = connectorProviderLabel(change.provider);
+  function openService(event: MouseEvent<HTMLAnchorElement>): void {
+    if (url === null) return;
+    event.preventDefault();
+    void openLink(url, "service", event);
+  }
+  return (
+    <div className="text-ui-xs text-muted-foreground wrap-anywhere">
+      {url === null ? (
+        service
+      ) : (
+        <a
+          href={url}
+          className="underline underline-offset-2"
+          onClick={openService}
+          onAuxClick={onMiddleClick(openService)}
+        >
+          {service}
+        </a>
+      )}
+    </div>
   );
 }
 

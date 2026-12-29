@@ -94,3 +94,11 @@ it("reads the relayed listening place, level and count", async () => {
     "From Scout in Release. Permission needed: Hear all messages in Launch team. 42 posts in 24 h. Allow or deny?",
   );
 });
+
+it("sends no decision when yes begins before the relayed listening request is heard", async () => {
+  await raise([relayedListening()]);
+  await soon();
+  await answer("yes", { outcome: "decision", decision: "allow" });
+  await soon();
+  expect(cardActions(bot())).toEqual([]);
+});
