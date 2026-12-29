@@ -264,6 +264,97 @@ it("retires both issued edges when a new link or Newest wins", async () => {
   }
 });
 
+it.each([
+  { finish: "Newest", completed: false },
+  { finish: "a completed handoff", completed: true },
+])("releases retained rows after $finish", async ({ completed }) => {
+  const { read } = openedPages(
+    {
+      readId: 1,
+      sidesKey: "launch-peer",
+      sides: { a: new Set(["launch"]), b: new Set(["peer-0"]) },
+      feed: "personal",
+    },
+    null,
+    "pair",
+  );
+  const newest = withStep(
+    read,
+    { type: "newest", pages: [page([[100, 0]], 90, null, 100)] },
+    null,
+  );
+  const anchor = pairPosition(32);
+  const around = vi.fn(() =>
+    Promise.resolve({ ...page([[32, 0]], 20, 50, 100), anchor }),
+  );
+  const client: NonNullable<WindowReader["client"]> = {
+    pairPage: () => Promise.resolve(null),
+    pairWindow: (request) =>
+      request.after
+        ? Promise.resolve({
+            result: "unavailable",
+            reason: "server-unsupported",
+          })
+        : around(),
+  };
+  const saved = { id: 0, anchor: { kind: "position" as const, ...anchor } };
+  const { result, rerender } = renderHook(
+    ({ current }) =>
+      useConversationWindow({
+        ask: saved,
+        readers: [{ id: null, read: current, client }],
+        pending: false,
+        failed: false,
+        join: () => {
+          throw new Error("The window never reached ordinary history");
+        },
+      }),
+    { initialProps: { current: newest } },
+  );
+  await act(() => Promise.resolve());
+  expect(result.current.showing).toBe(true);
+  await act(() => {
+    result.current.newer();
+    return Promise.resolve();
+  });
+  expect(result.current.exit).toBe(true);
+  expect(result.current.kept?.map(({ eventId }) => eventId)).toEqual([
+    anchor.eventId,
+  ]);
+  const ordinary = completed
+    ? withStep(
+        newest,
+        {
+          type: "older",
+          asked: newest.reads[0],
+          page: page([[32, 0]], null, null, 100),
+        },
+        null,
+      )
+    : newest;
+  rerender({ current: ordinary });
+
+  act(() => result.current.drop());
+  rerender({
+    current: withStep(
+      ordinary,
+      {
+        type: "rows",
+        events: [{ ...row(45, 0), ingestVersion: 101 }],
+      },
+      null,
+    ),
+  });
+  await act(() => Promise.resolve());
+  expect(result.current).toMatchObject({
+    exit: false,
+    kept: null,
+    asking: false,
+    showing: false,
+  });
+  expect(around).toHaveBeenCalledTimes(1);
+});
+
 it("waits for an older peer’s empty newest page and leaves if that feed gets a row", async () => {
   const { read } = openedPages(
     {

@@ -672,8 +672,10 @@ function useWindowLanding(args: {
           ? (handoff.request ?? openedLanding.request)
           : { kind: "end", requestId: endRequestId, animated: false },
       settled: (id) => {
-        if (handoff.request?.requestId === id) handoff.stop();
-        else openedLanding.settled(id);
+        if (handoff.request?.requestId === id) {
+          window?.drop();
+          handoff.stop();
+        } else openedLanding.settled(id);
       },
       onEndRequestTaken: endTaken,
       readerMoved: () => {

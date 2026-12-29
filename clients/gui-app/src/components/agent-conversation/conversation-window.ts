@@ -349,7 +349,7 @@ export function useConversationWindow(args: {
   const { ask, readers, pending, failed, unavailable, join, onDenied } = args;
   const [olderFlight, setOlderFlight] = useState<EdgeFlight | null>(null);
   const edges = useRef(new Map<Edge, EdgeFlight>());
-  const { active, update, retire } = useOwnedAttempt(ask, readers);
+  const { active, update, retire, drop } = useOwnedAttempt(ask, readers);
   const { reader, invalid, canPlace, ready } = inspectReaders(
     readers,
     ownerOf(active),
@@ -409,9 +409,7 @@ export function useConversationWindow(args: {
     pause: reading || window !== null,
     older: () => page("before"),
     newer: () => page("newer"),
-    drop: () => {
-      if (active) update(active, (current) => ({ ...current, kind: "ended" }));
-    },
+    drop,
   };
 }
 
@@ -561,6 +559,9 @@ function useWindowAdmission(args: {
   useEffect(() => {
     if (placing) place(placing);
   }, [placing]);
+  useEffect(() => {
+    if (active === null) started.current = null;
+  }, [active]);
 
   return opening !== null || placing !== null;
 }
@@ -590,7 +591,15 @@ function useOwnedAttempt(
     const ended = endedAttempt(active, invalid, canKeep);
     if (ended) setState({ ...next, active: ended });
   }
-  return { active, update, retire };
+  function drop(): void {
+    if (active === null) return;
+    setState((current) =>
+      current.active?.controller === active.controller
+        ? { ...current, active: null }
+        : current,
+    );
+  }
+  return { active, update, retire, drop };
 }
 
 function readerSignals(readers: ReadonlyArray<WindowReader>): AbortSignal[] {
