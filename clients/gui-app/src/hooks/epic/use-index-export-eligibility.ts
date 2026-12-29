@@ -21,6 +21,7 @@ import {
   currentViewerGeneration,
   subscribeViewerGeneration,
 } from "@/stores/auth/viewer-generation";
+import type { ArtifactIndexState } from "@/stores/epics/artifact-index/artifact-index-store";
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
 import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import type { ArtifactIndexSelectionState } from "@/stores/epics/artifact-index/artifact-index-selection";
@@ -153,12 +154,17 @@ export function useIndexExportEligibility(input: EligibilityInput) {
     enabled &&
     reconnecting &&
     hasHeldMarkdownExportPair(layout, selection.selection);
-  const local = inspectIndexExportEligibility({
-    state,
-    layout,
-    selection,
-    sort,
-  });
+  const readLocal = (state: ArtifactIndexState): IndexExportEligibility => {
+    if (session.pages === undefined)
+      return inspectIndexExportEligibility({ state, layout, selection, sort });
+    const { include, positions } = selection.selection;
+    if (positions.length === 0 && include.length < 2)
+      return { kind: "ineligible" };
+    // A viewport does not hold every level in the selection. Ask the host
+    // for a current decision once the paged session can answer again.
+    return { kind: "unknown", evidence: "" };
+  };
+  const local = readLocal(state);
   const localEvidence = localKey(local);
   const wire = selection.selection;
   const selectionKey = useMemo(() => JSON.stringify(wire), [wire]);
@@ -190,14 +196,7 @@ export function useIndexExportEligibility(input: EligibilityInput) {
     (reconnecting
       ? heldPair
       : isServing(binding) &&
-        localKey(
-          inspectIndexExportEligibility({
-            state: session.store.getState(),
-            layout,
-            selection,
-            sort,
-          }),
-        ) === localEvidence);
+        localKey(readLocal(session.store.getState())) === localEvidence);
   const serving = canAskEligibility(binding);
   const question = useEpicIndexQuestion({
     client,

@@ -21,6 +21,7 @@ import {
   useAwaitingArtifacts,
   useEngagedFirstChat,
 } from "@/components/epic-canvas/first-artifacts";
+import { createArtifactPageReaders } from "@/stores/epics/artifact-index/artifact-page-readers";
 import { createArtifactPageSession } from "@/stores/epics/artifact-index/artifact-page-session";
 import { EpicLeftPanelLoneSection } from "@/components/epic-canvas/sidebar/epic-sidebar";
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
@@ -427,75 +428,77 @@ describe('<EpicLeftPanelLoneSection panelId="artifacts" /> for a newly opened ta
     expect(addButton).toHaveProperty("disabled", false);
   });
 
-  it("releases the first chat when the negotiated artifact page read fails", async () => {
-    useInitialChatHandoffStore.getState().resetForTests();
-    useLeftPanelStore.setState({ mainCollapsedByTabId: { [TAB_ID]: false } });
-    recordNegotiatedHostMethods(HOST_ID, ["epic.index.read"]);
-    const opened = openStoreForTest({
-      epicId: EPIC_ID,
-      userId: USER_ID,
-      factories: silentLaneFactories(),
-      writeCommand: null,
-    });
-    openHandle = opened;
-    const mode = {
-      pair: "state2Index1" as const,
-      authorityEpoch: "epoch-1",
-      replicaGeneration: 1,
-      cycle: 1,
-    };
-    opened.store.setState({
-      snapshotLoaded: true,
-      permissionRole: "editor",
-      artifactRecordMode: mode,
-      artifactRecordDisplayMode: mode,
-    });
-    const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "queued" });
-    const stream = createArtifactIndexSession({
-      epicId: EPIC_ID,
-      streamClientFactory: indexStreamClientFactory(lane),
-      schedule: queueMicrotask,
-      now: () => 0,
-    });
-    openIndexSession = stream;
-    const pages = createArtifactPageSession(EPIC_ID, undefined);
-    const sent = Promise.withResolvers<void>();
-    const reply = Promise.withResolvers<never>();
-    const attachment = pages.attach({
-      authorityEpoch: mode.authorityEpoch,
-      current: () => true,
-      read: () => {
-        sent.resolve();
-        return reply.promise;
-      },
-    });
-    function FirstChat() {
-      useEngagedFirstChat(TAB_ID, CHAT_ID);
-      const waiting = useAwaitingArtifacts(TAB_ID, CHAT_ID, true);
-      return (
-        <div>{waiting ? "Chat waiting for artifacts" : "Chat released"}</div>
-      );
-    }
-    try {
-      renderSection({
-        handle: { ...opened, hostId: HOST_ID, artifactPages: pages },
+  it.each(["read fails", "attachment loses standing"] as const)(
+    "releases the first chat when the artifact page %s",
+    async (outcome) => {
+      useInitialChatHandoffStore.getState().resetForTests();
+      useLeftPanelStore.setState({ mainCollapsedByTabId: { [TAB_ID]: false } });
+      recordNegotiatedHostMethods(HOST_ID, ["epic.index.read"]);
+      const opened = openStoreForTest({
+        epicId: EPIC_ID,
+        userId: USER_ID,
+        factories: silentLaneFactories(),
+        writeCommand: null,
+      });
+      openHandle = opened;
+      const mode = {
+        pair: "state2Read1" as const,
+        authorityEpoch: "epoch-1",
+        replicaGeneration: 1,
+        cycle: 1,
+      };
+      opened.store.setState({
         snapshotLoaded: true,
-        snapshotFetchError: null,
-        indexSession: stream,
-        displaySession: stream,
-        firstChat: <FirstChat />,
+        permissionRole: "editor",
+        artifactRecordMode: mode,
+        artifactRecordDisplayMode: mode,
       });
-      await act(() => sent.promise);
-      expect(screen.getByText("Chat waiting for artifacts")).toBeTruthy();
-      await act(async () => {
-        reply.reject(new Error("Artifact page unavailable"));
-        await reply.promise.catch(() => undefined);
+      const pages = createArtifactPageSession(EPIC_ID, undefined);
+      const index = createArtifactPageReaders(EPIC_ID, pages);
+      openIndexSession = index;
+      const sent = Promise.withResolvers<void>();
+      const reply = Promise.withResolvers<never>();
+      const attachment = pages.attach({
+        authorityEpoch: mode.authorityEpoch,
+        current: () => true,
+        read: () => {
+          sent.resolve();
+          return reply.promise;
+        },
       });
-      expect(screen.getByText("Chat released")).toBeTruthy();
-    } finally {
-      act(() => attachment.close());
-    }
-  });
+      function FirstChat() {
+        useEngagedFirstChat(TAB_ID, CHAT_ID);
+        const waiting = useAwaitingArtifacts(TAB_ID, CHAT_ID, true);
+        return (
+          <div>{waiting ? "Chat waiting for artifacts" : "Chat released"}</div>
+        );
+      }
+      try {
+        renderSection({
+          handle: { ...opened, hostId: HOST_ID, artifactPages: pages },
+          snapshotLoaded: true,
+          snapshotFetchError: null,
+          indexSession: index,
+          displaySession: index,
+          firstChat: <FirstChat />,
+        });
+        await act(() => sent.promise);
+        expect(screen.getByText("Chat waiting for artifacts")).toBeTruthy();
+        if (outcome === "read fails") {
+          await act(async () => {
+            reply.reject(new Error("Artifact page unavailable"));
+            await reply.promise.catch(() => undefined);
+          });
+        } else {
+          act(() => attachment.hold());
+          expect(pages.store.getState().status).toBe("loading");
+        }
+        expect(screen.getByText("Chat released")).toBeTruthy();
+      } finally {
+        act(() => attachment.close());
+      }
+    },
+  );
 
   it("renders the snapshot error banner instead of the empty copy or a skeleton when the snapshot fails", () => {
     const handle = openStoreForTest({

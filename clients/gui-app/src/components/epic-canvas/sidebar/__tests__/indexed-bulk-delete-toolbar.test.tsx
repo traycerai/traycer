@@ -32,7 +32,14 @@ import {
   summarizeEpicWriteCommands,
 } from "@/lib/epic-sync-pill-state";
 import { epicMutationKeys } from "@/lib/query-keys";
-import { useArtifactIndexDisplaySession } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import {
+  ArtifactIndexSessionContext,
+  useArtifactIndexDisplaySession,
+} from "@/stores/epics/artifact-index/artifact-index-session-context";
+import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
+import { createArtifactPageReaders } from "@/stores/epics/artifact-index/artifact-page-readers";
+import { artifactPageRowSightings } from "@/stores/epics/artifact-index/artifact-page-cache";
+import { createArtifactPageSession } from "@/stores/epics/artifact-index/artifact-page-session";
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import { EpicLeftPanelLoneSection } from "@/components/epic-canvas/sidebar/epic-sidebar";
 import {
@@ -91,6 +98,8 @@ const OTHER_TAB_ID = "tab-bulk-toolbar-other";
 const SNAPSHOT_LOADED = { snapshotLoaded: true, snapshotFetchError: null };
 
 let rig: IndexLaneRig;
+let pageIndex: ArtifactIndexSession | null = null;
+let closePages: (() => void) | null = null;
 
 const TOP_LEVEL_IDS = ["a-1", "a-2", "a-3"];
 
@@ -107,7 +116,7 @@ async function openSelection(tabId: string): Promise<void> {
 }
 
 function renderArtifactSection(tabId: string): void {
-  render(
+  const section = (
     <SnapshotLoadingProvider value={SNAPSHOT_LOADED}>
       <section data-testid="artifact-view-a">
         <EpicLeftPanelLoneSection
@@ -116,7 +125,16 @@ function renderArtifactSection(tabId: string): void {
           panelId="artifacts"
         />
       </section>
-    </SnapshotLoadingProvider>,
+    </SnapshotLoadingProvider>
+  );
+  render(
+    pageIndex === null ? (
+      section
+    ) : (
+      <ArtifactIndexSessionContext.Provider value={pageIndex}>
+        {section}
+      </ArtifactIndexSessionContext.Provider>
+    ),
     { wrapper: rig.Wrapper },
   );
 }
@@ -243,6 +261,10 @@ beforeEach(() => {
 afterEach(() => {
   resetNegotiatedManifests();
   cleanup();
+  closePages?.();
+  closePages = null;
+  pageIndex?.dispose();
+  pageIndex = null;
   disposeIndexLaneRig();
   useLeftPanelStore.getState().setActivePanelId(TAB_ID, "bots");
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
@@ -560,7 +582,116 @@ describe("the Artifacts header's Delete on the index lane", () => {
     expect(rig.questions.requests("summarizeSubtrees")).toEqual([]);
   });
 
-  async function selectParentAndChild() {
+  function serveParentAndChildPages() {
+    const authorityEpoch = rig.lane.authorityEpoch;
+    const pages = createArtifactPageSession(EPIC_ID, undefined);
+    const parent = entryOf("a-1", { kind: "spec", title: "Spec one" }).artifact;
+    let child = entryOf("a-0", {
+      kind: "spec",
+      title: "Child",
+      parentId: parent.id,
+    }).artifact;
+    let published = 1;
+    const attachment = pages.attach({
+      authorityEpoch,
+      current: () => true,
+      read: async (request) => {
+        const nested = child.parentId !== null;
+        const parentRow = {
+          row: "artifact" as const,
+          artifact: parent,
+          childCount: Number(nested),
+        };
+        const childRow = {
+          row: "artifact" as const,
+          artifact: child,
+          childCount: 0,
+        };
+        return {
+          authorityEpoch,
+          revision: { published, edits: 0 },
+          windows: request.windows.map(
+            ({ position, offset, limit, points }) => {
+              const rows =
+                position.kind === "root"
+                  ? nested
+                    ? [parentRow]
+                    : [parentRow, childRow]
+                  : position.kind === "artifact" &&
+                      position.artifactId === parent.id &&
+                      nested
+                    ? [childRow]
+                    : [];
+              return {
+                total: rows.length,
+                folderCount: 0,
+                rows: rows.slice(offset, offset + limit),
+                points: (points ?? []).map((point) => {
+                  if (point.row !== "artifact") return null;
+                  const at = rows.findIndex(
+                    (row) => row.artifact.id === point.artifactId,
+                  );
+                  return at < 0 ? null : at;
+                }),
+              };
+            },
+          ),
+          ids: request.ids.map((artifactId) => {
+            const row = artifactId === parent.id ? parentRow : childRow;
+            return row.artifact.id !== artifactId
+              ? { artifactId, result: "unknown" }
+              : {
+                  artifactId,
+                  result: "live",
+                  row: {
+                    artifact: row.artifact,
+                    childCount: row.childCount,
+                    parent: nested && artifactId === child.id ? 0 : null,
+                    refs: null,
+                  },
+                };
+          }),
+          ancestors: [
+            [
+              {
+                step: "artifact",
+                id: parent.id,
+                kind: parent.kind,
+                title: parent.title,
+                folderName: parent.folderName,
+                relativePath: parent.relativePath,
+              },
+              null,
+            ],
+          ],
+          reveal:
+            request.reveal === undefined
+              ? null
+              : { artifactId: request.reveal.artifactId, result: "unknown" },
+        };
+      },
+    });
+    closePages = () => attachment.close();
+    pageIndex = createArtifactPageReaders(EPIC_ID, pages);
+    return {
+      pages,
+      moveChildToRoot() {
+        child = { ...child, parentId: null };
+        published++;
+        attachment.notice({
+          kind: "artifactsChanged",
+          hasBinaryPayload: false,
+          authorityEpoch,
+          revision: { published, edits: 0 },
+          deletedIds: [],
+          deletionsOverflowed: false,
+        });
+      },
+    };
+  }
+
+  async function selectParentAndChild(source: "stream" | "pages") {
+    const paged = source === "pages" ? serveParentAndChildPages() : null;
     rig.lane.upsert([
       entryOf("a-0", { kind: "spec", title: "Child", parentId: "a-1" }),
     ]);
@@ -571,11 +702,12 @@ describe("the Artifacts header's Delete on the index lane", () => {
     fireEvent.click(chevron);
     fireEvent.click(await screen.findByTestId("epic-sidebar-select-a-0"));
     fireEvent.click(screen.getByTestId("epic-sidebar-select-a-1"));
+    return paged;
   }
 
   it("counts a selected child as deleted with its parent when the index refreshes before the reply", async () => {
     const parent = rig.questions.holdNext("deleteArtifact");
-    await selectParentAndChild();
+    await selectParentAndChild("stream");
     const session =
       getEpicSessionController().readArtifactIndexSession(EPIC_ID);
     if (session === null) throw new Error("expected the open index");
@@ -607,58 +739,93 @@ describe("the Artifacts header's Delete on the index lane", () => {
     expect(notices.messages).toEqual([]);
   });
 
-  it("waits for the selected parent's reply and counts its child as deleted with it", async () => {
-    const parent = rig.questions.holdNext("deleteArtifact");
-    await selectParentAndChild();
-    const deleteButton = screen.getByTestId(
-      "epic-sidebar-delete-selected-artifacts",
-    );
-    const label = deleteButton.getAttribute("aria-label");
-    expect(
-      screen.queryByTestId("epic-sidebar-delete-selection-progress"),
-    ).toBeNull();
-    await pressDelete();
+  it.each(["stream", "pages"] as const)(
+    "waits for the selected parent's reply and counts its child as deleted with it (%s)",
+    async (source) => {
+      const parent = rig.questions.holdNext("deleteArtifact");
+      await selectParentAndChild(source);
+      const deleteButton = screen.getByTestId(
+        "epic-sidebar-delete-selected-artifacts",
+      );
+      const label = deleteButton.getAttribute("aria-label");
+      expect(
+        screen.queryByTestId("epic-sidebar-delete-selection-progress"),
+      ).toBeNull();
+      await pressDelete();
 
+      expect((await parent.requested).artifactId).toBe("a-1");
+      expect(rig.questions.requests("deleteArtifact")).toHaveLength(1);
+      await screen.findByTestId("epic-sidebar-delete-selection-progress");
+      expect(isDisabled(deleteButton)).toBe(true);
+      expect(deleteButton.getAttribute("aria-label")).toBe(label);
+      act(() => parent.release({ deleted: true }));
+      await waitFor(() =>
+        expect(
+          screen.queryByTestId("epic-sidebar-delete-selected-artifacts"),
+        ).toBeNull(),
+      );
+      expect(rig.questions.requests("deleteArtifact")).toHaveLength(1);
+      expect(
+        screen.queryByTestId("epic-sidebar-delete-selection-progress"),
+      ).toBeNull();
+      expect(notices.messages).toEqual([]);
+    },
+  );
+
+  it.each(["stream", "pages"] as const)(
+    "deletes the child after a refusal and keeps the refused parent selected (%s)",
+    async (source) => {
+      const parent = rig.questions.holdNext("deleteArtifact");
+      const child = rig.questions.holdNext("deleteArtifact");
+      await selectParentAndChild(source);
+      await pressDelete();
+
+      expect((await parent.requested).artifactId).toBe("a-1");
+      expect(rig.questions.requests("deleteArtifact")).toHaveLength(1);
+      act(() => parent.release({ deleted: false }));
+      expect((await child.requested).artifactId).toBe("a-0");
+      act(() => child.release({ deleted: true }));
+      await waitFor(() =>
+        expect(notices.messages).toContain(
+          "Deleted 1 of 2 selected artifacts. 1 couldn't be deleted.",
+        ),
+      );
+      expect(
+        artifactCheckboxInView(screen.getByTestId("artifact-view-a")).checked,
+      ).toBe(true);
+      expect(
+        screen.getByTestId("epic-sidebar-artifact-selection-count").textContent,
+      ).toBe("1 selected");
+    },
+  );
+
+  it("deletes a selected child separately after a paged reparent during its parent's Delete", async () => {
+    const parent = rig.questions.holdNext("deleteArtifact");
+    const child = rig.questions.holdNext("deleteArtifact");
+    const paged = await selectParentAndChild("pages");
+    if (paged === null) throw new Error("Expected artifact pages");
+    await pressDelete();
     expect((await parent.requested).artifactId).toBe("a-1");
     expect(rig.questions.requests("deleteArtifact")).toHaveLength(1);
-    await screen.findByTestId("epic-sidebar-delete-selection-progress");
-    expect(isDisabled(deleteButton)).toBe(true);
-    expect(deleteButton.getAttribute("aria-label")).toBe(label);
+
+    act(() => paged.moveChildToRoot());
+    await waitFor(() => {
+      const sightings = artifactPageRowSightings(
+        paged.pages.store.getState().cache,
+        "a-0",
+      );
+      expect(
+        sightings.some((row) => row.current && row.artifact.parentId === null),
+      ).toBe(true);
+    });
     act(() => parent.release({ deleted: true }));
+    expect((await child.requested).artifactId).toBe("a-0");
+    act(() => child.release({ deleted: true }));
     await waitFor(() =>
       expect(
         screen.queryByTestId("epic-sidebar-delete-selected-artifacts"),
       ).toBeNull(),
     );
-    expect(rig.questions.requests("deleteArtifact")).toHaveLength(1);
-    expect(
-      screen.queryByTestId("epic-sidebar-delete-selection-progress"),
-    ).toBeNull();
-    expect(notices.messages).toEqual([]);
-  });
-
-  it("deletes the child after a refusal and keeps the refused parent selected", async () => {
-    const parent = rig.questions.holdNext("deleteArtifact");
-    const child = rig.questions.holdNext("deleteArtifact");
-    await selectParentAndChild();
-    await pressDelete();
-
-    expect((await parent.requested).artifactId).toBe("a-1");
-    expect(rig.questions.requests("deleteArtifact")).toHaveLength(1);
-    act(() => parent.release({ deleted: false }));
-    expect((await child.requested).artifactId).toBe("a-0");
-    act(() => child.release({ deleted: true }));
-    await waitFor(() =>
-      expect(notices.messages).toContain(
-        "Deleted 1 of 2 selected artifacts. 1 couldn't be deleted.",
-      ),
-    );
-    expect(
-      artifactCheckboxInView(screen.getByTestId("artifact-view-a")).checked,
-    ).toBe(true);
-    expect(
-      screen.getByTestId("epic-sidebar-artifact-selection-count").textContent,
-    ).toBe("1 selected");
   });
 
   it("keeps selection when the serving computer did not negotiate Delete", async () => {
@@ -709,7 +876,7 @@ describe("the Artifacts header's Delete on the index lane", () => {
 
   it("does not send the selected child after the task's edit grant ends", async () => {
     const parent = rig.questions.holdNext("deleteArtifact");
-    await selectParentAndChild();
+    await selectParentAndChild("stream");
     await pressDelete();
     expect((await parent.requested).artifactId).toBe("a-1");
     await screen.findByTestId("epic-sidebar-delete-selection-progress");
@@ -741,7 +908,7 @@ describe("the Artifacts header's Delete on the index lane", () => {
 
   it("does not send the selected child after another computer serves the task", async () => {
     const parent = rig.questions.holdNext("deleteArtifact");
-    await selectParentAndChild();
+    await selectParentAndChild("stream");
     await pressDelete();
     expect((await parent.requested).artifactId).toBe("a-1");
     await screen.findByTestId("epic-sidebar-delete-selection-progress");
@@ -1099,48 +1266,51 @@ describe("the Artifacts header's Delete on the index lane", () => {
     ).toBe(`${ids.length + TOP_LEVEL_IDS.length} selected`);
   });
 
-  it("keeps a parent and child selected and leaves the child unsent after the parent's lost reply", async () => {
-    const parent = rig.questions.holdNext("deleteArtifact");
-    await selectParentAndChild();
-    await pressDelete();
-    expect((await parent.requested).artifactId).toBe("a-1");
-    act(() =>
-      parent.reject(
-        new HostRpcError({
-          code: "E_IDEMPOTENCY_OUTCOME_UNKNOWN",
-          message: "The delete reply is no longer replayable.",
-          requestId: "lost-parent-delete",
-          method: "epic.deleteArtifact",
-          fatalDetails: null,
-        }),
-      ),
-    );
+  it.each(["stream", "pages"] as const)(
+    "keeps a parent and child selected and leaves the child unsent after the parent's lost reply (%s)",
+    async (source) => {
+      const parent = rig.questions.holdNext("deleteArtifact");
+      await selectParentAndChild(source);
+      await pressDelete();
+      expect((await parent.requested).artifactId).toBe("a-1");
+      act(() =>
+        parent.reject(
+          new HostRpcError({
+            code: "E_IDEMPOTENCY_OUTCOME_UNKNOWN",
+            message: "The delete reply is no longer replayable.",
+            requestId: "lost-parent-delete",
+            method: "epic.deleteArtifact",
+            fatalDetails: null,
+          }),
+        ),
+      );
 
-    const deleteButton = screen.getByTestId(
-      "epic-sidebar-delete-selected-artifacts",
-    );
-    await waitFor(() => expect(isDisabled(deleteButton)).toBe(false));
-    expect(notices.messages).toEqual([HOST_UNKNOWN_OUTCOME_NOTICE]);
-    expect(rig.questions.requests("deleteArtifact")).toEqual([
-      { epicId: EPIC_ID, artifactId: "a-1" },
-    ]);
-    expect(
-      screen.getByTestId("epic-sidebar-artifact-selection-count").textContent,
-    ).toBe("2 selected");
-
-    rig.questions.answer("deleteArtifact", { deleted: true });
-    await pressDelete();
-    await waitFor(() =>
+      const deleteButton = screen.getByTestId(
+        "epic-sidebar-delete-selected-artifacts",
+      );
+      await waitFor(() => expect(isDisabled(deleteButton)).toBe(false));
+      expect(notices.messages).toEqual([HOST_UNKNOWN_OUTCOME_NOTICE]);
+      expect(rig.questions.requests("deleteArtifact")).toEqual([
+        { epicId: EPIC_ID, artifactId: "a-1" },
+      ]);
       expect(
-        screen.queryByTestId("epic-sidebar-delete-selected-artifacts"),
-      ).toBeNull(),
-    );
-    expect(rig.questions.requests("deleteArtifact")).toEqual([
-      { epicId: EPIC_ID, artifactId: "a-1" },
-      { epicId: EPIC_ID, artifactId: "a-1" },
-    ]);
-    expect(new Set(rig.questions.artifactDeleteKeys()).size).toBe(2);
-  });
+        screen.getByTestId("epic-sidebar-artifact-selection-count").textContent,
+      ).toBe("2 selected");
+
+      rig.questions.answer("deleteArtifact", { deleted: true });
+      await pressDelete();
+      await waitFor(() =>
+        expect(
+          screen.queryByTestId("epic-sidebar-delete-selected-artifacts"),
+        ).toBeNull(),
+      );
+      expect(rig.questions.requests("deleteArtifact")).toEqual([
+        { epicId: EPIC_ID, artifactId: "a-1" },
+        { epicId: EPIC_ID, artifactId: "a-1" },
+      ]);
+      expect(new Set(rig.questions.artifactDeleteKeys()).size).toBe(2);
+    },
+  );
 
   function addWideLevel(): string[] {
     const ids = Array.from(

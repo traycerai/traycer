@@ -1355,6 +1355,17 @@ function useArtifactPagePending(
   const paged = index?.paged ?? null;
   const stream = paged === null ? active : null;
   const acquiring = use(ArtifactIndexAcquiringContext);
+  const pages = index?.session.pages;
+  const canReadPages = useSyncExternalStore(
+    pages?.store.subscribe ?? noIndexSubscription,
+    () => {
+      const state = pages?.store.getState();
+      return (
+        state?.scope?.current() === true &&
+        (state.status === "loading" || state.status === "ready")
+      );
+    },
+  );
   const unavailable = useMaybeEpicStore(
     (state) => state.accessLost || state.epicDeleted !== null,
     false,
@@ -1392,9 +1403,7 @@ function useArtifactPagePending(
     },
   );
   if (unavailable) return false;
-  if (paged !== null) {
-    return paged.status === "loading" || paged.status === "ready";
-  }
+  if (paged !== null) return canReadPages;
   if (index) return canRead;
   return acquiring || selecting;
 }

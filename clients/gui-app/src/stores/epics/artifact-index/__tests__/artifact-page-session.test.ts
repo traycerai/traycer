@@ -1,4 +1,5 @@
 import { readSelectedArtifactLevel } from "@/components/epic-canvas/sidebar/read-selected-artifact-level";
+import { isHeldArtifactLeaf } from "../artifact-index-record-rows";
 import { indexArtifactRestoredAfter } from "../artifact-index-record-evidence";
 import { FakeEpicIndexLane } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
 import { indexSessionOnLane } from "../test-support/index-session-on-lane";
@@ -130,7 +131,10 @@ function root(offset: number, limit: number): ArtifactPageWindow {
   return { ...ROOT_LEVEL, offset, limit };
 }
 
-function artifactRow(id: string, parentId: string | null): EpicIndexLevelRow {
+function artifactRow(
+  id: string,
+  parentId: string | null,
+): Extract<EpicIndexLevelRow, { row: "artifact" }> {
   return {
     row: "artifact",
     artifact: entryOf(id, { kind: "file", parentId }).artifact,
@@ -772,6 +776,42 @@ describe("artifact page readers", () => {
       expect(labels.read("named")).toBeNull();
     } finally {
       release();
+      readers.dispose();
+      attachment.close();
+    }
+  });
+
+  it("keeps leaf evidence from a drawn page without a pin during a hold", async () => {
+    const computer = simulatedHost("epoch-1");
+    const pages = createArtifactPageSession("epic", undefined);
+    const attachment = pages.attach(computer.source);
+    const readers = createArtifactPageReaders("epic", pages);
+    try {
+      pages.setViewportDemand(Symbol(), { windows: [root(0, 2)], ids: [] });
+      (await computer.nextRead()).answer(
+        answer(
+          { published: 1, edits: 0 },
+          {
+            windows: [
+              {
+                total: 2,
+                folderCount: 0,
+                rows: [
+                  artifactRow("leaf", null),
+                  { ...artifactRow("parent", null), childCount: 1 },
+                ],
+                points: [],
+              },
+            ],
+          },
+        ),
+      );
+      await stateMatching(pages, ({ status }) => status === "ready");
+      attachment.hold();
+      expect(isHeldArtifactLeaf(readers, "leaf")).toBe(true);
+      expect(isHeldArtifactLeaf(readers, "parent")).toBe(false);
+      expect(isHeldArtifactLeaf(readers, "unseen")).toBe(false);
+    } finally {
       readers.dispose();
       attachment.close();
     }

@@ -21,11 +21,7 @@ import {
   toastFromOwnerHostBatchWriteFailuresWithUnconfirmed,
   type OwnerHostBatchWriteOutcome,
 } from "@/lib/owner-host-write-error-toast";
-import {
-  confirmedLevelArtifacts,
-  currentIndexPinAnswer,
-  type ArtifactIndexState,
-} from "@/stores/epics/artifact-index/artifact-index-store";
+import { readKnownArtifactParents } from "@/stores/epics/artifact-index/artifact-index-record-rows";
 import {
   useArtifactIndexSelection,
   useSidebarArtifactIndexTree,
@@ -33,26 +29,6 @@ import {
 } from "./artifact-index-selection-context";
 import { IndexedBulkDeleteRequestContext } from "./indexed-bulk-delete-request";
 import { sidebarBulkDeleteCopy } from "./sidebar-bulk-delete-copy";
-
-function readKnownParents(
-  state: ArtifactIndexState,
-): Map<string, string | null> {
-  const parents = new Map(
-    Array.from(confirmedLevelArtifacts(state), (row) => [row.id, row.parentId]),
-  );
-  for (const pin of Object.values(state.pins)) {
-    const answer = currentIndexPinAnswer(state, pin);
-    if (answer?.state !== "live") continue;
-    let parent: string | null = null;
-    for (const step of answer.row.ancestors) {
-      if (step.step !== "artifact") continue;
-      parents.set(step.id, parent);
-      parent = step.id;
-    }
-    parents.set(answer.row.artifact.id, answer.row.artifact.parentId);
-  }
-  return parents;
-}
 
 async function readSelectedArtifacts(
   index: SidebarIndexTree,
@@ -62,7 +38,7 @@ async function readSelectedArtifacts(
 ) {
   const picked = new Set(selection.include);
   const excluded = new Set(selection.exclude);
-  const parents = readKnownParents(index.session.store.getState());
+  const parents = readKnownArtifactParents(index.session);
   for (const position of selection.positions) {
     const rows = await readSelectedArtifactLevel(
       index.session,
@@ -75,7 +51,7 @@ async function readSelectedArtifacts(
       if (!excluded.has(row.id)) picked.add(row.id);
     }
   }
-  for (const [id, parent] of readKnownParents(index.session.store.getState()))
+  for (const [id, parent] of readKnownArtifactParents(index.session))
     parents.set(id, parent);
   return { ids: [...picked], parents };
 }
@@ -170,7 +146,7 @@ export function IndexedBulkDeleteScope(props: {
                 standing = state;
                 latestParents = new Map([
                   ...parents,
-                  ...readKnownParents(state),
+                  ...readKnownArtifactParents(index.session),
                 ]);
               }
               return hasArtifactAncestor(latestParents, id, ancestor);

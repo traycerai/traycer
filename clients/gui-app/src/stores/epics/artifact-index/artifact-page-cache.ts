@@ -1073,8 +1073,34 @@ export function artifactPageWindowIsReusable(
 /** A held window copy, with its own standing for write evidence. */
 export interface ArtifactPageRowSighting {
   readonly artifact: EpicIndexArtifact;
+  readonly childCount: number;
   readonly revision: ArtifactPageRevision;
   readonly current: boolean;
+}
+
+function isCurrentPage(
+  cache: ArtifactPageCache,
+  page: HeldArtifactPage,
+): boolean {
+  return (
+    page.refreshGeneration >= cache.refreshGeneration &&
+    coversRevision(page.revision, cache.revision) &&
+    coversRevision(page.revision, cache.noticedRevision)
+  );
+}
+
+export function* confirmedPageArtifacts(
+  cache: ArtifactPageCache,
+): Iterable<EpicIndexArtifact> {
+  for (const level of cache.levels.values()) {
+    for (const page of level.pages) {
+      if (!isCurrentPage(cache, page)) continue;
+      for (const [index, row] of page.rows.entries()) {
+        if (page.offset + index >= level.total) break;
+        if (row.row === "artifact") yield row.artifact;
+      }
+    }
+  }
 }
 
 export function artifactPageRowSightings(
@@ -1093,11 +1119,9 @@ export function artifactPageRowSightings(
       if (row?.row !== "artifact") continue;
       sightings.push({
         artifact: row.artifact,
+        childCount: row.childCount,
         revision: page.revision,
-        current:
-          page.refreshGeneration >= cache.refreshGeneration &&
-          coversRevision(page.revision, cache.revision) &&
-          coversRevision(page.revision, cache.noticedRevision),
+        current: isCurrentPage(cache, page),
       });
     }
   }

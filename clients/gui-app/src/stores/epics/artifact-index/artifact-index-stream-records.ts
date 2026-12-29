@@ -39,3 +39,20 @@ export function readHeldStreamArtifact(
   }
   return null;
 }
+
+export function isHeldStreamLeaf(
+  state: ArtifactIndexState,
+  artifactId: string,
+): boolean {
+  let found = false;
+  for (const level of Object.values(state.levels)) {
+    for (const range of level.ranges) {
+      for (const row of range.rows) {
+        if (row.row !== "artifact" || row.artifact.id !== artifactId) continue;
+        if (row.childCount > 0) return false;
+        found = true;
+      }
+    }
+  }
+  return found;
+}

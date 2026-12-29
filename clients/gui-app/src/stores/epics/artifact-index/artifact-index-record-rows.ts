@@ -5,14 +5,20 @@ import type {
 import type { ArtifactIndexSession } from "./artifact-index-session";
 import {
   artifactPageRowSightings,
+  confirmedPageArtifacts,
   coversRevision,
   type ArtifactPageRowSighting,
 } from "./artifact-page-cache";
 import { readArtifactPin } from "./artifact-index-pin";
-import { confirmedLevelArtifacts, indexPinOf } from "./artifact-index-store";
+import {
+  confirmedLevelArtifacts,
+  currentIndexPinAnswer,
+  indexPinOf,
+} from "./artifact-index-store";
 import {
   listedArtifactsOf,
   readHeldStreamArtifact,
+  isHeldStreamLeaf,
 } from "./artifact-index-stream-records";
 
 export function drawablePin(
@@ -97,4 +103,51 @@ export function readLaggingArtifactCopies(
     if (pin !== null) copies.push(pin.artifact);
   }
   return copies;
+}
+
+/** Current placement evidence, augmented by the ancestor chains of held pins. */
+export function readKnownArtifactParents(
+  session: ArtifactIndexSession,
+): Map<string, string | null> {
+  const state = session.store.getState();
+  const pages = session.pages?.store.getState();
+  const rows =
+    pages === undefined
+      ? confirmedLevelArtifacts(state)
+      : pages.scope?.current() === true
+        ? confirmedPageArtifacts(pages.cache)
+        : [];
+  const parents = new Map<string, string | null>();
+  for (const row of rows) parents.set(row.id, row.parentId);
+  for (const pin of Object.values(state.pins)) {
+    const answer = currentIndexPinAnswer(state, pin);
+    if (answer?.state !== "live") continue;
+    let parent: string | null = null;
+    for (const step of answer.row.ancestors) {
+      if (step.step !== "artifact") continue;
+      parents.set(step.id, parent);
+      parent = step.id;
+    }
+    parents.set(answer.row.artifact.id, answer.row.artifact.parentId);
+  }
+  return parents;
+}
+
+/** A leaf still drawn during a hold needs no nested export offer. */
+export function isHeldArtifactLeaf(
+  session: ArtifactIndexSession,
+  artifactId: string,
+): boolean {
+  const state = session.store.getState();
+  const pin = indexPinOf(state, artifactId);
+  const row = pin?.answer?.state === "live" ? pin.answer : pin?.previous;
+  if (row?.state === "live") return row.row.childCount === 0;
+
+  const pages = session.pages?.store.getState();
+  if (pages === undefined) return isHeldStreamLeaf(state, artifactId);
+  const sightings = artifactPageRowSightings(pages.cache, artifactId);
+  return (
+    sightings.length > 0 &&
+    sightings.every(({ childCount }) => childCount === 0)
+  );
 }
