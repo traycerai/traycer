@@ -1,8 +1,12 @@
+import type { DraftComposerPortable } from "@traycer/protocol/persistence/draft/schemas";
+import { chatRunSettingsStrictSchemaPreUltracode } from "@traycer/protocol/persistence/epic/foundation";
 import type { DisplacedDraftRecovery } from "./landing-send-operations";
 
 export type LandingMirrorSave = {
   /** Present only on a write known to carry no authored change. */
   readonly viewOnly?: true;
+  /** The installed portable choice is independent of desktop account preferences. */
+  readonly portableSettings?: NonNullable<DraftComposerPortable["runSettings"]>;
   readonly storeId: string;
   readonly revision: number;
   readonly scope: string;
@@ -33,12 +37,19 @@ function mirrorSave(value: unknown): LandingMirrorSave | null {
     typeof digest !== "string"
   )
     return null;
+  const settings =
+    "portableSettings" in value
+      ? chatRunSettingsStrictSchemaPreUltracode.safeParse(
+          value.portableSettings,
+        )
+      : null;
   const outstandingDigest =
     "outstandingDigest" in value ? value.outstandingDigest : null;
   return {
     ...("viewOnly" in value && value.viewOnly === true
       ? { viewOnly: true as const }
       : {}),
+    ...(settings?.success ? { portableSettings: settings.data } : {}),
     revision,
     storeId,
     scope,

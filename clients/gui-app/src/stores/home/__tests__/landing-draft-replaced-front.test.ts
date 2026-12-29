@@ -1742,6 +1742,49 @@ it.each(["during", "after"])(
   },
 );
 
+it("keeps a refused Send in front when a peer closes during create", async () => {
+  const computer = bindCheckedComputer();
+  computer.rows.set(OLD_ID, landingDocument(OLD_ID, 1, "old draft text"));
+  mirror.bindLandingAdoptionHost(HOST);
+  const live = mirrorComputer(mirror, computer);
+  await live.listed;
+  await settleLandingAppliesForTests();
+  openTab(OLD_ID, "old draft text");
+  const runtime = draftRuntimeRegistry.getOrHydrate(OLD_ID);
+  const attempt = runtime?.startSubmission(
+    {
+      refKey: "draft:" + OLD_ID,
+      activeItemId: useTabsStore.getState().activeItemId,
+      focusedRefKey: "draft:" + OLD_ID,
+      layoutRevision: "test-layout",
+    },
+    null,
+  );
+  if (!attempt || !runtime?.markCreateStarted(attempt))
+    throw new Error("expected a started create");
+
+  const peerClosed = landingDocument(OLD_ID, 2, "old draft text");
+  computer.rows.set(OLD_ID, {
+    ...peerClosed,
+    portable: { ...peerClosed.portable, closed: true },
+  });
+
+  keepUnsentLandingContent(attempt);
+  draftRuntimeRegistry.complete(attempt);
+
+  await live.session.refresh();
+  await live.session.flush([OLD_ID]);
+  await live.session.drainWrites([OLD_ID]);
+  await live.session.refresh();
+  await settleLandingAppliesForTests();
+
+  expectOpenInFront(OLD_ID, "old draft text", [OLD_ID]);
+  expect(computer.rows.get(OLD_ID)).toMatchObject({
+    revision: 2,
+    portable: { closed: true, content: typed("old draft text") },
+  });
+});
+
 it.each(["peer-first", "clear-first"])(
   "preserves an unseen save on empty close (%s)",
   async (order) => {
