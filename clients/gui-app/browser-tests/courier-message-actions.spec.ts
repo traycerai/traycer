@@ -1282,6 +1282,7 @@ test.describe("message actions at the right", () => {
         const marks = page.locator(
           '[data-testid="chat-turn-minimap-hit-strip"]',
         );
+        await expect(marks).toHaveCount(1);
         const ownGroups = page
           .locator("[data-courier-bubble-group]")
           .filter({ has: card });
@@ -1294,14 +1295,9 @@ test.describe("message actions at the right", () => {
         const marksBox = await boxOf(marks);
         const dotsBox = await boxOf(dots);
         expect(dotsBox.right).toBeLessThanOrEqual(marksBox.left);
-        const hit = await page.evaluate(
-          ({ x, y }) => {
-            const target = document.elementFromPoint(x, y);
-            return (
-              target !== null &&
-              target.closest("[data-courier-action-dots]") !== null
-            );
-          },
+        const hit = await dots.evaluate(
+          (own, point) =>
+            own.contains(document.elementFromPoint(point.x, point.y)),
           {
             x: (dotsBox.left + dotsBox.right) / 2,
             y: (dotsBox.top + dotsBox.bottom) / 2,

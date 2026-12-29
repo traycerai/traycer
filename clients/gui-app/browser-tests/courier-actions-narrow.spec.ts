@@ -280,6 +280,7 @@ test("a short own message's date lies inside its bubble in a very narrow split a
     await page.evaluate(() =>
       window.__courierBubbleLineRoom?.setOwnText("Hello"),
     );
+    await nextFrames(page, 2);
     const bubble = page
       .locator("[data-courier-bubble-box]")
       .filter({ hasText: "Hello" });
