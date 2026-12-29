@@ -463,6 +463,9 @@ function main(args) {
       ? ["electron:x64", "electron:arm64"]
       : [name],
   );
+  // Where the Electron checksums came from, once for both architectures: the
+  // installer looks for each archive under this one address.
+  let checksumsUrl = null;
   for (const request of requests) {
     const [name, requestedArch] = request.split(":");
     if (name === "hooks") {
@@ -538,11 +541,15 @@ function main(args) {
         path.dirname(archive),
         `${metadata.sha256}-SHASUMS256.txt`,
       );
-      const source =
-        fs.existsSync(metadataPath) && sha256(metadataPath) === metadata.sha256
+      if (checksumsUrl === null) {
+        const cached =
+          fs.existsSync(metadataPath) &&
+          sha256(metadataPath) === metadata.sha256;
+        checksumsUrl = cached
           ? metadata.upstreamUrl
           : download(metadata, metadataPath, mirror);
-      const remote = new URL(source);
+      }
+      const remote = new URL(checksumsUrl);
       remote.pathname = path.posix.dirname(remote.pathname);
       const cacheKey = crypto
         .createHash("sha256")
