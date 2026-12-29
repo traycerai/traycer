@@ -7,7 +7,7 @@
  * the thread data seam is faked.
  */
 import { QueryClientProvider } from "@tanstack/react-query";
-import type { ReactNode } from "react";
+import type { ComponentProps, ReactNode } from "react";
 import {
   act,
   cleanup,
@@ -32,6 +32,7 @@ import {
   quotedSelection,
   textSelection,
 } from "./canvas-edit-test-support";
+import { textDigest } from "@traycer/html-source";
 import type { CanvasNote } from "@traycer/protocol/persistence/epic/canvas-layout";
 import {
   setTitleLineWidth,
@@ -47,6 +48,8 @@ import {
   CanvasCommentPointPins,
   CanvasCommentsControl,
 } from "@/components/canvas-artifact/canvas-comments";
+import type { FrameCommentPins } from "@/components/comments/frame-comment-pins";
+import { canvasSourceAuthority } from "@/lib/query-keys/canvas-query-keys";
 import {
   CanvasFrameRegistry,
   type CanvasCommentView,
@@ -89,11 +92,20 @@ vi.mock("@/lib/comments/open-frame-comment-draft", () => ({
 // Whether a board's pins are drawn is the gate under test; where each lands
 // needs real layout and is held by the browser spec.
 vi.mock("@/components/comments/frame-comment-pins", () => ({
-  FrameCommentPins: () => <div data-testid="board-pins" />,
+  FrameCommentPins: (props: PinsGiven) => {
+    mocks.pins = props;
+    return <div data-testid="board-pins" />;
+  },
 }));
+
+type PinsGiven = Pick<
+  ComponentProps<typeof FrameCommentPins>,
+  "source" | "locateWithoutId"
+>;
 
 const mocks = vi.hoisted(() => ({
   threads: null as ReadonlyArray<CommentThreadWire> | null,
+  pins: null as PinsGiven | null,
 }));
 
 vi.mock("@/hooks/comments/use-frame-comment-threads", () => ({
@@ -147,6 +159,7 @@ function viewOf(
     sourceForBoard: () => null,
     revealBoard,
     notePages: new Map(),
+    placedBoards: new Map(),
     placedNotesOn: () => new Map(),
     revealCanvasPin: () => true,
     clearNodeSelection: () => undefined,
@@ -342,9 +355,11 @@ describe("<CanvasCommentPointPins />", () => {
       <QueryClientProvider client={createAppQueryClient()}>
         <CanvasCommentPointPins
           scope={scope}
+          registry={registry}
           page={page}
           viewport={VIEWPORT}
           notes={new Map()}
+          boards={new Map()}
         />
       </QueryClientProvider>
     );
@@ -413,6 +428,8 @@ describe("<CanvasCommentPointPins />", () => {
         <QueryClientProvider client={client}>
           <CanvasCommentPointPins
             scope={scope}
+            registry={registry}
+            boards={new Map()}
             page="flow"
             viewport={{ x: 0, y: 0, zoom: 1 }}
             notes={
@@ -464,6 +481,143 @@ describe("<CanvasCommentPointPins />", () => {
       "point-1",
     );
   });
+});
+
+/** A comment on the spot (20, 30) of `BOARD`, clicked at (100, 50). */
+const BOARD_SPOT_THREAD: CommentThreadWire = {
+  ...boardThread,
+  threadId: "spot",
+  data: {
+    createdByUserId: "user-1",
+    anchorKind: "canvas-point",
+    page: "flow",
+    x: 100,
+    y: 50,
+    board: BOARD,
+    boardX: 20,
+    boardY: 30,
+  },
+};
+
+type BoardPlaces = CanvasCommentView["placedBoards"];
+
+function boardAt(x: number, y: number, page: string, w: number): BoardPlaces {
+  return new Map([[BOARD, { page, frame: { x, y, w, h: 100 } }]]);
+}
+
+describe("<CanvasCommentPointPins /> on a spot of a board", () => {
+  const client = createAppQueryClient();
+  const pinsTree = (boards: BoardPlaces) => (
+    <QueryClientProvider client={client}>
+      <CanvasCommentPointPins
+        scope={scope}
+        registry={registry}
+        page="flow"
+        viewport={{ x: 30, y: 10, zoom: 2 }}
+        notes={new Map()}
+        boards={boards}
+      />
+    </QueryClientProvider>
+  );
+  const pins = () =>
+    Array.from(
+      document.querySelectorAll<HTMLElement>("[data-comment-pin]"),
+      (pin) => [pin.dataset.commentPin, pin.style.left, pin.style.top],
+    );
+
+  beforeEach(() => {
+    mocks.threads = [BOARD_SPOT_THREAD];
+  });
+
+  it("stands at the board's place plus the offset, and goes where the board goes", () => {
+    const view = render(pinsTree(boardAt(500, 300, "flow", 200)));
+    expect(pins()).toEqual([["spot", "1070px", "670px"]]);
+
+    view.rerender(pinsTree(boardAt(-40, 70, "flow", 200)));
+    expect(pins()).toEqual([["spot", "-10px", "210px"]]);
+  });
+
+  it.each([
+    { why: "on another page", boards: boardAt(500, 300, "other", 200) },
+    { why: "gone", boards: new Map<never, never>() },
+    { why: "too small now", boards: boardAt(500, 300, "flow", 10) },
+  ])("has no pin while its board is $why", ({ boards }) => {
+    render(pinsTree(boards));
+
+    expect(pins()).toEqual([]);
+  });
+
+  it("waits for comment mode while its board is tried out, and no other pin does", () => {
+    mocks.threads = [
+      BOARD_SPOT_THREAD,
+      {
+        ...BOARD_SPOT_THREAD,
+        threadId: "other-board",
+        data: { ...BOARD_SPOT_THREAD.data, board: "boards/b.html" },
+      },
+    ];
+    const boards = new Map(boardAt(500, 300, "flow", 200)).set(
+      "boards/b.html",
+      {
+        page: "flow",
+        frame: { x: 0, y: 0, w: 200, h: 100 },
+      },
+    );
+    const tryingOut = (commenting: boolean) =>
+      act(() =>
+        registry.setView(
+          viewOf(() => true, commenting, { playedBoard: BOARD }),
+        ),
+      );
+    const shown = () =>
+      pins()
+        .map(([threadId]) => threadId)
+        .sort();
+
+    tryingOut(false);
+    render(pinsTree(boards));
+    expect(shown()).toEqual(["other-board"]);
+
+    tryingOut(true);
+    expect(shown()).toEqual(["other-board", "spot"]);
+  });
+});
+
+describe("<CanvasCommentIndex /> opening a comment on a spot of a board", () => {
+  it.each([
+    { playing: "no board", playedBoard: null, turnedOn: [] },
+    { playing: "its board", playedBoard: BOARD, turnedOn: [[true]] },
+    { playing: "another board", playedBoard: "boards/b.html", turnedOn: [] },
+  ])(
+    "goes to the spot where the board is now, with $playing tried out",
+    ({ playedBoard, turnedOn }) => {
+      mocks.threads = [BOARD_SPOT_THREAD];
+      const setCommenting = vi.fn<(commenting: boolean) => void>();
+      const revealCanvasPin = vi.fn<CanvasCommentView["revealCanvasPin"]>(
+        () => true,
+      );
+      act(() =>
+        registry.setView(
+          viewOf(() => true, false, {
+            playedBoard,
+            setCommenting,
+            revealCanvasPin,
+            placedBoards: boardAt(500, 300, "details", 200),
+          }),
+        ),
+      );
+      render(tree(registry));
+
+      expect(revealCommentThreadAnchor(EPIC_ID, ARTIFACT_ID, "spot")).toBe(
+        true,
+      );
+      expect(revealCanvasPin).toHaveBeenCalledExactlyOnceWith(
+        "details",
+        expect.objectContaining({ box: { x: 520, y: 330 } }),
+      );
+      expect(setCommenting.mock.calls).toEqual(turnedOn);
+    },
+  );
 });
 
 describe("<CanvasCommentPins /> comment mode", () => {
@@ -543,12 +697,14 @@ describe("<CanvasCommentPins /> revealing an opened thread's element", () => {
     const describeElement = vi
       .spyOn(bridge, "describeElement")
       .mockResolvedValue(canvasElement({ tid: "hero" }));
+    const placed = Promise.resolve({ x: 1, y: 2, width: 30, height: 10 });
+    const passageBox = vi.spyOn(bridge, "passageBox").mockReturnValue(placed);
     into.update(path, {
       bridge,
       sha256: "sha-served",
       frame: document.createElement("iframe"),
     });
-    return { revealElement, describeElement, revealed };
+    return { revealElement, describeElement, revealed, passageBox, placed };
   }
 
   function pinsFor(path: string, from: CanvasFrameRegistry) {
@@ -715,6 +871,120 @@ describe("<CanvasCommentPins /> revealing an opened thread's element", () => {
     expect(selected()).toBe("cta");
   });
 
+  describe("on text a reader of the shared page quoted", () => {
+    const READ = "1".repeat(64);
+    const ADOPTED = "2".repeat(64);
+    const HTML = `<main><h2>Plans</h2><p>Plans start at $10 a month</p></main>`;
+    // The quote in its paragraph, with the words beside it as the file has
+    // them: those before take in the heading.
+    const TEXT = "\nPlans\nPlans start at $10 a month\n";
+    const PASSAGE = {
+      marker: HTML.indexOf("<p>"),
+      length: TEXT.length,
+      digest: textDigest(TEXT),
+      elementStart: 7,
+      elementEnd: 33,
+      start: 22,
+      end: 25,
+    };
+    const PLACE = { kind: "passage", passage: PASSAGE };
+
+    /** The open quote's board, its file read at `READ`, its page at `shown`. */
+    function boardShowing(shown: string, commenting: boolean) {
+      const board = answeringBoard(BOARD, registry);
+      const { source } = boardSource({
+        artifactId: ARTIFACT_ID,
+        path: BOARD,
+        html: HTML,
+        sha256: READ,
+        deferred: false,
+      });
+      registry.update(BOARD, { source, sha256: shown });
+      registry.setView(viewOf(() => true, commenting, {}));
+      return { ...board, source };
+    }
+
+    beforeEach(() => {
+      mocks.pins = null;
+      mocks.threads = [
+        {
+          ...boardThread,
+          data: {
+            createdByUserId: "user-1",
+            anchorKind: "artifact",
+            artboard: BOARD,
+            quotedText: "$10",
+            before: "Plans start at ",
+            after: " a month",
+          },
+        },
+      ];
+    });
+
+    it("brings the quoted text into view, and not again when an id is added", async () => {
+      const board = boardShowing(READ, false);
+      render(wrap(pinsFor(BOARD, registry)));
+
+      openThread(THREAD_ID);
+
+      await waitFor(() =>
+        expect(board.passageBox).toHaveBeenCalledExactlyOnceWith(PASSAGE, true),
+      );
+
+      const text = HTML.replace("<main>", `<main data-tid="root">`);
+      act(() =>
+        registry.update(BOARD, {
+          sha256: ADOPTED,
+          adoptedText: {
+            sha256: ADOPTED,
+            text,
+            authority: canvasSourceAuthority(board.source),
+          },
+        }),
+      );
+
+      // The id moved the paragraph's start tag, so the place names it anew.
+      expect(mocks.pins?.locateWithoutId(THREAD_ID)).toEqual({
+        ...PLACE,
+        passage: { ...PASSAGE, marker: text.indexOf("<p>") },
+      });
+      expect(board.passageBox).toHaveBeenCalledTimes(1);
+      expect(board.revealElement).not.toHaveBeenCalled();
+    });
+
+    it("waits to reveal until the page on show is the revision that was read", async () => {
+      const board = boardShowing(ADOPTED, false);
+      render(wrap(pinsFor(BOARD, registry)));
+      openThread(THREAD_ID);
+      await waitFor(() => expect(mocks.pins?.source).toBeTruthy());
+
+      expect(mocks.pins?.locateWithoutId(THREAD_ID)).toBeNull();
+      expect(board.passageBox).not.toHaveBeenCalled();
+      expect(board.revealElement).not.toHaveBeenCalled();
+
+      act(() => registry.update(BOARD, { sha256: READ }));
+
+      await waitFor(() =>
+        expect(board.passageBox).toHaveBeenCalledExactlyOnceWith(PASSAGE, true),
+      );
+      expect(mocks.pins?.locateWithoutId(THREAD_ID)).toEqual(PLACE);
+    });
+
+    it("brings the quoted text into view in comment mode without selecting an element", async () => {
+      const board = boardShowing(READ, true);
+      render(wrap(pinsFor(BOARD, registry)));
+
+      openThread(THREAD_ID);
+
+      await waitFor(() =>
+        expect(board.passageBox).toHaveBeenCalledExactlyOnceWith(PASSAGE, true),
+      );
+      await act(() => board.placed);
+      expect(board.describeElement).not.toHaveBeenCalled();
+      expect(useCanvasSelectionStore.getState().selection).toBeNull();
+    });
+  });
+
   it("in board full view shows and reveals only the played board's pins", async () => {
     const played = answeringBoard(BOARD, registry);
     const behind = answeringBoard(OTHER_BOARD, registry);
@@ -845,8 +1115,8 @@ describe("<CanvasCommentAction />", () => {
     act(() =>
       registry.setView({ ...viewWith(() => true, false), setCommenting }),
     );
-    const frame = document.createElement("iframe");
-    registry.update(BOARD, { bridge: realBridge(), frame });
+    const bridge = realBridge();
+    registry.update(BOARD, { bridge });
     const selection = quotedSelection("Hello", 0, 5, { tid: "t" });
 
     render(
@@ -865,8 +1135,10 @@ describe("<CanvasCommentAction />", () => {
     expect(vi.mocked(openFrameCommentDraft).mock.calls[0][0]).toMatchObject({
       epicId: EPIC_ID,
       artifactType: "html",
-      frame,
     });
+    expect(vi.mocked(openFrameCommentDraft).mock.calls[0][0].bridge).toBe(
+      bridge,
+    );
     expect(setCommenting).not.toHaveBeenCalled();
   });
 });

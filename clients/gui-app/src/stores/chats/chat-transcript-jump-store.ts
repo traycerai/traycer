@@ -77,6 +77,9 @@ export type ChatTranscriptJumpTarget =
 /** The two ways a bot's chat or thread is drawn. */
 export type BotChatView = "conversation" | "detailed";
 
+/** Takes a jump back, for good. */
+export type TakeBackJump = () => void;
+
 interface ChatTranscriptJump {
   readonly tileInstanceId: string;
   readonly chatId: string;
@@ -89,6 +92,9 @@ interface ChatTranscriptJump {
 export interface ChatTranscriptJumpRequest extends ChatTranscriptJump {
   readonly requestId: number;
   readonly signal: AbortSignal;
+  /** Aborted only when the jump is taken back. `signal` is aborted by its
+   *  landing too, before the landing has centred its card. */
+  readonly takenBack: AbortSignal;
   readonly hold: (
     holdOrdinal: (ordinal: number) => () => void,
     ordinal: number | null,
@@ -99,7 +105,7 @@ interface ChatTranscriptJumpStore {
   readonly requestsByTileId: Readonly<
     Record<string, ChatTranscriptJumpRequest | undefined>
   >;
-  readonly requestJump: (jump: ChatTranscriptJump) => void;
+  readonly requestJump: (jump: ChatTranscriptJump) => TakeBackJump;
   readonly finishJump: (
     tileInstanceId: string,
     requestId: number | null,
@@ -135,6 +141,7 @@ export const useChatTranscriptJumpStore = create<ChatTranscriptJumpStore>(
       requestsByTileId: {},
       requestJump: (jump) => {
         const controller = new AbortController();
+        const takeBack = new AbortController();
         let release: (() => void) | undefined;
         let heldWith: ((ordinal: number) => () => void) | undefined;
         let heldOrdinal: number | null = null;
@@ -142,6 +149,7 @@ export const useChatTranscriptJumpStore = create<ChatTranscriptJumpStore>(
           ...jump,
           requestId: ++nextRequestId,
           signal: controller.signal,
+          takenBack: takeBack.signal,
           hold: (holdOrdinal, ordinal) => {
             if (
               controller.signal.aborted ||
@@ -194,6 +202,10 @@ export const useChatTranscriptJumpStore = create<ChatTranscriptJumpStore>(
             [jump.tileInstanceId]: request,
           },
         }));
+        return () => {
+          takeBack.abort();
+          finishJump(jump.tileInstanceId, request.requestId);
+        };
       },
       finishJump,
     };

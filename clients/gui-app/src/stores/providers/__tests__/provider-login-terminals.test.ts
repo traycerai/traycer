@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { CURRENT_PERSIST_VERSION } from "@/lib/persist";
 import {
+  providerLoginTerminalTarget,
   providerLoginTerminalProviderId,
   recordProviderLoginTerminal,
   useProviderLoginTerminalsStore,
@@ -35,6 +36,40 @@ describe("useProviderLoginTerminalsStore", () => {
     });
 
     expect(providerLoginTerminalProviderId(HOST_A, "session-1")).toBe(
+      "reasonix",
+    );
+  });
+
+  it("reads a peer window's managed Kiro profile target", () => {
+    const newValue = JSON.stringify({
+      state: {
+        providerBySessionKey: {
+          [`${HOST_A}:session-managed`]: {
+            kiroProfileId: "kiro-account-created",
+          },
+        },
+        recentKeys: [`${HOST_A}:session-managed`],
+      },
+      version: CURRENT_PERSIST_VERSION,
+    });
+    window.dispatchEvent(
+      new StorageEvent("storage", { key: PERSIST_KEY, newValue }),
+    );
+
+    expect(providerLoginTerminalTarget(HOST_A, "session-managed")).toEqual({
+      kiroProfileId: "kiro-account-created",
+    });
+    expect(providerLoginTerminalTarget(HOST_B, "session-managed")).toBeNull();
+  });
+
+  it("keeps legacy provider bindings readable through providerLoginTerminalTarget", () => {
+    recordProviderLoginTerminal({
+      hostId: HOST_A,
+      sessionId: "session-legacy",
+      providerId: "reasonix",
+    });
+
+    expect(providerLoginTerminalTarget(HOST_A, "session-legacy")).toBe(
       "reasonix",
     );
   });

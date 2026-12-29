@@ -278,7 +278,8 @@ import {
   useEnvironmentArmChats,
 } from "@/hooks/environment/use-environment-arms";
 
-const FORBIDDEN_COPY = "Ask the task's owner to continue it on a team host.";
+const FORBIDDEN_COPY =
+  "This task can't use that team's computers. Choose another computer or sandbox.";
 
 /** An arm stream the pool can end as it ends one for an unattached task. */
 class ArmSession extends FakeStreamSession {

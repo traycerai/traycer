@@ -249,6 +249,28 @@ function drawnItem(noteId: string): HTMLElement {
   return node;
 }
 
+/**
+ * Until React Flow hands the editor its instance, which it does on a timer, a
+ * click is recorded where it is in the window and not where it is on the canvas.
+ * The zoom control is enabled from then on.
+ */
+async function canvasStarted(): Promise<void> {
+  await waitFor(() =>
+    expect(
+      screen.getByRole("button", { name: /, zoom$/ }).hasAttribute("disabled"),
+    ).toBe(false),
+  );
+}
+
+/** The canvas place under a point of the window, by the view the canvas draws. */
+function placeUnder(x: number, y: number): { x: number; y: number } {
+  const view = document.querySelector<HTMLElement>(".react-flow__viewport");
+  const [panX, panY, zoom] = (
+    view?.style.transform.match(/-?[\d.]+/g) ?? []
+  ).map(Number);
+  return { x: (x - panX) / zoom, y: (y - panY) / zoom };
+}
+
 function openDirtyPin(): string {
   render(tree("canvas-tile"));
   fireEvent.click(screen.getByRole("button", { name: /Comment/ }));
@@ -417,12 +439,13 @@ describe("a comment on an item drawn on the canvas", () => {
     expect(useAnchoredDraftStore.getState().byEpicId["epic-1"]).toBeUndefined();
   });
 
-  it("keeps the words typed for an item clicked again, and moves the comment to the click", () => {
+  it("keeps the words typed for an item clicked again, and moves the comment to the click", async () => {
     const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
     const layout = renderDrawn([
       ["box", { type: "sticky", text: "Start" }],
       ["other", { type: "rect", x: 400 }],
     ]);
+    await canvasStarted();
     fireEvent.click(screen.getByRole("button", { name: /Comment/ }));
     fireEvent.click(drawnItem("box"), { clientX: 40, clientY: 30 });
     typeIntoEditor(composerEditorAt(0), "about the box");
@@ -436,9 +459,13 @@ describe("a comment on an item drawn on the canvas", () => {
     const kept = useAnchoredDraftStore.getState().byEpicId["epic-1"];
     expect(kept).toMatchObject({
       draftId: first,
-      anchor: { noteId: "box", x: 90, y: 70, label: 'note "Start here"' },
+      anchor: {
+        noteId: "box",
+        ...placeUnder(90, 70),
+        label: 'note "Start here"',
+      },
       quotedText: 'note "Start here"',
-      rect: { x: 90, y: 70, width: 0, height: 0 },
+      rect: { ...placeUnder(90, 70), width: 0, height: 0 },
     });
     expect(composerEditorAt(0).getText()).toBe("about the box");
 
@@ -550,6 +577,53 @@ describe("a comment on an item drawn on the canvas", () => {
     // Undoing the delete puts the item back under its id.
     act(() => layout.addNote("box", { type: "rect" }));
     expect(pinsAndPlaces()).toEqual(both);
+  });
+
+  it("moves a pin on a spot of a board with someone else's drag of the board", () => {
+    listed.threads = [
+      {
+        ...threadOn("box"),
+        data: {
+          createdByUserId: "user-1",
+          anchorKind: "canvas-point",
+          page: "page-1",
+          x: 0,
+          y: 0,
+          board: "boards/home.html",
+          boardX: 40,
+          boardY: 30,
+        },
+      },
+    ];
+    const layout = storeFromFixture({
+      pages: [{ id: "page-1", name: "Flow" }],
+      boards: { "boards/home.html": { x: 100, y: 50, w: 300, h: 200 } },
+      notes: {},
+      order: ["boards/home.html"],
+    });
+    projections.layout = layout;
+    render(tree("canvas-tile"));
+    const spot = () => {
+      const pin = document.querySelector<HTMLElement>("[data-comment-pin]");
+      return [
+        parseFloat(pin?.style.left ?? ""),
+        parseFloat(pin?.style.top ?? ""),
+      ];
+    };
+    const [left, top] = spot();
+
+    act(() =>
+      layout.peer.last.drag({
+        page: "page-1",
+        user: { name: "Grace", color: "#445566" },
+        items: [{ kind: "board", id: "boards/home.html", x: 500, y: 250 }],
+      }),
+    );
+
+    // 400 across and 200 down on the canvas, at whatever zoom the pane has.
+    const [movedLeft, movedTop] = spot();
+    expect(movedLeft - left).toBeGreaterThan(0);
+    expect((movedTop - top) / (movedLeft - left)).toBeCloseTo(0.5, 6);
   });
 
   describe("opening a thread from the list", () => {
@@ -981,6 +1055,7 @@ describe("a sent comment with no answer, when its drawn item is clicked again", 
     const { layout, tile, host, sent, saved } = tileLosingTheFirstAnswer(5);
     layout.addNote("box", { type: "rect" });
     render(tile("original"));
+    await canvasStarted();
     fireEvent.click(screen.getByRole("button", { name: /Comment/ }));
     fireEvent.click(drawnItem("box"), { clientX: 40, clientY: 30 });
     typeIntoEditor(composerEditorAt(0), "about the box");
@@ -1008,7 +1083,7 @@ describe("a sent comment with no answer, when its drawn item is clicked again", 
     await retry();
 
     expect(sent[1]).toEqual(sent[0]);
-    expect(sent[1]).toMatchObject({ anchor: { x: 40, y: 30 } });
+    expect(sent[1]).toMatchObject({ anchor: placeUnder(40, 30) });
     expect(saved()).toBe(1);
   });
 
@@ -1019,7 +1094,7 @@ describe("a sent comment with no answer, when its drawn item is clicked again", 
     await retry();
 
     expect(sent[1]).toMatchObject({
-      anchor: { noteId: "box", x: 90, y: 70 },
+      anchor: { noteId: "box", ...placeUnder(90, 70) },
     });
     expect(saved()).toBe(2);
   });

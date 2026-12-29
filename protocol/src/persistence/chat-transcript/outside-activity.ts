@@ -46,12 +46,15 @@ function issuePlace(provider: string): boolean {
   return provider === "jira" || provider === "linear";
 }
 
-function categoryOf({
+export function outsideCategory({
   sender,
   webhook,
   event,
   note,
-}: Arrival): OutsideArrival["category"] {
+}: Pick<
+  Arrival,
+  "sender" | "webhook" | "event" | "note"
+>): OutsideArrival["category"] {
   if (webhook !== undefined) return "request";
   if (note !== undefined) return "event";
   if (event !== undefined) {
@@ -70,6 +73,13 @@ function categoryOf({
     sender.provider === "gitlab"
     ? "comment"
     : "message";
+}
+
+/** Whether a person wrote it, rather than the service reporting an event. */
+export function isWrittenByPerson(
+  category: OutsideArrival["category"],
+): boolean {
+  return category === "message" || category === "comment";
 }
 
 function incidentService(facts: readonly string[]): string {
@@ -121,7 +131,7 @@ export function outsideArrival(
   } = message;
   if (endsLine(message)) return null;
   const deliveryId = retryDeliveryId(message, messageId);
-  const category = categoryOf(message);
+  const category = outsideCategory(message);
   const incident = category === "incident";
   const service =
     incident && event !== undefined ? incidentService(event.facts) : "";

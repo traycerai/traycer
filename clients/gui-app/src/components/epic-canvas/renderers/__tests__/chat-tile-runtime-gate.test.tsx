@@ -1016,7 +1016,7 @@ describe("<ChatTilePreContent />: verdicts", () => {
 
     expect(arm()).toBe("failed");
     expect(screen.getByText("This agent could not be opened.")).toBeTruthy();
-    expect(screen.getByText("this agent no longer exists")).toBeTruthy();
+    expect(screen.getByText("This agent no longer exists")).toBeTruthy();
     expect(body().getAttribute("data-error-code")).toBe("CHAT_INVALID");
     // The attempt is over: no spinner, and the live region ESCALATES rather
     // than going away. The wait and the verdict are the same element, so a

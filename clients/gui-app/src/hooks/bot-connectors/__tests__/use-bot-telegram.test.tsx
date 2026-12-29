@@ -460,6 +460,33 @@ describe("codes", () => {
     );
   });
 
+  it("keeps the presses off a code that a failed cancel put back, until its cancelled renewal has ended", async () => {
+    const server = createTelegramServer({});
+    const { result } = await mountRead(server, EDITOR);
+    await act(async () => {
+      await result.current.openCode();
+    });
+    const gate = Promise.withResolvers<void>();
+    server.state.telegramClaimGate = gate.promise;
+    act(() => result.current.renewCode());
+    await waitFor(() =>
+      expect(opsOf(server, "telegram.claim")).toHaveLength(2),
+    );
+    server.state.telegramWriteFailure = { kind: "unavailable" };
+
+    act(() => result.current.cancel());
+    await waitFor(() =>
+      expect(result.current.code?.url).toBe(telegramCodeUrl(1)),
+    );
+    server.state.telegramWriteFailure = null;
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(result.current.busy).toBe(true);
+
+    await release(gate);
+    await waitFor(() => expect(result.current.busy).toBe(false));
+    expect(result.current.standing).toEqual({ kind: "none" });
+  });
+
   it("drops the row at once on a cancel before the code, then ends the claim's setup", async () => {
     const gate = Promise.withResolvers<void>();
     const server = createTelegramServer({ telegramClaimGate: gate.promise });
@@ -488,6 +515,44 @@ describe("codes", () => {
     expect(result.current.standing).toEqual({ kind: "none" });
     expect(result.current.code).toBeNull();
   });
+
+  it.each([
+    ["link", (telegram: BotTelegram) => telegram.plainLink()],
+    ["code", (telegram: BotTelegram) => telegram.openCode()],
+  ])(
+    "keeps the presses off in a new view of the bot until a cancelled %s has ended",
+    async (what, claim) => {
+      const server = createTelegramServer({});
+      const first = await mountRead(server, EDITOR);
+      if (what === "link")
+        await act(async () => {
+          await first.result.current.openCode();
+        });
+      const gate = Promise.withResolvers<void>();
+      server.state.telegramClaimGate = gate.promise;
+      act(() => {
+        claim(first.result.current).catch(() => undefined);
+      });
+      await waitFor(() =>
+        expect(opsOf(server, "telegram.claim").length).toBeGreaterThan(0),
+      );
+      act(() => first.result.current.cancel());
+      await waitFor(() =>
+        expect(first.result.current.standing).toEqual({ kind: "none" }),
+      );
+      first.unmount();
+
+      const { result } = await mountRead(server, EDITOR);
+      await waitFor(() =>
+        expect(result.current.standing).toEqual({ kind: "none" }),
+      );
+      expect(result.current.busy).toBe(true);
+
+      await release(gate);
+      await waitFor(() => expect(result.current.busy).toBe(false));
+      expect(server.state.telegram.state).toEqual({ kind: "none" });
+    },
+  );
 
   it("claims again only after the cancel of the cancelled claim is over", async () => {
     const claimGate = Promise.withResolvers<void>();
@@ -763,10 +828,12 @@ describe("a renewal that is still out when the code ends", () => {
     await advance(1);
     expect(view.result.current.standing).toEqual({ kind: "none" });
     expect(opsOf(server, "telegram.dismiss")).toHaveLength(1);
+    expect(view.result.current.busy).toBe(true);
 
     await release(gate);
     await advance(1);
 
+    expect(view.result.current.busy).toBe(false);
     expect(view.result.current.standing).toEqual({ kind: "none" });
     expect(view.result.current.code).toBeNull();
     expect(opsOf(server, "telegram.cancel").map(({ write }) => write)).toEqual([

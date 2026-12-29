@@ -272,6 +272,15 @@ export class HostLifecyclePolicyStore {
     return this.supervisorRunOf(read.kind === "text" ? read.text : null);
   }
 
+  /** A Start requires positive absence even for a supervisor too old to
+   * advertise lifecycle policy support, or a record that failed to parse. */
+  async supervisorProvenGone(): Promise<boolean> {
+    const read = await this.readSupervisorProvingAbsence();
+    if (read.kind !== "text") return read.kind === "absent";
+    const record = parseSupervisorRecordText(read.text);
+    return record !== null && (await this.supervisorRecordIsStale(record));
+  }
+
   /**
    * Whether the terminal run a health-monitor hold was keyed on, by its
    * supervisor's pid, may still be running. It has ended on a proven absence

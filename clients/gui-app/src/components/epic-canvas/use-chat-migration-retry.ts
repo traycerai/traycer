@@ -2,7 +2,11 @@ import type { ChatAccessVerdict } from "@traycer/protocol/host/agent/gui/chat-su
 import { use, useEffect, useRef, useSyncExternalStore } from "react";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import type { ChatMigrationResult } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
-import type { OpenEpicState } from "@/stores/epics/open-epic/store";
+import { chatRetractionReason } from "@/stores/epics/open-epic/chat-retraction";
+import type {
+  OpenEpicState,
+  OpenEpicStoreHandle,
+} from "@/stores/epics/open-epic/store";
 import { useEpicSurfaceActive } from "@/components/epic-tabs/epic-surface-route-context";
 import {
   isWindowOnScreen,
@@ -119,7 +123,7 @@ export function useRetryChatMigrationOnReturn(epicId: string): void {
       recovery.pending = null;
       return;
     }
-    return watchUnchecked(epicId, hostId, pending, () => {
+    return watchUnchecked(session, hostId, pending, () => {
       if (
         getEpicSessionHandleHostId(session) !== hostId ||
         readyResult(session.store.getState()) !== result ||
@@ -169,7 +173,7 @@ function awaitingVerdict(
 }
 
 function watchUnchecked(
-  epicId: string,
+  session: OpenEpicStoreHandle,
   hostId: string,
   opportunity: RetryOpportunity,
   retryOnce: () => void,
@@ -181,9 +185,10 @@ function watchUnchecked(
   }
   const check = () => {
     clear();
+    const task = session.store.getState();
     const retry = registry.hasSessionWhere(
-      epicId,
-      (_id, host, handle, demand) => {
+      session.epicId,
+      (chatId, host, handle, demand) => {
         if (host !== hostId || demand === 0) return false;
         const chat = handle.store.getState();
         if (chat.fatalClose !== null) return false;
@@ -199,11 +204,18 @@ function watchUnchecked(
             }),
           );
         }
+        // The task can retract this chat before its own stream closes.
+        // A list without a row is not a retraction.
         return (
           verdict.kind === "refused" &&
           (verdict.code === "unchecked-no-evidence" ||
             (opportunity === "recovery" &&
-              verdict.code === "unchecked-unreachable"))
+              verdict.code === "unchecked-unreachable")) &&
+          chatRetractionReason(task, {
+            chatId,
+            hostId,
+            ownerUserId: chat.access?.ownerUserId ?? chat.chat?.userId ?? null,
+          }) === null
         );
       },
     );

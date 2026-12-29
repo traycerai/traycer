@@ -9,7 +9,10 @@ import { jsonValuesEqual, storedJsonEquals } from "@/lib/json-values-equal";
 import { plainTextParagraphs } from "@/lib/composer/plain-text-paragraphs";
 import { appendBlocks } from "@/components/chat/quote/append-quote-to-draft";
 import type { LandingDraftIntro } from "@/stores/home/landing-draft-intro";
-import type { ConfirmedLandingDraftSource } from "@traycer-clients/shared/landing-send-operations";
+import type {
+  ConfirmedLandingDraftSource,
+  SentLanding,
+} from "@traycer-clients/shared/landing-send-operations";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import {
   readComposerDraftSnapshot,
@@ -67,6 +70,7 @@ export interface InitialChatHandoffScope {
 }
 
 export interface TaskOpening {
+  readonly sentLanding?: SentLanding;
   readonly draftId: string;
   readonly request: CreateEpicRequestV15;
   /** These hashes were inline on the wire. The handoff roots their bytes. */

@@ -1,4 +1,8 @@
 import {
+  chatListWaitingRequestsV10,
+  chatSettleWaitingRequestV10,
+} from "./chat-waiting-requests";
+import {
   CHAT_SUBSCRIBE_EXTERNAL_MESSAGE_MINOR,
   CHAT_SUBSCRIBE_CONNECTOR_PROPOSAL_MINOR,
   CHAT_SUBSCRIBE_REPLY_NEXT_STEPS_MINOR,
@@ -568,9 +572,13 @@ import {
   commentsListThreadsV12,
   commentsListThreadsV13,
   commentsListThreadsV14,
+  commentsListThreadsV15,
+  commentsListThreadsV16,
   commentsListThreadsUpgradeV11ToV12,
   commentsListThreadsUpgradeV12ToV13,
   commentsListThreadsUpgradeV13ToV14,
+  commentsListThreadsUpgradeV14ToV15,
+  commentsListThreadsUpgradeV15ToV16,
   commentsListThreadsUpgradeV10ToV11,
   commentsSetThreadStatusV10,
 } from "@traycer/protocol/host/comments/contracts";
@@ -827,11 +835,13 @@ import {
   chatSearchUpgradeV11ToV12,
   chatSearchUpgradeV12ToV13,
   chatSearchUpgradeV13ToV14,
+  chatSearchUpgradeV14ToV15,
   chatSearchV10,
   chatSearchV11,
   chatSearchV12,
   chatSearchV13,
   chatSearchV14,
+  chatSearchV15,
 } from "@traycer/protocol/host/chat-search/contracts";
 import {
   a2aReviewDecideV10,
@@ -845,7 +855,9 @@ import {
   chatServingSubscribeV10,
 } from "@traycer/protocol/host/chat-serving/contracts";
 import {
+  draftsDeleteCheckedUpgradeV10ToV11,
   draftsDeleteCheckedV10,
+  draftsDeleteCheckedV11,
   draftsDeleteV10,
   draftsListV10,
   draftsListV20,
@@ -1130,6 +1142,7 @@ import {
   epicReadThreadStartsUpgradeV10ToV11,
   epicReadThreadStartsV10,
   epicReadThreadStartsV11,
+  epicIndexReadV10,
   epicIndexResolvePathsV10,
   epicIndexSearchTitlesV10,
   epicIndexSummarizeSubtreesV10,
@@ -1158,9 +1171,13 @@ import {
   epicListCommentThreadsV12,
   epicListCommentThreadsV13,
   epicListCommentThreadsV14,
+  epicListCommentThreadsV15,
+  epicListCommentThreadsV16,
   epicListCommentThreadsUpgradeV11ToV12,
   epicListCommentThreadsUpgradeV12ToV13,
   epicListCommentThreadsUpgradeV13ToV14,
+  epicListCommentThreadsUpgradeV14ToV15,
+  epicListCommentThreadsUpgradeV15ToV16,
   epicListCommentThreadsUpgradeV10ToV11,
   epicReadChatAttachmentUpgradeV10ToV11,
   epicReadChatAttachmentV10,
@@ -1262,7 +1279,10 @@ import {
   epicStateSubscribeV17,
   epicStateSubscribeV18,
   epicStateSubscribeV19,
+  epicStateSubscribeV110,
+  epicStateSubscribeV111,
   epicStateSubscribeV20,
+  epicStateSubscribeV21,
 } from "@traycer/protocol/host/epic/state-subscribe";
 import { epicIndexSubscribeV10 } from "@traycer/protocol/host/epic/index-subscribe";
 import { epicIndexExportSelectionV10 } from "@traycer/protocol/host/epic/index-export";
@@ -1274,6 +1294,7 @@ import {
   epicStatusSubscribeV14,
   epicStatusSubscribeV15,
   epicStatusSubscribeV16,
+  epicStatusSubscribeV17,
 } from "@traycer/protocol/host/epic/status-subscribe";
 import {
   artifactSubscribeV10,
@@ -1703,6 +1724,8 @@ import {
   environmentCommunicationGraphReadDetailsV10,
   environmentCommunicationGraphReadPageV10,
   environmentCommunicationGraphReadPairPageV10,
+  environmentCommunicationGraphReadPairPageV11,
+  environmentCommunicationGraphReadPairPageUpgradeV10ToV11,
   epicCommunicationGraphSubscribeV10,
   epicCommunicationGraphSubscribeV11,
   hostCommunicationGraphCloudFeedSubscribeV10,
@@ -1710,6 +1733,8 @@ import {
   hostCommunicationGraphReadDetailsV10,
   hostCommunicationGraphReadPageV10,
   hostCommunicationGraphReadPairPageV20,
+  hostCommunicationGraphReadPairPageV21,
+  hostCommunicationGraphReadPairPageUpgradeV20ToV21,
 } from "@traycer/protocol/host/epic/communication-graph";
 import { catalogSubscribeV10 } from "@traycer/protocol/host/catalog-stream";
 import { epicMoveSourceFactsV10 } from "@traycer/protocol/host/epic/task-move";
@@ -1923,6 +1948,9 @@ import {
   providersTouchLoginResponseSchema,
   providersStartTerminalLoginRequestSchema,
   providersStartTerminalLoginRequestSchemaV20,
+  providersStartTerminalLoginRequestSchemaV30,
+  providersCreateKiroProfileRequestSchema,
+  providersCreateKiroProfileResponseSchema,
   providersStartTerminalLoginResponseSchema,
   providersEnsurePackRequestSchema,
   providersEnsurePackRequestSchemaV11,
@@ -6650,6 +6678,50 @@ export const providersStartTerminalLoginV20 = defineRpcContract({
   responseSchema: providersStartTerminalLoginResponseSchema,
 });
 
+export const providersCreateKiroProfileV10 = defineRpcContract({
+  method: "providers.createKiroProfile",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: providersCreateKiroProfileRequestSchema,
+  responseSchema: providersCreateKiroProfileResponseSchema,
+});
+
+// A minor could drop the account at an older host and sign in to the wrong home.
+export const providersStartTerminalLoginV30 = defineRpcContract({
+  method: "providers.startTerminalLogin",
+  schemaVersion: { major: 3, minor: 0 } as const,
+  requestSchema: providersStartTerminalLoginRequestSchemaV30,
+  responseSchema: providersStartTerminalLoginResponseSchema,
+});
+export const providersStartTerminalLoginUpgradeV20ToV30 = defineUpgradePath<
+  typeof providersStartTerminalLoginV20,
+  typeof providersStartTerminalLoginV30
+>({
+  from: providersStartTerminalLoginV20.schemaVersion,
+  to: providersStartTerminalLoginV30.schemaVersion,
+  upgradeRequest: (request) => ({ ...request, profileId: null }),
+  upgradeResponse: (response) => response,
+});
+
+export const providersStartTerminalLoginDowngradeV30ToV20 = defineDowngradePath<
+  typeof providersStartTerminalLoginV30,
+  typeof providersStartTerminalLoginV20
+>({
+  from: providersStartTerminalLoginV30.schemaVersion,
+  to: providersStartTerminalLoginV20.schemaVersion,
+  downgradeRequest: ({ profileId, ...request }) =>
+    profileId === null
+      ? { ok: true, value: request }
+      : {
+          ok: false,
+          error: {
+            code: "DOWNGRADE_UNSUPPORTED",
+            message:
+              "Update Traycer on this computer to sign in to a separate account.",
+          },
+        },
+  downgradeResponse: (response) => ({ ok: true, value: response }),
+});
+
 export const providersStartTerminalLoginUpgradeV10ToV20 = defineUpgradePath<
   typeof providersStartTerminalLoginV10,
   typeof providersStartTerminalLoginV20
@@ -9113,7 +9185,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
   "comments.listThreads": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 4,
+      latestMinor: 6,
       versions: {
         0: {
           contract: commentsListThreadsV10,
@@ -9141,6 +9213,14 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
         4: {
           contract: commentsListThreadsV14,
           upgradeFromPreviousVersion: commentsListThreadsUpgradeV13ToV14,
+        },
+        5: {
+          contract: commentsListThreadsV15,
+          upgradeFromPreviousVersion: commentsListThreadsUpgradeV14ToV15,
+        },
+        6: {
+          contract: commentsListThreadsV16,
+          upgradeFromPreviousVersion: commentsListThreadsUpgradeV15ToV16,
         },
       },
       downgradePathsFromLatest: {},
@@ -9232,6 +9312,32 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
+  "chat.listWaitingRequests": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: chatListWaitingRequestsV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "chat.settleWaitingRequest": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: chatSettleWaitingRequestV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
   // Older hosts leave the app counting the replies in its loaded rows.
   "chat.unreadReplies": {
     degrade: { kind: "unsupported" },
@@ -9290,7 +9396,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
   "chat.search": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 4,
+      latestMinor: 5,
       versions: {
         0: { contract: chatSearchV10, upgradeFromPreviousVersion: null },
         // The `reply` tier and the `person` role filter. Response growth is
@@ -9314,6 +9420,10 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
         4: {
           contract: chatSearchV14,
           upgradeFromPreviousVersion: chatSearchUpgradeV13ToV14,
+        },
+        5: {
+          contract: chatSearchV15,
+          upgradeFromPreviousVersion: chatSearchUpgradeV14ToV15,
         },
       },
       downgradePathsFromLatest: {},
@@ -11068,6 +11178,20 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     },
     degrade: { kind: "unsupported" },
   },
+  // Optional read from the task's selected artifact index.
+  "epic.index.read": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicIndexReadV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
   // Optional (non-floor) capabilities: the artifact index questions
   // (`epic/index-questions.ts`), answered by the computer serving the task's
   // index. An old peer answers E_HOST_UNSUPPORTED and still serves the whole
@@ -11441,7 +11565,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   "epic.listCommentThreads": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 4,
+      latestMinor: 6,
       versions: {
         0: {
           contract: epicListCommentThreadsV10,
@@ -11467,6 +11591,14 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
         4: {
           contract: epicListCommentThreadsV14,
           upgradeFromPreviousVersion: epicListCommentThreadsUpgradeV13ToV14,
+        },
+        5: {
+          contract: epicListCommentThreadsV15,
+          upgradeFromPreviousVersion: epicListCommentThreadsUpgradeV14ToV15,
+        },
+        6: {
+          contract: epicListCommentThreadsV16,
+          upgradeFromPreviousVersion: epicListCommentThreadsUpgradeV15ToV16,
         },
       },
       downgradePathsFromLatest: {},
@@ -11730,11 +11862,18 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   // `unsupported`, and the conversation view reads the whole feed as before.
   "host.communicationGraph.readPairPage": {
     2: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: hostCommunicationGraphReadPairPageV20,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: hostCommunicationGraphReadPairPageV21,
+          upgradeFromPreviousVersion:
+            hostCommunicationGraphReadPairPageUpgradeV20ToV21,
+          // Only a receipt lookup can return not-found. It requires this minor.
+          responseGrowthProjectionGated: true,
         },
       },
       downgradePathsFromLatest: {},
@@ -11744,11 +11883,17 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   // The same page of a team environment's feed. Only the pool serves it.
   "environment.communicationGraph.readPairPage": {
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: environmentCommunicationGraphReadPairPageV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: environmentCommunicationGraphReadPairPageV11,
+          upgradeFromPreviousVersion:
+            environmentCommunicationGraphReadPairPageUpgradeV10ToV11,
+          responseGrowthProjectionGated: true,
         },
       },
       downgradePathsFromLatest: {},
@@ -14841,6 +14986,19 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
+  "providers.createKiroProfile": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: providersCreateKiroProfileV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
   "providers.startTerminalLogin": {
     degrade: { kind: "unsupported" },
     1: {
@@ -14864,6 +15022,38 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
       },
       downgradePathsFromLatest: {
         1: providersStartTerminalLoginDowngradeV20ToV10,
+      },
+    },
+    3: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: providersStartTerminalLoginV30,
+          upgradeFromPreviousVersion:
+            providersStartTerminalLoginUpgradeV20ToV30,
+        },
+      },
+      downgradePathsFromLatest: {
+        2: providersStartTerminalLoginDowngradeV30ToV20,
+        1: defineDowngradePath<
+          typeof providersStartTerminalLoginV30,
+          typeof providersStartTerminalLoginV10
+        >({
+          from: providersStartTerminalLoginV30.schemaVersion,
+          to: providersStartTerminalLoginV10.schemaVersion,
+          downgradeRequest: (request) => {
+            const down =
+              providersStartTerminalLoginDowngradeV30ToV20.downgradeRequest(
+                request,
+              );
+            return down.ok
+              ? providersStartTerminalLoginDowngradeV20ToV10.downgradeRequest(
+                  down.value,
+                )
+              : down;
+          },
+          downgradeResponse: (response) => ({ ok: true, value: response }),
+        }),
       },
     },
   },
@@ -15309,11 +15499,15 @@ const HOST_RPC_DRAFTS_REGISTRY_DEFINITION = {
   "drafts.deleteChecked": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: draftsDeleteCheckedV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: draftsDeleteCheckedV11,
+          upgradeFromPreviousVersion: draftsDeleteCheckedUpgradeV10ToV11,
         },
       },
       downgradePathsFromLatest: {},
@@ -17842,7 +18036,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
   // released floor (`released-floor.ts`), which is fail-closed on the name set.
   "epic.state.subscribe": {
     1: {
-      latestMinor: 9,
+      latestMinor: 11,
       versions: {
         0: {
           contract: epicStateSubscribeV10,
@@ -17873,6 +18067,10 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
         // 1.9's tombstones gain optional removal attribution and takeover pointers;
         // the host strips both for subscribers below 1.9.
         9: { contract: epicStateSubscribeV19 },
+        // 1.10's thread rows gain the words beside a quote.
+        10: { contract: epicStateSubscribeV110 },
+        // 1.11's thread rows gain the board a spot is on.
+        11: { contract: epicStateSubscribeV111 },
       },
     },
     // `@2` drops the artifact rows and tombstones, which ride
@@ -17881,9 +18079,10 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
     // client advertises `@1` only until it reads the index lane
     // (`CLIENT_SERVED_STREAM_MAJORS`).
     2: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: { contract: epicStateSubscribeV20 },
+        1: { contract: epicStateSubscribeV21 },
       },
     },
   },
@@ -17924,7 +18123,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
   // (`EPIC_STATUS_CONVERSION_LOSS_MINOR`, `EPIC_STATUS_LESSON_MINOR`).
   "epic.status.subscribe": {
     1: {
-      latestMinor: 6,
+      latestMinor: 7,
       versions: {
         0: {
           contract: epicStatusSubscribeV10,
@@ -17946,6 +18145,9 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
         },
         6: {
           contract: epicStatusSubscribeV16,
+        },
+        7: {
+          contract: epicStatusSubscribeV17,
         },
       },
     },

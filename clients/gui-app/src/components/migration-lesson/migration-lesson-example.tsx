@@ -62,10 +62,11 @@ function ExampleList(): ReactNode {
   const [state, setState] = useState(NOTHING_LIT_OR_OPEN);
   const [side, setSide] = useState<BeforeNowSide>("now");
   return (
-    <WindowPlaces side={side} lit={state.lit}>
+    <WindowPlaces side={side} view={state}>
       <BeforeNowView
         shown={{ side, onSideChange: setSide }}
         pairs={EXAMPLE_PAIRS}
+        found={null}
         state={state}
         onStateChange={setState}
         nowSlot="An example task"

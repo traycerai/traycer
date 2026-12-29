@@ -6,7 +6,7 @@ import {
   indexStreamClientFactory,
   rootEntries,
 } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
-import { createArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
+import { createArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-stream-session";
 import { ArtifactIndexSessionContext } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";

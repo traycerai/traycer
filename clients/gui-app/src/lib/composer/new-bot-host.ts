@@ -20,7 +20,7 @@ import { dispatchRefusesHost } from "@/hooks/host/use-pool-computer-unavailable"
  * first bot of a new task.
  */
 
-/** The team the task is on, by its access list. */
+/** The team that owns the task, by its access list. */
 export type NewBotTaskTeam =
   | { readonly kind: "read"; readonly teamId: string | null }
   /** Asked, and not answered yet. */
@@ -60,7 +60,10 @@ export type NewBotHostTier = "last-used" | "effective" | "computer" | "sandbox";
 export interface NewBotHostAnswer {
   readonly hostId: string | null;
   readonly tier: NewBotHostTier | null;
-  /** False only for this machine while its owner is being read: Send waits. */
+  /**
+   * False for this machine while its owner is being read, and for a person's
+   * host while the task's is: Send waits.
+   */
   readonly ownerRead: boolean;
   /** A draft with a folder or a model of this host may hold it at once. */
   readonly holdable: boolean;
@@ -80,7 +83,7 @@ export interface NewBotHostAnswer {
    * to be on that team. A draft holds it no longer.
    */
   readonly foreignHostId: string | null;
-  /** This machine, while its owner is still being read. */
+  /** This machine, while its owner or the task's is still being read. */
   readonly ownerUnreadHostId: string | null;
 }
 
@@ -89,6 +92,7 @@ interface Candidate {
   readonly tier: NewBotHostTier;
 }
 
+/** `owner-unread` waits for the host's or the task's owner, `team-unread` is passed over. */
 type Allowed = "yes" | "no" | "owner-unread" | "team-unread";
 
 export function newBotHost(facts: NewBotHostFacts): NewBotHostAnswer {
@@ -118,9 +122,10 @@ function firstInOrder(facts: NewBotHostFacts): NewBotHostAnswer {
   let waitsForTeam = false;
   for (const { host, tier } of candidatesInOrder(facts)) {
     if (servingUnlisted && tier !== "last-used") break;
-    if (neverByItself(host) || facts.olderHostIds.has(host.hostId)) continue;
+    if (barredFromDefault(host, facts)) continue;
     const allowed = allowedForTask(host, facts);
-    if (allowed === "team-unread") waitsForTeam = true;
+    if (allowed === "team-unread" || facts.team?.kind === "pending")
+      waitsForTeam = true;
     if (allowed === "no" || allowed === "team-unread") continue;
     const ownerRead = allowed === "yes";
     const holdable = ownerRead && !wakingSandbox(host);
@@ -279,6 +284,14 @@ function neverByItself(host: HostScopeOption): boolean {
   return group === "agent-sandbox" || group === "hidden";
 }
 
+/** Never the default, whoever owns the task. */
+function barredFromDefault(
+  host: HostScopeOption,
+  facts: NewBotHostFacts,
+): boolean {
+  return neverByItself(host) || facts.olderHostIds.has(host.hostId);
+}
+
 /** The computer that serves the app, or this one while it is about to. */
 function servesOrWill(host: HostScopeOption, facts: NewBotHostFacts): boolean {
   return (
@@ -287,7 +300,22 @@ function servesOrWill(host: HostScopeOption, facts: NewBotHostFacts): boolean {
   );
 }
 
-/** Starting a bot on a team's host attaches the task to that team. */
+/** The team known to own the task; `null` for a person's, or not known. */
+function knownTaskTeamId({ team }: NewBotHostFacts): string | null {
+  return team?.kind === "read" ? team.teamId : null;
+}
+
+/** The viewer's own host, for any task but one a team owns. */
+function personsHostAllowed(
+  ownerId: string | null,
+  facts: NewBotHostFacts,
+): Allowed {
+  if (knownTaskTeamId(facts) !== null) return "no";
+  if (ownerId !== null && ownerId !== facts.viewerId) return "no";
+  return facts.team?.kind === "pending" ? "owner-unread" : "yes";
+}
+
+/** A person's task takes the person's hosts, a team's task that team's. */
 function allowedForTask(
   host: HostScopeOption,
   facts: NewBotHostFacts,
@@ -296,12 +324,10 @@ function allowedForTask(
   const owner = hostChoiceOwner(host);
   switch (owner.kind) {
     case "user":
-      return owner.id === null || owner.id === facts.viewerId ? "yes" : "no";
+      return personsHostAllowed(owner.id, facts);
     case "team":
       if (facts.team?.kind === "pending") return "team-unread";
-      return facts.team?.kind === "read" &&
-        owner.id !== null &&
-        facts.team.teamId === owner.id
+      return owner.id !== null && knownTaskTeamId(facts) === owner.id
         ? "yes"
         : "no";
     case "unknown":

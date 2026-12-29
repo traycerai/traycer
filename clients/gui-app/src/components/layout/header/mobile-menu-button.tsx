@@ -29,6 +29,7 @@ export function MobileMenuButton(props: {
       aria-label={unread ? `${props.label}, unread notifications` : props.label}
       data-testid={props.testId}
       onClick={props.onClick}
+      data-status-bar-press=""
     >
       <span className="relative flex size-6.5 shrink-0 items-center justify-center">
         <PanelLeft className="size-4" aria-hidden />

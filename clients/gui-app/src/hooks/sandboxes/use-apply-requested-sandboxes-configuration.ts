@@ -21,6 +21,7 @@ import {
 } from "@/stores/settings/settings-environment-pick-store";
 import {
   clearRequestedSandboxesConfiguration,
+  filterSandboxesList,
   sandboxSettingsRowAnchor,
   selectSandboxesTab,
   useSandboxesPageStore,
@@ -91,6 +92,8 @@ function requestedPick(
         reads,
         personalEnvironmentId,
       );
+    case "filter":
+      return environmentPickFor(request.configuration, reads.configurations);
     case "personal":
     case "team":
       return environmentPickFor(request, reads.configurations);
@@ -104,6 +107,7 @@ function requestedAnchor(request: SandboxesPageRequest): string | null {
       return sandboxSettingsRowAnchor(request.summary.id);
     case "setup":
       return request.anchor;
+    case "filter":
     case "personal":
     case "team":
       return null;
@@ -149,7 +153,11 @@ export function useApplyRequestedSandboxesConfiguration(): void {
       reads.configurations,
       readEnvironmentPickSnapshot(),
     );
-    selectSandboxesTab(configurationKeyOf(shown), tab);
+    const shownKey = configurationKeyOf(shown);
+    selectSandboxesTab(shownKey, tab);
+    if (pick !== null && requested.kind === "filter") {
+      filterSandboxesList(shownKey, requested.filter);
+    }
     clearRequestedSandboxesConfiguration();
   }, [personalEnvironmentId, personalRead, reads, requested]);
 }

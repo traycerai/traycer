@@ -35,6 +35,30 @@ describe("parseLandingTerminalTabRef provider-login origin", () => {
     expect(parsed).not.toHaveProperty("originProviderId");
   });
 
+  it("preserves a managed Kiro profile marker without a legacy provider id", () => {
+    const parsed = parseLandingTerminalTabRef({
+      ...baseTabJson(),
+      origin: "provider-login",
+      originProfileId: "kiro-account-created",
+    });
+    expect(parsed).toMatchObject({
+      origin: "provider-login",
+      originProfileId: "kiro-account-created",
+    });
+    expect(parsed).not.toHaveProperty("originProviderId");
+  });
+
+  it("keeps a provider-login marker when its persisted managed profile is malformed", () => {
+    const parsed = parseLandingTerminalTabRef({
+      ...baseTabJson(),
+      origin: "provider-login",
+      originProfileId: { unexpected: "shape" },
+    });
+    expect(parsed).toMatchObject({ origin: "provider-login" });
+    expect(parsed).not.toHaveProperty("originProfileId");
+    expect(parsed).not.toHaveProperty("originProviderId");
+  });
+
   it("adds neither origin nor originProviderId for a tab with no origin", () => {
     const parsed = parseLandingTerminalTabRef(baseTabJson());
     expect(parsed).not.toBeNull();

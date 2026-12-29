@@ -139,6 +139,8 @@ describe("a pair panel's source of earlier messages", () => {
               result: "page",
               events: [message(4, "an earlier message")],
               next: pairPosition(4),
+              newer: null,
+              anchor: null,
               resumeCursor: HEAD,
             };
           },
@@ -160,6 +162,8 @@ describe("a pair panel's source of earlier messages", () => {
               result: "page",
               events: [message(3, "a team's earlier message")],
               next: null,
+              newer: null,
+              anchor: null,
               resumeCursor: {
                 ...HEAD,
                 ingestVersion: newestTeamMessage.ingestVersion,

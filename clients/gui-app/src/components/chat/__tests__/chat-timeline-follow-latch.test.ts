@@ -5634,6 +5634,137 @@ describe("useChatTimelineFollowLatch", () => {
       },
     );
 
+    // The card settles a pixel taller. Then rows above the field load with a
+    // reply, which puts the field at `grown`, and the list moves the view by
+    // about as much. `seen` is where the field stood in the view until then.
+    it.each([
+      {
+        name: "after its card settled a pixel taller",
+        seen: [399],
+        grown: 1599.375,
+      },
+      {
+        name: "both before and after its card settled a pixel taller",
+        seen: [400, 399],
+        grown: 1599.75,
+      },
+      {
+        name: "with the list's write ahead of the row it was for",
+        seen: [400],
+        grown: 1601.75,
+      },
+    ])(
+      "keeps a focused answer within a pixel of where it was seen $name",
+      ({ seen, grown }) => {
+        const { node, listRef, result, onFollowIntentChange } =
+          mountHeldFollowing();
+        const { content, place } = installContentLayout(node);
+        const field = content.appendChild(document.createElement("textarea"));
+        place(field, { offset: 1400, height: 40 });
+        listRef.setContentLength(1500);
+        field.focus();
+        fireAnnouncedListAdjust(node, { scrollTop: 1001, scrollHeight: 1501 });
+
+        place(field, { offset: grown, height: 40 });
+        fireAnnouncedListAdjust(node, { scrollTop: 1201, scrollHeight: 2447 });
+        result.current.followEndIfPermitted();
+
+        // The browser puts the view on whole pixels.
+        const scrollTop = Math.round(node.scrollTop);
+        shim.setGeometry(node, { scrollTop });
+        for (const top of seen) {
+          expect(Math.abs(grown - scrollTop - top)).toBeLessThanOrEqual(1);
+        }
+        result.current.followEndIfPermitted();
+        expect(node.scrollTop).toBe(scrollTop);
+        expect(onFollowIntentChange).toHaveBeenLastCalledWith(false);
+      },
+    );
+
+    it("leaves a focused answer a fraction of a pixel off when the page is zoomed out", () => {
+      // At 80 % the browser moves the view in steps of 1.25 px.
+      vi.stubGlobal("devicePixelRatio", 0.8);
+      const { node, listRef, result, onFollowIntentChange } =
+        mountHeldFollowing();
+      const { content, place } = installContentLayout(node);
+      const field = content.appendChild(document.createElement("textarea"));
+      place(field, { offset: 1400, height: 40 });
+      listRef.setContentLength(1500);
+      field.focus();
+      // The list moves the view before the row it is for has all its height.
+      place(field, { offset: 1400.28125, height: 40 });
+      fireAnnouncedListAdjust(node, {
+        scrollTop: 1001.25,
+        scrollHeight: 1501.25,
+      });
+
+      place(field, { offset: 1601.421875, height: 40 });
+      fireAnnouncedListAdjust(node, {
+        scrollTop: 1201.25,
+        scrollHeight: 2447,
+      });
+      result.current.followEndIfPermitted();
+
+      expect(node.scrollTop).toBe(1201.25);
+      expect(onFollowIntentChange).toHaveBeenLastCalledWith(false);
+    });
+
+    // The card settled a pixel lower while the field had the caret, and a reply
+    // comes in below. The field is close enough to be left alone.
+    it.each([
+      {
+        zoom: "at full size",
+        ratio: 1,
+        rowTop: 1350,
+        settledPx: 1,
+        fromPlacePx: 0.5,
+      },
+      {
+        zoom: "zoomed out",
+        ratio: 0.8,
+        rowTop: 1350.28125,
+        settledPx: 1.25,
+        fromPlacePx: 0,
+      },
+    ])(
+      "takes the anchor from where a focused answer is kept $zoom",
+      ({ ratio, rowTop, settledPx, fromPlacePx }) => {
+        vi.stubGlobal("devicePixelRatio", ratio);
+        const { node, listRef, result } = mountHeldFollowing();
+        const { content, place } = installContentLayout(node);
+        const row = content.appendChild(document.createElement("div"));
+        const field = row.appendChild(document.createElement("textarea"));
+        place(row, { offset: 1350, height: 150 });
+        place(field, { offset: 1400, height: 40 });
+        listRef.setContentLength(1500);
+        const base = listRef.current.getState();
+        vi.spyOn(listRef.current, "getState").mockImplementation(() => ({
+          ...base,
+          contentLength: node.scrollHeight,
+          data: [{ kind: "hydrated", key: "a", model: { id: "a" } }],
+          startBuffered: 0,
+          endBuffered: 0,
+          elementAtIndex: () => row,
+        }));
+        field.focus();
+        const settled = 1000 + settledPx;
+        place(row, { offset: rowTop, height: 150 });
+        place(field, { offset: rowTop + 50, height: 40 });
+        fireAnnouncedListAdjust(node, {
+          scrollTop: settled,
+          scrollHeight: 1500 + settledPx,
+        });
+
+        shim.setGeometry(node, { scrollHeight: 2247 });
+        result.current.followEndIfPermitted();
+
+        expect(node.scrollTop).toBe(settled);
+        expect(
+          result.current.readerAnchor.getSnapshot().capture?.rows[0].screenTop,
+        ).toBe(rowTop - settled + fromPlacePx);
+      },
+    );
+
     /** A followed chat at its end, 500 px high of 1500, with the caret in the
      *  answer of its last row: 150 px of it, and nothing below. The list places
      *  its rows from the foot of its header. */

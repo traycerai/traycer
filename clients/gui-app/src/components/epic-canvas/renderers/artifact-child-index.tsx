@@ -1,3 +1,4 @@
+import { artifactIndexPinConfirmsAbsence } from "@/stores/epics/artifact-index/artifact-index-record-evidence";
 import { useCallback, useMemo, useRef, useState, type MouseEvent } from "react";
 import { ChevronDown, ChevronRight, Folder, FolderOpen } from "lucide-react";
 import { v4 as uuidv4 } from "uuid";
@@ -204,7 +205,12 @@ function IndexedChildIndex(
     start,
   );
   const list = useRef<HTMLDivElement>(null);
-  const window = useScrollAreaWindow(list, tree.count, BODY_SCROLL_SELECTOR);
+  const window = useScrollAreaWindow(
+    list,
+    tree.count,
+    BODY_SCROLL_SELECTOR,
+    null,
+  );
   const { offsets, pinMount } = useArtifactIndexViewportRows(tree, window);
   const toggle = useCallback((row: ChildFolderTreeRow): void => {
     setExpanded((previous) => {
@@ -332,7 +338,7 @@ function answeredGone(
 ): boolean {
   const { state } = readArtifactPin(session, artifactId, "row");
   return (
-    (state === "deleted" || state === "unknownId") &&
+    artifactIndexPinConfirmsAbsence(session, state) &&
     session.pinAnswerConfirmed(artifactId)
   );
 }

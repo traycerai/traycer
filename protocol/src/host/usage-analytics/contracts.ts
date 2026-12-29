@@ -344,7 +344,7 @@ export const hostSandboxUsageSummaryV20 = defineRpcContract({
   responseSchema: hostSandboxUsageSummaryResponseSchemaV20,
 });
 
-/** A `@1.0` page is by charge and carries no daily totals. */
+/** A `@1.0` page is by charge and carries no daily totals or sandbox labels. */
 export const hostSandboxUsageSummaryUpgradeV10ToV20 = defineUpgradePath<
   typeof hostSandboxUsageSummaryV10,
   typeof hostSandboxUsageSummaryV20
@@ -359,6 +359,7 @@ export const hostSandboxUsageSummaryUpgradeV10ToV20 = defineUpgradePath<
     ...response,
     totals: response.totals === null ? null : { ...response.totals, days: [] },
     sortedBy: response.totals === null ? null : "charge",
+    sandboxes: response.sandboxes.map((row) => ({ ...row, label: null })),
   }),
 });
 
@@ -401,7 +402,7 @@ export const hostSandboxUsageSummaryDowngradeV20ToV10 = defineDowngradePath<
     return { ok: true, value: { ...request, page } };
   },
   downgradeResponse: (response) => {
-    const { sortedBy: _sortedBy, totals, ...rest } = response;
+    const { sortedBy: _sortedBy, totals, sandboxes, ...rest } = response;
     return {
       ok: true,
       value: {
@@ -413,6 +414,7 @@ export const hostSandboxUsageSummaryDowngradeV20ToV10 = defineDowngradePath<
                 settledAmountMc: totals.settledAmountMc,
                 sandboxCount: totals.sandboxCount,
               },
+        sandboxes: sandboxes.map(({ label: _label, ...row }) => row),
       },
     };
   },

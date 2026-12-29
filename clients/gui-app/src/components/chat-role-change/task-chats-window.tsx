@@ -1,5 +1,5 @@
 import { useMemo, useState, type ReactNode } from "react";
-import { BotMessageSquare, Search } from "lucide-react";
+import { BotMessageSquare } from "lucide-react";
 import { AskWhatCanChange } from "@/components/chat-role-change/ask-what-can-change";
 import { ChatChangeRowEnd } from "@/components/chat-role-change/chat-change-row-end";
 import { ChatPullArea } from "@/components/chat-role-change/chat-pull-area";
@@ -12,21 +12,24 @@ import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import {
   archivedChats,
   beforeNowPairs,
-  groupsWithName,
+  chatsOfGroups,
   nowCounts,
   type BeforeNowChat,
 } from "@/components/migration-lesson/before-now-pairs";
 import {
+  JUST_OPENED,
   NOTHING_LIT_OR_OPEN,
-  type BeforeNowState,
+  withLit,
 } from "@/components/migration-lesson/before-now-state";
+import { NowView } from "@/components/migration-lesson/before-now-view";
+import { FindAChat } from "@/components/migration-lesson/find-a-chat";
 import {
-  ArchivedLine,
-  NowView,
-} from "@/components/migration-lesson/before-now-view";
-import { lessonChats } from "@/components/migration-lesson/lesson-chats";
+  isSameChat,
+  lessonChats,
+} from "@/components/migration-lesson/lesson-chats";
 import { NotKnownChatLine } from "@/components/migration-lesson/not-known-chat-line";
 import { useLessonRows } from "@/components/migration-lesson/use-lesson-rows";
+import { useSearch } from "@/components/migration-lesson/use-search";
 import { taskChatIdentity } from "@/components/task-bots/chat-authority";
 import { useBlockingLayerClaim } from "@/components/layout/shell/blocking-layer-claim";
 import { useTabSurfaceActivity } from "@/components/layout/tab-surface-activity-hooks";
@@ -40,13 +43,9 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
-import {
-  InputGroup,
-  InputGroupAddon,
-  InputGroupInput,
-} from "@/components/ui/input-group";
 import { keepNoticesAbove } from "@/components/ui/notice-clearance";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
+import { useStableItems } from "@/hooks/ui/use-stable-items";
 import { useTaskBotOrder } from "@/hooks/organization/organization-bot-orders";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { ownBotsInOrder } from "@/lib/bots-in-tasks/bot-order";
@@ -61,7 +60,6 @@ import {
 } from "@/stores/task-bots/task-chats-window-store";
 
 const TITLE = "Bots, threads and workers";
-const FIND_A_CHAT = "Find a chat";
 
 /** The entry of the task's menu. It asks the computers while the menu is open. */
 export function TaskChatsMenuItem(props: {
@@ -134,19 +132,28 @@ function Content(props: {
   const { epicId, onClose } = props;
   const { rows, areWhole } = useLessonRows();
   const order = useTaskBotOrder(epicId);
+  const chats = useStableItems(
+    useMemo(() => lessonChats(rows, 0), [rows]),
+    isSameChat,
+  );
   const { pairs, groups, archived } = useMemo(() => {
-    const list = lessonChats(rows, 0);
-    const all = beforeNowPairs(list);
+    const all = beforeNowPairs(chats);
+    const inOrder = ownBotsInOrder(
+      all.flatMap((pair) => pair.now),
+      ({ top }) => top.id,
+      order,
+    );
     return {
-      pairs: all,
-      groups: ownBotsInOrder(
-        all.flatMap((pair) => pair.now),
-        ({ top }) => top.id,
-        order,
-      ),
-      archived: archivedChats(list, all).now,
+      pairs: inOrder.map((group) => ({
+        id: group.top.id,
+        before: [],
+        now: [group],
+        movedUnder: null,
+      })),
+      groups: inOrder,
+      archived: archivedChats(chats, all).now,
     };
-  }, [rows, order]);
+  }, [chats, order]);
   const hostIds = useMemo(
     () => [...new Set(rows.allIds.flatMap((id) => rows.byId[id].hostId ?? []))],
     [rows],
@@ -155,23 +162,29 @@ function Content(props: {
   const inFront = useChatInActivePane(
     rows.allIds.map((id) => taskChatIdentity(rows.byId[id], hostId)),
   );
-  const [view, setView] = useState((): BeforeNowState => {
-    const group = groups.find(({ top, threads, workers }) =>
-      [{ chat: top }, ...threads, ...workers].some(
-        ({ chat }) => chat.id === inFront,
-      ),
+  const [visit, setView] = useState(() => {
+    const group = groups.find((each) =>
+      chatsOfGroups([each]).some(({ id }) => id === inFront),
     );
-    return inFront === null || group === undefined
-      ? NOTHING_LIT_OR_OPEN
-      : {
-          lit: { chatId: inFront, from: "before" },
-          open: new Set([group.top.id]),
-        };
+    if (inFront === null || group === undefined) return NOTHING_LIT_OR_OPEN;
+    const lit = { chatId: inFront, from: "before" } as const;
+    return {
+      ...withLit(NOTHING_LIT_OR_OPEN, pairs, lit),
+      open: new Map([[group.top.id, JUST_OPENED]]),
+    };
   });
-  useLightDoneChange(epicId, view, setView);
-  const [search, setSearch] = useState("");
-  const wanted = search.trim();
-  const found = wanted === "" ? groups : groupsWithName(groups, wanted);
+  const view = useLightDoneChange({
+    epicId,
+    chatIds: rows.allIds,
+    pairs,
+    view: visit,
+    onViewChange: setView,
+  });
+  const { text, onTextChange, found } = useSearch({
+    pairs,
+    view,
+    onViewChange: setView,
+  });
   const isPhone = useIsMobileViewport();
   // The list from below takes the page's barrier with it when it closes.
   useBlockingLayerClaim(isPhone);
@@ -191,35 +204,17 @@ function Content(props: {
       <DialogHeader className="flex-row flex-wrap items-center justify-between">
         <div>
           <DialogTitle size="lg">{TITLE}</DialogTitle>
-          <PullLine groups={found} />
-        </div>
-        {/* The header keeps room for a close button, which is not here. */}
-        <InputGroup
-          className={
-            isPhone
-              ? "-mr-7 grow basis-full short-landscape:basis-0"
-              : "-mr-7 grow max-sm:basis-full sm:max-w-60 sm:basis-0"
-          }
-        >
-          <InputGroupAddon align="inline-start">
-            <Search className="size-4" aria-hidden />
-          </InputGroupAddon>
-          <InputGroupInput
-            type="search"
-            aria-label={FIND_A_CHAT}
-            placeholder={FIND_A_CHAT}
-            value={search}
-            onChange={(event) => {
-              setSearch(event.target.value);
-            }}
+          <PullLine
+            groups={(found?.pairs ?? pairs).flatMap(({ now }) => now)}
           />
-        </InputGroup>
+        </div>
+        <FindAChat value={text} onChange={onTextChange} />
       </DialogHeader>
       <ChatPullArea groups={groups} onSay={null}>
         {(pull) => (
           <NowView
-            groups={found}
-            isSearched={wanted !== ""}
+            pairs={pairs}
+            found={found}
             state={view}
             onStateChange={setView}
             count={areWhole ? nowCounts(pairs) : null}
@@ -227,19 +222,8 @@ function Content(props: {
             notKnownLine={notKnownLine}
             nowRowEnd={ChatChangeRowEnd}
             pull={pull}
-          >
-            {wanted === "" && areWhole && archived > 0 ? (
-              <ArchivedLine count={archived} />
-            ) : null}
-            {found.length === 0 && wanted !== "" ? (
-              <p
-                role="status"
-                className="px-3 py-2 text-muted-foreground @2xl:px-5"
-              >
-                No chat with that name.
-              </p>
-            ) : null}
-          </NowView>
+            archived={archived}
+          />
         )}
       </ChatPullArea>
       <DialogFooter ref={keepNoticesAbove}>

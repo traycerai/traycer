@@ -43,6 +43,21 @@ export function lessonChats(
     });
 }
 
+/** Whether nothing of a chat changed that the two sides are made of. */
+export function isSameChat(a: BeforeNowChat, b: BeforeNowChat): boolean {
+  return (
+    a.name === b.name &&
+    a.wasUnder === b.wasUnder &&
+    a.kind === b.kind &&
+    a.isUnder === b.isUnder &&
+    a.threadOf === b.threadOf &&
+    a.isNew === b.isNew &&
+    a.isArchived === b.isArchived &&
+    // Each answer brings a new object.
+    JSON.stringify(a.appearance) === JSON.stringify(b.appearance)
+  );
+}
+
 /** What its computer says the chat is, never what its place makes it look like. */
 function kindOf(chat: ChatProjection): BeforeNowChat["kind"] {
   if (chat.threadOf !== undefined) return "thread";

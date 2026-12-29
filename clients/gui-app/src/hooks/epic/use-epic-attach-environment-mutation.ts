@@ -35,7 +35,7 @@ import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-r
 
 /** Shown when the person may not attach the task to the team. */
 export const ATTACH_ENVIRONMENT_REFUSED_COPY =
-  "Ask the task's owner to continue it on a team host.";
+  "This task can't use that team's computers. Choose another computer or sandbox.";
 
 /** Shown when no host of the person's own is connected to send it from. */
 export const ATTACH_ENVIRONMENT_NEEDS_OWN_HOST_COPY =

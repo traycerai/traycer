@@ -2049,6 +2049,7 @@ export class PendingLandingReturnMain {
         return null;
       if (
         !(await this.windows.removeStagedLandingDraft(
+          request.pendingId,
           windowId,
           admission.accountId,
           admission.writeId,
