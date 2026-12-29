@@ -13404,10 +13404,10 @@ function buildChatSessionStore(
       turnId: string | null,
     ): FocusedTurn | undefined => {
       if (view !== "focused" || turnId === null) return undefined;
-      const { messages, liveAssistantMessage: live } = get();
+      const { transcriptWindow, liveAssistantMessage: live } = get();
       return {
         turnId,
-        messages,
+        held: (id) => heldMessageCopy(transcriptWindow, id),
         live: live?.turnId === turnId ? live.blocks : [],
       };
     };
@@ -13419,7 +13419,7 @@ function buildChatSessionStore(
       const live = get().liveAssistantMessage;
       return window.outsideView === "focused" &&
         live &&
-        seatedLiveReplies({ turnId: live.turnId, live: live.blocks, messages })
+        seatedLiveReplies(live, messages)
         ? { liveAssistantMessage: null }
         : {};
     };

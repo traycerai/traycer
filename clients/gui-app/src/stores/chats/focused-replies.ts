@@ -1,6 +1,5 @@
-import { jsonValuesEqual } from "@/lib/json-values-equal";
 import type {
-  OpenContentBlock,
+  OpenContentBlock as Block,
   OpenMessage,
 } from "@traycer/protocol/host/agent/gui/open-harness-wire";
 import { drawsRequestCard } from "@traycer/protocol/persistence/chat-transcript/bots-view";
@@ -11,18 +10,18 @@ type Assistant = Extract<OpenMessage, { role: "assistant" }>;
 
 export interface FocusedTurn {
   readonly turnId: string;
-  readonly messages: readonly OpenMessage[];
-  readonly live: readonly OpenContentBlock[];
+  readonly held: (id: string) => OpenMessage | null;
+  readonly live: readonly Block[];
 }
 
-function delivered(block: OpenContentBlock): boolean {
+function delivered(block: Block): boolean {
   return (
     block.type === "tool_call" &&
     isReplySend(personMessageOf(block), drawsRequestCard(block))
   );
 }
 
-function unfinished(block: OpenContentBlock): boolean {
+function unfinished(block: Block): boolean {
   return (
     block.type === "tool_call" &&
     block.status === "streaming" &&
@@ -30,31 +29,34 @@ function unfinished(block: OpenContentBlock): boolean {
   );
 }
 
-// A range can be withheld or evicted before publication. Retire the live
-// copy only when its replies (or their corrections) actually made it.
-export function seatedLiveReplies(turn: FocusedTurn): boolean {
-  const replies = turn.live.filter(delivered);
-  return (
-    replies.length > 0 &&
-    replies.every((reply) =>
-      turn.messages.some(
-        (message) =>
-          message.role === "assistant" &&
-          message.turnId === turn.turnId &&
-          message.blocks.some(
-            (block) => block.blockId === reply.blockId && !unfinished(block),
-          ),
-      ),
-    )
-  );
+// A range can be withheld or evicted. Check the records actually published.
+export function seatedLiveReplies(
+  live: { readonly blocks: readonly Block[]; readonly turnId: string },
+  messages: readonly OpenMessage[],
+): boolean {
+  const missing = new Set(live.blocks.filter(delivered).map((b) => b.blockId));
+  if (!missing.size) return false;
+  for (const m of messages) {
+    if (m.role !== "assistant" || m.turnId !== live.turnId) continue;
+    for (const block of m.blocks)
+      if (!unfinished(block)) missing.delete(block.blockId);
+    if (!missing.size) return true;
+  }
+  return false;
+}
+
+interface Body {
+  readonly chosen: Assistant;
+  readonly byId: Map<string, Block>;
+  readonly edits: Map<Block, Block[]>;
+  pending: Block[];
 }
 
 /**
- * Each side counts writes to its own record.
- * A higher version can include work we missed but predate our latest reply.
- * A locally advanced version can include writes to a new record we haven't
- * seen yet. Reconcile by block ID across this one turn before the ledger
- * charges the bodies. Keep the raw answer intact for repair certification.
+ * Versions order writes within one record. A reconnect can miss earlier
+ * writes, and a steer can send deltas to a temporary owner. Follow the
+ * host's block placement without disturbing the version choice for any
+ * other work. Both inputs stay intact for repair and byte accounting.
  */
 export function carryFocusedReplies(
   turn: FocusedTurn | undefined,
@@ -62,110 +64,74 @@ export function carryFocusedReplies(
   selected: readonly OpenMessage[],
 ): readonly OpenMessage[] {
   if (!turn) return selected;
-  const matches = (m: OpenMessage): m is Assistant =>
-    m.role === "assistant" && m.turnId === turn.turnId;
-  const incoming = served.filter(matches);
-  if (!incoming.length) return selected;
-  const previous = [
-    ...turn.messages.filter(matches).flatMap((m) => m.blocks),
-    ...turn.live,
-  ];
-  const { owners, replies } = replyOwners(incoming, previous);
-  if (!replies.size) return selected;
-
-  const bodies = new Map<string, OpenContentBlock[]>();
-  for (const record of selected.filter(matches)) {
-    const blocks: OpenContentBlock[] = [];
-    for (const block of record.blocks) {
-      const owner = owners.get(block.blockId);
-      if (owner && owner.messageId !== record.messageId) continue;
-      blocks.push(replies.get(block.blockId) ?? block);
-      replies.delete(block.blockId);
+  const records = served.filter(
+    (m): m is Assistant => m.role === "assistant" && m.turnId === turn.turnId,
+  );
+  if (!records.length) return selected;
+  const held = records
+    .map((m) => turn.held(m.messageId))
+    .filter(
+      (m): m is Assistant =>
+        m?.role === "assistant" && m.turnId === turn.turnId,
+    );
+  const chosen = selected.filter(
+    (m): m is Assistant => m.role === "assistant" && m.turnId === turn.turnId,
+  );
+  if (!turn.live.length && records.length === 1 && chosen[0] === held[0])
+    return selected;
+  if (!turn.live.some(delivered) && !held.some((m) => m.blocks.some(delivered)))
+    return selected;
+  const bodies = new Map<string, Body>();
+  for (const m of chosen)
+    bodies.set(m.messageId, {
+      chosen: m,
+      byId: new Map(m.blocks.map((b) => [b.blockId, b])),
+      edits: new Map(),
+      pending: [],
+    });
+  const owners = new Map<string, { body: Body; block: Block }>();
+  for (const m of records) {
+    const body = bodies.get(m.messageId);
+    if (body)
+      for (const block of m.blocks) owners.set(block.blockId, { body, block });
+  }
+  // A missing run follows its nearest known predecessor into that record.
+  // Flush it before the next shared block, or after any missed progress at the end.
+  let predecessor: Body | undefined;
+  function visit(blocks: readonly Block[], original: Body | undefined) {
+    for (const block of blocks) {
+      const wire = owners.get(block.blockId);
+      if (wire) predecessor = wire.body;
+      const target = predecessor ?? original;
+      if (!target) continue;
+      const existing = target.byId.get(block.blockId);
+      if (existing && target.pending.length) {
+        target.edits.set(existing, [...target.pending, existing]);
+        target.pending = [];
+      }
+      if (!delivered(block)) continue;
+      if (original && original !== target) original.edits.set(block, []);
+      if (!existing)
+        target.pending.push(
+          wire && !unfinished(wire.block) ? wire.block : block,
+        );
+      else if (unfinished(existing)) {
+        const group = target.edits.get(existing) ?? [existing];
+        group[group.length - 1] = block;
+        target.edits.set(existing, group);
+      }
     }
-    bodies.set(record.messageId, blocks);
   }
-
-  // A preferred local record can itself lack a reply that the host now
-  // places here. Restore those first, then insert missing local sends in
-  // their held order, before the next surviving block or at the tail.
-  for (const owner of incoming) {
-    if (!replies.size) break;
-    const body = bodies.get(owner.messageId);
-    if (body) insertReplies([body], owner.blocks, replies);
-  }
-  if (replies.size) insertReplies([...bodies.values()], previous, replies);
-  return selected.map((record, i) => {
-    if (!matches(record)) return record;
-    const blocks = bodies.get(record.messageId);
-    if (
-      !blocks ||
-      (blocks.length === record.blocks.length &&
-        blocks.every((block, j) => block === record.blocks[j]))
-    )
-      return record;
-    // Moving the post-steer writes off their temporary owner also retires
-    // its local counter. One block can have consumed several deltas.
-    const wire = served[i];
-    if (
-      wire.role === "assistant" &&
-      jsonValuesEqual(blocks, wire.blocks) &&
-      jsonValuesEqual(record.imageResolutions, wire.imageResolutions)
-    )
-      return wire;
-    return { ...record, blocks };
+  for (const m of held) visit(m.blocks, bodies.get(m.messageId));
+  visit(turn.live, bodies.get(records[records.length - 1].messageId));
+  if (![...bodies.values()].some((b) => b.edits.size || b.pending.length))
+    return selected;
+  return selected.map((m) => {
+    const body = bodies.get(m.messageId);
+    if (!body || (!body.edits.size && !body.pending.length)) return m;
+    const blocks = body.chosen.blocks.flatMap(
+      (block) => body.edits.get(block) ?? [block],
+    );
+    return { ...body.chosen, blocks: blocks.concat(body.pending) };
   });
-}
-
-function replyOwners(
-  incoming: readonly Assistant[],
-  previous: readonly OpenContentBlock[],
-) {
-  const replies = new Map(
-    previous.filter(delivered).map((block) => [block.blockId, block]),
-  );
-  const owners = new Map<string, Assistant>();
-  for (const record of incoming) {
-    for (const block of record.blocks) {
-      owners.set(block.blockId, record);
-      // A delayed start is not a correction. A failure or a finished
-      // replacement is, even if another reply is still missing.
-      if (
-        delivered(block) ||
-        (replies.has(block.blockId) && !unfinished(block))
-      )
-        replies.set(block.blockId, block);
-    }
-  }
-  return { owners, replies };
-}
-
-function insertReplies(
-  bodies: OpenContentBlock[][],
-  order: readonly OpenContentBlock[],
-  missing: Map<string, OpenContentBlock>,
-) {
-  const tail = bodies.at(-1);
-  if (!tail) return;
-  const present = new Set(
-    bodies.flatMap((blocks) => blocks.map((block) => block.blockId)),
-  );
-  const before = new Map<string, OpenContentBlock[]>();
-  let pending: OpenContentBlock[] = [];
-  for (const { blockId } of order) {
-    const reply = missing.get(blockId);
-    if (reply) {
-      pending.push(reply);
-      missing.delete(blockId);
-    } else if (pending.length && present.has(blockId)) {
-      before.set(blockId, pending);
-      pending = [];
-    }
-  }
-  for (const body of bodies) {
-    for (let i = body.length - 1; i >= 0 && before.size; i--) {
-      const group = before.get(body[i].blockId);
-      if (group) body.splice(i, 0, ...group);
-    }
-  }
-  tail.push(...pending);
 }

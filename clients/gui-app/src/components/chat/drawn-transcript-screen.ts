@@ -105,6 +105,24 @@ function tailChanges(
   window: TranscriptWindow,
   unavailable: ReadonlySet<string>,
 ) {
+  // A steer can move a reply to a new slice before a pending send. Insert
+  // it when refreshing the old owner. If its key vanished, the saved
+  // screen still shows the original reply until the index catches up.
+  function isNewSlice(row: ChatMessage) {
+    if (
+      window.outsideView !== "focused" ||
+      window.skeletonComplete ||
+      window.invalidated ||
+      window.indexRevisionRebuilding ||
+      row.runState === null ||
+      !row.turnId
+    )
+      return false;
+    const prior = screen.rows.find(
+      ({ model }) => model.turnId === row.turnId && model.runState !== null,
+    );
+    return prior && rendered.some((model) => model.id === prior.model.id);
+  }
   const end = tailBoundary(screen, rendered);
   const first = rendered.findIndex((row) => screen.runIds.has(row.id));
   const live = liveBackingLookup(window, rendered);
@@ -120,7 +138,10 @@ function tailChanges(
     }
     if (screen.retiredIds.has(row.id) || unavailable.has(row.id)) continue;
     const recent = row.createdAt > screen.tailTime;
-    if (next && isPerson(row) && (i > first || recent || live(row))) {
+    if (
+      next &&
+      (isNewSlice(row) || (isPerson(row) && (i > first || recent || live(row))))
+    ) {
       const batch = before.get(next) ?? [];
       batch.push(row);
       before.set(next, batch);
