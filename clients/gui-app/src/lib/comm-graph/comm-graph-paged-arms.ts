@@ -26,6 +26,7 @@ export interface GraphArmRanges {
   readonly failed: boolean;
   readonly blocked: boolean;
   readonly mayOwnMissingPlace: boolean;
+  readonly replayDisconnected: boolean;
   readonly arrivals: ReadonlyArray<CommGraphArrival>;
 }
 
@@ -140,6 +141,7 @@ export class CommGraphPagedArmSet {
     let failed = false;
     let blocked = false;
     let mayOwnMissingPlace = false;
+    let replayDisconnected = false;
     for (const arm of this.entries.values()) {
       const snapshot = arm.getSnapshot();
       const state = armFeedState(snapshot);
@@ -147,6 +149,7 @@ export class CommGraphPagedArmSet {
       ready &&= !rule.waits;
       failed ||= rule.retry;
       blocked ||= rule.blocks;
+      replayDisconnected ||= rule.waits && snapshot.replayDisconnected;
       mayOwnMissingPlace ||=
         rule.mayOwnMissingPlace || (rule.draws && !snapshot.caughtUp);
       if (snapshot.window !== null) ranges.push(snapshot.window);
@@ -158,6 +161,7 @@ export class CommGraphPagedArmSet {
       failed,
       blocked,
       mayOwnMissingPlace,
+      replayDisconnected,
       arrivals,
     };
   }
