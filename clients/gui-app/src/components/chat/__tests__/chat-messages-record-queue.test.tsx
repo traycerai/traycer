@@ -266,3 +266,46 @@ it.each(["detailed", "focused"] as const)(
     }
   },
 );
+it.each(["focused", "detailed"] as const)(
+  "revokes both windows before publishing refusal on %s",
+  (first) => {
+    const { harness, main, focused, detailed } = openBoth(first);
+    try {
+      main.onQueueChanged({
+        ...base,
+        kind: "queueChanged",
+        queue: { status: "running", items: [prompt] },
+      });
+      let seen = 0;
+      harness.handle.store.subscribe((state) => {
+        if (state.fatalClose?.code !== "EPIC_ACCESS_DENIED") return;
+        seen++;
+        for (const view of [focused, detailed]) {
+          const current = view.getState();
+          expect(current.messages).toHaveLength(0);
+          expect(current.transcriptWindow.turns).toBeUndefined();
+          expect(current.queue.items).toHaveLength(0);
+          expect(current.drainingQueueItems ?? []).toHaveLength(0);
+        }
+      });
+      main.onConnectionStatus(
+        "closed",
+        {
+          kind: "fatalError",
+          signInVerdict: null,
+          details: {
+            code: "EPIC_ACCESS_DENIED",
+            reason: "gone",
+            incompatibleMethods: null,
+            upgradeGuidance: null,
+          },
+        },
+        null,
+        null,
+      );
+      expect(seen).toBe(1);
+    } finally {
+      harness.handle.dispose();
+    }
+  },
+);

@@ -17536,6 +17536,7 @@ function buildChatSessionStore(
         isUnauthorizedClose(event.status, event.reason);
       if (session && revoked) {
         streamGuard.next();
+        transcripts?.revoke();
         resetHydration(null, new Set());
         recovery.dropAll();
         rangeRecordCache.clear();
@@ -17551,6 +17552,11 @@ function buildChatSessionStore(
       if (!revoked || !state.transcriptWindow.turns) return {};
       const transcriptWindow = emptyTranscriptWindow();
       return {
+        pendingUserMessages: [],
+        drainingUserMessages: [],
+        queue: EMPTY_QUEUE,
+        drainingQueueItems: [],
+        transcriptDerived: null,
         messages: [],
         events: [],
         transcriptWindow,

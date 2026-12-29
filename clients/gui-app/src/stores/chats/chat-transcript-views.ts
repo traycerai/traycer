@@ -98,6 +98,7 @@ export interface TranscriptWindowStore {
 }
 
 export interface OwnedChatTranscriptViews {
+  readonly revoke: () => void;
   readonly views: ChatTranscriptViews;
   /**
    * Seats an accepted message in the window beside the session's before the
@@ -641,6 +642,7 @@ export function createChatTranscriptViews(input: {
         return () => listeners.delete(listener);
       },
     },
+    revoke: () => releaseWindow()?.dispose(),
     acceptMessage: (frame) => {
       // Before its snapshot a window has nothing to seat a message beside, and
       // the snapshot carries it. The same goes for the next one of a window
