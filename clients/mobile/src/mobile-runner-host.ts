@@ -1152,13 +1152,11 @@ export class MobileRunnerHost implements IRunnerHost {
               identity.generation,
               credentialVersion,
             ],
-            // A newer publication satisfies a fleet refresh. A directory
-            // caller still needs its own listing, even after losing that race.
-            current: () =>
-              isCurrent() &&
-              matches() &&
-              (consumer === "directory" ||
-                order > this.newestPublishedFleetRead),
+            // A valid late answer can still teach us a host key. Ordering
+            // fences new requests and publication, credentials fence pinning.
+            current: () => isCurrent() && matches(),
+            fleetSuperseded: () =>
+              consumer === "fleet" && order < this.newestPublishedFleetRead,
             deliverSuperseded: consumer === "directory",
             fallback: () => listVolume.note("hosts", "fallbacks"),
           }

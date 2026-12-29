@@ -1957,6 +1957,97 @@ describe("MobileRunnerHost", () => {
       }
     });
 
+    it.each(["ordinary", "hinted", "recovery", "patch"])(
+      "pins a late %s fleet answer without replacing the newer keyless directory",
+      async (mode) => {
+        clearHostKeyPinStore();
+        try {
+          const phone = await phoneLists();
+          const row = {
+            ...registryRow("late", "connectable", null),
+            publicKey: staticKeyHex("late"),
+          };
+          const pqPublicKey = pqKeyWire("late");
+          const older = { hosts: [{ ...row, pqPublicKey }] };
+          const newer = { hosts: [row, listRows.hosts[1]] };
+          const digest = (data: object) =>
+            listAnswerDigest(
+              "hosts",
+              { include: "sandboxState,owner,pqKey" },
+              data,
+            );
+          const hint = { [LIST_CHECK_HEADER]: "hosts/1" };
+          const transport = vi.fn<typeof fetch>();
+          if (mode === "patch" || mode === "recovery") {
+            nativeMocks.httpAnswers.push({
+              status: 200,
+              data: { hosts: [] },
+              headers: hint,
+            });
+            await phone.hosts();
+            if (mode === "recovery")
+              transport.mockResolvedValueOnce(
+                new Response(null, { status: 404 }),
+              );
+          }
+          const answer = (data: { hosts: HostListItem[] }) =>
+            mode === "patch"
+              ? Response.json({
+                  rev: 1,
+                  kind: "patch",
+                  base: digest({ hosts: [] }),
+                  digest: digest(data),
+                  order: data.hosts,
+                })
+              : Response.json(data, {
+                  headers: mode === "ordinary" ? {} : hint,
+                });
+          const sent = Promise.withResolvers<void>();
+          const pending = Promise.withResolvers<Response>();
+          transport
+            .mockImplementationOnce(() => {
+              sent.resolve();
+              return pending.promise;
+            })
+            .mockResolvedValueOnce(answer(newer))
+            .mockResolvedValueOnce(
+              mode === "ordinary"
+                ? answer(newer)
+                : Response.json({
+                    rev: 1,
+                    kind: "unchanged",
+                    base: digest(newer),
+                    digest: digest(newer),
+                  }),
+            );
+          vi.stubGlobal("fetch", transport);
+          const refresh = phone.host.refreshHostFleet();
+          await sent.promise;
+          expect(await phone.hosts()).toStrictEqual(newer);
+          const published = phone.host.selectionFleet.snapshot();
+          pending.resolve(answer(older));
+          expect(await refresh).toEqual({ kind: "published" });
+          expect(phone.host.selectionFleet.snapshot()).toEqual(published);
+          expect
+            .soft(heldHostPqKey(row.hostId, row.publicKey) === pqPublicKey)
+            .toBe(true);
+          const next = await phone.host.listRegisteredHosts(phone.stored.token);
+          expect(next).toStrictEqual({
+            kind: "ok",
+            response: { hosts: [listRows.hosts[1]] },
+          });
+          expect(transport.mock.calls.map(([, init]) => init?.method)).toEqual([
+            ...(mode === "recovery" ? ["POST"] : []),
+            mode === "patch" ? "POST" : "GET",
+            mode === "patch" ? "POST" : "GET",
+            mode === "ordinary" ? "GET" : "POST",
+          ]);
+        } finally {
+          clearHostKeyPinStore();
+        }
+      },
+    );
+
     it.each([
       ["cold", '{"hosts":[]}', "published"],
       ["cold", "<html>proxy</html>", "unavailable"],

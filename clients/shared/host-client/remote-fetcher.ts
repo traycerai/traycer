@@ -136,6 +136,8 @@ export interface HostRegistryCheck {
   current(): boolean;
   /** A directory caller can still need its own answer after a newer fleet won. */
   deliverSuperseded?: boolean;
+  /** Stop new fleet requests while still delivering in-flight rows for pinning. */
+  fleetSuperseded?(): boolean;
   fallback(reason: ListCheckFallback): void;
 }
 
@@ -169,6 +171,7 @@ export async function fetchRegisteredHostsUnpinned(
   let canDiscard = () => true;
   let failure: HostListFetchResult = { kind: "network-error" };
   let pendingRecovery: "invalid" | "unsupported" | null = null;
+  const discardedFleet = { kind: "network-error", discarded: true } as const;
   try {
     const candidate = await check.reader.read({
       scope: {
@@ -182,6 +185,10 @@ export async function fetchRegisteredHostsUnpinned(
       decode: (body) => hostListResponseSchema.parse(body),
       fallback: check.fallback,
       send: async (attempt, dispatch) => {
+        if (check.fleetSuperseded?.()) {
+          failure = discardedFleet;
+          throw new Error("Registry read superseded");
+        }
         const retry = attempt.kind === "ordinary" && attempt.recovery;
         const attribution = retry ? retryListRead(label) : label;
         if (!dispatch()) throw new Error("Registry read superseded");
@@ -235,6 +242,14 @@ export async function fetchRegisteredHostsUnpinned(
         throw new Error("Registry read failed");
       },
     });
+    if (
+      !candidate &&
+      check.fleetSuperseded?.() &&
+      !abort.signal.aborted &&
+      check.current() &&
+      canDiscard()
+    )
+      return discardedFleet;
     // Publication can suppress a refusal or the recovery of a completed
     // check. Only the caller gets this result. A dispatched GET already
     // spent the recovery, even if it failed.
