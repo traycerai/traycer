@@ -1557,6 +1557,45 @@ describe("LegendList estimate recovery", () => {
     });
 
     it.each([
+      {
+        name: "follows their row when another is added above it",
+        next: [{ id: "second" }, { id: "first" }, ...rows(48)],
+        moved: ITEM_HEIGHT_PX,
+      },
+      {
+        name: "stays when rows are added below them",
+        next: [
+          { id: "first" },
+          ...rows(47),
+          { id: "a" },
+          { id: "b" },
+          { id: "row-47" },
+        ],
+        moved: 0,
+      },
+    ])(
+      "$name, for a reader who scrolled up from the new end",
+      async ({ next, moved }) => {
+        const { list, give } = await mountUnderRowCommand();
+        const scrollNode = list.getScrollableNode();
+        give(rows(48));
+        const end = 48 * ITEM_HEIGHT_PX - scrollNode.clientHeight;
+        act(() => {
+          scrollNode.scrollTop = end - ITEM_HEIGHT_PX;
+          fireEvent.scroll(scrollNode);
+        });
+
+        // The new first row takes the reader's row down to where the end was.
+        give([{ id: "first" }, ...rows(48)]);
+        expect(scrollNode.scrollTop).toBe(end);
+
+        give(next);
+        expect(list.getState().scroll).toBe(end + moved);
+        expect(scrollNode.scrollTop).toBe(end + moved);
+      },
+    );
+
+    it.each([
       { name: "kept", data: [...rows(28), ...rows(70).slice(50)] },
       { name: "gone", data: [...rows(30), ...rows(70).slice(51)] },
     ])(
