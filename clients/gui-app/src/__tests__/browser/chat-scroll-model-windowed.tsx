@@ -1,3 +1,4 @@
+import type { ChatAttachmentReadClient } from "@/components/chat/chat-attachment-scope-context";
 import { moveJumpHold } from "@/stores/chats/__tests__/jump-hydration-fixture";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { ran } from "@/components/courier/__tests__/courier-webhook-folds-support";
@@ -179,6 +180,18 @@ const OWNER_ID = "owner-scroll";
 const HOST_ID = "host-scroll";
 /** One skeleton chunk per this many rows, as the host streams the index. */
 const SKELETON_CHUNK_ROWS = 64;
+
+const pictures = new Map<string, Promise<string>>();
+const pictureClient: ChatAttachmentReadClient = {
+  requestWithSignal() {
+    return Promise.reject(new Error("Unexpected artifact read"));
+  },
+  async requestWithOptions(_, { hash }) {
+    const bytesBase64 = await pictures.get(hash);
+    if (!bytesBase64) throw new Error("Missing picture");
+    return { ok: true, bytesBase64, mediaType: "image/png" };
+  },
+};
 
 const params = new URLSearchParams(window.location.search);
 /**
@@ -1180,7 +1193,8 @@ class WindowedHostDouble {
           pinnedUserProviderHandle: null,
         },
         access: { role: "owner", ownerUserId: OWNER_ID, canAct: true },
-        chatRole: { kind: "bot" },
+        chatRole:
+          params.get("view") === "worker" ? { kind: "agent" } : { kind: "bot" },
         accessVerdict: { kind: "allowed" },
         publication: { kind: "published" },
         queue: { status: "idle", items: [] },
@@ -1228,6 +1242,37 @@ class WindowedHostDouble {
         },
       },
     });
+  }
+
+  showPicture(record: AssistantRecord): void {
+    const existing = this.records.find(
+      (row) => row.messageId === record.messageId,
+    );
+    const entry = record.imageResolutions.at(0);
+    if (existing && entry) {
+      this.cb().onBlockDelta({
+        kind: "blockDelta",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: TASK_ID,
+        event: {
+          type: "image_resolution.updated",
+          timestamp: this.now(),
+          messageId: record.messageId,
+          turnId: record.turnId,
+          blockId: record.messageId,
+          entry,
+        },
+      });
+      return;
+    }
+    this.records = [
+      userRecord("before", promptContent("Before"), 1),
+      record,
+      userRecord("after", promptContent("After"), 3),
+    ];
+    this.epoch++;
+    this.restream();
   }
 
   /** Subscribe: the connection opens, then the index is streamed. */
@@ -2073,6 +2118,18 @@ const handle: ChatSessionStoreHandle = createChatSessionStore({
   },
 });
 host.bootstrap();
+if (params.has("pictures")) {
+  Reflect.set(
+    window,
+    "showChatPicture",
+    (message: AssistantRecord, hash: string, bytes: string) => {
+      const pending = Promise.withResolvers<string>();
+      pictures.set(hash, pending.promise);
+      Reflect.set(window, "releaseChatPicture", () => pending.resolve(bytes));
+      host.showPicture(message);
+    },
+  );
+}
 if (params.has("parkedBeforeIndex")) {
   Reflect.set(window, "__parkedBeforeIndex", {
     finish: () => host.finishPassiveFollowRestream(),
@@ -2661,7 +2718,7 @@ const QUESTION_SCOPE = {
   computerOutOfReach: false,
   imageWaitsFor: null,
   hostVersion: null,
-  client: null,
+  client: params.has("pictures") ? pictureClient : null,
 };
 
 if (QUESTION === "secret") recordNegotiatedHostManifest(HOST_ID, {});
@@ -2669,7 +2726,7 @@ if (QUESTION === "secret") recordNegotiatedHostManifest(HOST_ID, {});
 export function WindowedFixture(): ReactElement {
   const body = useMemo(
     () =>
-      QUESTION === null && !EDIT_LAST ? (
+      QUESTION === null && !EDIT_LAST && !params.has("pictures") ? (
         <WindowedFixtureBody />
       ) : (
         <TooltipProvider>

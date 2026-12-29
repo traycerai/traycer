@@ -1,4 +1,5 @@
 import { useState, type CSSProperties, type ReactNode } from "react";
+import { useChatPictureFailure } from "./chat-picture-failure";
 import { cn } from "@/lib/utils";
 import { useChatAttachmentBlobSrc } from "@/lib/attachments/use-attachment-blob-src";
 import { CHAT_IMAGE_MAX_EDGE } from "./chat-image-size";
@@ -74,6 +75,7 @@ export function AttachmentImageFailure(props: {
   readonly alt: string;
   readonly reason: string;
 }): ReactNode {
+  useChatPictureFailure();
   return (
     <span
       className="my-2 inline-block max-w-full text-ui-sm leading-relaxed text-muted-foreground"

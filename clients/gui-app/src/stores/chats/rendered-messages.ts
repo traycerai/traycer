@@ -3973,9 +3973,12 @@ function mergeBotRowFields(
   existing.repliesTo = existing.repliesTo ?? message.repliesTo ?? null;
 }
 
-/** A tool block that is one of the bot's messages to the person. */
-function isPersonSendBlock(block: OpenContentBlock): boolean {
-  return block.type === "tool_call" && personMessageOf(block) !== null;
+/** Tools whose UI needs the original record even when several messages share a row. */
+function needsRecordId(block: OpenContentBlock): boolean {
+  return (
+    block.type === "tool_call" &&
+    (block.toolName === "image_generation" || personMessageOf(block) !== null)
+  );
 }
 
 function recordedUsageCost(usage: OpenAssistantMessage["usage"]): {
@@ -4009,7 +4012,7 @@ function addAssistantMessageToAccumulator(
       index += 1
     ) {
       const block = existing.blocks[index];
-      if (isPersonSendBlock(block) && !sendRecordIds.has(block.blockId)) {
+      if (needsRecordId(block) && !sendRecordIds.has(block.blockId)) {
         sendRecordIds.set(block.blockId, existing.messageId);
       }
     }
@@ -6254,6 +6257,7 @@ function buildAssistantSegments(
           ? {
               ...segment,
               assistantImageContext: {
+                sourceBlockId: block.blockId,
                 epicId: imageProjection.epicId,
                 chatId: imageProjection.chatId,
                 resolutions,
