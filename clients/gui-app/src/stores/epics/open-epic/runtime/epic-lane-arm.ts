@@ -610,7 +610,12 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
       scheduleRecordsReopen();
   }
 
-  function recoverAfterSecurityChange(): void {
+  /**
+   * Asks the status lane again when a reset dropped its answer and no new one
+   * came with it. A refused document can report a changed authority on its
+   * own, and an open status stream does not repeat what it already said.
+   */
+  function askStatusAgainAfterReset(): void {
     const attempt = recordsAttempt;
     environment.scheduler.scheduleMicrotask(() => {
       if (isDisposed() || !statusAttached || recordsAttempt !== attempt) return;
@@ -1282,11 +1287,12 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
       stateReplica.reset(cause);
       if (
         cause.origin === "authority" &&
-        cause.reason === "security-epoch-changed" &&
+        (cause.reason === "security-epoch-changed" ||
+          cause.reason === "authority-epoch-changed") &&
         (requiresMatchedArtifactMode() ||
           sources.needsLegacyRecordsProof?.() === true)
       )
-        recoverAfterSecurityChange();
+        askStatusAgainAfterReset();
     },
 
     /**
@@ -1302,9 +1308,10 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
       // ONE cause, and it is the only authority-side reason that discards
       // bodies without moving the authority epoch.
       //
-      // Every other reason moves it, so the control handler's
-      // `syncToAuthorityEpoch` closes each lane and reopens it under the new
-      // epoch and the seeds arrive on their own. A SECURITY-epoch replacement
+      // Every other reason moves it, or has closed every lane and waits for
+      // the status lane's answer. The control handler's `syncToAuthorityEpoch`
+      // then opens each lane under the epoch that answer names and the seeds
+      // arrive on their own. A SECURITY-epoch replacement
       // does not: the sync finds every lane already bound to the epoch it is
       // syncing to, skips them all, and the still-open subscriptions owe
       // nothing - from the host's side no transition occurred. Mounted editors
