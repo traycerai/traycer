@@ -68,6 +68,7 @@ const managedProfileProviderIds = [
   "claude-code",
   "codex",
   "grok",
+  "kiro",
   "antigravity",
 ] as const;
 export type ManagedProfileProviderId =
