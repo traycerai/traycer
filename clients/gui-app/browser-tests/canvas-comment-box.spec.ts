@@ -31,7 +31,7 @@ import {
   type Box,
   type Point,
 } from "./support/fixtures.ts";
-import { hoverOutline } from "./support/selection-outline.ts";
+import { hoverUntilOutlined } from "./support/selection-outline.ts";
 
 // Where the box of a comment being written on a canvas stands: beside what the
 // comment is on through pans, zooms and drags, at its pane's edge while that is
@@ -82,39 +82,6 @@ async function writeWords(page: Page): Promise<void> {
   await expect(field(page)).toHaveText(WORDS);
 }
 
-/**
- * Moves the pointer over an element of a board until what a press would pick is
- * outlined there. Where the board's page had the pointer, as in full view, a
- * press goes to the page until the app has painted a frame over it: one sent
- * sooner makes no comment, and a move sent sooner is lost.
- */
-async function hoverOnBoard(
-  page: Page,
-  within: Page | Locator,
-  title: string,
-  selector: string,
-): Promise<void> {
-  const at = await pointOnBoard(within, title, selector);
-  const hovered = hoverOutline(within);
-  let aside = 0;
-  await expect
-    .poll(async () => {
-      // A move to where the pointer already is may be none.
-      aside = 1 - aside;
-      await page.mouse.move(at.x + aside, at.y);
-      if ((await hovered.count()) === 0) return Number.POSITIVE_INFINITY;
-      const outlined = await boxOf(hovered);
-      const on = await boxOnBoard(within, title, selector);
-      return Math.max(
-        Math.abs(outlined.x - on.x),
-        Math.abs(outlined.y - on.y),
-        Math.abs(outlined.width - on.width),
-        Math.abs(outlined.height - on.height),
-      );
-    })
-    .toBeLessThanOrEqual(2);
-}
-
 /** Picks an element of a board with the mouse, once the board takes a press. */
 async function pickOnBoard(
   page: Page,
@@ -122,7 +89,9 @@ async function pickOnBoard(
   title: string,
   selector: string,
 ): Promise<void> {
-  await hoverOnBoard(page, within, title, selector);
+  await hoverUntilOutlined(page, within, () =>
+    boxOnBoard(within, title, selector),
+  );
   const at = await pointOnBoard(within, title, selector);
   await page.mouse.click(at.x, at.y);
 }
@@ -1609,7 +1578,9 @@ test.describe("the box while the view moves under it", () => {
     await commentsToggle(page).first().click();
     // A wheel sent before then goes to the page too. The name starts out below
     // the pane, so by the element at its top.
-    await hoverOnBoard(page, page, "A", "#unmarked");
+    await hoverUntilOutlined(page, page, () =>
+      boxOnBoard(page, "A", "#unmarked"),
+    );
     await page.mouse.move(1300, 300);
     await wheelsDelivered(page, [{ deltaX: 0, deltaY: 200 }], 0);
     await expect
