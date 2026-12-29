@@ -386,7 +386,7 @@ describe("move worktree pairing", () => {
     expect(result.current.blocked).toBe(false);
   });
 
-  it.each(["locate", "remove"])(
+  it.each(["replacement", "remove", "restored path"])(
     "blocks a missing added folder until resolved by %s",
     async (resolution) => {
       const fixture = setup();
@@ -407,36 +407,35 @@ describe("move worktree pairing", () => {
       ).toBe(true);
       fireEvent.click(screen.getByRole("button", { name: "Move" }));
       expect(movePressed).not.toHaveBeenCalled();
+      const workspacePath =
+        resolution === "replacement" ? "/work/replacement" : "/work/extra";
       if (resolution === "remove") {
         fireEvent.click(
           screen.getByRole("button", { name: "Move without extra" }),
         );
-        await waitFor(() =>
-          expect(
-            screen.getByRole("button", { name: "Move" }).matches(":disabled"),
-          ).toBe(false),
+      } else {
+        if (resolution === "restored path")
+          harness.absentPaths.delete(workspacePath);
+        fireEvent.click(
+          screen.getByRole("button", { name: "Locate on this host…" }),
         );
-        fireEvent.click(screen.getByRole("button", { name: "Move" }));
-        expect(movePressed).toHaveBeenCalledWith({ entries: [] });
-        return;
+        act(() =>
+          useRemoteFolderPickerStore
+            .getState()
+            .settle({ kind: "prepare", folderPaths: [workspacePath] }),
+        );
       }
-      fireEvent.click(
-        screen.getByRole("button", { name: "Locate on this host…" }),
+      await waitFor(() =>
+        expect(
+          screen.getByRole("button", { name: "Move" }).matches(":disabled"),
+        ).toBe(false),
       );
-      act(() =>
-        useRemoteFolderPickerStore
-          .getState()
-          .settle({ kind: "prepare", folderPaths: ["/work/replacement"] }),
-      );
-      await screen.findByRole("button", { name: "Move without replacement" });
       fireEvent.click(screen.getByRole("button", { name: "Move" }));
       expect(movePressed).toHaveBeenCalledWith({
-        entries: [
-          expect.objectContaining({
-            workspacePath: "/work/replacement",
-            isPrimary: true,
-          }),
-        ],
+        entries:
+          resolution === "remove"
+            ? []
+            : [expect.objectContaining({ workspacePath, isPrimary: true })],
       });
     },
   );

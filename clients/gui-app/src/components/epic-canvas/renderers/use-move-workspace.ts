@@ -169,6 +169,7 @@ function useMoveDraft(targetHostId: string | null) {
   const [draft, setDraft] = useState({
     targetHostId,
     revision: 0,
+    folderRevision: 0,
     edits: EMPTY_EDITS,
     preparing: false,
   });
@@ -176,6 +177,7 @@ function useMoveDraft(targetHostId: string | null) {
     setDraft({
       targetHostId,
       revision: draft.revision + 1,
+      folderRevision: 0,
       edits: EMPTY_EDITS,
       preparing: false,
     });
@@ -198,13 +200,14 @@ function useMoveDraft(targetHostId: string | null) {
     function finish(selection: MoveEdits | null) {
       setDraft((current) => {
         if (current.revision !== draft.revision) return current;
+        if (selection === null) return { ...current, preparing: false };
+        // Locate can restore the same path. Read fresh destination folders
+        // and branches with the edit, even when the path list is unchanged.
         return {
           ...current,
           preparing: false,
-          edits:
-            selection === null
-              ? current.edits
-              : new Map([...current.edits, ...selection]),
+          folderRevision: current.folderRevision + 1,
+          edits: new Map([...current.edits, ...selection]),
         };
       });
     }
@@ -215,6 +218,7 @@ function useMoveDraft(targetHostId: string | null) {
   }
   return {
     visit,
+    folderVisit: visit + "-" + draft.folderRevision,
     edits: draft.edits,
     preparing: draft.preparing,
     prepare,
@@ -253,11 +257,17 @@ function targetPaths(
   return Array.from(paths);
 }
 
+interface PreviewDraft {
+  readonly visit: string;
+  readonly folderVisit: string;
+  readonly edits: MoveEdits;
+}
+
 function useTargetRows(
   input: MoveWorkspaceInput,
   target: Client | null,
   folders: readonly SourceFolder[] | null,
-  draft: { readonly visit: string; readonly edits: MoveEdits },
+  draft: PreviewDraft,
 ) {
   const { visit, edits } = draft;
   const previous = useBinding(target, input, visit);
@@ -288,7 +298,7 @@ function useTargetRows(
   const summaries = useSummaries(
     target,
     checking ? [] : targetPaths([...kept, ...mappings], edits),
-    visit,
+    draft.folderVisit,
   );
   const rows = moveRows(
     folders ?? [],
@@ -349,19 +359,15 @@ function useTargetPairs(
   return { pairs, checking, failed };
 }
 
-function useMovePreview(
-  input: MoveWorkspaceInput,
-  draft: { visit: string; edits: MoveEdits },
-) {
-  const { visit } = draft;
+function useMovePreview(input: MoveWorkspaceInput, draft: PreviewDraft) {
   const { target, supported, needsUpdate, negotiating } = useMoveTarget(
     input.unavailable ? null : input.targetHostId,
   );
-  const source = useSource(input, supported, visit);
+  const source = useSource(input, supported, draft.visit);
   const destination = useTargetRows(input, target, source.folders, draft);
   const preview = useTargetPairs(
     target,
-    visit,
+    draft.folderVisit,
     destination.rows,
     destination.summaries,
   );
