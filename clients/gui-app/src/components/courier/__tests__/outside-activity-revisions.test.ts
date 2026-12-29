@@ -19,6 +19,8 @@ import {
   DAY_ONE,
   DAY_TWO,
   drawRun,
+  gitlabPlace,
+  type Outside,
   IDLE,
   renderedInput,
   outsideRow,
@@ -227,17 +229,45 @@ describe("incremental outside activity revisions", () => {
   });
 });
 
-function discordArrival(id: string, at: number) {
-  const row = outsideRow({ ...priya(id, at), provider: "discord" });
+function placeArrival(input: Outside) {
+  const row = outsideRow(input);
   if (row.message.kind !== "external")
     throw new Error("expected external message");
   return { ...row, message: { ...row.message, replyable: false } };
 }
 
+it("lists an unanswered Telegram direct message and Slack mention but skips an overheard post", () => {
+  const direct = priya("dm", DAY_ONE);
+  const quiet = priya("overheard", DAY_ONE + 2);
+  const input = inputFor([
+    placeArrival({
+      ...direct,
+      provider: "telegram",
+      place: { ...direct.place, kind: "direct", id: "42", name: "Priya" },
+    }),
+    placeArrival(priya("mention", DAY_ONE + 1)),
+    placeArrival({ ...quiet, place: { ...quiet.place, asked: false } }),
+  ]);
+  const [line] = foldOutsideActivity(input).lines.values();
+  expect(line.counts).toEqual(["3 messages"]);
+  expect(line.unanswered).toBe(2);
+  expect(
+    line.conversations
+      .filter((group) => group.unanswered)
+      .map((group) => group.parts[0].arrival?.messageId)
+      .sort(),
+  ).toEqual(["dm", "mention"]);
+});
+
 it("counts actual Discord deliveries without treating silent messages as unanswered", () => {
-  const messages = ["sent", "quiet", "failed", "checking"].map((id, i) =>
-    discordArrival(id, DAY_ONE + i),
-  );
+  const messages = ["sent", "quiet", "failed", "checking"].map((id, i) => {
+    const arrival = priya(id, DAY_ONE + i);
+    return placeArrival({
+      ...arrival,
+      provider: "discord",
+      place: { ...arrival.place, asked: id !== "quiet" },
+    });
+  });
   const at = DAY_ONE + 5;
   const blocks = [
     posted("sent-post", at, "sent"),
@@ -287,12 +317,25 @@ it("counts actual Discord deliveries without treating silent messages as unanswe
   ).toEqual(["discord"]);
 });
 
-it("looks for a later post to a Discord message even when it cannot be replied to directly", () => {
+it.each([
+  { provider: "discord", unanswered: 0 },
+  { provider: "gitlab", unanswered: 1 },
+])("finds a $provider answer in a mixed row", ({ provider, unanswered }) => {
+  const incoming = priya("incoming", DAY_ONE);
+  const answer = posted("post", DAY_ONE + 2, "incoming");
+  if (!answer.connectorPost) throw new Error("expected connector post");
   const messages = [
-    discordArrival("incoming", DAY_ONE),
+    placeArrival({
+      ...incoming,
+      provider,
+      place:
+        provider === "gitlab"
+          ? gitlabPlace("issue-9")
+          : { ...incoming.place, asked: false },
+    }),
     ownerRow("human", DAY_ONE + 1),
     turn("later", DAY_ONE + 2, [
-      posted("post", DAY_ONE + 2, "incoming"),
+      { ...answer, connectorPost: { ...answer.connectorPost, provider } },
       reply("send", DAY_ONE + 3, null),
     ]),
   ];
@@ -313,7 +356,7 @@ it("looks for a later post to a Discord message even when it cannot be replied t
   const [pending] = project(input).lines.values();
   expect(pending).toMatchObject({
     answered: 0,
-    unanswered: 0,
+    unanswered,
     replySearchAfter: 0,
   });
   const mixed = skeleton.find((entry) => entry.outside?.kind === "mixed");
@@ -691,7 +734,9 @@ it("counts an answered arrival once with the worker alone or the bot also replyi
     [credited, turn("bot", DAY_ONE + 1, [posted("block", DAY_ONE + 1, "ask")])],
   ]) {
     const result = compare(project, inputFor(messages));
-    expect(counts(result)).toEqual([{ count: 1, answered: 1, active: 0 }]);
+    expect([...result.lines.values()]).toMatchObject([
+      { count: 1, answered: 1, active: 0, unanswered: 0 },
+    ]);
     expect(
       [...result.lines.values()][0].conversations[0].parts[0].arrival
         ?.workerAnswer,
