@@ -14,7 +14,7 @@ import { epicMutationKeys } from "@/lib/query-keys/epic-mutation-keys";
 const METHOD = "epic.migrationLessonSettings";
 const READ: MigrationLessonSettingsRequest = { action: "read" };
 
-/** What is saved of "Don't show for migrated tasks", `unset` for never chosen. */
+/** What is saved of "Close when done in other tasks", `unset` for never chosen. */
 export type MigrationLessonTick = "on" | "off" | "unset";
 
 /**

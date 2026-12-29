@@ -143,9 +143,9 @@ export type MigrationWindow =
 
 /**
  * What the big window of a migration shows over the task in front, `null` while
- * there is none: a migration then has the small window. It shows the wait when
- * the host expects a lesson, and turns into that lesson at the end. The lesson
- * alone opens on the host's fresh word, with a list that is whole, and over
+ * there is none (`migrationWindow`). It shows the wait, and turns into the lesson
+ * at the end where the host has one that the tick does not hide. The lesson alone
+ * opens on the host's fresh word, with a list that is whole, and over
  * nobody who is writing. Mount it once, with the task that is in front.
  *
  * `cloudChats` and the task's computer give the wait its names, and nothing else
@@ -524,7 +524,6 @@ function useOpenWhenDue(
   const place = useLessonPlace();
   const due = useDueLesson();
   const migratedAt = due?.migratedAt ?? null;
-  const hideForOthers = due?.hideForOtherTasks === "unset";
   const wasClosed = useLessonWasClosed(place, migratedAt);
   const listIsWhole = useEpicStore((state) => wholeChatList(state) !== null);
   const gone = useEpicStore(lessonIsGone);
@@ -541,7 +540,7 @@ function useOpenWhenDue(
     keepLessonRows(handle, rows);
     forgetDoneChange(handle.epicId);
     openLesson(
-      { place, migratedAt, hideForOthers },
+      { place, migratedAt },
       session,
       viewOfWait === null
         ? null
@@ -554,7 +553,7 @@ function useOpenWhenDue(
             sought: null,
           },
     );
-  }, [mayOpen, place, migratedAt, hideForOthers, session, viewOfWait, handle]);
+  }, [mayOpen, place, migratedAt, session, viewOfWait, handle]);
 }
 
 /** `view`, with what the lit chat is folded away in open in `pairs`. */

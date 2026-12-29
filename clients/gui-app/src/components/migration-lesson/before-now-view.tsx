@@ -181,6 +181,7 @@ export function BeforeNowView(props: {
         nowTitle="Now"
         nowSlot={props.nowSlot}
         showsNumbers={showsNumbers}
+        isEmpty={false}
         archived={props.archived}
         list={list}
       />
@@ -222,8 +223,11 @@ export function BeforeNowWait(props: {
   readonly archived: Archived;
   readonly spoken: string | null;
 }): ReactNode {
-  const { pairs, shown, state, showsNumbers } = props;
+  const { pairs, shown, state, showsNumbers, archived } = props;
   const isPhone = useIsMobileViewport();
+  const isEmpty =
+    showsNumbers && pairs.length === 0 && archived.before + archived.now === 0;
+  const nowSlot = isEmpty ? null : props.nowSlot;
   const list = useList({
     pairs,
     areWhole: showsNumbers,
@@ -250,19 +254,20 @@ export function BeforeNowWait(props: {
         pairs={pairs}
         found={null}
         nowTitle="After"
-        nowSlot={props.nowSlot}
+        nowSlot={nowSlot}
         showsNumbers={showsNumbers}
-        archived={props.archived}
+        isEmpty={isEmpty}
+        archived={archived}
         list={list}
       />
     );
   return (
     <BeforeNowHalves
       spoken={props.spoken}
-      beforeCount={showsNumbers ? beforeCounts(pairs) : null}
+      beforeCount={showsNumbers && !isEmpty ? beforeCounts(pairs) : null}
       nowTitle="After"
-      nowCount={showsNumbers ? nowCounts(pairs) : null}
-      nowSlot={props.nowSlot}
+      nowCount={showsNumbers && !isEmpty ? nowCounts(pairs) : null}
+      nowSlot={nowSlot}
       list={list}
       wait={{ pairs, state }}
     >
@@ -273,7 +278,8 @@ export function BeforeNowWait(props: {
           <PairRows key={pair.id} pair={pair} nowTitle="After" list={list} />
         ))
       )}
-      {showsNumbers ? <ArchivedPair archived={props.archived} /> : null}
+      {showsNumbers ? <ArchivedPair archived={archived} /> : null}
+      {isEmpty ? <NoChats /> : null}
     </BeforeNowHalves>
   );
 }
@@ -302,6 +308,7 @@ function PhoneRows(props: {
   readonly side: BeforeNowSide;
   readonly pairs: readonly BeforeNowPair[];
   readonly found: Found | null;
+  readonly isEmpty: boolean;
   readonly archived: number;
   readonly list: List;
 }): ReactNode {
@@ -327,7 +334,16 @@ function PhoneRows(props: {
         />
       )}
       {props.archived > 0 ? <ArchivedLine count={props.archived} /> : null}
+      {props.isEmpty ? <NoChats /> : null}
     </>
+  );
+}
+
+function NoChats(): ReactNode {
+  return (
+    <p className="px-3 py-2 text-muted-foreground @2xl:px-5">
+      You have no chats in this task.
+    </p>
   );
 }
 
@@ -545,10 +561,12 @@ function PhoneSides(props: {
   readonly nowTitle: NowTitle;
   readonly nowSlot: ReactNode;
   readonly showsNumbers: boolean;
+  /** Whether it is known that the person has no chats in the task. */
+  readonly isEmpty: boolean;
   readonly archived: Archived | null;
   readonly list: List;
 }): ReactNode {
-  const { shown, pairs, found, nowTitle, showsNumbers, list } = props;
+  const { shown, pairs, found, nowTitle, showsNumbers, isEmpty, list } = props;
   const archived =
     (showsNumbers && found === null ? props.archived : null) ?? NONE_ARCHIVED;
   const viewRef = useRef<HTMLDivElement>(null);
@@ -574,7 +592,7 @@ function PhoneSides(props: {
         onSideChange={shown.onSideChange}
         before={{
           title: "Before",
-          count: showsNumbers ? beforeCounts(pairs) : null,
+          count: showsNumbers && !isEmpty ? beforeCounts(pairs) : null,
           rows: isGrey ? (
             SHAPES.map(({ id, before }) => (
               <div key={id} aria-hidden className={PHONE_PAIR}>
@@ -586,6 +604,7 @@ function PhoneSides(props: {
               side="before"
               pairs={pairs}
               found={found}
+              isEmpty={isEmpty}
               archived={archived.before}
               list={list}
             />
@@ -605,6 +624,7 @@ function PhoneSides(props: {
               side="now"
               pairs={pairs}
               found={found}
+              isEmpty={isEmpty}
               archived={archived.now}
               list={list}
             />

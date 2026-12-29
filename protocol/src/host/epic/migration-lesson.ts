@@ -52,7 +52,7 @@ export const epicMigrationLessonSchema = lazySchema(() =>
 );
 export type EpicMigrationLesson = z.infer<typeof epicMigrationLessonSchema>;
 
-/** A tick the person set: "Don't show for other migrated tasks". */
+/** A tick the person set: "Close when done in other tasks". */
 const migrationLessonTickSchema = lazySchema(() => z.enum(["on", "off"]));
 
 /**

@@ -52,7 +52,6 @@ export function MigrationFooter(props: {
 
 /** The bottom line of the lesson: its box, "Learn more" and the button. */
 export function LessonBottomLine(props: {
-  readonly boxLabel: string;
   readonly checked: boolean;
   readonly onCheckedChange: (checked: boolean) => void;
   readonly saving: boolean;
@@ -77,7 +76,7 @@ export function LessonBottomLine(props: {
               props.onCheckedChange(checked === true);
             }}
           />
-          {props.boxLabel}
+          Close when done in other tasks
         </Label>
         {props.failed ? (
           <p role="alert" className="text-destructive">

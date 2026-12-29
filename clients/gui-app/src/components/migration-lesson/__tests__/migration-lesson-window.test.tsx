@@ -168,7 +168,7 @@ async function dueTask(migratedAt: number, hideForOtherTasks: "off" | "unset") {
 function boxState(): string | null {
   return screen
     .getByRole("checkbox", {
-      name: "Don't show for other migrated tasks",
+      name: "Close when done in other tasks",
     })
     .getAttribute("data-state");
 }
@@ -253,13 +253,13 @@ describe("the migration lesson window", () => {
 
     fireEvent.click(
       screen.getByRole("checkbox", {
-        name: "Don't show for other migrated tasks",
+        name: "Close when done in other tasks",
       }),
     );
     const nowRows = within(screen.getByRole("group", { name: "Now" }));
     const botRow = nowRows.getByRole("button", { name: /tour bot/ });
     fireEvent.click(botRow);
-    expect(boxState()).toBe("unchecked");
+    expect(boxState()).toBe("checked");
     expect(botRow.getAttribute("aria-pressed")).toBe("true");
 
     act(() => useWhatsNewStore.setState({ phase: "over-app" }));
@@ -273,11 +273,11 @@ describe("the migration lesson window", () => {
     expect(
       within(lesson)
         .getByRole("checkbox", {
-          name: "Don't show for other migrated tasks",
+          name: "Close when done in other tasks",
           hidden: true,
         })
         .getAttribute("data-state"),
-    ).toBe("unchecked");
+    ).toBe("checked");
     expect(
       within(within(lesson).getByRole("group", { name: "Now", hidden: true }))
         .getByRole("button", { name: /tour bot/, hidden: true })
@@ -643,6 +643,9 @@ describe("the migration lesson window", () => {
   it("sends off after a refused save when the box is turned off", async () => {
     const task = await dueTask(FIRST_MIGRATED_AT + 36, "unset");
     const toastError = vi.spyOn(toast, "error");
+    fireEvent.click(
+      screen.getByRole("checkbox", { name: "Close when done in other tasks" }),
+    );
     const refused = deferred<CloseResponse>();
     task.setCloseAnswer(() => refused.promise);
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
@@ -653,7 +656,7 @@ describe("the migration lesson window", () => {
     );
     fireEvent.click(
       screen.getByRole("checkbox", {
-        name: "Don't show for other migrated tasks",
+        name: "Close when done in other tasks",
       }),
     );
     expect(boxState()).toBe("unchecked");
@@ -719,13 +722,13 @@ describe("the migration lesson window", () => {
     await first.waitForWholeList();
     await first.say(dueLesson(FIRST_MIGRATED_AT + 38, "unset"), EPOCH_ONE);
     await waitFor(() => expect(first.windowNode()).not.toBeNull());
-    expect(boxState()).toBe("checked");
+    expect(boxState()).toBe("unchecked");
     fireEvent.click(
       screen.getByRole("checkbox", {
-        name: "Don't show for other migrated tasks",
+        name: "Close when done in other tasks",
       }),
     );
-    expect(boxState()).toBe("unchecked");
+    expect(boxState()).toBe("checked");
     first.leave();
 
     const second = await openTask({
@@ -738,7 +741,7 @@ describe("the migration lesson window", () => {
     expect(boxState()).toBe("unchecked");
     fireEvent.click(
       screen.getByRole("checkbox", {
-        name: "Don't show for other migrated tasks",
+        name: "Close when done in other tasks",
       }),
     );
     expect(boxState()).toBe("checked");
@@ -746,7 +749,7 @@ describe("the migration lesson window", () => {
 
     first.comeBack();
     await waitFor(() => expect(first.windowNode()).not.toBeNull());
-    expect(boxState()).toBe("unchecked");
+    expect(boxState()).toBe("checked");
     expect(first.closeCalls()).toHaveLength(0);
     expect(second.closeCalls()).toHaveLength(0);
   });
@@ -1096,17 +1099,17 @@ describe("the migration lesson window", () => {
     const task = await dueTask(FIRST_MIGRATED_AT + 3, "unset");
     const original = task.windowNode();
     const checkbox = screen.getByRole("checkbox", {
-      name: "Don't show for other migrated tasks",
+      name: "Close when done in other tasks",
     });
     fireEvent.click(checkbox);
-    expect(boxState()).toBe("unchecked");
+    expect(boxState()).toBe("checked");
     await task.drop();
     expect(task.windowNode()).toBe(original);
     await task.reconnect({ state: "pending" }, EPOCH_TWO);
     expect(task.windowNode()).toBe(original);
     await task.reconnect(dueLesson(FIRST_MIGRATED_AT + 3, "unset"), EPOCH_TWO);
     expect(task.windowNode()).toBe(original);
-    expect(boxState()).toBe("unchecked");
+    expect(boxState()).toBe("checked");
   });
 
   it("keeps the window and its box while the app rebuilds the connection", async () => {
@@ -1115,10 +1118,10 @@ describe("the migration lesson window", () => {
     const original = task.windowNode();
     fireEvent.click(
       screen.getByRole("checkbox", {
-        name: "Don't show for other migrated tasks",
+        name: "Close when done in other tasks",
       }),
     );
-    expect(boxState()).toBe("unchecked");
+    expect(boxState()).toBe("checked");
 
     await act(async () => {
       task.rig.handle.requestFreshSnapshot();
@@ -1129,7 +1132,7 @@ describe("the migration lesson window", () => {
       false,
     );
     expect(task.windowNode()).toBe(original);
-    expect(boxState()).toBe("unchecked");
+    expect(boxState()).toBe("checked");
 
     await act(async () => {
       task.rig.openStateLaneSocket();
@@ -1144,7 +1147,7 @@ describe("the migration lesson window", () => {
       await task.rig.handle.flush();
     });
     expect(task.windowNode()).toBe(original);
-    expect(boxState()).toBe("unchecked");
+    expect(boxState()).toBe("checked");
     expect(task.closeCalls()).toHaveLength(0);
   });
 
@@ -1268,9 +1271,16 @@ describe("the migration lesson window", () => {
     task.setListAnswer(() => Promise.resolve(listOf([])));
     await task.reconnect({ state: "pending" }, EPOCH_TWO);
     await task.waitForWholeList();
-    expect(task.windowNode()).toBeNull();
+    const waitWindow = task.windowNode();
+    expect(waitWindow?.getAttribute("data-layout")).toBe("banded");
+    expect(
+      screen.getByRole("heading", { name: "Migrating your task" }),
+    ).not.toBeNull();
     await task.say(dueLesson(FIRST_MIGRATED_AT + 24, "off"), EPOCH_TWO);
-    await waitFor(() => expect(task.windowNode()).not.toBeNull());
+    await waitFor(() => expect(task.windowNode()).toBe(waitWindow));
+    expect(
+      screen.getByRole("dialog", { name: "What changed in this task" }),
+    ).toBe(waitWindow);
     expect(screen.getByTestId("epic-migration-layer")).not.toBeNull();
   });
 
@@ -1287,9 +1297,10 @@ describe("the migration lesson window", () => {
     await task.waitForWholeList();
     await task.say(dueLesson(FIRST_MIGRATED_AT + 6, "unset"), EPOCH_ONE);
     await waitFor(() => expect(task.windowNode()).not.toBeNull());
+    expect(boxState()).toBe("unchecked");
     fireEvent.click(
       screen.getByRole("checkbox", {
-        name: "Don't show for other migrated tasks",
+        name: "Close when done in other tasks",
       }),
     );
     const chatRow = screen.getByRole("button", { name: /new chat/ });
@@ -1308,7 +1319,10 @@ describe("the migration lesson window", () => {
 
   it("sets its tick once and keeps it when a later due word changes the saved tick", async () => {
     const task = await dueTask(FIRST_MIGRATED_AT + 8, "unset");
-    expect(boxState()).toBe("checked");
+    expect(boxState()).toBe("unchecked");
+    fireEvent.click(
+      screen.getByRole("checkbox", { name: "Close when done in other tasks" }),
+    );
     await task.say(dueLesson(FIRST_MIGRATED_AT + 8, "off"), EPOCH_ONE);
     expect(boxState()).toBe("checked");
   });
@@ -1406,7 +1420,7 @@ describe("the migration lesson window", () => {
 
   it("always writes the current box value with Continue", async () => {
     const cases = [
-      { tick: "unset", expected: "on", migratedAt: FIRST_MIGRATED_AT + 25 },
+      { tick: "unset", expected: "off", migratedAt: FIRST_MIGRATED_AT + 25 },
       { tick: "off", expected: "off", migratedAt: FIRST_MIGRATED_AT + 26 },
     ] as const;
     for (const { tick, expected, migratedAt } of cases) {
@@ -1429,7 +1443,7 @@ describe("the migration lesson window", () => {
     task.setCloseAnswer(() => answer.promise);
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
     const checkbox = screen.getByRole("checkbox", {
-      name: "Don't show for other migrated tasks",
+      name: "Close when done in other tasks",
     });
     expect((checkbox as HTMLButtonElement).disabled).toBe(true);
     answer.resolve({ outcome: "refused", reason: "not-saved" });
@@ -1467,7 +1481,7 @@ describe("the migration lesson window", () => {
   });
 
   it.each([
-    { tick: "unset", state: "checked", migratedAt: FIRST_MIGRATED_AT + 12 },
+    { tick: "unset", state: "unchecked", migratedAt: FIRST_MIGRATED_AT + 12 },
     { tick: "off", state: "unchecked", migratedAt: FIRST_MIGRATED_AT + 13 },
   ] as const)("Escape saves seen with the $tick box", async (row) => {
     const { tick, state, migratedAt } = row;
@@ -1492,8 +1506,9 @@ describe("the migration lesson window", () => {
     await task.say(dueLesson(FIRST_MIGRATED_AT + 14, "unset"), EPOCH_ONE);
     await waitFor(() => expect(task.windowNode()).not.toBeNull());
     const checkbox = screen.getByRole("checkbox", {
-      name: "Don't show for other migrated tasks",
+      name: "Close when done in other tasks",
     });
+    expect(boxState()).toBe("unchecked");
     fireEvent.click(checkbox);
     const chatRow = screen.getByRole("button", { name: /remembered chat/ });
     fireEvent.click(chatRow);
@@ -1501,7 +1516,7 @@ describe("the migration lesson window", () => {
     task.leave();
     task.comeBack();
     await waitFor(() => expect(task.windowNode()).not.toBeNull());
-    expect(boxState()).toBe("unchecked");
+    expect(boxState()).toBe("checked");
     expect(
       screen
         .getByRole("button", { name: /remembered chat/ })
@@ -1611,7 +1626,7 @@ describe("the migration lesson window", () => {
     await waitFor(() => expect(task.windowNode()).not.toBeNull());
   });
 
-  it("leaves focus in a hosted chat during the wait, then returns it to the lesson", async () => {
+  it("keeps focus in the big window from the first running frame", async () => {
     const task = await openTask(defaultTask());
     await task.waitForWholeList();
     act(() => {
@@ -1626,7 +1641,7 @@ describe("the migration lesson window", () => {
     });
     const hostedChatControl = screen.getByTestId("hosted-chat-control");
     act(() => hostedChatControl.focus());
-    expect(document.activeElement).toBe(hostedChatControl);
+    expect(document.activeElement).toBe(task.windowNode());
 
     act(() => {
       task.rig.handle.store.setState({

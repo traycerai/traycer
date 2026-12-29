@@ -267,10 +267,6 @@ async function openWait(options: {
       options.answer ??
       (() => Promise.resolve(computerAnswer(options.computer ?? []))),
   });
-  await task.saySnapshot(undefined, EPOCH, {
-    state: "running",
-    progress: { phase: "upload", chunksDone: 1, chunksTotal: 3 },
-  });
   await task.saySnapshot({ state: "expected" }, NEXT_EPOCH, {
     state: "running",
     progress: { phase: "upload", chunksDone: 1, chunksTotal: 3 },
@@ -308,6 +304,33 @@ afterEach(() => {
 });
 
 describe("migration wait computer chats", () => {
+  it("asks once when expected arrives after a wordless first frame in the same epoch", async () => {
+    recordNegotiatedHostMethods(HOST_ID, [
+      ...BASE_COMPUTER_METHODS,
+      "epic.listChatsDuringMigration",
+    ]);
+    const task = await openTask({
+      ...defaultTask(),
+      epicId: TASK_ID,
+      firstFrameIsMigration: true,
+      computerChatsAnswer: () => Promise.resolve(computerAnswer([])),
+      cloudListAnswer: () => Promise.resolve(parsedCloud([])),
+    });
+    await task.saySnapshot(undefined, EPOCH, {
+      state: "running",
+      progress: { phase: "upload", chunksDone: 1, chunksTotal: 3 },
+    });
+    await waitFor(() => expect(task.computerChatsCalls()).toBe(1));
+    expect(task.windowNode()?.getAttribute("data-layout")).toBe("banded");
+    await task.saySnapshot({ state: "expected" }, EPOCH, {
+      state: "running",
+      progress: { phase: "upload", chunksDone: 1, chunksTotal: 3 },
+    });
+    await waitForRows(0);
+    await screen.findByText("You have no chats in this task.");
+    expect(task.computerChatsCalls()).toBe(1);
+  });
+
   it("shows the board with an uncertain chat grey and hides every number", async () => {
     const chats = boardChats();
     const rows = chats
@@ -484,7 +507,6 @@ describe("migration wait computer chats", () => {
     const task = await openTask({
       ...defaultTask(),
       epicId: TASK_ID,
-      firstFrameIsMigration: true,
       cloudListAnswer: () =>
         Promise.resolve(
           parsedCloud([
@@ -511,10 +533,7 @@ describe("migration wait computer chats", () => {
           ]),
         ),
     });
-    await task.saySnapshot(undefined, EPOCH, {
-      state: "running",
-      progress: { phase: "upload", chunksDone: 1, chunksTotal: 3 },
-    });
+    await task.saySnapshot(undefined, EPOCH, null);
     const queryKey = cloudChatListQueryKey({
       hostId: HOST_ID,
       viewerUserId: "lesson-viewer",
@@ -689,7 +708,62 @@ describe("migration wait computer chats", () => {
       "Server chat",
     ]);
     expect(screen.queryByText("1 chat")).toBeNull();
+    expect(screen.queryByText("You have no chats in this task.")).toBeNull();
     expect(task.computerChatsCalls()).toBe(1);
+  });
+
+  it("keeps grey shapes when the computer has no file and the server is empty", async () => {
+    const pending = deferred<ComputerChatsResponse>();
+    const task = await openWait({
+      ...EMPTY_WAIT_OPTIONS,
+      server: [],
+      computer: undefined,
+      answer: () => pending.promise,
+    });
+    await waitFor(() => {
+      expect(task.computerChatsCalls()).toBe(1);
+      expect(task.cloudListCalls()).toBe(1);
+    });
+    await act(async () => {
+      pending.resolve({ kind: "none", reason: "no-file" });
+      await pending.promise;
+    });
+    await waitFor(() => expect(task.queryClient.isFetching()).toBe(0));
+    task.renderAgain({});
+    expect(greyShapeBars().length).toBeGreaterThan(0);
+    expect(screen.queryByText("You have no chats in this task.")).toBeNull();
+  });
+
+  it("shows the empty-task line after both lists answer with no chats", async () => {
+    const task = await openWait({
+      ...EMPTY_WAIT_OPTIONS,
+      server: [],
+      computer: [],
+    });
+    await screen.findByText("You have no chats in this task.");
+    expect(
+      screen.queryByText("You can change chats when this finishes"),
+    ).toBeNull();
+    expect(screen.queryByText("0 chats")).toBeNull();
+    expect(task.computerChatsCalls()).toBe(1);
+    expect(task.cloudListCalls()).toBe(1);
+  });
+
+  it("keeps grey shapes and no empty-task line until the server list answers", async () => {
+    const pending = deferred<CloudListResponse>();
+    const task = await openWait({
+      ...EMPTY_WAIT_OPTIONS,
+      computer: [],
+      serverAnswer: () => pending.promise,
+    });
+    expect(greyShapeBars().length).toBeGreaterThan(0);
+    expect(screen.queryByText("You have no chats in this task.")).toBeNull();
+    await act(async () => {
+      pending.resolve(parsedCloud([]));
+      await pending.promise;
+    });
+    await screen.findByText("You have no chats in this task.");
+    expect(task.cloudListCalls()).toBe(1);
   });
 
   it("counts a complete computer-only list", async () => {
@@ -1158,13 +1232,8 @@ describe("migration wait computer chats", () => {
     const task = await openTask({
       ...defaultTask(),
       epicId: TASK_ID,
-      firstFrameIsMigration: true,
       cloudListAnswer: () => Promise.resolve(parsedCloud([])),
       computerChatsAnswer: () => Promise.resolve(computerAnswer(chats)),
-    });
-    await task.saySnapshot(undefined, EPOCH, {
-      state: "running",
-      progress: { phase: "upload", chunksDone: 1, chunksTotal: 3 },
     });
     await task.saySnapshot({ state: "expected" }, NEXT_EPOCH, {
       state: "running",
@@ -2075,14 +2144,9 @@ describe("migration wait computer chats", () => {
     const task = await openTask({
       ...defaultTask(),
       epicId: TASK_ID,
-      firstFrameIsMigration: true,
       listAnswer: () => pendingList.promise,
       cloudListAnswer: () => Promise.resolve(parsedCloud([])),
       computerChatsAnswer: () => Promise.resolve(computerAnswer([bot])),
-    });
-    await task.saySnapshot(undefined, EPOCH, {
-      state: "running",
-      progress: { phase: "upload", chunksDone: 1, chunksTotal: 3 },
     });
     await task.saySnapshot({ state: "expected" }, NEXT_EPOCH, {
       state: "running",

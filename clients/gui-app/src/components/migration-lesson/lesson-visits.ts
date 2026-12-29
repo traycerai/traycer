@@ -30,7 +30,7 @@ export interface LessonVisit {
   readonly migratedAt: number;
   /** The session of the task that shows it, `null` once it was closed. */
   readonly openIn: number | null;
-  /** The box "Don't show for other migrated tasks". */
+  /** The box "Close when done in other tasks". */
   readonly hideForOthers: boolean;
   readonly view: BeforeNowState;
   /** The press of Continue that is on its way, or how the last one ended. */
@@ -146,13 +146,15 @@ function useWaitIsOver(waits: boolean): boolean {
  * that takes the place of the wait goes on with what is lit there.
  */
 export function openLesson(
-  first: Pick<LessonVisit, "place" | "migratedAt" | "hideForOthers">,
+  first: Pick<LessonVisit, "place" | "migratedAt">,
   session: number,
   viewOfWait: BeforeNowState | null,
 ): void {
   useVisits.setState((visits) => {
     const visit = visits.get(keyOf(first)) ?? {
       ...first,
+      // With the tick saved as on, the host lets no lesson open.
+      hideForOthers: false,
       view: NOTHING_LIT_OR_OPEN,
       save: null,
     };
