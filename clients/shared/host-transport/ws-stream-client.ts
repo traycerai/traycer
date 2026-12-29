@@ -111,6 +111,7 @@ import { whenDialStarted } from "@traycer/protocol/host-transport/websocket";
 import type { IntervalHandle, TimerHandle } from "./timer-handle";
 import type { ReconnectAllOptions } from "./host-stream-client";
 import type { AvailabilityRecoveryKind } from "./availability-recovery-kind";
+import { EarlyExitTrace, type StreamEarlyExit } from "./stream-early-exit";
 import { backoffFor } from "./backoff";
 import {
   instanceDoor,
@@ -153,6 +154,8 @@ export type HostBearerSourceProvider = (
 export interface WsStreamClientOptions<
   Registry extends VersionedStreamRpcRegistry,
 > {
+  /** A local socket ended before delivering any application frame. */
+  readonly onEarlyExit?: (fields: StreamEarlyExit) => void;
   readonly showsLocalRecordStalled?: boolean;
   readonly registry: Registry;
   /**
@@ -574,6 +577,7 @@ export class WsStreamClient<
   private readonly provisionRetryTimers = new Map<string, TimerHandle>();
   private readonly provisionGenerations = new Map<string, number>();
   private openedCredentialSocketSequence = 0;
+  private attemptOrdinal = 0;
   private readonly teamCredentialSocketBarriers = new Map<string, number>();
   /**
    * Hosts THIS client handed a credential to.
@@ -800,6 +804,14 @@ export class WsStreamClient<
       registry: this.options.registry,
       endpoint: this.options.endpoint,
       boundHostId: this.options.hostId,
+      earlyExit: this.options.onEarlyExit
+        ? new EarlyExitTrace(
+            this.options.onEarlyExit,
+            Object.hasOwn(this.options.registry, method) ? method : "unknown",
+            discoveryObserver ? "discovery" : "legacy",
+            () => ++this.attemptOrdinal,
+          )
+        : null,
       bearer: (hostId) => this.bearer(hostId, caller),
       probeToken: this.options.probeToken,
       localOpenAuth: this.options.localOpenAuth,
@@ -1905,6 +1917,7 @@ type ExtractOpenRequest<MethodRegistry> =
 interface StreamSessionOptions<Registry extends VersionedStreamRpcRegistry> {
   readonly method: keyof Registry & string;
   readonly discoveryObserver: StreamDiscoveryObserver | null;
+  readonly earlyExit: EarlyExitTrace | null;
   /**
    * Read once per wire subscribe, and handed the version the params are about
    * to be declared at. This transport always knows it by then -
@@ -2980,6 +2993,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
       // that flood boot are not.
       dialPriorityForMethod(this.config.method),
     );
+    this.config.earlyExit?.begin(selected.websocketUrl);
     this.activeSocket = socket;
     // The instance this dial is for, observed as the socket is committed to
     // it: an instance observed later never answered this connection.
@@ -3073,6 +3087,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     // transport heard, and the invitation.
     const owner = this.socketOwner;
     if (owner === null || !this.config.hosts.isCurrent(owner)) {
+      this.config.earlyExit?.staleOpen();
       this.teardownSocket(1000, "earlier-host-instance");
       this.onTransportDrop();
       return;
@@ -3144,6 +3159,10 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     // observed with no plan inherited.
     const owner = this.socketOwner;
     if (owner !== null && !this.config.hosts.isCurrent(owner)) {
+      // Never parse a stale frame. Discarded means the outstanding ACK
+      // handshake ended at this fence, not that its payload was validated.
+      if (this.phase === "awaitingOpenAck")
+        this.config.earlyExit?.acknowledge("discarded");
       this.teardownSocket(1000, "earlier-host-instance");
       this.onTransportDrop();
       return;
@@ -3309,10 +3328,12 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     }
     const ackParse = hostStreamOpenAckFrameSchema.safeParse(parsed);
     if (!ackParse.success) {
+      this.config.earlyExit?.acknowledge("invalid");
       this.teardownSocket(4002, "malformed-text-frame");
       this.onTransportDrop();
       return;
     }
+    this.config.earlyExit?.acknowledge("accepted");
     this.notifyDiscovery((observer) =>
       observer.acknowledged(ackParse.data.capabilities),
     );
@@ -4004,6 +4025,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
         const refusedHostId = this.openFrameHostId;
         this.grantReprobed = true;
         this.teardownSocket(1000, "local-grant-refused");
+        this.config.earlyExit?.finish();
         this.resetConnection(false);
         localAuth.invalidateHost(refusedHostId, details);
         return;
@@ -4011,6 +4033,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
       if (details.code === SESSION_GRANT_REQUIRED && !this.usesSessionGrant) {
         localAuth.noteSessionGrantRequired(this.openFrameHostId);
         this.teardownSocket(1000, "session-grant-required");
+        this.config.earlyExit?.finish();
         this.resetConnection(false);
         this.connect();
         return;
@@ -4642,6 +4665,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     );
     this.teardownTimers();
     this.teardownSocket(1000, "clock-skew-park");
+    this.config.earlyExit?.finish();
     this.phase = "idle";
     // SUBSCRIBE BEFORE THE STATUS EMIT, and re-check disposal after it.
     // `transitionTo` invokes the consumer's handler SYNCHRONOUSLY, and a
@@ -4960,6 +4984,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
       owner,
       endpointUrl,
     );
+    this.config.earlyExit?.finish();
     this.resetForReconnect(null, preserveManifest);
     // Status listeners may change the host or endpoint before the next dial.
     if (
@@ -5033,6 +5058,10 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
       this.backoffTimer = null;
       this.connect();
     }, delay);
+    this.config.earlyExit?.scheduled(
+      Math.max(this.reconnectAttempt, this.slowClientReconnectStreak + 1),
+      delay,
+    );
   }
 
   private teardownTimers(): void {
@@ -5057,6 +5086,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
 
   private teardownSocket(code: number, reason: string): void {
     const socket = this.activeSocket;
+    if (socket !== null) this.config.earlyExit?.closing(reason);
     if (socket !== null)
       this.notifyDiscovery((observer) => observer.socketEnded());
     // Same ordering rule as the drop path: retract while the announced host is
@@ -5072,6 +5102,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     this.socketOwner = null;
     this.socketEndpointUrl = null;
     this.pendingBinaryEnvelope = null;
+    if (this.disposed) this.config.earlyExit?.finish();
     if (socket === null) {
       return;
     }
@@ -5148,6 +5179,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     envelope: StreamFrameEnvelope,
     binaryPayload: Uint8Array | null,
   ): void {
+    this.config.earlyExit?.delivered();
     // Every server frame proves the socket can deliver work, so it resets the
     // transport backoff. Only a snapshot proves an epic stream completed its
     // establishing path: `earlyMeta`, permission changes, and incremental

@@ -57,6 +57,8 @@ import type {
   StreamConnectionStatus,
   StreamFrameEnvelope,
 } from "../i-stream-session";
+import { processReleasedHosts } from "../released-sign-on";
+import type { StreamEarlyExit as EarlyExit } from "../stream-early-exit";
 import { WsStreamClient } from "../ws-stream-client";
 import { resetStreamMethodSupportMemo } from "../stream-method-support-registry";
 import {
@@ -332,6 +334,7 @@ function makeRotatableClient(
  * to repoint `endpoint()` mid-connection.
  */
 function makeClientWithEvidence(options: {
+  readonly onEarlyExit?: (fields: EarlyExit) => void;
   readonly factory: IStreamWebSocketFactory;
   readonly authToken: string | null;
   readonly evidence: TransportEvidenceReporter;
@@ -347,6 +350,7 @@ function makeClientWithEvidence(options: {
     clientIdentity: TEST_CLIENT_IDENTITY,
     registry: hostStreamRpcRegistry,
     hostId,
+    ...(options.onEarlyExit ? { onEarlyExit: options.onEarlyExit } : {}),
     endpoint: options.endpoint,
     bearer: () => ctx?.credentials ?? null,
     userId: AUTHENTICATED_USER_FIXTURE_ID,
@@ -7985,5 +7989,196 @@ describe("WsStreamClient stream-method-support-registry seed", () => {
 
     expect(client.getMethodSupport(SEED_METHOD)).toBe("unknown");
     session.close();
+  });
+});
+
+describe("legacy early-exit diagnostics", () => {
+  function diagnosticClient() {
+    const { factory, sockets } = makeFactory();
+    const reports: EarlyExit[] = [];
+    const client = makeClientWithEvidence({
+      factory,
+      authToken: "diagnostic-test-token",
+      evidence: NO_TRANSPORT_EVIDENCE,
+      endpoint: () => mockLocalHostEntry,
+      onEarlyExit: (fields) => reports.push(fields),
+    });
+    return { sockets, reports, client };
+  }
+
+  function replacementSignal(): void {
+    processReleasedHosts.observeInstance(
+      mockLocalHostEntry.hostId,
+      "diagnostic-old",
+    );
+    processReleasedHosts.observeInstance(
+      mockLocalHostEntry.hostId,
+      "diagnostic-new",
+    );
+  }
+
+  function expected(fields: Partial<EarlyExit>): EarlyExit {
+    return {
+      attempt: 1,
+      lane: "legacy",
+      method: "epic.subscribe",
+      endpointSame: false,
+      instanceChangedAtOpen: false,
+      instanceChangedAtAck: false,
+      ack: "none",
+      closeClass: "earlier-host-instance",
+      rung: 1,
+      delayMs: 10,
+      ...fields,
+    };
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("does not summarize a PID change before dial after the session delivers data and closes", async () => {
+    const { sockets, reports, client } = diagnosticClient();
+    replacementSignal();
+    const session = client.subscribe("epic.subscribe", {
+      epicId: "diagnostic",
+    });
+    const received: StreamFrameEnvelope[] = [];
+    session.onServerFrame((envelope) => received.push(envelope));
+    await vi.advanceTimersByTimeAsync(0);
+    completeHandshake(sockets[0].socket);
+    sockets[0].socket.fireText({
+      kind: "permissionChanged",
+      epicId: "diagnostic",
+      permissionRole: "editor",
+      hasBinaryPayload: false,
+    });
+    expect(received).toHaveLength(1);
+    expect(received[0].kind).toBe("permissionChanged");
+    session.close();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reports).toEqual([]);
+    client.close("test complete");
+  });
+
+  it("marks an instance change between OPEN and ACK as ACK discarded", async () => {
+    const { sockets, reports, client } = diagnosticClient();
+    const session = client.subscribe("epic.subscribe", {
+      epicId: "diagnostic",
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    const first = sockets[0].socket;
+    first.fireOpen();
+    const openFrame = JSON.parse(first.textSent[0]) as {
+      manifest: Record<string, { major: number; minor: number }>;
+    };
+    replacementSignal();
+    first.fireText({ kind: "openAck", manifest: openFrame.manifest });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reports).toHaveLength(1);
+    expect(reports[0]).toEqual(
+      expected({
+        instanceChangedAtOpen: false,
+        instanceChangedAtAck: true,
+        ack: "discarded",
+      }),
+    );
+    session.close();
+    client.close("test complete");
+  });
+
+  it("accepts ACK before a PID change, then reports the next stale frame and delivers no stale data", async () => {
+    const { sockets, reports, client } = diagnosticClient();
+    const session = client.subscribe("epic.subscribe", {
+      epicId: "diagnostic",
+    });
+    const received: StreamFrameEnvelope[] = [];
+    session.onServerFrame((envelope) => received.push(envelope));
+    await vi.advanceTimersByTimeAsync(0);
+    const first = sockets[0].socket;
+    completeHandshake(first);
+    replacementSignal();
+    first.fireText({
+      kind: "permissionChanged",
+      epicId: "diagnostic",
+      permissionRole: "editor",
+      hasBinaryPayload: false,
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(first.closed).not.toBeNull();
+    expect(reports).toHaveLength(1);
+    expect(reports[0]).toEqual(
+      expected({
+        instanceChangedAtOpen: false,
+        instanceChangedAtAck: false,
+        ack: "accepted",
+      }),
+    );
+    expect(received).toHaveLength(0);
+    session.close();
+    client.close("test complete");
+  });
+
+  it("classifies a raw close and reports the scheduled delay exactly once", async () => {
+    const { sockets, reports, client } = diagnosticClient();
+    const session = client.subscribe("epic.subscribe", {
+      epicId: "diagnostic",
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    sockets[0].socket.fireClose(1006, "closed", false);
+    expect(reports).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(reports).toHaveLength(1);
+    expect(reports[0]).toEqual(expected({ closeClass: "peer-close" }));
+    session.close();
+    expect(reports[1]).toEqual(
+      expected({
+        attempt: 2,
+        endpointSame: true,
+        closeClass: "caller",
+        rung: 0,
+        delayMs: 0,
+      }),
+    );
+    client.close("test complete");
+  });
+
+  it("reports stale OPEN with changed-at-open and no ACK, once despite late events", async () => {
+    const { sockets, reports, client } = diagnosticClient();
+    const session = client.subscribe("epic.subscribe", {
+      epicId: "diagnostic",
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    replacementSignal();
+    sockets[0].socket.fireOpen();
+    await vi.advanceTimersByTimeAsync(0);
+    sockets[0].socket.fireText({ kind: "openAck", manifest: {} });
+    sockets[0].socket.fireClose(1006, "late", false);
+    expect(reports).toHaveLength(1);
+    expect(reports[0]).toEqual(
+      expected({ instanceChangedAtOpen: true, ack: "none" }),
+    );
+    session.close();
+    client.close("test complete");
+  });
+
+  it("classifies caller disposal without exposing caller text and emits once", async () => {
+    const { sockets, reports, client } = diagnosticClient();
+    const session = client.subscribe("epic.subscribe", {
+      epicId: "diagnostic",
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    session.close();
+    await vi.advanceTimersByTimeAsync(0);
+    sockets[0].socket.fireClose(1000, "late caller close", true);
+    expect(reports).toHaveLength(1);
+    expect(reports[0]).toEqual(
+      expected({ closeClass: "caller", rung: 0, delayMs: 0 }),
+    );
+    expect(JSON.stringify(reports[0])).not.toContain("diagnostic-test-token");
+    client.close("test complete");
   });
 });

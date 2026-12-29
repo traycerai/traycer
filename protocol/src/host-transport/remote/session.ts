@@ -783,12 +783,29 @@ export interface LocalPreparedStreamOpen {
   ) => "none" | "immediate" | "backoff";
 }
 
+/** A local attach ended before its ready boundary. The delay is the
+ * scheduler's own sample. A later wake can still shorten that timer. */
+export type LocalCarrierExit = {
+  attempt: number;
+  closeClass:
+    | "transport"
+    | "admission"
+    | "connect"
+    | "terminal"
+    | "closed"
+    | "withdrawn";
+  rung: number;
+  delayMs: number;
+  resumeTried: boolean;
+};
+
 /** A stream-only mux on the host's authenticated local `/stream` socket. */
 export interface LocalSessionOptions<
   RpcRegistry extends VersionedRpcRegistry,
   StreamRegistry extends VersionedStreamRpcRegistry,
 > extends SessionCommonOptions<RpcRegistry, StreamRegistry> {
   readonly localUrl: () => string | null;
+  readonly onLocalEarlyExit?: (exit: LocalCarrierExit) => void;
   readonly auth: PoolSessionAuth;
   readonly evidence: RemoteSessionEvidence<"local-ws"> | null;
   readonly prepareOpen: (
@@ -2264,6 +2281,9 @@ export class RemoteSession<
     if (connection === null || connection.admitted) {
       return;
     }
+    // Queued legs were withdrawn separately. The owner is retiring a
+    // started dial with a fixed first-rung wait, without advancing it.
+    this.reportLocalExit("withdrawn", 1, RECONNECT_INITIAL_BACKOFF_MS);
     this.withholdUnadmittedLeg();
   }
 
@@ -3384,6 +3404,7 @@ export class RemoteSession<
       this.pendingUnary.size === 0 &&
       this.subscriptions.size === 0;
     this.dialFailures.recordAbandoned();
+    this.reportLocalExit("closed", 0, 0);
     this.phase = "closed";
     this.pendingForceGeneration = null;
     this.restoredStreamIds.clear();
@@ -3789,6 +3810,7 @@ export class RemoteSession<
       generation,
       "backoff",
       "failed-dial",
+      "connect",
     );
     this.dialFailures.recordFailure({
       cause: `could not mint an attach grant: ${provision.detail}`,
@@ -7475,6 +7497,7 @@ export class RemoteSession<
       generation,
       "backoff",
       armedBy,
+      "transport",
     );
     this.dialFailures.recordFailure({ cause, context: "", retryInMs });
     // THE host-plane funnel: every relay-socket close, Noise/handshake
@@ -8108,6 +8131,7 @@ export class RemoteSession<
         generation,
         "backoff",
         "failed-dial",
+        "admission",
       );
       this.dialFailures.recordFailure({
         cause: "local authorization is retained without a cloud verdict",
@@ -8123,6 +8147,7 @@ export class RemoteSession<
         generation,
         "backoff",
         "failed-dial",
+        "admission",
       );
       this.dialFailures.recordFailure({
         cause:
@@ -8179,6 +8204,7 @@ export class RemoteSession<
       generation,
       redial,
       "failed-dial",
+      "admission",
     );
     this.dialFailures.recordFailure({
       cause:
@@ -8262,6 +8288,7 @@ export class RemoteSession<
     this.clockParkUnsubscribe = clock.subscribeToRecovery(() => {
       this.resumeFromClockPark();
     });
+    this.reportLocalExit("admission", 0, 0);
     this.finishDial();
     this.reportEvidenceOutcome(this.credentialAttemptId(), "indeterminate");
     // Nothing redials until the clock is corrected: a wait for the streams.
@@ -8375,6 +8402,7 @@ export class RemoteSession<
     console.warn(
       `[remote-session] remote session (host ${this.options.hostId}) closed terminally: code=${remoteCodeForLog(details.code)} reasonChars=${details.reason.length}`,
     );
+    this.reportLocalExit("terminal", 0, 0);
     this.terminalFatalDetails = details;
     this.phase = "closed";
     // Terminal means every recorded demand dies with the loop - the field's
@@ -8716,7 +8744,19 @@ export class RemoteSession<
     generation: number,
     redial: "backoff" | "recovery",
     armedBy: WaitArmedBy,
+    failure: LocalCarrierExit["closeClass"],
   ): number {
+    // Arming the timer finishes the dial. Remember only the ordinal and
+    // rung on this stack, before the scheduler advances them.
+    const reporting =
+      this.dial.kind === "local" &&
+      this.dialInProgress &&
+      generation === this.connectGeneration &&
+      this.phase !== "closed";
+    const rung = Math.max(
+      0,
+      this.reconnectAttempt - this.recoveryRungOffset + 1,
+    );
     const retryInMs = this.scheduleReconnect();
     this.backoffFollowsAdmittedLoss = armedBy === "admitted-loss";
     this.consumePendingForce(generation);
@@ -8735,7 +8775,38 @@ export class RemoteSession<
       this.backoffDelayMs > 0
     )
       this.notifyBackoffEntered();
+    if (reporting) this.emitLocalExit(generation, failure, rung, retryInMs);
     return retryInMs;
+  }
+
+  private reportLocalExit(
+    closeClass: LocalCarrierExit["closeClass"],
+    rung: number,
+    delayMs: number,
+  ): void {
+    if (this.dial.kind === "local" && this.dialInProgress)
+      this.emitLocalExit(this.connectGeneration, closeClass, rung, delayMs);
+  }
+
+  private emitLocalExit(
+    attempt: number,
+    closeClass: LocalCarrierExit["closeClass"],
+    rung: number,
+    delayMs: number,
+  ): void {
+    if (!("localUrl" in this.options)) return;
+    try {
+      // Local carriers always rebuild. Only a relay can attempt a resume.
+      this.options.onLocalEarlyExit?.({
+        attempt,
+        closeClass,
+        rung,
+        delayMs,
+        resumeTried: false,
+      });
+    } catch {
+      // Logging must not affect teardown or the selected reconnect delay.
+    }
   }
 
   /** {@link LogicalStream.onBackoffEntered}, for every subscribed stream. */
@@ -8842,6 +8913,7 @@ export class RemoteSession<
       generation,
       "backoff",
       "failed-dial",
+      "connect",
     );
     this.dialFailures.recordFailure({
       cause: `the connect path threw before dialing: ${
