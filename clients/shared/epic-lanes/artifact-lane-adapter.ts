@@ -61,10 +61,7 @@ import type {
   ResumeOffer,
   SendOutcome,
 } from "@traycer-clients/shared/replica-runtime";
-import {
-  authorityEpochTransition,
-  createGenerationGuard,
-} from "@traycer-clients/shared/replica-runtime";
+import { createGenerationGuard } from "@traycer-clients/shared/replica-runtime";
 import type {
   ArtifactAwarenessFrame,
   ArtifactBodySyncFrame,
@@ -375,16 +372,6 @@ export function createArtifactLaneAdapter(
           terminal: frame.terminal,
           reason: frame.reason,
         });
-        if (frame.code === "staleAuthorityEpoch") {
-          // The epoch on the refusal, which is the one the host IS serving -
-          // the same string the state and status lanes fold for this
-          // transition, so a body discovering it collapses with them instead
-          // of asking for a second rebuild of the replica they just rebuilt.
-          host?.requestReplacement(
-            "authority-epoch-changed",
-            authorityEpochTransition(frame.authorityEpoch),
-          );
-        }
       },
       onBodySync: (frame: ArtifactBodySyncFrame) => {
         // Forwarded as the wire states it. Pairing it with the body it

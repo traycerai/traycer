@@ -2420,8 +2420,8 @@ export function createEpicReplicaRuntime(
       return;
     }
     const heldEpoch = laneArm.appliedCursor()?.authorityEpoch;
-    // Once the status lane serves the epoch too, naming it again is a body
-    // lane's refusal: the host has left that epoch, and its rows go.
+    // Only while the status lane has yet to name that epoch: its snapshot is
+    // what fills a control plane emptied here.
     if (
       heldEpoch !== undefined &&
       heldEpoch !== statusAuthority &&

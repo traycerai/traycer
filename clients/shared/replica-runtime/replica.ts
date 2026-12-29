@@ -119,6 +119,20 @@ export function authorityEpochTransition(
   return `authority-epoch:${authorityEpoch}`;
 }
 
+/**
+ * A body lane refused under `authorityEpoch`. Not a transition INTO an epoch:
+ * the refusal may come from a replica that serves this client nothing, and
+ * settling that one's epoch here would hide a later real move into it.
+ * `connection` counts the status stream's connections, because a lasting
+ * refusal is answered once on each.
+ */
+export function authorityRefusedTransition(
+  authorityEpoch: string,
+  connection: number,
+): ReplicaTransitionToken {
+  return `authority-refused:${authorityEpoch}:${connection}`;
+}
+
 /** The transition INTO `securityEpoch`, within one authority epoch. */
 export function securityEpochTransition(
   securityEpoch: number,

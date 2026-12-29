@@ -610,7 +610,12 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
       scheduleRecordsReopen();
   }
 
-  function recoverAfterSecurityChange(): void {
+  /**
+   * Asks the status lane again when a reset dropped its answer and no new one
+   * came with it. A refused document can report a changed authority on its
+   * own, and an open status stream does not repeat what it already said.
+   */
+  function askStatusAgainAfterReset(): void {
     const attempt = recordsAttempt;
     environment.scheduler.scheduleMicrotask(() => {
       if (isDisposed() || !statusAttached || recordsAttempt !== attempt) return;
@@ -1282,11 +1287,12 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
       stateReplica.reset(cause);
       if (
         cause.origin === "authority" &&
-        cause.reason === "security-epoch-changed" &&
+        (cause.reason === "security-epoch-changed" ||
+          cause.reason === "authority-epoch-changed") &&
         (requiresMatchedArtifactMode() ||
           sources.needsLegacyRecordsProof?.() === true)
       )
-        recoverAfterSecurityChange();
+        askStatusAgainAfterReset();
     },
 
     /**
