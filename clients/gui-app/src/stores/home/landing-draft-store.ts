@@ -5740,16 +5740,43 @@ function restoredLandingView(
   return { closed: hostClosed };
 }
 
+// Placement can arrive after a cached draft is already being edited.
+// A tab gesture or a newer listing may supersede the deferred view.
+function deferLandingView(draft: LandingDraftTab): boolean {
+  const { id, pendingView } = draft;
+  if (!draftRuntimeRegistry.workInFlight(id)) return false;
+  void draftRuntimeRegistry.afterEditorWork(
+    id,
+    draftRuntimeRegistry.operationLifetime(),
+    () => {
+      const host = landingPlacementHostId();
+      if (
+        host &&
+        useLandingDraftStore.getState().drafts.find((row) => row.id === id)
+          ?.pendingView === pendingView
+      )
+        resolvePendingLandingView(id, host);
+    },
+  );
+  return true;
+}
+
+function ownsLandingView(draft: LandingDraftTab, placement: string): boolean {
+  return (
+    draft.origin !== "replica" &&
+    draft.adoption.state === "adopted" &&
+    draft.adoption.hostId === placement
+  );
+}
+
 function resolvePendingLandingView(draftId: string, placement: string): void {
   const state = useLandingDraftStore.getState();
   const draft = state.drafts.find((row) => row.id === draftId);
   if (draft?.pendingView === undefined || draft.pendingView.kind === "cached")
     return;
+  if (deferLandingView(draft)) return;
   const pending = draft.pendingView;
-  const ownsView =
-    draft.origin !== "replica" &&
-    draft.adoption.state === "adopted" &&
-    draft.adoption.hostId === placement;
+  const ownsView = ownsLandingView(draft, placement);
   if (
     pending.kind === "close-requested" &&
     isEmptyLandingDraftContent(draft.content)
@@ -5758,7 +5785,9 @@ function resolvePendingLandingView(draftId: string, placement: string): void {
     return;
   }
   const closed =
-    pending.kind === "host-closed" && ownsView ? pending.closed : draft.closed;
+    pending.kind === "host-closed" && ownsView && !hasUnsyncedEdit(draft)
+      ? pending.closed
+      : draft.closed;
   const publishClose = pending.kind === "close-requested" && ownsView;
   const pendingView = ownsView
     ? undefined
@@ -6303,7 +6332,11 @@ function landingHostDocumentIsStale(
   // A stream update or a queued listing must not replace the submitting
   // editor before its tab can become the task. After delivery a conflict
   // lists the other version as a separate, closed draft.
-  if (draftRuntimeRegistry.isSubmitting(document.draftId)) return true;
+  if (
+    draftRuntimeRegistry.isSubmitting(document.draftId) ||
+    draftRuntimeRegistry.inputInFlight(document.draftId)
+  )
+    return true;
   // The host's copy of a draft whose row a Send took is that Send's message
   // until the Send ends: main retires the draft only once the task has it.
   if (existing === undefined && landingDraftHeldBySend(document.draftId))
@@ -6809,7 +6842,8 @@ export function dropForeignLandingMirrorsAbsent(
   for (const draft of drafts) {
     if (draft.adoption.state !== "adopted") continue;
     if (draft.adoption.hostId === hostId) continue;
-    if (hasUnsyncedEdit(draft)) continue;
+    if (hasUnsyncedEdit(draft) || draftRuntimeRegistry.workInFlight(draft.id))
+      continue;
     // Listed by id AND owner: cloud ids are host-minted and a same id under
     // another host says nothing about this row. A row with no recorded
     // owner matches by id alone.
@@ -6830,13 +6864,18 @@ export function dropForeignLandingMirrorsAbsent(
 export function dropLandingAbsentFromList(
   hostId: string,
   listedIds: ReadonlySet<string>,
-): void {
+): readonly string[] {
+  const deferred: string[] = [];
   const drafts = useLandingDraftStore.getState().drafts;
   for (const draft of drafts) {
     if (draft.adoption.state !== "adopted") continue;
     if (draft.adoption.hostId !== hostId) continue;
     if (hasUnsyncedEdit(draft)) continue;
     if (listedIds.has(draft.id) || !landingDraftMayRestore(draft.id)) continue;
+    if (draftRuntimeRegistry.workInFlight(draft.id)) {
+      deferred.push(draft.id);
+      continue;
+    }
     useLandingDraftStore.getState().dropLocalMirror(draft.id);
   }
   const before = useLandingDraftStore.getState().omittedDrafts;
@@ -6846,6 +6885,7 @@ export function dropLandingAbsentFromList(
   );
   if (omittedDrafts !== before)
     useLandingDraftStore.setState({ omittedDrafts });
+  return deferred;
 }
 
 /** The localStorage tier retains content-bearing drafts and trims empty mirrors. */

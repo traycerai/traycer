@@ -274,7 +274,7 @@ export interface DraftMirrorSink {
   }): DraftListing;
   /** Write what the draft's editor still holds, so that `isDirty` counts it. */
   flushEdit(draftId: string): void;
-  protectLandingDelete?(draftId: string, current: () => boolean): boolean;
+  protectLandingDelete?(draftId: string): boolean;
   /** `hostId` is the host whose stream or listing delivered the tombstone. */
   applyDelete(draftId: string, revision: number, hostId: string): void;
   collectDirtyWrites(hostId: string): Promise<readonly DraftDirtyWrite[]>;
@@ -2059,14 +2059,32 @@ export class DraftMirrorSession {
     }
     const deleted: HeldDraft = { kind: "tombstone", revision, storeSeq };
     this.held.set(draftId, deleted);
-    if (
-      this.sink.protectLandingDelete?.(
-        draftId,
-        () => !this.isAbandoned() && this.held.get(draftId) === deleted,
-      )
-    )
+    if (!draftRuntimeRegistry.workInFlight(draftId)) {
+      this.installTombstone(draftId, revision, dirty);
       return;
-    if (dirty) return;
+    }
+    const signal = draftMirrorWriteSignal();
+    void draftRuntimeRegistry
+      .afterEditorWork(draftId, this.editorSignal(draftId, signal), () => {
+        if (
+          this.held.get(draftId) !== deleted ||
+          !this.isCurrentWrite(signal) ||
+          this.writeIsRetired(draftId)
+        )
+          return;
+        this.installTombstone(draftId, revision, this.sink.isDirty(draftId));
+      })
+      .catch((error: unknown) => {
+        appLogger.warn("[draft-mirror] deferred delete failed", {
+          draftId,
+          error: describeLogError(error),
+        });
+        this.retryListing();
+      });
+  }
+
+  private installTombstone(draftId: string, revision: number, dirty: boolean) {
+    if (this.sink.protectLandingDelete?.(draftId) || dirty) return;
     this.sink.applyDelete(draftId, revision, this.hostId);
     this.sink.rememberSynced(draftId, revision, Number.POSITIVE_INFINITY, null);
   }

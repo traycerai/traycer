@@ -1146,7 +1146,8 @@ const sink: DraftMirrorSink = {
     return write;
   },
   dropAbsentFromList(hostId, listedIds) {
-    dropLandingAbsentFromList(hostId, listedIds);
+    for (const id of dropLandingAbsentFromList(hostId, listedIds))
+      refreshAfterInput(hostId, id);
     dropComposerAbsentFromList(hostId, listedIds, composerHostByDraftKey);
     dropInterviewAbsentFromList(hostId, listedIds, interviewHostByKey);
     dropNewChatAbsentFromList(hostId, listedIds, newChatHostByEpicId);
@@ -1685,10 +1686,7 @@ function handleRejectedDraftDocument(document: DraftDocument): boolean {
 
 // A peer can delete the submitted version while create is unresolved.
 // Only a refusal leaves a protected editor to re-key after settlement.
-function protectLandingDelete(
-  draftId: string,
-  current: () => boolean,
-): boolean {
+function protectLandingDelete(draftId: string): boolean {
   const local = useLandingDraftStore
     .getState()
     .drafts.find((row) => row.id === draftId);
@@ -1698,15 +1696,8 @@ function protectLandingDelete(
     local,
     submitting: draftRuntimeRegistry.isSubmitting(draftId),
   });
-  if (action.kind === "hold") {
-    const stop = draftRuntimeRegistry.onWorkSettled(() => {
-      if (current() && draftRuntimeRegistry.isSubmitting(draftId)) return;
-      stop();
-      if (current()) protectLandingDelete(draftId, current);
-    });
-  } else if (action.kind === "separate") copyConflictingLandingDraft(draftId);
-  else return false;
-  return true;
+  if (action.kind === "separate") copyConflictingLandingDraft(draftId);
+  return action.kind !== "none";
 }
 
 /**
@@ -2376,6 +2367,22 @@ function installLandingHostDocument(
   return promise;
 }
 
+// An ordinary listing or stream must not block the other rows while a
+// picture lands. A dirty editor will reconcile on save. A cancelled drop
+// needs a fresh read because this snapshot may no longer be current.
+function refreshAfterInput(hostId: string, id: string): void {
+  const session = sessions.get(hostId)?.session;
+  if (!session) return;
+  void draftRuntimeRegistry.afterEditorWork(
+    id,
+    draftMirrorWriteSignal(),
+    () => {
+      if (sessions.get(hostId)?.session === session && !landingDraftIsDirty(id))
+        void session.refresh();
+    },
+  );
+}
+
 /**
  * Installs a turn's landing documents in arrival order, the plain ones in one
  * store write (`applyLandingHostDocuments`). A successor of another draft
@@ -2421,6 +2428,9 @@ function installLandingTurn(rows: ReadonlyArray<WaitingLandingRow>): void {
           row.document.supersedes === null ? admitted : null,
         )
       ) {
+        row.settle(false);
+      } else if (draftRuntimeRegistry.inputInFlight(row.document.draftId)) {
+        refreshAfterInput(row.document.adoption.hostId, row.document.draftId);
         row.settle(false);
       } else if (row.document.supersedes === null) {
         plain.push(row);
