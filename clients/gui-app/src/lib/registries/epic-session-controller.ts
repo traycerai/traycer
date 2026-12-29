@@ -2477,8 +2477,7 @@ function createEpicSessionController(): EpicSessionController {
       publishSnapshots(entry);
     };
     const observe = (): void => {
-      // Observed only: the title is WRITTEN by the session's write-throughs,
-      // the one tab-name writer. `end` flushes them before it lets go.
+      // `end` flushes the live session's title before releasing the hold.
       if (!sessionTitleIsWritable(handle)) return;
       end();
     };

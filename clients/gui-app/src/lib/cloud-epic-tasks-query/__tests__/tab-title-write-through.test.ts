@@ -10,12 +10,10 @@ import type { ListTasksResponse } from "@traycer/protocol/host/epic/unary-schema
 import {
   __resetCloudEpicTasksClientsForTests,
   cloudEpicTasksFirstPageQueryOptions,
-  fetchCloudEpicTasksCursorPageByHostId,
   LIST_CLOUD_TASKS_REQUEST,
   registerCloudEpicTasksClient,
 } from "@/lib/cloud-epic-tasks-query";
 import { reconcileAuthoritativeEpicTitleInCloudTaskCaches } from "@/lib/cloud-epic-tasks-query/cache";
-import { fetchHostLocalHistoryPageByHostId } from "@/lib/cloud-epic-tasks-query/query";
 import { __resetHistoryContributionsForTests } from "@/lib/history-composition/history-local-contribution";
 import {
   completeLocalHistoryRead,
@@ -63,18 +61,14 @@ describe("task list tab title write-through", () => {
     ]);
   });
 
-  it("keeps the local home title when a pool cursor returns a cloud copy", async () => {
+  it("keeps the local home title when only its cloud copy matches a search", async () => {
     const { queryClient, listTasks, localHistory, name } = fixture(USER_ID);
     localHistory.localHomeRows.push({
       ...listTaskLight(EPIC_ID, "Local title"),
       home: "local",
     });
     localHistory.localRows = "present";
-    listTasks.mockResolvedValueOnce({
-      tasks: [],
-      hasMore: true,
-      nextCursor: "next",
-    });
+    listTasks.mockResolvedValue(taskList("Cloud copy"));
     await queryClient.fetchQuery(
       cloudEpicTasksFirstPageQueryOptions(
         poolEntry.hostId,
@@ -83,36 +77,29 @@ describe("task list tab title write-through", () => {
       ),
     );
     expect(name()).toBe("Local title");
-    listTasks.mockResolvedValueOnce(taskList("Cloud copy"));
-    const page = await fetchCloudEpicTasksCursorPageByHostId(
-      poolEntry.hostId,
-      USER_ID,
-      {
-        request: LIST_CLOUD_TASKS_REQUEST,
-        cursor: "next",
-        abortSignal: undefined,
-        queryClient,
-      },
+
+    localHistory.localHomeRows = [];
+    localHistory.localRows = "none";
+    const page = await queryClient.fetchQuery(
+      cloudEpicTasksFirstPageQueryOptions(poolEntry.hostId, USER_ID, {
+        ...LIST_CLOUD_TASKS_REQUEST,
+        filters: { query: "Cloud" },
+      }),
     );
     expect(page.tasks[0]?.epic?.light?.title).toBe("Cloud copy");
     expect(name()).toBe("Local title");
   });
 
-  it("keeps a cloud title when a local probe returns preserved edits", async () => {
-    const { hostId, read, localHistory, name } = fixture(USER_ID);
-    const answer = await read(10);
-    await answer("Cloud title");
+  it("ignores preserved edits filling a gap on the first page", async () => {
+    const { read, localHistory, name } = fixture(USER_ID);
     localHistory.preservedRows.push(
       preservedCloudLocalHistoryRow(EPIC_ID, "Orphan", 1, 1),
     );
     localHistory.localRows = "present";
-    const page = await fetchHostLocalHistoryPageByHostId(hostId, USER_ID, {
-      filters: null,
-      abortSignal: undefined,
-      requestContextPolicy: "require-current",
-    });
+    const answer = await read(10);
+    const page = await answer(null);
     expect(page.tasks[0]?.epic?.light?.title).toBe("Orphan");
-    expect(name()).toBe("Cloud title");
+    expect(name()).toBe("Old title");
   });
 
   it("keeps a direct rename when an older list answer arrives late", async () => {

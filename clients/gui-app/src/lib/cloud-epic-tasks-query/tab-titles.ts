@@ -32,6 +32,7 @@ export function beginTabTitleRead(
   // Renaming replaces the tab record, so a late result cannot undo a rename.
   const { tabsById } = useEpicCanvasStore.getState();
   return (page) => {
+    if (page.completeness?.cloudPage !== "settled") return;
     const titles = new Map<string, string>();
     for (const task of page.tasks) {
       if (task.preservation === "orphaned-local-edits") continue;

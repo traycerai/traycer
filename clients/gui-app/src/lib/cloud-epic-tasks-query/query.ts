@@ -280,7 +280,9 @@ interface FetchCloudEpicTasksFirstPageOptions {
   readonly queryClient: QueryClient;
 }
 
-function localPageAfterPoolFailure(
+function offlineFirstPage(
+  { hostId, userId }: { readonly hostId: string; readonly userId: string },
+  options: FetchCloudEpicTasksFirstPageOptions,
   composition: Omit<ComposeHistoryPageInput, "page">,
   reason: unknown,
 ): ListTasksResponse {
@@ -295,15 +297,6 @@ function localPageAfterPoolFailure(
   ) {
     throw reason;
   }
-  return local;
-}
-
-function offlineFirstPage(
-  { hostId, userId }: { readonly hostId: string; readonly userId: string },
-  options: FetchCloudEpicTasksFirstPageOptions,
-  composition: Omit<ComposeHistoryPageInput, "page">,
-  local: ListTasksResponse,
-): ListTasksResponse {
   const cached =
     options.request.filters === null
       ? options.queryClient.getQueryData<ListTasksResponse>(
@@ -352,7 +345,8 @@ export function fetchCloudEpicTasksFirstPageByHostId(
   userId: string,
   options: FetchCloudEpicTasksFirstPageOptions,
 ): Promise<ListTasksResponse> {
-  const applyTitles = beginTabTitleRead(userId);
+  const applyTitles =
+    options.request.filters === null ? beginTabTitleRead(userId) : null;
   const readSequence = historyReadSequence(options.queryClient);
   const observedAt = Date.now();
   const localTarget = historyLocalTarget(hostId);
@@ -396,16 +390,11 @@ export function fetchCloudEpicTasksFirstPageByHostId(
         if (poolResult.reason instanceof HistoryPagePeerChangedError) {
           throw poolResult.reason;
         }
-        const local = localPageAfterPoolFailure(composition, poolResult.reason);
-        // The offline page may also contain cached rows.
-        if (kept === null) {
-          applyTitles(admitCloudEpicTasksFirstPage(local, { hostId, userId }));
-        }
         const fallback = offlineFirstPage(
           { hostId, userId },
           options,
           composition,
-          local,
+          poolResult.reason,
         );
         return trackHistoryRead(
           options.queryClient,
@@ -436,15 +425,11 @@ export function fetchCloudEpicTasksFirstPageByHostId(
         page,
         observedAt,
       });
-      // The pool key stays independent of the computer. For tab names, a
-      // fresh local home wins over its cloud copy just as it does in History.
-      if (
-        hostId === POOL_HOST_ID &&
-        contributionResult.value.kind === "absent"
-      ) {
-        applyTitles(page);
-        return page;
-      }
+      // Only a fresh, unfiltered local read can rule out a local home whose
+      // cloud copy still carries an older title. Keep the pool cache independent.
+      const updateTabs =
+        applyTitles !== null && contributionResult.value.kind === "contributed";
+      if (hostId === POOL_HOST_ID && !updateTabs) return page;
       const composed = admitCloudEpicTasksFirstPage(
         composeComputerPage(
           { ...composition, page: historyPageFromAddress(page, hostId) },
@@ -452,7 +437,7 @@ export function fetchCloudEpicTasksFirstPageByHostId(
         ),
         { hostId, userId },
       );
-      applyTitles(kept === null ? composed : page);
+      if (updateTabs) applyTitles(composed);
       if (hostId === POOL_HOST_ID) return page;
       return trackHistoryRead(options.queryClient, readSequence, composed);
     },
@@ -489,7 +474,6 @@ export function fetchHostLocalHistoryPageByHostId(
     readonly requestContextPolicy: "wait" | "require-current";
   },
 ): Promise<ListTasksResponse> {
-  const applyTitles = beginTabTitleRead(userId);
   return readHistoryContributionForPage(
     { hostId, client: getCloudEpicTasksClient(hostId) },
     userId,
@@ -501,15 +485,13 @@ export function fetchHostLocalHistoryPageByHostId(
     if (contribution.kind === "absent") {
       throw new HostLocalHistoryUnavailableError();
     }
-    const page = admitCloudEpicTasksFirstPage(
+    return admitCloudEpicTasksFirstPage(
       hostLocalHistoryPage(contribution.read, hostId),
       {
         hostId,
         userId,
       },
     );
-    applyTitles(page);
-    return page;
   });
 }
 
@@ -711,7 +693,6 @@ export function fetchCloudEpicTasksCursorPageByHostId(
   userId: string,
   options: FetchCloudEpicTasksCursorPageOptions,
 ): Promise<ListTasksResponse> {
-  const applyTitles = beginTabTitleRead(userId);
   // A cursor page carries no local rows, but the host's tombstones apply to
   // it too: a pool page further down can still list a task deleted here.
   const localTarget = historyLocalTarget(hostId);
@@ -747,14 +728,16 @@ export function fetchCloudEpicTasksCursorPageByHostId(
       queryClient: options.queryClient,
       firstRead: hostContribution,
     });
+    if (hostId === POOL_HOST_ID) {
+      return admitCloudEpicTasksFirstPage(response, { hostId, userId });
+    }
     const hasOrgFilters = hasOrganizationFilters(options.request.filters);
-    const cachedFirstPage =
-      hasOrgFilters || hostId === POOL_HOST_ID
-        ? undefined
-        : options.queryClient.getQueryData<ListTasksResponse>(
-            cloudEpicTasksQueryKey(hostId, userId, options.request),
-          );
-    const page = admitCloudEpicTasksFirstPage(
+    const cachedFirstPage = hasOrgFilters
+      ? undefined
+      : options.queryClient.getQueryData<ListTasksResponse>(
+          cloudEpicTasksQueryKey(hostId, userId, options.request),
+        );
+    return admitCloudEpicTasksFirstPage(
       composeHistoryPage({
         page: response,
         contribution: hostContribution,
@@ -769,10 +752,6 @@ export function fetchCloudEpicTasksCursorPageByHostId(
       }),
       { hostId, userId },
     );
-    applyTitles(page);
-    return hostId === POOL_HOST_ID
-      ? admitCloudEpicTasksFirstPage(response, { hostId, userId })
-      : page;
   });
 }
 
