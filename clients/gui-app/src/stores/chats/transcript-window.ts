@@ -1,3 +1,4 @@
+import { carryFocusedReplies, type FocusedTurn } from "./focused-replies";
 import type { ActivityReply } from "./activity-reply-reads";
 import { displayedIds } from "./drawn-screen";
 import {
@@ -3550,6 +3551,7 @@ export function applyWindowedSnapshot(
     readonly indexSuffix?: OpenChatWindowedSnapshot["indexSuffix"];
     readonly openingRows?: OpenChatWindowedSnapshot["openingRows"];
     readonly tail: OpenChatTranscriptWindow;
+    readonly focusedTurn?: FocusedTurn | undefined;
     readonly interviewAuthority?: SnapshotInterviewSeatAuthority | undefined;
   },
   /**
@@ -3990,6 +3992,7 @@ function seatWindowSnapshot(
       activeTurnId,
       witnesses,
       confirmsBodyProof: input.indexRevision !== null && base.skeletonComplete,
+      focusedTurn: input.focusedTurn,
       interviewAuthority: input.interviewAuthority,
     });
   };
@@ -4253,6 +4256,7 @@ interface SnapshotTailSeat {
   readonly activeTurnId: string | null;
   readonly witnesses: ImageWitnessStore | null;
   readonly confirmsBodyProof: boolean;
+  readonly focusedTurn: FocusedTurn | undefined;
   readonly interviewAuthority: SnapshotInterviewSeatAuthority | undefined;
 }
 
@@ -4345,7 +4349,7 @@ function seatSnapshotTailRecords(
     servedBase,
     tail.messages,
     input.activeTurnId,
-    witnesses,
+    { witnesses, focusedTurn: input.focusedTurn },
   );
   const { window: completeBase, messages: confirmed } =
     tail.rowIds !== undefined
@@ -4533,6 +4537,7 @@ function seatNonConflictingTailRuns(
         clock: input.clock,
         activeTurnId: input.activeTurnId,
         witnesses: input.witnesses,
+        focusedTurn: input.focusedTurn,
         interviewAuthority: input.interviewAuthority,
       });
       runStart = -1;
@@ -8367,6 +8372,7 @@ export interface SnapshotInterviewSeatAuthority extends InterviewSeatAuthority {
 }
 
 export interface RangeBodyAuthority extends InterviewSeatAuthority {
+  readonly focusedTurn?: FocusedTurn | undefined;
   readonly activeTurnId: string | null;
   readonly writtenTurns: ReadonlySet<string>;
   readonly servedOnly?: boolean;
@@ -8449,7 +8455,13 @@ function preferFresherHeldMessages(
   window: TranscriptWindow,
   messages: readonly OpenMessage[],
   heldAuthority: HeldBodyAuthority,
-  witnesses: ImageWitnessStore | null,
+  {
+    witnesses,
+    focusedTurn,
+  }: {
+    readonly witnesses: ImageWitnessStore | null;
+    readonly focusedTurn: FocusedTurn | undefined;
+  },
 ): readonly OpenMessage[] {
   // A Map rather than a copied-array-in-a-closure: an assignment inside a
   // callback is invisible to control-flow narrowing, which this module has
@@ -8503,7 +8515,8 @@ function preferFresherHeldMessages(
         : held,
     );
   });
-  if (substitutions.size === 0) return messages;
+  if (substitutions.size === 0)
+    return carryFocusedReplies(focusedTurn, messages, messages);
   const chosen = messages.map(
     (message, index) => substitutions.get(index) ?? message,
   );
@@ -8512,7 +8525,7 @@ function preferFresherHeldMessages(
     if (chosen[index] !== messages[index])
       reconcileCheckingPosts(messages, chosen, index, witnesses);
   }
-  return chosen;
+  return carryFocusedReplies(focusedTurn, messages, chosen);
 }
 
 interface ServedPost {
@@ -10857,14 +10870,14 @@ function seatCompleteRangeResponse(
     response.fromOrdinal,
     response.rowIds,
   );
+  const interviewAuthority =
+    typeof heldAuthority === "object" ? heldAuthority : null;
   const selected = preferFresherHeldMessages(
     servedWindow,
     response.messages,
     heldAuthority,
-    witnesses,
+    { witnesses, focusedTurn: interviewAuthority?.focusedTurn },
   );
-  const interviewAuthority =
-    typeof heldAuthority === "object" ? heldAuthority : null;
   const reconciled =
     interviewAuthority !== null
       ? reconcileRangeInterviews({
