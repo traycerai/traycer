@@ -643,6 +643,7 @@ type ReadingRecord = (
 interface ChatTimelineReaderAnchorReading {
   /** Assigned at a turn publication, before the old row can disappear. */
   readonly recordId?: string | null;
+  readonly localBlockId?: string | undefined;
   readonly holdRowTop?: true;
   readonly row: ChatTimelineReaderAnchorRow;
   readonly element: Element | null;
@@ -2551,6 +2552,7 @@ function readerAnchorReadingAt(
     row,
     element,
     blockId: block?.dataset.blockId ?? null,
+    localBlockId: block?.dataset.localBlockId,
     head,
     ...(occurrence === undefined ? {} : { occurrence }),
     offsetInRow: pointTop - rowBox.top,

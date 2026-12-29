@@ -1,3 +1,4 @@
+import { CanStartRowAction } from "../../chat-timeline-row-share";
 import {
   hasUnsentRequestAnswer,
   useRequestDraftStore,
@@ -1329,6 +1330,33 @@ function finishHighlight(): void {
 }
 
 describe("Answering a numbered question", () => {
+  it.each([true, false])(
+    "sends a choice exactly once when a freeze begins after the choice=%s",
+    (before) => {
+      const request = inputRequest("during-freeze", CURRENCY, {});
+      seatRequests(session, OWNER_ACCESS, [request]);
+      let frozen = !before;
+      render(
+        withScope(
+          <CanStartRowAction value={() => !frozen}>
+            <RequestQuestionCard
+              askedAt={null}
+              stamp={stampOf(request.id, CURRENCY, null)}
+            />
+          </CanStartRowAction>,
+        ),
+      );
+      fireEvent.click(press("US dollars"));
+      frozen = true;
+      finishHighlight();
+      expect(answersSent()).toHaveLength(before ? 1 : 0);
+      frozen = false;
+      if (!before) fireEvent.click(press("US dollars"));
+      finishHighlight();
+      expect(answersSent()).toHaveLength(1);
+    },
+  );
+
   it("ignores the second click on Send answers after Next turns the page", () => {
     renderCard("double-next-send", LAYOUT, "open");
     fireEvent.click(press("Next"));

@@ -1,3 +1,4 @@
+import { useCanStartRowAction } from "@/components/chat/chat-timeline-row-share";
 import { browserApproval, type BrowserApproval } from "./browser-approval";
 import { deriveToolInputDetail } from "@traycer/protocol/host/agent/gui/tool-input-detail";
 import {
@@ -893,6 +894,7 @@ function PermissionActions(props: {
   readonly session: RequestSession<"permission">;
   readonly forChild: ChildAgentLink | null;
 }): ReactNode {
+  const canStart = useCanStartRowAction();
   const { requestId, request, subject, session, forChild } = props;
   const [confirmingChat, setConfirmingChat] = useState(false);
   // Kept with the request, not the card: the reason survives the card giving
@@ -940,6 +942,7 @@ function PermissionActions(props: {
   const connector =
     target.kind === "tool" ? connectorApproval(target.card) : null;
   const decide = (decision: RequestDecision, withNote: string | null): void => {
+    if (!canStart()) return;
     setPressed(decision);
     session.decideRequest(requestId, decision, withNote);
   };
@@ -954,6 +957,7 @@ function PermissionActions(props: {
   // A host that saves no rules keeps only a chat pass, so the lasting part is
   // the account rule drafted in Settings for the person to save.
   const allowAlways = (): void => {
+    if (!canStart()) return;
     const approval = request.payload.approval;
     const reason = approval.kind === "tool" ? approval.card.reason : null;
     if (
@@ -1092,9 +1096,12 @@ function PermissionActions(props: {
         busy: session.busy,
         spinner,
         onAllowOnce: () => decide("allowOnce", null),
-        onChooseChat: () => setConfirmingChat(true),
+        onChooseChat: () => {
+          if (canStart()) setConfirmingChat(true);
+        },
         onAllowAlways: allowAlways,
         onChooseDeny: () => {
+          if (!canStart()) return;
           denyPressed.current = true;
           setDenial({ open: true });
         },
@@ -1112,6 +1119,7 @@ function BinaryPermissionActions(props: {
   readonly forChild: ChildAgentLink | null;
   readonly denyLabel: BinaryPermissionDenyLabel;
 }): ReactNode {
+  const canStart = useCanStartRowAction();
   const { requestId, session, forChild } = props;
   const [pressed, setPressed] = useState<BinaryPermissionDecision | null>(null);
   return (
@@ -1123,6 +1131,7 @@ function BinaryPermissionActions(props: {
           pressed: session.busy ? pressed : null,
           busy: session.busy,
           decide: (decision) => {
+            if (!canStart()) return;
             setPressed(decision);
             session.decideRequest(requestId, decision, null);
           },

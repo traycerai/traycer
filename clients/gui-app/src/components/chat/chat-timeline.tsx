@@ -19,6 +19,7 @@ import {
 } from "@/components/sandbox-setup/sandbox-setup-transcript-model";
 import { useStableValue } from "@/hooks/ui/use-stable-value";
 import {
+  CanStartRowAction,
   useChatTimelineRowShare,
   useChatTimelineRowSharedStore,
   type ChatTimelineRowShare,
@@ -1391,37 +1392,37 @@ const ChatTimelineRow = memo(function ChatTimelineRow({
     // same item, such as a sandbox tools update.
     return (
       <div ref={rowRef} data-courier-row-box="">
-        <CourierTimelineRow
-          rowKey={rowKey}
-          message={message}
-          part={part}
-          activity={activity}
-          marks={marks}
-          highlightRow={highlightRow}
-          share={share}
-        />
+        <CanStartRowAction value={share.canStartAction}>
+          <CourierTimelineRow
+            rowKey={rowKey}
+            message={message}
+            part={part}
+            activity={activity}
+            marks={marks}
+            highlightRow={highlightRow}
+            share={share}
+          />
+        </CanStartRowAction>
       </div>
     );
   }
 
   const said = (
-    <ChatMessage
-      message={message}
-      actions={share.actions}
-      backgroundToolBlockIds={share.backgroundToolBlockIds}
-      nextStepActions={share.nextStepActions}
-      part={part}
-    />
+    <CanStartRowAction value={share.canStartAction}>
+      <ChatMessage
+        message={message}
+        actions={share.actions}
+        backgroundToolBlockIds={share.backgroundToolBlockIds}
+        nextStepActions={share.nextStepActions}
+        part={part}
+      />
+    </CanStartRowAction>
   );
   return (
     <div
       ref={rowRef}
       data-message-id={message.id}
       data-row-key={rowKey}
-      onClickCapture={share.guardAction}
-      onKeyDownCapture={share.guardAction}
-      onDoubleClickCapture={share.guardAction}
-      onSubmitCapture={share.guardAction}
       data-follow-stamp={renderedRowStamp(message)}
       data-navigation-highlighted={highlightRow ? "true" : undefined}
       className={cn(
@@ -1569,10 +1570,6 @@ function CourierTimelineRow({
       ref={rowRef}
       data-message-id={message.id}
       data-row-key={rowKey}
-      onClickCapture={share.guardAction}
-      onKeyDownCapture={share.guardAction}
-      onDoubleClickCapture={share.guardAction}
-      onSubmitCapture={share.guardAction}
       data-follow-stamp={renderedRowStamp(message)}
       data-navigation-highlighted={highlightRow ? "true" : undefined}
       className={cn(

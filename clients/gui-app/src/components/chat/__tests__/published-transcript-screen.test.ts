@@ -59,12 +59,18 @@ import {
 } from "@/stores/chats/drawn-screen";
 import { heldPresentation } from "../drawn-transcript-screen";
 
+const copyMessage = vi.hoisted(() => vi.fn());
+vi.mock("@/hooks/ui/use-clipboard-copy", async (original) => ({
+  ...(await original<typeof import("@/hooks/ui/use-clipboard-copy")>()),
+  useClipboardCopy: () => ({
+    copied: false,
+    copy: copyMessage,
+    copyWith: copyMessage,
+  }),
+}));
+
 const identity = { epicId: "e", chatId: "c", tileInstanceId: "manifest-tile" };
-function group(
-  id: string,
-  afterRowId: string | null,
-  rows: [string, number | null][],
-): TurnSelection {
+function group(id: string, rows: [string, number][]): TurnSelection {
   const entry = {
     record: turnMessage(id, id),
     bytes: 100,
@@ -80,8 +86,7 @@ function group(
       order: [{ kind: "message", id, tag: entry.tag }],
       placement: {
         epoch: 0,
-        indexRevision: null,
-        afterRowId,
+        indexRevision: 0,
         rows: rows.map(([rowId, ordinal]) => ({
           rowId,
           ordinal,
@@ -115,8 +120,8 @@ function draw(
     oldHistory,
   });
 }
-const a = group("a", null, [["a", 0]]);
-const b = group("b", "a", [["b", 1]]);
+const a = group("a", [["a", 0]]);
+const b = group("b", [["b", 1]]);
 const pending = {
   ...model("pending"),
   role: "user" as const,
@@ -126,15 +131,15 @@ const pending = {
 afterEach(() => forgetChatScreens("e", "c"));
 
 describe("published transcript screen", () => {
-  it("seats unindexed slices at their anchor before pending sends and leaves them there when pending disappears", () => {
-    const split = group("split", "a", [
-      ["p0", null],
-      ["steer", null],
-      ["p1", null],
+  it("seats manifest slices in ordinal order before pending sends and leaves them there when pending disappears", () => {
+    const split = group("split", [
+      ["p0", 1],
+      ["steer", 2],
+      ["p1", 3],
     ]);
     const window = installTurnPublication(
-      { ...emptyTranscriptWindow(), rowCount: 2 },
-      publish([b, split, a], []),
+      { ...emptyTranscriptWindow(), rowCount: 5 },
+      publish([group("b", [["b", 4]]), split, a], []),
     );
     const models = ["a", "b", "p0", "steer", "p1"].map(model);
     const rows = draw(window, [pending, ...models], null);
@@ -153,14 +158,7 @@ describe("published transcript screen", () => {
       "p1",
       "b",
     ]);
-    expect(rows.map((row) => row.ordinal)).toEqual([
-      0,
-      null,
-      null,
-      null,
-      1,
-      null,
-    ]);
+    expect(rows.map((row) => row.ordinal)).toEqual([0, 1, 2, 3, 4, null]);
   });
 
   it("keeps the exact picture through final index and releases it on publication even when text is equal", () => {
@@ -220,7 +218,7 @@ describe("published transcript screen", () => {
     expect(
       project(indexed, { cut: { kind: "fold", before: 2000 }, open: false }),
     ).toBeNull();
-    const replacement = group("a", null, [["new", 0]]);
+    const replacement = group("a", [["new", 0]]);
     const done = installTurnPublication(indexed, publish([replacement, b], []));
     expect(project(done, null)).toBeNull();
     expect(
@@ -327,9 +325,14 @@ describe("mounted manifest timeline", () => {
     expect(publishedReadingRecord(start, "a", "b-text", "b")).toBeNull();
   });
 
-  it.each([true, false])(
-    "leaves a split out of the old picture until publication with courierSkin=%s",
-    async (courierSkin) => {
+  it.each([
+    [true, true],
+    [true, false],
+    [false, true],
+    [false, false],
+  ] as const)(
+    "leaves a split out of the old picture until publication with courierSkin=%s, tall=%s",
+    async (courierSkin, tall) => {
       const messages = Array.from({ length: 2 }, (_, i) => ({
         ...(courierSkin ? bubbleRow : proseRow)(
           i,
@@ -340,10 +343,14 @@ describe("mounted manifest timeline", () => {
         id: "assistant:" + String(i),
       }));
       const ids = messages.map((message) => message.id);
-      const groups = ids.map((id, i) =>
-        group(id, ids[i - 1] ?? null, [[id, i]]),
-      );
+      const groups = ids.map((id, i) => group(id, [[id, i]]));
       const start = frame(groups, ids);
+      if (tall) {
+        setLegendListMessageRowHeightOverrides(new Map([[ids[0], 1200]]));
+        setLegendListScrollContainerScrollHeightOverride(
+          1200 + 80 + ITEM_HEIGHT_PX,
+        );
+      }
       const mounted = mountChat(
         { ...scene(null, messages), courierSkin, transcriptWindow: start },
         "agent",
@@ -368,17 +375,30 @@ describe("mounted manifest timeline", () => {
         {
           epoch: 1,
           rowCount: 4,
+          recordGeneration: 1,
+          recordIndexRevision: 1,
           indexRevision: null,
           tail: { fromOrdinal: 4, messages: [], events: [] },
         },
         null,
         null,
       );
-      const indexed = applySkeletonChunk(opened, {
+      const partial = applySkeletonChunk(opened, {
         epoch: 1,
+        recordIndexRevision: 1,
         fromOrdinal: 0,
+        isFinal: false,
+        entries: index.slice(0, 2).map(skeletonEntry),
+      });
+      mounted.update({ transcriptWindow: partial });
+      await tick();
+      expect(positions()).toEqual(before);
+      const indexed = applySkeletonChunk(partial, {
+        epoch: 1,
+        recordIndexRevision: 1,
+        fromOrdinal: 2,
         isFinal: true,
-        entries: index.map(skeletonEntry),
+        entries: index.slice(2).map(skeletonEntry),
       });
       mounted.update({ transcriptWindow: indexed });
       await tick();
@@ -400,7 +420,7 @@ describe("mounted manifest timeline", () => {
         persistentMessageId: null,
         statusLabel: "Sending",
       };
-      const groups = [group(message.id, null, [[message.id, null]])];
+      const groups = [group(message.id, [[message.id, 0]])];
       const start = frame(groups, []);
       const mounted = mountChat(
         { ...scene(null, [message]), courierSkin, transcriptWindow: start },
@@ -423,12 +443,43 @@ describe("mounted manifest timeline", () => {
     },
   );
 
+  it("allows copying a frozen message through its portal", async () => {
+    const message = userRow(0, "upload", 1000);
+    const id = message.id;
+    const groups = [group(id, [[id, 0]])];
+    const start = frame(groups, [id]);
+    const mounted = mountChat(
+      {
+        ...scene(null, [message]),
+        courierSkin: false,
+        transcriptWindow: start,
+      },
+      "agent",
+    );
+    await tick();
+    mounted.update({
+      transcriptWindow: installTurnPublication(
+        start,
+        publish(groups, ["t/" + id]),
+      ),
+    });
+    await tick();
+    const trigger = rowOf(id)?.querySelector('[aria-label="Message actions"]');
+    if (!trigger) throw new Error("missing copy menu");
+    fireEvent.pointerDown(trigger, { button: 0 });
+    await settle();
+    copyMessage.mockClear();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Copy" }));
+    await settle();
+    expect(copyMessage).toHaveBeenCalledOnce();
+  });
+
   it.each([true, false])(
     "checks the current publication inside a menu opened before freeze=%s",
     async (before) => {
       const message = userRow(0, "upload", 1000);
       const id = message.id;
-      const groups = [group(id, null, [[id, 0]])];
+      const groups = [group(id, [[id, 0]])];
       const start = frame(groups, [id]);
       const onEdit = vi.fn();
       const actions = {
@@ -489,9 +540,7 @@ describe("mounted manifest timeline", () => {
         bubbleRow(i, "reply " + String(i), 1000 + i, false),
       );
       const ids = messages.map((message) => message.id);
-      const groups = ids.map((id, i) =>
-        group(id, ids[i - 1] ?? null, [[id, i]]),
-      );
+      const groups = ids.map((id, i) => group(id, [[id, i]]));
       const height = messages.length * ITEM_HEIGHT_PX + 80;
       setLegendListScrollContainerScrollHeightOverride(height);
       const start = installTurnPublication(
@@ -538,7 +587,7 @@ describe("mounted manifest timeline", () => {
         action.remove();
         return pressed.mock.calls.length;
       };
-      expect(click()).toBe(0);
+      expect(click()).toBe(1);
       if (!following) {
         await act(async () => {
           fireEvent.wheel(node, { deltaY: -95 });

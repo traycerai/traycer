@@ -1,5 +1,6 @@
 import {
-  type SyntheticEvent,
+  createContext,
+  use,
   useCallback,
   useLayoutEffect,
   useRef,
@@ -9,6 +10,12 @@ import {
 import type { ChatMessageActions } from "@/components/chat/chat-message";
 import type { NextStepActionHandler } from "@/components/chat/segments/next-steps-action-group";
 import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
+
+// Only new mutations consult the freeze. Already started actions finish once under host validation.
+export const CanStartRowAction = createContext<() => boolean>(() => true);
+export function useCanStartRowAction() {
+  return use(CanStartRowAction);
+}
 
 /** What the timeline hands every row. */
 export interface ChatTimelineRowSharedState {
@@ -37,7 +44,7 @@ export interface ChatTimelineRowSharedStore {
 
 /** What one row draws from the shared state. */
 export interface ChatTimelineRowShare {
-  readonly guardAction?: ((event: SyntheticEvent) => void) | undefined;
+  readonly canStartAction: () => boolean;
   readonly actions: ChatMessageActions | null;
   readonly backgroundToolBlockIds: ReadonlySet<string>;
   readonly nextStepActions: NextStepActionHandler | null;
@@ -140,18 +147,10 @@ function shareOf(
   }
   const sources = { state, message, actions, nextStepActions };
   const allowed = () => sources.state.canActOnRow?.(sources.message.id) ?? true;
-  // React dispatch reaches the owning row even from a portal. Suppress the
-  // control's own response as well as its callback while proof is missing.
-  function guardAction(event: SyntheticEvent) {
-    if ("key" in event && event.key !== "Enter" && event.key !== " ") return;
-    if (allowed()) return;
-    event.preventDefault();
-    event.stopPropagation();
-  }
   return {
     sources,
     share: {
-      guardAction: state.canActOnRow ? guardAction : undefined,
+      canStartAction: allowed,
       actions: callingLatest(actions, () => sources.actions, allowed),
       nextStepActions: callingLatest(
         nextStepActions,

@@ -1,3 +1,4 @@
+import { useCanStartRowAction } from "@/components/chat/chat-timeline-row-share";
 import { useId, useRef, useState, type ReactNode } from "react";
 import { Check, Eye, EyeOff } from "lucide-react";
 import type {
@@ -213,6 +214,7 @@ function OpenSecretCard(props: {
   readonly askedAt: number | null;
 }): ReactNode {
   const { requestId, secret, session } = props;
+  const canStart = useCanStartRowAction();
   const [value, setValue] = useState("");
   const [pressed, setPressed] = useState<"save" | "skip" | null>(null);
   const live = session.live;
@@ -275,6 +277,7 @@ function OpenSecretCard(props: {
           disabled={session.busy}
           readOnly={answer.saving}
           onSubmit={() => {
+            if (!canStart()) return;
             setPressed("save");
             answer.save(save, value, () => setValue(""));
           }}
@@ -296,8 +299,12 @@ function OpenSecretCard(props: {
         disabled={session.busy}
         saving={answer.saving}
         spinning={spinning === "save"}
-        onKeep={answer.keep}
-        onRetry={answer.retry}
+        onKeep={(environment) => {
+          if (canStart()) answer.keep(environment);
+        }}
+        onRetry={() => {
+          if (canStart()) answer.retry();
+        }}
       />
       <Button
         type="button"
@@ -306,6 +313,7 @@ function OpenSecretCard(props: {
         className={REQUEST_END_TARGET}
         disabled={busy}
         onClick={() => {
+          if (!canStart()) return;
           setPressed("skip");
           session.provideRequestSecret(requestId, null);
         }}

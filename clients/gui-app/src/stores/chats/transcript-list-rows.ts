@@ -1889,24 +1889,51 @@ function frozenSplitEnds(
   const turns = window.turns;
   if (!turns?.frozen.size) return ends;
   const index = skeletonOrdinalByRowId(window.skeleton);
+  const through = currentIndexEnd(window);
+  const position = (id: string) => {
+    const at = index.get(id);
+    return at !== undefined && at < through ? at : undefined;
+  };
   for (const id of turns.frozen) {
     const rows = turns.published.get(id)?.manifest.placement.rows;
     if (!rows) continue;
     for (const { rowId } of rows) {
       const key = assistantRowTurnKey(rowId);
-      if (key === null || index.has(rowId)) continue;
-      const start = index.get(assistantSliceRowId(key, 0, true));
+      if (key === null || position(rowId) !== undefined) continue;
+      const start = position(assistantSliceRowId(key, 0, true));
       if (start === undefined) continue;
       let end = start;
       for (let part = 1; ; part++) {
-        const at = index.get(assistantSliceRowId(key, part, true));
+        const at = position(assistantSliceRowId(key, part, true));
         if (at === undefined || at <= end) break;
         end = at;
       }
-      ends.set(start, end + 1);
+      // A steer may arrive at the end of one part, before the next slice.
+      ends.set(
+        start,
+        end === start && !window.skeletonComplete ? through : end + 1,
+      );
     }
   }
   return ends;
+}
+
+function currentIndexEnd(window: TranscriptWindow) {
+  return window.skeletonComplete
+    ? window.rowCount
+    : window.skeletonStreamCoveredThrough;
+}
+
+// A published row still awaiting its new ordinal is already on screen.
+// Draw holes in the verified prefix and leave the suffix in published order.
+function placeholderLimit(
+  window: TranscriptWindow,
+  seats: NonNullable<TranscriptWindow["turnLayout"]>["rows"],
+) {
+  if (window.skeletonComplete) return window.rowCount;
+  return seats.some((row) => row.ordinal === null)
+    ? window.skeletonStreamCoveredThrough
+    : window.rowCount;
 }
 
 // The published manifest already names every slice of the turn and every
@@ -1939,9 +1966,10 @@ function publishedTranscriptRows(
     } else if (isUnstoredLocalSend(model) || model.persistentMessageId === null)
       pending.push(model);
   }
+  const limit = placeholderLimit(window, seats);
   let next = 0;
   const fill = (end: number) => {
-    while (next < end && next < window.rowCount) {
+    while (next < end && next < limit) {
       const ordinal = next++;
       const afterSplit = splits.get(ordinal);
       if (afterSplit !== undefined) {
