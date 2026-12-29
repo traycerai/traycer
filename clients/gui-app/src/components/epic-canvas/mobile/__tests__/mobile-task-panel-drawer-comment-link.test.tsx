@@ -3,19 +3,23 @@
  * stores. On a phone: the empty pane's drawer while the task shows no tile, the
  * tile's own drawer once it does. In a side-by-side view: its one drawer. The
  * phone's window is narrow; the side-by-side view's is wide, its task in a
- * split.
+ * split. Where a phone shows two tiles, each has its own drawer.
  */
-import { StrictMode, useEffect, useState, type ReactNode } from "react";
+import { StrictMode, use, useEffect, useState, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MobileEmptyPaneLevel2 } from "@/components/epic-canvas/mobile/mobile-empty-pane-level2";
 import { MobileTaskPanelDrawer } from "@/components/epic-canvas/mobile/mobile-task-panel-drawer";
-import { selectMobileTile } from "@/components/epic-canvas/mobile/mobile-tile-selection";
+import {
+  selectMobileSecondaryTile,
+  selectMobileTile,
+} from "@/components/epic-canvas/mobile/mobile-tile-selection";
 import { SideBySideTaskPanelDrawer } from "@/components/epic-canvas/mobile/side-by-side-task-panel-drawer";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
+import { MobileTileOpenTargetContext } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
 import { openCommentThread } from "@/lib/comments/open-comment-thread";
 import { clearCommentEditorRegistryForTests } from "@/lib/comments/comment-editor-registry";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
@@ -39,6 +43,26 @@ import { useEpicTabInTopLevelSplit } from "@/stores/tabs/tab-split-mode";
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@tanstack/react-router")>()),
   useNavigate: () => () => Promise.resolve(),
+}));
+
+const viewport = vi.hoisted(() => ({ twoTilesFit: false }));
+
+vi.mock("@/hooks/ui/use-mobile-layout-form", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/ui/use-mobile-layout-form")
+  >()),
+  readMobileTwoTilesFit: () => viewport.twoTilesFit,
+}));
+
+// The panel says whose drawer it is in: the second tile's drawer names its
+// slot to what it holds, the first's names none.
+vi.mock("@/components/task-bots/task-panel/task-panel", () => ({
+  TaskPanel: () => null,
+  TaskPanelLoading: () => (
+    <span
+      data-testid={`drawer-of-${use(MobileTileOpenTargetContext)?.slot ?? "primary"}`}
+    />
+  ),
 }));
 
 const EPIC_ID = "drawer-comment-link-task";
@@ -235,11 +259,44 @@ function SplitApp(): ReactNode {
   return <SideBySide shown={useEpicTabInTopLevelSplit(tabId)} />;
 }
 
+/** A phone's tiles, each with its drawer; the second only while it fits. */
+function TwoTileView(props: { readonly split: boolean }): ReactNode {
+  const canvas = useEpicCanvas(tabId);
+  const held = useEpicCanvasStore(
+    (state) => state.mobileSecondaryTileByTabId[tabId],
+  );
+  const front = selectMobileTile(canvas);
+  const second = selectMobileSecondaryTile(canvas, held, front);
+  return (
+    <Providers>
+      <MobileTaskPanelDrawer
+        epicId={EPIC_ID}
+        tabId={tabId}
+        slot="primary"
+        frontInstanceId={front?.ref.instanceId ?? null}
+        frontChat={null}
+      />
+      {props.split ? (
+        <MobileTaskPanelDrawer
+          epicId={EPIC_ID}
+          tabId={tabId}
+          slot="secondary"
+          frontInstanceId={second?.ref.instanceId ?? null}
+          frontChat={null}
+        />
+      ) : null}
+    </Providers>
+  );
+}
+
 const drawer = () => screen.queryByTestId("mobile-task-panel-drawer");
+const drawerOf = (slot: "primary" | "secondary") =>
+  screen.queryByTestId(`drawer-of-${slot}`);
 
 const originalWidth = window.innerWidth;
 
 beforeEach(() => {
+  viewport.twoTilesFit = false;
   tabId = useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Task");
   focusTask(tabId);
 });
@@ -372,6 +429,62 @@ describe("the phone's drawer for a comment thread", () => {
     show(X);
 
     expect(drawer()).toBeNull();
+  });
+});
+
+describe("the drawers of a phone's two tiles for a comment thread", () => {
+  beforeEach(() => {
+    window.innerWidth = 390;
+    viewport.twoTilesFit = true;
+    show(Y);
+    show(X);
+    act(() => {
+      useEpicCanvasStore.getState().setMobileSecondaryTile(tabId, {
+        instanceId: Y.instanceId,
+        transient: false,
+      });
+    });
+  });
+
+  it("opens the second tile's drawer for a thread of its artifact", () => {
+    render(<TwoTileView split />);
+
+    act(() => openThreadOf(Y));
+
+    expect(drawerOf("secondary")).not.toBeNull();
+    expect(drawerOf("primary")).toBeNull();
+  });
+
+  it("brings the first tile's drawer for its thread while the second's is open", () => {
+    render(<TwoTileView split />);
+    act(() => openThreadOf(Y));
+
+    act(() => openThreadOf(X));
+
+    expect(drawerOf("primary")).not.toBeNull();
+    expect(drawerOf("secondary")).toBeNull();
+  });
+
+  it("closes the second tile's drawer for good once that tile leaves the screen", () => {
+    const view = render(<TwoTileView split />);
+    act(() => openThreadOf(Y));
+    expect(drawerOf("secondary")).not.toBeNull();
+
+    viewport.twoTilesFit = false;
+    view.rerender(<TwoTileView split={false} />);
+    expect(drawer()).toBeNull();
+    act(() => useMobileTaskPanelStore.getState().setOpen(tabId, true));
+
+    expect(drawerOf("primary")).not.toBeNull();
+  });
+
+  it("opens the first tile's drawer for the second's thread where only one tile fits", () => {
+    viewport.twoTilesFit = false;
+    render(<TwoTileView split={false} />);
+
+    act(() => openThreadOf(Y));
+
+    expect(drawerOf("primary")).not.toBeNull();
   });
 });
 

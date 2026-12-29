@@ -202,7 +202,10 @@ import {
   useLandingIndexArtifacts,
 } from "@/components/epic-canvas/hooks/use-landing-index-artifacts";
 import { usesModalTaskPanel } from "@/stores/tabs/tab-split-mode";
-import { tileShowing } from "@/lib/comments/comment-editor-registry";
+import {
+  slotShowing,
+  tileShowing,
+} from "@/lib/comments/comment-editor-registry";
 import { openCommentThread } from "@/lib/comments/open-comment-thread";
 import { getHistoryController } from "@/lib/persistent-history";
 import { applyRouteBookkeeping } from "@/lib/tab-navigation/route-bookkeeping";
@@ -1026,18 +1029,28 @@ export function useEpicRouteSynchronization(
   // and activate the matching thread *after* the auto-open
   // effect has set the artifact active. Gating on `activeArtifactId ===
   // focusArtifactId` avoids racing active-artifact fallback behavior, which
-  // reverts the panel when the active artifact stops supporting comments.
+  // reverts the panel when the active artifact stops supporting comments. An
+  // artifact in the second tile of a phone stays there, never the active one.
   // Each (focusedAt, threadId) combination fires once via the de-dupe ref so
   // manual user interactions (closing the comments panel) aren't fought by
   // stale route state. One the person turned away from while it waited shows
   // nothing, unless they go back to it.
   const lastDeepLinkRef = useRef<string | null>(null);
+  const secondTileHonorsRequest = useSecondTileHonorsRequest({
+    tabId,
+    focusArtifactId,
+    nestedFocusEnabled,
+    nestedRouteTarget,
+    requestOutrunsNestedRoute: focusRequestOutrunsNestedRoute,
+  });
   useEffect(() => {
     if (!snapshotLoaded) return;
     if (focusThreadId === undefined) return;
     if (focusArtifactId === undefined) return;
-    if (!legacyFocusHonorableAfterArtifactActivation) return;
-    if (activeArtifactId !== focusArtifactId) return;
+    const activeHonorsRequest =
+      legacyFocusHonorableAfterArtifactActivation &&
+      activeArtifactId === focusArtifactId;
+    if (!activeHonorsRequest && !secondTileHonorsRequest) return;
     if (focusRequestRetired) return;
     const key = `${epicId}|${focusedAt ?? ""}|${focusThreadId}`;
     if (lastDeepLinkRef.current === key) return;
@@ -1066,6 +1079,7 @@ export function useEpicRouteSynchronization(
     focusArtifactId,
     focusedAt,
     activeArtifactId,
+    secondTileHonorsRequest,
     focusRequestRetired,
     legacyFocusHonorableAfterArtifactActivation,
     epicId,
@@ -3594,6 +3608,31 @@ function routeTargetActive(args: {
   return (
     args.activeArtifactId === args.target.id &&
     (args.boundHostId === null || args.activeSatisfiesRequest)
+  );
+}
+
+/**
+ * Whether the requested artifact shows in a phone's second tile, and no nested
+ * target on the route comes before the request.
+ */
+function useSecondTileHonorsRequest(args: {
+  readonly tabId: string;
+  readonly focusArtifactId: string | undefined;
+  readonly nestedFocusEnabled: boolean;
+  readonly nestedRouteTarget: NestedFocusTarget | null;
+  readonly requestOutrunsNestedRoute: boolean;
+}): boolean {
+  const { tabId, focusArtifactId, nestedRouteTarget } = args;
+  const inSecondTile = useEpicCanvasStore(
+    () =>
+      focusArtifactId !== undefined &&
+      slotShowing(tabId, tileShowing(tabId, focusArtifactId)) === "secondary",
+  );
+  return (
+    inSecondTile &&
+    (!args.nestedFocusEnabled ||
+      nestedRouteTarget === null ||
+      args.requestOutrunsNestedRoute)
   );
 }
 

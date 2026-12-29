@@ -18,6 +18,7 @@ import { SwitcherCommentsList } from "@/components/epic-canvas/mobile/switcher-c
 import type { EpicCommentRoomAvailability } from "@/lib/epic-selectors";
 import { clearCommentEditorRegistryForTests } from "@/lib/comments/comment-editor-registry";
 import { registerShownSurface } from "@/lib/comments/__tests__/comment-tile-test-support";
+import { MobileTileOpenTargetContext } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
 import type { HostRpcRegistry } from "@/lib/host";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { createAppQueryClient } from "@/lib/query-client";
@@ -31,6 +32,8 @@ const EPIC_ID = "epic-1";
 const TAB_ID = "tab-1";
 const ARTIFACT_ID = "spec-1";
 const QUOTED_TEXT = "the sentence this thread hangs off";
+const SECOND_ARTIFACT_ID = "spec-2";
+const SECOND_QUOTED_TEXT = "the sentence in the second tile";
 const REPLY_CONTENT: JsonContent = { type: "doc", content: [] };
 
 // The coarse-pointer hit-slop rules the sheet imports. jsdom computes no
@@ -167,6 +170,7 @@ function seedShownTile(
 
 let queryClient: QueryClient;
 let threads: ReadonlyArray<CommentThreadWire> = [];
+let secondThreads: ReadonlyArray<CommentThreadWire> = [];
 let replies: ReplyToCommentThreadRequest[] = [];
 
 beforeEach(() => {
@@ -182,6 +186,7 @@ beforeEach(() => {
     );
   artifactKind.value = "spec";
   threads = [];
+  secondThreads = [];
   replies = [];
   queryClient = createAppQueryClient();
   let requestCount = 0;
@@ -194,7 +199,13 @@ beforeEach(() => {
       registry: hostRpcRegistry,
       requestId: () => `req-${String((requestCount += 1))}`,
       handlers: {
-        "epic.listCommentThreads": () => ({ threads: [...threads] }),
+        "epic.listCommentThreads": (request) => ({
+          threads: [
+            ...(request.artifactId === SECOND_ARTIFACT_ID
+              ? secondThreads
+              : threads),
+          ],
+        }),
         "epic.replyToCommentThread": (request) => {
           replies.push(request);
           return { ok: true } as const;
@@ -231,6 +242,45 @@ function renderList() {
       <SwitcherCommentsList epicId={EPIC_ID} tabId={TAB_ID} />
     </QueryClientProvider>,
   );
+}
+
+/** The first tile shows one artifact, the phone's second another. */
+function seedTwoTiles(): void {
+  threads = [threadFixture()];
+  secondThreads = [
+    {
+      ...threadFixture(),
+      threadId: "thread-2",
+      data: { createdByUserId: "user-1", quotedText: SECOND_QUOTED_TEXT },
+    },
+  ];
+  const first = artifactRef();
+  seedShownTile(first, "pane-A");
+  const second = { ...first, id: SECOND_ARTIFACT_ID, instanceId: "inst-3" };
+  useEpicCanvasStore.setState((state) => ({
+    canvasByTabId: {
+      ...state.canvasByTabId,
+      [TAB_ID]: {
+        root: {
+          kind: "pane",
+          id: "pane-A",
+          tabInstanceIds: [first.instanceId, second.instanceId],
+          activeTabId: first.instanceId,
+          previewTabId: null,
+          activationHistory: [],
+        },
+        activePaneId: "pane-A",
+        tilesByInstanceId: {
+          [first.instanceId]: first,
+          [second.instanceId]: second,
+        },
+        sizesByGroupId: {},
+      },
+    },
+    mobileSecondaryTileByTabId: {
+      [TAB_ID]: { instanceId: second.instanceId, transient: false },
+    },
+  }));
 }
 
 const NO_ARTIFACT_MESSAGE = "Open an artifact to read its comments.";
@@ -375,5 +425,43 @@ describe("<SwitcherCommentsList />", () => {
 
     expect(front).toHaveBeenCalledExactlyOnceWith("thread-1");
     expect(behind).not.toHaveBeenCalled();
+  });
+
+  it("lists the second tile's threads in that tile's list, and shows a pressed card's place there", async () => {
+    seedTwoTiles();
+    const reveal = vi.fn(() => true);
+    registerShownSurface(
+      {
+        epicId: EPIC_ID,
+        artifactId: SECOND_ARTIFACT_ID,
+        tileInstanceId: "inst-3",
+      },
+      reveal,
+    );
+    const user = userEvent.setup();
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MobileTileOpenTargetContext
+          value={{ tabId: TAB_ID, slot: "secondary" }}
+        >
+          <SwitcherCommentsList epicId={EPIC_ID} tabId={TAB_ID} />
+        </MobileTileOpenTargetContext>
+      </QueryClientProvider>,
+    );
+    await screen.findByText(SECOND_QUOTED_TEXT);
+    expect(screen.queryByText(QUOTED_TEXT)).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: /1 comment/ }));
+
+    expect(reveal).toHaveBeenCalledExactlyOnceWith("thread-2");
+  });
+
+  it("keeps listing the first tile's threads outside the second tile's list", async () => {
+    seedTwoTiles();
+
+    renderList();
+
+    expect(await screen.findByText(QUOTED_TEXT)).not.toBeNull();
+    expect(screen.queryByText(SECOND_QUOTED_TEXT)).toBeNull();
   });
 });
