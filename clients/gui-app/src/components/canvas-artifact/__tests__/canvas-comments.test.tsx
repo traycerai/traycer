@@ -66,6 +66,7 @@ import {
   putTileInFront,
   registerShownSurface,
   showTiles,
+  TEST_PANE_ID,
 } from "@/lib/comments/__tests__/comment-tile-test-support";
 import { openFrameCommentDraft } from "@/lib/comments/open-frame-comment-draft";
 import {
@@ -1373,6 +1374,69 @@ describe("<CanvasCommentPins /> revealing an opened thread's element", () => {
       });
       expect(board.describeElement).toHaveBeenCalledTimes(described);
       await waitFor(() => expect(selectedElement()).toBe(selected));
+    },
+  );
+
+  const secondSide = (tileInstanceId: string | null): void => {
+    act(() => {
+      useEpicCanvasStore
+        .getState()
+        .setMobileSecondaryTile(
+          "tab-1",
+          tileInstanceId === null
+            ? null
+            : { instanceId: tileInstanceId, transient: false },
+        );
+    });
+  };
+
+  it.each([
+    {
+      since: "its side was closed and it was put back",
+      happens: () => {
+        secondSide(null);
+        secondSide("tile-1");
+      },
+      revealed: [],
+    },
+    {
+      since: "another tile took its side and it was put back",
+      happens: () => {
+        secondSide("tile-3");
+        secondSide("tile-1");
+      },
+      revealed: [],
+    },
+    {
+      since: "it took the first place",
+      happens: () => {
+        act(() => {
+          useEpicCanvasStore
+            .getState()
+            .setActiveTileTab("tab-1", TEST_PANE_ID, "tile-1");
+        });
+        secondSide(null);
+      },
+      revealed: [[{ tid: "hero" }]],
+    },
+  ])(
+    "ends a waiting comment of a phone's second tile with that side, unless it moves to the first: $since",
+    ({ happens, revealed }) => {
+      onTestFinished(() => {
+        useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+      });
+      useEpicCanvasStore.getState().openEpicTabWithId("tab-1", EPIC_ID, "Task");
+      showTiles("tab-1", ["tile-1", "tile-2", "tile-3"], "tile-2");
+      secondSide("tile-1");
+      const board = openBeforeReady();
+
+      happens();
+      setPageReady(true);
+
+      expect(useCommentThreadsStore.getState().activeByEpicId[EPIC_ID]).toBe(
+        THREAD_ID,
+      );
+      expect(board.revealElement.mock.calls).toEqual(revealed);
     },
   );
 

@@ -269,9 +269,12 @@ function retireLeftSecond(
   _state: EpicCanvasStore,
   previous: EpicCanvasStore,
 ): void {
-  for (const [epicId, { viewTabId, tileInstanceId }] of pendingReveals)
-    if (hasLeftSecondSide(previous, viewTabId, tileInstanceId))
-      retirePending(epicId);
+  const hasLeft = ({ viewTabId, tileInstanceId }: PendingReveal): boolean =>
+    hasLeftSecondSide(previous, viewTabId, tileInstanceId);
+  for (const [epicId, pending] of pendingReveals)
+    if (hasLeft(pending)) retirePending(epicId);
+  for (const [epicId, revealed] of revealedThreads)
+    if (hasLeft(revealed)) retireRevealed(epicId);
 }
 
 function watchPending(): () => void {
