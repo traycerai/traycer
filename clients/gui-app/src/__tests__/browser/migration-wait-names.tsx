@@ -51,6 +51,7 @@ declare global {
         chats: readonly SeedChat[],
         computerChats: readonly ChatDuringMigration[],
       ) => void;
+      failList: () => void;
       lesson: (chats: readonly SeedChat[]) => void;
     };
   }
@@ -189,6 +190,7 @@ runningMigration();
 Object.assign(window, {
   migrationWaitNames: {
     answer,
+    failList: () => setAnswer({ ...PENDING_CLOUD_CHATS, errorUpdateCount: 1 }),
     lesson: showLesson,
   },
 });
@@ -217,19 +219,8 @@ const messengerFactory = createFixtureMessengerFactory({
 });
 
 export function Page(): ReactNode {
-  const [cloudChats, setCloudChats] = useState<CloudChatListAnswer>({
-    errorUpdateCount: 0,
-    isFetching: false,
-    refetch: PENDING_CLOUD_CHATS.refetch,
-    data: {
-      chats: [],
-      lastRead: {
-        chats: [],
-        askedIn: handle.store.getState().ingestFenceIdentity,
-        failuresBefore: 0,
-      },
-    },
-  });
+  const [cloudChats, setCloudChats] =
+    useState<CloudChatListAnswer>(PENDING_CLOUD_CHATS);
   useEffect(() => {
     setAnswer = setCloudChats;
     refreshComputerChats = () => {

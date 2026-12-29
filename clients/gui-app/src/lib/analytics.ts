@@ -398,6 +398,7 @@ export type AnalyticsSetting =
   | "catalogProbeTimeout"
   | "catalogProbeTimeoutSameForAll"
   | "claudeSessionName"
+  | "closeMigrationWindowWhenDone"
   | "codeFontFamily"
   | "codeFontSize"
   | "contextIndicatorStyle"
@@ -1556,6 +1557,7 @@ const ANALYTICS_SETTINGS = new Set<string>(
     catalogProbeTimeout: true,
     catalogProbeTimeoutSameForAll: true,
     claudeSessionName: true,
+    closeMigrationWindowWhenDone: true,
     codeFontFamily: true,
     codeFontSize: true,
     contextIndicatorStyle: true,
