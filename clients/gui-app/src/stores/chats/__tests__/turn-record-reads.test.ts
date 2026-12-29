@@ -358,3 +358,70 @@ describe("tagged range offers", () => {
     expect(request.held[0].id).toBe("m0");
   });
 });
+
+describe("changes in interest and send results", () => {
+  it("renews a gap denied after it left the viewport", () => {
+    const planner = createTurnReadPlanner(scope);
+    const reducer = createTurnReducer();
+    const group = manifest(a, x, y);
+    const before = reducer.apply(turn([group], y));
+    const first = read(planner, before);
+    planner.plan(before, new Set());
+    const late = reply(first, turn([group]), []);
+    if (!late.answer) throw new Error("Expected answer");
+    late.answer.status = "unavailable";
+    late.answer.unavailable = [{ kind: x.kind, id: x.id }];
+    expect(planner.answered(late)).toEqual([]);
+    const next = read(planner, reducer.apply(late));
+    expect(next.request.requestId).not.toBe(first.request.requestId);
+    expect(next.request.want).toEqual([{ kind: x.kind, id: x.id }]);
+  });
+
+  it.each([false, true])(
+    "immediately admits visible work ahead of unanswered reads, retaining prefetch %s",
+    (keepCold) => {
+      const planner = createTurnReadPlanner(scope);
+      const reducer = createTurnReducer();
+      const held = Array.from(
+        { length: MAX_OUTSTANDING_HYDRATION_REQUESTS },
+        (_, i) => message("held" + i, "base"),
+      );
+      const cold = held.map((ref, i) =>
+        manifest("cold" + i, ref, message("missing" + i, "gap")),
+      );
+      const ids = cold.map((t) => t.turnId);
+      const state = reducer.apply({
+        kind: "snapshot",
+        turns: [...cold, manifest(a, x)],
+        liveTurnIds: [a],
+        bodies: bodies(...held),
+      });
+      const first = planner.plan(state, new Set(ids));
+      expect(first).toHaveLength(ids.length);
+      expect(planner.pins).toHaveLength(ids.length);
+      const visibleFirst = new Set([a, ...(keepCold ? ids : [])]);
+      expect(planner.plan(state, visibleFirst)).toMatchObject([
+        { kind: "readTurn", request: { turnId: a } },
+      ]);
+      expect(planner.pins).toHaveLength(keepCold ? ids.length - 1 : 0);
+      expect(planner.plan(state, visibleFirst)).toEqual([]);
+      expect(planner.retryDelayMs).toBeNull();
+    },
+  );
+
+  it("a refused send drops its pin immediately, and cannot cancel the next request", () => {
+    const planner = createTurnReadPlanner(scope);
+    const state = createTurnReducer().apply(turn([manifest(a, x, y)], y));
+    const first = read(planner, state);
+    planner.sendFailed(first);
+    expect(planner.pins).toHaveLength(0);
+    expect(planner.retryDelayMs).toBeNull();
+    const retry = read(planner, state);
+    expect(retry.request.requestId).not.toBe(first.request.requestId);
+    planner.sendFailed(first);
+    expect(planner.plan(state, screen)).toEqual([]);
+    expect(planner.pins).toHaveLength(1);
+    planner.reset();
+    expect(planner.pins).toEqual([]);
+  });
+});

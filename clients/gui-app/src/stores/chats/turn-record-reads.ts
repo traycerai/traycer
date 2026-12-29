@@ -57,17 +57,26 @@ function heldRecords(declaration: RangeDeclaration | null): RecordRef[] {
   }));
 }
 
-/** One planner per attached view. sendPlannedHydration supplies groups in
- * viewport order before prefetch. A live inventory alone creates no demand. */
+/**
+ * One planner per attached view. On each viewport or demand change pass
+ * plan() the complete set, visible groups before prefetch, even when empty.
+ * Report each rejected read to sendFailed(frame) immediately. On writable,
+ * plan again. Accepted reads stay pending until answered(frame), preempted
+ * by a later plan or evicted with release(ids). Send those releases and
+ * reset() on close. Only an explicit retry answer schedules a timed retry.
+ */
 export function createTurnReadPlanner(
   scope: Pick<ReadTurnFrame, "epicId" | "chatId">,
-): TurnReadPlanner & { readonly pins: readonly RangeDeclaration[] } {
+): TurnReadPlanner & {
+  readonly pins: readonly RangeDeclaration[];
+  sendFailed(frame: ReadTurnFrame): void;
+} {
   const address = {
     epicId: scope.epicId,
     chatId: scope.chatId,
     hasBinaryPayload: false,
   } as const;
-  const pending = new Map<string, Pending>();
+  let pending = new Map<string, Pending>();
   const unavailable = new Map<string, Map<string, string>>();
   const retries = new Map<string, Retry>();
   let sequence = 0;
@@ -129,6 +138,18 @@ export function createTurnReadPlanner(
     return { request, declaration, oversized };
   }
 
+  function keepPending(
+    state: TurnReduction,
+    read: Pending,
+    large: boolean,
+  ): boolean {
+    const { turnId } = read.request;
+    if (large && read.oversized) return false;
+    return (
+      state.check.has(turnId) || state.targets.get(turnId)?.missing.length !== 0
+    );
+  }
+
   function plan(
     state: TurnReduction,
     demand: ReadonlySet<string>,
@@ -138,20 +159,26 @@ export function createTurnReadPlanner(
       if (!ordered.has(id)) unavailable.delete(id);
     for (const id of retries.keys()) if (!ordered.has(id)) retries.delete(id);
     const frames: ReadTurnFrame[] = [];
-    let large = [...pending.values()].some((p) => p.oversized);
+    // Reassign the bounded slots in current priority order. Retiring the
+    // request also drops its pins and stops a late denial from suppressing
+    // a later visit. A stale reply can still carry ordered manifests.
+    const selected = new Map<string, Pending>();
+    let large = false;
     for (const turnId of ordered) {
-      if (pending.size >= MAX_OUTSTANDING_HYDRATION_REQUESTS) break;
-      if (pending.has(turnId)) continue;
-      const read = prepare(state, turnId, large);
+      if (selected.size === MAX_OUTSTANDING_HYDRATION_REQUESTS) break;
+      const previous = pending.get(turnId);
+      if (previous && !keepPending(state, previous, large)) {
+        retries.delete(turnId);
+        continue;
+      }
+      const read: Pending | null = previous ?? prepare(state, turnId, large);
       if (!read) continue;
       large ||= read.oversized;
-      pending.set(turnId, read);
-      frames.push({
-        kind: "readTurn",
-        ...address,
-        request: read.request,
-      });
+      selected.set(turnId, read);
+      if (!previous)
+        frames.push({ kind: "readTurn", ...address, request: read.request });
     }
+    pending = selected;
     return frames;
   }
 
@@ -214,6 +241,12 @@ export function createTurnReadPlanner(
   return {
     plan,
     answered,
+    sendFailed({ request }) {
+      const { turnId, requestId } = request;
+      if (pending.get(turnId)?.request.requestId !== requestId) return;
+      pending.delete(turnId);
+      retries.delete(turnId);
+    },
     release,
     get pins() {
       return [...pending.values()].flatMap((p) =>
