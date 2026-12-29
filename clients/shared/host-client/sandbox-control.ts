@@ -479,7 +479,7 @@ async function exchangeWithSignal(
     // Ordinary refusals still use the status when the body is unavailable.
     if (
       signal.aborted ||
-      mode === "check" ||
+      (mode === "check" && status !== 401 && status !== 403) ||
       (mode === "list" && isSuccess(status))
     )
       return neverCompleted(error);
