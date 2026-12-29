@@ -269,6 +269,8 @@ export function resetAwayFixture(): void {
   world.listsFailed = false;
   world.awayAppVersion = "1.4.2";
   world.minimumHostVersion = "0.0.0";
+  world.localService = undefined;
+  world.localHostSettingUp = false;
   listAnswer.members = new Set();
   listAnswer.personalMembers = new Set(UNDISTURBED_MEMBERS);
   listAnswer.unreachable = new Set();
