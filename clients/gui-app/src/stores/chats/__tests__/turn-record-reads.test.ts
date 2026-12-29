@@ -360,6 +360,62 @@ describe("tagged range offers", () => {
 });
 
 describe("changes in interest and send results", () => {
+  it.each(["rotate", "slide"])(
+    "lets all nine visible reads finish after ten plans of latency (%s)",
+    (mode) => {
+      const planner = createTurnReadPlanner(scope);
+      const reducer = createTurnReducer();
+      const ids = Array.from(
+        { length: mode === "rotate" ? 9 : 500 },
+        (_, i) => "t/" + i,
+      );
+      const turns = ids.map((id) => manifest(id, message(id, "gap")));
+      let state = reducer.apply({
+        kind: "snapshot",
+        turns,
+        liveTurnIds: [],
+        bodies: bodies(),
+      });
+      const open = new Map<string, { frame: ReadTurnFrame; due: number }>();
+      const answered = new Set<string>();
+      let releases = 0;
+      // After scrolling stops the nine visible groups stay the same, but
+      // layout can still change their order on every pass.
+      const stop = ids.length - 9;
+      for (let step = 0; step < stop + 500; step++) {
+        for (const [id, { frame, due }] of open) {
+          if (step < due) continue;
+          const group = turns[ids.indexOf(id)];
+          const answer = reply(frame, turn([group], ...group.order), []);
+          expect(planner.answered(answer)).toEqual([]);
+          state = reducer.apply(answer);
+          open.delete(id);
+          answered.add(id);
+        }
+        const start = Math.min(step, stop);
+        const screenIds = ids.slice(start, start + 9);
+        const offset = (step - start) % 9;
+        const visible = new Set([
+          ...screenIds.slice(offset),
+          ...screenIds.slice(0, offset),
+        ]);
+        for (const frame of planner.plan(state, visible)) {
+          if (frame.kind === "releaseTurn") {
+            expect(open.delete(frame.turnId)).toBe(true);
+            releases++;
+          } else {
+            expect(open.has(frame.request.turnId)).toBe(false);
+            open.set(frame.request.turnId, { frame, due: step + 10 });
+            expect(open.size).toBeLessThanOrEqual(8);
+          }
+        }
+      }
+      expect(answered).toEqual(new Set(ids.slice(stop)));
+      expect(open.size).toBe(0);
+      expect(releases).toBe(stop);
+    },
+  );
+
   it.each([
     { mode: "switch", reads: 507 },
     { mode: "slide", reads: 999 },
@@ -378,8 +434,12 @@ describe("changes in interest and send results", () => {
       const open = new Map<string, string>();
       let requested = 0;
       let released = 0;
-      function step(visible: string[]): void {
-        for (const frame of planner.plan(state, new Set(visible))) {
+      function step(demand: string[]): void {
+        const visible = new Set(demand.slice(0, 8));
+        for (const frame of planner.plan(state, {
+          all: new Set(demand),
+          visible,
+        })) {
           if (frame.kind === "releaseTurn") {
             expect(open.delete(frame.turnId)).toBe(true);
             released++;
@@ -391,7 +451,7 @@ describe("changes in interest and send results", () => {
           }
           expect(open.size).toBeLessThanOrEqual(8);
         }
-        expect(new Set(open.keys())).toEqual(new Set(visible.slice(0, 8)));
+        expect(new Set(open.keys())).toEqual(visible);
         expect(planner.pins).toHaveLength(open.size);
       }
       if (mode === "switch") {
@@ -464,8 +524,11 @@ describe("changes in interest and send results", () => {
       const first = planner.plan(state, new Set(ids));
       expect(first).toHaveLength(ids.length);
       expect(planner.pins).toHaveLength(ids.length);
-      const visibleFirst = new Set([a, ...(keepCold ? ids : [])]);
-      expect(planner.plan(state, visibleFirst)).toMatchObject([
+      const demand = {
+        all: new Set([...(keepCold ? ids : []), a]),
+        visible: screen,
+      };
+      expect(planner.plan(state, demand)).toMatchObject([
         ...(keepCold ? ids.slice(-1) : ids).map((turnId) => ({
           kind: "releaseTurn",
           turnId,
@@ -473,7 +536,7 @@ describe("changes in interest and send results", () => {
         { kind: "readTurn", request: { turnId: a } },
       ]);
       expect(planner.pins).toHaveLength(keepCold ? ids.length - 1 : 0);
-      expect(planner.plan(state, visibleFirst)).toEqual([]);
+      expect(planner.plan(state, demand)).toEqual([]);
       expect(planner.retryDelayMs).toBeNull();
     },
   );
