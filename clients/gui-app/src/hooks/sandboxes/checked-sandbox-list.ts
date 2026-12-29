@@ -124,6 +124,7 @@ export async function readCheckedSandboxList(
   session: SandboxListSession,
   source: ListRead,
   current: () => boolean,
+  order: number,
 ) {
   let prepared = await session.prepare();
   const service = prepared.serverBaseUrl;
@@ -147,6 +148,7 @@ export async function readCheckedSandboxList(
         query: {},
       },
       current,
+      order,
       decode,
       fallback(reason) {
         if (reason === "whole") whole = true;

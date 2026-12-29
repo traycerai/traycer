@@ -332,31 +332,41 @@ it.each(["before", "after"])(
   },
 );
 
-it("withholds an uncancelled answer from its caller as soon as a newer read starts, even if the newer one fails", async () => {
-  const { start, read, options, send, finish } = await reader();
-  await start();
-  const held = Promise.withResolvers<SandboxListExchange>();
-  const began = Promise.withResolvers<void>();
-  send.mockImplementationOnce(() => {
-    began.resolve();
-    return held.promise;
-  });
-  const older = read();
-  await began.promise;
-  // A second client shares the session but does not cancel the original query.
-  send.mockResolvedValueOnce({
-    kind: "response",
-    status: 503,
-    text: "",
-    hint: null,
-  });
-  await expect(queryClient().fetchQuery(options)).rejects.toThrow();
-  held.resolve(response(unchanged, null));
-  expect(await older).toBeNull();
-  expect(finish).toHaveBeenCalledWith(2, "discard");
-  expect(send).toHaveBeenCalledTimes(3);
-  expect(useListedSandboxStatesStore.getState().byHostId).toBeNull();
-});
+it.each(["before", "after"])(
+  "withholds an uncancelled answer arriving %s a newer read fails",
+  async (arrival) => {
+    const { start, read, options, send, finish } = await reader();
+    await start();
+    const held = Promise.withResolvers<SandboxListExchange>();
+    const began = Promise.withResolvers<void>();
+    send.mockImplementationOnce(() => {
+      began.resolve();
+      return held.promise;
+    });
+    const older = read();
+    await began.promise;
+    // A second client shares the session but does not cancel the original query.
+    const later = Promise.withResolvers<SandboxListExchange>();
+    const started = Promise.withResolvers<void>();
+    send.mockImplementationOnce(() => {
+      started.resolve();
+      return later.promise;
+    });
+    const newer = queryClient().fetchQuery(options);
+    await started.promise;
+    const completeOlder = async () => {
+      held.resolve(response(unchanged, null));
+      expect(await older).toBeNull();
+      expect(finish).toHaveBeenCalledWith(2, "discard");
+    };
+    if (arrival === "before") await completeOlder();
+    later.resolve({ kind: "response", status: 503, text: "", hint: null });
+    await expect(newer).rejects.toThrow();
+    if (arrival === "after") await completeOlder();
+    expect(send).toHaveBeenCalledTimes(3);
+    expect(useListedSandboxStatesStore.getState().byHostId).toBeNull();
+  },
+);
 
 it("uses one stamp, deadline and caller when an invalid patch needs recovery, even after the last observer leaves", async () => {
   const { start, send, finish, client, options, read } = await reader();
@@ -461,50 +471,151 @@ it.each([401, 403, 429, 503, 307])(
   },
 );
 
-it("retires the proof and suppresses a pending recovery on same-account credential rotation", async () => {
-  const { start, read, send, prepare, rotate, finish } = await reader();
-  await start();
-  send.mockResolvedValueOnce({
-    kind: "response",
-    status: 200,
-    text: "{",
-    hint: null,
-  });
-  prepare
-    .mockImplementationOnce(() =>
-      Promise.resolve({ id: 2, serverBaseUrl: "https://server.test" }),
-    )
+it.each(["answer", "recovery", "backoff"])(
+  "keeps the last list and the next dock timer when credentials rotate during %s",
+  async (phase) => {
+    const { client, options, start, send, prepare, rotate, finish } =
+      await reader();
+    vi.useFakeTimers();
+    const initial = await start();
+    const observer = new QueryObserver(client, {
+      ...options,
+      retry: 1,
+      retryDelay: 1000,
+      refetchInterval: (query) =>
+        query.state.data?.sandboxes.length ? 5000 : false,
+    });
+    onTestFinished(observer.subscribe(() => undefined));
+    const invalidate = () =>
+      client.invalidateQueries({
+        queryKey: options.queryKey,
+        refetchType: "none",
+      });
+    if (phase === "recovery") await invalidate();
+    const previous = client.getQueryState(options.queryKey);
+    if (phase === "recovery") {
+      send.mockResolvedValueOnce({
+        kind: "response",
+        status: 200,
+        text: "{",
+        hint: null,
+      });
+      prepare
+        .mockResolvedValueOnce({ id: 2, serverBaseUrl: "https://server.test" })
+        .mockImplementationOnce(async () => {
+          await rotate();
+          return { id: 3, serverBaseUrl: "https://server.test" };
+        });
+    } else if (phase === "backoff") {
+      send.mockResolvedValueOnce({
+        kind: "response",
+        status: 503,
+        text: "",
+        hint: null,
+      });
+    } else {
+      send.mockImplementationOnce(async () => {
+        await invalidate();
+        await rotate();
+        return response(unchanged, null);
+      });
+    }
+    await vi.advanceTimersByTimeAsync(5000);
+    if (phase === "backoff") {
+      expect(client.getQueryState(options.queryKey)?.fetchFailureCount).toBe(1);
+      await rotate();
+      await vi.advanceTimersByTimeAsync(1000);
+    }
+    expect(client.getQueryData(options.queryKey)).toBe(initial);
+    expect(client.getQueryState(options.queryKey)).toEqual({
+      ...previous,
+      isInvalidated: phase !== "backoff",
+    });
+    expect(finish).toHaveBeenCalledWith(2, "discard");
+    if (phase === "recovery") expect(finish).toHaveBeenCalledWith(3, "discard");
+    expect(send).toHaveBeenCalledTimes(2);
+    send.mockResolvedValueOnce(response(seed, "sandboxes/1"));
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(send.mock.calls[2][1]).toMatchObject({
+      body: null,
+      bearer: "rotated",
+      fallback: false,
+      read: "chat-dock:timer",
+    });
+    expect(client.getQueryState(options.queryKey)).toMatchObject({
+      dataUpdatedAt: Date.now(),
+      dataUpdateCount: 2,
+      isInvalidated: false,
+    });
+  },
+);
+
+it("leaves a retired first read pending until the active observer receives a current list", async () => {
+  const { client, options, send, rotate, finish } = await reader();
+  const next = Promise.withResolvers<SandboxListExchange>();
+  const started = Promise.withResolvers<void>();
+  send
     .mockImplementationOnce(async () => {
       await rotate();
-      return { id: 3, serverBaseUrl: "https://server.test" };
+      return response({ sandboxes: [] }, "sandboxes/1");
+    })
+    .mockImplementationOnce(() => {
+      started.resolve();
+      return next.promise;
     });
-  expect(await read()).toBeNull();
-  expect(finish.mock.calls).toEqual([
-    [1, "accept"],
-    [2, "discard"],
-    [3, "discard"],
-  ]);
-  send.mockResolvedValueOnce(response(seed, "sandboxes/1"));
-  await read();
-  expect(send.mock.calls[2][1]).toMatchObject({
+  const observer = new QueryObserver(client, options);
+  const settled = Promise.withResolvers<void>();
+  onTestFinished(
+    observer.subscribe((result) => {
+      if (!result.isFetching) settled.resolve();
+    }),
+  );
+  await Promise.race([settled.promise, started.promise]);
+  expect(client.getQueryState(options.queryKey)).toMatchObject({
+    data: undefined,
+    dataUpdatedAt: 0,
+    dataUpdateCount: 0,
+    status: "pending",
+  });
+  await started.promise;
+  expect(send.mock.calls[1][1]).toMatchObject({
     body: null,
     bearer: "rotated",
-    fallback: false,
   });
+  const accepted = client
+    .getQueryCache()
+    .find({ queryKey: options.queryKey })?.promise;
+  next.resolve(response(seed, "sandboxes/1"));
+  await accepted;
+  expect(client.getQueryData(options.queryKey)).toStrictEqual(
+    sandboxListResponseSchema.parse(seed),
+  );
+  expect(finish.mock.calls).toEqual([
+    [1, "discard"],
+    [2, "accept"],
+  ]);
 });
 
-it("withholds a verified response that arrived under a retired credential and starts cold on the new one", async () => {
-  const { start, read, send, rotate, finish } = await reader();
-  await start();
-  send.mockImplementationOnce(async () => {
-    await rotate();
-    return response(unchanged, null);
-  });
-  expect(await read()).toBeNull();
-  expect(finish).toHaveBeenLastCalledWith(2, "discard");
-  send.mockResolvedValueOnce(response(seed, null));
-  await read();
-  expect(send.mock.calls[2][1].body).toBeNull();
+it("starts cold after a same-user window reload and reuses only the new window's list", async () => {
+  const first = await reader();
+  await first.start();
+  first.client.clear();
+  const reloaded = await reader();
+  const data = { sandboxes: [ending] };
+  const digest = listAnswerDigest("sandboxes", {}, data);
+  reloaded.send
+    .mockResolvedValueOnce(response(data, "sandboxes/1"))
+    .mockResolvedValueOnce(
+      response({ ...unchanged, base: digest, digest }, null),
+    );
+  await reloaded.read();
+  expect(await reloaded.read()).toStrictEqual(
+    sandboxListResponseSchema.parse(data),
+  );
+  expect(reloaded.send.mock.calls.map(([, request]) => request.body)).toEqual([
+    null,
+    proofFor(data),
+  ]);
 });
 
 it("stops after a malformed ordinary recovery and drops the old support hint", async () => {

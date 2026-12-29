@@ -418,29 +418,13 @@ export async function exchangeSandboxList(
   const abort = composeRequestAbort(null, timeoutMs);
   try {
     if (request.fallback) listVolume.note("sandboxes", "fallbacks");
-    const response = await dispatchSandboxRequest(
+    return await exchangeWithSignal(
       url,
       init,
       requestHeaders(init, bearer, proxyToken),
       abort.signal,
+      body === null ? "list" : "check",
     );
-    if (isRedirectAnswer(response.status)) {
-      await response.body?.cancel().catch(() => undefined);
-      return {
-        kind: "response",
-        status: response.status,
-        hint: null,
-        text: "",
-      };
-    }
-    return {
-      kind: "response",
-      status: response.status,
-      hint: response.headers.get(LIST_CHECK_HEADER),
-      text: await untilAborted(response.text(), abort.signal),
-    };
-  } catch (error: unknown) {
-    return neverCompleted(error);
   } finally {
     abort.clear();
   }
@@ -452,29 +436,61 @@ async function callWithSignal(
   headers: Record<string, string>,
   signal: AbortSignal,
 ): Promise<RawCall> {
+  const result = await exchangeWithSignal(
+    url,
+    init,
+    headers,
+    signal,
+    "control",
+  );
+  if (result.kind === "network-error") return result;
+  let body: unknown;
+  try {
+    body = JSON.parse(result.text);
+  } catch {
+    body = null;
+  }
+  return { kind: "response", status: result.status, body };
+}
+
+async function exchangeWithSignal(
+  url: string,
+  init: CallInit,
+  headers: Record<string, string>,
+  signal: AbortSignal,
+  mode: "control" | "list" | "check",
+): Promise<SandboxListExchange> {
   let response: Response;
   try {
     response = await dispatchSandboxRequest(url, init, headers, signal);
   } catch (error: unknown) {
     return neverCompleted(error);
   }
-  if (isRedirectAnswer(response.status)) {
+  const { status } = response;
+  if (isRedirectAnswer(status)) {
     await response.body?.cancel().catch(() => undefined);
-    return { kind: "response", status: response.status, body: null };
+    return { kind: "response", status, hint: null, text: "" };
   }
-  let body: unknown = null;
+  let text: string;
   try {
-    // An empty or non-JSON body (a proxy's HTML page, a 204) reads as `null`
-    // rather than throwing before the status is classified.
-    const text = await untilAborted(response.text(), signal);
-    body = text.length === 0 ? null : JSON.parse(text);
+    text = await untilAborted(response.text(), signal);
   } catch (error: unknown) {
-    // A body that never arrived before the deadline is not an empty answer:
-    // the request did not complete, whatever its status said.
-    if (signal.aborted) return neverCompleted(error);
-    body = null;
+    // An interrupted check must never be mistaken for an unsupported route.
+    // Ordinary refusals still use the status when the body is unavailable.
+    if (
+      signal.aborted ||
+      mode === "check" ||
+      (mode === "list" && isSuccess(status))
+    )
+      return neverCompleted(error);
+    text = "";
   }
-  return { kind: "response", status: response.status, body };
+  return {
+    kind: "response",
+    status,
+    hint: mode === "control" ? null : response.headers.get(LIST_CHECK_HEADER),
+    text,
+  };
 }
 
 function neverCompleted(

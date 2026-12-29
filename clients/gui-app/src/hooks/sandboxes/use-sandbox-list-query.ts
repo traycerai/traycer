@@ -4,6 +4,7 @@ import {
   noteListJoin,
   listOnMount,
   listOnFocus,
+  withListTrigger,
 } from "@/lib/list-reads";
 import type { ListRead } from "@traycer/protocol/common/list-read";
 import { useCallback, useMemo, useSyncExternalStore } from "react";
@@ -53,7 +54,13 @@ import { recordSandboxWakes } from "@/stores/sandboxes/woken-sandbox-store";
 
 // A retry can resume after the account has changed and changed back.
 // TanStack keeps this failure only until the next independent fetch.
-const retryIsCurrent = new WeakMap<Error, () => boolean>();
+const retryGuard = new WeakMap<
+  Error,
+  {
+    current: () => boolean;
+    retire?: () => void;
+  }
+>();
 
 const listReadStarts = new WeakMap<
   SandboxListResponse,
@@ -227,12 +234,14 @@ export function sandboxListQueryOptions(
       clearOnAccountChange(setup.resetSandboxSetupOwner);
       const query = cachedSandboxListQuery(context.client, context.queryKey);
       const previous = query?.state.fetchFailureReason;
-      if (
-        previous instanceof Error &&
-        (userId !== signedInUserId() ||
-          retryIsCurrent.get(previous)?.() === false)
-      )
-        return null;
+      if (previous instanceof Error) {
+        const guard = retryGuard.get(previous);
+        if (userId !== signedInUserId()) return null;
+        if (guard && !guard.current()) {
+          guard.retire?.();
+          return null;
+        }
+      }
       const sentAt = Date.now();
       const read = setup.beginSandboxListRead(userId);
       const pending = query?.promise;
@@ -249,15 +258,46 @@ export function sandboxListQueryOptions(
       // TanStack treats accessing context.signal as opting into cancellation on
       // unmount. Observe explicit cancellation and replacement through the
       // pending query until both the check and any recovery have finished.
+      const pendingHere = () =>
+        query !== undefined &&
+        query.promise === pending &&
+        query.state.fetchStatus !== "idle" &&
+        context.client.getQueryCache().get(query.queryHash) === query;
       const current = () =>
-        authority() &&
-        (!session ||
+        authority() && (!session || !query || pendingHere());
+      function retire() {
+        if (
           !query ||
-          (query.promise === pending &&
-            query.state.fetchStatus !== "idle" &&
-            context.client.getQueryCache().get(query.queryHash) === query));
+          !session ||
+          !read.current() ||
+          userId !== signedInUserId() ||
+          session.current() ||
+          !pendingHere()
+        )
+          return;
+        // Resolving null would advance freshness and stop a row-driven poll.
+        // Cancel only this fetch, keeping invalidations made while it ran.
+        const invalidated = query.state.isInvalidated;
+        void query.cancel({ revert: true });
+        if (invalidated) query.invalidate();
+        // A first read has no rows to drive another tick. Reask the active
+        // observer under the replacement credentials, as for a sign-in move.
+        if (
+          query.state.data === undefined &&
+          query.isActive() &&
+          read.current() &&
+          auth?.beginSandboxListQuery?.(userId)?.current()
+        ) {
+          void withListTrigger(context.client, "account-refresh:retry", () =>
+            context.client.refetchQueries(
+              { predicate: (item) => item === query },
+              { cancelRefetch: false },
+            ),
+          );
+        }
+      }
       const request = session
-        ? readCheckedSandboxList(session, attribution, current)
+        ? readCheckedSandboxList(session, attribution, current, read.sequence)
         : auth.listSandboxes(attribution);
       const result = await request.catch((error: unknown) => {
         if (session && !current()) return null;
@@ -266,17 +306,21 @@ export function sandboxListQueryOptions(
           error instanceof Error
             ? error
             : new Error("Could not load sandboxes.", { cause: error });
-        retryIsCurrent.set(failure, authority);
+        retryGuard.set(failure, { current: authority, retire });
         if (authority()) forgetListedSandboxStates();
         throw failure;
       });
       function deliver() {
-        if (!result) return null;
+        if (!result) {
+          retire();
+          return null;
+        }
         // Consume the signal only after the shared request so the last
         // observer can unmount without cancelling the transport.
         const aborted = context.signal.aborted;
         const discard = () => {
           if ("discard" in result) result.discard();
+          retire();
           if (result.kind === "ok")
             listActivity.count(attribution, "discard", 1);
           return null;
@@ -300,7 +344,7 @@ export function sandboxListQueryOptions(
         // sandbox is gone", and the pickers and host list treat a missing
         // answer as unknown (they fail closed), which is the truth here.
         const failure = new Error(sandboxFailureMessage(result));
-        retryIsCurrent.set(failure, read.current);
+        retryGuard.set(failure, { current: read.current });
         forgetListedSandboxStates();
         throw failure;
       }

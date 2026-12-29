@@ -151,6 +151,30 @@ it("drops unadopted, expired, closed-window and failed receipts", async () => {
   expect(note).not.toHaveBeenCalled();
 });
 
+it.each([401, 403])(
+  "keeps the GET refusal status %i when its body is interrupted",
+  async (status) => {
+    for (const fallback of [false, true]) {
+      const { id } = await transport.prepare();
+      const failed = new ReadableStream({
+        start(controller) {
+          controller.error(new Error("cut"));
+        },
+      });
+      send.mockResolvedValueOnce(new Response(failed, { status }));
+      expect(
+        await transport.send(id, { ...request, body: null, fallback }),
+      ).toMatchObject({
+        kind: "response",
+        status,
+        text: "",
+      });
+      await transport.finish(id, "discard");
+    }
+    expect(send).toHaveBeenCalledTimes(2);
+  },
+);
+
 it("distinguishes failed body delivery, complete invalid JSON and a redirect without replay", async () => {
   const failed = new ReadableStream({
     start(controller) {
