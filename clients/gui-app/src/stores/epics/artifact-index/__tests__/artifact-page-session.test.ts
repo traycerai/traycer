@@ -1574,7 +1574,7 @@ describe("artifact page store", () => {
           },
           { total: 2, folderCount: 0, rows: [row], points: [] },
         ],
-        ids: [idRow("b", null, null), idRow("a", null, null)],
+        ids: [idRow("a", null, null), idRow("b", null, null)],
       }),
     );
     const corrected = await stateMatching(

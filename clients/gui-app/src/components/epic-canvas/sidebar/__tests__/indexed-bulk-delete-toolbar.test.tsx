@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import { readArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
 import * as writePress from "@/hooks/use-write-press";
@@ -35,6 +36,7 @@ import { epicMutationKeys } from "@/lib/query-keys";
 import {
   ArtifactIndexSessionContext,
   useArtifactIndexDisplaySession,
+  useArtifactIndexSession,
 } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
 import { createArtifactPageReaders } from "@/stores/epics/artifact-index/artifact-page-readers";
@@ -115,6 +117,20 @@ async function openSelection(tabId: string): Promise<void> {
   fireEvent.click(await screen.findByText("Select artifacts"));
 }
 
+function PagedArtifactSection(props: {
+  readonly session: ArtifactIndexSession;
+  readonly children: ReactNode;
+}): ReactNode {
+  const attached = useArtifactIndexSession();
+  if (attached === null) return null;
+
+  return (
+    <ArtifactIndexSessionContext.Provider value={props.session}>
+      {props.children}
+    </ArtifactIndexSessionContext.Provider>
+  );
+}
+
 function renderArtifactSection(tabId: string): void {
   const section = (
     <SnapshotLoadingProvider value={SNAPSHOT_LOADED}>
@@ -131,9 +147,9 @@ function renderArtifactSection(tabId: string): void {
     pageIndex === null ? (
       section
     ) : (
-      <ArtifactIndexSessionContext.Provider value={pageIndex}>
+      <PagedArtifactSection session={pageIndex}>
         {section}
-      </ArtifactIndexSessionContext.Provider>
+      </PagedArtifactSection>
     ),
     { wrapper: rig.Wrapper },
   );

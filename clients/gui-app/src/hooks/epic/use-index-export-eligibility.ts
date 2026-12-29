@@ -162,7 +162,7 @@ export function useIndexExportEligibility(input: EligibilityInput) {
       return { kind: "ineligible" };
     // A viewport does not hold every level in the selection. Ask the host
     // for a current decision once the paged session can answer again.
-    return { kind: "unknown", evidence: "" };
+    return { kind: "unknown", evidence: String(state.deletionsCue) };
   };
   const local = readLocal(state);
   const localEvidence = localKey(local);
