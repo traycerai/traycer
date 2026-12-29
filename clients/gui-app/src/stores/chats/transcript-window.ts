@@ -8459,8 +8459,7 @@ function preferFresherHeldMessages(
     (typeof heldAuthority === "string" ||
       heldAuthority.activeTurnId !== null ||
       heldAuthority.writtenTurns.size > 0);
-  const focusedActiveTurnId =
-    window.focused === null ? null : heldActiveTurnId(heldAuthority);
+  const activeTurnId = heldActiveTurnId(heldAuthority);
   const substitutions = new Map<number, OpenMessage>();
   messages.forEach((message, index) => {
     if (message.role !== "assistant") return;
@@ -8497,10 +8496,10 @@ function preferFresherHeldMessages(
     substitutions.set(
       index,
       held.role === "assistant" &&
-        focusedActiveTurnId !== null &&
-        message.turnId === focusedActiveTurnId &&
-        held.turnId !== focusedActiveTurnId
-        ? { ...held, turnId: focusedActiveTurnId }
+        activeTurnId !== null &&
+        message.turnId === activeTurnId &&
+        held.turnId !== activeTurnId
+        ? { ...held, turnId: activeTurnId }
         : held,
     );
   });

@@ -65,6 +65,11 @@ export interface ChatDockLineSection {
   readonly pulseToken: string | null;
   /** Opens its list in place of whichever is open, or closes it when open. */
   readonly toggle: () => void;
+  /**
+   * Controls that stand beside its chip in the pill, outside the chip's own
+   * button: the open requests' previous and next. `null` for none.
+   */
+  readonly beside: ReactNode;
 }
 
 /**

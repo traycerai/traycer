@@ -1,3 +1,4 @@
+import { useChatRowMove } from "@/hooks/chats/use-chat-row-move";
 import { useMemo, useState, type CSSProperties, type ReactNode } from "react";
 import { Bot, ChevronRight } from "lucide-react";
 import type { FactoryAgentsWidgetColumn } from "@traycer/protocol/host/factory-dashboard";
@@ -530,7 +531,7 @@ function AgentIdentity(props: {
             size="inline"
           />
         </span>
-        <AgentStatusMark status={props.status} />
+        <AgentStatusMark chatId={row.agentId} status={props.status} />
       </span>
       {row.workerCount === 0 && !namesUsage ? null : (
         <span className="flex flex-wrap items-baseline gap-x-2 text-ui-xs text-muted-foreground">
@@ -549,10 +550,14 @@ function AgentIdentity(props: {
 
 /** Live, so it is left out of a copied image, which is not. */
 function AgentStatusMark(props: {
+  readonly chatId: string;
   readonly status: AgentStatus | null;
 }): ReactNode {
   const openChat = useOpenDashboardChat();
   const { status } = props;
+  const { epicId } = useDashboardTabScope();
+  const move = useChatRowMove(epicId, props.chatId);
+  if (move) return <WorkingMark since={null} label={move.activity.word} />;
   if (status === null) return null;
   const { needsYou } = status;
   if (needsYou !== null) {
@@ -572,10 +577,15 @@ function AgentStatusMark(props: {
       </Button>
     );
   }
-  return status.working ? <WorkingMark since={status.workingSince} /> : null;
+  return status.working ? (
+    <WorkingMark since={status.workingSince} label="Working" />
+  ) : null;
 }
 
-function WorkingMark(props: { readonly since: number | null }): ReactNode {
+function WorkingMark(props: {
+  readonly label: string;
+  readonly since: number | null;
+}): ReactNode {
   const { since } = props;
   const nowMs = useNowMs(MINUTE_MS, since !== null);
   const time = since === null ? null : workingTime(nowMs - since);
@@ -585,7 +595,7 @@ function WorkingMark(props: { readonly since: number | null }): ReactNode {
       data-usage-export-exclude=""
     >
       <span aria-hidden className="size-1.5 rounded-full bg-foreground" />
-      {time === null ? "Working" : `Working ${time}`}
+      {time === null ? props.label : `${props.label} ${time}`}
     </span>
   );
 }

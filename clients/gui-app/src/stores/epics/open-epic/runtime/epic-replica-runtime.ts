@@ -549,7 +549,6 @@ export function createEpicReplicaRuntime(
   let membershipLane: MembershipLane = { endReason: null };
   // Only the queue head can be sending. Its lane can end before the
   // transport tells us whether that attempt ran.
-  let guardedDeleteSendLane: MembershipLane | null = null;
   let needsRecordsAfterSecurityReset = false;
   let taskReady = false;
   let poolOpenRecordsDenied = false;
@@ -882,36 +881,18 @@ export function createEpicReplicaRuntime(
         noteEnded(command, wentOut);
         writeAdoptionBaselines.delete(command.commandId);
       },
-      classifyFailure: (error) => {
-        const lane = guardedDeleteSendLane;
-        guardedDeleteSendLane = null;
-        const failure = classifyEpicWriteCommandFailure(error);
-        if (
-          lane !== null &&
-          lane.endReason !== null &&
-          failure.kind === "queued" &&
-          !writeMayHaveRun(error)
-        ) {
-          return { kind: "rejected", resolution: { kind: "abandoned" } };
-        }
-        return failure;
-      },
+      classifyFailure: classifyEpicWriteCommandFailure,
       send: async (command) => {
-        if (!beginGuardedDeleteSend(command)) return refusedUnsent(command);
-        if (
-          transportDetached ||
-          taskFenced ||
-          control.facts.transportStatus() !== "open" ||
-          !control.facts.hasFreshRootSnapshotForOpenCycle() ||
-          (installedArm === "lanes" && !control.facts.isWritableRole()) ||
-          !canSendWithArtifactRecords()
-        ) {
+        // A queued command from an older app can still carry its original
+        // confirmation. Keep that command fenced to the lane that checked it.
+        const confirmedLane = isUnsentGuardedDelete(command)
+          ? membershipLane
+          : null;
+        if (confirmedLane !== null && confirmedLane.endReason !== null)
+          return refusedUnsent(command);
+        const hostId = writableCommandHostId();
+        if (hostId === null)
           throw new EpicWriteCommandTransportUnavailableError();
-        }
-        const hostId = writeCommandSender.currentHostId();
-        if (hostId === null) {
-          throw new EpicWriteCommandTransportUnavailableError();
-        }
         if (artifactMembershipNeedsSnapshot && isUnsentGuardedDelete(command)) {
           if (startArtifactMembershipRead() === null)
             return refusedUnsent(command);
@@ -922,9 +903,33 @@ export function createEpicReplicaRuntime(
         }
         attemptedHostByCommandId.set(command.commandId, hostId);
         unsentPoolCommands.delete(command.commandId);
-        return deliverWriteCommand(command);
+        try {
+          return await deliverWriteCommand(command);
+        } catch (error: unknown) {
+          if (
+            confirmedLane !== null &&
+            confirmedLane.endReason !== null &&
+            classifyEpicWriteCommandFailure(error).kind === "queued" &&
+            !writeMayHaveRun(error)
+          )
+            return refusedUnsent(command);
+          throw error;
+        }
       },
     });
+
+  function writableCommandHostId(): string | null {
+    if (
+      transportDetached ||
+      taskFenced ||
+      control.facts.transportStatus() !== "open" ||
+      !control.facts.hasFreshRootSnapshotForOpenCycle() ||
+      (installedArm === "lanes" && !control.facts.isWritableRole()) ||
+      !canSendWithArtifactRecords()
+    )
+      return null;
+    return writeCommandSender.currentHostId();
+  }
 
   function finishDeleteSend(
     command: CommandRecord<EpicWriteCommandIntent>,
@@ -937,7 +942,7 @@ export function createEpicReplicaRuntime(
     ) {
       records.overlay.finishDelete(command.commandId, deleted === true);
     }
-    return deleted === false && isGuardedArtifactDelete(command.intent)
+    return deleted === false && command.intent.kind === "delete-artifact"
       ? "refused"
       : "recorded";
   }
@@ -1025,13 +1030,31 @@ export function createEpicReplicaRuntime(
         : null;
     records.overlay.beginWriteSend(command.commandId, sentTitle);
     if (intent.kind === "delete-artifact") {
-      const witness = intent.confirmedWitness;
-      if (
-        witness?.taskId === epicId &&
-        witness.artifact.id === intent.artifactId
-      ) {
-        records.overlay.beginDelete(command.commandId, witness);
-      }
+      records.overlay.beginDelete(command.commandId, () => {
+        const witness = intent.confirmedWitness;
+        if (witness !== undefined) {
+          return witness?.taskId === epicId &&
+            witness.artifact.id === intent.artifactId
+            ? witness
+            : null;
+        }
+        // Only correlate a first send or an attempt known to have stayed
+        // unsent, on the same authority that granted the write.
+        if (
+          command.mayHaveRun === true ||
+          recordsAuthority === null ||
+          recordsAuthority !== statusAuthority ||
+          currentArtifactRecordMode?.pair === "state2Index1"
+        ) {
+          return null;
+        }
+        const current = records.captureDeleteSendWitness(intent);
+        // A resumed list can identify the root's incarnation, which must
+        // match the tombstone, but can't prove its current descendants.
+        return current !== null && artifactMembershipNeedsSnapshot
+          ? { ...current, descendants: [] }
+          : current;
+      });
     }
     try {
       const result = await writeCommandSender.send(
@@ -2606,17 +2629,6 @@ export function createEpicReplicaRuntime(
     );
   }
 
-  function beginGuardedDeleteSend(
-    command: CommandRecord<EpicWriteCommandIntent>,
-  ): boolean {
-    guardedDeleteSendLane = isUnsentGuardedDelete(command)
-      ? membershipLane
-      : null;
-    return (
-      guardedDeleteSendLane === null || guardedDeleteSendLane.endReason === null
-    );
-  }
-
   function endArtifactMembershipLane(reason: string): void {
     if (membershipLane.endReason !== null) return;
     membershipLane.endReason = reason;
@@ -2667,8 +2679,11 @@ export function createEpicReplicaRuntime(
       membershipLane.endReason !== null
     )
       return Promise.resolve(false);
-    if (!artifactMembershipNeedsSnapshot)
-      return Promise.resolve(currentArtifactRecordMode?.pair === "state1");
+    if (
+      currentArtifactRecordMode?.pair !== "state1" &&
+      !artifactMembershipNeedsSnapshot
+    )
+      return Promise.resolve(false);
     return startArtifactMembershipRead() ?? Promise.resolve(false);
   }
 

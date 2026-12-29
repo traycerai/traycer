@@ -77,6 +77,7 @@ import {
 import { pointerEvent } from "@/components/epic-canvas/canvas/__tests__/test-pointer-events";
 import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 import type { SystemTabModalApi } from "@/stores/tabs/use-system-tab-modal";
+import { CURRENT_PERSIST_VERSION } from "@/lib/persist";
 import { useTabsStore } from "@/stores/tabs/store";
 import type { StripItem, TabStripItem } from "@/stores/tabs/layout";
 import { useThemeLibraryStore } from "@/stores/settings/theme-library-store";
@@ -2574,6 +2575,53 @@ describe("<LandingTerminalPanel />", () => {
     // Adopted as the host's session, never created or imported under its id:
     // the durable bootstrap would `terminal.plain.create` a bare shell, and
     // an import would hand the plain registry a session it never spawned.
+    expect(mocks.plainCreateAsync).not.toHaveBeenCalled();
+    expect(mocks.plainImportAsync).not.toHaveBeenCalled();
+  });
+
+  it("adopts a peer window's managed Kiro sign-in by profile and never recreates it as a plain terminal", async () => {
+    mocks.activeHostId = "host-a";
+    mocks.clientActiveHostId = "host-a";
+    mocks.primaryWorkspacePath = "/workspace/project";
+    mocks.probeData = listWith(
+      [runningSession("term-peer-kiro-sign-in")],
+      "/Users/dev",
+    );
+    mocks.freshProbeData = mocks.probeData;
+    mocks.plainAuthorityStatus = "capable";
+    mocks.plainCanMutate = true;
+    mocks.plainCollection = freshPlainCollection([]);
+    const peerValue = JSON.stringify({
+      state: {
+        providerBySessionKey: {
+          "host-a:term-peer-kiro-sign-in": {
+            kiroProfileId: "kiro-account-b",
+          },
+        },
+        recentKeys: ["host-a:term-peer-kiro-sign-in"],
+      },
+      version: CURRENT_PERSIST_VERSION,
+    });
+    window.dispatchEvent(
+      new StorageEvent("storage", {
+        key: "traycer-gui-app:provider-login-terminals",
+        newValue: peerValue,
+      }),
+    );
+    useLandingPanelStore.getState().setPanelOpen(TEST_LANDING_PAGE_ID, true);
+    render(panelUi());
+
+    await waitFor(() => {
+      expect(useLandingPanelStore.getState().tabs).toHaveLength(1);
+    });
+    const tab = useLandingPanelStore.getState().tabs[0];
+    expect(tab).toMatchObject({
+      sessionId: "term-peer-kiro-sign-in",
+      origin: "provider-login",
+      originProfileId: "kiro-account-b",
+    });
+    expect(tab).not.toHaveProperty("originProviderId");
+    await screen.findByRole("tab", { name: /Kiro sign-in/ });
     expect(mocks.plainCreateAsync).not.toHaveBeenCalled();
     expect(mocks.plainImportAsync).not.toHaveBeenCalled();
   });

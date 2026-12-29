@@ -91,7 +91,7 @@ function TopChargeItem(props: {
       <div className="flex items-baseline justify-between gap-3">
         {row.name === undefined ? (
           <span className="min-w-0 truncate text-ui-sm text-muted-foreground">
-            Unavailable
+            Sandbox
           </span>
         ) : (
           <button
@@ -184,27 +184,36 @@ export function SandboxesCostDashboard(props: {
         data-testid="sandboxes-cost-dashboard"
         className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border/60 bg-card/40 px-4 py-3"
       >
-        <p className="text-ui-sm text-muted-foreground">
-          Sandbox usage unavailable.
-        </p>
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          aria-label="Retry sandbox usage"
-          disabled={state.retrying}
-          aria-busy={state.retrying}
-          onClick={state.onRetry}
-        >
-          {state.retrying ? (
-            <AgentSpinningDots
-              className={undefined}
-              testId={undefined}
-              variant={undefined}
-            />
-          ) : null}
-          Retry
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <p className="text-ui-sm text-muted-foreground">
+            Sandbox usage unavailable.
+          </p>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            aria-label="Retry sandbox usage"
+            disabled={state.retrying}
+            aria-busy={state.retrying}
+            onClick={state.onRetry}
+          >
+            {state.retrying ? (
+              <AgentSpinningDots
+                className={undefined}
+                testId={undefined}
+                variant={undefined}
+              />
+            ) : null}
+            Retry
+          </Button>
+        </div>
+        {state.canSwitchWindow ? (
+          <UsageWindowPicker
+            windowDays={state.windowDays}
+            onChange={state.onWindowDaysChange}
+            triggerClassName={undefined}
+          />
+        ) : null}
       </section>
     );
   }

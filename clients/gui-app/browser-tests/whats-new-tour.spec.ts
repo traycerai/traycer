@@ -112,6 +112,26 @@ async function endPicture(page: Page): Promise<void> {
   });
 }
 
+/** Where the violet bot's feet are painted: nothing else has its deep violet. */
+async function paintedFeet(page: Page): Promise<number> {
+  return page.locator(".whats-new-world").evaluate((node) => {
+    if (!(node instanceof HTMLCanvasElement)) throw new Error("no canvas");
+    const { width, height } = node;
+    const pixels = node.getContext("2d")?.getImageData(0, 0, width, height);
+    if (pixels === undefined) throw new Error("no picture");
+    for (let y = height - 1; y >= 0; y--) {
+      let violet = 0;
+      for (let x = 0; x < width; x++) {
+        const at = (y * width + x) * 4;
+        const [r, g, b] = pixels.data.subarray(at, at + 3);
+        if (b > 150 && b - g > 100 && b - r > 70) violet++;
+      }
+      if (violet >= 6) return ((y + 1) * node.clientHeight) / height;
+    }
+    throw new Error("no violet bot in the picture");
+  });
+}
+
 async function picture(page: Page, info: TestInfo, name: string) {
   await page.screenshot({ path: info.outputPath(`${name}.png`) });
 }
@@ -148,7 +168,9 @@ for (const opening of ["from-v1", "new"] as const) {
           "on",
         );
         if (floor === 5) {
-          await page.getByRole("button", { name: "Wake the bot" }).click();
+          await page
+            .getByRole("button", { name: "Send it to the cloud" })
+            .click();
         }
         await nextFrames(page, 3);
         await expectFits(page);
@@ -174,6 +196,37 @@ for (const opening of ["from-v1", "new"] as const) {
       await picture(page, info, "end-making");
     });
   }
+}
+
+for (const { name, size, top, bottom } of [
+  { name: "phone", size: "phone", top: 0, bottom: 0 },
+  { name: "phone with a notch", size: "phone", top: 47, bottom: 34 },
+  { name: "small phone", size: "small-phone", top: 0, bottom: 0 },
+  { name: "small phone with bars", size: "small-phone", top: 24, bottom: 24 },
+] as const) {
+  test(`the bots stand above the words: ${name}`, async ({ page }, info) => {
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await open(page, size, "?opening=from-v1");
+    await page.addStyleTag({
+      content: `.whats-new { --safe-area-inset-top: ${top}px; --safe-area-inset-bottom: ${bottom}px; }`,
+    });
+    await page.getByRole("button", { name: "Show me around" }).click();
+    for (const floor of FLOORS) {
+      await expect(page.locator(".whats-new")).toHaveAttribute(
+        "data-step",
+        String(floor),
+      );
+      await page.getByRole("button", { name: "Turn on the light" }).click();
+      await nextFrames(page, 3);
+      await picture(page, info, `floor-${floor + 1}`);
+      const label = await boxOf(page.locator(".whats-new-label"));
+      expect(await paintedFeet(page), `floor ${floor + 1}`).toBeLessThan(
+        label.y,
+      );
+      if (floor === 5) return;
+      await page.locator(".whats-new-go").click();
+    }
+  });
 }
 
 for (const size of [
@@ -257,8 +310,8 @@ test("covers the window from inside another dialog, and gives it back", async ({
     .getByRole("button", { name: /^Floor 6/ })
     .click({ timeout: 10_000 });
   await page.getByRole("button", { name: "Turn on the light" }).click();
-  await page.getByRole("button", { name: "Wake the bot" }).click();
-  await page.getByRole("button", { name: "Light it all up" }).click();
+  await page.getByRole("button", { name: "Send it to the cloud" }).click();
+  await page.getByRole("button", { name: "Finish" }).click();
   await page
     .getByRole("button", { name: "Make a new bot" })
     .click({ timeout: 10_000 });
@@ -349,7 +402,7 @@ for (const size of ["phone", "small-phone"] as const) {
     await expect(page.locator(".whats-new-start-here")).toContainText(
       "New sandboxes aren’t available right now.",
     );
-    await page.getByRole("button", { name: "Wake the bot" }).click();
+    await page.getByRole("button", { name: "Send it to the cloud" }).click();
     await nextFrames(page, 3);
     await expectFits(page);
     await expectPictureFits(page);
@@ -357,7 +410,7 @@ for (const size of ["phone", "small-phone"] as const) {
   });
 }
 
-test("the message on the Sandboxes floor wakes its bot", async ({
+test("the message on the Sandboxes floor sends the work", async ({
   page,
 }, info) => {
   await open(page, "phone", "?opening=new");
@@ -365,23 +418,46 @@ test("the message on the Sandboxes floor wakes its bot", async ({
   await page.getByRole("button", { name: "All floors" }).click();
   await page.getByRole("button", { name: "Floor 6, Sandboxes" }).click();
   const reply = page.locator(".whats-new-reply");
-  // Woken at once, the sandbox has one state at a time.
-  await page.getByRole("button", { name: "Wake the bot" }).click();
-  await expect(page.locator(".whats-new-awake")).toHaveCSS("opacity", "1");
-  await expect(page.locator(".whats-new-working")).toHaveCSS("opacity", "0");
+  const work = page.locator(".whats-new-puff ul");
+  await page.getByRole("button", { name: "Send it to the cloud" }).click();
+  await expect(work).toBeVisible();
   await page.getByRole("button", { name: "Play again" }).click();
   await expect(page.locator(".whats-new-window")).toHaveAttribute(
     "data-lamp",
     "on",
   );
   await endPicture(page);
-  await expect(page.locator(".whats-new-asleep")).toHaveCSS("opacity", "1");
+  await expect(work).toBeHidden();
   await expect(reply).toBeHidden();
   await page.locator(".whats-new-send").click();
-  await expect(page.locator(".whats-new-awake")).toHaveCSS("opacity", "1");
+  const lastResult = work.locator("li > span").last();
+  await expect(lastResult).toHaveCSS("opacity", "1", { timeout: 10_000 });
+  await expect(lastResult).toBeVisible();
   await expect(reply).toHaveCSS("opacity", "1", { timeout: 10_000 });
+  await expect(reply).toBeVisible();
   await expectPictureFits(page);
-  await picture(page, info, "awake");
+  await picture(page, info, "sent");
+});
+
+test("the answer in Slack comes after the work in Traycer", async ({
+  page,
+}) => {
+  await open(page, "desktop", "?opening=new");
+  await page.getByRole("button", { name: "Show me around" }).click();
+  await page.getByRole("button", { name: "Floor 3, Connectors" }).click();
+  await expect(page.locator(".whats-new-window")).toHaveAttribute(
+    "data-lamp",
+    "on",
+  );
+  const startOf = (selector: string): Promise<number> =>
+    page
+      .locator(selector)
+      .evaluate((node) => parseFloat(getComputedStyle(node).animationDelay));
+  const asked = await startOf(".whats-new-asks-there");
+  const opened = await startOf(".whats-new-same li:nth-child(4)");
+  const answered = await startOf(".whats-new-answer");
+  expect(asked).toBeLessThan(opened);
+  expect(opened).toBeLessThan(answered);
 });
 
 test("the telephones on the Calls floor play the call again", async ({

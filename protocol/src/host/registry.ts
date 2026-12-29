@@ -845,7 +845,9 @@ import {
   chatServingSubscribeV10,
 } from "@traycer/protocol/host/chat-serving/contracts";
 import {
+  draftsDeleteCheckedUpgradeV10ToV11,
   draftsDeleteCheckedV10,
+  draftsDeleteCheckedV11,
   draftsDeleteV10,
   draftsListV10,
   draftsListV20,
@@ -1130,6 +1132,7 @@ import {
   epicReadThreadStartsUpgradeV10ToV11,
   epicReadThreadStartsV10,
   epicReadThreadStartsV11,
+  epicIndexReadV10,
   epicIndexResolvePathsV10,
   epicIndexSearchTitlesV10,
   epicIndexSummarizeSubtreesV10,
@@ -1263,6 +1266,7 @@ import {
   epicStateSubscribeV18,
   epicStateSubscribeV19,
   epicStateSubscribeV20,
+  epicStateSubscribeV21,
 } from "@traycer/protocol/host/epic/state-subscribe";
 import { epicIndexSubscribeV10 } from "@traycer/protocol/host/epic/index-subscribe";
 import { epicIndexExportSelectionV10 } from "@traycer/protocol/host/epic/index-export";
@@ -1274,6 +1278,7 @@ import {
   epicStatusSubscribeV14,
   epicStatusSubscribeV15,
   epicStatusSubscribeV16,
+  epicStatusSubscribeV17,
 } from "@traycer/protocol/host/epic/status-subscribe";
 import {
   artifactSubscribeV10,
@@ -1923,6 +1928,9 @@ import {
   providersTouchLoginResponseSchema,
   providersStartTerminalLoginRequestSchema,
   providersStartTerminalLoginRequestSchemaV20,
+  providersStartTerminalLoginRequestSchemaV30,
+  providersCreateKiroProfileRequestSchema,
+  providersCreateKiroProfileResponseSchema,
   providersStartTerminalLoginResponseSchema,
   providersEnsurePackRequestSchema,
   providersEnsurePackRequestSchemaV11,
@@ -6650,6 +6658,50 @@ export const providersStartTerminalLoginV20 = defineRpcContract({
   responseSchema: providersStartTerminalLoginResponseSchema,
 });
 
+export const providersCreateKiroProfileV10 = defineRpcContract({
+  method: "providers.createKiroProfile",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: providersCreateKiroProfileRequestSchema,
+  responseSchema: providersCreateKiroProfileResponseSchema,
+});
+
+// A minor could drop the account at an older host and sign in to the wrong home.
+export const providersStartTerminalLoginV30 = defineRpcContract({
+  method: "providers.startTerminalLogin",
+  schemaVersion: { major: 3, minor: 0 } as const,
+  requestSchema: providersStartTerminalLoginRequestSchemaV30,
+  responseSchema: providersStartTerminalLoginResponseSchema,
+});
+export const providersStartTerminalLoginUpgradeV20ToV30 = defineUpgradePath<
+  typeof providersStartTerminalLoginV20,
+  typeof providersStartTerminalLoginV30
+>({
+  from: providersStartTerminalLoginV20.schemaVersion,
+  to: providersStartTerminalLoginV30.schemaVersion,
+  upgradeRequest: (request) => ({ ...request, profileId: null }),
+  upgradeResponse: (response) => response,
+});
+
+export const providersStartTerminalLoginDowngradeV30ToV20 = defineDowngradePath<
+  typeof providersStartTerminalLoginV30,
+  typeof providersStartTerminalLoginV20
+>({
+  from: providersStartTerminalLoginV30.schemaVersion,
+  to: providersStartTerminalLoginV20.schemaVersion,
+  downgradeRequest: ({ profileId, ...request }) =>
+    profileId === null
+      ? { ok: true, value: request }
+      : {
+          ok: false,
+          error: {
+            code: "DOWNGRADE_UNSUPPORTED",
+            message:
+              "Update Traycer on this computer to sign in to a separate account.",
+          },
+        },
+  downgradeResponse: (response) => ({ ok: true, value: response }),
+});
+
 export const providersStartTerminalLoginUpgradeV10ToV20 = defineUpgradePath<
   typeof providersStartTerminalLoginV10,
   typeof providersStartTerminalLoginV20
@@ -11068,6 +11120,20 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     },
     degrade: { kind: "unsupported" },
   },
+  // Optional read from the task's selected artifact index.
+  "epic.index.read": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicIndexReadV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
   // Optional (non-floor) capabilities: the artifact index questions
   // (`epic/index-questions.ts`), answered by the computer serving the task's
   // index. An old peer answers E_HOST_UNSUPPORTED and still serves the whole
@@ -14841,6 +14907,19 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
+  "providers.createKiroProfile": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: providersCreateKiroProfileV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
   "providers.startTerminalLogin": {
     degrade: { kind: "unsupported" },
     1: {
@@ -14864,6 +14943,38 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
       },
       downgradePathsFromLatest: {
         1: providersStartTerminalLoginDowngradeV20ToV10,
+      },
+    },
+    3: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: providersStartTerminalLoginV30,
+          upgradeFromPreviousVersion:
+            providersStartTerminalLoginUpgradeV20ToV30,
+        },
+      },
+      downgradePathsFromLatest: {
+        2: providersStartTerminalLoginDowngradeV30ToV20,
+        1: defineDowngradePath<
+          typeof providersStartTerminalLoginV30,
+          typeof providersStartTerminalLoginV10
+        >({
+          from: providersStartTerminalLoginV30.schemaVersion,
+          to: providersStartTerminalLoginV10.schemaVersion,
+          downgradeRequest: (request) => {
+            const down =
+              providersStartTerminalLoginDowngradeV30ToV20.downgradeRequest(
+                request,
+              );
+            return down.ok
+              ? providersStartTerminalLoginDowngradeV20ToV10.downgradeRequest(
+                  down.value,
+                )
+              : down;
+          },
+          downgradeResponse: (response) => ({ ok: true, value: response }),
+        }),
       },
     },
   },
@@ -15309,11 +15420,15 @@ const HOST_RPC_DRAFTS_REGISTRY_DEFINITION = {
   "drafts.deleteChecked": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: draftsDeleteCheckedV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: draftsDeleteCheckedV11,
+          upgradeFromPreviousVersion: draftsDeleteCheckedUpgradeV10ToV11,
         },
       },
       downgradePathsFromLatest: {},
@@ -17881,9 +17996,10 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
     // client advertises `@1` only until it reads the index lane
     // (`CLIENT_SERVED_STREAM_MAJORS`).
     2: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: { contract: epicStateSubscribeV20 },
+        1: { contract: epicStateSubscribeV21 },
       },
     },
   },
@@ -17924,7 +18040,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
   // (`EPIC_STATUS_CONVERSION_LOSS_MINOR`, `EPIC_STATUS_LESSON_MINOR`).
   "epic.status.subscribe": {
     1: {
-      latestMinor: 6,
+      latestMinor: 7,
       versions: {
         0: {
           contract: epicStatusSubscribeV10,
@@ -17946,6 +18062,9 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
         },
         6: {
           contract: epicStatusSubscribeV16,
+        },
+        7: {
+          contract: epicStatusSubscribeV17,
         },
       },
     },

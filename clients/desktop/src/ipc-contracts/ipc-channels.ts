@@ -451,6 +451,9 @@ export const RunnerHostInvoke = {
     "runnerHost:traycer:freePortAndRestartIfIdle",
   traycerDoctorRepairQueued: "runnerHost:traycer:doctorRepairQueued",
   traycerCliManifestRead: "runnerHost:traycer:cli:manifestRead",
+  traycerHostStartStatus: "runnerHost:traycer:host:startStatus",
+  traycerHostStartStopped: "runnerHost:traycer:host:startStopped",
+  traycerHostOpenLoginItems: "runnerHost:traycer:host:openLoginItems",
   // Separate from `host:restart` because the lane refusal must be ATOMIC with
   // the submission: main tests the exclusive mutation lane and enqueues in one
   // synchronous stretch, which a renderer reading status and then submitting

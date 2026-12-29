@@ -6,6 +6,7 @@ import {
 } from "@/components/migration-lesson/before-now-view";
 import { MigrationFooter } from "@/components/migration-lesson/lesson-bottom-line";
 import type { WaitList } from "@/components/migration-lesson/use-migration-lesson-window";
+import { isSameChat } from "@/components/migration-lesson/lesson-chats";
 import { waitPairs } from "@/components/migration-lesson/wait-pairs";
 import {
   STEP_LABELS,
@@ -17,6 +18,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { useStableItems } from "@/hooks/ui/use-stable-items";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { cn } from "@/lib/utils";
 
@@ -38,7 +40,8 @@ export function MigrationWaitContent(props: {
   /** What stands on its right. */
   readonly children: ReactNode;
 }): ReactNode {
-  const { chats, isWhole, view, onViewChange } = props.list;
+  const { isWhole, view, onViewChange } = props.list;
+  const chats = useStableItems(props.list.chats, isSameChat);
   const { pairs, archived } = useMemo(() => {
     const sides = waitPairs(chats);
     return { pairs: sides, archived: archivedChats(chats, sides) };

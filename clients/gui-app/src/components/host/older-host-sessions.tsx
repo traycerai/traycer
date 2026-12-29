@@ -2,22 +2,54 @@ import type { OlderHostActivity } from "@traycer-clients/shared/platform/runner-
 import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { signedInUserId, useAuthStore } from "@/stores/auth/auth-store";
+import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
+
+function localChatTitle(
+  tile: EpicCanvasTileRef | undefined,
+  epicId: string,
+  hostId: string,
+  userId: string,
+) {
+  if (!tile?.name.trim()) return null;
+  if (tile.type === "chat" && tile.hostId === hostId) {
+    return {
+      key: JSON.stringify([epicId, tile.id]),
+      name: tile.name,
+      live: true,
+    };
+  }
+  // A published copy can be read on a different computer from its owner.
+  if (
+    tile.type === "published-chat" &&
+    tile.ownerUserId === userId &&
+    tile.ownerHostId === hostId &&
+    tile.taskId === epicId
+  ) {
+    return {
+      key: JSON.stringify([epicId, tile.chatId]),
+      name: tile.name,
+      live: false,
+    };
+  }
+  return null;
+}
 
 /** Only /activity says who is working. An open tab can supply a name
  * for an exact match, never evidence of another running session. */
 function useLocalChatTitles() {
   const hostId = useReactiveLocalHostId();
-  const signedIn = useAuthStore(signedInUserId) !== null;
+  const userId = useAuthStore(signedInUserId);
   const canvases = useEpicCanvasStore((state) => state.canvasByTabId);
   const tabs = useEpicCanvasStore((state) => state.tabsById);
   const titles = new Map<string, string>();
-  if (!signedIn || hostId === null) return titles;
+  if (userId === null || hostId === null) return titles;
   for (const [tabId, canvas] of Object.entries(canvases)) {
     const epicId = tabs[tabId]?.epicId;
     if (!canvas || !epicId) continue;
     for (const tile of Object.values(canvas.tilesByInstanceId)) {
-      if (tile?.type === "chat" && tile.hostId === hostId && tile.name.trim()) {
-        titles.set(JSON.stringify([epicId, tile.id]), tile.name);
+      const title = localChatTitle(tile, epicId, hostId, userId);
+      if (title && (title.live || !titles.has(title.key))) {
+        titles.set(title.key, title.name);
       }
     }
   }

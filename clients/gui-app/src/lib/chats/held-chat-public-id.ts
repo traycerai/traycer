@@ -66,20 +66,17 @@ function projectedChatOwner(
 export function knownChatPublicId(
   address: ChatTileRecordAddress,
 ): string | null {
-  const { taskId, chatId, ownerHostId, ownerUserId } = address;
-  if (ownerHostId === null || ownerUserId === null) return null;
   const fromRecord = publicIdOfHeldChat(address, undefined);
   if (fromRecord !== null) return fromRecord;
 
-  return publicIdOfListedChat(taskId, ownerUserId, ownerHostId, chatId);
+  return publicIdOfListedChat(address);
 }
 
-function publicIdOfListedChat(
-  taskId: string,
-  ownerUserId: string,
-  ownerHostId: string,
-  chatId: string,
+export function publicIdOfListedChat(
+  address: ChatTileRecordAddress,
 ): string | null {
+  const { taskId, ownerUserId, ownerHostId, chatId } = address;
+  if (ownerUserId === null || ownerHostId === null) return null;
   const viewerId = cloudChatViewerIdSnapshot();
   if (
     viewerId.length === 0 ||
@@ -87,12 +84,12 @@ function publicIdOfListedChat(
   ) {
     return null;
   }
-  const address = { taskId, ownerUserId, ownerHostId, chatId };
+  const exact = { taskId, ownerUserId, ownerHostId, chatId };
   return (
-    readCachedCloudChatPublicId(queryClient, address) ??
+    readCachedCloudChatPublicId(queryClient, exact) ??
     statedPublicIdFromList(
       readHeldEnvironmentArmChats(taskId, viewerId, ownerUserId),
-      address,
+      exact,
     )
   );
 }

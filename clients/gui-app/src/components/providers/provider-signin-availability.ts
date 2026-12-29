@@ -208,6 +208,20 @@ export function providerTerminalLoginHostBlock(
   return providerHostBlock(state, "sign-in");
 }
 
+export function kiroProfileAvailable(state: ProviderCliState): boolean {
+  return (
+    providerTerminalLoginHostBlock(state) === null &&
+    state.candidates.some(
+      (candidate) =>
+        candidate.kind === state.selected.kind &&
+        (state.selected.kind !== "custom" ||
+          state.selected.path === candidate.path) &&
+        candidate.available &&
+        /^(?:kiro-cli )?v?3\./.test(candidate.version ?? ""),
+    )
+  );
+}
+
 /**
  * The login gate. A provider login SPAWNS that provider's CLI, so it needs the
  * managed pack exactly as much as a chat turn does - and unlike a chat turn it

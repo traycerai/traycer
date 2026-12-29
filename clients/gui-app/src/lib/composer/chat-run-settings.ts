@@ -39,6 +39,14 @@ export function chatRunSettingsSeedKey(
   ].join("\u0000");
 }
 
+export function toolbarSeedKey(
+  settings: ChatRunSettings | null,
+  preview: boolean,
+): string {
+  const key = chatRunSettingsSeedKey(settings);
+  return preview ? `preview:${key}` : key;
+}
+
 export function buildChatRunSettings(input: {
   selection: HarnessModelSelection;
   permission: PermissionMode;

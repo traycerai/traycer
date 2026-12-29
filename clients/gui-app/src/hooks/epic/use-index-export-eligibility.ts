@@ -7,14 +7,13 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { useQueryClient } from "@tanstack/react-query";
 import { useStore } from "zustand";
 import { epicIndexCanExportSelectionRequestSchema } from "@traycer/protocol/host/epic/index-questions";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@traycer/protocol/host/registry";
 import { useRequestContextUserId } from "@/hooks/host/use-request-context-user-id";
-import { useHostQueryEntryHash } from "@/hooks/host/use-host-query";
 import {
+  hasHeldMarkdownExportPair,
   inspectIndexExportEligibility,
   type IndexExportEligibility,
 } from "@/lib/artifacts/index-export-eligibility";
@@ -23,6 +22,7 @@ import {
   subscribeViewerGeneration,
 } from "@/stores/auth/viewer-generation";
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
+import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import type { ArtifactIndexSelectionState } from "@/stores/epics/artifact-index/artifact-index-selection";
 import type { ArtifactIndexTreeLayout } from "@/stores/epics/artifact-index/artifact-index-tree";
 import type { EpicIndexSort } from "@traycer/protocol/host/epic/index-subscribe";
@@ -68,6 +68,16 @@ function isServing(binding: EligibilityBinding): boolean {
     client.getRequestContextUserId() === userId &&
     client.getActiveHostId() === hostId &&
     epicIndexConfirmationOf(session) === confirmation
+  );
+}
+
+function canAskEligibility(binding: EligibilityBinding): boolean {
+  const { client, userId, hostId, confirmation } = binding;
+  return (
+    client !== null &&
+    userId !== null &&
+    hostId !== null &&
+    confirmation !== null
   );
 }
 
@@ -135,7 +145,14 @@ export function useIndexExportEligibility(input: EligibilityInput) {
     subscribeViewerGeneration,
     currentViewerGeneration,
   );
-  const confirmation = useEpicIndexConfirmation(session);
+  const active = useArtifactIndexSession();
+  const activeSession = active === session ? session : null;
+  const confirmation = useEpicIndexConfirmation(activeSession);
+  const reconnecting = confirmation === null;
+  const heldPair =
+    enabled &&
+    reconnecting &&
+    hasHeldMarkdownExportPair(layout, selection.selection);
   const local = inspectIndexExportEligibility({
     state,
     layout,
@@ -163,35 +180,31 @@ export function useIndexExportEligibility(input: EligibilityInput) {
     generation,
     confirmation,
     selectionKey,
-    local: localEvidence,
+    local: heldPair ? "held-pair" : localEvidence,
     available,
   };
   const pass = usePass(binding);
   const isCurrent = (): boolean =>
+    available &&
     pass.isCurrent() &&
-    isServing(binding) &&
-    localKey(
-      inspectIndexExportEligibility({
-        state: session.store.getState(),
-        layout,
-        selection,
-        sort,
-      }),
-    ) === localEvidence;
-  const method = "epic.index.canExportSelection";
-  const queryClient = useQueryClient();
-  const hash = useHostQueryEntryHash<HostRpcRegistry, typeof method>({
-    client,
-    method,
-    params,
-    cacheKeyIdentity: [pass.id, confirmation],
-  });
+    (reconnecting
+      ? heldPair
+      : isServing(binding) &&
+        localKey(
+          inspectIndexExportEligibility({
+            state: session.store.getState(),
+            layout,
+            selection,
+            sort,
+          }),
+        ) === localEvidence);
+  const serving = canAskEligibility(binding);
   const question = useEpicIndexQuestion({
     client,
-    session,
-    method,
+    session: activeSession,
+    method: "epic.index.canExportSelection",
     params,
-    enabled: available && local.kind === "unknown" && isServing(binding),
+    enabled: available && local.kind === "unknown" && serving,
     keepPreviousAnswer: false,
     passId: pass.id,
     passIsCurrent: isCurrent,
@@ -204,15 +217,17 @@ export function useIndexExportEligibility(input: EligibilityInput) {
     question.data.eligible;
   const eligible =
     available &&
-    isServing(binding) &&
-    (local.kind === "eligible" || (local.kind === "unknown" && positive));
+    (heldPair ||
+      (serving &&
+        (local.kind === "eligible" || (local.kind === "unknown" && positive))));
 
   return {
     passId: pass.id,
     eligible,
+    reconnecting,
     renew: () => {
       if (
-        available &&
+        serving &&
         local.kind === "unknown" &&
         isCurrent() &&
         !positive &&
@@ -221,21 +236,6 @@ export function useIndexExportEligibility(input: EligibilityInput) {
         pass.renew();
       }
     },
-    confirm: async (): Promise<boolean> => {
-      if (!eligible || !isCurrent()) return false;
-      if (local.kind === "eligible") return true;
-      const entry = queryClient.getQueryCache().get(hash);
-      if (entry === undefined || !entry.isActive()) return false;
-      const updates = entry.state.dataUpdateCount;
-      const fresh = await question.refetch();
-      return (
-        isCurrent() &&
-        queryClient.getQueryCache().get(hash) === entry &&
-        entry.state.dataUpdateCount > updates &&
-        fresh.isSuccess &&
-        fresh.data.kind === "answer" &&
-        fresh.data.eligible
-      );
-    },
+    isCurrent,
   };
 }

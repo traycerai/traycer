@@ -372,6 +372,8 @@ vi.mock("@/stores/home/landing-draft-store", () => {
   );
   return {
     useLandingDraftStore,
+    useLandingSiblingPending: () => false,
+    landingSiblingPending: () => false,
     isOpenLandingDraft: (draft: { readonly closed: boolean }) => !draft.closed,
     // Every draft in this suite is this window's own: none is another
     // host's replica, so an edit never forks it.

@@ -2,6 +2,7 @@ import {
   HeaderTabLabels,
   HeaderTabLabel,
 } from "@/components/layout/tabs/header-tab-label";
+import { useRecordTitleWriteThrough } from "./use-record-title-write-through";
 import { useSavedTileLabel } from "./use-saved-tile-label";
 import { ScopeContext } from "../first-chat-pending";
 
@@ -20,7 +21,6 @@ import {
   memo,
   useCallback,
   useContext,
-  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -69,6 +69,8 @@ import { UNREAD_NAME_CLASS } from "@/components/layout/tabs/side-strip/side-stri
 import { useUnreadReply } from "@/components/notifications/notification-indicator-context";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { ChatDraftMark } from "@/components/task-bots/chat-draft-mark";
+import { LabelledStatusDot } from "@/components/notifications/status-dot";
+import { useChatRowMove } from "@/hooks/chats/use-chat-row-move";
 import { BotTabStateDot } from "@/components/task-bots/bot-tab-state-dot";
 import { useResolvedTaskChatMark } from "@/components/task-bots/use-task-chat-mark";
 import type { TaskChatMarkKind } from "@/components/task-bots/task-chat-mark";
@@ -97,7 +99,6 @@ import {
 import { revealedPanelRowOf } from "@/components/task-bots/task-panel/task-panel-reveal";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { ChatsAheadScope } from "@/components/epic-canvas/chats-ahead-scope";
-import { useChatsDrawnAhead } from "@/providers/open-chat-rows-context";
 import { useConversationTabTitle } from "./use-conversation-tab-title";
 import { useTabRenameEditor } from "./use-rename-canvas-tab";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
@@ -143,19 +144,12 @@ import {
   isGitDiffTileRef,
   isManagedCommandOutputTileRef,
   isOpenableEpicNodeKind,
-  isRecordBackedEpicNodeKind,
 } from "@/stores/epics/canvas/types";
 import { isEpicNodeTileRef } from "@/stores/epics/canvas/tile-schema";
 import { CommGraphTileIcon } from "@/components/epic-canvas/comm-graph/comm-graph-tile-icon";
 import { ManagedCommandMonitorIcon } from "@/components/managed-commands/managed-command-monitor-icon";
 import { useManagedCommandOnHost } from "@/stores/managed-commands/managed-commands-for-chat";
-import {
-  persistChatTileTitle,
-  useEpicCanvasStore,
-  useIsActivePane,
-  useTabActivation,
-} from "@/stores/epics/canvas/store";
-import { useRenameInFlight } from "@/stores/epics/open-epic/rename-in-flight";
+import { useIsActivePane, useTabActivation } from "@/stores/epics/canvas/store";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useHostReachability } from "@/hooks/agent/use-host-reachability";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
@@ -1066,55 +1060,6 @@ function useTabRenameControl(args: {
     rename,
     onEditTitle: renameBlocked ? null : rename.startEditing,
   };
-}
-
-/**
- * Keeps a record-backed tile's persisted `name` snapshot at the last title the
- * strip resolved live. The snapshot is written once at open, which for a chat
- * is before its title is generated, and only an explicit rename touched it
- * afterwards: so every reader that has no live source (the drag overlay chip,
- * the strip before the projection hydrates) kept announcing "Untitled agent"
- * for the tile's life. Chat titles are written to the resolving instance.
- * Other record-backed tiles use the artifact rename action. The live answer must be
- * a different non-empty title - the hook falls back to the snapshot itself,
- * so an unresolved title never writes. Terminal tiles are out: their snapshot
- * carries a title source the terminal rename path owns.
- *
- * Held while a rename of this node is in flight (`useRenameInFlight`): the
- * live title is then the OPTIMISTIC overlay, and a snapshot has no rollback
- * path, so writing it would let a title the host refused resurface from a
- * cold render. The store clears the mark only once the outcome is in the
- * projection, so the first write after it reads the settled title. A chat's
- * title is held too while it is drawn ahead of the task's own list.
- */
-function useRecordTitleWriteThrough(
-  tab: EpicCanvasTileRef,
-  epicId: string,
-  viewTabId: string,
-  liveTitle: string,
-): void {
-  const renameArtifactInTab = useEpicCanvasStore((s) => s.renameArtifactInTab);
-  const renameInFlight = useRenameInFlight(epicId, tab.id);
-  const chatAhead = useChatsDrawnAhead() && tab.type === "chat";
-  const trimmed = liveTitle.trim();
-  const nextName =
-    !renameInFlight &&
-    !chatAhead &&
-    isEpicNodeTileRef(tab) &&
-    isRecordBackedEpicNodeKind(tab.type) &&
-    trimmed.length > 0 &&
-    trimmed !== tab.name
-      ? trimmed
-      : null;
-  const hostId = tabHostId(tab);
-  useEffect(() => {
-    if (nextName === null) return;
-    if (tab.type === "chat") {
-      persistChatTileTitle(viewTabId, tab, nextName);
-      return;
-    }
-    renameArtifactInTab(viewTabId, tab.id, nextName, hostId);
-  }, [hostId, nextName, renameArtifactInTab, tab, viewTabId]);
 }
 
 function canRenameCanvasTab(
@@ -2058,6 +2003,19 @@ function TabItemStateDot(props: {
   readonly tab: EpicArtifactRef;
   readonly kind: TaskChatMarkKind | null;
 }): ReactNode {
+  const move = useChatRowMove(props.epicId, props.tab.id);
+  if (move)
+    return (
+      <LabelledStatusDot
+        status="running"
+        label={move.activity.word}
+        testId={
+          props.kind === "bot"
+            ? "bot-tab-state-dot"
+            : `chat-tab-state-activity-${props.tab.id}`
+        }
+      />
+    );
   switch (props.kind) {
     case "bot":
       return <BotTabStateDot tile={props.tab} />;

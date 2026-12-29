@@ -12,7 +12,7 @@ import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
 /**
  * A permission in the chat that asks for it. A worker shows the person no
- * card: its bot or thread does (`ChildRequestStack`), so the worker's chat
+ * card: its bot or thread does (`ChildRequestSlot`), so the worker's chat
  * says where the answer is waited for and opens that chat. `children`, the
  * card, stays in every other chat, and in a worker's while that other chat
  * would not show it, so a waiting turn can always be answered somewhere.

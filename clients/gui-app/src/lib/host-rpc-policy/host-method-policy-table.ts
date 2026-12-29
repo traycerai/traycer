@@ -1660,6 +1660,8 @@ export const HOST_METHOD_POLL_TABLE = {
     poll: { kind: "fixed", intervalMs: 15 * SECOND_MS },
   },
   "epic.resolveArtifactByPath": { ...LATEST_SCHEDULING, poll: null },
+  // Refreshed on artifact change notices from the task's state lane.
+  "epic.index.read": { ...LATEST_SCHEDULING, poll: null },
   // The artifact index questions. Not polled: the index lane's level
   // revisions and deletions signal say when an answer may have moved.
   "epic.index.resolvePaths": { ...LATEST_SCHEDULING, poll: null },
@@ -2273,6 +2275,11 @@ export const HOST_METHOD_POLL_TABLE = {
   // this pair does need lives one layer up, in the TanStack mutation scope
   // `PROFILE_API_KEY_MUTATION_SCOPE` (`hooks/providers/invalidations.ts`),
   // whose note records what that reaches and what it cannot.)
+  "providers.createKiroProfile": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
   "providers.setProfileApiKey": {
     mode: "fifo",
     joinResponseTimeoutMs: null,

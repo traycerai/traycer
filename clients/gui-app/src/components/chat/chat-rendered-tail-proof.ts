@@ -69,6 +69,10 @@ function renderedRowIsCurrent<
     return false;
   if (!isCurrent(row, element)) return false;
   if (!renderedBoxMatches(element, state.sizeAtIndex(index))) return false;
+  return renderedImagesHaveSize(element);
+}
+
+export function renderedImagesHaveSize(element: HTMLElement): boolean {
   // An unreserved loading placeholder also stands for an image before the
   // blob or sanitized SVG is ready to mount.
   for (const image of element.querySelectorAll(

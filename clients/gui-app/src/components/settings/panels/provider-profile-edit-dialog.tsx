@@ -1,3 +1,4 @@
+import { KiroProfileSignIn } from "./kiro-profile-dialog";
 import { useSubmittedSecretInput } from "@/hooks/use-submitted-secret-input";
 import {
   SettingsSaveSignInEndedError,
@@ -467,27 +468,29 @@ function ProfileEditAccountSection(props: {
         hostName={null}
         hostPicker={null}
       />
-      <ProfileSwitchAccountButton
-        description={
-          props.switchAddsProfile
-            ? null
-            : "Sign in with a different account for this profile."
-        }
-        disabled={
-          !props.canOauth ||
-          props.savePending ||
-          (!props.switchAddsProfile && props.invalid)
-        }
-        disabledReason={
-          props.canOauth
-            ? null
-            : (props.oauthUnavailableHint ??
-              (props.switchAddsProfile
-                ? "Switch account requires a local computer with browser sign-in available."
-                : "Switch account requires a local host with browser sign-in available."))
-        }
-        onSwitch={props.onStartSwitchingAccount}
-      />
+      {props.providerId !== "kiro" ? (
+        <ProfileSwitchAccountButton
+          description={
+            props.switchAddsProfile
+              ? null
+              : "Sign in with a different account for this profile."
+          }
+          disabled={
+            !props.canOauth ||
+            props.savePending ||
+            (!props.switchAddsProfile && props.invalid)
+          }
+          disabledReason={
+            props.canOauth
+              ? null
+              : (props.oauthUnavailableHint ??
+                (props.switchAddsProfile
+                  ? "Switch account requires a local computer with browser sign-in available."
+                  : "Switch account requires a local host with browser sign-in available."))
+          }
+          onSwitch={props.onStartSwitchingAccount}
+        />
+      ) : null}
     </>
   );
 }
@@ -763,6 +766,22 @@ interface ProfileEditDialogProps {
 
 /** One editor: a Save that renames and recolours edits the colour over its own rename. */
 export function ProfileEditDialog(props: ProfileEditDialogProps): ReactNode {
+  const client = useHostClient();
+  if (props.state.providerId === "kiro" && props.startInReauth) {
+    const hostId = client.getActiveHostId();
+    return props.open && hostId !== null ? (
+      <KiroProfileSignIn
+        key={hostId}
+        canStart={props.canOauth}
+        state={props.state}
+        hostId={hostId}
+        {...(props.profile.kind === "managed"
+          ? { profileId: props.profile.profileId }
+          : {})}
+        onClose={() => props.onOpenChange(false)}
+      />
+    ) : null;
+  }
   return (
     <SettingsSaveEditorProvider>
       <ProfileEditDialogContent {...props} />

@@ -39,6 +39,7 @@ import { useSettingsStore } from "@/stores/settings/settings-store";
 import {
   createComposerToolbarStore,
   settingsFromDerived,
+  pickMemoryHost,
   type ComposerToolbarStore,
   type ComposerToolbarStoreState,
   type ComposerToolbarValues,
@@ -66,7 +67,7 @@ import {
 import type { OpencodeLine } from "@traycer/protocol/common/opencode-line";
 import { useChatOpencodeLine } from "@/hooks/harnesses/chat-opencode-line-context";
 import {
-  chatRunSettingsSeedKey,
+  toolbarSeedKey,
   permissionFromChatRunSettings,
   reasoningFromChatRunSettings,
   selectionFromChatRunSettings,
@@ -95,6 +96,9 @@ const EMPTY_MODELS: ReadonlyArray<ModelOption> = [];
  * host's harnesses/models.
  */
 export interface ComposerToolbarCatalogScope {
+  /** A first live snapshot must replace edits to a read-only preview,
+   * even if it supplies exactly the same settings as that preview. */
+  readonly previewSettings?: boolean;
   /** An open chat can keep sending through a background refresh. A fork
    * also retains its target host's normal catalog fallback outside installs. */
   readonly verifyOnPackChangeOnly?: true;
@@ -251,7 +255,8 @@ export function useComposerToolbarStore(
   // The seed's identity is the seed as given. The list's correction of its
   // account is not a new seed: it reaches the store through
   // `followSeedProfile`, never by replacing what the person picked since.
-  const settingsKey = chatRunSettingsSeedKey(settingsSeed);
+  const previewSettings = catalog.previewSettings === true;
+  const settingsKey = toolbarSeedKey(settingsSeed, previewSettings);
   const seedKey =
     seedAccountId === undefined
       ? settingsKey
@@ -311,12 +316,13 @@ export function useComposerToolbarStore(
       // host (`catalog.hostId`) - the same host the confirming catalog was
       // fetched from - so the record can never land in another host's bucket.
       const state = store.getState();
-      if (state.selectionCatalogConfirmed) {
+      const memoryHost = pickMemoryHost(state);
+      if (memoryHost !== null && state.selectionCatalogConfirmed) {
         const memory = useComposerHarnessMemoryStore.getState();
         if (state.catalog.defaultsSignedOutAccount && !state.accountChosen) {
-          memory.recordModelSelection(state.catalog.hostId, settings);
+          memory.recordModelSelection(memoryHost, settings);
         } else {
-          memory.record(state.catalog.hostId, settings);
+          memory.record(memoryHost, settings);
         }
       }
       onSettingsChange?.(
@@ -347,6 +353,8 @@ export function useComposerToolbarStore(
   useLayoutEffect(() => {
     const state = store.getState();
     state.applySeed(seedKey, seededValues);
+    if ((state.previewSettings ?? false) !== previewSettings)
+      store.setState({ previewSettings });
     if (seeded)
       state.followSeedProfile(
         seedKey,
@@ -354,7 +362,15 @@ export function useComposerToolbarStore(
         seededValues.selection.profileId,
         selectionOnList,
       );
-  }, [store, seedKey, seededValues, seeded, hostId, selectionOnList]);
+  }, [
+    store,
+    seedKey,
+    seededValues,
+    seeded,
+    hostId,
+    selectionOnList,
+    previewSettings,
+  ]);
 
   // Feed the catalog. The models query follows the store's RESOLVED harness
   // (availability rerouting included); `modelsHarnessId` rides along so a

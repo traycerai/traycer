@@ -1,3 +1,11 @@
+import { ThemeProvider } from "@/providers/theme-provider";
+import { OfficeFloor } from "@/components/epic-canvas/comm-graph/__tests__/office-floor";
+import { warmTask } from "@/components/task-bots/__tests__/chat-mark-fixture";
+import { coolAllEpics } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import { heldFeedOf } from "@/lib/comm-graph/__tests__/held-feed-fixture";
+import type { CommGraphHeldFeed } from "@/lib/comm-graph/held-feed";
+import type { CommGraphAgentNode } from "@/lib/comm-graph/comm-graph-model";
 // A task's messages are in the person's feed and in one for each team, and each
 // numbers its messages for itself: a resume cursor means nothing outside the
 // feed it came from. In a build with a pool the person's feed is relayed by
@@ -11,7 +19,14 @@ import {
 } from "@/lib/comm-graph/__tests__/graph-test-signals";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { PropsWithChildren } from "react";
-import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetHostConnectionRegistryForTest } from "@traycer-clients/shared/host-client/host-connection-registry";
 import {
@@ -738,6 +753,37 @@ describe("the graph's feed over the person's feed and a team's", () => {
     }
   });
 
+  it("reports a disconnected team replay separately from an ordinary opening", async () => {
+    const graph = renderGraph(OWN.hostId);
+    await act(() => {
+      teamRows.push(...team.rows);
+      opening.resolve();
+      return opening.promise;
+    });
+    await pool.openedArms.whenCount(1, "team tail after its first page");
+    const session = pool.armSessions[0];
+    expect(graph.latest().replayDisconnected).toBe(false);
+
+    act(() => session.emitStatus("reconnecting"));
+    expect(graph.latest().state).toBe("loading");
+    expect(graph.latest().replayDisconnected).toBe(true);
+
+    act(() => session.emitStatus("open"));
+    await armBrings([], false);
+    expect(graph.latest().state).toBe("loading");
+    expect(graph.latest().replayDisconnected).toBe(false);
+
+    act(() => session.emitContinuityStatus("reconnecting", "held"));
+    expect(graph.latest().replayDisconnected).toBe(true);
+    act(() => session.emitContinuityStatus("open", "continued"));
+    expect(graph.latest().replayDisconnected).toBe(false);
+    expect(graph.latest().state).toBe("loading");
+
+    await armBrings([], true);
+    expect(graph.latest().state).toBe("ready");
+    expect(graph.latest().replayDisconnected).toBe(false);
+  });
+
   it("lets go of the team rows only when the last graph leaves", async () => {
     const one = renderGraph(OWN.hostId);
     const two = renderGraph(TEAM.hostId);
@@ -756,10 +802,87 @@ describe("the graph's feed over the person's feed and a team's", () => {
     expect(pool.armSessions[0].closed).toBe(true);
     opening = Promise.withResolvers<void>();
 
+    const beforeDial: CommGraphHeldFeed[] = [];
+    const stop = manager.subscribe(() => {
+      const graph = manager.getComposedGraph();
+      if (graph.relayHostId !== null || graph.picture === null) return;
+      beforeDial.push(
+        heldFeedOf({
+          events: graph.picture.range.rows,
+          position: graph.picture.position,
+          state: graph.state,
+          replayDisconnected: graph.replayDisconnected,
+        }),
+      );
+    });
+    const requests = new GraphTestCalls<CommGraphCloudSubscriptionRequest>();
+    __setCommGraphCloudSubscriptionOpenerForTests((request) => {
+      requests.record(request);
+      return { close: () => undefined };
+    });
+
     const reopened = renderGraph(OWN.hostId);
+    stop();
     expect(reopened.manager()).toBe(manager);
     expect(reopened.shown()).toEqual(all(own.rows));
     expect(reopened.latest().state).toBe("loading");
+    const held = beforeDial.at(0);
+    if (held === undefined)
+      throw new Error("expected a picture before the relay acquired");
+    expect(held.state).toBe("loading");
+    expect(held.replayDisconnected).toBe(false);
+
+    const handle = warmTask(EPIC, []);
+    const agent: CommGraphAgentNode = {
+      id: "office-roster",
+      name: "Office bot",
+      kind: "chat",
+      hostId: OWN.hostId,
+      parentId: null,
+      harnessId: null,
+      model: null,
+      archived: false,
+      archivedAt: null,
+      createdAt: 1,
+    };
+    const officeOver = (feed: CommGraphHeldFeed) => (
+      <QueryClientProvider client={client}>
+        <ThemeProvider>
+          <EpicSessionContext value={handle}>
+            <OfficeFloor epicId={EPIC} agents={[agent]} held={feed} />
+          </EpicSessionContext>
+        </ThemeProvider>
+      </QueryClientProvider>
+    );
+    const roster = "comm-graph-office-agent-office-roster";
+    const office = render(officeOver(held));
+    try {
+      expect(screen.getByText("Loading messages")).toBeDefined();
+      expect(screen.queryByTestId(roster)).toBeNull();
+
+      await requests.whenCount(1, "personal relay dial on reattach");
+      const { handlers, readSinceCursor } = requests.calls[0];
+      act(() => handlers.onStatus("reconnecting"));
+      expect(reopened.latest().replayDisconnected).toBe(true);
+      office.rerender(officeOver(reopened.latest()));
+      expect(
+        screen.getByText("Messages can't be loaded right now."),
+      ).toBeDefined();
+      expect(screen.getByTestId(roster)).toBeDefined();
+
+      act(() => {
+        handlers.onStatus("live");
+        handlers.onSnapshot([], own.rows.length, null);
+        handlers.onCaughtUp(readSinceCursor(), own.rows.length);
+      });
+      await armBrings([], true);
+      expect(reopened.latest().state).toBe("ready");
+      office.rerender(officeOver(reopened.latest()));
+      expect(screen.queryByTestId("comm-graph-notice")).toBeNull();
+    } finally {
+      office.unmount();
+      coolAllEpics();
+    }
   });
 
   it("pulses for the message that came last, whichever feed brought it", async () => {

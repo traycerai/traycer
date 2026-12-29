@@ -29,7 +29,10 @@ import {
 } from "@/lib/comments/comment-filter-utils";
 import { Checkbox } from "@/components/ui/checkbox";
 import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
-import { threadQuotedText } from "@/lib/comments/thread-quoted-text";
+import {
+  isUnplacedThread,
+  threadQuotedText,
+} from "@/lib/comments/thread-quoted-text";
 import {
   usePendingCommentStatuses,
   type PendingCommentStatus,
@@ -478,6 +481,7 @@ function ThreadList(
                     isExpanded={props.activeThreadId === thread.threadId}
                     hasAnchor={
                       anchorPosition !== null ||
+                      isUnplacedThread(props.artifactType, thread) ||
                       props.pendingStatuses.has(thread.threadId)
                     }
                     onExpandedChange={(next) =>

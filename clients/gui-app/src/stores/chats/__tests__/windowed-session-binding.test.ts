@@ -1,3 +1,4 @@
+import { moveJumpHold, setBlockingRead } from "./jump-hydration-fixture";
 import { describe, expect, it, vi } from "vitest";
 import { act, renderHook } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -411,7 +412,7 @@ describe("host answers a windowed client cannot derive", () => {
       const callbacks = harness.callbacks();
       callbacks.onWindowedSnapshot(questionSnapshotAt8());
       harness.handle.store.getState().holdTranscriptOrdinal(3);
-      harness.handle.store.getState().requestTranscriptOrdinal(15);
+      moveJumpHold(harness.handle.store.getState(), 15);
 
       // The first question request is lost. The card still needs its own row.
       const before = harness.rangeRequests.length;
@@ -447,7 +448,7 @@ describe("host answers a windowed client cannot derive", () => {
     }
   });
 
-  it.each(["requestTranscriptOrdinal", "requestFindReadOrdinal"] as const)(
+  it.each(["jump", "requestFindReadOrdinal"] as const)(
     "a %s to row 5 asks at once while the question on 8 is unanswered and 15 is held",
     (request) => {
       const harness = createWindowedHarness();
@@ -456,7 +457,7 @@ describe("host answers a windowed client cannot derive", () => {
         harness.handle.store.getState().holdTranscriptOrdinal(15);
         const before = harness.rangeRequests.length;
 
-        harness.handle.store.getState()[request](5);
+        setBlockingRead(harness.handle.store.getState(), request, 5);
 
         expect(harness.rangeRequests).toHaveLength(before + 1);
         expect(harness.rangeRequests.at(-1)).toMatchObject({
@@ -3143,10 +3144,10 @@ describe("the active turn's streaming echo does not starve in-flight hydration",
         complete(before.entries);
         confirmPassiveBody(harness, tailSlice.fromOrdinal, tail);
         callbacks.onWindowedSnapshot(snapshot);
-        store.getState().requestTranscriptOrdinal(steerOrdinal);
+        moveJumpHold(store.getState(), steerOrdinal);
         const late = response(before, steerOrdinal);
         complete(after.entries);
-        store.getState().requestTranscriptOrdinal(assistantOrdinal);
+        moveJumpHold(store.getState(), assistantOrdinal);
         callbacks.onRange(response(after, assistantOrdinal));
         const current = () => {
           const state = store.getState();
@@ -3449,7 +3450,7 @@ describe("the active turn's streaming echo does not starve in-flight hydration",
           if (delivery !== "index update")
             callbacks.onWindowedSnapshot(snapshot);
         }
-        store.getState().requestTranscriptOrdinal(targetOrdinal);
+        moveJumpHold(store.getState(), targetOrdinal);
         const late = response(before, targetOrdinal);
         if (delivery !== "restream") {
           callbacks.onIndexChanged(
@@ -3475,10 +3476,10 @@ describe("the active turn's streaming echo does not starve in-flight hydration",
           chunk(after.entries.slice(coverage), coverage, true);
         }
         if (shape === "missing-slice") {
-          store.getState().requestTranscriptOrdinal(null);
+          moveJumpHold(store.getState(), null);
           confirmPassiveBody(harness, tailSlice.fromOrdinal, tail);
         }
-        store.getState().requestTranscriptOrdinal(assistantOrdinal);
+        moveJumpHold(store.getState(), assistantOrdinal);
         callbacks.onRange(response(after, assistantOrdinal));
         const current = () => {
           const state = store.getState();
@@ -3510,7 +3511,7 @@ describe("the active turn's streaming echo does not starve in-flight hydration",
             );
         expect(targetIsSeated()).toBe(unrelated);
         if (!unrelated) {
-          store.getState().requestTranscriptOrdinal(targetOrdinal);
+          moveJumpHold(store.getState(), targetOrdinal);
           callbacks.onRange(response(after, targetOrdinal));
           expect(targetIsSeated()).toBe(true);
           expect(current()).toEqual(expected);
@@ -7328,14 +7329,14 @@ describe("the active turn's streaming echo does not starve in-flight hydration",
             }),
           );
         };
-        harness.handle.store.getState().requestTranscriptOrdinal(9);
+        moveJumpHold(harness.handle.store.getState(), 9);
         readOrdinalNine();
         updateOrdinalNine(3);
         readOrdinalNine();
         updateOrdinalNine(4);
         readOrdinalNine();
 
-        harness.handle.store.getState().requestTranscriptOrdinal(10);
+        moveJumpHold(harness.handle.store.getState(), 10);
         expect(harness.rangeRequests.at(-1)).toMatchObject({
           fromOrdinal: 10,
           toOrdinal: 10,
@@ -7561,7 +7562,7 @@ describe("the active turn's streaming echo does not starve in-flight hydration",
             ],
           });
         }
-        harness.handle.store.getState().requestTranscriptOrdinal(10);
+        moveJumpHold(harness.handle.store.getState(), 10);
         const requestId = harness.lastRangeRequestId();
         expect(harness.rangeRequests.at(-1)).toMatchObject({
           fromOrdinal: 10,

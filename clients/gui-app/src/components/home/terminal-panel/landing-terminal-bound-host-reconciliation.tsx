@@ -10,7 +10,7 @@ import {
   useLandingPanelStore,
 } from "@/stores/home/landing-panel-store";
 import {
-  providerLoginTerminalProviderId,
+  providerLoginTerminalTarget,
   useProviderLoginTerminalsStore,
 } from "@/stores/providers/provider-login-terminals";
 import type { LandingTerminalAuthorityEntry } from "./landing-terminal-authority-fleet";
@@ -121,7 +121,7 @@ function LandingTerminalBoundHostReconciliation(props: {
       importLegacyTerminal: (request) =>
         entry.mutations.importLegacy.mutateAsync(request),
       providerLoginProviderFor: (sessionId) =>
-        providerLoginTerminalProviderId(hostId, sessionId),
+        providerLoginTerminalTarget(hostId, sessionId),
       queryClient,
     }).then(
       (outcome) => {

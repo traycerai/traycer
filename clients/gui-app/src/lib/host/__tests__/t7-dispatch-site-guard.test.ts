@@ -32,6 +32,9 @@ const floatingCreateMarker = "createThread.mutateAsync(submission)";
 const floatingCreateCall =
   /\bcreateThread\s*\.\s*mutateAsync\s*\(\s*submission\s*,?\s*\)/g;
 
+const sidebarDeleteMarker = "deleteArtifact.mutateAsync({";
+const sidebarDeleteCall = /\bdeleteArtifact\s*\.\s*mutateAsync\s*\(\s*\{/g;
+
 const censusRows: ReadonlyArray<{
   readonly firstId: number;
   readonly route: string;
@@ -376,23 +379,25 @@ const censusRows: ReadonlyArray<{
   },
   {
     firstId: 32,
-    route: "task-session-queue-confirmed-delete",
+    route: "task-session-queue-artifact-delete",
     sites: [
       {
-        name: "Tree artifact Delete",
-        source:
-          "src/components/epic-canvas/sidebar/use-artifact-rename-delete.ts",
+        name: "Whole-list artifact row Delete",
+        source: "src/hooks/epic/use-artifact-row-delete.ts",
         evidence: "deleteArtifact.mutate(",
       },
       {
         name: "Sidebar batch artifact Delete",
         source: "src/components/epic-canvas/sidebar/epic-sidebar.tsx",
-        evidence: "deleteArtifact.mutateAsync({",
+        evidence: sidebarDeleteMarker,
+        relatedEvidence: [
+          "const deleteArtifact = useEpicDeleteArtifactInBatch();",
+        ],
       },
       {
         name: "Phone switcher artifact Delete",
         source: "src/components/epic-canvas/mobile/switcher-row-actions.tsx",
-        evidence: "deleteArtifact.mutate(",
+        evidence: "onDeleted: closeOpenTile,",
       },
     ],
   },
@@ -516,17 +521,17 @@ const censusRows: ReadonlyArray<{
   },
   {
     firstId: 45,
-    route: "task-session-index-confirmed-delete",
+    route: "task-session-index-delete",
     exceptionReason:
-      "The fallback is tied to the confirmed index selection and its pins. Passing it to the replayable queue would let it outlive that proof.",
+      "A paged Delete sends the chosen id to the task’s serving computer under the same replay key.",
     sites: [
       {
-        name: "Indexed artifact Delete on a host without checked Delete",
-        source: "src/hooks/epic/use-epic-index-checked-delete.ts",
-        evidence: "legacyDispatchOptions,",
+        name: "Indexed artifact Delete",
+        source: "src/hooks/epic/use-epic-index-artifact-delete.ts",
+        evidence: "writePressFor: ({ press }) => press,",
         relatedEvidence: [
-          "() => batch.isCurrent() && pinIsCurrent(),",
-          "requester: client.createRequesterForHostId(authority.hostId),",
+          "guardHostDispatch(new AbortController().signal, canSend)",
+          "const deleteRequester = client.createRequesterForHostId(hostId);",
         ],
       },
     ],
@@ -678,8 +683,8 @@ const methodCensus: readonly (readonly [
     },
   ],
   [
-    "src/hooks/epic/use-epic-index-checked-delete.ts",
-    "Addressed indexed Delete under the live summary and pin guard",
+    "src/hooks/epic/use-epic-index-artifact-delete.ts",
+    "Addressed indexed Delete on the serving session",
     { "epic.deleteArtifact": 1 },
   ],
   [
@@ -771,12 +776,9 @@ const methodCensus: readonly (readonly [
   ],
   [
     "src/components/epic-canvas/sidebar/epic-sidebar.tsx",
-    "Mention: names methods for failure labels",
-    { "epic.deleteArtifact": 2 },
-    [
-      '): "epic.deleteArtifact" | "epic.deleteChat" {',
-      'return kind === "artifact" ? "epic.deleteArtifact" : "epic.deleteChat";',
-    ],
+    "Mention: names the method for a failure label",
+    { "epic.deleteArtifact": 1 },
+    ['toHostRpcError(reason, "epic.deleteArtifact")'],
   ],
   [
     "src/lib/host-rpc-policy/host-method-policy-table.ts",
@@ -836,6 +838,8 @@ function readProductionSourceFiles(clientsRoot: string): SourceFile[] {
 function markerCounts(source: string, marker: string): number {
   if (marker === floatingCreateMarker)
     return [...source.matchAll(floatingCreateCall)].length;
+  if (marker === sidebarDeleteMarker)
+    return [...source.matchAll(sidebarDeleteCall)].length;
   let count = 0;
   for (
     let foundAt = source.indexOf(marker);
@@ -1104,15 +1108,15 @@ describe("T7 task-write dispatch census", () => {
     );
 
     for (const site of dispatchSites) {
-      const source = inventory.sources.get(site.source)?.contents;
-      expect(source, `${site.name} source`).toContain(site.evidence);
+      const source = inventory.sources.get(site.source);
+      expect(source?.markers.get(site.evidence), `${site.name} source`).toBe(1);
       if (
         [
           "history-row-requester",
           "tab-requester-exception",
           "named-creation-host",
           "original-pin-requester",
-          "task-session-index-confirmed-delete",
+          "task-session-index-delete",
         ].includes(site.route)
       ) {
         expect(site.exceptionReason, site.name).not.toBeNull();
@@ -1145,6 +1149,22 @@ describe("T7 task-write dispatch census", () => {
         }),
       ),
     ).toThrow(/Unclassified T7 dispatch source markers/);
+  });
+
+  it("rejects removing or duplicating the sidebar batch delete across line breaks", () => {
+    const path = "src/components/epic-canvas/sidebar/epic-sidebar.tsx";
+    const contents = inventory.sources.get(path)?.contents;
+    if (contents === undefined) throw new Error("Missing sidebar source");
+    const check = (changed: string) =>
+      assertCompleteSourceCensus(
+        injectSource(inventory, { path, contents: changed }),
+      );
+    expect(() => check(contents.replace(sidebarDeleteCall, "other({"))).toThrow(
+      /epic-sidebar\.tsx: "deleteArtifact\.mutateAsync\(\{" \(expected 1, found 0\)/,
+    );
+    expect(() => check(contents + "\ndeleteArtifact.mutateAsync({});")).toThrow(
+      /epic-sidebar\.tsx: "deleteArtifact\.mutateAsync\(\{" \(expected 1, found 2\)/,
+    );
   });
 
   it.each(["void submission", "createThread.mutateAsync(otherSubmission)"])(
@@ -1373,8 +1393,8 @@ describe("T7 task-write dispatch census", () => {
         "task-session-artifact-create",
         "task-session-queue",
         "task-session-reparent",
-        "task-session-queue-confirmed-delete",
-        "task-session-index-confirmed-delete",
+        "task-session-queue-artifact-delete",
+        "task-session-index-delete",
         "task-session-image-finish",
         "task-session-stream",
       ]),

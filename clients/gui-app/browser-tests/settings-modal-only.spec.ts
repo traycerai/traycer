@@ -125,6 +125,35 @@ test.describe("desktop window", () => {
     }
   });
 
+  test("Connect a computer on Manage opens one dialog at 390px", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 800 });
+    await open(page, "kind=settings&section=environments&theme=dark");
+    await pickPersonal(page);
+    await page.getByRole("button", { name: "Connect a computer" }).click();
+    await expect(page.getByTestId("add-host-dialog")).toBeVisible();
+  });
+
+  test("Connect a computer stays open across the Settings breakpoint", async ({
+    page,
+  }) => {
+    await open(page, "kind=settings&section=environments&theme=dark");
+    await pickPersonal(page);
+    await page.getByRole("button", { name: "Connect a computer" }).click();
+    const dialog = page.getByTestId("add-host-dialog");
+    const homebrew = dialog.getByRole("tab", { name: "Homebrew" });
+    await homebrew.click();
+    for (const width of [767, 768]) {
+      await page.setViewportSize({ width, height: 800 });
+      const sidebar = page.locator("[data-settings-sidebar]");
+      if (width < 768) await expect(sidebar).toBeHidden();
+      else await expect(sidebar).toBeVisible();
+      await expect(dialog).toBeVisible();
+      await expect(homebrew).toHaveAttribute("aria-selected", "true");
+    }
+  });
+
   test("Personal keeps its name and current check in narrow environment lists", async ({
     page,
   }) => {

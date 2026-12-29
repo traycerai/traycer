@@ -98,6 +98,7 @@ const INPUT: ArtifactRowMenuInput = {
   canMutate: true,
   renameBusy: false,
   exportPending: false,
+  deletePending: false,
   onExport: () => undefined,
   onShare: () => undefined,
   onStartRename: () => undefined,
@@ -171,7 +172,7 @@ describe("an artifact row menu's Share", () => {
     {
       name: "there is nothing to share",
       read: (): GetArtifactShareResponse => NOTHING,
-      reason: "Only this task's owner can share its artifacts.",
+      reason: "Only the task's owner can share it.",
       offeredAgain: false,
     },
     {
@@ -179,7 +180,7 @@ describe("an artifact row menu's Share", () => {
       read: (): GetArtifactShareResponse => {
         throw new Error("boom");
       },
-      reason: "Couldn't load how this artifact is shared.",
+      reason: "Couldn't load sharing.",
       offeredAgain: true,
     },
   ])(

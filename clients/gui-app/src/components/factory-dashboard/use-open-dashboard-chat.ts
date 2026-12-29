@@ -1,13 +1,14 @@
 import { useNavigate } from "@tanstack/react-router";
-import { useRevealChatInTab } from "@/components/epic-canvas/renderers/use-reveal-chat-in-tab";
+import {
+  useRevealChatInTab,
+  useRevealChatInTabAt,
+} from "@/components/epic-canvas/renderers/use-reveal-chat-in-tab";
 import { useDashboardTabScope } from "@/components/factory-dashboard/dashboard-tab-scope";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import {
   navigateToTabIntent,
   openOrFocusEpicIntent,
 } from "@/lib/tab-navigation";
-import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
-import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 
 /** Opens a chat of the task, and closes the dialog that covers it. */
 export function useOpenDashboardChat(): (chatId: string) => void {
@@ -24,18 +25,11 @@ export function useOpenDashboardMessage(): (
   chatId: string,
   messageId: string,
 ) => void {
-  const { hostId } = useDashboardTabScope();
-  const handle = useOpenEpicHandle();
-  const openChat = useOpenDashboardChat();
-  const requestJump = useChatTranscriptJumpStore((state) => state.requestJump);
+  const { epicId, viewTabId, onLeave } = useDashboardTabScope();
+  const reveal = useRevealChatInTabAt({ epicId, viewTabId });
   return (chatId, messageId) => {
-    const { byId } = handle.store.getState().chats;
-    if (!Object.hasOwn(byId, chatId)) return;
-    openChat(chatId);
-    requestJump(byId[chatId].hostId ?? hostId, chatId, {
-      kind: "message",
-      messageId,
-    });
+    onLeave?.();
+    reveal(chatId, { kind: "message", messageId });
   };
 }
 

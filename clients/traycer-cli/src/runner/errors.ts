@@ -322,6 +322,8 @@ export const CLI_ERROR_CODES = {
   // re-register over that choice. Nothing was changed; the message names the
   // two repairs. Expected: it is the user's setting, not a defect.
   SERVICE_REGISTRATION_DISABLED: "E_SERVICE_REGISTRATION_DISABLED",
+  // Desktop needs separate consent to enable the macOS fallback LaunchAgent.
+  HOST_FALLBACK_DISABLED: "E_HOST_FALLBACK_DISABLED",
   // The service registration is another account's (Windows: the machine-
   // global Scheduled Task carries another user's principal, or its owner
   // could not be confirmed), so a write on it was refused and nothing was
@@ -462,6 +464,7 @@ export const EXPECTED_CLI_ERROR_CODES: ReadonlySet<CliErrorCode> =
     CLI_ERROR_CODES.CONFIG_TEAM_HOST,
     CLI_ERROR_CODES.CLI_LOCK_BUSY,
     CLI_ERROR_CODES.SERVICE_REGISTRATION_DISABLED,
+    CLI_ERROR_CODES.HOST_FALLBACK_DISABLED,
     CLI_ERROR_CODES.SERVICE_TASK_NOT_OWNED,
     CLI_ERROR_CODES.REGISTRY_UNAVAILABLE,
     CLI_ERROR_CODES.RELEASE_AUTHENTICATION_REQUIRED,
