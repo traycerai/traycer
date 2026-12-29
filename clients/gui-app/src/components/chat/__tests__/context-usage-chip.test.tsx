@@ -357,6 +357,10 @@ describe("ContextUsageChip", () => {
       { contextUsedPercent: 11.2, sessionCredits: 0.75 },
       "11.2% context used · 0.75 session credits",
     ],
+    [
+      { contextUsedPercent: 18.078, sessionCredits: 1.2339593428855722 },
+      "18.1% context used · 1.23 session credits",
+    ],
     [{ contextUsedPercent: 0 }, "0% context used"],
     [{ sessionCredits: 0 }, "0 session credits"],
     [{ sessionCredits: 1 }, "1 session credit"],
