@@ -28,7 +28,7 @@ export interface Choosing {
   readonly moment: ChoosingMoment;
   /** Their computer has a list of choices to ask for. */
   readonly keepsChoices: boolean;
-  /** `null` without a computer to ask, or when it keeps no choices. */
+  /** `null` without a computer to ask. */
   readonly way: ChoicesWay | null;
   /** The chats as they are drawn, `null` while their roles do not count. */
   readonly chats: WaitingChats | null;
@@ -48,10 +48,8 @@ export function useChoosing(chats: WaitingChats | "none" | null): Choosing {
   const task = keepsChoices ? known : NOTHING_KNOWN;
   const way = useMemo(
     () =>
-      client === null || hostId === null || !keepsChoices
-        ? null
-        : { epicId, hostId, client },
-    [client, epicId, hostId, keepsChoices],
+      client === null || hostId === null ? null : { epicId, hostId, client },
+    [client, epicId, hostId],
   );
   const moment = choosingMoment({
     keepsChoices,
