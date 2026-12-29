@@ -455,6 +455,18 @@ describe("the drawers of a phone's two tiles for a comment thread", () => {
     expect(drawerOf("primary")).toBeNull();
   });
 
+  it("keeps the second tile's drawer open when first drawn with its thread open, in Strict Mode", () => {
+    act(() => openThreadOf(Y));
+
+    render(
+      <StrictMode>
+        <TwoTileView split />
+      </StrictMode>,
+    );
+
+    expect(drawerOf("secondary")).not.toBeNull();
+  });
+
   it("brings the first tile's drawer for its thread while the second's is open", () => {
     render(<TwoTileView split />);
     act(() => openThreadOf(Y));
