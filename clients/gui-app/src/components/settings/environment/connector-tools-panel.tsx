@@ -1,3 +1,4 @@
+import { useSupportsConnectorArrival } from "@/hooks/providers/use-connector-arrival";
 import { ToolsUnavailableState } from "../panels/mcp-tools-unavailable";
 import { useProvidersList } from "@/hooks/providers/use-providers-list-query";
 import { useProvidersMcpDiscover } from "@/hooks/providers/use-providers-mcp-discover-mutation";
@@ -218,6 +219,7 @@ function EmptyTools(props: {
 }): ReactNode {
   const catalog = useProvidersList({ enabled: true, subscribed: true });
   const discover = useProvidersMcpDiscover();
+  const arrival = useSupportsConnectorArrival();
   const rows = props.lists.flatMap((list, index) => {
     const server = list.data?.servers.find((row) => row.name === props.name);
     const providerId = props.providers.at(index);
@@ -263,15 +265,15 @@ function EmptyTools(props: {
   const canDiscover = catalog.data?.providers
     .find((row) => row.providerId === providerId)
     ?.nativeCapabilities.mcp?.actionScopes.discover.includes("global");
-  // Native Antigravity discovery targets an account. Only the environment
-  // list can refresh this connector without selecting one.
+  // Older Antigravity hosts discover through the list itself.
   const refresh = (): void => {
-    if (providerId === "antigravity") {
+    if (!arrival && providerId === "antigravity") {
       void list.refetch();
       return;
     }
     discover.mutate({
       providerId,
+      account: arrival ? "environment" : null,
       scope: "global",
       workspaceRoot: null,
       serverName: server.name,

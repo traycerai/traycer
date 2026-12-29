@@ -81,9 +81,9 @@ const MACOS_INELIGIBLE = {
 } as const;
 
 describe("providers.list@10.2 carries macosRequirement", () => {
-  it("keeps list@10.2 registered below the 10.24 head", () => {
+  it("keeps list@10.2 registered below the 10.25 head", () => {
     const entry = hostRpcRegistry["providers.list"][10];
-    expect(entry.latestMinor).toBe(24);
+    expect(entry.latestMinor).toBe(25);
     expect(entry.versions[2].contract.schemaVersion).toEqual({
       major: 10,
       minor: 2,
@@ -168,7 +168,7 @@ describe("providers.list@10.2 carries macosRequirement", () => {
     expect(echo).not.toHaveProperty("macosRequirement");
   });
 
-  it("binds 10.1 through 10.23 to their own preimages and 10.24 to the live response", () => {
+  it("binds 10.1 through 10.23 to their own preimages and 10.24 and 10.25 to the live response", () => {
     const line = hostRpcRegistry["providers.list"][10];
     const frozen = [
       [1, providersListResponseSchemaV101Preimage],

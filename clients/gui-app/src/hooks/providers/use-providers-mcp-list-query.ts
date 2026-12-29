@@ -1,7 +1,10 @@
 import { useEffect } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
-import { ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION } from "@traycer/protocol/host";
+import {
+  ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION,
+  CONNECTOR_ARRIVAL_REQUIRED_HOST_VERSION,
+} from "@traycer/protocol/host";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
 import type {
   ProviderNativeAccountSelector,
@@ -47,10 +50,13 @@ export function useProvidersMcpList(args: {
     client,
     method: "providers.list",
     params: nativeMcpListParams({ ...listParams, account: args.account }),
-    requiredHostMethodVersion: () =>
-      requiresAccountFloor
+    requiredHostMethodVersion: () => {
+      if (args.account === "environment" && args.providerId !== "antigravity")
+        return CONNECTOR_ARRIVAL_REQUIRED_HOST_VERSION;
+      return requiresAccountFloor
         ? ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION
-        : null,
+        : null;
+    },
     mapResponse: ({ response }) => {
       // Some hosts accept the account field but require a selected account.
       const native = response.native;

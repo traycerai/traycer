@@ -1,7 +1,10 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { withListTrigger } from "@/lib/list-reads";
-import { useConnectorArrival } from "@/hooks/providers/use-connector-arrival";
+import { providersNativeQueryKeys } from "@/lib/query-keys/providers-native-query-keys";
+import {
+  useConnectorArrival,
+  useSupportsConnectorArrival,
+} from "@/hooks/providers/use-connector-arrival";
 import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import type { ConnectorListing } from "./connector-list-model";
 import { providersUsing } from "./mcp-servers-model";
@@ -17,8 +20,45 @@ import { TeamViewingHostBinding } from "./team-viewing-host-binding";
 interface ToolReadProps {
   readonly providerId: ProviderId;
   readonly polls: boolean;
-  readonly onList?: (list: ToolListQuery) => void;
+  readonly onList?: (list: ToolListQuery, earlier: boolean) => void;
   readonly children?: (list: ToolListQuery | null) => ReactNode;
+}
+
+function ProviderToolRead(props: ToolReadProps): ReactNode {
+  const arrival = useSupportsConnectorArrival();
+  const client = useHostClient();
+  const queries = useQueryClient();
+  const { providerId, onList } = props;
+  // The observer counts a pre-existing request as fetched after mount when
+  // it settles. Remember it before subscribing, including a data-less read.
+  const [earlier] = useState(() => {
+    if (!onList) return false;
+    const queryKey = providersNativeQueryKeys.mcpList(
+      client.getActiveHostId(),
+      {
+        providerId,
+        scope: "global",
+        workspaceRoot: null,
+        account: "environment",
+      },
+    );
+    const query = queries.getQueryCache().find({ queryKey, exact: true });
+    return (
+      query?.state.fetchStatus === "fetching" && query.promise !== undefined
+    );
+  });
+  const list = useProvidersMcpList({
+    providerId,
+    scope: "global",
+    workspaceRoot: null,
+    account: arrival || providerId === "antigravity" ? "environment" : null,
+    enabled: true,
+    polls: props.polls,
+  });
+  useEffect(() => {
+    onList?.(list, earlier);
+  }, [onList, list, earlier]);
+  return props.children?.(list) ?? null;
 }
 
 function AntigravityToolRead(props: ToolReadProps): ReactNode {
@@ -26,31 +66,16 @@ function AntigravityToolRead(props: ToolReadProps): ReactNode {
     useHostClient(),
     "providers.list",
   );
-  const supported =
-    version !== null &&
-    version !== false &&
+  // A disabled query can still expose data cached before a host change.
+  return version &&
     negotiatedVersionMeetsRequirement(
       version,
       ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION,
-    );
-  // A disabled query can still expose data cached before a host change.
-  return supported ? <ProviderToolRead {...props} /> : props.children?.(null);
-}
-
-function ProviderToolRead(props: ToolReadProps): ReactNode {
-  const list = useProvidersMcpList({
-    providerId: props.providerId,
-    scope: "global",
-    workspaceRoot: null,
-    account: props.providerId === "antigravity" ? "environment" : null,
-    enabled: true,
-    polls: props.polls,
-  });
-  const { onList } = props;
-  useEffect(() => {
-    onList?.(list);
-  }, [onList, list]);
-  return props.children?.(list) ?? null;
+    ) ? (
+    <ProviderToolRead {...props} />
+  ) : (
+    props.children?.(null)
+  );
 }
 
 function ToolRead(props: ToolReadProps): ReactNode {
@@ -113,13 +138,7 @@ export function McpToolPolling(props: PageTools): ReactNode {
 function ViewingHostTools(props: PageTools): ReactNode {
   const client = useHostClient();
   const hostId = useRequesterHostId(client);
-  const version = useHostNegotiatedMethodVersion(client, "providers.list");
-  const supported =
-    version &&
-    negotiatedVersionMeetsRequirement(
-      version,
-      ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION,
-    );
+  const supported = useSupportsConnectorArrival();
   return (
     <PageReads
       key={hostId}
@@ -139,7 +158,7 @@ function PageReads({
   // A row may be listed by several providers or appear after the first
   // response. Keep the claims above the changing set of observers.
   const asked = useRef(new Set<string>());
-  const queries = useQueryClient();
+  const confirmed = useRef(new Set<ProviderId>());
   const { mutate } = useConnectorArrival(arrivalHost);
   const targets = listings.flatMap((listing) => {
     const server =
@@ -160,17 +179,13 @@ function PageReads({
       target.using.includes(providerId),
     );
     if (!eligible.length) return null;
-    function onList(list: ToolListQuery) {
-      if (!list.data || list.data.missingNativeList) return;
-      const rows = new Map(list.data.servers.map((row) => [row.name, row]));
+    function onList(list: ToolListQuery, earlier: boolean) {
+      const rows = new Map(list.data?.servers.map((row) => [row.name, row]));
       let missing = false;
       for (const { server, serverName, using } of eligible) {
         if (asked.current.has(server.serverId)) continue;
         const row = rows.get(serverName);
-        if (
-          !row?.enabled ||
-          (row.origin !== null && row.origin !== undefined)
-        ) {
+        if (!row?.enabled || row.origin) {
           missing = true;
           continue;
         }
@@ -185,12 +200,17 @@ function PageReads({
         asked.current.add(server.serverId);
         mutate({ providerId, serverName, using });
       }
-      // A warm list can predate the connector itself. Confirm its target
-      // before asking for discovery by name.
-      if (missing && !list.isFetchedAfterMount && list.fetchStatus === "idle")
-        void withListTrigger(queries, "host-relay:page", () =>
-          list.refetch({ cancelRefetch: false }),
-        );
+      // A warm or pre-arrival answer may predate the connector. Confirm
+      // once after settlement, even when the first read failed without data.
+      if (
+        missing &&
+        list.fetchStatus === "idle" &&
+        (earlier || list.isError || !list.isFetchedAfterMount) &&
+        !confirmed.current.has(providerId)
+      ) {
+        confirmed.current.add(providerId);
+        void list.refetch({ cancelRefetch: false });
+      }
     }
     return (
       <ToolRead

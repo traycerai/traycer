@@ -6,7 +6,10 @@ import {
   type Mutation,
 } from "@tanstack/react-query";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
-import { ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION } from "@traycer/protocol/host";
+import {
+  ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION,
+  CONNECTOR_ARRIVAL_REQUIRED_HOST_VERSION,
+} from "@traycer/protocol/host";
 import type {
   ProviderMcpServer,
   ProviderNativeAccountSelector,
@@ -32,7 +35,7 @@ export type McpDiscoverVariables = {
   readonly providerId: ProviderId;
   readonly scope: ProviderNativeScope;
   readonly workspaceRoot: string | null;
-  readonly account?: ProviderNativeAccountSelector | null;
+  readonly account?: ProviderNativeAccountSelector | null | "environment";
   readonly serverName: string;
   readonly forceRefresh: boolean;
 };
@@ -44,7 +47,7 @@ interface McpDiscoverContext {
     readonly providerId: ProviderId;
     readonly scope: ProviderNativeScope;
     readonly workspaceRoot: string | null;
-    readonly account?: ProviderNativeAccountSelector | null;
+    readonly account?: ProviderNativeAccountSelector | null | "environment";
   };
 }
 
@@ -77,7 +80,9 @@ export function useProvidersMcpDiscover(): UseMutationResult<
               "providers.list",
               params,
               undefined,
-              ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION,
+              variables.account === "environment"
+                ? CONNECTOR_ARRIVAL_REQUIRED_HOST_VERSION
+                : ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION,
             )
           : await client.request("providers.list", params);
       return mapProvidersListToMcpDiscover({ response });

@@ -106,23 +106,32 @@ export function nativePluginIconParams(
 }
 
 export function nativeMcpDiscoverParams(
-  args: NativeListScopeParams & {
+  args: McpListScopeParams & {
     readonly serverName: string;
     readonly forceRefresh: boolean;
   },
 ): ProvidersListWireParams {
+  const {
+    account,
+    providerId,
+    scope,
+    workspaceRoot,
+    serverName,
+    forceRefresh,
+  } = args;
+  const base = {
+    kind: "mcpDiscover" as const,
+    providerId,
+    scope,
+    workspaceRoot,
+    serverName,
+    forceRefresh,
+  };
   return {
-    native: withOptionalAccount(
-      {
-        kind: "mcpDiscover" as const,
-        providerId: args.providerId,
-        scope: args.scope,
-        workspaceRoot: args.workspaceRoot,
-        serverName: args.serverName,
-        forceRefresh: args.forceRefresh,
-      },
-      args.account,
-    ),
+    native:
+      account === "environment"
+        ? { ...base, account: null }
+        : withOptionalAccount(base, account),
   };
 }
 

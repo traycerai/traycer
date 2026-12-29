@@ -703,7 +703,7 @@ describe("environment.move.execute@1.0 and legacy move RPCs", () => {
 describe("providers.list@10.21 provenance", () => {
   it("parses scalar and per-option provenance on @10.21 while preserving enabled, autoJudge, and hiddenModelProviders types", () => {
     const line = hostRpcRegistry["providers.list"][10];
-    expect(line.latestMinor).toBe(24);
+    expect(line.latestMinor).toBe(25);
     expect(line.versions[21].contract).toBe(providersListV1021);
     expect(line.versions[21].upgradeFromPreviousVersion?.from).toEqual({
       major: 10,
@@ -814,10 +814,32 @@ describe("providers.list@10.21 provenance", () => {
   });
 });
 
+it("preserves the 10.24 selectors and responses across the arrival bridge", () => {
+  const line = hostRpcRegistry["providers.list"][10];
+  const { contract, upgradeFromPreviousVersion: bridge } = line.versions[25];
+  expect(contract.requestSchema).toBe(providersListV1024.requestSchema);
+  expect(contract.responseSchema).toBe(providersListV1024.responseSchema);
+  const request = providersListV1024.requestSchema.parse({
+    native: {
+      kind: "mcp",
+      providerId: "antigravity",
+      scope: "global",
+      workspaceRoot: null,
+      account: null,
+    },
+  });
+  expect(bridge.upgradeRequest(request)).toEqual(request);
+  const response = providersListV1024.responseSchema.parse({
+    providers: [],
+    native: null,
+  });
+  expect(bridge.upgradeResponse(response)).toEqual(response);
+});
+
 describe("providers.list@10.24 waiting profile request", () => {
-  it("accepts a nonempty waitingProfileId beside onlyProvider only on 10.24", () => {
+  it("accepts a nonempty waitingProfileId beside onlyProvider from 10.24", () => {
     const line = hostRpcRegistry["providers.list"][10];
-    expect(line.latestMinor).toBe(24);
+    expect(line.latestMinor).toBe(25);
     expect(line.versions[23].contract).toBe(providersListV1023);
     expect(line.versions[24].contract).toBe(providersListV1024);
     expect(providersListV1024.requestSchema).toBe(
