@@ -22,6 +22,7 @@ type Interval = {
   idleMs: number;
   observations: Observation[];
 };
+export const MAX_LIST_REPORT_MS = 300_000;
 const day = 86_400_000;
 const releasePattern =
   /^\d{1,2}\.\d{1,3}\.\d{1,3}(?:-rc\.\d{1,3}|-staging\.\d{1,7})?$/u;
@@ -32,6 +33,8 @@ export function parseListVolume(value: unknown) {
   if (typeof value !== "string" || value.length > 512) return null;
   const [read, platform, release, activity, active, idle, ...rows] =
     value.split(";");
+  const stamp = rows[0]?.startsWith("@") ? rows.shift() : undefined;
+  if (stamp && !/^@\d{13}\.\d{1,16}$/u.test(stamp)) return null;
   if (
     !isListRead(read) ||
     (platform !== "host" && platform !== "desktop" && platform !== "phone") ||
@@ -67,6 +70,7 @@ export function parseListVolume(value: unknown) {
     platform,
     release,
     activity,
+    stamp,
     activeMs: Number(active),
     idleMs: Number(idle),
     observations,
@@ -124,10 +128,21 @@ class ListVolume {
       last = time;
       busy = isActive();
     };
+    const minutes: { activeMs: number; idleMs: number }[] = [];
     const tick = () => {
       sample();
-      pending.activeMs = Math.min(day, pending.activeMs + activeMs);
-      pending.idleMs = Math.min(day, pending.idleMs + idleMs);
+      minutes.push({ activeMs, idleMs });
+      pending.activeMs += activeMs;
+      pending.idleMs += idleMs;
+      while (
+        minutes.length > 5 ||
+        pending.activeMs + pending.idleMs > MAX_LIST_REPORT_MS
+      ) {
+        const expired = minutes.shift();
+        if (!expired) break;
+        pending.activeMs -= expired.activeMs;
+        pending.idleMs -= expired.idleMs;
+      }
       const observations: Observation[] = [];
       for (const [list, row] of events) {
         const ageMs = row.last === null ? null : Math.min(day, last - row.last);
@@ -179,14 +194,20 @@ class ListVolume {
         sample();
         const prefix = [read, platform, release, busy ? "active" : "idle"];
         if (!drain) return [...prefix, 0, 0].join(";");
+        // One attempt, including on refusal. Local logs retain each minute.
+        // The stamp distinguishes reports, never readers or accounts.
         const report = [
           ...prefix,
           pending.activeMs,
           pending.idleMs,
+          ...(minutes.length || pending.observations.length
+            ? [`@${Date.now()}.${Math.floor(Math.random() * 1e15)}`]
+            : []),
           ...pending.observations.map((row) =>
             [row.list, row.accepted, row.fallbacks, row.ageMs ?? "-"].join("/"),
           ),
         ];
+        minutes.length = 0;
         pending.activeMs = pending.idleMs = 0;
         pending.observations = [];
         return report.join(";");

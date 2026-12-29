@@ -28,6 +28,7 @@ it("bounds versions and skips suspension without replaying totals on a reusable 
       platform: "phone",
       release: "other",
       activity: "idle",
+      stamp: expect.stringMatching(/^@/u),
       activeMs: 0,
       idleMs: 0,
       observations: [
@@ -57,6 +58,37 @@ it("keeps the staging train without a commit or local build label", () => {
       ),
     ).toBeNull();
   } finally {
+    close();
+  }
+});
+
+it("includes a 120s gap, skips 120001ms and only carries the last five ticks", () => {
+  vi.useFakeTimers();
+  const clock = vi.spyOn(performance, "now").mockReturnValue(0);
+  const log = vi.fn();
+  let active = true;
+  const close = listVolume.start("host", "2.0.0", () => active, log);
+  try {
+    clock.mockReturnValue(120000);
+    vi.advanceTimersByTime(60000);
+    expect(log).toHaveBeenLastCalledWith(
+      expect.objectContaining({ activeMs: 120000 }),
+    );
+    active = false;
+    clock.mockReturnValue(240001);
+    vi.advanceTimersByTime(60000);
+    expect(log).toHaveBeenLastCalledWith(
+      expect.objectContaining({ activeMs: 0, idleMs: 0 }),
+    );
+    for (let i = 1; i <= 6; i++) {
+      clock.mockReturnValue(240001 + i * 60000);
+      vi.advanceTimersByTime(60000);
+    }
+    expect(
+      parseListVolume(listVolume.header("records-task:timer", true)),
+    ).toMatchObject({ activeMs: 0, idleMs: 300000 });
+  } finally {
+    clock.mockRestore();
     close();
   }
 });

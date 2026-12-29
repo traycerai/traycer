@@ -121,7 +121,7 @@ describe("fetchRegisteredHostsViaHttp", () => {
     );
   });
 
-  it("carries idle and active minutes once on the next existing read, including observation age", async () => {
+  it("logs locally and attempts delivery once even when the carrier is refused", async () => {
     vi.useFakeTimers();
     const log = vi.fn();
     let active = false;
@@ -142,11 +142,14 @@ describe("fetchRegisteredHostsViaHttp", () => {
           { list: "hosts", accepted: 0, fallbacks: 0, ageMs: 120000 },
         ],
       });
-      await fetchRegisteredHostsUnpinned(
-        AUTHN,
-        "jwt-abc",
-        "desktop-fleet:timer",
-      );
+      send.mockResolvedValueOnce(jsonResponse(401, {}));
+      expect(
+        await fetchRegisteredHostsUnpinned(
+          AUTHN,
+          "jwt-abc",
+          "desktop-fleet:timer",
+        ),
+      ).toMatchObject({ kind: "unauthorized" });
       await fetchRegisteredHostsUnpinned(
         AUTHN,
         "jwt-abc",
@@ -156,7 +159,9 @@ describe("fetchRegisteredHostsViaHttp", () => {
         new Headers(init?.headers).get(LIST_READ_HEADER),
       );
       expect(headers.slice(1)).toEqual([
-        "desktop-fleet:timer;desktop;2.0.1;active;60000;60000;hosts/1/0/120000",
+        expect.stringMatching(
+          /^desktop-fleet:timer;desktop;2\.0\.1;active;60000;60000;@\d{13}\.\d+;hosts\/1\/0\/120000$/u,
+        ),
         "desktop-fleet:timer;desktop;2.0.1;active;0;0",
       ]);
     } finally {
