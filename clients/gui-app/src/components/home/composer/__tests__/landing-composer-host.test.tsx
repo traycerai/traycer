@@ -343,7 +343,8 @@ describe("a Start page opened before the host was ever ready (real editor)", () 
   });
 });
 
-const FACTORY_IDEA_TEXT = "/factory-onboarding lets build a factory for ";
+const FACTORY_IDEA_TEXT =
+  "/traycer-factory-setup Look at my work and tell me what you could take over. ";
 
 function draftText(draftId: string): string {
   const content = useLandingDraftStore
