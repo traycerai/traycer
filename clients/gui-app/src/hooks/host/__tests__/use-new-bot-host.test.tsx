@@ -128,9 +128,12 @@ vi.mock(
       >();
     return {
       ...actual,
-      useEpicCollaboratorsQuery: () => ({
+      useEpicCollaboratorsQuery: (
+        _epicId: string,
+        options: { readonly enabled: boolean },
+      ) => ({
         data:
-          world.entries.current === null
+          !options.enabled || world.entries.current === null
             ? undefined
             : actual.projectCollaborators(world.entries.current),
         isLoading: world.teamLoading.current,
@@ -145,10 +148,38 @@ const sandboxAuth: SandboxStartAuth = new AuthService({ runnerHost });
 const OWN = { kind: "own" } as const;
 const TEAM = { kind: "team", teamId: TEAM_ID } as const;
 
-/** The task's access list with the team's environment as owner: an attached task. */
-const ATTACHED: readonly CollaboratorEntry[] = [
+/** The access list of a task the team owns, through its environment. */
+const TEAM_OWNED: readonly CollaboratorEntry[] = [
   {
     role: "owner",
+    accessType: "organization",
+    environmentId: TEAM_ENVIRONMENT,
+    grantedAt: 1,
+    grantedBy: "system",
+    team: { teamId: TEAM_ID, teamName: "Team", teamMembers: [] },
+  },
+];
+
+/** A person's task with the team's environment attached to it. */
+const TEAM_ATTACHED: readonly CollaboratorEntry[] = [
+  {
+    role: "owner",
+    accessType: "direct",
+    environmentId: null,
+    user: {
+      userId: VIEWER,
+      profile: {
+        handle: VIEWER,
+        displayName: VIEWER,
+        email: "v@test.dev",
+        avatarUrl: "",
+      },
+    },
+    grantedAt: 1,
+    grantedBy: "system",
+  },
+  {
+    role: "editor",
     accessType: "organization",
     environmentId: TEAM_ENVIRONMENT,
     grantedAt: 1,
@@ -169,6 +200,15 @@ function seedAccessList(entries: readonly CollaboratorEntry[] | null): void {
     epicCollaboratorsQueryKey(SESSION_HOST, EPIC, VIEWER),
     response,
   );
+}
+
+/** The list has been asked for, and nothing has answered. */
+function leaveAccessListUnanswered(): void {
+  world.teamLoading.current = true;
+  void queryClient.fetchQuery({
+    queryKey: epicCollaboratorsQueryKey(SESSION_HOST, EPIC, VIEWER),
+    queryFn: () => new Promise<ListEpicCollaboratorsResponse>(() => undefined),
+  });
 }
 
 function bothAnswers() {
@@ -229,6 +269,7 @@ function serve(hostId: string, ready: readonly string[]): void {
 
 describe("useNewBotHost and readNewBotHost", () => {
   it("answer the host of the person's last bot, with the rule's flags", () => {
+    seedAccessList([]);
     world.hosts.current = [
       computerRow("pc-last", { owner: OWN, local: false, offline: false }),
       computerRow("pc-serving", { owner: OWN, local: false, offline: false }),
@@ -245,28 +286,41 @@ describe("useNewBotHost and readNewBotHost", () => {
     expect(press).toEqual(hook);
   });
 
-  it("answer a team's host only for a task attached to that team, read from its access list", () => {
+  it("answer a team's host only for a task that team owns, not one it is attached to", () => {
     world.hosts.current = [
       computerRow("pc-last", { owner: TEAM, local: false, offline: false }),
       computerRow("pc-own", { owner: OWN, local: false, offline: false }),
     ];
     serve("pc-own", ["pc-last", "pc-own"]);
 
-    seedAccessList(ATTACHED);
+    seedAccessList(TEAM_OWNED);
+    const owned = bothAnswers();
+    seedAccessList(TEAM_ATTACHED);
     const attached = bothAnswers();
-    seedAccessList([]);
-    const personal = bothAnswers();
 
-    expect(attached.hook).toMatchObject({
+    expect(owned.hook).toMatchObject({
       hostId: "pc-last",
       tier: "last-used",
     });
-    expect(attached.press).toEqual(attached.hook);
-    expect(personal.hook).toMatchObject({
+    expect(owned.press).toEqual(owned.hook);
+    expect(attached.hook).toMatchObject({
       hostId: "pc-own",
       tier: "effective",
     });
-    expect(personal.press).toEqual(personal.hook);
+    expect(attached.press).toEqual(attached.hook);
+  });
+
+  it("read the access list with no team host listed, and give a team's task none of the person's own", () => {
+    world.hosts.current = [
+      computerRow("pc-last", { owner: OWN, local: false, offline: false }),
+    ];
+    serve("pc-last", ["pc-last"]);
+    seedAccessList(TEAM_OWNED);
+
+    const { hook, press } = bothAnswers();
+
+    expect(hook.hostId).toBeNull();
+    expect(press).toEqual(hook);
   });
 
   it("wait for a team's access list that has not answered, without holding", () => {
@@ -275,15 +329,33 @@ describe("useNewBotHost and readNewBotHost", () => {
       computerRow("pc-own", { owner: OWN, local: false, offline: false }),
     ];
     serve("pc-own", ["pc-last", "pc-own"]);
-    world.teamLoading.current = true;
+    leaveAccessListUnanswered();
 
     const { hook, press } = bothAnswers();
 
-    expect(hook).toMatchObject({ hostId: "pc-own", settled: false });
+    expect(hook).toMatchObject({
+      hostId: "pc-own",
+      settled: false,
+      ownerRead: false,
+      holdable: false,
+    });
+    expect(press).toEqual(hook);
+  });
+
+  it("agree when nothing is asking for the access list", () => {
+    world.hosts.current = [
+      computerRow("pc-own", { owner: OWN, local: false, offline: false }),
+    ];
+    serve("pc-own", ["pc-own"]);
+
+    const { hook, press } = bothAnswers();
+
+    expect(hook).toMatchObject({ hostId: "pc-own", ownerRead: true });
     expect(press).toEqual(hook);
   });
 
   it("keep this machine through its first start", () => {
+    seedAccessList([]);
     world.hosts.current = [
       computerRow("pc-this", { owner: OWN, local: true, offline: false }),
       sandboxRow("sbx", {
