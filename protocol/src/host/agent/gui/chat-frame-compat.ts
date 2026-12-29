@@ -16,6 +16,7 @@ import {
   CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR,
   CHAT_SUBSCRIBE_WORKER_ANSWER_MINOR,
   CHAT_SUBSCRIBE_PROVIDER_USAGE_MINOR,
+  CHAT_SUBSCRIBE_RELAYED_PERMISSION_MINOR,
   CHAT_SUBSCRIBE_RECORDS_MINOR,
   CHAT_SUBSCRIBE_OUTSIDE_ACTIVITY_MINOR,
   CHAT_SUBSCRIBE_SEND_CHECK_MINOR,
@@ -2898,7 +2899,9 @@ function legacyTranscriptFrame(
   frame: ProjectedChatSubscribeServerFrame,
 ): ProjectedChatSubscribeServerFrame {
   if (frame.kind === "record" || frame.kind === "turn" || frame.kind === "part")
-    throw new Error("Record publications require chat.subscribe@1.82");
+    throw new Error(
+      `Record publications require chat.subscribe@1.${CHAT_SUBSCRIBE_RECORDS_MINOR}`,
+    );
   if (
     frame.kind === "openingTranscript" &&
     isRecord(frame.tail) &&
@@ -2918,6 +2921,20 @@ function legacyTranscriptFrame(
   return { ...frame, snapshot: legacy };
 }
 
+function projectRelayedPermissionForOlderPeer(request: unknown): unknown {
+  if (
+    !isRecord(request) ||
+    request.kind !== "permission" ||
+    !isRecord(request.payload) ||
+    !isRecord(request.payload.relayed)
+  )
+    return request;
+  return {
+    ...request,
+    payload: withoutKeys(request.payload, ["relayed"]),
+  };
+}
+
 export function projectChatServerFrameForVersion(
   frame: ProjectedChatSubscribeServerFrame,
   negotiated: SchemaVersion | null,
@@ -2927,6 +2944,26 @@ export function projectChatServerFrameForVersion(
     negotiated.minor < CHAT_SUBSCRIBE_RECORDS_MINOR
   )
     frame = legacyTranscriptFrame(frame);
+  if (
+    negotiated?.major !== 1 ||
+    negotiated.minor < CHAT_SUBSCRIBE_RELAYED_PERMISSION_MINOR
+  ) {
+    if (frame.kind === "requestOpened" || frame.kind === "requestChanged") {
+      const request = projectRelayedPermissionForOlderPeer(frame.request);
+      if (request !== frame.request) frame = { ...frame, request };
+    } else if (
+      frame.kind === "snapshot" &&
+      isRecord(frame.snapshot) &&
+      Array.isArray(frame.snapshot.pendingRequests)
+    ) {
+      const requests: readonly unknown[] = frame.snapshot.pendingRequests;
+      const pendingRequests = requests.map(
+        projectRelayedPermissionForOlderPeer,
+      );
+      if (pendingRequests.some((request, index) => request !== requests[index]))
+        frame = { ...frame, snapshot: { ...frame.snapshot, pendingRequests } };
+    }
+  }
   if (
     frame.kind === "sendStatus" &&
     !chatSubscribeSupportsSendCheck(negotiated)

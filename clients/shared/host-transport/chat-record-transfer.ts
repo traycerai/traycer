@@ -5,8 +5,8 @@ import type {
   RecordRef,
 } from "@traycer/protocol/host/agent/gui/subscribe-records";
 import {
-  openChatSubscribeWindowedServerFrameSchemaV182,
-  type OpenChatSubscribeWindowedServerFrameV182,
+  openChatSubscribeWindowedServerFrameSchemaV183,
+  type OpenChatSubscribeWindowedServerFrameV183,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 
 // Same admission limits as the host pump. Cap metadata even for tiny parts.
@@ -14,7 +14,7 @@ const MAX_PARTS = 2048;
 const MAX_JSON_BYTES = MAX_MUX_MESSAGE_BYTES - muxMessageBodySize(null, null);
 
 export type RecordStreamFrame = Extract<
-  OpenChatSubscribeWindowedServerFrameV182,
+  OpenChatSubscribeWindowedServerFrameV183,
   { kind: PartFrame["frameKind"] }
 >;
 
@@ -82,7 +82,7 @@ export class ChatRecordTransfer {
     const more = this.received < h.totalBytes;
     this.chunks.push(this.decoder.decode(bytes, { stream: more }));
     if (more) return null;
-    const frame = openChatSubscribeWindowedServerFrameSchemaV182.parse(
+    const frame = openChatSubscribeWindowedServerFrameSchemaV183.parse(
       JSON.parse(this.chunks.join("")),
     );
     if (

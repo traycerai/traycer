@@ -1,3 +1,4 @@
+import { CHAT_SUBSCRIBE_RECORDS_MINOR } from "../chat-subscribe-connector-minors";
 import { describe, expect, it } from "vitest";
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
 import { hostStreamRpcRegistry } from "@traycer/protocol/host/index";
@@ -67,7 +68,8 @@ const changedFrame = {
   delivery,
 } as const;
 
-function snapshotFrame(messageDelivery: unknown) {
+function snapshotFrame(messageDelivery: unknown, minor: number) {
+  const records = minor >= CHAT_SUBSCRIBE_RECORDS_MINOR;
   return {
     kind: "snapshot",
     ...envelope,
@@ -105,7 +107,13 @@ function snapshotFrame(messageDelivery: unknown) {
       transcriptEpoch: 0,
       rowCount: 0,
       indexRevision: null,
-      tail: { fromOrdinal: 0, messages: [], events: [] },
+      ...(records && { turns: [], liveTurnIds: [] }),
+      tail: {
+        fromOrdinal: 0,
+        messages: [],
+        events: [],
+        ...(records && { recordTags: { messages: {}, events: {} } }),
+      },
       derived: {
         latestAssistantUsage: null,
         pinnedTodo: null,
@@ -169,7 +177,7 @@ describe.each(DELIVERY_MINORS)("chat.subscribe@1.%i", (minor) => {
 
   it("its own schema decides whether a complete snapshot keeps the intent, and keeps the rest of it", () => {
     const parsed = asRecord(
-      parseOnLine(minor, snapshotFrame(delivery)).snapshot,
+      parseOnLine(minor, snapshotFrame(delivery, minor)).snapshot,
       "snapshot",
     );
     expect(parsed.messageDelivery).toEqual(expectedDeliveryOn(minor));
@@ -195,10 +203,10 @@ describe.each(DELIVERY_MINORS)("chat.subscribe@1.%i", (minor) => {
 
   it("the projection sends the snapshot in that line's shape, which the line then parses unchanged", () => {
     const projected = projectChatServerFrameForVersion(
-      snapshotFrame(delivery),
+      snapshotFrame(delivery, minor),
       version(minor),
     );
-    expect(projected).toEqual(snapshotFrame(expectedDeliveryOn(minor)));
+    expect(projected).toEqual(snapshotFrame(expectedDeliveryOn(minor), minor));
     expect(snapshotDelivery(parseOnLine(minor, projected))).toEqual(
       expectedDeliveryOn(minor),
     );
@@ -212,8 +220,8 @@ describe("a peer whose version is not negotiated yet", () => {
       delivery: frozenDelivery,
     });
     expect(
-      projectChatServerFrameForVersion(snapshotFrame(delivery), null),
-    ).toEqual(snapshotFrame(frozenDelivery));
+      projectChatServerFrameForVersion(snapshotFrame(delivery, 0), null),
+    ).toEqual(snapshotFrame(frozenDelivery, 0));
   });
 });
 
@@ -223,7 +231,7 @@ describe("a 1.42 snapshot", () => {
       snapshotDelivery(
         parseOnLine(
           CHAT_SUBSCRIBE_DELIVERY_INTENT_MINOR,
-          snapshotFrame(frozenDelivery),
+          snapshotFrame(frozenDelivery, CHAT_SUBSCRIBE_DELIVERY_INTENT_MINOR),
         ),
       ),
     ).toEqual({ ...frozenDelivery, worktreeIntent: null });

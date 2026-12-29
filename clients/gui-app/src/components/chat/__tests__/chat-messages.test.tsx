@@ -30,6 +30,7 @@ import {
 } from "@traycer/protocol/persistence/chat-transcript/read-range";
 import * as mobileViewport from "@/hooks/ui/use-mobile-viewport";
 import { ConcealmentKeepsBoxContext } from "@/components/epic-canvas/surface-host/concealment-keeps-box-context";
+import { PaneFocusProbeContext } from "@/components/epic-tabs/pane-visibility-context";
 import {
   act,
   cleanup,
@@ -1147,6 +1148,8 @@ interface RenderChatMessagesOptions {
   readonly tileFindContext?: TileFindContextValue;
   /** What a hosted record provides: whether a concealed box keeps its area. */
   readonly concealmentKeepsBox?: () => boolean;
+  /** Whether the tile's task tab is the one in front. */
+  readonly paneFocused?: boolean;
   readonly transcriptWindow?: TranscriptWindow | null;
   readonly holdTranscriptOrdinal?: (ordinal: number) => () => void;
   readonly onVisibleOrdinalRangeChange?: (range: OrdinalRange | null) => void;
@@ -1347,14 +1350,24 @@ function renderChatMessages(options: RenderChatMessagesOptions) {
       </ConcealmentKeepsBoxContext>
     );
   };
+  const contentWithPaneFocus = (): ReactNode => {
+    const rendered = contentWithKeptBox();
+    const paneFocused = options.paneFocused;
+    if (paneFocused === undefined) return rendered;
+    return (
+      <PaneFocusProbeContext value={() => paneFocused}>
+        {rendered}
+      </PaneFocusProbeContext>
+    );
+  };
   const queryClient = hostId === null ? null : new QueryClient();
   if (queryClient !== null) onTestFinished(() => queryClient.clear());
   const contentWithHostQueries = (): ReactNode =>
     queryClient === null ? (
-      contentWithKeptBox()
+      contentWithPaneFocus()
     ) : (
       <QueryClientProvider client={queryClient}>
-        {contentWithKeptBox()}
+        {contentWithPaneFocus()}
       </QueryClientProvider>
     );
   const jsx = (): ReactNode =>
@@ -5244,6 +5257,32 @@ describe("ChatMessages scroll policy", () => {
       expect(getScrollNode().scrollTop).toBe(before);
       outside.remove();
     });
+
+    it.each([
+      { pane: "in front", paneFocused: true },
+      { pane: "behind another task's tab", paneFocused: false },
+    ])(
+      "claims a key pressed on the page only for a chat $pane: $paneFocused",
+      async ({ paneFocused }) => {
+        renderChatMessages({
+          messages: makeTranscript(12),
+          scrollStateKey: `kbd-page-${String(paneFocused)}`,
+          tileActive: true,
+          paneFocused,
+        });
+        await settleLegendList();
+
+        const event = new KeyboardEvent("keydown", {
+          key: "PageUp",
+          bubbles: true,
+          cancelable: true,
+        });
+        act(() => {
+          document.body.dispatchEvent(event);
+        });
+        expect(event.defaultPrevented).toBe(paneFocused);
+      },
+    );
 
     it("ticket 21 slice 4: claims keys from a pane sibling even when the tile itself is hosted (no physical data-group-id ancestor)", async () => {
       const messages = makeTranscript(16);

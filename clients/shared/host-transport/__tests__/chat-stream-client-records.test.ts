@@ -84,14 +84,17 @@ it("reassembles one ordered record across a split UTF-8 character", () => {
   expect(session.sent).toEqual([read]);
 });
 
-it("leaves 1.81 on its existing callbacks with no turn reads", () => {
-  const { session, onRecordFrame, client, onWindowedSnapshot } = setup(81);
-  session.deliver(snapshotEnvelope([], []));
-  expect(onWindowedSnapshot).toHaveBeenCalledTimes(1);
-  client.requestTurn(read);
-  expect(session.sent).toEqual([]);
-  expect(onRecordFrame).not.toHaveBeenCalled();
-});
+it.each([81, 82])(
+  "leaves 1.%i on its existing callbacks with no turn reads",
+  (minor) => {
+    const { session, onRecordFrame, client, onWindowedSnapshot } = setup(minor);
+    session.deliver(snapshotEnvelope([], []));
+    expect(onWindowedSnapshot).toHaveBeenCalledTimes(1);
+    client.requestTurn(read);
+    expect(session.sent).toEqual([]);
+    expect(onRecordFrame).not.toHaveBeenCalled();
+  },
+);
 
 it("rejects an interrupted transfer and never dispatches the suffix", () => {
   const { session, onRecordFrame, reconnect } = setup(
@@ -235,14 +238,14 @@ const range = {
   },
   held: [ref],
 };
-it.each([81, CHAT_SUBSCRIBE_RECORDS_MINOR])(
+it.each([81, 82, CHAT_SUBSCRIBE_RECORDS_MINOR])(
   "offers only the proofs understood by minor %i",
   (minor) => {
     const { session, client } = setup(minor);
     client.requestTranscriptRange(range);
     const { heldTurn, ...records } = range;
     expect(session.sent[0]?.request).toEqual(
-      minor === 81 ? { ...records, heldTurn } : records,
+      minor < CHAT_SUBSCRIBE_RECORDS_MINOR ? { ...records, heldTurn } : records,
     );
   },
 );

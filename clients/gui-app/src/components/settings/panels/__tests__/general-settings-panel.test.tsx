@@ -196,6 +196,15 @@ vi.mock("@/lib/host", () => ({
   useHostBinding: () => hostQueryMocks.binding,
 }));
 
+vi.mock("@/hooks/epic/use-epic-migration-lesson-settings", () => ({
+  useEpicMigrationLessonSettings: () => ({ savedTick: null }),
+  useSaveMigrationLessonTick: () => ({
+    isPending: false,
+    variables: undefined,
+    mutate: vi.fn(),
+  }),
+}));
+
 vi.mock("@/hooks/host/use-addressable-host-id", () => ({
   useAddressableHostId: () => hostQueryMocks.activeHostId,
 }));

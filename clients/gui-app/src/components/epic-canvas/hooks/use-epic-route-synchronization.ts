@@ -203,6 +203,8 @@ import {
 } from "@/components/epic-canvas/hooks/use-landing-index-artifacts";
 import { usesModalTaskPanel } from "@/stores/tabs/tab-split-mode";
 import {
+  hasLeftSecondSide,
+  secondTileShowing,
   slotShowing,
   tileShowing,
 } from "@/lib/comments/comment-editor-registry";
@@ -222,8 +224,10 @@ import {
   beginNestedFocusNavigation,
   forgetExplicitNestedFocusIntents,
   getNestedRouteApplicationDeferralMs,
+  lastExplicitlyChosenTile,
   lastExplicitNestedFocusIntentSeq,
   lastReturnedToNestedFocusRequestSeq,
+  markExplicitNestedFocusIntent,
   nestedFocusRequestIdentity,
   subscribeExplicitNestedFocusIntents,
 } from "@/lib/nested-focus-navigation-intent";
@@ -1043,6 +1047,13 @@ export function useEpicRouteSynchronization(
     nestedRouteTarget,
     requestOutrunsNestedRoute: focusRequestOutrunsNestedRoute,
   });
+  const turnedAway = useTurnedAwayFromTile({
+    epicId,
+    tabId,
+    focusArtifactId,
+    requestKey: focusRequestKey,
+    requestRetired: focusRequestRetired,
+  });
   useEffect(() => {
     if (!snapshotLoaded) return;
     if (focusThreadId === undefined) return;
@@ -1051,7 +1062,7 @@ export function useEpicRouteSynchronization(
       legacyFocusHonorableAfterArtifactActivation &&
       activeArtifactId === focusArtifactId;
     if (!activeHonorsRequest && !secondTileHonorsRequest) return;
-    if (focusRequestRetired) return;
+    if (turnedAway) return;
     const key = `${epicId}|${focusedAt ?? ""}|${focusThreadId}`;
     if (lastDeepLinkRef.current === key) return;
     // A task read through the index lane lists an artifact's comments only by
@@ -1080,7 +1091,7 @@ export function useEpicRouteSynchronization(
     focusedAt,
     activeArtifactId,
     secondTileHonorsRequest,
-    focusRequestRetired,
+    turnedAway,
     legacyFocusHonorableAfterArtifactActivation,
     epicId,
     tabId,
@@ -3634,6 +3645,59 @@ function useSecondTileHonorsRequest(args: {
       nestedRouteTarget === null ||
       args.requestOutrunsNestedRoute)
   );
+}
+
+/**
+ * Whether the person turned away from the tile a request is for. Any choice of
+ * a tile retires the request, with one exception: a phone's second tile that
+ * showed the artifact as the request came. To give it the first place is to stay
+ * with it. To close its side, or show another tile there, retires the request.
+ */
+function useTurnedAwayFromTile(args: {
+  readonly epicId: string;
+  readonly tabId: string;
+  readonly focusArtifactId: string | undefined;
+  readonly requestKey: string | null;
+  readonly requestRetired: boolean;
+}): boolean {
+  const { epicId, tabId, focusArtifactId, requestKey } = args;
+  /** That second tile, `null` for good once they left it. */
+  const [held, setHeld] = useState<{
+    readonly requestKey: string | null;
+    readonly tile: string | null;
+  }>({ requestKey: null, tile: null });
+  if (held.requestKey !== requestKey) {
+    setHeld({
+      requestKey,
+      tile:
+        focusArtifactId === undefined
+          ? null
+          : secondTileShowing(tabId, focusArtifactId),
+    });
+  }
+  const { tile } = held;
+  useEffect(() => {
+    if (tile === null) return;
+    const heldSince = lastExplicitNestedFocusIntentSeq(epicId, tabId);
+    const letGo = () => setHeld({ requestKey, tile: null });
+    const unsubscribeTiles = useEpicCanvasStore.subscribe(
+      (_state, previous) => {
+        if (!hasLeftSecondSide(previous, tabId, tile)) return;
+        markExplicitNestedFocusIntent(epicId, tabId);
+        letGo();
+      },
+    );
+    const unsubscribeChoices = subscribeExplicitNestedFocusIntents(() => {
+      if (lastExplicitNestedFocusIntentSeq(epicId, tabId) <= heldSince) return;
+      const chosen = lastExplicitlyChosenTile(epicId, tabId);
+      if (chosen !== null && chosen.tileInstanceId !== tile) letGo();
+    });
+    return () => {
+      unsubscribeTiles();
+      unsubscribeChoices();
+    };
+  }, [epicId, tabId, requestKey, tile]);
+  return args.requestRetired && tile === null;
 }
 
 /**

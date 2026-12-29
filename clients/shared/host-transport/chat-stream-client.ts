@@ -13,7 +13,7 @@ import {
   chatSubscribeSnapshotServerFrameShallowSchema,
   chatSubscribeSnapshotServerFrameShallowSchemaV16,
   openChatSubscribeWindowedServerFrameSchema,
-  openChatSubscribeWindowedServerFrameSchemaV182,
+  openChatSubscribeWindowedServerFrameSchemaV183,
   type ChatSendStatus,
   type ChatSubscribeClientFrame,
   type ChatSubscribeServerFrame,
@@ -1307,7 +1307,7 @@ export class ChatStreamClient {
    * malformed publication could apply a sibling delta to the wrong group. */
   private handleRecordEnvelope(envelope: StreamFrameEnvelope): void {
     const parsed =
-      openChatSubscribeWindowedServerFrameSchemaV182.safeParse(envelope);
+      openChatSubscribeWindowedServerFrameSchemaV183.safeParse(envelope);
     if (
       !parsed.success ||
       envelope.epicId !== this.epicId ||

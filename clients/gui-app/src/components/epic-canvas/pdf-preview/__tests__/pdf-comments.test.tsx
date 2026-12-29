@@ -31,6 +31,8 @@ import {
   leaveEveryTile,
 } from "@/stores/tile-find/test-support/activate-tile";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
+import { toast } from "sonner";
+import { openCommentThread } from "@/lib/comments/open-comment-thread";
 import { PdfComments } from "../pdf-comments";
 
 vi.mock("@/hooks/comments/use-frame-comments-enabled", () => ({
@@ -457,6 +459,37 @@ it.each([
     );
   },
 );
+
+it("moves nothing and raises no toast for a deleted thread, and still brings the next opened thread into view", () => {
+  feed.threads = [savedThread];
+  putTileInFront(scope.viewTabId, scope.tileId);
+  render(<Surface tileId={scope.tileId} ready pageCount={1} />);
+  const scroll = vi.fn();
+  screen.getByTestId("pdf-test-viewer").scrollBy = scroll;
+  const toasts = toast.getHistory().length;
+  const open = (threadId: string): void => {
+    act(() =>
+      openCommentThread(
+        { ...scope, tileInstanceId: scope.tileId, usesModal: false },
+        threadId,
+      ),
+    );
+  };
+
+  open("deleted-thread");
+
+  expect(scroll).not.toHaveBeenCalled();
+  expect(
+    screen
+      .getByRole("button", { name: /^Comments/ })
+      .getAttribute("aria-pressed"),
+  ).toBe("false");
+  expect(toast.getHistory()).toHaveLength(toasts);
+
+  open(savedThread.threadId);
+
+  expect(scroll).toHaveBeenCalledOnce();
+});
 
 it("says nothing of where threads are until the pages are drawn", () => {
   feed.threads = [savedThread];
