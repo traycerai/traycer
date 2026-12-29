@@ -235,7 +235,6 @@ async function sendWhileCreating(
         onTransferStopped: () => undefined,
         draftId: SOURCE_DRAFT_ID,
         owner: null,
-        sandboxTeamId: null,
         text: SUBMITTED_PROMPT,
         hand: (epicId) => {
           sentEpicId = epicId;

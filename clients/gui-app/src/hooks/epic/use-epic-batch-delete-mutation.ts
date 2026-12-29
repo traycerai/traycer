@@ -5,13 +5,11 @@ import {
   type AccountWriteLifetime,
 } from "@/lib/persist/preference-storage";
 import { hostWriteFailureOutcome } from "@/lib/host/host-write-outcome";
-import { writeKeyForVariables } from "@/lib/host/write-retry-keys";
 import { useCallback, useMemo } from "react";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import {
   useNavigate,
-  useRouter,
   useRouterState,
   type UseNavigateResult,
 } from "@tanstack/react-router";
@@ -55,7 +53,6 @@ import {
 import type { SurfacePinFleetView } from "@/stores/host/surface-host-selection-store";
 import {
   dispatchHostMutation,
-  useHostMutation,
   withHostMutationLifecycleBoundary,
 } from "@/hooks/host/use-host-query";
 import {
@@ -1222,157 +1219,6 @@ function settleDeletedEpics(input: {
     activeHostIdOrNull(),
   ]);
   return deletedIds;
-}
-
-/** Shown when a Task a failed Send created could not be removed again. */
-export const DISCARD_CREATED_EPIC_FAILED_COPY =
-  "Couldn't remove the empty task this Send created. Delete it from your tasks.";
-
-/** Shown when nothing says whether that Task holds work, so it is left alone. */
-export const DISCARD_CREATED_EPIC_UNREAD_COPY =
-  "This Send may have left an empty task. Delete it from your tasks if you don't need it.";
-
-interface DiscardCreatedEpicVariables {
-  readonly epicId: string;
-  /** The host the Task was created on, which alone may hold it yet. */
-  readonly hostId: string;
-}
-
-interface DiscardCreatedEpicContext {
-  readonly lifetime: AccountWriteLifetime;
-  readonly windowHostId: string | null;
-  readonly userId: string | null;
-}
-
-/**
- * Whether an `epic.createChat`, the mutation that starts a Task's first agent
- * from any surface, is in flight or was sent at `since` or later. Its key names
- * no Task, so one in flight counts for every Task.
- */
-function agentCreateSince(queryClient: QueryClient, since: number): boolean {
-  return queryClient
-    .getMutationCache()
-    .findAll({ mutationKey: epicMutationKeys.createChat() })
-    .some(
-      ({ state }) => state.status === "pending" || state.submittedAt >= since,
-    );
-}
-
-/**
- * Deletes a Task this window has just created, on the host it was created on,
- * when the Send that created it did not go through and the Task still holds no
- * agent: that Send leaves no Task behind. The Task is open while the Send is
- * being set up, so the person may have started an agent in it, and any row
- * keeps it, as does a read that fails, or any agent create this window has in
- * flight around the read: it can land after it, and the delete is
- * unconditional. Answers whether it was deleted.
- *
- * The chat list is that host's own view, which is the whole of the Task only
- * while it has not reached the cloud: call this only for such a Task
- * (`isAttachPromotionPending`).
- *
- * No progress or outcome toast, since the person never asked for the Task;
- * only a Task left behind by a failure is told.
- */
-export function useEpicDiscardCreatedIfEmpty(): (
-  variables: DiscardCreatedEpicVariables,
-) => Promise<boolean> {
-  const activeClient = useHostClient();
-  const binding = useHostBinding();
-  const queryClient = useQueryClient();
-  const navigate = useNavigate();
-  // Read when the delete lands, not subscribed: the Send's surface would
-  // otherwise re-render on every navigation for a delete it rarely makes.
-  const router = useRouter();
-  const clientFor = (variables: DiscardCreatedEpicVariables) =>
-    resolveNamedHostClient(binding, variables.hostId);
-  // `knownRevision: null` holds no list stamp, so the host always answers
-  // `snapshot`; `hasDocReplica: false` asks for the doc-resident rows too.
-  const readChats = useHostMutation<
-    HostRpcRegistry,
-    "epic.listChatRecords",
-    unknown,
-    DiscardCreatedEpicVariables
-  >({
-    client: clientFor,
-    method: "epic.listChatRecords",
-    mapVariables: ({ epicId }) => ({
-      epicId,
-      hasDocReplica: false,
-      knownRevision: null,
-    }),
-    options: null,
-  }).mutateAsync;
-  const discard = useHostMutation<
-    HostRpcRegistry,
-    "epic.batchDelete",
-    DiscardCreatedEpicContext,
-    DiscardCreatedEpicVariables
-  >({
-    client: clientFor,
-    method: "epic.batchDelete",
-    mapVariables: (variables) => ({ ids: [variables.epicId] }),
-    idempotencyKey: writeKeyForVariables,
-    options: {
-      mutationKey: epicMutationKeys.discardCreated(),
-      onMutate: () => ({
-        lifetime: captureAccountWriteLifetime(),
-        windowHostId: activeClient.getActiveHostId(),
-        userId: activeClient.getRequestContextUserId(),
-      }),
-      onSuccess: (data, variables, ctx) => {
-        const deletedIds = settleDeletedEpics({
-          queryClient,
-          navigate,
-          activePathname: router.state.location.pathname,
-          results: data.results,
-          destination: { kind: "direct", hostId: variables.hostId },
-          windowHostId: ctx.windowHostId,
-          userId: ctx.userId,
-          lifetime: ctx.lifetime,
-          epicTitlesById: {},
-        });
-        if (!deletedIds.includes(variables.epicId)) {
-          toast.error(DISCARD_CREATED_EPIC_FAILED_COPY);
-        }
-      },
-      onError: (error) => {
-        toastFromOwnerHostWriteError(error, DISCARD_CREATED_EPIC_FAILED_COPY);
-      },
-    },
-  }).mutateAsync;
-  return async (variables) => {
-    const userId = activeClient.getRequestContextUserId();
-    const readSentAt = Date.now();
-    const createBeforeRead = agentCreateSince(queryClient, readSentAt);
-    let holdsAgent: boolean;
-    try {
-      const chats = await readChats(variables);
-      holdsAgent = chats.kind !== "snapshot" || chats.chats.length > 0;
-    } catch {
-      toast.error(DISCARD_CREATED_EPIC_UNREAD_COPY);
-      return false;
-    }
-    // The read is a wait the account can change in, and a delete never
-    // crosses accounts.
-    if (
-      holdsAgent ||
-      activeClient.getRequestContextUserId() !== userId ||
-      createBeforeRead ||
-      agentCreateSince(queryClient, readSentAt)
-    ) {
-      return false;
-    }
-    try {
-      const { results } = await discard(variables);
-      return results.some(
-        (row) => row.taskId === variables.epicId && row.success,
-      );
-    } catch {
-      // `discard`'s `onError` told the person.
-      return false;
-    }
-  };
 }
 
 /**
