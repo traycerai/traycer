@@ -612,6 +612,15 @@ export async function waitForSentryPage(): Promise<void> {
   );
 }
 
+/** Leaves the window aside with nothing unsaved. */
+export async function connectWithNothingTyped(): Promise<OpenedBot> {
+  const bot = await openBot(DISABLED_SLACK);
+  await toSentry(bot.user);
+  await bot.user.click(await connectButton());
+  await waitForSentryPage();
+  return bot;
+}
+
 /** The person types a name, presses Connect, and Sentry's page is open. */
 export async function connectFromBot() {
   const bot = await openBot(DISABLED_SLACK);
