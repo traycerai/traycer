@@ -22,6 +22,7 @@ import type {
   ChatApprovalState,
   ChatFileEditApprovalState,
   ChatRequest,
+  RelayedChatPermission,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import { toolHeaderLine } from "@traycer/protocol/host/agent/gui/tool-input-summary";
 import { bareToolName } from "@traycer/protocol/host/agent/gui/activity-step-label";
@@ -57,6 +58,7 @@ import {
   changePost,
   denialNote,
   listeningAsk,
+  permissionApprovalSubject,
   permissionKind,
   listeningVolume,
   requestCardFindUnitId,
@@ -65,6 +67,7 @@ import {
   type ToolPermissionText,
 } from "@/components/chat/segments/request-card-text";
 import { RequestAsker } from "@/components/chat/segments/request-asker";
+import { RelayedPermissionSource } from "@/components/chat/segments/relayed-permission-source";
 import {
   useRequestAnswerDownLink,
   useSettler,
@@ -141,6 +144,33 @@ interface PermissionCardProps {
   readonly forChild: ChildAgentLink | null;
 }
 
+interface PermissionDisplay {
+  readonly subject: PermissionSubject;
+  readonly approval: PermissionApproval | null;
+  readonly relayedSource: RelayedChatPermission["source"] | null;
+}
+
+function permissionDisplay(
+  subject: PermissionSubject,
+  session: RequestSession<"permission">,
+): PermissionDisplay {
+  const relayed = session.live?.payload.relayed;
+  if (relayed !== undefined) {
+    const { approval, source } = relayed;
+    return {
+      subject: permissionApprovalSubject(approval, approval.card.approvalId),
+      approval,
+      relayedSource: source,
+    };
+  }
+  const approval = session.live?.payload.approval ?? null;
+  return {
+    subject: withShownPaths(subject, approval, session.worktreeBinding),
+    approval,
+    relayedSource: null,
+  };
+}
+
 /**
  * A permission the agent asked for without stopping, drawn at the block that
  * carries its stamp. Open, it is the request shell, where the owner allows it
@@ -180,21 +210,15 @@ function PermissionCard(
 ): ReactNode {
   const { stamp, forChild, session } = props;
   const detailed = !useCourierSkin();
-  const live = session.live;
-  const approval = live?.payload.approval ?? null;
-  const subject = withShownPaths(
-    props.subject,
-    approval,
-    session.worktreeBinding,
-  );
+  const display = permissionDisplay(props.subject, session);
   const settlement = stamp.settlement ?? session.settlement;
-  const change = stamp.change ?? live?.payload.change;
-  if (change !== undefined) {
+  const change = stamp.change ?? session.live?.payload.change;
+  if (display.relayedSource === null && change !== undefined) {
     return (
       <RequestChangeCard
         requestId={stamp.requestId}
         change={change}
-        post={changePost(change, subject)}
+        post={changePost(change, display.subject)}
         line={
           props.subject.kind === "tool"
             ? props.subject.segment.connectorLine
@@ -211,7 +235,7 @@ function PermissionCard(
       <OpenPermissionCard
         requestId={stamp.requestId}
         askedIn={stamp.answersEvent?.messageId ?? null}
-        subject={subject}
+        {...display}
         session={session}
         forChild={forChild}
         detailed={detailed}
@@ -221,7 +245,7 @@ function PermissionCard(
   return (
     <SettledPermissionCard
       requestId={stamp.requestId}
-      subject={subject}
+      {...display}
       settlement={settlement}
       session={session}
       detailed={detailed}
@@ -235,67 +259,85 @@ function forChildAside(forChild: ChildAgentLink | null): ReactNode {
   );
 }
 
-function OpenPermissionCard(props: {
+interface OpenPermissionCardProps extends PermissionDisplay {
   readonly requestId: string;
   /** The outside message that the request answers. */
   readonly askedIn: string | null;
-  readonly subject: PermissionSubject;
   readonly session: RequestSession<"permission">;
   readonly forChild: ChildAgentLink | null;
   readonly detailed: boolean;
-}): ReactNode {
-  const { session, forChild } = props;
+}
+
+function openPermissionActions({
+  requestId,
+  session,
+  forChild,
+  subject,
+  relayedSource,
+}: OpenPermissionCardProps): ReactNode {
   const live = session.live;
-  let answer: ReactNode = null;
-  if (live !== null && !session.isOwner) {
-    answer = (
+  if (live === null) return null;
+  if (!session.isOwner) {
+    return (
       <RequestWhy>
         Only {session.ownerName ?? "the chat owner"} can answer this.
       </RequestWhy>
     );
-  } else if (live !== null && session.supported) {
-    const forListening = props.subject.kind === "listening";
-    answer = forListening ? (
-      <ListeningActions
-        requestId={props.requestId}
-        session={session}
-        forChild={forChild}
-      />
-    ) : (
-      <PermissionActions
-        requestId={props.requestId}
-        request={live}
-        subject={props.subject}
-        session={session}
-        forChild={forChild}
-      />
-    );
   }
-  const approval = live?.payload.approval ?? null;
+  if (!session.supported) return null;
+  const forListening = subject.kind === "listening";
+  return forListening || relayedSource !== null ? (
+    <BinaryPermissionActions
+      requestId={requestId}
+      session={session}
+      forChild={forChild}
+      denyLabel={forListening ? "Not now" : "Deny"}
+    />
+  ) : (
+    <PermissionActions
+      requestId={requestId}
+      request={live}
+      subject={subject}
+      session={session}
+      forChild={forChild}
+    />
+  );
+}
+
+function OpenPermissionCard(props: OpenPermissionCardProps): ReactNode {
+  const { session, forChild, approval, relayedSource } = props;
+  const live = session.live;
   const find = useCardFind(props.requestId);
   return (
     <RequestShell
       find={find}
       label="Permission request from the agent"
       kind={permissionKind(props.subject)}
-      askedAt={approval?.card.requestedAt ?? null}
+      askedAt={live?.payload.approval.card.requestedAt ?? null}
       aside={forChildAside(forChild)}
-      footer={answer}
+      footer={openPermissionActions(props)}
       settled={null}
     >
+      {relayedSource === null ? null : (
+        <RelayedPermissionSource source={relayedSource} />
+      )}
       <PermissionBody
         requestId={props.requestId}
         subject={props.subject}
         approval={approval}
         detailed={props.detailed}
       />
-      <RequestAsker messageId={props.askedIn} />
-      {live === null ? null : (
-        <LinkedRequestLine
-          linkedRequestId={live.payload.linkedRequestId}
-          canJump={forChild === null}
-        />
-      )}
+      {relayedSource === null ? (
+        <>
+          <RequestAsker messageId={props.askedIn} />
+          {live === null ? null : (
+            <LinkedRequestLine
+              linkedRequestId={live.payload.linkedRequestId}
+              canJump={forChild === null}
+            />
+          )}
+        </>
+      ) : null}
     </RequestShell>
   );
 }
@@ -310,25 +352,25 @@ const CHOSEN_DECISION: Partial<
   denied: "deny",
 };
 
-function SettledPermissionCard(props: {
-  readonly requestId: string;
-  readonly subject: PermissionSubject;
-  readonly settlement: ChatRequestSettlement;
-  readonly session: RequestSession<"permission">;
-  readonly detailed: boolean;
-}): ReactNode {
-  const { subject, settlement, session } = props;
+function SettledPermissionCard(
+  props: PermissionDisplay & {
+    readonly requestId: string;
+    readonly settlement: ChatRequestSettlement;
+    readonly session: RequestSession<"permission">;
+    readonly detailed: boolean;
+  },
+): ReactNode {
+  const { subject, settlement, session, approval, relayedSource } = props;
   const forListening = subject.kind === "listening";
   const look = forListening
     ? listeningLook(settlement)
     : permissionLook(settlement);
   const summary = permissionSummary(subject);
-  const outcomeSentence = permissionOutcomeLine(
-    settlement.outcome,
-    subject,
-    useHostSavesAllowRules(),
-  );
-  const approval = session.live?.payload.approval ?? null;
+  const savesRules = useHostSavesAllowRules();
+  const outcomeSentence =
+    relayedSource === null
+      ? permissionOutcomeLine(settlement.outcome, subject, savesRules)
+      : null;
   const chosen = CHOSEN_DECISION[settlement.outcome] ?? null;
   const answerLink = useRequestAnswerDownLink(props.requestId, settlement);
   const find = useCardFind(props.requestId);
@@ -361,8 +403,12 @@ function SettledPermissionCard(props: {
         ) : null,
       }}
       footer={
-        forListening ? (
-          <ListeningChoices chosen={chosen} actions={null} />
+        forListening || relayedSource !== null ? (
+          <BinaryPermissionChoices
+            chosen={chosen}
+            actions={null}
+            denyLabel={forListening ? "Not now" : "Deny"}
+          />
         ) : (
           <PermissionChoices
             // The scopes it was offered are the live request's; once that is
@@ -375,6 +421,9 @@ function SettledPermissionCard(props: {
         )
       }
     >
+      {relayedSource === null ? null : (
+        <RelayedPermissionSource source={relayedSource} />
+      )}
       <PermissionBody
         requestId={props.requestId}
         subject={subject}
@@ -1016,18 +1065,19 @@ function PermissionActions(props: {
   );
 }
 
-/** Allow or Not now, for a request to hear more in a place. */
-function ListeningActions(props: {
+function BinaryPermissionActions(props: {
   readonly requestId: string;
   readonly session: RequestSession<"permission">;
   readonly forChild: ChildAgentLink | null;
+  readonly denyLabel: BinaryPermissionDenyLabel;
 }): ReactNode {
   const { requestId, session, forChild } = props;
-  const [pressed, setPressed] = useState<ListeningDecision | null>(null);
+  const [pressed, setPressed] = useState<BinaryPermissionDecision | null>(null);
   return (
     <>
-      <ListeningChoices
+      <BinaryPermissionChoices
         chosen={null}
+        denyLabel={props.denyLabel}
         actions={{
           pressed: session.busy ? pressed : null,
           busy: session.busy,
@@ -1042,39 +1092,38 @@ function ListeningActions(props: {
   );
 }
 
-type ListeningDecision = Extract<RequestDecision, "allowOnce" | "deny">;
+type BinaryPermissionDecision = Extract<RequestDecision, "allowOnce" | "deny">;
+type BinaryPermissionDenyLabel = "Deny" | "Not now";
 
-const LISTENING_CHOICES: ReadonlyArray<{
-  readonly decision: ListeningDecision;
-  readonly label: string;
+const BINARY_PERMISSION_CHOICES: ReadonlyArray<{
+  readonly decision: BinaryPermissionDecision;
   readonly variant: "default" | "ghost";
   readonly place: string;
 }> = [
   {
     decision: "allowOnce",
-    label: "Allow",
     variant: "default",
     place: REQUEST_PRIMARY_TARGET,
   },
   {
     decision: "deny",
-    label: "Not now",
     variant: "ghost",
     place: REQUEST_TARGET,
   },
 ];
 
 /** The two answers. Frozen (`actions` null), the one chosen keeps its weight. */
-function ListeningChoices(props: {
+function BinaryPermissionChoices(props: {
   readonly chosen: RequestDecision | null;
+  readonly denyLabel: BinaryPermissionDenyLabel;
   readonly actions: {
     readonly busy: boolean;
-    readonly pressed: ListeningDecision | null;
-    readonly decide: (decision: ListeningDecision) => void;
+    readonly pressed: BinaryPermissionDecision | null;
+    readonly decide: (decision: BinaryPermissionDecision) => void;
   } | null;
 }): ReactNode {
-  const { chosen, actions } = props;
-  return LISTENING_CHOICES.map(({ decision, label, variant, place }) => (
+  const { chosen, actions, denyLabel } = props;
+  return BINARY_PERMISSION_CHOICES.map(({ decision, variant, place }) => (
     <Button
       key={decision}
       type="button"
@@ -1085,7 +1134,7 @@ function ListeningChoices(props: {
       onClick={actions === null ? undefined : () => actions.decide(decision)}
     >
       {chosen === decision ? <Check aria-hidden /> : null}
-      {label}
+      {decision === "allowOnce" ? "Allow" : denyLabel}
       {actions?.pressed === decision ? (
         <AgentSpinningDots
           className={undefined}
