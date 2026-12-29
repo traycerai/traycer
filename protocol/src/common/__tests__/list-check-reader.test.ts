@@ -543,27 +543,29 @@ describe("ListCheckReader retained bases", () => {
     expect(await nextAttempt(reader, OTHER_HOSTS)).toEqual(FIRST);
   });
 
-  it("hands out detached chat snapshots, hinted or not", async () => {
-    const reader = newReader();
-    expect(reader.snapshot(CHATS)).toBeNull();
-    const raw = {
-      chats: [{ chatId: "c" }],
-      tombstones: [],
-      changeCursor: "k1",
-    };
-    await accept(reader, CHATS, () => response(200, raw, null));
-    const copy = reader.snapshot(CHATS);
-    expect(copy).toEqual(raw);
-    if (typeof copy === "object" && copy !== null) {
-      Reflect.set(copy, "chats", []);
-    }
-    expect(reader.snapshot(CHATS)).toEqual(raw);
+  it.each([
+    ["with", { tombstones: [] }],
+    ["without", {}],
+  ])(
+    "hands out detached chat snapshots %s tombstones, hinted or not",
+    async (_name, extra) => {
+      const reader = newReader();
+      expect(reader.snapshot(CHATS)).toBeNull();
+      const raw = { chats: [{ chatId: "c" }], changeCursor: "k1", ...extra };
+      await accept(reader, CHATS, () => response(200, raw, null));
+      const copy = reader.snapshot(CHATS);
+      expect(copy).toStrictEqual(raw);
+      if (typeof copy === "object" && copy !== null) {
+        Reflect.set(copy, "chats", []);
+      }
+      expect(reader.snapshot(CHATS)).toStrictEqual(raw);
 
-    const merged = { ...raw, chats: [{ chatId: "d" }], changeCursor: "k2" };
-    reader.replace(CHATS, merged);
-    expect(reader.snapshot(CHATS)).toEqual(merged);
-    expect(await nextAttempt(reader, CHATS)).toEqual(FIRST);
-  });
+      const merged = { ...raw, chats: [{ chatId: "d" }], changeCursor: "k2" };
+      reader.replace(CHATS, merged);
+      expect(reader.snapshot(CHATS)).toStrictEqual(merged);
+      expect(await nextAttempt(reader, CHATS)).toEqual(FIRST);
+    },
+  );
 
   it("evicts the least recently used base at the count limit", async () => {
     const reader = new ListCheckReader({ bytes: 1_000_000, count: 1 });

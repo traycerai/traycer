@@ -341,13 +341,14 @@ export class ListCheckReader {
 
   private capture(scope: ListCheckScope, raw: unknown, hinted: boolean) {
     if (!hinted && scope.operation !== "chats") return null;
-    if (
-      !raw ||
-      typeof raw !== "object" ||
-      Array.isArray(raw) ||
-      !usable(scope, raw as Data)
-    )
-      return null;
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+    // Older chat snapshots can seed a delta merge without tombstones.
+    // Supply the empty array for validation only, never for hashing or storage.
+    const validation =
+      scope.operation === "chats" && !hinted && !("tombstones" in raw)
+        ? { ...raw, tombstones: [] }
+        : raw;
+    if (!usable(scope, validation as Data)) return null;
     try {
       return { raw: encode.encode(canonicalJsonStringify(raw)), hinted };
     } catch {
