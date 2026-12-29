@@ -567,7 +567,7 @@ test.describe("read-only agent conversation tab paging", () => {
     await page.mouse.up();
   });
 
-  test("a motionless thumb press leaves a failed edge quiet on resize", async ({
+  test("a motionless thumb press leaves a failed edge quiet on programmatic scroll", async ({
     page,
   }) => {
     const { scroller, edge, requests } = await reachFailedEdge(
@@ -575,6 +575,10 @@ test.describe("read-only agent conversation tab paging", () => {
       false,
       true,
     );
+    await scroller.hover();
+    await page.mouse.wheel(0, -700);
+    await expect(edge).not.toBeInViewport();
+    await nextFrames(page, 8);
     const originalTop = await scroller.evaluate((node) => node.scrollTop);
     const thumb = await nativeThumb(scroller);
     await page.mouse.move(thumb.x, thumb.y);
@@ -583,13 +587,16 @@ test.describe("read-only agent conversation tab paging", () => {
     await nextFrames(page, 4);
     expect(await scroller.evaluate((node) => node.scrollTop)).toBe(originalTop);
 
-    await page.setViewportSize({ width: 1280, height: 950 });
-    await expect
-      .poll(() => scroller.evaluate((node) => node.scrollTop))
-      .toBeLessThan(originalTop);
+    await scrollTo(scroller, await scrollHeightOf(scroller));
     await expect(edge).toBeInViewport();
-    await nextFrames(page, 8);
+    await atRest(page, await rowSelectorOf(edge));
     expect(await requests()).toBe(1);
+
+    await scroller.hover();
+    await page.mouse.wheel(0, 1_000);
+    await expect.poll(requests).toBe(2);
+    await nextFrames(page, 4);
+    expect(await requests()).toBe(2);
   });
 
   test("restores the same row and offset after the window’s chats change", async ({
