@@ -53,9 +53,14 @@ export function rememberAttachedCommentRevision(
   annotationId: string,
   sha256: string,
 ): void {
-  useAttachedCommentRevisionStore.setState(({ revisions }) => ({
-    revisions: [...revisions, { annotationId, sha256 }].slice(-MAX_REVISIONS),
-  }));
+  try {
+    useAttachedCommentRevisionStore.setState(({ revisions }) => ({
+      revisions: [...revisions, { annotationId, sha256 }].slice(-MAX_REVISIONS),
+    }));
+  } catch {
+    // The device has no room to save it. The comment is attached all the same,
+    // and this is known until the app closes.
+  }
 }
 
 export function attachedCommentRevision(annotationId: string): string | null {

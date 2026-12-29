@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CURRENT_PERSIST_VERSION, persistKey, STORE_KEYS } from "@/lib/persist";
 
 const STORAGE_KEY = persistKey(STORE_KEYS.attachedCommentRevisions);
@@ -13,6 +13,10 @@ async function startApp(): Promise<
 
 beforeEach(() => {
   localStorage.clear();
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
 });
 
 describe("the revision an attached comment was made on", () => {
@@ -45,6 +49,17 @@ describe("the revision an attached comment was made on", () => {
     expect(store.attachedCommentRevision("comment-0")).toBeNull();
     expect(store.attachedCommentRevision("comment-1")).toBe("sha-1");
     expect(store.attachedCommentRevision("comment-300")).toBe("sha-300");
+  });
+
+  it("is known until the app closes when the device has no room to save it", async () => {
+    const store = await startApp();
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("full", "QuotaExceededError");
+    });
+
+    store.rememberAttachedCommentRevision("comment", "sha-made");
+
+    expect(store.attachedCommentRevision("comment")).toBe("sha-made");
   });
 
   it("is kept for new comments when what was saved cannot be read", async () => {
