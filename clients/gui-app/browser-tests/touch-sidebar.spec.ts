@@ -432,6 +432,68 @@ for (const { name, shell, viewport, keyboard, headerStays, newTask } of [
   });
 }
 
+for (const { name, viewport, inset, edge, ids, menus } of [
+  {
+    name: "an upright iPhone",
+    viewport: PHONE_PORTRAIT,
+    inset: 62,
+    edge: "top",
+    ids: ["mobile-nav-trigger", "mobile-nav-close"],
+    menus: 1,
+  },
+  {
+    name: "an upright iPad",
+    viewport: IPAD_PORTRAIT,
+    inset: 32,
+    edge: "top",
+    ids: ["mobile-sidebar-button", "side-tab-strip-collapse"],
+    menus: 0,
+  },
+  {
+    name: "an iPhone on its side",
+    viewport: PHONE_LANDSCAPE,
+    inset: 62,
+    edge: "left",
+    ids: ["mobile-sidebar-button", "side-tab-strip-collapse"],
+    menus: 0,
+  },
+] as const) {
+  test(`${name}'s sidebar button takes taps out to the corner, open and closed`, async ({
+    page,
+  }) => {
+    await open(page, "touch", viewport);
+    await page.evaluate(
+      ([side, px]) => {
+        document.documentElement.style.setProperty(
+          `--safe-area-inset-${side}`,
+          px,
+        );
+      },
+      [edge, `${String(inset)}px`],
+    );
+    // Down to 20 from the top, above which the tap is the status bar's.
+    const top = edge === "top" ? 21 : 2;
+    const openMenu = page.locator('[data-overlay-surface="open"]');
+    const [show, hide] = ids.map((id) => page.getByTestId(id));
+    await expect(show).toBeInViewport({ ratio: 1 });
+    const box = await boxOf(show);
+    for (const [x, y] of [
+      [2, top],
+      [box.x + box.width - 2, top],
+      [box.x + box.width / 2, box.y + box.height - 4],
+    ]) {
+      await page.touchscreen.tap(x, y);
+      await expect(hide).toBeInViewport({ ratio: 1 });
+      // The upright phone's menu says it is open or closed once it has landed.
+      await expect(openMenu).toHaveCount(menus);
+      expect(Math.abs((await boxOf(hide)).x - box.x)).toBeLessThan(1);
+      await page.touchscreen.tap(x, y);
+      await expect(hide).not.toBeInViewport();
+      await expect(openMenu).toHaveCount(0);
+    }
+  });
+}
+
 test("a sidebar slid over the content goes away for its bell, which opens the sheet", async ({
   page,
 }) => {

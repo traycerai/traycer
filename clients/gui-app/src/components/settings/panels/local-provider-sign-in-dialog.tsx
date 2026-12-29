@@ -60,6 +60,7 @@ import {
 import type { LocalProviderSignInMode } from "./use-local-provider-sign-in-mode";
 
 interface LocalProviderSignInDialogProps {
+  readonly profileId?: string;
   readonly state: ProviderCliState;
   readonly hostId: string;
   readonly hostName: string;
@@ -274,6 +275,7 @@ function LocalProviderTerminalLogin(
   const [attempt, setAttempt] = useState(0);
   const [allocationFailed, setAllocationFailed] = useState(false);
   const login = useLandingProviderStartTerminalLogin({
+    ...(props.profileId === undefined ? {} : { profileId: props.profileId }),
     providerId: state.providerId,
     hostId,
     launchedFromSessionId: null,
