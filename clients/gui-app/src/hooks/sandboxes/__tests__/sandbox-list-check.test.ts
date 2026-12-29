@@ -820,25 +820,51 @@ it("counts the order array saved when the reduced list would be unchanged, and n
   });
 });
 
-it("keeps the cost of ordering when an activity-only replacement moves", async () => {
-  const { start, read, send, finish } = await reader();
-  await start();
-  const moved = { ...seed.sandboxes[0], lastActivityAt: 456 };
-  const data = { sandboxes: [ending, moved] };
-  const patch = {
-    kind: "patch",
-    rev: 1,
-    base,
-    digest: listAnswerDigest("sandboxes", {}, data),
-    order: [1, moved],
-  };
-  send.mockResolvedValueOnce(response(patch, null));
-  await read();
-  const bytes = new TextEncoder().encode(JSON.stringify(moved)).length;
-  expect(finish).toHaveBeenLastCalledWith(2, "accept", {
-    changedRows: 1,
-    activityOnlyRows: 1,
-    activityOnlyBytes: bytes,
-    avoidableBytes: bytes - 1,
-  });
-});
+it.each(["references move", "replacements move", "a row disappears"] as const)(
+  "keeps the cost of ordering when only activity changes and %s",
+  async (change) => {
+    const { read, send, finish } = await reader();
+    const rows = ["a", "b", "c"].map((id) => ({
+      ...row,
+      id,
+      hostId: "host-" + id,
+      lastActivityAt: 100,
+    }));
+    const previous = { sandboxes: rows };
+    send.mockResolvedValueOnce(response(previous, "sandboxes/1"));
+    await read();
+    const a = { ...rows[0], lastActivityAt: 101 };
+    const b = { ...rows[1], lastActivityAt: 101 };
+    const order = {
+      "references move": [a, 2, 1],
+      "replacements move": [b, a, 2],
+      "a row disappears": [a, 1],
+    }[change];
+    const data = {
+      sandboxes: order.map((slot) =>
+        typeof slot === "number" ? rows[slot] : slot,
+      ),
+    };
+    const patch = {
+      kind: "patch",
+      rev: 1,
+      base: listAnswerDigest("sandboxes", {}, previous),
+      digest: listAnswerDigest("sandboxes", {}, data),
+      order,
+    };
+    send.mockResolvedValueOnce(response(patch, null));
+    await read();
+    const changed = order.filter((slot) => typeof slot !== "number");
+    const bytes = changed.reduce(
+      (total, item) =>
+        total + new TextEncoder().encode(JSON.stringify(item)).length,
+      0,
+    );
+    expect(finish).toHaveBeenLastCalledWith(2, "accept", {
+      changedRows: changed.length,
+      activityOnlyRows: changed.length,
+      activityOnlyBytes: bytes,
+      avoidableBytes: bytes - changed.length,
+    });
+  },
+);

@@ -26,6 +26,7 @@ export interface SandboxPatchCounts {
 }
 
 type Interval = {
+  sandboxPatchTotals?: SandboxPatchCounts;
   sandboxPatches?: (SandboxPatchCounts & { read: ListRead })[];
   backlog?: Loss;
   transport?: Loss;
@@ -136,6 +137,13 @@ class ListVolume {
       { accepted: number; fallbacks: number; last: number | null }
     >();
     const patches = new Map<ListRead, SandboxPatchCounts>();
+    const emptyPatch = {
+      changedRows: 0,
+      activityOnlyRows: 0,
+      activityOnlyBytes: 0,
+      avoidableBytes: 0,
+    };
+    let patchTotals = { ...emptyPatch };
     const pending: Interval = { activeMs: 0, idleMs: 0, observations: [] };
     const sample = () => {
       const time = now();
@@ -199,6 +207,9 @@ class ListVolume {
       // Patch estimates belong to the local minute only. Keep the HTTP
       // observations and their backlog independent of this breakdown.
       if (patches.size) {
+        // The desktop logger keeps only the first 20 entries of an array.
+        interval.sandboxPatchTotals = patchTotals;
+        patchTotals = { ...emptyPatch };
         interval.sandboxPatches = Array.from(patches, ([read, counts]) => ({
           read,
           ...counts,
@@ -241,22 +252,18 @@ class ListVolume {
         events.set(list, row);
       },
       sandboxPatch: (read, counts) => {
-        const total = patches.get(read) ?? {
-          changedRows: 0,
-          activityOnlyRows: 0,
-          activityOnlyBytes: 0,
-          avoidableBytes: 0,
-        };
+        const total = patches.get(read) ?? { ...emptyPatch };
         for (const field of [
           "changedRows",
           "activityOnlyRows",
           "activityOnlyBytes",
           "avoidableBytes",
         ] as const)
-          total[field] = Math.min(
-            Number.MAX_SAFE_INTEGER,
-            total[field] + counts[field],
-          );
+          for (const bucket of [total, patchTotals])
+            bucket[field] = Math.min(
+              Number.MAX_SAFE_INTEGER,
+              bucket[field] + counts[field],
+            );
         patches.set(read, total);
       },
       stamp: (read, drain) => {
