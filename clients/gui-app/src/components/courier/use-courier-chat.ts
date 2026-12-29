@@ -32,6 +32,8 @@ import {
   isNewTaskBotPending,
   useNewTaskBotsVersion,
 } from "@/lib/bots-in-tasks/new-task-bot";
+import { useLoadDeadline } from "@/hooks/host/use-load-deadline";
+import { CHAT_ANSWER_WAIT_MS } from "@/lib/chats/chat-answer-wait";
 import { useHostRunsOlderTraycer } from "@/lib/bots-in-tasks/older-computer";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import {
@@ -165,6 +167,36 @@ export function useChatViewPending(
       !courierChat && s.chatRecordListReaders > 0 && chatRowUntold(s, chatId),
     false,
   );
+}
+
+/**
+ * Whether a chat's loaded transcript stays off screen for the task's first
+ * list of chats (`pending`, {@link useChatViewPending}). The computer that
+ * serves the task also reads that list, so its own chats wait for the answer.
+ * A chat on another computer can load while the task's computer is slow or
+ * offline, so it waits two seconds from its first answer (`loaded`) at most,
+ * and stays on screen once it was let through. It waits for nothing where the
+ * person sees bots in Detailed view, which draws the same transcript.
+ */
+export function useTranscriptHeldForList(input: {
+  readonly chatId: string;
+  readonly pending: boolean;
+  readonly loaded: boolean;
+  readonly onTaskHost: boolean;
+}): boolean {
+  const { chatId, pending, loaded, onTaskHost } = input;
+  const [letThrough, setLetThrough] = useState(false);
+  const choice = useCourierViewChoice(chatId);
+  const byDefault = useDefaultDetailedView();
+  const detailed = choice === "detailed" || (choice === null && byDefault);
+  const waits = pending && !onTaskHost && !letThrough && !detailed;
+  const late = useLoadDeadline(
+    waits && loaded ? chatId : null,
+    CHAT_ANSWER_WAIT_MS,
+  );
+  const held = waits && !late;
+  if (loaded && !held && !letThrough) setLetThrough(true);
+  return onTaskHost ? pending : held;
 }
 
 /**
