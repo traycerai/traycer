@@ -2,6 +2,7 @@
 import type { PluginOptions } from "babel-plugin-react-compiler";
 import {
   chmodSync,
+  mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
@@ -14,7 +15,7 @@ import {
 import type * as NodeFs from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { build, createServer, type TransformResult } from "vite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { reactCompilerPlugin } from "../react-compiler-plugin";
@@ -72,14 +73,17 @@ afterEach(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
-async function compileApp(
+async function compileAt(
+  projectRoot: string,
+  entry: string,
   source: string,
   compilerOptions: PluginOptions,
 ): Promise<string> {
-  const entry = join(root, "App.tsx");
+  mkdirSync(projectRoot, { recursive: true });
+  mkdirSync(dirname(entry), { recursive: true });
   writeFileSync(entry, source);
   const result = await build({
-    root,
+    root: projectRoot,
     configFile: false,
     logLevel: "silent",
     plugins: [
@@ -98,6 +102,13 @@ async function compileApp(
   const output = Array.isArray(result) ? result[0] : result;
   if (!("output" in output)) throw new Error("build returned a watcher");
   return output.output[0].code;
+}
+
+async function compileApp(
+  source: string,
+  compilerOptions: PluginOptions,
+): Promise<string> {
+  return compileAt(root, join(root, "App.tsx"), source, compilerOptions);
 }
 
 // The module as the dev server hands it to the window: compiled, then made
@@ -217,6 +228,40 @@ describe("reactCompilerPlugin's compiled-module cache", () => {
 
     const changed = COMPONENT.replace("useState(0)", "useState(1)");
     expect(await compileApp(changed, {})).not.toContain("stale");
+    expect(entries()).toHaveLength(2);
+  });
+
+  it("keys on the module's path from the Vite root across checkout locations", async () => {
+    const linuxRoot = join(root, "linux", "clients", "desktop");
+    const macosRoot = join(root, "macos", "clients", "desktop");
+
+    await compileAt(
+      linuxRoot,
+      join(root, "linux", "clients", "gui-app", "App.tsx"),
+      COMPONENT,
+      {},
+    );
+    expect(entries()).toHaveLength(1);
+    markEntries("served-across-roots");
+
+    expect(
+      await compileAt(
+        macosRoot,
+        join(root, "macos", "clients", "gui-app", "App.tsx"),
+        COMPONENT,
+        {},
+      ),
+    ).toContain("served-across-roots");
+    expect(entries()).toHaveLength(1);
+
+    const sibling = await compileAt(
+      macosRoot,
+      join(root, "macos", "clients", "gui-app", "Other.tsx"),
+      COMPONENT,
+      {},
+    );
+    expect(sibling).toContain("react/compiler-runtime");
+    expect(sibling).not.toContain("served-across-roots");
     expect(entries()).toHaveLength(2);
   });
 
