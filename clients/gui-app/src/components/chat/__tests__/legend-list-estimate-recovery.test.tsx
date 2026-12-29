@@ -1,5 +1,5 @@
 import { createRef } from "react";
-import { act, cleanup, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import {
   LegendList,
   type LegendListRef,
@@ -1346,7 +1346,7 @@ describe("LegendList estimate recovery", () => {
 
   // Rows that load above the end can fold into fewer, so the row an end command
   // was sent to stands at a lower index in the new data than in the command.
-  describe("an end command when the new data has fewer rows", () => {
+  describe("a command when the new data has fewer rows", () => {
     const config = { data: true, size: true };
     const foldedRows = Array.from({ length: 40 }, (_, index) => ({
       id: `fold-${index}`,
@@ -1476,6 +1476,65 @@ describe("LegendList estimate recovery", () => {
       await advanceLegendListFrames(3);
 
       expect(scrollNode.scrollTop).toBe(end + 28);
+    });
+
+    /** The list at row 50, with the command to it still held for its layout. */
+    async function mountUnderRowCommand() {
+      const { list, give } = await mountRows();
+      vi.spyOn(list.getScrollableNode(), "scrollTo").mockImplementation(
+        () => undefined,
+      );
+      act(() => {
+        void list.scrollToIndex({
+          index: 50,
+          viewPosition: 0,
+          animated: false,
+        });
+      });
+      await advanceLegendListFrames(1);
+      expect(list.getState().scroll).toBe(50 * ITEM_HEIGHT_PX);
+      return { list, give };
+    }
+
+    it("goes to the end when the row it was sent to and all rows on screen are gone", async () => {
+      const { list, give } = await mountUnderRowCommand();
+
+      give([...foldedRows, ...rows(70).slice(62)]);
+
+      const end = 48 * ITEM_HEIGHT_PX - list.getScrollableNode().clientHeight;
+      expect(list.getState().scroll).toBe(end);
+      expect(list.getState().end).toBe(47);
+    });
+
+    it("keeps the rows on screen in place when only the row it was sent to is gone", async () => {
+      const { list, give } = await mountUnderRowCommand();
+      const next = document.querySelector('[data-index="row-51"]');
+      expect(next).not.toBeNull();
+
+      give([...foldedRows.slice(0, 30), ...rows(70).slice(51)]);
+
+      // Row 51 stood one row below the top of the view, and is now row 30.
+      expect(list.getState().scroll).toBe(29 * ITEM_HEIGHT_PX);
+      expect(document.querySelector('[data-index="row-51"]')).toBe(next);
+    });
+
+    it("draws the new last rows at once when an animated command is on its way", async () => {
+      const { list, give } = await mountRows();
+      const scrollNode = list.getScrollableNode();
+      vi.spyOn(scrollNode, "scrollTo").mockImplementation(() => undefined);
+      act(() => {
+        void list.scrollToEnd({ animated: true });
+      });
+      await advanceLegendListFrames(1);
+      act(() => {
+        scrollNode.scrollTop = 5000;
+        fireEvent.scroll(scrollNode);
+      });
+      expect(list.getState().scroll).toBe(5000);
+
+      give([...foldedRows, ...rows(70).slice(62)]);
+
+      expect(list.getState().end).toBe(47);
     });
 
     it("leaves the view on its rows while an animated command has yet to reach the end", async () => {
