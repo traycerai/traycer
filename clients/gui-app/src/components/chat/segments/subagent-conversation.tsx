@@ -1,3 +1,4 @@
+import { segmentKey } from "@/stores/chats/segment-block-ids";
 import { useMemo } from "react";
 import { useRegionGhost } from "@/components/layout-editor/use-layout-region";
 import { useRegionShown } from "@/lib/layout-overrides";
@@ -58,7 +59,7 @@ export function SubagentConversation(props: SubagentConversationProps) {
     () =>
       distinctRenderKeys(
         timeline.map((item) => ({
-          id: item.id,
+          id: item.kind === "segment" ? segmentKey(item.segment) : item.id,
           kind: item.kind === "segment" ? item.segment.kind : item.kind,
         })),
       ),
@@ -86,13 +87,21 @@ export function SubagentConversation(props: SubagentConversationProps) {
             if (item.kind === "worker_skills") return null;
             if (item.kind === "promoted_subagent") {
               return (
-                <ChatBlockNavigationAnchor key={key} blockId={item.segment.id}>
+                <ChatBlockNavigationAnchor
+                  key={key}
+                  segment={item.segment}
+                  blockId={item.segment.id}
+                >
                   <NestedSubagentCard segment={item.segment} />
                 </ChatBlockNavigationAnchor>
               );
             }
             return (
-              <ChatBlockNavigationAnchor key={key} blockId={item.id}>
+              <ChatBlockNavigationAnchor
+                key={key}
+                segment={item.segment}
+                blockId={item.id}
+              >
                 <AssistantSegment
                   id={item.id}
                   segment={item.segment}

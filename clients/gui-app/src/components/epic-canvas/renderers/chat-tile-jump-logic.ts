@@ -393,7 +393,12 @@ export function landingOfJumpTarget(input: {
   const { located, messages, target } = input;
   const landed = locatedLanding(located, messages);
   if (target.kind === "block" && target.messageId !== undefined) {
-    return namedBlockLanding(messages, target.messageId, target.blockId);
+    return namedBlockLanding(
+      messages,
+      target.messageId,
+      target.blockId,
+      located.status === "missing" && located.cause === "absent",
+    );
   }
   if (target.kind === "block" && located.status === "found") {
     const rowId =
@@ -409,11 +414,13 @@ export function landingOfJumpTarget(input: {
 }
 
 // The record named by the link is preferred, but a later steer can
-// move the card to a sibling. Only then use the first match elsewhere.
+// move the card to a sibling. Only an absent host answer releases the
+// message constraint. An unloaded record can still own its own copy.
 function namedBlockLanding(
   messages: readonly ChatMessageModel[],
   messageId: string,
   blockId: string,
+  absent: boolean,
 ): LocatedRow | null {
   const named = messageIdForTranscriptTarget(messages, messageId);
   const turnId = messages.find((row) => row.id === named)?.turnId;
@@ -428,7 +435,7 @@ function namedBlockLanding(
       first ??= landing;
     }
   }
-  return sibling ?? first;
+  return sibling ?? (absent ? first : null);
 }
 
 function* blocksIn(
@@ -1017,12 +1024,13 @@ function hostLocatorForBlockTarget(input: {
   const { blockId, messageId } = target;
   if (isLocalBlockTarget(transcriptWindow, blockId)) return null;
   if (messageId !== undefined) {
-    if (namedBlockLanding(messages, messageId, blockId)) return null;
+    if (namedBlockLanding(messages, messageId, blockId, false)) return null;
     if (
       !("turns" in transcriptWindow) ||
       messageIdForTranscriptTarget(messages, messageId) === null
     )
       return { kind: "message", messageId };
+    return { kind: "block", blockId };
   }
   if (
     pendingInterviewBlockId === blockId ||
