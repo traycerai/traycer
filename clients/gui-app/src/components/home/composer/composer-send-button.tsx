@@ -173,30 +173,42 @@ function ComposerSendButtonImpl(props: ComposerSendButtonProps) {
 export const ComposerSendButton = memo(ComposerSendButtonImpl);
 
 /**
- * A pointer click acts only if its pointer-down landed on THIS mounted button
- * while it was enabled. Send and Stop are separate buttons, so the button under
- * a finger can be swapped mid-press (a send empties the draft, a clear lands,
- * the model resolves), remounted (a queued-message edit starts or ends), or
- * enabled only after the press began (Stop's hold runs out); each such press
- * does nothing rather than the action it was not aimed at. A keyboard
- * activation (`detail` 0) has no press and acts on what is shown.
+ * Send and cancel share focus, but a press cannot cross actions. The browser
+ * clicks on Enter down or Space up. Guard those events before the click so
+ * assistive clicks with no preceding key or pointer still work.
  */
 function usePressGuard(
-  action: "send" | "cancel" | "stop",
+  action: "Send" | "Queue" | "cancel" | "stop",
   enabled: boolean,
   onPress: () => void,
 ): {
   readonly onPointerDown: () => void;
+  readonly onKeyDown: (event: KeyboardEvent<HTMLButtonElement>) => void;
+  readonly onKeyUp: (event: KeyboardEvent<HTMLButtonElement>) => void;
+  readonly onBlur: () => void;
   readonly onClick: (event: MouseEvent<HTMLButtonElement>) => void;
 } {
   const pressedHere = useRef(false);
-  // Send and cancel share a focus target, but never a pointer press.
+  const spaceDown = useRef(false);
   useLayoutEffect(() => {
     pressedHere.current = false;
-  }, [action]);
+    spaceDown.current = false;
+  }, [action, enabled]);
   return {
     onPointerDown: () => {
       pressedHere.current = enabled;
+    },
+    onKeyDown: (event) => {
+      if (event.key === "Enter" && event.repeat) event.preventDefault();
+      if (event.key === " " && !event.repeat) spaceDown.current = enabled;
+    },
+    onKeyUp: (event) => {
+      if (event.key !== " ") return;
+      if (!spaceDown.current) event.preventDefault();
+      spaceDown.current = false;
+    },
+    onBlur: () => {
+      spaceDown.current = false;
     },
     onClick: (event) => {
       const pressed = pressedHere.current;
@@ -213,8 +225,6 @@ const ASKED_NOTICE_MS = 4_000;
 /** What Send does and says while its tooltip holds the reason it is off. */
 interface SendOffControl {
   readonly onPress: (event: MouseEvent<HTMLButtonElement>) => void;
-  /** Keeps a held Enter to its first press: each repeat would click again. */
-  readonly onKeyDown: (event: KeyboardEvent<HTMLButtonElement>) => void;
   /** The element that holds the reason for a screen reader. */
   readonly reasonId: string;
 }
@@ -287,9 +297,6 @@ function SendOffTooltip(props: {
             event.preventDefault();
             ask();
           },
-          onKeyDown: (event) => {
-            if (event.key === "Enter" && event.repeat) event.preventDefault();
-          },
           reasonId,
         })}
         <span id={reasonId} hidden>
@@ -335,7 +342,7 @@ function SendButton(props: SendButtonProps) {
   const action = queueing ? "Queue" : "Send";
   const label = waiting ? "Waiting for accounts" : action;
   const press = usePressGuard(
-    waiting ? "cancel" : "send",
+    waiting ? "cancel" : action,
     hintActive ? false : canSubmit,
     onPress,
   );
@@ -360,7 +367,9 @@ function SendButton(props: SendButtonProps) {
           size="icon"
           onPointerDown={press.onPointerDown}
           onClick={hintActive ? off?.onPress : press.onClick}
-          onKeyDown={off?.onKeyDown}
+          onKeyDown={press.onKeyDown}
+          onKeyUp={hintActive ? undefined : press.onKeyUp}
+          onBlur={press.onBlur}
           disabled={hintActive ? false : !canSubmit}
           aria-busy={waiting || attachmentPending || undefined}
           aria-disabled={hintActive || undefined}
@@ -424,8 +433,7 @@ function StopButton(props: StopButtonProps) {
         <Button
           type="button"
           size="icon"
-          onPointerDown={press.onPointerDown}
-          onClick={press.onClick}
+          {...press}
           disabled={disabled}
           aria-label={label}
           data-testid="chat-stop-button"

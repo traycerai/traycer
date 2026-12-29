@@ -3647,13 +3647,14 @@ describe("Start once hands an unsent draft to the awake sandbox", () => {
     return screen.getByRole("button", { name: waitingName });
   }
 
-  it.for(["click", "Enter", "Space"] as const)(
+  it.for(["click", "Enter", "Space", "assistive click"] as const)(
     "cancels only from the waiting button by %s",
     async (key, { signal }) => {
       const { answerProviders, id } = await handOffDraft(signal, "codex");
       const send = screen.getByRole("button", { name: "Send" });
       const activate = async () => {
-        if (key === "click") await userEvent.click(send);
+        if (key === "assistive click") fireEvent.click(send, { detail: 0 });
+        else if (key === "click") await userEvent.click(send);
         else await userEvent.keyboard(key === "Space" ? " " : "{Enter}");
       };
       send.focus();
@@ -3920,6 +3921,69 @@ describe("Start once hands an unsent draft to the awake sandbox", () => {
       removed,
     };
   }
+
+  it.for(["Send", "cancel"] as const)(
+    "acts once on held Enter starting on %s",
+    async (action, { signal }) => {
+      const { requests, answerProviders, removed, id } =
+        await recordingGuest(signal);
+      const user = userEvent.setup();
+      const send = screen.getByRole("button", { name: "Send" });
+      send.focus();
+      if (action === "cancel") await user.keyboard("{Enter}");
+      await user.keyboard("[Enter>2/]");
+      expect(
+        screen.getByRole("button", {
+          name: action === "Send" ? waitingName : "Send",
+        }),
+      ).toBe(send);
+      expect(document.activeElement).toBe(send);
+      host.companyModels = "luna";
+      answerProviders("company");
+      if (action === "Send") await removed.promise;
+      else expect(draftById(id)?.content).toEqual(TYPED);
+      expect(requests).toHaveLength(action === "Send" ? 1 : 0);
+    },
+  );
+
+  it.for([
+    ["Space", "Send"],
+    ["pointer", "Send"],
+    ["Space", "cancel"],
+    ["pointer", "cancel"],
+  ] as const)(
+    "ignores a %s release after %s changes action",
+    async ([input, action], { signal }) => {
+      const { answerProviders, requests, removed, id } =
+        await recordingGuest(signal);
+      vi.useFakeTimers({ toFake: ["Date"] });
+      const user = userEvent.setup();
+      const send = screen.getByRole("button", { name: "Send" });
+      send.focus();
+      if (action === "cancel") pressSend();
+      if (input === "Space") await user.keyboard("[Space>]");
+      else fireEvent.pointerDown(send);
+      host.companyModels = "luna";
+      if (action === "cancel") {
+        vi.setSystemTime(Date.now() + ACCOUNT_PROBE_WAIT_MS + 1);
+        answerProviders("company");
+      } else pressEditorEnter();
+      const name = action === "Send" ? waitingName : "Send";
+      expect(screen.getByRole("button", { name })).toBe(send);
+      if (input === "Space") await user.keyboard("[/Space]");
+      else fireEvent.click(send, { detail: 1 });
+      expect(document.activeElement).toBe(send);
+      expect(screen.getByRole("button", { name })).toBe(send);
+      if (action === "Send") {
+        answerProviders("company");
+        await removed.promise;
+      } else {
+        expect(host.submittedHost).not.toHaveBeenCalled();
+        expect(draftById(id)?.content).toEqual(TYPED);
+      }
+      expect(requests).toHaveLength(action === "Send" ? 1 : 0);
+    },
+  );
 
   it("uses the ordinary admission deadline once the account is ready", async ({
     signal,
