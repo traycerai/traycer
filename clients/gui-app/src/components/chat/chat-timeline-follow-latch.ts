@@ -1523,6 +1523,36 @@ function typedFieldShownAtEnd(
   return isAtEnd && isSettling ? { ...typed, shownBelowPx } : typed;
 }
 
+/** The space below a held field at the place it is kept in. Its card can have
+ *  settled by a pixel at the end (`shownBelowPx`), and the person can have seen
+ *  it before or after: halfway between is within a pixel of both, also once the
+ *  browser rounds to a pixel of the screen. Zoomed out, that pixel is too coarse
+ *  for it, and only the place where the field took the caret counts. */
+function heldFieldBelowPx(typed: TypedField): number {
+  return window.devicePixelRatio < 1
+    ? typed.contentBelowPx
+    : (typed.contentBelowPx + typed.shownBelowPx) / 2;
+}
+
+/** How far down from where the browser shows it a held field's place is: the
+ *  part of a pixel lost to rounding. An anchor taken without it would add the
+ *  rounding of the next write to this one. */
+function heldFieldOffsetPx(
+  typed: TypedField | null,
+  node: HTMLElement,
+): number {
+  const field = focusedField(typed);
+  if (typed?.held !== true || field === null) return 0;
+  const offsetPx =
+    node.clientHeight -
+    fieldFootFromEdge(field, node) -
+    heldFieldBelowPx(typed);
+  // Further off, the field has grown or moved since.
+  return Math.abs(offsetPx) <= CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX
+    ? offsetPx
+    : 0;
+}
+
 /** Whether content came in below a field the person is typing in, which
  *  going to the end would carry away. */
 function endLeavesTypedField(
@@ -2541,13 +2571,21 @@ function readingPointInRow(
 // the reader moves the view again.
 function captureReaderAnchor(
   list: LegendListRef,
-  generation: number,
-  landingOffset: number | null,
   view: ReaderView | undefined,
+  {
+    generation,
+    landingOffset,
+    typed,
+  }: {
+    readonly generation: number;
+    readonly landingOffset: number | null;
+    readonly typed: TypedField | null;
+  },
 ): ChatTimelineReaderAnchorCapture | null {
   const node = list.getScrollableNode();
   if (node.clientHeight <= 0) return null;
   const viewport = node.getBoundingClientRect();
+  const viewportTop = viewport.top - heldFieldOffsetPx(typed, node);
   const readingY =
     viewport.top + Math.min(landingOffset ?? 0, node.clientHeight - 1);
   const state = list.getState();
@@ -2573,7 +2611,7 @@ function captureReaderAnchor(
     }
     const identity = readerAnchorRowIdentity(item);
     if (identity === null) continue;
-    const row = { ...identity, screenTop: rect.top - viewport.top };
+    const row = { ...identity, screenTop: rect.top - viewportTop };
     rows.push(row);
     const point = readingPointInRow(item, rect, readingY, {
       reading,
@@ -2599,7 +2637,7 @@ function captureReaderAnchor(
             }
           : readerAnchorReadingAt(row, element, rect, {
               readingY: point,
-              viewportTop: viewport.top,
+              viewportTop,
             });
     }
   }
@@ -3181,12 +3219,11 @@ export function useChatTimelineFollowLatch(
       return;
     const list = listRef.current;
     if (!list || list.getState().readerAnchorCaptureBlocked) return;
-    const capture = captureReaderAnchor(
-      list,
-      ownerGenerationRef.current,
-      readerLandingOffsetRef.current,
-      readerViewRef.current,
-    );
+    const capture = captureReaderAnchor(list, readerViewRef.current, {
+      generation: ownerGenerationRef.current,
+      landingOffset: readerLandingOffsetRef.current,
+      typed: typedFieldRef.current,
+    });
     if (capture === null) return;
     expectedScrollTopRef.current ??= restingScrollTop(
       readScrollGeometry(list.getScrollableNode()),
@@ -4168,11 +4205,7 @@ export function useChatTimelineFollowLatch(
   );
 
   // Puts a field the person types in back where it stood with the view at the
-  // end and nothing yet come in below it. Its card can have settled by a pixel
-  // there (`shownBelowPx`), and the person can have seen it before or after:
-  // halfway between is within a pixel of both, also once the browser rounds to
-  // a pixel of the screen. Zoomed out, that pixel is too coarse for it, and only
-  // the place where the field took the caret counts.
+  // end and nothing yet come in below it (`heldFieldBelowPx`).
   const keepTypedFieldInPlace = useCallback(
     (typed: TypedField, field: HTMLElement, node: HTMLElement): void => {
       const belowPx = node.clientHeight - fieldFootFromEdge(field, node);
@@ -4183,8 +4216,7 @@ export function useChatTimelineFollowLatch(
           Math.abs(belowPx - seenPx) <= CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX,
       );
       if (isInPlace) return;
-      const placePx = (typed.contentBelowPx + shownBelowPx) / 2;
-      const top = node.scrollTop + placePx - belowPx;
+      const top = node.scrollTop + heldFieldBelowPx(typed) - belowPx;
       moveChatTimelineScroller(node, top, () => {
         node.scrollTop = top;
       });
@@ -4217,8 +4249,9 @@ export function useChatTimelineFollowLatch(
         list.retireReaderAnchor(retired);
         publishingDepartureRef.current = false;
         keepTypedFieldInPlace(typed, field, node);
-        setExplicitFollowIntent(false);
+        // Held first: stopping takes the reader's anchor.
         typedFieldRef.current = { ...typed, held: true };
+        setExplicitFollowIntent(false);
         return true;
       }
       return false;
