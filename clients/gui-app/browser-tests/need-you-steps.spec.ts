@@ -11,16 +11,20 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 import {
   CHIP,
   CURRENT,
+  DAYTIME,
   LIST,
   PANE,
+  expectNumberInSight,
   firstChoice,
   next,
   openWindow,
   selectRequestFromList,
+  waitForLanding,
   wheelConversation,
 } from "./support/need-you-window.ts";
 
 test.setTimeout(90_000);
+test.use(DAYTIME);
 
 declare global {
   interface Window {
@@ -509,7 +513,7 @@ test.describe("open request stepping on desktop", () => {
   test("a number answers the current question when a later question is also in view", async ({
     page,
   }) => {
-    await page.setViewportSize({ width: 1440, height: 1400 });
+    await page.setViewportSize({ width: 1440, height: 1500 });
     await openWindow(page, 5, "held");
     await next(page);
 
@@ -525,25 +529,9 @@ test.describe("open request stepping on desktop", () => {
       { timeout: 2_500 },
     );
 
-    await page.waitForFunction(
-      () => {
-        const pane = document.querySelector("[data-chat-pane]");
-        if (pane === null) return false;
-        return ["2", "3"].every((question) => {
-          const card = document.querySelector(
-            `[data-block-id="block-question-${question}"]`,
-          );
-          if (card === null) return false;
-          const bounds = card.getBoundingClientRect();
-          const paneBounds = pane.getBoundingClientRect();
-          return (
-            bounds.top >= paneBounds.top && bounds.bottom <= paneBounds.bottom
-          );
-        });
-      },
-      undefined,
-      { polling: "raf" },
-    );
+    // Question 3 could take the number as well: it is the later one.
+    await waitForLanding(page);
+    await expectNumberInSight(page, 3, 1, true);
     expect(
       await page.evaluate(
         () =>
