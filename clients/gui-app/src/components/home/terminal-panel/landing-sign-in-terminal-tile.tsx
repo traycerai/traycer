@@ -52,7 +52,8 @@ export function LandingSignInTerminalTile(
   props: LandingTerminalTileBodyProps,
 ): ReactNode {
   const { tab, landingPageId } = props;
-  const providerId = tab.originProviderId ?? null;
+  const providerId =
+    tab.originProfileId === undefined ? (tab.originProviderId ?? null) : "kiro";
   // `LandingTerminalTile` wraps this in `<TabHostProvider hostId={tab.hostId}>`,
   // and a tab's host is bound for life, so the provider is the sanctioned read
   // for every host-scoped path below (gui-app AGENTS.md). Same value as

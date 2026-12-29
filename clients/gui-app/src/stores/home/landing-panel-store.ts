@@ -6,6 +6,7 @@ import {
   type ProviderId,
 } from "@traycer/protocol/host/provider-schemas";
 import { basePersistOptions, landingTerminalsKey } from "@/lib/persist";
+import { kiroLoginTarget } from "@/lib/terminals/provider-login-target";
 import { selectPlainTerminalViewModel } from "@/lib/terminals/plain-terminal-authority";
 
 export const DEFAULT_LANDING_PANEL_WIDTH_FRACTION = 0.36;
@@ -110,6 +111,7 @@ export interface LandingTerminalTabRef {
   readonly origin?: "provider-login";
   /** The provider the sign-in was for; only meaningful with `origin`. */
   readonly originProviderId?: ProviderId;
+  /** Managed Kiro only. Omit originProviderId so an older app cannot restart on the default account. */
   readonly originProfileId?: string;
 }
 
@@ -735,17 +737,13 @@ function parseProviderLoginOrigin(
   if (value.origin !== "provider-login") return {};
   const providerId = providerIdSchema.safeParse(value.originProviderId);
   if (value.originProfileId !== undefined) {
+    const { kiroProfileId } = kiroLoginTarget(value.originProfileId);
     if (
-      providerId.data !== "kiro" ||
-      typeof value.originProfileId !== "string" ||
-      !value.originProfileId
+      kiroProfileId === null ||
+      (value.originProviderId !== undefined && providerId.data !== "kiro")
     )
       return { origin: "provider-login" };
-    return {
-      origin: "provider-login",
-      originProviderId: providerId.data,
-      originProfileId: value.originProfileId,
-    };
+    return { origin: "provider-login", originProfileId: kiroProfileId };
   }
   return providerId.success
     ? { origin: "provider-login", originProviderId: providerId.data }

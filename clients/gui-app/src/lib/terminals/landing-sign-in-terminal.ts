@@ -1,6 +1,6 @@
 import { v4 as uuidv4 } from "uuid";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
-import { PROVIDER_DISPLAY_NAMES } from "@traycer/protocol/host/provider-schemas";
+import { providerLoginTabFields } from "./provider-login-target";
 import { useLandingPanelStore } from "@/stores/home/landing-panel-store";
 import { landingPaneAnchorDraftIds } from "@/components/home/terminal-panel/landing-pane-anchor-store";
 import { recordProviderLoginTerminal } from "@/stores/providers/provider-login-terminals";
@@ -50,7 +50,6 @@ export function openLandingSignInTerminal(args: {
   const {
     landingPageId,
     hostId,
-    providerId,
     sessionId,
     replacedSessionId,
     launchedFromSessionId,
@@ -58,7 +57,7 @@ export function openLandingSignInTerminal(args: {
   // Recorded before any tab exists, and independently of one: a session
   // reopened from `terminal.list` by any other path builds its ref without an
   // origin, and this store is how that path learns not to create under the id.
-  recordProviderLoginTerminal({ hostId, sessionId, providerId });
+  const target = recordProviderLoginTerminal(args);
   const store = useLandingPanelStore.getState();
   for (const retired of [replacedSessionId, launchedFromSessionId]) {
     if (retired === null || retired === sessionId) continue;
@@ -74,16 +73,7 @@ export function openLandingSignInTerminal(args: {
     sessionId,
     hostId,
     cwd: SIGN_IN_TERMINAL_CWD,
-    name: `${PROVIDER_DISPLAY_NAMES[providerId]} sign-in`,
-    // Manual, so reconciliation never overwrites it from the session's own
-    // title - the host names the session the same way, but a default title
-    // would fall back to the cwd the moment the title were cleared.
-    titleSource: "manual",
-    origin: "provider-login",
-    originProviderId: providerId,
-    ...(args.profileId === undefined
-      ? {}
-      : { originProfileId: args.profileId }),
+    ...providerLoginTabFields(target),
   });
   // `addTab` activated the tab to show - the new one, or the existing tab for
   // the same session on a retry.
