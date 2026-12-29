@@ -63,6 +63,7 @@ import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
 import { useSurfacePresence } from "@/components/epic-tabs/surface-presence";
 import {
   chipModelName,
+  pickMemoryHost,
   type ComposerToolbarStore,
   type ComposerToolbarStoreState,
 } from "@/stores/composer/composer-toolbar-store";
@@ -1675,7 +1676,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
         );
         store.getState().onExplicitPick?.({ profileId });
         store.getState().recordAccountPick();
-        if (store.getState().catalog.hostId !== null) {
+        if (pickMemoryHost(store.getState()) !== null) {
           useComposerHarnessMemoryStore
             .getState()
             .recordExplicitProfilePick(providerId, profileId);

@@ -26999,6 +26999,7 @@ describe("<ChatTile />", () => {
       const composer = getFocusedComposerControls();
       if (!composer) throw new Error("expected composer controls");
       expect(composer.catalogSelection.harnessId).toBe("codex");
+      const before = useComposerHarnessMemoryStore.getState().byHost;
       act(() => {
         composer.controls.setPermission("full_access");
         composer.controls.setReasoning("high");
@@ -27010,6 +27011,7 @@ describe("<ChatTile />", () => {
         [],
       );
       expect(workspaceRpcTestState.writtenRunSettings).toEqual([]);
+      expect(useComposerHarnessMemoryStore.getState().byHost).toEqual(before);
       await arriveWith(SESSION_SETTINGS);
       expect(getFocusedComposerControls()?.catalogSelection.harnessId).toBe(
         "claude",
@@ -27024,7 +27026,9 @@ describe("<ChatTile />", () => {
       await settleLegendList();
       const composer = getFocusedComposerControls();
       if (!composer) throw new Error("expected composer controls");
+      const before = useComposerHarnessMemoryStore.getState().byHost;
       act(() => composer.controls.selectModel("codex", "queued-model"));
+      expect(useComposerHarnessMemoryStore.getState().byHost).toEqual(before);
       expect(getFocusedComposerControls()?.catalogSelection.harnessId).toBe(
         "codex",
       );
@@ -27033,6 +27037,57 @@ describe("<ChatTile />", () => {
         "claude",
       );
       expect(workspaceRpcTestState.writtenRunSettings).toEqual([]);
+    });
+
+    it("defers warming the draft and remembering picks until the destination settings arrive", async () => {
+      installCodexDefault();
+      recordNegotiatedHostMethods(HOST_ID, ["chat.prestartRuntime"]);
+      useComposerDraftStore.setState({ drafts: {} });
+      renderDestinationMidMove(SESSION_SETTINGS);
+      await screen.findByTestId("chat-live-move-status");
+      await settleLegendList();
+      const before = useComposerHarnessMemoryStore.getState().byHost;
+      const editor = screen.getByTestId("composer-editor");
+      fireEvent.focus(editor);
+      fireEvent.paste(editor, {
+        clipboardData: {
+          files: [],
+          items: [],
+          types: ["text/plain"],
+          getData: (type: string) => (type === "text/plain" ? "my draft" : ""),
+        },
+      });
+      await settleLegendList();
+      expect(workspaceRpcTestState.prestartSettings).toEqual([]);
+      const composer = getFocusedComposerControls();
+      if (!composer) throw new Error("expected composer controls");
+      act(() => {
+        composer.controls.setPermission("supervised");
+        composer.controls.setReasoning("high");
+      });
+      expect(useComposerHarnessMemoryStore.getState().byHost).toEqual(before);
+      expect(workspaceRpcTestState.prestartSettings).toEqual([]);
+      await arriveWith(QUEUED_SETTINGS);
+      expect(screen.getByTestId("composer-editor").textContent).toContain(
+        "my draft",
+      );
+      await waitFor(() =>
+        expect(workspaceRpcTestState.prestartSettings).toEqual([
+          expect.objectContaining({
+            harnessId: "codex",
+            model: "queued-model",
+          }),
+        ]),
+      );
+      const arrived = getFocusedComposerControls();
+      if (!arrived) throw new Error("expected composer controls");
+      act(() => arrived.controls.setReasoning("high"));
+      expect(
+        useComposerHarnessMemoryStore
+          .getState()
+          .resolveModelSelection(HOST_ID, "codex", "queued-model")
+          .reasoningEffort,
+      ).toBe("high");
     });
 
     it("shows the source picker until the destination gives different settings", async () => {

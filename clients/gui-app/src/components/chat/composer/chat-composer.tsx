@@ -832,7 +832,11 @@ function useChatComposerToolbar(input: ChatComposerToolbarInput): {
     seedSource,
     toolbarStore,
     defaultAccountReady,
-    prestartReady: defaultAccountReady && defaultCatalogReady,
+    prestartReady:
+      !input.previewSettings &&
+      seedKey === expectedSeedKey &&
+      defaultAccountReady &&
+      defaultCatalogReady,
   };
 }
 

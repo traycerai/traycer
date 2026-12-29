@@ -184,12 +184,19 @@ function isKindUnstated(error: HostRpcError): boolean {
   );
 }
 
-function movePreview(epicId: string, chatId: string, sourceHostId: string) {
-  const sourceHandle = getChatSessionRegistry().peek(
-    epicId,
-    chatId,
-    sourceHostId,
-  );
+function movePreview(
+  epicId: string,
+  chatId: string,
+  sourceHostId: string,
+  tileInstanceId: string | undefined,
+) {
+  // An owner's cloud copy is scoped to the pane that opened it.
+  const registry = getChatSessionRegistry();
+  const tile =
+    tileInstanceId === undefined
+      ? null
+      : registry.peek(epicId, { chatId, tileInstanceId }, sourceHostId);
+  const sourceHandle = tile ?? registry.peek(epicId, chatId, sourceHostId);
   if (!sourceHandle) {
     return {
       carriedMessages: null,
@@ -232,6 +239,7 @@ export function useChatMove(args: {
   readonly epicId: string;
   readonly chatId: string;
   readonly sourceHostId: string;
+  readonly sourceTileInstanceId?: string | undefined;
   readonly publicId?: string | null | undefined;
   readonly name: string;
   readonly target: HostScopeOption | null;
@@ -248,6 +256,7 @@ export function useChatMove(args: {
     epicId,
     chatId,
     sourceHostId,
+    sourceTileInstanceId,
     publicId: sourcePublicId,
     name,
     target,
@@ -461,7 +470,7 @@ export function useChatMove(args: {
       sourceHostId,
       targetHostId,
       targetLabel,
-      ...movePreview(epicId, chatId, sourceHostId),
+      ...movePreview(epicId, chatId, sourceHostId, sourceTileInstanceId),
       retry: () => startRef.current?.(),
     });
     resolveCurrentChatOwnerHostId({
@@ -480,6 +489,7 @@ export function useChatMove(args: {
     queryClient,
     sourceHostId,
     sourcePublicId,
+    sourceTileInstanceId,
     targetHostId,
     targetLabel,
   ]);

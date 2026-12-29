@@ -178,7 +178,13 @@ interface ComposerToolbarDerived {
   readonly selectionHealedForDisplay: boolean;
 }
 
+/** A preview can display the destination catalog but cannot change its remembered picks. */
+export function pickMemoryHost(state: ComposerToolbarState): string | null {
+  return state.previewSettings ? null : state.catalog.hostId;
+}
+
 export interface ComposerToolbarState extends ComposerToolbarDerived {
+  readonly previewSettings?: boolean;
   /** Only a deliberate pick, never catalog normalization or restored memory. */
   readonly onExplicitPick?:
     | ((values: Partial<ChatRunSettings>) => void)
@@ -641,7 +647,11 @@ export function createComposerToolbarStore(
         if (state.seedKey === seedKey) return;
         // A seed that names what the box already holds takes nothing from an
         // edit that still waits for its provider's models.
-        if (state.pendingSettingsEmit && seedNamesHeldValues(values, state)) {
+        if (
+          !state.previewSettings &&
+          state.pendingSettingsEmit &&
+          seedNamesHeldValues(values, state)
+        ) {
           seedAccount = accountOf(values);
           set({ seedKey, values });
           return;
