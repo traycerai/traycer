@@ -353,6 +353,11 @@ export interface PlacedBoard {
   readonly page: string;
   readonly frame: CanvasBoardFrame;
 }
+/** What is drawn on one page of the canvas, by its id or path. */
+export interface PlacedCanvasItems {
+  readonly notes: ReadonlyMap<string, PlacedNote>;
+  readonly boards: ReadonlyMap<string, PlacedBoard>;
+}
 /** The drawn item a comment is on: its key under `notes`, and how it is quoted. */
 export interface CommentedNote {
   readonly noteId: string;

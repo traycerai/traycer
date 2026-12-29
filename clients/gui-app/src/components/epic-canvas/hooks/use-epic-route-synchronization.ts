@@ -1054,7 +1054,7 @@ export function useEpicRouteSynchronization(
       tabId,
       artifactId: focusArtifactId,
       threadId: focusThreadId,
-      inPlace: type === "html" || type === "canvas",
+      type,
     });
   }, [
     snapshotLoaded,
@@ -3210,9 +3210,10 @@ function showRoutedComment(args: {
   readonly tabId: string;
   readonly artifactId: string;
   readonly threadId: string;
-  readonly inPlace: boolean;
+  readonly type: AutoOpenRecord["type"] | undefined;
 }): void {
-  const { epicId, tabId, artifactId, threadId, inPlace } = args;
+  const { epicId, tabId, artifactId, threadId, type } = args;
+  const inPlace = type === "html" || type === "canvas";
   if (!inPlace) {
     useLeftPanelStore.getState().revealCommentsPanel(tabId);
     if (usesModalTaskPanel(tabId)) {
@@ -3225,6 +3226,9 @@ function showRoutedComment(args: {
   useCommentThreadsStore.getState().setActiveThread(epicId, threadId);
   if (inPlace) {
     useCommentThreadsStore.getState().setFlashThread(epicId, threadId);
+  }
+  // A PDF or a presentation also scrolls to the comment, beside the panel.
+  if (inPlace || type === "file") {
     requestCommentThreadAnchorReveal(epicId, artifactId, threadId);
   }
 }

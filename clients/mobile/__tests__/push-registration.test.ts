@@ -2758,6 +2758,33 @@ describe("activationPayloadFromPushData", () => {
     ).toHaveProperty("route", route);
   });
 
+  it.each([
+    {
+      label: "the artifact at its thread",
+      data: { commentArtifactId: "art-1", commentThreadId: "thread-1" },
+      route: {
+        kind: "artifact",
+        epicId: "ep",
+        artifactId: "art-1",
+        threadId: "thread-1",
+      },
+    },
+    {
+      label: "the task when the thread is missing",
+      data: { commentArtifactId: "art-1" },
+      route: { kind: "epic", epicId: "ep" },
+    },
+    {
+      label: "the task when the artifact is missing",
+      data: { commentThreadId: "thread-1" },
+      route: { kind: "epic", epicId: "ep" },
+    },
+  ])("routes a comment push to $label", ({ data, route }) => {
+    expect(
+      activationPayloadFromPushData({ entryId: "e", epicId: "ep", ...data }),
+    ).toHaveProperty("route", route);
+  });
+
   it("drops retired bot and thread fields on an older push", () => {
     expect(
       activationPayloadFromPushData({

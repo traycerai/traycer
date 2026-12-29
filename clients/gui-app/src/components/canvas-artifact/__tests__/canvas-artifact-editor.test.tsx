@@ -1945,10 +1945,14 @@ describe("CanvasArtifactEditor revealing a canvas point", () => {
     let revealed = false;
     act(() => {
       revealed =
-        view?.revealCanvasPin("page-1", {
-          box: { x: 120, y: 80 },
-          stacked: 0,
-        }) ?? false;
+        view?.revealCanvasPin(
+          "page-1",
+          {
+            box: { x: 120, y: 80 },
+            stacked: 0,
+          },
+          null,
+        ) ?? false;
     });
 
     expect(revealed).toBe(true);

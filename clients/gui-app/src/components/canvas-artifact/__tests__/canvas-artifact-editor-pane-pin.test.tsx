@@ -688,6 +688,144 @@ describe("a comment on an item drawn on the canvas", () => {
       expectSpotAt("on-away", 400, 300);
     });
 
+    it("centers a spot of a board where someone else is dragging the board", () => {
+      listed.threads = [
+        {
+          ...threadOn("away"),
+          threadId: "on-spot",
+          data: {
+            createdByUserId: "user-1",
+            anchorKind: "canvas-point",
+            page: "page-2",
+            x: 0,
+            y: 0,
+            board: "boards/home.html",
+            boardX: 40,
+            boardY: 30,
+          },
+        },
+      ];
+      sizeCanvases();
+      const layout = storeFromFixture({
+        pages: [
+          { id: "page-1", name: "Flow" },
+          { id: "page-2", name: "Details" },
+        ],
+        boards: {
+          "boards/home.html": {
+            page: "page-2",
+            x: 1000,
+            y: 500,
+            w: 300,
+            h: 200,
+          },
+        },
+        notes: {},
+        order: ["boards/home.html"],
+      });
+      projections.layout = layout;
+      render(tree("canvas-tile"));
+      act(() => {
+        vi.advanceTimersByTime(100);
+      });
+      act(() =>
+        layout.peer.last.drag({
+          page: "page-2",
+          user: { name: "Grace", color: "#445566" },
+          items: [{ kind: "board", id: "boards/home.html", x: 3000, y: 2000 }],
+        }),
+      );
+
+      openThread("on-spot");
+
+      expectSpotAt("on-spot", 400, 300);
+    });
+
+    it.each([
+      {
+        when: "plays in place",
+        press: ["Play Home on canvas"],
+        commenting: "true",
+      },
+      {
+        when: "plays in place behind another in full screen",
+        press: ["Play Home on canvas", "Play Other fullscreen"],
+        commenting: "true",
+      },
+      {
+        when: "rests while another plays in place",
+        press: ["Play Other on canvas"],
+        commenting: "false",
+      },
+    ])(
+      "shows the pin of a spot on a board that $when",
+      ({ press, commenting }) => {
+        listed.threads = [
+          {
+            ...threadOn("away"),
+            threadId: "on-spot",
+            data: {
+              createdByUserId: "user-1",
+              anchorKind: "canvas-point",
+              page: "page-1",
+              x: 0,
+              y: 0,
+              board: "boards/home.html",
+              boardX: 40,
+              boardY: 30,
+            },
+          },
+        ];
+        sizeCanvases();
+        // The editor measures its stage by the client size, and centers a pin
+        // by that when it leaves full screen.
+        for (const [size, pixels] of [
+          ["clientWidth", 800],
+          ["clientHeight", 600],
+        ] as const)
+          vi.spyOn(HTMLElement.prototype, size, "get").mockReturnValue(pixels);
+        projections.layout = storeFromFixture({
+          pages: [{ id: "page-1", name: "Flow" }],
+          boards: {
+            "boards/home.html": {
+              x: 0,
+              y: 0,
+              w: 300,
+              h: 200,
+              title: "Home",
+            },
+            "boards/other.html": {
+              x: 400,
+              y: 0,
+              w: 300,
+              h: 200,
+              title: "Other",
+            },
+          },
+          notes: {},
+          order: ["boards/home.html", "boards/other.html"],
+        });
+        render(tree("canvas-tile"));
+        act(() => {
+          vi.advanceTimersByTime(100);
+        });
+        for (const name of press)
+          fireEvent.click(screen.getByRole("button", { name }));
+
+        openThread("on-spot");
+
+        expectSpotAt("on-spot", 400, 300);
+        expect(
+          screen.queryByRole("button", { name: "Back to canvas" }),
+        ).toBeNull();
+        expect(
+          screen
+            .getByRole("button", { name: "Comments" })
+            .getAttribute("aria-pressed"),
+        ).toBe(commenting);
+      },
+    );
+
     // Pins at one place stack whatever they are on, so the opened one can hang
     // below a pin of something else.
     it.each([

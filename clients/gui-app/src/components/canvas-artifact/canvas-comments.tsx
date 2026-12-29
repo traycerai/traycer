@@ -82,7 +82,12 @@ import {
 } from "./canvas-frame-registry";
 import { notePinSpot } from "./canvas-geometry";
 import { useTitleWidths, type TitleWidths } from "./canvas-title-fit";
-import type { CanvasPoint, PlacedBoard, PlacedNote } from "./canvas-model";
+import type {
+  CanvasPoint,
+  PlacedBoard,
+  PlacedCanvasItems,
+  PlacedNote,
+} from "./canvas-model";
 import { useCanvasBoardDocument } from "./use-canvas-board-document";
 import { readCanvasBoardDocument } from "./canvas-board-document";
 import {
@@ -386,10 +391,8 @@ export function CanvasCommentPins(props: {
   );
 }
 
-interface CanvasPinPage {
+interface CanvasPinPage extends PlacedCanvasItems {
   readonly page: string;
-  readonly notes: ReadonlyMap<string, PlacedNote>;
-  readonly boards: ReadonlyMap<string, PlacedBoard>;
   readonly widths: TitleWidths | undefined;
 }
 
@@ -606,16 +609,10 @@ function revealCanvasPoint(
   if (page === undefined) return false;
   const pin = canvasPins(orderFrameThreads(threads), threadId, {
     page,
-    notes: view.placedNotesOn(page),
-    boards: view.placedBoards,
+    ...view.placedOn(page),
     widths: undefined,
   }).find((candidate) => candidate.threadId === threadId);
-  if (pin === undefined || !view.revealCanvasPin(page, pin)) return false;
-  // The pins of a board being tried out wait for comment mode, and someone who
-  // asked to see a comment on it is no longer trying it out.
-  if (board !== undefined && view.playedBoard === board)
-    view.setCommenting(true);
-  return true;
+  return pin !== undefined && view.revealCanvasPin(page, pin, board ?? null);
 }
 
 /** Includes unloaded boards: virtualization must not make their anchors missing. */

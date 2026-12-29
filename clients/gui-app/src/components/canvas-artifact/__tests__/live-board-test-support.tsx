@@ -750,7 +750,7 @@ async function openSurfaces(
         setCommenting: () => undefined,
         sourceForBoard: (path) => files.source(path, heads.get(path) ?? ""),
         revealBoard: () => true,
-        placedNotesOn: () => new Map(),
+        placedOn: () => ({ notes: new Map(), boards: new Map() }),
         revealCanvasPin: () => true,
         clearNodeSelection: () => undefined,
       });

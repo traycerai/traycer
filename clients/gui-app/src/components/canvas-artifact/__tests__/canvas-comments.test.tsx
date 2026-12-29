@@ -160,7 +160,7 @@ function viewOf(
     revealBoard,
     notePages: new Map(),
     placedBoards: new Map(),
-    placedNotesOn: () => new Map(),
+    placedOn: () => ({ notes: new Map(), boards: new Map() }),
     revealCanvasPin: () => true,
     clearNodeSelection: () => undefined,
     ...extra,
@@ -583,41 +583,56 @@ describe("<CanvasCommentPointPins /> on a spot of a board", () => {
   });
 });
 
-describe("<CanvasCommentIndex /> opening a comment on a spot of a board", () => {
+describe("<CanvasCommentIndex /> opening a comment on a spot of the canvas", () => {
   it.each([
-    { playing: "no board", playedBoard: null, turnedOn: [] },
-    { playing: "its board", playedBoard: BOARD, turnedOn: [[true]] },
-    { playing: "another board", playedBoard: "boards/b.html", turnedOn: [] },
-  ])(
-    "goes to the spot where the board is now, with $playing tried out",
-    ({ playedBoard, turnedOn }) => {
-      mocks.threads = [BOARD_SPOT_THREAD];
-      const setCommenting = vi.fn<(commenting: boolean) => void>();
-      const revealCanvasPin = vi.fn<CanvasCommentView["revealCanvasPin"]>(
-        () => true,
-      );
-      act(() =>
-        registry.setView(
-          viewOf(() => true, false, {
-            playedBoard,
-            setCommenting,
-            revealCanvasPin,
-            placedBoards: boardAt(500, 300, "details", 200),
-          }),
-        ),
-      );
-      render(tree(registry));
-
-      expect(revealCommentThreadAnchor(EPIC_ID, ARTIFACT_ID, "spot")).toBe(
-        true,
-      );
-      expect(revealCanvasPin).toHaveBeenCalledExactlyOnceWith(
-        "details",
-        expect.objectContaining({ box: { x: 520, y: 330 } }),
-      );
-      expect(setCommenting.mock.calls).toEqual(turnedOn);
+    {
+      on: "a board, where the board is now",
+      thread: BOARD_SPOT_THREAD,
+      box: { x: 920, y: 730 },
+      board: BOARD,
     },
-  );
+    {
+      on: "no board",
+      thread: {
+        ...BOARD_SPOT_THREAD,
+        data: {
+          createdByUserId: "user-1",
+          anchorKind: "canvas-point" as const,
+          page: "details",
+          x: 5,
+          y: 6,
+        },
+      },
+      box: { x: 5, y: 6 },
+      board: null,
+    },
+  ])("asks for the pin of a spot on $on", ({ thread, box, board }) => {
+    mocks.threads = [thread];
+    const revealCanvasPin = vi.fn<CanvasCommentView["revealCanvasPin"]>(
+      () => true,
+    );
+    act(() =>
+      registry.setView(
+        viewOf(() => true, false, {
+          revealCanvasPin,
+          placedBoards: boardAt(500, 300, "details", 200),
+          // Someone else is dragging the board away from that place.
+          placedOn: () => ({
+            notes: new Map(),
+            boards: boardAt(900, 700, "details", 200),
+          }),
+        }),
+      ),
+    );
+    render(tree(registry));
+
+    expect(revealCommentThreadAnchor(EPIC_ID, ARTIFACT_ID, "spot")).toBe(true);
+    expect(revealCanvasPin).toHaveBeenCalledExactlyOnceWith(
+      "details",
+      expect.objectContaining({ box }),
+      board,
+    );
+  });
 });
 
 describe("<CanvasCommentPins /> comment mode", () => {

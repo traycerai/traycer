@@ -2013,9 +2013,10 @@ function readString(value: unknown): string | null {
  * no chat, or one the person can no longer open, one about a connector opens
  * the Connectors page it names, and one about an approved connection opens
  * Connectors on that service. A row that names a message of its chat, a bot's
- * told answer, opens the chat there. Anything less returns `{}`,
- * which the bridge parses as `unknown` and answers by opening the notification
- * center - the honest fallback, never a dropped tap.
+ * told answer, opens the chat there. A row about a comment opens the artifact
+ * with that thread. Anything less returns `{}`, which the bridge parses as
+ * `unknown` and answers by opening the notification center - the honest
+ * fallback, never a dropped tap.
  */
 export function activationPayloadFromPushData(data: unknown): unknown {
   const record = isRecord(data) ? data : {};
@@ -2030,6 +2031,7 @@ export function activationPayloadFromPushData(data: unknown): unknown {
   const route =
     target ??
     connectorsPushTarget(record) ??
+    commentPushTarget(record, epicId) ??
     coarsePushRoute(record, epicId, chatId);
   if (entryId === null || route === null) return {};
   return {
@@ -2071,6 +2073,18 @@ function connectorsPushTarget(
   return environmentId === null || catalogueId === null
     ? null
     : { kind: "connectors", environmentId, catalogueId };
+}
+
+/** The comment thread a push is about, on its artifact in the task. */
+function commentPushTarget(
+  record: Record<string, unknown>,
+  epicId: string | null,
+): Record<string, string> | null {
+  const artifactId = readString(record.commentArtifactId);
+  const threadId = readString(record.commentThreadId);
+  return epicId === null || artifactId === null || threadId === null
+    ? null
+    : { kind: "artifact", epicId, artifactId, threadId };
 }
 
 /** The sandbox setup a push is about, by its environment and system. */

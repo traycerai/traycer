@@ -37,7 +37,15 @@ import {
   screen,
   type RenderResult,
 } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import {
   Profiler,
   use,
@@ -86,6 +94,7 @@ import {
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
+import { registerCommentEditor } from "@/lib/comments/comment-editor-registry";
 import { resetNestedFocusNavigationIntentsForTests } from "@/lib/nested-focus-navigation-intent";
 import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
 import {
@@ -2348,6 +2357,45 @@ describe("where a task read through the index lane lands", () => {
       expect(reveal).not.toHaveBeenCalled();
       expect(active).toHaveBeenCalledWith(EPIC_ID, "thread-1");
       expect(flash).toHaveBeenCalledWith(EPIC_ID, "thread-1");
+    });
+
+    it("shows an open file's comment deep link in the panel and asks its surface to scroll there", async () => {
+      rig.lane.upsert([
+        entryOf("file-requested", { title: "Deck.pdf", kind: "file" }),
+      ]);
+      useEpicCanvasStore.setState({
+        pendingCreateArtifactIds: new Set(["file-requested"]),
+      });
+      useEpicCanvasStore.getState().prepareOpenTileInTabFocusTarget(
+        TAB_ID,
+        makeOpenableNodeRef({
+          id: "file-requested",
+          instanceId: "file-instance",
+          type: "file",
+          name: "Deck.pdf",
+          hostId: "host-test",
+        }),
+      );
+      useLeftPanelStore.setState(useLeftPanelStore.getInitialState(), true);
+      const panel = vi
+        .spyOn(useLeftPanelStore.getState(), "revealCommentsPanel")
+        .mockClear();
+      const scroll = vi.fn((_threadId: string) => true);
+      const unregister = registerCommentEditor({
+        epicId: EPIC_ID,
+        artifactId: "file-requested",
+        tileId: "file-instance",
+        isActive: true,
+        reveal: scroll,
+      });
+      onTestFinished(unregister);
+
+      mount({ focusArtifactId: "file-requested", focusThreadId: "thread-1" });
+      await settle(0);
+      await settle(0);
+
+      expect(panel).toHaveBeenCalledWith(TAB_ID);
+      expect(scroll.mock.calls).toEqual([["thread-1"]]);
     });
 
     it("leaves the comment deep link of an open tile whose pin is unknown unspent", async () => {
