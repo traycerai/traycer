@@ -381,6 +381,7 @@ export function CallController(): ReactNode {
   const waitsRef = useRef(new Set<CallWait>());
   /** An open card can block the reply while the bot waits for an answer. */
   const cardPresenceRef = useRef<CallCardPresence>("none");
+  const offeredHeldCardsRef = useRef(false);
   /** Whether a wait goes on, as the hold line was last told. */
   const isWaitingRef = useRef(false);
   const holdTimerRef = useRef<number | null>(null);
@@ -408,12 +409,13 @@ export function CallController(): ReactNode {
     if (!waiting) return;
     holdTimerRef.current = window.setTimeout(() => {
       holdTimerRef.current = null;
-      const line =
+      const offerHeldCards =
+        !offeredHeldCardsRef.current &&
         !waits.has("chat") &&
         !waits.has("card") &&
-        cardPresenceRef.current === "held"
-          ? CALL_HELD_CARDS_LINE
-          : CALL_HOLD_LINE;
+        cardPresenceRef.current === "held";
+      if (offerHeldCards) offeredHeldCardsRef.current = true;
+      const line = offerHeldCards ? CALL_HELD_CARDS_LINE : CALL_HOLD_LINE;
       holdItemRef.current = sayLine("hold", line, null);
     }, CALL_HOLD_DELAY_MS);
   }, [sayLine]);
@@ -822,6 +824,7 @@ export function CallController(): ReactNode {
     cardsRef.current = null;
     setCards(null);
     cardPresenceRef.current = "none";
+    offeredHeldCardsRef.current = false;
     speechRef.current?.reset();
     boundaryRef.current?.reset();
     outboxRef.current = [];

@@ -4,6 +4,8 @@ import {
   USER_ID,
   callbacksOf,
   events,
+  endCall,
+  endTurn,
   hearVoiceWithLevelDetection,
   settle,
   advance,
@@ -114,6 +116,46 @@ it.each([
   startTurn(bot(), "turn-1", frame);
   await advance(CALL_HOLD_DELAY_MS);
   expect(appendedTexts()).toEqual([line]);
+});
+
+it("gives the waiting hint once per call and resets it on the next call", async () => {
+  const hint =
+    "Something is waiting for your answer. Say what's waiting to hear it.";
+  bot().pendingApprovals = [
+    MIGRATION,
+    toolCall("approval-2", "Run checks", "npm test"),
+  ];
+  await dialLive(CALL);
+  hearVoiceWithLevelDetection();
+
+  await say("run the tests");
+  const first = sentMessages(bot())[0];
+  acceptSend(bot(), first);
+  startTurn(bot(), "turn-1", first);
+  await advance(CALL_HOLD_DELAY_MS);
+  expect(await hear()).toBe(hint);
+  endTurn(bot(), "turn-1", first.messageId, "stopped");
+  await settle();
+
+  await say("check the build");
+  const second = sentMessages(bot())[1];
+  acceptSend(bot(), second);
+  startTurn(bot(), "turn-2", second);
+  await advance(CALL_HOLD_DELAY_MS);
+  expect(await hear()).toBe("Still working on it.");
+  expect(appendedTexts()).toEqual([hint, "Still working on it."]);
+  endTurn(bot(), "turn-2", second.messageId, "stopped");
+  await settle();
+  await endCall();
+
+  await dialLive(CALL);
+  hearVoiceWithLevelDetection();
+  await say("check again");
+  const third = sentMessages(bot())[2];
+  acceptSend(bot(), third);
+  startTurn(bot(), "turn-3", third);
+  await advance(CALL_HOLD_DELAY_MS);
+  expect(await hear()).toBe(hint);
 });
 
 it("reads a new card while earlier cards stay held", async () => {
