@@ -47,6 +47,7 @@ import {
 } from "@/components/chat/segments/trigger-proposal-context";
 import { useSubagentDrillIn } from "@/components/chat/segments/subagent-open-as-chat";
 import { CourierConversationScope } from "@/components/courier/courier-conversation-scope";
+import { CourierChatScopeContext } from "@/components/courier/courier-chat-scope";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import { personSend } from "@/components/courier/__tests__/courier-person-send-fixture";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
@@ -824,9 +825,15 @@ function linksTranscript(): ChatMessage[] {
 
 function deliveryTranscript(): ChatMessage[] {
   const delayed = PARAMS.has("delayed");
+  const actionRoom = PARAMS.has("action-room");
   return [
     outside(0, {
-      ...said("Omar Farouk", "Does the export include archived projects?"),
+      ...said(
+        "Omar Farouk",
+        actionRoom
+          ? "Does the export include archived projects from every folder, including older releases and their saved attachments?"
+          : "Does the export include archived projects?",
+      ),
       ended: true,
     }),
     ...(delayed ? [written(1, "I checked the export settings.")] : []),
@@ -1358,7 +1365,12 @@ function ActivityTab({ refused }: { readonly refused: boolean }): ReactNode {
       "Admin access to",
     ),
     outside(2, {
-      ...said("Mia Chen", "Can you invite me to the channel?"),
+      ...said(
+        "Mia Chen",
+        PARAMS.has("action-room")
+          ? "Can you invite me to the channel and add me to the project updates before the next release?"
+          : "Can you invite me to the channel?",
+      ),
       ended: true,
     }),
     turn(3, [failedReply(refused)]),
@@ -1391,12 +1403,14 @@ function ActivityTab({ refused }: { readonly refused: boolean }): ReactNode {
   );
   return (
     <ActivityGroupOpenStoreProvider store={null}>
-      <OutsideActivityView
-        node={node}
-        line={line}
-        onFilter={(filter) => setNode({ ...node, filter })}
-        onDemand={() => () => undefined}
-      />
+      <CourierChatScopeContext value={SCOPE}>
+        <OutsideActivityView
+          node={node}
+          line={line}
+          onFilter={(filter) => setNode({ ...node, filter })}
+          onDemand={() => () => undefined}
+        />
+      </CourierChatScopeContext>
     </ActivityGroupOpenStoreProvider>
   );
 }

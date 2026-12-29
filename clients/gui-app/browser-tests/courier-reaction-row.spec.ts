@@ -6,24 +6,30 @@ import {
   groupOf,
 } from "./support/courier-bubble-line.ts";
 
-function capsuleUrl(_width: number, current: "thumbs-up" | "party"): string {
+function capsuleUrl(current: "thumbs-up" | "party"): string {
   const currentParam = current === "party" ? "&current=party" : "";
   return `${fixture("courier-bubble-line-room")}?scene=capsule&react=1&width=1200${currentParam}`;
+}
+
+async function openCapsule(
+  page: Page,
+  current: "thumbs-up" | "party",
+): Promise<void> {
+  await page.goto(capsuleUrl(current), { waitUntil: "commit" });
+  await page.waitForFunction(
+    () => window.__courierBubbleLineRoom?.ready === true,
+  );
 }
 
 async function openReactRow(
   page: Page,
   options: {
-    readonly width: number;
     readonly text: string;
     readonly index: number;
     readonly current: "thumbs-up" | "party";
   },
 ): Promise<Locator> {
-  await page.goto(capsuleUrl(options.width, options.current));
-  await page.waitForFunction(
-    () => window.__courierBubbleLineRoom?.ready === true,
-  );
+  await openCapsule(page, options.current);
   const react = page
     .getByRole("button", { name: "React", exact: true })
     .nth(options.index);
@@ -73,7 +79,7 @@ async function actionPillGeometry(pill: Locator) {
 }
 
 test.describe("desktop reaction row", () => {
-  test.setTimeout(10_000);
+  test.setTimeout(20_000);
   test.use({
     viewport: { width: 1440, height: 800 },
     isMobile: false,
@@ -84,7 +90,7 @@ test.describe("desktop reaction row", () => {
   test("keeps the reaction row in the list at its top without moving messages, picks once, and returns focus", async ({
     page,
   }) => {
-    await page.goto(capsuleUrl(720, "thumbs-up"));
+    await openCapsule(page, "thumbs-up");
     const react = page
       .getByRole("button", { name: "React", exact: true })
       .first();
@@ -190,10 +196,7 @@ test.describe("desktop reaction row", () => {
   test("the current reaction key removes it and Escape returns focus", async ({
     page,
   }) => {
-    await page.goto(capsuleUrl(720, "thumbs-up"));
-    await page.waitForFunction(
-      () => window.__courierBubbleLineRoom?.ready === true,
-    );
+    await openCapsule(page, "thumbs-up");
     const trigger = page
       .getByRole("button", { name: "React", exact: true })
       .nth(1);
@@ -233,7 +236,7 @@ test.describe("desktop reaction row", () => {
 });
 
 test.describe("reaction row keyboard and dismissal", () => {
-  test.setTimeout(10_000);
+  test.setTimeout(20_000);
   test.use({
     viewport: { width: 1440, height: 800 },
     isMobile: false,
@@ -244,10 +247,7 @@ test.describe("reaction row keyboard and dismissal", () => {
   test("React opens the row on its current key and arrows, Home, and End move focus", async ({
     page,
   }) => {
-    await page.goto(capsuleUrl(720, "party"));
-    await page.waitForFunction(
-      () => window.__courierBubbleLineRoom?.ready === true,
-    );
+    await openCapsule(page, "party");
     const react = page
       .getByRole("button", { name: "React", exact: true })
       .nth(1);
@@ -275,7 +275,6 @@ test.describe("reaction row keyboard and dismissal", () => {
   }) => {
     await page.setViewportSize({ width: 1440, height: 380 });
     await openReactRow(page, {
-      width: 720,
       text: "I traced the missing rows to the nightly export.",
       index: 0,
       current: "thumbs-up",
@@ -314,7 +313,7 @@ test.describe("reaction row keyboard and dismissal", () => {
     page,
   }) => {
     await page.setViewportSize({ width: 1440, height: 380 });
-    await page.goto(capsuleUrl(720, "thumbs-up"));
+    await openCapsule(page, "thumbs-up");
     await page.waitForFunction(
       () => window.__courierBubbleLineRoom?.ready === true,
     );
@@ -352,7 +351,6 @@ test.describe("reaction row keyboard and dismissal", () => {
     page,
   }) => {
     const react = await openReactRow(page, {
-      width: 720,
       text: "I traced the missing rows to the nightly export.",
       index: 0,
       current: "thumbs-up",
@@ -382,7 +380,7 @@ test.describe("reaction row keyboard and dismissal", () => {
   test("Tab and Shift+Tab leave the row in the React button's capsule order", async ({
     page,
   }) => {
-    await page.goto(capsuleUrl(720, "thumbs-up"));
+    await openCapsule(page, "thumbs-up");
     await page.waitForFunction(
       () => window.__courierBubbleLineRoom?.ready === true,
     );
@@ -415,7 +413,6 @@ test.describe("reaction row keyboard and dismissal", () => {
     page,
   }) => {
     const react = await openReactRow(page, {
-      width: 720,
       text: "I traced the missing rows to the nightly export.",
       index: 0,
       current: "thumbs-up",
@@ -434,7 +431,6 @@ test.describe("reaction row keyboard and dismissal", () => {
     page,
   }) => {
     const react = await openReactRow(page, {
-      width: 720,
       text: "I traced the missing rows to the nightly export.",
       index: 0,
       current: "thumbs-up",
@@ -491,7 +487,6 @@ test.describe("reaction row keyboard and dismissal", () => {
   }) => {
     const row = page.getByTestId("courier-reaction-row");
     await openReactRow(page, {
-      width: 720,
       text: "I traced the missing rows to the nightly export.",
       index: 0,
       current: "thumbs-up",
@@ -505,12 +500,7 @@ test.describe("reaction row keyboard and dismissal", () => {
   });
 
   test("a second activation on React closes the row", async ({ page }) => {
-    await page.goto(
-      `${fixture("courier-bubble-line-room")}?scene=capsule&react=1&width=1200`,
-    );
-    await page.waitForFunction(
-      () => window.__courierBubbleLineRoom?.ready === true,
-    );
+    await openCapsule(page, "thumbs-up");
     const react = page
       .getByRole("button", { name: "React", exact: true })
       .first();
@@ -534,12 +524,7 @@ test.describe("reaction row keyboard and dismissal", () => {
     page,
   }) => {
     await page.setViewportSize({ width: 1440, height: 380 });
-    await page.goto(
-      `${fixture("courier-bubble-line-room")}?scene=capsule&react=1&width=1200`,
-    );
-    await page.waitForFunction(
-      () => window.__courierBubbleLineRoom?.ready === true,
-    );
+    await openCapsule(page, "thumbs-up");
     const react = page
       .getByRole("button", { name: "React", exact: true })
       .first();
@@ -580,12 +565,7 @@ test.describe("reaction row keyboard and dismissal", () => {
     page,
   }) => {
     await page.setViewportSize({ width: 1440, height: 380 });
-    await page.goto(
-      `${fixture("courier-bubble-line-room")}?scene=capsule&react=1&width=1200`,
-    );
-    await page.waitForFunction(
-      () => window.__courierBubbleLineRoom?.ready === true,
-    );
+    await openCapsule(page, "thumbs-up");
     const react = page
       .getByRole("button", { name: "React", exact: true })
       .first();

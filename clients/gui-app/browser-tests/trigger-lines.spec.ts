@@ -58,27 +58,30 @@ async function expectInColumn(target: Locator): Promise<void> {
     if (column === null) throw new Error("Missing transcript column");
     const bounds = element.getBoundingClientRect();
     const around = column.getBoundingClientRect();
-    const group = element.closest("[data-courier-bubble-group]");
-    const actions = group?.querySelector<HTMLElement>(
-      '[data-testid="courier-bubble-line"]',
+    const actions = Array.from(
+      column.querySelectorAll<HTMLElement>(
+        '[data-testid="courier-bubble-line"]',
+      ),
     );
-    const actionRight = actions?.getBoundingClientRect().right ?? around.right;
+    const actionRight = actions.reduce(
+      (right, action) => Math.max(right, action.getBoundingClientRect().right),
+      around.right,
+    );
     const scroller = column.closest<HTMLElement>(
       '[data-testid="chat-messages-scroll"]',
     );
     if (scroller === null) throw new Error("Missing chat scroller");
     const scroll = scroller.getBoundingClientRect();
+    const listRight = scroll.left + scroller.clientLeft + scroller.clientWidth;
     return {
       pastLeft: around.left - bounds.left,
       pastRight: bounds.right - around.right,
       overflow: column.scrollWidth - column.clientWidth,
       allowedOverflow: Math.max(0, actionRight - around.right),
       scrollerOverflow: scroller.scrollWidth - scroller.clientWidth,
-      actionsInsideList:
-        actions === undefined ||
-        actions === null ||
-        actions.getBoundingClientRect().right <=
-          scroll.left + scroller.clientLeft + scroller.clientWidth + 0.5,
+      actionsInsideList: actions.every(
+        (action) => action.getBoundingClientRect().right <= listRight + 0.5,
+      ),
     };
   });
   expect(sides.pastLeft).toBeLessThanOrEqual(0.5);
@@ -123,9 +126,18 @@ test("a Sentry standing request uses the chat width and keeps its label inside a
   expect((await boxOf(card)).width).toBeCloseTo(available.width - inset, 0);
   await expectInColumn(card);
   const line = column.getByTestId("courier-bubble-line");
-  const marks = page.locator('[data-testid="chat-turn-minimap-hit-strip"]');
-  const [lineBox, marksBox] = await Promise.all([boxOf(line), boxOf(marks)]);
-  expect(Math.abs(lineBox.x + lineBox.width - marksBox.x)).toBeLessThanOrEqual(
+  const scroller = page.getByTestId("chat-messages-scroll");
+  const [lineBox, scrollerBox, scrollerMetrics] = await Promise.all([
+    boxOf(line),
+    boxOf(scroller),
+    scroller.evaluate((element) => ({
+      clientLeft: element.clientLeft,
+      clientWidth: element.clientWidth,
+    })),
+  ]);
+  const listRight =
+    scrollerBox.x + scrollerMetrics.clientLeft + scrollerMetrics.clientWidth;
+  expect(Math.abs(lineBox.x + lineBox.width - listRight)).toBeLessThanOrEqual(
     1,
   );
   await expectStacked([
