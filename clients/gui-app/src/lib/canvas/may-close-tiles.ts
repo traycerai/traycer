@@ -1,7 +1,7 @@
 import {
-  confirmCloseWithUnsentWords,
   focusOpenDraft,
-  tileWithUnsentWords,
+  mayEndDraft,
+  tileWithDraftToLose,
 } from "@/stores/comments/anchored-draft-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 
@@ -15,12 +15,8 @@ export function mayCloseTiles(
 ): boolean {
   const epicId = useEpicCanvasStore.getState().tabsById[tabId]?.epicId;
   if (epicId === undefined) return true;
-  const written = tileWithUnsentWords(epicId);
-  if (
-    written === null ||
-    !instanceIds.includes(written) ||
-    confirmCloseWithUnsentWords(epicId)
-  )
+  const written = tileWithDraftToLose(epicId);
+  if (written === null || !instanceIds.includes(written) || mayEndDraft(epicId))
     return true;
   focusOpenDraft(epicId);
   return false;

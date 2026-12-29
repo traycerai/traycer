@@ -40,7 +40,17 @@ import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { createHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { poolEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import {
+  HostRpcError,
+  HostTransportFailureError,
+} from "@traycer-clients/shared/host-transport/host-messenger";
+import { responseTimeoutMessage } from "@traycer-clients/shared/host-transport/transport-config";
+import {
+  markMayHaveReachedHost,
+  markTargetAnswer,
+} from "@traycer/protocol/host-transport/remote/rpc-types";
 import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
@@ -48,6 +58,8 @@ import {
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { epicEditArtboardV10 } from "@traycer/protocol/host/epic/artboard-edit";
 import { epicCreateCommentThreadV12 } from "@traycer/protocol/host/epic/contracts";
+import type { RpcErrorCode } from "@traycer/protocol/framework/versioned-rpc-types";
+import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 import {
   BOARD_PATH,
   quotedSelection,
@@ -73,6 +85,7 @@ import {
 import {
   composerEditorAt,
   typeIntoEditor,
+  UNANSWERED_SAVE_QUESTION,
 } from "./comment-submit-test-support";
 import { createPageCloud, newCloudPage } from "./page-cloud-test-support";
 import { STILL_COMMENT_SURFACE } from "@/components/comments/test-support/still-comment-surface";
@@ -102,7 +115,7 @@ vi.mock("@/components/ui/agent-spinning-dots", () => ({
 }));
 
 let messenger: MockHostMessenger<HostRpcRegistry>;
-let poolClient: HostClient<HostRpcRegistry>;
+let boxClient: HostClient<HostRpcRegistry>;
 const onClosed = vi.fn<() => void>();
 
 function storeDraft(overrides: Partial<AnchoredCommentDraft>): void {
@@ -143,7 +156,7 @@ function popover(captureFrameDocument: (path: string) => () => boolean) {
         epicId={EPIC_ID}
         artifactId={ARTIFACT_ID}
         tileId={TILE_ID}
-        hostClient={poolClient}
+        hostClient={boxClient}
         // The page commented on, in these trees, is what carries `data-page`.
         isOnPage={(target) => target.closest("[data-page]") !== null}
         onCreated={() => undefined}
@@ -209,8 +222,8 @@ beforeEach(() => {
   spine.setRequestContext(
     createRequestContextFixture({ origin: "renderer", bearerToken: "tok-1" }),
   );
-  poolClient = spine.createRequesterForHostId(POOL_HOST_ID);
-  mocks.taskClient = poolClient;
+  boxClient = spine.createRequesterForHostId(POOL_HOST_ID);
+  mocks.taskClient = boxClient;
   useAnchoredDraftStore.setState({ byEpicId: {} });
   useAuthStore
     .getState()
@@ -250,8 +263,8 @@ describe("a comment on a canvas tile on Traycer cloud", () => {
       })),
     }));
     onTestFinished(() => host.dispose());
-    poolClient = host.requester;
-    mocks.taskClient = poolClient;
+    boxClient = host.requester;
+    mocks.taskClient = boxClient;
     host.fates.push("dropped-ambiguous");
     const bridge = realBridge();
     onTestFinished(disposeBridges);
@@ -548,8 +561,8 @@ function cloudThatShowsThePageFirst(afterWrite: () => void) {
     afterWrite();
   });
   onTestFinished(() => host.dispose());
-  poolClient = host.requester;
-  mocks.taskClient = poolClient;
+  boxClient = host.requester;
+  mocks.taskClient = boxClient;
   return { fates: host.fates, saved };
 }
 
@@ -583,6 +596,14 @@ function erase(typed: string): void {
     const { to } = editor.state.selection;
     editor.commands.deleteRange({ from: to - typed.length, to });
   });
+}
+
+/** Takes all the words back out of the box. */
+function emptyTheBox(): void {
+  act(() => {
+    composerEditorAt(0).commands.clearContent(true);
+  });
+  expect(composerEditorAt(0).getText()).toBe("");
 }
 
 /** Sends the draft, the thread made and the answer to that lost. */
@@ -789,7 +810,9 @@ describe("a comment on a page that loads again before Traycer cloud answers", ()
 
   // The host answers a key it knows with what it saved under it, so changed
   // words sent under the first one would be lost.
-  it("sends words changed after a lost answer as a comment of their own", async () => {
+  it("sends words changed after a lost answer as a comment of their own, and ends the draft with no question", async () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    onTestFinished(() => confirm.mockRestore());
     const { fates, saved } = cloudThatShowsThePageFirst(() => undefined);
     fates.push("answered", "answered", "dropped-ambiguous");
     await sendAndLoseTheAnswer(saved);
@@ -799,6 +822,8 @@ describe("a comment on a page that loads again before Traycer cloud answers", ()
 
     await waitFor(() => expect(onClosed).toHaveBeenCalledOnce());
     expect(saved).toEqual(["written-1", "written-1"]);
+    expect(useAnchoredDraftStore.getState().byEpicId[EPIC_ID]).toBeUndefined();
+    expect(confirm).not.toHaveBeenCalled();
   });
 
   // Words changed after the send do not undo it, and as they were they are the
@@ -882,10 +907,7 @@ describe("a comment on a page that loads again before Traycer cloud answers", ()
       after: "the box was emptied and they were typed again",
       threads: 1,
       between: () => {
-        act(() => {
-          composerEditorAt(0).commands.clearContent(true);
-        });
-        expect(composerEditorAt(0).getText()).toBe("");
+        emptyTheBox();
         typeIntoEditor(composerEditorAt(0), "Needs attention");
         return Promise.resolve();
       },
@@ -904,6 +926,69 @@ describe("a comment on a page that loads again before Traycer cloud answers", ()
       expect(saved).toHaveLength(threads);
     },
   );
+
+  // The box holds the keys of what was sent with its text cleared too, and
+  // without them the same words would make a second thread.
+  it.each([
+    { box: "on screen", answer: "Cancel", saves: ["written-1"] },
+    { box: "on screen", answer: "OK", saves: ["written-1", "written-1"] },
+    { box: "off screen", answer: "Cancel", saves: ["written-1"] },
+  ])(
+    "asks before a pick of its relabelled element takes the emptied box $box, and after $answer has $saves.length of the same words saved",
+    async ({ box, answer, saves }) => {
+      const confirm = vi
+        .spyOn(window, "confirm")
+        .mockReturnValue(answer === "OK");
+      onTestFinished(() => confirm.mockRestore());
+      const { fates, saved } = cloudThatShowsThePageFirst(() => undefined);
+      fates.push("answered", "answered", "dropped-ambiguous");
+      await sendAndLoseTheAnswer(saved);
+      emptyTheBox();
+      if (box === "off screen") cleanup();
+
+      await openOn(
+        textSelection(null, {
+          tid: "written-1",
+          marker: 12,
+          textPreview: "Hello again",
+        }),
+        { adoptedText: null, source: null },
+      );
+
+      expect(confirm).toHaveBeenCalledExactlyOnceWith(UNANSWERED_SAVE_QUESTION);
+      if (box === "off screen") render(popover(captureLoads));
+      typeIntoEditor(composerEditorAt(0), "Needs attention");
+      pressComment();
+      await waitFor(() =>
+        expect(
+          useAnchoredDraftStore.getState().byEpicId[EPIC_ID],
+        ).toBeUndefined(),
+      );
+      expect(saved).toEqual(saves);
+    },
+  );
+
+  it("stays at a press off the page with the box emptied after a lost answer, and asks at one on it", async () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    onTestFinished(() => confirm.mockRestore());
+    const { fates, saved } = cloudThatShowsThePageFirst(() => undefined);
+    fates.push("answered", "answered", "dropped-ambiguous");
+    render(
+      <>
+        <p data-page>Page words</p>
+        <button type="button">Elsewhere</button>
+      </>,
+    );
+    await sendAndLoseTheAnswer(saved);
+    emptyTheBox();
+
+    await userEvent.click(screen.getByRole("button", { name: "Elsewhere" }));
+
+    expect(confirm).not.toHaveBeenCalled();
+    expect(useAnchoredDraftStore.getState().byEpicId[EPIC_ID]).toBeDefined();
+    await userEvent.click(screen.getByText("Page words"));
+    expect(confirm).toHaveBeenCalledExactlyOnceWith(UNANSWERED_SAVE_QUESTION);
+  });
 
   it("writes a new id when the same place is selected on a changed page", async () => {
     const { fates, saved } = cloudThatShowsThePageFirst(() => undefined);
@@ -962,5 +1047,210 @@ describe("a comment on a page that loads again before Traycer cloud answers", ()
     await waitFor(() => expect(onClosed).toHaveBeenCalledOnce());
     expect(saved).toEqual(["written-1"]);
     expect(page.writes).toBe(1);
+  });
+});
+
+/** A save the cloud never answered, so it may have gone through. */
+function neverAnswered(): never {
+  throw new HostTransportFailureError({
+    code: "RPC_ERROR",
+    message: "The connection dropped after the request was sent.",
+    requestId: "never-answered",
+    method: "epic.createCommentThread",
+    fatalDetails: null,
+  });
+}
+
+/** A save the host answered with a no, under `code`. */
+function refusedAs(
+  code: RpcErrorCode,
+  fatalDetails: FatalErrorDetails | null,
+): () => never {
+  return () => {
+    const error = new HostRpcError({
+      code,
+      message: "The host turned the save away.",
+      requestId: "refused",
+      method: "epic.createCommentThread",
+      fatalDetails,
+    });
+    markTargetAnswer(error);
+    throw error;
+  };
+}
+
+/** A no to the comment itself, which the same words would get every time. */
+const refused = refusedAs("E_INVALID_ARGUMENT", null);
+
+/** A computer that could not check the sign-in just now, and says to ask again. */
+const signInUnchecked = refusedAs("UNAUTHORIZED", {
+  code: "UNAUTHORIZED",
+  reason: "The sign-in could not be checked.",
+  incompatibleMethods: null,
+  upgradeGuidance: null,
+  retryable: true,
+});
+
+/** What the cloud does with every save from here on. */
+function cloudMeetsASaveWith(save: () => never): void {
+  messenger.setHandlers({
+    "epic.listCollaborators": () => ({
+      collaborators: [],
+      collaboratorsAvailable: true,
+    }),
+    "epic.createCommentThread": save,
+  });
+}
+
+/** Moves the task to a computer that answers no save in time. */
+function useAComputerThatTimesOut(): void {
+  const computer = createKeyedLostAnswerHost("local", () => ({
+    "epic.listCollaborators": () => ({
+      collaborators: [],
+      collaboratorsAvailable: true,
+    }),
+    "epic.createCommentThread": () => {
+      const error = new HostTransportFailureError({
+        code: "RPC_ERROR",
+        message: responseTimeoutMessage(30_000),
+        requestId: "timed-out",
+        method: "epic.createCommentThread",
+        fatalDetails: null,
+      });
+      markMayHaveReachedHost(error);
+      throw error;
+    },
+  }));
+  onTestFinished(() => computer.dispose());
+  recordNegotiatedHostManifest(mockLocalHostEntry.hostId, {
+    "epic.createCommentThread": epicCreateCommentThreadV12.schemaVersion,
+  });
+  boxClient = computer.requester;
+  mocks.taskClient = computer.requester;
+}
+
+describe("a comment whose send failed", () => {
+  /** Words on an element that has an id, sent from beside its page. */
+  function sendFromBesideThePage(): void {
+    storeDraft({
+      anchor: {
+        kind: "element",
+        artboard: BOARD_PATH,
+        elementId: "t",
+        label: "p",
+      },
+    });
+    render(<p data-page>Page words</p>);
+    renderPopover(() => () => true);
+  }
+
+  /** A press on the page closes a box that has nothing to lose. */
+  async function emptyTheBoxAndPressThePage(): Promise<void> {
+    emptyTheBox();
+    await userEvent.click(screen.getByText("Page words"));
+  }
+
+  const box = () => screen.queryByRole("dialog", { name: "New comment" });
+
+  it.each([
+    {
+      failed: "the cloud refused",
+      arrange: () => cloudMeetsASaveWith(refused),
+      asked: [],
+    },
+    {
+      failed: "a computer did not answer in time",
+      arrange: useAComputerThatTimesOut,
+      asked: [[UNANSWERED_SAVE_QUESTION]],
+    },
+  ])(
+    "asks $asked.length times at a press on the page with the box emptied, after $failed",
+    async ({ arrange, asked }) => {
+      const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+      onTestFinished(() => confirm.mockRestore());
+      arrange();
+      sendFromBesideThePage();
+      await screen.findByRole("alert");
+      await pressSettled();
+
+      await emptyTheBoxAndPressThePage();
+
+      expect(confirm.mock.calls).toEqual(asked);
+      expect(box() !== null).toBe(asked.length > 0);
+    },
+  );
+
+  /** A send the cloud never answers, the same words sent again, the box emptied. */
+  async function loseASendAndTryAgain(arrange: () => void): Promise<void> {
+    cloudMeetsASaveWith(neverAnswered);
+    sendFromBesideThePage();
+    await waitFor(() => expect(sentMethods()).toHaveLength(1));
+    await pressSettled();
+    arrange();
+    pressComment();
+    await screen.findByRole("alert");
+    await pressSettled();
+    emptyTheBox();
+  }
+
+  // Only an answer from the host that has the key settles that key.
+  it.each([
+    {
+      again: "refused",
+      arrange: () => cloudMeetsASaveWith(refused),
+      asked: [],
+    },
+    {
+      again: "not sent",
+      // The client itself refuses it, before anything leaves.
+      arrange: () => boxClient.getRequestContext()?.credentials.release(),
+      asked: [[UNANSWERED_SAVE_QUESTION]],
+    },
+    {
+      again: "refused the access",
+      arrange: () => cloudMeetsASaveWith(refusedAs("FORBIDDEN", null)),
+      asked: [[UNANSWERED_SAVE_QUESTION]],
+    },
+    {
+      again: "answered that this write had not started",
+      arrange: () =>
+        cloudMeetsASaveWith(refusedAs("E_WRITE_NOT_STARTED", null)),
+      asked: [[UNANSWERED_SAVE_QUESTION]],
+    },
+    {
+      again: "turned away with the sign-in unchecked",
+      arrange: () => cloudMeetsASaveWith(signInUnchecked),
+      asked: [[UNANSWERED_SAVE_QUESTION]],
+    },
+  ])(
+    "asks $asked.length times with the box emptied, after a send with no answer was tried again and $again",
+    async ({ arrange, asked }) => {
+      const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+      onTestFinished(() => confirm.mockRestore());
+      await loseASendAndTryAgain(arrange);
+
+      await userEvent.click(screen.getByText("Page words"));
+
+      expect(confirm.mock.calls).toEqual(asked);
+      expect(box() !== null).toBe(asked.length > 0);
+    },
+  );
+
+  // An ended sign-in is answered before the key is looked at.
+  it("asks before a pick elsewhere takes the emptied box, after a send with no answer was tried again with the sign-in ended", async () => {
+    onTestFinished(disposeBridges);
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    onTestFinished(() => confirm.mockRestore());
+    await loseASendAndTryAgain(() =>
+      cloudMeetsASaveWith(refusedAs("UNAUTHORIZED", null)),
+    );
+
+    await pick(40, "other");
+
+    expect(confirm).toHaveBeenCalledExactlyOnceWith(UNANSWERED_SAVE_QUESTION);
+    expect(
+      useAnchoredDraftStore.getState().byEpicId[EPIC_ID]?.selection?.element
+        .tid,
+    ).toBe("t");
   });
 });
