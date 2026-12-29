@@ -1,4 +1,8 @@
-import type { TaggedLedgerEntry, TurnPublication } from "./turn-records";
+import type {
+  TaggedLedgerEntry,
+  TurnPublication,
+  TurnTarget,
+} from "./turn-records";
 import { carryFocusedReplies, type FocusedTurn } from "./focused-replies";
 import type { ActivityReply } from "./activity-reply-reads";
 import { displayedIds } from "./drawn-screen";
@@ -206,6 +210,11 @@ interface LedgerRecordEntry<T> {
   readonly touchedAt: number;
 }
 
+interface WindowPublication extends TurnPublication {
+  readonly targets?: ReadonlyMap<string, TurnTarget>;
+  readonly offers?: Iterable<TaggedLedgerEntry>;
+}
+
 interface PublishedRow {
   readonly turnId: string;
   readonly rowId: string;
@@ -228,6 +237,17 @@ interface TurnLayout {
   readonly touched: ReadonlyMap<string, number>;
 }
 
+function placedOrdinal(
+  window: TranscriptWindow,
+  epoch: number,
+  row: Pick<PublishedRow, "rowId" | "ordinal">,
+): number | null {
+  return (
+    skeletonOrdinalByRowId(window.skeleton).get(row.rowId) ??
+    (epoch === window.epoch ? row.ordinal : null)
+  );
+}
+
 /**
  * Placement is independent of body currency. Follow an indexed anchor by
  * name, including chains of as-yet unindexed rows. A reader awaiting a new
@@ -236,9 +256,9 @@ interface TurnLayout {
 function publishedRows(window: TranscriptWindow, publication: TurnPublication) {
   const indexed = skeletonOrdinalByRowId(window.skeleton);
   const previous = new Map(
-    window.turnLayout?.rows.map((row) => [row.rowId, row]),
+    window.turnLayout?.rows.map((row, index) => [row.rowId, { row, index }]),
   );
-  const byId = new Set<string>();
+  const byId = new Map<string, PublishedRow>();
   const after = new Map<string, PublishedRow[]>();
   const roots: PublishedRow[] = [];
   for (const [turnId, { manifest }] of publication.published) {
@@ -246,11 +266,10 @@ function publishedRows(window: TranscriptWindow, publication: TurnPublication) {
     let anchor = placement.afterRowId;
     for (const row of placement.rows) {
       const { rowId, hidden } = row;
-      const old = publication.frozen.has(turnId) && previous.get(rowId);
+      const old = publication.frozen.has(turnId) && previous.get(rowId)?.row;
       const ordinal = old
         ? old.ordinal
-        : (indexed.get(rowId) ??
-          (placement.epoch === window.epoch ? row.ordinal : null));
+        : placedOrdinal(window, placement.epoch, row);
       const at = old
         ? old.at
         : (ordinal ??
@@ -258,7 +277,7 @@ function publishedRows(window: TranscriptWindow, publication: TurnPublication) {
             ? 0
             : (indexed.get(anchor) ?? window.rowCount - 1) + 1));
       const placed = { turnId, rowId, ordinal, at, hidden };
-      byId.add(rowId);
+      byId.set(rowId, placed);
       if (!old && ordinal === null && anchor !== null) {
         const children = after.get(anchor) ?? [];
         children.push(placed);
@@ -267,20 +286,36 @@ function publishedRows(window: TranscriptWindow, publication: TurnPublication) {
       anchor = rowId;
     }
   }
-  return orderPublishedRows(roots, byId, after);
+  return orderPublishedRows(roots, byId, after, previous);
 }
 
 function orderPublishedRows(
   roots: PublishedRow[],
-  byId: ReadonlySet<string>,
-  after: ReadonlyMap<string, PublishedRow[]>,
+  byId: ReadonlyMap<string, PublishedRow>,
+  after: Map<string, PublishedRow[]>,
+  previous: ReadonlyMap<string, { index: number }>,
 ) {
+  // Rechecking one owner can move it to the end of the reducer map.
+  // In a tie preserve the actual screen order, including when a chain
+  // freezes and each child becomes a root at the same insertion slot.
+  const rank = (row: PublishedRow) =>
+    previous.get(row.rowId)?.index ?? previous.size;
   for (const [id, children] of after) {
-    if (!byId.has(id)) roots.push(...children);
+    const parent = byId.get(id);
+    if (!parent) roots.push(...children);
+    else if (parent.ordinal !== null) {
+      // A frozen sibling already sits at this slot. Resolve children of
+      // indexed parents before sorting so a partial check keeps that tie.
+      for (const child of children)
+        roots.push({ ...child, at: parent.ordinal + 1 });
+      after.delete(id);
+    } else if (children.length > 1) children.sort((a, b) => rank(a) - rank(b));
   }
   roots.sort(
     (a, b) =>
-      a.at - b.at || Number(a.ordinal !== null) - Number(b.ordinal !== null),
+      a.at - b.at ||
+      Number(a.ordinal !== null) - Number(b.ordinal !== null) ||
+      rank(a) - rank(b),
   );
   const rows: PublishedRow[] = [];
   const stack = roots.reverse();
@@ -290,9 +325,8 @@ function orderPublishedRows(
     rows.push(row);
     const children = after.get(row.rowId);
     if (children) {
-      const at = row.ordinal === null ? row.at : row.ordinal + 1;
       for (let i = children.length - 1; i >= 0; i--)
-        stack.push({ ...children[i], at });
+        stack.push({ ...children[i], at: row.at });
     }
   }
   return rows;
@@ -332,7 +366,7 @@ function publishedSpans(
 /** Rebuild only on membership, placement or proof changes, never per token. */
 function seatTurnPublication(
   window: TranscriptWindow,
-  turns: TurnPublication,
+  turns: WindowPublication,
 ): TranscriptWindow {
   const rows = publishedRows(window, turns);
   const order = new Set(rows.map((row) => row.turnId));
@@ -429,7 +463,7 @@ function seatTurnPublication(
  */
 export function installTurnPublication(
   window: TranscriptWindow,
-  turns: TurnPublication,
+  turns: WindowPublication,
 ): TranscriptWindow {
   const layout = window.turnLayout;
   if (window.turns === turns) return window;
@@ -462,7 +496,7 @@ function assistantOwner(message: OpenMessage) {
 function replaceTurnEntry(
   window: TranscriptWindow,
   layout: TurnLayout,
-  turns: TurnPublication,
+  turns: WindowPublication,
   {
     ref,
     next,
@@ -578,7 +612,7 @@ class SelectionMap<
 
 function selectedLedger(
   layout: TurnLayout,
-  turns: TurnPublication,
+  turns: WindowPublication,
   revision: number,
 ): RecordLedger {
   return {
@@ -599,7 +633,7 @@ function selectedLedger(
 function protectedTurns(
   window: TranscriptWindow,
   layout: TurnLayout,
-  turns: TurnPublication,
+  turns: WindowPublication,
   {
     visible,
     required,
@@ -609,20 +643,64 @@ function protectedTurns(
   const pinned = new Set(required);
   const screen = displayedIds(window);
   const tail = transcriptTailEnd(window) - 1;
-  for (const { turnId, ordinal, rowId } of layout.rows) {
-    if (
-      ordinal === null ||
-      ordinal === tail ||
-      ordinal === window.rowCount - 1 ||
-      screen?.has(rowId) ||
-      pinned.has(ordinal) ||
-      (visible && overlapsDemand(visible, ordinal, ordinal + 1))
-    )
-      held.add(turnId);
+  const needed = (rowId: string, ordinal: number | null) =>
+    ordinal === null ||
+    ordinal === tail ||
+    ordinal === window.rowCount - 1 ||
+    screen?.has(rowId) ||
+    pinned.has(ordinal) ||
+    (visible && overlapsDemand(visible, ordinal, ordinal + 1));
+  for (const { turnId, ordinal, rowId } of layout.rows)
+    if (needed(rowId, ordinal)) held.add(turnId);
+  // A requested group can be waiting for its first complete selection.
+  // Honour both its new placement and any picture it will replace.
+  for (const id of turns.frozen) {
+    const placement = turns.targets?.get(id)?.manifest.placement;
+    if (!placement) continue;
+    for (const row of placement.rows) {
+      if (needed(row.rowId, placedOrdinal(window, placement.epoch, row)))
+        held.add(id);
+    }
   }
   for (const id of held)
     for (const dependency of turns.linked.get(id) ?? []) held.add(dependency);
   return held;
+}
+
+// Rebuild the pins without retaining the old staging iterator. The session
+// forwards dropped published and frozen ids to the reducer and releases reads.
+function withoutTurns(
+  turns: WindowPublication,
+  dropped: ReadonlySet<string>,
+): WindowPublication {
+  const published = new Map(turns.published);
+  const frozen = new Set(turns.frozen);
+  const linked = new Map(turns.linked);
+  const targets = new Map(turns.targets);
+  for (const id of dropped) {
+    published.delete(id);
+    frozen.delete(id);
+    linked.delete(id);
+    targets.delete(id);
+  }
+  const staged = [...(turns.offers ?? turns.staged)];
+  if (turns.offers) {
+    for (const id of frozen) {
+      const target = targets.get(id);
+      if (!target) continue;
+      for (const entry of target.entries()) staged.push(entry);
+    }
+  }
+  return {
+    ...turns,
+    published,
+    frozen,
+    linked,
+    targets,
+    staged,
+    changed: undefined,
+    stagedChange: undefined,
+  };
 }
 
 /** Publication is also the unit of eviction. A span may contain only one
@@ -643,37 +721,44 @@ function evictTurns(
       ? window
       : { ...window, evictionTerminal: "none" as const };
   const held = protectedTurns(window, layout, turns, options);
-  const published = new Map(turns.published);
-  const candidates = [...published.keys()]
+  const eligible = new Set(turns.published.keys());
+  for (const id of turns.frozen) if (turns.targets?.has(id)) eligible.add(id);
+  const candidates = [...eligible]
     .filter((id) => !held.has(id))
     .sort(
       (a, b) => (layout.touched.get(a) ?? 0) - (layout.touched.get(b) ?? 0),
     );
+  const dropped = new Set<string>();
   let bytes = size(window);
+  // A retag, or a move between linked owners, can share the old body.
+  // Only the final release of a body can count towards the budget.
+  const accounted = new Set(
+    Array.from(turns.offers ?? [], (entry) => entry.record),
+  );
+  const release = (entry: TaggedLedgerEntry) => {
+    if (accounted.has(entry.record)) return;
+    bytes -= entry.bytes;
+    accounted.add(entry.record);
+  };
+  const drop = (id: string) => {
+    if (dropped.has(id)) return;
+    dropped.add(id);
+    const published = turns.published.get(id);
+    const staged = turns.frozen.has(id) && turns.targets?.get(id);
+    for (const entry of published?.entries() ?? []) {
+      bytes -= overhead;
+      release(entry);
+    }
+    if (staged) for (const entry of staged.entries()) release(entry);
+  };
   for (const id of candidates) {
     if (bytes <= maxBytes) break;
-    const drop = (key: string) => {
-      const group = published.get(key);
-      if (!group) return;
-      for (const entry of group.entries()) bytes -= entry.bytes + overhead;
-      published.delete(key);
-    };
     drop(id);
     for (const member of turns.linked.get(id) ?? []) drop(member);
   }
-  // Session follows up with 'evict' so the reducer and reads release their
-  // own pins. Until then staged/transfer bytes still belong to this window.
-  const next =
-    published.size === turns.published.size
-      ? window
-      : seatTurnPublication(window, {
-          ...turns,
-          published,
-          changed: undefined,
-          stagedChange: undefined,
-          // Detach the iterator from the old publication immediately.
-          staged: [...turns.staged],
-        });
+  const next = dropped.size
+    ? seatTurnPublication(window, withoutTurns(turns, dropped))
+    : window;
   const evictionTerminal =
     size(next) > maxBytes ? "over-budget-accepted" : "none";
   return next.evictionTerminal === evictionTerminal
@@ -781,7 +866,7 @@ export function transcriptIndexOf(
 
 export interface TranscriptWindow {
   /** Present only on the manifest line. Published entries also own unplaced rows. */
-  readonly turns?: TurnPublication;
+  readonly turns?: WindowPublication;
   readonly turnLayout?: TurnLayout;
   /** Same rest token while only this assistant turn changes. */
   readonly messageUpdate?: {

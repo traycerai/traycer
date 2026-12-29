@@ -113,6 +113,95 @@ describe("manifest window", () => {
     expect(transcriptWindowChargedBytes(touched)).toBe(m.bytes + e.bytes);
   });
 
+  it("keeps the order of unindexed rows after a partial check and reconnect", () => {
+    const a = selection("a", null, tagged(turnMessage("a", "first"), "a"));
+    const b = selection("b", null, tagged(turnMessage("b", "second"), "b"));
+    b.manifest.placement.afterRowId = "a";
+    const start = installTurnPublication(
+      emptyTranscriptWindow(),
+      publish(a, b),
+    );
+    const checked = installTurnPublication(start, publish(b, a));
+    const frozen = installTurnPublication(checked, {
+      ...publish(b, a),
+      frozen: new Set(["t/a", "t/b"]),
+    });
+    for (const window of [start, checked, frozen])
+      expect(
+        hydratedRecords(window).messages.map((message) => message.messageId),
+      ).toEqual(["a", "b"]);
+  });
+
+  it("uses screen order to break ties between children of a shared anchor", () => {
+    const parent = selection("parent", 0);
+    const a = selection("a", null);
+    const b = selection("b", null);
+    a.manifest.placement.afterRowId = "parent";
+    b.manifest.placement.afterRowId = "parent";
+    const start = installTurnPublication(
+      { ...emptyTranscriptWindow(), rowCount: 1 },
+      publish(parent, a, b),
+    );
+    const checked = installTurnPublication(start, publish(parent, b, a));
+    expect(checked.turnLayout?.rows).toEqual(start.turnLayout?.rows);
+    const partial = installTurnPublication(checked, {
+      ...publish(parent, b, a),
+      frozen: new Set(["t/a"]),
+    });
+    expect(partial.turnLayout?.rows).toEqual(start.turnLayout?.rows);
+  });
+
+  it("evicts an unseen staged group while preserving demanded targets and offers", () => {
+    const cold = tagged(turnMessage("a", "a".repeat(9 * 1024 * 1024)), "10");
+    const hot = tagged(turnMessage("b", "waiting"), "11");
+    const offer = tagged(turnMessage("c", "available"), "12");
+    const pending = (id: string, ordinal: number, entry: TaggedLedgerEntry) => {
+      const target = selection(id, ordinal, entry);
+      const missing: RecordRef = {
+        kind: "message",
+        id: id + "-sibling",
+        tag: "13",
+      };
+      return {
+        ...target,
+        manifest: {
+          ...target.manifest,
+          order: [...target.manifest.order, missing],
+        },
+        missing: [missing],
+      };
+    };
+    const targets = new Map([
+      ["t/a", pending("a", 0, cold)],
+      ["t/b", pending("b", 1, hot)],
+    ]);
+    const publication = {
+      ...publish(),
+      targets,
+      offers: [offer],
+      staged: [offer, cold, hot],
+      frozen: new Set(targets.keys()),
+    };
+    const window = installTurnPublication(
+      { ...emptyTranscriptWindow(), rowCount: 3 },
+      publication,
+    );
+    const budget = 8 * 1024 * 1024;
+    const protect = evictTranscriptWindowToBudget(window, budget, visible, [1]);
+    expect(protect.hydratedBytes).toBe(cold.bytes + hot.bytes + offer.bytes);
+    const next = evictTranscriptWindowToBudget(
+      window,
+      budget,
+      { fromOrdinal: 1, toOrdinal: 2 },
+      [],
+    );
+    expect(next.hydratedBytes).toBe(hot.bytes + offer.bytes);
+    expect(next.turns?.frozen).toEqual(new Set(["t/b"]));
+    expect(next.turns?.targets?.has("t/a")).toBe(false);
+    expect([...(next.turns?.staged ?? [])]).toEqual([offer, hot]);
+    expect(next.evictionTerminal).toBe("none");
+  });
+
   it("charges a visible 9 MiB replacement once per body through reconnect, then releases the old picture and cold group", () => {
     const old = tagged(turnMessage("a", "a".repeat(9 * 1024 * 1024)), "a10");
     const next = tagged(turnMessage("a", "b".repeat(9 * 1024 * 1024)), "a11");
