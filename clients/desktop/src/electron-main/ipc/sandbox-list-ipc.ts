@@ -1,7 +1,9 @@
 import type { WebContents } from "electron";
-import { isListRead } from "@traycer/protocol/common/list-read";
+import { z } from "zod";
+import { isListRead, type ListRead } from "@traycer/protocol/common/list-read";
 import {
   CHECK_BODY_BYTES,
+  PATCH_COMPARE_ROWS,
   listCheckRequestSchemas,
 } from "@traycer/protocol/common/list-check";
 import { listVolume } from "@traycer/protocol/common/list-volume";
@@ -47,7 +49,15 @@ function validRequest(value: unknown): value is SandboxListSend {
   }
 }
 
+const patchCounts = z.strictObject({
+  changedRows: z.int().positive().max(PATCH_COMPARE_ROWS),
+  activityOnlyRows: z.int().nonnegative().max(PATCH_COMPARE_ROWS),
+  activityOnlyBytes: z.int().nonnegative(),
+  avoidableBytes: z.int().nonnegative(),
+});
+
 interface PendingRead {
+  read?: ListRead;
   proxy: string | null;
   phase: "ready" | "sending" | "ordinary" | "checked";
   release(): void;
@@ -108,6 +118,7 @@ export function registerSandboxListIpc(
       if (!entry || entry.phase !== "ready" || !validRequest(request))
         throw new Error("Invalid sandbox list request");
       entry.phase = "sending";
+      entry.read = request.read;
       const proxy = entry.proxy;
       entry.proxy = null;
       const response = await exchangeSandboxList(serverBaseUrl, proxy, request);
@@ -126,7 +137,7 @@ export function registerSandboxListIpc(
   // the query in the originating window adopts that particular response.
   bridge.handleInvoke(
     RunnerHostInvoke.finishSandboxList,
-    ({ sender }, id, outcome) => {
+    ({ sender }, id, outcome, patch) => {
       const entry =
         typeof id === "number" ? reads.get(sender)?.get(id) : undefined;
       if (!entry) return;
@@ -136,6 +147,19 @@ export function registerSandboxListIpc(
         listVolume.note("sandboxes", "fallbacks");
       if (outcome === "accept" || outcome === "accept-whole")
         listVolume.note("sandboxes", "accepted");
+      if (
+        outcome === "accept" &&
+        entry.phase === "checked" &&
+        entry.read &&
+        patch
+      ) {
+        const counts = patchCounts.safeParse(patch);
+        if (
+          counts.success &&
+          counts.data.activityOnlyRows <= counts.data.changedRows
+        )
+          listVolume.sandboxPatch(entry.read, counts.data);
+      }
     },
   );
 }

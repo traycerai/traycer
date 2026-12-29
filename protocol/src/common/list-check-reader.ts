@@ -1,3 +1,4 @@
+import type { SandboxPatchCounts } from "./list-volume";
 import { canonicalJsonSha256 } from "../environment/canonical-sha256";
 import {
   CHECK_BODY_BYTES,
@@ -67,6 +68,7 @@ export interface ListCheckRead<T> {
 
 export interface ListCheckCandidate<T> {
   value: T;
+  sandboxPatch?: SandboxPatchCounts;
   /** Call only at complete adoption. A retired scope can deliver but cannot install. */
   commit(): boolean;
   discard(): void;
@@ -230,6 +232,51 @@ function prepare(scope: ListCheckScope, input: Base) {
   return { attempt, base, mapped: map !== undefined };
 }
 
+// Compare raw rows so a field unknown to this client still counts as a
+// real change. An unchanged row would cost its old index in the order array.
+function measureSandboxPatch(
+  rows: readonly Data[],
+  order: readonly (Data | number)[],
+): SandboxPatchCounts | undefined {
+  const indices = new Map(rows.map((row, index) => [row.id, index]));
+  const counts = {
+    changedRows: 0,
+    activityOnlyRows: 0,
+    activityOnlyBytes: 0,
+    avoidableBytes: 0,
+  };
+  let sameOrder = rows.length === order.length;
+  for (const [position, slot] of order.entries()) {
+    if (typeof slot === "number") {
+      if (slot !== position) sameOrder = false;
+      continue;
+    }
+    counts.changedRows++;
+    const index = indices.get(slot.id);
+    if (index === undefined) continue;
+    if (index !== position) sameOrder = false;
+    const { lastActivityAt: before, ...previous } = rows[index];
+    const { lastActivityAt: after, ...current } = slot;
+    if (
+      before === after ||
+      canonicalJsonStringify(previous) !== canonicalJsonStringify(current)
+    )
+      continue;
+    const bytes = encode.encode(JSON.stringify(slot)).length;
+    counts.activityOnlyRows++;
+    counts.activityOnlyBytes += bytes;
+    counts.avoidableBytes += bytes - String(index).length;
+  }
+  if (!counts.changedRows) return undefined;
+  if (sameOrder && counts.changedRows === counts.activityOnlyRows) {
+    // The fixed-length digests cancel out when the entire patch disappears.
+    counts.avoidableBytes =
+      encode.encode(JSON.stringify({ kind: "patch", order })).length -
+      '{"kind":"unchanged"}'.length;
+  }
+  return counts;
+}
+
 function rebuild(
   scope: ListCheckScope,
   input: Base,
@@ -241,6 +288,7 @@ function rebuild(
   if (!parsed.success || parsed.data.base !== check.base) return null;
   const answer = parsed.data;
   let data: Data;
+  let sandboxPatch: SandboxPatchCounts | undefined;
   if (answer.kind === "whole") {
     // Keep original members even when a schema parser would omit them.
     if (!body || typeof body !== "object" || !("data" in body)) return null;
@@ -264,6 +312,8 @@ function rebuild(
         ids.add(id);
         next.push(row);
       }
+      if (operation === "sandboxes")
+        sandboxPatch = measureSandboxPatch(rows, answer.order);
       data = { [operation]: next };
     }
   }
@@ -272,7 +322,9 @@ function rebuild(
     "changeCursor" in answer
       ? { ...data, changeCursor: answer.changeCursor }
       : data;
-  return usable(scope, ordinary) ? { ordinary, kind: answer.kind } : null;
+  return usable(scope, ordinary)
+    ? { ordinary, kind: answer.kind, sandboxPatch }
+    : null;
 }
 
 async function exchange<T>(
@@ -494,6 +546,8 @@ export class ListCheckReader {
               rebuild(scope, input, check, response.body);
             if (verified) {
               candidate = stage(verified.ordinary, true);
+              if (verified.sandboxPatch)
+                candidate.sandboxPatch = verified.sandboxPatch;
               whole = verified.kind === "whole";
             }
           } catch {

@@ -507,8 +507,13 @@ export function buildAuthBridge(): AuthBridgeSurface {
       prepare: () => invokeRunnerHost(RunnerHostInvoke.prepareSandboxList),
       send: (id, request) =>
         invokeRunnerHost(RunnerHostInvoke.sendSandboxList, id, request),
-      finish: (id, outcome) =>
-        invokeRunnerHost(RunnerHostInvoke.finishSandboxList, id, outcome),
+      finish: (id, outcome, patch) =>
+        invokeRunnerHost(
+          RunnerHostInvoke.finishSandboxList,
+          id,
+          outcome,
+          patch,
+        ),
     },
     listSandboxes: (bearerToken, read) =>
       invokeRunnerHost(

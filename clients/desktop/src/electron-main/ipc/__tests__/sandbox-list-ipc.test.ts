@@ -237,3 +237,63 @@ it("refuses a host-filtered body on the account bridge before dispatch", async (
   await transport.finish(id, "discard");
   expect(send).not.toHaveBeenCalled();
 });
+
+it("aggregates adopted patches once per validated label in the local volume minute, without changing the HTTP report", async () => {
+  const log = vi.fn();
+  const close = listVolume.start("desktop", "2.0.0", () => true, log);
+  const counts = {
+    changedRows: 3,
+    activityOnlyRows: 2,
+    activityOnlyBytes: 1300,
+    avoidableBytes: 1298,
+  };
+  const receive = async (read: SandboxListSend["read"]) => {
+    const { id } = await transport.prepare();
+    send.mockResolvedValueOnce(new Response("{}"));
+    await transport.send(id, { ...request, read });
+    return id;
+  };
+  try {
+    const first = await receive("chat-dock:timer");
+    await transport.finish(first, "accept", counts);
+    await transport.finish(first, "accept", counts);
+    await transport.finish(await receive("chat-dock:timer"), "accept", counts);
+    await transport.finish(
+      await receive("account-refresh:ring"),
+      "accept",
+      counts,
+    );
+    await transport.finish(await receive("chat-dock:timer"), "discard", counts);
+    await transport.finish(await receive("chat-dock:timer"), "accept", {
+      ...counts,
+      changedRows: -1,
+    });
+    const extra = { ...counts, detail: "unexpected" };
+    await transport.finish(await receive("chat-dock:timer"), "accept", extra);
+    const ordinary = await transport.prepare();
+    send.mockResolvedValueOnce(new Response("{}"));
+    await transport.send(ordinary.id, { ...request, body: null });
+    await transport.finish(ordinary.id, "accept", counts);
+    vi.advanceTimersByTime(60_000);
+    expect(log).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        sandboxPatches: [
+          {
+            read: "chat-dock:timer",
+            changedRows: 6,
+            activityOnlyRows: 4,
+            activityOnlyBytes: 2600,
+            avoidableBytes: 2596,
+          },
+          { read: "account-refresh:ring", ...counts },
+        ],
+      }),
+    );
+    const header = listVolume.header("account-refresh:ring", true);
+    expect(header).toMatch(/;sandboxes\/6\/0\/\d+$/);
+    vi.advanceTimersByTime(60_000);
+    expect(log.mock.calls[1][0]).not.toHaveProperty("sandboxPatches");
+  } finally {
+    close();
+  }
+});
