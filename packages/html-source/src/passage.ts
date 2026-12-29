@@ -3,6 +3,7 @@ import { pageText, type PageTextPiece } from "./page-text";
 import {
   passageFinder,
   SEARCHED_PAGE_MAX_CHARS,
+  type CountedPassage,
   type FindPassage,
   type Passage,
 } from "./passages";
@@ -14,36 +15,7 @@ export interface LocatedPassage {
    */
   readonly offset: number;
   /** The quote with the words that are beside it in the page now. */
-  readonly passage: Passage;
-}
-
-function finderIn(html: string): FindPassage<PageTextPiece> {
-  const pieces = html.length > SEARCHED_PAGE_MAX_CHARS ? null : pageText(html);
-  return pieces === null
-    ? () => null
-    : passageFinder(pieces, SEARCHED_PAGE_MAX_CHARS);
-}
-
-function located(
-  find: FindPassage<PageTextPiece>,
-  passage: Passage,
-  edited: boolean,
-): LocatedPassage | null {
-  const found = find(passage, edited);
-  if (found === null) return null;
-  const { start, before, after } = found;
-  return {
-    offset: start.piece.offset + start.at,
-    passage: { quote: passage.quote, before, after },
-  };
-}
-
-/** The one place where the quote stands with the words on both sides of it. */
-export function findPassage(
-  html: string,
-  passage: Passage,
-): LocatedPassage | null {
-  return located(finderIn(html), passage, false);
+  readonly passage: CountedPassage;
 }
 
 interface SearchedPage {
@@ -52,23 +24,46 @@ interface SearchedPage {
 }
 const searched = new WeakMap<HtmlSource, SearchedPage>();
 
+function searchedPage(html: string): SearchedPage {
+  const pieces = html.length > SEARCHED_PAGE_MAX_CHARS ? null : pageText(html);
+  return {
+    find:
+      pieces === null
+        ? () => null
+        : passageFinder(pieces, SEARCHED_PAGE_MAX_CHARS),
+    located: new Map(),
+  };
+}
+
 /**
- * `findPassage` for a page that may have changed since the passage was read
- * from it. The page is read once, however many passages are looked for.
+ * Where a passage that was kept from a page stands in its file, which may have
+ * changed since. The page is read once, however many passages are looked for.
  */
 export function locatePassage(
   source: HtmlSource,
-  passage: Passage,
+  { quote, before, after }: Passage,
 ): LocatedPassage | null {
   let page = searched.get(source);
   if (page === undefined) {
-    page = { find: finderIn(source.text), located: new Map() };
+    page = searchedPage(source.text);
     searched.set(source, page);
   }
-  const key = JSON.stringify([passage.quote, passage.before, passage.after]);
+  const key = JSON.stringify([quote, before, after]);
   let place = page.located.get(key);
   if (place === undefined) {
-    place = located(page.find, passage, true);
+    const found = page.find({ quote, before, after }, "edited");
+    place =
+      found === null
+        ? null
+        : {
+            offset: found.start.piece.offset + found.start.at,
+            passage: {
+              quote,
+              before: found.before,
+              after: found.after,
+              quoteCount: found.quoteCount,
+            },
+          };
     page.located.set(key, place);
   }
   return place;

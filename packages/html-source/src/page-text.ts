@@ -30,11 +30,15 @@ const TABLE_CELLS = new Set(["td", "th", "caption"]);
  * one, or none at all. */
 const NOT_RAW_IN = new Set(["svg", "math", "select"]);
 
+/** No page made to be read has more of them inside each other, and each end tag
+ * is looked for in all that are open. */
+const NOT_RAW_DEPTH_MAX = 32;
+
 const STEP_CHARS = 8 * 1024;
 
 class TextTokenizer extends Tokenizer {
-  read(html: string): void {
-    for (let start = 0; start < html.length; start += STEP_CHARS) {
+  read(html: string, goesOn: () => boolean): void {
+    for (let start = 0; start < html.length && goesOn(); start += STEP_CHARS) {
       const end = start + STEP_CHARS;
       this.write(html.slice(start, end), end >= html.length);
       // No attribute is needed, and it compares each with all it holds.
@@ -88,6 +92,7 @@ export function pageText(html: string): readonly PageTextPiece[] | null {
         // A list to choose from can't close itself.
         if (NOT_RAW_IN.has(tagName) && (tagName === "select" || !selfClosing))
           special.push(tagName);
+        if (special.length > NOT_RAW_DEPTH_MAX) isCertain = false;
         if (mode !== undefined) {
           if (special.length > 0 && (selfClosing || special.includes("select")))
             isCertain = false;
@@ -130,6 +135,6 @@ export function pageText(html: string): readonly PageTextPiece[] | null {
       },
     },
   );
-  tokenizer.read(html);
+  tokenizer.read(html, () => isCertain);
   return isCertain ? pieces : null;
 }

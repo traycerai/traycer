@@ -2252,67 +2252,169 @@ describe("startup errors in a real composed document", () => {
 });
 
 describe("passage-box", () => {
-  const MARKUP = "<p>Plans start at <b>$10</b> a month</p>";
+  const MARKUP =
+    '<p>Plans start at <b style="scroll-margin-top: 7px; color: red">$10</b> a month</p>';
   const PASSAGE = {
     quote: "$10",
     before: "Plans start at ",
     after: " a month",
+    quoteCount: 1,
   };
 
-  /** A loaded page that keeps what it was asked to scroll into view. */
-  function passagePage() {
+  interface Box {
+    readonly x: number;
+    readonly y: number;
+    readonly width: number;
+    readonly height: number;
+  }
+
+  /**
+   * A loaded page with a layout for the quote and the element around it, which
+   * keeps what it was asked to scroll. jsdom has neither way to scroll: here the
+   * element's own scroll moves the quote in it, as a browser does.
+   */
+  function passagePage(around: Box, quoted: Box) {
     const page = runCanvasPage(MARKUP);
-    const scrolled: { tag: string; options: unknown }[] = [];
+    let inside = quoted;
+    const scrolledBy: ScrollToOptions[] = [];
+    const broughtIntoView: {
+      tag: string;
+      block: ScrollLogicalPosition | undefined;
+      inline: ScrollLogicalPosition | undefined;
+      box: { top: number; right: number; bottom: number; left: number };
+    }[] = [];
+    const rect = ({ x, y, width, height }: Box): DOMRect =>
+      new DOMRect(x, y, width, height);
     Object.defineProperty(
       page.window.Range.prototype,
       "getBoundingClientRect",
-      {
-        value: () => new DOMRect(1, 2, 30, 10),
-      },
+      { value: () => rect(inside) },
     );
-    Object.defineProperty(page.window.Element.prototype, "scrollIntoView", {
-      value(this: Element, options: unknown) {
-        scrolled.push({ tag: this.localName, options });
+    Object.defineProperties(page.window.Element.prototype, {
+      getBoundingClientRect: { value: () => rect(around) },
+      scrollBy: {
+        value(options: ScrollToOptions) {
+          scrolledBy.push(options);
+          inside = {
+            ...inside,
+            x: inside.x - Number(options.left),
+            y: inside.y - Number(options.top),
+          };
+        },
+      },
+      scrollIntoView: {
+        value(this: HTMLElement, options: ScrollIntoViewOptions) {
+          // What a browser brings into view: the box and its scroll margins.
+          const { style } = this;
+          const element = rect(around);
+          broughtIntoView.push({
+            tag: this.localName,
+            block: options.block,
+            inline: options.inline,
+            box: {
+              top: element.top - parseFloat(style.scrollMarginTop),
+              right: element.right + parseFloat(style.scrollMarginRight),
+              bottom: element.bottom + parseFloat(style.scrollMarginBottom),
+              left: element.left - parseFloat(style.scrollMarginLeft),
+            },
+          });
+        },
       },
     });
     loaded(page);
+    const quotedElement = page.window.document.querySelector("b");
+    if (quotedElement === null) throw new Error("the page has no quote");
+    // jsdom has the four scroll margins and not their shorthand.
+    Object.defineProperty(quotedElement.style, "scrollMargin", {
+      set(this: CSSStyleDeclaration, value: string) {
+        const [top, right, bottom, left] = value.split(" ");
+        this.setProperty("scroll-margin-top", top);
+        this.setProperty("scroll-margin-right", right);
+        this.setProperty("scroll-margin-bottom", bottom);
+        this.setProperty("scroll-margin-left", left);
+      },
+    });
     const ask = (params: Record<string, unknown>) => {
       page.deliver(request(1, "passage-box", params));
       return page.canvasPosts().at(-1)?.result;
     };
-    return { ask, scrolled };
+    return {
+      ask,
+      scrolledBy,
+      broughtIntoView,
+      style: () => quotedElement.style.cssText,
+    };
   }
 
+  const AROUND: Box = { x: 0, y: 50, width: 400, height: 200 };
+  const QUOTED: Box = { x: 10, y: 100, width: 30, height: 20 };
+
+  const { quote, before, after, quoteCount } = PASSAGE;
+
   it.each([
-    { what: "no quote", params: { before: "", after: "" } },
+    { what: "no quote", params: { before, after, quoteCount } },
     { what: "a number for a side", params: { ...PASSAGE, before: 1 } },
-    { what: "no words after", params: { quote: "$10", before: "" } },
+    { what: "no words after", params: { quote, before, quoteCount } },
+    { what: "no count of the quote", params: { quote, before, after } },
+    { what: "a count that is text", params: { ...PASSAGE, quoteCount: "1" } },
+    {
+      what: "a count the page does not have",
+      params: { ...PASSAGE, quoteCount: 2 },
+    },
   ])("has no box for a question with $what", ({ params }) => {
-    const { ask, scrolled } = passagePage();
+    const { ask, scrolledBy, broughtIntoView } = passagePage(AROUND, QUOTED);
 
     expect(ask({ ...params, reveal: true })).toEqual({
       box: null,
       nonce: NONCE,
     });
-    expect(scrolled).toEqual([]);
+    expect(scrolledBy).toEqual([]);
+    expect(broughtIntoView).toEqual([]);
+  });
+
+  it("scrolls nothing for a box that is only measured", () => {
+    const { ask, scrolledBy, broughtIntoView } = passagePage(AROUND, QUOTED);
+
+    expect(ask({ ...PASSAGE, reveal: false })).toEqual({
+      box: QUOTED,
+      nonce: NONCE,
+    });
+    expect(scrolledBy).toEqual([]);
+    expect(broughtIntoView).toEqual([]);
   });
 
   it.each([
     {
-      reveal: true,
-      moved: [{ tag: "b", options: { block: "center", inline: "nearest" } }],
+      // To the middle of the element: 2490 above and below its 20 of 5000.
+      what: "near the start of a block far taller than the window",
+      around: { x: 0, y: -1000, width: 400, height: 5000 },
+      quoted: { x: 10, y: -990, width: 30, height: 20 },
+      scroll: { top: -2480, left: -175 },
+      block: "center",
+      box: { top: 1490, right: 215, bottom: 1510, left: 185 },
     },
-    { reveal: false, moved: [] },
+    {
+      // Longer than the element has room for: to its start.
+      what: "taller than the window",
+      around: AROUND,
+      quoted: { x: 10, y: 100, width: 30, height: 900 },
+      scroll: { top: 50, left: -175 },
+      block: "start",
+      box: { top: 50, right: 215, bottom: 950, left: 185 },
+    },
   ])(
-    "scrolls the text's element to the centre only when asked: $reveal",
-    ({ reveal, moved }) => {
-      const { ask, scrolled } = passagePage();
+    "brings a quote $what into view by its own box",
+    ({ around, quoted, scroll, block, box }) => {
+      const page = passagePage(around, quoted);
+      const style = page.style();
 
-      expect(ask({ ...PASSAGE, reveal })).toEqual({
-        box: { x: 1, y: 2, width: 30, height: 10 },
-        nonce: NONCE,
-      });
-      expect(scrolled).toEqual(moved);
+      page.ask({ ...PASSAGE, reveal: true });
+
+      expect(page.scrolledBy).toEqual([{ ...scroll, behavior: "instant" }]);
+      expect(page.broughtIntoView).toEqual([
+        { tag: "b", block, inline: "nearest", box },
+      ]);
+      expect(page.style()).toBe(style);
     },
   );
 });

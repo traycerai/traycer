@@ -150,7 +150,7 @@ describe("deriveFrameCommentPositions", () => {
           anchorKind: "artifact",
           artboard: "about.html",
           quotedText: "Ship it",
-          before: "Launch plan",
+          before: "Launch plan ",
           after: "",
         }),
       ],
@@ -159,6 +159,30 @@ describe("deriveFrameCommentPositions", () => {
     );
     expect(positions.get("quote")).toBe(10_000_000 + BOARD.indexOf("Ship it"));
   });
+
+  it.each([
+    { text: "Everyone is on line today.", positioned: true },
+    { text: "Everyone is online today.", positioned: false },
+  ])(
+    "positions a quoted word only while it stands alone: $text",
+    ({ text, positioned }) => {
+      const { positions } = deriveFrameCommentPositions(
+        [
+          frameThread("quote", {
+            anchorKind: "artifact",
+            artboard: "index.html",
+            quotedText: "line",
+            before: "Everyone is on ",
+            after: " today.",
+          }),
+        ],
+        [{ path: "index.html", source: new HtmlSource(`<p>${text}</p>`) }],
+        new Set(),
+      );
+
+      expect(positions.has("quote")).toBe(positioned);
+    },
+  );
 
   it.each([
     {

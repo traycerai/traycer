@@ -29,10 +29,8 @@ import {
 } from "@traycer/html-source";
 import type { CanvasBox } from "@/lib/sandbox/canvas-bridge";
 import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schemas";
-import {
-  FrameCommentPins,
-  type PlaceWithoutId,
-} from "@/components/comments/frame-comment-pins";
+import { FrameCommentPins } from "@/components/comments/frame-comment-pins";
+import { locateQuote } from "@/lib/comments/frame-comment-positions";
 import type { OrderedFrameThread } from "@/components/comments/use-ordered-frame-threads";
 import {
   SandboxBridgeHost,
@@ -543,12 +541,15 @@ function livePage(markup: string): LivePage {
   return { window, bridge, asked, measured };
 }
 
+// The words beside it are the file's own, as far as a comment keeps them.
 const PRICE: Passage = {
   quote: "$10",
   before: "Plans start at ",
-  after: " a month",
+  after: " a month Cancel any time",
 };
 const PRICE_PAGE = "<p>Plans start at $10 a month</p><p>Cancel any time</p>";
+/** A page with a last line too far from the price to be among its words. */
+const LONG_PAGE = `<p>Plans start at $10 a month</p><p>${"Cancel any time you like. ".repeat(4)}</p><footer>Updated today</footer>`;
 
 function quoteThread(threadId: string, passage: Passage): CommentThreadWire {
   return {
@@ -567,21 +568,18 @@ function quoteThread(threadId: string, passage: Passage): CommentThreadWire {
   };
 }
 
-function placeFor(passage: Passage): PlaceWithoutId {
-  return { kind: "passage", passage };
-}
-
 interface ShownPins {
   readonly page: LivePage;
   readonly onUnplaced: Mock<(threadIds: readonly string[]) => void>;
 }
 
+/** Each thread is placed as the app places it: by its words in the file. */
 function showPins(
   markup: string,
   threads: readonly CommentThreadWire[],
-  passageOf: (threadId: string) => Passage,
 ): ShownPins {
   const page = livePage(markup);
+  const source = new HtmlSource(markup);
   const onUnplaced = vi.fn<(threadIds: readonly string[]) => void>();
   render(
     <FrameCommentPins
@@ -590,10 +588,18 @@ function showPins(
       artifactType="html"
       ordered={threads.map((thread, index) => ({ thread, number: index + 1 }))}
       threads={threads}
-      source={new HtmlSource(markup)}
+      source={source}
       bridge={page.bridge}
       frame={document.createElement("iframe")}
-      locateWithoutId={(threadId) => placeFor(passageOf(threadId))}
+      locateWithoutId={(threadId) => {
+        const thread = threads.find(
+          (candidate) => candidate.threadId === threadId,
+        );
+        const found = thread === undefined ? null : locateQuote(source, thread);
+        return found === null
+          ? null
+          : { kind: "passage", passage: found.passage };
+      }}
       onUnplaced={onUnplaced}
       onActivate={() => undefined}
     />,
@@ -602,15 +608,24 @@ function showPins(
 }
 
 const showPrice = (markup: string): ShownPins =>
-  showPins(markup, [quoteThread("price", PRICE)], () => PRICE);
+  showPins(markup, [quoteThread("price", PRICE)]);
 
 const pinButton = () =>
   screen.queryByRole("button", { name: "Open comment 1" });
 
 /** Where the pin stands across: the end of what was measured. */
-async function pinLeft(): Promise<string> {
-  const pin = await screen.findByRole("button", { name: "Open comment 1" });
-  return pin.style.left;
+const pinLeft = (): string =>
+  screen.getByRole("button", { name: "Open comment 1" }).style.left;
+
+/**
+ * Takes the pins to their next reading and its answers. The page's observer of
+ * its own text runs in a microtask, so it is let run before that reading.
+ */
+async function nextReading(): Promise<void> {
+  await act(async () => {
+    await Promise.resolve();
+    await vi.advanceTimersByTimeAsync(250);
+  });
 }
 
 const endOf = (page: LivePage, text: string): string => {
@@ -626,96 +641,132 @@ function first(page: LivePage, tag: string): Element {
 }
 
 describe("<FrameCommentPins /> on a quote, asking the page's own script", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
   it("measures exactly the quoted words, with an inline tag inside them", async () => {
     const { page } = showPrice(
       "<p>Plans start at <b>$</b>10 a month</p><p>Cancel any time</p>",
     );
 
-    expect(await pinLeft()).toBe(endOf(page, "$10"));
+    await nextReading();
+
+    expect(pinLeft()).toBe(endOf(page, "$10"));
     expect(new Set(page.measured)).toEqual(new Set(["$10"]));
   });
 
-  it("stays on its quote when a script puts the same price before it", async () => {
-    const { page } = showPrice(PRICE_PAGE);
-    await pinLeft();
+  // The page now has the price once more than its file: which one was quoted
+  // is no longer told.
+  it("has no pin once a script adds the same price before it", async () => {
+    const { page, onUnplaced } = showPrice(PRICE_PAGE);
+    await nextReading();
+    expect(pinButton()).not.toBeNull();
 
     first(page, "p").prepend("Add-ons are $10 once. ");
+    await nextReading();
 
-    await waitFor(() => {
-      expect(pinButton()?.style.left).toBe(endOf(page, "$10"));
-    });
+    expect(pinButton()).toBeNull();
+    expect(onUnplaced).toHaveBeenLastCalledWith(["price"]);
+  });
+
+  it("stays pinned while the page changes away from the quote and its words", async () => {
+    const { page } = showPrice(LONG_PAGE);
+    await nextReading();
+
+    first(page, "footer").textContent = "Updated just now";
+    await nextReading();
+
+    expect(pinLeft()).toBe(endOf(page, "$10"));
+  });
+
+  it("has no pin once the quoted word runs into the one before it", async () => {
+    const onLine = {
+      quote: "line",
+      before: "Everyone is on ",
+      after: " today.",
+    };
+    const { page, onUnplaced } = showPins("<p>Everyone is on line today.</p>", [
+      quoteThread("price", onLine),
+    ]);
+    await nextReading();
+    expect(pinLeft()).toBe(endOf(page, "line"));
+
+    first(page, "p").textContent = "Everyone is online today.";
+    await nextReading();
+
+    expect(pinButton()).toBeNull();
+    expect(onUnplaced).toHaveBeenLastCalledWith(["price"]);
   });
 
   it("has no pin once the quoted text is replaced where it stood", async () => {
     const { page, onUnplaced } = showPrice(PRICE_PAGE);
-    await pinLeft();
+    await nextReading();
+    expect(pinButton()).not.toBeNull();
 
     first(page, "p").textContent = "Plans start at $99 a month";
 
-    await waitFor(() => {
-      expect(pinButton()).toBeNull();
-    });
+    await nextReading();
+
+    expect(pinButton()).toBeNull();
     expect(onUnplaced).toHaveBeenLastCalledWith(["price"]);
   });
 
-  it("has no pin once the page has the whole passage twice", async () => {
+  // The copy is the one place with all the words; the file has one price.
+  it("has no pin once a script copies its paragraph in before the words that follow", async () => {
     const { page, onUnplaced } = showPrice(PRICE_PAGE);
-    await pinLeft();
+    await nextReading();
+    expect(pinButton()).not.toBeNull();
 
     // Written as a script would add it, so it has no position of the file's.
     first(page, "p").insertAdjacentHTML(
       "afterend",
       "<p>Plans start at $10 a month</p>",
     );
+    await nextReading();
 
-    await waitFor(() => {
-      expect(onUnplaced).toHaveBeenLastCalledWith(["price"]);
-    });
     expect(pinButton()).toBeNull();
+    expect(onUnplaced).toHaveBeenLastCalledWith(["price"]);
   });
 
   it("follows the page's text both ways after the pin was measured", async () => {
     const { page } = showPrice(PRICE_PAGE);
-    await pinLeft();
+    await nextReading();
+    expect(pinButton()).not.toBeNull();
 
     first(page, "p").textContent = "Plans are free";
-    await waitFor(() => {
-      expect(pinButton()).toBeNull();
-    });
+    await nextReading();
+    expect(pinButton()).toBeNull();
 
     first(page, "p").textContent = "New! Plans start at $10 a month";
-    expect(await pinLeft()).toBe(endOf(page, "$10"));
+    await nextReading();
+    expect(pinLeft()).toBe(endOf(page, "$10"));
   });
 
   it("has no pin once the page's text is too long to search", async () => {
-    const { page, onUnplaced } = showPrice(PRICE_PAGE);
-    await pinLeft();
+    const { page, onUnplaced } = showPrice(LONG_PAGE);
+    await nextReading();
+    expect(pinButton()).not.toBeNull();
 
-    first(page, "p + p").textContent = "x".repeat(SEARCHED_PAGE_MAX_CHARS);
+    first(page, "footer").textContent = "x".repeat(SEARCHED_PAGE_MAX_CHARS);
+    await nextReading();
 
-    await waitFor(() => {
-      expect(pinButton()).toBeNull();
-    });
+    expect(pinButton()).toBeNull();
     expect(onUnplaced).toHaveBeenLastCalledWith(["price"]);
   });
 
   it("reads the page once for many comments and many readings", async () => {
-    const passages = new Map<string, Passage>([
-      ["price", PRICE],
-      ["cancel", { quote: "Cancel", before: "a month", after: " any time" }],
-      ["gone", { quote: "Refunds", before: "", after: "" }],
-    ]);
     const threads = [
       quoteThread("price", PRICE),
-      quoteThread("cancel", { quote: "Cancel", before: "", after: "" }),
-      quoteThread("gone", { quote: "Plans", before: "", after: "" }),
+      quoteThread("cancel", {
+        quote: "Cancel",
+        before: "a month ",
+        after: " any time",
+      }),
+      quoteThread("time", { quote: "time", before: "any ", after: "" }),
     ];
     let reads = 0;
-    const { page } = showPins(PRICE_PAGE, threads, (threadId) => {
-      const passage = passages.get(threadId);
-      if (passage === undefined) throw new Error(`no passage: ${threadId}`);
-      return passage;
-    });
+    const { page } = showPins(PRICE_PAGE, threads);
     const data = Object.getOwnPropertyDescriptor(
       page.window.CharacterData.prototype,
       "data",
@@ -733,20 +784,17 @@ describe("<FrameCommentPins /> on a quote, asking the page's own script", () => 
     const questions = () =>
       page.asked.filter((name) => name === "passage-box").length;
 
-    await waitFor(() => {
-      expect(questions()).toBeGreaterThanOrEqual(3);
-    });
-    const afterOneReading = reads;
-    // Readings come on a timer, so three of them outlast the usual wait.
-    await waitFor(
-      () => {
-        expect(questions()).toBeGreaterThanOrEqual(9);
-      },
-      { timeout: 5_000 },
-    );
-
+    await nextReading();
+    const asked = questions();
+    expect(asked).toBeGreaterThanOrEqual(3);
     // Each of the page's two text nodes, once.
-    expect(afterOneReading).toBe(2);
+    expect(reads).toBe(2);
+
+    await nextReading();
+    await nextReading();
+    await nextReading();
+
+    expect(questions()).toBe(asked + 9);
     expect(reads).toBe(2);
   });
 
@@ -764,13 +812,18 @@ describe("<FrameCommentPins /> on a quote, asking the page's own script", () => 
         source={SOURCE}
         bridge={page.bridge}
         frame={document.createElement("iframe")}
-        locateWithoutId={() => placeFor(PRICE)}
+        locateWithoutId={() => ({
+          kind: "passage",
+          passage: { ...PRICE, quoteCount: 1 },
+        })}
         onUnplaced={() => undefined}
         onActivate={() => undefined}
       />,
     );
 
-    expect(await pinLeft()).toBe(endOf(page, "one"));
+    await nextReading();
+
+    expect(pinLeft()).toBe(endOf(page, "one"));
     expect(page.asked).toContain("element-box");
     expect(page.asked).not.toContain("passage-box");
   });

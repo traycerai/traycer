@@ -10,6 +10,11 @@ export interface Passage {
   readonly after: string;
 }
 
+/** A passage of a page, and how often the page has its quote. */
+export interface CountedPassage extends Passage {
+  readonly quoteCount: number;
+}
+
 /** Some of a page's running text. */
 export interface TextPiece {
   readonly text: string;
@@ -26,19 +31,25 @@ interface PassageEnd<Piece> {
 export interface FoundPassage<Piece> {
   readonly start: PassageEnd<Piece>;
   readonly end: PassageEnd<Piece>;
-  /** The words beside it, as the page has them. */
+  /** The words beside it, as the page has them: a space for each gap. */
   readonly before: string;
   readonly after: string;
+  readonly quoteCount: number;
 }
 
 /**
- * Finds the one place where a quote stands with the words on both sides of it.
- * With `edited`, the words may have changed since: then a quote is found that
- * is there once, if it is long or if the words on one side still stand.
+ * Where the words beside a quote are from. They are `told` by a browser, which
+ * has no space where only a line ends, or were `kept` as they were found. With
+ * `edited` they were kept too, and the page may have changed since: then a
+ * quote is found that is there once, if it is long or if the words on one side
+ * still stand.
  */
+export type PassageWords = "told" | "kept" | "edited";
+
+/** Finds the one place where a quote stands with the words on both sides. */
 export type FindPassage<Piece> = (
   passage: Passage,
-  edited: boolean,
+  wordsAre: PassageWords,
 ) => FoundPassage<Piece> | null;
 
 /** A longer page is not searched: neither its file nor its text. */
@@ -114,6 +125,7 @@ export function passageFinder<Piece extends TextPiece>(
   const NOTHING = 1;
   const SPACE = 2;
   const LINE_END = 4;
+  const ANYTHING = NOTHING | SPACE | LINE_END;
   /** As many letters as this are kept of the words on each side. */
   const SIDE_CHARS = 64;
   /** Fewer can stand beside another quote by chance: "one" ends "gone". */
@@ -124,6 +136,8 @@ export function passageFinder<Piece extends TextPiece>(
    * so a page made for it can't make one search long. */
   const PROBE_CHARS = 128;
   const PROBES_MAX = 256;
+  /** More of a quote are not counted, and it has no place then. */
+  const COUNTED_MAX = 4096;
 
   interface Word {
     /** Its place in all letters. */
@@ -145,6 +159,9 @@ export function passageFinder<Piece extends TextPiece>(
       /[\p{Cc}\p{Default_Ignorable_Code_Point}\u2800\uFFF9-\uFFFB]/gu,
       "",
     );
+  // U+FEFF is no white space to a browser.
+  const spaced = (text: string): string =>
+    seen(text.replace(/[^\S\uFEFF]+/g, " "));
   const lettersOf = (word: string): string =>
     /^[!-~]*$/.test(word)
       ? word.toLowerCase()
@@ -154,7 +171,6 @@ export function passageFinder<Piece extends TextPiece>(
           .toLowerCase()
           // Lower case depends on what follows for this letter alone.
           .replace(/ς/g, "σ");
-  // U+FEFF is no white space to a browser.
   const wordsOf = (text: string) => text.matchAll(/[\S\uFEFF]+/g);
   /** By characters as they are written, before their case is changed. */
   const sizeOf = (text: string): number =>
@@ -205,16 +221,29 @@ export function passageFinder<Piece extends TextPiece>(
       gaps[letter] = SPACE | LINE_END;
       letter += word.length;
     }
-    gaps[0] = gaps[letters.length] = NOTHING | SPACE | LINE_END;
+    gaps[0] = gaps[letters.length] = ANYTHING;
+    return { letters, gaps };
+  };
+  /** A quote with what is known to be between it and the words beside it. */
+  const quoteOf = (
+    { quote, before, after }: Passage,
+    joined: number,
+  ): Letters => {
+    const { letters, gaps } = soughtOf(quote, NOTHING);
+    gaps[0] = /\S$/.test(spaced(before)) ? joined : SPACE | LINE_END;
+    gaps[letters.length] = /^\S/.test(spaced(after))
+      ? joined
+      : SPACE | LINE_END;
     return { letters, gaps };
   };
   const joinedUp = (parts: readonly Letters[]): Letters => {
     const letters = parts.map((part) => part.letters).join("");
-    const gaps = new Uint8Array(letters.length + 1);
-    let letter = 0;
+    const gaps = new Uint8Array(letters.length + 1).fill(ANYTHING);
+    let first = 0;
     for (const part of parts) {
-      gaps.set(part.gaps, letter);
-      letter += part.letters.length;
+      for (const [letter, gap] of part.gaps.entries())
+        gaps[first + letter] &= gap;
+      first += part.letters.length;
     }
     return { letters, gaps };
   };
@@ -227,31 +256,52 @@ export function passageFinder<Piece extends TextPiece>(
     place >= 0 &&
     letters.startsWith(sought.letters, place) &&
     sought.gaps.every((gap, index) => (gap & gaps[place + index]) !== 0);
-  /** Null for nowhere, for more than one place and for too many to tell. */
-  const onlyPlaceOf = (sought: Letters): number | null => {
-    if (sought.letters === "") return null;
+  /** Where the first letters of it are, up to as many as are searched for. */
+  function* placesToTry(sought: Letters): Generator<number> {
     const probe = sought.letters.slice(0, PROBE_CHARS);
-    let only: number | null = null;
-    let probes = 0;
     let place = letters.indexOf(probe);
     while (place !== -1) {
+      yield place;
+      place = letters.indexOf(probe, place + 1);
+    }
+  }
+  /** Null for nowhere, for more than one place and for too many to tell. */
+  const onlyPlaceOf = (sought: Letters): number | null => {
+    let only: number | null = null;
+    let probes = 0;
+    for (const place of placesToTry(sought)) {
       probes += 1;
       if (probes > PROBES_MAX) return null;
-      if (standsAt(sought, place)) {
-        if (only !== null) return null;
-        only = place;
-      }
-      place = letters.indexOf(probe, place + 1);
+      if (!standsAt(sought, place)) continue;
+      if (only !== null) return null;
+      only = place;
     }
     return only;
   };
+  /** By its first letters, so a long quote is counted as fast as a short one. */
+  const countOf = (quote: Letters): number | null => {
+    const start: Letters = {
+      letters: quote.letters.slice(0, PROBE_CHARS),
+      gaps: quote.gaps.slice(0, PROBE_CHARS + 1),
+    };
+    let count = 0;
+    let probes = 0;
+    for (const place of placesToTry(start)) {
+      probes += 1;
+      if (probes > COUNTED_MAX) return null;
+      if (standsAt(start, place)) count += 1;
+    }
+    return count;
+  };
 
-  const placeOf = (passage: Passage, edited: boolean): number | null => {
-    const quote = soughtOf(passage.quote, NOTHING);
-    if (quote.letters === "") return null;
-    // Words read from a live page can lack the space where a line ends.
-    const before = soughtOf(passage.before, NOTHING | LINE_END);
-    const after = soughtOf(passage.after, NOTHING | LINE_END);
+  const placeOf = (
+    passage: Passage,
+    quote: Letters,
+    wordsAre: PassageWords,
+    joined: number,
+  ): number | null => {
+    const before = soughtOf(passage.before, joined);
+    const after = soughtOf(passage.after, joined);
     const whole = onlyPlaceOf(joinedUp([before, quote, after]));
     if (whole !== null) {
       const place = whole + before.letters.length;
@@ -262,13 +312,9 @@ export function passageFinder<Piece extends TextPiece>(
       )
         return place;
     }
-    if (!edited) return null;
+    if (wordsAre !== "edited") return null;
     // The words around it were edited, so the page's only such quote could be
     // another one, unless it is long or the words on one side still stand.
-    quote.gaps[0] = /\S$/.test(passage.before) ? NOTHING : SPACE | LINE_END;
-    quote.gaps[quote.letters.length] = /^\S/.test(passage.after)
-      ? NOTHING
-      : SPACE | LINE_END;
     const place = onlyPlaceOf(quote);
     return place !== null &&
       (sizeOf(passage.quote) >= QUOTE_MIN_CHARS ||
@@ -313,13 +359,16 @@ export function passageFinder<Piece extends TextPiece>(
     return end === -1 ? characters : characters.slice(0, end);
   };
 
-  return (passage, edited) => {
-    const place = placeOf(passage, edited);
+  return (passage, wordsAre) => {
+    const joined = wordsAre === "told" ? NOTHING | LINE_END : NOTHING;
+    const quote = quoteOf(passage, joined);
+    if (quote.letters === "") return null;
+    const place = placeOf(passage, quote, wordsAre, joined);
     if (place === null) return null;
+    const quoteCount = countOf(quote);
+    if (quoteCount === null) return null;
     const start = characterAt(place);
-    const end = characterAt(
-      place + soughtOf(passage.quote, NOTHING).letters.length - 1,
-    );
+    const end = characterAt(place + quote.letters.length - 1);
     let before = seen(
       start.piece.text.slice(words[start.index].from, start.start),
     );
@@ -345,6 +394,7 @@ export function passageFinder<Piece extends TextPiece>(
       end: { piece: end.piece, at: end.end },
       before: [...nearest(Array.from(before).reverse())].reverse().join(""),
       after: nearest(Array.from(after)).join(""),
+      quoteCount,
     };
   };
 }

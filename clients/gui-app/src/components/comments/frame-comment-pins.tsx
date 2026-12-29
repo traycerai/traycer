@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { HtmlSource, Passage } from "@traycer/html-source";
+import type { CountedPassage, HtmlSource } from "@traycer/html-source";
 import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schemas";
 import type { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
 import type { CanvasBox } from "@/lib/sandbox/canvas-bridge";
@@ -36,7 +36,7 @@ function usePinFlash(epicId: string) {
 export type PlaceWithoutId =
   | { readonly kind: "element"; readonly marker: number }
   /** What a reader of the shared page quoted, as the page's file has it. */
-  | { readonly kind: "passage"; readonly passage: Passage };
+  | { readonly kind: "passage"; readonly passage: CountedPassage };
 type LocateWithoutId = (threadId: string) => PlaceWithoutId | null;
 
 async function commentThreadBox(

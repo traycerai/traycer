@@ -2,16 +2,41 @@ import { JSDOM } from "jsdom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
-  findPassage,
   PAGE_TEXT_RULES,
   passageFinder,
   SEARCHED_PAGE_MAX_CHARS,
   textPiecesIn,
+  type Passage,
 } from "../index";
+import type { PassageWords } from "../passages";
+import { pageText } from "../page-text";
 
 const alone = (quote: string) => ({ quote, before: "", after: "" });
 
-describe("what findPassage reads of a page's file", () => {
+/** The one place of a passage in a page's file, as `wordsAre` reads it. */
+function find(html: string, passage: Passage, wordsAre: PassageWords) {
+  const pieces = pageText(html);
+  if (pieces === null) return null;
+  const found = passageFinder(pieces, SEARCHED_PAGE_MAX_CHARS)(
+    passage,
+    wordsAre,
+  );
+  return (
+    found && {
+      offset: found.start.piece.offset + found.start.at,
+      passage: {
+        quote: passage.quote,
+        before: found.before,
+        after: found.after,
+      },
+    }
+  );
+}
+
+const findKept = (html: string, passage: Passage) =>
+  find(html, passage, "kept");
+
+describe("what is read of a page's file", () => {
   it.each([
     { where: "a script", markup: "<script>hidden()</script>" },
     { where: "a style", markup: "<style>.hidden{}</style>" },
@@ -26,10 +51,10 @@ describe("what findPassage reads of a page's file", () => {
     const page = `<p>one</p>${markup}<p>two</p>`;
 
     expect(
-      findPassage(page, { quote: "hidden", before: "one", after: "two" }),
+      findKept(page, { quote: "hidden", before: "one ", after: " two" }),
     ).toBeNull();
     expect(
-      findPassage(page, { quote: "one", before: "", after: "two" })?.passage,
+      findKept(page, { quote: "one", before: "", after: " two" })?.passage,
     ).toEqual({ quote: "one", before: "", after: " two" });
   });
 
@@ -51,11 +76,23 @@ describe("what findPassage reads of a page's file", () => {
       markup: "<select><script>go()</script></select>",
     },
   ])("finds no place anywhere on a page with $why", ({ markup }) => {
-    const passage = { quote: "Ship today", before: "one", after: "two" };
+    const passage = { quote: "Ship today", before: "one ", after: " two" };
 
-    expect(findPassage(QUOTED, passage)).not.toBeNull();
-    expect(findPassage(`${QUOTED}${markup}`, passage)).toBeNull();
+    expect(findKept(QUOTED, passage)).not.toBeNull();
+    expect(findKept(`${QUOTED}${markup}`, passage)).toBeNull();
   });
+
+  it.each([
+    { deep: 32, read: true },
+    { deep: 33, read: false },
+  ])(
+    "reads a page with $deep drawings inside each other: $read",
+    ({ deep, read }) => {
+      const page = `${"<svg>".repeat(deep)}${"</svg>".repeat(deep)}<p>Ship today</p>`;
+
+      expect(findKept(page, alone("Ship today")) !== null).toBe(read);
+    },
+  );
 
   it.each([
     {
@@ -76,7 +113,7 @@ describe("what findPassage reads of a page's file", () => {
       quote: "Ship today",
     },
   ])("reads a page with $what", ({ page, quote }) => {
-    expect(findPassage(page, alone(quote))).not.toBeNull();
+    expect(findKept(page, alone(quote))).not.toBeNull();
   });
 });
 
@@ -113,11 +150,11 @@ describe("a page's file and the page a browser makes of it", () => {
     const live = passageFinder(
       textPiecesIn(window.document, PAGE_TEXT_RULES),
       SEARCHED_PAGE_MAX_CHARS,
-    )(alone(QUOTE), true);
+    )(alone(QUOTE), "edited");
 
     if (live === null) throw new Error("the live page has no such quote");
     const passage = { quote: QUOTE, before: live.before, after: live.after };
-    expect(findPassage(page, passage)?.passage).toEqual(passage);
+    expect(find(page, passage, "told")?.passage).toEqual(passage);
   });
 });
 
@@ -134,14 +171,14 @@ describe("a page that is read in steps of 8 KB", () => {
       const page = `${open}${first}${between}${second}`;
 
       expect(
-        findPassage(page, {
+        findKept(page, {
           quote: "Ship & save",
           before: "Buy: ",
           after: " today",
         })?.offset,
       ).toBe(page.indexOf("Ship"));
       expect(
-        findPassage(page, {
+        findKept(page, {
           quote: "Send & hold",
           before: "Get: ",
           after: " later",

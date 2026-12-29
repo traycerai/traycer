@@ -319,11 +319,12 @@ export function canvasBootstrap(
   });
   let watchesText = false;
   const passageRange = (params: Record<string, unknown>): Range | null => {
-    const { quote, before, after } = params;
+    const { quote, before, after, quoteCount } = params;
     if (
       typeof quote !== "string" ||
       typeof before !== "string" ||
-      typeof after !== "string"
+      typeof after !== "string" ||
+      typeof quoteCount !== "number"
     )
       return null;
     if (!watchesText) {
@@ -334,16 +335,18 @@ export function canvasBootstrap(
         subtree: true,
       });
     }
-    const key = JSON.stringify([quote, before, after]);
+    const key = JSON.stringify([quote, before, after, quoteCount]);
     const known = passageRanges.get(key);
     if (known !== undefined) return known;
     findPassage ??= reading.passageFinder(
       reading.textPiecesIn(document, config.pageTextRules),
       config.searchedPageMaxChars,
     );
-    const found = findPassage({ quote, before, after }, false);
+    const found = findPassage({ quote, before, after }, "kept");
     let range: Range | null = null;
-    if (found !== null) {
+    // A script can copy a passage and part the first one from its words. The
+    // copy is then the only one, but there is one quote more than in the file.
+    if (found !== null && found.quoteCount === quoteCount) {
       range = document.createRange();
       range.setStart(found.start.piece.node, found.start.at);
       range.setEnd(found.end.piece.node, found.end.at);
@@ -351,16 +354,50 @@ export function canvasBootstrap(
     passageRanges.set(key, range);
     return range;
   };
+  const scrollToRange = (range: Range): void => {
+    // Typed as HTML alone, and in a drawing it is not.
+    const element: Element | null = range.startContainer.parentElement;
+    if (!(element instanceof HTMLElement || element instanceof SVGElement))
+      return;
+    const around = element.getBoundingClientRect();
+    const inside = range.getBoundingClientRect();
+    // What scrolls its own text is not scrolled by what brings it into view.
+    // To the middle, or to the start of what is longer than that has room for.
+    element.scrollBy({
+      top:
+        inside.top -
+        around.top -
+        Math.max(0, (around.height - inside.height) / 2),
+      left:
+        inside.left -
+        around.left -
+        Math.max(0, (around.width - inside.width) / 2),
+      behavior: "instant",
+    });
+    // Only an element can be brought into view, and one longer than the view
+    // can be in it without the range: its margins cut it down to the range.
+    const box = range.getBoundingClientRect();
+    const { cssText } = element.style;
+    element.style.scrollMargin = [
+      around.top - box.top,
+      box.right - around.right,
+      box.bottom - around.bottom,
+      around.left - box.left,
+    ]
+      .map((margin) => `${String(margin)}px`)
+      .join(" ");
+    element.scrollIntoView({
+      block: box.height > window.innerHeight ? "start" : "center",
+      inline: "nearest",
+    });
+    element.style.cssText = cssText;
+  };
   const passageBox = (
     params: Record<string, unknown>,
   ): { box: CanvasBox | null } => {
     const range = passageRange(params);
     if (range === null) return { box: null };
-    if (params.reveal === true)
-      range.startContainer.parentElement?.scrollIntoView({
-        block: "center",
-        inline: "nearest",
-      });
+    if (params.reveal === true) scrollToRange(range);
     return { box: boxOf(range.getBoundingClientRect()) };
   };
   const describeElement = (

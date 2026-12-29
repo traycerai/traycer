@@ -1,17 +1,43 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  findPassage,
   HtmlSource,
   locatePassage,
+  passageFinder,
   SEARCHED_PAGE_MAX_CHARS,
   type Passage,
 } from "../index";
+import type { PassageWords } from "../passages";
+import { pageText } from "../page-text";
 
 const locate = (page: string, passage: Passage) =>
   locatePassage(new HtmlSource(page), passage);
 
-describe("findPassage", () => {
+/** The one place of a passage in a page's file, as `wordsAre` reads it. */
+function find(html: string, passage: Passage, wordsAre: PassageWords) {
+  const pieces = pageText(html);
+  if (pieces === null) return null;
+  const found = passageFinder(pieces, SEARCHED_PAGE_MAX_CHARS)(
+    passage,
+    wordsAre,
+  );
+  return (
+    found && {
+      offset: found.start.piece.offset + found.start.at,
+      passage: {
+        quote: passage.quote,
+        before: found.before,
+        after: found.after,
+      },
+      quoteCount: found.quoteCount,
+    }
+  );
+}
+
+const findKept = (html: string, passage: Passage) =>
+  find(html, passage, "kept");
+
+describe("finding a passage in a page", () => {
   it.each([
     {
       what: "entities",
@@ -44,7 +70,7 @@ describe("findPassage", () => {
       from: "co\u00AD",
     },
   ])("finds a quote past $what", ({ page, quote, from }) => {
-    expect(findPassage(page, { quote, before: "", after: "" })?.offset).toBe(
+    expect(findKept(page, { quote, before: "", after: "" })?.offset).toBe(
       page.indexOf(from),
     );
   });
@@ -53,10 +79,11 @@ describe("findPassage", () => {
     const page = "<p>Ship the <b>new</b> flow</p>";
 
     expect(
-      findPassage(page, { quote: "new flow", before: "Ship the ", after: "" }),
+      findKept(page, { quote: "new flow", before: "Ship the ", after: "" }),
     ).toEqual({
       offset: page.indexOf("new"),
       passage: { quote: "new flow", before: "Ship the ", after: "" },
+      quoteCount: 1,
     });
   });
 
@@ -65,41 +92,102 @@ describe("findPassage", () => {
     { quote: "now here", page: "<p><b>now</b>here</p>" },
     { quote: "nowhere", page: "<p>now</p><p>here</p>" },
   ])("does not find $quote in $page", ({ quote, page }) => {
-    expect(findPassage(page, { quote, before: "", after: "" })).toBeNull();
+    expect(findKept(page, { quote, before: "", after: "" })).toBeNull();
   });
 
   it.each(["<p>now</p><p>here</p>", "<p>now<br>here</p>"])(
     "finds two words where a line ends between them: %s",
     (page) => {
       expect(
-        findPassage(page, { quote: "now here", before: "", after: "" }),
+        findKept(page, { quote: "now here", before: "", after: "" }),
       ).not.toBeNull();
     },
   );
 
-  it("finds sides read from a live page without the space where a line ends", () => {
+  it("finds sides a browser told without the space where a line ends", () => {
     const page = "<p>One</p><p>Two</p><p>Order now</p><p>Three</p><p>Four</p>";
 
-    expect(
-      findPassage(page, {
-        quote: "Order now",
-        before: "OneTwo",
-        after: "ThreeFour",
-      })?.passage,
-    ).toEqual({
+    const told = {
+      quote: "Order now",
+      before: "OneTwo",
+      after: "ThreeFour",
+    };
+
+    expect(find(page, told, "told")?.passage).toEqual({
       quote: "Order now",
       before: "One Two ",
       after: " Three Four",
     });
+    expect(findKept(page, told)).toBeNull();
+  });
+
+  it.each([
+    { where: "inside a line", page: "<p>Order now today</p>", found: false },
+    {
+      where: "where a line ends",
+      page: "<p>Order</p><p>now</p><p>today</p>",
+      found: true,
+    },
+  ])(
+    "takes a side told without its space $where: $found",
+    ({ page, found }) => {
+      const told = { quote: "now", before: "Order", after: "today" };
+
+      expect(find(page, told, "told") !== null).toBe(found);
+    },
+  );
+
+  const ONLINE = "<p>Everyone is online today.</p>";
+  const readings = [
+    {
+      as: "told",
+      read: (passage: Passage) => find(ONLINE, passage, "told"),
+    },
+    { as: "kept", read: (passage: Passage) => findKept(ONLINE, passage) },
+    { as: "located", read: (passage: Passage) => locate(ONLINE, passage) },
+  ];
+
+  it.each(readings)(
+    "does not find a word that had a space before it inside another, $as",
+    ({ read }) => {
+      const onLine = {
+        quote: "line",
+        before: "Everyone is on ",
+        after: " today.",
+      };
+
+      expect(read(onLine)).toBeNull();
+    },
+  );
+
+  it.each(readings)(
+    "finds a quote that was part of a word, $as",
+    ({ read }) => {
+      const part = {
+        quote: "line",
+        before: "Everyone is on",
+        after: " today.",
+      };
+
+      expect(read(part)?.offset).toBe(ONLINE.indexOf("line"));
+    },
+  );
+
+  it("counts how often the page has the quote, and not the same letters in another word", () => {
+    const page = "<p>a cat sat by a bobcat and a catalog, as a cat does</p>";
+    const passage = { quote: "cat", before: "a ", after: " sat" };
+
+    expect(findKept(page, passage)?.quoteCount).toBe(2);
+    expect(locate(page, passage)?.passage.quoteCount).toBe(2);
   });
 
   it("answers with at most 64 letters of the words on each side", () => {
     const side = "abcdefghij ".repeat(10);
 
-    const found = findPassage(`<p>${side}Order ${side}</p>`, {
+    const found = findKept(`<p>${side}Order ${side}</p>`, {
       quote: "Order",
       before: side,
-      after: side,
+      after: ` ${side}`,
     });
 
     expect(found?.passage.before.replaceAll(" ", "")).toHaveLength(64);
@@ -111,19 +199,19 @@ describe("findPassage", () => {
 
   it("tells a quote that is there twice by the side that differs", () => {
     expect(
-      findPassage(TWICE, {
+      findKept(TWICE, {
         quote: "Order now",
-        before: "Buy it.",
-        after: "to wait.",
+        before: "Buy it. ",
+        after: " to wait.",
       })?.offset,
     ).toBe(TWICE.lastIndexOf("Order"));
   });
 
   it("finds no place for the same passage twice", () => {
     expect(
-      findPassage("<p>Buy. Order now. Bye.</p>".repeat(2), {
+      findKept("<p>Buy. Order now. Bye.</p>".repeat(2), {
         quote: "Order now",
-        before: "Buy.",
+        before: "Buy. ",
         after: ". Bye.",
       }),
     ).toBeNull();
@@ -137,9 +225,9 @@ describe("findPassage", () => {
   ])(
     "takes an empty side $side only at that end of the page",
     ({ quote, before, after }) => {
-      expect(findPassage(ONCE, { quote, before, after })).toBeNull();
+      expect(findKept(ONCE, { quote, before, after })).toBeNull();
       expect(
-        findPassage("<p>Order now</p>", { quote, before: "", after: "" }),
+        findKept("<p>Order now</p>", { quote, before: "", after: "" }),
       ).not.toBeNull();
     },
   );
@@ -174,7 +262,7 @@ describe("locatePassage on a page edited since", () => {
       const passage = { quote: "Order", before, after };
 
       expect(locate(PAGE, passage)?.offset).toBe(PAGE.indexOf("Order"));
-      expect(findPassage(PAGE, passage)).toBeNull();
+      expect(findKept(PAGE, passage)).toBeNull();
     },
   );
 
@@ -204,7 +292,7 @@ describe("locatePassage on a page edited since", () => {
     const passage = { quote: LONG, ...CHANGED };
 
     expect(locate(page, passage)?.offset).toBe(page.indexOf(LONG));
-    expect(findPassage(page, passage)).toBeNull();
+    expect(findKept(page, passage)).toBeNull();
     expect(locate(page, { quote: LONG.slice(1), ...CHANGED })).toBeNull();
     expect(locate(page + page, passage)).toBeNull();
   });
@@ -220,7 +308,7 @@ describe("locatePassage on a page edited since", () => {
       const passage = { quote: JOINED, before: "Some ", after: " there" };
 
       expect(locate(page, passage)).toBeNull();
-      expect(findPassage(page, passage)).toBeNull();
+      expect(findKept(page, passage)).toBeNull();
     },
   );
 
@@ -261,8 +349,7 @@ describe("the longest page that is searched", () => {
 
     expect(page).toHaveLength(length);
     expect(
-      findPassage(page, { quote: "Ship today", before: "", after: "" }) !==
-        null,
+      locate(page, { quote: "Ship today", before: "", after: "" }) !== null,
     ).toBe(found);
   });
 });

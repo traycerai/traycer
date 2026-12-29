@@ -738,6 +738,7 @@ describe("<CanvasCommentPins /> revealing an opened thread's element", () => {
       quote: "$10",
       before: "Plans Plans start at ",
       after: " a month",
+      quoteCount: 1,
     };
     const PLACE = { kind: "passage", passage: PASSAGE };
 
