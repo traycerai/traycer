@@ -1468,10 +1468,17 @@ describe("LegendList estimate recovery", () => {
 
         // The new first row takes the reader's row down by one, so their view
         // stands at the offset the command was sent to.
-        give([{ id: "insert" }, ...rows(66), ...end]);
+        const data = [{ id: "insert" }, ...rows(66), ...end];
+        give(data);
 
         expect(list.getState().scroll).toBe(commandOffset);
         expect(scrollNode.scrollTop).toBe(commandOffset);
+
+        // Nor is a row dropped below theirs a reason to move them.
+        give([{ id: "insert" }, ...rows(66), { id: TALL_ROW_ID }]);
+        expect(list.getState().scroll).toBe(commandOffset);
+        expect(scrollNode.scrollTop).toBe(commandOffset);
+        give(data);
 
         // Growth below the reader's row is not theirs to follow.
         act(() => {
@@ -1498,7 +1505,7 @@ describe("LegendList estimate recovery", () => {
 
         // No later pass takes them back before the report either.
         act(() => {
-          list.setItemSize("row-1", {
+          list.setItemSize(data[1].id, {
             height: 2 * ITEM_HEIGHT_PX,
             width: 800,
           });
@@ -1618,7 +1625,7 @@ describe("LegendList estimate recovery", () => {
 
         // No later pass takes them back before the report either.
         act(() => {
-          list.setItemSize("row-1", {
+          list.setItemSize(data[1].id, {
             height: 2 * ITEM_HEIGHT_PX,
             width: 800,
           });
