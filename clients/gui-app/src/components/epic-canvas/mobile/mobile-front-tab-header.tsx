@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { ChevronDown, LayoutList } from "lucide-react";
 import type { TerminalTabControl } from "@/components/epic-canvas/canvas/use-terminal-tab-control";
+import { MobileTileTitleText } from "@/components/epic-canvas/mobile/mobile-current-tile-bar";
 import { InlineTitleInput } from "@/components/epic-canvas/mobile/inline-title-field";
 import { MobileOpenTabsMenu } from "@/components/epic-canvas/mobile/mobile-open-tabs-menu";
 import { MobileTaskPanelDrawer } from "@/components/epic-canvas/mobile/mobile-task-panel-drawer";
@@ -32,6 +33,7 @@ export function MobileFrontTabInHeader(props: {
   /** The tile's own icon, for a tile that is not a bot's chat or a thread. */
   readonly icon: ReactNode;
   readonly title: string;
+  readonly titlePending?: boolean;
   readonly terminalControl: TerminalTabControl | null;
   readonly terminalHostClient: HostClient<HostRpcRegistry> | null;
 }): ReactNode {
@@ -66,6 +68,7 @@ export function MobileFrontTabInHeader(props: {
               tile={tile}
               icon={props.icon}
               title={props.title}
+              titlePending={props.titlePending}
               terminalControl={props.terminalControl}
               terminalHostClient={props.terminalHostClient}
             />,
@@ -100,11 +103,14 @@ function FrontTabButton(props: {
   readonly tile: EpicCanvasTileRef;
   readonly icon: ReactNode;
   readonly title: string;
+  readonly titlePending?: boolean;
   readonly terminalControl: TerminalTabControl | null;
   readonly terminalHostClient: HostClient<HostRpcRegistry> | null;
 }): ReactNode {
   const { title } = props;
+  const pending = props.titlePending === true;
   const rename = useTileTitleRename(props);
+  const canEdit = rename.editable && !pending;
   const { isOpen: editing, refusedDraft, setOpen } = rename.editor;
   const [menuOpen, setMenuOpen] = useState(false);
   // A press that began on the name while the menu was shut. The open menu
@@ -116,12 +122,12 @@ function FrontTabButton(props: {
       setMenuOpen(false);
       setOpen(true);
     },
-    disabled: !rename.editable || editing,
+    disabled: !canEdit || editing,
     acceptsMouse: true,
     acceptsPen: false,
   });
   const { icon } = props;
-  if (editing) {
+  if (editing && !pending) {
     return (
       <div className="flex min-h-9 min-w-0 flex-1 items-center gap-1.5 px-2.5">
         {icon}
@@ -151,13 +157,13 @@ function FrontTabButton(props: {
         <Button
           type="button"
           variant="ghost"
-          aria-label={`${title}, switch tab`}
+          aria-label={`${pending ? "Loading chat" : title}, switch tab`}
           data-testid="mobile-front-tab"
           // The platform's own hold (the iOS callout, a text selection) stays off
           // a button already, so the hold is the name's own.
           className="min-w-0 flex-1 shrink justify-start"
           onPointerDown={(event) => {
-            if (!rename.editable) return;
+            if (!canEdit) return;
             longPress.handlers.onPointerDown(event);
             pressed.current = true;
             // Keeps the menu's own trigger from opening it on the press.
@@ -173,7 +179,7 @@ function FrontTabButton(props: {
             pressed.current = false;
           }}
           onClick={() => {
-            if (!rename.editable) return;
+            if (!canEdit) return;
             const tapped = pressed.current;
             pressed.current = false;
             if (longPress.consumedTap() || !tapped) return;
@@ -181,9 +187,13 @@ function FrontTabButton(props: {
           }}
         >
           {icon}
-          <span className="min-w-0 truncate font-semibold text-foreground">
-            {title}
-          </span>
+          {pending ? (
+            <MobileTileTitleText title="" pending />
+          ) : (
+            <span className="min-w-0 truncate font-semibold text-foreground">
+              {title}
+            </span>
+          )}
           <ChevronDown
             className="size-3.5 shrink-0 text-muted-foreground"
             aria-hidden
