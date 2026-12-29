@@ -561,6 +561,8 @@ function createHeldBodyJournal(): HeldBodyJournal {
   }
 
   function releaseClosed(): void {
+    // An in-flight drain has temporarily taken its batches out of dirty.
+    if (draining) return;
     for (const [id, scope] of claims) {
       if (
         !scope.closing ||
@@ -594,7 +596,8 @@ function createHeldBodyJournal(): HeldBodyJournal {
       [...new Set(changed.map((b) => b.key[3]))].map(async (id) => {
         const scope = claims.get(id);
         if (!scope) return;
-        const local = writers.get(epicScope(scope.account, scope.epic)) === id;
+        // Closing stops new edits but this writer still owes its last batch.
+        const local = id.startsWith(instance + "/");
         const granted = local
           ? await claim(id, scope.account, scope.epic, true)
           : await scope.ready;

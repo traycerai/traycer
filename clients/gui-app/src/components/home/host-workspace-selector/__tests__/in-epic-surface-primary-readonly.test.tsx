@@ -222,6 +222,9 @@ vi.mock(
         useMutation({
           mutationFn: (variables: unknown): Promise<object> =>
             mutationMocks.removeBindingFolder(variables),
+          onError: () => {
+            toastMocks.reportableErrorToast("Couldn't remove this folder.");
+          },
         }),
       usePendingRemoveBindingEntryPaths: () => new Set<string>(),
     };
@@ -1831,6 +1834,67 @@ it.each(["remove", "local", "import"] as const)(
   },
 );
 
+it.each(["confirm", "dismiss"])(
+  "restores the first rejected removal after a second disclosure (%s)",
+  async (decision) => {
+    teardownMocks.snapshot.mockImplementation(() =>
+      shellSnapshot("npm run dev", "sh-1", "chat"),
+    );
+    const first = Promise.withResolvers<object>();
+    const second = Promise.withResolvers<object>();
+    mutationMocks.removeBindingFolder
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+    const committed = vi.fn();
+    useWorktreeIntentStagingStore.getState().stageIntent(CHAT_STAGING_KEY, {
+      entries: [newWorktreeIntent("/repo/alpha", "feat-a")],
+    });
+    renderBoundSurface("chat", true, committed, BINDING);
+    fireEvent.click(screen.getByRole("button", { name: /^beta/ }));
+    fireEvent.click(
+      (
+        await screen.findAllByRole("button", { name: /^(Move|Remove) alpha/ })
+      )[0],
+    );
+    fireEvent.click(await screen.findByTestId("teardown-commit-immediate"));
+    await waitFor(() =>
+      expect(mutationMocks.removeBindingFolder).toHaveBeenCalledTimes(1),
+    );
+    fireEvent.click(
+      (
+        await screen.findAllByRole("button", { name: /^(Move|Remove) beta/ })
+      )[0],
+    );
+    fireEvent.click(
+      await screen.findByTestId(
+        decision === "confirm"
+          ? "teardown-commit-immediate"
+          : "teardown-commit-cancel",
+      ),
+    );
+    if (decision === "confirm") {
+      await waitFor(() =>
+        expect(mutationMocks.removeBindingFolder).toHaveBeenCalledTimes(2),
+      );
+    }
+    await act(async () => {
+      first.reject(new Error("alpha failed"));
+      second.resolve({});
+      await Promise.allSettled([first.promise, second.promise]);
+    });
+    if (decision === "confirm")
+      expect(committed).toHaveBeenCalledWith(["/repo/beta"]);
+    expect(
+      useWorktreeIntentStagingStore.getState().intentByKey[
+        worktreeStagingKeyString(CHAT_STAGING_KEY)
+      ]?.entries[0],
+    ).toMatchObject({
+      workspacePath: "/repo/alpha",
+      branch: { name: "feat-a" },
+    });
+  },
+);
+
 it("restores a staged choice when occupied-folder removal fails", async () => {
   teardownMocks.snapshot.mockImplementation((dropped: readonly string[]) =>
     dropped.includes("/repo/alpha")
@@ -1858,6 +1922,7 @@ it("restores a staged choice when occupied-folder removal fails", async () => {
   await waitFor(() =>
     expect(toastMocks.reportableErrorToast).toHaveBeenCalled(),
   );
+  expect(toastMocks.reportableErrorToast).toHaveBeenCalledTimes(1);
   expect(
     useWorktreeIntentStagingStore.getState().intentByKey[
       worktreeStagingKeyString(CHAT_STAGING_KEY)

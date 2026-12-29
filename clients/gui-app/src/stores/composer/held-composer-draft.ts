@@ -25,6 +25,7 @@ import { storageKeys } from "@/lib/drafts/interview-draft-legacy";
 import { isJsonContent, isRecord } from "@/lib/editor/prosemirror-json";
 import { appLogger, describeLogError } from "@/lib/logger";
 import { heldComposerDraftKeyPrefix, persistKey } from "@/lib/persist";
+import { afterPhoneDraftSave } from "@/lib/persist/phone-draft-commits";
 import { currentDraftOwner } from "@/lib/persist/draft-owner";
 import {
   appliedClearCount,
@@ -165,12 +166,37 @@ function forget(prefix: string): void {
   });
 }
 
+// A window can reuse its key, even at the same heldAt. A receipt covers
+// only the bytes that actually made it to their replacement.
+function snapshotId(key: string, raw: string): string {
+  return uuidv5(key + "\0" + raw, uuidv5.URL);
+}
+
+function liveText(storage: Storage, key: string): string | null {
+  const raw = storage.getItem(key);
+  const retired = storage.getItem(key + ":retired");
+  return raw && retired && retired === snapshotId(key, raw) ? null : raw;
+}
+
+function retire(key: string, raw: string): void {
+  withStorage("write", undefined, (storage) => {
+    if (storage.getItem(key) !== raw) return;
+    try {
+      storage.removeItem(key);
+    } catch {
+      // Removal can fail independently of saving the replacement. Leave
+      // evidence even after the merged held record itself is handed off.
+      storage.setItem(key + ":retired", snapshotId(key, raw));
+    }
+  });
+}
+
 /** Whether a box in another window has taken this window's text over. */
 function takenOver(prefix: string, entry: HeldEntry): boolean {
   return withStorage(
     "read",
     false,
-    (storage) => entry.stored && storage.getItem(ownKey(prefix)) === null,
+    (storage) => entry.stored && liveText(storage, ownKey(prefix)) === null,
   );
 }
 
@@ -214,11 +240,16 @@ export function hasHeldComposerWriting(address: ChatDraftAddress): boolean {
   const prefix = prefixOf(address);
   if (prefix === null) return false;
   const own = entries.get(prefix);
-  if (own && !isEmptyLandingDraftContent(own.content)) return true;
+  if (
+    own &&
+    !takenOver(prefix, own) &&
+    !isEmptyLandingDraftContent(own.content)
+  )
+    return true;
   return withStorage("read", true, (storage) =>
     storageKeys(storage).some((key) => {
       if (!key.startsWith(prefix)) return false;
-      const entry = parseEntry(storage.getItem(key));
+      const entry = parseEntry(liveText(storage, key));
       return entry !== null && !isEmptyLandingDraftContent(entry.content);
     }),
   );
@@ -261,16 +292,15 @@ export function openHeldComposerDraft(
     storageKeys(storage)
       .filter((key) => key.startsWith(prefix) && key !== ownKey(prefix))
       .flatMap((key) => {
-        const raw = storage.getItem(key);
+        const raw = liveText(storage, key);
         const entry = parseEntry(raw);
         if (raw === null || entry === null) return [];
-        // A window may have edited the same key again at the same heldAt.
-        return [{ key, raw, entry, id: uuidv5(key + "\0" + raw, uuidv5.URL) }];
+        return [{ key, raw, entry, id: snapshotId(key, raw) }];
       }),
   );
+  const own = entries.get(prefix);
+  const current = own && !takenOver(prefix, own) ? own : null;
   if (left.length > 0) {
-    const own = entries.get(prefix);
-    const current = own && !takenOver(prefix, own) ? own : null;
     // Removal is best-effort. A fresh window may see both the merged
     // replacement and some of the exact records that contributed to it.
     const included = new Set([
@@ -294,15 +324,12 @@ export function openHeldComposerDraft(
       replacements: (own?.replacements ?? 0) + 1,
     });
     if (stored) {
-      for (const { key, raw } of left) {
-        withStorage("write", undefined, (storage) => {
-          if (storage.getItem(key) === raw) storage.removeItem(key);
-        });
-      }
+      for (const { key, raw } of left) retire(key, raw);
     }
     publish();
+    return entries.get(prefix) ?? null;
   }
-  return entries.get(prefix) ?? null;
+  return current;
 }
 
 /**
@@ -389,13 +416,32 @@ export function storeHeldComposerDraft(
   const prefix = prefixOf(address);
   const held = prefix === null ? undefined : entries.get(prefix);
   if (prefix === null || held === undefined) return true;
-  const stored =
-    !takenOver(prefix, held) &&
-    !sameDraftHostContent(held.content, held.from) &&
-    storeAsDraft(address, hostId, held);
-  // A joined draft returns false because the box must refresh. Only an
-  // exception means the handoff did not finish.
-  forget(prefix);
+  const key = ownKey(prefix);
+  const raw = withStorage("read", null, (storage) => storage.getItem(key));
+  const changed =
+    !takenOver(prefix, held) && !sameDraftHostContent(held.content, held.from);
+  const stored = changed && storeAsDraft(address, hostId, held);
+  // A joined draft returns false because the box must refresh. Both
+  // paths still owe the phone write before the durable copy can go.
+  entries.delete(prefix);
+  const retireSaved = () => {
+    if (raw !== null) retire(key, raw);
+    if (!held.stored && held.incorporated.length) {
+      // If even the held replacement hit quota, its sources are still live.
+      const included = new Set(held.incorporated);
+      withStorage("read", undefined, (storage) => {
+        for (const source of storageKeys(storage)) {
+          if (!source.startsWith(prefix)) continue;
+          const text = liveText(storage, source);
+          if (text && included.has(snapshotId(source, text)))
+            retire(source, text);
+        }
+      });
+    }
+  };
+  const draftId = changed ? readComposerDraftSnapshot(address).draftId : null;
+  if (draftId === null) retireSaved();
+  else afterPhoneDraftSave(draftId, retireSaved);
   publish();
   return stored;
 }

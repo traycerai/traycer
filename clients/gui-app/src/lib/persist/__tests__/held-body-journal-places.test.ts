@@ -118,6 +118,23 @@ async function placesInWords(): Promise<string[][]> {
 }
 
 describe("the device's notes of where a kept edit is placed", () => {
+  it("recovers an edit when the task closes before a refused lock becomes available", async () => {
+    if (!device.locks) throw new Error("no locks installed");
+    const cut = typedIn("first", 1);
+    const allow = device.locks.refuseRequests();
+    try {
+      heldBodyJournal.hold(ACCOUNT, "epic", cut);
+      await heldBodyJournal.flush();
+      heldBodyJournal.abandonCut(cut);
+      heldBodyJournal.closeTask(ACCOUNT, "epic", false);
+    } finally {
+      allow();
+    }
+    const [reopened] = await heldBodyJournal.take(ACCOUNT, "epic");
+    expect(reopened).toBeDefined();
+    expect(reopened.edits[0].update).toEqual(cut.readHeld?.()?.update);
+  });
+
   it("reports a refused writer lock and recovers the original placement and both edits after reload", async () => {
     if (!device.locks) throw new Error("no locks installed");
     const cut = typedIn("first", 1);

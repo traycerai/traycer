@@ -30,6 +30,7 @@ import type {
 } from "@traycer/protocol/host/epic/unary-schemas";
 import { formatRepoIdentifier } from "@traycer/protocol/host/epic/unary-schemas";
 import { cloudListTasksRequestSchema } from "@traycer/protocol/host/organization/schemas";
+import { taskActivityAt } from "@/lib/history-composition/task-activity";
 import type { HostRpcRegistry } from "@/lib/host";
 import { useHostDirectoryList } from "@/hooks/host/use-host-directory-list-query";
 import { useHostMutation } from "@/hooks/host/use-host-query";
@@ -664,16 +665,20 @@ function mergeOrderedTasks(
     } else {
       const byActivity =
         recent && tasks.every((row) => row.recentAt !== undefined);
+      const activity = taskActivityAt(projection.updatedAt, task.recentAt);
       const before = tasks.findIndex((row) => {
         if (row.pinned) return false;
-        if (!byActivity || row.recentAt === undefined) return true;
-        return (
-          projection.updatedAt > row.recentAt ||
-          (projection.updatedAt === row.recentAt &&
-            projection.id > (taskProjection(row)?.id ?? ""))
-        );
+        if (!byActivity) return true;
+        const other = taskProjection(row);
+        if (!other) return false;
+        const at = taskActivityAt(other.updatedAt, row.recentAt);
+        return activity > at || (activity === at && projection.id > other.id);
       });
-      tasks.splice(before < 0 ? tasks.length : before, 0, task);
+      tasks.splice(
+        before < 0 ? tasks.length : before,
+        0,
+        byActivity ? { ...task, recentAt: activity } : task,
+      );
     }
   } else {
     if (index >= 0) tasks.splice(index, 1);

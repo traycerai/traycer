@@ -4,6 +4,8 @@ import type { ChatDraftRestoreClaim } from "@traycer-clients/shared/landing-send
 import { stampDraftKey } from "@traycer-clients/shared/draft-entry-operations";
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
+import { heldComposerDraftKeyPrefix } from "@/lib/persist/keys";
+import { storageKeys } from "@/lib/drafts/interview-draft-legacy";
 import { requireAccountStorageLock } from "@/lib/persist/account-storage-lock";
 import {
   COMPOSER_KEY,
@@ -232,6 +234,128 @@ describe("browser composer restore claim", () => {
 });
 
 describe("browser composer writes under the lock", () => {
+  it("keeps held words across reload when a queued phone draft write hits quota", async () => {
+    const tab = await openTab(OWNER);
+    const held = await import("../held-composer-draft");
+    held.holdComposerDraft(
+      CHAT,
+      { content: doc("waiting"), selection: null },
+      tab.snapshot().content,
+    );
+    const release = webLocks.holdGrants();
+    const pending = phoneDraftRowKey(COMPOSER_KEY, OWNER, "pending", "active");
+    const write = localStorage.setItem.bind(localStorage);
+    const refuse = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation((key, value) => {
+        if (key === pending)
+          throw new DOMException("full", "QuotaExceededError");
+        write(key, value);
+      });
+    try {
+      expect(held.storeHeldComposerDraft(CHAT, "host-1")).toBe(true);
+      const id = tab.draftId();
+      if (id === null) throw new Error("missing handoff id");
+      const saving = tab.settled(id);
+      release();
+      await expect(saving).resolves.toBe(false);
+    } finally {
+      release();
+      refuse.mockRestore();
+    }
+    const next = await openTab(OWNER);
+    expect(next.text(CHAT)).toBe("");
+    const reloaded = await import("../held-composer-draft");
+    expect(reloaded.openHeldComposerDraft(CHAT)?.content).toEqual(
+      doc("waiting"),
+    );
+  });
+
+  it("retires a queued join without erasing a newer held edit in the same window", async () => {
+    const tab = await openTab(OWNER);
+    const held = await import("../held-composer-draft");
+    const empty = tab.snapshot().content;
+    held.holdComposerDraft(
+      CHAT,
+      { content: doc("first"), selection: null },
+      empty,
+    );
+    tab.type("elsewhere");
+    await idle();
+    const release = webLocks.holdGrants();
+    try {
+      expect(held.storeHeldComposerDraft(CHAT, "host-1")).toBe(false);
+      held.holdComposerDraft(
+        CHAT,
+        { content: doc("second"), selection: null },
+        tab.snapshot().content,
+      );
+    } finally {
+      release();
+    }
+    await idle();
+    const next = await openTab(OWNER);
+    expect(next.text(CHAT)).toBe("elsewhere|first");
+    const fresh = await import("../held-composer-draft");
+    expect(fresh.openHeldComposerDraft(CHAT)?.content).toEqual(doc("second"));
+  });
+
+  it.each(["original", "reload"])(
+    "counts each surviving source once after partial cleanup (%s)",
+    async (reader) => {
+      const tab = await openTab(OWNER);
+      const original = await import("../held-composer-draft");
+      const empty = tab.snapshot().content;
+      original.holdComposerDraft(
+        CHAT,
+        { content: doc("first"), selection: null },
+        empty,
+      );
+      const prefix = heldComposerDraftKeyPrefix(OWNER, CHAT);
+      const source = storageKeys(localStorage).find((key) =>
+        key.startsWith(prefix),
+      );
+      if (!source) throw new Error("missing held text");
+      await openTab(OWNER);
+      const second = await import("../held-composer-draft");
+      second.holdComposerDraft(
+        CHAT,
+        { content: doc("second"), selection: null },
+        empty,
+      );
+      await openTab(OWNER);
+      const joined = await import("../held-composer-draft");
+      const remove = localStorage.removeItem.bind(localStorage);
+      const refuse = vi
+        .spyOn(Storage.prototype, "removeItem")
+        .mockImplementation((key) => {
+          if (key === source)
+            throw new DOMException("unavailable", "InvalidStateError");
+          remove(key);
+        });
+      try {
+        const merged = joined.openHeldComposerDraft(CHAT);
+        if (!merged) throw new Error("expected both texts");
+        expect(textOf(merged.content)).toBe("first|second");
+        if (reader === "original") {
+          expect(original.openHeldComposerDraft(CHAT)?.content).toEqual(
+            merged.content,
+          );
+          return;
+        }
+        joined.storeHeldComposerDraft(CHAT, "host-1");
+        await idle();
+      } finally {
+        refuse.mockRestore();
+      }
+      const next = await openTab(OWNER);
+      expect(next.text(CHAT)).toBe("first|second");
+      const fresh = await import("../held-composer-draft");
+      expect(original.hasHeldComposerWriting(CHAT)).toBe(false);
+      expect(fresh.openHeldComposerDraft(CHAT)).toBeNull();
+    },
+  );
+
   it("shows the winner and recovers the stale tab's text once after retirement", async () => {
     const stale = await openTab(OWNER);
     const winner = await openTab(OWNER);

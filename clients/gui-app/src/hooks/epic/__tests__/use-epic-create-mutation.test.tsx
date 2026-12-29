@@ -913,6 +913,20 @@ describe("useEpicCreateForClient", () => {
         "activity-a",
         "activity-b",
       ]);
+      if (activity) {
+        const delayed = { ...stagedVariables, epic: { id: "delayed" } };
+        options.onSuccess(
+          { task: task("delayed", 275) },
+          delayed,
+          options.onMutate(delayed),
+        );
+        expect(taskIds(queryClient.getQueryData(queryKey))).toEqual([
+          "created",
+          "activity-a",
+          "delayed",
+          "activity-b",
+        ]);
+      }
     },
   );
 
