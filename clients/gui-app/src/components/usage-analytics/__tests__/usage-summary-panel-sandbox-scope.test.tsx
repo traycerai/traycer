@@ -187,7 +187,7 @@ describe("account sandbox usage scope", () => {
     expect(screen.queryByText("$0.75")).toBeNull();
     const sandboxSection = chargesSection();
     const reportRow = within(sandboxSection).getByRole("row", {
-      name: /Unavailable/,
+      name: /^Sandbox 35m/,
     });
     expect(within(reportRow).getByText("$1.25")).toBeDefined();
     // With no name there is nothing to pick, so nothing asks for a pick.
@@ -258,6 +258,7 @@ describe("account sandbox usage scope", () => {
           settledAmountMc: 1250,
           awakeMinutes: 35,
           suspendedMinutes: 8,
+          label: null,
           lifetimeAwakeMinutes: 900,
           days: [],
         },
@@ -382,6 +383,7 @@ describe("account sandbox usage scope", () => {
       settledAmountMc: 1250,
       awakeMinutes: 35,
       suspendedMinutes: 8,
+      label: null,
       lifetimeAwakeMinutes: 900,
       days: [],
     };
@@ -390,6 +392,7 @@ describe("account sandbox usage scope", () => {
       settledAmountMc: 500,
       awakeMinutes: null,
       suspendedMinutes: null,
+      label: null,
       lifetimeAwakeMinutes: null,
       days: [],
     };
@@ -463,6 +466,7 @@ describe("account sandbox usage scope", () => {
               settledAmountMc: 2500,
               awakeMinutes: 35,
               suspendedMinutes: 8,
+              label: null,
               lifetimeAwakeMinutes: 900,
               days: [],
             },
@@ -530,6 +534,7 @@ describe("account sandbox usage scope", () => {
               settledAmountMc: 2500,
               awakeMinutes: 35,
               suspendedMinutes: 8,
+              label: null,
               lifetimeAwakeMinutes: 900,
               days: [],
             },
@@ -593,6 +598,7 @@ describe("account sandbox usage scope", () => {
               settledAmountMc: 2500,
               awakeMinutes: 35,
               suspendedMinutes: 8,
+              label: null,
               lifetimeAwakeMinutes: 900,
               days: [],
             },
@@ -612,6 +618,7 @@ describe("account sandbox usage scope", () => {
               settledAmountMc: 99000,
               awakeMinutes: 35,
               suspendedMinutes: 8,
+              label: null,
               lifetimeAwakeMinutes: 900,
               days: [],
             },

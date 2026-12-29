@@ -59,6 +59,7 @@ function usage(dollars: number): SandboxUsageResponse["sandboxes"][number] {
     settledAmountMc: dollars * 1000,
     awakeMinutes: 1,
     suspendedMinutes: 0,
+    label: null,
     lifetimeAwakeMinutes: 1,
     days: [],
   };
@@ -189,6 +190,7 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
               settledAmountMc: 1250,
               awakeMinutes: 35,
               suspendedMinutes: 8,
+              label: null,
               lifetimeAwakeMinutes: 900,
               days: [],
             },
@@ -218,6 +220,7 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
       settledAmountMc: 1250,
       awakeMinutes: 35,
       suspendedMinutes: 8,
+      label: null,
       lifetimeAwakeMinutes: 900,
       days: [],
     };
@@ -289,6 +292,7 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
       settledAmountMc: 1250,
       awakeMinutes: 35,
       suspendedMinutes: 8,
+      label: null,
       lifetimeAwakeMinutes: 900,
       days: [],
     };
@@ -297,6 +301,7 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
       settledAmountMc: 2000,
       awakeMinutes: 10,
       suspendedMinutes: 1,
+      label: null,
       lifetimeAwakeMinutes: 200,
       days: [],
     };
@@ -393,6 +398,7 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
             settledAmountMc: 1250,
             awakeMinutes: 35,
             suspendedMinutes: 8,
+            label: null,
             lifetimeAwakeMinutes: 900,
             days: [],
           })),
@@ -478,6 +484,7 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
             settledAmountMc: request.windowDays === 7 ? 1250 : 4500,
             awakeMinutes: request.windowDays === 7 ? 35 : 70,
             suspendedMinutes: 8,
+            label: null,
             lifetimeAwakeMinutes: 900,
             days: [],
           },
@@ -530,7 +537,7 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
   });
 
   it.each(["complete", "partial"] as const)(
-    "hides the row of a sandbox no longer bound to this task and keeps the answer's total, with %s coverage",
+    "lists a sandbox none of the task's chats run on under the answer's total, with %s coverage",
     async (coverage) => {
       mocks.sandboxRows = [
         sandboxSummaryFixture({
@@ -555,6 +562,7 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
               settledAmountMc: 1250,
               awakeMinutes: 35,
               suspendedMinutes: 8,
+              label: null,
               lifetimeAwakeMinutes: 900,
               days: [],
             },
@@ -563,6 +571,7 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
               settledAmountMc: 5000,
               awakeMinutes: 50,
               suspendedMinutes: 3,
+              label: null,
               lifetimeAwakeMinutes: 700,
               days: [],
             },
@@ -579,8 +588,10 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
         expect(
           within(summary).getByText("Sandbox charges are still catching up."),
         ).toBeDefined();
-      expect(screen.queryByText("Former sandbox")).toBeNull();
-      expect(screen.queryByText("$5.00")).toBeNull();
+      expect(
+        screen.getByRole("button", { name: "Former sandbox" }),
+      ).toBeDefined();
+      expect(within(summary).getByText("$5.00")).toBeDefined();
     },
   );
 
@@ -619,6 +630,7 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
       settledAmountMc: 1250,
       awakeMinutes: 35,
       suspendedMinutes: 8,
+      label: null,
       lifetimeAwakeMinutes: 900,
       days: [],
     };
@@ -674,7 +686,7 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
     ).toBeDefined();
   });
 
-  it("withholds the old report while a changed task membership awaits its replacement", async () => {
+  it("keeps the rows, without their old figures, while a changed membership awaits its replacement", async () => {
     mocks.sandboxRows = [
       sandboxSummaryFixture({
         id: "sandbox-a",
@@ -693,6 +705,7 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
       settledAmountMc: 1250,
       awakeMinutes: 35,
       suspendedMinutes: 8,
+      label: null,
       lifetimeAwakeMinutes: 900,
       days: [],
     };
@@ -701,6 +714,7 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
       settledAmountMc: 5000,
       awakeMinutes: 50,
       suspendedMinutes: 3,
+      label: null,
       lifetimeAwakeMinutes: 700,
       days: [],
     };
@@ -725,8 +739,11 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
     expect(
       screen.getByText("Loading sandbox usage…").closest('[role="status"]'),
     ).not.toBeNull();
-    expect(screen.queryByText("Former sandbox")).toBeNull();
-    expect(screen.queryByText("$6.25")).toBeNull();
+    expect(screen.getByText("Former sandbox")).toBeDefined();
+    expect(screen.queryByText("$5.00")).toBeNull();
+    expect(
+      screen.queryByRole("heading", { name: "Sandboxes · $6.25" }),
+    ).toBeNull();
     await act(async () => {
       pending.resolve(
         sandboxUsageAnswer(FIRST_PAGE, {
@@ -762,6 +779,7 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
       settledAmountMc: 1250,
       awakeMinutes: 35,
       suspendedMinutes: 8,
+      label: null,
       lifetimeAwakeMinutes: 900,
       days: [],
     };
@@ -770,6 +788,7 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
       settledAmountMc: 2000,
       awakeMinutes: 10,
       suspendedMinutes: 1,
+      label: null,
       lifetimeAwakeMinutes: 200,
       days: [],
     };
@@ -824,31 +843,40 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
     ).toBeDefined();
   });
 
-  it("withholds an unmapped report row when the current task has no attached hosts", async () => {
+  it("lists the sandboxes a task with no computers created, a destroyed one as plain text", async () => {
     mocks.taskHosts = [];
-    mocks.sandboxRows = [];
-    const handler = vi.fn((request: SandboxUsageRequest) =>
+    mocks.sandboxRows = [
+      sandboxSummaryFixture({
+        id: "sandbox-live",
+        hostId: "host-live",
+        displayName: "Live box",
+        createdByTaskId: "epic-1",
+      }),
+    ];
+    renderDialog(usageSummaryResponse, (request: SandboxUsageRequest) =>
       sandboxUsageAnswer(request, {
         window: { fromAtMs: 0, toAtMs: 1 },
         coverage: "complete",
         sandboxes: [
-          {
-            sandboxId: "unknown-sandbox",
-            settledAmountMc: 1250,
-            awakeMinutes: 10,
-            suspendedMinutes: 0,
-            lifetimeAwakeMinutes: 10,
-            days: [],
-          },
+          { ...usage(3), sandboxId: "destroyed", label: "Old box" },
+          { ...usage(2), sandboxId: "destroyed-unnamed", label: null },
+          { ...usage(1), sandboxId: "sandbox-live", label: "Earlier name" },
         ],
       }),
     );
-    const { queryClient } = renderDialog(usageSummaryResponse, handler);
-    await waitFor(() => expect(handler).toHaveBeenCalledTimes(1));
-    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
-    expect(screen.queryByTestId("task-sandbox-usage")).toBeNull();
-    expect(screen.queryByText("$1.25")).toBeNull();
-    expect(screen.queryByText("unknown-sandbox")).toBeNull();
+    await screen.findByRole("heading", { name: "Sandboxes · $6.00" });
+    const section = screen.getByTestId("task-sandbox-usage");
+    expect(
+      within(section)
+        .getAllByRole("row")
+        .slice(1)
+        .map((row) => within(row).getAllByRole("cell")[0].textContent),
+    ).toEqual(["Old box", "Sandbox", "Live box"]);
+    expect(
+      within(section)
+        .getAllByRole("button")
+        .map((button) => button.textContent),
+    ).toEqual(["Live box"]);
   });
 
   it("includes an attached ended sandbox's charges alongside an active sandbox without offering ended navigation", async () => {
@@ -877,6 +905,7 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
             settledAmountMc: 1250,
             awakeMinutes: 35,
             suspendedMinutes: 8,
+            label: null,
             lifetimeAwakeMinutes: 900,
             days: [],
           },
@@ -885,6 +914,7 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
             settledAmountMc: 2000,
             awakeMinutes: 50,
             suspendedMinutes: 3,
+            label: null,
             lifetimeAwakeMinutes: 700,
             days: [],
           },
@@ -916,6 +946,7 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
             settledAmountMc: 1250,
             awakeMinutes: 35,
             suspendedMinutes: 8,
+            label: null,
             lifetimeAwakeMinutes: 900,
             days: [],
           },
@@ -951,6 +982,7 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
             settledAmountMc: 1250,
             awakeMinutes: 35,
             suspendedMinutes: 8,
+            label: null,
             lifetimeAwakeMinutes: 900,
             days: [],
           },
@@ -987,6 +1019,7 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
               settledAmountMc: 1250,
               awakeMinutes: 35,
               suspendedMinutes: 8,
+              label: null,
               lifetimeAwakeMinutes: 900,
               days: [],
             },
@@ -1093,31 +1126,18 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
     expect(screen.queryByTestId("sandbox-usage-show-more")).toBeNull();
   });
 
-  it("keeps the total and Show more when every row of the first page is of a sandbox outside the task's computers", async () => {
+  it("lists every sandbox the server pages, on the task's computers or not", async () => {
     const user = userEvent.setup();
     const charged = [11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1];
     listCharged(charged);
     mocks.taskHosts = ["host-1"];
     renderDialog(usageSummaryResponse, answerFrom(charged));
     await screen.findByRole("heading", { name: "Sandboxes · $66.00" });
-    expect(screen.queryByText(/^Box /)).toBeNull();
-    const more = screen.getByTestId("sandbox-usage-show-more");
-    expect(more.hasAttribute("disabled")).toBe(false);
-    await user.click(more);
+    expect(listedNames()).toEqual(namesFor(charged.slice(0, 10)));
+    await user.click(screen.getByTestId("sandbox-usage-show-more"));
     await screen.findByRole("button", { name: "Box 1" });
-    expect(listedNames()).toEqual(["Box 1"]);
+    expect(listedNames()).toEqual(namesFor(charged));
     expect(screen.queryByTestId("sandbox-usage-show-more")).toBeNull();
-  });
-
-  it("draws no sandbox section when every row is of a sandbox outside the task's computers and no page follows", async () => {
-    listCharged([2]);
-    mocks.taskHosts = ["host-1"];
-    const handler = vi.fn(answerFrom([2]));
-    const { queryClient } = renderDialog(usageSummaryResponse, handler);
-    await screen.findByTestId("usage-cost-figure");
-    await waitFor(() => expect(handler).toHaveBeenCalledTimes(1));
-    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
-    expect(screen.queryByTestId("task-sandbox-usage")).toBeNull();
   });
 
   it("lists a sandbox on two pages once, with its newest amount in its newest place", async () => {
@@ -1221,7 +1241,7 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
     );
   });
 
-  it("keeps a row the sandbox list lacks through a reload and a joining host, and drops it when a host leaves", async () => {
+  it("keeps a row the sandbox list lacks through a reload, a joining host and a leaving one", async () => {
     mocks.sandboxRows = [
       sandboxSummaryFixture({
         id: "sandbox-a",
@@ -1282,10 +1302,11 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
 
     mocks.taskHosts = ["host-a", "host-new"];
     act(() => rerender());
-    expect(destroyed?.isConnected).toBe(false);
+    expect(destroyed?.isConnected).toBe(true);
     expect(listed?.isConnected).toBe(true);
     await waitFor(() => expect(handler).toHaveBeenCalledTimes(4));
     await answerHeld();
+    expect(destroyed?.isConnected).toBe(true);
   });
 
   it("draws the sandbox it opens on from its own read, and lists the page read beside it on All usage", async () => {
@@ -1354,6 +1375,7 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
             settledAmountMc: 1250,
             awakeMinutes: 35,
             suspendedMinutes: 8,
+            label: null,
             lifetimeAwakeMinutes: 900,
             days: [],
           },
@@ -1399,6 +1421,7 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
               settledAmountMc: 1250,
               awakeMinutes: 1,
               suspendedMinutes: 0,
+              label: null,
               lifetimeAwakeMinutes: 1,
               days: [],
             },
@@ -1448,6 +1471,7 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
             settledAmountMc: 1250,
             awakeMinutes: 1,
             suspendedMinutes: 0,
+            label: null,
             lifetimeAwakeMinutes: 900,
             days: [],
           },
@@ -1514,6 +1538,7 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
             settledAmountMc: 1250,
             awakeMinutes: 10,
             suspendedMinutes: 0,
+            label: null,
             lifetimeAwakeMinutes: 10,
             days: [],
           },
@@ -1550,6 +1575,7 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
               settledAmountMc: 1250,
               awakeMinutes: 35,
               suspendedMinutes: 8,
+              label: null,
               lifetimeAwakeMinutes: 900,
               days: [],
             },
@@ -1585,6 +1611,7 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
             settledAmountMc: 1250,
             awakeMinutes: 35,
             suspendedMinutes: 8,
+            label: null,
             lifetimeAwakeMinutes: 900,
             days: [],
           },
@@ -1635,6 +1662,7 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
             settledAmountMc: 1250,
             awakeMinutes: 1,
             suspendedMinutes: 0,
+            label: null,
             lifetimeAwakeMinutes: 900,
             days: [],
           },
@@ -1665,6 +1693,7 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
             settledAmountMc: 1000,
             awakeMinutes: 1,
             suspendedMinutes: 0,
+            label: null,
             lifetimeAwakeMinutes: 10,
             days: [
               {
@@ -1678,6 +1707,7 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
             settledAmountMc: 5000,
             awakeMinutes: 2,
             suspendedMinutes: 0,
+            label: null,
             lifetimeAwakeMinutes: 20,
             days: [{ date: "2026-12-10", settledAmountMc: 5000 }],
           },
@@ -1743,6 +1773,7 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
               settledAmountMc: 1250,
               awakeMinutes: 1,
               suspendedMinutes: 0,
+              label: null,
               lifetimeAwakeMinutes: 10,
               days: [{ date: "2026-12-01", settledAmountMc: 1250 }],
             },
@@ -1773,6 +1804,7 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
             settledAmountMc: null,
             awakeMinutes: null,
             suspendedMinutes: null,
+            label: null,
             lifetimeAwakeMinutes: null,
             days: [{ date: "2026-12-01", settledAmountMc: 500 }],
           },

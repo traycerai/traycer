@@ -104,7 +104,7 @@ function SandboxUsageDetailContent(
     reportingAllowed,
     retrySelected,
     retryingSelected,
-  } = useSandboxDetailView(props.sandboxId, props.taskData);
+  } = useSandboxDetailView(props.epicId, props.sandboxId, props.taskData);
   return (
     <div className="space-y-4">
       <div className="grid gap-4 @lg:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
@@ -192,10 +192,12 @@ interface SandboxDetailView {
 }
 
 function useSandboxDetailView(
+  epicId: string,
   sandboxId: string,
   taskData: TaskSandboxRows,
 ): SandboxDetailView {
-  const { hosts, rows, taskRows, listResolved, listError } = taskData;
+  const { hosts, rows, taskRows, listResolved, listError, membershipResolved } =
+    taskData;
   const enabled = useSandboxReadsEnabled();
   const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
   const selectedRead = useSelectedSandbox(sandboxId, rows);
@@ -224,9 +226,14 @@ function useSandboxDetailView(
     hosts.kind === "hosts" && currentSelection !== null
       ? hosts.hosts.find((row) => row.hostId === currentSelection.hostId)
       : undefined;
+  const createdByTask =
+    membershipResolved &&
+    currentSelection !== null &&
+    currentSelection.createdByTaskId === epicId;
   const selected = useBoundSandboxSelection({
     currentSelection,
     taskHost,
+    createdByTask,
     listed,
     listResolved,
     origin,
@@ -240,14 +247,15 @@ function useSandboxDetailView(
     retryingSelected: selectedRead.retrying,
     reportingAllowed:
       selected !== null &&
-      taskHost !== undefined &&
-      taskHost.sandboxEnd === null,
+      !taskHostEnded(taskHost) &&
+      (taskHost !== undefined || createdByTask),
   };
 }
 
 function useBoundSandboxSelection(input: {
   readonly currentSelection: SandboxSummary | null;
   readonly taskHost: TaskHostRow | undefined;
+  readonly createdByTask: boolean;
   readonly listed: boolean;
   readonly listResolved: boolean;
   readonly origin: "card" | "task" | undefined;
@@ -255,7 +263,7 @@ function useBoundSandboxSelection(input: {
   const [wasTaskBound, setWasTaskBound] = useState(false);
   const [wasListed, setWasListed] = useState(false);
   const [omission, setOmission] = useState(false);
-  const taskBound = input.taskHost !== undefined;
+  const taskBound = input.taskHost !== undefined || input.createdByTask;
   if (taskBound && !wasTaskBound) setWasTaskBound(true);
   if (input.listed && !wasListed) setWasListed(true);
   const currentOmission = wasListed && !input.listed;

@@ -63,6 +63,7 @@ function entry(overrides: Partial<Entry>): Entry {
     settledAmountMc: 1_250,
     awakeMinutes: 35,
     suspendedMinutes: 8,
+    label: null,
     lifetimeAwakeMinutes: 900,
     days: [
       { date: "2026-12-26", settledAmountMc: 750 },

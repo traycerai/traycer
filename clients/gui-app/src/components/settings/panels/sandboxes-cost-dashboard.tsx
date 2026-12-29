@@ -91,7 +91,7 @@ function TopChargeItem(props: {
       <div className="flex items-baseline justify-between gap-3">
         {row.name === undefined ? (
           <span className="min-w-0 truncate text-ui-sm text-muted-foreground">
-            Unavailable
+            Sandbox
           </span>
         ) : (
           <button
