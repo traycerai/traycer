@@ -1,6 +1,9 @@
 import { serviceUnread } from "@/hooks/bot-connectors/service-unread";
 import type { ProposalConfirmation } from "./trigger-proposal-context";
-import { connectorCatalogueProvider } from "@traycer/protocol/environment/connector-catalogue";
+import {
+  connectorCatalogueProvider,
+  connectorOffered,
+} from "@traycer/protocol/environment/connector-catalogue";
 import {
   validateTriggerProposal,
   type ConnectorTriggerDescriptor,
@@ -72,6 +75,11 @@ export function resumesTrigger(
 
 const unavailable: ProposalView = { action: "none", status: "Unavailable" };
 
+/** The card expands "Disconnected" into directions to reconnect in Settings. */
+function disconnectedTriggerStatus(catalogueId: string): string {
+  return connectorOffered(catalogueId) ? "Disconnected" : "Not connected";
+}
+
 export function triggerProposalView(input: ProposalRead): ProposalView {
   const { list } = input;
   const decision = list?.proposalDecision;
@@ -87,7 +95,10 @@ export function triggerProposalView(input: ProposalRead): ProposalView {
         status: decision.replaced === true ? REPLACED : "Removed",
       };
     case "disconnected":
-      return { action: "none", status: "Disconnected" };
+      return {
+        action: "none",
+        status: disconnectedTriggerStatus(input.proposal.catalogueId),
+      };
     case "unseen":
       return unseenView(input);
   }
@@ -127,7 +138,10 @@ function triggerView(
         ({ installKey }) => installKey === binding.installKey,
       )
     )
-      return { action: "none", status: "Disconnected" };
+      return {
+        action: "none",
+        status: disconnectedTriggerStatus(input.proposal.catalogueId),
+      };
   }
   return {
     action: "manage",
@@ -153,6 +167,12 @@ function boundStatus(
   return duplicate ? "Already added" : "Trigger added";
 }
 
+function withoutInstall(catalogueId: string): ProposalView {
+  return connectorOffered(catalogueId)
+    ? { action: "connect", status: null }
+    : unavailable;
+}
+
 function unseenView({
   proposal,
   descriptors,
@@ -171,7 +191,7 @@ function unseenView({
   )
     return unavailable;
   if (live.installs.length === 0 && provider !== "github")
-    return { action: "connect", status: null };
+    return withoutInstall(proposal.catalogueId);
   const snapshot = proposal.installSnapshot;
   if (confirmed?.installKey === null)
     return { action: "connect", status: "Connection changed" };
