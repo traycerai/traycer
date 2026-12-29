@@ -378,40 +378,6 @@ function restorePublishedSeats(
   }
 }
 
-// A captured run contained no gaps. A new index can describe several
-// slots for one frozen bubble (including a steer) before publication.
-// Preserve that adjacency, without suppressing holes outside the run.
-function keepPublishedFootprint(
-  screen: DrawnScreen,
-  picture: TranscriptListRow[],
-  frozen: ReadonlySet<string>,
-): TranscriptListRow[] {
-  const positions = new Map(screen.rows.map((row, i) => [row.key, i]));
-  const result: TranscriptListRow[] = [];
-  let previous: TranscriptListRow | undefined;
-  let gap = 0;
-  for (const row of picture) {
-    if (row.kind === "placeholder") {
-      gap++;
-    } else {
-      if (
-        gap &&
-        previous?.kind === "hydrated" &&
-        row.kind === "hydrated" &&
-        screen.runIds.has(previous.model.id) &&
-        screen.runIds.has(row.model.id) &&
-        (frozen.has(previous.key) || frozen.has(row.key)) &&
-        positions.get(previous.key) === (positions.get(row.key) ?? -1) - 1
-      )
-        result.length -= gap;
-      gap = 0;
-      previous = row;
-    }
-    result.push(row);
-  }
-  return result;
-}
-
 // An index can finish before the bodies it describes arrive. Keep only
 // the captured models still owned by the very same frozen publication.
 // Use the full list so scrolling, folding and pending sends remain live.
@@ -431,7 +397,6 @@ function publishedPresentation(
       held.set(saved.key, saved);
   }
   if (!held.size) return null;
-  const frozen = new Set(held.keys());
   const picture = rows.map((row) => {
     const saved = held.get(row.key);
     if (!saved || row.kind === "fold") return row;
@@ -448,7 +413,7 @@ function publishedPresentation(
     hasActivity: screen.hasActivity,
     viewportOnly: false,
     published: true,
-    rows: keepPublishedFootprint(screen, picture, frozen),
+    rows: picture,
     demand: null,
     atEnd: screen.atEnd,
     atStart: screen.atStart,
