@@ -2,7 +2,11 @@
  * What can be asked of one feed of a task's messages: the person's own, which
  * any computer of theirs reads, or a team environment's, which the pool reads.
  */
-import { readCommunicationGraphPairPage } from "@traycer-clients/shared/host-client/communication-graph-reads";
+import {
+  readCommunicationGraphPairPage,
+  readCommunicationGraphPairWindow,
+  type CommunicationGraphPairWindow,
+} from "@traycer-clients/shared/host-client/communication-graph-reads";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -10,6 +14,7 @@ import type {
   HostCommunicationGraphEventDetailsV10,
   HostCommunicationGraphFeedPageResponseV10,
   HostCommunicationGraphPairPageResponseV20,
+  HostCommunicationGraphPairPageResponseV21,
 } from "@traycer/protocol/host/epic/communication-graph";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import {
@@ -47,6 +52,11 @@ export interface CommGraphFeedReads {
     request: CommGraphPairPageRequest,
     signal: AbortSignal,
   ) => Promise<CommGraphPairFeedPage | null>;
+  readonly pairWindow: (
+    request: Omit<CommGraphPairPageRequest, "before"> &
+      CommunicationGraphPairWindow,
+    signal: AbortSignal,
+  ) => Promise<HostCommunicationGraphPairPageResponseV21>;
   readonly page: (
     request: GraphPageRequest,
     signal: AbortSignal,
@@ -71,6 +81,13 @@ export function personFeedReads(
           { responseTimeoutMs: null, signal },
         ),
       ),
+    pairWindow: (request, signal) =>
+      readCommunicationGraphPairWindow(
+        client,
+        "host.communicationGraph.readPairPage",
+        { epicId, before: null, ...request },
+        signal,
+      ),
     page: (request, signal) => readGraphPage(client, epicId, request, signal),
     details: (eventIds, signal) =>
       readCommGraphEventDetails(client, epicId, eventIds, signal),
@@ -92,6 +109,15 @@ export function environmentFeedReads(
             { ...feed, ...request },
             { responseTimeoutMs: null, signal },
           ),
+        ),
+      ),
+    pairWindow: (request, signal) =>
+      askEnvironmentGraph(feed, () =>
+        readCommunicationGraphPairWindow(
+          pool,
+          "environment.communicationGraph.readPairPage",
+          { ...feed, before: null, ...request },
+          signal,
         ),
       ),
     page: (request, signal) =>

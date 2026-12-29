@@ -1,9 +1,12 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import type { HostCommunicationGraphPairPageRequestV21 } from "@traycer/protocol/host/epic/communication-graph";
 import { fixture } from "./support/fixtures.ts";
 import { waitForStableBox } from "./support/layout-editor/waits.ts";
 
 declare global {
   interface Window {
+    __releaseLinkedPairPage?: () => void;
+    __linkedPairRequests?: ReadonlyArray<HostCommunicationGraphPairPageRequestV21>;
     __pairPageReleaseOlder?: () => void;
     __pairPageSelect?: (selected: boolean) => void;
     __pairPageTeamJoins?: () => void;
@@ -56,6 +59,108 @@ test.describe("read-only agent conversation tab paging", () => {
   // first bubble move when the arriving page ends on its day: the day divider
   // sits inside that bubble's row, and the list keeps the row's top in place.
   // That is the shared list's position keeping, not this tab's.
+  test("Newest drops the stretch without another head read and the next link still lands", async ({
+    page,
+  }) => {
+    await page.goto(`${fixture("agent-conversation-tab")}?link&second-link`);
+    await page
+      .getByRole("button", { name: "Read these messages" })
+      .press("Enter");
+    await expect(
+      page.getByText("Pair browser row 32", { exact: true }),
+    ).toBeInViewport();
+    await page.getByRole("button", { name: "Jump to latest" }).click();
+    await expect(
+      page.getByText("Pair browser row 109", { exact: true }),
+    ).toBeInViewport();
+    const target = page.getByText("Pair browser row 70", { exact: true });
+    await expect(target).not.toBeInViewport();
+    await page
+      .getByRole("button", { name: "Open another old message" })
+      .click();
+    await expect(target).toBeInViewport();
+    expect(
+      await page.evaluate(
+        () =>
+          window.__linkedPairRequests?.filter(
+            (request) =>
+              request.before === null && !request.around && !request.after,
+          ).length,
+      ),
+    ).toBe(1);
+  });
+
+  test("restores the saved row and offset in a fresh stretch", async ({
+    page,
+  }) => {
+    await page.goto(`${fixture("agent-conversation-tab")}?link=received`);
+    await page
+      .getByRole("button", { name: "Read these messages" })
+      .press("Enter");
+    const target = page.getByText("Pair browser row 32", { exact: true });
+    await expect(target).toBeInViewport();
+    const selector = await rowSelectorOf(target);
+    await atRest(page, selector);
+    const landedY = await target.evaluate(
+      (row) => row.getBoundingClientRect().y,
+    );
+    const scroller = page.getByTestId("chat-messages-scroll");
+    await scroller.hover();
+    await page.mouse.wheel(0, -45);
+    await expect
+      .poll(() => target.evaluate((row) => row.getBoundingClientRect().y))
+      .toBeGreaterThan(landedY + 25);
+    await atRest(page, selector);
+    const savedY = await target.evaluate(
+      (row) => row.getBoundingClientRect().y,
+    );
+
+    await page.getByRole("button", { name: "Reopen conversation" }).click();
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          window.__linkedPairRequests?.some(
+            (request) => request.around?.kind === "position",
+          ),
+        ),
+      )
+      .toBe(true);
+    await expect(target).toBeInViewport();
+    await atRest(page, selector);
+    expect((await target.boundingBox())?.y).toBeCloseTo(savedY, 0);
+  });
+
+  test("joins the main list when the newer edge reaches its head page", async ({
+    page,
+  }) => {
+    await page.goto(`${fixture("agent-conversation-tab")}?link`);
+    await page
+      .getByRole("button", { name: "Read these messages" })
+      .press("Enter");
+    const row = page.getByText("Pair browser row 32", { exact: true });
+    await expect(row).toBeInViewport();
+    await atRest(page, await rowSelectorOf(row));
+    const scroller = page.getByTestId("chat-messages-scroll");
+    await scroller.hover();
+    await page.mouse.wheel(0, 12_000);
+    await page.waitForFunction(
+      () => window.__releaseLinkedPairPage !== undefined,
+    );
+    const edge = page.getByText("Pair browser row 59", { exact: true });
+    await expect(edge).toBeInViewport();
+    const selector = await rowSelectorOf(edge);
+    await atRest(page, selector);
+    const oldY = await edge.evaluate(
+      (element) => element.getBoundingClientRect().y,
+    );
+    await page.evaluate(() => window.__releaseLinkedPairPage?.());
+    await expect(
+      page.getByText("Pair browser row 60", { exact: true }),
+    ).toBeAttached();
+    await atRest(page, selector);
+    expect((await edge.boundingBox())?.y).toBeCloseTo(oldY, 0);
+  });
+
   test("keeps a message bubble anchored through the real older-page read", async ({
     page,
   }) => {

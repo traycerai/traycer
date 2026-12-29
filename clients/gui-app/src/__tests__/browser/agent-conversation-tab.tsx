@@ -1,5 +1,8 @@
+import { publishEnvironmentArmScope } from "@/hooks/environment/use-environment-arms";
+import { useAgentConversationFocus } from "@/components/agent-conversation/agent-conversation-focus";
 import {
   useEffect,
+  useLayoutEffect,
   useMemo,
   useReducer,
   useState,
@@ -7,16 +10,26 @@ import {
   type ReactNode,
 } from "react";
 import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
-import type { HostRpcRegistry } from "@/lib/host";
+import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
+import { createRendererContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import { useTabsStore } from "@/stores/tabs/store";
 import type {
   RequestOfMethod,
   ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { agentConversation } from "@/components/agent-conversation/agent-conversation-rows";
 import {
+  AgentConversationTile,
   AgentConversationView,
   PairConversationView,
 } from "@/components/agent-conversation/agent-conversation-tile";
+import { CourierChatScopeContext } from "@/components/courier/courier-chat-scope";
+import { CourierBotExchangeLine } from "@/components/courier/courier-bot-exchange-line";
+import { __setCommGraphCloudSubscriptionOpenerForTests } from "@/lib/comm-graph/comm-graph-opener-override";
+import { flushChatTabViewportHandoff } from "@/stores/chats/chat-tab-viewport-handoff";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { isAgentConversationTileRef } from "@/stores/epics/canvas/types";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { TileMinimapScope } from "@/components/epic-canvas/tile-minimap/tile-minimap-scope";
@@ -65,6 +78,9 @@ declare global {
     __pairPageRequests?: ReadonlyArray<PairRequest["before"]>;
     __pairPageSelect?: (selected: boolean) => void;
     __pairPageTeamJoins?: () => void;
+    __linkedPairRequests?: ReadonlyArray<PairRequest>;
+    __releaseLinkedPairPage?: () => void;
+    __appendLinkedPairMessage?: () => void;
   }
 }
 
@@ -80,8 +96,12 @@ declare global {
 
 const EPIC_ID = "agent-conversation-epic";
 const HOST_ID = "agent-conversation-host";
-const VIEW_TAB_ID = "agent-conversation-tab";
 const PARAMS = new URLSearchParams(window.location.search);
+const LINK = PARAMS.has("link");
+const RECEIVED_LINK = PARAMS.get("link") === "received";
+const VIEW_TAB_ID = LINK
+  ? useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Task")
+  : "agent-conversation-tab";
 
 const LEAD_ID = "conversation-lead";
 const CHANGELOG_ID = "conversation-changelog";
@@ -255,8 +275,10 @@ type PairEvent = Extract<PairResponse, { result: "page" }>["events"][number];
 const pairPageRequests: Array<PairRequest["before"]> = [];
 
 function pairWireEvent(index: number): PairEvent {
-  const from = index % 2 === 0 ? LEAD_ID : CHANGELOG_ID;
-  const to = index % 2 === 0 ? CHANGELOG_ID : LEAD_ID;
+  const fromThread = RECEIVED_LINK && index === 32;
+  let from = index % 2 === 0 ? LEAD_ID : CHANGELOG_ID;
+  if (fromThread) from = CHANGELOG_THREAD_ID;
+  const to = fromThread || index % 2 !== 0 ? LEAD_ID : CHANGELOG_ID;
   return {
     eventId: `018f2e34-1234-7abc-8def-${String(index).padStart(12, "0")}`,
     originHostId: HOST_ID,
@@ -325,9 +347,102 @@ const pairBrowserClient = createFixtureSessionHostClient({
   },
 });
 const runnerHost = createFixtureRunnerHost();
+const linkedPairRequests: PairRequest[] = [];
+let holdLinkedHead = PARAMS.has("hold-head");
+if (LINK) {
+  publishEnvironmentArmScope(null, "ready", false);
+  window.__linkedPairRequests = linkedPairRequests;
+  useTabsStore.getState().ensurePresent({ kind: "epic", id: VIEW_TAB_ID });
+  const userId = "conversation-fixture-viewer";
+  useAuthStore
+    .getState()
+    .setSignedIn(
+      { userId, userName: "Viewer", email: "viewer@example.com" },
+      { userId, username: "Viewer" },
+      [],
+    );
+  runnerHost.setLocalHost({
+    hostId: HOST_ID,
+    websocketUrl: "ws://127.0.0.1:9/local",
+    version: "2.0.0",
+    pid: 1,
+    systemHostName: "fixture",
+    displayName: "fixture",
+    availability: "available",
+  });
+  __setCommGraphCloudSubscriptionOpenerForTests((request) => {
+    window.__appendLinkedPairMessage = () =>
+      request.handlers.onEvent({
+        ...pairWireEvent(110),
+        ingestVersion: 501,
+      });
+    return {
+      close: () => {
+        delete window.__appendLinkedPairMessage;
+      },
+    };
+  });
+}
+
+function browserPosition(index: number): NonNullable<PairRequest["before"]> {
+  const { capturedAt, eventId } = pairWireEvent(index);
+  return { capturedAt, eventId };
+}
+
+function linkedPairPage(
+  request: PairRequest,
+): PairResponse | Promise<PairResponse> {
+  linkedPairRequests.push(request);
+  const look = request.around;
+  if (look?.kind === "receipt" && look.messageId !== "pair-receipt-32") {
+    return { result: "not-found" };
+  }
+  const live = request.after !== null && request.after !== undefined;
+  const older = request.before !== null;
+  const page = linkedPage(look ?? null, older);
+  const result = live ? { ...page, next: null } : page;
+  const heldHead = holdLinkedHead && !look && !older && !live;
+  if (!live && !heldHead) return result;
+  if (heldHead) holdLinkedHead = false;
+  return new Promise((resolve) => {
+    window.__releaseLinkedPairPage = () => {
+      delete window.__releaseLinkedPairPage;
+      resolve(result);
+    };
+  });
+}
+
+function linkedPage(
+  look: NonNullable<PairRequest["around"]> | null,
+  older: boolean,
+): PairResponse {
+  let start = 60;
+  if (look) start = 10;
+  else if (older) start = 1;
+  const anchorIndex =
+    look?.kind === "position"
+      ? Number(look.eventId.slice(-12))
+      : Number(look?.messageId.slice(13) ?? 32);
+  if (look?.kind === "position" && anchorIndex >= 60) start = 60;
+  const anchored = look !== null && start === 10;
+  let next: PairRequest["before"] = null;
+  if (anchored) next = browserPosition(10);
+  if (start === 60) next = browserPosition(60);
+  return {
+    result: "page",
+    events: Array.from({ length: older ? 9 : 50 }, (_, index) =>
+      pairWireEvent(start + index),
+    ),
+    anchor: look ? browserPosition(anchorIndex) : null,
+    newer: anchored ? browserPosition(59) : null,
+    next,
+    resumeCursor: { ingestVersion: 500, eventId: browserPosition(500).eventId },
+  };
+}
+
 const messengerFactory = createFixtureMessengerFactory({
   requestIdPrefix: "agent-conversation-tab",
-  extra: {},
+  extra: LINK ? { [PAIR_METHOD]: linkedPairPage } : {},
 });
 
 export function AgentConversationTabFixture(): ReactNode {
@@ -353,6 +468,7 @@ export function AgentConversationTabFixture(): ReactNode {
 }
 
 function fixtureContent(): ReactNode {
+  if (LINK) return <LinkedConversationFixture />;
   if (PARAMS.has("pair")) return <PairConversationBrowserFixture />;
   return (
     <AgentConversationView
@@ -367,6 +483,113 @@ function fixtureContent(): ReactNode {
       retry={null}
     />
   );
+}
+
+function LinkedConversationFixture(): ReactNode {
+  const [mount, setMount] = useState(0);
+  const binding = useHostBinding();
+  useLayoutEffect(() => {
+    binding?.hostClient.setRequestContext(
+      createRendererContextFixture({
+        bearerToken: "conversation-fixture-token",
+      }),
+    );
+  }, [binding]);
+  const canvas = useEpicCanvasStore(
+    (state) => state.canvasByTabId[VIEW_TAB_ID],
+  );
+  const tile = Object.values(canvas?.tilesByInstanceId ?? {}).find(
+    (candidate) =>
+      candidate !== undefined && isAgentConversationTileRef(candidate),
+  );
+  if (tile !== undefined && isAgentConversationTileRef(tile)) {
+    return (
+      <>
+        <button
+          type="button"
+          onClick={() => {
+            flushChatTabViewportHandoff([tile.instanceId]);
+            setMount((id) => id + 1);
+          }}
+        >
+          Reopen conversation
+        </button>
+        {PARAMS.has("hold-head") ? (
+          <button type="button" onClick={addFixtureThread}>
+            Add a conversation thread
+          </button>
+        ) : null}
+        {PARAMS.has("second-link") ? (
+          <button
+            type="button"
+            onClick={() =>
+              useAgentConversationFocus.getState().focus(tile.id, {
+                kind: "receipt",
+                senderAgentId: LEAD_ID,
+                receiverAgentId: CHANGELOG_ID,
+                messageId: "pair-receipt-70",
+              })
+            }
+          >
+            Open another old message
+          </button>
+        ) : null}
+        <AgentConversationTile
+          key={mount}
+          node={tile}
+          paneId="fixture"
+          isActive
+          viewTabId={VIEW_TAB_ID}
+        />
+      </>
+    );
+  }
+  return (
+    <CourierChatScopeContext
+      value={{
+        taskId: EPIC_ID,
+        chatId: LEAD_ID,
+        hostId: HOST_ID,
+        botChatId: LEAD_ID,
+        botName: "Launch lead",
+        botTitle: "Launch lead",
+        canCreateThread: false,
+      }}
+    >
+      <CourierBotExchangeLine
+        findUnitId="old-message"
+        exchange={{
+          direction: RECEIVED_LINK ? "received" : "sent",
+          peers: [CHANGELOG_ID],
+          messages: 1,
+          failed: 0,
+          failedPeers: [],
+          messageId: "pair-receipt-32",
+          receiptPeer: RECEIVED_LINK
+            ? { agentId: CHANGELOG_THREAD_ID, direction: "received" }
+            : { agentId: CHANGELOG_ID, direction: "sent" },
+        }}
+      />
+    </CourierChatScopeContext>
+  );
+}
+
+function addFixtureThread(): void {
+  const thread = chatProjection("new-conversation-thread", {
+    title: "New thread",
+    hostId: HOST_ID,
+    chatKind: "thread",
+    threadOf: CHANGELOG_ID,
+    createdAt: 2,
+    updatedAt: 2,
+  });
+  const { chats } = SESSION.store.getState();
+  SESSION.store.setState({
+    chats: {
+      allIds: [...chats.allIds, thread.id],
+      byId: { ...chats.byId, [thread.id]: thread },
+    },
+  });
 }
 
 /** One turn for the life of the page: a new object would be a new turn. */

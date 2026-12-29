@@ -341,6 +341,11 @@ export function conversationOf(
 export type PairStep =
   /** The newest page of every read, in their order. */
   | { readonly type: "newest"; readonly pages: ReadonlyArray<PairPageOf> }
+  | {
+      readonly type: "stretch";
+      readonly before: ReadonlyArray<PairPosition | null>;
+      readonly events: PairPageOf["events"];
+    }
   | { readonly type: "askOlder"; readonly of: object }
   | {
       readonly type: "older";
@@ -373,6 +378,25 @@ export function withStep(
   switch (step.type) {
     case "newest":
       return withJoin(withNewest(read, step.pages), keptFrom);
+    case "stretch":
+      return withJoin(
+        withEvents(
+          {
+            ...read,
+            reads: read.reads.map((share, index) => ({
+              ...share,
+              before:
+                share.before !== null &&
+                (step.before[index] === null ||
+                  isReadBackTo(step.before[index], share.before))
+                  ? step.before[index]
+                  : share.before,
+            })),
+          },
+          step.events,
+        ),
+        keptFrom,
+      );
     case "askOlder":
       return { ...read, olderAsked: step.of };
     case "older": {

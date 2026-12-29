@@ -238,6 +238,7 @@ export interface ChatTimelineProps {
     fromIndex: number,
     toIndex: number,
     topIndex: number,
+    bottomIndex: number,
   ) => void;
   readonly taskTitle: string;
   readonly backgroundToolBlockIds: ReadonlySet<string>;
@@ -678,6 +679,7 @@ export const ChatTimeline = memo(function ChatTimeline({
         info.startBuffered,
         info.endBuffered + 1,
         info.start,
+        info.end,
       );
     },
     [onVisibleRowRangeChange],
