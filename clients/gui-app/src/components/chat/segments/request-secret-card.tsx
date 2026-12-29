@@ -6,6 +6,7 @@ import type {
   ChatRequestStamp,
 } from "@traycer/protocol/persistence/epic/content-blocks";
 import {
+  RequestSettlementAttribution,
   SettledFacts,
   UndeliveredNotice,
 } from "@/components/chat/segments/request-question-card";
@@ -106,11 +107,17 @@ function SettledSecretCard(props: {
         at: settlement.at,
         answerLink,
         notice: (
-          <UndeliveredNotice
-            requestId={props.requestId}
-            undelivered={session.live !== null}
-            session={session}
-          />
+          <>
+            <RequestSettlementAttribution
+              settlement={settlement}
+              session={session}
+            />
+            <UndeliveredNotice
+              requestId={props.requestId}
+              undelivered={session.live !== null}
+              session={session}
+            />
+          </>
         ),
         facts: detailed ? (
           <SettledFacts settlement={settlement} session={session} />
