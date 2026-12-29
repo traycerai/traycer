@@ -50,6 +50,10 @@ export interface NotificationActivationEnvelopeV1 {
    * mark without the row; `null` for a batch, a row that says nothing, and
    * an envelope from a build before senders. */
   readonly sender: HostNotificationChatSender | null;
+  /** The person a push was sent to: the first 16 hex characters of their user
+   * id's SHA-256. `null` for a notification the app shows itself, and for a
+   * push from before they named one. */
+  readonly recipient: string | null;
 }
 
 export function buildNotificationActivationEnvelope(input: {
@@ -67,6 +71,7 @@ export function buildNotificationActivationEnvelope(input: {
     chimeEventType: input.chimeEventType,
     originHostId: input.originHostId,
     sender: input.sender,
+    recipient: null,
   };
 }
 
@@ -137,6 +142,7 @@ function parseEnvelopeV1(
     chimeEventType,
     originHostId,
     sender: parseHostNotificationChatSender(value),
+    recipient: typeof value.recipient === "string" ? value.recipient : null,
   };
 }
 

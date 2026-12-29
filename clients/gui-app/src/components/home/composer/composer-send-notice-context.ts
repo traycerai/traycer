@@ -11,3 +11,8 @@ export interface ComposerSendNotice {
  */
 export const ComposerSendNoticeContext =
   createContext<RefObject<ComposerSendNotice | null> | null>(null);
+
+/** Only a deliberate press on this draft's waiting button cancels its Send. */
+export const CancelAccountWaitContext = createContext<(() => void) | null>(
+  null,
+);

@@ -177,6 +177,22 @@ describe("Atlassian with bots in Jira", () => {
     ]);
   });
 
+  it("says so once the tools are connected too", async () => {
+    await mountAtlassian({
+      row: {
+        jiraBots: { count: 2, siteUrls: [SITE] },
+        tools: "connected",
+        shared: "none",
+      },
+      world: worldWithBots([SITE, SITE]),
+      role: "editor",
+    });
+
+    expect(standingOf(connectorNamed(ROW))).toBe(
+      "Jira and tools connected · acme",
+    );
+  });
+
   it("counts the bots with their own name on the row's button", async () => {
     await mountAtlassian({
       row: {
@@ -246,9 +262,12 @@ describe("Atlassian with bots in Jira", () => {
     expect(screen.getAllByRole("button", { name: /^Edit / })).toHaveLength(3);
   });
 
-  it("leaves out a bot that isn't connected to Jira yet", async () => {
+  /** The second bot is on its way, beside the first in Jira. */
+  async function mountWithOneOnItsWay(canEdit: boolean) {
     const world = worldWithBots([SITE, SITE]);
-    world.move(world.bots[1].title, "install");
+    const [, waiting] = world.bots;
+    world.move(waiting.title, "install");
+    waiting.canEdit = canEdit;
     await mountAtlassian({
       row: {
         jiraBots: { count: 1, siteUrls: [SITE] },
@@ -258,12 +277,38 @@ describe("Atlassian with bots in Jira", () => {
       world,
       role: "editor",
     });
+    return waiting.title;
+  }
+
+  it("lists a bot on its way beside those in Jira and goes on with it", async () => {
+    const title = await mountWithOneOnItsWay(true);
+    const user = setupConnectorUser();
+    const row = connectorNamed(ROW);
+    expect(standingOf(row)).toBe("Jira connected · acme");
+
+    await user.click(await screen.findByRole("button", { name: "2 bots" }));
+
+    expect(screen.getAllByRole("button", { name: /^Edit / })).toHaveLength(1);
+    expect(within(row).getByText("Waiting for a Jira admin")).toBeTruthy();
+    await user.click(
+      within(row).getByRole("button", {
+        name: `Continue adding ${title} to Jira`,
+      }),
+    );
+    expect(
+      await screen.findByRole("dialog", { name: `Add ${title} to Jira` }),
+    ).toBeTruthy();
+  });
+
+  it("leaves out a bot on its way that the person can't change", async () => {
+    await mountWithOneOnItsWay(false);
 
     await setupConnectorUser().click(
       await screen.findByRole("button", { name: "1 bot" }),
     );
 
     expect(screen.getAllByRole("button", { name: /^Edit / })).toHaveLength(1);
+    expect(screen.queryByText("Waiting for a Jira admin")).toBeNull();
   });
 
   it("counts nothing while the bots in Jira are still being read", async () => {

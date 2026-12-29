@@ -1,6 +1,7 @@
 import "../../../../__tests__/test-browser-apis";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { readStatusColumn } from "@/lib/layout/status-column";
+import { setCoveredAreas } from "@/lib/covered-areas";
+import { readClockReach, readStatusColumn } from "@/lib/layout/status-column";
 import { setMobileAppPlatform } from "@/lib/mobile-app";
 
 type Insets = Partial<Record<"top" | "right" | "left", number>>;
@@ -23,6 +24,7 @@ afterEach(() => {
   document.documentElement.removeAttribute("style");
   window.dispatchEvent(new Event("resize"));
   setMobileAppPlatform(null);
+  setCoveredAreas([]);
 });
 
 describe("readStatusColumn", () => {
@@ -58,5 +60,109 @@ describe("readStatusColumn", () => {
     setMobileAppPlatform("android");
     hold(669, 951, { top: 82 });
     expect(readStatusColumn()).toBeNull();
+  });
+});
+
+describe("readClockReach", () => {
+  const rect = (x: number, y: number, width: number, height: number) => ({
+    x,
+    y,
+    width,
+    height,
+  });
+  // As iOS 27.3 reports them on the Duo's simulator, and longer.
+  it.each([
+    {
+      held: "open",
+      screen: [951, 669],
+      insets: { right: 84 },
+      area: rect(867, 0, 84, 124),
+      reach: 124,
+    },
+    {
+      held: "open, longer",
+      screen: [951, 669],
+      insets: { right: 84 },
+      area: rect(867, 0, 84, 195),
+      reach: 195,
+    },
+    {
+      held: "open-upright",
+      screen: [669, 951],
+      insets: { top: 82 },
+      area: rect(525, 0, 144, 82),
+      reach: 144,
+    },
+    {
+      held: "open-upright, longer",
+      screen: [669, 951],
+      insets: { top: 82 },
+      area: rect(454, 0, 215, 82),
+      reach: 215,
+    },
+    {
+      held: "closed-upright",
+      screen: [466, 678],
+      insets: { right: 84 },
+      area: rect(382, 0, 84, 245),
+      reach: 245,
+    },
+    {
+      held: "closed-left",
+      screen: [678, 466],
+      insets: { left: 84 },
+      area: rect(0, 0, 84, 82),
+      reach: 82,
+    },
+    {
+      held: "closed-right",
+      screen: [678, 466],
+      insets: { right: 84 },
+      area: rect(594, 384, 84, 82),
+      reach: 82,
+    },
+    // Its camera's own area, and those of the turn before.
+    {
+      held: "closed-upright",
+      screen: [466, 678],
+      insets: { right: 84 },
+      area: rect(400, 29, 37, 37),
+      reach: null,
+    },
+    {
+      held: "open",
+      screen: [951, 669],
+      insets: { right: 84 },
+      area: rect(807, 0, 144, 82),
+      reach: null,
+    },
+    {
+      held: "open",
+      screen: [951, 669],
+      insets: { right: 84 },
+      area: rect(827, 585, 124, 84),
+      reach: null,
+    },
+    {
+      held: "open-upright",
+      screen: [669, 951],
+      insets: { top: 82 },
+      area: rect(585, 0, 84, 124),
+      reach: null,
+    },
+  ] as const)(
+    "reads $reach on the Duo held $held",
+    ({ screen: [width, height], insets, area, reach }) => {
+      setMobileAppPlatform("ios");
+      hold(width, height, insets);
+      setCoveredAreas([area]);
+      expect(readClockReach()).toBe(reach);
+    },
+  );
+
+  it("reads nothing where the system does not say", () => {
+    setMobileAppPlatform("ios");
+    hold(669, 951, { top: 82 });
+    expect(readClockReach()).toBeNull();
   });
 });

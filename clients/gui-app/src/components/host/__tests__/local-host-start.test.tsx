@@ -9,6 +9,7 @@ import {
 } from "@testing-library/react";
 import { runnerQueryKeys } from "@/lib/query-keys/runner-mutation-keys";
 import { useRunnerForceRestartUnresponsiveHost } from "@/hooks/runner/use-runner-force-restart-unresponsive-host-mutation";
+import { toast } from "sonner";
 import { useState } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import type {
@@ -142,12 +143,23 @@ function Controls({ update }: { readonly update: boolean }) {
   );
 }
 
-function mountWithSnapshot(
-  overrides: Partial<IHostManagement>,
-  onLocalHostChange:
-    | ((handler: (snapshot: LocalHostSnapshot | null) => void) => void)
-    | undefined,
-) {
+function mount(overrides: Partial<IHostManagement>) {
+  const listeners = new Set<(snapshot: LocalHostSnapshot | null) => void>();
+  const reconnect = () => {
+    for (const notify of listeners)
+      notify({
+        hostId: entry.hostId,
+        websocketUrl: "ws://127.0.0.1:4321",
+        version: "2.0.0-rc.2",
+        pid: 1234,
+        systemHostName: "Mac",
+        displayName: "Mac",
+        availability: "available",
+      });
+  };
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: 60_000 } },
+  });
   const startStoppedHost = vi.fn(() =>
     Promise.resolve({ kind: "restarted" as const }),
   );
@@ -160,19 +172,19 @@ function mountWithSnapshot(
     ...overrides,
   });
   render(
-    <QueryClientProvider
-      client={
-        new QueryClient({ defaultOptions: { queries: { retry: false } } })
-      }
-    >
+    <QueryClientProvider client={queryClient}>
       <RunnerHostProvider
         runnerHost={createFakeRunnerHost({
           hostManagement,
           requestHostRespawn,
           onLocalHostChange: (handler) => {
-            onLocalHostChange?.(handler);
+            listeners.add(handler);
             handler(null);
-            return { dispose: vi.fn() };
+            return {
+              dispose: () => {
+                listeners.delete(handler);
+              },
+            };
           },
         })}
       >
@@ -180,15 +192,18 @@ function mountWithSnapshot(
       </RunnerHostProvider>
     </QueryClientProvider>,
   );
-  return { startStoppedHost, requestHostRespawn };
-}
-
-function mount(overrides: Partial<IHostManagement>) {
-  return mountWithSnapshot(overrides, undefined);
+  return {
+    startStoppedHost,
+    requestHostRespawn,
+    queryClient,
+    hostManagement,
+    reconnect,
+  };
 }
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   liveEntry.mockReset();
   localId.mockReset();
   useHostStartFailure.setState(null, true);
@@ -402,17 +417,10 @@ it("shows the recovery UI for an offline Retry convergence failure", async () =>
 });
 
 it("shows and clears the same recovery UI for an offline launch failure", async () => {
-  let onLocalHostChange: ((snapshot: LocalHostSnapshot | null) => void) | null =
-    null;
-  const { startStoppedHost } = mountWithSnapshot(
-    {
-      getHostStartStatus: () => Promise.resolve(fallbackDisabled),
-      getHostControllerStatus: launchFailure,
-    },
-    (handler) => {
-      onLocalHostChange = handler;
-    },
-  );
+  const { startStoppedHost, reconnect } = mount({
+    getHostStartStatus: () => Promise.resolve(fallbackDisabled),
+    getHostControllerStatus: launchFailure,
+  });
 
   await screen.findByRole("heading", { name: "Traycer Host couldn’t start" });
   expect(
@@ -421,17 +429,7 @@ it("shows and clears the same recovery UI for an offline launch failure", async 
   expect(screen.getByRole("button", { name: "Not now" })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Not now" }));
   await waitFor(() => expect(useHostStartFailure.getState()).not.toBeNull());
-  act(() =>
-    onLocalHostChange?.({
-      hostId: entry.hostId,
-      websocketUrl: "ws://127.0.0.1:4321",
-      version: entry.version,
-      pid: 1234,
-      systemHostName: "Mac",
-      displayName: "Mac",
-      availability: "available",
-    }),
-  );
+  act(reconnect);
   await waitFor(() => expect(useHostStartFailure.getState()).toBeNull());
   expect(startStoppedHost).not.toHaveBeenCalled();
 });
@@ -690,4 +688,146 @@ it("clears a running approval when removal follows reachability", async () => {
     });
   });
   await waitFor(() => expect(useHostStartFailure.getState()).toBeNull());
+});
+
+it("updates the open restart offer after installation and closes it on local reconnect", async () => {
+  const notice = vi.spyOn(toast, "info");
+  const controller = {
+    ...(await launchFailure()),
+    installedVersion: "2.0.0-rc.1",
+  };
+  let status: HostStartStatus = {
+    ...fallbackDisabled,
+    installedVersion: controller.installedVersion,
+    installGeneration: "old-install",
+  };
+  const {
+    startStoppedHost,
+    requestHostRespawn,
+    queryClient,
+    hostManagement,
+    reconnect,
+  } = mount({
+    getHostStartStatus: () => Promise.resolve(status),
+    getHostControllerStatus: () => Promise.resolve(controller),
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "Not now" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  fireEvent.click(screen.getByRole("button", { name: "Restart" }));
+  await screen.findByRole("button", { name: "Enable and start host" });
+  expect(screen.getByRole("dialog").textContent).toContain(
+    "Version 2.0.0-rc.1 is installed.",
+  );
+
+  status = fallbackDisabled;
+  act(() => {
+    queryClient.setQueryData(
+      runnerQueryKeys.hostControllerStatus(hostManagement),
+      {
+        ...controller,
+        installedVersion: status.installedVersion,
+      },
+    );
+  });
+  await waitFor(() =>
+    expect(screen.getByRole("dialog").textContent).toContain(
+      "Version 2.0.0-rc.2 is installed.",
+    ),
+  );
+  status = { ...stopped, state: "running" };
+  act(reconnect);
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(startStoppedHost).not.toHaveBeenCalled();
+  expect(requestHostRespawn).not.toHaveBeenCalled();
+  expect(notice).not.toHaveBeenCalled();
+});
+
+it("closes the restart offer when the controller confirms recovery without a socket event", async () => {
+  let status: HostStartStatus = fallbackDisabled;
+  const { queryClient, hostManagement, startStoppedHost, requestHostRespawn } =
+    mount({
+      getHostStartStatus: () => Promise.resolve(status),
+    });
+  fireEvent.click(screen.getByRole("button", { name: "Restart" }));
+  await screen.findByRole("button", { name: "Enable and start host" });
+  status = { ...stopped, state: "running" };
+  act(() => {
+    queryClient.setQueryData(
+      runnerQueryKeys.hostControllerStatus(hostManagement),
+      {
+        ...NOT_INSTALLED_CONTROLLER_STATUS,
+        reachable: true,
+      },
+    );
+  });
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(startStoppedHost).not.toHaveBeenCalled();
+  expect(requestHostRespawn).not.toHaveBeenCalled();
+});
+
+it("closes fallback recovery silently when the primary starts during a declined request", async () => {
+  const notice = vi.spyOn(toast, "info");
+  const response = Promise.withResolvers<{
+    kind: "declined";
+    message: string;
+  }>();
+  const startStoppedHost = vi.fn(() => response.promise);
+  let status: HostStartStatus = fallbackDisabled;
+  const { requestHostRespawn, reconnect } = mount({
+    getHostStartStatus: () => Promise.resolve(status),
+    startStoppedHost,
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Restart" }));
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Enable and start host" }),
+  );
+  await waitFor(() => expect(startStoppedHost).toHaveBeenCalledOnce());
+  status = { ...stopped, state: "running" };
+  act(reconnect);
+  await act(async () => {
+    response.resolve({
+      kind: "declined",
+      message: "The host or its background settings changed. Check again.",
+    });
+    await response.promise;
+  });
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(notice).not.toHaveBeenCalled();
+  expect(startStoppedHost).toHaveBeenCalledExactlyOnceWith({
+    expectedHostId: entry.hostId,
+    expectedInstallGeneration: "install-1",
+    enableFallback: true,
+  });
+  expect(requestHostRespawn).not.toHaveBeenCalled();
+});
+
+it("keeps login item approval on reconnect until a fresh check clears it", async () => {
+  let status: HostStartStatus = { ...stopped, reason: "requires-approval" };
+  const read = vi.fn(() => Promise.resolve(status));
+  const { reconnect, requestHostRespawn, startStoppedHost } = mount({
+    getHostStartStatus: read,
+    openHostLoginItems: () => Promise.resolve(),
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Restart" }));
+  await screen.findByRole("button", { name: "Open Login Items" });
+
+  status = { ...status, state: "running" };
+  act(reconnect);
+  await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+  expect(screen.getByRole("button", { name: "Open Login Items" })).toBeTruthy();
+  status = { ...status, reason: null };
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(startStoppedHost).not.toHaveBeenCalled();
+  expect(requestHostRespawn).not.toHaveBeenCalled();
+});
+
+it("keeps the normal restart confirmation for an initially healthy host", async () => {
+  const { requestHostRespawn, startStoppedHost } = mount({
+    getHostStartStatus: () => Promise.resolve({ ...stopped, state: "running" }),
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Restart" }));
+  await screen.findByRole("heading", { name: "Restart host?" });
+  expect(requestHostRespawn).not.toHaveBeenCalled();
+  expect(startStoppedHost).not.toHaveBeenCalled();
 });

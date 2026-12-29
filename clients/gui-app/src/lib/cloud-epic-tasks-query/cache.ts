@@ -54,6 +54,7 @@ import {
   setEpicLocalHomeInCloudTasksResponse,
   setEpicPinnedInCloudTasksResponse,
 } from "@/lib/cloud-epic-tasks-query/response-patches";
+import { applyTabTitles } from "@/lib/cloud-epic-tasks-query/tab-titles";
 import { taskListRequestByAnswer } from "@/lib/epics/host-task-reads";
 import {
   taskOwningTeamId,
@@ -426,6 +427,9 @@ export function reconcileAuthoritativeEpicTitleInCloudTaskCaches(
   title: string,
 ): void {
   if (normalizeEpicTitle(title) === null) return;
+  applyTabTitles(scope.userId, (tab) =>
+    tab.epicId === epicId ? title : undefined,
+  );
   updateEpicTitleInCloudTaskCaches(queryClient, scope, epicId, title);
   void restartCurrentTasksPinReads(queryClient, scope);
 }

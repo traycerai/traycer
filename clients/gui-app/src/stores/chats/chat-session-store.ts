@@ -1,3 +1,4 @@
+import type { FocusedTurn } from "./focused-replies";
 import type { ProviderUsage } from "@traycer/protocol/host/agent/gui/agent-runtime";
 import { updateRequestDraft } from "@/stores/composer/request-drafts";
 import { activityReplyReads } from "./activity-reply-reads";
@@ -10910,6 +10911,9 @@ function buildChatSessionStore(
       readonly toOrdinal: number;
     } | null = null;
 
+    // The last answer the host cut short of what was asked.
+    let cutRead: (OrdinalRange & { readonly epoch: number }) | null = null;
+
     // A bot row can disappear when its body arrives. Fill a short run
     // starting at the visible gap so each newly exposed row doesn't need
     // another round trip. Leave the live tail alone.
@@ -11193,6 +11197,7 @@ function buildChatSessionStore(
         window.clearTimeout(timer);
       passiveRetryTimers.clear();
       servedPrefix = null;
+      cutRead = null;
       if (interviewEpoch === null) retiredReads.clear();
       for (const [id, mark] of hydrationRequestMarks) {
         if (interviewEpoch !== null && keep.has(id)) {
@@ -12748,6 +12753,19 @@ function buildChatSessionStore(
       if (viewportSettleTimer === null || writingTurnId() !== null)
         clearUpcomingRead();
     };
+    // The host serves the first row asked for whatever it weighs. A full window
+    // drops the rows before this one, so after such a cut its page starts at it.
+    const pageCutBefore = (
+      epoch: number,
+      pageStart: number,
+      at: number,
+    ): boolean =>
+      cutRead !== null &&
+      cutRead.epoch === epoch &&
+      cutRead.fromOrdinal >= pageStart &&
+      cutRead.fromOrdinal < at &&
+      cutRead.toOrdinal <= at;
+
     // A tab holds only what is mounted. Fetch a stable page around a missing
     // arrival without crossing a different kind of row or rereading a span.
     const activityPage = (
@@ -12756,7 +12774,8 @@ function buildChatSessionStore(
     ): OrdinalRange => {
       const at = range.fromOrdinal;
       if (window.skeleton[at]?.outside?.kind !== "arrival") return range;
-      const start = at - (at % EAGER_TAIL_ROW_COUNT);
+      const pageStart = at - (at % EAGER_TAIL_ROW_COUNT);
+      const start = pageCutBefore(window.epoch, pageStart, at) ? at : pageStart;
       let fromOrdinal = at;
       let toOrdinal = at + 1;
       while (
@@ -12765,7 +12784,7 @@ function buildChatSessionStore(
       )
         fromOrdinal--;
       while (
-        toOrdinal < start + EAGER_TAIL_ROW_COUNT &&
+        toOrdinal < pageStart + EAGER_TAIL_ROW_COUNT &&
         window.skeleton[toOrdinal]?.outside?.kind === "arrival"
       )
         toOrdinal++;
@@ -13220,6 +13239,11 @@ function buildChatSessionStore(
       window: TranscriptWindow,
     ): void => {
       if (response.truncatedAtOrdinal === undefined) return;
+      cutRead = {
+        epoch: window.epoch,
+        fromOrdinal: response.fromOrdinal,
+        toOrdinal: response.truncatedAtOrdinal,
+      };
       // Rows above the visible gap used up the answer. Ask for the gap alone.
       if (
         visibleTranscriptRange !== null &&
@@ -13373,6 +13397,19 @@ function buildChatSessionStore(
           msgEntry !== undefined && sentUnderMark.body >= msgEntry.writeMark
         );
       });
+    };
+
+    const focusedTurn = (
+      view: TranscriptWindow["outsideView"],
+      turnId: string | null,
+    ): FocusedTurn | undefined => {
+      if (view !== "focused" || turnId === null) return undefined;
+      const { transcriptWindow, liveAssistantMessage: live } = get();
+      return {
+        turnId,
+        held: (id) => heldMessageCopy(transcriptWindow, id),
+        live: live?.turnId === turnId ? live.blocks : [],
+      };
     };
 
     /** An indexed repair may replace a live copy under its own current write mark. */
@@ -13607,6 +13644,10 @@ function buildChatSessionStore(
       }
       return {
         activeTurnId: preferredTurnId,
+        focusedTurn: focusedTurn(
+          get().transcriptWindow.outsideView,
+          writingTurnId(),
+        ),
         writtenTurns,
         interviewObservations,
         unconfirmedInterviewRows,
@@ -15018,6 +15059,8 @@ function buildChatSessionStore(
         tail,
       } = snapshot;
       const evidence = snapshotInterviewEvidence(before, snapshot);
+      const view = outsideViewOf(snapshot);
+      const turn = snapshot.activeTurn?.turnId ?? null;
       const window = applyWindowedSnapshot(
         snapshot.indexSuffix?.base && suffixStream !== connectionEpoch
           ? { ...before, indexRevisionRebuilding: true }
@@ -15030,9 +15073,10 @@ function buildChatSessionStore(
           indexRevision,
           tail,
           interviewAuthority: evidence?.authority,
+          focusedTurn: focusedTurn(view, turn),
         },
         isReplacementSnapshot(state, snapshot)
-          ? (snapshot.activeTurn?.turnId ?? null)
+          ? turn
           : (state.activeTurn?.turnId ?? null),
         imageWitnesses,
       );

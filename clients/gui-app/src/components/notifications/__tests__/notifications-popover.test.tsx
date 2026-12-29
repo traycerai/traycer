@@ -7,7 +7,11 @@ import {
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { DEFAULT_NOTIFICATION_NOTIFY } from "@/lib/notifications/notification-notify";
 import { collabInviteRow } from "@/stores/notifications/__tests__/collab-invite-row-fixture";
-import { publishCloudRows, commentEntry } from "./collaboration-feed-fixture";
+import {
+  publishCloudRows,
+  commentEntry,
+  commentEntryOn,
+} from "./collaboration-feed-fixture";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
@@ -2510,6 +2514,50 @@ describe("NotificationsPopover", () => {
     expect(within(row).queryByTestId("notification-mark-read")).toBeNull();
     expect(within(row).getAllByRole("button")).toHaveLength(1);
   });
+
+  it.each(["html", "canvas", "file"])(
+    "opens a reply on a %s artifact at its thread, beside one of an unknown kind that opens nothing",
+    async (artifactType) => {
+      bindHostClient();
+      notificationFeedMode.value = "cloud";
+      publishCloudRows([
+        commentEntryOn("a-later-kind", {
+          id: "unknown",
+          updatedAt: 2,
+          epicId: "epic-later",
+          artifactId: "art-later",
+          threadId: "thread-later",
+        }),
+        commentEntryOn(artifactType, {
+          id: "reply",
+          updatedAt: 1,
+          epicId: "epic-xyz",
+          artifactId: "art-7",
+          threadId: "thread-9",
+        }),
+      ]);
+      const captured = freshCapture();
+      const { router } = buildRouterWithCapture(captured, () => undefined);
+      renderRouter(router);
+
+      const [unknown, reply] =
+        await screen.findAllByTestId("notification-entry");
+      expect(unknown.dataset.notificationId).toBe("cloud:unknown");
+      expect(unknown.textContent).toContain("New reply in a comment thread");
+      expect(within(unknown).getAllByRole("button")).toEqual([
+        within(unknown).getByTestId("notification-acknowledge"),
+      ]);
+
+      fireEvent.click(activateButtonFor(reply));
+      await waitFor(() => {
+        expect(captured).toMatchObject({
+          epicId: "epic-xyz",
+          focusArtifactId: "art-7",
+          focusThreadId: "thread-9",
+        });
+      });
+    },
+  );
 
   it("filters both Attention and Recent through the Kind menu while keeping Mark all read enabled", async () => {
     applyHostSnapshot(

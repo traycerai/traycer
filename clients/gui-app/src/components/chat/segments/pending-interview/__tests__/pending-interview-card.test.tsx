@@ -13,6 +13,7 @@ import type {
   InterviewAnswer,
   InterviewQuestion,
 } from "@traycer/protocol/persistence/epic/schemas";
+import { selectToQuote } from "@/components/chat/quote/__tests__/quote-gesture";
 import { PendingInterviewCard } from "@/components/chat/segments/pending-interview/pending-interview-card";
 import {
   draftFromStoredAnswer,
@@ -3065,5 +3066,44 @@ describe("PendingInterviewCard choice mode chrome", () => {
       document.querySelectorAll('[data-interview-choice-glyph="radio"]'),
     ).toHaveLength(1);
     expect(screen.getByRole("button", { name: "Something else" })).toBeTruthy();
+  });
+});
+
+describe("PendingInterviewCard quoting", () => {
+  afterEach(() => {
+    cleanup();
+    window.getSelection()?.removeAllRanges();
+    useInterviewDraftStore.setState({ draftsByAddress: {} });
+    window.localStorage.clear();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it("quotes the prompt into the typed answer, focuses it and keeps the picked options", () => {
+    vi.useFakeTimers();
+    renderCard(
+      [multiSelect("m", "Which color wins?", ["Alpha", "Beta"])],
+      vi.fn(),
+      null,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "1. Alpha" }));
+    const prompt = screen.getByText("Which color wins?", {
+      selector: "[data-quotable] p",
+    });
+    const scroller = prompt.closest("[data-native-scrollbar]");
+    if (scroller === null) throw new Error("the question has no scroll region");
+
+    selectToQuote(prompt, scroller);
+    fireEvent.click(screen.getByRole("button", { name: "Quote in answer" }));
+
+    const field = screen.getByRole<HTMLTextAreaElement>("textbox", {
+      name: "Type your answer",
+    });
+    expect(field.value).toContain("Which color wins?");
+    expect(document.activeElement).toBe(field);
+    expect(field.selectionStart).toBe(field.value.length);
+    expect(
+      screen.getByRole("button", { name: "1. Alpha", pressed: true }),
+    ).toBeTruthy();
   });
 });

@@ -85,6 +85,7 @@ import {
   EpicSessionContext,
 } from "@/lib/registries/epic-session-registry";
 import { useLastFocusedChatStore } from "@/stores/chat/last-focused-chat-store";
+import { STILL_COMMENT_SURFACE } from "@/components/comments/test-support/still-comment-surface";
 
 // The popover, its Send to button and its list run for real, over a real open
 // task. What is mocked lies outside them: revealing a chat, the host's copy of
@@ -204,6 +205,7 @@ function popoverTree(
           onCreated={() => undefined}
           onClosed={onClosed}
           sendToChat={sendToChat}
+          surface={STILL_COMMENT_SURFACE}
         />
       </QueryClientProvider>
     </EpicSessionContext.Provider>
@@ -770,7 +772,6 @@ describe("the comment draft box while a send or a save is under way", () => {
         artifactType: "canvas",
         selection: { ...selection, textRange: null },
         bridge,
-        frame: document.createElement("iframe"),
         board: { adoptedText: null, source: null },
         registry: new CanvasFrameRegistry(),
         queryClient: new QueryClient(),

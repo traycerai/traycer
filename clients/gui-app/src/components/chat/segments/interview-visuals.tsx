@@ -47,6 +47,7 @@ export function InterviewDraftStatus() {
  */
 export function InterviewMarkdown(props: {
   readonly markdown: string;
+  readonly quotable?: boolean;
   readonly className: string | null;
 }) {
   return (
@@ -56,7 +57,7 @@ export function InterviewMarkdown(props: {
       components={null}
       remarkPlugins={null}
       rehypePlugins={null}
-      quotable={false}
+      quotable={props.quotable !== false}
       isStreaming={false}
     >
       {props.markdown}
@@ -124,6 +125,7 @@ export function InterviewQuestionHeader(props: {
     <div className="flex min-w-0 flex-col gap-0.5">
       {header === null ? null : (
         <div
+          data-quotable="true"
           data-chat-find-unit={props.headerFindUnitId ?? undefined}
           className="text-ui-xs font-medium text-muted-foreground"
         >
@@ -327,6 +329,7 @@ function OptionPreview(props: {
   }
   return (
     <pre
+      data-quotable="true"
       data-chat-find-unit={props.findUnitId ?? undefined}
       className="m-0 overflow-x-auto rounded-sm bg-foreground/5 px-2 py-1.5 font-mono text-code-xs leading-snug whitespace-pre text-foreground"
     >

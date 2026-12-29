@@ -124,35 +124,47 @@ fixed
       on: "a bare spot",
       page: "p1",
       noteId: undefined,
+      spot: undefined,
       tag: '<canvas_point page="p1" x="123" y="568"/>',
     },
     {
       on: "a drawn item",
       page: "p1",
       noteId: "note-7",
+      spot: undefined,
       tag: '<canvas_point note="note-7"/>',
     },
     {
       on: "an item whose key holds line breaks",
       page: "p1",
       noteId: "a\nb\tc\r",
+      spot: undefined,
       tag: '<canvas_point note="a&#10;b&#9;c&#13;"/>',
     },
     {
       on: "an item whose key XML cannot carry",
       page: "p1",
       noteId: "a\u0000b\uFFFF",
+      spot: undefined,
       tag: '<canvas_point note_json="&quot;a\\u0000b\\uffff&quot;"/>',
     },
     {
       on: "a page whose key XML cannot carry",
       page: "p\uFFFE",
       noteId: undefined,
+      spot: undefined,
       tag: '<canvas_point page_json="&quot;p\\ufffe&quot;" x="123" y="568"/>',
+    },
+    {
+      on: "a spot of a board",
+      page: "p1",
+      noteId: undefined,
+      spot: { board: "boards/a.html", boardX: 12.6, boardY: 0.4 },
+      tag: '<canvas_point board="boards/a.html" x="13" y="0"/>',
     },
   ])(
     "renders where a canvas-point thread on $on points, with no quoted section",
-    ({ page, noteId, tag }) => {
+    ({ page, noteId, spot, tag }) => {
       const response: CommentsListThreadsResponse = {
         artifacts: [
           {
@@ -175,6 +187,7 @@ fixed
                     x: 123.4,
                     y: 567.8,
                     noteId,
+                    ...spot,
                   },
                   comments: [
                     {

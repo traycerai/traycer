@@ -35,7 +35,20 @@ function seed(state: Stored): void {
   localStorage.setItem(KEY, JSON.stringify({ state, version: 1 }));
 }
 
-/** A reload: a fresh module graph over the same storage. */
+// These hooks have a large graph of their own, so every reload below shares one
+// copy of them. The one module in it that reads the store under test is left
+// out: the copy would keep a store of its own.
+vi.mock("@/lib/chats/transcript-index-to-open", () => ({
+  transcriptIndexToOpen: () => {
+    throw new Error("This test opens no transcript");
+  },
+}));
+const historyFact = await vi.hoisted(
+  () => import("@/components/courier/chat-history-fact"),
+);
+vi.mock("@/components/courier/chat-history-fact", () => historyFact);
+
+/** A reload: a fresh copy of the store's modules over the same storage. */
 async function loadStore(): Promise<StoreModule> {
   vi.resetModules();
   return import("../courier-detailed-view-store");

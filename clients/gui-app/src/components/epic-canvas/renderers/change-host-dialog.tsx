@@ -35,6 +35,7 @@ import {
   openChatClone,
   useChatCloneAvailable,
 } from "@/lib/chats/chat-clone-registry";
+import { useHostReportsOlderTraycer } from "@/lib/bots-in-tasks/older-computer-version";
 import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
 import { chatNoun } from "@/lib/display-title";
 import { sandboxMutationKeys } from "@/lib/query-keys";
@@ -78,10 +79,12 @@ export function ChangeHostDialog(props: ChangeHostDialogProps): ReactNode {
   const noun = chatNoun(useChatTitleKind(chat.chatId));
   const clones = !useIsAssistantTask(chat.epicId);
   const destinations = useChatMoveDestinations({
+    epicId: chat.epicId,
     sourceHostId: chat.sourceHostId,
     owner: useChatOfferOwner(chat),
   });
   const [pickedHostId, setPickedHostId] = useState(props.pickedHostId);
+  const sourceIsOlder = useHostReportsOlderTraycer(chat.sourceHostId);
   const target =
     destinations.hosts.find((host) => host.hostId === pickedHostId) ?? null;
   const beingWoken = useHostBeingWoken(pickedHostId ?? "");
@@ -89,11 +92,18 @@ export function ChangeHostDialog(props: ChangeHostDialogProps): ReactNode {
     epicId: chat.epicId,
     chatId: chat.chatId,
     sourceHostId: chat.sourceHostId,
+    sourceTileInstanceId: chat.sourceTileInstanceId,
     publicId: chat.publicId,
     name: props.name,
     target,
     refusalMessage: (reason) =>
-      refusalMessage(reason, { noun, target, destinations, clones }),
+      refusalMessage(reason, {
+        noun,
+        target,
+        destinations,
+        clones,
+        sourceIsOlder,
+      }),
     onClose,
   });
   const confirming =
@@ -114,6 +124,7 @@ export function ChangeHostDialog(props: ChangeHostDialogProps): ReactNode {
         forkAvailable,
         noun,
         clones,
+        sourceIsOlder,
       });
 
   const pick = (hostId: string): void => {
@@ -245,6 +256,7 @@ function chooseStep(input: {
   readonly forkAvailable: boolean;
   readonly noun: string;
   readonly clones: boolean;
+  readonly sourceIsOlder: boolean;
 }): ChangeHostStep {
   const { destinations, refusal, pickedHostId, noun, clones } = input;
   const step: ChangeHostStep = {
@@ -260,8 +272,7 @@ function chooseStep(input: {
     return {
       ...step,
       description: refusalMessage(refusal, input),
-      offersClone:
-        clones && (refusal === "not-taken" || destinations.teamOwned),
+      offersClone: clones && refusalOffersClone(refusal, input),
     };
   }
   const fork = clones && input.forkAvailable;
@@ -342,11 +353,27 @@ function receiversLine(
   destinations: ChatMoveDestinations,
   noun: string,
 ): string {
+  if (destinations.heldByTeamTask)
+    return `This task belongs to a team, so this ${noun} can’t move to your own computers.`;
   return `Only a computer in ${destinations.teamOwned ? "the team" : "Personal"} can receive this ${noun}.`;
 }
 
 function sourceName(destinations: ChatMoveDestinations): string {
   return destinations.source?.name ?? "the computer it is on";
+}
+
+function refusalOffersClone(
+  refusal: ChatMoveRefusal,
+  input: {
+    readonly destinations: ChatMoveDestinations;
+    readonly sourceIsOlder: boolean;
+  },
+): boolean {
+  return (
+    refusal === "not-taken" ||
+    input.destinations.teamOwned ||
+    input.sourceIsOlder
+  );
 }
 
 function refusalMessage(
@@ -356,6 +383,7 @@ function refusalMessage(
     readonly target: HostScopeOption | null;
     readonly noun: string;
     readonly clones: boolean;
+    readonly sourceIsOlder: boolean;
   },
 ): string {
   const { destinations, target, noun } = input;
@@ -369,7 +397,13 @@ function refusalMessage(
   const name = sourceName(destinations);
   const asleep =
     destinations.source !== null && isSleepingSandboxPick(destinations.source);
-  return `${asleep ? `Start ${name} and open this task there` : `Open this task on ${name}`} first. Then this ${noun} can move.`;
+  if (asleep)
+    return `Start ${name} and open this task there first. Then this ${noun} can move.${input.sourceIsOlder ? instead : ""}`;
+  // An older Traycer cannot record the chat's kind, so opening the task there
+  // would not be enough.
+  if (input.sourceIsOlder)
+    return `Update Traycer on ${name} and open this task there first. Then this ${noun} can move.${instead}`;
+  return `Open this task on ${name} first. Then this ${noun} can move.`;
 }
 
 function DestinationList(props: {

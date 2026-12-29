@@ -9,6 +9,10 @@ import { useAuthUser } from "@/hooks/auth/use-auth-user-query";
 import { useSandboxCatalogue } from "@/hooks/sandboxes/use-sandbox-catalogue-query";
 import { useSandboxDefaultsLookup } from "@/hooks/sandboxes/use-sandbox-defaults";
 import {
+  scopeTakesConfiguration,
+  type TaskSandboxScope,
+} from "@/lib/sandboxes/task-sandbox-scope";
+import {
   configurationStageShape,
   defaultStageShape,
   stageBalanceMc,
@@ -123,9 +127,13 @@ function newRowShape(
 export function newRowFacts(
   input: NewSandboxRowInputs & {
     readonly teamBalanceMc: TeamBalanceMc;
+    readonly scope: TaskSandboxScope;
   },
 ): readonly NewRowFacts[] {
-  return stageConfigurations(input.user).map((configuration) => {
+  const configurations = stageConfigurations(input.user).filter(
+    (configuration) => scopeTakesConfiguration(input.scope, configuration),
+  );
+  return configurations.map((configuration) => {
     const shape = newRowShape(input, configuration);
     const price =
       input.catalogue === null || shape === null
