@@ -1713,6 +1713,8 @@ import {
   environmentCommunicationGraphReadDetailsV10,
   environmentCommunicationGraphReadPageV10,
   environmentCommunicationGraphReadPairPageV10,
+  environmentCommunicationGraphReadPairPageV11,
+  environmentCommunicationGraphReadPairPageUpgradeV10ToV11,
   epicCommunicationGraphSubscribeV10,
   epicCommunicationGraphSubscribeV11,
   hostCommunicationGraphCloudFeedSubscribeV10,
@@ -1720,6 +1722,8 @@ import {
   hostCommunicationGraphReadDetailsV10,
   hostCommunicationGraphReadPageV10,
   hostCommunicationGraphReadPairPageV20,
+  hostCommunicationGraphReadPairPageV21,
+  hostCommunicationGraphReadPairPageUpgradeV20ToV21,
 } from "@traycer/protocol/host/epic/communication-graph";
 import { catalogSubscribeV10 } from "@traycer/protocol/host/catalog-stream";
 import { epicMoveSourceFactsV10 } from "@traycer/protocol/host/epic/task-move";
@@ -11809,11 +11813,18 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   // `unsupported`, and the conversation view reads the whole feed as before.
   "host.communicationGraph.readPairPage": {
     2: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: hostCommunicationGraphReadPairPageV20,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: hostCommunicationGraphReadPairPageV21,
+          upgradeFromPreviousVersion:
+            hostCommunicationGraphReadPairPageUpgradeV20ToV21,
+          // Only a receipt lookup can return not-found. It requires this minor.
+          responseGrowthProjectionGated: true,
         },
       },
       downgradePathsFromLatest: {},
@@ -11823,11 +11834,17 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   // The same page of a team environment's feed. Only the pool serves it.
   "environment.communicationGraph.readPairPage": {
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: environmentCommunicationGraphReadPairPageV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: environmentCommunicationGraphReadPairPageV11,
+          upgradeFromPreviousVersion:
+            environmentCommunicationGraphReadPairPageUpgradeV10ToV11,
+          responseGrowthProjectionGated: true,
         },
       },
       downgradePathsFromLatest: {},
