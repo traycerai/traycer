@@ -1474,6 +1474,9 @@ test("a comment's box on a card says out of view, with no arrow, while the card 
   await advanceHead(page, "report-a");
   await expectLatestVersionNotice(page, CARD_A);
   await pickVersion(page, CARD_A, /Latest/);
+  await expect(pageFrame(page, CARD_A).locator("#known")).toHaveText(
+    `${CARD_A} version 2`,
+  );
   await openDraft(page, CARD_A, "#known", "typed words");
   expect(await lineSays(draftBox(page))).toEqual(IN_VIEW);
 

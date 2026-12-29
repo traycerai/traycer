@@ -12,6 +12,8 @@ import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-m
 export interface ListedArtifactVersion {
   readonly id: string;
   readonly versionNumber: number;
+  /** Only a page is ever shown in a chat, so only its versions carry this. */
+  readonly shownInChat?: true;
 }
 
 /** One page of an artifact's version history, newest first. */
