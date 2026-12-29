@@ -16,6 +16,7 @@ import {
   CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR,
   CHAT_SUBSCRIBE_WORKER_ANSWER_MINOR,
   CHAT_SUBSCRIBE_PROVIDER_USAGE_MINOR,
+  CHAT_SUBSCRIBE_RECORDS_MINOR,
   CHAT_SUBSCRIBE_OUTSIDE_ACTIVITY_MINOR,
   CHAT_SUBSCRIBE_SEND_CHECK_MINOR,
 } from "./chat-subscribe-connector-minors";
@@ -2892,10 +2893,40 @@ function projectHistoryFactFrame(
   return frame;
 }
 
+/** A legacy subscriber receives the original body windows without proof fields. */
+function legacyTranscriptFrame(
+  frame: ProjectedChatSubscribeServerFrame,
+): ProjectedChatSubscribeServerFrame {
+  if (frame.kind === "record" || frame.kind === "turn" || frame.kind === "part")
+    throw new Error("Record publications require chat.subscribe@1.82");
+  if (
+    frame.kind === "openingTranscript" &&
+    isRecord(frame.tail) &&
+    "recordTags" in frame.tail
+  )
+    return { ...frame, tail: withoutKeys(frame.tail, ["recordTags"]) };
+  if (frame.kind !== "snapshot" || !isRecord(frame.snapshot)) return frame;
+  const snapshot = frame.snapshot;
+  if (!("turns" in snapshot || "liveTurnIds" in snapshot)) return frame;
+  const legacy = withoutKeys(snapshot, ["turns", "liveTurnIds"]);
+  if (isRecord(snapshot.tail))
+    legacy.tail = withoutKeys(snapshot.tail, ["recordTags"]);
+  if (Array.isArray(snapshot.openingRows))
+    legacy.openingRows = snapshot.openingRows.map((row) =>
+      isRecord(row) ? withoutKeys(row, ["recordTags"]) : row,
+    );
+  return { ...frame, snapshot: legacy };
+}
+
 export function projectChatServerFrameForVersion(
   frame: ProjectedChatSubscribeServerFrame,
   negotiated: SchemaVersion | null,
 ): ProjectedChatSubscribeServerFrame {
+  if (
+    negotiated?.major !== 1 ||
+    negotiated.minor < CHAT_SUBSCRIBE_RECORDS_MINOR
+  )
+    frame = legacyTranscriptFrame(frame);
   if (
     frame.kind === "sendStatus" &&
     !chatSubscribeSupportsSendCheck(negotiated)

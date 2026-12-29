@@ -12435,6 +12435,11 @@ function controlFrame<T extends { shape: { kind: { value: string } } }>(
   );
 }
 const taggedFields = { recordTags: transcriptRecordTagsSchema };
+// A held turn proves neither the owner set nor the projected tags on 1.82.
+const recordRangeFields = {
+  ...taggedFields,
+  heldTurn: lazySchema(() => z.never().optional()),
+};
 export const openChatSubscribeWindowedServerFrameSchemaV182 = lazySchema(() => {
   const tail = openChatTranscriptWindowSchema
     .extend(taggedFields)
@@ -12456,7 +12461,7 @@ export const openChatSubscribeWindowedServerFrameSchemaV182 = lazySchema(() => {
     openOpeningTranscriptWithUsage.extend({ tail }),
     chatSubscribeRangeServerFrameSchemaOpenHarnessV143.extend({
       range: openChatRangeResponseSchema
-        .safeExtend(taggedFields)
+        .safeExtend(recordRangeFields)
         .refine(exactTags),
     }),
     ...openRecordFrames.options,
@@ -12484,7 +12489,9 @@ export const chatSubscribeWindowedServerFrameSchemaV182 = lazySchema(() => {
     }),
     chatSubscribeOpeningTranscriptServerFrameSchema.extend({ tail }),
     chatSubscribeRangeServerFrameSchema.extend({
-      range: chatRangeResponseSchema.safeExtend(taggedFields).refine(exactTags),
+      range: chatRangeResponseSchema
+        .safeExtend(recordRangeFields)
+        .refine(exactTags),
     }),
     ...closedRecordFrames.options,
     ...chatSubscribeWindowedServerFrameSchema.options.filter(controlFrame),
@@ -12504,7 +12511,14 @@ export const chatSubscribeV182 = defineStreamRpcContract({
   serverFrameSchema: openChatSubscribeWindowedServerFrameSchemaV182,
   clientFrameSchema: lazySchema(() =>
     z.discriminatedUnion("kind", [
-      ...chatSubscribeV181.clientFrameSchema.options,
+      ...chatSubscribeClientFrameSchemaOptionsV171,
+      loadRangeClientFrameSchema.extend({
+        request: chatLoadRangeRequestSchemaV178.extend({
+          heldTurn: z.never().optional(),
+        }),
+      }),
+      resnapshotClientFrameSchema,
+      chatCheckSendSchema,
       readTurnSchema,
       releaseTurnSchema,
     ]),

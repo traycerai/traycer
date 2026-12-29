@@ -64,7 +64,7 @@ export const turnListSchema = lazySchema(() =>
     const groups = new Set<string>();
     const seen = { message: new Set<string>(), event: new Set<string>() };
     for (const t of turns) {
-      if (groups.has(t.turnId)) return false;
+      if (groups.has(t.turnId) || t.dependsOn?.includes(t.turnId)) return false;
       groups.add(t.turnId);
       for (const { kind, id } of t.order) {
         if (seen[kind].has(id)) return false;
@@ -80,14 +80,64 @@ export const turnBatchFields = {
   liveTurnIds: lazySchema(() => z.array(id)),
 };
 
+type Supplied = { recordTags: z.infer<typeof transcriptRecordTagsSchema> };
+type Ownership = Record<RecordKey["kind"], Map<string, string>>;
+function ownership(turns: TurnManifest[]): Ownership {
+  const tags = {
+    message: new Map<string, string>(),
+    event: new Map<string, string>(),
+  };
+  for (const t of turns)
+    for (const ref of t.order) tags[ref.kind].set(ref.id, ref.tag);
+  return tags;
+}
+
+/** An older cold answer is still useful as an offer. Only its owner must match. */
+function owned(data: Supplied, tags: Ownership): boolean {
+  return (
+    Object.keys(data.recordTags.messages).every((id) => tags.message.has(id)) &&
+    Object.keys(data.recordTags.events).every((id) => tags.event.has(id))
+  );
+}
+
 export function completeRoster(batch: {
   turns: TurnManifest[];
   liveTurnIds: string[];
-}) {
+  tail: Supplied;
+  openingRows?: Supplied[] | undefined;
+}): boolean {
   const ids = new Set(batch.turns.map((t) => t.turnId));
-  return batch.liveTurnIds.every((turnId) => ids.delete(turnId));
+  const tags = ownership(batch.turns);
+  return (
+    batch.liveTurnIds.every((turnId) => ids.delete(turnId)) &&
+    owned(batch.tail, tags) &&
+    (batch.openingRows ?? []).every((run) => owned(run, tags))
+  );
 }
 
+function validReply(frame: {
+  turns: TurnManifest[];
+  bodies: Supplied;
+  answer: z.infer<typeof answer> | null;
+}): boolean {
+  const { turns, bodies, answer: result } = frame;
+  const tags = ownership(turns);
+  if (!owned(bodies, tags)) return false;
+  if (!result) return true;
+  if (result.status === "ok" && !turns.some((t) => t.turnId === result.turnId))
+    return false;
+  const hasUnavailable = result.unavailable.length > 0;
+  if ((result.status === "unavailable") !== hasUnavailable) return false;
+  // Each key has exactly one outcome. Removing a key catches repeated claims too.
+  for (const id of Object.keys(bodies.recordTags.messages))
+    tags.message.delete(id);
+  for (const id of Object.keys(bodies.recordTags.events)) tags.event.delete(id);
+  for (const { kind, id, tag } of result.unchanged) {
+    if (tags[kind].get(id) !== tag) return false;
+    tags[kind].delete(id);
+  }
+  return result.unavailable.every(({ kind, id }) => tags[kind].delete(id));
+}
 export function exactTags(data: {
   messages: readonly { messageId: string }[];
   events: readonly { eventId: string }[];
@@ -155,7 +205,11 @@ export const recordPartSchema = lazySchema(() =>
       totalBytes: uint.positive(),
       data: z.base64().min(1).max(699052),
     })
-    .refine((p) => p.offset < p.totalBytes),
+    .refine(({ data, offset, totalBytes }) => {
+      const padding = data.endsWith("==") ? 2 : Number(data.endsWith("="));
+      const bytes = (data.length / 4) * 3 - padding;
+      return bytes > 0 && bytes <= totalBytes - offset;
+    }),
 );
 export type PartFrame = z.infer<typeof recordPartSchema>;
 
@@ -176,13 +230,15 @@ function records<
     })
     .refine(exactTags);
   return [
-    z.object({
-      ...base,
-      kind: z.literal("turn"),
-      turns: turnListSchema,
-      bodies,
-      answer: answer.nullable(),
-    }),
+    z
+      .object({
+        ...base,
+        kind: z.literal("turn"),
+        turns: turnListSchema,
+        bodies,
+        answer: answer.nullable(),
+      })
+      .refine(validReply),
     z.object({
       ...base,
       kind: z.literal("record"),
