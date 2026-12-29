@@ -146,7 +146,9 @@ export interface IndexPin {
 
 export interface ArtifactIndexState {
   readonly connection: StreamConnectionStatus;
+  /** A page read was refused and will not retry without a new request. */
   readonly pageReadUnavailable?: boolean;
+  readonly landingReadExhausted?: boolean;
   readonly authorityEpoch: string | null;
   /**
    * Whether the serving computer holds the task's index as confirmed, as the

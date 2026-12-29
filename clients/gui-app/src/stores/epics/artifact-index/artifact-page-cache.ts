@@ -1,4 +1,7 @@
-import type { EpicIndexArtifact } from "@traycer/protocol/host/epic/index-shapes";
+import {
+  EPIC_INDEX_MAX_IDS,
+  type EpicIndexArtifact,
+} from "@traycer/protocol/host/epic/index-shapes";
 import type { DrawnPinAnswer } from "./artifact-index-store";
 import type { ArtifactIndexMemory } from "./artifact-index-memory";
 import {
@@ -161,6 +164,19 @@ function artifactPagePointKey(point: Point): string {
       ? [point.row, point.artifactId]
       : [point.row, point.path],
   );
+}
+
+/** The released wire makes a point unique across the windows of one read. */
+export function artifactPageWirePointKey(
+  window: ArtifactPageWindow,
+  point: Point,
+): string {
+  if (point.row === "artifact") return artifactPagePointKey(point);
+  const owner =
+    window.position.kind === "folder"
+      ? window.position.parent
+      : window.position;
+  return JSON.stringify([point.row, owner, point.path]);
 }
 
 function pointOffset(
@@ -484,6 +500,7 @@ interface ArtifactPageReadOptions {
   readonly maxCachedRows: number;
   readonly deleted: ReadonlySet<string>;
   readonly refreshGeneration: number;
+  readonly idRefreshGeneration: number;
 }
 
 function applyWantedPage(
@@ -689,7 +706,11 @@ function levelsAfterRead(
 function idsAfterRead(
   cache: ArtifactPageCache,
   response: EpicIndexReadResponse,
-  { demand, deleted, refreshGeneration }: ArtifactPageReadOptions,
+  {
+    demand,
+    deleted,
+    idRefreshGeneration: refreshGeneration,
+  }: ArtifactPageReadOptions,
 ): ReadonlyMap<string, HeldArtifactId> {
   const revision = response.revision;
   const wantedIds = new Set(demand.ids);
@@ -1034,19 +1055,37 @@ export function applyArtifactPageNotice(
   };
 }
 
+function reusableLevel(
+  cache: ArtifactPageCache,
+  window: ArtifactPageWindow,
+): HeldArtifactLevel | undefined {
+  const level = cache.levels.get(canonicalIndexLevelKey(window));
+  return level !== undefined &&
+    level.refreshGeneration >= cache.refreshGeneration &&
+    coversRevision(level.revision, cache.revision) &&
+    coversRevision(level.revision, cache.noticedRevision)
+    ? level
+    : undefined;
+}
+
+export function artifactPagePointIsReusable(
+  cache: ArtifactPageCache,
+  window: ArtifactPageWindow,
+  point: Point,
+): boolean {
+  return (
+    reusableLevel(cache, window)?.points.get(artifactPagePointKey(point))
+      ?.refreshGeneration === cache.refreshGeneration
+  );
+}
+
 /** A drawn page may stay on screen while an invalidated cache waits for a read. */
 export function artifactPageWindowIsReusable(
   cache: ArtifactPageCache,
   window: ArtifactPageWindow,
 ): boolean {
-  const level = cache.levels.get(canonicalIndexLevelKey(window));
-  if (
-    level === undefined ||
-    level.refreshGeneration < cache.refreshGeneration ||
-    !coversRevision(level.revision, cache.revision) ||
-    !coversRevision(level.revision, cache.noticedRevision)
-  )
-    return false;
+  const level = reusableLevel(cache, window);
+  if (level === undefined) return false;
   if (
     (window.points ?? []).some(
       (point) =>
@@ -1176,13 +1215,43 @@ export function artifactPageRevealIsReusable(
   );
 }
 
+function pointsHaveCurrentPlacements(
+  previous: HeldArtifactLevel,
+  next: HeldArtifactLevel,
+  window: ArtifactPageWindow,
+  answeredPoints: ReadonlyMap<string, string>,
+): boolean {
+  const key = canonicalIndexLevelKey(window);
+  for (const point of window.points ?? []) {
+    const pointKey = artifactPagePointKey(point);
+    if (!previous.points.has(pointKey) || next.points.has(pointKey)) continue;
+    // This point was asked under a different sort in the same read.
+    // Its other placement needs a separate request on the released wire.
+    const answeredLevel = answeredPoints.get(
+      artifactPageWirePointKey(window, point),
+    );
+    if (answeredLevel === undefined || answeredLevel === key) return false;
+  }
+  return true;
+}
+
 /** A later reply must replace every older part that would still be visible. */
 export function artifactPageReadIsCoherent(
   previous: ArtifactPageCache,
   next: ArtifactPageCache,
   demand: ArtifactPageDemand,
-  revision: ArtifactPageRevision,
+  answer: {
+    readonly revision: ArtifactPageRevision;
+    readonly windows: readonly ArtifactPageWindow[];
+  },
 ): boolean {
+  const { revision } = answer;
+  const answeredPoints = new Map<string, string>();
+  for (const window of answer.windows) {
+    const level = canonicalIndexLevelKey(window);
+    for (const point of window.points ?? [])
+      answeredPoints.set(artifactPageWirePointKey(window, point), level);
+  }
   for (const window of demand.windows) {
     const key = canonicalIndexLevelKey(window);
     const held = previous.levels.get(key);
@@ -1197,18 +1266,19 @@ export function artifactPageReadIsCoherent(
       )
     )
       return false;
-    for (const point of window.points ?? []) {
-      const pointKey = artifactPagePointKey(point);
-      if (held.points.has(pointKey) && !level.points.has(pointKey))
-        return false;
-    }
-  }
-  for (const held of next.ids.values())
-    if (
-      held.kind === "answer" &&
-      !sameArtifactPageRevision(revision, held.revision)
-    )
+    if (!pointsHaveCurrentPlacements(held, level, window, answeredPoints))
       return false;
+  }
+  // A task can hold more ids than one answer fits. Proof for the remaining
+  // ids is withdrawn by their revision until the following batches arrive.
+  if (demand.ids.length <= EPIC_INDEX_MAX_IDS) {
+    for (const held of next.ids.values())
+      if (
+        held.kind === "answer" &&
+        !sameArtifactPageRevision(revision, held.revision)
+      )
+        return false;
+  }
   return (
     next.reveal === null ||
     sameArtifactPageRevision(revision, next.reveal.revision)

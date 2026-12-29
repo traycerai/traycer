@@ -273,6 +273,7 @@ function readLandingPin(
   // whose acquisition finished without coverage.
   return automatic &&
     state.pageReadUnavailable !== true &&
+    state.landingReadExhausted !== true &&
     indexCanAnswerLanding(state) &&
     (pin === null || pin.acquiring === true || pin.grade !== null)
     ? "awaiting"

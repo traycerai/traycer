@@ -505,12 +505,13 @@ export function createLaneWriteOverlay(
 
   function keepsEchoOverOlderPages(
     key: string,
-    commandId: string,
     chain: readonly (readonly [string, LaneWrite])[],
     write: LaneWrite,
   ): boolean {
+    // The pin may first show the same target at an earlier point in the
+    // chain. Until the older pages catch up, they still need this last value.
     if (
-      echoed.get(key)?.settled.has(commandId) !== true ||
+      echoed.get(key)?.value !== targetOf(write.intent) ||
       records.authorityEpoch() !== write.authorityEpoch ||
       chain.some(([, other]) => other.unknownOutcome)
     )
@@ -537,7 +538,7 @@ export function createLaneWriteOverlay(
       if (
         !isTail ||
         chain.some(([, other]) => other.mutation?.landed !== true) ||
-        keepsEchoOverOlderPages(key, commandId, chain, write)
+        keepsEchoOverOlderPages(key, chain, write)
       ) {
         armExpiry(commandId, write);
         return;

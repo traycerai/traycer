@@ -10,7 +10,10 @@ import {
   type EpicIndexReadResponse,
   type EpicIndexReadResult,
 } from "@traycer/protocol/host/epic/index-read";
-import { EPIC_INDEX_QUESTION_TARGET_BYTES } from "@traycer/protocol/host/epic/index-shapes";
+import {
+  EPIC_INDEX_MAX_IDS,
+  EPIC_INDEX_QUESTION_TARGET_BYTES,
+} from "@traycer/protocol/host/epic/index-shapes";
 import { canonicalIndexLevelKey } from "./artifact-index-store";
 import { mergeArtifactPageDemands } from "./artifact-index-page-plan";
 import { createStore, type StoreApi } from "zustand/vanilla";
@@ -19,9 +22,11 @@ import {
   applyArtifactPageRead,
   type ArtifactPageReadDeletionRanks,
   artifactPageIdIsReusable,
+  artifactPagePointIsReusable,
   artifactPageReadIsCoherent,
   artifactPageRevealIsReusable,
   artifactPageWindowIsReusable,
+  artifactPageWirePointKey,
   coversRevision,
   emptyArtifactPageCache,
   measureArtifactPages,
@@ -61,6 +66,7 @@ export interface ArtifactPageState {
     | "unavailable";
   readonly cache: ArtifactPageCache;
   readonly replyTime: ReplyTime | null;
+  readonly landingReadExhausted: boolean;
 }
 
 export interface ArtifactPageSource {
@@ -99,6 +105,8 @@ interface ActiveReadSource {
   reading: ReadDeletions | null;
   retryTimer: number | null;
   retryDelay: number;
+  readFailures: number;
+  explicitRefreshGeneration: number;
   revealNext: boolean;
   revealWithView: boolean;
   overflowedAt: ArtifactPageRevision | null;
@@ -119,24 +127,51 @@ export interface ArtifactPageSession {
   shedCache(bytes: number): number;
 }
 
+function answeredRefreshGeneration(
+  cache: ArtifactPageCache,
+  revision: ArtifactPageRevision,
+  startedGeneration: number,
+  explicitRefreshGeneration: number,
+): number {
+  // A single answer can cover all notices received while it was in flight.
+  // An explicit refresh still requires a read begun after that refresh.
+  return cache.noticedRevision !== null &&
+    coversRevision(revision, cache.noticedRevision) &&
+    startedGeneration >= explicitRefreshGeneration
+    ? cache.refreshGeneration
+    : startedGeneration;
+}
+
 function plannedRead(
   cache: ArtifactPageCache,
   demand: ArtifactPageDemand,
   force: boolean,
 ): ArtifactPageDemand {
-  if (force) return demand;
-  const reveal = artifactPageRevealIsReusable(cache)
-    ? undefined
-    : demand.reveal;
-  return {
-    windows: demand.windows.filter(
-      (window) => !artifactPageWindowIsReusable(cache, window),
-    ),
-    ids: demand.ids.filter(
-      (id) => reveal?.artifactId === id || !artifactPageIdIsReusable(cache, id),
-    ),
-    ...(reveal === undefined ? {} : { reveal }),
-  };
+  const reveal =
+    force || !artifactPageRevealIsReusable(cache) ? demand.reveal : undefined;
+  const assigned = new Set<string>();
+  const windows = demand.windows
+    .filter((window) => force || !artifactPageWindowIsReusable(cache, window))
+    .map(({ points, ...window }) => {
+      const required = points?.filter((point) => {
+        if (!force && artifactPagePointIsReusable(cache, window, point))
+          return false;
+        const key = artifactPageWirePointKey(window, point);
+        if (assigned.has(key)) return false;
+        assigned.add(key);
+        return true;
+      });
+      return required?.length ? { ...window, points: required } : window;
+    });
+  const ids = demand.ids
+    .filter(
+      (id) =>
+        force ||
+        reveal?.artifactId === id ||
+        !artifactPageIdIsReusable(cache, id),
+    )
+    .slice(0, EPIC_INDEX_MAX_IDS);
+  return { windows, ids, ...(reveal === undefined ? {} : { reveal }) };
 }
 
 /** Records only the named IDs that can arrive ahead of this one reply. */
@@ -196,6 +231,7 @@ export function createArtifactPageSession(
     deletions: 0,
     cache: emptyArtifactPageCache(),
     replyTime: null,
+    landingReadExhausted: false,
   }));
   let active: ActiveReadSource | null = null;
   let attachmentSerial = 0;
@@ -254,7 +290,12 @@ export function createArtifactPageSession(
     cache: ArtifactPageCache,
     replyTime: ReplyTime | null | undefined,
     standing:
-      | Partial<Pick<ArtifactPageState, "scope" | "deletions">>
+      | Partial<
+          Pick<
+            ArtifactPageState,
+            "scope" | "deletions" | "landingReadExhausted"
+          >
+        >
       | undefined,
   ): void {
     store.setState({
@@ -280,7 +321,10 @@ export function createArtifactPageSession(
         scope.revealWithView ||
         (scope.forceRead && cache.revision !== null)
       ) {
-        planned = demand;
+        planned = plannedRead(cache, demand, true);
+      } else if (cache.reveal !== null && ordinary.windows.length > 0) {
+        // Once the path is known, one read can refresh it and the visible rows.
+        planned = needed;
       } else if (
         scope.revealNext ||
         (ordinary.windows.length === 0 &&
@@ -371,12 +415,22 @@ export function createArtifactPageSession(
       alreadyCompacted: flight.deletions.ranks,
       deleted,
       started: input,
-      refreshGeneration: flight.refreshGeneration,
+      // References may change separately from the revision of rows and points.
+      idRefreshGeneration: flight.refreshGeneration,
+      refreshGeneration: answeredRefreshGeneration(
+        cache,
+        revision,
+        flight.refreshGeneration,
+        scope.explicitRefreshGeneration,
+      ),
     });
     if (next === cache) return "accepted";
     if (
       !sameArtifactPageRevision(revision, cache.revision) &&
-      !artifactPageReadIsCoherent(cache, next, demand, revision)
+      !artifactPageReadIsCoherent(cache, next, demand, {
+        revision,
+        windows: input.windows,
+      })
     ) {
       scope.revealNext = false;
       scope.revealWithView = input.reveal !== undefined;
@@ -396,7 +450,7 @@ export function createArtifactPageSession(
     scope.reading = null;
     if (hasMissingData(next)) request(scope, false);
     else schedule(scope);
-    publish(next, flight.replyTime, undefined);
+    publish(next, flight.replyTime, { landingReadExhausted: false });
     return "accepted";
   }
 
@@ -405,13 +459,15 @@ export function createArtifactPageSession(
     dispatchedFor: string,
     outcome: Exclude<PageReadOutcome, "accepted">,
   ): void {
-    if (
-      !isCurrent(scope) ||
-      dispatchedFor !== demandKey ||
-      scope.pending ||
-      !hasMissingData(store.getState().cache)
-    )
-      return;
+    if (!isCurrent(scope) || !hasMissingData(store.getState().cache)) return;
+    if (outcome === "retry") {
+      scope.readFailures += 1;
+      // A notice can trigger the next read immediately. It does not extend
+      // how long automatic placement waits for a failing index.
+      if (scope.readFailures === 2)
+        store.setState({ landingReadExhausted: true });
+    }
+    if (dispatchedFor !== demandKey || scope.pending) return;
     if (outcome === "refused") {
       store.setState({ status: "unavailable" });
       return;
@@ -466,6 +522,7 @@ export function createArtifactPageSession(
         )
           return;
         outcome = "accepted";
+        store.setState({ landingReadExhausted: true });
         if (hasMissingData(store.getState().cache)) request(scope, false);
         return;
       }
@@ -483,7 +540,10 @@ export function createArtifactPageSession(
     } catch (error) {
       if (lastingHostRefusal(error) !== null) outcome = "refused";
     } finally {
-      if (outcome === "accepted") scope.retryDelay = INITIAL_READ_RETRY_MS;
+      if (outcome === "accepted") {
+        scope.retryDelay = INITIAL_READ_RETRY_MS;
+        scope.readFailures = 0;
+      }
       if (scope.reading === deletions) {
         scope.reading = null;
         if (outcome !== "accepted")
@@ -504,6 +564,8 @@ export function createArtifactPageSession(
       reading: null,
       retryTimer: null,
       retryDelay: INITIAL_READ_RETRY_MS,
+      readFailures: 0,
+      explicitRefreshGeneration: 0,
       revealNext: false,
       revealWithView: false,
       overflowedAt: null,
@@ -513,6 +575,7 @@ export function createArtifactPageSession(
     const cache = emptyArtifactPageCache();
     attachmentSerial += 1;
     publish(cache, null, {
+      landingReadExhausted: false,
       deletions: store.getState().deletions + 1,
       scope: {
         serial: attachmentSerial,
@@ -570,6 +633,7 @@ export function createArtifactPageSession(
         endAttachment(scope);
         store.setState({
           status: "detached",
+          landingReadExhausted: false,
           scope: null,
           cache: emptyArtifactPageCache(),
           replyTime: null,
@@ -638,11 +702,9 @@ export function createArtifactPageSession(
     refresh() {
       if (active === null) return;
       const { cache } = store.getState();
-      publish(
-        { ...cache, refreshGeneration: cache.refreshGeneration + 1 },
-        undefined,
-        undefined,
-      );
+      const refreshGeneration = cache.refreshGeneration + 1;
+      active.explicitRefreshGeneration = refreshGeneration;
+      publish({ ...cache, refreshGeneration }, undefined, undefined);
       request(active, false);
     },
     retryMissing() {

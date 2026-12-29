@@ -47,7 +47,11 @@ export function useArtifactIndexRootTotal(
 
 // The first acquisition or a covered root request can still answer now.
 export function awaitingLandingIndex(state: ArtifactIndexState) {
-  if (state.pageReadUnavailable === true || !indexCanAnswerLanding(state))
+  if (
+    state.pageReadUnavailable === true ||
+    state.landingReadExhausted === true ||
+    !indexCanAnswerLanding(state)
+  )
     return false;
   const root = indexLevelOf(state, ROOT_LEVEL_CANONICAL_KEY);
   return (

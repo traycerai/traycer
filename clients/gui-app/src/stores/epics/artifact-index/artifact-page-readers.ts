@@ -1,6 +1,5 @@
 import { createStore } from "zustand/vanilla";
 import {
-  EPIC_INDEX_MAX_IDS,
   EPIC_INDEX_MAX_LEVELS,
   type EpicIndexArtifact,
   type EpicIndexLevelKey,
@@ -357,8 +356,8 @@ export function createArtifactPageReaders(
     const connection = attached ? "open" : "connecting";
     store.setState({
       connection: disposed ? "closed" : connection,
-      pageReadUnavailable:
-        state.status === "unavailable" || state.status === "retrying",
+      pageReadUnavailable: state.status === "unavailable",
+      landingReadExhausted: state.landingReadExhausted,
       authorityEpoch: displayScope?.authorityEpoch ?? null,
       indexConfirmed: attached,
       indexConfirmations: confirmation,
@@ -483,13 +482,9 @@ export function createArtifactPageReaders(
           Number(b.interactive > 0) - Number(a.interactive > 0) ||
           Number(b.content > 0) - Number(a.content > 0),
       )
-      .slice(0, EPIC_INDEX_MAX_IDS)
       .map(([id]) => id);
-    if (ids.length < EPIC_INDEX_MAX_IDS) {
-      for (const id of labelHolders.keys()) {
-        if (!holders.has(id) && labelNeedsRead(state.cache, id)) ids.push(id);
-        if (ids.length === EPIC_INDEX_MAX_IDS) break;
-      }
+    for (const id of labelHolders.keys()) {
+      if (!holders.has(id) && labelNeedsRead(state.cache, id)) ids.push(id);
     }
     const reveal =
       locate === null
@@ -498,10 +493,7 @@ export function createArtifactPageReaders(
     const wanted =
       reveal === undefined
         ? ids
-        : [
-            reveal.artifactId,
-            ...ids.filter((id) => id !== reveal.artifactId),
-          ].slice(0, EPIC_INDEX_MAX_IDS);
+        : [reveal.artifactId, ...ids.filter((id) => id !== reveal.artifactId)];
     pages.setViewportDemand(
       owner,
       mergeArtifactPageDemands(

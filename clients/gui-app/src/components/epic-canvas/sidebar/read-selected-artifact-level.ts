@@ -114,7 +114,11 @@ export async function readSelectedArtifactLevel(
           end: Math.min(offset + EPIC_INDEX_MAX_ROWS_PER_RANGE, level.total),
         });
       }
-      if (state.pageReadUnavailable === true) throw unavailableArtifactDelete();
+      if (
+        state.pageReadUnavailable === true ||
+        session.pages?.store.getState().status === "retrying"
+      )
+        throw unavailableArtifactDelete();
       state = await nextIndexState(session, state, signal);
     }
     signal.throwIfAborted();

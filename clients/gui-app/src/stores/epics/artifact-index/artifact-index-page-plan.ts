@@ -1,5 +1,4 @@
 import {
-  EPIC_INDEX_MAX_IDS,
   EPIC_INDEX_MAX_LEVELS,
   EPIC_INDEX_MAX_RANGES,
   EPIC_INDEX_MAX_RANGES_PER_LEVEL,
@@ -95,17 +94,13 @@ export function mergeArtifactPageDemands(
   const levels = new Map<string, Map<number, number>>();
   const points = new Set<string>();
   let nonRootLevels = 0;
-  function newPoints(window: ArtifactPageWindow) {
-    const owner =
-      window.position.kind === "folder"
-        ? window.position.parent
-        : window.position;
+  function newPoints(window: ArtifactPageWindow, level: string) {
     return (window.points ?? []).filter((point) => {
       if (points.size >= EPIC_INDEX_MAX_LEVELS) return false;
       const identity = JSON.stringify(
         point.row === "artifact"
-          ? [point.row, point.artifactId]
-          : [point.row, owner, point.path],
+          ? [level, point.row, point.artifactId]
+          : [level, point.row, point.path],
       );
       if (points.has(identity)) return false;
       points.add(identity);
@@ -134,7 +129,7 @@ export function mergeArtifactPageDemands(
     )
       return;
     const previous = existing === undefined ? undefined : windows[existing];
-    const assigned = [...(previous?.points ?? []), ...newPoints(window)];
+    const assigned = [...(previous?.points ?? []), ...newPoints(window, key)];
     const position = existing ?? windows.length;
     held.set(window.offset, position);
     windows[position] = {
@@ -158,10 +153,7 @@ export function mergeArtifactPageDemands(
   const reveal = nonempty.find((demand) => demand.reveal !== undefined)?.reveal;
   const ids = new Set(reveal === undefined ? [] : [reveal.artifactId]);
   for (const demand of nonempty) {
-    for (const id of demand.ids) {
-      if (ids.size === EPIC_INDEX_MAX_IDS) break;
-      ids.add(id);
-    }
+    for (const id of demand.ids) ids.add(id);
   }
   return {
     windows,

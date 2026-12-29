@@ -156,13 +156,22 @@ describe("the readers of a lane write made through the store", () => {
       Promise.withResolvers<{
         readonly signal: AbortSignal;
         readonly current: () => boolean;
-        readonly reply: (value: EpicIndexReadResponse) => void;
+        readonly reply: (
+          value: EpicIndexReadResponse,
+        ) => Promise<EpicIndexReadResponse>;
       }>(),
     );
     let count = 0;
     const rig = openRig((request, signal, current) => {
       const pending = Promise.withResolvers<EpicIndexReadResponse>();
-      sent[count].resolve({ signal, current, reply: pending.resolve });
+      sent[count].resolve({
+        signal,
+        current,
+        reply(value) {
+          pending.resolve(value);
+          return pending.promise;
+        },
+      });
       count += 1;
       expect(request.authorityEpoch).toBe(rig.records.authority());
       return pending.promise;
@@ -208,7 +217,7 @@ describe("the readers of a lane write made through the store", () => {
     });
     const first = await sent[0].promise;
     const firstPaint = committed(5);
-    first.reply(expected(5, "Before hold"));
+    await first.reply(expected(5, "Before hold"));
     await firstPaint;
     const scope = pages.store.getState().scope;
     const deletionCue = pages.store.getState().deletions;
@@ -219,7 +228,9 @@ describe("the readers of a lane write made through the store", () => {
     rig.handle.projection.apply({ artifactRecordMode: null }, 2);
     expect(read.signal.aborted).toBe(true);
     expect(read.current()).toBe(false);
-    read.reply(expected(99, "Expired answer"));
+    await act(async () => {
+      await read.reply(expected(99, "Expired answer"));
+    });
     expect(pages.store.getState().scope).toBe(scope);
     expect(pages.store.getState().cache.revision?.published).toBe(5);
 
@@ -238,7 +249,7 @@ describe("the readers of a lane write made through the store", () => {
     expect(pages.store.getState().scope).not.toBe(scope);
     expect(pages.store.getState().deletions).toBe(deletionCue + 1);
     const newPaint = committed(1);
-    replacement.reply(expected(1, "After reconnect"));
+    await replacement.reply(expected(1, "After reconnect"));
     await newPaint;
     expect(pages.store.getState().cache.revision?.published).toBe(1);
   });

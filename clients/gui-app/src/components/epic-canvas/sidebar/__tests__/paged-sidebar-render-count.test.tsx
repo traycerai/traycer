@@ -5,6 +5,7 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { EpicIndexLevelRow } from "@traycer/protocol/host/epic/index-shapes";
@@ -97,7 +98,6 @@ interface HeldReveal {
 }
 
 async function openSidebar(held: HeldReveal | null) {
-  useLeftPanelStore.getState().setActivePanelId(TAB_ID, "artifacts");
   const opened = openStoreForTest({
     epicId: EPIC_ID,
     userId: "owner",
@@ -249,6 +249,30 @@ describe("compiled paged sidebar row rendering", () => {
     expect([...rowRenders]).toEqual([]);
   });
 
+  it("reveals and highlights a row while Artifacts shares the sidebar with the selected Bots panel", async () => {
+    const sidebar = await openSidebar(null);
+    expect(
+      useLeftPanelStore.getState().activePanelIdByTabId[TAB_ID] ?? "bots",
+    ).toBe("bots");
+
+    act(() => requestSidebarNodeReveal(TAB_ID, IDS[2]));
+
+    await waitFor(() =>
+      expect(
+        screen.getByTestId(`epic-sidebar-item-${IDS[2]}`).dataset
+          .sidebarRevealHighlighted,
+      ).toBe("true"),
+    );
+    expect(
+      sidebar.read.mock.calls.some(
+        ([read]) => read.reveal?.artifactId === IDS[2],
+      ),
+    ).toBe(true);
+    expect(
+      useSidebarNodeRevealStore.getState().requestsByViewTabId[TAB_ID],
+    ).toBeUndefined();
+  });
+
   it("cancels a cold-open reveal on scroll after the first viewport has drawn", async () => {
     const held = {
       entered: Promise.withResolvers<AbortSignal>(),
@@ -259,6 +283,11 @@ describe("compiled paged sidebar row rendering", () => {
       await openSidebar(held);
       const signal = await held.entered.promise;
       expect(screen.getByText(IDS[1])).toBeTruthy();
+      expect(signal.aborted).toBe(false);
+      expect(
+        useSidebarNodeRevealStore.getState().requestsByViewTabId[TAB_ID]
+          ?.nodeId,
+      ).toBe(IDS[2]);
       const area = screen.getByTestId("epic-artifact-tree-region");
       act(() => {
         area.scrollTop = 180;

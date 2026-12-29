@@ -22,7 +22,6 @@ import {
   useActiveEpicArtifactId,
   useEpicCanvasStore,
 } from "@/stores/epics/canvas/store";
-import { useActiveLeftPanelId } from "@/stores/epics/left-panel-store";
 import {
   clearSidebarNodeRevealRequest,
   useSidebarNodeRevealRequest,
@@ -63,6 +62,7 @@ const DETACHED: ArtifactPageState = {
   cache: emptyArtifactPageCache(),
   status: "detached",
   replyTime: null,
+  landingReadExhausted: false,
 };
 const readDetached = () => DETACHED;
 const noSubscription = () => () => undefined;
@@ -289,11 +289,8 @@ function usePagedSidebarReveal(input: {
   } | null>(null);
   const activeTab = useEpicCanvasStore((state) => state.activeTabId === tabId);
   const request = useSidebarNodeRevealRequest(tabId);
-  const activePanel = useActiveLeftPanelId(tabId);
-  const revealRequest =
-    activePanel === "artifacts" && request?.localChat === false
-      ? request
-      : null;
+  // Artifacts can be drawn beside Bots with Bots selected in the rail.
+  const revealRequest = request?.localChat === false ? request : null;
   const suppressPassive =
     cancelled !== null &&
     cancelled.attachment === attachment &&
