@@ -8,6 +8,7 @@ import {
   userRow,
   botSays,
   remoteSpeaking,
+  readingMs,
   speak,
   utteranceCloses,
   publish,
@@ -167,6 +168,43 @@ it("gives the waiting hint once per call and resets it on the next call", async 
   startTurn(bot(), "turn-3", third);
   await advance(CALL_HOLD_DELAY_MS);
   expect(await hear()).toBe(hint);
+});
+
+it("finishes an in-flight hint before the reply and uses the ordinary line next time", async () => {
+  const hint =
+    "Something is waiting for your answer. Say what's waiting to hear it.";
+  bot().pendingApprovals = [MIGRATION];
+  await dialLive(CALL);
+  hearVoiceWithLevelDetection();
+  await say("run the tests");
+  const first = sentMessages(bot())[0];
+  acceptSend(bot(), first);
+  startTurn(bot(), "turn-1", first);
+  await advance(CALL_HOLD_DELAY_MS);
+  expect(appendedTexts()).toEqual([hint]);
+  remoteSpeaking(true);
+  voiceSays("Something is waiting");
+  botSays(bot(), "reply-1", "The tests passed.");
+  await settle();
+  expect(appendedTexts()).toEqual([hint]);
+  voiceSays(" for your answer. Say what's waiting to hear it.");
+  await advance(readingMs(hint));
+  remoteSpeaking(false);
+  await hear();
+  expect(appendedTexts()).toEqual([hint, "The tests passed."]);
+  endTurn(bot(), "turn-1", first.messageId, "stopped");
+  await settle();
+  await say("check the build");
+  const second = sentMessages(bot())[1];
+  acceptSend(bot(), second);
+  startTurn(bot(), "turn-2", second);
+  await advance(CALL_HOLD_DELAY_MS);
+  await soon();
+  expect(appendedTexts()).toEqual([
+    hint,
+    "The tests passed.",
+    "Still working on it.",
+  ]);
 });
 
 it("keeps a withdrawn queued hint available for the next slow reply", async () => {
