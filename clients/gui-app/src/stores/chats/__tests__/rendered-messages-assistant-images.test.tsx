@@ -8,7 +8,7 @@ import {
   AssistantMarkdownImageProvider,
 } from "@/components/chat/segments/assistant-markdown-image";
 import { SubagentConversation } from "@/components/chat/segments/subagent-conversation";
-import { ImageGenerationCard } from "@/components/chat/segments/image-generation-card";
+import { ToolSegment } from "@/components/chat/segments/tool-segment";
 import { ChatScrollToBlockContext } from "@/components/chat/chat-scroll-to-block";
 import { isLocalBlockTarget } from "../segment-block-ids";
 import { emptyTranscriptWindow } from "../transcript-window";
@@ -705,7 +705,12 @@ describe("useRenderedMessages assistant image echo dedup", () => {
                         key={segment.imageCardId ?? segment.id}
                         data-block-id={segment.id}
                       >
-                        <ImageGenerationCard {...segment} />
+                        <ToolSegment
+                          {...segment}
+                          skillChange={segment.skillChange ?? null}
+                          variant="card"
+                          headerFindUnitId={null}
+                        />
                       </div>
                     );
                   if (segment.kind !== "text" || !segment.assistantImageContext)

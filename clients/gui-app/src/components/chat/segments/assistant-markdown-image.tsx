@@ -1,4 +1,3 @@
-import { ChatPicture } from "./chat-picture";
 import { announceChatTimelineReveal } from "@/components/chat/chat-timeline-follow-latch";
 import { createContext, useContext, type ReactNode } from "react";
 import { Link } from "lucide-react";
@@ -322,7 +321,7 @@ function AssistantMarkdownImage(props: AssistantMarkdownImageProps): ReactNode {
   );
   if (source.kind === "https") {
     if (resolution !== null) {
-      return renderImageResolution(resolution, props);
+      return renderImageResolution(resolution, props.alt);
     }
     return (
       <AttachmentImage
@@ -398,15 +397,15 @@ function AssistantMarkdownImage(props: AssistantMarkdownImageProps): ReactNode {
       />
     );
   }
-  return renderImageResolution(resolution, props);
+  return renderImageResolution(resolution, props.alt);
 }
 
 function renderImageResolution(
   resolution: AssistantMarkdownImageResolution,
-  { alt, src, context }: AssistantMarkdownImageProps,
+  alt: string,
 ): ReactNode {
   if (resolution.entry.state === "resolved") {
-    const image = (
+    return (
       <ResolvedImage
         alt={alt}
         hash={resolution.entry.attachmentHash}
@@ -415,15 +414,6 @@ function renderImageResolution(
         width={null}
         height={null}
       />
-    );
-    if (context.sourceBlockId === undefined) return image;
-    return (
-      <ChatPicture
-        key={JSON.stringify([resolution.messageId, context.sourceBlockId, src])}
-        hash={resolution.entry.attachmentHash}
-      >
-        {image}
-      </ChatPicture>
     );
   }
   return (

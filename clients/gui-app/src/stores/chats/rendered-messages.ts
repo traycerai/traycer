@@ -6455,9 +6455,6 @@ function buildAssistantSegments(
     flat.push({
       ...segment,
       assistantImageContext: {
-        ...(sourceMessageId === undefined
-          ? {}
-          : { sourceBlockId: block.blockId }),
         epicId: imageProjection.epicId,
         chatId: imageProjection.chatId,
         resolutions,
