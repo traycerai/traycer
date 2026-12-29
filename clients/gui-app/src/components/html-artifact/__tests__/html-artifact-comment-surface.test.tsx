@@ -35,6 +35,7 @@ import type { ElementStamper } from "@/lib/comments/element-stamp";
 import type { AnchoredDraftTidInsertion } from "@/components/comments/anchored-draft-popover";
 import {
   clearCommentEditorRegistryForTests,
+  requestAttachedCommentReveal,
   requestCommentThreadAnchorReveal,
 } from "@/lib/comments/comment-editor-registry";
 import {
@@ -50,7 +51,9 @@ import { makeOpenableNodeRef } from "@/stores/epics/canvas/types";
 import { usePendingCommentStore } from "@/stores/comments/pending-comment-store";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import { Toaster } from "@/components/ui/sonner";
+import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
 import {
+  attachedElement,
   canvasElement,
   disposeBridges,
   realBridge,
@@ -700,6 +703,44 @@ describe("<HtmlArtifactCommentSurface /> pages", () => {
     fireEvent.click(screen.getByRole("button", { name: "Back" }));
 
     expect(frames.latest?.pageNavigation?.path).toBe("index.html");
+  });
+
+  it("shows the page an attached comment is on in comment mode, without opening a comment box", () => {
+    const { setMode } = provenBridge();
+    render(
+      tree({
+        ...SOURCE,
+        manifest: {
+          files: {
+            "index.html": file("a".repeat(64), "text/html"),
+            "report.html": file("b".repeat(64), "text/html"),
+          },
+        },
+      }),
+    );
+    markReady();
+
+    act(() =>
+      requestAttachedCommentReveal(
+        {
+          epicId: "epic-1",
+          artifactId: "html-1",
+          viewTabId: "tab-1",
+          tileInstanceId: "html-tile",
+        },
+        { boardPath: "report.html", element: attachedElement({}) },
+      ),
+    );
+
+    expect(frames.latest?.pageNavigation?.path).toBe("report.html");
+    expect(
+      screen
+        .getByRole("button", { name: "Comments" })
+        .getAttribute("aria-pressed"),
+    ).toBe("true");
+    prove("report.html");
+    expect(setMode).toHaveBeenLastCalledWith("edit");
+    expect(useAnchoredDraftStore.getState().byEpicId).toEqual({});
   });
 
   it("stays on its page for a deleted thread, and still opens the next opened thread's page", () => {

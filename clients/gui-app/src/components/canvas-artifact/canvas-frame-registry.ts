@@ -91,6 +91,11 @@ export interface CanvasCommentView {
   readonly playedBoard: string | null;
   readonly commenting: boolean;
   readonly setCommenting: (enabled: boolean) => void;
+  /**
+   * Whether a board outlines its selected element outside comment mode too, as
+   * the select tool has it do on a canvas that can be edited.
+   */
+  readonly outlinesSelection: boolean;
   readonly order: readonly string[];
   /** `order` also names a board whose file is gone, which is not drawn. */
   readonly drawn: CanvasDrawnItems;

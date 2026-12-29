@@ -434,6 +434,7 @@ describe("a change that only the registry tells", () => {
           playedBoard: null,
           commenting,
           setCommenting: () => undefined,
+          outlinesSelection: true,
           order: [BOARD_PATH],
           drawn: { pages: [""], boards: [] },
           sourceForBoard: () => null,

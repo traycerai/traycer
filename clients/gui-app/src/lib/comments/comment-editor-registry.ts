@@ -1,6 +1,7 @@
 import type { Editor } from "@tiptap/core";
 import type { Transaction } from "@tiptap/pm/state";
 import { ySyncPluginKey } from "@tiptap/y-tiptap";
+import type { CanvasElementCapture } from "@traycer/protocol/persistence/epic/messages";
 import {
   selectMobileSecondaryTile,
   selectMobileTile,
@@ -25,8 +26,25 @@ import {
 } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 
+/** What a comment attached to a message is on. */
+export interface AttachedCommentPlace {
+  /** The canvas's board or the artifact's page. */
+  readonly boardPath: string;
+  /** `null` for one on the board or page as a whole. */
+  readonly element: CanvasElementCapture | null;
+}
+
+/**
+ * What a surface did with an attached comment's board or page: brought it into
+ * view, cannot yet, or said that the artifact no longer has it.
+ */
+export type AttachedBoardReveal = "shown" | "waits" | "gone";
+
 interface RegisteredCommentEditor {
   readonly reveal: (threadId: string) => boolean;
+  readonly revealAttached:
+    | ((place: AttachedCommentPlace) => AttachedBoardReveal)
+    | undefined;
   readonly tileInstanceId: string | null;
   readonly isActive: boolean;
   readonly isOnScreen: boolean;
@@ -35,7 +53,7 @@ interface RegisteredCommentEditor {
 
 const editorsByArtifact = new Map<string, Set<RegisteredCommentEditor>>();
 
-/** Where an opened thread's place in the artifact is to be shown. */
+/** Where the place of an opened thread or attached comment is to be shown. */
 export interface CommentThreadPlace {
   readonly epicId: string;
   readonly artifactId: string;
@@ -48,19 +66,28 @@ export interface CommentThreadPlace {
   readonly tileInstanceId: string | null;
 }
 
+type RevealTarget =
+  | { readonly kind: "thread"; readonly threadId: string }
+  | {
+      readonly kind: "attached";
+      readonly place: AttachedCommentPlace;
+      /** Its board or page is in view, and its element is still to be found. */
+      readonly isBoardShown: boolean;
+    };
+
 /**
- * An opened thread whose place in the artifact is still to be shown. One tile
- * owes it, named as the thread was opened. It waits for that tile to be on
- * screen and ready, and ends once shown or {@link isOver}.
+ * An opened thread or an attached comment whose place in the artifact is still
+ * to be shown. One tile owes it, named as it was opened. It waits for that tile
+ * to be on screen and ready, and ends once shown or {@link isOver}.
  */
 interface PendingReveal extends CommentThreadPlace {
-  readonly threadId: string;
+  readonly target: RevealTarget;
   readonly tileInstanceId: string;
   /** The person's last choice of a tile in that view before this. */
   readonly chosenSeq: number;
 }
 
-/** By task: a thread opened later replaces the one before. */
+/** By task: what is opened later replaces the one before. */
 const pendingReveals = new Map<string, PendingReveal>();
 let unsubscribePending: (() => void) | null = null;
 const surfaceListeners = new Set<() => void>();
@@ -79,9 +106,14 @@ export function revealedThread(epicId: string): RevealedThread | null {
   return revealedThreads.get(epicId) ?? null;
 }
 
-export function subscribeToRevealedThreads(listener: () => void): () => void {
+/** Hears {@link revealedThread} and {@link awaitedAttachedPlace} change. */
+export function subscribeToReveals(listener: () => void): () => void {
   revealListeners.add(listener);
   return () => revealListeners.delete(listener);
+}
+
+function revealsChanged(): void {
+  for (const listener of revealListeners) listener();
 }
 
 /** Hears each surface that starts or stops showing an artifact. */
@@ -186,14 +218,17 @@ function isInView(viewTabId: string, tileInstanceId: string): boolean {
 
 /**
  * Whether the person opened another thread or closed this one, went to another
- * tile of the view, or the tile is gone. A tile that comes to the front by
- * itself, as one can while a task loads, ends nothing, and neither does
- * choosing this tile again.
+ * tile of the view, or the tile is gone. No thread is open as an attached
+ * comment starts to wait, so any thread open since is another. A tile that
+ * comes to the front by itself, as one can while a task loads, ends nothing,
+ * and neither does choosing this tile again.
  */
 function isOver(pending: PendingReveal): boolean {
   const { epicId, viewTabId, tileInstanceId } = pending;
   const { activeByEpicId } = useCommentThreadsStore.getState();
-  if (activeByEpicId[epicId] !== pending.threadId) return true;
+  const { target } = pending;
+  const awaitedThreadId = target.kind === "thread" ? target.threadId : null;
+  if ((activeByEpicId[epicId] ?? null) !== awaitedThreadId) return true;
   if (!isInView(viewTabId, tileInstanceId)) return true;
   if (lastExplicitNestedFocusIntentSeq(epicId, viewTabId) <= pending.chosenSeq)
     return false;
@@ -207,6 +242,7 @@ function retirePending(epicId: string): void {
     unsubscribePending?.();
     unsubscribePending = null;
   }
+  revealsChanged();
 }
 
 function retireOver(): void {
@@ -251,12 +287,64 @@ function tryPendingReveal(
 ): void {
   const pending = pendingIn(place, editor.tileInstanceId);
   if (pending === undefined || !editor.isOnScreen) return;
-  const { threadId, tileInstanceId } = pending;
+  const { target, tileInstanceId } = pending;
+  if (target.kind === "attached") {
+    if (!target.isBoardShown) tryAttachedBoard(pending, target.place, editor);
+    return;
+  }
+  const { threadId } = target;
   if (!editor.reveal(threadId) || pendingReveals.get(place.epicId) !== pending)
     return;
-  retirePending(place.epicId);
   revealedThreads.set(place.epicId, { threadId, tileInstanceId });
-  for (const listener of revealListeners) listener();
+  retirePending(place.epicId);
+}
+
+/** The wait goes on for the element, which only the board itself can find. */
+function tryAttachedBoard(
+  pending: PendingReveal,
+  place: AttachedCommentPlace,
+  editor: RegisteredCommentEditor,
+): void {
+  const { epicId } = pending;
+  const board = editor.revealAttached?.(place) ?? "waits";
+  if (board === "waits" || pendingReveals.get(epicId) !== pending) return;
+  if (board === "gone" || place.element === null) {
+    retirePending(epicId);
+    return;
+  }
+  pendingReveals.set(epicId, {
+    ...pending,
+    target: { kind: "attached", place, isBoardShown: true },
+  });
+  revealsChanged();
+}
+
+/**
+ * The attached comment whose element that tile still has to show, once its
+ * board or page is in view there.
+ */
+export function awaitedAttachedPlace(
+  artifact: Pick<CommentThreadPlace, "epicId" | "artifactId">,
+  tileInstanceId: string | null,
+): AttachedCommentPlace | null {
+  const target = pendingIn(artifact, tileInstanceId)?.target;
+  return target?.kind === "attached" && target.isBoardShown
+    ? target.place
+    : null;
+}
+
+/**
+ * Ends the wait for that attached comment's element, so that a board loaded
+ * again does not go back to it. `false` where it was over already.
+ */
+export function settleAttachedPlace(
+  epicId: string,
+  place: AttachedCommentPlace,
+): boolean {
+  const target = pendingReveals.get(epicId)?.target;
+  if (target?.kind !== "attached" || target.place !== place) return false;
+  retirePending(epicId);
+  return true;
 }
 
 /**
@@ -267,6 +355,27 @@ export function requestCommentThreadAnchorReveal(
   place: CommentThreadPlace,
   threadId: string,
 ): void {
+  requestReveal(place, { kind: "thread", threadId });
+}
+
+/**
+ * Shows what an attached comment is on in that tile, once the tile can. Closes
+ * the task's open thread, whose place would be shown over it.
+ */
+export function requestAttachedCommentReveal(
+  tile: CommentThreadPlace,
+  place: AttachedCommentPlace,
+): void {
+  useCommentThreadsStore.getState().setActiveThread(tile.epicId, null);
+  // A new one each time, so that asking again shows it again.
+  requestReveal(tile, {
+    kind: "attached",
+    place: { ...place },
+    isBoardShown: false,
+  });
+}
+
+function requestReveal(place: CommentThreadPlace, target: RevealTarget): void {
   const { epicId, artifactId, viewTabId, tileInstanceId } = place;
   if (tileInstanceId === null) {
     retirePending(epicId);
@@ -276,11 +385,12 @@ export function requestCommentThreadAnchorReveal(
     epicId,
     artifactId,
     viewTabId,
-    threadId,
+    target,
     tileInstanceId,
     chosenSeq: lastExplicitNestedFocusIntentSeq(epicId, viewTabId),
   });
   unsubscribePending ??= watchPending();
+  revealsChanged();
   for (const editor of editorsByArtifact.get(registryKey(epicId, artifactId)) ??
     [])
     tryPendingReveal(place, editor);
@@ -357,9 +467,17 @@ interface CommentEditorScope {
 
 export type RegisterCommentEditorArgs = CommentEditorScope &
   (
-    | { readonly editor: Editor; readonly reveal?: never }
+    | {
+        readonly editor: Editor;
+        readonly reveal?: never;
+        readonly revealAttached?: never;
+      }
     | {
         readonly reveal: (threadId: string) => boolean;
+        /** Left out by a surface that no attached comment is on. */
+        readonly revealAttached?: (
+          place: AttachedCommentPlace,
+        ) => AttachedBoardReveal;
         readonly editor?: never;
       }
   );
@@ -383,6 +501,7 @@ export function registerCommentEditor(
     editorsByArtifact.get(key) ?? new Set<RegisteredCommentEditor>();
   const registered: RegisteredCommentEditor = {
     reveal,
+    revealAttached: args.revealAttached,
     tileInstanceId,
     isActive,
     isOnScreen,
