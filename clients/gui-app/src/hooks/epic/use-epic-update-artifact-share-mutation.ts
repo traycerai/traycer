@@ -21,13 +21,13 @@ import {
 function shareFailureMessage(error: HostRpcError): string {
   switch (error.code) {
     case "ARTIFACT_SHARE_LINK_UNAVAILABLE":
-      return "Public links aren't available right now. You can still invite people by email.";
+      return "Public links aren't available right now. Invite people by email.";
     case "ARTIFACT_SHARE_INVITE_INVALID":
-      return "One of these email addresses isn't valid. Nobody was invited.";
+      return "An email address isn't valid. Nobody was invited.";
     case "ARTIFACT_SHARE_INVITE_LIMIT":
-      return "An artifact can have up to 50 invitations. Nobody was invited.";
+      return "The limit is 50 invitations. Nobody was invited.";
     case "TASK_CHANGED":
-      return "This task changed, so its sharing wasn't updated.";
+      return "This task changed. Sharing wasn't updated.";
     default:
       return "Couldn't update sharing.";
   }

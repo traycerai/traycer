@@ -37,6 +37,7 @@ export interface EnvironmentArmStreamSpec<Frame, End> {
    * it through the outage.
    */
   readonly onInterrupted: (isHeld: boolean) => void;
+  readonly onConnected?: () => void;
   readonly onEnded: (end: End, reason: StreamCloseReason | null) => void;
 }
 
@@ -129,6 +130,7 @@ export function createEnvironmentArmStream<Frame, End>(
       if (current !== attempt || attempt.ended) return;
       if (status === "open") {
         if (continuity !== "continued") newestGeneration = -1;
+        spec.onConnected?.();
       } else if (status === "closed") {
         closed(attempt, reason);
       } else if (status === "reconnecting") {

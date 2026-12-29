@@ -66,6 +66,7 @@ export interface ComposedGraph {
   readonly hosts: ReadonlyArray<CommGraphHostState>;
   readonly isMissingArms: boolean;
   readonly hasReadFailure: boolean;
+  readonly replayDisconnected: boolean;
   readonly pendingEdges: PublishedGraph["pendingEdges"];
   readonly relayHostId: string | null;
   readonly readScope: object | null;
@@ -79,6 +80,7 @@ export const EMPTY_COMPOSED_GRAPH: ComposedGraph = {
   hosts: [],
   isMissingArms: false,
   hasReadFailure: false,
+  replayDisconnected: false,
   pendingEdges: null,
   relayHostId: null,
   readScope: null,
@@ -113,6 +115,7 @@ export class CommGraphComposer {
     this.published = {
       ...previous,
       picture: keepPicture(previous.picture, [], cloud),
+      replayDisconnected: false,
       arrival: null,
       state: "loading",
     };
@@ -135,7 +138,10 @@ export class CommGraphComposer {
     const { authorized, arm, armsDiscoveryFailed } = sources;
     const { asked } = cloud;
     const { ranges: arms } = arm;
-    const { state, recovery, hasReadFailure } = readinessOf(cloud, sources);
+    const { state, recovery, hasReadFailure, replayDisconnected } = readinessOf(
+      cloud,
+      sources,
+    );
     this.recovery = recovery;
     const previous = this.published;
     if (previous.picture?.arms.some((drawn) => !hasArmLifetime(arms, drawn))) {
@@ -173,6 +179,7 @@ export class CommGraphComposer {
       hosts: stableHosts(previous.hosts, cloud.snapshot.hosts),
       isMissingArms: armsDiscoveryFailed,
       hasReadFailure,
+      replayDisconnected,
       pendingEdges:
         sources.armsPending || !arm.ready
           ? UNREAD_ARM_EDGES
@@ -192,6 +199,7 @@ function readinessOf(
   readonly state: CommGraphHeldState;
   readonly recovery: Recovery | null;
   readonly hasReadFailure: boolean;
+  readonly replayDisconnected: boolean;
 } {
   const { authorized, arm, armsPending, unavailable, armsDiscoveryFailed } =
     sources;
@@ -211,15 +219,23 @@ function readinessOf(
       : knownPlace(cloud.asked, window, arm.ranges, canGiveUp);
   const recovery = replayed ? place : null;
   const hasReadFailure = arm.failed || (person.retry && !cloud.unsupported);
+  const state = pictureState(cloud, sources, person, {
+    armsReady,
+    place,
+    replayed,
+    canGiveUp,
+  });
   return {
-    state: pictureState(cloud, sources, person, {
-      armsReady,
-      place,
-      replayed,
-      canGiveUp,
-    }),
+    state,
     recovery,
     hasReadFailure,
+    replayDisconnected:
+      state === "loading" &&
+      (arm.replayDisconnected ||
+        (authorized &&
+          cloud.relayHostId !== null &&
+          cloud.awaitingReplay &&
+          cloud.relayStatus === "reconnecting")),
   };
 }
 
@@ -327,7 +343,8 @@ function waitingForPerson(
   unavailable: boolean,
 ): CommGraphHeldState {
   if (unavailable) return "unavailable";
-  if (cloud.awaitingReplay) return "loading";
+  if (cloud.awaitingReplay || cloud.relayStatus === "reconnecting")
+    return "loading";
   return UNDELIVERABLE_STATUSES.has(cloud.relayStatus)
     ? "unavailable"
     : "loading";
@@ -438,6 +455,7 @@ function sameComposedGraph(a: ComposedGraph, b: ComposedGraph): boolean {
     a.hosts === b.hosts &&
     a.isMissingArms === b.isMissingArms &&
     a.hasReadFailure === b.hasReadFailure &&
+    a.replayDisconnected === b.replayDisconnected &&
     a.pendingEdges === b.pendingEdges &&
     a.relayHostId === b.relayHostId &&
     a.readScope === b.readScope &&
