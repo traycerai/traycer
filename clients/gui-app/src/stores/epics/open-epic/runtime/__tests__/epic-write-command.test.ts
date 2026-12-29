@@ -151,6 +151,18 @@ function openPoolRequester(messenger: IHostMessenger<typeof hostRpcRegistry>) {
 }
 
 describe("readWriteCommandIntent", () => {
+  it("preserves a bulk selection Delete across the worker boundary", () => {
+    const selected = {
+      kind: "delete-artifact",
+      artifactId: "spec",
+      fromSelection: true,
+    };
+    expect(readWriteCommandIntent(selected)).toEqual(selected);
+    expect(
+      readWriteCommandIntent({ ...selected, fromSelection: false }),
+    ).toBeNull();
+  });
+
   it("refuses a status update to cancelled, which the host's request does not take", () => {
     const update = (status: number) => ({
       kind: "update-artifact-status",

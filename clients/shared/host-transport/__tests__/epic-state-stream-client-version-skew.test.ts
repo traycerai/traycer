@@ -1,8 +1,15 @@
 import { describe, expect, it } from "vitest";
 import { FakeStreamClient } from "../__testing__/fake-stream-client";
-import type { EpicStateSubscribeServerFrameV21 } from "@traycer/protocol/host/epic/state-subscribe";
+import { offeredStreamVersion } from "@traycer/protocol/framework/capability-manifest";
+import { buildStreamManifest } from "@traycer/protocol/framework/stream-compat";
+import {
+  epicStateSubscribeV110,
+  type EpicStateSubscribeServerFrameV21,
+} from "@traycer/protocol/host/epic/state-subscribe";
+import { hostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type { SchemaVersion } from "@traycer/protocol/framework/index";
 import type { StreamFrameEnvelope } from "../i-stream-session";
+import { CLIENT_SERVED_STREAM_MAJORS } from "../served-stream-majors";
 import {
   EpicStateStreamClient,
   type EpicStateDeltaFrame,
@@ -76,6 +83,15 @@ const THREAD_ON_ITEM = {
   data: { ...SPOT_DATA, noteId: "note-7" },
   artifactId: "canvas-1",
   revision: 1,
+};
+const PAGE_DATA = {
+  createdByUserId: "user-1",
+  anchorKind: "artifact",
+  artboard: "pricing.html",
+};
+const THREAD_ON_QUOTE = {
+  ...THREAD_ON_ITEM,
+  data: { ...PAGE_DATA, before: "Plans start at ", after: " a month" },
 };
 
 function open(): {
@@ -573,5 +589,99 @@ describe("the epic state stream client across host minors", () => {
     expect(
       "takenOverByArtifactId" in (deltas[1]?.artifactTombstones[0] ?? {}),
     ).toBe(false);
+  });
+
+  it("keeps the words beside a quote on a task-bound @1.10 stream, and the page alone at @1.9", () => {
+    const transport = new FakeStreamClient(true);
+    const snapshots: EpicStateSnapshotFrame[] = [];
+    const deltas: EpicStateDeltaFrame[] = [];
+    new EpicStateStreamClient({
+      wsStreamClient: transport,
+      epicId: "epic-1",
+      resumeProvider: () => null,
+      taskSelection: { pair: "state1", authorityEpoch: "epoch-1" },
+      callbacks: {
+        onSnapshot: (frame) => snapshots.push(frame),
+        onResumed: () => {},
+        onDelta: (frame) => deltas.push(frame),
+        onTrustChanged: () => {},
+        onConnectionStatus: () => {},
+      },
+    });
+    const session = transport.sessions[0];
+    if (session === undefined) throw new Error("nothing subscribed");
+
+    for (const minor of [10, 9]) {
+      session.negotiatedSchemaVersion = { major: 1, minor };
+      session.emit(
+        { ...SNAPSHOT_V11, commentThreads: [THREAD_ON_QUOTE] },
+        null,
+      );
+      session.emit(
+        { ...DELTA_V11, commentThreadUpserts: [THREAD_ON_QUOTE] },
+        null,
+      );
+    }
+
+    const quotedThenPage = [THREAD_ON_QUOTE.data, PAGE_DATA];
+    expect(snapshots.map((frame) => frame.commentThreads[0]?.data)).toEqual(
+      quotedThenPage,
+    );
+    expect(deltas.map((frame) => frame.commentThreadUpserts[0]?.data)).toEqual(
+      quotedThenPage,
+    );
+  });
+
+  it("offers a host the version that carries the words beside a quote", () => {
+    const offer = buildStreamManifest(
+      hostStreamRpcRegistry,
+      CLIENT_SERVED_STREAM_MAJORS,
+    )["epic.state.subscribe"];
+
+    expect(offeredStreamVersion(offer, 1)).toEqual(
+      epicStateSubscribeV110.schemaVersion,
+    );
+  });
+
+  it("keeps the words beside a quote a @1.10 host sends on a stream with no task", () => {
+    const client = open();
+    client.setVersion({ major: 1, minor: 10 });
+    client.emit({ ...SNAPSHOT_V11, commentThreads: [THREAD_ON_QUOTE] });
+    client.emit({ ...DELTA_V11, commentThreadUpserts: [THREAD_ON_QUOTE] });
+
+    expect(client.snapshots[0]?.commentThreads[0]?.data).toEqual(
+      THREAD_ON_QUOTE.data,
+    );
+    expect(client.deltas[0]?.commentThreadUpserts[0]?.data).toEqual(
+      THREAD_ON_QUOTE.data,
+    );
+  });
+
+  it.each([0, 1])("keeps the words beside a quote on state 2.%i", (minor) => {
+    const client = open();
+    const snapshot = {
+      kind: "snapshot",
+      authorityEpoch: "epoch-1",
+      position: 0,
+      basis: "cold",
+      reconciledWithCloud: false,
+      epicMeta: SNAPSHOT_V11.epicMeta,
+      commentThreads: [THREAD_ON_QUOTE],
+      hasBinaryPayload: false,
+    };
+    const delta = {
+      kind: "delta",
+      authorityEpoch: "epoch-1",
+      seq: 1,
+      commentThreadUpserts: [THREAD_ON_QUOTE],
+      commentThreadRemovals: [],
+      epicMeta: null,
+      hasBinaryPayload: false,
+    };
+    client.setVersion({ major: 2, minor });
+    client.emit(snapshot);
+    client.emit(delta);
+
+    expect(client.v2Frames).toEqual([snapshot, delta]);
   });
 });

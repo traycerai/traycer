@@ -1150,6 +1150,59 @@ function buildHostClient(handlers: MockHandlerMap<HostRpcRegistry>): {
   };
 }
 
+it("starts the replacement index read after cancelling an unfinished remote read", async () => {
+  type Reply = ResponseOfMethod<HostRpcRegistry, "epic.index.read">;
+  const oldResponse = Promise.withResolvers<Reply>();
+  const started = Promise.withResolvers<void>();
+  const fresh: Reply = {
+    authorityEpoch: "epoch-1",
+    revision: { published: 1, edits: 0 },
+    windows: [],
+    ids: [],
+    ancestors: [],
+    reveal: null,
+  };
+  const read = vi
+    .fn<() => Promise<Reply>>()
+    .mockImplementationOnce(() => {
+      started.resolve();
+      return oldResponse.promise;
+    })
+    .mockResolvedValueOnce(fresh);
+  const { requester } = buildHostClient({ "epic.index.read": read });
+  const params: RequestOfMethod<HostRpcRegistry, "epic.index.read"> = {
+    epicId: "epic-1",
+    authorityEpoch: "epoch-1",
+    windows: [],
+    ids: ["artifact-1"],
+  };
+  const abort = new AbortController();
+  const options = {
+    idempotencyKey: null,
+    responseTimeoutMs: null,
+    requiredHostMethodVersion: null,
+  };
+  const abandoned = requester.requestWithOptions("epic.index.read", params, {
+    ...options,
+    signal: abort.signal,
+  });
+  const aborted = expect(abandoned).rejects.toBeDefined();
+  try {
+    await started.promise;
+    abort.abort();
+    await expect(
+      requester.requestWithOptions("epic.index.read", params, {
+        ...options,
+        signal: undefined,
+      }),
+    ).resolves.toEqual(fresh);
+    await aborted;
+    expect(read).toHaveBeenCalledTimes(2);
+  } finally {
+    oldResponse.resolve(fresh);
+  }
+});
+
 function buildPutBlobHostClient() {
   return buildHostClient({
     "drafts.putBlob": () => ({ ok: true as const }),

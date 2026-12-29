@@ -327,6 +327,8 @@ function settlerName(
 /** What a frozen question's footer marks: the answer sent, or the skip. */
 type FrozenAnswer = "sent" | "skipped" | null;
 
+const ANSWERED = "Answered";
+
 function useQuestionOutcome(
   requestId: string,
   settlement: ChatRequestSettlement,
@@ -343,7 +345,7 @@ function useQuestionOutcome(
     placement === "adjacent" ||
     placement === "apart"
   ) {
-    return { look: { ...look, verdict: "Delivered" }, delivery: "delivered" };
+    return { look: { ...look, verdict: ANSWERED }, delivery: "delivered" };
   }
   if (session.live !== null) {
     return {
@@ -358,7 +360,7 @@ function useQuestionOutcome(
       settler !== "other" &&
       settlement.byName === undefined
         ? look
-        : { ...look, verdict: "Answered" },
+        : { ...look, verdict: ANSWERED },
     delivery: null,
   };
 }
@@ -422,7 +424,7 @@ function SettledQuestionCard(props: {
               settlement.byName === undefined ||
               settlement.outcome !== "answered"
                 ? null
-                : ` · answered by ${settlement.byName}`}
+                : ` · ${look.verdict === ANSWERED ? "by" : "answered by"} ${settlement.byName}`}
             </>
           ),
           mono: false,

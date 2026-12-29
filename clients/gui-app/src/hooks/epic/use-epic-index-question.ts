@@ -17,6 +17,12 @@ import {
   useHostQueryEntryHash,
   type SingleHostQueryResult,
 } from "@/hooks/host/use-host-query";
+import { artifactIndexQuestionPolicy } from "@/stores/epics/artifact-index/artifact-index-question-policy";
+import {
+  epicIndexQuestionMayAsk,
+  isLoadingAnswer,
+  isUnavailableAnswer,
+} from "@/stores/epics/artifact-index/artifact-index-stream-question-recovery";
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
 
 export type EpicIndexQuestionMethod =
@@ -26,18 +32,7 @@ export type EpicIndexQuestionMethod =
   | "epic.index.canExportSelection"
   | "epic.index.firstOpenable";
 
-const EPIC_INDEX_ANSWER_STALE_MS = 5_000;
-
 const NO_SUBSCRIPTION = (): (() => void) => () => undefined;
-
-/**
- * The cache entries whose one recovery ask has been sent. Kept beside the
- * entry rather than in its data: the recovery is a fetch of its own, sent
- * once the `loading` answer it follows is in the cache, so a recovery Query
- * cancels reverts to that answer, and this keeps it from being asked again.
- */
-const RECOVERY_SENT = new WeakSet<object>();
-const PATH_DISPATCHES_ADMITTED = new WeakSet<AbortSignal>();
 
 /**
  * A number for each index session, so a task opened again on the same
@@ -65,6 +60,7 @@ export function epicIndexConfirmationOf(
   session: ArtifactIndexSession,
 ): string | null {
   const state = session.store.getState();
+  if (!artifactIndexQuestionPolicy(session).hasStanding(session)) return null;
   return state.indexConfirmed
     ? JSON.stringify([
         sessionInstanceOf(session),
@@ -106,81 +102,6 @@ export function subscribeToEpicIndexConfirmationLoss(
     }
     if (epicIndexConfirmationOf(session) !== confirmation) onLoss();
   });
-}
-
-function isUnavailableAnswer(data: unknown): boolean {
-  return (
-    typeof data === "object" &&
-    data !== null &&
-    "kind" in data &&
-    data.kind === "unavailable"
-  );
-}
-
-/**
- * `unavailable` because the index was loading. The contract allows that the
- * lane already says it is confirmed when this arrives; a `notOpen` answer
- * waits for the lane to open and confirm.
- */
-function isLoadingAnswer(data: unknown): boolean {
-  return (
-    typeof data === "object" &&
-    data !== null &&
-    "kind" in data &&
-    data.kind === "unavailable" &&
-    "reason" in data &&
-    data.reason === "loading"
-  );
-}
-
-/** An `unavailable` answer stays until the next confirmation moves the key. */
-function answerStaleTime(query: {
-  readonly state: { readonly data: unknown };
-}): number {
-  return isUnavailableAnswer(query.state.data)
-    ? Infinity
-    : EPIC_INDEX_ANSWER_STALE_MS;
-}
-
-/**
- * Whether a request may be sent for an entry whose cached answer is this:
- * any request while it is not `unavailable`, and for a `loading` answer its
- * one recovery ask.
- */
-interface EpicIndexQuestionEntry {
-  readonly state: { readonly data: unknown };
-}
-
-export function epicIndexQuestionMayAsk(
-  entry: EpicIndexQuestionEntry,
-): boolean {
-  const { data } = entry.state;
-  if (!isUnavailableAnswer(data)) return true;
-  return isLoadingAnswer(data) && !RECOVERY_SENT.has(entry);
-}
-
-/** Mounted and on-demand reads spend the same recovery for this cache entry. */
-export function claimEpicIndexQuestionAsk(
-  entry: EpicIndexQuestionEntry,
-  interactive: boolean,
-): boolean {
-  const unavailable = isUnavailableAnswer(entry.state.data);
-  if (!epicIndexQuestionMayAsk(entry) || (interactive && unavailable)) {
-    return false;
-  }
-  if (unavailable) RECOVERY_SENT.add(entry);
-  return true;
-}
-
-/** The coordinator and transport can check the same attempt more than once. */
-export function claimEpicIndexResolvePathsDispatch(
-  entry: EpicIndexQuestionEntry,
-  dispatch: AbortSignal,
-): boolean {
-  if (PATH_DISPATCHES_ADMITTED.has(dispatch)) return true;
-  if (!claimEpicIndexQuestionAsk(entry, false)) return false;
-  PATH_DISPATCHES_ADMITTED.add(dispatch);
-  return true;
 }
 
 function refused(): HostRequestControlFlowError {
@@ -262,9 +183,13 @@ export function useEpicIndexQuestion<Method extends EpicIndexQuestionMethod>(
 ): SingleHostQueryResult<ResponseOfMethod<HostRpcRegistry, Method>> {
   const { session, client, method, params, passIsCurrent } = args;
   const interactive = method === "epic.index.canExportSelection";
+  const policy = artifactIndexQuestionPolicy(session);
   const confirmation = useEpicIndexConfirmation(session);
-  const cacheKeyIdentity =
-    args.passId === undefined ? [confirmation] : [args.passId, confirmation];
+  const passIdentity = args.passId === undefined ? [] : [args.passId];
+  const cacheKeyIdentity = [
+    ...passIdentity,
+    ...policy.cacheIdentity(confirmation),
+  ];
   const entryHash = useHostQueryEntryHash<HostRpcRegistry, Method>({
     client,
     method,
@@ -289,14 +214,14 @@ export function useEpicIndexQuestion<Method extends EpicIndexQuestionMethod>(
     if (entry === undefined || !admits(entry)) return false;
     return (
       method !== "epic.index.resolvePaths" ||
-      claimEpicIndexResolvePathsDispatch(entry, dispatch)
+      policy.claimPathDispatch(entry, dispatch)
     );
   };
   // Inferred here rather than in place: `Method` leaves the host query's
   // option type conditional, and a `retry` written into it is refused.
   const options = {
     enabled: args.enabled && confirmation !== null,
-    staleTime: interactive ? Infinity : answerStaleTime,
+    staleTime: interactive ? Infinity : policy.staleTime,
     ...(interactive
       ? { refetchOnWindowFocus: false, refetchOnReconnect: false }
       : {}),
@@ -311,7 +236,11 @@ export function useEpicIndexQuestion<Method extends EpicIndexQuestionMethod>(
     retry: (failureCount: number, error: Error): boolean => {
       if (interactive) return false;
       const entry = queryClient.getQueryCache().get(entryHash);
-      if (entry !== undefined && isUnavailableAnswer(entry.state.data)) {
+      if (
+        policy.recoversLoading &&
+        entry !== undefined &&
+        isUnavailableAnswer(entry.state.data)
+      ) {
         return false;
       }
       if (
@@ -337,15 +266,15 @@ export function useEpicIndexQuestion<Method extends EpicIndexQuestionMethod>(
       if (entry === undefined || !admits(entry)) throw refused();
       const admitted =
         method === "epic.index.resolvePaths"
-          ? epicIndexQuestionMayAsk(entry)
-          : claimEpicIndexQuestionAsk(entry, interactive);
+          ? policy.mayAsk(entry)
+          : policy.claimAsk(entry, interactive);
       if (!admitted) throw refused();
     },
     dispatchIsCurrent,
   });
   useEffect(() => {
     if (
-      method !== "epic.index.resolvePaths" ||
+      (policy.recoversLoading && method !== "epic.index.resolvePaths") ||
       session === null ||
       confirmation === null
     )
@@ -353,19 +282,27 @@ export function useEpicIndexQuestion<Method extends EpicIndexQuestionMethod>(
     return subscribeToEpicIndexConfirmationLoss(session, confirmation, () => {
       void queryClient.getQueryCache().get(entryHash)?.cancel({ revert: true });
     });
-  }, [confirmation, entryHash, method, queryClient, session]);
+  }, [confirmation, entryHash, method, policy, queryClient, session]);
+  useEffect(() => {
+    if (interactive || session === null || confirmation === null)
+      return undefined;
+    return policy.watchInvalidation(session, () => {
+      void queryClient.invalidateQueries({
+        predicate: (query) => query.queryHash === entryHash,
+      });
+    });
+  }, [confirmation, entryHash, interactive, policy, queryClient, session]);
   // The recovery ask for a cached `loading` answer, sent while a reader wants
   // the entry and the lane still holds the index confirmed under the
   // confirmation it is filed under. `isEnabled` is the query's own, which
   // also waits for the host to be ready.
   const { data, fetchStatus, isEnabled, refetch } = result;
   useEffect(() => {
-    if (interactive) return;
+    if (interactive || !policy.recoversLoading) return;
     if (!isEnabled || fetchStatus !== "idle" || !isLoadingAnswer(data)) return;
     const entry = queryClient.getQueryCache().get(entryHash);
     if (entry === undefined || !admits(entry)) return;
-    if (!isLoadingAnswer(entry.state.data) || !epicIndexQuestionMayAsk(entry))
-      return;
+    if (!isLoadingAnswer(entry.state.data) || !policy.mayAsk(entry)) return;
     void refetch({ cancelRefetch: false });
   }, [
     admits,
@@ -374,6 +311,7 @@ export function useEpicIndexQuestion<Method extends EpicIndexQuestionMethod>(
     fetchStatus,
     interactive,
     isEnabled,
+    policy,
     queryClient,
     refetch,
   ]);
@@ -419,7 +357,8 @@ export function useEpicIndexQuestionWithRecovery<
 } {
   const result = useEpicIndexQuestion(args);
   const state = useUnavailableAnswerState(
-    args.method !== "epic.index.canExportSelection" &&
+    artifactIndexQuestionPolicy(args.session).recoversLoading &&
+      args.method !== "epic.index.canExportSelection" &&
       result.isEnabled &&
       result.fetchStatus === "idle" &&
       isLoadingAnswer(result.data)

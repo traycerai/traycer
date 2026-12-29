@@ -48,6 +48,7 @@ import {
   epicStateSubscribeServerFrameSchemaV17,
   epicStateSubscribeServerFrameSchemaV18,
   epicStateSubscribeServerFrameSchemaV19,
+  epicStateSubscribeServerFrameSchemaV110,
   epicStateSubscribeServerFrameSchemaV20,
   epicStateSubscribeServerFrameSchemaV21,
   epicStateSubscribeV10,
@@ -91,6 +92,7 @@ const STATE_V1_FRAMES_BY_MINOR = [
   epicStateSubscribeServerFrameSchemaV17,
   epicStateSubscribeServerFrameSchemaV18,
   epicStateSubscribeServerFrameSchemaV19,
+  epicStateSubscribeServerFrameSchemaV110,
 ] as const;
 
 export type EpicStateServerFrame = z.infer<
@@ -163,7 +165,9 @@ function reportsStateRedeclaration(
 export class EpicStateStreamClient {
   private readonly session: IStreamSession | undefined;
   private readonly callbacks: EpicStateStreamCallbacks;
-  private readonly requiredMajor: number | undefined;
+  private readonly requiredVersion:
+    | { major: number; minor: number }
+    | undefined;
   private closed = false;
 
   constructor(options: EpicStateStreamClientOptions) {
@@ -177,7 +181,7 @@ export class EpicStateStreamClient {
           : taskSelection.pair === "state2Read1"
             ? epicStateSubscribeV21.schemaVersion
             : epicStateSubscribeV20.schemaVersion;
-    this.requiredMajor = required?.major;
+    this.requiredVersion = required;
     const readParams: StreamParamsProvider<
       HostStreamRpcRegistry,
       typeof EPIC_STATE_SUBSCRIBE_METHOD
@@ -261,8 +265,9 @@ export class EpicStateStreamClient {
     if (binaryPayload !== null) return;
     const version = this.session?.getNegotiatedSchemaVersion();
     if (
-      this.requiredMajor !== undefined &&
-      version?.major !== this.requiredMajor
+      this.requiredVersion !== undefined &&
+      (version?.major !== this.requiredVersion.major ||
+        version.minor < this.requiredVersion.minor)
     )
       return;
     if (version?.major === 2) {
@@ -276,7 +281,7 @@ export class EpicStateStreamClient {
     // metadata and whole comment anchors. Trying an older schema first can
     // reject new values or silently strip metadata.
     const parsed =
-      this.requiredMajor === undefined
+      this.requiredVersion === undefined
         ? parseLegacyStateFrame(envelope)
         : STATE_V1_FRAMES_BY_MINOR[version.minor]?.safeParse(envelope);
     // A frame this build cannot parse is dropped rather than guessed at. The
@@ -308,7 +313,7 @@ export class EpicStateStreamClient {
 }
 
 function parseLegacyStateFrame(envelope: StreamFrameEnvelope) {
-  const latest = epicStateSubscribeServerFrameSchemaV19.safeParse(envelope);
+  const latest = epicStateSubscribeServerFrameSchemaV110.safeParse(envelope);
   return latest.success
     ? latest
     : epicStateSubscribeServerFrameSchemaV11.safeParse(envelope);

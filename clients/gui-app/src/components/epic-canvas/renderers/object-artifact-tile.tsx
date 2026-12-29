@@ -1,3 +1,4 @@
+import { artifactIndexPinConfirmsAbsence } from "@/stores/epics/artifact-index/artifact-index-record-evidence";
 import { DocumentSignInRequired } from "@/components/host/host-sign-in-again";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useHostNeedsSignIn } from "@/hooks/host/use-host-credential-status";
@@ -690,8 +691,7 @@ function IndexedCanvasNeedsApp(props: { readonly artifactId: string }) {
   const display = useArtifactIndexDisplaySession();
   const view = useArtifactPinOn(display, props.artifactId, "row");
   if (
-    (active !== null &&
-      (view?.state === "deleted" || view?.state === "unknownId")) ||
+    (active !== null && artifactIndexPinConfirmsAbsence(active, view?.state)) ||
     (view?.state === "live" && !isCanvasRow(view.row))
   )
     return <ArtifactUnavailable />;

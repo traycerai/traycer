@@ -1671,7 +1671,11 @@ export const HOST_METHOD_POLL_TABLE = {
   },
   "epic.resolveArtifactByPath": { ...LATEST_SCHEDULING, poll: null },
   // Refreshed on artifact change notices from the task's state lane.
-  "epic.index.read": { ...LATEST_SCHEDULING, poll: null },
+  "epic.index.read": {
+    ...LATEST_SCHEDULING,
+    poll: null,
+    releaseCancelledLatestRead: true,
+  },
   // The artifact index questions. Not polled: the index lane's level
   // revisions and deletions signal say when an answer may have moved.
   "epic.index.resolvePaths": { ...LATEST_SCHEDULING, poll: null },

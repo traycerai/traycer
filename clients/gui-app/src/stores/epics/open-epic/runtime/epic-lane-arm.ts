@@ -1,3 +1,4 @@
+import { isIndexedArtifactPair } from "@traycer/protocol/host/epic/artifact-pair";
 /**
  * The lane arm: the adapters wired to the replicas.
  *
@@ -82,10 +83,13 @@ import {
   STREAM_DECLARATION_REQUIRES_SELECTION,
 } from "@traycer/protocol/host-transport/remote/stream-codec";
 
+import type { EpicArtifactsChanged } from "@traycer/protocol/host/epic/index-read";
+
 type MatchedArtifactRecords = Omit<ArtifactRecordMode, "replicaGeneration">;
 
 export interface EpicLaneArmSources {
   readonly onArtifactRecordMode?: (mode: MatchedArtifactRecords | null) => void;
+  readonly onArtifactIndexNotice?: (frame: EpicArtifactsChanged) => void;
   readonly hasFreshStatusSnapshot?: () => boolean;
   readonly needsLegacyRecordsProof?: () => boolean;
   readonly onLegacyRecordsResumed?: (authorityEpoch: string) => void;
@@ -383,7 +387,7 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
     if (statusServesPair === false && legacyStatusEpoch !== null)
       return { pair: "state1", authorityEpoch: legacyStatusEpoch };
     const selected = statusAttestedPair;
-    if (selected?.pair === "state1" || selected?.pair === "state2Index1")
+    if (selected?.pair === "state1" || isIndexedArtifactPair(selected?.pair))
       return { pair: selected.pair, authorityEpoch: selected.authorityEpoch };
     return null;
   }
@@ -426,7 +430,8 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
       status !== null &&
       lead !== null &&
       lead.authorityEpoch === status.authorityEpoch &&
-      pair === (lead.lane === EPIC_STATE_V2_LANE_ID ? "state2Index1" : "state1")
+      ((pair === "state1" && lead.lane !== EPIC_STATE_V2_LANE_ID) ||
+        (isIndexedArtifactPair(pair) && lead.lane === EPIC_STATE_V2_LANE_ID))
     ) {
       next = { pair, authorityEpoch: status.authorityEpoch, cycle };
     }
@@ -453,7 +458,7 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
 
   function recordsStatusEpoch(): string | null {
     const selected = statusAttestedPair;
-    return selected?.pair === "state1" || selected?.pair === "state2Index1"
+    return selected?.pair === "state1" || isIndexedArtifactPair(selected?.pair)
       ? selected.authorityEpoch
       : legacyStatusEpoch;
   }
@@ -690,8 +695,9 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
     return (
       selected !== null &&
       selected.authorityEpoch === cursor.authorityEpoch &&
-      selected.pair ===
-        (cursor.lane === EPIC_STATE_V2_LANE_ID ? "state2Index1" : "state1")
+      (cursor.lane === EPIC_STATE_V2_LANE_ID
+        ? isIndexedArtifactPair(selected.pair)
+        : selected.pair === "state1")
     );
   }
 
@@ -800,6 +806,13 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
         ? undefined
         : () => activeTaskSelection,
     acceptsFrame: acceptStateFrame,
+    onArtifactIndexNotice: (frame) => {
+      if (
+        publishedMode?.pair === "state2Read1" &&
+        publishedMode.authorityEpoch === frame.authorityEpoch
+      )
+        sources.onArtifactIndexNotice?.(frame);
+    },
     onResumeApplied: (cursor) => {
       // A resume proves the matched subscription. Only a complete snapshot can
       // supply the full records answer used when adopting pool writes.

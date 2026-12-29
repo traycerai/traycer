@@ -43,6 +43,7 @@
  * they are statements about the SUBSCRIPTION rather than about the data: the
  * snapshot `basis`, and the transport's status.
  */
+import type { EpicArtifactsChanged } from "@traycer/protocol/host/epic/index-read";
 import type {
   AdapterDescriptor,
   AdapterDetachReason,
@@ -151,6 +152,7 @@ export interface EpicStateLaneAdapterSources {
     | undefined;
   readonly acceptsFrame?: (cursor: LaneCursor, kind: StateFrameKind) => boolean;
   readonly onResumeApplied?: (cursor: LaneCursor) => void;
+  readonly onArtifactIndexNotice?: (frame: EpicArtifactsChanged) => void;
   readonly onNegotiatedMajor?: (major: number | null) => void;
   readonly onRedeclare?: () => void;
   readonly isDisposed: () => boolean;
@@ -471,6 +473,8 @@ export function createEpicStateLaneAdapter(
             trustChanged(frame, EPIC_STATE_V2_LANE_ID);
             return;
           case "artifactsChanged":
+            if (accepts(generation)) sources.onArtifactIndexNotice?.(frame);
+            return;
           case "pong":
             return;
         }

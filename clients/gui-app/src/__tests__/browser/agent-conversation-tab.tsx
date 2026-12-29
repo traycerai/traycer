@@ -299,6 +299,8 @@ const pairBrowserClient = createFixtureSessionHostClient({
             capturedAt: TODAY + 51 * 1_000,
             eventId: "018f2e34-1234-7abc-8def-000000000051",
           },
+          newer: null,
+          anchor: null,
           resumeCursor: {
             ingestVersion: 100,
             eventId: "018f2e34-1234-7abc-8def-000000000100",
@@ -313,6 +315,8 @@ const pairBrowserClient = createFixtureSessionHostClient({
               pairWireEvent(index + 1),
             ),
             next: null,
+            newer: null,
+            anchor: null,
             resumeCursor: null,
           });
         };
@@ -393,6 +397,8 @@ const TEAM_PAGE: PairResponse = {
     };
   }),
   next: null,
+  newer: null,
+  anchor: null,
   resumeCursor: null,
 };
 const CONVERSATION_CHATS = { sidesKey: "browser-sides", sides: SIDES };
