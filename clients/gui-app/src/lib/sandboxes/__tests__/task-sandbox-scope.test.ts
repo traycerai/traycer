@@ -132,6 +132,13 @@ describe("scopeTakesHost", () => {
     expect(scopeTakesHost(PERSONAL_TASK, PERSONAL_SANDBOX)).toBe(true);
     expect(scopeTakesHost(PERSONAL_TASK, OWN_COMPUTER)).toBe(true);
   });
+
+  it("takes no host while the owner is being read, and any once it cannot be", () => {
+    expect(scopeTakesHost({ kind: "pending" }, OWN_COMPUTER)).toBe(false);
+    expect(
+      scopeTakesHost({ kind: "unknown", teamId: null }, OWN_COMPUTER),
+    ).toBe(true);
+  });
 });
 
 describe("scopeTakesConfiguration", () => {

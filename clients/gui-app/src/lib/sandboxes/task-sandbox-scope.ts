@@ -44,6 +44,8 @@ export function scopeTakesHost(
   scope: TaskSandboxScope,
   host: HostScopeOption,
 ): boolean {
+  // A pick stands once made, so none is offered before the owner is read.
+  if (scope.kind === "pending") return false;
   if (scope.kind !== "known") return true;
   const owner = hostChoiceOwner(host);
   switch (owner.kind) {

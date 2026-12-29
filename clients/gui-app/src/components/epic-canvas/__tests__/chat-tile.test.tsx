@@ -27495,6 +27495,7 @@ describe("<ChatTile />", () => {
     });
 
     it("asks to move to the computer picked in the message box's own computer control", async () => {
+      taskScopeTestState.scope = { kind: "known", teamId: null };
       const target = computer("host-target", "Studio");
       directoryListTestState.entries = [remoteEntry(HOST_ID, null), target];
       const binding = personalBinding(target.hostId);
