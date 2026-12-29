@@ -27,10 +27,12 @@ import {
   joinArtifactPageRevisions,
   releaseArtifactPageDemand,
   sameArtifactPageRevision,
+  sameReveal,
   shedArtifactPages,
   type ArtifactPageCache,
   type ArtifactPageDemand,
   type ArtifactPageRevision,
+  type ArtifactPageWindow,
 } from "./artifact-page-cache";
 
 const MAX_CACHED_ROWS = 12_800;
@@ -247,16 +249,18 @@ export function createArtifactPageSession(
       scope.forceRead && hasMissingData(cache),
     );
     const { reveal, ...ordinary } = needed;
-    const planned: ArtifactPageDemand =
-      reveal === undefined
-        ? ordinary
-        : scope.revealWithView || (scope.forceRead && cache.revision !== null)
-          ? demand
-          : scope.revealNext ||
-              (ordinary.windows.length === 0 &&
-                ordinary.ids.every((id) => artifactPageIdIsReusable(cache, id)))
-            ? { windows: [], ids: [reveal.artifactId], reveal }
-            : ordinary;
+    let planned: ArtifactPageDemand = ordinary;
+    if (reveal !== undefined) {
+      if (scope.revealWithView || (scope.forceRead && cache.revision !== null)) {
+        planned = demand;
+      } else if (
+        scope.revealNext ||
+        (ordinary.windows.length === 0 &&
+          ordinary.ids.every((id) => artifactPageIdIsReusable(cache, id)))
+      ) {
+        planned = { windows: [], ids: [reveal.artifactId], reveal };
+      }
+    }
     if (planned.windows.length === 0 && planned.ids.length === 0) return null;
     return {
       planned,
@@ -278,6 +282,20 @@ export function createArtifactPageSession(
           );
         }),
     };
+  }
+
+  function revealNeedsViewport(
+    input: EpicIndexReadRequest,
+    revision: ArtifactPageRevision,
+    drawnRevision: ArtifactPageRevision | null,
+  ): boolean {
+    return (
+      input.reveal !== undefined &&
+      input.windows.length === 0 &&
+      (demand.windows.length > 0 ||
+        demand.ids.some((id) => !input.ids.includes(id))) &&
+      !sameArtifactPageRevision(revision, drawnRevision)
+    );
   }
 
   function accept(
@@ -305,13 +323,7 @@ export function createArtifactPageSession(
     )
       return false;
 
-    if (
-      input.reveal !== undefined &&
-      input.windows.length === 0 &&
-      (demand.windows.length > 0 ||
-        demand.ids.some((id) => !input.ids.includes(id))) &&
-      !sameArtifactPageRevision(revision, cache.revision)
-    ) {
+    if (revealNeedsViewport(input, revision, cache.revision)) {
       // Refresh the view and the reveal together if the isolated reveal
       // moved ahead. The held viewport can keep drawing during that read.
       scope.revealWithView = true;
@@ -516,17 +528,15 @@ export function createArtifactPageSession(
     const held = store.getState().cache;
     const drawn = { ...held, noticedRevision: null };
     if (
-      previous.reveal?.artifactId !== plan.reveal?.artifactId ||
-      previous.reveal?.sort.field !== plan.reveal?.sort.field ||
-      previous.reveal?.sort.direction !== plan.reveal?.sort.direction ||
+      !sameReveal(previous.reveal, plan.reveal) ||
       plan.windows.some(
         (window) => !artifactPageWindowIsReusable(drawn, window),
       )
     ) {
       active.revealNext = false;
       active.revealWithView = false;
-      const abandoned = active.reading?.revealAbort;
-      if (abandoned != null) {
+      const abandoned = active.reading?.revealAbort ?? null;
+      if (abandoned !== null) {
         active.reading = null;
         abandoned.abort();
       }

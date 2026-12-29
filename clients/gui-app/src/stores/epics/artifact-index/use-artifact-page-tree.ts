@@ -241,6 +241,20 @@ export function useArtifactPageTree(
   );
 }
 
+function matchingPageReveal(
+  held: ArtifactPageCache["reveal"],
+  target: string | null,
+  sort: EpicIndexSort,
+) {
+  if (
+    held === null ||
+    held.answer.artifactId !== target ||
+    held.sort.field !== sort.field ||
+    held.sort.direction !== sort.direction
+  ) return null;
+  return held.answer;
+}
+
 function usePagedSidebarReveal(input: {
   readonly cache: ArtifactPageCache;
   readonly attachment: number | null;
@@ -268,14 +282,7 @@ function usePagedSidebarReveal(input: {
     cancelled.activeId === activeId;
   const passive = activeTab && !suppressPassive ? activeId : null;
   const target = revealRequest?.nodeId ?? passive;
-  const heldReveal = cache.reveal;
-  const matched =
-    heldReveal !== null &&
-    heldReveal.answer.artifactId === target &&
-    heldReveal.sort.field === sort.field &&
-    heldReveal.sort.direction === sort.direction
-      ? heldReveal.answer
-      : null;
+  const matched = matchingPageReveal(cache.reveal, target, sort);
   const cancelRevealOnScroll = useCallback(() => {
     if (target === null || (revealRequest === null && matched !== null)) return;
     setCancelled({ attachment, activeId });

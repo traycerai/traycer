@@ -1539,10 +1539,10 @@ describe("artifact page store", () => {
       ids: ["b"],
     });
     const returned = artifactRow("a", null);
-    const row =
-      returned.row === "artifact"
-        ? { ...returned, artifact: { ...returned.artifact, title: "z" } }
-        : returned;
+    const row = {
+      ...returned,
+      artifact: { ...returned.artifact, title: "z" },
+    };
     const revision = { published: 2, edits: 1 };
     const visible = Promise.race([
       host.nextRead().then((call) => ({ kind: "whole" as const, call })),

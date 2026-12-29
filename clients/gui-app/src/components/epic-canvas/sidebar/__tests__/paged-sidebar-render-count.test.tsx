@@ -260,12 +260,12 @@ describe("compiled paged sidebar row rendering", () => {
       const signal = await held.entered.promise;
       expect(screen.getByText(IDS[1])).toBeTruthy();
       const area = screen.getByTestId("epic-artifact-tree-region");
-      await act(async () => {
+      await act(() => {
         area.scrollTop = 180;
         fireEvent.wheel(area, { deltaY: 180 });
       });
       expect(signal.aborted).toBe(true);
-      await act(async () => {
+      await act(() => {
         held.release.resolve();
       });
       expect(area.scrollTop).toBe(180);

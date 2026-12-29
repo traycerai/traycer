@@ -611,7 +611,7 @@ describe("the Artifacts header's Delete on the index lane", () => {
     const attachment = pages.attach({
       authorityEpoch,
       current: () => true,
-      read: async (request) => {
+      read: (request) => {
         const nested = child.parentId !== null;
         const parentRow = {
           row: "artifact" as const,
@@ -623,21 +623,21 @@ describe("the Artifacts header's Delete on the index lane", () => {
           artifact: child,
           childCount: 0,
         };
-        return {
+        return Promise.resolve({
           authorityEpoch,
           revision: { published, edits: 0 },
           windows: request.windows.map(
             ({ position, offset, limit, points }) => {
-              const rows =
-                position.kind === "root"
-                  ? nested
-                    ? [parentRow]
-                    : [parentRow, childRow]
-                  : position.kind === "artifact" &&
-                      position.artifactId === parent.id &&
-                      nested
-                    ? [childRow]
-                    : [];
+              let rows: (typeof parentRow)[] = [];
+              if (position.kind === "root") {
+                rows = nested ? [parentRow] : [parentRow, childRow];
+              } else if (
+                position.kind === "artifact" &&
+                position.artifactId === parent.id &&
+                nested
+              ) {
+                rows = [childRow];
+              }
               return {
                 total: rows.length,
                 folderCount: 0,
@@ -684,7 +684,7 @@ describe("the Artifacts header's Delete on the index lane", () => {
             request.reveal === undefined
               ? null
               : { artifactId: request.reveal.artifactId, result: "unknown" },
-        };
+        });
       },
     });
     closePages = () => attachment.close();

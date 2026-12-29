@@ -448,6 +448,16 @@ function readDestinationChain(
   return links;
 }
 
+function matchesLaneBaselineIdentity(
+  identity: LaneArtifactIdentity | null,
+  baseline: LaneWriteBaseline | null,
+): boolean {
+  return (
+    baseline === null ||
+    (identity !== null && sameLaneIdentity(identity, baseline.identity))
+  );
+}
+
 /** An intent's `lane`: absent, well formed, or `"malformed"`, which refuses it. */
 function readLaneAdmission(
   value: object,
@@ -475,8 +485,7 @@ function readLaneAdmission(
     suppliedIdentity === null ? null : readLaneIdentity(suppliedIdentity);
   if (
     (suppliedIdentity !== null && identity === null) ||
-    (baseline !== null &&
-      (identity === null || !sameLaneIdentity(identity, baseline.identity)))
+    !matchesLaneBaselineIdentity(identity, baseline)
   ) {
     return "malformed";
   }

@@ -56,6 +56,22 @@ function appendSelectedRange(
   return offset;
 }
 
+function canReadSelectedLevel(
+  level: IndexLevel | undefined,
+): level is IndexLevel & {
+  readonly revision: NonNullable<IndexLevel["revision"]>;
+  readonly total: number;
+  readonly folders: number;
+} {
+  return (
+    level?.coverage.state === "covered" &&
+    level.totalsCurrent !== false &&
+    level.revision !== null &&
+    level.total !== null &&
+    level.folders !== null
+  );
+}
+
 /** Ask the computer for the rows of a selected level, one range at a time. */
 export async function readSelectedArtifactLevel(
   session: ArtifactIndexSession,
@@ -73,14 +89,7 @@ export async function readSelectedArtifactLevel(
     while (!signal.aborted) {
       if (!current()) throw unavailableArtifactDelete();
       const level = indexLevelOf(state, hold.canonicalKey);
-      if (
-        state.indexConfirmed &&
-        level?.coverage.state === "covered" &&
-        level.totalsCurrent !== false &&
-        level.revision !== null &&
-        level.total !== null &&
-        level.folders !== null
-      ) {
+      if (state.indexConfirmed && canReadSelectedLevel(level)) {
         if (
           confirmation !== state.indexConfirmations ||
           revision !== level.revision

@@ -98,7 +98,7 @@ export interface ArtifactPageCache {
   readonly refreshGeneration: number;
 }
 
-function sameReveal(
+export function sameReveal(
   a: ArtifactPageDemand["reveal"],
   b: ArtifactPageDemand["reveal"],
 ): boolean {
@@ -752,21 +752,22 @@ export function applyArtifactPageRead(
   const protection = protectionFor(demand);
   const levels = levelsAfterRead(cache, protection, response, options);
   const ids = idsAfterRead(cache, response, options);
-  const reveal =
+  let reveal = cache.reveal;
+  if (
     response.reveal !== null &&
     !deleted.has(response.reveal.artifactId) &&
     started.reveal !== undefined &&
     sameReveal(started.reveal, demand.reveal)
-      ? {
-          answer: response.reveal,
-          sort: started.reveal.sort,
-          revision: response.revision,
-          refreshGeneration,
-        }
-      : cache.reveal !== null &&
-          sameArtifactPageRevision(cache.reveal.revision, response.revision)
-        ? cache.reveal
-        : null;
+  ) {
+    reveal = {
+      answer: response.reveal,
+      sort: started.reveal.sort,
+      revision: response.revision,
+      refreshGeneration,
+    };
+  } else if (!sameArtifactPageRevision(reveal?.revision ?? null, response.revision)) {
+    reveal = null;
+  }
   if (levels === cache.levels && ids === cache.ids && reveal === cache.reveal)
     return cache;
   return {

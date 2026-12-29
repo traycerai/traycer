@@ -111,12 +111,9 @@ export function readKnownArtifactParents(
 ): Map<string, string | null> {
   const state = session.store.getState();
   const pages = session.pages?.store.getState();
-  const rows =
-    pages === undefined
-      ? confirmedLevelArtifacts(state)
-      : pages.scope?.current() === true
-        ? confirmedPageArtifacts(pages.cache)
-        : [];
+  let rows: Iterable<EpicIndexArtifact> = [];
+  if (pages === undefined) rows = confirmedLevelArtifacts(state);
+  else if (pages.scope?.current() === true) rows = confirmedPageArtifacts(pages.cache);
   const parents = new Map<string, string | null>();
   for (const row of rows) parents.set(row.id, row.parentId);
   for (const pin of Object.values(state.pins)) {
