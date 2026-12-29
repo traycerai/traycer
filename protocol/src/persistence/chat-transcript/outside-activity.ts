@@ -46,12 +46,15 @@ function issuePlace(provider: string): boolean {
   return provider === "jira" || provider === "linear";
 }
 
-function categoryOf({
+export function outsideCategory({
   sender,
   webhook,
   event,
   note,
-}: Arrival): OutsideArrival["category"] {
+}: Pick<
+  Arrival,
+  "sender" | "webhook" | "event" | "note"
+>): OutsideArrival["category"] {
   if (webhook !== undefined) return "request";
   if (note !== undefined) return "event";
   if (event !== undefined) {
@@ -121,7 +124,7 @@ export function outsideArrival(
   } = message;
   if (endsLine(message)) return null;
   const deliveryId = retryDeliveryId(message, messageId);
-  const category = categoryOf(message);
+  const category = outsideCategory(message);
   const incident = category === "incident";
   const service =
     incident && event !== undefined ? incidentService(event.facts) : "";

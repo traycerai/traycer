@@ -49,6 +49,7 @@ import { useOpenSettingsOnChatHost } from "@/components/chat/segments/use-open-s
 import { useApprovalSettingsReach } from "@/components/chat/segments/use-approval-settings-reach";
 import { FileEditApprovalDetails } from "@/components/chat/segments/composer-slot-file-edit-approval-queue";
 import {
+  RequestSettlementAttribution,
   SettledFacts,
   UndeliveredNotice,
 } from "@/components/chat/segments/request-question-card";
@@ -350,11 +351,17 @@ function SettledPermissionCard(props: {
         at: settlement.at,
         answerLink,
         notice: (
-          <UndeliveredNotice
-            requestId={props.requestId}
-            undelivered={session.live !== null}
-            session={session}
-          />
+          <>
+            <RequestSettlementAttribution
+              settlement={settlement}
+              session={session}
+            />
+            <UndeliveredNotice
+              requestId={props.requestId}
+              undelivered={session.live !== null}
+              session={session}
+            />
+          </>
         ),
         facts: props.detailed ? (
           <SettledFacts settlement={settlement} session={session} />

@@ -141,22 +141,22 @@ export class FakeOpen {
     );
   }
 
-  /** The only cursor another person has on this canvas. */
-  cursor(cursor: Pick<CanvasRemoteCursor, "page" | "x" | "y" | "user">): void {
+  /** Every cursor other views have on this canvas, each from a view of its own. */
+  cursors(
+    cursors: readonly Pick<CanvasRemoteCursor, "page" | "x" | "y" | "user">[],
+  ): void {
     this.onFrame(
       {
         kind: "presence",
         hasBinaryPayload: false,
         artifactId: "canvas",
-        cursors: [
-          {
-            ...cursor,
-            hostId: "other",
-            local: false,
-            sessionId: "other",
-            updatedAtMs: 1,
-          },
-        ],
+        cursors: cursors.map((cursor, view) => ({
+          ...cursor,
+          hostId: "other",
+          local: false,
+          sessionId: `other-${String(view)}`,
+          updatedAtMs: 1,
+        })),
         drags: [],
       },
       null,
