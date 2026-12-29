@@ -10,6 +10,7 @@ import type {
 } from "@traycer/protocol/persistence/epic/outside-conversation";
 import type { ChatRequestSettlement } from "@traycer/protocol/persistence/epic/content-blocks";
 import { useChatAttachmentScope } from "@/components/chat/chat-attachment-scope-context";
+import { RequestSettlementAttribution } from "@/components/chat/segments/request-question-card";
 import { connectorCatalogueName } from "@/components/chat/segments/connector-proposal-policy";
 import { PostApprovalDetails } from "@/components/chat/segments/composer-slot-approval-queue";
 import {
@@ -109,6 +110,7 @@ export function RequestChangeCard(props: {
           <PostApprovalDetails post={post.post} input={post.input} />
         </div>
       )}
+      <RequestSettlementAttribution settlement={settlement} session={session} />
     </RequestShell>
   );
 }

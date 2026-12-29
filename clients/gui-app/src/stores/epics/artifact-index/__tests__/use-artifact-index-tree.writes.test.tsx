@@ -14,10 +14,8 @@ import {
   indexStreamClientFactory,
   levelKey,
 } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
-import {
-  createArtifactIndexSession,
-  type ArtifactIndexSession,
-} from "../artifact-index-session";
+import { createArtifactIndexSession } from "../artifact-index-stream-session";
+import type { ArtifactIndexSession } from "../artifact-index-session";
 import {
   artifactIndexTreeRowAt,
   artifactIndexTreeSelectionLayout,

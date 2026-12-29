@@ -723,3 +723,33 @@ describe("ListCheckReader explicit order", () => {
     expect(await nextAttempt(reader, HOSTS)).toEqual(FIRST);
   });
 });
+
+describe.each<[string, (reader: ListCheckReader) => void]>([
+  ["replaceAt", (reader) => reader.replaceAt(HOSTS, NEXT, 3)],
+  ["replace", (reader) => reader.replace(HOSTS, NEXT)],
+])("ListCheckReader %s after an unsupported check", (_name, replace) => {
+  it("does not send the parked recovery", async () => {
+    const reader = await seeded();
+    const parked = parkedRecovery(reader);
+    await parked.waiting;
+    replace(reader);
+
+    parked.resume();
+    expect(await parked.read).toBeNull();
+    expect(parked.dispatched).toEqual([conditional(HELD)]);
+    expect(await nextAttempt(reader, HOSTS)).toEqual(FIRST);
+  });
+
+  it("does not install a recovery already sent, or keep its hint", async () => {
+    const reader = await seeded();
+    const recovery = held();
+    const wire = transport(() => UNSUPPORTED, recovery.step);
+    const read = reader.read(options(HOSTS, wire.send));
+    await recovery.sent;
+    replace(reader);
+
+    recovery.reply(ordinary(LATER));
+    expect((await read)?.commit()).toBe(false);
+    expect(await nextAttempt(reader, HOSTS)).toEqual(FIRST);
+  });
+});

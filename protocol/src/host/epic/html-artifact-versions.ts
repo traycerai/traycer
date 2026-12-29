@@ -1,5 +1,8 @@
 import { z } from "zod";
-import { defineRpcContract } from "@traycer/protocol/framework/index";
+import {
+  defineRpcContract,
+  defineUpgradePath,
+} from "@traycer/protocol/framework/index";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import {
   artifactManifestPathSchema,
@@ -50,10 +53,18 @@ export type HtmlArtifactVersionSelection = z.infer<
   typeof htmlArtifactVersionSelectionSchema
 >;
 
-export const htmlArtifactVersionSchema = lazySchema(() =>
+// A listed version of `epic.listHtmlArtifactVersions@1.0` - FROZEN.
+const htmlArtifactVersionSchemaPre11 = lazySchema(() =>
   htmlArtifactVersionSelectionSchema.safeExtend({
     id: versionIdSchema,
     versionNumber: versionNumberSchema,
+  }),
+);
+
+export const htmlArtifactVersionSchema = lazySchema(() =>
+  htmlArtifactVersionSchemaPre11.safeExtend({
+    /** Present on a version whose page was shown in a chat. */
+    shownInChat: z.literal(true).optional(),
   }),
 );
 export type HtmlArtifactVersion = z.infer<typeof htmlArtifactVersionSchema>;
@@ -75,11 +86,27 @@ export function htmlArtifactVersionIdentity(
   ]);
 }
 
-export const epicListHtmlArtifactVersionsResponseSchema = lazySchema(() =>
+const listHtmlArtifactVersionsRequestSchema = lazySchema(() =>
   z.object({
-    versions: z.array(htmlArtifactVersionSchema),
+    epicId: z.string().min(1),
+    artifactId: z.string().min(1),
+    before: versionIdSchema.optional(),
+    limit: z.number().int().min(1).max(50).default(20),
+  }),
+);
+
+// The answer of `epic.listHtmlArtifactVersions@1.0` - FROZEN.
+const epicListHtmlArtifactVersionsResponseSchemaPre11 = lazySchema(() =>
+  z.object({
+    versions: z.array(htmlArtifactVersionSchemaPre11),
     nextCursor: versionIdSchema.nullable(),
     currentVersionNumber: versionNumberSchema.nullable(),
+  }),
+);
+
+export const epicListHtmlArtifactVersionsResponseSchema = lazySchema(() =>
+  epicListHtmlArtifactVersionsResponseSchemaPre11.extend({
+    versions: z.array(htmlArtifactVersionSchema),
   }),
 );
 export type EpicListHtmlArtifactVersionsResponse = z.infer<
@@ -89,13 +116,24 @@ export type EpicListHtmlArtifactVersionsResponse = z.infer<
 export const epicListHtmlArtifactVersionsV10 = defineRpcContract({
   method: "epic.listHtmlArtifactVersions",
   schemaVersion: { major: 1, minor: 0 } as const,
-  requestSchema: lazySchema(() =>
-    z.object({
-      epicId: z.string().min(1),
-      artifactId: z.string().min(1),
-      before: versionIdSchema.optional(),
-      limit: z.number().int().min(1).max(50).default(20),
-    }),
-  ),
+  requestSchema: listHtmlArtifactVersionsRequestSchema,
+  responseSchema: epicListHtmlArtifactVersionsResponseSchemaPre11,
+});
+
+// `@1.1` says which listed versions were shown in a chat.
+export const epicListHtmlArtifactVersionsV11 = defineRpcContract({
+  method: "epic.listHtmlArtifactVersions",
+  schemaVersion: { major: 1, minor: 1 } as const,
+  requestSchema: listHtmlArtifactVersionsRequestSchema,
   responseSchema: epicListHtmlArtifactVersionsResponseSchema,
+});
+
+export const epicListHtmlArtifactVersionsUpgradeV10ToV11 = defineUpgradePath<
+  typeof epicListHtmlArtifactVersionsV10,
+  typeof epicListHtmlArtifactVersionsV11
+>({
+  from: epicListHtmlArtifactVersionsV10.schemaVersion,
+  to: epicListHtmlArtifactVersionsV11.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
 });

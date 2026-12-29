@@ -1,3 +1,13 @@
+import { taskArtifactModeUsesIndex } from "@/stores/epics/open-epic/artifact-record";
+import type {
+  EpicIndexReadRequest,
+  EpicIndexReadResult,
+} from "@traycer/protocol/host/epic/index-read";
+import {
+  createArtifactPageSession,
+  type ArtifactPageAttachment,
+  type ArtifactPageSession,
+} from "@/stores/epics/artifact-index/artifact-page-session";
 import type { CloudChatSummaryV14 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { checkedPlacing, type CheckedPlacing } from "./runtime/held-deletion";
 import { statePlacing } from "./runtime/worker/own-body-edits";
@@ -374,6 +384,11 @@ export interface OpenEpicStoreOptions {
    * its index lane's row pins. See `artifactRecordOf`.
    */
   readonly artifactRecords?: ArtifactRecordPort;
+  readonly readArtifactPage?: (
+    request: EpicIndexReadRequest,
+    signal: AbortSignal,
+    current: () => boolean,
+  ) => Promise<EpicIndexReadResult>;
   /**
    * The host this session is established against. Carried straight onto the
    * returned handle - see {@link OpenEpicStoreHandle.hostId}.
@@ -1726,6 +1741,7 @@ export interface HeldBodyRestore extends RestoredBodyEdits {
 
 export interface OpenEpicStoreHandle {
   readonly epicId: string;
+  readonly artifactPages?: ArtifactPageSession;
   readonly userId: string | null;
   /**
    * The host this session was established against - fixed for the handle's
@@ -2153,7 +2169,16 @@ function chatRecordRefsPatch(
 export function createOpenEpicStore(
   options: OpenEpicStoreOptions,
 ): OpenEpicStoreHandle {
-  const { epicId, userId, hostId } = options;
+  const { epicId, userId, hostId, readArtifactPage } = options;
+  const artifactPages =
+    readArtifactPage === undefined
+      ? undefined
+      : createArtifactPageSession(epicId, undefined);
+  let pageAttachment: {
+    readonly mode: NonNullable<EpicRuntimeProjection["artifactRecordMode"]>;
+    readonly handle: ArtifactPageAttachment;
+    held: boolean;
+  } | null = null;
   let lastExternalViewer = useAuthStore.getState().profile?.userId ?? null;
   let externalViewerEpoch = 1;
   let externalFactsTrusted = false;
@@ -2583,6 +2608,7 @@ export function createOpenEpicStore(
   function endSession(reason: string): void {
     if (sessionEndedReason !== null) return;
     sessionEndedReason = reason;
+    closeArtifactPages();
     chatsAhead.close();
     heldBodyCarryAttempts.clear();
     writeReservations.clear();
@@ -2859,6 +2885,7 @@ export function createOpenEpicStore(
     | "bindingEpoch"
     | "externalFactsEpoch"
     | "snapshotAppliedAt"
+    | "artifactIndexNotice"
     | "chatIngestSeq"
   >;
 
@@ -3146,6 +3173,73 @@ export function createOpenEpicStore(
       : null;
   }
 
+  function closeArtifactPages(): void {
+    const previous = pageAttachment;
+    pageAttachment = null;
+    previous?.handle.close();
+  }
+
+  function holdDisplayedArtifactPages(state: OpenEpicState): boolean {
+    const shown = state.artifactRecordDisplayMode;
+    const attachment = pageAttachment;
+    if (
+      attachment === null ||
+      shown?.pair !== "state2Read1" ||
+      shown.authorityEpoch !== attachment.mode.authorityEpoch ||
+      shown.replicaGeneration !== attachment.mode.replicaGeneration
+    )
+      return false;
+    attachment.held = true;
+    attachment.handle.hold();
+    return true;
+  }
+
+  function followArtifactPages(
+    state: OpenEpicState,
+    notice: EpicRuntimeProjection["artifactIndexNotice"],
+  ): void {
+    if (
+      artifactPages === undefined ||
+      readArtifactPage === undefined ||
+      sessionEndedReason !== null
+    )
+      return;
+    const mode = state.artifactRecordMode;
+    if (state.accessLost || state.epicDeleted !== null) {
+      closeArtifactPages();
+      return;
+    }
+    if (mode?.pair !== "state2Read1") {
+      if (mode !== null || !holdDisplayedArtifactPages(state))
+        closeArtifactPages();
+      return;
+    }
+    if (pageAttachment?.mode !== mode || pageAttachment.held) {
+      closeArtifactPages();
+      const current = () => {
+        const standing = storeApi?.getState();
+        return (
+          standing?.artifactRecordMode === mode &&
+          !standing.accessLost &&
+          standing.epicDeleted === null &&
+          !isDisposed() &&
+          sessionEndedReason === null
+        );
+      };
+      pageAttachment = {
+        mode,
+        held: false,
+        handle: artifactPages.attach({
+          authorityEpoch: mode.authorityEpoch,
+          current,
+          read: (request, signal) => readArtifactPage(request, signal, current),
+        }),
+      };
+    }
+    if (notice?.cycle === mode.cycle)
+      pageAttachment.handle.notice(notice.frame);
+  }
+
   function applyProjection(
     patch: Partial<Omit<EpicRuntimeProjection, "snapshotAppliedAt">>,
     revision: number,
@@ -3172,11 +3266,16 @@ export function createOpenEpicStore(
         "[open-epic] projection applied before the store attached",
       );
     }
-    const { externalFactsEpoch, ...projectionPatch } = patch;
+    const { externalFactsEpoch, artifactIndexNotice, ...projectionPatch } =
+      patch;
     const safePatch = maskUntrustedExternalFacts(
       projectionPatch,
       externalFactsEpoch,
     );
+    if (Object.keys(safePatch).length === 0) {
+      followArtifactPages(api.getState(), artifactIndexNotice);
+      return;
+    }
     const {
       bindingEpoch,
       chatIngestSeq: ingestSeq,
@@ -3261,6 +3360,7 @@ export function createOpenEpicStore(
     // Zustand notifies synchronously and a subscriber may dispose this store
     // before setState returns. Its port has then released every holder.
     if (isDisposed()) return;
+    followArtifactPages(api.getState(), artifactIndexNotice);
     const projectionSize = mainProjectionAccount.recordPatch(projected);
     if (projectionSize !== null) {
       options.accounting.settleMainProjectionBytes(
@@ -3291,7 +3391,7 @@ export function createOpenEpicStore(
   function carriedLaneAuthority(): string | null {
     const mode = storeApi?.getState().artifactRecordMode ?? null;
     return laneWrites !== null &&
-      mode?.pair === "state2Index1" &&
+      taskArtifactModeUsesIndex(mode) &&
       options.artifactRecords?.authorityEpoch() === mode.authorityEpoch
       ? mode.authorityEpoch
       : null;
@@ -3371,7 +3471,7 @@ export function createOpenEpicStore(
     const mode = storeApi?.getState().artifactRecordMode ?? null;
     if (
       laneWrites === null ||
-      mode?.pair !== "state2Index1" ||
+      !taskArtifactModeUsesIndex(mode) ||
       !isLaneWriteIntent(intent) ||
       options.artifactRecords?.authorityEpoch() !== mode.authorityEpoch
     ) {
@@ -3384,7 +3484,7 @@ export function createOpenEpicStore(
       intent: {
         ...intent,
         lane: {
-          pair: "state2Index1",
+          pair: mode.pair,
           authorityEpoch: mode.authorityEpoch,
           baseline: start.baseline,
           identity: start.identity,
@@ -8615,6 +8715,7 @@ export function createOpenEpicStore(
             unsubscribeInstalledArm?.();
             unsubscribeInstalledArm = null;
             disposed = true;
+            closeArtifactPages();
             syncRecordHolds();
             // No pane shows the task any more: a first chat still waiting for
             // its row is not drawn as its bot when the task opens again.
@@ -8904,7 +9005,7 @@ export function createOpenEpicStore(
           scheduler: bodyScheduler,
           scope: () => {
             const mode = store.getState().artifactRecordMode;
-            return mode?.pair === "state2Index1"
+            return taskArtifactModeUsesIndex(mode)
               ? { authorityEpoch: mode.authorityEpoch, cycle: mode.cycle }
               : null;
           },
@@ -8997,6 +9098,7 @@ export function createOpenEpicStore(
     epicId,
     userId,
     hostId,
+    ...(artifactPages === undefined ? {} : { artifactPages }),
     getBodyWriteBinding,
     bindOwedBodyWork: (resolve) => {
       resolveBodyWork = resolve;
@@ -9256,6 +9358,7 @@ export function createOpenEpicStore(
         bodyProgressDestinations.get(docKey)?.onPlacedRefused(docGuid);
       },
       onWorkerLost: () => {
+        closeArtifactPages();
         bodyWorkerLost = true;
         for (const drain of bodyWriterDrains) drain();
         if (namedBodies.workerLost()) workerReplicaIsDirty = true;

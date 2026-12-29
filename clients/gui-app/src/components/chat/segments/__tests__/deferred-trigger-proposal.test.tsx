@@ -596,6 +596,19 @@ describe.each(VIEWS)("DeferredTriggerProposal in the $view view", (target) => {
       expect(screen.queryByText(WAITING_STAMP.reason)).toBeNull();
     });
 
+    it("does not direct someone to connect a hidden service", async () => {
+      await mount(
+        stamped("disconnected", {
+          catalogueId: "pagerduty",
+          scopeKey: "all",
+          eventKind: "incident.triggered",
+          filters: {},
+        }),
+        { role: "viewer", view, attending },
+      );
+      expect(screen.getByText("Not connected")).not.toBeNull();
+    });
+
     it("falls back to the plain sentence for a service with no known name", async () => {
       await mount(
         stamped("disconnected", { catalogueId: "unlisted-service" }),

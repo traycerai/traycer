@@ -2327,9 +2327,27 @@ function appendRowsWithoutOrdinals(
     while (next < displaced.length) appendWithoutOrdinal(displaced[next++]);
   }
   const moved = insertSplitSiblings(rows, unplaced);
+  // A steer takes its delivery time on acceptance. Until the split arrives
+  // that can sort it below the next send, which still has its queue time.
+  // Within each run of unplaced sends, emit accepted rows before waiting
+  // ones, preserving the order of each and never crossing an assistant row.
+  const waiting: ChatMessageModel[] = [];
   for (const model of unplaced) {
-    if (!moved?.has(model.id)) appendWithoutOrdinal(model);
+    if (moved?.has(model.id)) continue;
+    if (model.queuedPrompt) {
+      waiting.push(model);
+      continue;
+    }
+    if (
+      waiting.length &&
+      (model.role !== "user" || model.persistentMessageId === null)
+    ) {
+      waiting.forEach(appendWithoutOrdinal);
+      waiting.length = 0;
+    }
+    appendWithoutOrdinal(model);
   }
+  waiting.forEach(appendWithoutOrdinal);
 }
 
 function siblingSeats(rows: readonly TranscriptListRow[]): ReadonlySet<string> {

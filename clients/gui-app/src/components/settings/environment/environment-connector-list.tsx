@@ -186,6 +186,8 @@ export function EnvironmentConnectorList(props: {
   readonly offersServices: boolean;
   /** Teams is left out of the listings until its connection is read. */
   readonly teams: TeamsListingRead | null;
+  /** Atlassian can still turn out to be a row, for a bot on its way into Jira. */
+  readonly jiraAwaited: boolean;
   /** How many connectors the page's own forms have saved. */
   readonly saved: number;
   readonly search: string;
@@ -237,7 +239,11 @@ export function EnvironmentConnectorList(props: {
     {
       read: listRead(
         props.offersServices,
-        ownListsRead(webhook.settled && telegram.settled, discord, props.teams),
+        ownListsRead(
+          webhook.settled && telegram.settled && !props.jiraAwaited,
+          discord,
+          props.teams,
+        ),
         entries,
       ),
       offersServices: props.offersServices,
@@ -750,7 +756,7 @@ function tilePress(
 ): Entry["connect"] {
   if (!page.canEdit || page.environmentId === null) return null;
   if (jiraBotsOf(listing.service) !== undefined)
-    return (opener) => page.onAddJiraBot(listing, opener);
+    return (opener) => page.onAddJiraBot(listing, opener, null);
   return listing.blocked ? null : (opener) => page.onPress(listing, opener);
 }
 
@@ -1010,6 +1016,7 @@ function standingRank(
     standing === "lost" ||
     standing === "ended" ||
     standing === "stopped" ||
+    standing === "bot-waits" ||
     connectorApprovalEnded(service)
   )
     return NEEDS_THE_PERSON;

@@ -47,6 +47,7 @@ import {
 } from "@/components/chat/segments/trigger-proposal-context";
 import { useSubagentDrillIn } from "@/components/chat/segments/subagent-open-as-chat";
 import { CourierConversationScope } from "@/components/courier/courier-conversation-scope";
+import { CourierChatScopeContext } from "@/components/courier/courier-chat-scope";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import { personSend } from "@/components/courier/__tests__/courier-person-send-fixture";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
@@ -1219,6 +1220,15 @@ const SCOPE = {
   client: null,
   imageWaitsFor: null,
 };
+const COURIER_SCOPE = {
+  taskId: "task-outside",
+  chatId: CHAT_ID,
+  hostId: HOST_ID,
+  botChatId: CHAT_ID,
+  botName: "Reviewer",
+  botTitle: null,
+  canCreateThread: false,
+};
 
 if (VIEW === "lists") {
   const store = useEpicCanvasStore.getState();
@@ -1391,12 +1401,14 @@ function ActivityTab({ refused }: { readonly refused: boolean }): ReactNode {
   );
   return (
     <ActivityGroupOpenStoreProvider store={null}>
-      <OutsideActivityView
-        node={node}
-        line={line}
-        onFilter={(filter) => setNode({ ...node, filter })}
-        onDemand={() => () => undefined}
-      />
+      <CourierChatScopeContext value={COURIER_SCOPE}>
+        <OutsideActivityView
+          node={node}
+          line={line}
+          onFilter={(filter) => setNode({ ...node, filter })}
+          onDemand={() => () => undefined}
+        />
+      </CourierChatScopeContext>
     </ActivityGroupOpenStoreProvider>
   );
 }

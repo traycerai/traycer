@@ -297,7 +297,7 @@ interface DispatchGuardRecord {
  * A refusal is recorded as the guard gives it: whether the read is wanted
  * again by the time the failure arrives does not make it a failure.
  */
-function dispatchLifetime(
+export function dispatchLifetime(
   signal: AbortSignal,
   dispatchIsCurrent: ((dispatchSignal: AbortSignal) => boolean) | undefined,
   record: DispatchGuardRecord,
@@ -358,7 +358,7 @@ function droppedByDispatchGuard(
 }
 
 /** What a failed request attempt throws, once it has reverted what it must. */
-function failedAttemptOutcome(
+export function failedAttemptOutcome(
   error: unknown,
   attempt: {
     readonly guardRecord: DispatchGuardRecord;

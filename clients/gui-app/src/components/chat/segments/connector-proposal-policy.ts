@@ -1,6 +1,7 @@
 import {
   CONNECTOR_SERVICE_ONLY_CATALOGUE,
   connectorCatalogueName as catalogueName,
+  connectorOffered,
 } from "@traycer/protocol/environment/connector-catalogue";
 import {
   connectorServiceConnection,
@@ -15,6 +16,7 @@ import {
 } from "@traycer/protocol/environment/linear-standing";
 import {
   connectorApprovalEnded,
+  connectorLost,
   connectorApprovalWait,
   type ConnectorApprovalWait,
 } from "@/components/settings/environment/connector-approval";
@@ -201,6 +203,12 @@ function serviceCardView(
   },
 ): ProposalCardView {
   const connection = connectorServiceConnection(entry);
+  if (
+    connection === "not_connected" &&
+    !connectorOffered(entry.catalogueId) &&
+    !connectorLost(entry)
+  )
+    return { kind: "hidden" };
   const connected = worksFor(entry, input.githubOwner);
   const forNotes = connected && lacksNotes(entry, input.purpose);
   if (connected && !forNotes) return { kind: "connected", name };

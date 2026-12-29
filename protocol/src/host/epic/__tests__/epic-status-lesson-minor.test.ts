@@ -9,6 +9,9 @@ import {
   epicStatusSubscribeServerFrameSchemaV14,
   epicStatusSubscribeServerFrameSchemaV15,
   epicStatusSubscribeServerFrameSchemaV16,
+  epicStatusSubscribeServerFrameSchemaV17,
+  epicStatusSubscribeV17,
+  EPIC_STATUS_ARTIFACT_READ_PAIR_MINOR,
   epicStatusSubscribeV16,
 } from "../status-subscribe";
 import { hostStreamRpcRegistry } from "../../registry";
@@ -186,5 +189,41 @@ describe("epic.status.subscribe@1.6 lesson", () => {
         artifactPair: "none",
       }).success,
     ).toBe(false);
+  });
+});
+
+describe("epic.status.subscribe@1.7 artifact read pair", () => {
+  it("adds the read pair to selection without changing the released status frames", () => {
+    const { latestMinor, versions } =
+      hostStreamRpcRegistry["epic.status.subscribe"][1];
+    expect(latestMinor).toBe(EPIC_STATUS_ARTIFACT_READ_PAIR_MINOR);
+    expect(versions[EPIC_STATUS_ARTIFACT_READ_PAIR_MINOR].contract).toBe(
+      epicStatusSubscribeV17,
+    );
+    const selected = {
+      kind: "artifactPairSelected",
+      authorityEpoch: snapshot.authorityEpoch,
+      artifactPair: "state2Read1",
+      hasBinaryPayload: false,
+    };
+    for (const frame of [
+      { ...snapshot, artifactPair: "state2Read1" },
+      selected,
+    ]) {
+      expect(
+        epicStatusSubscribeServerFrameSchemaV17.parse(frame),
+      ).toMatchObject({
+        artifactPair: "state2Read1",
+      });
+      expect(
+        epicStatusSubscribeServerFrameSchemaV16.safeParse(frame).success,
+      ).toBe(false);
+      expect(
+        epicStatusSubscribeServerFrameSchemaV16.parse({
+          ...frame,
+          artifactPair: "state2Index1",
+        }),
+      ).toMatchObject({ artifactPair: "state2Index1" });
+    }
   });
 });

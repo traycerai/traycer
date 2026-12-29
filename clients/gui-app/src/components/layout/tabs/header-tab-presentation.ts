@@ -8,7 +8,7 @@ import { shallow } from "zustand/shallow";
 import { useNotificationIndicators } from "@/hooks/notifications/use-notification-indicators-query";
 import { useStableValue } from "@/hooks/ui/use-stable-value";
 import { displayTitle } from "@/lib/display-title";
-import { useRegisteredEpicTitle } from "@/lib/epic-selectors";
+import { useLiveEpicTitle } from "@/lib/epic-selectors";
 import type { SurfaceNotificationIndicators } from "@/stores/notifications/notification-indicator-state";
 import type { SplitSide } from "@/stores/tabs/layout";
 import type { HeaderTab } from "@/stores/tabs/types";
@@ -36,14 +36,14 @@ function tabTitleOf(
 export function useHeaderTabTitle(tab: HeaderTab): HeaderTabTitle {
   return tabTitleOf(
     tab,
-    useRegisteredEpicTitle(tab.kind === "epic" ? tab.epicId : null),
+    useLiveEpicTitle(tab.kind === "epic" ? tab.epicId : null),
   );
 }
 
 /** What a split's half is called: its tab's title, or what an empty half offers. */
 export function useSplitMemberLabel(member: HeaderStripMember): string {
   const tab = member.kind === "tab" ? member.tab : null;
-  const liveEpicTitle = useRegisteredEpicTitle(
+  const liveEpicTitle = useLiveEpicTitle(
     tab?.kind === "epic" ? tab.epicId : null,
   );
   if (member.kind === "fillable") return splitSlotLabel(member.slot);

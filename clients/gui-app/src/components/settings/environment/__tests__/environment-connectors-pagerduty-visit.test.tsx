@@ -5,7 +5,7 @@ import {
 } from "./environment-mcp-servers-test-support";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/connector-installs";
 import { connectorServicesEnvironmentKey } from "@/hooks/environment/use-connector-services";
 import ConnectorSettingsVisit from "@/components/settings/environment/connector-settings-visit";
@@ -13,6 +13,7 @@ import {
   WIRE_LAUNCH_NONCE,
   WIRE_PHASE_ID,
   mountConnectorReturns,
+  offerPagerDuty,
   wireEnvelope,
   type ConnectorReturnWireOptions,
   type ConnectorReturnWire,
@@ -150,7 +151,17 @@ function button(name: string): HTMLElement {
   return screen.getByRole("button", { name });
 }
 
+it("does not start a first connection from a saved PagerDuty visit", async () => {
+  const { runtime, harness } = await openWindow("pagerduty", {});
+  await screen.findByText("Unavailable");
+  await settled(harness);
+  expect(runtime.opened).toEqual([]);
+  expect(button("Continue in browser")).toHaveProperty("disabled", true);
+});
+
 describe("The window a press on PagerDuty opens", () => {
+  beforeEach(offerPagerDuty);
+
   it("opens PagerDuty's page at once and waits behind it, with Open the page again", async () => {
     const { harness, runtime, onReturn } = await openWindow("pagerduty", {});
     await waitFor(() => expect(runtime.opened).toEqual([WIRE_LAUNCH_NONCE]));

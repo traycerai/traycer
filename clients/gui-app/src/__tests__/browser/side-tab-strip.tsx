@@ -76,6 +76,7 @@ import {
   setMobileAppPlatform,
   setPhoneLayoutOnly,
 } from "@/lib/mobile-app";
+import { setCoveredAreas, type CoveredArea } from "@/lib/covered-areas";
 import { setNativeKeyboardState } from "@/lib/native-keyboard";
 import { createPageQueryClient } from "./page-query-client";
 
@@ -165,6 +166,8 @@ interface SideTabStripProbe {
   readonly setSecondTile: (open: boolean) => void;
   /** Raises or lowers the phone's keyboard, as its shell reports it. */
   readonly setKeyboardOpen: (open: boolean) => void;
+  /** Covers parts of the phone's screen, as its shell reports them. */
+  readonly setCoveredAreas: (areas: ReadonlyArray<CoveredArea>) => void;
 }
 
 declare global {
@@ -457,6 +460,7 @@ function buildProbe(): SideTabStripProbe {
     setSecondTile,
     setKeyboardOpen: (open) =>
       setNativeKeyboardState({ open, transitioning: false }),
+    setCoveredAreas,
   };
 }
 

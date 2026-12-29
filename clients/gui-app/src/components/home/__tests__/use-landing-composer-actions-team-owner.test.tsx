@@ -17,7 +17,6 @@ import {
 } from "@/components/home/hooks/use-landing-composer-actions";
 import { useLandingOwner } from "@/hooks/home/use-landing-owner";
 import { SupersededAuthEraError } from "@/lib/auth/auth-service";
-import { ATTACH_ENVIRONMENT_NEEDS_OWN_HOST_COPY } from "@/hooks/epic/use-epic-attach-environment-mutation";
 import type { LandingPlacementTarget } from "@/lib/composer/landing-placement";
 // Type-only, so it is erased before `vi.hoisted` runs and cannot re-enter the
 // module this file mocks.
@@ -69,7 +68,6 @@ import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-clie
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { remoteEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
-import * as environmentArms from "@/hooks/environment/use-environment-arms";
 import type { AuthEra } from "@traycer-clients/shared/auth/request-context-provider";
 import type { HostOwnershipResult } from "@traycer-clients/shared/host-client/host-ownership";
 import type { HostOwnerPrincipal } from "@traycer/protocol/host/host-status";
@@ -340,16 +338,10 @@ function hasEpicCreateRequest(): boolean {
   );
 }
 
-function holdCreateAndPrepareAttachment(
-  createResponse: Promise<unknown>,
-): void {
-  landingMocks.request.mockImplementation((method: string) => {
-    if (method === "epic.create") return createResponse;
-    if (method === "epic.attachEnvironment") {
-      return Promise.resolve({ prepared: true });
-    }
-    return Promise.resolve({});
-  });
+function holdCreate(createResponse: Promise<unknown>): void {
+  landingMocks.request.mockImplementation((method: string) =>
+    method === "epic.create" ? createResponse : Promise.resolve({}),
+  );
 }
 
 function epicCreatePayload(): unknown {
@@ -419,7 +411,7 @@ async function reenterLandingAccount(
     );
 }
 
-describe("useLandingComposerActions team owner and team sandbox refusals", () => {
+describe("useLandingComposerActions team owner", () => {
   beforeEach(() => {
     __resetTabNavigationControllerForTesting();
     draftRuntimeRegistry.resetForTesting();
@@ -852,7 +844,6 @@ describe("useLandingComposerActions team owner and team sandbox refusals", () =>
       refusal = result.current.actions.startTaskOnStagedSandbox({
         draftId: null,
         owner: stagedOwner,
-        sandboxTeamId: "t1",
         text: SUBMITTED_PROMPT,
         hand: () => ({
           sendId: "send-1",
@@ -882,11 +873,6 @@ describe("useLandingComposerActions team owner and team sandbox refusals", () =>
       { kind: "team", teamId: "t1" },
       { kind: "team", teamId: "t1" },
     ]);
-    expect(
-      landingMocks.request.mock.calls.some(
-        ([method]) => method === "epic.attachEnvironment",
-      ),
-    ).toBe(false);
     queryClient.clear();
   });
 
@@ -1071,86 +1057,7 @@ describe("useLandingComposerActions team owner and team sandbox refusals", () =>
     queryClient.clear();
   });
 
-  it("keeps staged attachment based on the owner sent while the create is pending", async () => {
-    recordNegotiatedHostManifest(TEST_HOST_ID, {
-      "epic.create": { major: 1, minor: 3 },
-    });
-    useAuthStore.setState({
-      shareableTeams: [{ teamId: "t1", slug: "acme", avatarUrl: null }],
-    });
-    const ownership = createPendingLocalOwnership();
-    landingMocks.getHostBinding.mockReturnValue({
-      auth: ownership.auth,
-      directory: ownership.directory,
-    });
-    installOwnerDirectoryEntry(localOwnerDirectoryEntry());
-    const createResponse = deferredValue<unknown>();
-    landingMocks.request.mockImplementation((method: string) =>
-      method === "epic.create" ? createResponse.promise : Promise.resolve({}),
-    );
-    const queryClient = newQueryClient();
-    const { result } = renderHook(() => useActionsWithResolvedOwner(), {
-      wrapper: queryClientWrapper(queryClient),
-    });
-
-    await waitFor(() => expect(ownership.reads).toHaveLength(1));
-    const ownerResolution = Promise.resolve(
-      result.current.actions.resolveOwnerForCreate(result.current.owner),
-    );
-    ownership.resolve({ kind: "team", id: "t1", name: "Acme" });
-    const resolvedOwner = await ownerResolution;
-    expect(resolvedOwner).toEqual(ACME_OWNER);
-    let confirmed = false;
-    act(() => {
-      void result.current.actions.startTaskOnStagedSandbox({
-        draftId: null,
-        owner: resolvedOwner,
-        sandboxTeamId: "t1",
-        text: SUBMITTED_PROMPT,
-        hand: (_epicId) => ({
-          sendId: "send-1",
-          isCurrent: () => true,
-          confirm: () => {
-            confirmed = true;
-          },
-          giveBack: () => null,
-        }),
-      });
-    });
-    await waitFor(() => expect(hasEpicCreateRequest()).toBe(true));
-    expect(ownerFromCreatePayload(epicCreatePayload())).toEqual({
-      kind: "team",
-      teamId: "t1",
-    });
-
-    act(() => {
-      void queryClient.invalidateQueries({
-        queryKey: authQueryKeys.hostOwnership(
-          ownership.auth,
-          "user-landing",
-          TEST_HOST_ID,
-        ),
-      });
-    });
-    await waitFor(() => expect(ownership.reads).toHaveLength(2));
-    ownership.refresh({ kind: "user", id: "user-landing" });
-    await waitFor(() => expect(result.current.owner).toBeNull());
-
-    await act(async () => {
-      createResponse.resolve({ roomInfo: null });
-      await createResponse.promise;
-    });
-    await waitFor(() => expect(confirmed).toBe(true));
-
-    expect(
-      landingMocks.request.mock.calls.some(
-        ([method]) => method === "epic.attachEnvironment",
-      ),
-    ).toBe(false);
-    queryClient.clear();
-  });
-
-  it("does not attach or hand off a staged task when the same account signs in again during its create", async () => {
+  it("does not hand off a staged task when the same account signs in again during its create", async () => {
     recordNegotiatedHostManifest(TEST_HOST_ID, {
       "epic.create": { major: 1, minor: 3 },
     });
@@ -1163,13 +1070,12 @@ describe("useLandingComposerActions team owner and team sandbox refusals", () =>
     attachmentFixtureDisposers.push(fixture.dispose);
     landingMocks.getHostBinding.mockReturnValue(fixture.binding);
     const createResponse = deferredValue<unknown>();
-    holdCreateAndPrepareAttachment(createResponse.promise);
+    holdCreate(createResponse.promise);
     const queryClient = newQueryClient();
     const { result } = renderHook(
       () => useLandingComposerActions(useTestPlacementTarget()),
       { wrapper: queryClientWrapper(queryClient) },
     );
-    const reopenArms = vi.spyOn(environmentArms, "reopenEnvironmentArms");
     const pressedIdentityGeneration = fixture.auth.getIdentityGeneration();
     let confirmed = false;
     let givenBack = false;
@@ -1179,7 +1085,6 @@ describe("useLandingComposerActions team owner and team sandbox refusals", () =>
       refusal = result.current.startTaskOnStagedSandbox({
         draftId: null,
         owner: null,
-        sandboxTeamId: "t2",
         text: SUBMITTED_PROMPT,
         hand: () => ({
           sendId: "send-1",
@@ -1208,16 +1113,9 @@ describe("useLandingComposerActions team owner and team sandbox refusals", () =>
     });
     await waitFor(() => expect(result.current.isPending).toBe(false));
 
-    expect(
-      landingMocks.request.mock.calls.some(
-        ([method]) => method === "epic.attachEnvironment",
-      ),
-    ).toBe(false);
-    expect(fixture.authnCalls).toEqual([]);
     expect(confirmed).toBe(false);
     expect(givenBack).toBe(false);
     expect(landingMocks.toastError).not.toHaveBeenCalled();
-    expect(reopenArms).not.toHaveBeenCalled();
     queryClient.clear();
   });
 
@@ -1234,13 +1132,12 @@ describe("useLandingComposerActions team owner and team sandbox refusals", () =>
     attachmentFixtureDisposers.push(fixture.dispose);
     landingMocks.getHostBinding.mockReturnValue(fixture.binding);
     const createResponse = deferredValue<unknown>();
-    holdCreateAndPrepareAttachment(createResponse.promise);
+    holdCreate(createResponse.promise);
     const queryClient = newQueryClient();
     const { result } = renderHook(
       () => useLandingComposerActions(useTestPlacementTarget()),
       { wrapper: queryClientWrapper(queryClient) },
     );
-    const reopenArms = vi.spyOn(environmentArms, "reopenEnvironmentArms");
     const identityGeneration = fixture.auth.getIdentityGeneration();
     const session = fixture.auth.getCurrentSessionSnapshot();
     let confirmed = false;
@@ -1250,7 +1147,6 @@ describe("useLandingComposerActions team owner and team sandbox refusals", () =>
       refusal = result.current.startTaskOnStagedSandbox({
         draftId: null,
         owner: null,
-        sandboxTeamId: "t2",
         text: SUBMITTED_PROMPT,
         hand: () => ({
           sendId: "send-1",
@@ -1277,90 +1173,7 @@ describe("useLandingComposerActions team owner and team sandbox refusals", () =>
     await waitFor(() => expect(confirmed).toBe(true));
 
     expect(refusal).toBeNull();
-    const attachmentCall = landingMocks.request.mock.calls.find(
-      ([method]) => method === "epic.attachEnvironment",
-    );
-    if (attachmentCall === undefined) {
-      throw new Error("expected the task attachment to reach its host");
-    }
-    const attachmentPayload = attachmentCall[1];
-    if (
-      typeof attachmentPayload !== "object" ||
-      attachmentPayload === null ||
-      !("epicId" in attachmentPayload) ||
-      typeof attachmentPayload.epicId !== "string"
-    ) {
-      throw new Error("expected the host attachment to contain its task id");
-    }
-    expect(attachmentPayload).toEqual({ epicId: attachmentPayload.epicId });
-    expect(fixture.authnCalls).toEqual([
-      { kind: "list", bearer: "landing-token-a-rotated" },
-      {
-        kind: "attach",
-        bearer: "landing-token-a-rotated",
-        request: {
-          taskId: attachmentPayload.epicId,
-          environmentId: STAGED_TEAM_ENVIRONMENT.environmentId,
-        },
-      },
-    ]);
     expect(landingMocks.toastError).not.toHaveBeenCalled();
-    expect(reopenArms).toHaveBeenCalledOnce();
-    queryClient.clear();
-  });
-
-  it("refuses a stale placement attachment client after ownership resolves to a team", async () => {
-    recordNegotiatedHostManifest(TEST_HOST_ID, {
-      "epic.create": { major: 1, minor: 3 },
-    });
-    useAuthStore.setState({
-      shareableTeams: [{ teamId: "t1", slug: "acme", avatarUrl: null }],
-    });
-    const ownership = createPendingLocalOwnership();
-    landingMocks.getHostBinding.mockReturnValue({
-      auth: ownership.auth,
-      directory: ownership.directory,
-    });
-    installOwnerDirectoryEntry(localOwnerDirectoryEntry());
-    const queryClient = newQueryClient();
-    const { result } = renderHook(() => useActionsWithResolvedOwner(), {
-      wrapper: queryClientWrapper(queryClient),
-    });
-
-    await waitFor(() => expect(ownership.reads).toHaveLength(1));
-    const actionsWhileOwnershipFetches = result.current.actions;
-    const ownerResolution = Promise.resolve(
-      actionsWhileOwnershipFetches.resolveOwnerForCreate(null),
-    );
-    ownership.resolve({ kind: "team", id: "t1", name: "Acme" });
-    const resolvedOwner = await ownerResolution;
-    expect(resolvedOwner).toEqual(ACME_OWNER);
-
-    let handed = false;
-    let refusal: LandingStagedSandboxResult = null;
-    act(() => {
-      refusal = actionsWhileOwnershipFetches.startTaskOnStagedSandbox({
-        draftId: null,
-        owner: resolvedOwner,
-        sandboxTeamId: "t2",
-        text: SUBMITTED_PROMPT,
-        hand: () => {
-          handed = true;
-          return {
-            sendId: "send-1",
-            isCurrent: () => true,
-            confirm: () => undefined,
-            giveBack: () => null,
-          };
-        },
-      });
-    });
-
-    expect(refusal).toEqual({
-      message: ATTACH_ENVIRONMENT_NEEDS_OWN_HOST_COPY,
-    });
-    expect(handed).toBe(false);
-    expect(hasEpicCreateRequest()).toBe(false);
     queryClient.clear();
   });
 
