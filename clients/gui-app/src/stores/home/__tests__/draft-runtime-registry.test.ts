@@ -626,7 +626,8 @@ describe("DraftRuntimeRegistry", () => {
     expect(durable).toMatchObject({
       content: localContent,
       selection: localSelection,
-      hostRevision: 2,
+      // The uninstalled document does not number these local words.
+      hostRevision: 0,
     });
     expect(durable?.generation).toBeGreaterThan(durable?.syncedGeneration ?? 0);
     expect(runtime.store.getState()).toMatchObject({

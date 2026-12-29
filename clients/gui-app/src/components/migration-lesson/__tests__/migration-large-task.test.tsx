@@ -1,15 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   act,
-  cleanup,
   fireEvent,
   screen,
   render,
   waitFor,
   within,
 } from "@testing-library/react";
-import type { ChatRecordSummaryV116 } from "@traycer/protocol/host/epic/chat-records";
-import type { EpicMigrationLesson } from "@traycer/protocol/host/epic/migration-lesson";
 import * as beforeNowPairModule from "@/components/migration-lesson/before-now-pairs";
 import {
   beforeNowPairs,
@@ -22,130 +19,27 @@ import {
 } from "@/components/migration-lesson/before-now-state";
 import {
   HOST_ID,
-  defaultTask,
-  listOf,
   openTask,
-  saved,
-  type OpenedTask,
-  type WindowTaskOptions,
-} from "@/components/migration-lesson/test-support/lesson-task-rig";
-import { useAuthStore } from "@/stores/auth/auth-store";
-import { useWhatsNewStore } from "@/stores/onboarding/whats-new-store";
+  bot,
+  FIRST_MIGRATED_AT,
+  oldWorker,
+  showLesson,
+  taskWithChats,
+  unknownChat,
+} from "./migration-large-task-rig";
 import {
   putChange,
   roleChangeKey,
-  useRoleChangeStore,
 } from "@/lib/chat-role-change/role-change-store";
 
-const EPOCH = "lesson-epoch-1";
-const FIRST_MIGRATED_AT = 42;
-
-function dueLesson(migratedAt: number): EpicMigrationLesson {
-  return { state: "due", migratedAt, hideForOtherTasks: "off" };
-}
-
-const unknownWords = vi.hoisted(() => ({
-  openThere: "Open this task there to update it." as string | null,
-}));
-
-vi.mock("@/components/chat-role-change/ask-what-can-change", () => ({
-  AskWhatCanChange: () => null,
-}));
-vi.mock("@/components/task-bots/task-panel/use-not-updated-words", () => ({
-  useNotUpdatedWords: () => ({
-    line: "Not updated yet",
-    notice: "",
-    openThere: unknownWords.openThere,
-  }),
-}));
-
-beforeEach(() => useWhatsNewStore.getState().close());
-afterEach(() => {
-  cleanup();
-  useRoleChangeStore.setState(useRoleChangeStore.getInitialState(), true);
-  window.localStorage.clear();
-  vi.restoreAllMocks();
-  useWhatsNewStore.getState().close();
-  useAuthStore.setState(useAuthStore.getInitialState(), true);
-  unknownWords.openThere = "Open this task there to update it.";
-  Object.defineProperty(window, "innerWidth", {
-    configurable: true,
-    value: 1024,
+async function waitTwoAnimationFrames(): Promise<void> {
+  await act(async () => {
+    await new Promise<void>((resolve) => {
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => resolve());
+      });
+    });
   });
-});
-
-function unknownChat(chatId: string, createdAt: number): ChatRecordSummaryV116 {
-  return {
-    chatId,
-    ownerUserId: "lesson-viewer",
-    originHostId: HOST_ID,
-    title: chatId,
-    isTitleEditedByUser: false,
-    parentChatId: null,
-    parentKind: "none",
-    createdAt,
-    updatedAt: createdAt + 1,
-    archived: false,
-    archivedAt: null,
-    runSettingsSummary: null,
-    revision: 1,
-    visibility: "private",
-    origin: "own",
-    docResident: false,
-    evicted: false,
-    publicId: null,
-    pendingMove: false,
-    ownerEpoch: 0,
-  };
-}
-
-function taskWithChats(
-  chats: readonly ChatRecordSummaryV116[],
-): WindowTaskOptions {
-  return {
-    ...defaultTask(),
-    ignoreCloseAbort: false,
-    epicId: undefined,
-    firstFrameIsMigration: false,
-    listAnswer: () => Promise.resolve(listOf(chats)),
-    cloudListAnswer: () => Promise.resolve({ chats: [] }),
-    closeAnswer: () => Promise.resolve(saved()),
-  };
-}
-
-async function showLesson(task: OpenedTask, migratedAt: number): Promise<void> {
-  await task.waitForWholeList();
-  await task.say(dueLesson(migratedAt), EPOCH);
-  await waitFor(() => expect(task.windowNode()).not.toBeNull());
-}
-
-function bot(index: number): ChatRecordSummaryV116 {
-  return {
-    ...unknownChat(`search bot ${String(index)}`, 1),
-    chatKind: "bot",
-    oldHistory: { version: 1, state: "unfolded" },
-  };
-}
-
-function oldWorker(
-  chatId: string,
-  createdAt: number,
-  parentChatId: string,
-  parentKind: ChatRecordSummaryV116["parentKind"],
-): ChatRecordSummaryV116 {
-  return {
-    ...unknownChat(chatId, createdAt),
-    parentChatId,
-    parentKind,
-    chatKind: "agent",
-    archived: false,
-    archivedAt: null,
-    oldHistory: {
-      version: 1,
-      state: "unfolded",
-      parentBefore: parentChatId,
-    },
-  };
 }
 
 describe("large migration task", () => {
@@ -307,6 +201,7 @@ describe("large migration task", () => {
     fireEvent.change(search, { target: { value: "" } });
     const row = screen.getByRole("button", { name: "Worker 200" });
     await waitFor(() => expect(scrollIntoView).toHaveBeenCalledTimes(1));
+    await waitTwoAnimationFrames();
     expect(scrollIntoView.mock.contexts).toContain(row);
   });
 
@@ -328,84 +223,6 @@ describe("large migration task", () => {
       });
     }
     expect(pairs).toHaveBeenCalledTimes(1);
-  });
-
-  it("shows 50 matches, then 50, then the last 20 in a 120 chat search", async () => {
-    const chats = Array.from({ length: 120 }, (_, index) => ({
-      ...bot(index),
-      createdAt: 1,
-    }));
-    const task = await openTask(taskWithChats(chats));
-    await showLesson(task, FIRST_MIGRATED_AT + 64);
-    fireEvent.change(screen.getByRole("searchbox", { name: "Find a chat" }), {
-      target: { value: "search bot" },
-    });
-
-    expect(
-      screen.getAllByRole("button", { name: "Show 50 more" }),
-    ).toHaveLength(1);
-    expect(
-      screen.getAllByRole("button", { name: /^search bot / }),
-    ).toHaveLength(100);
-    fireEvent.click(screen.getAllByRole("button", { name: "Show 50 more" })[0]);
-    expect(
-      screen.getAllByRole("button", { name: "Show 20 more" }),
-    ).toHaveLength(1);
-    fireEvent.click(screen.getAllByRole("button", { name: "Show 20 more" })[0]);
-    expect(screen.queryByRole("button", { name: /^Show .* more$/ })).toBeNull();
-    expect(
-      ["Before", "Now"].map((side) =>
-        screen.getAllByRole("group", { name: side }).reduce(
-          (count, group) =>
-            count +
-            within(group).queryAllByRole("button", {
-              name: /^search bot /,
-            }).length,
-          0,
-        ),
-      ),
-    ).toEqual([120, 120]);
-  });
-
-  it("keeps the hundredth refused match and counts the last 19 after one more press", async () => {
-    const chats = Array.from({ length: 120 }, (_, index) => ({
-      ...bot(index),
-      createdAt: 1,
-    }));
-    const task = await openTask(taskWithChats(chats));
-    await showLesson(task, FIRST_MIGRATED_AT + 64);
-    const search = screen.getByRole("searchbox", { name: "Find a chat" });
-    fireEvent.change(search, { target: { value: "search bot" } });
-    putChange(roleChangeKey("lesson-viewer", task.epicId, "search bot 99"), {
-      kind: "refused",
-      refusal: { hostId: HOST_ID, reason: "busy", connections: [] },
-      place: null,
-      stoodAtPress: null,
-      stood: null,
-      isListLate: false,
-    });
-    await waitFor(() =>
-      expect(
-        screen.getAllByRole("button", { name: /^search bot / }),
-      ).toHaveLength(102),
-    );
-    expect(
-      screen.getAllByRole("button", { name: "Show 50 more" }),
-    ).toHaveLength(1);
-    fireEvent.click(screen.getByRole("button", { name: "Show 50 more" }));
-    await waitFor(() =>
-      expect(
-        screen.getAllByRole("button", { name: /^search bot / }),
-      ).toHaveLength(202),
-    );
-    expect(screen.getByRole("button", { name: "Show 19 more" })).not.toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Show 19 more" }));
-    await waitFor(() =>
-      expect(
-        screen.getAllByRole("button", { name: /^search bot / }),
-      ).toHaveLength(240),
-    );
-    expect(screen.queryByRole("button", { name: /^Show .* more$/ })).toBeNull();
   });
 
   it("says when a phone side has no match and when neither side has one", async () => {
@@ -529,6 +346,7 @@ describe("large migration task", () => {
           spoken={null}
         />,
       );
+      await waitTwoAnimationFrames();
     }
     expect(scrollIntoView).toHaveBeenCalledTimes(1);
   });

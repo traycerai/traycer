@@ -327,6 +327,644 @@ async function openChatsWindow(page: Page, url: string): Promise<Locator> {
   return dialog;
 }
 
+async function openPhoneLesson(page: Page, url: string): Promise<Locator> {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(url, { waitUntil: "commit" });
+  const dialog = page.getByRole("dialog", {
+    name: /What changed in this task|Migrating your task/,
+  });
+  await expect(dialog).toBeVisible();
+  return dialog;
+}
+
+async function openSixtyWorkersOnPhone(dialog: Locator): Promise<void> {
+  await dialog.getByRole("tab", { name: /^Now/ }).click();
+  const fold = dialog.getByRole("button", { name: "340 workers" });
+  await fold.click();
+  await dialog.getByRole("button", { name: "Show 50 more" }).first().click();
+  await expect(dialog.locator("[data-now-row^='worker-']")).toHaveCount(60);
+}
+
+test.describe("phone search and role changes", () => {
+  test.use({ hasTouch: true });
+
+  test("clearing a refused phone search keeps Worker 200 and Try again in sight", async ({
+    page,
+  }) => {
+    const dialog = await openPhoneLesson(page, TASK);
+    await openSixtyWorkersOnPhone(dialog);
+    const search = dialog.getByRole("searchbox", { name: "Find a chat" });
+    await search.fill("Worker 200");
+    await page.evaluate(() => window.__largeTask.refuse("worker-200"));
+    await waitForRoleChangeSupport(page);
+    const row = dialog.locator("[data-now-row='worker-200']");
+    const retry = dialog.getByRole("button", { name: "Try again: Worker 200" });
+    await expect(row).toBeVisible();
+    await expect(retry).toBeVisible();
+    for (let press = 0; press < 10; press += 1)
+      await page.keyboard.press("Backspace");
+    await page.waitForTimeout(300);
+    await nextFrames(page, 2);
+    await expect(search).toHaveValue("");
+    await expect(dialog.getByRole("tab", { name: /^Now/ })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    await expect(row).toBeInViewport();
+    await expect(retry).toBeInViewport();
+    const [rowBox, retryBox, footerBox] = await Promise.all([
+      boxOf(row),
+      boxOf(retry),
+      boxOf(dialog.getByRole("button", { name: "Continue" })),
+    ]);
+    expect(rowBox.y).toBeGreaterThanOrEqual(0);
+    expect(retryBox.y + retryBox.height).toBeLessThanOrEqual(footerBox.y);
+  });
+
+  test("clearing a completed phone search keeps Worker 200 in sight", async ({
+    page,
+  }) => {
+    const dialog = await openPhoneLesson(page, TASK);
+    await openSixtyWorkersOnPhone(dialog);
+    const search = dialog.getByRole("searchbox", { name: "Find a chat" });
+    await search.fill("Worker 200");
+    await page.evaluate(() => {
+      window.__largeTask.makeBot("worker-200");
+      window.__largeTask.markDone("worker-200");
+    });
+    await search.focus();
+    await page.keyboard.press("Control+A");
+    await page.keyboard.press("Backspace");
+    await page.waitForTimeout(300);
+    await nextFrames(page, 2);
+    await expect(search).toHaveValue("");
+    await expect(dialog.getByRole("tab", { name: /^Now/ })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    const row = dialog.locator("[data-now-row='worker-200']");
+    await expect(row).toBeInViewport();
+    const [rowBox, footerBox] = await Promise.all([
+      boxOf(row),
+      boxOf(dialog.getByRole("button", { name: "Continue" })),
+    ]);
+    expect(rowBox.y + rowBox.height).toBeLessThanOrEqual(footerBox.y);
+  });
+});
+
+test("Show 49 more under the last bot leaves the other two lists alone", async ({
+  page,
+}) => {
+  const dialog = await openLesson(
+    page,
+    `${fixture("migration-large-task")}?mode=lesson&set=three-bots`,
+  );
+  const before = dialog.getByRole("group", { name: "Before" });
+  const now = dialog.getByRole("group", { name: "Now" });
+  await before.getByRole("button", { name: "179 chats inside" }).click();
+  await now.getByRole("button", { name: "60 workers" }).click();
+  await now.getByRole("button", { name: "59 workers" }).click();
+  const beforeRows = await before
+    .locator("[data-old-row]")
+    .evaluateAll((rows) => rows.map((row) => row.getAttribute("data-old-row")));
+  const firstRows = await now
+    .locator("[data-now-row^='worker-']")
+    .evaluateAll((rows) => rows.map((row) => row.getAttribute("data-now-row")));
+  const targetMore = now.getByRole("button", { name: "Show 49 more" });
+  await targetMore.scrollIntoViewIfNeeded();
+  await expect(targetMore).toBeInViewport();
+  const buttonY = await boxOf(targetMore);
+  await targetMore.click();
+  const targetRows = now.locator(
+    "[data-now-row^='worker-']:not([data-now-row='worker-1']):not([data-now-row='worker-62'])",
+  );
+  const targetNames = await targetRows.evaluateAll((rows) =>
+    rows
+      .map((row) => row.getAttribute("data-now-row") ?? "")
+      .filter((id) => {
+        const number = Number(id.slice(7));
+        return number >= 63 && number <= 121;
+      }),
+  );
+  expect(targetNames).toEqual(
+    Array.from({ length: 59 }, (_, index) => `worker-${String(index + 63)}`),
+  );
+  await expect(now.getByRole("button", { name: "Show 48 more" })).toBeVisible();
+  await expect(now.getByRole("button", { name: "Show 50 more" })).toBeVisible();
+  const afterBeforeRows = await before
+    .locator("[data-old-row]")
+    .evaluateAll((rows) => rows.map((row) => row.getAttribute("data-old-row")));
+  expect(afterBeforeRows).toEqual(beforeRows);
+  const afterFirstRows = await now
+    .locator("[data-now-row^='worker-']")
+    .evaluateAll((rows) => rows.map((row) => row.getAttribute("data-now-row")));
+  const otherIds = (ids: readonly (string | null)[]) =>
+    ids.filter((id) => {
+      const number = Number(id?.slice(7));
+      return number < 63 || number > 121;
+    });
+  expect(otherIds(afterFirstRows)).toEqual(otherIds(firstRows));
+  expect(
+    Math.abs(
+      (await boxOf(now.locator("[data-now-row='worker-73']"))).y - buttonY.y,
+    ),
+  ).toBeLessThanOrEqual(1);
+});
+
+test("showing the second bot leaves Before and the first bot unchanged", async ({
+  page,
+}) => {
+  const dialog = await openLesson(
+    page,
+    `${fixture("migration-large-task")}?mode=lesson&set=second-bot`,
+  );
+  const before = dialog.getByRole("group", { name: "Before" });
+  const now = dialog.getByRole("group", { name: "Now" });
+  await before.getByRole("button", { name: "55 chats inside" }).click();
+  await before.getByRole("button", { name: "Show 45 more" }).click();
+  await expect(before.locator("[data-old-row^='worker-']")).toHaveCount(55);
+  await expect(now.locator("[data-now-row^='worker-']")).toHaveCount(35);
+  const beforeRows = await before
+    .locator("[data-old-row^='worker-']")
+    .evaluateAll((rows) => rows.map((row) => row.getAttribute("data-old-row")));
+  const firstRows = await now
+    .locator("[data-now-row^='worker-']")
+    .evaluateAll((rows) => rows.map((row) => row.getAttribute("data-now-row")));
+  const secondFold = now.getByRole("button", { name: "20 workers" });
+  await expect(secondFold).toHaveAttribute("aria-expanded", "false");
+  await secondFold.click();
+  await expect(now.locator("[data-now-row^='worker-']")).toHaveCount(45);
+  await expect(now.getByRole("button", { name: "Show 10 more" })).toBeVisible();
+  expect(
+    await before
+      .locator("[data-old-row^='worker-']")
+      .evaluateAll((rows) =>
+        rows.map((row) => row.getAttribute("data-old-row")),
+      ),
+  ).toEqual(beforeRows);
+  expect(
+    await now
+      .locator("[data-now-row^='worker-']")
+      .evaluateAll((rows) =>
+        rows.map((row) => row.getAttribute("data-now-row")),
+      )
+      .then((rows) => rows.slice(0, firstRows.length)),
+  ).toEqual(firstRows);
+});
+
+async function assertWindowSearchKeyboard(
+  page: Page,
+  mode: "lesson" | "window",
+) {
+  const url = `${fixture("migration-large-task")}?mode=${mode}&largeBot`;
+  const dialog =
+    mode === "window"
+      ? await openChatsWindow(page, url)
+      : await openLesson(page, url);
+  await dialog.getByRole("button", { name: "340 workers" }).click();
+  await dialog.getByRole("button", { name: "Show 50 more" }).first().click();
+  const search = dialog.getByRole("searchbox", { name: "Find a chat" });
+  await page.evaluate(() => window.__largeTask.refuse("worker-200"));
+  await search.fill("Worker");
+  const more = dialog.getByRole("button", { name: "Show 50 more" }).last();
+  await more.focus();
+  const list = await listOf(dialog);
+  const beforeScrollTop = await list.evaluate((element) => element.scrollTop);
+  await page.keyboard.press("Enter");
+  const worker50 =
+    mode === "lesson"
+      ? dialog.locator("[data-now-row='worker-50']")
+      : chatButton(dialog, "Worker 50");
+  const worker51 =
+    mode === "lesson"
+      ? dialog.locator("[data-now-row='worker-51']")
+      : chatButton(dialog, "Worker 51");
+  await expect(worker50).toBeFocused();
+  let tabs = 0;
+  while (
+    !(await worker51.evaluate((row) => row === document.activeElement)) &&
+    tabs < 3
+  ) {
+    await page.keyboard.press("Tab");
+    tabs += 1;
+  }
+  await expect(worker51).toBeFocused();
+  expect(tabs).toBeLessThanOrEqual(3);
+  const afterScrollTop = await list.evaluate((element) => element.scrollTop);
+  expect(Math.abs(afterScrollTop - beforeScrollTop)).toBeLessThan(200);
+}
+
+test("keyboard search in the lesson reaches Worker 51 with a small scroll", async ({
+  page,
+}) => {
+  await assertWindowSearchKeyboard(page, "lesson");
+});
+
+test("keyboard search in the task window reaches Worker 51 with a small scroll", async ({
+  page,
+}) => {
+  await assertWindowSearchKeyboard(page, "window");
+});
+
+test("archiving Worker 50 keeps the focused Before row and its place", async ({
+  page,
+}) => {
+  const dialog = await openLesson(
+    page,
+    `${fixture("migration-large-task")}?mode=lesson&workers=50`,
+  );
+  const before = dialog.getByRole("group", { name: "Before" });
+  const now = dialog.getByRole("group", { name: "Now" });
+  const fold = before.getByRole("button", { name: "50 chats inside" });
+  await expect(fold).toHaveAttribute("aria-expanded", "false");
+  await fold.click();
+  await before.getByRole("button", { name: "Show 40 more" }).click();
+  const row = before.locator("[data-old-row='worker-45']");
+  await row.focus();
+  const beforeY = (await boxOf(row)).y;
+  for (const archived of [true, false]) {
+    await page.evaluate(
+      (value) => window.__largeTask.setArchived("worker-50", value),
+      archived,
+    );
+    await expect(before.locator("[data-old-row^='worker-']")).toHaveCount(
+      archived ? 49 : 50,
+    );
+    await expect(now.locator("[data-now-row^='worker-']")).toHaveCount(
+      archived ? 49 : 50,
+    );
+    await expect(row).toBeFocused();
+    expect(Math.abs((await boxOf(row)).y - beforeY)).toBeLessThanOrEqual(1);
+  }
+
+  const unopened = await openLesson(
+    page,
+    `${fixture("migration-large-task")}?mode=lesson&workers=50`,
+  );
+  const unopenedBefore = unopened.getByRole("group", { name: "Before" });
+  let unopenedFold = unopenedBefore.getByRole("button", {
+    name: "50 chats inside",
+  });
+  await expect(unopenedFold).toHaveAttribute("aria-expanded", "false");
+  await expect(unopenedBefore.locator("[data-old-row^='worker-']")).toHaveCount(
+    0,
+  );
+  for (const archived of [true, false]) {
+    await page.evaluate(
+      (value) => window.__largeTask.setArchived("worker-50", value),
+      archived,
+    );
+    unopenedFold = unopenedBefore.getByRole("button", {
+      name: archived ? "49 chats inside" : "50 chats inside",
+    });
+    await expect(unopenedFold).toHaveAttribute("aria-expanded", "false");
+    await expect(
+      unopenedBefore.locator("[data-old-row^='worker-']"),
+    ).toHaveCount(0);
+  }
+
+  const openFoldPage = await openLesson(
+    page,
+    `${fixture("migration-large-task")}?mode=lesson&workers=50`,
+  );
+  const openBefore = openFoldPage.getByRole("group", { name: "Before" });
+  let openFold = openBefore.getByRole("button", { name: "50 chats inside" });
+  await openFold.click();
+  await expect(openBefore.locator("[data-old-row^='worker-']")).toHaveCount(10);
+  for (const archived of [true, false]) {
+    await page.evaluate(
+      (value) => window.__largeTask.setArchived("worker-50", value),
+      archived,
+    );
+    openFold = openBefore.getByRole("button", {
+      name: archived ? "49 chats inside" : "50 chats inside",
+    });
+    await expect(openFold).toHaveAttribute("aria-expanded", "true");
+    await expect(openBefore.locator("[data-old-row^='worker-']")).toHaveCount(
+      10,
+    );
+  }
+});
+
+async function assertKeptRowMenuRefresh(page: Page, mode: "lesson" | "window") {
+  const url = `${fixture("migration-large-task")}?mode=${mode}&largeBot`;
+  const dialog =
+    mode === "window"
+      ? await openChatsWindow(page, url)
+      : await openLesson(page, url);
+  const search = dialog.getByRole("searchbox", { name: "Find a chat" });
+  await search.fill("Worker 200");
+  const row =
+    mode === "lesson"
+      ? dialog.getByRole("group", { name: "Now" }).getByRole("button", {
+          name: "Worker 200",
+          exact: true,
+        })
+      : chatButton(dialog, "Worker 200");
+  await row.click();
+  await search.fill("");
+  await expect(row).toBeVisible();
+  const change = dialog.getByRole("button", { name: "Change to… Worker 200" });
+  await change.focus();
+  await page.keyboard.press("Enter");
+  const listbox = page.getByRole("listbox", { name: "Change to" });
+  await expect(listbox).toBeFocused();
+  await page.evaluate(() => window.__largeTask.appendWorker());
+  await expect(listbox).toBeFocused();
+  await page.evaluate(() => window.__largeTask.insertWorkerBefore());
+  await expect(listbox).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(change).toBeFocused();
+}
+
+test("a kept Worker 200 menu survives appended and inserted rows in the lesson", async ({
+  page,
+}) => {
+  await assertKeptRowMenuRefresh(page, "lesson");
+});
+
+test("a kept Worker 200 menu survives appended and inserted rows in the task window", async ({
+  page,
+}) => {
+  await assertKeptRowMenuRefresh(page, "window");
+});
+
+test("changing Worker 30 at 60 shown leaves 59 under Bot 0", async ({
+  page,
+}) => {
+  const dialog = await openLesson(page, TASK);
+  await page.evaluate(() => window.__largeTask.openFirst());
+  await dialog.getByRole("button", { name: "Show 50 more" }).first().click();
+  await expect(dialog.locator("[data-now-row^='worker-']")).toHaveCount(60);
+  await page.evaluate(() => window.__largeTask.makeBot("worker-30"));
+  await expect(dialog.locator("[data-old-row='worker-30']")).toHaveCount(1);
+  await expect(dialog.locator("[data-now-row='worker-30']")).toHaveCount(1);
+  await expect(dialog.locator("[data-now-row^='worker-']")).toHaveCount(60);
+  await dialog.getByRole("button", { name: "Show 50 more" }).first().click();
+  await expect(dialog.locator("[data-now-row^='worker-']")).toHaveCount(110);
+});
+
+test("mixed threads and workers share each pressed place and pair start", async ({
+  page,
+}) => {
+  const dialog = await openLesson(
+    page,
+    `${fixture("migration-large-task")}?mode=lesson&set=mixed`,
+  );
+  const before = dialog.getByRole("group", { name: "Before" });
+  await before.getByRole("button", { name: "170 chats inside" }).click();
+  const list = await listOf(dialog);
+  const moreBefore = before.getByRole("button", { name: "Show 50 more" });
+  const moreBeforeBox = await boxOf(moreBefore);
+  const listBox = await boxOf(list);
+  const toBottom =
+    moreBeforeBox.y + moreBeforeBox.height - (listBox.y + listBox.height);
+  await list.evaluate((element, delta) => {
+    element.scrollTop += delta;
+  }, toBottom);
+  await nextFrames(page, 2);
+  const beforeThread10 = before.locator("[data-old-row='thread-10']");
+  const thread10Y = (await boxOf(beforeThread10)).y;
+  const nearBottomButton = await boxOf(moreBefore);
+  const nearBottomList = await boxOf(list);
+  expect(
+    Math.abs(
+      nearBottomButton.y +
+        nearBottomButton.height -
+        (nearBottomList.y + nearBottomList.height),
+    ),
+  ).toBeLessThanOrEqual(1);
+  await moreBefore.click();
+  await assertMatchingRowsLevel(dialog);
+  expect(
+    Math.abs((await boxOf(beforeThread10)).y - thread10Y),
+  ).toBeLessThanOrEqual(1);
+  const thread11Y = (await boxOf(before.locator("[data-old-row='thread-11']")))
+    .y;
+  const thread10BoxAfter = await boxOf(beforeThread10);
+  expect(
+    Math.abs(thread11Y - (thread10BoxAfter.y + thread10BoxAfter.height)),
+  ).toBeLessThanOrEqual(1);
+  const beforeWorkers = await before
+    .locator("[data-old-row^='worker-']")
+    .evaluateAll((rows) => rows.map((row) => row.getAttribute("data-old-row")));
+  const nowWorkers = await dialog
+    .getByRole("group", { name: "Now" })
+    .locator("[data-now-row^='worker-']")
+    .evaluateAll((rows) => rows.map((row) => row.getAttribute("data-now-row")));
+  expect(beforeWorkers).toEqual(nowWorkers);
+  expect(beforeWorkers).toEqual(
+    Array.from({ length: 10 }, (_, index) => `worker-${String(index + 1)}`),
+  );
+
+  const now = dialog.getByRole("group", { name: "Now" });
+  const moreNow = now.getByRole("button", { name: "Show 50 more" });
+  await moreNow.scrollIntoViewIfNeeded();
+  const nowWorker10 = now.locator("[data-now-row='worker-10']");
+  const nowWorker10Y = (await boxOf(nowWorker10)).y;
+  const moreNowY = (await boxOf(moreNow)).y;
+  await moreNow.click();
+  await assertMatchingRowsLevel(dialog);
+  expect(
+    Math.abs((await boxOf(nowWorker10)).y - nowWorker10Y),
+  ).toBeLessThanOrEqual(1);
+  expect(
+    Math.abs(
+      (await boxOf(now.locator("[data-now-row='worker-11']"))).y - moreNowY,
+    ),
+  ).toBeLessThanOrEqual(1);
+  const allBeforeWorkers = await before
+    .locator("[data-old-row^='worker-']")
+    .evaluateAll((rows) => rows.map((row) => row.getAttribute("data-old-row")));
+  const allNowWorkers = await now
+    .locator("[data-now-row^='worker-']")
+    .evaluateAll((rows) => rows.map((row) => row.getAttribute("data-now-row")));
+  expect(allBeforeWorkers).toEqual(allNowWorkers);
+  expect(allNowWorkers).toEqual(
+    Array.from({ length: 60 }, (_, index) => `worker-${String(index + 1)}`),
+  );
+});
+
+test("pressing a row under the second bot keeps the other row at the list top", async ({
+  page,
+}) => {
+  // Main does the same with the first bot open. With it closed main keeps both rows in sight, because Before is not folded there.
+  for (const firstBotOpen of [false, true]) {
+    const dialog = await openLesson(
+      page,
+      `${fixture("migration-large-task")}?mode=lesson&set=promotion`,
+    );
+    const now = dialog.getByRole("group", { name: "Now" });
+    await now.getByRole("button", { name: "20 workers" }).click();
+    await now.getByRole("button", { name: "Show 10 more" }).click();
+    if (firstBotOpen) {
+      await now.getByRole("button", { name: "109 workers" }).click();
+      for (let press = 0; press < 2; press += 1) {
+        const more = now.getByRole("button", { name: /^Show \d+ more$/ });
+        if ((await more.count()) > 0) await more.first().click();
+      }
+      await expect(now.locator("[data-now-row^='worker-']")).toHaveCount(110);
+    }
+    const beforePressed = dialog.locator("[data-old-row='promoted-worker-15']");
+    const nowPressed = dialog.locator("[data-now-row='promoted-worker-15']");
+    await nowPressed.click();
+    await expect(beforePressed).toHaveAttribute("aria-pressed", "true");
+    await expect(nowPressed).toHaveAttribute("aria-pressed", "true");
+    await expect(nowPressed).not.toBeInViewport();
+    const list = await listOf(dialog);
+    expect(
+      Math.abs((await boxOf(beforePressed)).y - (await boxOf(list)).y),
+    ).toBeLessThanOrEqual(1);
+  }
+});
+
+test.describe("phone presses under a second bot", () => {
+  test.use({ hasTouch: true });
+
+  test("a promoted row keeps its screen place and opens its parent bot", async ({
+    page,
+  }) => {
+    const url = `${fixture("migration-large-task")}?mode=lesson&set=promotion`;
+    for (const scrollAmount of [0, 40]) {
+      const dialog = await openPhoneLesson(page, url);
+      await dialog.getByRole("tab", { name: /^Now/ }).click();
+      const list = await listOf(dialog);
+      if (scrollAmount > 0)
+        await list.evaluate((element, amount) => {
+          element.scrollTop = amount;
+        }, scrollAmount);
+      const promotedFold = dialog.getByRole("button", { name: "20 workers" });
+      await promotedFold.scrollIntoViewIfNeeded();
+      await promotedFold.click();
+      if (scrollAmount > 0) {
+        await list.evaluate((element, amount) => {
+          element.scrollTop = amount;
+        }, scrollAmount);
+        await nextFrames(page, 2);
+      }
+      const promoted1 = page.locator("[data-now-row='promoted-worker-1']");
+      await promoted1.scrollIntoViewIfNeeded();
+      const beforeY = (await boxOf(promoted1)).y;
+      const beforeBox = await boxOf(promoted1);
+      await page.touchscreen.tap(
+        beforeBox.x + beforeBox.width / 2,
+        beforeBox.y + beforeBox.height / 2,
+      );
+      const listbox = page.getByRole("listbox", { name: "Change to" });
+      await expect(listbox).toBeVisible();
+      expect(
+        Math.abs((await boxOf(promoted1)).y - beforeY),
+      ).toBeLessThanOrEqual(1);
+      await page.keyboard.press("Escape");
+      await expect(listbox).toHaveCount(0);
+      await expect(
+        dialog.getByRole("button", { name: "109 workers" }),
+      ).toHaveAttribute("aria-expanded", "true");
+      await expect(promoted1).toHaveAttribute("aria-pressed", "true");
+      expect(
+        Math.abs((await boxOf(promoted1)).y - beforeY),
+      ).toBeLessThanOrEqual(1);
+    }
+  });
+});
+
+async function assertWaitPairsMatch(dialog: Locator): Promise<void> {
+  const positions = await dialog.evaluate((element) => {
+    const oldRows = [
+      ...element.querySelectorAll<HTMLElement>("[data-old-row]"),
+    ];
+    const nowRows = [
+      ...element.querySelectorAll<HTMLElement>("[data-now-row]"),
+    ];
+    return oldRows.map((oldRow) => {
+      const id = oldRow.getAttribute("data-old-row");
+      const nowRow = nowRows.find(
+        (row) => row.getAttribute("data-now-row") === id,
+      );
+      return {
+        id,
+        oldY: oldRow.getBoundingClientRect().y,
+        nowY: nowRow?.getBoundingClientRect().y ?? null,
+      };
+    });
+  });
+  expect(positions.length).toBeGreaterThan(0);
+  for (const row of positions) {
+    expect(row.nowY, `missing Now row ${row.id}`).not.toBeNull();
+    expect(Math.abs(row.oldY - (row.nowY ?? row.oldY))).toBeLessThanOrEqual(1);
+  }
+}
+
+test("the wait opens and shows both thread lists together on desktop", async ({
+  page,
+}) => {
+  const dialog = await openLesson(
+    page,
+    `${fixture("migration-large-task")}?mode=wait&set=threads`,
+  );
+  const before = dialog.getByRole("group", { name: "Before" });
+  const after = dialog.getByRole("group", { name: "After" });
+  const oldFold = before.getByRole("button", { name: "60 chats inside" });
+  const newFold = after.getByRole("button", { name: "60 chats inside" });
+  const [oldFoldBox, newFoldBox] = await Promise.all([
+    boxOf(oldFold),
+    boxOf(newFold),
+  ]);
+  expect(Math.abs(oldFoldBox.y - newFoldBox.y)).toBeLessThanOrEqual(1);
+  await newFold.click();
+  await expect(before.locator("[data-old-row^='thread-']")).toHaveCount(10);
+  await expect(after.locator("[data-now-row^='thread-']")).toHaveCount(10);
+  await assertWaitPairsMatch(dialog);
+  await after.getByRole("button", { name: "Show 50 more" }).click();
+  await expect(before.locator("[data-old-row^='thread-']")).toHaveCount(60);
+  await expect(after.locator("[data-now-row^='thread-']")).toHaveCount(60);
+  await assertWaitPairsMatch(dialog);
+});
+
+test.describe("phone wait lists", () => {
+  test.use({ hasTouch: true });
+
+  test("After opens threads without visiting Before, which then shows the same 60", async ({
+    page,
+  }) => {
+    const dialog = await openPhoneLesson(
+      page,
+      `${fixture("migration-large-task")}?mode=wait&set=threads`,
+    );
+    const after = dialog.getByRole("tabpanel", { name: "After" });
+    const fold = after.getByRole("button", { name: "60 chats inside" });
+    await fold.click();
+    await after.getByRole("button", { name: "Show 50 more" }).click();
+    await expect(
+      after.getByRole("button", { name: /^Thread \d+$/ }),
+    ).toHaveCount(60);
+    await dialog.getByRole("tab", { name: /^Before/ }).click();
+    await expect(
+      dialog
+        .getByRole("tabpanel", { name: "Before" })
+        .getByRole("button", { name: /^Thread \d+$/ }),
+    ).toHaveCount(60);
+  });
+
+  test("the wait shows all unknown threads and known workers from After", async ({
+    page,
+  }) => {
+    const dialog = await openPhoneLesson(
+      page,
+      `${fixture("migration-large-task")}?mode=wait&set=mixed`,
+    );
+    const after = dialog.getByRole("tabpanel", { name: "After" });
+    await after.getByRole("button", { name: "170 chats inside" }).click();
+    for (;;) {
+      const more = after.getByRole("button", { name: /^Show \d+ more$/ });
+      if ((await more.count()) === 0) break;
+      await more.first().click();
+    }
+    await expect(after.locator("[data-now-row^='thread-']")).toHaveCount(60);
+    await expect(after.locator("[data-now-row^='worker-']")).toHaveCount(110);
+  });
+});
+
 test("the Change to menu stays open when a thirteenth worker arrives", async ({
   page,
 }) => {
@@ -523,7 +1161,7 @@ test("opening more workers under a promoted bot opens Before and keeps the press
   ).toBeLessThanOrEqual(1);
 });
 
-test("Show 10 more under a second bot opens Before and keeps the tenth row in place", async ({
+test("Show 10 more under a second bot leaves Before and the first bot as they are", async ({
   page,
 }) => {
   const dialog = await openLesson(
@@ -533,7 +1171,9 @@ test("Show 10 more under a second bot opens Before and keeps the tenth row in pl
   const before = dialog.getByRole("group", { name: "Before" });
   const now = dialog.getByRole("group", { name: "Now" });
   const oldFold = before.getByRole("button", { name: "130 chats inside" });
+  const firstBotFold = now.getByRole("button", { name: "109 workers" });
   await expect(oldFold).toHaveAttribute("aria-expanded", "false");
+  await expect(firstBotFold).toHaveAttribute("aria-expanded", "false");
   await now.getByRole("button", { name: "20 workers" }).click();
   const rows = now.locator("[data-now-row^='promoted-worker-']");
   await expect(rows).toHaveCount(10);
@@ -544,11 +1184,9 @@ test("Show 10 more under a second bot opens Before and keeps the tenth row in pl
   const beforeY = await boxOf(tenth);
   const buttonY = await boxOf(more);
   await more.click();
-  await expect(oldFold).toHaveAttribute("aria-expanded", "true");
+  await expect(oldFold).toHaveAttribute("aria-expanded", "false");
+  await expect(firstBotFold).toHaveAttribute("aria-expanded", "false");
   await expect(rows).toHaveCount(20);
-  await expect(
-    before.locator("[data-old-row^='promoted-worker-']"),
-  ).toHaveCount(20);
   expect(Math.abs((await boxOf(tenth)).y - beforeY.y)).toBeLessThanOrEqual(1);
   expect(
     Math.abs((await boxOf(rows.nth(10))).y - buttonY.y),
@@ -761,13 +1399,15 @@ async function openWaitBefore(page: Page, width: number): Promise<Locator> {
       "true",
     );
   }
-  const beforeFold = dialog.getByRole("button", { name: "340 chats inside" });
+  const beforeFold = dialog
+    .getByRole("button", { name: "340 chats inside" })
+    .first();
   if ((await beforeFold.getAttribute("aria-expanded")) === "false") {
     await beforeFold.focus();
     await page.keyboard.press("Enter");
   }
   await expect(beforeFold).toHaveAttribute("aria-expanded", "true");
-  const more = dialog.getByRole("button", { name: "Show 50 more" });
+  const more = dialog.getByRole("button", { name: "Show 50 more" }).first();
   await expect(more).toBeVisible();
   for (let press = 0; press < 3; press += 1) await more.click();
   return dialog;

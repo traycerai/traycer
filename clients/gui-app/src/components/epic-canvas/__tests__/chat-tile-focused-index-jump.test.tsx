@@ -428,6 +428,51 @@ describe("a jump in the Focused view over the Focused index", () => {
     expect(locateRequests).toEqual([]);
   });
 
+  it("takes back a jump before its row arrives and scrolls nothing", async () => {
+    const messages = longChat();
+    const { focused, session } = await openDense({
+      ...allLoaded(messages),
+      focusedTailFrom: 190,
+      detailedTailFrom: 190,
+      scrollHeight: 40_000,
+    });
+    await serveRanges(session, focused);
+    const target = ordinalIn(focused, "message-person");
+    locate = () => ({
+      found: true,
+      ordinal: target,
+      epoch: FOCUSED_EPOCH,
+      rowId: "message-person",
+      blockId: null,
+    });
+    await serveRanges(session, focused);
+    expect(mountedRow("message-person")).toBeNull();
+
+    const takeBack = jumpTo({ kind: "message", messageId: "message-person" });
+    await settleLegendList();
+    const before = scrollTop();
+    expect(
+      session.rangeRequests.some(
+        (request) =>
+          request.fromOrdinal <= target && request.toOrdinal >= target,
+      ),
+    ).toBe(true);
+
+    act(takeBack);
+    await serveRanges(session, focused);
+
+    expect(scrollTop()).toBe(before);
+    expect(
+      useChatTranscriptJumpStore.getState().requestsByTileId[
+        CHAT_ARTIFACT.instanceId
+      ],
+    ).toBeUndefined();
+    const handle = __getChatSessionRegistryForTests()
+      .listHandles()
+      .find((each) => each.chatId === CHAT_ARTIFACT.id);
+    expect(handle?.store.getState().heldJumpOrdinals).toEqual([]);
+  });
+
   it("keeps Focused when a message has not arrived", async () => {
     await openDense(allLoaded(personTurns()));
     jumpTo({ kind: "message", messageId: "message-not-here" });
@@ -703,6 +748,21 @@ describe("a jump in the Focused view over the Focused index", () => {
     expect(scrollTop()).not.toBe(landed);
     expect(focusedOnScreen()).toBe(false);
     expect(readCourierDetailedView(CHAT_ARTIFACT.id, "new")).toBe(true);
+  });
+
+  it("takes back a hidden link before the new Detailed list loads", async () => {
+    const finishLoading = await openWithDetailedWaiting();
+    const takeBack = jumpTo({ kind: "message", messageId: hiddenLink });
+    await settleLegendList();
+    expect(readCourierDetailedView(CHAT_ARTIFACT.id, "new")).toBe(true);
+    expect(focusedOnScreen()).toBe(true);
+
+    act(takeBack);
+    await finishLoading();
+
+    expect(focusedOnScreen()).toBe(false);
+    expect(highlighted()).toBe(0);
+    expect(mountedRow("assistant:turn-message-silent")).toBeNull();
   });
 
   it("lands a newer link after a wheel cancels the first lookup", async () => {

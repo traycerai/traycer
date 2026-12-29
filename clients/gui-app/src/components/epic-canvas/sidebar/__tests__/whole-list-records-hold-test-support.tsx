@@ -1,9 +1,9 @@
 /**
  * A task served as a whole list (`epic.state.subscribe@1`) by a computer that
  * names no artifact pair. While either its records or its status stream is
- * being reopened, the list already drawn keeps its row menu, Delete dialog,
- * Rename draft and bulk selection. Rename can queue during the hold, while
- * Delete confirmation waits for current membership. A refusal for good replaces the panel with the task's error.
+ * being reopened, the list already drawn keeps its row menu, Rename draft
+ * and bulk selection. Rename and Delete can queue during the hold. A refusal
+ * for good replaces the panel with the task's error.
  */
 import {
   act,
@@ -14,6 +14,7 @@ import {
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, vi } from "vitest";
+import type { ReactNode } from "react";
 import {
   poolHostDirectoryEntry,
   POOL_HOST_ID,
@@ -28,7 +29,10 @@ import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { bodySeed } from "@/lib/host/test-support/fake-index-export-stream-client";
 import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import { epicStateSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/state-subscribe";
+import {
+  epicStateSubscribeServerFrameSchemaV11,
+  epicStateSubscribeServerFrameSchemaV18,
+} from "@traycer/protocol/host/epic/state-subscribe";
 import { EPIC_ID, TAB_ID, Sidebar } from "./whole-list-records-hold-sidebar";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { taskPanelLayout } from "@/components/task-bots/task-panel/__tests__/task-panel-virtual-layout";
@@ -54,7 +58,6 @@ import type {
   OpenEpicStoreHandle,
 } from "@/stores/epics/open-epic/store";
 import type { RuntimeWorkerLike } from "@/stores/epics/open-epic/runtime/worker/spawn-epic-runtime-worker";
-import { projectionHasCurrentArtifactMembership } from "@/lib/registries/artifact-index-seam";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
@@ -161,10 +164,6 @@ interface SubscribeWatch {
   readonly count: (method: string) => number;
   /** Ask before the act that causes it. */
   readonly next: (method: string) => Promise<ServedSubscription>;
-  readonly onNext: (
-    method: string,
-    answer: (subscription: ServedSubscription) => void,
-  ) => void;
 }
 
 /** The subscribes the pool receives, as it receives them. */
@@ -193,9 +192,6 @@ function watchSubscribes(endpoint: FakePoolEndpoint): SubscribeWatch {
   endpoint.observer = observer;
   return {
     count: (method) => methods.filter((seen) => seen === method).length,
-    onNext: (method, answer) => {
-      waiting.set(method, answer);
-    },
     next: (method) =>
       new Promise((resolve) => {
         waiting.set(method, resolve);
@@ -247,6 +243,7 @@ function wholeList() {
 }
 
 export interface ServedTask {
+  readonly endpoint: FakePoolEndpoint;
   readonly wire: SubscribeWatch;
   readonly status: ServedSubscription;
   records: ServedSubscription;
@@ -254,7 +251,14 @@ export interface ServedTask {
 }
 
 /** Mounts the sidebar over the pool transport and serves it the whole list. */
-async function serveWholeListTask(): Promise<ServedTask> {
+function serveWholeListTask(): Promise<ServedTask> {
+  return serveWholeListWith(<Sidebar />, `epic-sidebar-item-${ARTIFACT_ID}`);
+}
+
+export async function serveWholeListWith(
+  content: ReactNode,
+  rowTestId: string,
+): Promise<ServedTask> {
   const endpoint = new FakePoolEndpoint("wss://pool.test/whole-list-hold", {
     omittedStreamMethods: [],
     acknowledgeOpen: true,
@@ -304,7 +308,7 @@ async function serveWholeListTask(): Promise<ServedTask> {
       <TooltipProvider>
         <EpicSessionLifecycleBridge>
           <TestEpicSessionTab epicId={EPIC_ID} tabId={TAB_ID}>
-            <Sidebar />
+            {content}
           </TestEpicSessionTab>
         </EpicSessionLifecycleBridge>
       </TooltipProvider>
@@ -323,8 +327,30 @@ async function serveWholeListTask(): Promise<ServedTask> {
   act(() =>
     records.socket.sendStreamFrame(records.streamId, wholeList(), null),
   );
-  await screen.findByTestId(`epic-sidebar-item-${ARTIFACT_ID}`);
-  return { wire, status, records, queries };
+  await screen.findByTestId(rowTestId);
+  return { endpoint, wire, status, records, queries };
+}
+
+export function deliverWholeListRemoval(task: ServedTask, title: string): void {
+  const record = laneArtifactRecord({
+    id: ARTIFACT_ID,
+    kind: "spec",
+    title,
+    parentId: null,
+    revision: 2,
+  });
+  const delta = epicStateSubscribeServerFrameSchemaV18.parse({
+    kind: "delta",
+    hasBinaryPayload: false,
+    authorityEpoch: AUTHORITY_EPOCH,
+    seq: 1,
+    epicMeta: null,
+    artifactUpserts: [],
+    artifactTombstones: [{ ...record, deletedAt: "2026-12-28T13:32:00.000Z" }],
+    commentThreadUpserts: [],
+    commentThreadRemovals: [],
+  });
+  task.records.socket.sendStreamFrame(task.records.streamId, delta, null);
 }
 
 /** Serves the newly opened records subscription and then the export's body. */
@@ -369,7 +395,7 @@ function retryableRefusal(socket: PoolEndpointSocket, streamId: number): void {
 }
 
 /** Ends the records stream alone and leaves its replacement unanswered. */
-async function holdRecords(task: ServedTask): Promise<() => Promise<void>> {
+async function holdRecords(task: ServedTask): Promise<void> {
   const reopened = task.wire.next("epic.state.subscribe");
   act(() => retryableRefusal(task.records.socket, task.records.streamId));
   const replacement = await act(() => reopened);
@@ -377,20 +403,10 @@ async function holdRecords(task: ServedTask): Promise<() => Promise<void>> {
   // A build that names no mode for this status has none to withdraw.
   await act(() => storeReaches((state) => state.artifactRecordMode === null));
   expect(task.wire.count("epic.status.subscribe")).toBe(1);
-  return async () => {
-    await act(async () => {
-      replacement.socket.sendStreamFrame(
-        replacement.streamId,
-        wholeList(),
-        null,
-      );
-      await storeReaches(projectionHasCurrentArtifactMembership);
-    });
-  };
 }
 
 /** Ends the status stream alone and leaves its replacement unanswered. */
-async function holdStatus(task: ServedTask): Promise<() => Promise<void>> {
+async function holdStatus(task: ServedTask): Promise<void> {
   const recordsBeforeHold = task.wire.count("epic.state.subscribe");
   const reopened = task.wire.next("epic.status.subscribe");
   act(() => retryableRefusal(task.status.socket, task.status.streamId));
@@ -401,19 +417,6 @@ async function holdStatus(task: ServedTask): Promise<() => Promise<void>> {
   );
   await act(() => storeReaches((state) => state.artifactRecordMode === null));
   expect(task.wire.count("epic.state.subscribe")).toBe(recordsBeforeHold);
-  return async () => {
-    task.wire.onNext("epic.state.subscribe", ({ socket, streamId }) =>
-      socket.sendStreamFrame(streamId, wholeList(), null),
-    );
-    act(() =>
-      replacement.socket.sendStreamFrame(
-        replacement.streamId,
-        poolStatusLaneSnapshot(AUTHORITY_EPOCH),
-        null,
-      ),
-    );
-    await act(() => storeReaches(projectionHasCurrentArtifactMembership));
-  };
 }
 
 function openRowMenu(): void {

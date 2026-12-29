@@ -1,5 +1,74 @@
 import type { DisplacedDraftRecovery } from "./landing-send-operations";
 
+export type LandingMirrorSave = {
+  readonly storeId: string;
+  readonly revision: number;
+  readonly scope: string;
+  readonly digest: string;
+  readonly outstandingDigest?: string;
+  readonly editToken?: string;
+};
+
+function mirrorSave(value: unknown): LandingMirrorSave | null {
+  if (
+    !value ||
+    typeof value !== "object" ||
+    !("revision" in value) ||
+    !("storeId" in value) ||
+    !("scope" in value) ||
+    !("digest" in value)
+  )
+    return null;
+  const { revision, storeId, scope, digest } = value;
+  if (
+    typeof revision !== "number" ||
+    !Number.isSafeInteger(revision) ||
+    revision <= 0 ||
+    typeof storeId !== "string" ||
+    typeof scope !== "string" ||
+    typeof digest !== "string"
+  )
+    return null;
+  const outstandingDigest =
+    "outstandingDigest" in value ? value.outstandingDigest : null;
+  return {
+    revision,
+    storeId,
+    scope,
+    digest,
+    ...("editToken" in value && typeof value.editToken === "string"
+      ? { editToken: value.editToken }
+      : {}),
+    ...(typeof outstandingDigest === "string" ? { outstandingDigest } : {}),
+  };
+}
+
+export function parseLandingMirrorSaves(row: Record<string, unknown>) {
+  const mirrorBase = mirrorSave(row.mirrorBase);
+  const mirrorOutstanding = mirrorSave(row.mirrorOutstanding);
+  return {
+    ...(mirrorBase && !mirrorBase.outstandingDigest ? { mirrorBase } : {}),
+    ...(mirrorOutstanding?.outstandingDigest ? { mirrorOutstanding } : {}),
+  };
+}
+
+// A folder change needs its own save and sibling identity, but must not
+// prevent recovery of the fallback editor document. Once the editor changed,
+// keep that fact through later folder changes, even after undo or restart.
+// Older opaque IDs conservatively count as editor changes.
+const metadataPrefix = "metadata:";
+
+export function hasLandingEditorEdit(editId: string | undefined): boolean {
+  return editId !== undefined && !editId.startsWith(metadataPrefix);
+}
+
+export function landingMetadataEditId(
+  previous: string | undefined,
+  next: string,
+): string {
+  return hasLandingEditorEdit(previous) ? next : metadataPrefix + next;
+}
+
 export interface LandingRecoveryUpgrade {
   readonly token: string;
   readonly previousFingerprint: string;

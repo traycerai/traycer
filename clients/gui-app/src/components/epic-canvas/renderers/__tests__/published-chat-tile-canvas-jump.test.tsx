@@ -40,14 +40,14 @@ describe("Transcript jumps in published chat tiles", () => {
         messageId: accepted ? "m-user" : "m-assistant",
       } as const;
       const ask = () =>
-        act(() =>
+        act(() => {
           jumps.requestJump({
             tileInstanceId: node.instanceId,
             chatId: node.id,
             publicId: null,
             target,
-          }),
-        );
+          });
+        });
       openCanvasChat(node);
       renderCanvas();
       await advanceLegendListTime(0);

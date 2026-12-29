@@ -6,6 +6,7 @@ import {
   markSandboxDelivery,
   markSandboxDeliveryListed,
   markSandboxDeliveryReadiness,
+  type AgentGate,
   type SandboxDeliveryOutcome,
 } from "@/lib/sandboxes/sandbox-delivery-timing";
 import {
@@ -1497,8 +1498,9 @@ function PendingSendDelivery(
   );
   useEarlyImageUpload(send, stage, client);
   const delivering = stage.phase === "handoff" && stage.failure === null;
-  const { agentsAnswered, providersAnswered } = requested;
-  useEffect(() => {
+  const { agentsAnswered, providersAnswered, gate } = requested;
+  // Open the delivery before the scoped query's mount dispatch can attach its hint.
+  useLayoutEffect(() => {
     if (delivering)
       markSandboxDeliveryReadiness(
         send.id,
@@ -1506,6 +1508,7 @@ function PendingSendDelivery(
         {
           agents: agentsAnswered,
           providers: providersAnswered,
+          gate,
         },
         stage,
       );
@@ -1515,6 +1518,7 @@ function PendingSendDelivery(
     environment,
     agentsAnswered,
     providersAnswered,
+    gate,
     stage,
   ]);
   const waitingForEarlierRequest = usePreparingDeliveries((running) => {
@@ -1900,6 +1904,7 @@ function usePendingProbeRefresh(
 }
 
 interface PendingAgentReadiness {
+  readonly gate: AgentGate | undefined;
   readonly readiness: RequestedAgentReadiness | null;
   readonly profileId: string | null;
   readonly profiles: ReadonlyArray<ProviderProfile> | undefined;
@@ -2018,10 +2023,17 @@ function useRequestedAgentOnHost(input: {
     answeredAt: harnesses.dataUpdatedAt,
     askAgain: refetchHarnesses,
   });
+  const activeChat = active && isNewChat;
+  const launchReady = baseReadiness?.kind === "ready";
   const defaultAccount = useFirstMessageDefaultProfileId({
-    client: active && isNewChat ? client : null,
+    pendingSandbox: {
+      fullEntryHash: providers.entryHash,
+      hintBuilt: (attempt) =>
+        markSandboxDelivery(send.id, attempt === 1 ? "hint1" : "hint2"),
+    },
+    client: activeChat ? client : null,
     requestId: send.id,
-    active: active && isNewChat && baseReadiness?.kind === "ready",
+    active: activeChat && launchReady,
     hostId,
     harnessId,
     profileId: send.settings.profileId,
@@ -2056,8 +2068,10 @@ function useRequestedAgentOnHost(input: {
     void refetchProviders({ cancelRefetch: false });
     void refetchScopedProvider?.({ cancelRefetch: false });
   }, [refetchHarnesses, refetchProviders, refetchScopedProvider]);
+  const gate = launchReady ? defaultAccount.decision : "pending-executable";
   return {
     readiness,
+    gate: isNewChat ? gate : undefined,
     profileId: defaultAccount.profileId,
     profiles,
     removedProfiles,

@@ -13,6 +13,9 @@ import { dirname, join } from "node:path";
 import { hexHashesIn } from "../draft-images/draft-image-store";
 import {
   UNSENT_EDIT_PREFIX,
+  canBindLandingRevision,
+  sentLandingSchema,
+  type SentLanding,
   chatDraftRestoreClaimSchema,
   chatDraftSendSchema,
   chatRecoveryDraftId,
@@ -156,6 +159,7 @@ interface TakenDraftReceipt {
 /** Only the accepted operation can reserve a staged retirement. A failed
  * write keeps its original ownership check, never a renderer callback. */
 export interface StagedLandingRetirement {
+  readonly sentLanding?: SentLanding;
   readonly scopeHash: string;
   readonly retryState: () => "ready" | "held" | "stale";
   /** Write the committed retirement's lineage; whether it is recorded now. */
@@ -942,6 +946,7 @@ export class LandingSendStore {
   }
 
   private siblings?: {
+    kept(): ReadonlyMap<string, NonNullable<SiblingCopies["keptSource"]>>;
     plan(
       windowId: string,
       draftId: string,
@@ -3518,6 +3523,7 @@ export class LandingSendStore {
       !this.accountEvidenceReady() ||
       this.hasInMemoryDeletes() ||
       this.supersededDraftIds.has(draftId) ||
+      (staged.sentLanding && staged.sentLanding.accountId !== accountId) ||
       this.options.ledger.clearFence()?.revision !== clearRevision ||
       this.retiredState(draftId) !== "live" ||
       (published !== undefined &&
@@ -3526,6 +3532,7 @@ export class LandingSendStore {
     )
       return false;
     const deleteTarget =
+      staged.sentLanding ??
       published ??
       (mirrorHostId === null ? null : { accountId, hostId: mirrorHostId });
     const confirmedAt =
@@ -3625,13 +3632,16 @@ export class LandingSendStore {
     const { state } = this.status;
     const { delivery, confirmedAt } = intent;
     const retired = state.retirements.entries.has(draftId);
+    const keptSource = this.siblings?.kept().get(draftId);
     let retirements = retireLandingDraftId(
       state.retirements,
       draftId,
       intent.staged === undefined
         ? undefined
         : { stagedScopeHash: intent.staged.scopeHash },
-      intent.siblingCopies,
+      keptSource
+        ? { ...(intent.siblingCopies ?? { plans: {} }), keptSource }
+        : intent.siblingCopies,
     );
     if (confirmedAt !== null)
       retirements = confirmLandingDraftHostDelete(
@@ -3784,24 +3794,38 @@ export class LandingSendStore {
       draftId,
       hostId,
       accountId,
+      bind,
     }: Extract<LandingSendsRequest, { readonly kind: "resolve-delete-target" }>,
     state: LandingSendsState,
   ): LandingSendsAnswer {
+    const delivery = state.deliveries.find((row) => row.draftId === draftId);
+    const target = delivery?.deleteTarget;
+    const proof = target?.landing;
     if (
       this.isRetiredAccount(accountId) ||
       hostDeleteConfirmed(state, draftId) ||
-      !state.deliveries.some(
-        (delivery) =>
-          delivery.draftId === draftId && delivery.deleteTarget === null,
-      )
+      !delivery ||
+      (bind
+        ? !this.isCurrentDraftAccount(accountId) ||
+          target?.hostId !== hostId ||
+          target.accountId !== accountId ||
+          proof?.operationId !== bind.operationId ||
+          !canBindLandingRevision(proof, bind.revision)
+        : target !== null)
     )
       return unchanged({ kind: "stale", view: this.viewOf(state) });
+    const deleteTarget =
+      bind && proof
+        ? {
+            hostId,
+            accountId,
+            landing: { ...proof, boundRevision: bind.revision },
+          }
+        : { hostId, accountId };
     const next = {
       ...state,
-      deliveries: state.deliveries.map((delivery) =>
-        delivery.draftId === draftId && delivery.deleteTarget === null
-          ? { ...delivery, deleteTarget: { hostId, accountId } }
-          : delivery,
+      deliveries: state.deliveries.map((row) =>
+        row === delivery ? { ...row, deleteTarget } : row,
       ),
     };
     if (!this.commit(next, "resolve-delete-target"))
@@ -3829,6 +3853,11 @@ export class LandingSendStore {
       delivery?.deleteTarget?.hostId !== request.hostId ||
       delivery.deleteTarget.accountId !== request.accountId ||
       delivery.deleteTarget.retract !== request.retract ||
+      delivery.deleteTarget.landing?.operationId !==
+        request.landing?.operationId ||
+      delivery.deleteTarget.landing?.storeId !== request.landing?.storeId ||
+      delivery.deleteTarget.landing?.expectedRevision !==
+        request.landing?.expectedRevision ||
       !this.final(revision, scoped ? draftId : undefined)
     )
       return unchanged({ kind: "stale", view: this.viewOf(state) });
@@ -3870,7 +3899,8 @@ export class LandingSendStore {
     const { state } = this.status;
     const scrubbed = withoutConfirmedDeleteTargets(state);
     const deliveries = scrubbed.filter(
-      ({ draftId, revision }) =>
+      ({ draftId, revision, deleteTarget }) =>
+        deleteTarget?.landing !== undefined ||
         revision > this.removalsWrittenUpTo ||
         !hostDeleteConfirmed(state, draftId),
     );
@@ -3900,6 +3930,27 @@ export class LandingSendStore {
       ),
     ];
     const deliveries: LandingDelivery[] = [];
+    const kept = new Map(this.siblings?.kept());
+    for (const [id, entry] of state.retirements.entries) {
+      if (entry.siblingCopies?.keptSource)
+        kept.set(id, entry.siblingCopies.keptSource);
+    }
+    const keptByDraft = new Map<
+      string,
+      NonNullable<LandingDelivery["keptEdits"]>
+    >();
+    for (const [successorId, { draftId, digest, earlier }] of kept) {
+      const retired = state.retirements.entries.has(successorId);
+      keptByDraft.set(draftId, [
+        ...(keptByDraft.get(draftId) ?? []),
+        ...(earlier ?? []).map((value) => ({
+          successorId,
+          digest: value,
+          retired,
+        })),
+        { successorId, digest, retired },
+      ]);
+    }
     for (const { draftId, revision, deleteTarget } of durableDeliveries) {
       const taking = this.takenDraftReceipts.has(draftId);
       if (this.indexHeld && !this.freshDraftIds.has(draftId) && !taking)
@@ -3909,6 +3960,19 @@ export class LandingSendStore {
       deliveries.push({
         draftId,
         revision,
+        ...(deleteTarget?.landing &&
+        this.isCurrentDraftAccount(deleteTarget.accountId)
+          ? {
+              ...(kept.size
+                ? { keptEdits: keptByDraft.get(draftId) ?? [] }
+                : {}),
+              sentLanding: {
+                hostId: deleteTarget.hostId,
+                accountId: deleteTarget.accountId,
+                landing: deleteTarget.landing,
+              },
+            }
+          : {}),
         deleteTarget:
           hostDeleteConfirmed(state, draftId) && !taking ? null : deleteTarget,
         final: this.final(revision, taken ? draftId : undefined),
@@ -4414,6 +4478,7 @@ function withoutConfirmedDeleteTargets(
 ): readonly StoredDelivery[] {
   const deliveries = state.deliveries.map((delivery) =>
     delivery.deleteTarget !== null &&
+    !delivery.deleteTarget.landing &&
     hostDeleteConfirmed(state, delivery.draftId)
       ? { ...delivery, deleteTarget: null }
       : delivery,
@@ -4838,6 +4903,8 @@ function parseDelivery(
 }
 
 function parseDeleteTarget(value: unknown): LandingDraftDeleteTarget | null {
+  if (isRecord(value) && "landing" in value)
+    return sentLandingSchema.safeParse(value).data ?? null;
   return isRecord(value) &&
     typeof value.hostId === "string" &&
     typeof value.accountId === "string"

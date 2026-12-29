@@ -17,6 +17,8 @@ export interface FoundThere {
   readonly isNone: boolean;
   /** How many of them are not shown. */
   readonly more: number;
+  /** The one before the first of those. */
+  readonly last: string | null;
   readonly showMore: () => void;
 }
 
@@ -83,9 +85,11 @@ export function useSearch(props: {
   const foundIn = (chats: ReadonlySet<BeforeNowChat>): FoundThere => {
     const there = matches.filter((chat) => chats.has(chat));
     const rest = there.flatMap(({ id }) => (shown.has(id) ? [] : [id]));
+    const cut = there.findIndex(({ id }) => !shown.has(id));
     return {
       isNone: there.length === 0,
       more: rest.length,
+      last: cut > 0 ? there[cut - 1].id : null,
       showMore: () => {
         const next = rest.slice(0, MORE_AT_ONCE);
         setHeld({ wanted, ids: new Set([...seen, ...next]) });

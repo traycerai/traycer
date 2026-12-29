@@ -159,7 +159,9 @@ export function TabNavigationRouteBridge(): null {
       );
     };
     const unsubscribe = router.history.subscribe(observe);
+    const stopFollowing = tabNavigationController.followKeptDraftRoutes();
     return () => {
+      stopFollowing();
       unsubscribe();
       tabNavigationController.setLocationReader(null);
       tabNavigationController.setNavigator(null);

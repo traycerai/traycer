@@ -4310,6 +4310,45 @@ describe("ChatMessages scroll policy", () => {
       expect(replaced.deref() === undefined).toBe(true);
     });
 
+    it("keeps a taken-back block jump from centring its card", async () => {
+      const messages = blockJumpRows();
+      const instanceId = "take-back-before-centring";
+      const takeBack = useChatTranscriptJumpStore.getState().requestJump({
+        tileInstanceId: instanceId,
+        chatId: "chat",
+        publicId: null,
+        target: { kind: "block", blockId: "jump-block" },
+      });
+      const jump =
+        useChatTranscriptJumpStore.getState().requestsByTileId[instanceId];
+      const settled = vi.fn(() => takeBack());
+      const view = renderChatMessages({
+        messages,
+        instanceId,
+        onScrollRequestSettled: settled,
+      });
+      await settleLegendList();
+      const block = document.querySelector<HTMLElement>(
+        '[data-block-id="jump-block"]',
+      );
+      if (block === null) throw new Error("Expected a mounted block");
+      const scrollIntoView = vi.spyOn(block, "scrollIntoView");
+
+      view.rerenderWith({
+        scrollRequest: {
+          kind: "message",
+          messageId: messages[3].id,
+          blockId: "jump-block",
+          requestId: 702,
+          jump,
+        },
+      });
+      await waitFor(() => expect(settled).toHaveBeenCalledWith(702, "landed"));
+      await advanceLegendListTime(CHAT_NAVIGATION_HIGHLIGHT_DURATION_MS);
+
+      expect(scrollIntoView).not.toHaveBeenCalled();
+    });
+
     it("rejects a clamped block whose mounted row has left the slice", async () => {
       const messages = blockJumpRows();
       const target = messages[3];

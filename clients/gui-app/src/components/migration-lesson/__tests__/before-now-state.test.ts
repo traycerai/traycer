@@ -5,7 +5,9 @@ import {
   type BeforeNowPair,
 } from "@/components/migration-lesson/before-now-pairs";
 import {
+  JUST_OPENED,
   NOTHING_LIT_OR_OPEN,
+  type BeforeNowSide,
   foldsBefore,
   oldChatsInside,
   shownRows,
@@ -55,75 +57,119 @@ function ids(shown: {
   return shown.rows.map(({ chat: row }) => row.id);
 }
 
-function pairWithWorkers(
-  pair: BeforeNowPair,
-  workers: readonly BeforeNowChat[],
-): BeforeNowPair {
-  const now = pair.now.map((group) => ({
-    ...group,
-    workers: workers.map((row) => ({ chat: row, depth: 0 })),
-  }));
-  return { ...pair, now };
+function groupPair(options: {
+  readonly oldWorkers: number;
+  readonly promotedWorkers: readonly number[];
+}): readonly BeforeNowChat[] {
+  const parent = chat("parent", "bot", null);
+  const oldChildren = Array.from({ length: options.oldWorkers }, (_, index) => {
+    const id = `parent-worker-${String(index + 1)}`;
+    const promoted = options.promotedWorkers.includes(index + 1);
+    return {
+      ...chat(id, promoted ? "bot" : "worker", "parent"),
+      ...(promoted ? { isUnder: null } : {}),
+    };
+  });
+  const promotedChildren = options.promotedWorkers.flatMap((botNumber) => {
+    const id = `parent-worker-${String(botNumber)}`;
+    const count = botNumber === options.promotedWorkers[0] ? 60 : 20;
+    return Array.from({ length: count }, (_, index) =>
+      chat(`${id}-child-${String(index + 1)}`, "worker", id),
+    );
+  });
+  return [parent, ...oldChildren, ...promotedChildren];
+}
+
+function firstGroup(pairs: readonly BeforeNowPair[]): BeforeNowPair {
+  return pairs[0];
 }
 
 describe("before and now list state", () => {
   it("keeps the 12 shown chats when a 13th arrives", () => {
     const before = beforeNowPairs(oldGroup(12));
+    const list = workersOf(firstGroup(before).now[0]);
     const state = withSeen(
-      { ...NOTHING_LIT_OR_OPEN, open: new Set(["now bot"]) },
+      {
+        ...NOTHING_LIT_OR_OPEN,
+        open: new Map([[list.topId, JUST_OPENED]]),
+      },
       before,
+      true,
     );
     const after = beforeNowPairs(oldGroup(13));
-    const next = withSeen(state, after);
+    const next = withSeen(state, after, true);
 
-    expect(ids(shownRows(next, workersOf(after[0].now[0])))).toHaveLength(13);
+    expect(
+      ids(shownRows(next, workersOf(firstGroup(after).now[0]))),
+    ).toHaveLength(13);
   });
 
   it("keeps 100 shown chats when a new chat is inserted before them", () => {
     const before = beforeNowPairs(oldGroup(340));
+    const top = firstGroup(before);
+    const list = workersOf(top.now[0]);
     const initially = {
       ...NOTHING_LIT_OR_OPEN,
-      open: new Set(["now bot"]),
-      seen: new Set(
-        Array.from(
-          { length: 100 },
-          (_, index) => `now worker-${String(index + 1)}`,
-        ),
-      ),
+      foldsBefore: true,
+      open: new Map([
+        [
+          list.topId,
+          {
+            chats: new Set(
+              Array.from(
+                { length: 100 },
+                (_, index) => `worker-${String(index + 1)}`,
+              ),
+            ),
+            whole: new Set<BeforeNowSide>(),
+          },
+        ],
+      ]),
     };
-    const list = [
-      before[0].now[0].top,
+    const listAfter = [
+      top.now[0].top,
       chat("new-worker", "worker", "bot"),
       ...oldGroup(340).slice(1),
     ];
-    const after = beforeNowPairs(list);
-    const next = withSeen(initially, after);
-    const shown = shownRows(next, workersOf(after[0].now[0]));
+    const after = beforeNowPairs(listAfter);
+    const next = withSeen(initially, after, true);
+    const shown = shownRows(next, workersOf(firstGroup(after).now[0]));
 
-    expect(shown.rows.map(({ chat: row }) => row.id)).toContain("worker-100");
-    expect(shown.rows.map(({ chat: row }) => row.id)).toContain("new-worker");
+    expect(ids(shown)).toContain("worker-100");
+    expect(ids(shown)).toContain("new-worker");
     expect(shown.more).toBe(240);
   });
 
   it("opens an empty list to its first ten when its chats arrive", () => {
     const empty = beforeNowPairs([chat("bot", "bot", null)]);
-    const state = { ...NOTHING_LIT_OR_OPEN, open: new Set(["now bot"]) };
-    const initiallySeen = withSeen(state, empty);
+    const emptyList = workersOf(firstGroup(empty).now[0]);
+    const state = withSeen(
+      {
+        ...NOTHING_LIT_OR_OPEN,
+        open: new Map([[emptyList.topId, JUST_OPENED]]),
+      },
+      empty,
+      true,
+    );
     const later = beforeNowPairs(oldGroup(340));
-    const next = withSeen(initiallySeen, later);
+    const next = withSeen(state, later, true);
+    const list = workersOf(firstGroup(later).now[0]);
 
-    expect(shownRows(next, workersOf(later[0].now[0])).rows).toHaveLength(10);
-    expect(next.whole.has("now bot")).toBe(false);
-    expect(empty[0].now[0].workers).toHaveLength(0);
+    expect(shownRows(next, list).rows).toHaveLength(10);
+    expect(shownRows(next, list).more).toBe(330);
+    expect(firstGroup(empty).now[0].workers).toHaveLength(0);
   });
 
   it("keeps an unknown chat on Now after its role arrives", () => {
-    const base = beforeNowPairs(oldGroup(60))[0];
+    const base = firstGroup(beforeNowPairs(oldGroup(60)));
     const unknown = { ...chat("late", "not-known", "bot"), isNew: true };
-    const beforeRow = { chat: unknown, depth: 0 };
     const before = {
       ...base,
-      before: [...base.before.slice(0, 4), beforeRow, ...base.before.slice(4)],
+      before: [
+        ...base.before.slice(0, 4),
+        { chat: unknown, depth: 0 },
+        ...base.before.slice(4),
+      ],
     };
     const nowRows = [
       ...Array.from({ length: 14 }, (_, index) =>
@@ -134,147 +180,161 @@ describe("before and now list state", () => {
         chat(`tail-${String(index + 1)}`, "worker", "bot"),
       ),
     ];
-    const unknownPair = pairWithWorkers(before, nowRows);
-    const open = {
-      ...NOTHING_LIT_OR_OPEN,
-      open: new Set(["before bot", "now bot"]),
+    const pair = {
+      ...before,
+      now: before.now.map((group) => ({
+        ...group,
+        workers: nowRows.map((row) => ({ chat: row, depth: 0 })),
+      })),
     };
-    const state = withSeen(open, [unknownPair]);
+    const nowList = workersOf(pair.now[0]);
+    const state = withSeen(
+      {
+        ...NOTHING_LIT_OR_OPEN,
+        open: new Map([["bot", JUST_OPENED]]),
+      },
+      [pair],
+      true,
+    );
     const knownRows = nowRows.map((row) =>
       row.id === "late"
         ? { ...row, kind: "worker" as const, isNew: false }
         : row,
     );
-    const knownPair = pairWithWorkers(unknownPair, knownRows);
-    const next = withSeen(state, [knownPair]);
+    const knownPair = {
+      ...pair,
+      now: pair.now.map((group) => ({
+        ...group,
+        workers: knownRows.map((row) => ({ chat: row, depth: 0 })),
+      })),
+    };
+    const next = withSeen(state, [knownPair], true);
 
-    expect(state.seen.has("before late")).toBe(true);
-    expect(next.seen.has("now late")).toBe(true);
-    expect(
-      shownRows(next, workersOf(knownPair.now[0])).rows.map(
-        ({ chat: row }) => row.id,
-      ),
-    ).toContain("late");
+    expect(ids(shownRows(next, workersOf(knownPair.now[0])))).toContain("late");
+    expect(nowList.topId).toBe("bot");
   });
 
   it("shows 50 more at a time and gives both sides the same final chats", () => {
-    const chats = oldGroup(160);
-    const pairs = beforeNowPairs(chats);
-    let state = withToggled(
-      NOTHING_LIT_OR_OPEN,
-      pairs,
-      workersOf(pairs[0].now[0]),
-    );
-    const list = workersOf(pairs[0].now[0]);
+    const pairs = beforeNowPairs(oldGroup(160));
+    const pair = firstGroup(pairs);
+    const before = oldChatsInside(pair);
+    const now = workersOf(pair.now[0]);
+    let state = withToggled(NOTHING_LIT_OR_OPEN, now);
     const counts: number[] = [];
     for (let index = 0; index < 3; index += 1) {
-      state = withMoreShown(state, pairs, list);
-      counts.push(shownRows(state, list).rows.length);
+      state = withMoreShown(state, now);
+      counts.push(shownRows(state, now).rows.length);
     }
 
     expect(counts).toEqual([60, 110, 160]);
-    expect(shownRows(state, list).more).toBe(0);
-    expect(ids(shownRows(state, oldChatsInside(pairs[0])))).toEqual(
-      ids(shownRows(state, list)),
-    );
+    expect(shownRows(state, now).more).toBe(0);
+    expect(ids(shownRows(state, before))).toEqual(ids(shownRows(state, now)));
   });
 
-  it("opens Before with the workers when a promoted bot has 20 workers", () => {
-    const chats = [
-      chat("parent", "bot", null),
-      ...Array.from({ length: 55 }, (_, index) => {
-        const id = `child-${String(index + 1)}`;
-        return index === 0
-          ? { ...chat(id, "bot", "parent"), isUnder: null }
-          : chat(id, "worker", "parent");
-      }),
-      ...Array.from({ length: 20 }, (_, index) =>
-        chat(`promoted-worker-${String(index + 1)}`, "worker", "child-1"),
-      ),
-    ];
-    const pairs = beforeNowPairs(chats);
-    const parentPair = required(pairs.find(({ id }) => id === "parent"));
-    const promoted = required(
-      parentPair.now.find(({ top }) => top.id === "child-1"),
+  it("shows more under a second bot without changing Before or the first bot", () => {
+    const pairs = beforeNowPairs(
+      groupPair({ oldWorkers: 60, promotedWorkers: [1, 35] }),
     );
-    const state = withMoreShown(
-      { ...NOTHING_LIT_OR_OPEN, open: new Set(["now child-1"]) },
-      pairs,
-      workersOf(promoted),
+    const parent = firstGroup(pairs);
+    const firstBot = required(
+      parent.now.find(({ top }) => top.id === "parent-worker-1"),
     );
+    const secondBot = required(
+      parent.now.find(({ top }) => top.id === "parent-worker-35"),
+    );
+    const beforeList = oldChatsInside(parent);
+    const firstList = workersOf(firstBot);
+    const secondList = workersOf(secondBot);
+    let state = withToggled(
+      { ...NOTHING_LIT_OR_OPEN, foldsBefore: true },
+      beforeList,
+    );
+    state = withToggled(state, firstList);
+    state = withToggled(state, secondList);
+    const beforeRows = ids(shownRows(state, beforeList));
+    const firstRows = ids(shownRows(state, firstList));
 
-    expect(state.open.has("before parent")).toBe(true);
-    expect(shownRows(state, workersOf(promoted)).rows).toHaveLength(20);
-    expect(
-      ids(shownRows(state, oldChatsInside(parentPair))).filter((id) =>
-        id.startsWith("promoted-worker-"),
-      ),
-    ).toEqual(
+    state = withMoreShown(state, secondList);
+
+    expect(ids(shownRows(state, secondList))).toEqual(
       Array.from(
         { length: 20 },
-        (_, index) => `promoted-worker-${String(index + 1)}`,
+        (_, index) => `parent-worker-35-child-${String(index + 1)}`,
       ),
     );
+    expect(ids(shownRows(state, beforeList))).toEqual(beforeRows);
+    expect(ids(shownRows(state, firstList))).toEqual(firstRows);
   });
 
-  it("folds one list without taking another open list's shown chats", () => {
-    const chats = [
-      chat("first", "bot", null),
-      ...Array.from({ length: 15 }, (_, index) =>
-        chat(`a-${index}`, "worker", "first"),
-      ),
-      chat("second", "bot", null),
-      ...Array.from({ length: 15 }, (_, index) =>
-        chat(`b-${index}`, "worker", "second"),
-      ),
-    ];
-    const pairs = beforeNowPairs(chats);
-    const first = workersOf(pairs[0].now[0]);
-    const second = workersOf(pairs[1].now[0]);
-    const open = withToggled(
-      { ...NOTHING_LIT_OR_OPEN, open: new Set([first.key, second.key]) },
-      pairs,
-      first,
-    );
+  it("opens and folds one shared list from either side and shares shown rows", () => {
+    const pairs = beforeNowPairs(oldGroup(60));
+    const pair = firstGroup(pairs);
+    const before = oldChatsInside(pair);
+    const now = workersOf(pair.now[0]);
+    let state = withToggled(NOTHING_LIT_OR_OPEN, before);
 
-    expect(open.open.has(first.key)).toBe(false);
-    expect(ids(shownRows(open, second))).toHaveLength(10);
-    const reopened = withToggled(open, pairs, first);
-    expect(ids(shownRows(reopened, first))).toHaveLength(10);
+    expect(state.open.has(before.topId)).toBe(true);
+    expect(state.open.has(now.topId)).toBe(true);
+    expect(ids(shownRows(state, before))).toEqual(ids(shownRows(state, now)));
+    state = withMoreShown(state, now);
+    expect(ids(shownRows(state, before))).toEqual(ids(shownRows(state, now)));
+    expect(shownRows(state, before).rows).toHaveLength(60);
+    state = withToggled(state, before);
+    expect(state.open.has(now.topId)).toBe(false);
+    state = withToggled(state, now);
+    expect(state.open.has(before.topId)).toBe(true);
+    expect(shownRows(state, before).rows).toHaveLength(10);
   });
 
-  it("gives each change a fresh scroll target and clears it when lit", () => {
-    const pairs = beforeNowPairs(oldGroup(340));
-    const changed = withChanged(NOTHING_LIT_OR_OPEN, pairs, "worker-200");
-    const changedAgain = withChanged(changed, pairs, "worker-200");
-    const lit = withLit(changedAgain, pairs, {
-      chatId: "worker-200",
-      from: "now",
-    });
+  it("folds Before once, based on the first chats in the window", () => {
+    const start51 = beforeNowPairs(oldGroup(50));
+    const start50 = beforeNowPairs(oldGroup(49));
+    const folded = withSeen(NOTHING_LIT_OR_OPEN, start51, true);
+    const unfolded = withSeen(NOTHING_LIT_OR_OPEN, start50, true);
 
-    expect(changedAgain.sought).not.toBe(changed.sought);
+    const downTo50 = beforeNowPairs(oldGroup(49));
+    const backTo51 = beforeNowPairs(oldGroup(50));
+    const upTo51 = beforeNowPairs(oldGroup(50));
+
+    expect(foldsBefore(folded, start51)).toBe(true);
+    expect(foldsBefore(withSeen(folded, downTo50, true), downTo50)).toBe(true);
     expect(
-      shownRows(changed, workersOf(pairs[0].now[0])).rows.map(
-        ({ chat: row }) => row.id,
+      foldsBefore(
+        withSeen(withSeen(folded, downTo50, true), backTo51, true),
+        backTo51,
       ),
-    ).toEqual([
-      ...Array.from(
-        { length: 10 },
-        (_, index) => `worker-${String(index + 1)}`,
-      ),
-      "worker-200",
-    ]);
-    expect(shownRows(changed, workersOf(pairs[0].now[0])).more).toBe(329);
-    expect(shownRows(lit, workersOf(pairs[0].now[0])).rows).toHaveLength(11);
-    expect(changedAgain.sought).toEqual({ chatId: "worker-200" });
-    expect(lit.sought).toBeNull();
+    ).toBe(true);
+    expect(foldsBefore(unfolded, start50)).toBe(false);
+    expect(foldsBefore(withSeen(unfolded, upTo51, true), upTo51)).toBe(false);
+  });
+
+  it("waits for the complete list before settling whether Before starts folded", () => {
+    const twenty = beforeNowPairs(oldGroup(19));
+    const sixty = beforeNowPairs(oldGroup(59));
+    const fifty = beforeNowPairs(oldGroup(49));
+    const partial = withSeen(NOTHING_LIT_OR_OPEN, twenty, false);
+    expect(partial.foldsBefore).toBeNull();
+    expect(foldsBefore(partial, twenty)).toBe(false);
+
+    const settledFolded = withSeen(partial, sixty, false);
+    expect(settledFolded.foldsBefore).toBe(true);
+    expect(foldsBefore(withSeen(settledFolded, fifty, false), fifty)).toBe(
+      true,
+    );
+
+    const settledOpen = withSeen(NOTHING_LIT_OR_OPEN, twenty, true);
+    expect(settledOpen.foldsBefore).toBe(false);
+    expect(foldsBefore(withSeen(settledOpen, sixty, false), sixty)).toBe(false);
   });
 
   it("keeps a lit worker visible past the first ten", () => {
     const pairs = beforeNowPairs(oldGroup(340));
-    const workers = workersOf(pairs[0].now[0]);
-    const open = withToggled(NOTHING_LIT_OR_OPEN, pairs, workers);
-    const lit = withLit(open, pairs, { chatId: "worker-200", from: "now" });
+    const pair = firstGroup(pairs);
+    const workers = workersOf(pair.now[0]);
+    const lit = withLit(NOTHING_LIT_OR_OPEN, pairs, {
+      chatId: "worker-200",
+      from: "now",
+    });
 
     expect(ids(shownRows(lit, workers))).toEqual([
       ...Array.from(
@@ -284,42 +344,31 @@ describe("before and now list state", () => {
       "worker-200",
     ]);
     expect(shownRows(lit, workers).more).toBe(329);
-    expect(ids(shownRows(lit, oldChatsInside(pairs[0])))).toContain(
-      "worker-200",
-    );
+    expect(ids(shownRows(lit, oldChatsInside(pair)))).toContain("worker-200");
   });
 
-  it("shows the final old rows when the first of two promoted lists finishes", () => {
-    const old = [
-      chat("old-parent", "bot", null),
-      { ...chat("first-promoted", "bot", "old-parent"), isUnder: null },
-      ...Array.from({ length: 60 }, (_, index) =>
-        chat(`first-worker-${String(index + 1)}`, "worker", "old-parent"),
-      ),
-      { ...chat("second-promoted", "bot", "old-parent"), isUnder: null },
-      ...Array.from({ length: 20 }, (_, index) =>
-        chat(`second-worker-${String(index + 1)}`, "worker", "old-parent"),
-      ),
-    ].map((row) => {
-      if (row.id.startsWith("first-worker-"))
-        return { ...row, isUnder: "first-promoted" };
-      if (row.id.startsWith("second-worker-"))
-        return { ...row, isUnder: "second-promoted" };
-      return row;
+  it("gives each change a fresh scroll target and clears it when lit", () => {
+    const pairs = beforeNowPairs(oldGroup(340));
+    const list = workersOf(firstGroup(pairs).now[0]);
+    const changed = withChanged(NOTHING_LIT_OR_OPEN, pairs, "worker-200");
+    const changedAgain = withChanged(changed, pairs, "worker-200");
+    const lit = withLit(changedAgain, pairs, {
+      chatId: "worker-200",
+      from: "now",
     });
-    const pairs = beforeNowPairs(old);
-    const parent = required(pairs.find(({ id }) => id === "old-parent"));
-    const promoted = required(
-      parent.now.find(({ top }) => top.id === "first-promoted"),
-    );
-    const firstWorkers = workersOf(promoted);
-    let state = withToggled(NOTHING_LIT_OR_OPEN, pairs, firstWorkers);
-    state = withMoreShown(state, pairs, firstWorkers);
-    const oldRows = shownRows(state, oldChatsInside(parent)).rows.map(
-      ({ chat: row }) => row.id,
-    );
-    expect(oldRows).toContain("second-worker-20");
-    expect(shownRows(state, oldChatsInside(parent)).more).toBe(0);
+
+    expect(changedAgain.sought).not.toBe(changed.sought);
+    expect(ids(shownRows(changed, list))).toEqual([
+      ...Array.from(
+        { length: 10 },
+        (_, index) => `worker-${String(index + 1)}`,
+      ),
+      "worker-200",
+    ]);
+    expect(shownRows(changed, list).more).toBe(329);
+    expect(shownRows(lit, list).rows).toHaveLength(11);
+    expect(changedAgain.sought).toEqual({ chatId: "worker-200" });
+    expect(lit.sought).toBeNull();
   });
 
   it("keeps another open list at 60 when its neighbor folds", () => {
@@ -331,22 +380,22 @@ describe("before and now list state", () => {
       ),
     ];
     const pairs = beforeNowPairs(chats);
-    const first = workersOf(pairs[0].now[0]);
-    const second = workersOf(pairs[1].now[0]);
-    let state = withToggled(NOTHING_LIT_OR_OPEN, pairs, first);
-    state = withToggled(state, pairs, second);
-    state = withMoreShown(state, pairs, second);
-    state = withToggled(state, pairs, first);
+    const first = workersOf(firstGroup(pairs).now[0]);
+    const second = workersOf(required(pairs[1]).now[0]);
+    let state = withToggled(NOTHING_LIT_OR_OPEN, first);
+    state = withToggled(state, second);
+    state = withMoreShown(state, second);
+    state = withToggled(state, first);
     expect(shownRows(state, second).rows).toHaveLength(60);
   });
 
   it("folding and reopening 100 workers resets the shown count to ten", () => {
     const pairs = beforeNowPairs(oldGroup(100));
-    const list = workersOf(pairs[0].now[0]);
-    let state = withToggled(NOTHING_LIT_OR_OPEN, pairs, list);
-    state = withMoreShown(state, pairs, list);
-    state = withToggled(state, pairs, list);
-    state = withToggled(state, pairs, list);
+    const list = workersOf(firstGroup(pairs).now[0]);
+    let state = withToggled(NOTHING_LIT_OR_OPEN, list);
+    state = withMoreShown(state, list);
+    state = withToggled(state, list);
+    state = withToggled(state, list);
     expect(shownRows(state, list).rows).toHaveLength(10);
   });
 
@@ -359,7 +408,7 @@ describe("before and now list state", () => {
         chat(`worker-${String(index + 1)}`, "worker", "bot"),
       ),
     ];
-    const pair = pairWithWorkers(pairs[0], rows);
+    const pair = firstGroup(pairs);
     const withGrey = [
       {
         ...pair,
@@ -370,7 +419,7 @@ describe("before and now list state", () => {
       },
     ];
     const list = workersOf(withGrey[0].now[0]);
-    const state = withToggled(NOTHING_LIT_OR_OPEN, withGrey, list);
+    const state = withToggled(NOTHING_LIT_OR_OPEN, list);
     const shown = shownRows(state, list);
     expect(shown.rows).toHaveLength(12);
     expect(shown.rows.filter(({ chat: row }) => !row.isArchived)).toHaveLength(
@@ -392,45 +441,52 @@ describe("before and now list state", () => {
     ];
     const pairs = beforeNowPairs(old);
     const changed = withChanged(NOTHING_LIT_OR_OPEN, pairs, "worker-200");
+    const parent = firstGroup(pairs);
     const promoted = required(
-      pairs
-        .find(({ id }) => id === "parent")
-        ?.now.find(({ top }) => top.id === "promoted"),
+      parent.now.find(({ top }) => top.id === "promoted"),
     );
-    expect(changed.open.has(workersOf(promoted).key)).toBe(true);
-    expect(changed.open.has("before parent")).toBe(true);
-    expect(
-      shownRows(changed, workersOf(promoted)).rows.map(
-        ({ chat: row }) => row.id,
-      ),
-    ).toContain("worker-200");
+
+    expect(changed.open.has("parent")).toBe(true);
+    expect(changed.open.has(workersOf(promoted).topId)).toBe(true);
+    expect(ids(shownRows(changed, workersOf(promoted)))).toContain(
+      "worker-200",
+    );
   });
 
-  it("folds Before above 50 old chats, excludes a grey parent from the count, and keeps 12 workers open", () => {
-    const fifty = beforeNowPairs(oldGroup(49));
-    const fiftyOne = beforeNowPairs(oldGroup(50));
-    expect(foldsBefore(fifty)).toBe(false);
-    expect(foldsBefore(fiftyOne)).toBe(true);
-
-    const withGreyParent = beforeNowPairs([
-      chat("bot", "bot", null),
-      { ...chat("grey-1", "worker", "bot"), isUnder: "bot", isArchived: true },
-      { ...chat("active-1", "worker", "grey-1"), isUnder: "grey-1" },
-      { ...chat("grey-2", "worker", "bot"), isUnder: "bot", isArchived: true },
-      { ...chat("active-2", "worker", "grey-2"), isUnder: "grey-2" },
-      ...Array.from({ length: 38 }, (_, index) =>
-        chat(`worker-${String(index + 1)}`, "worker", "bot"),
-      ),
-    ]);
-    const pair = withGreyParent[0];
-    const state = withToggled(
-      NOTHING_LIT_OR_OPEN,
-      withGreyParent,
-      workersOf(pair.now[0]),
+  it("shows the last press on one of three bots without changing the other lists or Before", () => {
+    const pairs = beforeNowPairs(
+      groupPair({ oldWorkers: 80, promotedWorkers: [1, 35, 65] }),
     );
-    const shown = shownRows(state, workersOf(pair.now[0]));
+    const parent = firstGroup(pairs);
+    const before = oldChatsInside(parent);
+    const target = workersOf(
+      required(parent.now.find(({ top }) => top.id === "parent-worker-1")),
+    );
+    const others = [35, 65].map((id) =>
+      workersOf(
+        required(
+          parent.now.find(
+            ({ top }) => top.id === `parent-worker-${String(id)}`,
+          ),
+        ),
+      ),
+    );
+    let state = withToggled(
+      { ...NOTHING_LIT_OR_OPEN, foldsBefore: true },
+      before,
+    );
+    state = withToggled(state, target);
+    for (const list of others) state = withToggled(state, list);
+    const beforeRows = ids(shownRows(state, before));
+    const otherRows = others.map((list) => ids(shownRows(state, list)));
 
-    expect(shown.rows.map(({ chat: row }) => row.id)).toHaveLength(12);
-    expect(shown.more).toBe(30);
+    state = withMoreShown(state, target);
+
+    expect(shownRows(state, target).rows).toHaveLength(60);
+    expect(ids(shownRows(state, before))).toEqual(beforeRows);
+    expect(others.map((list) => ids(shownRows(state, list)))).toEqual(
+      otherRows,
+    );
+    expect(otherRows.map((rows) => rows.length)).toEqual([10, 10]);
   });
 });

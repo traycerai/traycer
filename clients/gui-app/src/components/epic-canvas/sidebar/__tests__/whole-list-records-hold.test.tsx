@@ -8,7 +8,7 @@ import {
   expectQueued,
   expectOneQueuedDelete,
 } from "./whole-list-records-hold-test-support";
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
 function menuEntry(action: "rename" | "delete"): HTMLElement {
@@ -44,28 +44,19 @@ describe.each([
       expect(isDisabled(remove)).toBe(false);
     });
 
-    it("keeps an open Delete dialog and confirms after membership recovers", async () => {
+    it("queues one row Delete during the hold without a dialog", async () => {
       const task = await serveWholeListTask();
       openRowMenu();
-      fireEvent.click(
-        await screen.findByTestId(`epic-sidebar-delete-${ARTIFACT_ID}`),
+      const remove = await screen.findByTestId(
+        `epic-sidebar-delete-${ARTIFACT_ID}`,
       );
-      const dialog = await screen.findByRole("dialog");
 
-      const recover = await hold(task);
-
-      expect(screen.getByRole("dialog")).toBe(dialog);
-      const confirm = within(dialog).getByRole<HTMLButtonElement>("button", {
-        name: "Delete",
-      });
-      expect(confirm.disabled).toBe(true);
-      fireEvent.click(confirm);
+      await hold(task);
       expect(queuedWrites()).toBe("[]");
 
-      await recover();
-      await waitFor(() => expect(confirm.disabled).toBe(false));
-      fireEvent.click(confirm);
+      fireEvent.click(remove);
 
+      expect(screen.queryByRole("dialog")).toBeNull();
       await expectOneQueuedDelete();
     });
 

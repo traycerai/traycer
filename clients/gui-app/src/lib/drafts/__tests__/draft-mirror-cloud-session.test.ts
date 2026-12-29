@@ -1,3 +1,4 @@
+import { checkedLandingHost } from "./checked-landing-host";
 /**
  * The session for a team's computer, whose drafts are the person's cloud rows.
  *
@@ -325,6 +326,7 @@ describe("a cloud session's listing", () => {
 
   it("adopts and saves what was typed while a computer of unknown owner could not be listed", async () => {
     registerDraftComputers(new Map([[COMPUTER, null]]));
+    const storeId = checkedLandingHost(COMPUTER);
     let offline = true;
     const upserts: DraftWrite[] = [];
     const session = acquireDraftMirrorSession({
@@ -344,6 +346,7 @@ describe("a cloud session's listing", () => {
                 tombstones: [],
                 snapshotSeq: 0,
                 scopeId: null,
+                storeId,
               });
         },
       }) as never,

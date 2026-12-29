@@ -17,8 +17,8 @@ import {
   type BeforeNowChat,
 } from "@/components/migration-lesson/before-now-pairs";
 import {
+  JUST_OPENED,
   NOTHING_LIT_OR_OPEN,
-  onSide,
   withLit,
 } from "@/components/migration-lesson/before-now-state";
 import { NowView } from "@/components/migration-lesson/before-now-view";
@@ -170,7 +170,7 @@ function Content(props: {
     const lit = { chatId: inFront, from: "before" } as const;
     return {
       ...withLit(NOTHING_LIT_OR_OPEN, pairs, lit),
-      open: new Set([onSide("now", group.top.id)]),
+      open: new Map([[group.top.id, JUST_OPENED]]),
     };
   });
   const view = useLightDoneChange({

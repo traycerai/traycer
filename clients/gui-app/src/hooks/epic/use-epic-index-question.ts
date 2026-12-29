@@ -428,21 +428,3 @@ export function useEpicIndexQuestionWithRecovery<
   );
   return { result, recovering: state === "recovering" };
 }
-
-/**
- * Whether a question ended with nothing to read: its request failed, or its
- * answer is `unavailable` and is not asked again under this confirmation. A
- * `loading` answer still has its recovery ask to come.
- */
-export function useEpicIndexQuestionFailed(
-  question: Pick<
-    SingleHostQueryResult<unknown>,
-    "data" | "entryHash" | "fetchStatus" | "isEnabled" | "isError"
-  >,
-): boolean {
-  const idle = question.isEnabled && question.fetchStatus === "idle";
-  const state = useUnavailableAnswerState(
-    idle && isUnavailableAnswer(question.data) ? question.entryHash : null,
-  );
-  return idle && (question.isError || state === "failed");
-}
