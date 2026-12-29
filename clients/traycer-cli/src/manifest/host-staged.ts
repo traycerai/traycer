@@ -11,7 +11,8 @@ import type { HostStagedRecord as SharedHostStagedRecord } from "@traycer/protoc
 import {
   HOST_STAGED_RECORD_SCHEMA_VERSION as SHARED_HOST_STAGED_RECORD_SCHEMA_VERSION,
   isStructurallyValidStagedExecutablePath,
-  readHostStagedRecordAt as readSharedHostStagedRecordAt,
+  readHostStagedRecordAt,
+  readHostStagedRecordForMutationAt,
 } from "@traycer/protocol/config/installation";
 import type { Environment } from "../runner/environment";
 import { createCliLogger } from "../logger";
@@ -34,17 +35,11 @@ import { hostStagedDir } from "../store/paths";
 export const HOST_STAGED_RECORD_SCHEMA_VERSION =
   SHARED_HOST_STAGED_RECORD_SCHEMA_VERSION;
 export type HostStagedRecord = SharedHostStagedRecord;
-export { isStructurallyValidStagedExecutablePath };
-
-// Reads and validates the sidecar at an explicit directory (rather than
-// always the canonical `hostStagedDir(environment)`) so the same tolerant
-// parser can validate a `staged.old-*` aside candidate during reconcile's
-// aside-recovery step, not just the live `staged/` dir.
-export async function readHostStagedRecordAt(
-  stagedDirPath: string,
-): Promise<HostStagedRecord | null> {
-  return readSharedHostStagedRecordAt(stagedDirPath);
-}
+export {
+  isStructurallyValidStagedExecutablePath,
+  readHostStagedRecordAt,
+  readHostStagedRecordForMutationAt,
+};
 
 // The stage every update decision may act on. A registry stage that a build
 // requiring the ML-DSA countersignature knows did not pass it reads as no
@@ -53,12 +48,25 @@ export async function readHostStagedRecordAt(
 // stage whose evidence cannot be read proves nothing either way, so no
 // decision is taken on it: neither applying it nor treating its slot as
 // empty. The command stops, and the stage is left as it is.
-export async function readHostStagedRecord(
+export function readHostStagedRecord(
   environment: Environment,
+): Promise<HostStagedRecord | null> {
+  return readEligibleStage(environment, readHostStagedRecordAt);
+}
+
+export function readStageBeforeReplacement(
+  environment: Environment,
+): Promise<HostStagedRecord | null> {
+  return readEligibleStage(environment, readHostStagedRecordForMutationAt);
+}
+
+async function readEligibleStage(
+  environment: Environment,
+  read: typeof readHostStagedRecordAt,
 ): Promise<HostStagedRecord | null> {
   const logger = createCliLogger(environment);
   const stagedDir = hostStagedDir(environment);
-  const record = await readHostStagedRecordAt(stagedDir);
+  const record = await read(stagedDir);
   const countersignature =
     record === null
       ? null
@@ -89,7 +97,7 @@ export function unreadableStageEvidenceError(environment: Environment): Error {
 // The stage as it stands on disk, for plans and bookkeeping that take no
 // decision on its bytes: one known to have failed the ML-DSA check reads as
 // none, and one whose evidence cannot be read keeps its identity. Every
-// decision to apply, keep or replace a stage reads `readHostStagedRecord`.
+// decision to apply, keep or replace a stage checks the evidence first.
 export interface ObservedHostStage {
   readonly record: HostStagedRecord;
   // False when the evidence cannot be read: the stage's identity is known,

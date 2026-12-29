@@ -45,6 +45,7 @@ const mocks = vi.hoisted(() => ({
   forceUnlinkFailureForPath: null as string | null,
   forceRmFailureForPath: null as string | null,
   readdirFailurePath: null as string | null,
+  readdirFailureSkips: 0,
   accessFailurePath: null as string | null,
   statFailurePath: null as string | null,
   rejectRenameVerifier: false,
@@ -89,6 +90,11 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     },
     readdir: async (...args: Parameters<typeof actual.readdir>) => {
       if (String(args[0]) === mocks.readdirFailurePath) {
+        if (mocks.readdirFailureSkips > 0) {
+          mocks.readdirFailureSkips -= 1;
+          return actual.readdir(...args);
+        }
+        mocks.readdirFailurePath = null;
         throw Object.assign(new Error("simulated aside scan I/O error"), {
           code: "EIO",
         });
@@ -526,18 +532,24 @@ describe("reconcileHostStage", () => {
     expect(existsSync(stagedDirFor(ENV))).toBe(true);
   });
 
+  it("keeps the staged executable when the only install.old-* executable cannot be read", async () => {
+    await writeStagedAt(stagedDirFor(ENV), "1.5.0", {});
+    const asideDir = await writeAttestedAside("1.0.0", 1000);
+    refuseExecutable(asideDir);
+
+    await expect.soft(reconcileHostStage(ENV)).rejects.toMatchObject({
+      code: "E_HOST_INSTALL_RECORD_INVALID",
+    });
+
+    expect(existsSync(join(stagedDirFor(ENV), "traycer-host"))).toBe(true);
+    expect(existsSync(asideDir)).toBe(true);
+  });
+
   it("does not recover install/ from an aside whose platform/arch doesn't match this machine", async () => {
-    await writeInstall("1.0.0", {});
-    const asideDir = `${installDirFor(ENV)}.old-${Date.now()}`;
-    renameSync(installDirFor(ENV), asideDir);
-    // Corrupt the aside's recorded platform so it reads as foreign.
-    const badRecordPath = join(asideDir, "install.json");
-    const raw = JSON.parse(readFileSync(badRecordPath, "utf8")) as Record<
-      string,
-      unknown
-    >;
-    raw.platform = "some-other-platform";
-    writeFileSync(badRecordPath, JSON.stringify(raw));
+    await writeInstall("1.0.0", {
+      platform: currentInstallPlatform() === "win32" ? "linux" : "win32",
+    });
+    renameSync(installDirFor(ENV), `${installDirFor(ENV)}.old-${Date.now()}`);
 
     const result = await reconcileHostStage(ENV);
     expect(result.targetMissingRecovered).toBe(false);
@@ -915,6 +927,7 @@ describe("reconcileHostStage countersignature evidence", () => {
 
   afterEach(() => {
     mocks.readdirFailurePath = null;
+    mocks.readdirFailureSkips = 0;
     mocks.accessFailurePath = null;
     mocks.statFailurePath = null;
     mocks.evidenceReadLimit = null;
@@ -1148,9 +1161,11 @@ describe("reconcileHostStage countersignature evidence", () => {
     },
   );
 
-  it("preserves a newer staged aside when scanning its parent fails with EIO", async () => {
+  it("preserves a newer staged aside when its scan fails with EIO", async () => {
     const aside = await writeCountersignedAside(1000, "1.6.0", "newer");
     mocks.readdirFailurePath = hostHomeFor(ENV);
+    // Recovery scans for install.old-* under this same parent first.
+    mocks.readdirFailureSkips = 1;
 
     await expect(reconcileHostStage(ENV)).rejects.toMatchObject({
       code: "EIO",

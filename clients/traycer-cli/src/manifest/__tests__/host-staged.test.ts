@@ -84,6 +84,11 @@ describe("host-staged sidecar (readHostStagedRecordAt / writeHostStagedRecordAt)
     expect(await readHostStagedRecordAt(dir)).toBeNull();
   });
 
+  it("treats an unreadable sidecar as no hint for a read-only caller", async () => {
+    mkdirSync(join(dir, "staged.json"));
+    await expect(readHostStagedRecordAt(dir)).resolves.toBeNull();
+  });
+
   it("returns null for malformed JSON instead of throwing", async () => {
     writeFileSync(join(dir, "staged.json"), "{not json");
     expect(await readHostStagedRecordAt(dir)).toBeNull();

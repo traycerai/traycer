@@ -684,13 +684,13 @@ function savedMcpServer(answer: EnvironmentAnswer): SavedMcpServer {
 }
 
 /**
- * `seenItemRevision`: the server item's revision the editor showed, null when it
+ * `seenItem` holds the key and revision the editor showed, null when it
  * showed none. An item moved since is a revision conflict.
  */
 export async function putConfigurationMcpServer(
   cloud: EnvironmentCloud,
   request: EnvironmentConfigurationMcpServerPutRequestV11,
-  seenItemRevision: number | null,
+  seenItem: SeenMcpServerItem | null,
   fence: RenderedMcpServerFence | null,
 ): Promise<EnvironmentConfigurationMcpServerPutResponseV11> {
   const { credential, ...definition } = request;
@@ -709,7 +709,7 @@ export async function putConfigurationMcpServer(
       fields: credentialBody(credential, definition.serverId === null),
       awaitsSignIn: false,
     },
-    seenItemRevision,
+    seenItem,
     fence,
   );
   return { ...result, serverId: server?.id ?? null };
@@ -720,7 +720,7 @@ export async function writeConfigurationMcpServer(
   cloud: EnvironmentCloud,
   request: McpServerDefinitionWrite,
   credential: McpServerCredentialWrite,
-  seenItemRevision: number | null,
+  seenItem: SeenMcpServerItem | null,
   fence: RenderedMcpServerFence | null,
 ): Promise<McpServerWriteResult> {
   const { environmentId, serverId, offFor, ...body } = request;
@@ -759,7 +759,7 @@ export async function writeConfigurationMcpServer(
     };
   }
   const items = await readMcpServerItems(cloud, environmentId);
-  const held = preferredInstallation(installations(items, serverId), body.name);
+  const aliases = installations(items, serverId);
   if (
     items.some(
       (row) =>
@@ -769,7 +769,13 @@ export async function writeConfigurationMcpServer(
   ) {
     return { outcome: "refused", reason: "name_taken", server: null };
   }
-  if ((held?.revision ?? null) !== seenItemRevision) {
+  // A new name can select a different alias, even one with the same revision.
+  const held = aliases.find((row) => row.key === seenItem?.key);
+  if (
+    seenItem === null
+      ? aliases.length > 0
+      : held?.revision !== seenItem.revision
+  ) {
     return { outcome: "refused", reason: "revision_conflict", server: null };
   }
   // One request: authn writes the row, its item and a rename's old key in one commit.

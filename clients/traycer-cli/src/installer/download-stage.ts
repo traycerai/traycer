@@ -24,8 +24,8 @@ import { readHostInstallRecord } from "../manifest/host-install";
 import {
   HOST_STAGED_RECORD_SCHEMA_VERSION,
   observeHostStage,
-  readHostStagedRecord,
-  readHostStagedRecordAt,
+  readStageBeforeReplacement,
+  readHostStagedRecordForMutationAt,
   writeHostStagedRecordAt,
   writeStageCountersignatureEvidence,
   type HostStagedRecord,
@@ -245,7 +245,9 @@ async function discardIneligibleStagedVersion(
 ): Promise<void> {
   // The stage on disk: a verified feed withdrawing its version decides on
   // its own, whatever this build can read of the stage's ML-DSA evidence.
-  const staged = await readHostStagedRecordAt(hostStagedDir(environment));
+  const staged = await readHostStagedRecordForMutationAt(
+    hostStagedDir(environment),
+  );
   if (staged === null) return;
   const entry = manifest.versions.find((v) => v.version === staged.version);
   const ineligible = entry === undefined || entry.yanked;
@@ -453,7 +455,9 @@ export async function downloadAndStageHostInSegment(
         logger,
         verifyMutationCapability,
       );
-      const stagedAfterYankHeal = await readHostStagedRecord(opts.environment);
+      const stagedAfterYankHeal = await readStageBeforeReplacement(
+        opts.environment,
+      );
       const installedVsTarget = compareHostVersions(
         installed.version,
         targetVersion,
@@ -871,7 +875,7 @@ async function transferHostStage(
         // download must not regress a faster one that already promoted.
         // Read in both modes, so a stage whose evidence became unreadable
         // during the transfer stops the promotion either way.
-        const lockedStaged = await readHostStagedRecord(opts.environment);
+        const lockedStaged = await readStageBeforeReplacement(opts.environment);
         const freshStaged = explicitVersionRequested ? null : lockedStaged;
         const promotionDecision = decideHostDownloadPromotion({
           candidateVersion: stagedRecord.version,

@@ -9,6 +9,7 @@ import {
   setConfigurationMcpServerEnabled,
   type RenderedMcpServerFence,
 } from "../configuration-settings";
+import { saveCustomConnector } from "../configuration-custom-connectors";
 import { listMcpServerNames } from "../host-overrides";
 import {
   SETTINGS_REFUSED_MESSAGE,
@@ -488,6 +489,68 @@ describe("GitHub managed server reads and writes", () => {
       `${cloud.authnBaseUrl}${ITEMS_PATH}/mcp_server`,
     );
   });
+});
+
+describe("renaming an MCP server with aliased installation items", () => {
+  it.each([false, true])(
+    "uses the listed key and revision (key replaced: %s)",
+    async (replaced) => {
+      const alias = mcpServerRow(2);
+      alias.key = "alpha";
+      alias.value.mcpServerId = SERVER_ID.toUpperCase();
+      const { rows, transport } = authnHolding(alias, () => undefined, false);
+      rows.set(ITEM_KEY, mcpServerRow(3));
+      const patches: unknown[] = [];
+      const cloud: EnvironmentCloud = {
+        ...createEnvironmentCloud("bearer"),
+        transport: async (request) => {
+          if (new URL(request.url).pathname === SERVERS_PATH)
+            return {
+              status: 200,
+              text: JSON.stringify({ servers: [MCP_SERVER_BODY.server] }),
+            };
+          if (request.method === "PATCH") patches.push(request.body);
+          return transport(request);
+        },
+      };
+      const listed = await listConfigurationMcpServers(cloud, ENVIRONMENT_ID);
+      const seen = listed.servers[0];
+      expect(seen.item).toMatchObject({ key: "docs", revision: 3 });
+      if (replaced) {
+        rows.delete(ITEM_KEY);
+        alias.revision = 3;
+      }
+      const result = await saveCustomConnector(cloud, {
+        environmentId: ENVIRONMENT_ID,
+        serverId: SERVER_ID,
+        seen,
+        definition: {
+          name: "wiki",
+          transport: "http",
+          url: MCP_SERVER_BODY.server.url,
+          command: null,
+          args: [],
+        },
+        credential: {},
+        awaitsSignIn: false,
+        switchOn: false,
+        fence: null,
+      });
+      if (replaced) {
+        expect(result.reason).toBe("revision_conflict");
+        expect(patches).toEqual([]);
+        return;
+      }
+      expect(result.outcome).toBe("saved");
+      expect(patches[0]).toMatchObject({
+        item: {
+          key: "wiki",
+          revision: null,
+          retire: { key: "docs", revision: 3 },
+        },
+      });
+    },
+  );
 });
 
 /**

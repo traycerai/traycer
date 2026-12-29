@@ -3,12 +3,12 @@ import { join } from "node:path";
 import { compareHostVersions } from "@traycer-clients/shared/host-version/compare-host-versions";
 import { encodeStageFingerprint } from "@traycer-clients/shared/host-version/stage-fingerprint";
 import type { HostInstallRecord } from "@traycer/protocol/config/installation";
-import { isErrnoException } from "../runner/errors";
+import { CLI_ERROR_CODES, cliError, isErrnoException } from "../runner/errors";
 import type { Environment } from "../runner/environment";
 import { createCliLogger, type ILogger } from "../logger";
 import { readHostInstallRecord } from "../manifest/host-install";
 import {
-  readHostStagedRecordAt,
+  readHostStagedRecordForMutationAt,
   stageCountersignatureEligibility,
   type HostStagedRecord,
 } from "../manifest/host-staged";
@@ -87,7 +87,7 @@ export async function installPathExists(path: string): Promise<boolean> {
 }
 
 // Re-verified at USE time (not just at sidecar-parse time) - this stays
-// meaningful even though `readHostStagedRecordAt` already structurally
+// meaningful even though `readHostStagedRecordForMutationAt` already structurally
 // validates `executablePath`, because disk state can change in the gap
 // between reading the sidecar and reconcile deciding what to do with it
 // (e.g. the executable removed out from under a stage). `stat().isFile()`
@@ -171,7 +171,7 @@ async function evaluateStageForDeletion(
 ): Promise<StageDeletionReason | null> {
   const stagedDir = hostStagedDir(environment);
   if (!(await installPathExists(stagedDir))) return null;
-  const record = await readHostStagedRecordAt(stagedDir);
+  const record = await readHostStagedRecordForMutationAt(stagedDir);
   if (record === null) return "invalid-sidecar";
   if (
     record.platform !== currentInstallPlatform() ||
@@ -236,7 +236,7 @@ async function reconcileStagedAside(
     let keptEligible: string | null = null;
     let keptUnreadable: string | null = null;
     for (const candidate of candidates) {
-      const record = await readHostStagedRecordAt(candidate);
+      const record = await readHostStagedRecordForMutationAt(candidate);
       if (record === null) continue;
       if (
         record.platform !== currentInstallPlatform() ||
@@ -320,7 +320,7 @@ export async function purgeHostStage(
   const logger = createCliLogger(environment);
   const stagedDir = hostStagedDir(environment);
   // Raw, not the decision view: a purge must see the stage that is on disk.
-  const staged = await readHostStagedRecordAt(stagedDir);
+  const staged = await readHostStagedRecordForMutationAt(stagedDir);
   const actualStageFingerprint =
     staged?.stageId === null || staged?.stageId === undefined
       ? null
@@ -378,6 +378,15 @@ async function reconcileHostStageWithVerifier(
       verifyMutationCapability,
     ));
   const installRecord = await readHostInstallRecord(environment);
+  if (installRecord === null && installRestore.kind === "unread") {
+    throw cliError({
+      code: CLI_ERROR_CODES.HOST_INSTALL_RECORD_INVALID,
+      message:
+        "Could not read the previous host installation. Restore read access and try again.",
+      details: { environment },
+      exitCode: 1,
+    });
+  }
   let stageDeletedReason = await evaluateStageForDeletion(
     environment,
     installRecord,
