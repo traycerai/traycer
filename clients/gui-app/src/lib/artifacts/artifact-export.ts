@@ -1,3 +1,10 @@
+import { imageSha256HexSchema } from "@traycer/protocol/persistence/epic/images";
+import { decodeUnresolvedArtifactImageText } from "@traycer/protocol/common/json-content-serializer";
+import { artifactReferenceText } from "@/editor-core/nodes/reference/artifact-reference-node";
+import type { ImageBytesResult } from "@/lib/attachments/image-blob-cache";
+import { sniffImageMimeType } from "@/lib/attachments/image-mime-signature";
+import { sniffImageDimensions } from "@/lib/composer/composer-image-preparation-session";
+import { sanitizeUntrustedSvg } from "@/lib/images/untrusted-svg";
 import type * as Y from "yjs";
 import type { JSONContent } from "@tiptap/core";
 import type {
@@ -22,10 +29,12 @@ export interface ArtifactExportSource {
    * size of the selection. Text has no such lifetime, so the caller can
    * serialize and release one artifact at a time.
    *
-   * `null` means the body could not be read. A guarded archive can keep
-   * this row's path without writing a file for it.
+   * A row without either body keeps its path in a guarded archive but
+   * contributes no file.
    */
   readonly markdown: string | null;
+  /** Hosted PDF input retains the attachment hashes that Markdown omits. */
+  readonly pdfBody?: string;
   /**
    * The id of this artifact's parent WITHIN THE EXPORT, or `null` for a root.
    *
@@ -38,7 +47,13 @@ export interface ArtifactExportSource {
   readonly parentId: string | null;
 }
 
+export type ArtifactImageReader = (
+  artifactId: string,
+  hash: string,
+) => Promise<ImageBytesResult>;
+
 export interface ArtifactExportRequest {
+  readonly readImage?: ArtifactImageReader;
   readonly artifacts: ReadonlyArray<ArtifactExportSource>;
   readonly format: ArtifactExportFormat;
   readonly archive: boolean;
@@ -246,13 +261,6 @@ function archivePaths(
   return paths;
 }
 
-function requireAvailableMarkdown(artifact: ArtifactExportSource): string {
-  if (artifact.markdown === null) {
-    throw new Error(`Artifact "${artifact.title}" is unavailable for export.`);
-  }
-  return artifact.markdown;
-}
-
 /**
  * The body of one artifact, as the export format wants it.
  *
@@ -326,6 +334,8 @@ function textDecoration(
 }
 
 function inlineNodePdfContent(node: JSONContent): Content[] {
+  if (node.type === "mention") return [artifactReferenceText(node.attrs ?? {})];
+  if (node.type === "image") return [stringAttribute(node, "alt")];
   if (node.type === "hardBreak") return ["\n"];
   if (node.type !== "text") return inlinePdfContent(node.content);
 
@@ -391,9 +401,11 @@ function tableCellChildPdfContent(child: JSONContent): Content[] {
 }
 
 function tableCellPdfContent(node: JSONContent): TableCell {
-  const inline = (node.content ?? []).flatMap(tableCellChildPdfContent);
+  const children = node.content ?? [];
   return {
-    text: inline,
+    ...(children.some((child) => child.type === "image")
+      ? { stack: blockPdfContent(children) }
+      : { text: children.flatMap(tableCellChildPdfContent) }),
     bold: node.type === "tableHeader" || undefined,
     fillColor: node.type === "tableHeader" ? "#f3f4f6" : undefined,
   };
@@ -484,6 +496,14 @@ const LABELED_SOURCE_NODES = [
   },
 ] as const;
 
+function imagePdfContent(node: JSONContent): Content[] {
+  const image = stringAttribute(node, "png");
+  const maxWidth: unknown = node.attrs?.maxWidth;
+  return image && typeof maxWidth === "number"
+    ? [{ image, maxWidth, maxHeight: 761 }]
+    : [stringAttribute(node, "alt")];
+}
+
 function blockNodePdfContent(node: JSONContent): Content[] {
   const labeledSourceConfig = LABELED_SOURCE_NODES.find(
     (config) => config.type === node.type,
@@ -496,6 +516,8 @@ function blockNodePdfContent(node: JSONContent): Content[] {
   }
 
   switch (node.type) {
+    case "image":
+      return imagePdfContent(node);
     case "doc":
       return blockPdfContent(node.content);
     case "heading":
@@ -525,7 +547,7 @@ function blockNodePdfContent(node: JSONContent): Content[] {
       return [
         {
           ...codeSourcePdfContent(
-            node.content?.map((child) => child.text ?? "").join("") ?? "",
+            (node.content ?? []).map((child) => child.text).join(""),
           ),
           margin: [0, 4, 0, 8],
         },
@@ -568,27 +590,124 @@ const PDF_HEADING_STYLES = {
   heading6: { fontSize: 11, bold: true },
 };
 
-async function pdfBytes(markdown: string): Promise<Uint8Array<ArrayBuffer>> {
+// Only decoded pixels cross into pdfmake. Its own image loader accepts URLs
+// and a malformed raster can otherwise reject the entire document.
+async function picturePng({
+  bytes,
+  mediaType,
+}: ImageBytesResult): Promise<string> {
+  let blob: Blob;
+  if (mediaType === "image/svg+xml") {
+    blob = new Blob([sanitizeUntrustedSvg(new TextDecoder().decode(bytes))], {
+      type: mediaType,
+    });
+  } else {
+    const type = sniffImageMimeType(bytes);
+    const size = type && sniffImageDimensions(bytes, type);
+    if (
+      !type ||
+      !size ||
+      type !== mediaType ||
+      size.width * size.height > 64_000_000
+    )
+      throw new Error("Invalid or oversized picture");
+    blob = new Blob([bytes], { type });
+  }
+  const image = new Image();
+  const canvas = document.createElement("canvas");
+  const url = URL.createObjectURL(blob);
+  try {
+    image.src = url;
+    await image.decode();
+    // Canvas takes the default frame of animated images. A4 minus 40pt
+    // margins at 200 dpi bounds the backing store even on a phone.
+    const { naturalWidth: w, naturalHeight: h } = image;
+    const scale = Math.min(1, (515 * 200) / 72 / w, (761 * 200) / 72 / h);
+    canvas.width = Math.max(1, Math.round(w * scale));
+    canvas.height = Math.max(1, Math.round(h * scale));
+    const context = canvas.getContext("2d");
+    if (!context) throw new Error("No canvas context");
+    context.drawImage(image, 0, 0, canvas.width, canvas.height);
+    const png = canvas.toDataURL("image/png");
+    if (!png.startsWith("data:image/png;base64,"))
+      throw new Error("Could not encode picture");
+    return png;
+  } finally {
+    canvas.width = 0;
+    URL.revokeObjectURL(url);
+  }
+}
+
+async function preparePictures(
+  root: JSONContent,
+  artifactId: string,
+  read: ArtifactImageReader | undefined,
+) {
+  const cache = new Map<string, string>();
+  async function prepareImage(node: JSONContent, width: number): Promise<void> {
+    const src = stringAttribute(node, "src").trim();
+    const hash = stringAttribute(node, "attachmentHash");
+    node.attrs = { alt: stringAttribute(node, "alt") };
+    if (
+      !read ||
+      !imageSha256HexSchema.safeParse(hash).success ||
+      /^(?:[a-z][\w+.-]*:|[\\/]{2})/i.test(src)
+    )
+      return;
+    if (!cache.has(hash)) {
+      try {
+        cache.set(hash, await picturePng(await read(artifactId, hash)));
+      } catch {
+        cache.set(hash, "");
+      }
+    }
+    node.attrs.png = cache.get(hash);
+    node.attrs.maxWidth = Math.max(1, width);
+  }
+  async function visit(node: JSONContent, width: number): Promise<void> {
+    if (node.type === "image") return prepareImage(node, width);
+    const children = node.content ?? [];
+    const only = children[0];
+    if (node.type === "paragraph" && children.length === 1 && only.text) {
+      const image = decodeUnresolvedArtifactImageText(only.text);
+      if (image) node.content = [{ type: "text", text: image.alt }];
+      return;
+    }
+    // Equal star columns with lightHorizontalLines have 8pt of padding per side.
+    if (node.type === "table")
+      width = width / Math.max(1, children[0]?.content?.length ?? 0) - 16;
+    if (
+      node.type === "listItem" ||
+      node.type === "blockquote" ||
+      node.type === "taskItem"
+    )
+      width -= 24;
+    for (const child of children)
+      if (child.type !== "text") await visit(child, width);
+  }
+  await visit(root, 515);
+}
+
+async function pdfBytes(
+  artifact: ArtifactExportSource,
+  body: string,
+  readImage: ArtifactImageReader | undefined,
+): Promise<Uint8Array<ArrayBuffer>> {
   const pdfMake = await loadPdfMake();
+  const doc: unknown =
+    artifact.pdfBody === undefined
+      ? artifactDocumentBundle.markdownManager.parse(body)
+      : JSON.parse(body);
+  if (!artifactDocumentBundle.isJsonContent(doc))
+    throw new Error("Invalid PDF document");
+  await preparePictures(doc, artifact.id, readImage);
   const definition: TDocumentDefinitions = {
-    content: blockPdfContent(
-      artifactDocumentBundle.markdownManager.parse(markdown).content,
-    ),
+    content: blockPdfContent(doc.content),
     defaultStyle: { font: "Roboto", fontSize: 11, lineHeight: 1.25 },
     styles: PDF_HEADING_STYLES,
   };
   const blob = await pdfMake.createPdf(definition).getBlob();
   return new Uint8Array(await blob.arrayBuffer());
-}
-
-async function exportFileBytes(
-  format: ArtifactExportFormat,
-  markdown: string,
-): Promise<Uint8Array<ArrayBuffer>> {
-  if (format === "pdf") {
-    return pdfBytes(markdown);
-  }
-  return new TextEncoder().encode(markdown);
 }
 
 export async function createArtifactExport(
@@ -606,20 +725,24 @@ export async function createArtifactExport(
   const filenames = request.archive
     ? archivePaths(request.artifacts, extension)
     : [`${safeFileStem(request.artifacts[0].title)}.${extension}`];
-  const markdownFiles = request.artifacts.map((artifact) =>
-    request.skipUnreadable === true
-      ? artifact.markdown
-      : requireAvailableMarkdown(artifact),
-  );
-  // One conversion at a time: a nested export has no cap on its size, and
-  // starting every PDF build together would make the whole selection's layout
-  // work concurrent.
+  // Release each document and its decoded pictures before starting the next.
   const files = new Map<string, Uint8Array<ArrayBuffer>>();
-  for (const [index, markdown] of markdownFiles.entries()) {
-    if (markdown === null) continue;
+  for (const [index, artifact] of request.artifacts.entries()) {
+    const body =
+      request.format === "pdf"
+        ? (artifact.pdfBody ?? artifact.markdown)
+        : artifact.markdown;
+    if (body === null) {
+      if (request.skipUnreadable) continue;
+      throw new Error(
+        `Artifact "${artifact.title}" is unavailable for export.`,
+      );
+    }
     files.set(
       filenames[index],
-      await exportFileBytes(request.format, markdown),
+      request.format === "pdf"
+        ? await pdfBytes(artifact, body, request.readImage)
+        : new TextEncoder().encode(body),
     );
   }
   const first = files.get(filenames[0]);

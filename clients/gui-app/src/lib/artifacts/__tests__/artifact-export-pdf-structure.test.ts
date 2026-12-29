@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { installPdfCanvas } from "./pdf-canvas";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { prosemirrorJSONToYXmlFragment } from "@tiptap/y-tiptap";
 import * as Y from "yjs";
 import { serializeArtifactMarkdown } from "@/lib/artifacts/artifact-export";
@@ -139,6 +140,85 @@ describe("PDF artifact export", () => {
         },
       ],
     });
+  });
+
+  it("uses a remote image's description without fetching or printing its signed URL", async () => {
+    const { createArtifactExport } = await import("@/lib/artifacts");
+    const fetch = vi
+      .spyOn(globalThis, "fetch")
+      .mockRejectedValue(new Error("Unexpected network request"));
+    onTestFinished(() => fetch.mockRestore());
+
+    await createArtifactExport({
+      artifacts: [
+        {
+          id: "diagram-pdf",
+          title: "Diagram",
+          parentId: null,
+          markdown: createBody(
+            "![System diagram](https://assets.example.test/diagram.png?signature=private-value)",
+          ),
+        },
+      ],
+      format: "pdf",
+      archive: false,
+      archiveTitle: "ignored",
+    });
+
+    const definition = JSON.stringify(pdfMake.state.definition);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(definition).not.toMatch(
+      /assets\.example\.test|diagram\.png|private-value/,
+    );
+    expect(JSON.stringify(pdfMake.state.definition?.content)).toContain(
+      "System diagram",
+    );
+  });
+
+  it("draws JPEG, WebP, GIF and sanitized SVG as still PNGs", async () => {
+    const { createArtifactExport } = await import("@/lib/artifacts");
+    const canvas = installPdfCanvas().createCanvas(8, 8);
+    const decode = (base64: string) =>
+      Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+    const pictures = [
+      ...["image/jpeg", "image/webp"].map((mediaType) => ({
+        mediaType,
+        bytes: decode(canvas.toDataURL(mediaType).split(",")[1]),
+      })),
+      {
+        mediaType: "image/gif",
+        bytes: decode("R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="),
+      },
+      {
+        mediaType: "image/svg+xml",
+        bytes: new TextEncoder().encode(
+          '<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="rgb(20, 10, 50)"/></svg>',
+        ),
+      },
+    ];
+    const content = pictures.map(({ mediaType }, i) => ({
+      type: "image",
+      attrs: { attachmentHash: String(i).repeat(64), alt: mediaType },
+    }));
+    await createArtifactExport({
+      artifacts: [
+        {
+          id: "drawings",
+          title: "Drawings",
+          parentId: null,
+          markdown: null,
+          pdfBody: JSON.stringify({ type: "doc", content }),
+        },
+      ],
+      format: "pdf",
+      archive: false,
+      archiveTitle: "ignored",
+      readImage: (_id, hash) => Promise.resolve(pictures[Number(hash[0])]),
+    });
+    const rendered = JSON.stringify(pdfMake.state.definition?.content);
+    expect(rendered.match(/data:image\/png;base64,/g)).toHaveLength(
+      pictures.length,
+    );
   });
 
   it("preserves Mermaid and wireframe sources as labeled code blocks", async () => {

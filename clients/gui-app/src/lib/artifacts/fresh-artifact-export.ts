@@ -29,8 +29,10 @@ import {
   ArtifactExportReadDeferred,
   type IndexedArtifactExport,
 } from "./index-artifact-export";
+import type { ArtifactImageReader } from "./artifact-export";
 
 interface ExportPeer {
+  readonly imageReader: (signal: AbortSignal) => ArtifactImageReader;
   readonly stream: IHostStreamClient<HostStreamRpcRegistry>;
   readonly viewerIsCurrent: () => boolean;
   readonly isCurrent: () => boolean;
@@ -82,7 +84,41 @@ export function captureArtifactExportPeer(
       for (const stop of release) stop();
     };
   };
-  return { stream, viewerIsCurrent, isCurrent, watch };
+  const imageReader = (signal: AbortSignal): ArtifactImageReader => {
+    let remaining = UNARY_RESPONSE_TIMEOUT_MS;
+    return async (artifactId, hash) => {
+      const { epicImageFetcher } =
+        await import("@/lib/attachments/use-attachment-blob-src");
+      signal.throwIfAborted();
+      if (!isCurrent()) throw new Error("The export was interrupted.");
+      const reader = epicImageFetcher(
+        handle,
+        {
+          hostId: host,
+          epicId: handle.epicId,
+          artifactId,
+          client: remaining > 0 ? requester : null,
+          hostVersion: null,
+          imageWaitsFor: null,
+        },
+        context.identity.userId,
+        context.abortSignal,
+      );
+      // Only time waiting for attachments counts, never PDF rendering time.
+      const started = performance.now();
+      const budget = composeRequestAbort(signal, remaining);
+      try {
+        return await untilAborted(
+          reader.fetch(hash, budget.signal),
+          budget.signal,
+        );
+      } finally {
+        budget.clear();
+        remaining = Math.max(0, remaining - (performance.now() - started));
+      }
+    };
+  };
+  return { stream, viewerIsCurrent, isCurrent, watch, imageReader };
 }
 
 /**

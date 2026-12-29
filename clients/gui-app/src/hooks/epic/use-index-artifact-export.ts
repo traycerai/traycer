@@ -20,6 +20,7 @@ import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import {
   createArtifactExport,
   type ArtifactExportFormat,
+  type ArtifactImageReader,
 } from "@/lib/artifacts/artifact-export";
 import {
   INDEX_EXPORT_METHOD,
@@ -70,6 +71,7 @@ interface IndexExportInput extends ExportOutput {
 }
 
 interface ExportAuthority {
+  readonly imageReader: (signal: AbortSignal) => ArtifactImageReader;
   readonly stream: ExportClient;
   readonly authorityEpoch: string;
   readonly ready: () => boolean;
@@ -124,6 +126,7 @@ function captureAuthority(
   };
   return {
     stream: peer.stream,
+    imageReader: peer.imageReader,
     authorityEpoch,
     ready,
     watchReadiness: session.store.subscribe,
@@ -190,6 +193,7 @@ async function exportWithAuthority(
                 throw new ArtifactExportReadDeferred();
               const options = {
                 client: stream,
+                format: input.format,
                 authorityEpoch,
                 signal,
                 beforeBody: (id: string, bodySignal: AbortSignal) =>
@@ -224,6 +228,7 @@ async function exportWithAuthority(
       throw new Error("No artifacts could be exported.");
     const output = await createArtifactExport({
       artifacts,
+      readImage: authority.imageReader(abort.signal),
       format: input.format,
       archive: input.archive,
       archiveTitle: input.archiveTitle ?? first.title,

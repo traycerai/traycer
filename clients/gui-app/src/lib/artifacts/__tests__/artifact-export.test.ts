@@ -1,3 +1,4 @@
+import { installPdfCanvas } from "./pdf-canvas";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { prosemirrorJSONToYXmlFragment } from "@tiptap/y-tiptap";
 import * as Y from "yjs";
@@ -408,6 +409,99 @@ describe("createArtifactExport", () => {
       new Uint8Array(await result.blob.arrayBuffer()).slice(0, 5),
     );
     expect(signature).toBe("%PDF-");
+  });
+
+  it("keeps table images and falls back for a truncated image in a PDF archive", async () => {
+    const canvas = installPdfCanvas();
+    const png = canvas
+      .createCanvas(2048, 100)
+      .toDataURL("image/png")
+      .split(",")[1];
+    const bytes = Uint8Array.from(atob(png), (c) => c.charCodeAt(0));
+    const image = (key: string, alt: string) => ({
+      type: "image",
+      attrs: {
+        attachmentHash: key.repeat(64),
+        mediaType: "image/png",
+        alt,
+        src: `images/${key}.png`,
+      },
+    });
+    const doc = {
+      type: "doc",
+      content: [
+        {
+          type: "table",
+          content: [
+            {
+              type: "tableRow",
+              content: [
+                {
+                  type: "tableCell",
+                  content: [image("a", "Diagram in a table")],
+                },
+                {
+                  type: "tableCell",
+                  content: [
+                    {
+                      type: "paragraph",
+                      content: [{ type: "text", text: "Next column" }],
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+        image("b", "Unavailable preview"),
+      ],
+    };
+    const readImage = (_artifactId: string, hash: string) =>
+      Promise.resolve({
+        bytes: hash.startsWith("a") ? bytes : bytes.slice(0, 24),
+        mediaType: "image/png",
+      });
+
+    const result = await createArtifactExport({
+      artifacts: [
+        {
+          id: "image-export",
+          title: "Images",
+          parentId: null,
+          markdown: null,
+          pdfBody: JSON.stringify(doc),
+        },
+      ],
+      format: "pdf",
+      archive: true,
+      archiveTitle: "Image export",
+      readImage,
+    });
+
+    const entries = unzipSync(new Uint8Array(await result.blob.arrayBuffer()));
+    const pdfBytes = entries["Images.pdf"];
+    const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
+    const task = pdfjs.getDocument({ data: pdfBytes });
+    const document = await task.promise;
+    try {
+      const page = await document.getPage(1);
+      const text = await page.getTextContent();
+      expect(
+        text.items
+          .flatMap((item) => ("str" in item ? [item.str] : []))
+          .join(" "),
+      ).toContain("Unavailable preview");
+      const operators = await page.getOperatorList();
+      const paint = operators.fnArray.indexOf(pdfjs.OPS.paintImageXObject);
+      expect(paint).toBeGreaterThan(0);
+      const matrix = operators.fnArray.lastIndexOf(pdfjs.OPS.transform, paint);
+      const transform: unknown = operators.argsArray[matrix];
+      if (!Array.isArray(transform)) throw new Error("Missing image placement");
+      expect(Math.abs(Number(transform[0]))).toBeGreaterThan(200);
+      expect(Math.abs(Number(transform[0]))).toBeLessThan(258);
+    } finally {
+      await task.destroy();
+    }
   });
 
   it("reports which selected artifact is unavailable", async () => {
