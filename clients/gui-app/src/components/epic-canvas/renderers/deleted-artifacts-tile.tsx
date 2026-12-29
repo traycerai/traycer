@@ -529,7 +529,7 @@ function DeletedArtifactsTileContent(props: {
   const [selectedArtifactId, setSelectedArtifactId] = useState<string | null>(
     null,
   );
-  const { deleted, records, scope, refreshFailed } = useDeletedPages({
+  const { deleted, records, scope, refreshFailed, current } = useDeletedPages({
     epicId: props.node.epicId,
     listMinor: support.listMinor,
     hostId,
@@ -610,6 +610,8 @@ function DeletedArtifactsTileContent(props: {
     entries.find((entry) => entry.artifactId === selectedArtifactId) ??
     entries.at(0) ??
     null;
+  const canSelectLegacy = canRead && current;
+  const canRestoreLegacy = canRestore && current;
   return (
     <section
       aria-label="Deleted artifacts"
@@ -625,7 +627,8 @@ function DeletedArtifactsTileContent(props: {
           loading={deleted.isPending}
           fetching={deleted.isFetching}
           failed={deleted.isError}
-          canRestore={canRestore}
+          canSelect={canSelectLegacy}
+          canRestore={canRestoreLegacy}
           restoringObjectIds={objectRestores.restoring}
           restoringVersionId={
             revive.isPending ? revive.variables.artifactId : null
@@ -640,6 +643,7 @@ function DeletedArtifactsTileContent(props: {
           }}
           onSelect={(artifactId) => {
             if (
+              !canSelectLegacy ||
               !props.canReadNow() ||
               showHostUpdateNeededForGesture(client?.getActiveHostId() ?? null)
             )
@@ -647,7 +651,7 @@ function DeletedArtifactsTileContent(props: {
             setSelectedArtifactId(artifactId);
           }}
           onRestore={(entry) => {
-            if (!canRestore || !props.canReadNow()) return;
+            if (!canRestoreLegacy || !props.canReadNow()) return;
             const variables = {
               epicId: props.node.epicId,
               artifactId: entry.artifactId,
@@ -809,19 +813,21 @@ function useDeletedPages(props: {
       { cancelRefetch: false },
     );
   }, [queryClient, entryHash, visible, outdated, isFetching, refreshFailed]);
+  const current =
+    !deleted.isPlaceholderData &&
+    !outdated &&
+    !deleted.isRefetching &&
+    !refreshFailed;
   return {
     deleted,
     scope,
     refreshFailed,
+    current,
     records: useShownRecordsList(deleted, {
       hostId,
       scope,
       refreshFailed,
-      current:
-        !deleted.isPlaceholderData &&
-        !outdated &&
-        !deleted.isRefetching &&
-        !refreshFailed,
+      current,
     }),
   };
 }
@@ -1612,6 +1618,7 @@ function DeletedArtifactList(props: {
   readonly loading: boolean;
   readonly fetching: boolean;
   readonly failed: boolean;
+  readonly canSelect: boolean;
   readonly canRestore: boolean;
   readonly restoringObjectIds: ReadonlySet<string>;
   readonly restoringVersionId: string | null;
@@ -1677,6 +1684,7 @@ function DeletedArtifactList(props: {
                   ? null
                   : (props.refusals.get(entry.artifactId) ?? null)
               }
+              canSelect={props.canSelect}
               canRestore={props.canRestore}
               onSelect={props.onSelect}
               onRestore={props.onRestore}
@@ -1694,6 +1702,7 @@ function DeletedArtifactListEntry(props: {
   readonly selected: boolean;
   readonly restoring: boolean;
   readonly refusal: RestoreRefusal | null;
+  readonly canSelect: boolean;
   readonly canRestore: boolean;
   readonly onSelect: (artifactId: string) => void;
   readonly onRestore: (entry: DeletedArtifactEntry) => void;
@@ -1717,6 +1726,7 @@ function DeletedArtifactListEntry(props: {
         type="button"
         aria-label={`Preview deleted artifact ${title}`}
         aria-pressed={props.selected}
+        disabled={!props.canSelect}
         className="min-w-0 flex-1 p-4 text-left focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
         onClick={() => props.onSelect(props.entry.artifactId)}
       >

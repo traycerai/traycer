@@ -550,11 +550,21 @@ function ArtifactVersionHistoryPanel(props: {
     },
   });
 
+  const queryClient = useQueryClient();
   const restore = useHostScopedMutationForClient(props.client, {
     method: "epic.artifactVersions.restore",
     mutationKey: epicMutationKeys.restoreArtifactVersion(),
     errorMessage: "Couldn't restore this version",
     invalidateMethods: [],
+    onSuccess: (response, _request, hostId) => {
+      if (response.kind !== "outcome" || hostId === null) return;
+      void queryClient.invalidateQueries({
+        queryKey: hostQueryKeys.methodScope(
+          hostId,
+          "epic.artifactVersions.list",
+        ),
+      });
+    },
     admitDispatch: (params) => {
       const press = restorePresses.current.get(params);
       return Promise.resolve({
@@ -566,7 +576,6 @@ function ArtifactVersionHistoryPanel(props: {
       });
     },
   });
-  const queryClient = useQueryClient();
   const resetRestoreState = useCallback(() => {
     setRestoreTarget(null);
     setPreflight(null);
@@ -689,12 +698,6 @@ function ArtifactVersionHistoryPanel(props: {
         });
         setSelectedId(response.newObservationId);
         clearRestore();
-        void queryClient.invalidateQueries({
-          queryKey: hostQueryKeys.methodScope(
-            props.hostId,
-            "epic.artifactVersions.list",
-          ),
-        });
       },
     });
   };

@@ -11,6 +11,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   DeletedArtifactEntry,
+  DeletedArtifactsListResponseV20,
   DeletedArtifactsReadResponse,
 } from "@traycer/protocol/host/epic/artifact-versions";
 import type { EpicReadArtifactObjectResponse } from "@traycer/protocol/host/epic/artifact-objects";
@@ -63,6 +64,7 @@ const state = vi.hoisted(() => ({
   refetchCalls: [] as string[],
   /** How many times the list was asked of the host. */
   listReads: 0,
+  listReply: null as Promise<DeletedArtifactsListResponseV20> | null,
   /** Every revive the host was sent, each answered only when a test says so. */
   revives: [] as Array<{
     readonly method: string;
@@ -99,6 +101,7 @@ const hostClient = vi.hoisted(() => {
       if (method !== "epic.deletedArtifacts.list")
         return revive(method, params);
       state.listReads += 1;
+      if (state.listReply !== null) return state.listReply;
       return state.error
         ? Promise.reject(new Error("the host could not list"))
         : Promise.resolve({
@@ -455,6 +458,7 @@ describe("<DeletedArtifactsTile />", () => {
     });
     state.reads = new Map();
     state.reach = new Map();
+    state.listReply = null;
     state.failingMethod = null;
     state.revives = [];
     state.onRevive = () => {};
@@ -528,6 +532,48 @@ describe("<DeletedArtifactsTile />", () => {
 
     expect(screen.getByText("No deleted artifacts")).toBeTruthy();
     expect(screen.getByText("Restore deleted artifacts.")).toBeTruthy();
+  });
+
+  it("keeps legacy rows visible and disables their actions until a refresh succeeds", async () => {
+    state.entries = [objectEntry("artifact-a", "Report", "file")];
+    negotiateKindAwareHost();
+    await renderTile(EPIC_ID);
+    const preview = () =>
+      screen.getByRole("button", { name: "Preview deleted artifact Report" });
+    expect(preview().hasAttribute("disabled")).toBe(false);
+    expect(restoreButton("Report").hasAttribute("disabled")).toBe(false);
+
+    const reply = Promise.withResolvers<DeletedArtifactsListResponseV20>();
+    state.listReply = reply.promise;
+    const reads = state.listReads;
+    let settled = Promise.resolve();
+    act(() => {
+      settled = queryClient.invalidateQueries({
+        predicate: (query) =>
+          query.queryKey.includes("epic.deletedArtifacts.list"),
+      });
+    });
+    await waitFor(() => {
+      expect(state.listReads).toBeGreaterThan(reads);
+      expect(preview().hasAttribute("disabled")).toBe(true);
+      expect(restoreButton("Report").hasAttribute("disabled")).toBe(true);
+    });
+
+    state.listReply = null;
+    state.error = true;
+    await act(async () => {
+      reply.reject(new Error("the host could not refresh the list"));
+      await settled;
+    });
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    expect(preview().hasAttribute("disabled")).toBe(true);
+    expect(restoreButton("Report").hasAttribute("disabled")).toBe(true);
+
+    state.error = false;
+    fireEvent.click(retry);
+    await listSettled();
+    expect(preview().hasAttribute("disabled")).toBe(false);
+    expect(restoreButton("Report").hasAttribute("disabled")).toBe(false);
   });
 
   it("does not call unsupported recovery methods for a persisted tile", async () => {

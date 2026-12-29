@@ -1,5 +1,6 @@
 import { StrictMode, type ReactNode } from "react";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -53,6 +54,8 @@ interface MutationConfig {
   readonly invalidateMethods: ReadonlyArray<string>;
   readonly onSuccess?: (
     response: ArtifactVersionsListResponse | ArtifactVersionsRestoreResponse,
+    variables: Readonly<Record<string, unknown>>,
+    hostId: string,
   ) => void;
 }
 
@@ -105,7 +108,10 @@ const state = vi.hoisted(() => ({
     currentHash: "b".repeat(64),
   } satisfies ArtifactVersionsRestoreResponse,
   preflightError: false,
-  restoreExecute: null as ArtifactVersionsRestoreResponse | null,
+  restoreExecute: null as
+    | ArtifactVersionsRestoreResponse
+    | Promise<ArtifactVersionsRestoreResponse>
+    | null,
   permissionRole: "owner" as PermissionRole | null,
   /** The host the tab is on. */
   hostId: "host-a",
@@ -239,8 +245,13 @@ vi.mock("@/hooks/host/use-host-scoped-mutation", () => ({
         options: MutationOptions | undefined,
       ) => {
         state.mutationCalls.push({ method: config.method, variables });
+        const hostId = state.hostId;
         if (config.method === "epic.artifactVersions.list") {
-          config.onSuccess?.({ entries: state.olderEntries, nextCursor: null });
+          config.onSuccess?.(
+            { entries: state.olderEntries, nextCursor: null },
+            variables,
+            hostId,
+          );
           return;
         }
         if (
@@ -251,15 +262,22 @@ vi.mock("@/hooks/host/use-host-scoped-mutation", () => ({
             options?.onError?.();
             return;
           }
+          config.onSuccess?.(state.restorePreflight, variables, hostId);
           options?.onSuccess?.(state.restorePreflight);
           return;
         }
+        const reply = state.restoreExecute;
         if (
           config.method === "epic.artifactVersions.restore" &&
           variables.mode === "execute" &&
-          state.restoreExecute !== null
+          reply !== null
         ) {
-          options?.onSuccess?.(state.restoreExecute);
+          const finish = (response: ArtifactVersionsRestoreResponse) => {
+            config.onSuccess?.(response, variables, hostId);
+            options?.onSuccess?.(response);
+          };
+          if (reply instanceof Promise) void reply.then(finish);
+          else finish(reply);
         }
       },
     };
@@ -1405,6 +1423,44 @@ describe("<ArtifactVersionHistoryEntryPoint />", () => {
     expect(screen.getByText("Restored as a new version.")).toBeTruthy();
     expect(screen.getByText("Restored")).toBeTruthy();
     expect(state.queryInvalidationCalls).toHaveLength(1);
+  });
+
+  it("refreshes history when a sent restore succeeds after Cancel", async () => {
+    const reply = Promise.withResolvers<ArtifactVersionsRestoreResponse>();
+    state.restoreExecute = reply.promise;
+    state.historyEntries = [observation("observation-a", null)];
+    state.blobByObservationId.set("observation-a", {
+      contentHash: HASH_A,
+      markdown: "original body",
+    });
+    openHistory();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Restore this version" }),
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Restore as new version" }),
+    );
+    expect(state.mutationCalls.at(-1)).toMatchObject({
+      method: "epic.artifactVersions.restore",
+      variables: { mode: "execute", targetObservationId: "observation-a" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(state.queryInvalidationCalls).toEqual([]);
+
+    await act(async () => {
+      reply.resolve({
+        kind: "outcome",
+        status: "clean",
+        newObservationId: "observation-restored",
+      });
+      await reply.promise;
+    });
+
+    expect(state.queryInvalidationCalls).toEqual([
+      { queryKey: ["host", "host-a", "epic.artifactVersions.list"] },
+    ]);
+    expect(screen.queryByText("Restored as a new version.")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
   });
 
   it("keeps a restore outcome banner scoped to its restored observation", () => {
