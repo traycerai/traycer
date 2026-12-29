@@ -1,3 +1,4 @@
+import { taskArtifactModeUsesIndex } from "@/stores/epics/open-epic/artifact-record";
 import type { BodyOwnerCoverage } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import { STATE_STREAM_VERSION_UNAVAILABLE } from "@traycer/protocol/host-transport/remote/stream-codec";
 import type {
@@ -951,7 +952,7 @@ export function createEpicReplicaRuntime(
     environment,
     queue: commandQueue,
     scope: () =>
-      currentArtifactRecordMode?.pair === "state2Index1"
+      taskArtifactModeUsesIndex(currentArtifactRecordMode)
         ? {
             authorityEpoch: currentArtifactRecordMode.authorityEpoch,
             cycle: currentArtifactRecordMode.cycle,
@@ -979,7 +980,7 @@ export function createEpicReplicaRuntime(
    */
   function laneModeAdmits(authorityEpoch: string): boolean {
     return (
-      currentArtifactRecordMode?.pair === "state2Index1" &&
+      taskArtifactModeUsesIndex(currentArtifactRecordMode) &&
       currentArtifactRecordMode.authorityEpoch === authorityEpoch
     );
   }
@@ -1044,7 +1045,7 @@ export function createEpicReplicaRuntime(
           command.mayHaveRun === true ||
           recordsAuthority === null ||
           recordsAuthority !== statusAuthority ||
-          currentArtifactRecordMode?.pair === "state2Index1"
+          taskArtifactModeUsesIndex(currentArtifactRecordMode)
         ) {
           return null;
         }
@@ -1719,7 +1720,7 @@ export function createEpicReplicaRuntime(
       ...(recoveredVersion ? { snapshotFetchError: null } : {}),
     });
     if (next === null) return;
-    if (next.pair === "state2Index1") hasUsedState2Records = true;
+    if (taskArtifactModeUsesIndex(next)) hasUsedState2Records = true;
     noteTaskReady();
     // A synchronous control handler may run before the status and records
     // callbacks finish. Recheck this exact result at the drain.
@@ -1794,6 +1795,14 @@ export function createEpicReplicaRuntime(
     getCurrentUserId,
     isDisposed: () => isDisposed() || taskFenced || laneRefused,
     onArtifactRecordMode: publishArtifactRecordMode,
+    onArtifactIndexNotice: (frame) => {
+      const mode = currentArtifactRecordMode;
+      if (
+        mode?.pair === "state2Read1" &&
+        mode.authorityEpoch === frame.authorityEpoch
+      )
+        delivery.publish({ artifactIndexNotice: { cycle: mode.cycle, frame } });
+    },
     hasFreshStatusSnapshot: () =>
       control.facts.hasFreshRootSnapshotForOpenCycle(),
     taskSelectedState:

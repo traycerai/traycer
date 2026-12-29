@@ -10,7 +10,7 @@ import {
   indexStreamClientFactory,
   SORT_BY_NAME,
 } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
-import { createArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
+import { createArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-stream-session";
 import {
   layoutArtifactIndexTree,
   artifactIndexTreeRowAt,
