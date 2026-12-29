@@ -617,7 +617,7 @@ window.__largeTask = {
     if (group !== undefined) view = withToggled(view, workersOf(group));
     const place = JSON.stringify([ME, hostId, handle.epicId]);
     openLessonVisit(
-      { place, migratedAt: 2, hideForOthers: false },
+      { place, migratedAt: 2 },
       handle.store.getState().ingestFenceIdentity,
       view,
     );
