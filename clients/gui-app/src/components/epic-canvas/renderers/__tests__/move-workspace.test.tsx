@@ -522,7 +522,7 @@ describe("move worktree pairing", () => {
     const view = render(<MoveSurface target={older} />, {
       wrapper: fixture.Wrapper,
     });
-    const notice = "Update Home Mac to choose folders on it.";
+    const notice = "Update Traycer on Home Mac to choose its folders.";
     await screen.findByText(notice);
     expect(screen.queryByRole("button", { name: "Add folder" })).toBeNull();
     expect(harness.sourceBindingReads).toBe(0);
@@ -559,7 +559,7 @@ describe("move worktree pairing", () => {
     const view = render(<MoveSurface unavailable />, {
       wrapper: fixture.Wrapper,
     });
-    const notice = "Update Office Linux to choose folders on it.";
+    const notice = "Update Traycer on Office Linux to choose its folders.";
     expect(screen.queryByText(notice)).toBeNull();
 
     act(() => recordNegotiatedHostMethods(TARGET_HOST, ["chat.continueHere"]));

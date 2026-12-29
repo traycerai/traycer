@@ -396,7 +396,7 @@ describe("choosing a computer", () => {
 
     const confirmation = screen.getByRole("dialog", { name: "Move agent" });
     expect(
-      screen.getByText("Update This Mac to choose folders on it."),
+      screen.getByText("Update Traycer on This Mac to choose its folders."),
     ).toBeTruthy();
     expect(button("Move to")).toBeTruthy();
     expect(confirmation.textContent).toContain(

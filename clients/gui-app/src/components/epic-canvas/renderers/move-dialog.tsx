@@ -287,7 +287,7 @@ function MovePreview({
           role="status"
           className="min-w-0 rounded-md border border-dashed px-3.5 py-5 text-center text-ui-sm wrap-anywhere text-muted-foreground"
         >
-          Update {target.name} to choose folders on it.
+          Update Traycer on {target.name} to choose its folders.
         </p>
       ) : null}
       {workspace?.pairs && target !== null ? (

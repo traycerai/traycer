@@ -50,7 +50,7 @@ for (const width of [1024, 416]) {
         page.getByRole("dialog", { name: "Move bot" }),
       );
       const notice = dialog.getByText(
-        "Update Office Linux to choose folders on it.",
+        "Update Traycer on Office Linux to choose its folders.",
       );
       await expect(page.locator("html")).toHaveCSS("color-scheme", colorScheme);
       await expect(notice).toHaveCSS("border-top-style", "dashed");
