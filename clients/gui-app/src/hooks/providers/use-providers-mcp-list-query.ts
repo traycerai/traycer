@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent } from "react";
+import { useEffect } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import {
@@ -17,6 +17,10 @@ import {
   type McpListData,
 } from "@/hooks/providers/native-response-map";
 import { nativeMcpListParams } from "@/lib/query-keys/providers-native-query-keys";
+import {
+  isDocumentVisible,
+  subscribeDocumentVisibility,
+} from "@/lib/dom/document-visibility";
 import { startVisibleInterval } from "@/lib/dom/visible-interval";
 
 const MCP_LIST_PENDING_REFRESH_MS = 800;
@@ -72,53 +76,49 @@ export function useProvidersMcpList(args: {
     options: {
       enabled: args.enabled,
       staleTime: 30_000,
-      // Opt out of the table-owned condition polling for `providers.list`:
-      // that policy classifies the CLASSIC response shape, while this query
-      // caches a mapped MCP shape under its own `cacheKeyIdentity`. The
-      // pending cadence below stands in for it.
+      // The built-in poller expects the classic providers.list response.
+      // This query caches mapped MCP rows and watches their pending flags.
       poll: false,
     },
   });
 
-  // Table-owned polling can't serve this query (see `poll: false` above) and
-  // the host-query layer owns `refetchInterval`, so the pending cadence is
-  // driven here while any server is still discovering or connecting.
   const { refetch } = query;
-  const servers = query.data?.servers;
   const scope = typeof args.polls === "object" ? args.polls : null;
-  const pending = (servers ?? []).filter(
+  const pending = query.data?.servers.some(
     (server) =>
       (!scope || scope.includes(server.name)) &&
       (server.discoveryPending || server.status === "connecting"),
   );
-  const polling = args.enabled && args.polls !== false && pending.length > 0;
-  const work = scope
-    ? JSON.stringify(pending.map((row) => row.discoveryId ?? row.name))
-    : null;
-  const deadline = useEffectEvent(() =>
-    Math.max(...pending.map((row) => row.recoveryUntil ?? Date.now() + 60_000)),
-  );
+  const polling = args.enabled && args.polls !== false && pending;
+  // A force can queue behind another discovery. Follow the host's pending
+  // flag and restart on success even if the listing itself hasn't changed.
+  const failed = scope !== null && query.isError;
   useEffect(() => {
     if (!polling) return;
-    const until = deadline();
-    let failures = 0;
     let reading = false;
+    const tick = () => {
+      if (reading) return;
+      reading = true;
+      void refetch({ cancelRefetch: false }).then((result) => {
+        reading = false;
+        if (failed && result.isError) stop();
+      });
+    };
     const stop = startVisibleInterval({
-      tick: () => {
-        if (reading) return;
-        reading = true;
-        // Join a pending read instead of restarting it every polling tick.
-        void refetch({ cancelRefetch: false }).then((result) => {
-          reading = false;
-          failures = result.isError ? failures + 1 : 0;
-          if (work !== null && (failures >= 2 || Date.now() >= until)) stop();
-        });
-      },
+      tick,
       intervalMs: MCP_LIST_PENDING_REFRESH_MS,
-      fireOnShow: true,
+      fireOnShow: !failed,
     });
-    return stop;
-  }, [polling, work, refetch]);
+    if (!failed) return stop;
+    // After two failures, leave only the catch-up on show.
+    const unsubscribe = subscribeDocumentVisibility(() => {
+      if (isDocumentVisible()) tick();
+    });
+    return () => {
+      stop();
+      unsubscribe();
+    };
+  }, [polling, failed, refetch]);
 
   return query;
 }

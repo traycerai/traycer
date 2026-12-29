@@ -59,8 +59,7 @@ export function useConnectorArrivalPending(
   );
 }
 
-/** Hand a timed-out force to the mounted readers of this server only.
- * Both transports have spent 30 seconds of the host's 60 second budget. */
+/** Hand a timed-out force to the mounted readers of this server only. */
 export async function recoverConnectorTimeout(
   queries: QueryClient,
   queryKey: QueryKey,
@@ -73,7 +72,6 @@ export async function recoverConnectorTimeout(
       "Remote unary 'providers.list' timed out awaiting a response"
   )
     return;
-  const recoveryUntil = Date.now() + 30_000;
   const query = queries.getQueryCache().find({ queryKey, exact: true });
   if (!query) return;
   if (query.state.fetchStatus === "fetching")
@@ -83,7 +81,7 @@ export async function recoverConnectorTimeout(
   if (!data) return;
   const row = data.servers.find((s) => s.name === target.name);
   if (!row || row.discoveryId !== target.discoveryId) return;
-  const pending = { ...row, recoveryUntil, discoveryPending: true };
+  const pending = { ...row, discoveryPending: true };
   queries.setQueryData(queryKey, {
     ...data,
     servers: data.servers.map((s) => (s === row ? pending : s)),

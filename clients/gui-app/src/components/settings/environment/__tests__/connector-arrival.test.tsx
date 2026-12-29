@@ -448,13 +448,17 @@ function coldCommand() {
   return { command, cold, ready };
 }
 
-async function openColdCommand(failFirst: boolean) {
+async function openColdCommand(start: "cold" | "failed" | "running") {
   negotiateMethods(methods);
-  const { command, cold, ready } = coldCommand();
+  const { command, cold: initial, ready: answer } = coldCommand();
+  const cold = { ...initial, discoveryId: "command" };
+  const ready = { ...answer, discoveryId: cold.discoveryId };
   const pending = Promise.withResolvers<ProviderMcpServer>();
   const discoverServer = vi.fn(() => pending.promise);
-  const hostServers = [cold];
-  if (failFirst) {
+  const hostServers: ProviderMcpServer[] = [
+    { ...cold, discoveryPending: start === "running" },
+  ];
+  if (start === "failed") {
     const failure = {
       ...cold,
       status: "error" as const,
@@ -525,7 +529,7 @@ it.each([
       discoverServer,
       harness,
       recovery,
-    } = await openColdCommand(step === "Retry");
+    } = await openColdCommand(step === "Retry" ? "failed" : "cold");
     if (step === "Retry") {
       await settled(harness);
       await setupConnectorUser().click(
@@ -602,7 +606,7 @@ it.each([true, false])(
 
 it("shows Connecting and disables Retry until a cold command settles", async () => {
   const { pending, ready, hostServers, discoverServer } =
-    await openColdCommand(false);
+    await openColdCommand("cold");
   const retry = await screen.findByRole("button", { name: "Retry" });
   expect(retry.hasAttribute("disabled")).toBe(true);
   expect(screen.getByText("Connecting…")).toBeTruthy();
@@ -665,23 +669,99 @@ it.each(["command", "arguments"])(
   },
 );
 
-it("stops asking after repeated failures with a retained pending row", async () => {
+async function watchTimedOutCommand(start: "running" | "cold") {
   const ticks = capturePolls();
-  const { cold, hostServers, pending, recovery, harness } =
-    await openColdCommand(false);
+  const rig = await openColdCommand(start);
+  const { cold, hostServers, harness, pending } = rig;
+  const arrival = Date.now();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(arrival + 30_000);
   hostServers[0] = { ...cold, discoveryPending: true };
-  act(() => pending.reject(new Error(localTimeout)));
+  act(() => pending.reject(new Error(remoteTimeout)));
   await settled(harness);
   await waitFor(() => expect(ticks.size).toBeGreaterThan(0));
-  recovery.failures = Infinity;
-  for (let i = 0; i < 6; i++) {
+  async function pollAt(seconds: number) {
+    clock.mockReturnValue(arrival + seconds * 1000);
     act(() => {
       for (const tick of [...ticks]) tick();
     });
     await settled(harness);
   }
-  expect(recovery.reads).toBeLessThan(7);
+  return { ...rig, ticks, pollAt, clock, arrival };
+}
+
+it("observes a queued 35 s discovery after the older command takes 40 s", async () => {
+  const { hostServers, cold, ready, pollAt, ticks, discoverServer } =
+    await watchTimedOutCommand("running");
+  // The older attempt has failed and the host is running the queued force.
+  hostServers[0] = {
+    ...cold,
+    status: "error",
+    statusDetail: "Timed out",
+    discoveryPending: true,
+  };
+  await pollAt(40);
+  await pollAt(61);
+  expect(screen.getByText("Connecting…")).toBeTruthy();
+  hostServers[0] = ready;
+  await pollAt(75);
+  expect(await screen.findByText("Fetch")).toBeTruthy();
+  expect(discoverServer).toHaveBeenCalledOnce();
   expect(ticks.size).toBe(0);
+});
+
+it.each(["Try again", "provider event", "show"])(
+  "resumes the same pending listing after two failed reads and %s",
+  async (via) => {
+    const {
+      hostServers,
+      ready,
+      recovery,
+      harness,
+      ticks,
+      pollAt,
+      clock,
+      arrival,
+      discoverServer,
+    } = await watchTimedOutCommand("cold");
+    recovery.failures = 2;
+    await pollAt(31);
+    await screen.findByRole("button", { name: "Try again" });
+    await pollAt(32);
+    await waitFor(() => expect(ticks.size).toBe(0));
+    expect(recovery.reads).toBe(2);
+    clock.mockReturnValue(arrival + 35_000);
+    if (via === "show") {
+      setDesktopWindowOnScreen(false);
+      setDesktopWindowOnScreen(true);
+    } else if (via === "Try again")
+      await setupConnectorUser().click(
+        await screen.findByRole("button", { name: "Try again" }),
+      );
+    else
+      await act(() => rereadMountedQueries(harness.queryClient, codexSnapshot));
+    await settled(harness);
+    expect(await screen.findByText("Connecting…")).toBeTruthy();
+    await waitFor(() => expect(ticks.size).toBeGreaterThan(0));
+    hostServers[0] = ready;
+    await pollAt(45);
+    expect(await screen.findByText("Fetch")).toBeTruthy();
+    expect(discoverServer).toHaveBeenCalledOnce();
+    expect(ticks.size).toBe(0);
+  },
+);
+
+it("stops and enables Retry when the host finishes with a failure", async () => {
+  const { hostServers, cold, ticks, pollAt } =
+    await watchTimedOutCommand("cold");
+  await pollAt(31);
+  hostServers[0] = { ...cold, status: "error", statusDetail: "Timed out" };
+  await pollAt(60);
+  await waitFor(() => expect(ticks.size).toBe(0));
+  expect(
+    (await screen.findByRole("button", { name: "Retry" })).hasAttribute(
+      "disabled",
+    ),
+  ).toBe(false);
 });
 
 const codexSnapshot = providersNativeQueryKeys.mcpList(WINDOW_HOST_ID, {
@@ -809,7 +889,7 @@ it("discovers on credential readiness even before a background slot opens", asyn
 
 it("pauses late discovery while hidden and reads its result on show", async () => {
   const { hostServers, ready, pending, harness, recovery } =
-    await openColdCommand(false);
+    await openColdCommand("cold");
   setDesktopWindowOnScreen(false);
   try {
     act(() => pending.reject(new Error(remoteTimeout)));
@@ -824,23 +904,28 @@ it("pauses late discovery while hidden and reads its result on show", async () =
   expect(recovery.reads).toBe(1);
 });
 
-it.each(["close", "limit"])("stops pending recovery on %s", async (end) => {
-  const ticks = capturePolls();
-  const { rendered, hostServers, cold, pending, harness } =
-    await openColdCommand(false);
+it("stops pending recovery when the page closes", async () => {
+  const { rendered, ticks } = await watchTimedOutCommand("cold");
+  rendered.unmount();
+  expect(ticks.size).toBe(0);
+});
+
+it("continues watching when the first snapshot on show is still pending", async () => {
+  const { hostServers, cold, ready, pending, harness, recovery } =
+    await openColdCommand("cold");
   hostServers[0] = { ...cold, discoveryPending: true };
   act(() => pending.reject(new Error(remoteTimeout)));
   await settled(harness);
-  await waitFor(() => expect(ticks.size).toBeGreaterThan(0));
-  if (end === "close") rendered.unmount();
-  else {
-    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 30_001);
-    act(() => {
-      for (const tick of [...ticks]) tick();
-    });
-    await settled(harness);
-  }
-  expect(ticks.size).toBe(0);
+  await waitFor(() => expect(recovery.reads).toBeGreaterThan(0), {
+    timeout: 3500,
+  });
+  setDesktopWindowOnScreen(false);
+  const before = recovery.reads;
+  setDesktopWindowOnScreen(true);
+  await settled(harness);
+  expect(recovery.reads).toBeGreaterThan(before);
+  hostServers[0] = ready;
+  expect(await screen.findByText("Fetch", {}, { timeout: 3500 })).toBeTruthy();
 });
 
 it("uses a new snapshot after a stale-target refusal between list and force", async () => {
