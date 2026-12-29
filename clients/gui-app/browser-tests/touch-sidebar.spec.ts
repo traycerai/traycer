@@ -340,6 +340,78 @@ test("the open Duo held upright keeps its buttons in the strip across the top, c
   expect((await boxOf(bell(page))).x).toBeGreaterThan(952 - 84);
 });
 
+for (const { name, shell, viewport, quiet, music } of [
+  {
+    name: "open and upright",
+    shell: "duo&column=top",
+    viewport: DUO_UPRIGHT,
+    quiet: { x: 525, y: 0, width: 144, height: 82 },
+    music: { x: 454, y: 0, width: 215, height: 82 },
+  },
+  {
+    name: "open on its side",
+    shell: "duo",
+    viewport: DUO_LANDSCAPE,
+    quiet: { x: 868, y: 0, width: 84, height: 124 },
+    music: { x: 868, y: 0, width: 84, height: 195 },
+  },
+  {
+    name: "closed and upright",
+    shell: "duo",
+    viewport: DUO_CLOSED,
+    quiet: { x: 382, y: 0, width: 84, height: 174 },
+    music: { x: 382, y: 0, width: 84, height: 245 },
+  },
+  {
+    name: "closed on its side",
+    shell: "duo&column=left",
+    viewport: DUO_CLOSED_SIDE,
+    quiet: { x: 0, y: 0, width: 84, height: 82 },
+    music: { x: 0, y: 0, width: 84, height: 153 },
+  },
+] as const) {
+  test(`the Duo ${name} moves its buttons clear of the clock while it is wider for music, and back`, async ({
+    page,
+  }, testInfo) => {
+    await open(page, shell, viewport);
+    const buttons = page
+      .locator(
+        "[data-mobile-rail-bell], [data-mobile-status-rail], [data-mobile-rail-new-task]",
+      )
+      .getByRole("button");
+    const cover = (area: typeof quiet | typeof music) =>
+      page.evaluate(
+        `window.__sideTabStripProbe.setCoveredAreas([${JSON.stringify(area)}])`,
+      );
+    const boxes = async () =>
+      Promise.all((await buttons.all()).map((button) => boxOf(button)));
+    const overlaps = async (area: typeof quiet | typeof music) =>
+      (await boxes()).filter(
+        (box) =>
+          box.x < area.x + area.width &&
+          box.x + box.width > area.x &&
+          box.y < area.y + area.height &&
+          box.y + box.height > area.y,
+      );
+    await expect(buttons.first()).toBeVisible();
+
+    await cover(quiet);
+    await expect.poll(() => overlaps(quiet)).toEqual([]);
+    const before = await boxes();
+    expect(before.length).toBeGreaterThanOrEqual(3);
+
+    await cover(music);
+    await expect.poll(() => overlaps(music)).toEqual([]);
+    for (const button of await buttons.all()) {
+      await expect(button).toBeInViewport({ ratio: 1 });
+    }
+    await page.screenshot({ path: testInfo.outputPath("music.png") });
+
+    await cover(quiet);
+    await expect.poll(boxes).toEqual(before);
+  });
+}
+
 test("the open Duo keeps its rail when the app is laid out at another shape while away", async ({
   page,
 }) => {

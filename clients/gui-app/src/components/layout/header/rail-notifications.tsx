@@ -1,11 +1,15 @@
-import type { ReactNode } from "react";
+import type { CSSProperties, ReactNode } from "react";
 import { ColumnEdgeContext } from "@/components/layout/column-edge-context";
 import { HeaderNotificationsBell } from "@/components/layout/header/header-actions";
 import { useMobileStripForm } from "@/components/layout/tabs/mobile-strip-form-context";
 import { MobileNotificationsButton } from "@/components/notifications/mobile-notifications-button";
 import { useMobileQuestionEditingActive } from "@/hooks/ui/use-mobile-question-editing";
 import type { EdgeSide } from "@/lib/layout/layout-arrangement";
-import { useStatusColumn, type StatusColumn } from "@/lib/layout/status-column";
+import {
+  useClockReach,
+  useStatusColumn,
+  type StatusColumn,
+} from "@/lib/layout/status-column";
 import { cn } from "@/lib/utils";
 import "./mobile-header-controls.css";
 
@@ -33,6 +37,7 @@ const PLACES: Readonly<
  */
 export function RailNotifications(): ReactNode {
   const column = useStatusColumn();
+  const clockReach = useClockReach();
   const upright = useMobileStripForm() === null;
   const questionEditing = useMobileQuestionEditingActive();
   if (column === null) return null;
@@ -40,6 +45,7 @@ export function RailNotifications(): ReactNode {
   return (
     <div
       hidden={questionEditing}
+      style={{ "--clock-reach": clockReach } as CSSProperties}
       data-mobile-rail-bell={column}
       data-mobile-shell-touch-scope=""
       className={cn(
