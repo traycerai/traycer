@@ -10,10 +10,18 @@ import {
   createActivityProjection,
   foldOutsideActivity,
 } from "@/components/courier/courier-outside-folds";
-import { evictTranscriptWindowToBudget } from "@/stores/chats/transcript-window";
-import { TRANSCRIPT_RANGE_MAX_BYTES } from "@traycer/protocol/persistence/chat-transcript/read-range";
+import {
+  evictTranscriptWindowToBudget,
+  isOrdinalSeated,
+  MAX_HISTORY_READ_ROWS,
+  TRANSCRIPT_WINDOW_MAX_BYTES,
+} from "@/stores/chats/transcript-window";
+import {
+  sliceTranscriptRange,
+  TRANSCRIPT_RANGE_MAX_BYTES,
+} from "@traycer/protocol/persistence/chat-transcript/read-range";
+import { recordByteLength } from "@traycer/protocol/persistence/chat-transcript/record-bytes";
 import { activityReplyReads } from "@/stores/chats/activity-reply-reads";
-import { MAX_HISTORY_READ_ROWS } from "@/stores/chats/transcript-window";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { useStore } from "zustand";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -47,6 +55,7 @@ import {
   answerAsk,
   askAt,
   chatOf,
+  deliver,
   hostChat,
   snapshotOf,
 } from "./focused-exchange-chat-fixtures";
@@ -57,6 +66,7 @@ import {
   userMessage,
 } from "./held-records-host-fixture";
 import { emitOpeningText } from "./opening-text-frames";
+import { plainContent } from "./waiting-send-harness";
 
 const handles: ChatSessionStoreHandle[] = [];
 const current = CHAT_SUBSCRIBE_OUTSIDE_ACTIVITY_MINOR;
@@ -85,12 +95,7 @@ function postedPair() {
   ];
 }
 
-function coldChat(
-  index: TranscriptIndex,
-  kind: "agent" | "bot",
-  minor: number,
-  mixed: readonly number[] | number | "posts" | null,
-) {
+function activitySession(index: TranscriptIndex, minor: number) {
   const session = fakeStreams(true, minor);
   const handle = createChatSessionStore({
     ...storeOptions(session),
@@ -100,7 +105,16 @@ function coldChat(
     },
   });
   handles.push(handle);
-  const stream = streamAt(session, 0);
+  return { handle, stream: streamAt(session, 0) };
+}
+
+function coldChat(
+  index: TranscriptIndex,
+  kind: "agent" | "bot",
+  minor: number,
+  mixed: readonly number[] | number | "posts" | null,
+) {
+  const { handle, stream } = activitySession(index, minor);
   connect(stream);
   const size = typeof mixed === "number" ? mixed + 21 : 80;
   const base =
@@ -289,6 +303,48 @@ function coldChat(
       ]),
   };
 }
+
+it("loads a held arrival when the full page would lose its last row to truncation", () => {
+  const messages = Array.from({ length: 41 }, (_, at) => {
+    const id = `u-${at}`;
+    if (at < 20) return userMessage(id, at);
+    const row = at === 40 ? userMessage(id, at) : outsideRow(priya(id, at));
+    if (row.role !== "user") throw new Error("Expected a user row");
+    // The 20 arrivals fit by record size alone (1,048,400 bytes), but
+    // the host also charges the envelope and the row ids.
+    const length =
+      at === 40
+        ? TRANSCRIPT_WINDOW_MAX_BYTES
+        : 52_420 - recordByteLength(row) + id.length;
+    return {
+      ...row,
+      message: { ...row.message, content: plainContent("x".repeat(length)) },
+    };
+  });
+  const chat = hostChat(messages, () => false);
+  const fullPage = sliceTranscriptRange(
+    chat.rows,
+    chat.lookup,
+    { fromOrdinal: 20, toOrdinal: 39, maxBytes: TRANSCRIPT_RANGE_MAX_BYTES },
+    null,
+  );
+  expect(fullPage.truncatedAtOrdinal).toBe(39);
+  const { handle, stream } = activitySession("focused", current);
+  deliver(stream, "focused", chat, 41);
+  answerLastAsk(stream, chat);
+  const { getState } = handle.store;
+  expect(getState().transcriptWindow.hydratedBytes).toBeGreaterThan(
+    TRANSCRIPT_WINDOW_MAX_BYTES,
+  );
+
+  const release = getState().holdTranscriptOrdinal(39);
+  for (let i = 1; i < stream.ranges.length && i <= 10; i++) {
+    answerAsk(stream, chat, askAt(stream, i));
+  }
+  expect(stream.ranges.map((r) => r.toOrdinal)).toEqual([40, 39]);
+  expect(isOrdinalSeated(getState().transcriptWindow, 39)).toBe(true);
+  release();
+});
 
 it.each([
   { index: "focused", kind: "bot" },

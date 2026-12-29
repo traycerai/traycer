@@ -3713,6 +3713,13 @@ const MIN_MOVING_HISTORY_READ_ROWS = 50;
 const HISTORY_READ_STEPS = 5;
 const UPCOMING_READ_SUPPRESS_MS = 750;
 
+/**
+ * The most the indexed bodies of one read may add up to. The host charges the
+ * envelope, the row ids and their context against the same limit, and a read it
+ * has to cut can end before the row it was made for.
+ */
+const SINGLE_RANGE_HINT_MAX_BYTES = TRANSCRIPT_RANGE_MAX_BYTES - 64 * 1024;
+
 // A passive read gets one replacement if it is lost or a live write overtakes it.
 const MAX_PASSIVE_READ_ATTEMPTS = 2;
 
@@ -11408,7 +11415,7 @@ function buildChatSessionStore(
       let bytes = 0;
       for (let ordinal = fromOrdinal; ordinal < toOrdinal; ordinal += 1) {
         bytes += transcript.skeleton[ordinal]?.byteLength ?? 0;
-        if (bytes >= TRANSCRIPT_RANGE_MAX_BYTES) return false;
+        if (bytes >= SINGLE_RANGE_HINT_MAX_BYTES) return false;
       }
       return true;
     };
