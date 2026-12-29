@@ -1,7 +1,11 @@
 import { z } from "zod";
 import { defineRpcContract } from "../framework/index";
 import { lazySchema } from "../framework/lazy-schema";
-import { chatRequestInputSchema } from "../persistence/epic/content-blocks";
+import {
+  chatRequestFieldValueSchema,
+  chatRequestInputSchema,
+  chatRequestSettlementSchema,
+} from "../persistence/epic/content-blocks";
 import { chatRequestSchema } from "./agent/gui/subscribe";
 
 const idSchema = lazySchema(() => z.string().min(1));
@@ -89,4 +93,75 @@ export const chatListWaitingRequestsV10 = defineRpcContract({
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: chatListWaitingRequestsInputSchema,
   responseSchema: chatListWaitingRequestsResultSchema,
+});
+
+export const waitingRequestActionSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    z
+      .object({
+        kind: z.literal("answer"),
+        values: z.record(z.string(), chatRequestFieldValueSchema),
+      })
+      .strict(),
+    z.object({ kind: z.literal("skip") }).strict(),
+    z.object({ kind: z.literal("deny"), note: z.string().nullable() }).strict(),
+    z.object({ kind: z.literal("allow") }).strict(),
+  ]),
+);
+export type WaitingRequestAction = z.infer<typeof waitingRequestActionSchema>;
+
+const chatSettleWaitingRequestInputSchema = lazySchema(() =>
+  z
+    .object({
+      epicId: idSchema,
+      chatId: idSchema,
+      requestId: idSchema,
+      requestKey: z.string().min(1).max(256),
+      action: waitingRequestActionSchema,
+    })
+    .strict(),
+);
+export type ChatSettleWaitingRequestInput = z.infer<
+  typeof chatSettleWaitingRequestInputSchema
+>;
+
+const chatSettleWaitingRequestResultSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    z.object({
+      kind: z.literal("settled"),
+      settlement: chatRequestSettlementSchema,
+    }),
+    z.object({
+      kind: z.literal("already-settled"),
+      settlement: chatRequestSettlementSchema,
+    }),
+    z.object({ kind: z.literal("moved"), ownerHostId: idSchema.nullable() }),
+    z.object({ kind: z.literal("not-found") }),
+    z.object({
+      kind: z.literal("not-allowed"),
+      reason: z.enum([
+        "access-unconfirmed",
+        "permission-denied",
+        "secret",
+        "on-screen-only",
+        "wrong-kind",
+        "allow-requires-confirmation",
+      ]),
+    }),
+    z.object({
+      kind: z.literal("invalid-values"),
+      fieldId: z.string().nullable(),
+      message: z.string(),
+    }),
+  ]),
+);
+export type ChatSettleWaitingRequestResult = z.infer<
+  typeof chatSettleWaitingRequestResultSchema
+>;
+
+export const chatSettleWaitingRequestV10 = defineRpcContract({
+  method: "chat.settleWaitingRequest",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: chatSettleWaitingRequestInputSchema,
+  responseSchema: chatSettleWaitingRequestResultSchema,
 });
