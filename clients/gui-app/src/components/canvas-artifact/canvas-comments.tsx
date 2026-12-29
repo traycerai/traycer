@@ -314,13 +314,6 @@ export function CanvasCommentPins(props: {
       !served
     )
       return;
-    const isCommenting = (): boolean => registry.view?.commenting === true;
-    if (
-      isCommenting() &&
-      useCanvasSelectionStore.getState().selection?.artifactId ===
-        props.scope.artifactId
-    )
-      useCanvasSelectionStore.getState().clear();
     let active = true;
     // Not once another page is on show, or the person has opened, closed or
     // picked something since.
@@ -333,26 +326,37 @@ export function CanvasCommentPins(props: {
         onShow.readyDocument === readyDocument
       );
     };
-    const selectRevealed = async (): Promise<void> => {
-      let locator: CanvasElementLocator | null =
-        targetId === undefined ? null : { tid: targetId };
-      if (locator === null || !(await bridge.revealElement(locator))) {
-        const place = isCurrent() ? placeOf(activeThreadId) : null;
-        locator = place?.kind === "element" ? { marker: place.marker } : null;
-        if (place?.kind === "passage")
-          await bridge.passageBox(place.passage, true);
-        else if (locator !== null) await bridge.revealElement(locator);
+    /** The element it brought into view, `null` for a quote or no place. */
+    const bringIntoView = async (): Promise<CanvasElementLocator | null> => {
+      if (targetId !== undefined) {
+        const byId = { tid: targetId };
+        if (await bridge.revealElement(byId)) return byId;
       }
+      const place = isCurrent() ? placeOf(activeThreadId) : null;
+      if (place === null) return null;
+      if (place.kind === "passage") {
+        await bridge.passageBox(place.passage, true);
+        return null;
+      }
+      const byPlace = { marker: place.marker };
+      await bridge.revealElement(byPlace);
+      return byPlace;
+    };
+    const showOpened = async (): Promise<void> => {
+      const locator = await bringIntoView();
       // The revision the page describes the element on.
       const { page, sha256 } = registry.get(boardPath);
       const element =
-        locator !== null && isCommenting() && isCurrent()
+        locator !== null && registry.view?.commenting === true && isCurrent()
           ? await bridge.describeElement(locator)
           : null;
       if (!isCurrent()) return;
       finishRevealedThread(epicId, revealed);
-      if (element === null || sha256 === null) return;
-      useCanvasSelectionStore.getState().select({
+      const { selection, select } = useCanvasSelectionStore.getState();
+      // Opening the thread let go of what was selected then. The page can answer
+      // much later, and must not take what is selected by now.
+      if (element === null || sha256 === null || selection !== null) return;
+      select({
         artifactId: props.scope.artifactId,
         boardPath,
         page,
@@ -361,7 +365,7 @@ export function CanvasCommentPins(props: {
         textRange: null,
       });
     };
-    void selectRevealed().catch(() => undefined);
+    void showOpened().catch(() => undefined);
     return () => {
       active = false;
     };
@@ -732,13 +736,13 @@ export function CanvasCommentIndex(props: {
         // tried out: its pins wait for comment mode, and someone who asked to
         // see a comment is no longer trying it out. A played document shows
         // the thread's board in its place, so any thread counts there.
-        const revealed = view.revealBoard(thread.data.artboard);
-        if (
-          revealed &&
-          (view.play || view.playedBoard === thread.data.artboard)
-        )
-          view.setCommenting(true);
-        return revealed;
+        if (!view.revealBoard(thread.data.artboard)) return false;
+        const turnsOn = view.play || view.playedBoard === thread.data.artboard;
+        if (turnsOn) view.setCommenting(true);
+        // Its page selects the thread's element there once it is ready.
+        if (turnsOn || view.commenting)
+          useCanvasSelectionStore.getState().clear();
+        return true;
       },
     });
   }, [

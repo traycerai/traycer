@@ -982,6 +982,33 @@ describe("<CanvasCommentPins /> revealing an opened thread's element", () => {
     expect(board.revealElement).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    { inComments: true, left: undefined },
+    { inComments: false, left: "other" },
+  ])(
+    "touches a selection as the comment is opened, and not once its page gets ready, with comment mode $inComments",
+    async ({ inComments, left }) => {
+      const [first] = renderSplit(inComments);
+      act(() => first.registry.update(BOARD, { readyDocument: null }));
+      pickElement(OTHER_BOARD, "other");
+
+      openThreadIn("tile-first");
+      expect(selectedElement()).toBe(left);
+
+      const changes: Array<string | null | undefined> = [];
+      onTestFinished(
+        useCanvasSelectionStore.subscribe(() => {
+          changes.push(selectedElement());
+        }),
+      );
+      act(() => first.registry.update(BOARD, { readyDocument: 1 }));
+      await act(() => first.revealed);
+
+      expect(first.revealElement).toHaveBeenCalledTimes(1);
+      await waitFor(() => expect(changes).toEqual(inComments ? ["hero"] : []));
+    },
+  );
+
   it("does not ask a replaced frame for a comment already shown, until it is opened again", async () => {
     const board = answeringBoard(BOARD, registry);
     act(() => registry.setView(viewOf(() => true, false, {})));
