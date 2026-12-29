@@ -2313,10 +2313,13 @@ function AgentChatReasonActions(props: {
     return (
       <>
         <OlderComputerClone chat={chat} hostId={null} />
-        <ReadOnlyNoticeActions>
+        {/* On a phone, or in a bar narrower than 36rem (a split pane), the
+            sentence keeps the bar's width and these take a line of their own
+            under it, at the right. */}
+        <div className="flex shrink-0 justify-end gap-2 empty:hidden max-md:basis-full @max-[36rem]/read-only-notice:basis-full">
           <MessageBotButton epicId={chat.epicId} chatId={chat.chatId} />
           <WorkerRoleMenu chatId={chat.chatId} />
-        </ReadOnlyNoticeActions>
+        </div>
       </>
     );
   }
@@ -2626,7 +2629,9 @@ function ViewerComposerSurface(props: {
           actions={
             model.access.readOnlyNotice?.startsWith(CHAT_COMPUTER_RETURN) ===
             true ? null : (
-              <ReadOnlyNoticeActions>
+              // Two buttons go under the sentence in a narrow bar, as a
+              // worker's do. One stays beside it.
+              <div className="flex shrink-0 justify-end gap-2 empty:hidden max-md:has-[button+button]:basis-full @max-[36rem]/read-only-notice:has-[button+button]:basis-full">
                 {model.access.noticeOffersMove === true &&
                 model.access.readOnlyNotice !== null ? (
                   <ChatChangeHost model={model} size="xs" />
@@ -2641,7 +2646,7 @@ function ViewerComposerSurface(props: {
                     Clone
                   </Button>
                 )}
-              </ReadOnlyNoticeActions>
+              </div>
             )
           }
         />
@@ -3340,19 +3345,6 @@ function SubagentViewNotice(props: { readonly view: SubagentDockView }) {
       <Button type="button" variant="outline" size="xs" onClick={view.close}>
         Back to agent
       </Button>
-    </div>
-  );
-}
-
-/**
- * A notice's buttons as one group. On a phone, or in a bar narrower than 36rem
- * (a split pane), the sentence keeps the bar's width and they take a line of
- * their own under it, at the right.
- */
-function ReadOnlyNoticeActions(props: { readonly children: ReactNode }) {
-  return (
-    <div className="flex shrink-0 justify-end gap-2 empty:hidden max-md:basis-full @max-[36rem]/read-only-notice:basis-full">
-      {props.children}
     </div>
   );
 }
