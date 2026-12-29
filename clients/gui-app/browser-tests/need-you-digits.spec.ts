@@ -405,6 +405,8 @@ test.describe("number keys and the open requests", () => {
     await focusPage(page);
     await page.keyboard.press("3");
     await expectNoPickedChoice(page);
+
+    await answerUncoveredThirdChoice(page);
   });
 
   test("a number chooses a visible page when the next page is under the message box", async ({
