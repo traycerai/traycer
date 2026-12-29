@@ -62,7 +62,7 @@ describe("restoring kept words after the page opens", () => {
     endProcess();
 
     let refusePlacement = true;
-    let refusals = 0;
+    const refused = Promise.withResolvers<void>();
     vi.spyOn(performance, "now").mockReturnValue(1_000);
     vi.doMock(
       "@/stores/epics/open-epic/runtime/worker/stage-artifact-body-replay",
@@ -77,7 +77,7 @@ describe("restoring kept words after the page opens", () => {
             input: Parameters<typeof actual.stageBodyObligation>[0],
           ) => {
             if (refusePlacement && input.edits.length > 0) {
-              refusals += 1;
+              refused.resolve();
               throw new Error("test refuses first restored placement");
             }
             return actual.stageBodyObligation(input);
@@ -95,7 +95,10 @@ describe("restoring kept words after the page opens", () => {
       userId: FIRST_ACCOUNT,
     });
     try {
-      await waitFor(() => expect(refusals).toBeGreaterThan(0));
+      // Opening loads the app's modules again, which can take over a second.
+      // The page stays closed until the hold fires, so `opening` can only win
+      // this race by failing.
+      await Promise.race([refused.promise, opening]);
       await waitFor(() =>
         expect(held.pending(RESTORE_HOLD_MS)).toBeGreaterThan(0),
       );
