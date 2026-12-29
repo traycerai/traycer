@@ -58,15 +58,28 @@ async function expectInColumn(target: Locator): Promise<void> {
     if (column === null) throw new Error("Missing transcript column");
     const bounds = element.getBoundingClientRect();
     const around = column.getBoundingClientRect();
+    const group = element.closest("[data-courier-bubble-group]");
+    const actions = group?.querySelector<HTMLElement>(
+      '[data-testid="courier-bubble-line"]',
+    );
+    const actionRight = actions?.getBoundingClientRect().right ?? around.right;
+    const list = column.querySelector<HTMLElement>("[data-chat-transcript]");
     return {
       pastLeft: around.left - bounds.left,
       pastRight: bounds.right - around.right,
       overflow: column.scrollWidth - column.clientWidth,
+      allowedOverflow: Math.max(0, actionRight - around.right),
+      actionsInsideList:
+        actions === null ||
+        list === null ||
+        actions.getBoundingClientRect().right <=
+          list.getBoundingClientRect().right + 0.5,
     };
   });
   expect(sides.pastLeft).toBeLessThanOrEqual(0.5);
   expect(sides.pastRight).toBeLessThanOrEqual(0.5);
-  expect(sides.overflow).toBeLessThanOrEqual(0);
+  expect(sides.overflow).toBeLessThanOrEqual(sides.allowedOverflow + 0.5);
+  expect(sides.actionsInsideList).toBe(true);
 }
 
 test("a Sentry standing request uses the chat width and keeps its label inside at 800px", async ({
@@ -94,9 +107,21 @@ test("a Sentry standing request uses the chat width and keeps its label inside a
     .locator("[data-courier-bubble-group]")
     .filter({ has: card });
   const available = await boxOf(column);
+  const inset = await column.evaluate((element) =>
+    Number.parseFloat(
+      getComputedStyle(element).getPropertyValue("--courier-dots-inset"),
+    ),
+  );
   expect(available.width).toBeGreaterThan(90);
-  expect((await boxOf(card)).width).toBeCloseTo(available.width, 0);
+  expect(inset).toBeGreaterThan(0);
+  expect((await boxOf(card)).width).toBeCloseTo(available.width - inset, 0);
   await expectInColumn(card);
+  const line = column.getByTestId("courier-bubble-line");
+  const marks = page.locator('[data-testid="chat-turn-minimap-hit-strip"]');
+  const [lineBox, marksBox] = await Promise.all([boxOf(line), boxOf(marks)]);
+  expect(Math.abs(lineBox.x + lineBox.width - marksBox.x)).toBeLessThanOrEqual(
+    1,
+  );
   await expectStacked([
     card.getByRole("button", { name: "Not now", exact: true }),
     label,
