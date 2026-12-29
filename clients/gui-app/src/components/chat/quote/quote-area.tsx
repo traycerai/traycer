@@ -55,8 +55,7 @@ export function QuoteArea(props: {
         quoteSelection.showNative(snapshot);
         return;
       }
-      if (!destination) return;
-      destination.place({ epicId, chatId }, snapshot);
+      if (!destination?.place({ epicId, chatId }, snapshot)) return;
       onQuoted();
       quoteSelection.dismiss();
     },
@@ -69,6 +68,7 @@ export function QuoteArea(props: {
   return (
     <QuoteSelectionPopover
       snapshot={snapshot}
+      chatIcon={destination?.icon}
       chatLabel={
         destination?.label ??
         props.chatLabel ??

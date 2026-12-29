@@ -102,10 +102,11 @@ describe("workerQuoteDestination", () => {
     const destination = workerQuoteDestination(handle, HOST, WORKER_ID, HOST);
     assert.isNotNull(destination);
     expect(destination.label).toBe("Quote in Release helper");
-    destination.place(
+    const placed = destination.place(
       { epicId: EPIC_ID, chatId: WORKER_ID },
       selection("Picked words"),
     );
+    expect(placed).toBe(true);
 
     const draft = draftJson(BOT);
     expect(draft).toContain("Already typed");
@@ -123,10 +124,11 @@ describe("workerQuoteDestination", () => {
     assert.isNotNull(destination);
     updateWarmEpicChat(EPIC_ID, { ...OWNER, archivedAt: 500 });
 
-    destination.place(
+    const placed = destination.place(
       { epicId: EPIC_ID, chatId: WORKER_ID },
       selection("Picked words"),
     );
+    expect(placed).toBe(false);
 
     expect(draftJson(BOT)).not.toContain("Picked words");
     expect(draftJson(OTHER_BOT)).not.toContain("Picked words");

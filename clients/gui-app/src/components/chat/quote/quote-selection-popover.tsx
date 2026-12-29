@@ -1,4 +1,10 @@
-import { useEffect, useLayoutEffect, useRef, type RefObject } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import { createPortal } from "react-dom";
 import {
   autoUpdate,
@@ -17,8 +23,9 @@ import type { QuoteSelectionSnapshot } from "./use-quote-selection";
 interface QuoteSelectionPopoverProps {
   readonly snapshot: QuoteSelectionSnapshot;
   /** Puts the snapshot where this transcript's quotes go (`QuoteSinkContext`). */
-  readonly onQuote: ((snapshot: QuoteSelectionSnapshot) => void) | null;
+  readonly onQuote: ((snapshot: QuoteSelectionSnapshot) => boolean) | null;
   readonly chatLabel?: string;
+  readonly chatIcon?: ReactNode;
   readonly onAnswer?: ((snapshot: QuoteSelectionSnapshot) => void) | null;
   readonly onDismiss: () => void;
   /** Called once the quote is placed, before the dismissal. */
@@ -195,12 +202,14 @@ export function QuoteSelectionPopover(props: QuoteSelectionPopoverProps) {
           className={ACTION_CLASS}
           onMouseDown={(event) => event.preventDefault()}
           onClick={() => {
-            onQuote(snapshot);
+            if (!onQuote(snapshot)) return;
             onQuoted();
             onDismiss();
           }}
         >
-          <TextQuote className="size-3.5 shrink-0" aria-hidden />
+          {props.chatIcon ?? (
+            <TextQuote className="size-3.5 shrink-0" aria-hidden />
+          )}
           <span className="line-clamp-2 max-w-48 text-left wrap-anywhere">
             {props.chatLabel ?? "Quote"}
           </span>

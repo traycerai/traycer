@@ -1,4 +1,5 @@
 import { owningBotId } from "@/components/chat/composer/picker/task-bot-mention-entries";
+import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { chatRow } from "@/components/task-bots/chat-rows";
 import {
   currentTaskBot,
@@ -39,16 +40,23 @@ export function workerQuoteDestination(
   if (!target) return null;
   return {
     label: `Quote in ${displayTitle(target.title, "bot")}`,
+    icon: (
+      <BotMascot
+        chatId={target.id}
+        appearance={target.appearance ?? null}
+        taskId={handle.epicId}
+        size="xs"
+      />
+    ),
     place: ({ epicId }, snapshot) => {
       const bot = readBot();
-      if (epicId === null || bot?.id !== target.id) return;
+      if (epicId === null || bot?.id !== target.id) return false;
       const mention = taskChatMention(
         handle.store.getState(),
         epicId,
         workerId,
       );
-      if (!mention) return;
-      clearBrowserSelection();
+      if (!mention) return false;
       appendBlocksToChatDraft({ epicId, chatId: bot.id }, [
         buildQuoteBlockquote(snapshot),
         {
@@ -59,7 +67,9 @@ export function workerQuoteDestination(
           ],
         },
       ]);
+      clearBrowserSelection();
       openBotTab(epicId, bot, sessionHostId, null);
+      return true;
     },
   };
 }

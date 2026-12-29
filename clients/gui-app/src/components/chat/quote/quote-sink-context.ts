@@ -1,4 +1,4 @@
-import { createContext } from "react";
+import { createContext, type ReactNode } from "react";
 
 import { quoteSnapshotIntoDraft } from "./quote-snapshot-into-draft";
 import type { QuoteSelectionSnapshot } from "./use-quote-selection";
@@ -14,16 +14,17 @@ export interface QuoteSinkChat {
 
 /**
  * Where a quoted selection of `chat` goes, for both triggers: the floating
- * popover's button and a native shell's edit-menu item. Clears the browser
- * selection it came from.
+ * popover's button and a native shell's edit-menu item. Returns true and
+ * clears the selection only when the destination accepts the quote.
  */
 export type QuoteSink = (
   chat: QuoteSinkChat,
   snapshot: QuoteSelectionSnapshot,
-) => void;
+) => boolean;
 
 export interface QuoteDestination {
   readonly label: string | null;
+  readonly icon?: ReactNode;
   readonly place: QuoteSink;
 }
 

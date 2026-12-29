@@ -27,7 +27,9 @@ export function CourierThreadDraftMessage(props: {
   const regionRef = useRef<HTMLElement | null>(null);
   const sink = useMemo<QuoteSink>(
     () => (_chat, snapshot) => {
-      if (onQuote(snapshot)) clearBrowserSelection();
+      if (!onQuote(snapshot)) return false;
+      clearBrowserSelection();
+      return true;
     },
     [onQuote],
   );
