@@ -8,16 +8,16 @@ The **Account** group in Settings holds **Sessions**, **Link mobile app** and **
 
 ## Sessions
 
-**Sessions** lists everywhere your account is signed in: browsers, the desktop app, the CLI, the IDE extension, the mobile app, Traycer hosts and your running sandboxes. Each row shows a badge for the kind of client (**Web**, **Desktop**, **CLI**, **Extension**, **Mobile app**, **Host** or **Sandbox**), the device, platform and app version, a rough location, and when the session was created and last seen. The session you are using is marked **This session**.
+**Sessions** lists your sign-ins. Each row shows the client type, available device details, when the session started and when it was last seen or signed out. Your current session is marked **This session**. In Traycer 2.0, you can also see and sign out sandboxes signed in to your account.
 
 - Click **Sign out** on a session to end it. Signing out a sandbox stops it; a sandbox in use stays awake.
-- Click **Sign out everywhere** to end every session at once. In Traycer 2.0, this also tries to stop sandboxes signed in to your account, ending running work there, and names any that may still be running.
+- Click **Sign out everywhere** to sign out on all your devices. Save your work first. In Traycer 2.0, this also tries to stop sandboxes signed in to your account, ending running work there. If you see a warning or signed out from 1.x, sign in to 2.0, select **Personal** in **Settings** and check **Sandboxes**.
 
 Both ask you to verify it's you first. Traycer emails you a 6-digit code; enter it in the dialog and click **Verify**. After you verify, you can sign out more sessions one by one for a short while without another code. **Sign out everywhere** always asks for a fresh code.
 
 Signing out **This session**, or clicking **Sign out everywhere**, also signs this app out.
 
-The web dashboard has the same list under **Account → Sessions**.
+You can also review sessions in the web dashboard under **Account → Sessions**.
 
 ## Link Mobile App
 
@@ -42,7 +42,7 @@ You can also link a phone from a terminal with `traycer link-phone`. See [Link F
 
 ## Usage
 
-**Usage** covers your whole account in two tabs: **Models**, what your agents spent in tokens and estimated cost, and **Sandboxes**, what your sandboxes were charged. Both cover the last **7 days**, **30 days** (the default) or **90 days**.
+**Usage** shows token counts and estimated model costs for the last **7 days**, **30 days** (the default) or **90 days**. In Traycer 2.0, select **Sandboxes** to see sandbox charges for the same period.
 
 For a single Task's or agent's usage, and for your coding agents' plan limits, see [Usage Limits and Model Routing](/agents-and-models/usage-limits-and-routing).
 
