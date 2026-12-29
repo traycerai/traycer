@@ -83,32 +83,50 @@ const imageCases = [
   ...["Focused", "Detailed", "worker"].map((viewKind) => ({
     name: "keeps image owners and one answer during repair",
     viewKind,
-    watch: false,
+    timing: "repair",
     initial: chart("b"),
+    served: {
+      ...chartSource,
+      state: "consent-required" as const,
+      attachmentHash: null,
+      mediaType: null,
+    },
   })),
+  ...["before snapshot", "before index", "after request", "older range"].map(
+    (name) => ({
+      name: `keeps the watcher update (${name})`,
+      viewKind: "Detailed",
+      timing: name === "older range" ? "after request" : name,
+      initial: chart("f"),
+      served: name === "older range" ? chart("f") : chart("b"),
+    }),
+  ),
   {
     name: "refreshes a buffered image after a file change",
     viewKind: "Detailed",
-    watch: true,
+    timing: "seated",
+    served: chart("b"),
     initial: chart("f"),
   },
   {
     name: "shows a previously missing buffered image",
     viewKind: "Detailed",
-    watch: true,
+    timing: "seated",
+    served: chart("b"),
     initial: missingChart,
   },
   {
     name: "leaves unbuffered images out of the live copy",
     viewKind: "Detailed",
-    watch: true,
+    timing: "seated",
+    served: chart("b"),
     initial: null,
   },
 ];
 
 it.each(imageCases)(
   "$name in $viewKind",
-  async ({ viewKind, watch, initial }) => {
+  async ({ viewKind, timing, initial, served }) => {
     const focused = viewKind === "Focused";
     const h = createWindowedHarness();
     onTestFinished(() => h.handle.dispose());
@@ -225,7 +243,12 @@ it.each(imageCases)(
     if (!live) throw new Error("Expected a live question");
     // The host can omit a large running record. Keep the text short in the fixture.
     // With just the index append, watcher deltas apply immediately.
-    if (!watch) publish(2, 0);
+    function publishTail() {
+      if (timing === "before snapshot") updateImage("b", chart("b"), 5);
+      if (timing !== "seated") publish(2, 0);
+      if (timing === "before index") updateImage("b", chart("b"), 5);
+    }
+    publishTail();
     const entry = {
       rowId: "assistant:t",
       role: "assistant" as const,
@@ -315,6 +338,7 @@ it.each(imageCases)(
       fromOrdinal: 1,
       toOrdinal: 1,
     });
+    if (timing === "after request") updateImage("b", chart("b"), 5);
     c.onInterviewAnswered({
       ...address,
       kind: "interviewAnswered",
@@ -388,12 +412,12 @@ it.each(imageCases)(
       });
     }
 
-    if (watch) {
+    if (timing === "seated") {
       respond(live, initial);
       await check("range");
       const before = get().liveAssistantMessage;
       if (!before) throw new Error("Expected overlapping live text");
-      updateImage("b", chart("b"), 8);
+      updateImage("b", served, 8);
       expect(get().messages.find((m) => m.messageId === "b")).toMatchObject({
         imageResolutions: [chart("b")],
       });
@@ -425,14 +449,16 @@ it.each(imageCases)(
       return;
     }
     // The first read predates the answer. Its repair covers the later text too.
-    respond(live, {
-      ...chartSource,
-      state: "consent-required",
-      attachmentHash: null,
-      mediaType: null,
+    respond(live, served);
+    expect(get().messages.find((m) => m.messageId === "b")).toMatchObject({
+      imageResolutions: [served],
     });
-    await check("range");
-    expect(get().liveAssistantMessage).not.toBeNull();
+    await check("overlap");
+    expect(get().liveAssistantMessage).toMatchObject({
+      imageResolutionOwnerMessageId: "c",
+      imageResolutionsVersion:
+        live.imageResolutionsVersion + (timing === "repair" ? 0 : 1),
+    });
     expect(h.lastRangeRequestId()).not.toBe(requestId);
     const latest = accumulateTurnContent(
       { blocks: [...current.blocks], blocksVersion: current.blocksVersion },
