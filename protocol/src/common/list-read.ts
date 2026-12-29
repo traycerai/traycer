@@ -83,7 +83,10 @@ export type ListRead = `${(typeof callers)[number]}:${ListReason}`;
 
 /** Preserve caller attribution when a conditional read needs its ordinary operation. */
 export function retryListRead(read: ListRead): ListRead {
-  return read.replace(/:.+$/u, ":retry") as ListRead;
+  const separator = read.indexOf(":");
+  return separator < 0
+    ? read
+    : (`${read.slice(0, separator)}:retry` as ListRead);
 }
 
 /** Reject the entire value at both IPC and HTTP boundaries, including duplicates. */
