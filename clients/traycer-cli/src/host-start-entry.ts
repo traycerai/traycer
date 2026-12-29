@@ -26,5 +26,6 @@ applyRunnerErrorRouting(program);
 void runCliEntry({
   program,
   refuseBeforeAdmission: null,
+  readBlockedDoctorStatus: null,
   skipSlotRefresh: false,
 });

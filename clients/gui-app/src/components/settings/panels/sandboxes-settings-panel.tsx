@@ -74,6 +74,8 @@ import {
 } from "@/components/settings/controls/settings-segmented-control";
 import { SelectionActionBar } from "@/components/settings/controls/selection-action-bar";
 import { SandboxesSummaryStrip } from "@/components/settings/panels/sandboxes-summary-strip";
+import { SandboxesCostDashboard } from "@/components/settings/panels/sandboxes-cost-dashboard";
+import { useSandboxesCostDashboard } from "@/hooks/sandboxes/use-sandboxes-cost-dashboard";
 import {
   SANDBOXES_PAGE_SIZE,
   useReturnToOpenSandboxRow,
@@ -408,12 +410,12 @@ function useConfigurationStageShape(configuration: SandboxPageConfiguration): {
  */
 function todayTotalMc(input: {
   readonly configuration: SandboxPageConfiguration;
-  readonly rows: readonly SandboxSummary[];
+  readonly rows: readonly SandboxSummary[] | null;
   readonly costs: UserSandboxCost | null;
   readonly teamEnvironmentIds: ReadonlySet<string>;
 }): number | null {
-  const { configuration, costs } = input;
-  if (costs === null) return null;
+  const { configuration, rows, costs } = input;
+  if (rows === null || costs === null) return null;
   if (costs.todayByEnvironment.length > 0) {
     return costs.todayByEnvironment
       .filter((day) =>
@@ -423,7 +425,7 @@ function todayTotalMc(input: {
       )
       .reduce((sum, day) => sum + day.todayMillicredits, 0);
   }
-  const ids = new Set(input.rows.map((row) => row.id));
+  const ids = new Set(rows.map((row) => row.id));
   return costs.sandboxes
     .filter((cost) => ids.has(cost.sandboxId))
     .reduce((sum, cost) => sum + cost.todayMillicredits, 0);
@@ -581,6 +583,8 @@ interface ConfigurationSandboxes {
   /** `null` until they can be told from another configuration's. */
   readonly rows: readonly SandboxSummary[] | null;
   readonly unstartedAutomations: boolean;
+  /** Real sandbox rows in this configuration, excluding an unstarted Automations placeholder. */
+  readonly rowCount: number | null;
   /** Every listed row, the unstarted Automations host's included. */
   readonly total: number | null;
 }
@@ -618,6 +622,7 @@ function useConfigurationSandboxes(
     automation,
     rows,
     unstartedAutomations,
+    rowCount: rows === null ? null : rows.length,
     total: rows === null ? null : rows.length + (unstartedAutomations ? 1 : 0),
   };
 }
@@ -721,7 +726,7 @@ function useTeamPodAccess(
 
 function SandboxListSection(props: SandboxListSectionProps): ReactNode {
   const { configurationKey, configuration, configurations } = props;
-  const { list, rows, unstartedAutomations, total } = props.listed;
+  const { list, rows, unstartedAutomations, rowCount, total } = props.listed;
   // One reader of the minute clock for every row: a new reader wakes all.
   const now = useSampledNow();
   const rowFacts = useListRowFacts(configuration, configurations);
@@ -809,6 +814,25 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
     (sandboxId: string) => toggleSandboxSelected(configurationKey, sandboxId),
     [configurationKey],
   );
+  const listedNames = useMemo(
+    () =>
+      new Map(
+        namedRows.map(({ row, pod }) => [row.id, sandboxRowName(row, pod)]),
+      ),
+    [namedRows],
+  );
+  const todayMc = todayTotalMc({
+    configuration,
+    rows,
+    costs: costs.data ?? null,
+    teamEnvironmentIds: configurations.teamEnvironmentIds,
+  });
+  const costDashboard = useSandboxesCostDashboard({
+    configuration,
+    listedNames,
+    listedTotal: rowCount,
+    todayMc,
+  });
 
   if (rows === null || total === null) {
     return (
@@ -828,12 +852,6 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
       (placeOf.get(b.row.id) ?? shownIds.length),
   );
   const awake = rows.filter(sandboxRowAwake).length;
-  const todayMc = todayTotalMc({
-    configuration,
-    rows,
-    costs: costs.data ?? null,
-    teamEnvironmentIds: configurations.teamEnvironmentIds,
-  });
   return (
     <section
       aria-label="Sandboxes"
@@ -845,7 +863,7 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
           awake={awake}
           total={total}
           price={sandboxesAwakePrice(rows)}
-          todayMc={todayMc}
+          todayMc={costDashboard.stripTodayMc}
           onOpenTeamUsage={onOpenTeamUsage}
           nothingRunning={nothingRunningIds.size}
           onReview={() =>
@@ -853,6 +871,7 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
           }
         />
       ) : null}
+      <SandboxesCostDashboard state={costDashboard} />
       {total === 0 ? (
         <SandboxesEmpty configuration={configuration} />
       ) : (
@@ -928,14 +947,9 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
             <SandboxSelectionBar
               selection={selection}
               onDestroy={setDestroying}
-              onCleared={() => {
-                // A page with nothing to tick disables Select all.
-                const target =
-                  selectAll.current?.disabled === false
-                    ? selectAll.current
-                    : search.current;
-                target?.focus({ preventScroll: true });
-              }}
+              onCleared={() =>
+                focusAfterSelectionClear(selectAll.current, search.current)
+              }
             />
           </div>
           <Pagination
@@ -960,6 +974,15 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
       )}
     </section>
   );
+}
+
+/** A page with nothing to tick disables Select all, so focus falls to Search. */
+function focusAfterSelectionClear(
+  selectAll: HTMLButtonElement | null,
+  search: HTMLInputElement | null,
+): void {
+  const target = selectAll?.disabled === false ? selectAll : search;
+  target?.focus({ preventScroll: true });
 }
 
 /** An empty list still has today's cost to show, and a team its usage link. */

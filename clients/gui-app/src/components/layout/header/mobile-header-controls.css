@@ -1,10 +1,69 @@
-/* The clock and radios occupy the first 96pt in the open Duo screenshot.
-   Only these controls enter the column. The shell keeps its full inset. */
-[data-mobile-status-rail] {
+/* The clock and radios end at 96pt on the open Duo and at 167pt on the closed
+   one held upright. Only these controls enter the column, the bell first. The
+   shell keeps its full inset. */
+[data-mobile-rail-bell] {
   top: 112px;
 }
 
+/* Ends above the keyboard, and scrolls there when it is too short. */
+[data-mobile-status-rail] {
+  --rail-top: 160px;
+
+  top: var(--rail-top);
+  max-height: calc(100dvh - var(--rail-top) - var(--keyboard-inset));
+}
+
+[data-mobile-rail-bell="closed-upright"] {
+  top: 180px;
+}
+
+[data-mobile-status-rail="closed-upright"] {
+  --rail-top: 228px;
+}
+
+/* On its side the closed Duo shows no clock. Its camera is in the column's top
+   corner, down to 67pt, when the column is at the left, and in the bottom
+   corner, up from 67pt, when it is at the right. */
+[data-mobile-rail-bell="closed-left"] {
+  top: 80px;
+}
+
+[data-mobile-status-rail="closed-left"] {
+  --rail-top: 128px;
+}
+
+[data-mobile-rail-bell="closed-right"] {
+  top: 16px;
+}
+
+[data-mobile-status-rail="closed-right"] {
+  --rail-top: 64px;
+}
+
+[data-mobile-rail-new-task="closed-right"] {
+  bottom: 64px;
+}
+
+/* Open and upright the clock and radios are at the strip's right end, from
+   545pt, and a tap in its top 20pt is the system's, to scroll to the top. The
+   buttons go from the clock to the left in the column's order, and leave the
+   other end free over the sidebar's button. */
+[data-mobile-rail-bell="open-upright"] {
+  top: 26px;
+  right: 129px;
+}
+
+[data-mobile-status-rail="open-upright"] {
+  top: 26px;
+  right: 177px;
+  max-width: calc(100vw - 177px);
+  max-height: none;
+}
+
+[data-mobile-rail-bell] button,
+[data-mobile-rail-new-task] button,
 [data-mobile-status-rail] button {
+  flex-shrink: 0;
   width: 44px;
   height: 44px;
   padding-inline: 4px;

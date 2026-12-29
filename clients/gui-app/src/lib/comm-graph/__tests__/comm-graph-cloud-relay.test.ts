@@ -9,6 +9,7 @@ import {
   type CommGraphCloudSubscriptionRequest,
 } from "@/lib/comm-graph/comm-graph-cloud-subscription";
 import { commGraphFeedsOf } from "@/lib/comm-graph/comm-graph-feed";
+import { attachCloudManager, cloudPagePorts } from "./cloud-page-ports";
 import {
   personComputer,
   relaysThrough,
@@ -50,6 +51,7 @@ function recordedRelay(): RecordedRelay {
     () => {
       exhaustedAtChange.push(relay.isExhausted());
     },
+    null,
   );
   relay.reconcileRelays(KNOWN_RELAYS);
   return {
@@ -299,20 +301,20 @@ describe("CommGraphCloudRelay", () => {
 });
 
 describe("CommGraphCloudSubscriptionManager and its relay", () => {
-  it("takes nothing more from a relay that gave way", () => {
+  it("takes nothing more from a relay that gave way", async () => {
     const requests: CommGraphCloudSubscriptionRequest[] = [];
     const manager = new CommGraphCloudSubscriptionManager(
       "epic-1",
-      (request) => {
+      cloudPagePorts((request) => {
         requests.push(request);
         return { close: () => undefined };
-      },
+      }),
       () => undefined,
       0,
     );
     manager.reconcileRelays(KNOWN_RELAYS);
     manager.setRelayHostIds(["relay-a", "relay-b"]);
-    manager.attach();
+    await attachCloudManager(manager);
     const stale = requests[0].handlers;
     stale.onSnapshot([armEvent("event-10", 10)], 10, null);
     stale.onStatus("unreachable");
@@ -324,7 +326,6 @@ describe("CommGraphCloudSubscriptionManager and its relay", () => {
 
     stale.onAvailability("available");
     expect(manager.getSnapshot()).toBe(before);
-    expect(manager.getAvailability()).toBe("pending");
 
     stale.onSnapshot([armEvent("event-11", 11)], 11, null);
     expect(manager.getSnapshot()).toBe(before);
@@ -340,36 +341,38 @@ describe("CommGraphCloudSubscriptionManager and its relay", () => {
     });
   });
 
-  it("still says history is caught up while detach closes the stream, and not afterwards", () => {
+  it("still says history is caught up while detach closes the stream, and not afterwards", async () => {
     const requests: CommGraphCloudSubscriptionRequest[] = [];
     const caughtUpAtClose: boolean[] = [];
     const manager: CommGraphCloudSubscriptionManager =
       new CommGraphCloudSubscriptionManager(
         "epic-1",
-        (request) => {
+        cloudPagePorts((request) => {
           requests.push(request);
           return {
             close: () => {
-              caughtUpAtClose.push(manager.isInitialHistoryCaughtUp());
+              caughtUpAtClose.push(
+                manager.getSnapshot().initialHistoryCaughtUp,
+              );
             },
           };
-        },
+        }),
         () => undefined,
         0,
       );
     manager.reconcileRelays(KNOWN_RELAYS);
     manager.setRelayHostIds(["relay-a"]);
-    manager.attach();
+    await attachCloudManager(manager);
     const { handlers } = requests[0];
     handlers.onAvailability("available");
     handlers.onSnapshot([armEvent("event-10", 10)], 10, null);
     handlers.onCaughtUp({ ingestVersion: 10, eventId: "event-10" }, 10);
-    expect(manager.isInitialHistoryCaughtUp()).toBe(true);
+    expect(manager.getSnapshot().initialHistoryCaughtUp).toBe(true);
 
     manager.detach();
 
     expect(caughtUpAtClose).toEqual([true]);
-    expect(manager.isInitialHistoryCaughtUp()).toBe(false);
+    expect(manager.getSnapshot().initialHistoryCaughtUp).toBe(false);
     expect(manager.getSnapshot().initialHistoryCaughtUp).toBe(false);
   });
 });

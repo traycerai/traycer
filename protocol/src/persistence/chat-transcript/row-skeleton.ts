@@ -1,3 +1,4 @@
+import { workerAnswerSchema } from "@traycer/protocol/persistence/epic/outside-conversation";
 import { z } from "zod";
 
 import {
@@ -329,12 +330,15 @@ const outsidePostSchema = lazySchema(() =>
 );
 export type OutsidePost = z.infer<typeof outsidePostSchema>;
 
-/** Join answers by chat message id. Confirmation changes only the post's row. */
+/** Direct posts join by row or delivery ID. Worker posts live in another chat. */
 export const outsideArrivalSchema = lazySchema(() =>
   z.object({
+    workerAnswer: workerAnswerSchema.optional().catch(undefined),
     kind: z.literal("arrival"),
     ...destination,
     messageId: outsideKey,
+    /** A service post can answer the original delivery after Stop requeues it. */
+    deliveryId: outsideKey.optional().catch(undefined),
     category: z.enum([
       "message",
       "comment",

@@ -3,8 +3,8 @@
  * sends about it (`lesson` on `epic.status.subscribe@1.6`), and the two calls
  * that save what the person did with it.
  *
- * The host decides whether it shows. An app opens it on the host's word alone,
- * never on the tick, a date or the task's chats.
+ * The host decides whether it shows by itself. An app never decides that on the
+ * tick, a date or the task's chats.
  */
 import { z } from "zod";
 import { defineRpcContract } from "@traycer/protocol/framework/index";
@@ -21,9 +21,12 @@ const timestampSchema = lazySchema(() => z.number().int().nonnegative());
  *   yet. A lesson that is open stays open. It never opens one.
  * - `due`: show it. `migratedAt` names the migration it is about, and
  *   `hideForOtherTasks` is the saved tick, `unset` for a person who never
- *   chose. With the tick on there is no lesson, so `on` is not a value here.
+ *   chose. With the tick on the word is `hidden`, so `on` is not a value here.
+ * - `hidden`: the tick is on, and `lesson` is the word the host would say
+ *   without it. It counts as absent, except in a window the person asked for in
+ *   this task: there it counts as the word inside.
  *
- * Absent is the final answer: nothing to show, and an open lesson closes.
+ * Absent: nothing to show, tick or no tick, and an open lesson closes.
  *
  * A host sends a word only if it serves `epic.closeMigrationLesson`. The word
  * is that statement: an app needs no other proof that the close can be saved.
@@ -36,6 +39,14 @@ export const epicMigrationLessonSchema = lazySchema(() =>
       state: z.literal("due"),
       migratedAt: timestampSchema,
       hideForOtherTasks: z.enum(["off", "unset"]),
+    }),
+    z.object({
+      state: z.literal("hidden"),
+      lesson: z.discriminatedUnion("state", [
+        z.object({ state: z.literal("expected") }),
+        z.object({ state: z.literal("pending") }),
+        z.object({ state: z.literal("due"), migratedAt: timestampSchema }),
+      ]),
     }),
   ]),
 );

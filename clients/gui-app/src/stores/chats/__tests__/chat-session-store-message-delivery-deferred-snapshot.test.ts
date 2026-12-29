@@ -1,3 +1,4 @@
+import { selectProviderUsage } from "@/components/epic-canvas/renderers/chat-tile-session-state";
 import {
   chatPictureScope,
   rememberSentPictures,
@@ -434,4 +435,40 @@ describe("chat-session-store messageDelivery: deferred-windowed-snapshot superse
       harness.handle.dispose();
     }
   });
+});
+
+it("keeps Focused credits when a range supplies the missing tail", () => {
+  const h = createWindowedHarness();
+  try {
+    const frame = deferredWindowedSnapshot(null);
+    const current = { sessionCredits: 0.75, contextUsedPercent: 11.2 };
+    h.callbacks().onWindowedSnapshot({
+      ...frame,
+      snapshot: {
+        ...frame.snapshot,
+        focusedIndex: { ruleVersion: 12 },
+        derived: { ...frame.snapshot.derived, latestProviderUsage: current },
+      },
+    });
+    expect(h.handle.store.getState().snapshotLoaded).toBe(false);
+    completeTail(h);
+    const loaded = h.handle.store.getState();
+    expect(loaded.snapshotLoaded).toBe(true);
+    expect(selectProviderUsage(loaded)).toEqual(current);
+    h.callbacks().onBlockDelta({
+      kind: "blockDelta",
+      hasBinaryPayload: false,
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+      event: {
+        type: "turn.started",
+        blockId: "next",
+        timestamp: 3,
+        turnId: "next",
+      },
+    });
+    expect(selectProviderUsage(h.handle.store.getState())).toBeUndefined();
+  } finally {
+    h.handle.dispose();
+  }
 });

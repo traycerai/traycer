@@ -81,6 +81,8 @@ import type {
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { saveChatTabState } from "@/stores/chats/chat-tab-state-cache";
 import { chatViewPersistenceIdentity } from "@/stores/chats/chat-tab-persistence-key";
+import type { JsonContent } from "@traycer/protocol/common/registry";
+import { plainTextParagraphs } from "@/lib/composer/plain-text-paragraphs";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import {
   setDefaultDetailedView,
@@ -90,11 +92,13 @@ import { useLayoutEditorStore } from "@/stores/layout/layout-editor-store";
 import { useLayoutStore } from "@/stores/layout/layout-store";
 import { useTileFindStore } from "@/stores/tile-find";
 import { useVoiceSessionStore } from "@/stores/voice/voice-session-store";
-import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { openStoreForTestAtHost } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import "@/lib/theme-applier";
 import "@/index.css";
 import { BRANCH_COMPUTER_METHODS } from "@/lib/bots-in-tasks/test-support/negotiated-methods";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import { rememberSkeletonForResume } from "@/stores/chats/skeleton-resume-cache";
+import { emptyTranscriptWindow } from "@/stores/chats/transcript-window";
 import { emitOpeningText } from "@/stores/chats/__tests__/opening-text-frames";
 import {
   indexOf,
@@ -142,11 +146,20 @@ interface EyeProbe {
   readonly answer: () => void;
   /** The chat ahead of that answer, with `?ahead`. */
   readonly sendText: () => void;
+  /** Bring the original computer back independently of the local draft. */
+  readonly restoreComputer: () => void;
+  readonly saveDraft: (draft: string | JsonContent) => void;
   /** The host's no in place of that answer. */
   readonly refuse: () => void;
   /** What the tile has sent its host, by kind. */
   readonly sent: () => readonly string[];
   readonly setWorking: (turnId: string | null) => void;
+  readonly finishResume: () => void;
+  readonly resumeCounts: () => {
+    snapshots: number;
+    resnapshots: number;
+    resumed: number;
+  };
   readonly hostRecordsSend: (text: string) => void;
   readonly settleHistory: (
     state: "new" | "unfolded" | "folded" | "none",
@@ -218,6 +231,7 @@ const LONG = PARAMS.get("long") === "1";
 const UNEVEN_TURNS = Number(PARAMS.get("uneven") ?? 0);
 /** `?held`: the chat's host answers when `__eyeProbe.answer()` says so. */
 const HELD = PARAMS.has("held");
+const FROM_COPY = PARAMS.has("fromCopy");
 /** `?shell`: the tile in the task's own shell, as when a task is opened. */
 const SHELL = PARAMS.has("shell");
 /** `?leftAt=<row key>`: a saved reading place, whether the chat has that row or not. */
@@ -240,6 +254,10 @@ const TILE_INSTANCE_ID = "inst-old-chat-eye";
 /** When the new message was accepted: after every old exchange. */
 const NEW_AT = Date.UTC(2026, 11, 12, 9, 0);
 const CARD = PARAMS.has("card");
+const resumeNotices = PARAMS.has("resumeNotices");
+let retained = 0;
+let resumeIndex: (() => void) | null = null;
+const resumeCounts = { snapshots: 0, resnapshots: 0, resumed: 0 };
 const NEW_MESSAGE_ID = CARD ? "request-answer:database" : "message-new";
 
 function oldHistoryValueFor(state: HistoryParam): ChatOldHistory | null {
@@ -275,7 +293,9 @@ function userMessage(
     role: "user",
     messageId,
     sender:
-      worker || (CARD && messageId === NEW_MESSAGE_ID)
+      worker ||
+      (CARD && messageId === NEW_MESSAGE_ID) ||
+      (resumeNotices && messageId.startsWith("notice-"))
         ? {
             type: "agent",
             harnessId: "claude",
@@ -405,6 +425,36 @@ function unevenMessages(answerAs: typeof assistantMessage): Chat["messages"] {
 }
 
 function oldMessages(): Chat["messages"] {
+  if (resumeNotices) {
+    // Each turn has two replies separated by a notice. Invalidating the index
+    // loses both neighbour relationships and widens both gaps in the list.
+    return Array.from({ length: UNEVEN_TURNS }, (_, i) => {
+      const id = String(i);
+      const at = 100 + i * 10;
+      const code =
+        "\n\n```ts\nfunction count(items: number[]) {\n  return items.reduce((sum, n) => sum + n, 0)\n}\n```\n\nThe input list stays intact.";
+      const last = i === UNEVEN_TURNS - 1;
+      return [
+        userMessage(
+          "question-" + id,
+          "Please show me how to count these items.",
+          at,
+        ),
+        assistantMessage("answer-" + id, "Answer " + id + code, at + 1),
+        userMessage(
+          "notice-" + id,
+          "The reader did not see reply " + id + ".",
+          at + 2,
+        ),
+        assistantMessage(
+          last ? "message-new-reply" : "retry-" + id,
+          (last ? "The final reply after the notice." : "Reply " + id) + code,
+          at + 3,
+        ),
+      ];
+    }).flat();
+  }
+
   if (UNEVEN_TURNS > 0)
     return unevenMessages(
       PARAMS.has("replies") ? bubbleReply : assistantMessage,
@@ -739,6 +789,26 @@ function pagedAnswer(chat: PagedChat) {
     chat,
     Math.max(0, chat.skeleton.length - AHEAD_ROWS),
   );
+  if (resumeNotices)
+    return {
+      ...frame,
+      snapshot: {
+        ...snapshot,
+        indexRevision: null,
+        tail: {
+          ...snapshot.tail,
+          rowIds: chat.skeleton
+            .slice(snapshot.tail.fromOrdinal)
+            .map((row) => row.rowId),
+        },
+        indexSuffix: {
+          base: null,
+          indexRevision: chat.skeleton.length,
+          fromOrdinal: chat.skeleton.length - 64,
+          entries: chat.skeleton.slice(-64),
+        },
+      },
+    };
   return {
     ...frame,
     snapshot: TODO
@@ -802,6 +872,22 @@ function sendSnapshot(
     });
   } else callbacks.onWindowedSnapshot(answer);
   const index = indexOf(ADDRESS, chat);
+  if (resumeNotices) {
+    resumeCounts.snapshots++;
+    resumeIndex = () => {
+      resumeCounts.resumed++;
+      callbacks.onSkeletonChunk({
+        ...index,
+        retainedRows: retained,
+        chunk: {
+          ...index.chunk,
+          fromOrdinal: retained,
+          entries: index.chunk.entries.slice(retained),
+        },
+      });
+    };
+    return;
+  }
   if (activity === "resumed") {
     callbacks.onSkeletonChunk(index);
     const claim = callbacks.readSkeletonResume();
@@ -969,7 +1055,7 @@ if (resetHost && !PARAMS.has("parkHistory"))
 
 // The page's connections are fakes, so nothing else tells the app that the
 // chat's computer is connected, and the wait would name a computer that starts.
-if (HELD)
+if (HELD && !FROM_COPY)
   transportEvidenceRelay.sessionEstablished(
     HOST_ID,
     "session-old-chat-eye",
@@ -980,6 +1066,25 @@ if (HELD)
 __setChatStreamClientFactoryForTests((_epicId, _chatId, callbacks) => {
   // The chat's own subscription, and not one for a page of the other view.
   if (AHEAD_ROWS === 0 || liveCallbacks === null) liveCallbacks = callbacks;
+  if (resumeNotices && liveCallbacks === callbacks) {
+    const chat = pagedChat(callbacks);
+    // The previous session left a complete Detailed index. Only the ordinary
+    // stream resumes it. The provisional stream always starts at zero.
+    rememberSkeletonForResume(
+      { ...ADDRESS, userId: OWNER_ID, hostId: HOST_ID },
+      {
+        ...emptyTranscriptWindow(),
+        skeleton: chat.skeleton,
+        rowCount: chat.skeleton.length,
+        skeletonComplete: true,
+      },
+    );
+    const claim = callbacks.readSkeletonResume();
+    if (!claim?.blockDigests.length)
+      throw new Error("No saved index to resume");
+    retained = claim.blockSize * claim.blockDigests.length;
+    if (retained !== 256) throw new Error("Expected one retained block");
+  }
   // Once the host has answered it answers a page of the other view as well;
   // until then it has only taken the connection.
   const answers = !HELD || (AHEAD_ROWS > 0 && answered);
@@ -1021,19 +1126,33 @@ __setChatStreamClientFactoryForTests((_epicId, _chatId, callbacks) => {
       }
       setTimeout(reply, 0);
     },
-    requestResnapshot: () => resetHost?.resnapshot(),
+    requestResnapshot: () => {
+      resumeCounts.resnapshots++;
+      if (resumeNotices) {
+        const chat = pagedChat(callbacks);
+        resumeIndex = () => {
+          resumeCounts.snapshots++;
+          callbacks.onWindowedSnapshot(pagedAnswer(chat));
+          callbacks.onSkeletonChunk(indexOf(ADDRESS, chat));
+        };
+      }
+      resetHost?.resnapshot();
+    },
     heldRecordsLine: () =>
       activity ? CHAT_SUBSCRIBE_OUTSIDE_ACTIVITY_MINOR : null,
     close: () => resetHost?.detach(callbacks),
   };
 });
 
-const SESSION = openStoreForTest({
-  epicId: EPIC_ID,
-  userId: OWNER_ID,
-  factories: silentLaneFactories(),
-  writeCommand: null,
-});
+const SESSION = openStoreForTestAtHost(
+  {
+    epicId: EPIC_ID,
+    userId: OWNER_ID,
+    factories: silentLaneFactories(),
+    writeCommand: null,
+  },
+  HOST_ID,
+);
 handleHostIds.set(SESSION, HOST_ID);
 getOpenEpicRegistry().acquire(EPIC_ID, () => SESSION);
 
@@ -1204,7 +1323,7 @@ const MODEL = guiAgentModelOptionSchema.parse({
   supportedReasoningEfforts: [],
   defaultServiceTier: null,
   supportedServiceTiers: [],
-  metadata: {},
+  metadata: { supportsImages: !PARAMS.has("noImages") },
 });
 
 const queryClient = createPageQueryClient();
@@ -1293,7 +1412,12 @@ queryClient.setQueryData(
   { harnessId: "claude", models: [MODEL] },
 );
 
-const runnerHost = new MockRunnerHost({
+class ChatRunnerHost extends MockRunnerHost {
+  override readonly poolBaseUrl = FROM_COPY
+    ? "wss://pool.example.test/v1/session"
+    : "";
+}
+const runnerHost = new ChatRunnerHost({
   signInUrl: "http://127.0.0.1:9/sign-in",
   authnBaseUrl: "http://127.0.0.1:9",
   localHost: {
@@ -1331,7 +1455,11 @@ export function RequestContext(props: {
   const [ready, setReady] = useState(false);
   useEffect(() => {
     if (ready || binding === null) return;
-    const unsubscribe = binding.hostClient.onChange(() => setReady(true));
+    const unsubscribe = binding.hostClient.onChange(() => {
+      if (FROM_COPY)
+        transportEvidenceRelay.reportFinalStop(HOST_ID, "previous-session");
+      setReady(true);
+    });
     binding.hostClient.setRequestContext(
       createRendererContextFixture({ bearerToken: "fixture" }),
     );
@@ -1349,7 +1477,7 @@ const TASK: ShellTask = {
     instanceId: TILE_INSTANCE_ID,
     type: "chat",
     name: THREAD ? "A thread" : "An old bot",
-    ...(peer ? { ownerUserId: peer } : {}),
+    ...(peer || FROM_COPY ? { ownerUserId: peer ?? OWNER_ID } : {}),
     hostId: HOST_ID,
   },
 };
@@ -1547,10 +1675,41 @@ window.__eyeProbe = {
   gapPending: () => sendGap !== null,
   finishIndex: () => finishIndex?.(),
   sendGap: () => sendGap?.(),
+  restoreComputer: () => {
+    // The live subscription replaces the one that served the copy.
+    liveCallbacks = null;
+    transportEvidenceRelay.sessionEstablished(
+      HOST_ID,
+      "restored-session",
+      "local-ws",
+      null,
+    );
+  },
+  saveDraft: (draft) => {
+    useComposerDraftStore
+      .getState()
+      .replaceDraft(
+        ADDRESS,
+        typeof draft === "string"
+          ? { type: "doc", content: plainTextParagraphs(draft) }
+          : draft,
+        null,
+      );
+  },
   sendText: () => {
     if (liveCallbacks === null) throw new Error("the chat asked nothing yet");
     const chat = pagedChat(liveCallbacks);
-    emitOpeningText(liveCallbacks, pagedAnswer(chat), []);
+    const frame = pagedAnswer(chat);
+    if (FROM_COPY) {
+      liveCallbacks.onWindowedSnapshot({
+        ...frame,
+        snapshot: {
+          ...frame.snapshot,
+          access: { role: "owner", ownerUserId: OWNER_ID, canAct: false },
+          accessVerdict: { kind: "refused", code: "read-only-pool" },
+        },
+      });
+    } else emitOpeningText(liveCallbacks, frame, []);
     liveCallbacks.onSkeletonChunk(indexOf(ADDRESS, chat));
   },
   refuse: () => {
@@ -1570,6 +1729,12 @@ window.__eyeProbe = {
       null,
     );
   },
+  finishResume: () => {
+    const send = resumeIndex;
+    resumeIndex = null;
+    send?.();
+  },
+  resumeCounts: () => resumeCounts,
   sent: () => sent,
   answer: () => {
     if (liveCallbacks === null) throw new Error("the chat asked nothing yet");
@@ -1609,9 +1774,10 @@ window.__eyeProbe = {
     if (peer) listCloudChat(state);
     if (lateRecord === "own") listChat(state, currentHistoryRevision);
     if (initialKind !== null) {
-      const updating = initialKind === "updating";
+      const saidAnotherRole =
+        initialKind === "updating" || initialKind === "agent";
       initialKind = PARAMS.get("afterKind");
-      if (updating) {
+      if (saidAnotherRole) {
         liveCallbacks.onAccessPublicationChanged({
           kind: "accessPublicationChanged",
           hasBinaryPayload: false,
@@ -1638,16 +1804,22 @@ window.__eyeProbe = {
     }
   },
   jumpEnd: () =>
-    useChatTranscriptJumpStore
-      .getState()
-      .requestTileJump(HOST_ID, CHAT_ID, TILE_INSTANCE_ID, { kind: "end" }),
+    useChatTranscriptJumpStore.getState().requestJump({
+      tileInstanceId: TILE_INSTANCE_ID,
+      chatId: CHAT_ID,
+      publicId: null,
+      target: { kind: "end" },
+    }),
   jumpTo: (messageId) =>
-    useChatTranscriptJumpStore
-      .getState()
-      .requestTileJump(HOST_ID, CHAT_ID, TILE_INSTANCE_ID, {
+    useChatTranscriptJumpStore.getState().requestJump({
+      tileInstanceId: TILE_INSTANCE_ID,
+      chatId: CHAT_ID,
+      publicId: null,
+      target: {
         kind: "message",
         messageId,
-      }),
+      },
+    }),
   setDefaultDetailed: setDefaultDetailedView,
   chooseView: (detailed) => {
     setCourierDetailedView(CHAT_ID, detailed);

@@ -480,7 +480,6 @@ function surfacesProps(
       unanswerableBusy: false,
       onAnswer: () => null,
       onSkip: () => null,
-      onFork: null,
       highlightedBlockId: null,
     },
     approvals: {

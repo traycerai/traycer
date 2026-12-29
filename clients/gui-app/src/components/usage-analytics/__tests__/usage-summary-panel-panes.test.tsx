@@ -1,5 +1,5 @@
 import { setMobileApp } from "@/lib/mobile-app";
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   PERSONAL_ID,
@@ -22,10 +22,13 @@ import {
   chargesSection,
   SELECT_PROMPT,
   resourceAnswer,
+  sandboxDailyAnswer,
 } from "@/components/usage-analytics/__tests__/usage-summary-panel-sandbox-harness";
 import { sandboxUsageAnswer } from "@/components/usage-analytics/__tests__/sandbox-usage-answers";
 import userEvent from "@testing-library/user-event";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 
 // The real one draws nothing without a host runtime; its own suite covers it.
 // Here only which sandbox the pane asks it for matters.
@@ -50,7 +53,7 @@ vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
 
 /** The sandbox names in the table, in the order drawn. */
 function rowNames(): (string | null)[] {
-  return within(chargesSection())
+  return within(screen.getByTestId("usage-sandboxes-highest-charges"))
     .getAllByRole("row")
     .slice(1)
     .map((row) => within(row).getAllByRole("cell")[0].textContent);
@@ -145,23 +148,557 @@ function sandboxReads(): readonly string[] {
   );
 }
 
+const DAILY_PROMPT = "Select a sandbox to see its cost per day.";
+
+/** A host that answers sandbox charges as `@1.0`, without daily totals. */
+function negotiateSandboxSummaryV1(): void {
+  recordNegotiatedHostManifest(mockLocalHostEntry.hostId, {
+    "host.usage.summary": { major: 1, minor: 0 },
+    "host.usage.sandboxSummary": { major: 1, minor: 0 },
+    "host.usage.sandboxResources": { major: 1, minor: 0 },
+  });
+}
+
+/** The amounts in a daily chart's accessible table, added up in millicredits. */
+function chartTableTotalMc(testId: string): number {
+  return within(screen.getByTestId(`${testId}-table`))
+    .getAllByRole("row")
+    .slice(1)
+    .reduce((sum, row) => {
+      const amount = within(row).getAllByRole("cell")[1].textContent;
+      return sum + Math.round(Number(amount.replace("$", "")) * 1000);
+    }, 0);
+}
+
+/**
+ * Alpha's charge over two days of a week. The second day holds 500 of it, and
+ * the week ends before March `endDay`.
+ */
+function datedAlphaReport(
+  settledAmountMc: number,
+  endDay: number,
+): SandboxResponse {
+  return {
+    ...completeReport([
+      {
+        ...chargedRow("sandbox-a", settledAmountMc),
+        days: [
+          { date: "2026-03-08", settledAmountMc: settledAmountMc - 500 },
+          { date: "2026-03-10", settledAmountMc: 500 },
+        ],
+      },
+    ]),
+    window: {
+      fromAtMs: new Date(2026, 2, endDay - 7).getTime(),
+      toAtMs: new Date(2026, 2, endDay).getTime(),
+    },
+  };
+}
+
+/** A page as the server answers it: its rows carry no days. */
+function withoutRowDays(report: SandboxResponse): SandboxResponse {
+  return {
+    ...report,
+    sandboxes: report.sandboxes.map((row) => ({ ...row, days: [] })),
+  };
+}
+
+function singleSandboxRead(sandboxId: string) {
+  return {
+    epicId: null,
+    owner: { kind: "environment", environmentId: PERSONAL_ID },
+    page: null,
+    sandboxId,
+  };
+}
+
+/**
+ * One page of an account whose Alpha is charged `alphaMc` and Beta 500: Alpha
+ * is on the first page, Beta on the one after `cursor-2`.
+ */
+function accountPage(
+  alphaMc: number,
+  cursor: string | null,
+  nextCursor: string | null,
+): SandboxResponse {
+  const report = withoutRowDays(datedAlphaReport(alphaMc, 11));
+  return {
+    ...report,
+    sandboxes:
+      cursor === null ? report.sandboxes : [chargedRow("sandbox-b", 500)],
+    totals: {
+      settledAmountMc: alphaMc + 500,
+      sandboxCount: 2,
+      days: [
+        { date: "2026-03-08", settledAmountMc: alphaMc - 500 },
+        { date: "2026-03-10", settledAmountMc: 1000 },
+      ],
+    },
+    nextCursor,
+  };
+}
+
+/**
+ * The Sandboxes pane over `page`'s list, where Alpha's own read always says
+ * 1500, so a row priced at 1250 disagrees with it.
+ */
+async function renderAlphaPricedAt1500(
+  page: (cursor: string | null) => SandboxResponse | Promise<SandboxResponse>,
+): Promise<readonly SandboxRequest[]> {
+  const { sandboxRequests, setSandboxReply } = renderPanel(null);
+  setSandboxReply((request) =>
+    request.page === null
+      ? sandboxDailyAnswer(request, datedAlphaReport(1500, 11))
+      : page(request.page.cursor),
+  );
+  await openPane("Sandboxes");
+  return sandboxRequests;
+}
+
+function retryDailyCost(): HTMLElement {
+  return screen.getByRole("button", { name: "Retry sandbox daily cost" });
+}
+
+/** The two places that draw no resource charts, with their resources reads. */
+const UNCHARTED_CASES = [
+  {
+    where: "in the installed mobile app",
+    arrange: () => setMobileApp(true),
+    resourceScopes: [],
+  },
+  {
+    where: "where the resources read is not offered",
+    arrange: () => {
+      fixture.resourceReply = () => ({
+        ...resourceAnswer,
+        coverage: "not-offered",
+      });
+    },
+    resourceScopes: ["owner"],
+  },
+];
+
 beforeEach(() => {
   resetSandboxPanelFixture();
 });
 afterEach(cleanUpSandboxPanel);
 
 describe("usage panel panes", () => {
-  it("reads no resources and offers no selection in installed mobile", async () => {
-    setMobileApp(true);
-    const { queryClient } = await renderSandboxes();
-    await findChargesTotal("$1.25");
-    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+  it.each(UNCHARTED_CASES)(
+    "shows only a picked sandbox's cost per day $where",
+    async ({ arrange, resourceScopes }) => {
+      arrange();
+      const user = userEvent.setup();
+      const { sandboxRequests, queryClient } = await renderSandboxes();
+
+      expect(await screen.findByText(DAILY_PROMPT)).toBeDefined();
+      expect(screen.queryByText(SELECT_PROMPT)).toBeNull();
+      await user.click(screen.getByRole("button", { name: "Alpha" }));
+
+      expect(
+        await screen.findByTestId("usage-selected-sandbox-cost-chart"),
+      ).toBeDefined();
+      expect(sandboxRequests.at(-1)).toMatchObject(
+        singleSandboxRead("sandbox-a"),
+      );
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+      expect(screen.queryByText("CPU")).toBeNull();
+      expect(screen.queryByText(DAILY_PROMPT)).toBeNull();
+      expect(
+        fixture.resourceRequests.map((request) => request.scope.kind),
+      ).toEqual(resourceScopes);
+    },
+  );
+
+  it.each(UNCHARTED_CASES)(
+    "offers no selection on a @1.0 host $where",
+    async ({ arrange, resourceScopes }) => {
+      arrange();
+      negotiateSandboxSummaryV1();
+      const { sandboxRequests, queryClient } = await renderSandboxes();
+      await findChargesTotal("$1.25");
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+
+      await waitFor(() =>
+        expect(screen.queryByRole("button", { name: "Alpha" })).toBeNull(),
+      );
+      expect(
+        within(chargesSection()).getByRole("row", { name: /Alpha/ }),
+      ).toBeDefined();
+      expect(screen.queryByText(SELECT_PROMPT)).toBeNull();
+      expect(screen.queryByText(DAILY_PROMPT)).toBeNull();
+      expect(screen.queryByTestId("usage-selected-sandbox")).toBeNull();
+      expect(sandboxRequests).toHaveLength(1);
+      expect(
+        fixture.resourceRequests.map((request) => request.scope.kind),
+      ).toEqual(resourceScopes);
+    },
+  );
+
+  it("draws the owner's cost per day above the highest charges", async () => {
+    fixture.initialSandboxReply = datedAlphaReport(1250, 11);
+    await renderSandboxes();
+
+    const chart = await screen.findByTestId("usage-sandboxes-cost-chart");
     expect(
-      within(chargesSection()).getByRole("row", { name: /Alpha/ }),
+      chart.compareDocumentPosition(
+        screen.getByTestId("usage-sandboxes-highest-charges"),
+      ) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).not.toBe(0);
+    expect(chartTableTotalMc("usage-sandboxes-cost-chart")).toBe(1250);
+    expect(
+      screen.queryByTestId("usage-sandboxes-daily-unavailable"),
+    ).toBeNull();
+  });
+
+  it.each([
+    {
+      why: "a @1.0 host",
+      arrange: negotiateSandboxSummaryV1,
+      report: datedAlphaReport(1250, 11),
+    },
+    {
+      why: "daily totals that do not add up to the period's charge",
+      arrange: () => undefined,
+      report: {
+        ...datedAlphaReport(1250, 11),
+        totals: {
+          settledAmountMc: 1250,
+          sandboxCount: 1,
+          days: [{ date: "2026-03-10", settledAmountMc: 500 }],
+        },
+      },
+    },
+  ])(
+    "says the daily breakdown is unavailable for $why",
+    async ({ arrange, report }) => {
+      arrange();
+      fixture.initialSandboxReply = report;
+      await renderSandboxes();
+      await findChargesTotal("$1.25");
+
+      expect(
+        screen.getByTestId("usage-sandboxes-daily-unavailable").textContent,
+      ).toBe("Daily breakdown unavailable.");
+      expect(screen.queryByTestId("usage-sandboxes-cost-chart")).toBeNull();
+    },
+  );
+
+  it("draws the picked sandbox's cost per day, adding up to its charge, above its resources", async () => {
+    const report = datedAlphaReport(1250, 11);
+    const user = userEvent.setup();
+    const { sandboxRequests, setSandboxReply } = renderPanel(null);
+    setSandboxReply((request) =>
+      request.page === null
+        ? sandboxDailyAnswer(request, report)
+        : withoutRowDays(report),
+    );
+    await openPane("Sandboxes");
+
+    await user.click(await screen.findByRole("button", { name: "Alpha" }));
+
+    const chart = await screen.findByTestId(
+      "usage-selected-sandbox-cost-chart",
+    );
+    expect(sandboxRequests.at(-1)).toMatchObject(
+      singleSandboxRead("sandbox-a"),
+    );
+    expect(chartTableTotalMc("usage-selected-sandbox-cost-chart")).toBe(1250);
+    expect(
+      chart.compareDocumentPosition(screen.getByText("CPU")) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).not.toBe(0);
+  });
+
+  it.each([
+    {
+      why: "priced differently from its row",
+      disagreeing: datedAlphaReport(1500, 11),
+      healed: datedAlphaReport(1500, 11),
+      healedMc: 1500,
+    },
+    {
+      why: "for a window a day later than the page's",
+      disagreeing: datedAlphaReport(1250, 12),
+      healed: datedAlphaReport(1250, 11),
+      healedMc: 1250,
+    },
+  ])(
+    "withholds a daily cost $why, and reads both again on Retry",
+    async ({ disagreeing, healed, healedMc }) => {
+      let page = datedAlphaReport(1250, 11);
+      let detail = disagreeing;
+      const user = userEvent.setup();
+      const { sandboxRequests, setSandboxReply } = renderPanel(null);
+      setSandboxReply((request) =>
+        request.page === null
+          ? sandboxDailyAnswer(request, detail)
+          : withoutRowDays(page),
+      );
+      await openPane("Sandboxes");
+      await user.click(await screen.findByRole("button", { name: "Alpha" }));
+
+      expect(await screen.findByText("Daily cost unavailable.")).toBeDefined();
+      expect(
+        screen.queryByTestId("usage-selected-sandbox-cost-chart"),
+      ).toBeNull();
+
+      page = healed;
+      detail = healed;
+      const before = sandboxRequests.length;
+      await user.click(
+        screen.getByRole("button", { name: "Retry sandbox daily cost" }),
+      );
+
+      expect(
+        await screen.findByTestId("usage-selected-sandbox-cost-chart"),
+      ).toBeDefined();
+      expect(chartTableTotalMc("usage-selected-sandbox-cost-chart")).toBe(
+        healedMc,
+      );
+      const reread = sandboxRequests.slice(before);
+      expect(reread).toHaveLength(2);
+      expect(reread).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining(singleSandboxRead("sandbox-a")),
+          expect.objectContaining({ sandboxId: null }),
+        ]),
+      );
+    },
+  );
+
+  it("keeps the focused Retry mounted and busy while a failed daily read is read again", async () => {
+    const report = datedAlphaReport(1250, 11);
+    const held = Promise.withResolvers<SandboxResponse>();
+    let refuseSingle = true;
+    const user = userEvent.setup();
+    const { sandboxRequests, setSandboxReply } = renderPanel(null);
+    setSandboxReply((request) => {
+      if (request.page !== null) return withoutRowDays(report);
+      return refuseSingle
+        ? Promise.reject(
+            new HostRpcError({
+              code: "FORBIDDEN",
+              message: "Access denied",
+              requestId: "sandbox-read",
+              method: "host.usage.sandboxSummary",
+              fatalDetails: null,
+            }),
+          )
+        : held.promise;
+    });
+    await openPane("Sandboxes");
+    await user.click(await screen.findByRole("button", { name: "Alpha" }));
+    const retry = await screen.findByRole("button", {
+      name: "Retry sandbox daily cost",
+    });
+
+    refuseSingle = false;
+    const before = sandboxRequests.length;
+    retry.focus();
+    await user.click(retry);
+    await waitFor(() => expect(sandboxRequests).toHaveLength(before + 1));
+
+    expect(
+      screen.getByRole("button", { name: "Retry sandbox daily cost" }),
+    ).toBe(retry);
+    expect(retry.hasAttribute("disabled")).toBe(true);
+    expect(retry.getAttribute("aria-busy")).toBe("true");
+    expect(
+      screen.queryByTestId("usage-selected-sandbox-cost-loading"),
+    ).toBeNull();
+
+    await act(async () => {
+      held.resolve(sandboxDailyAnswer(sandboxRequests[before], report));
+      await held.promise;
+    });
+    expect(
+      await screen.findByTestId("usage-selected-sandbox-cost-chart"),
     ).toBeDefined();
-    expect(screen.queryByRole("button", { name: "Alpha" })).toBeNull();
-    expect(screen.queryByText(SELECT_PROMPT)).toBeNull();
-    expect(fixture.resourceRequests).toHaveLength(0);
+  });
+
+  it("says a sandbox's daily cost is unavailable and reads it again on Retry", async () => {
+    const user = userEvent.setup();
+    const { sandboxRequests, setSandboxReply } = renderPanel(null);
+    const report = datedAlphaReport(1250, 11);
+    let refuseSingle = true;
+    setSandboxReply((request) => {
+      if (request.page !== null) return report;
+      return refuseSingle
+        ? Promise.reject(
+            new HostRpcError({
+              code: "FORBIDDEN",
+              message: "Access denied",
+              requestId: "sandbox-read",
+              method: "host.usage.sandboxSummary",
+              fatalDetails: null,
+            }),
+          )
+        : sandboxDailyAnswer(request, report);
+    });
+    await openPane("Sandboxes");
+    await user.click(await screen.findByRole("button", { name: "Alpha" }));
+
+    expect(await screen.findByText("Daily cost unavailable.")).toBeDefined();
+    expect(
+      screen.queryByTestId("usage-selected-sandbox-cost-chart"),
+    ).toBeNull();
+    expect(chargesTotal()).toBe("$1.25");
+
+    refuseSingle = false;
+    const before = sandboxRequests.length;
+    await user.click(
+      screen.getByRole("button", { name: "Retry sandbox daily cost" }),
+    );
+
+    expect(
+      await screen.findByTestId("usage-selected-sandbox-cost-chart"),
+    ).toBeDefined();
+    expect(screen.queryByText("Daily cost unavailable.")).toBeNull();
+    expect(sandboxRequests.slice(before)).toMatchObject([
+      singleSandboxRead("sandbox-a"),
+    ]);
+  });
+
+  it("offers Retry when the re-read of a later page is unavailable, and recovers in place", async () => {
+    let alphaMc = 1250;
+    let laterUnavailable = false;
+    const user = userEvent.setup();
+    await renderAlphaPricedAt1500((cursor) => {
+      if (cursor === null) return accountPage(alphaMc, null, "cursor-2");
+      const later = accountPage(alphaMc, cursor, null);
+      return laterUnavailable
+        ? { ...later, coverage: "unavailable", sandboxes: [] }
+        : later;
+    });
+    await user.click(await screen.findByRole("button", { name: "Show more" }));
+    await screen.findByRole("button", { name: "Beta" });
+    await user.click(screen.getByRole("button", { name: "Alpha" }));
+    expect(await screen.findByText("Daily cost unavailable.")).toBeDefined();
+
+    alphaMc = 1500;
+    laterUnavailable = true;
+    await user.click(retryDailyCost());
+
+    expect(await screen.findByText("Sandbox usage unavailable.")).toBeDefined();
+    const retry = screen.getByRole("button", { name: "Retry sandbox usage" });
+
+    laterUnavailable = false;
+    await user.click(retry);
+
+    expect(
+      await screen.findByTestId("usage-selected-sandbox-cost-chart"),
+    ).toBeDefined();
+    expect(chartTableTotalMc("usage-selected-sandbox-cost-chart")).toBe(1500);
+    expect(rowNames()).toEqual(["Alpha", "Beta"]);
+    expect(
+      within(screen.getByRole("row", { name: /Alpha/ })).getByText("$1.50"),
+    ).toBeDefined();
+    expect(chargesTotal()).toBe("$2.00");
+    expect(screen.queryByText("Sandbox usage unavailable.")).toBeNull();
+  });
+
+  it("re-reads the first page on a daily-cost Retry without waiting for a later page in flight", async () => {
+    let alphaMc = 1250;
+    const heldLaterPage = Promise.withResolvers<SandboxResponse>();
+    const user = userEvent.setup();
+    const sandboxRequests = await renderAlphaPricedAt1500((cursor) => {
+      if (cursor !== null) return heldLaterPage.promise;
+      return accountPage(alphaMc, null, alphaMc === 1250 ? "cursor-2" : null);
+    });
+    await user.click(await screen.findByRole("button", { name: "Alpha" }));
+    expect(await screen.findByText("Daily cost unavailable.")).toBeDefined();
+    await user.click(showMore());
+    await waitFor(() =>
+      expect(sandboxRequests.at(-1)).toMatchObject(
+        pageRead(PERSONAL_ID, "cursor-2"),
+      ),
+    );
+
+    alphaMc = 1500;
+    const before = sandboxRequests.length;
+    await user.click(retryDailyCost());
+
+    expect(
+      await screen.findByTestId("usage-selected-sandbox-cost-chart"),
+    ).toBeDefined();
+    expect(chartTableTotalMc("usage-selected-sandbox-cost-chart")).toBe(1500);
+    expect(sandboxRequests.slice(before)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining(pageRead(PERSONAL_ID, null)),
+      ]),
+    );
+  });
+
+  it("holds Show more while a daily-cost Retry re-reads the list, then loads the next page", async () => {
+    const heldRefresh = Promise.withResolvers<SandboxResponse>();
+    let holdList = false;
+    const user = userEvent.setup();
+    await renderAlphaPricedAt1500((cursor) => {
+      if (cursor !== null) return accountPage(1250, cursor, null);
+      return holdList
+        ? heldRefresh.promise
+        : accountPage(1250, null, "cursor-2");
+    });
+    await user.click(await screen.findByRole("button", { name: "Alpha" }));
+    expect(await screen.findByText("Daily cost unavailable.")).toBeDefined();
+    expect(showMore().hasAttribute("disabled")).toBe(false);
+
+    holdList = true;
+    await user.click(retryDailyCost());
+
+    await waitFor(() => expect(showMore().hasAttribute("disabled")).toBe(true));
+
+    await act(async () => {
+      heldRefresh.resolve(accountPage(1250, null, "cursor-2"));
+      await heldRefresh.promise;
+    });
+    await waitFor(() =>
+      expect(showMore().hasAttribute("disabled")).toBe(false),
+    );
+    await user.click(showMore());
+    expect(await screen.findByRole("button", { name: "Beta" })).toBeDefined();
+  });
+
+  it("shows dashes and a busy Retry beside Sandbox usage unavailable when coverage is unavailable", async () => {
+    fixture.initialSandboxReply = accountAnswer({
+      coverage: "unavailable",
+      sandboxes: [],
+    });
+    const user = userEvent.setup();
+    const { sandboxRequests, setSandboxReply } = await renderSandboxes();
+
+    const status = await screen.findByText("Sandbox usage unavailable.");
+    expect(chargesTotal()).toBe("—");
+    expect(screen.getByTestId("usage-sandboxes-count").textContent).toBe("—");
+    const retry = screen.getByRole("button", { name: "Retry sandbox usage" });
+    expect(retry.parentElement?.contains(status)).toBe(true);
+
+    const pending = Promise.withResolvers<SandboxResponse>();
+    fixture.initialSandboxReply = null;
+    setSandboxReply(() => pending.promise);
+    const before = sandboxRequests.length;
+    await user.click(retry);
+    await waitFor(() => expect(sandboxRequests).toHaveLength(before + 1));
+
+    expect(screen.getByRole("button", { name: "Retry sandbox usage" })).toBe(
+      retry,
+    );
+    expect(retry.hasAttribute("disabled")).toBe(true);
+    expect(retry.getAttribute("aria-busy")).toBe("true");
+    expect(retry.querySelector('[aria-hidden="true"]')).not.toBeNull();
+
+    await act(async () => {
+      pending.resolve(completeReport([chargedRow("sandbox-a", 1250)]));
+      await pending.promise;
+    });
+
+    await findChargesTotal("$1.25");
+    expect(screen.getByTestId("usage-sandboxes-count").textContent).toBe("1");
+    expect(screen.queryByText("Sandbox usage unavailable.")).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Retry sandbox usage" }),
+    ).toBeNull();
   });
 
   it("draws the picked sandbox's charts, and only after one is picked", async () => {
@@ -243,25 +780,6 @@ describe("usage panel panes", () => {
     expect(await screen.findByRole("heading", { name: "Alpha" })).toBeDefined();
   });
 
-  it("offers no selection where the resources read is not offered", async () => {
-    fixture.resourceReply = () => ({
-      ...resourceAnswer,
-      coverage: "not-offered",
-    });
-    const { queryClient } = await renderSandboxes();
-    await findChargesTotal("$1.25");
-    await waitFor(() => expect(fixture.resourceRequests).toHaveLength(1));
-    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
-
-    await waitFor(() =>
-      expect(screen.queryByRole("button", { name: "Alpha" })).toBeNull(),
-    );
-    expect(
-      within(chargesSection()).getByRole("row", { name: /Alpha/ }),
-    ).toBeDefined();
-    expect(screen.queryByText(SELECT_PROMPT)).toBeNull();
-  });
-
   it("reads the caller's own resources when the owner is No environment", async () => {
     fixture.ownerControl = { kind: "fixed", owner: { kind: "none" } };
     await renderSandboxes();
@@ -305,7 +823,7 @@ describe("usage panel panes", () => {
   it("takes the figure from the report's totals, not from the rows read", async () => {
     fixture.initialSandboxReply = {
       ...completeReport([chargedRow("sandbox-a", 1250)]),
-      totals: { settledAmountMc: 99_000, sandboxCount: 40 },
+      totals: { settledAmountMc: 99_000, sandboxCount: 40, days: [] },
       nextCursor: "sandbox-a",
     };
     const { sandboxRequests } = await renderSandboxes();
@@ -428,9 +946,7 @@ describe("usage panel panes", () => {
 
     await openPane("Models");
     expect(screen.getByTestId("usage-host-filter").textContent).toBe(picked);
-    expect(
-      screen.queryByRole("heading", { name: "Sandbox charges" }),
-    ).toBeNull();
+    expect(screen.queryByTestId("usage-sandboxes-figures")).toBeNull();
   });
 
   it("draws no figure that adds model cost to sandbox charges, on either pane", async () => {

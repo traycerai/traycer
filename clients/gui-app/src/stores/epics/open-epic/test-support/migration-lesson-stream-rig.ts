@@ -27,6 +27,12 @@ export const DUE_LESSON: EpicMigrationLesson = {
   migratedAt: 42,
   hideForOtherTasks: "off",
 };
+/** Each word as the host says it while the person's tick is on. */
+export const HIDDEN_LESSONS = [
+  { state: "hidden", lesson: { state: "expected" } },
+  { state: "hidden", lesson: { state: "pending" } },
+  { state: "hidden", lesson: { state: "due", migratedAt: 42 } },
+] as const satisfies readonly EpicMigrationLesson[];
 
 export function lessonSnapshot(
   lesson: unknown,

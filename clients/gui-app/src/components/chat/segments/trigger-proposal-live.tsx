@@ -348,11 +348,13 @@ async function checkGithub(
   }
 }
 
-/** Who gets the trigger's events, `undefined` for the bot itself. */
-function proposedReceiver({
-  to,
-}: TriggerProposalStamp): { readonly chatId: string } | undefined {
-  return to === undefined || to === "bot" ? undefined : { chatId: to.chatId };
+/** Omitting the receiver on Resume preserves the trigger's existing destination. */
+function proposedReceiver(
+  { to }: TriggerProposalStamp,
+  bot: ConnectorBotKey,
+): { readonly chatId: string } | undefined {
+  if (to === undefined) return undefined;
+  return { chatId: to === "bot" ? bot.botChatId : to.chatId };
 }
 
 interface AllowPress {
@@ -483,7 +485,7 @@ function useProposalWrites(
               eventKind,
               filters,
               instruction,
-              to: proposedReceiver(proposal),
+              to: proposedReceiver(proposal, bot),
               replaces: pressed.replaces,
             },
           },
@@ -701,7 +703,7 @@ function editsProposed(
         proposal: {
           proposalRef: blockId,
           installSnapshot: proposal.installSnapshot,
-          to: proposedReceiver(proposal),
+          to: proposedReceiver(proposal, bot),
           replaces: versionOf(replaces),
         },
       },

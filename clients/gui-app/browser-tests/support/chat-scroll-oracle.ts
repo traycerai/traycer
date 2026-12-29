@@ -24,6 +24,8 @@ export interface ChatScrollProbe {
   /** Grows the last reply by a whole paragraph each tick. */
   readonly startParagraphStream: (intervalMs: number) => void;
   readonly stopStream: () => void;
+  /** Request the top of the windowed list as a native status bar tap would. */
+  readonly tapStatusBar: () => void;
   /** An open question card at the end of the last reply. Windowed line only,
    *  with `?question=`. */
   readonly askQuestion: (requestId: string) => void;
@@ -129,6 +131,11 @@ export interface ChatScrollProbe {
   readonly finishTurn: () => void;
   /** The host voids the index under a new epoch; the client resnapshots. */
   readonly reindex: () => void;
+  /** Report a visible range through the tile's viewport bridge. */
+  readonly reportVisibleRange: (range: {
+    readonly fromOrdinal: number;
+    readonly toOrdinal: number;
+  }) => void;
   /** Ranges requested from now on wait for `releaseRanges`. */
   readonly holdRanges: () => void;
   /** Resume replies starting at or below this row, keeping earlier pages back. */

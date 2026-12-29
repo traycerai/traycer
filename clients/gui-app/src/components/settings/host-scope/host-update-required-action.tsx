@@ -1,3 +1,4 @@
+import { LocalHostUpdateRecovery } from "@/components/host/local-host-update-recovery";
 import { useState, type ReactNode } from "react";
 import type { SelectionIncompatibility } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import { Button } from "@/components/ui/button";
@@ -30,12 +31,22 @@ export function HostUpdateRequiredAction(props: {
   return <HostUpdateAction key={action.hostId} {...action} />;
 }
 
-/** Updates the named host even while the surface has no host connection. */
-export function HostUpdateAction(props: {
+interface HostUpdateActionProps {
   readonly hostId: string;
   readonly testId: string;
   readonly buttonVariant?: "default" | "outline";
-}): ReactNode {
+}
+
+/** Updates the named host even while the surface has no host connection. */
+export function HostUpdateAction(props: HostUpdateActionProps): ReactNode {
+  return (
+    <LocalHostUpdateRecovery hostId={props.hostId}>
+      <UpdateControls {...props} />
+    </LocalHostUpdateRecovery>
+  );
+}
+
+function UpdateControls(props: HostUpdateActionProps): ReactNode {
   const update = useOlderHostUpdate(props.hostId);
   const localHostId = useReactiveLocalHostId();
   const progress = useHostProvisioningProgress();
@@ -44,7 +55,10 @@ export function HostUpdateAction(props: {
       ? (progress?.heading ?? update.localStatus)
       : null;
   return (
-    <div className="flex w-full flex-col items-start gap-2">
+    <div
+      data-host-update-group=""
+      className="flex w-full flex-col items-start gap-2"
+    >
       {update.remotePending ? (
         <div role="status">
           <p className="text-ui-sm text-muted-foreground">
@@ -53,7 +67,7 @@ export function HostUpdateAction(props: {
           <HostUpdateCheckInLine />
         </div>
       ) : (
-        <div className="flex flex-wrap gap-2">
+        <div data-host-update-group="" className="flex flex-wrap gap-2">
           <Button
             type="button"
             variant={props.buttonVariant ?? "default"}
@@ -120,12 +134,16 @@ function StopWorkAndUpdate(props: {
         disabled={pending}
         onClick={() => setAsking(true)}
       >
-        Stop agents and update
+        {stopWork.label}
       </Button>
       <HostUpdateBusyDialog
+        olderHostUpdate={stopWork.state}
         busy={
           asking
-            ? { continuation: "retry-with-force", message: stopWork.message }
+            ? {
+                continuation: "retry-with-force",
+                message: stopWork.state.message,
+              }
             : null
         }
         isForcing={pending}

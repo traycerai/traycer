@@ -138,7 +138,7 @@ afterEach(() => {
 });
 
 describe("removing a bot service from its expanded connector row", () => {
-  it("opens Channels from the Telegram button on an older server", async () => {
+  it("opens Channels from the Telegram menu on an older server", async () => {
     const user = userEvent.setup();
     render(
       <QueryClientProvider client={new QueryClient()}>
@@ -149,16 +149,17 @@ describe("removing a bot service from its expanded connector row", () => {
     await user.click(screen.getByRole("button", { name: "1 bot" }));
     const botRow = screen.getByText("Build bot").closest("li");
     expect(botRow).not.toBeNull();
+    const opener = within(botRow as HTMLElement).getByRole("button", {
+      name: "More for Build bot",
+    });
+    await user.click(opener);
     await user.click(
-      within(botRow as HTMLElement).getByRole("button", {
-        name: "Remove from Telegram",
-      }),
+      await screen.findByRole("menuitem", { name: "Remove from Telegram" }),
     );
-
     expect(hooks.removeFrom).toHaveBeenCalledWith(
       BOT,
       { provider: "telegram", installKey: null },
-      screen.getByRole("button", { name: "Remove from Telegram" }),
+      opener,
     );
   });
 

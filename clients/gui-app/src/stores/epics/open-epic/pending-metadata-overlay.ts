@@ -123,6 +123,8 @@ export interface PendingArtifactDelete {
   readonly nodeId: string;
   readonly baseline: true;
   readonly landed: boolean;
+  /** The serving host has confirmed the deletion. */
+  readonly deleteAcknowledged?: true;
 }
 
 export type PendingMetadataMutation =
@@ -486,7 +488,7 @@ function applyPendingStatusOverrides(
 }
 
 /**
- * Ids with a pending, unlanded delete, plus everything that cascades under
+ * Ids of acknowledged deletes, plus everything that cascades under
  * them (a tombstoned parent removes every descendant, discovered to a
  * fixed point since `metadata.allIds` carries no depth ordering).
  */
@@ -499,7 +501,10 @@ function pendingArtifactRemovals(
     const present = Object.hasOwn(metadata.byId, id);
     const deletion = resolvePendingChain(
       present,
-      chainFor(overlay, "delete", id),
+      chainFor(overlay, "delete", id).filter(
+        (mutation) =>
+          mutation.kind === "delete" && mutation.deleteAcknowledged === true,
+      ),
       [],
     );
     if (deletion.value === false) removed.add(id);

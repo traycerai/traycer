@@ -261,7 +261,6 @@ describe.each([
             segment={card}
             backgroundToolBlockIds={new Set()}
             nextStepActions={null}
-            forkAction={null}
             interviewDeliveryRetry={null}
             harnessId={null}
             turnId={null}
@@ -311,7 +310,6 @@ describe.each([
             segment={card}
             backgroundToolBlockIds={new Set()}
             nextStepActions={null}
-            forkAction={null}
             interviewDeliveryRetry={null}
             harnessId={null}
             turnId={null}
@@ -407,7 +405,6 @@ describe.each([
           segment={card}
           backgroundToolBlockIds={new Set()}
           nextStepActions={null}
-          forkAction={null}
           interviewDeliveryRetry={null}
           harnessId={null}
           turnId={null}

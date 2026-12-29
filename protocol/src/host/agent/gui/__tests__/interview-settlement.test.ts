@@ -8,9 +8,7 @@ import {
 } from "@traycer/protocol/persistence/epic/content-blocks";
 import {
   applyInterviewSettlement,
-  clearInterviewSettlement,
   isInterviewBlockSettled,
-  overlayInterviewSettlementPatch,
   ownedPatch,
   reconcileInterviewDelivery,
   settledInterviewBlockIds,
@@ -648,69 +646,6 @@ describe("applyInterviewSettlement", () => {
   });
 });
 
-describe("clearInterviewSettlement", () => {
-  it("clears exactly the settlement fields and leaves framing content on the raw overlay", () => {
-    const settled = reduce(streamingBlock(), guiSkipped(10)).block;
-    const { changed, patch } = clearInterviewSettlement(settled, 40);
-    expect(changed).toBe(true);
-    expect(patch).toEqual({
-      status: "streaming",
-      answers: [],
-      error: null,
-      outcome: null,
-      draftAnswers: [],
-      settlement: null,
-      diagnostics: [],
-      delivery: null,
-      settlementExtensions: {},
-      timestamp: 40,
-    } satisfies InterviewSettlementPatch);
-    expect(
-      isInterviewBlockSettled({
-        status: patch.status,
-        outcome: patch.outcome,
-        settlement: patch.settlement,
-      }),
-    ).toBe(false);
-
-    const raw: Record<string, unknown> = {
-      type: "interview",
-      blockId: "iv-1",
-      questions: [
-        {
-          questionId: "q1",
-          question: "Which library?",
-          header: "Library",
-          options: [{ label: "date-fns", description: null, preview: null }],
-          multiSelect: false,
-        },
-      ],
-      title: "Choose a library",
-      description: "Need a date helper",
-      toolName: "AskUserQuestion",
-      metadata: { native: true },
-      status: settled.status,
-      answers: settled.answers,
-      error: settled.error,
-      outcome: settled.outcome,
-      draftAnswers: settled.draftAnswers,
-      settlement: settled.settlement,
-      diagnostics: settled.diagnostics,
-      delivery: settled.delivery,
-      timestamp: settled.timestamp,
-    };
-    const overlaid = overlayInterviewSettlementPatch(raw, patch);
-    expect(overlaid.questions).toEqual(raw.questions);
-    expect(overlaid.title).toBe("Choose a library");
-    expect(overlaid.description).toBe("Need a date helper");
-    expect(overlaid.toolName).toBe("AskUserQuestion");
-    expect(overlaid.metadata).toEqual({ native: true });
-    expect(overlaid.status).toBe("streaming");
-    expect(overlaid.outcome).toBeNull();
-    expect(overlaid.settlement).toBeNull();
-  });
-});
-
 describe("settledInterviewBlockIds", () => {
   it("unions event ids with block authority, and each source alone is sufficient", () => {
     const eventOnly = settledInterviewBlockIds({
@@ -797,29 +732,6 @@ describe("settledInterviewBlockIds", () => {
         settlement: null,
       }),
     ).toBe(true);
-  });
-});
-
-describe("overlayInterviewSettlementPatch", () => {
-  it("preserves unknown raw keys while writing the known-field patch", () => {
-    // Fork transforms must not round-trip a parsed ContentBlock: parsing
-    // drops keys the current schema does not know.
-    const patch = applyInterviewSettlement(
-      streamingBlock(),
-      guiAnswered(10),
-    ).patch;
-    const overlaid = overlayInterviewSettlementPatch(
-      {
-        type: "interview",
-        futureField: "keep-me",
-        nested: { also: true },
-      },
-      patch,
-    );
-    expect(overlaid.futureField).toBe("keep-me");
-    expect(overlaid.nested).toEqual({ also: true });
-    expect(overlaid.outcome).toBe("answered");
-    expect(overlaid.status).toBe("completed");
   });
 });
 
@@ -1819,59 +1731,7 @@ const FRAMING_BLOCK_KEYS = [
   "metadata",
 ] as const;
 
-describe("settlementExtensions clearing boundary", () => {
-  it("clears a future nested settlement fact on pending fork and reports the block as open", () => {
-    const settled = reduce(streamingBlock(), guiAnswered(10)).block;
-    const withFuture: ReducibleInterviewBlock = {
-      ...settled,
-      settlementExtensions: { escalation: { level: 2 } },
-    };
-    const { changed, patch } = clearInterviewSettlement(withFuture, 40);
-    expect(changed).toBe(true);
-    expect(patch.settlementExtensions).toEqual({});
-    expect(
-      isInterviewBlockSettled({
-        status: patch.status,
-        outcome: patch.outcome,
-        settlement: patch.settlement,
-      }),
-    ).toBe(false);
-  });
-
-  it("preserves unrelated raw keys outside the envelope after a clear overlay", () => {
-    const settled = reduce(streamingBlock(), guiSkipped(10)).block;
-    const withFuture: ReducibleInterviewBlock = {
-      ...settled,
-      settlementExtensions: { escalation: { level: 2 } },
-    };
-    const { patch } = clearInterviewSettlement(withFuture, 40);
-    const overlaid = overlayInterviewSettlementPatch(
-      {
-        type: "interview",
-        framing: { title: "Choose a library" },
-        providerData: { native: true },
-        unknownTopLevel: "keep-me",
-        settlementExtensions: { escalation: { level: 2 } },
-        status: withFuture.status,
-        answers: withFuture.answers,
-        error: withFuture.error,
-        outcome: withFuture.outcome,
-        draftAnswers: withFuture.draftAnswers,
-        settlement: withFuture.settlement,
-        diagnostics: withFuture.diagnostics,
-        delivery: withFuture.delivery,
-        timestamp: withFuture.timestamp,
-      },
-      patch,
-    );
-    expect(overlaid.framing).toEqual({ title: "Choose a library" });
-    expect(overlaid.providerData).toEqual({ native: true });
-    expect(overlaid.unknownTopLevel).toBe("keep-me");
-    expect(overlaid.settlementExtensions).toEqual({});
-    expect(overlaid.status).toBe("streaming");
-    expect(overlaid.outcome).toBeNull();
-  });
-
+describe("settlementExtensions and patch exhaustiveness", () => {
   it("carries settlementExtensions through applyInterviewSettlement unchanged", () => {
     const extensions = { escalation: { level: 2 } };
     const block: ReducibleInterviewBlock = {
@@ -1884,12 +1744,10 @@ describe("settlementExtensions clearing boundary", () => {
     expect(result.changed).toBe(true);
   });
 
-  it("keeps clearInterviewSettlement exhaustive against interviewBlockSchema settlement-owned keys", () => {
+  it("keeps ownedPatch exhaustive against interviewBlockSchema settlement-owned keys", () => {
     // Adding a new top-level field on the schema without classifying it here
-    // fails. Classifying it as settlement-owned without teaching the clearer
-    // to write it also fails. That is the loud failure a future terminal
-    // settlement key needs; putting the fact in `settlementExtensions`
-    // instead is how it stays invisible to this list on purpose.
+    // fails. Classifying it as settlement-owned without teaching ownedPatch to
+    // write it also fails.
     const schemaKeys = Object.keys(interviewBlockSchema.shape).sort();
     const classified = [
       ...SETTLEMENT_OWNED_BLOCK_KEYS,
@@ -1897,24 +1755,15 @@ describe("settlementExtensions clearing boundary", () => {
     ].sort();
     expect(schemaKeys).toEqual(classified);
 
-    const { patch } = clearInterviewSettlement(streamingBlock(), 1);
+    const patch = ownedPatch(streamingBlock());
     for (const key of SETTLEMENT_OWNED_BLOCK_KEYS) {
       expect(Object.hasOwn(patch, key)).toBe(true);
     }
-    expect(patch.settlementExtensions).toEqual({});
-    expect(patch.outcome).toBeNull();
-    expect(patch.settlement).toBeNull();
-    expect(patch.diagnostics).toEqual([]);
-    expect(patch.delivery).toBeNull();
-    expect(patch.answers).toEqual([]);
-    expect(patch.draftAnswers).toEqual([]);
-    expect(patch.error).toBeNull();
-    expect(patch.status).toBe("streaming");
   });
 });
 
 describe("changed === false patch exhaustiveness", () => {
-  it("returns ownedPatch(block) field-for-field whenever apply or clear reports no change", () => {
+  it("returns ownedPatch(block) field-for-field whenever apply reports no change", () => {
     // `changed: false` is what suppresses persist and broadcast. A field
     // omitted from the no-op patch is a field that can be silently dropped
     // (the generation-omission hole in `sameDelivery` was this class of bug).
@@ -1952,11 +1801,6 @@ describe("changed === false patch exhaustiveness", () => {
     // exercise the ownedPatch equality.
     expect(unchangedCells).toBeGreaterThan(0);
     expect(unchangedCells).toBeLessThan(cells);
-
-    const alreadyClear = streamingBlock();
-    const cleared = clearInterviewSettlement(alreadyClear, 99);
-    expect(cleared.changed).toBe(false);
-    expect(cleared.patch).toStrictEqual(ownedPatch(alreadyClear));
   });
 });
 

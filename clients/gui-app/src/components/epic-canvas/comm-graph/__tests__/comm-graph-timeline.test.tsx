@@ -1,3 +1,7 @@
+import {
+  placeFixtureTile,
+  postedJumpForChat,
+} from "@/__tests__/posted-transcript-jump";
 const useHostNotificationIndicatorsMock = vi.hoisted(() =>
   vi.fn(() => ({
     data: { epics: {}, chats: {} },
@@ -26,6 +30,10 @@ const hostDirectoryMock = vi.hoisted(() => ({
     transportDialability: "dialable" as const,
   }),
   onChange: () => ({ dispose: () => undefined }),
+}));
+
+const listedDirectory = vi.hoisted(() => ({
+  rows: null as ReadonlyArray<HostDirectoryEntry> | null,
 }));
 
 vi.mock("@/lib/host", () => ({
@@ -61,7 +69,7 @@ vi.mock("@/hooks/host/use-listed-hosts", async () => {
     websocketUrl: null,
     transportDialability: "not-dialable" as const,
   }));
-  return { useListedHosts: () => listed };
+  return { useListedHosts: () => listedDirectory.rows ?? listed };
 });
 
 vi.mock("@/providers/use-resolved-theme", () => ({
@@ -101,7 +109,7 @@ vi.mock("@/hooks/pr/use-owner-pr-references", () => ({
 }));
 
 const tileNavigationMocks = vi.hoisted(() => ({
-  openTile: vi.fn(),
+  openTileReportingPlacement: vi.fn<typeof placeFixtureTile>(),
 }));
 vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
   useEpicTileNavigation: () => tileNavigationMocks,
@@ -114,8 +122,11 @@ import {
   render,
   screen,
   waitFor,
+  within,
   renderHook,
 } from "@testing-library/react";
+import { personComputer } from "@/lib/comm-graph/__tests__/listed-computers";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -124,7 +135,7 @@ import type {
   HostCommunicationGraphCloudFeedEvent,
 } from "@traycer/protocol/host/epic/communication-graph";
 import { CommGraphTile } from "@/components/epic-canvas/renderers/comm-graph-tile";
-import { __setCommGraphCloudSubscriptionOpenerForTests } from "@/lib/comm-graph/comm-graph-opener-override";
+import { setPagedGraphOpenerForTests } from "@/lib/comm-graph/__tests__/cloud-page-ports";
 import {
   __resetCommGraphCloudRegistryForTests,
   getCommGraphCloudSubscriptionManager,
@@ -134,7 +145,9 @@ import { __setCommGraphDataCommitWindowMsForTests } from "@/lib/comm-graph/comm-
 import {
   COMM_GRAPH_PLAYBACK_SPEEDS,
   useCommGraphTimelineStore,
+  readCommGraphTimelineEpicState,
 } from "@/stores/epics/comm-graph-timeline-store";
+import { COMM_GRAPH_FIRST_POSITION } from "@/lib/comm-graph/held-feed";
 import { useCommGraphRowOpenStore } from "@/stores/epics/comm-graph-row-open-store";
 import type { CommGraphSubscriptionHandlers } from "@/lib/comm-graph/comm-graph-subscription";
 import type {
@@ -142,10 +155,7 @@ import type {
   CommGraphCloudSubscriptionRequest,
 } from "@/lib/comm-graph/comm-graph-cloud-subscription";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import {
-  chatTranscriptJumpKey,
-  useChatTranscriptJumpStore,
-} from "@/stores/chats/chat-transcript-jump-store";
+import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import { makeCommGraphTileRef } from "@/stores/epics/canvas/tile-schema/comm-graph-tile";
 import type { CommGraphTileRef } from "@/stores/epics/canvas/types";
 import { TestEpicSessionWrapper } from "@/components/epic-canvas/__tests__/test-epic-session";
@@ -501,18 +511,21 @@ beforeEach(() => {
   __setCommGraphDataCommitWindowMsForTests(0);
   relayHandlers.current = null;
   nextIngestVersion = 0;
+  listedDirectory.rows = null;
   useAuthStore.getState().setSignedIn(PROFILE, CONTEXT, []);
   __resetCommGraphCloudRegistryForTests();
   useCommGraphTimelineStore.setState({ stateByEpicId: {} });
   useCommGraphRowOpenStore.setState({ openRowKeysByEpicId: {} });
-  tileNavigationMocks.openTile.mockClear();
-  useChatTranscriptJumpStore.setState({ requestsByChatId: {} });
+  tileNavigationMocks.openTileReportingPlacement
+    .mockReset()
+    .mockImplementation(placeFixtureTile);
+  useChatTranscriptJumpStore.setState({ requestsByTileId: {} });
   queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
   harness.install(SEED, "owner");
   openRequests.length = 0;
-  __setCommGraphCloudSubscriptionOpenerForTests((request) => {
+  setPagedGraphOpenerForTests((request) => {
     openRequests.push(request);
     relayHandlers.current = request.handlers;
     return { close: () => undefined };
@@ -523,7 +536,7 @@ afterEach(() => {
   // Unmount BEFORE the auth store flips - see the cloud-authority hook
   // suite's afterEach for why.
   cleanup();
-  __setCommGraphCloudSubscriptionOpenerForTests(null);
+  setPagedGraphOpenerForTests(null);
   useAuthStore.getState().setSignedOut();
   __resetCommGraphCloudRegistryForTests();
   useCommGraphTimelineStore.setState({ stateByEpicId: {} });
@@ -788,7 +801,7 @@ describe("CommGraphTile projection", () => {
 
     await openAgentDetailJump(1);
 
-    expect(tileNavigationMocks.openTile).toHaveBeenCalledWith(
+    expect(tileNavigationMocks.openTileReportingPlacement).toHaveBeenCalledWith(
       expect.objectContaining({
         target: { epicId: EPIC_ID },
         gesture: "explicit",
@@ -803,11 +816,10 @@ describe("CommGraphTile projection", () => {
       }),
       "user",
     );
-    expect(
-      useChatTranscriptJumpStore.getState().requestsByChatId[
-        chatTranscriptJumpKey(HOST_A, CHAT_ID)
-      ]?.target,
-    ).toEqual({ kind: "block", blockId: "block-9" });
+    expect(postedJumpForChat(CHAT_ID, HOST_A)?.target).toEqual({
+      kind: "block",
+      blockId: "block-9",
+    });
   });
 
   it("jumps a gui_message row to the RECEIVER's transcript", async () => {
@@ -828,11 +840,10 @@ describe("CommGraphTile projection", () => {
 
     await openAgentDetailJump(1);
 
-    expect(
-      useChatTranscriptJumpStore.getState().requestsByChatId[
-        chatTranscriptJumpKey(HOST_A, CHAT_ID)
-      ]?.target,
-    ).toEqual({ kind: "message", messageId: "message-3" });
+    expect(postedJumpForChat(CHAT_ID, HOST_A)?.target).toEqual({
+      kind: "message",
+      messageId: "message-3",
+    });
   });
 
   it("parks a sender-side sent-message jump from the SENDER name", async () => {
@@ -852,7 +863,7 @@ describe("CommGraphTile projection", () => {
       await screen.findByTestId(`comm-graph-detail-${HOST_A}-1-sender`),
     );
 
-    expect(tileNavigationMocks.openTile).toHaveBeenCalledWith(
+    expect(tileNavigationMocks.openTileReportingPlacement).toHaveBeenCalledWith(
       expect.objectContaining({
         target: { epicId: EPIC_ID },
         gesture: "explicit",
@@ -867,11 +878,7 @@ describe("CommGraphTile projection", () => {
       }),
       "user",
     );
-    expect(
-      useChatTranscriptJumpStore.getState().requestsByChatId[
-        chatTranscriptJumpKey(HOST_A, CHAT_ID)
-      ]?.target,
-    ).toEqual({
+    expect(postedJumpForChat(CHAT_ID, HOST_A)?.target).toEqual({
       kind: "sent-message",
       receiverAgentId: TUI_ID,
       messageText: "review this",
@@ -902,7 +909,7 @@ describe("CommGraphTile projection", () => {
       await screen.findByTestId(`comm-graph-detail-${HOST_A}-1-receiver`),
     );
 
-    expect(tileNavigationMocks.openTile).toHaveBeenCalledWith(
+    expect(tileNavigationMocks.openTileReportingPlacement).toHaveBeenCalledWith(
       expect.objectContaining({
         target: { epicId: EPIC_ID },
         gesture: "explicit",
@@ -917,11 +924,9 @@ describe("CommGraphTile projection", () => {
       }),
       "user",
     );
-    expect(
-      useChatTranscriptJumpStore.getState().requestsByChatId[
-        chatTranscriptJumpKey(HOST_A, CHAT_ID)
-      ]?.target,
-    ).toEqual({ kind: "first-message" });
+    expect(postedJumpForChat(CHAT_ID, HOST_A)?.target).toEqual({
+      kind: "first-message",
+    });
   });
 
   it("opens a Notice row's idle GUI agent with NO parked jump", async () => {
@@ -950,7 +955,7 @@ describe("CommGraphTile projection", () => {
 
     // The tile opens - and that is ALL. The idle agent never wrote this
     // notice, so there is no anchor in its transcript to park a jump on.
-    expect(tileNavigationMocks.openTile).toHaveBeenCalledWith(
+    expect(tileNavigationMocks.openTileReportingPlacement).toHaveBeenCalledWith(
       expect.objectContaining({
         target: { epicId: EPIC_ID },
         gesture: "explicit",
@@ -965,11 +970,7 @@ describe("CommGraphTile projection", () => {
       }),
       "user",
     );
-    expect(
-      useChatTranscriptJumpStore.getState().requestsByChatId[
-        chatTranscriptJumpKey(HOST_A, CHAT_ID)
-      ],
-    ).toBeUndefined();
+    expect(postedJumpForChat(CHAT_ID, HOST_A)).toBeUndefined();
   });
 
   it("jumps an anchored notice to the WAITING SENDER's transcript", async () => {
@@ -992,7 +993,7 @@ describe("CommGraphTile projection", () => {
     // notice is the DB sender's chat.
     await openAgentDetailJump(1);
 
-    expect(tileNavigationMocks.openTile).toHaveBeenCalledWith(
+    expect(tileNavigationMocks.openTileReportingPlacement).toHaveBeenCalledWith(
       expect.objectContaining({
         target: { epicId: EPIC_ID },
         gesture: "explicit",
@@ -1007,11 +1008,10 @@ describe("CommGraphTile projection", () => {
       }),
       "user",
     );
-    expect(
-      useChatTranscriptJumpStore.getState().requestsByChatId[
-        chatTranscriptJumpKey(HOST_A, CHAT_ID)
-      ]?.target,
-    ).toEqual({ kind: "message", messageId: "agent-msg-notice-7" });
+    expect(postedJumpForChat(CHAT_ID, HOST_A)?.target).toEqual({
+      kind: "message",
+      messageId: "agent-msg-notice-7",
+    });
   });
 
   it("opens the chat for a tui_session row, with no transcript scroll", async () => {
@@ -1028,7 +1028,7 @@ describe("CommGraphTile projection", () => {
 
     await openAgentDetailJump(1);
 
-    expect(tileNavigationMocks.openTile).toHaveBeenCalledWith(
+    expect(tileNavigationMocks.openTileReportingPlacement).toHaveBeenCalledWith(
       expect.objectContaining({
         target: { epicId: EPIC_ID },
         gesture: "explicit",
@@ -1042,7 +1042,7 @@ describe("CommGraphTile projection", () => {
       }),
       "user",
     );
-    expect(useChatTranscriptJumpStore.getState().requestsByChatId).toEqual({});
+    expect(useChatTranscriptJumpStore.getState().requestsByTileId).toEqual({});
   });
 
   it("opens the owning agent with no scroll and no error when origin is null", async () => {
@@ -1060,7 +1060,7 @@ describe("CommGraphTile projection", () => {
 
     // No anchor to scroll to, so the jump degrades to the row's owning agent -
     // the RECEIVER, which is where the origin ref would have pointed.
-    expect(tileNavigationMocks.openTile).toHaveBeenCalledWith(
+    expect(tileNavigationMocks.openTileReportingPlacement).toHaveBeenCalledWith(
       expect.objectContaining({
         target: { epicId: EPIC_ID },
         gesture: "explicit",
@@ -1074,7 +1074,7 @@ describe("CommGraphTile projection", () => {
       }),
       "user",
     );
-    expect(useChatTranscriptJumpStore.getState().requestsByChatId).toEqual({});
+    expect(useChatTranscriptJumpStore.getState().requestsByTileId).toEqual({});
   });
 
   it("offers no jump for a row whose agent this epic does not project", async () => {
@@ -1217,7 +1217,7 @@ describe("comm-graph agent detail", () => {
 
     fireEvent.click(await screen.findByTestId("comm-graph-agent-panel-open"));
 
-    expect(tileNavigationMocks.openTile).toHaveBeenCalledWith(
+    expect(tileNavigationMocks.openTileReportingPlacement).toHaveBeenCalledWith(
       expect.objectContaining({
         target: { epicId: EPIC_ID },
         gesture: "explicit",
@@ -1622,9 +1622,17 @@ describe("comm-graph transport", () => {
     // a long replay unwatchable. Walking the whole cycle is what makes this a
     // test of the control rather than of its first step.
     await renderWithEvents(2);
-    const readSpeed = (): string =>
-      screen.getByTestId("comm-graph-transport-speed").textContent;
-    expect(readSpeed()).toBe("1×");
+    // What a screen reader hears, and the label a person sees: the button also
+    // holds its longest label, hidden, to keep one width.
+    const expectSpeed = (speed: number): void => {
+      const button = screen.getByRole("button", {
+        name: `Playback speed ${speed}x`,
+      });
+      expect(
+        within(button).getByText(`${speed}×`, { ignore: "[aria-hidden]" }),
+      ).toBeDefined();
+    };
+    expectSpeed(1);
 
     // From 1x forwards, wrapping, until it comes back: the label at every rung
     // has to be that rung, in the ladder's own order.
@@ -1636,12 +1644,10 @@ describe("comm-graph transport", () => {
           (from + step) % COMM_GRAPH_PLAYBACK_SPEEDS.length
         ];
       fireEvent.click(screen.getByTestId("comm-graph-transport-speed"));
-      await waitFor(() => {
-        expect(readSpeed()).toBe(`${expected}×`);
-      });
+      await waitFor(() => expectSpeed(expected));
     }
     // A full cycle is a round trip, not a dead end at the top.
-    expect(readSpeed()).toBe("1×");
+    expectSpeed(1);
   });
 
   it("offers a rung fast enough to replay a long session", () => {
@@ -1650,6 +1656,29 @@ describe("comm-graph transport", () => {
     // ladder rather than through the control, because getting there is what
     // the case above is for.
     expect(Math.max(...COMM_GRAPH_PLAYBACK_SPEEDS)).toBeGreaterThanOrEqual(32);
+  });
+
+  it("takes an asked start on an emptied log to live though it draws no bar", async () => {
+    harness.teardown();
+    // A task with neither agents nor messages has no bar. No agent's computer
+    // can relay its messages then, only one the directory lists.
+    harness.install({ ...SEED, chats: [] }, "owner");
+    listedDirectory.rows = [personComputer(HOST_A)];
+    const store = useCommGraphTimelineStore.getState();
+    store.takeSteps(EPIC_ID, COMM_GRAPH_FIRST_POSITION, [1]);
+    store.setPlaying(EPIC_ID, true);
+    await renderTile();
+
+    deliverSnapshot([]);
+
+    await waitFor(() => {
+      expect(readCommGraphTimelineEpicState(EPIC_ID)).toMatchObject({
+        cursor: null,
+        playing: false,
+        pendingSteps: [],
+      });
+    });
+    expect(screen.queryByTestId("comm-graph-transport")).toBeNull();
   });
 
   it("offers no play control for an epic with nothing captured", async () => {

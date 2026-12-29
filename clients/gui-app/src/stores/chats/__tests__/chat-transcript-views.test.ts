@@ -361,7 +361,7 @@ const POSITIONAL_ASKS: ReadonlyArray<
     (state) =>
       state.reportVisibleTranscriptRange({ fromOrdinal: 2, toOrdinal: 5 }),
   ],
-  ["a jump", (state) => state.requestTranscriptOrdinal(2)],
+  ["a jump", (state) => state.holdJumpTranscriptOrdinal(2)],
 ];
 
 describe.each(["detailed", "focused"] as const)(

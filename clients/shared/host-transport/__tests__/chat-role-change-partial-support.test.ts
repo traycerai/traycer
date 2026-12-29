@@ -194,7 +194,7 @@ describe("chat role change partial support", () => {
         epicId: "epic-1",
         chatId: "chat-1",
         newParentId: null,
-        threadAction: "promote",
+        threadAction: "move",
       },
       requiredHostMethodVersion: null,
       openAck: oldHost,
@@ -205,7 +205,7 @@ describe("chat role change partial support", () => {
       epicId: "epic-1",
       chatId: "chat-1",
       newParentId: null,
-      threadAction: "promote",
+      threadAction: "move",
     });
     answer(socket, request, { updated: true });
     await expect(pending).resolves.toEqual({ updated: true });
@@ -331,7 +331,7 @@ describe("chat role change partial support", () => {
         epicId: "epic-1",
         chatId: "chat-1",
         newParentId: null,
-        threadAction: "promote",
+        threadAction: "move",
       },
       requiredHostMethodVersion: null,
       openAck: ack({
@@ -346,7 +346,7 @@ describe("chat role change partial support", () => {
       epicId: "epic-1",
       chatId: "chat-1",
       newParentId: null,
-      threadAction: "promote",
+      threadAction: "move",
     });
     answer(socket, request, { updated: true });
     await expect(pending).resolves.toEqual({ updated: true });
@@ -490,6 +490,7 @@ describe("chat choices partial support", () => {
         {
           chatId: "chat-1",
           place: { kind: "bot" },
+          parentChatId: null,
           status: "waiting",
         },
       ],

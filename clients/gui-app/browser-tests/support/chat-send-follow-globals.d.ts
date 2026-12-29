@@ -33,6 +33,7 @@ interface ChatFollowDriver {
     kind: "idle" | "background-only" | "activating" | "running",
   ) => void;
   readonly lastMessageId: () => string | null;
+  readonly wireMessageSends: () => number;
   readonly stops: () => number;
   readonly probe: () => ChatFollowReading;
   /** Parks a message as the tile parks one; nothing is sent. */
@@ -57,6 +58,7 @@ interface ChatFollowDriver {
       delivery: "next_turn" | "same_turn",
     ) => void;
     readonly shellOutputAdded: (id: string) => void;
+    readonly earlierTurnStopping: () => void;
     readonly earlierTurnEnded: () => void;
     readonly streamReply: (tokens: number, intervalMs: number) => void;
     readonly stopReply: () => void;

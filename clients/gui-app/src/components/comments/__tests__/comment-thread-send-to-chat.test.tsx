@@ -169,6 +169,18 @@ describe("a comment thread's Send to", () => {
     expect(onQuoted).toHaveBeenCalledOnce();
   });
 
+  // A reader of the shared page comments on a page without quoting any of it.
+  it("names the whole page for a discussion on none of its text", async () => {
+    const task = warmSendToTask(EPIC_ID, [bot("bot-first", 1)]);
+    renderSendTo(task, "html", [thread("thread-1", "")], null);
+
+    await userEvent.click(
+      screen.getByRole("button", { name: /^Send to\s*bot-first$/ }),
+    );
+
+    expect(draftOf("bot-first")).toContain("Comments on Whole page");
+  });
+
   // The host names a file's comment folder, so no path is made up here.
   it("names a file's thread by its id alone", async () => {
     const task = warmSendToTask(EPIC_ID, [bot("bot-first", 1)]);

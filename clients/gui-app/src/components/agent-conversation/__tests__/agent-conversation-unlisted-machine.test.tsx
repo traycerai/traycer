@@ -18,7 +18,7 @@ import {
   sent,
   tile,
 } from "./agent-conversation-tab-test-support";
-import { useCommGraphComposition } from "@/components/epic-canvas/comm-graph/use-comm-graph-snapshot";
+import { useCommGraphHeldFeed } from "@/components/epic-canvas/comm-graph/use-comm-graph-held-feed";
 import { HostDirectoryService } from "@/lib/host/host-directory-service";
 import { HostDirectoryTestProvider } from "@/lib/host/__tests__/host-runtime-test-provider";
 import {
@@ -65,7 +65,7 @@ function renderTab(): void {
 
 function renderGraph() {
   const hostIds = [MACHINE];
-  return renderHook(() => useCommGraphComposition(EPIC_ID, hostIds, MACHINE), {
+  return renderHook(() => useCommGraphHeldFeed(EPIC_ID, hostIds, MACHINE), {
     wrapper: ({ children }) => (
       <HostDirectoryTestProvider directory={directory}>
         {children}
@@ -138,7 +138,7 @@ describe("a signed-in person whose only computer is this one, not enrolled", () 
   it("reads the graph through it as their own once the list is in without its row", async () => {
     const { result, unmount } = renderGraph();
     await settleLegendList();
-    expect(result.current.history).toBe("loading");
+    expect(result.current.state).toBe("loading");
     expect(openerCalls.calls).toHaveLength(0);
 
     await answerWithoutRows();
@@ -151,9 +151,8 @@ describe("a signed-in person whose only computer is this one, not enrolled", () 
     });
     await publish();
 
-    const { history, snapshot } = result.current;
-    expect(history).toBe("complete");
-    expect(snapshot.events).toHaveLength(1);
+    expect(result.current.state).toBe("ready");
+    expect(result.current.events).toHaveLength(1);
     unmount();
   });
 });
@@ -182,19 +181,21 @@ describe("a list of computers that cannot be read", () => {
     expectNotice("");
   });
 
-  it("leaves the graph's history unavailable with nobody asked, and loading once the list is in", async () => {
+  it("leaves the graph's history unavailable with nobody asked, and opens it once the list is in", async () => {
     const { result, unmount } = renderGraph();
     await settleLegendList();
-    expect(result.current.history).toBe("loading");
+    expect(result.current.state).toBe("loading");
 
     await failToAnswer();
-    expect(result.current.history).toBe("unavailable");
+    expect(result.current.state).toBe("unavailable");
     await readAgain();
     expect(openerCalls.calls).toHaveLength(0);
 
     await answerWithoutRows();
-    expect((await openedFeed(0)).hostId).toBe(MACHINE);
-    expect(result.current.history).toBe("loading");
+    const tail = await openedFeed(0);
+    expect(tail.hostId).toBe(MACHINE);
+    expect(tail.readSinceCursor()).not.toBeNull();
+    expect(result.current.state).toBe("ready");
     unmount();
   });
 });

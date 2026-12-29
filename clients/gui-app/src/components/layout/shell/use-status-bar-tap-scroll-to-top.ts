@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { useMotionEnabled } from "@/lib/animation/use-motion-enabled";
 import { requestScrollToTop } from "@/lib/dom/scroll-to-top-request";
+import { readFreshSafeAreaInsets } from "@/lib/safe-area-insets";
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 
 /**
@@ -14,6 +15,10 @@ import { useRunnerHostOrNull } from "@/providers/use-runner-host";
  * without knowing about this hook. The chat transcript answers the request
  * itself, since it keeps its own position while following a reply.
  *
+ * The exception is the button in the screen's top left corner
+ * (`data-status-bar-press`). It is small and right under the status bar, so a
+ * finger that lands over it meant the button.
+ *
  * Gated on the capability alone, like `useSystemBack`: every other shell
  * passes `null` and this attaches nothing.
  */
@@ -23,7 +28,12 @@ export function useStatusBarTapScrollToTop(): void {
   useEffect(() => {
     const statusBarTap = runnerHost?.statusBarTap ?? null;
     if (statusBarTap === null) return;
-    const subscription = statusBarTap.onTap(() => {
+    const subscription = statusBarTap.onTap((x) => {
+      const button = x === null ? null : pressableButtonUnder(x);
+      if (button !== null) {
+        button.click();
+        return;
+      }
       const scroller = frontmostScroller();
       if (scroller !== null) requestScrollToTop(scroller, motionEnabled);
     });
@@ -31,6 +41,31 @@ export function useStatusBarTapScrollToTop(): void {
       subscription.dispose();
     };
   }, [motionEnabled, runnerHost]);
+}
+
+/** The gap at the row's start, which the button's CSS reaches over to the glass. */
+const CORNER_GAP_PX = 8;
+
+/** The corner button below a status-bar tap, unless something covers it. */
+function pressableButtonUnder(x: number): HTMLElement | null {
+  const buttons = document.querySelectorAll<HTMLElement>(
+    "[data-status-bar-press]",
+  );
+  const reach = CORNER_GAP_PX + readFreshSafeAreaInsets().left;
+  return (
+    Array.from(buttons).find((button) => {
+      const box = button.getBoundingClientRect();
+      if (box.width === 0 || x < box.left - reach || x > box.right) {
+        return false;
+      }
+      return button.contains(
+        document.elementFromPoint(
+          box.left + box.width / 2,
+          box.top + box.height / 2,
+        ),
+      );
+    }) ?? null
+  );
 }
 
 /** Probes per layer, spread evenly down its middle. */

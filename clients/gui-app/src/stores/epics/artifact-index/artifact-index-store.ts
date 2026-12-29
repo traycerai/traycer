@@ -121,6 +121,8 @@ export interface IndexPin {
   readonly answeredUnder: number | null;
   /** The last drawable answer, kept while the pin waits or answers held. */
   readonly previous: DrawnPinAnswer | null;
+  /** Deletion evidence survives a later live answer on this pin. */
+  readonly lastDeletedAt?: number;
   /**
    * The latest content with references the pin was answered at the
    * `content` grade, kept across a later `unavailable` until an answer with
@@ -989,6 +991,8 @@ export function applyIndexPinAnswer(
   const pin = indexPinOf(state, artifactId);
   if (pin === null) return state;
   const mapped = answerOf(answer, grade);
+  const lastDeletedAt =
+    mapped.state === "deleted" ? mapped.marker.deletedAt : pin.lastDeletedAt;
   return {
     ...state,
     pins: {
@@ -999,6 +1003,7 @@ export function applyIndexPinAnswer(
         answeredGrade: grade,
         answeredUnder: presentConfirmation(state),
         previous: mapped.state === "held" ? pin.previous : mapped,
+        ...(lastDeletedAt === undefined ? {} : { lastDeletedAt }),
         retainedContent: retainedContentAfter(pin, mapped, grade),
       },
     },

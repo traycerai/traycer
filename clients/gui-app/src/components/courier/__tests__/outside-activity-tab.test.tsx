@@ -1,3 +1,4 @@
+import { heldActivityCases, heldArrivals } from "./held-activity-cases";
 import {
   fakeStreams,
   storeOptions,
@@ -58,6 +59,7 @@ import type { ActivityLine } from "@/components/courier/outside-activity";
 import {
   activityTabLine,
   useOpenActivityTab,
+  useOpenPlaceActivityTab,
   usePublishActivityLines,
   useVisibleActivityLine,
 } from "@/components/courier/outside-activity-tab";
@@ -179,6 +181,51 @@ afterEach(() => {
 });
 
 describe("useOpenActivityTab", () => {
+  it.each(heldActivityCases)(
+    "reopens $scope on a surviving message only from the saved line ($layout, cancel $cancel)",
+    async (scenario) => {
+      const { before, after, place, rest } = await heldArrivals(scenario);
+      const tabId = useEpicCanvasStore
+        .getState()
+        .openEpicTab(EPIC_ID, TAB_NAME);
+      useEpicCanvasStore.getState().openTileInTab(tabId, CHAT_TILE);
+      const { result } = renderHook(
+        () => ({ all: useOpenActivityTab(), place: useOpenPlaceActivityTab() }),
+        {
+          wrapper: wrapper(tabId),
+        },
+      );
+      function draw(waitingPersonSends: typeof before) {
+        return drawRun([], { ...IDLE, waitingPersonSends }, [], asListed);
+      }
+      const line = [...draw(before).lines.values()][0];
+      expect(line.held).toBe(before.length);
+      expect(new Set(line.conversations.map((group) => group.place)).size).toBe(
+        scenario.layout === "one channel" ? 1 : 2,
+      );
+      act(() =>
+        place === null
+          ? result.current.all(line, "all")
+          : result.current.place(line, line.conversations[0]),
+      );
+      const tile = Object.values(
+        useEpicCanvasStore.getState().canvasByTabId[tabId]?.tilesByInstanceId ??
+          {},
+      ).find((item) => item?.type === "outside-activity");
+      if (!tile) throw new Error("expected a saved tab");
+      const restored = parseTileRef(serializeTileRef(tile));
+      if (restored?.type !== "outside-activity")
+        throw new Error("expected an activity tab");
+      expect(restored.place).toBe(place);
+      expect(restored.memberKey).toBe("message-outside-held");
+      const found = activityTabLine(draw(after), restored);
+      if (rest.length) expect(found?.held).toBe(after.length);
+      else expect(found).toBeUndefined();
+      const unrelated = draw([{ ...before[0], messageId: "unrelated" }]);
+      expect(activityTabLine(unrelated, restored)).toBeUndefined();
+    },
+  );
+
   it("opens beside its chat and restores the same scoped tab with the latest filter", () => {
     const tabId = useEpicCanvasStore.getState().openEpicTab(EPIC_ID, TAB_NAME);
     useEpicCanvasStore.getState().openTileInTab(tabId, CHAT_TILE);

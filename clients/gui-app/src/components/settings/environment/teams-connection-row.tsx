@@ -1,3 +1,6 @@
+import { TEAMS_OWN_APPS_USAGE_KEY } from "@traycer/protocol/environment/connector-teams-app";
+import { usageBotKey } from "@traycer/protocol/environment/connector-usage";
+import type { ConnectorUsageRead } from "@/hooks/bot-connectors/use-connector-usage-query";
 import { useState, type ReactNode } from "react";
 import { X } from "lucide-react";
 import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/connector-installs";
@@ -106,7 +109,7 @@ export function TeamsConnectionRow(props: TeamsRowProps): ReactNode {
       {listed === null ? null : (
         <ConnectorRowPanel>
           <ConnectorBotList
-            usedBy={listed}
+            usedBy={{ ...listed, inChannels: ownApps(usage) }}
             catalogueId={TEAMS}
             canEdit={false}
             adding={null}
@@ -305,4 +308,16 @@ function ConnectedMenu(props: {
       items={items}
     />
   );
+}
+
+function ownApps(usage: ConnectorUsageRead) {
+  const row =
+    usage && usage !== "loading"
+      ? usage.installs.find(
+          (entry) =>
+            entry.provider === "teams" &&
+            entry.installKey === TEAMS_OWN_APPS_USAGE_KEY,
+        )
+      : undefined;
+  return new Set(row?.complete ? row.bots.map(usageBotKey) : []);
 }

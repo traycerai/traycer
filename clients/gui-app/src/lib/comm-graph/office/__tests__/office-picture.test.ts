@@ -1,7 +1,8 @@
 import { OFFICE_SIGN_PLATE_MAX_CHARS } from "@/lib/comm-graph/office/office-signs";
 import { cleanup, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
-import { useCommGraphTimelineProjection } from "@/components/epic-canvas/comm-graph/use-comm-graph-timeline";
+import { useCommGraphPicture } from "@/lib/comm-graph/__tests__/picture-hook";
+import { heldFeedOf } from "@/lib/comm-graph/__tests__/held-feed-fixture";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import type { CommGraphAgentNode } from "@/lib/comm-graph/comm-graph-model";
 import { commGraphNamedAgentIds } from "@/lib/comm-graph/comm-graph-picture";
@@ -2846,7 +2847,8 @@ describe.each(OFFICE_VIEW_IDS)(
         archivedAt: null,
         createdAt: one.createdAt,
       })),
-      workerIds: new Set(["w"]),
+      namedOnlyIds: new Set(["w"]),
+      foreignEndOf: () => null,
     };
 
     afterEach(() => {
@@ -2859,11 +2861,11 @@ describe.each(OFFICE_VIEW_IDS)(
       history: ReadonlyArray<CommGraphEvent>,
       index: number,
     ): OfficeSceneInput {
-      useCommGraphTimelineStore
-        .getState()
-        .setCursor(EPIC, commGraphCursorForEvent(history[index]));
+      const position = commGraphCursorForEvent(history[index]);
+      useCommGraphTimelineStore.getState().setCursor(EPIC, position);
+      const held = heldFeedOf({ events: history, position });
       const rendered = renderHook(() =>
-        useCommGraphTimelineProjection(EPIC, history, records, null),
+        useCommGraphPicture(EPIC, held, records),
       );
       const picture = rendered.result.current;
       rendered.unmount();
@@ -2875,10 +2877,17 @@ describe.each(OFFICE_VIEW_IDS)(
         partition: partitionOfficePopulation({
           agents: placed,
           shownAgentIds: picture.visibleAgentIds,
-          namedAgentIds: commGraphNamedAgentIds(picture.drawnEvents),
-          aheadAgentIds: commGraphNamedAgentIds(picture.placedEvents),
+          namedAgentIds: commGraphNamedAgentIds(
+            picture.drawnEvents,
+            records.foreignEndOf,
+          ),
+          aheadAgentIds: commGraphNamedAgentIds(
+            picture.placedEvents,
+            records.foreignEndOf,
+          ),
         }),
-        cursorMs: picture.position?.timestamp ?? null,
+        cursorMs: position.timestamp,
+        cursorEventId: position.eventId ?? null,
       };
     }
 

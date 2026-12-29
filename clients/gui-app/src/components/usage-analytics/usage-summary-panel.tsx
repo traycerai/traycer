@@ -1,5 +1,5 @@
 import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
-import { useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import {
@@ -7,12 +7,12 @@ import {
   type HostRpcError,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
-import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { SandboxUsageSummary } from "@/components/usage-analytics/sandbox-usage-summary";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import {
+  LATER_PAGE_UNAVAILABLE_MESSAGE,
   SANDBOX_USAGE_PAGE_ROWS,
   useSandboxUsagePages,
 } from "@/hooks/usage-analytics/use-sandbox-usage-summary-query";
@@ -84,6 +84,11 @@ import {
   USAGE_NO_ENVIRONMENT_OWNER,
   usageOwnerValue,
 } from "@/lib/usage-analytics/usage-owner-scope";
+import {
+  clearUsagePageRequest,
+  useUsagePageRequestStore,
+  type UsageSandboxesNavigationRequest,
+} from "@/stores/usage-analytics/usage-page-request-store";
 
 export interface UsageSummaryPanelProps {
   readonly client: HostClient<HostRpcRegistry> | null;
@@ -134,6 +139,90 @@ const DEFAULT_WINDOW_DAYS: UsageSummaryWindowDays = 30;
 
 type UsagePane = "models" | "sandboxes";
 
+interface OwnerSandboxSelection {
+  readonly ownerKey: string;
+  readonly sandboxId: string | null;
+}
+
+function ownerSelectionFrom(
+  request: UsageSandboxesNavigationRequest | null,
+): OwnerSandboxSelection | null {
+  return request === null
+    ? null
+    : {
+        ownerKey: usageOwnerValue(request.owner),
+        sandboxId: request.sandboxId,
+      };
+}
+
+function useUsageNavigationState(
+  ownerControl: UsageOwnerControl,
+  plane: "local-only" | null,
+) {
+  const navRequest = useUsagePageRequestStore((s) => s.request);
+  const [appliedNav, setAppliedNav] =
+    useState<UsageSandboxesNavigationRequest | null>(navRequest);
+  const [windowDays, setWindowDays] = useState<UsageSummaryWindowDays>(
+    navRequest?.windowDays ?? DEFAULT_WINDOW_DAYS,
+  );
+  const [pickedOwner, setPickedOwner] = useState<UsageOwnerScope | null>(
+    navRequest?.owner ?? null,
+  );
+  const [selectedSandbox, setSelectedSandbox] =
+    useState<OwnerSandboxSelection | null>(() =>
+      ownerSelectionFrom(navRequest),
+    );
+  const [pickedPane, setPickedPane] = useState<UsagePane>(
+    navRequest !== null ? "sandboxes" : "models",
+  );
+  if (navRequest !== null && navRequest !== appliedNav) {
+    setAppliedNav(navRequest);
+    setWindowDays(navRequest.windowDays);
+    setPickedOwner(navRequest.owner);
+    setPickedPane("sandboxes");
+    setSelectedSandbox(ownerSelectionFrom(navRequest));
+  }
+  useEffect(() => {
+    if (navRequest !== null && navRequest === appliedNav) {
+      clearUsagePageRequest();
+    }
+  }, [navRequest, appliedNav]);
+  const resolvedOwner =
+    ownerControl.kind === "fixed"
+      ? ownerControl.owner
+      : resolveUsageOwner({
+          picked: pickedOwner,
+          defaultOwner: ownerControl.defaultOwner,
+          options: ownerControl.options,
+        });
+  const sandboxOwner = plane === null ? resolvedOwner : null;
+  const sandboxOwnerKey =
+    sandboxOwner === null ? null : usageOwnerValue(sandboxOwner);
+  const selectedSandboxId =
+    sandboxOwnerKey !== null &&
+    selectedSandbox !== null &&
+    selectedSandbox.ownerKey === sandboxOwnerKey
+      ? selectedSandbox.sandboxId
+      : null;
+  const onSelectSandboxId = (sandboxId: string | null): void => {
+    if (sandboxOwnerKey === null) return;
+    setSelectedSandbox({ ownerKey: sandboxOwnerKey, sandboxId });
+  };
+  return {
+    windowDays,
+    setWindowDays,
+    setPickedOwner,
+    resolvedOwner,
+    ownerReady: resolvedOwner !== null,
+    owner: resolvedOwner ?? USAGE_NO_ENVIRONMENT_OWNER,
+    sandboxOwner,
+    pane: sandboxOwner === null ? ("models" as const) : pickedPane,
+    setPane: setPickedPane,
+    selectedSandboxId,
+    onSelectSandboxId,
+  };
+}
+
 /**
  * The Usage page's full body: the owner and window pickers over two panes,
  * Models (what the agents' tokens cost) and Sandboxes (what the account's
@@ -143,8 +232,20 @@ type UsagePane = "models" | "sandboxes";
  * change.
  */
 export function UsageSummaryPanel(props: UsageSummaryPanelProps): ReactNode {
-  const [windowDays, setWindowDays] =
-    useState<UsageSummaryWindowDays>(DEFAULT_WINDOW_DAYS);
+  const { ownerControl, plane } = props;
+  const {
+    windowDays,
+    setWindowDays,
+    setPickedOwner,
+    resolvedOwner,
+    ownerReady,
+    owner,
+    sandboxOwner,
+    pane,
+    setPane,
+    selectedSandboxId,
+    onSelectSandboxId,
+  } = useUsageNavigationState(ownerControl, plane);
   const [metric, setMetric] = useState<UsageMetric>("cost");
   const [breakdownGroupBy, setBreakdownGroupBy] =
     useState<UsageBreakdownGroupBy>("model");
@@ -155,24 +256,6 @@ export function UsageSummaryPanel(props: UsageSummaryPanelProps): ReactNode {
   // 2026-08-10). Kept in this component rather than in the request memo so
   // switching hosts is a normal query-key change, not a remount.
   const [hostId, setHostId] = useState<string | null>(null);
-  // The person's "Usage for" pick; `null` follows the control's default.
-  const [pickedOwner, setPickedOwner] = useState<UsageOwnerScope | null>(null);
-  const { ownerControl } = props;
-  const resolvedOwner =
-    ownerControl.kind === "fixed"
-      ? ownerControl.owner
-      : resolveUsageOwner({
-          picked: pickedOwner,
-          defaultOwner: ownerControl.defaultOwner,
-          options: ownerControl.options,
-        });
-  const ownerReady = resolvedOwner !== null;
-  // Until the default resolves the reads are disabled; this stand-in only
-  // gives them a request to hold, and is never sent.
-  const owner = resolvedOwner ?? USAGE_NO_ENVIRONMENT_OWNER;
-
-  const plane = props.plane;
-  const { sandboxOwner, pane, setPane } = useUsagePane(plane, resolvedOwner);
   const request = useMemo(
     () =>
       buildUsageSummaryRequest({
@@ -430,32 +513,12 @@ export function UsageSummaryPanel(props: UsageSummaryPanelProps): ReactNode {
         windowDays={windowDays}
         pane={pane}
         onPaneChange={setPane}
+        selectedSandboxId={selectedSandboxId}
+        onSelectSandboxId={onSelectSandboxId}
         models={models}
       />
     </div>
   );
-}
-
-/**
- * Which pane is open. Sandbox charges are read from the cloud, for one
- * resolved owner. Without both, `sandboxOwner` is `null` and the page is its
- * Models pane alone.
- */
-function useUsagePane(
-  plane: "local-only" | null,
-  owner: UsageOwnerScope | null,
-): {
-  readonly sandboxOwner: UsageOwnerScope | null;
-  readonly pane: UsagePane;
-  readonly setPane: (pane: UsagePane) => void;
-} {
-  const [picked, setPane] = useState<UsagePane>("models");
-  const sandboxOwner = plane === null ? owner : null;
-  return {
-    sandboxOwner,
-    pane: sandboxOwner === null ? "models" : picked,
-    setPane,
-  };
 }
 
 /** The days the open pane covers, as its own read reports them. */
@@ -478,9 +541,12 @@ function UsageDateRange(props: {
   );
 }
 
-function SandboxDateRange(
-  props: AccountSandboxUsageProps & { readonly modelDays: readonly string[] },
-): ReactNode {
+function SandboxDateRange(props: {
+  readonly client: HostClient<HostRpcRegistry> | null;
+  readonly owner: UsageOwnerScope;
+  readonly windowDays: number;
+  readonly modelDays: readonly string[];
+}): ReactNode {
   const { query, timezone } = useAccountSandboxReport(props);
   // Both reads take the same period, so the model read's days stand in until
   // the charges answer.
@@ -515,6 +581,8 @@ function UsagePanes(props: {
   readonly windowDays: number;
   readonly pane: UsagePane;
   readonly onPaneChange: (pane: UsagePane) => void;
+  readonly selectedSandboxId: string | null;
+  readonly onSelectSandboxId: (sandboxId: string | null) => void;
   readonly models: ReactNode;
 }): ReactNode {
   if (props.sandboxOwner === null) return props.models;
@@ -542,6 +610,8 @@ function UsagePanes(props: {
           client={props.client}
           owner={props.sandboxOwner}
           windowDays={props.windowDays}
+          selectedSandboxId={props.selectedSandboxId}
+          onSelectSandboxId={props.onSelectSandboxId}
         />
       </TabsContent>
     </Tabs>
@@ -552,9 +622,15 @@ interface AccountSandboxUsageProps {
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly owner: UsageOwnerScope;
   readonly windowDays: number;
+  readonly selectedSandboxId: string | null;
+  readonly onSelectSandboxId: (sandboxId: string | null) => void;
 }
 
-function useAccountSandboxReport(props: AccountSandboxUsageProps) {
+function useAccountSandboxReport(props: {
+  readonly client: HostClient<HostRpcRegistry> | null;
+  readonly owner: UsageOwnerScope;
+  readonly windowDays: number;
+}) {
   const targetHostId = useRequesterHostId(props.client);
   const pool = targetHostId === POOL_HOST_ID;
   const support = useHostMethodSupport(
@@ -578,7 +654,7 @@ function useAccountSandboxReport(props: AccountSandboxUsageProps) {
 }
 
 function AccountSandboxUsage(props: AccountSandboxUsageProps): ReactNode {
-  const { targetHostId, query, timezone, unread, paging, loading } =
+  const { targetHostId, query, timezone, todayDate, unread, paging, loading } =
     useAccountSandboxReport(props);
   const viewerId = useCloudChatViewerId();
   const ownerScope = JSON.stringify(props.owner);
@@ -605,50 +681,44 @@ function AccountSandboxUsage(props: AccountSandboxUsageProps): ReactNode {
   // A later page that failed is retried by its own "Show more".
   const error = unread ? query.error : null;
   const transportError = error !== null && isTransientHostRpcFailure(error);
-  const retryable = sandboxUsageRetryable(error, transportError);
-  return (
-    <>
-      <SandboxUsageSummary
-        // One owner's selection is not another's.
-        key={ownerScope}
-        scope="account"
-        summary={query.isEnabled && !unread ? (query.data ?? null) : null}
-        loading={loading}
-        paging={paging}
-        client={props.client}
-        owner={props.owner}
-        windowDays={props.windowDays}
-        timezone={timezone}
-      />
-      {query.isEnabled && (retryable || retrying) ? (
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          className="self-start"
-          aria-label="Retry sandbox usage"
-          disabled={query.isFetching}
-          aria-busy={query.isFetching}
-          onClick={() => {
+  const coverageUnavailable = !unread && query.data?.coverage === "unavailable";
+  const retryable =
+    sandboxUsageRetryable(error, transportError) || coverageUnavailable;
+  const summaryLoading = loading && !retrying;
+  const summaryRefreshing = query.isFetching && !paging.loadingMore;
+  const unavailableRetry =
+    query.isEnabled && (retryable || retrying)
+      ? {
+          retrying: query.isFetching,
+          onRetry: () => {
             if (transportError && targetHostId !== null)
               redialHostForRetry(targetHostId);
             setPending(scope);
             void query.refetch({ cancelRefetch: false }).finally(() => {
               setPending((current) => (current === scope ? null : current));
             });
-          }}
-        >
-          {query.isFetching ? (
-            <AgentSpinningDots
-              className={undefined}
-              testId={undefined}
-              variant={undefined}
-            />
-          ) : null}
-          Retry
-        </Button>
-      ) : null}
-    </>
+          },
+        }
+      : null;
+  return (
+    <SandboxUsageSummary
+      // One owner's selection is not another's.
+      key={ownerScope}
+      scope="account"
+      summary={query.isEnabled && !unread ? (query.data ?? null) : null}
+      loading={summaryLoading}
+      paging={paging}
+      client={props.client}
+      owner={props.owner}
+      windowDays={props.windowDays}
+      timezone={timezone}
+      todayDate={todayDate}
+      selectedSandboxId={props.selectedSandboxId}
+      onSelectSandboxId={props.onSelectSandboxId}
+      summaryRefreshing={summaryRefreshing}
+      onRefreshSummary={() => query.refetch({ cancelRefetch: true })}
+      unavailableRetry={unavailableRetry}
+    />
   );
 }
 
@@ -659,7 +729,8 @@ function sandboxUsageRetryable(
   return (
     transportError ||
     (error?.code === "RPC_ERROR" &&
-      error.message === "Sandbox usage is unavailable")
+      (error.message === "Sandbox usage is unavailable" ||
+        error.message === LATER_PAGE_UNAVAILABLE_MESSAGE))
   );
 }
 

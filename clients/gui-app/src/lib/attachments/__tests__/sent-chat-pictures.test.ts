@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { PREPARED_IMAGE_MAX_BYTES } from "@/lib/composer/composer-image-preparation-session";
-import { bytesToBase64 } from "@/lib/composer/image-base64";
+import * as base64 from "@/lib/composer/image-base64";
 import * as landing from "@/lib/composer/landing-image-store";
 import { imageBlobCache } from "../image-blob-cache";
 import { clearImagePathForIdentityTeardown } from "../image-path-identity-teardown";
@@ -13,6 +13,7 @@ import {
   withSentPictures,
 } from "../sent-chat-pictures";
 
+const { bytesToBase64 } = base64;
 const chat = { hostId: "host", epicId: "epic", chatId: "chat" };
 const png = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 3]);
 const host = vi.fn(() => Promise.reject(new Error("host missing")));
@@ -286,7 +287,9 @@ describe("a picture leaving this window", () => {
     const digest = vi.spyOn(landing, "sha256Hex").mockReturnValue(gate.promise);
     const large = new Uint8Array(PREPARED_IMAGE_MAX_BYTES);
     large.set(png);
-    const decode = vi.spyOn(globalThis, "atob");
+    // A digest count alone misses decoding an over-budget image and then
+    // dropping it. Observe the shared entry point on either decoder.
+    const decode = vi.spyOn(base64, "base64ToBytes");
     rememberSentPictures(
       chat,
       send("large"),
@@ -303,9 +306,9 @@ describe("a picture leaving this window", () => {
     expect(digest).toHaveBeenCalledTimes(1);
     gate.resolve("large");
     await gate.promise;
-    await expect(read("large")).resolves.toMatchObject({
-      mediaType: "image/png",
-    });
+    const image = await read("large");
+    expect(image.mediaType).toBe("image/png");
+    expect(image.bytes.byteLength).toBe(large.byteLength);
     await vi.advanceTimersByTimeAsync(30_000);
     await expect(read("large")).rejects.toThrow("host missing");
     rememberSentPictures(

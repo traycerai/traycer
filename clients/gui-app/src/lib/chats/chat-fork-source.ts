@@ -1,13 +1,10 @@
 import type { CreateChatForkSourceV11 } from "@traycer/protocol/host/epic/unary-schemas";
 
-/** Where a fork of `sourceChatId` is cut, and what it does with open questions. */
-export interface ChatForkBoundary {
+/** Where a fork of `sourceChatId` is cut. */
+interface ChatForkBoundary {
   readonly sourceChatId: string;
   /** `null` asks the destination for its latest available checkpoint. */
   readonly assistantMessageId: string | null;
-  /** The Q&A block within that assistant row, or `null` for the whole row. */
-  readonly interviewBlockId: string | null;
-  readonly carriedInterviews: "pending" | "settled";
 }
 
 /**
@@ -29,20 +26,8 @@ export function chatForkSource(
         boundary: "assistantMessage",
         sourceChatId: boundary.sourceChatId,
         assistantMessageId: boundary.assistantMessageId,
-        interviewBlockId: boundary.interviewBlockId,
-        carriedInterviews: boundary.carriedInterviews,
+        interviewBlockId: null,
+        carriedInterviews: "settled",
         sourceOwnerUserId,
       };
-}
-
-/**
- * The title preamble for each fork mode, shared by `ChatForkDialog` and
- * direct-to-thread forks (`crossQuestionInThread`).
- */
-export function forkModeTitlePrefix(
-  mode: "plain" | "cross-question" | "ab-worktree",
-): string {
-  if (mode === "cross-question") return "Cross Question";
-  if (mode === "ab-worktree") return "A/B Fork";
-  return "Fork";
 }

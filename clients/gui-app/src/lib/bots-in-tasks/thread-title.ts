@@ -37,16 +37,6 @@ export function threadPreviewTitle(line: string): string {
 }
 
 /**
- * A thread's title with a fork-mode preamble (e.g. `"Cross Question"` ->
- * `"Cross Question - …"`), using the first visible line of `text` when one
- * exists and the bare preamble otherwise.
- */
-export function prefixedThreadTitle(prefix: string, text: string): string {
-  const line = threadPreviewLine(text);
-  return line.length > 0 ? `${prefix} - ${threadPreviewTitle(line)}` : prefix;
-}
-
-/**
  * The name a bot message gives the thread branched from it, which the thread
  * is created with and no reply changes: its first sentence of three words or
  * more, or the whole message when none has that many, cut to five words with

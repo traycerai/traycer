@@ -134,7 +134,8 @@ import {
   type ComposerToolbarState,
   type ComposerToolbarStore,
 } from "@/stores/composer/composer-toolbar-store";
-import { useProviderPackGateForClient } from "@/hooks/providers/use-provider-pack-gate";
+import { useComposerPackGate } from "@/components/home/hooks/use-composer-pack-gate";
+import { NewBotNotice } from "@/components/epic-canvas/sidebar/new-bot-pack-failure";
 import { ComposerStagedSurfaceKeyProvider } from "@/components/composer/composer-staged-sandbox-context";
 import { useStartPageOpening } from "@/hooks/sandboxes/use-start-page-opening";
 import { useStageFallbackHostLine } from "@/hooks/sandboxes/use-stage-fallback-host-line";
@@ -156,6 +157,8 @@ import {
   useLandingDraftNamedHostId,
   useLandingDraftRunSelection,
   isOpenLandingDraft,
+  landingSiblingPending,
+  useLandingSiblingPending,
   useLandingDraftStore,
   type LandingDraftTab,
 } from "@/stores/home/landing-draft-store";
@@ -1292,6 +1295,14 @@ function useSettleDraftPlacement(
   }, [draftId, listed, named, placedByRule, resolvedHostId, stagedAhead]);
 }
 
+function useDraftSendAvailable(
+  draftId: string | null,
+  ownerReadPending: boolean,
+) {
+  const held = useLandingSiblingPending(draftId);
+  return !held && !ownerReadPending;
+}
+
 function ComputerLandingComposer(
   props: LandingComposerProps & {
     readonly composerSurfaceKey: string;
@@ -1919,8 +1930,9 @@ function ComputerLandingComposer(
   // host resolver is the authoritative backstop either way.
   // On the composer's own host, the one the turn runs on, never the app-wide
   // one: a placement on another machine is gated by that machine's pack.
-  const packGate = useProviderPackGateForClient(
-    hostClient,
+  const packGate = useComposerPackGate(
+    toolbarStore,
+    { hostId: resolvedHostId, client: hostClient },
     harnessId,
     activityEnabled,
   );
@@ -1974,8 +1986,12 @@ function ComputerLandingComposer(
     sendPending: capturedChatSendPending(stagedNow, stagedOwnerId),
     defaultAccountReady,
   });
+  const sendAvailable = useDraftSendAvailable(
+    draftId,
+    actions.ownerReadPending,
+  );
   const canSubmitCaptured = composerDraftReadyToSend({
-    canMutate: !actions.ownerReadPending,
+    canMutate: sendAvailable,
     isSubmitting,
     attachmentPending,
     workspaceGate,
@@ -2897,6 +2913,7 @@ function ComputerLandingComposer(
           currentDraftId.current ?? createdUnboundDraftIdRef.current;
         return (
           composerMountedRef.current &&
+          !landingSiblingPending(pressedDraftId) &&
           draftStillPressed(
             pressed,
             liveDraftId,
@@ -3137,6 +3154,7 @@ function ComputerLandingComposer(
   /** Whether the submit went ahead. */
   const handleSubmit = useCallback((): boolean | Promise<boolean> => {
     if (!canSubmit || stagedHandoffRetryBusy(composerSurfaceKey)) return false;
+    if (landingSiblingPending(currentDraftId.current)) return false;
     takeDraftStart();
     const authority = captureManualAuthority(true);
     const stage = readStagedSandbox(composerSurfaceKey);
@@ -3302,7 +3320,11 @@ function ComputerLandingComposer(
 
   const notices = (
     <>
-      <ComposerHostNotice
+      <NewBotNotice
+        client={hostClient}
+        hostId={resolvedHostId}
+        harnessId={harnessId}
+        pack={packGate.pack}
         notice={notice.shown}
         pendingNotice={stagedCatalogueNotice}
         onDismiss={notice.dismiss}

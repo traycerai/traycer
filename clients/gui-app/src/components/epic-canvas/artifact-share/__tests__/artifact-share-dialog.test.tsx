@@ -354,6 +354,17 @@ describe("a personal task's Comments switch", () => {
       what: "a PDF",
       artifact: seededFile(ARTIFACT_ID, "report.pdf", 1, null),
     },
+    {
+      what: "a page",
+      artifact: { ...seededSpec(ARTIFACT_ID, 1, null), kind: "html" as const },
+    },
+    {
+      what: "a canvas",
+      artifact: {
+        ...seededSpec(ARTIFACT_ID, 1, null),
+        kind: "canvas" as const,
+      },
+    },
   ])("says who a comment on $what reaches", async ({ artifact }) => {
     addSeededArtifacts(handle, [artifact]);
     openServedDialog({});

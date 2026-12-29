@@ -152,6 +152,7 @@ type Messenger =
   typeof import("@traycer-clients/shared/host-transport/host-messenger");
 
 interface MirrorHostModules {
+  readonly checkedLandingHost: (hostId: string) => string;
   readonly messenger: Messenger;
   readonly client: typeof import("@traycer-clients/shared/host-client/host-client");
   readonly mock: typeof import("@traycer-clients/shared/host-client/mock/mock-host-messenger");
@@ -183,6 +184,7 @@ class FakeHost {
   readonly deleteErrors = new Map<string, string>();
 
   mirrorClient(userId: string, modules: MirrorHostModules) {
+    const storeId = modules.checkedLandingHost(this.hostId);
     const messenger = new modules.mock.MockHostMessenger<HostRpcRegistry>({
       registry: hostRpcRegistry,
       requestId: () => "landing-draft-mirror",
@@ -194,6 +196,7 @@ class FakeHost {
       () => {
         this.listCalls += 1;
         return {
+          storeId,
           drafts: [...this.rows.values()],
           tombstones: [],
           snapshotSeq: 1,
@@ -202,7 +205,7 @@ class FakeHost {
     );
     messenger.setHandlerAtVersion(
       "drafts.upsert",
-      { major: 2, minor: 0 },
+      { major: 2, minor: 1 },
       async ({ draft }) => {
         this.upsertAttempts.add(draft.draftId);
         await this.beforeUpsert;
@@ -415,6 +418,9 @@ async function openWindow(
   const mirrorModules = {
     messenger,
     client: await import("@traycer-clients/shared/host-client/host-client"),
+    checkedLandingHost: (
+      await import("@/lib/drafts/__tests__/checked-landing-host")
+    ).checkedLandingHost,
     mock: await import("@traycer-clients/shared/host-client/mock/mock-host-messenger"),
   };
   stops.push(() => {
@@ -2155,6 +2161,9 @@ describe("desktop landing receipts and imported handoffs", () => {
       messenger:
         await import("@traycer-clients/shared/host-transport/host-messenger"),
       client: await import("@traycer-clients/shared/host-client/host-client"),
+      checkedLandingHost: (
+        await import("@/lib/drafts/__tests__/checked-landing-host")
+      ).checkedLandingHost,
       mock: await import("@traycer-clients/shared/host-client/mock/mock-host-messenger"),
     });
     stops.push(client.dispose);

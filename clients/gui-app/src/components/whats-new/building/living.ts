@@ -228,20 +228,25 @@ function environmentRoom(
   });
 }
 
-/**
- * When Pixel's sandbox falls asleep, in seconds after the floor's light came
- * on. The person's message wakes it.
- */
-export const SANDBOX_SLEEPS = 2.9;
-/** When the laptop is shut, as it is in the page's picture over it. */
-export const LAPTOP_SHUTS = 1;
-/** Pixel's sandbox starts as it gets there from the laptop. */
-const SANDBOX_STARTS = LAPTOP_SHUTS + 0.2;
+/** The heavy work of the person's bot, on its way to its sandbox or in it. */
+export type HeavyWork = "waiting" | "sending" | "running";
+
+/** The way from the laptop to the sandbox. */
+function burst(g: Surface, t: number): void {
+  for (let k = 0; k < 14; k++) {
+    const p = (k / 14 + t * 0.45) % 1;
+    fill(
+      g,
+      [70 + p * 50, 70 - Math.sin(Math.PI * p) * 24 - p * 6, 2, 2],
+      p > 0.75 ? "#ffffff" : "#9eebf2",
+    );
+  }
+}
 
 function roofLights(
   g: Surface,
   t: number,
-  { lit, asleep }: { readonly lit: boolean; readonly asleep: boolean },
+  { lit, work }: { readonly lit: boolean; readonly work: HeavyWork },
 ): void {
   for (let i = 0; i <= 22; i++) {
     const x = 7 + i * 12.1;
@@ -252,20 +257,17 @@ function roofLights(
     fill(g, [x - 1, y + 1, 2, 3], twinkles ? "#ffd98a" : "#fff6da");
   }
   fill(g, [40, 84, 30, 2], "#aebcc2");
-  // The laptop is shut once the sandboxes take over.
-  if (lit && t >= LAPTOP_SHUTS) fill(g, [42, 81, 26, 3], "#8b9aa3");
-  else {
-    fill(g, [42, 65, 26, 19], "#8b9aa3");
-    fill(g, [44, 67, 22, 15], "#0f2a31");
-    for (let k = 0; k < 4; k++) {
-      fill(g, [46, 69 + k * 3, 6 + ((k * 5) % 11), 1], "#9eebf2");
-    }
+  fill(g, [42, 65, 26, 19], "#8b9aa3");
+  fill(g, [44, 67, 22, 15], "#0f2a31");
+  for (let k = 0; k < 4; k++) {
+    fill(g, [46, 69 + k * 3, 6 + ((k * 5) % 11), 1], "#9eebf2");
   }
+  if (lit && work === "sending") burst(g, t);
   // A sandbox is a computer in the cloud: a screen, on a cloud.
   SANDBOXES.forEach((x, i) => {
     fill(g, [x - 22, 46, 44, 40], "#8b9aa3");
     fill(g, [x - 22, 46, 44, 1], "#cfdbe0");
-    const on = lit && (i > 0 || (t >= SANDBOX_STARTS && !asleep));
+    const on = lit && (i > 0 || work !== "waiting");
     fill(g, [x - 20, 48, 40, 36], on ? "#0f2a31" : "#081216");
     if (!on) return;
     for (let k = 0; k < 7; k++) {
@@ -369,8 +371,7 @@ export function drawBehind(
     readonly opening: WhatsNewOpening;
     /** Off, it shows what version 1 had. */
     readonly lit: boolean;
-    /** Whether Pixel's sandbox is asleep. */
-    readonly asleep: boolean;
+    readonly work: HeavyWork;
   },
   t: number,
 ): void {

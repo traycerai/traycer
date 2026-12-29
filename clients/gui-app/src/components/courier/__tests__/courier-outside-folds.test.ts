@@ -1,3 +1,5 @@
+import { runningTurn } from "@/stores/chats/__tests__/windowed-session-fixtures";
+import { unpostedOutsideTexts } from "../outside-events";
 import { renderHook } from "@testing-library/react";
 import { useRenderedMessages } from "@/stores/chats/rendered-messages";
 import { projectActivityTranscript } from "../courier-transcript-projection";
@@ -13,6 +15,7 @@ import {
   buildRowSkeleton,
   transcriptPreviewProjection,
 } from "@traycer/protocol/persistence/chat-transcript/build-skeleton";
+import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import { focusedRowClasses } from "@traycer/protocol/persistence/chat-transcript/focused-classes";
 import { projectTranscriptRows } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import {
@@ -112,6 +115,22 @@ function providerMessage(
   return { ...input, provider, place: { ...input.place, id: placeId, name } };
 }
 
+function coldRows(skeleton: readonly RowSkeletonEntry[]) {
+  return transcriptListRows({
+    window: windowOf({
+      rowCount: skeleton.length,
+      skeleton,
+      skeletonComplete: true,
+      invalidated: false,
+      spans: [],
+    }),
+    rendered: [],
+    projected: [],
+    splitLongTurns: true,
+    oldHistory: null,
+  });
+}
+
 function summaries(
   rows: ReadonlyArray<TranscriptListRow>,
 ): ReadonlyArray<string> {
@@ -131,7 +150,11 @@ describe("outside activity intervals", () => {
     timestamp: midnight + 700,
   };
   const read = call("read", midnight + 1_000);
-  const postAfterMidnight = posted("sent", midnight + 1_000, "ask");
+  const postAfterMidnight = posted(
+    "sent",
+    midnight + 1_000,
+    "another-question",
+  );
 
   it.each([
     {
@@ -170,7 +193,7 @@ describe("outside activity intervals", () => {
       worker: 2,
     },
     {
-      part: "reasoning and a post",
+      part: "reasoning and an unrelated post",
       start: after,
       blocks: [reasoning, postAfterMidnight],
       focused: 2,
@@ -276,6 +299,125 @@ describe("outside activity intervals", () => {
     expect(summaries(drawn.rows)).toHaveLength(1);
   });
 
+  it("shows late answers once with their questions and keeps the later arrivals", () => {
+    const drawn = draw([
+      outsideRow(priya("first", DAY_ONE)),
+      outsideRow(priya("second", DAY_ONE + 1)),
+      ownerRow("boundary", DAY_ONE + 2),
+      turn("delayed", DAY_ONE + 3, [
+        posted("reply-two", DAY_ONE + 3, "second"),
+        posted("reply-one", DAY_ONE + 4, "first"),
+      ]),
+      outsideRow(priya("next", DAY_ONE + 5)),
+    ]);
+
+    expect(lines(drawn)).toMatchObject([
+      { count: 2, answered: 2 },
+      { count: 1, answered: 0 },
+    ]);
+    for (const [question, answer] of [
+      ["first", "reply-one"],
+      ["second", "reply-two"],
+    ]) {
+      const target = drawn.targets.get(question);
+      expect(target?.line).toBe(lineAt(drawn, 0).id);
+      expect(drawn.targets.get(answer)).toMatchObject({
+        line: target?.line,
+        conversation: target?.conversation,
+      });
+    }
+    expect(
+      lineAt(drawn, 1).conversations.flatMap((group) => group.parts),
+    ).toHaveLength(1);
+  });
+
+  it("pairs each late answer with its own question in a shared thread", () => {
+    const question = (id: string, at: number) => {
+      const message = priya(id, at);
+      return outsideRow({
+        ...message,
+        place: { ...message.place, thread: "shared" },
+      });
+    };
+    const drawn = draw([
+      question("one", DAY_ONE),
+      question("two", DAY_ONE + 1),
+      ownerRow("boundary", DAY_ONE + 2),
+      turn("answers", DAY_ONE + 3, [
+        posted("for-two", DAY_ONE + 3, "two"),
+        posted("for-one", DAY_ONE + 4, "one"),
+        posted("more", DAY_ONE + 5, "one"),
+      ]),
+    ]);
+    expect(lines(drawn)).toHaveLength(1);
+    expect(
+      lineAt(drawn, 0).conversations[0].parts.map(
+        (part) => part.arrival?.messageId ?? part.post?.blockId,
+      ),
+    ).toEqual(["one", "for-one", "more", "two", "for-two"]);
+  });
+
+  it("keeps failed, checking and unmatched posts where they were sent", () => {
+    const drawn = draw([
+      outsideRow(priya("ask", DAY_ONE)),
+      ownerRow("boundary", DAY_ONE + 1),
+      turn("later", DAY_ONE + 2, [
+        post("failed", DAY_ONE + 2, "ask", {
+          status: "failed",
+          cause: "no_answer",
+          dismissed: false,
+        }),
+        post("checking", DAY_ONE + 3, "ask", {
+          status: "checking",
+          cause: null,
+          dismissed: false,
+        }),
+        posted("unmatched", DAY_ONE + 4, "missing"),
+      ]),
+    ]);
+
+    for (const id of ["failed", "checking", "unmatched"])
+      expect(drawn.targets.get(id)?.line).toBe(lineAt(drawn, 1).id);
+  });
+
+  it("keeps the Slack draft without a moved ending during the continuation", () => {
+    const drawn = drawRun(
+      [
+        outsideRow(priya("m-1", DAY_ONE)),
+        turn("cut", DAY_ONE + 1, [
+          words("draft", DAY_ONE + 1, "m-1"),
+          {
+            type: "error",
+            blockId: "cut-error",
+            status: "errored",
+            timestamp: DAY_ONE + 2,
+            message:
+              "This answer stopped when the chat moved to another computer.",
+            code: "HOST_SHUTDOWN",
+            failure: null,
+            recoverable: true,
+          },
+        ]),
+      ],
+      {
+        activeTurn: runningTurn("next"),
+        events: [
+          event("turn.started", "cut", "m-1", DAY_ONE + 1),
+          event("turn.interrupted", "cut", "m-1", DAY_ONE + 2),
+          event("turn.started", "next", "m-1", DAY_ONE + 3),
+        ],
+      },
+      [],
+      asListed,
+    );
+    expect([...unpostedOutsideTexts(drawn.rendered)]).toMatchObject([
+      { id: "draft" },
+    ]);
+    expect(
+      drawn.rendered.find((row) => row.turnId === "cut")?.segments,
+    ).toMatchObject([{ id: "draft" }]);
+  });
+
   it("folds an unposted assistant note only when outside-only provenance is proven", () => {
     const proven = drawRun(
       [
@@ -336,6 +478,7 @@ describe("outside activity intervals", () => {
         posted("before", DAY_ONE + 1, "ask"),
         approval,
         posted("after", DAY_ONE + 3, "ask"),
+        posted("other", DAY_ONE + 4, null),
       ]),
     ];
     const closed = draw(messages);
@@ -347,6 +490,8 @@ describe("outside activity intervals", () => {
     const drawn = drawOpened(messages, opened);
 
     expect(lines(drawn)).toHaveLength(2);
+    expect(drawn.targets.get("after")?.line).toBe(lineAt(drawn, 0).id);
+    expect(drawn.targets.get("other")?.line).toBe(lineAt(drawn, 1).id);
     const segments = drawn.rows.flatMap((row) =>
       row.kind === "hydrated" ? row.model.segments : [],
     );
@@ -357,7 +502,7 @@ describe("outside activity intervals", () => {
           (segment.kind === "tool" || segment.kind === "text") &&
           segment.connectorPost !== undefined,
       ),
-    ).toHaveLength(2);
+    ).toHaveLength(3);
   });
 
   it("keeps a failed connector post in the line and counts it as not sent", () => {
@@ -654,9 +799,12 @@ describe("outside activity intervals", () => {
       outsideRow(priya("before-midnight", DAY_ONE)),
       turn("after-midnight", DAY_TWO, [
         posted("late-post", DAY_TWO, "before-midnight"),
+        posted("standalone", DAY_TWO + 1, null),
       ]),
     ]);
 
+    expect(drawn.targets.get("late-post")?.line).toBe(lineAt(drawn, 0).id);
+    expect(drawn.targets.get("standalone")?.line).toBe(lineAt(drawn, 1).id);
     const firstDay = new Date(DAY_ONE);
     firstDay.setHours(0, 0, 0, 0);
     const secondDay = new Date(DAY_TWO);
@@ -1014,6 +1162,39 @@ describe("outside activity intervals", () => {
     );
   });
 
+  it("reads a saved Slack direct title even when the old index used a writer id", () => {
+    const direct = priya("ask", DAY_ONE);
+    const messages = [
+      outsideRow({
+        ...direct,
+        place: {
+          ...direct.place,
+          id: "D123",
+          kind: "direct",
+          name: direct.name,
+        },
+      }),
+    ];
+    const skeleton = buildRowSkeleton(
+      { messages, events: [], activeTurnId: null, chatId: "chat" },
+      transcriptPreviewProjection,
+      null,
+    ).map((row) =>
+      row.outside?.kind === "arrival"
+        ? { ...row, outside: { ...row.outside, name: "U023ABCDE45" } }
+        : row,
+    );
+    const { lines } = foldOutsideActivity({
+      rows: coldRows(skeleton),
+      skeleton,
+      turnEvents: new Map(),
+      opened: new Set(),
+    });
+    expect([...lines.values()]).toMatchObject([
+      { name: "Slack", conversations: [{ name: "Slack" }] },
+    ]);
+  });
+
   it("keeps the same place cards when a bot note gains its target from the body", () => {
     const messages: Message[] = [
       outsideRow(priya("ask", DAY_ONE)),
@@ -1034,19 +1215,7 @@ describe("outside activity intervals", () => {
       transcriptPreviewProjection,
       null,
     );
-    const cold = transcriptListRows({
-      window: windowOf({
-        rowCount: skeleton.length,
-        skeleton,
-        skeletonComplete: true,
-        invalidated: false,
-        spans: [],
-      }),
-      rendered: [],
-      projected: [],
-      splitLongTurns: true,
-      oldHistory: null,
-    });
+    const cold = coldRows(skeleton);
     const loaded = drawRun(
       messages,
       { events, activeTurn: null },
@@ -1266,5 +1435,145 @@ describe("outside activity intervals", () => {
     expect(lines(drawn)).toMatchObject([
       { count: 1, answered: 1, unanswered: 0 },
     ]);
+  });
+});
+
+it.each([
+  ["linear", "issue#root", "comment-id", "1 comment"],
+  ["linear", "issue/session", "session", "1 event"],
+  ["jira", "42", "issue:42", "1 issue"],
+  ["jira", "42", "assigned:42:23", "1 issue"],
+  ["jira", "42", "asked:42:call", "1 event"],
+  ["jira", "42", "comment:123", "1 comment"],
+  ["github", "#42", "issue-42", "1 event"],
+  ["github", "#42", "discussion-42", "1 event"],
+  ["github", "#42", "#42/pullrequestreview-1", "1 event"],
+  ["github", "#42", "issuecomment-42", "1 comment"],
+  ["github", "#42", "discussion_r42", "1 comment"],
+  ["github", "#42", "discussioncomment-DC_kw", "1 comment"],
+])(
+  "counts %s %s %s by the post it represents",
+  (provider, thread, id, expected) => {
+    const post = priya(id, DAY_ONE);
+    const row = outsideRow({
+      ...post,
+      provider,
+      place: { ...post.place, thread },
+    });
+    expect(lineAt(draw([row]), 0).counts).toEqual([expected]);
+  },
+);
+
+it("names alerts and comments on their cards and combines them as events", () => {
+  const trigger = (provider: string, fact: string) => {
+    const row = eventRow(provider, DAY_ONE, {
+      title: "Checkout",
+      reference: "PAY-42",
+    });
+    const { message } = row;
+    if (message.kind !== "external" || !message.event)
+      throw new Error("Expected an event");
+    return {
+      ...row,
+      message: {
+        ...message,
+        sender: { ...message.sender, provider },
+        event: { ...message.event, facts: [fact] },
+      },
+    };
+  };
+  const alert = trigger("sentry", "Alert triggered");
+  const comment = trigger("jira", "Comment mention");
+  expect(lineAt(draw([trigger("sentry", "Issue created")]), 0).counts).toEqual([
+    "1 issue",
+  ]);
+  expect(
+    lineAt(draw([trigger("linear", "Session started")]), 0).counts,
+  ).toEqual(["1 event"]);
+  const line = lineAt(draw([alert, comment]), 0);
+  expect(line.counts).toEqual(["2 events"]);
+  expect(previewConversations(line).map((card) => card.counts)).toEqual([
+    ["1 alert"],
+    ["1 comment"],
+  ]);
+});
+
+describe("indexed service counts", () => {
+  function indexedCounts(messages: Message[], loadLast: boolean) {
+    const skeleton = buildRowSkeleton(
+      { messages, events: [], activeTurnId: null, chatId: "chat" },
+      transcriptPreviewProjection,
+      null,
+    );
+    const rows = coldRows(skeleton);
+    const listed = loadLast
+      ? [...rows.slice(0, -1), ...draw(messages.slice(-1)).listed]
+      : rows;
+    const { lines } = foldOutsideActivity({
+      rows: listed,
+      skeleton,
+      turnEvents: new Map(),
+      opened: new Set(),
+    });
+    return [...lines.values()].map((line) => line.counts);
+  }
+
+  it.each([
+    ["github", "#42", "issuecomment-123", "1 comment"],
+    ["github", "#42", "issue-42", "1 comment"],
+    ["jira", "42", "comment:123", "1 comment"],
+    ["linear", "issue/session", "session", "1 event"],
+  ])(
+    "counts an unloaded %s post in %s (%s)",
+    (provider, thread, id, expected) => {
+      const post = priya(id, DAY_ONE);
+      const message = outsideRow({
+        ...post,
+        provider,
+        place: { ...post.place, thread },
+      });
+      expect(indexedCounts([message], false)).toEqual([[expected]]);
+    },
+  );
+
+  it.each(["github", "jira"])(
+    "keeps 100 %s comments when only the last is loaded",
+    (provider) => {
+      const messages = Array.from({ length: 100 }, (_, index) => {
+        const post = priya(
+          provider === "github"
+            ? `issuecomment-${String(index + 1)}`
+            : `comment:${String(index + 1)}`,
+          DAY_ONE + index,
+        );
+        return outsideRow({
+          ...post,
+          provider,
+          place: {
+            ...post.place,
+            thread: provider === "github" ? "#42" : "42",
+          },
+        });
+      });
+      expect(indexedCounts(messages, true)).toEqual([["100 comments"]]);
+    },
+  );
+
+  it("keeps the indexed issue count until the alert kind loads", () => {
+    const sentry = eventRow("alert", DAY_ONE, {
+      title: "Error rate above 2%",
+      reference: "WEB-152",
+    });
+    const { message } = sentry;
+    if (message.kind !== "external" || !message.event)
+      throw new Error("Expected an event");
+    const alert = {
+      ...sentry,
+      message: {
+        ...message,
+        event: { ...message.event, facts: ["Alert triggered"] },
+      },
+    };
+    expect(indexedCounts([alert], false)).toEqual([["1 issue"]]);
   });
 });

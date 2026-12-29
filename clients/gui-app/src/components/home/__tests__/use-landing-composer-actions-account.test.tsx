@@ -1,30 +1,26 @@
+import { landingSiblingFingerprint } from "@traycer-clients/shared/landing-send-operations";
 import "../../../../__tests__/test-browser-apis";
 import {
-  defaultToolbar,
   editorHandleForPrompt,
-  hostRuntimeWrapper,
   imageStoreMocks,
   landingMocks,
   pollMocks,
-  queryClientWrapper,
-  setupLandingComposerActions,
 } from "./use-landing-composer-actions.fixture";
-
+import { poolEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
+import * as routing from "@traycer-clients/shared/host-client/host-rpc-routing";
+import * as hostRuntime from "@/lib/host/runtime";
+import { FakeDraftCloud } from "@/lib/drafts/__tests__/fake-draft-cloud";
 import { untilAborted } from "@traycer-clients/shared/auth/request-abort";
-import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
-import type { ReactNode } from "react";
+import { act, waitFor } from "@testing-library/react";
 import { toast } from "sonner";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { HostTransportFailureError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { DraftDocument } from "@traycer/protocol/host";
 import type { GetTaskContextsResponse } from "@traycer/protocol/host/epic/unary-schemas";
 import type { HostOwnershipResult } from "@traycer-clients/shared/host-client/host-ownership";
-
-import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
-import { useLandingComposerActions } from "@/components/home/hooks/use-landing-composer-actions";
-import type { LandingPlacementTarget } from "@/lib/composer/landing-placement";
+import { type ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
 import { scopedPersistKey, STORE_KEYS } from "@/lib/persist";
 import * as landingSendsPort from "@/lib/persist/landing-sends-port";
 import { DesktopStateTestAuthSession } from "@/lib/persist/__tests__/desktop-state-test-bridge";
@@ -32,24 +28,11 @@ import {
   applyDesktopClear,
   requestDesktopClear,
 } from "@/lib/persist/preference-storage";
-import { EpicSessionLifecycleBridge } from "@/providers/auth-lifecycle-bridge";
-import {
-  createAccountHost,
-  type AccountHost,
-} from "@/lib/host/__tests__/account-host-fixtures";
-import {
-  finishLandingFixture,
-  openBoundLandingWindow,
-  type BoundLandingWindow,
-} from "./bound-landing-window.fixture";
-import {
-  draftRuntimeRegistry,
-  type DraftSubmissionAttempt,
-} from "@/stores/home/draft-runtime-registry";
+import { createAccountHost } from "@/lib/host/__tests__/account-host-fixtures";
+import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
 import {
   applyLandingHostDocument,
   flushLandingDraftProjection,
-  resetLandingDraftsForTests,
   setLandingDraftDesktopProjectionBridge,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
@@ -57,23 +40,26 @@ import {
   selectInitialChatHandoff,
   useInitialChatHandoffStore,
 } from "@/stores/epics/initial-chat-handoff-store";
-import {
-  createRealSignInBinding,
-  type RealSignInBinding,
-} from "@/hooks/environment/__tests__/real-sign-in-binding";
 import { startHeldLandingSends } from "@/lib/epics/held-landing-sends";
 import { setLandingPlacementHostReader } from "@/lib/drafts/draft-local-edits";
+import { registerPersonalDraftComputers } from "@/lib/drafts/__tests__/draft-computers";
 import {
-  forgetDraftComputers,
-  registerPersonalDraftComputers,
-} from "@/lib/drafts/__tests__/draft-computers";
+  setupLandingAccountWindow,
+  testSignal,
+  PROMPT,
+  signIn,
+  boundWindow,
+  mountLanding,
+  mountLandingWithLifecycleBridge,
+  sendBoundDraft,
+  editBoundDraftBeforeSubmit,
+  installAccountLandingSendsMain,
+  landingHostDocument,
+  installSavedVersion,
+} from "./landing-account-window.fixture";
 
 const IMAGE_BYTES = new Uint8Array([104, 101, 108, 108, 111]);
 const IMAGE_HASH = "d".repeat(64);
-const PROMPT = "send this across the switch";
-let signIn: RealSignInBinding | null = null;
-let boundWindow: BoundLandingWindow | null = null;
-
 function imageEditor(byHashEligible: boolean): ComposerPromptEditorHandle {
   const content: JsonContent = {
     type: "doc",
@@ -122,60 +108,6 @@ function holdImageRead(
   return { started: started.promise, release: () => release.resolve() };
 }
 
-/** The home composer over a real host client. */
-function mountLanding(host: AccountHost) {
-  return mountLandingInContext(host, false);
-}
-
-function mountLandingWithLifecycleBridge(host: AccountHost) {
-  return mountLandingInContext(host, true);
-}
-
-function mountLandingInContext(
-  host: AccountHost,
-  withLifecycleBridge: boolean,
-) {
-  recordNegotiatedHostManifest(host.hostId, {
-    "epic.create": { major: 1, minor: 2 },
-  });
-  const target: LandingPlacementTarget = {
-    resolvedHostId: host.hostId,
-    client: host.client,
-    hostLabel: "Local",
-    isPinned: false,
-    namedHostDead: false,
-  };
-  const HostWrapper = hostRuntimeWrapper(signIn?.binding ?? null);
-  const QueryWrapper = queryClientWrapper(host.queryClient);
-  const view = renderHook(() => useLandingComposerActions(target), {
-    wrapper: ({ children }: { readonly children: ReactNode }) => (
-      <HostWrapper>
-        {withLifecycleBridge ? (
-          <EpicSessionLifecycleBridge>
-            <QueryWrapper>{children}</QueryWrapper>
-          </EpicSessionLifecycleBridge>
-        ) : (
-          <QueryWrapper>{children}</QueryWrapper>
-        )}
-      </HostWrapper>
-    ),
-  });
-  const settled = vi.fn<(dispatched: boolean) => void>();
-  const send = (editor: ComposerPromptEditorHandle): void => {
-    act(() => {
-      view.result.current.submit({
-        draftId: useLandingDraftStore.getState().drafts.at(0)?.id ?? null,
-        editor,
-        slashCatalog: null,
-        owner: null,
-        settled,
-        toolbar: defaultToolbar(),
-      });
-    });
-  };
-  return { view, send, settled };
-}
-
 function observeSubmissionCompletion(): Promise<void> {
   const completed = Promise.withResolvers<void>();
   const finish = draftRuntimeRegistry.complete.bind(draftRuntimeRegistry);
@@ -183,47 +115,6 @@ function observeSubmissionCompletion(): Promise<void> {
     finish(attempt);
     completed.resolve();
   });
-  return completed.promise;
-}
-
-/** Track only the attempt actually started by this synchronous submit. */
-function sendBoundDraft(
-  bound: BoundLandingWindow,
-  draftId: string,
-  submit: () => void,
-): Promise<void> {
-  const runtime = draftRuntimeRegistry.getOrHydrate(draftId);
-  if (runtime === null) throw new Error("missing submitted runtime");
-  const completed = Promise.withResolvers<void>();
-  const start = runtime.startSubmission.bind(runtime);
-  const finish = draftRuntimeRegistry.complete.bind(draftRuntimeRegistry);
-  const tracked: { attempt: DraftSubmissionAttempt | null } = { attempt: null };
-  const startSpy = vi
-    .spyOn(runtime, "startSubmission")
-    .mockImplementation((placement, settled) => {
-      const attempt = start(placement, settled);
-      if (attempt !== null) {
-        tracked.attempt = attempt;
-        bound.track(completed.promise);
-      }
-      return attempt;
-    });
-  vi.spyOn(draftRuntimeRegistry, "complete").mockImplementation((attempt) => {
-    try {
-      finish(attempt);
-      if (attempt === tracked.attempt) completed.resolve();
-    } catch (error) {
-      if (attempt === tracked.attempt) completed.reject(error);
-      throw error;
-    }
-  });
-  try {
-    submit();
-  } finally {
-    startSpy.mockRestore();
-  }
-  if (tracked.attempt === null)
-    throw new Error("Send refused before starting a draft submission");
   return completed.promise;
 }
 
@@ -266,127 +157,8 @@ function draftsHoldingPrompt(): number {
     .length;
 }
 
-async function editBoundDraftBeforeSubmit(
-  draftId: string,
-  content: JsonContent,
-): Promise<{
-  readonly contentRevision: number;
-  readonly draftGeneration: number;
-}> {
-  const owner = boundWindow;
-  if (owner === null) throw new Error("expected bound window");
-  const runtime = draftRuntimeRegistry.attach(draftId);
-  if (runtime === null) throw new Error("draft runtime was not bound");
-  owner.beforeClose(() => draftRuntimeRegistry.detachRuntime(runtime));
-  runtime.setSnapshot(content, null);
-  runtime.flush();
-  await flushLandingDraftProjection();
-
-  const runtimeState = runtime.store.getState();
-  expect(runtimeState.content).toEqual(content);
-  const localDraft = useLandingDraftStore
-    .getState()
-    .drafts.find(({ id }) => id === draftId);
-  expect(localDraft?.content).toEqual(content);
-  const mainSnapshot =
-    boundWindow?.desktop.windows.landingProjection("account-switch");
-  const mainDraft = mainSnapshot?.landingDrafts.find(
-    ({ id }) => id === draftId,
-  );
-  expect(mainDraft?.content).toEqual(content);
-  if (localDraft === undefined || mainDraft === undefined)
-    throw new Error("edited draft was not projected to desktop main");
-  return {
-    contentRevision: runtimeState.contentRevision,
-    draftGeneration: localDraft.generation,
-  };
-}
-
 describe("home Send across an account change", () => {
-  setupLandingComposerActions();
-
-  let testSignal: AbortSignal;
-  beforeEach(async ({ signal }) => {
-    testSignal = signal;
-    signIn = await createRealSignInBinding();
-    landingMocks.writePressBinding = signIn.binding;
-  });
-
-  afterEach(async () => {
-    const window = boundWindow;
-    const binding = signIn;
-    boundWindow = null;
-    signIn = null;
-    landingMocks.writePressBinding = null;
-    await finishLandingFixture(
-      () => {
-        vi.useRealTimers();
-      },
-      () => window?.close(false),
-      () => cleanup(),
-      () => setLandingDraftDesktopProjectionBridge(null),
-      () => {
-        // Each directory begins at Clear revision zero.
-        if (window !== null) resetLandingDraftsForTests();
-      },
-      () => setLandingPlacementHostReader(null),
-      () => forgetDraftComputers(),
-      () => {
-        vi.restoreAllMocks();
-      },
-      () => binding?.dispose(),
-    );
-  });
-
-  async function installAccountLandingSendsMain(
-    bindSends: boolean,
-  ): Promise<BoundLandingWindow> {
-    landingMocks.imagePartition = "account-switch";
-    const bound = await openBoundLandingWindow(testSignal, {
-      accountId: "user-a",
-      windowId: "account-switch",
-      directory: null,
-      bindSends,
-    });
-    boundWindow = bound;
-    return bound;
-  }
-
-  function landingHostDocument(input: {
-    readonly draftId: string;
-    readonly ownerHostId: string;
-    readonly origin: "own" | "replica";
-    readonly revision: number;
-    readonly content: JsonContent;
-  }): Extract<DraftDocument, { readonly kind: "landing" }> {
-    return {
-      draftId: input.draftId,
-      kind: "landing",
-      target: { epicId: null, chatId: null, blockId: null },
-      revision: input.revision,
-      lastTouchedAt: 1,
-      workspace: null,
-      supersedes: null,
-      ownerHostId: input.ownerHostId,
-      origin: input.origin,
-      adoption: { state: "adopted", hostId: input.ownerHostId },
-      publication: {
-        status: "unpublished",
-        lastPublishedAt: null,
-        publishedRevision: null,
-        halted: null,
-      },
-      portable: {
-        content: input.content,
-        selection: null,
-        runSettings: null,
-        composerMode: "chat",
-        blobHashes: [],
-        closed: false,
-      },
-    };
-  }
-
+  setupLandingAccountWindow();
   function holdOwnerRead(hostId: string): {
     readonly started: Promise<void>;
     readonly resolve: () => void;
@@ -893,17 +665,11 @@ describe("home Send across an account change", () => {
   it("settles an unadopted published Send after Clear and same-account retry", async () => {
     const createStarted = Promise.withResolvers<void>();
     const createReply = Promise.withResolvers<{ roomInfo: null; task: null }>();
-    const deleteStarted = Promise.withResolvers<void>();
     const host = createAccountHost({
       "epic.create": () => {
         createStarted.resolve();
         return createReply.promise;
       },
-      "drafts.delete": () => {
-        deleteStarted.resolve();
-        return { deleted: false };
-      },
-      "drafts.retract": () => ({ retracted: true }),
     });
     host.signIn("user-a");
     registerPersonalDraftComputers("user-a", [host.hostId]);
@@ -947,6 +713,11 @@ describe("home Send across an account change", () => {
         { method: "epic.create", account: "user-a" },
       ]);
 
+      const submittedFingerprint = landingSiblingFingerprint(
+        main.windows
+          .landingProjection("account-switch")
+          .landingDrafts.find((row) => row.id === draftId),
+      );
       const clearing = requestDesktopClear();
       bound.track(clearing.then(() => undefined));
       const clear = await untilAborted(clearing, testSignal);
@@ -957,20 +728,26 @@ describe("home Send across an account change", () => {
 
       createReply.resolve({ roomInfo: null, task: null });
       await untilAborted(completion, testSignal);
-      expect(calls).toHaveBeenCalledWith(
-        expect.objectContaining({
-          kind: "retire-draft",
-          draftId,
-          confirmedAccountId: "user-a",
-          confirmedSource: {
-            kind: "after-clear",
-            clearRevision: admission.clearRevision ?? 0,
-            writeAdmissionId:
-              admission.writeAdmissionId ?? admission.admissionId,
-            ownershipEpoch: null,
-          },
-        }),
+      const retirement = calls.mock.calls.find(
+        ([input]) => input.kind === "retire-draft" && input.draftId === draftId,
       );
+      expect(retirement?.[0]).toMatchObject({
+        kind: "retire-draft",
+        draftId,
+        confirmedAccountId: "user-a",
+        confirmedSource: {
+          kind: "after-clear",
+          sentLanding: {
+            accountId: "user-a",
+            hostId: host.hostId,
+            landing: { storeId: null, expectedRevision: null },
+          },
+          submittedFingerprint,
+          clearRevision: admission.clearRevision ?? 0,
+          writeAdmissionId: admission.writeAdmissionId ?? admission.admissionId,
+          ownershipEpoch: null,
+        },
+      });
     } finally {
       testSignal.removeEventListener("abort", releaseCreate);
       releaseCreate();
@@ -1009,50 +786,24 @@ describe("home Send across an account change", () => {
       deleteTarget: { hostId: host.hostId, accountId: "user-a" },
     });
 
-    const acknowledged = main.whenView((view) =>
-      view.deliveries.some(
-        (delivery) => delivery.draftId === draftId && delivery.final,
-      ),
-    );
-    const stopAcknowledgement = startHeldLandingSends({
-      clientFor: () => null,
-      deleteClientFor: () => null,
-    });
-    try {
-      await untilAborted(acknowledged, testSignal);
-      expect(
-        main.view().deliveries.find((delivery) => delivery.draftId === draftId),
-      ).toMatchObject({
-        final: true,
-        deleteTarget: { hostId: host.hostId, accountId: "user-a" },
-      });
-    } finally {
-      stopAcknowledgement();
-    }
-
     const stopSends = startHeldLandingSends({
-      clientFor: (hostId) => (hostId === host.hostId ? host.client : null),
-      deleteClientFor: (hostId) =>
-        hostId === host.hostId ? host.client : null,
+      clientFor: () => host.client,
+      deleteClientFor: () => host.client,
     });
     try {
-      await untilAborted(deleteStarted.promise, testSignal);
-      expect(host.sent()).toContainEqual({
-        method: "drafts.delete",
-        account: "user-a",
-      });
-      // Main announces no notice when the retracted delivery leaves its view.
-      await waitFor(() => {
-        expect(host.sent()).toContainEqual({
-          method: "drafts.retract",
-          account: "user-a",
-        });
+      // Clear left no submitted host revision. Only the local copy may go.
+      await waitFor(() =>
         expect(
-          main
-            .view()
-            .deliveries.some((delivery) => delivery.draftId === draftId),
-        ).toBe(false);
-      });
+          main.view().deliveries.find((item) => item.draftId === draftId),
+        ).toMatchObject({
+          final: true,
+          deleteTarget: { landing: { storeId: null, expectedRevision: null } },
+          sentLanding: { landing: { expectedRevision: null } },
+        }),
+      );
+      expect(
+        host.sent().filter(({ method }) => method.startsWith("drafts.")),
+      ).toEqual([]);
     } finally {
       stopSends();
     }
@@ -1064,7 +815,7 @@ describe("home Send across an account change", () => {
   it("keeps the rolled-back draft when the original Send completes before either move notice", () =>
     settleMovingDraft("rollback"));
 
-  async function settleMovingDraft(outcome: "destination" | "rollback") {
+  async function prepareTwoWindowSend() {
     const createStarted = Promise.withResolvers<void>();
     const createReply = Promise.withResolvers<{ roomInfo: null; task: null }>();
     const draftId = "moved-during-send";
@@ -1122,6 +873,138 @@ describe("home Send across an account change", () => {
       ),
     ).toBe(true);
 
+    return {
+      main,
+      host,
+      bound,
+      destination,
+      destinationId,
+      admission,
+      createStarted,
+      createReply,
+      editor,
+      draftId,
+      hostRows,
+    };
+  }
+
+  it("refuses Send while the sibling decision is unavailable and retries it without another notice", async () => {
+    const {
+      main,
+      host,
+      bound,
+      destination,
+      admission,
+      createReply,
+      editor,
+      draftId,
+      destinationId,
+    } = await prepareTwoWindowSend();
+    useLandingDraftStore.getState().openDraft(draftId);
+    const {
+      localContentEditId: _marker,
+      localContentEdit: _dirty,
+      ...source
+    } = main.windows.get("account-switch").landingDrafts[0];
+    const writeAdmissionId =
+      admission.writeAdmissionId ?? admission.admissionId;
+    await main.windows.update(destinationId, {
+      landingAdmissionId: writeAdmissionId,
+      landingDraftEdits: [{ kind: "create", draft: source, clearRevision: 0 }],
+    });
+    const { send, settled, view } = mountLanding(host);
+    const runtime = draftRuntimeRegistry.getOrHydrate(draftId);
+    if (!runtime) throw new Error("Missing held draft");
+    const attempt = runtime.startSubmission(
+      {
+        refKey: draftId,
+        activeItemId: null,
+        focusedRefKey: null,
+        layoutRevision: "initial",
+      },
+      null,
+    );
+    if (!attempt) throw new Error("Expected the initial press to be admitted");
+    expect(runtime.canStartCreate(attempt)).toBe(true);
+    const call = bound.sends.call.bind(bound.sends);
+    let available = false;
+    const spy = vi.spyOn(bound.sends, "call").mockImplementation((request) => {
+      if (request.kind === "landing-sibling" && !available)
+        throw Error("unavailable");
+      return call(request);
+    });
+    main.hold("account-switch");
+    expect(
+      destination.landingSends.call({
+        kind: "retire-draft",
+        draftId,
+        clearRevision: 0,
+        hostDeleted: false,
+        hostDelivered: true,
+        deleteTarget: { accountId: "user-a", hostId: host.hostId },
+        confirmedAccountId: "user-a",
+        confirmedSource: {
+          kind: "row",
+          ownershipEpoch: null,
+          writeAdmissionId,
+          clearRevision: 0,
+          submittedFingerprint: landingSiblingFingerprint(source),
+        },
+      }).kind,
+    ).toBe("draft-retired");
+    act(() => main.deliver("account-switch"));
+    expect(main.store.retiredState(draftId)).toBe("retired");
+    expect(spy.mock.calls.some(([r]) => r.kind === "landing-sibling")).toBe(
+      true,
+    );
+    expect(useLandingDraftStore.getState().drafts.map((r) => r.id)).toEqual([
+      draftId,
+    ]);
+    expect(runtime.markCreateStarted(attempt)).toBe(false);
+    act(() => draftRuntimeRegistry.complete(attempt));
+    const hand = vi.fn(() => null);
+    act(() => {
+      void view.result.current.startTaskOnStagedSandbox({
+        draftId,
+        stagedDesktop: true,
+        stagedCurrent: () => true,
+        stagedIssueCurrent: () => true,
+        stagedRecoveryCurrent: () => true,
+        stagedConsumeCurrent: () => true,
+        onTransferStopped: vi.fn(),
+        owner: null,
+        sandboxTeamId: null,
+        text: PROMPT,
+        hand,
+      });
+    });
+    expect(hand).not.toHaveBeenCalled();
+    createReply.resolve({ roomInfo: null, task: null });
+    send(editor);
+    await waitFor(() => expect(settled).toHaveBeenCalled());
+    expect(
+      host.sent().filter(({ method }) => method === "epic.create"),
+    ).toEqual([]);
+    expect(settled).toHaveBeenCalledWith(false);
+    available = true;
+    await waitFor(() =>
+      expect(useLandingDraftStore.getState().drafts).toHaveLength(0),
+    );
+  });
+
+  async function settleMovingDraft(outcome: "destination" | "rollback") {
+    const {
+      main,
+      host,
+      bound,
+      destination,
+      destinationId,
+      createStarted,
+      createReply,
+      editor,
+      draftId,
+      hostRows,
+    } = await prepareTwoWindowSend();
     const { send, settled } = mountLanding(host);
     const releaseCreate = () =>
       createReply.resolve({ roomInfo: null, task: null });
@@ -1294,24 +1177,133 @@ describe("home Send across an account change", () => {
     expect(main.store.retiredState(draftId)).toBe("retired");
   });
 
-  it("routes an unchanged foreign Send receipt to its current placement host and retries it", async () => {
-    let retractCalls = 0;
-    const retractStarted = [
-      Promise.withResolvers<void>(),
-      Promise.withResolvers<void>(),
-    ];
-    // The placement host's own handler: each attempt reaching it names its draft.
-    const retractedDraftIds: string[] = [];
+  function bindCloud() {
+    vi.spyOn(routing, "readProcessHostRpcTierPlan").mockReturnValue(
+      routing.createHostRpcTierPlan(poolEntry),
+    );
+    const cloud = new FakeDraftCloud("user-a");
+    if (!signIn) throw new Error("missing account binding");
+    vi.spyOn(hostRuntime, "getHostBindingSnapshot").mockReturnValue({
+      ...signIn.binding,
+      hostClient: cloud.hostClient,
+    });
+    return cloud;
+  }
+  it.each(
+    ["checked", "rc1", "cloud"].flatMap((route) =>
+      ["clean", "dirty", "outstanding", "uncommitted"].map((state) => ({
+        route,
+        state,
+      })),
+    ),
+  )(
+    "cleans up only the submitted revision after a desktop $route Send ($state)",
+    async ({ route, state }) => {
+      const pending = state === "outstanding" || state === "uncommitted";
+      const expectedRevision = state === "outstanding" ? 5 : 4;
+      const storeId = "7b1e74b5-7538-4ad8-b3af-c8905608523c";
+      const draftId = "sent-at-revision-four";
+      const editor = editorHandleForPrompt(PROMPT);
+      let rows: DraftDocument[] = [];
+      const host = createAccountHost({
+        "epic.create": () => ({ roomInfo: null, task: null }),
+        "drafts.list": () => ({
+          scopeId: null,
+          storeId,
+          drafts: rows,
+          tombstones: [],
+          snapshotSeq: 0,
+        }),
+        "drafts.delete": () => {
+          rows = [];
+          return { deleted: true };
+        },
+        "drafts.deleteChecked": (request) => {
+          if (
+            !("kind" in request) ||
+            request.expectedRevision !== expectedRevision ||
+            request.storeId !== storeId ||
+            request.draftId !== draftId
+          )
+            throw new Error("wrong cleanup");
+          rows = [];
+          return { operationId: request.operationId, status: "deleted" };
+        },
+      });
+      host.signIn("user-a");
+      registerPersonalDraftComputers("user-a", [host.hostId]);
+      const bound = await installAccountLandingSendsMain(true);
+      setLandingPlacementHostReader(() => host.hostId);
+      const cloudRoute = route === "cloud";
+      const stored = await installSavedVersion({
+        draftId,
+        hostId: host.hostId,
+        storeId,
+        content: editor.getJSON(),
+        state,
+        pending,
+        cloudRoute,
+      });
+      const { send, settled } = mountLanding(host);
+      recordNegotiatedHostManifest(host.hostId, {
+        "epic.create": { major: 1, minor: 2 },
+        "drafts.list": { major: 2, minor: 2 },
+        "drafts.deleteChecked": { major: 1, minor: route === "rc1" ? 0 : 1 },
+        "drafts.delete": { major: 1, minor: 0 },
+      });
+      await untilAborted(
+        sendBoundDraft(bound, draftId, () => send(editor)),
+        testSignal,
+      );
+      expect(settled).toHaveBeenCalledWith(true);
+      expect(host.sent().map((item) => item.method)).toEqual(["epic.create"]);
+      expect(
+        bound.desktop.view().deliveries.find((item) => item.draftId === draftId)
+          ?.deleteTarget?.landing?.expectedRevision,
+      ).toBe(pending ? 5 : 4);
+      const cloud = cloudRoute ? bindCloud() : null;
+      if (cloud) cloud.put(stored);
+      else rows = [stored];
+      const stop = startHeldLandingSends({
+        clientFor: () => host.client,
+        deleteClientFor: () => host.client,
+      });
+      try {
+        await waitFor(() =>
+          expect(
+            bound.desktop
+              .view()
+              .deliveries.find((item) => item.draftId === draftId),
+          ).toMatchObject({ deleteTarget: null, final: true }),
+        );
+        expect(rows).toEqual([]);
+        if (cloud) {
+          expect(cloud.deletes).toEqual([{ draftId, expectedRevision }]);
+          expect(cloud.document(draftId)).toBeNull();
+        } else {
+          expect(
+            host
+              .sent()
+              .slice(1)
+              .map((item) => item.method),
+          ).toEqual(
+            route === "rc1"
+              ? ["drafts.list", "drafts.delete"]
+              : [...(pending ? ["drafts.list"] : []), "drafts.deleteChecked"],
+          );
+        }
+        expect(
+          useLandingDraftStore.getState().drafts.map((row) => row.id),
+        ).not.toContain(draftId);
+      } finally {
+        stop();
+      }
+    },
+  );
+
+  it("removes a foreign Send through its original cloud revision and retries only that version", async () => {
     const host = createAccountHost({
       "epic.create": () => ({ roomInfo: null, task: null }),
-      "drafts.retract": ({ draftId: retracted }) => {
-        retractCalls += 1;
-        retractedDraftIds.push(retracted);
-        retractStarted[retractCalls - 1]?.resolve();
-        if (retractCalls === 1)
-          return Promise.reject(new Error("temporary retract failure"));
-        return { retracted: true };
-      },
     });
     host.signIn("user-a");
     registerPersonalDraftComputers("user-a", [host.hostId]);
@@ -1328,13 +1320,16 @@ describe("home Send across an account change", () => {
     const draftId = "unchanged-foreign-send";
     expect(
       applyLandingHostDocument(
-        landingHostDocument({
-          draftId,
-          ownerHostId: "offline-owner-a",
-          origin: "replica",
-          revision: 0,
-          content: editor.getJSON(),
-        }),
+        {
+          ...landingHostDocument({
+            draftId,
+            ownerHostId: "offline-owner-a",
+            origin: "replica",
+            revision: 0,
+            content: editor.getJSON(),
+          }),
+          workspace: { folders: [], primaryPath: null, folderInfoByPath: {} },
+        },
         editor.getJSON(),
       ),
     ).toBe(true);
@@ -1382,80 +1377,60 @@ describe("home Send across an account change", () => {
       method: "epic.create",
       account: "user-a",
     });
-    expect(retractCalls).toBe(0);
-
-    const acknowledged = main.whenView((view) =>
-      view.deliveries.some(
-        (delivery) => delivery.draftId === draftId && delivery.final,
-      ),
+    const cloud = bindCloud();
+    cloud.put(
+      landingHostDocument({
+        draftId,
+        ownerHostId: "offline-owner-a",
+        origin: "own",
+        revision: 6,
+        content: editor.getJSON(),
+      }),
     );
-    const stopAcknowledgement = startHeldLandingSends({
-      clientFor: () => null,
-      deleteClientFor: () => null,
-    });
+    const attempted = Promise.withResolvers<void>();
+    cloud.handlers.delete = (request) => {
+      if (cloud.deletes.length === 1) {
+        attempted.resolve();
+        throw new Error("temporary cloud failure");
+      }
+      return cloud.serve.delete(request);
+    };
+    const follow = () =>
+      startHeldLandingSends({
+        clientFor: () => null,
+        deleteClientFor: () => null,
+      });
+    const stop = follow();
     try {
-      await untilAborted(acknowledged, testSignal);
+      await waitFor(() => expect(cloud.deletes).toHaveLength(1));
+      await untilAborted(attempted.promise, testSignal);
       expect(
-        main.view().deliveries.find((delivery) => delivery.draftId === draftId),
+        main.view().deliveries.find((item) => item.draftId === draftId),
       ).toMatchObject({
         final: true,
-        deleteTarget: {
-          hostId: "offline-owner-a",
-          accountId: "user-a",
-        },
+        deleteTarget: { landing: { boundRevision: 6 } },
       });
     } finally {
-      stopAcknowledgement();
+      stop();
     }
-
-    const stopFirstAttempt = startHeldLandingSends({
-      clientFor: (hostId) => (hostId === host.hostId ? host.client : null),
-      deleteClientFor: (hostId) =>
-        hostId === host.hostId ? host.client : null,
-    });
+    const retry = follow();
     try {
-      await untilAborted(retractStarted[0].promise, testSignal);
-      expect(retractCalls).toBe(1);
-      expect(
-        main.view().deliveries.find((delivery) => delivery.draftId === draftId),
-      ).toMatchObject({
-        deleteTarget: {
-          hostId: "offline-owner-a",
-          accountId: "user-a",
-        },
-      });
-    } finally {
-      stopFirstAttempt();
-    }
-
-    const stopRetry = startHeldLandingSends({
-      clientFor: (hostId) => (hostId === host.hostId ? host.client : null),
-      deleteClientFor: (hostId) =>
-        hostId === host.hostId ? host.client : null,
-    });
-    try {
-      await untilAborted(retractStarted[1].promise, testSignal);
-      expect(retractCalls).toBe(2);
-      // Main announces no notice when the retracted delivery leaves its view.
-      await waitFor(() => {
+      await waitFor(() =>
         expect(
-          main
-            .view()
-            .deliveries.some((delivery) => delivery.draftId === draftId),
-        ).toBe(false);
-      });
+          main.view().deliveries.find((item) => item.draftId === draftId),
+        ).toMatchObject({ final: true, deleteTarget: null }),
+      );
+      expect(cloud.document(draftId)).toBeNull();
+      expect(cloud.deletes).toEqual([
+        { draftId, expectedRevision: 6 },
+        { draftId, expectedRevision: 6 },
+      ]);
+      expect(cloud.listings).toHaveLength(1);
+      expect(
+        host.sent().filter(({ method }) => method.startsWith("drafts.")),
+      ).toEqual([]);
     } finally {
-      stopRetry();
+      retry();
     }
-    expect(
-      host.sent().filter((request) => request.method === "drafts.retract"),
-    ).toEqual([
-      { method: "drafts.retract", account: "user-a" },
-      { method: "drafts.retract", account: "user-a" },
-    ]);
-    expect(retractedDraftIds).toEqual([draftId, draftId]);
-    expect(
-      host.sent().some((request) => request.method === "drafts.delete"),
-    ).toBe(false);
   });
 });

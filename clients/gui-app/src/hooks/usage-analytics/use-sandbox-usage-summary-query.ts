@@ -15,7 +15,7 @@ import type {
 } from "@traycer/protocol/host/usage-analytics/schemas";
 import { useHostInfiniteQuery } from "@/hooks/host/use-host-infinite-query";
 import { useHostQuery } from "@/hooks/host/use-host-query";
-import { getViewerTimeZone } from "@/lib/usage-analytics/viewer-timezone";
+import { useViewerLocalDay } from "@/hooks/usage-analytics/use-viewer-local-day";
 import { USAGE_SUMMARY_RESPONSE_TIMEOUT_MS } from "@/lib/usage-analytics/usage-summary-timing";
 import {
   useCloudChatHasCloudAuthorization,
@@ -27,6 +27,8 @@ import { cloudVerdictPreflight } from "@/lib/host/cloud-verdict-preflight";
 const METHOD = "host.usage.sandboxSummary";
 /** How many sandboxes a list reads at a time by default. */
 export const SANDBOX_USAGE_PAGE_ROWS = 10;
+export const LATER_PAGE_UNAVAILABLE_MESSAGE =
+  "The next page of sandbox usage is unavailable.";
 
 type SandboxUsageRequest = RequestOfMethod<HostRpcRegistry, typeof METHOD>;
 
@@ -43,19 +45,20 @@ export function useSandboxUsageSummary(input: {
 }) {
   const viewerId = useCloudChatViewerId();
   const authorized = useCloudChatHasCloudAuthorization() && viewerId.length > 0;
+  const localDay = useViewerLocalDay();
   const params = useMemo(
     () => ({
       epicId: input.epicId,
       owner: null,
-      timezone: getViewerTimeZone(),
+      timezone: localDay.timezone,
       windowDays: input.windowDays,
       page: null,
       sandboxId: input.sandboxId,
     }),
-    [input.epicId, input.windowDays, input.sandboxId],
+    [input.epicId, input.windowDays, input.sandboxId, localDay.timezone],
   );
   const query = useHostQuery<HostRpcRegistry, typeof METHOD>({
-    cacheKeyIdentity: [viewerId, input.membershipKey],
+    cacheKeyIdentity: [viewerId, input.membershipKey, localDay.date],
     client: input.client,
     method: METHOD,
     responseTimeoutMs: USAGE_SUMMARY_RESPONSE_TIMEOUT_MS,
@@ -70,6 +73,52 @@ export function useSandboxUsageSummary(input: {
   return {
     ...query,
     timezone: params.timezone,
+    todayDate: localDay.date,
+    data: query.isEnabled ? query.data : undefined,
+  };
+}
+
+/**
+ * One sandbox's daily charges under an account owner (`host.usage.sandboxSummary@2.0`),
+ * without a page. Callers must gate `enabled` on negotiated `@2.0+` support.
+ */
+export function useAccountSandboxUsageSummary(input: {
+  readonly client: HostClient<HostRpcRegistry> | null;
+  readonly owner: UsageOwnerScope;
+  readonly sandboxId: string;
+  readonly windowDays: number;
+  readonly enabled: boolean;
+}) {
+  const viewerId = useCloudChatViewerId();
+  const authorized = useCloudChatHasCloudAuthorization() && viewerId.length > 0;
+  const localDay = useViewerLocalDay();
+  const params = useMemo(
+    (): SandboxUsageRequest => ({
+      epicId: null,
+      owner: input.owner,
+      timezone: localDay.timezone,
+      windowDays: input.windowDays,
+      page: null,
+      sandboxId: input.sandboxId,
+    }),
+    [input.owner, input.windowDays, input.sandboxId, localDay.timezone],
+  );
+  const query = useHostQuery<HostRpcRegistry, typeof METHOD>({
+    cacheKeyIdentity: [viewerId, localDay.date],
+    client: input.client,
+    method: METHOD,
+    responseTimeoutMs: USAGE_SUMMARY_RESPONSE_TIMEOUT_MS,
+    params,
+    preflight: refuseWithoutVerdict,
+    options: {
+      enabled: input.enabled && authorized,
+      poll: false,
+    },
+  });
+  return {
+    query,
+    timezone: params.timezone,
+    todayDate: localDay.date,
     data: query.isEnabled ? query.data : undefined,
   };
 }
@@ -86,6 +135,7 @@ export interface SandboxUsagePages {
     HostRpcError
   >;
   readonly timezone: string;
+  readonly todayDate: string;
   /** The list could not be read. A later page that failed leaves the rows before it. */
   readonly unread: boolean;
   readonly paging: SandboxUsagePaging;
@@ -109,23 +159,24 @@ export function useSandboxUsagePages(input: {
   const { epicId, owner } = input.scope;
   const viewerId = useCloudChatViewerId();
   const authorized = useCloudChatHasCloudAuthorization() && viewerId.length > 0;
+  const localDay = useViewerLocalDay();
   const params = useMemo(
     (): SandboxUsageRequest => ({
       epicId,
       owner,
-      timezone: getViewerTimeZone(),
+      timezone: localDay.timezone,
       windowDays,
       page: { limit: pageRows, cursor: null, sortBy },
       sandboxId: null,
     }),
-    [epicId, owner, windowDays, sortBy, pageRows],
+    [epicId, owner, windowDays, sortBy, pageRows, localDay.timezone],
   );
   const query = useHostInfiniteQuery<
     HostRpcRegistry,
     typeof METHOD,
     HostSandboxUsageSummaryResponse
   >({
-    cacheKeyIdentity: [viewerId, membershipKey],
+    cacheKeyIdentity: [viewerId, membershipKey, localDay.date],
     client: input.client,
     method: METHOD,
     params,
@@ -145,12 +196,16 @@ export function useSandboxUsagePages(input: {
   return {
     query,
     timezone: params.timezone,
+    todayDate: localDay.date,
     unread: query.isError && !isFetchNextPageError,
     paging: {
       hasMore: isEnabled && query.hasNextPage,
       loadingMore: query.isFetchingNextPage,
       failed: isFetchNextPageError,
-      onMore: () => void query.fetchNextPage(),
+      onMore: () => {
+        if (query.isFetching) return;
+        void query.fetchNextPage({ cancelRefetch: false });
+      },
     },
   };
 }
@@ -171,7 +226,7 @@ function refuseUnavailableLaterPage(
   if (cursor === null || page.coverage !== "unavailable") return;
   throw new HostRpcError({
     code: "RPC_ERROR",
-    message: "The next page of sandbox usage is unavailable.",
+    message: LATER_PAGE_UNAVAILABLE_MESSAGE,
     requestId: "sandbox-usage-page",
     method: METHOD,
     fatalDetails: null,

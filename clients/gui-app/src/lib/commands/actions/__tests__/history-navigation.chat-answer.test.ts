@@ -29,10 +29,7 @@ import {
   attachChatLookupSender,
   ensureChatsHeld,
 } from "@/lib/chats/ensure-chats-held";
-import {
-  goBack,
-  historyStepWaits,
-} from "@/lib/commands/actions/history-navigation";
+import { goBack } from "@/lib/commands/actions/history-navigation";
 import { routeNotificationForHost } from "@/lib/notifications/payload";
 import {
   createPersistentMemoryHistory,
@@ -46,6 +43,8 @@ import {
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
+import { artifactProjection } from "@/components/chat/__tests__/agent-reference-chip-support";
+import { WHOLE_LIST_MODE } from "@/stores/epics/open-epic/test-support/whole-list-mode";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import {
   openStoreForTestAtHost,
@@ -205,8 +204,6 @@ describe("Back onto a closed chat whose read is out", () => {
   it("moves nothing until the answer, and drops a chat read as absent", async () => {
     const release = holdAnswers();
     const { tabId, history, go } = closedChat();
-    expect(historyStepWaits({ history }, -1)).toBe(true);
-
     goBack({ history });
     await flush();
     expect(computer.asked()).toEqual([["chat-1"]]);
@@ -379,8 +376,6 @@ describe("Back with nothing to wait for", () => {
     holdAnswers();
     const { tabId, history, go } = closedChat();
     arrange();
-    expect(historyStepWaits({ history }, -1)).toBe(false);
-
     goBack({ history });
 
     expect(go).toHaveBeenCalledWith(-1);
@@ -388,14 +383,30 @@ describe("Back with nothing to wait for", () => {
   });
 
   it("steps at once onto a closed tab that is no chat", () => {
+    holdAnswers();
+    const specId = "saved-spec";
+    session.store.setState({
+      artifactRecordMode: WHOLE_LIST_MODE,
+      artifacts: {
+        allIds: [specId],
+        byId: { [specId]: artifactProjection(specId) },
+      },
+    });
     const { history, go } = closed(
-      { ...chatTile, type: "spec" },
+      {
+        id: specId,
+        instanceId: "saved-spec-instance",
+        type: "spec",
+        name: "Saved spec",
+        hostId: LOOKUP_HOST_ID,
+      },
       (landing, current) => [landing, current],
     );
 
     goBack({ history });
 
     expect(go).toHaveBeenCalledWith(-1);
+    expect(computer.requests).toHaveLength(0);
   });
 });
 

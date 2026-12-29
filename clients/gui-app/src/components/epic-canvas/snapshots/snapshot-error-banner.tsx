@@ -1,14 +1,20 @@
+import { useConfirmedSandboxLine } from "@/hooks/sandboxes/use-confirmed-sandbox-line";
 import { useState } from "react";
-import { AlertTriangle } from "lucide-react";
+import { AlertTriangle, Box } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
 import { useLocalStoreRebindMutation } from "@/hooks/local-store/use-local-store-rebind-mutation";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
+import {
+  ClientUpdateAction,
+  ClientUpdateRequiredAction,
+} from "@/components/host/client-update-required-action";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
 import { useEpicRequestFreshSnapshot } from "@/lib/epic-selectors";
 import { getClientAppVersion } from "@/lib/app-version";
 import {
+  CLIENT_UPDATE_SKEW_COPY,
   allowsHostUpdateGuidance,
   describeVersionSkew,
 } from "@/lib/host/version-skew-copy";
@@ -30,16 +36,24 @@ export function SnapshotErrorBanner(props: SnapshotErrorBannerProps) {
   const requestFreshSnapshot = useEpicRequestFreshSnapshot();
   const clock = useServerClockSkew();
   const sessionHostId = useEpicSessionHostId();
-  // Direction-aware copy only for a genuine INCOMPATIBLE close — every
-  // other fatal code keeps its plain message.
-  const skew =
-    props.error.code === "INCOMPATIBLE"
-      ? describeVersionSkew({
-          hostAppVersion: null,
-          clientAppVersion: getClientAppVersion(),
-          guidance: props.error.upgradeGuidance,
-        })
-      : null;
+  const line = useConfirmedSandboxLine(sessionHostId);
+  if (props.error.hostAccessRevoked && line !== null)
+    return (
+      <div
+        className={cn(
+          "flex h-full min-h-0 w-full items-center justify-center p-4",
+          props.className,
+        )}
+      >
+        <div
+          role="status"
+          className="flex max-w-sm flex-col items-center gap-2 text-center text-ui-sm text-foreground"
+        >
+          <Box className="size-6 text-muted-foreground" aria-hidden />
+          <p className="font-medium">{line}</p>
+        </div>
+      </div>
+    );
   // A clock running FAST outranks whatever fatal code got recorded, because
   // under that skew the recorded code is a symptom: an UNAUTHORIZED whose cause
   // was the clock, or a session that went terminal on an older build before
@@ -56,12 +70,18 @@ export function SnapshotErrorBanner(props: SnapshotErrorBannerProps) {
   const clockOffsetMs = clockCanMakeValidBearersLookExpired(clock)
     ? clock.offsetMs
     : null;
-  const skewTitle =
-    skew?.direction === "host-outdated" &&
-    !allowsHostUpdateGuidance(sessionHostId)
-      ? null
-      : (skew?.title ?? null);
-  const title = errorTitle(clockOffsetMs, skewTitle);
+  const skew =
+    clockOffsetMs === null
+      ? snapshotVersionSkew(props.error, sessionHostId)
+      : null;
+  const title = errorTitle(clockOffsetMs, skew?.title ?? null);
+  const requirement = props.error.clientCompatibilityRequirement;
+  const updateAction =
+    requirement === undefined ? (
+      <ClientUpdateAction />
+    ) : (
+      <ClientUpdateRequiredAction requirement={requirement} />
+    );
   return (
     <div
       className={cn(
@@ -86,6 +106,7 @@ export function SnapshotErrorBanner(props: SnapshotErrorBannerProps) {
         {props.error.code === "LOCAL_STORE_UNAVAILABLE" ? (
           <LocalStoreRepair error={props.error} />
         ) : null}
+        {skew?.direction === "client-outdated" ? updateAction : null}
         <div className="flex flex-wrap justify-center gap-2">
           <Button
             type="button"
@@ -110,6 +131,20 @@ export function SnapshotErrorBanner(props: SnapshotErrorBannerProps) {
       </div>
     </div>
   );
+}
+
+function snapshotVersionSkew(error: SnapshotFetchError, hostId: string | null) {
+  if (error.code !== "INCOMPATIBLE") return null;
+  if (error.clientCompatibilityRequirement !== undefined)
+    return CLIENT_UPDATE_SKEW_COPY;
+  const skew = describeVersionSkew({
+    hostAppVersion: null,
+    clientAppVersion: getClientAppVersion(),
+    guidance: error.upgradeGuidance,
+  });
+  return skew.direction === "host-outdated" && !allowsHostUpdateGuidance(hostId)
+    ? null
+    : skew;
 }
 
 function LocalStoreRepair(props: { readonly error: SnapshotFetchError }) {

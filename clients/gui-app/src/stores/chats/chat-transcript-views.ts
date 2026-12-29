@@ -122,12 +122,12 @@ type TranscriptSlice = Pick<
   | "transcriptWindow"
   | "transcriptDerived"
   | "coldRewrittenMessageIds"
-  | "jumpTargetOrdinal"
+  | "heldJumpOrdinals"
   | "findReadOrdinal"
   | "heldReadOrdinals"
   | "readerHeldOrdinals"
   | "liveAssistantMessage"
-  | "requestTranscriptOrdinal"
+  | "holdJumpTranscriptOrdinal"
   | "requestFindReadOrdinal"
   | "requestPassiveFollowBodyProof"
   | "completePassiveFollowBodyProof"
@@ -151,12 +151,12 @@ function transcriptSliceOf(state: ChatSessionState): TranscriptSlice {
     transcriptWindow: state.transcriptWindow,
     transcriptDerived: state.transcriptDerived,
     coldRewrittenMessageIds: state.coldRewrittenMessageIds,
-    jumpTargetOrdinal: state.jumpTargetOrdinal,
+    heldJumpOrdinals: state.heldJumpOrdinals,
     findReadOrdinal: state.findReadOrdinal,
     heldReadOrdinals: state.heldReadOrdinals,
     readerHeldOrdinals: state.readerHeldOrdinals,
     liveAssistantMessage: state.liveAssistantMessage,
-    requestTranscriptOrdinal: state.requestTranscriptOrdinal,
+    holdJumpTranscriptOrdinal: state.holdJumpTranscriptOrdinal,
     requestFindReadOrdinal: state.requestFindReadOrdinal,
     requestPassiveFollowBodyProof: state.requestPassiveFollowBodyProof,
     completePassiveFollowBodyProof: state.completePassiveFollowBodyProof,
@@ -183,12 +183,12 @@ function unopenedSliceOf(session: ChatSessionState): TranscriptSlice {
     transcriptWindow: emptyTranscriptWindow(),
     transcriptDerived: null,
     coldRewrittenMessageIds: new Set(),
-    jumpTargetOrdinal: null,
+    heldJumpOrdinals: [],
     findReadOrdinal: null,
     heldReadOrdinals: [],
     readerHeldOrdinals: [],
     liveAssistantMessage: null,
-    requestTranscriptOrdinal: nothingToRelease,
+    holdJumpTranscriptOrdinal: () => nothingToRelease,
     requestFindReadOrdinal: nothingToRelease,
     requestPassiveFollowBodyProof: nothingToRelease,
     completePassiveFollowBodyProof: nothingToRelease,

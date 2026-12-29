@@ -16,18 +16,58 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { domAnimation, LazyMotion } from "motion/react";
 import type { ReactElement } from "react";
+import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatApprovalState } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { InterviewQuestion } from "@traycer/protocol/persistence/epic/schemas";
+import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
+import type { ChatComposerSubmitInput } from "@/components/chat/composer/chat-composer";
 
 const mocks = vi.hoisted(() => ({
   bodyRenders: 0,
   acquired: [] as Array<readonly [string, string, boolean]>,
 }));
 
-vi.mock("@/components/chat/composer/chat-composer", () => ({
-  ChatComposer: () => <div data-testid="composer-stub" />,
-}));
+vi.mock("@/components/chat/composer/chat-composer", async () => {
+  const { NO_FILES } = await import("@/lib/composer/message-files");
+  return {
+    ChatComposer: (props: {
+      readonly onSubmitMessage: (
+        input: ChatComposerSubmitInput,
+      ) => boolean | Promise<boolean>;
+    }) => {
+      const send = (): void => {
+        const content: JsonContent = { type: "doc", content: [] };
+        void props.onSubmitMessage({
+          content,
+          files: NO_FILES,
+          contentText: "Continue after the request",
+          attachments: [],
+          settings: {
+            ultracode: false,
+            harnessId: "codex",
+            model: "gpt-5-codex",
+            permissionMode: "supervised",
+            reasoningEffort: null,
+            serviceTier: null,
+            agentMode: "regular",
+            profileId: null,
+          } satisfies ChatRunSettings,
+          deliveryPolicy: "auto",
+          restore: { content, browserAnnotations: [] },
+          restartConfirmed: false,
+        });
+      };
+      return (
+        <button type="button" onClick={send}>
+          Send test message
+        </button>
+      );
+    },
+  };
+});
 vi.mock("@/components/chat/chat-lower-dock", async () => {
+  const { OpenRequestsStepper } =
+    await import("@/components/chat/open-requests-bar");
   const { useOpenRequestsShown } =
     await import("@/components/chat/open-requests-shown");
   return {
@@ -36,13 +76,16 @@ vi.mock("@/components/chat/chat-lower-dock", async () => {
       return (
         <div data-testid="dock-stub">
           {shown === null ? null : (
-            <button
-              type="button"
-              data-testid={shown.line.section.testId}
-              aria-label={shown.line.section.label}
-            >
-              {shown.line.section.text}
-            </button>
+            <>
+              <button
+                type="button"
+                data-testid={shown.line.section.testId}
+                aria-label={shown.line.section.label}
+              >
+                {shown.line.section.text}
+              </button>
+              <OpenRequestsStepper entries={shown.entries} />
+            </>
           )}
         </div>
       );
@@ -214,7 +257,6 @@ const INTERVIEW_QUESTION: InterviewQuestion = {
 const ANSWERABLE_CARD: PendingInterviewView = {
   blockId: "interview-block",
   questions: [INTERVIEW_QUESTION],
-  assistantMessageId: null,
 };
 
 const STATE_LINE: ChatStateLine = {
@@ -239,7 +281,6 @@ function interviewState(
     unanswerableBusy: false,
     onAnswer: () => null,
     onSkip: () => null,
-    onFork: null,
     highlightedBlockId: null,
     ...overrides,
   };
@@ -250,6 +291,9 @@ function surfaceProps(
     readonly access: ChatLowerAccessState;
     readonly interview: ChatLowerInterviewState;
     readonly subagentView: SubagentDockView | null;
+    readonly onSubmitMessage: (
+      input: ChatComposerSubmitInput,
+    ) => boolean | Promise<boolean>;
     readonly chatId: string;
     readonly pendingApprovals: ReadonlyArray<ChatApprovalState>;
   }>,
@@ -314,7 +358,7 @@ function surfaceProps(
       runWorkingDirectory: null,
       fallbackToGlobalMentionRoots: true,
       currentEpicId: EPIC,
-      onSubmitMessage: () => false,
+      onSubmitMessage: overrides.onSubmitMessage ?? (() => false),
       onSideChat: () => false,
       onSettingsChange: null,
       workspaceControls: null,
@@ -446,6 +490,31 @@ describe("ChatLowerInteractionSurfaces open-request side effects with the reques
     // The agent goes on working while these are open, so an artifact or app
     // may still expand over them.
     assertFullscreenNotBlocked();
+  });
+
+  it("leaves request stepping when a normal message is sent", () => {
+    seedOwnAndChildRequests();
+    const props = surfaceProps({});
+    renderSurfaces(
+      <ChatLowerInteractionSurfaces
+        {...props}
+        composer={{
+          ...props.composer,
+          onSubmitMessage: () => true,
+        }}
+      />,
+      {},
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Next request" }));
+    expect(screen.getByTestId("chat-dock-requests-chip").textContent).toBe(
+      "1/2",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Send test message" }));
+
+    expect(
+      screen.getByTestId("chat-dock-requests-chip").getAttribute("aria-label"),
+    ).toContain("2 need you");
   });
 
   it("viewer: draws no chip, announces nothing, and holds no child session", () => {

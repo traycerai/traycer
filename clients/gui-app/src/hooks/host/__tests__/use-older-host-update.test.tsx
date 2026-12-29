@@ -114,9 +114,19 @@ import { lastLocalHostIdKey } from "@/lib/persist";
 import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  useEpicCanvasStore,
+  type EpicCanvasStore,
+} from "@/stores/epics/canvas/store";
+import type {
+  EpicCanvasState,
+  EpicCanvasTileRef,
+  EpicViewTab,
+} from "@/stores/epics/canvas/types";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { olderHostUpdateVariant } from "@/lib/host/window-narration";
+import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
 
 const HOST_ID = "host-remote";
 const TEST_FLOOR = "2.0.0";
@@ -135,6 +145,10 @@ type PatchAnswer = "ok" | "invalid" | "network-error" | "not-found";
 const patchCalls: Array<{ readonly url: string; readonly body: string }> = [];
 let patchAnswer: PatchAnswer = "ok";
 let restoreFetch: (() => void) | null = null;
+let canvasStateBeforeTest: Pick<
+  EpicCanvasStore,
+  "tabsById" | "canvasByTabId"
+> | null = null;
 
 interface OpenedRuntime {
   readonly auth: AuthService;
@@ -281,6 +295,7 @@ interface SignedInHarness {
 async function renderSignedIn(
   args: {
     readonly localHostId: string | null;
+    readonly reachableLocalHost?: boolean;
     readonly entry: HostDirectoryEntry | null;
     readonly applyStaged: IHostManagement["applyStaged"] | null;
     /** What desktop main says of the update, as a surface that did not ask sees it. */
@@ -294,7 +309,18 @@ async function renderSignedIn(
   const runnerHost = new MockRunnerHost({
     signInUrl: "https://auth.traycer.invalid/sign-in",
     authnBaseUrl: AUTHN,
-    localHost: null,
+    localHost:
+      args.reachableLocalHost && args.localHostId !== null
+        ? {
+            hostId: args.localHostId,
+            websocketUrl: "ws://127.0.0.1:43210/rpc",
+            version: "1.5.4",
+            pid: 4242,
+            systemHostName: "Test computer",
+            displayName: "Test computer",
+            availability: "available",
+          }
+        : null,
     hosts: [],
     workspaceFolderPickerPaths: undefined,
     hasLocalHost: args.localHostId !== null,
@@ -400,6 +426,11 @@ function expectNoDial(): void {
 }
 
 beforeEach(() => {
+  const canvasState = useEpicCanvasStore.getState();
+  canvasStateBeforeTest = {
+    tabsById: canvasState.tabsById,
+    canvasByTabId: canvasState.canvasByTabId,
+  };
   socketBuilds.rpc = 0;
   socketBuilds.stream = 0;
   remoteTransport.mockReset();
@@ -419,9 +450,52 @@ afterEach(() => {
   restoreFetch?.();
   restoreFetch = null;
   useAuthStore.getState().setSignedOut();
+  if (canvasStateBeforeTest !== null) {
+    useEpicCanvasStore.setState(canvasStateBeforeTest);
+    canvasStateBeforeTest = null;
+  }
   useSettingsHostScopeStore.getState().reset();
   window.localStorage.removeItem(lastLocalHostIdKey());
 });
+
+const PUBLISHED_CHAT = {
+  taskId: "epic-1",
+  chatId: "agent-1",
+  ownerUserId: "user-1",
+  ownerHostId: HOST_ID,
+  name: "Published agent title",
+  hostId: "reading-host",
+};
+
+const SAVED_CHAT = {
+  type: "chat",
+  id: "agent-1",
+  instanceId: "saved-title-tile",
+  name: "Saved agent title",
+  hostId: HOST_ID,
+} as const;
+
+function seedChatTab(epicId: string, tile: EpicCanvasTileRef): void {
+  const store = useEpicCanvasStore.getState();
+  const tab: EpicViewTab = { tabId: tile.instanceId, epicId, name: "Task" };
+  const canvas: EpicCanvasState = {
+    root: null,
+    activePaneId: null,
+    sizesByGroupId: {},
+    tilesByInstanceId: { [tile.instanceId]: tile },
+  };
+  useEpicCanvasStore.setState({
+    tabsById: { ...store.tabsById, [tab.tabId]: tab },
+    canvasByTabId: { ...store.canvasByTabId, [tab.tabId]: canvas },
+  });
+}
+
+const NAMED_AGENT_ACTIVITY = {
+  workingAgents: [{ agentId: "agent-1", epicId: "epic-1" }],
+  activeTerminalAgents: 0,
+  busyTerminals: 0,
+  pendingCreates: 0,
+};
 
 describe("useOlderHostUpdate remote write", () => {
   it.each([
@@ -585,13 +659,23 @@ describe("useOlderHostUpdate remote write", () => {
     updateButton().click();
 
     expect((await screen.findByRole("status")).textContent).toBe(
-      "Your agents are still working. This computer updates when they finish. If one is waiting for your answer, stop it to update.",
+      "Couldn't check what's running. This computer updates when it's free.",
     );
     expect(patchCalls).toEqual([]);
   });
 
-  it("asks before it stops the agents to update", async () => {
+  it("names published work and asks before it stops mixed work to update", async () => {
+    seedChatTab("epic-1", makePublishedChatTileRef(PUBLISHED_CHAT));
     const applyCalls: Array<readonly [string, boolean]> = [];
+    const activity = {
+      workingAgents: [
+        { agentId: "agent-1", epicId: "epic-1" },
+        { agentId: "agent-2", epicId: "epic-2" },
+      ],
+      activeTerminalAgents: 0,
+      busyTerminals: 1,
+      pendingCreates: 0,
+    };
     await renderSignedIn(
       {
         localHostId: HOST_ID,
@@ -603,35 +687,224 @@ describe("useOlderHostUpdate remote write", () => {
         olderHostUpdate: {
           kind: "host-busy",
           message: "The host has work in progress.",
+          activity,
         },
       },
       undefined,
     );
 
     expect((await screen.findByRole("status")).textContent).toBe(
-      "Your agents are still working. This computer updates when they finish. If one is waiting for your answer, stop it to update.",
+      "2 agents and 1 terminal are still working. This computer updates when they finish. If one is waiting for your answer, stop it to update.",
     );
-    const stop = screen.getByRole("button", { name: "Stop agents and update" });
+    const stop = screen.getByRole("button", { name: "Stop them and update" });
     fireEvent.click(stop);
+    const dialog = screen.getByTestId("host-busy-force-defer-dialog");
+    const sessions = within(dialog).getByLabelText("Running sessions");
     expect(
-      within(screen.getByTestId("host-busy-force-defer-dialog")).getByText(
-        "The host has work in progress.",
-      ),
+      within(sessions).getByText("Agent · Published agent title"),
+    ).toBeTruthy();
+    expect(within(sessions).getByText("1 agent")).toBeTruthy();
+    expect(
+      within(sessions).getByText("1 terminal running a command"),
     ).toBeTruthy();
     fireEvent.click(screen.getByTestId("host-busy-defer"));
     expect(screen.queryByTestId("host-busy-force-defer-dialog")).toBeNull();
     expect(applyCalls).toEqual([]);
 
     fireEvent.click(stop);
+    expect(screen.getByText("Agent · Published agent title")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Force update" }));
     await waitFor(() => {
       expect(applyCalls).toEqual([["manual", true]]);
     });
     expect(screen.queryByTestId("host-busy-force-defer-dialog")).toBeNull();
     expect(screen.getByRole("status").textContent).toBe(
-      "Stopping your agents to update this computer…",
+      "Stopping work to update this computer…",
     );
   });
+
+  it.each([
+    [
+      "unknown activity",
+      undefined,
+      "Couldn't check what's running. This computer updates when it's free.",
+      "Stop work and update",
+    ],
+    [
+      "agent activity",
+      {
+        workingAgents: [{ agentId: "agent-1", epicId: "epic-1" }],
+        activeTerminalAgents: 0,
+        busyTerminals: 0,
+        pendingCreates: 0,
+      },
+      "1 agent is still working. This computer updates when it finishes. If it's waiting for your answer, stop it to update.",
+      "Stop it and update",
+    ],
+    ["idle activity", "idle", "This computer will update shortly.", null],
+    [
+      "terminal activity",
+      {
+        workingAgents: [],
+        activeTerminalAgents: 0,
+        busyTerminals: 1,
+        pendingCreates: 0,
+      },
+      "A command is still running in a terminal. This computer updates when it finishes.",
+      "Stop it and update",
+    ],
+  ] as const)(
+    "describes %s without inventing work",
+    async (_label, activity, copy, button) => {
+      await renderSignedIn(
+        {
+          localHostId: HOST_ID,
+          entry: null,
+          applyStaged: () => new Promise(() => undefined),
+          olderHostUpdate: {
+            kind: "host-busy",
+            message: "The host has work in progress.",
+            ...(activity === undefined ? {} : { activity }),
+          },
+        },
+        undefined,
+      );
+
+      expect((await screen.findByRole("status")).textContent).toBe(copy);
+      if (button === null) {
+        expect(
+          screen.queryByRole("button", { name: "Stop work and update" }),
+        ).toBeNull();
+        expect(
+          screen.queryByRole("button", { name: "Stop it and update" }),
+        ).toBeNull();
+        return;
+      }
+      fireEvent.click(screen.getByRole("button", { name: button }));
+      const dialog = screen.getByTestId("host-busy-force-defer-dialog");
+      if (activity === undefined) {
+        expect(within(dialog).queryByText("Running sessions")).toBeNull();
+        expect(
+          within(dialog).queryByTestId("host-busy-work-counts"),
+        ).toBeNull();
+        expect(
+          within(dialog).getByText(
+            "Couldn't check what's running. Updating now may stop work.",
+          ),
+        ).toBeTruthy();
+      } else if (copy.startsWith("A command")) {
+        expect(
+          within(dialog).getByText("1 terminal running a command"),
+        ).toBeTruthy();
+      }
+      expect(
+        within(dialog).getByRole("button", { name: "Force update" }),
+      ).toBeTruthy();
+      expect(within(dialog).getByTestId("host-busy-defer")).toBeTruthy();
+    },
+  );
+
+  it("uses a saved chat title only for the exact task and host while signed in", async () => {
+    seedChatTab("epic-1", SAVED_CHAT);
+    seedChatTab("epic-1", makePublishedChatTileRef(PUBLISHED_CHAT));
+    await renderSignedIn(
+      {
+        localHostId: HOST_ID,
+        reachableLocalHost: true,
+        entry: null,
+        applyStaged: () => new Promise(() => undefined),
+        olderHostUpdate: {
+          kind: "host-busy",
+          message: "Couldn't check what's running. Updating now may stop work.",
+          activity: NAMED_AGENT_ACTIVITY,
+        },
+      },
+      undefined,
+    );
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Stop it and update" }),
+    );
+    const sessions = screen.getByLabelText("Running sessions");
+    expect(
+      within(sessions).getByText("Agent · Saved agent title"),
+    ).toBeTruthy();
+    expect(within(sessions).queryByText("1 agent")).toBeNull();
+  });
+
+  it.each([
+    ["wrong host", "epic-1", { ...SAVED_CHAT, hostId: "another-host" }, false],
+    ["wrong task", "another-epic", SAVED_CHAT, false],
+    ["signed out", "epic-1", SAVED_CHAT, true],
+    [
+      "local reader only",
+      "epic-1",
+      makePublishedChatTileRef({
+        ...PUBLISHED_CHAT,
+        hostId: HOST_ID,
+        ownerHostId: "other-host",
+      }),
+      false,
+    ],
+    [
+      "another account",
+      "epic-1",
+      makePublishedChatTileRef({ ...PUBLISHED_CHAT, ownerUserId: "user-2" }),
+      false,
+    ],
+    [
+      "another published task",
+      "epic-1",
+      makePublishedChatTileRef({ ...PUBLISHED_CHAT, taskId: "other-epic" }),
+      false,
+    ],
+    [
+      "another tab task",
+      "other-epic",
+      makePublishedChatTileRef(PUBLISHED_CHAT),
+      false,
+    ],
+    [
+      "another chat",
+      "epic-1",
+      makePublishedChatTileRef({ ...PUBLISHED_CHAT, chatId: "other-agent" }),
+      false,
+    ],
+    [
+      "signed-out copy",
+      "epic-1",
+      makePublishedChatTileRef(PUBLISHED_CHAT),
+      true,
+    ],
+  ] as const)(
+    "does not use a saved chat title for %s",
+    async (_case, tabEpicId, tile, signedOut) => {
+      seedChatTab(tabEpicId, tile);
+      await renderSignedIn(
+        {
+          localHostId: HOST_ID,
+          reachableLocalHost: true,
+          entry: null,
+          applyStaged: () => new Promise(() => undefined),
+          olderHostUpdate: {
+            kind: "host-busy",
+            message:
+              "Couldn't check what's running. Updating now may stop work.",
+            activity: NAMED_AGENT_ACTIVITY,
+          },
+        },
+        undefined,
+      );
+      if (signedOut) useAuthStore.getState().setSignedOut();
+
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Stop it and update" }),
+      );
+      const sessions = screen.getByLabelText("Running sessions");
+      expect(within(sessions).getByText("1 agent")).toBeTruthy();
+      expect(within(sessions).queryByText(/Agent ·/)).toBeNull();
+    },
+  );
 
   it.each([
     [
@@ -655,7 +928,7 @@ describe("useOlderHostUpdate remote write", () => {
 
     expect((await screen.findByRole("status")).textContent).toBe(line);
     expect(
-      screen.queryByRole("button", { name: "Stop agents and update" }),
+      screen.queryByRole("button", { name: /Stop .*and update/ }),
     ).toBeNull();
   });
 

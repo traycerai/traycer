@@ -7,6 +7,7 @@ export function applyMarks(
   children: ReactNode,
   marks: Mark[],
   key: string,
+  draft: boolean,
 ): ReactNode {
   return marks.reduce<ReactNode>((node, mark) => {
     if (mark.type === "bold") return <strong key={key}>{node}</strong>;
@@ -14,6 +15,7 @@ export function applyMarks(
     if (mark.type === "strike") return <s key={key}>{node}</s>;
     if (mark.type === "underline") return <u key={key}>{node}</u>;
     if (mark.type === "code") {
+      if (draft) return <code key={key}>{node}</code>;
       return (
         <code
           key={key}

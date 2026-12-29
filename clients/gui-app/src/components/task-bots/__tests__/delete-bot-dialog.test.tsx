@@ -111,6 +111,22 @@ const THREAD = chatProjection(THREAD_ID, {
   threadOf: BOT_ID,
   chatKind: "thread",
 });
+const THREAD_TWO = chatProjection("delete-bot-thread-two", {
+  title: "Test thread",
+  hostId: HOST_ID,
+  userId: BOT_OWNER,
+  parentId: BOT_ID,
+  threadOf: BOT_ID,
+  chatKind: "thread",
+});
+const THREAD_THREE = chatProjection("delete-bot-thread-three", {
+  title: "Review thread",
+  hostId: HOST_ID,
+  userId: BOT_OWNER,
+  parentId: BOT_ID,
+  threadOf: BOT_ID,
+  chatKind: "thread",
+});
 
 /** The host refuses every delete. */
 let deleteRefused = false;
@@ -238,9 +254,19 @@ describe("<DeleteBotDialog /> what goes with the bot", () => {
     expect(screen.queryByText(/Comment naming the bot|@traycerai/u)).toBeNull();
   });
 
-  it("counts its thread and its worker, and lists what is removed", async () => {
+  it("labels the one deletion row as chat history when the bot has no children", async () => {
+    mountDialog([BOT], createRulesServer([]), () => undefined);
+    const dialog = screen.getByTestId("confirm-destructive-dialog");
+
+    await waitFor(() => expect(confirmButton().disabled).toBe(false));
+    expect(within(dialog).getAllByText("Deleted with it")).toHaveLength(1);
+    expect(dialog.textContent).toContain("Chat history");
+    expect(dialog.textContent).not.toMatch(/Shared connection|Stays/u);
+  });
+
+  it("counts its threads and its worker, and lists what is removed", async () => {
     mountDialog(
-      [BOT, THREAD, WORKER],
+      [BOT, THREAD, THREAD_TWO, THREAD_THREE, WORKER],
       createRulesServer([
         webhookRule("rule-1", "Alerts"),
         webhookRule("rule-2", "Deploys"),
@@ -250,8 +276,15 @@ describe("<DeleteBotDialog /> what goes with the bot", () => {
     );
     await screen.findByRole("list", { name: "Triggers" });
     expect(
-      screen.getByText("Deleted with it").nextElementSibling?.textContent,
-    ).toBe("1 thread, 1 worker");
+      within(screen.getByTestId("confirm-destructive-dialog")).getAllByText(
+        "Deleted with it",
+      ),
+    ).toHaveLength(1);
+    expect(
+      screen.getByText("Deleted with it").parentElement?.textContent,
+    ).toContain("Chat history, 3 threads, 1 worker");
+    expect(screen.queryByText("Shared connection")).toBeNull();
+    expect(screen.queryByText("Stays")).toBeNull();
     expect(removedRows("Triggers")).toEqual([
       "WebhookAlerts",
       "WebhookDeploys",
@@ -297,10 +330,10 @@ describe("<DeleteBotDialog /> what goes with the bot", () => {
   });
 
   it.each([
-    { chats: [BOT, WORKER], counts: "1 worker" },
-    { chats: [BOT], counts: undefined },
+    { chats: [BOT, WORKER], counts: "Chat history, 1 worker" },
+    { chats: [BOT], counts: "Chat history" },
   ])(
-    "lists nothing with nothing in use, beside it: $counts",
+    "lists history and only the children that exist: $counts",
     async ({ chats, counts }) => {
       mountDialog(chats, createRulesServer([]), () => undefined);
       await waitFor(() => expect(confirmButton().disabled).toBe(false));
