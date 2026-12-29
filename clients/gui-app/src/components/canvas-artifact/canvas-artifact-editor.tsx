@@ -1446,9 +1446,12 @@ function CanvasEditorSurface({
   const revealCanvasPin = useCallback(
     (pageId: string, pin: StackedPin): boolean => {
       // A vanished page keeps the sidebar thread where it is: no silent
-      // relocation to another page.
-      if (flow === null || !snapshot.pages.some((item) => item.id === pageId))
-        return false;
+      // relocation to another page. A canvas without pages is drawn as "".
+      const isDrawn =
+        snapshot.pages.length === 0
+          ? pageId === ""
+          : snapshot.pages.some((item) => item.id === pageId);
+      if (flow === null || !isDrawn) return false;
       cancelWheelSettlement();
       const current = viewportRef.current;
       pageViews.moveTo(pageId, current);
