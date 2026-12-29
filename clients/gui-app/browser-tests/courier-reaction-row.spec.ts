@@ -159,7 +159,9 @@ test.describe("desktop reaction row", () => {
           (geometry.trigger.left + geometry.trigger.right) / 2,
       ),
     ).toBeLessThanOrEqual(2);
-    expect(geometry.picker.bottom).toBeLessThanOrEqual(geometry.trigger.top + 1);
+    expect(geometry.picker.bottom).toBeLessThanOrEqual(
+      geometry.trigger.top + 1,
+    );
     expect(geometry.picker.top).toBeGreaterThanOrEqual(geometry.list.top);
     expect(geometry.picker.left).toBeGreaterThanOrEqual(geometry.list.left + 8);
     expect(geometry.picker.right).toBeLessThanOrEqual(geometry.list.right - 8);

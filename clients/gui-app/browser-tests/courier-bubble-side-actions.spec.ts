@@ -279,7 +279,6 @@ test.describe("desktop 1280x900", () => {
     ]);
   });
 
-
   test("first hover and hide preserve scroll geometry", async ({ page }) => {
     await openSide(page, "&react=1&width=720");
     await pointAway(page);
@@ -1340,17 +1339,25 @@ test.describe("a tall message's strip, desktop 1280x380", () => {
     return boxOf(page.locator(SCROLLER));
   }
 
-  async function scrollBubbleTo(page: Page, subject: Subject, top: number): Promise<void> {
+  async function scrollBubbleTo(
+    page: Page,
+    subject: Subject,
+    top: number,
+  ): Promise<void> {
     const scroller = await view(page);
     const bubble = await boxOf(subject.bubble);
-    await page.locator(SCROLLER).evaluate(
-      (element, by) => element.scrollBy({ top: by }),
-      bubble.top - scroller.top - top,
-    );
+    await page
+      .locator(SCROLLER)
+      .evaluate(
+        (element, by) => element.scrollBy({ top: by }),
+        bubble.top - scroller.top - top,
+      );
     await nextFrames(page, 10);
   }
 
-  test("the message box over the list's foot grows without moving the strip", async ({ page }) => {
+  test("the message box over the list's foot grows without moving the strip", async ({
+    page,
+  }) => {
     await openSide(page, "");
     const subject = await subjectOf(page, BOT_TWELVE.text);
     await scrollBubbleTo(page, subject, 60);
@@ -1367,7 +1374,9 @@ test.describe("a tall message's strip, desktop 1280x380", () => {
     expect(await boxOf(subject.line)).toEqual(settled);
   });
 
-  test("actions mounted under a resting pointer hold their place while the message scrolls", async ({ page }) => {
+  test("actions mounted under a resting pointer hold their place while the message scrolls", async ({
+    page,
+  }) => {
     await openSide(page, "&scope=late");
     const subject = await subjectOf(page, BOT_TWELVE.text);
     const scroller = await view(page);
@@ -1391,7 +1400,9 @@ test.describe("a tall message's strip, desktop 1280x380", () => {
     expect(Math.abs(after.top - before.top)).toBeLessThanOrEqual(1);
   });
 
-  test("with 5px of the message visible, the strip stays inside its foot", async ({ page }) => {
+  test("with 5px of the message visible, the strip stays inside its foot", async ({
+    page,
+  }) => {
     await openSide(page, "");
     const subject = await subjectOf(page, BOT_TWELVE.text);
     const scroller = await view(page);
@@ -1411,7 +1422,9 @@ test.describe("a tall message's strip, desktop 1280x380", () => {
     expect(movedLine.bottom).toBeLessThanOrEqual(movedBubble.bottom);
   });
 
-  test("Tab reaches the strip and scrolls it into view when its message starts out of view", async ({ page }) => {
+  test("Tab reaches the strip and scrolls it into view when its message starts out of view", async ({
+    page,
+  }) => {
     await openSide(page, "");
     const subject = await subjectOf(page, BOT_TWELVE.text);
     const scroller = await view(page);

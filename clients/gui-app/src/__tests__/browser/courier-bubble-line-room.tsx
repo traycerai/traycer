@@ -182,7 +182,9 @@ const PANE_WIDTH = Number.parseInt(
   new URLSearchParams(window.location.search).get("width") ?? "",
   10,
 );
-const FIXTURE_FONT_SIZE_PARAM = new URLSearchParams(window.location.search).get("font");
+const FIXTURE_FONT_SIZE_PARAM = new URLSearchParams(window.location.search).get(
+  "font",
+);
 const FIXTURE_FONT_SIZE = Number(FIXTURE_FONT_SIZE_PARAM);
 if (FIXTURE_FONT_SIZE_PARAM !== null && Number.isFinite(FIXTURE_FONT_SIZE)) {
   useSettingsStore.getState().setUiFontSize(FIXTURE_FONT_SIZE);

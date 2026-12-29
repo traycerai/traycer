@@ -1,9 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { fixture, nextFrames } from "./support/fixtures.ts";
-import {
-  capsuleOf,
-  groupOf,
-} from "./support/courier-bubble-line.ts";
+import { capsuleOf, groupOf } from "./support/courier-bubble-line.ts";
 
 async function openWidths(page: Page, width: number): Promise<void> {
   await page.goto(
@@ -28,7 +25,6 @@ async function bubbleOf(
   await expect(bubble).toBeVisible();
   return { group, bubble, line: capsuleOf(group) };
 }
-
 
 test.describe("touch bubble widths", () => {
   test.use({
@@ -84,7 +80,9 @@ test.describe("tablet touch bubble widths", () => {
     isMobile: true,
   });
 
-  test("a tap opens the touch overlay without a desktop action strip", async ({ page }) => {
+  test("a tap opens the touch overlay without a desktop action strip", async ({
+    page,
+  }) => {
     await openWidths(page, 820);
     const subject = await bubbleOf(page, "block:w-long-bot");
     await subject.bubble.tap();
