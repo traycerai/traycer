@@ -330,6 +330,7 @@ function ArtifactPageControls(props: PageControlsProps) {
   return (
     <div
       ref={onElement}
+      data-controls-over-page={inline ? undefined : ""}
       data-legend-list-anchor-skip={inline ? "" : undefined}
       style={inline ? { top: stickyOffset } : undefined}
       className={cn(
