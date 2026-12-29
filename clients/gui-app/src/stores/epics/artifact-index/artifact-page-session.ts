@@ -1,3 +1,4 @@
+import { lastingHostRefusal } from "@/lib/host/lasting-host-refusal";
 import { estimatedHeapBytes } from "@/stores/replica-memory/retained-value-size";
 import type { ArtifactIndexMemory } from "./artifact-index-memory";
 import { withReplyTime, type ReplyTime } from "@/lib/windowing/read-ahead";
@@ -36,6 +37,8 @@ import {
 } from "./artifact-page-cache";
 
 const MAX_CACHED_ROWS = 12_800;
+const INITIAL_READ_RETRY_MS = 1_000;
+const MAX_READ_RETRY_MS = 30_000;
 /** The computer's notice count limit, EPIC_INDEX_SQLITE_BUILD_UNIT_ROWS. */
 const MAX_NOTICE_DELETION_IDS = 256;
 const NO_DEMAND: ArtifactPageDemand = { windows: [], ids: [] };
@@ -50,7 +53,12 @@ export interface ArtifactPageScope {
 export interface ArtifactPageState {
   readonly scope: ArtifactPageScope | null;
   readonly deletions: number;
-  readonly status: "detached" | "loading" | "ready" | "unavailable";
+  readonly status:
+    | "detached"
+    | "loading"
+    | "ready"
+    | "retrying"
+    | "unavailable";
   readonly cache: ArtifactPageCache;
   readonly replyTime: ReplyTime | null;
 }
@@ -80,6 +88,8 @@ interface ReadDeletions {
   readonly abort: AbortController;
 }
 
+type PageReadOutcome = "accepted" | "retry" | "refused";
+
 interface ActiveReadSource {
   readonly source: ArtifactPageSource;
   readonly abort: AbortController;
@@ -87,6 +97,8 @@ interface ActiveReadSource {
   forceRead: boolean;
   scheduled: boolean;
   reading: ReadDeletions | null;
+  retryTimer: number | null;
+  retryDelay: number;
   revealNext: boolean;
   revealWithView: boolean;
   overflowedAt: ArtifactPageRevision | null;
@@ -215,7 +227,19 @@ export function createArtifactPageSession(
     });
   }
 
+  function cancelRetry(scope: ActiveReadSource): void {
+    if (scope.retryTimer === null) return;
+    window.clearTimeout(scope.retryTimer);
+    scope.retryTimer = null;
+  }
+
+  function endAttachment(scope: ActiveReadSource): void {
+    cancelRetry(scope);
+    scope.abort.abort();
+  }
+
   function request(scope: ActiveReadSource, force: boolean): void {
+    cancelRetry(scope);
     scope.pending = true;
     scope.forceRead ||= force;
     schedule(scope);
@@ -315,12 +339,12 @@ export function createArtifactPageSession(
       readonly deletions: ReadDeletions;
       readonly replyTime: ReplyTime | null;
     },
-  ): boolean {
+  ): PageReadOutcome {
     if (
       response.authorityEpoch !== scope.source.authorityEpoch ||
       !epicIndexReadAnswersRequest(input, response)
     )
-      return false;
+      return "refused";
     const { cache } = store.getState();
     const revision = response.revision;
     if (
@@ -328,14 +352,14 @@ export function createArtifactPageSession(
       !coversRevision(revision, flight.noticedRevision) ||
       !coversRevision(revision, scope.overflowedAt)
     )
-      return false;
+      return "retry";
 
     if (revealNeedsViewport(input, revision, cache.revision)) {
       // Refresh the view and the reveal together if the isolated reveal
       // moved ahead. The held viewport can keep drawing during that read.
       scope.revealWithView = true;
       request(scope, false);
-      return true;
+      return "accepted";
     }
 
     const deleted = new Set<string>();
@@ -349,7 +373,7 @@ export function createArtifactPageSession(
       started: input,
       refreshGeneration: flight.refreshGeneration,
     });
-    if (next === cache) return true;
+    if (next === cache) return "accepted";
     if (
       !sameArtifactPageRevision(revision, cache.revision) &&
       !artifactPageReadIsCoherent(cache, next, demand, revision)
@@ -357,7 +381,7 @@ export function createArtifactPageSession(
       scope.revealNext = false;
       scope.revealWithView = input.reveal !== undefined;
       request(scope, true);
-      return true;
+      return "accepted";
     }
     // Once a viewport has drawn, grant its reveal the next read even
     // if another notice has meanwhile made the viewport due for refresh.
@@ -373,17 +397,32 @@ export function createArtifactPageSession(
     if (hasMissingData(next)) request(scope, false);
     else schedule(scope);
     publish(next, flight.replyTime, undefined);
-    return true;
+    return "accepted";
   }
 
-  function refuseRead(scope: ActiveReadSource, dispatchedFor: string): void {
+  function handleFailedRead(
+    scope: ActiveReadSource,
+    dispatchedFor: string,
+    outcome: Exclude<PageReadOutcome, "accepted">,
+  ): void {
     if (
-      isCurrent(scope) &&
-      dispatchedFor === demandKey &&
-      !scope.pending &&
-      hasMissingData(store.getState().cache)
+      !isCurrent(scope) ||
+      dispatchedFor !== demandKey ||
+      scope.pending ||
+      !hasMissingData(store.getState().cache)
     )
+      return;
+    if (outcome === "refused") {
       store.setState({ status: "unavailable" });
+      return;
+    }
+    scope.retryTimer = window.setTimeout(() => {
+      scope.retryTimer = null;
+      if (isCurrent(scope) && hasMissingData(store.getState().cache))
+        request(scope, false);
+    }, scope.retryDelay);
+    scope.retryDelay = Math.min(MAX_READ_RETRY_MS, scope.retryDelay * 2);
+    store.setState({ status: "retrying" });
   }
 
   async function read(scope: ActiveReadSource): Promise<void> {
@@ -413,24 +452,24 @@ export function createArtifactPageSession(
       deletions.abort.signal,
     ]);
     scope.reading = deletions;
-    let accepted = false;
+    let outcome: PageReadOutcome = "retry";
     const startedAt = performance.now();
     try {
       const response = await scope.source.read(input, signal);
       if (!isCurrent(scope) || scope.reading !== deletions) return;
       if ("kind" in response) {
         // Leave clock and timer slack between the host and this renderer.
-        // An immediate reply is a refusal, so it cannot create a retry loop.
+        // An early reply needs backoff instead of an immediate repeat.
         if (
           performance.now() - startedAt <
           EPIC_INDEX_READ_PREPARATION_WAIT_MS * 0.9
         )
           return;
-        accepted = true;
+        outcome = "accepted";
         if (hasMissingData(store.getState().cache)) request(scope, false);
         return;
       }
-      accepted = accept(scope, input, response, {
+      outcome = accept(scope, input, response, {
         ...flight,
         deletions,
         replyTime: input.windows.some(({ limit }) => limit > 0)
@@ -441,12 +480,14 @@ export function createArtifactPageSession(
             )
           : store.getState().replyTime,
       });
-    } catch {
-      // A failed RPC has the same standing as a refused reply.
+    } catch (error) {
+      if (lastingHostRefusal(error) !== null) outcome = "refused";
     } finally {
+      if (outcome === "accepted") scope.retryDelay = INITIAL_READ_RETRY_MS;
       if (scope.reading === deletions) {
         scope.reading = null;
-        if (!accepted) refuseRead(scope, dispatchedFor);
+        if (outcome !== "accepted")
+          handleFailedRead(scope, dispatchedFor, outcome);
         schedule(scope);
       }
     }
@@ -461,12 +502,14 @@ export function createArtifactPageSession(
       forceRead: false,
       scheduled: false,
       reading: null,
+      retryTimer: null,
+      retryDelay: INITIAL_READ_RETRY_MS,
       revealNext: false,
       revealWithView: false,
       overflowedAt: null,
     };
     active = scope;
-    previous?.abort.abort();
+    if (previous !== null) endAttachment(previous);
     const cache = emptyArtifactPageCache();
     attachmentSerial += 1;
     publish(cache, null, {
@@ -482,7 +525,7 @@ export function createArtifactPageSession(
     return {
       hold() {
         if (active !== scope || scope.abort.signal.aborted) return;
-        scope.abort.abort();
+        endAttachment(scope);
         store.setState({ scope: store.getState().scope });
       },
       notice(frame) {
@@ -524,7 +567,7 @@ export function createArtifactPageSession(
       close() {
         if (active !== scope) return;
         active = null;
-        scope.abort.abort();
+        endAttachment(scope);
         store.setState({
           status: "detached",
           scope: null,
@@ -603,7 +646,12 @@ export function createArtifactPageSession(
       request(active, false);
     },
     retryMissing() {
-      if (active === null || store.getState().status !== "unavailable") return;
+      const { status } = store.getState();
+      if (
+        active === null ||
+        (status !== "retrying" && status !== "unavailable")
+      )
+        return;
       request(active, false);
       publish(store.getState().cache, undefined, undefined);
     },

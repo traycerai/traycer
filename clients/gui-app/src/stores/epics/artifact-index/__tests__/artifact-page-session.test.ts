@@ -1,3 +1,4 @@
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { readSelectedArtifactLevel } from "@/components/epic-canvas/sidebar/read-selected-artifact-level";
 import { isHeldArtifactLeaf } from "../artifact-index-record-rows";
 import { indexArtifactRestoredAfter } from "../artifact-index-record-evidence";
@@ -65,7 +66,7 @@ interface ReadCall {
   readonly request: EpicIndexReadRequest;
   readonly signal: AbortSignal;
   answer(response: EpicIndexReadResult): void;
-  fail(): Promise<void>;
+  fail(error: Error | undefined): Promise<void>;
 }
 
 function simulatedHost(authorityEpoch: string) {
@@ -78,8 +79,8 @@ function simulatedHost(authorityEpoch: string) {
       signal,
       answer: (value) =>
         response.resolve(epicIndexReadResultSchema.parse(value)),
-      fail: () => {
-        response.reject(new Error("the simulated read failed"));
+      fail: (error) => {
+        response.reject(error ?? new Error("the simulated read failed"));
         return response.promise.then(
           () => undefined,
           () => undefined,
@@ -307,8 +308,8 @@ describe("a selected level read through pages", () => {
     const signal = new AbortController().signal;
     try {
       pages.setDemand({ windows: [root(0, 1)], ids: [] });
-      await (await computer.nextRead()).fail();
-      await stateMatching(pages, ({ status }) => status === "unavailable");
+      await (await computer.nextRead()).fail(undefined);
+      await stateMatching(pages, ({ status }) => status === "retrying");
 
       const selection = readSelectedArtifactLevel(
         readers,
@@ -319,7 +320,7 @@ describe("a selected level read through pages", () => {
       const refuses = expect(selection).rejects.toMatchObject({
         method: "epic.deleteArtifact",
       });
-      await (await computer.nextRead()).fail();
+      await (await computer.nextRead()).fail(undefined);
       await refuses;
     } finally {
       readers.dispose();
@@ -478,7 +479,7 @@ describe("artifact page readers", () => {
     }
   });
 
-  it("does not repeat a premature preparing reply", async () => {
+  it("backs off a premature preparing reply", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
     const host = simulatedHost("epoch-1");
     const pages = createArtifactPageSession("epic", undefined);
@@ -487,10 +488,172 @@ describe("artifact page readers", () => {
     try {
       const first = await host.nextRead();
       first.answer({ kind: "preparing" });
-      await stateMatching(pages, ({ status }) => status === "unavailable");
+      await stateMatching(pages, ({ status }) => status === "retrying");
+      await vi.advanceTimersByTimeAsync(999);
       expect(host.read).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(host.read).toHaveBeenCalledTimes(2);
     } finally {
       attached.close();
+    }
+  });
+
+  it("retries the first page at capped intervals and resets after an accepted reply", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    const host = simulatedHost("epoch-1");
+    const pages = createArtifactPageSession("epic", undefined);
+    const attached = pages.attach(host.source);
+    pages.setDemand({ windows: [root(0, 1)], ids: [] });
+    const waits = [1_000, 2_000, 4_000, 8_000, 16_000, 30_000, 30_000];
+    const page = (row: EpicIndexLevelRow, published: number) =>
+      answer(
+        { published, edits: 0 },
+        {
+          windows: [{ total: 1, folderCount: 0, rows: [row], points: [] }],
+        },
+      );
+    try {
+      for (const [index, delay] of waits.entries()) {
+        await (await host.nextRead()).fail(undefined);
+        expect(rootRows(pages.store.getState())).toEqual([]);
+        await vi.advanceTimersByTimeAsync(delay - 1);
+        expect(host.read).toHaveBeenCalledTimes(index + 1);
+        await vi.advanceTimersByTimeAsync(1);
+      }
+      const original = artifactRow("file", null);
+      (await host.nextRead()).answer(page(original, 1));
+      await stateMatching(pages, ({ status }) => status === "ready");
+
+      attached.notice(notice({ published: 2, edits: 0 }, [], false));
+      await (await host.nextRead()).fail(undefined);
+      expect(rootRows(pages.store.getState())).toEqual([original]);
+      await vi.advanceTimersByTimeAsync(999);
+      expect(host.read).toHaveBeenCalledTimes(waits.length + 2);
+      await vi.advanceTimersByTimeAsync(1);
+      const updated = artifactRow("replacement", null);
+      (await host.nextRead()).answer(page(updated, 2));
+      const ready = await stateMatching(
+        pages,
+        ({ status }) => status === "ready",
+      );
+      expect(rootRows(ready)).toEqual([updated]);
+    } finally {
+      attached.close();
+    }
+  });
+
+  it.each(["hold", "close", "release window"] as const)(
+    "cancels the retry when demand ends through %s",
+    async (reason) => {
+      vi.useFakeTimers({
+        toFake: ["setTimeout", "clearTimeout", "performance"],
+      });
+      const host = simulatedHost("epoch-1");
+      const pages = createArtifactPageSession("epic", undefined);
+      const attached = pages.attach(host.source);
+      pages.setDemand({ windows: [root(0, 1)], ids: [] });
+      try {
+        await (await host.nextRead()).fail(undefined);
+        if (reason === "release window")
+          pages.setDemand({ windows: [], ids: [] });
+        else attached[reason]();
+        await vi.advanceTimersByTimeAsync(30_000);
+        expect(host.read).toHaveBeenCalledTimes(1);
+      } finally {
+        attached.close();
+      }
+    },
+  );
+
+  it.each(["notice", "scroll", "new attachment"] as const)(
+    "asks immediately on %s while waiting to retry",
+    async (change) => {
+      vi.useFakeTimers({
+        toFake: ["setTimeout", "clearTimeout", "performance"],
+      });
+      const host = simulatedHost("epoch-1");
+      const pages = createArtifactPageSession("epic", undefined);
+      let attached = pages.attach(host.source);
+      pages.setDemand({ windows: [root(0, 1)], ids: [] });
+      try {
+        await (await host.nextRead()).fail(undefined);
+        if (change === "notice")
+          attached.notice(notice({ published: 1, edits: 0 }, [], false));
+        else if (change === "scroll")
+          pages.setDemand({ windows: [root(1, 1)], ids: [] });
+        else attached = pages.attach(host.source);
+        const retried = await host.nextRead();
+        expect(retried.request.windows).toEqual([
+          root(change === "scroll" ? 1 : 0, 1),
+        ]);
+        await vi.advanceTimersByTimeAsync(30_000);
+        expect(host.read).toHaveBeenCalledTimes(2);
+      } finally {
+        attached.close();
+      }
+    },
+  );
+
+  it.each(["FORBIDDEN", "E_HOST_UNSUPPORTED"] as const)(
+    "does not repeat the definite refusal %s",
+    async (code) => {
+      vi.useFakeTimers({
+        toFake: ["setTimeout", "clearTimeout", "performance"],
+      });
+      const host = simulatedHost("epoch-1");
+      const pages = createArtifactPageSession("epic", undefined);
+      const attached = pages.attach(host.source);
+      pages.setDemand({ windows: [root(0, 1)], ids: [] });
+      try {
+        await (
+          await host.nextRead()
+        ).fail(
+          new HostRpcError({
+            code,
+            requestId: "read-1",
+            method: "epic.index.read",
+            message: "The computer refused the read.",
+            fatalDetails: null,
+          }),
+        );
+        await stateMatching(pages, ({ status }) => status === "unavailable");
+        await vi.advanceTimersByTimeAsync(30_000);
+        expect(host.read).toHaveBeenCalledTimes(1);
+      } finally {
+        attached.close();
+      }
+    },
+  );
+
+  it("answers an explicit open for a held artifact without waiting out a retry", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    const host = simulatedHost("epoch-1");
+    const pages = createArtifactPageSession("epic", undefined);
+    const attachment = pages.attach(host.source);
+    const readers = createArtifactPageReaders("epic", pages);
+    const release = readers.acquirePin("file", "row");
+    try {
+      await (await host.nextRead()).fail(undefined);
+      await stateMatching(pages, ({ status }) => status === "retrying");
+      expect(host.read).toHaveBeenCalledTimes(1);
+
+      const opening = readers.awaitPinAnswer("file", "row", null);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(host.read).toHaveBeenCalledTimes(2);
+      (await host.nextRead()).answer(
+        answer(
+          { published: 1, edits: 0 },
+          { ids: [idRow("file", null, null)] },
+        ),
+      );
+      expect(await opening).toMatchObject({
+        state: "live",
+        row: { artifact: { id: "file" } },
+      });
+    } finally {
+      release();
+      readers.dispose();
+      attachment.close();
     }
   });
 
@@ -1220,7 +1383,7 @@ describe("landed writes over page replies", () => {
 
         pages.refresh();
         respond(await computer.nextRead(), false);
-        await stateMatching(pages, ({ status }) => status === "unavailable");
+        await stateMatching(pages, ({ status }) => status === "retrying");
         expect(drawnTicket()).toEqual(expected);
       } finally {
         overlay.dispose();
@@ -1649,7 +1812,7 @@ describe("artifact page store", () => {
     vi.runAllTicks();
     const stale = await host.nextRead();
     session.setDemand(home);
-    await stale.fail();
+    await stale.fail(undefined);
     vi.runAllTicks();
     const state = session.store.getState();
     expect(state.status).toBe("ready");
@@ -1955,8 +2118,8 @@ describe("artifact page store", () => {
     await stateMatching(session, ({ status }) => status === "ready");
 
     session.setDemand(away);
-    await (await host.nextRead()).fail();
-    expect(session.store.getState().status).toBe("unavailable");
+    await (await host.nextRead()).fail(undefined);
+    expect(session.store.getState().status).toBe("retrying");
     session.setDemand(home);
     await Promise.resolve();
     expect(session.store.getState().status).toBe("ready");
@@ -1965,8 +2128,8 @@ describe("artifact page store", () => {
     session.setDemand(away);
     const retry = await host.nextRead();
     expect(retry.request).toMatchObject(away);
-    await retry.fail();
-    expect(session.store.getState().status).toBe("unavailable");
+    await retry.fail(undefined);
+    expect(session.store.getState().status).toBe("retrying");
     attachment.close();
   });
 
@@ -2161,7 +2324,7 @@ describe("artifact page store", () => {
         (state) => state.cache.revision?.published === changed.published,
       );
       expect(rootRows(state)).toEqual([edited]);
-      await lookup.fail();
+      await lookup.fail(undefined);
       expect(session.store.getState().status).toBe("ready");
     } finally {
       attachment.close();
@@ -2396,7 +2559,7 @@ describe("artifact page store", () => {
       );
       const located = await host.nextRead();
       expect(located.request.reveal).toEqual(reveal);
-      await located.fail();
+      await located.fail(undefined);
       session.setDemand({ windows: [root(1, 1)], ids: ["x"], reveal });
       const moving = await host.nextRead();
       expect(moving.request.windows).toEqual([root(1, 1)]);

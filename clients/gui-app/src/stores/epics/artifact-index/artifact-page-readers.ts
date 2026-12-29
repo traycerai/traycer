@@ -357,7 +357,8 @@ export function createArtifactPageReaders(
     const connection = attached ? "open" : "connecting";
     store.setState({
       connection: disposed ? "closed" : connection,
-      pageReadUnavailable: state.status === "unavailable",
+      pageReadUnavailable:
+        state.status === "unavailable" || state.status === "retrying",
       authorityEpoch: displayScope?.authorityEpoch ?? null,
       indexConfirmed: attached,
       indexConfirmations: confirmation,
@@ -622,7 +623,7 @@ export function createArtifactPageReaders(
   ): Promise<ArtifactPinOutcome> {
     if (disposed || signal?.aborted)
       return Promise.resolve({ state: "cancelled" });
-    if (pages.store.getState().status === "unavailable") pages.retryMissing();
+    pages.retryMissing();
     return new Promise((resolve) => {
       const release = acquire(id, grade, true);
       const settle = (result: ArtifactPinOutcome): void => {
