@@ -1,6 +1,5 @@
 import type { ReactElement } from "react";
 import { createRoot } from "react-dom/client";
-import { create } from "zustand";
 import { QueryClientProvider } from "@tanstack/react-query";
 import {
   createMemoryHistory,
@@ -10,13 +9,11 @@ import {
 } from "@tanstack/react-router";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { DesktopDialogHost } from "@/components/layout/dialogs/desktop-dialog-host";
-import { MigrationBlockingModalHost } from "@/components/layout/dialogs/migration-blocking-modal-host";
-import { WindowHostModal } from "@/components/layout/dialogs/window-host-modal";
+import { WindowHostStartupCard } from "@/components/layout/dialogs/window-host-modal";
 import { AppUpdateHeaderButton } from "@/components/layout/header/app-update-button";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
-import { useMigrationRunStore } from "@/stores/migration/migration-run-store";
 import type {
   DesktopAppUpdatesBridge,
   DesktopAppUpdateSnapshot,
@@ -26,44 +23,9 @@ import { createPageQueryClient } from "./page-query-client";
 
 /**
  * The card that asks for a newer app, over a Linux install that failed and
- * needs a manual step. `?face=header` draws the window's update button alone.
+ * needs a manual step, beside the window's own update button. The window draws
+ * this fact as the startup card, never as the blocking dialog.
  */
-const face = new URLSearchParams(location.search).get("face");
-
-const useCardDrawn = create<boolean>(() => face !== "header");
-
-declare global {
-  interface Window {
-    __appUpdateFailedInstall?: {
-      readonly askAboutUnsavedWork: () => void;
-      readonly runMigrationInAnotherWindow: (running: boolean) => void;
-      readonly drawCard: () => void;
-    };
-  }
-}
-
-window.__appUpdateFailedInstall = {
-  askAboutUnsavedWork: () => {
-    useDesktopDialogStore.getState().openUpdateUnsyncedConfirm({
-      epics: [
-        {
-          epicId: "epic-1",
-          title: "Release notes",
-          queueSize: 1,
-          isDirty: true,
-          unsyncable: true,
-        },
-      ],
-    });
-  },
-  runMigrationInAnotherWindow: (running) => {
-    useMigrationRunStore.getState().setRemoteRunning(running);
-  },
-  drawCard: () => {
-    useCardDrawn.setState(true);
-  },
-};
-
 const snapshot: DesktopAppUpdateSnapshot = {
   sequence: 1,
   status: "error",
@@ -129,7 +91,7 @@ const noop = (): void => undefined;
 
 function UpdateCard(): ReactElement {
   return (
-    <WindowHostModal
+    <WindowHostStartupCard
       cause="no-usable-host"
       variant={{
         kind: "update-client",
@@ -162,7 +124,6 @@ function UpdateCard(): ReactElement {
 const queryClient = createPageQueryClient();
 
 export function Fixture(): ReactElement {
-  const cardDrawn = useCardDrawn();
   return (
     <QueryClientProvider client={queryClient}>
       <RunnerHostProvider runnerHost={runnerHost}>
@@ -171,8 +132,7 @@ export function Fixture(): ReactElement {
             <AppUpdateHeaderButton layout="icon" />
           </div>
           <DesktopDialogHost />
-          {cardDrawn ? <UpdateCard /> : null}
-          <MigrationBlockingModalHost />
+          <UpdateCard />
         </TooltipProvider>
       </RunnerHostProvider>
     </QueryClientProvider>

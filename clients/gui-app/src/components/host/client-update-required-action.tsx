@@ -351,14 +351,11 @@ function renderCachedUpdateAction(input: {
         </Button>
       );
       if (snapshot.status !== "error") return button;
-      // The update notice waits while this surface covers the window, so the
+      // The update notice waits while no computer can serve the window, so the
       // failed install is explained here.
       return (
         <>
-          <p
-            role="alert"
-            className="w-full text-left text-xs text-muted-foreground"
-          >
+          <p role="alert" className="w-full text-xs text-muted-foreground">
             {snapshot.errorMessage}
           </p>
           {button}

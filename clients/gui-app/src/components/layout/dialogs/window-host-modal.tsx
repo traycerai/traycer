@@ -31,7 +31,6 @@ import {
   type WindowNarrationVariant,
 } from "@/lib/host/window-narration";
 import { BackdropDimSource } from "@/components/ui/backdrop-dim-source";
-import { useMarkAppUpdateCard } from "@/stores/host/drawn-door-cover-store";
 import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
 import {
   hostIsNotBehindClient,
@@ -105,10 +104,6 @@ export interface WindowHostModalProps {
 
 export function WindowHostModal(props: WindowHostModalProps): ReactNode {
   const copy = useWindowHostCopy(props);
-  useMarkAppUpdateCard(
-    props.variant.kind === "update-client" ||
-      props.variant.kind === "update-client-for-pool",
-  );
   const surfaceRef = useDialogSurfaceRef<HTMLDivElement>(null);
   // Re-derivation opens and closes this, never a trigger. A blip of the
   // verdict at launch lies over a composer that already holds focus, and a

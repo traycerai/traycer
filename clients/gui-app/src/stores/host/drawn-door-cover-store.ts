@@ -48,21 +48,3 @@ export function useMarkLocalUpdateCard(drawn: boolean): void {
     return () => useLocalUpdateCardDrawn.setState(false);
   }, [drawn]);
 }
-
-// The window's blocking card that asks for a newer app. `count` is how many
-// have been drawn, so a dialog can tell a new card from the one it opened over.
-export const useAppUpdateCard = create<{
-  readonly drawn: boolean;
-  readonly count: number;
-}>(() => ({ drawn: false, count: 0 }));
-
-export function useMarkAppUpdateCard(drawn: boolean): void {
-  useLayoutEffect(() => {
-    if (!drawn) return undefined;
-    useAppUpdateCard.setState(({ count }) => ({
-      drawn: true,
-      count: count + 1,
-    }));
-    return () => useAppUpdateCard.setState({ drawn: false });
-  }, [drawn]);
-}

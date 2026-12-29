@@ -13,8 +13,6 @@ import { useDesktopAppUpdates } from "@/hooks/runner/use-desktop-app-updates";
 import { useEpicOpenInNewWindowFlow } from "@/components/layout/hooks/use-epic-open-in-new-window";
 import { UnsyncedEpicMoveDialog } from "@/components/layout/dialogs/unsynced-epic-move-dialog";
 import { InstallGuidanceDialog } from "@/components/layout/dialogs/install-guidance-dialog";
-import { WindowPromptDialogs } from "@/components/ui/dialog";
-import { useAppUpdateCard } from "@/stores/host/drawn-door-cover-store";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
 import {
   confirmAppUpdateInstall,
@@ -140,80 +138,64 @@ export function DesktopDialogHost(): ReactNode {
           flow={openEpicInNewWindowFlow}
         />
       ) : null}
-      <UpdateDialogs>
-        {activeDialog === "install-guidance" &&
-        appUpdateSnapshot.installGuidance !== null ? (
-          <InstallGuidanceDialog
-            open
-            onOpenChange={(open) => {
-              if (!open) close();
-            }}
-            guidance={appUpdateSnapshot.installGuidance}
-          />
-        ) : null}
-        {/*
-          Routed through `ConfirmDestructiveDialog` rather than a hand-rolled
-          footer: the primitive orders Cancel first and is safe by construction.
-          `appUpdates.bridge` is resolved here rather than carried through the
-          store so the confirm path calls the same bridge every other update
-          action uses.
-        */}
-        {activeDialog === "update-unsynced-confirm" &&
-        updateUnsyncedEpics.length > 0 &&
-        appUpdates.bridge !== null ? (
-          <ConfirmDestructiveDialog
-            blockedReason={null}
-            open
-            onOpenChange={(open) => {
-              if (!open) close();
-            }}
-            title="Install update and discard unsaved work?"
-            description={describeUnsyncableWork(updateUnsyncedEpics)}
-            cascadeSummary={null}
-            actionLabel="Install and discard"
-            isPending={false}
-            onConfirm={() => {
-              const bridge = appUpdates.bridge;
-              if (bridge === null) return;
-              const requestId = mainUpdateRequestId.current;
-              if (requestId !== null && mainUpdatePromptBridge !== null) {
-                mainUpdateRequestId.current = null;
-                close();
-                void mainUpdatePromptBridge
-                  .respondToQuitRequest({
-                    requestId,
-                    decision: "userConfirmedDiscard",
-                  })
-                  .catch((error: unknown) => {
-                    appLogger.error(
-                      "[app-update] failed to send confirmation",
-                      {},
-                      error,
-                    );
-                  });
-                return;
-              }
-              confirmAppUpdateInstall(bridge);
-            }}
-          />
-        ) : null}
-      </UpdateDialogs>
+      {activeDialog === "install-guidance" &&
+      appUpdateSnapshot.installGuidance !== null ? (
+        <InstallGuidanceDialog
+          open
+          onOpenChange={(open) => {
+            if (!open) close();
+          }}
+          guidance={appUpdateSnapshot.installGuidance}
+        />
+      ) : null}
+      {/*
+        Routed through `ConfirmDestructiveDialog` rather than a hand-rolled
+        footer: the primitive orders Cancel first and is safe by construction.
+        `appUpdates.bridge` is resolved here rather than carried through the
+        store so the confirm path calls the same bridge every other update
+        action uses.
+      */}
+      {activeDialog === "update-unsynced-confirm" &&
+      updateUnsyncedEpics.length > 0 &&
+      appUpdates.bridge !== null ? (
+        <ConfirmDestructiveDialog
+          blockedReason={null}
+          open
+          onOpenChange={(open) => {
+            if (!open) close();
+          }}
+          title="Install update and discard unsaved work?"
+          description={describeUnsyncableWork(updateUnsyncedEpics)}
+          cascadeSummary={null}
+          actionLabel="Install and discard"
+          isPending={false}
+          onConfirm={() => {
+            const bridge = appUpdates.bridge;
+            if (bridge === null) return;
+            const requestId = mainUpdateRequestId.current;
+            if (requestId !== null && mainUpdatePromptBridge !== null) {
+              mainUpdateRequestId.current = null;
+              close();
+              void mainUpdatePromptBridge
+                .respondToQuitRequest({
+                  requestId,
+                  decision: "userConfirmedDiscard",
+                })
+                .catch((error: unknown) => {
+                  appLogger.error(
+                    "[app-update] failed to send confirmation",
+                    {},
+                    error,
+                  );
+                });
+              return;
+            }
+            confirmAppUpdateInstall(bridge);
+          }}
+        />
+      ) : null}
       <UnsyncedEpicMoveDialog flow={openEpicInNewWindowFlow} />
     </>
-  );
-}
-
-/**
- * The card that asks for a newer app opens both update dialogs and stays up.
- * A card drawn while one is open takes the window's focus, so the dialog is
- * mounted again and lands above it.
- */
-function UpdateDialogs(props: { readonly children: ReactNode }): ReactNode {
-  const card = useAppUpdateCard();
-  return (
-    <WindowPromptDialogs key={card.count} promptDrawn={card.drawn}>
-      {props.children}
-    </WindowPromptDialogs>
   );
 }
 
