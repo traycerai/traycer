@@ -30,6 +30,8 @@ interface Retry {
   readonly delay: number;
 }
 
+type RequestFrame = ReadTurnFrame | ReleaseTurnFrame;
+
 function key({ kind, id }: RecordKey): string {
   return heldRecordKey(kind, id);
 }
@@ -58,18 +60,18 @@ function heldRecords(declaration: RangeDeclaration | null): RecordRef[] {
 }
 
 /**
- * One planner per attached view. On each viewport or demand change pass
- * plan() the complete set, visible groups before prefetch, even when empty.
- * Report each rejected read to sendFailed(frame) immediately. On writable,
- * plan again. Accepted reads stay pending until answered(frame), preempted
- * by a later plan or evicted with release(ids). Send those releases and
- * reset() on close. Only an explicit retry answer schedules a timed retry.
+ * One planner per subscription. Pass plan() the union of all views' demand,
+ * visible groups before prefetch, even when empty. Use release(ids) only
+ * for shared window evictions. Send either batch synchronously in order.
+ * On refusal call sendFailed(frame) for the refused and all skipped frames.
+ * Never send reads past a failed release. Plan again on writable, call
+ * answered(frame) on replies and reset() on close.
  */
 export function createTurnReadPlanner(
   scope: Pick<ReadTurnFrame, "epicId" | "chatId">,
 ): TurnReadPlanner & {
   readonly pins: readonly RangeDeclaration[];
-  sendFailed(frame: ReadTurnFrame): void;
+  sendFailed(frame: RequestFrame): void;
 } {
   const address = {
     epicId: scope.epicId,
@@ -77,6 +79,10 @@ export function createTurnReadPlanner(
     hasBinaryPayload: false,
   } as const;
   let pending = new Map<string, Pending>();
+  // A release can also evict a group with no active read. Keep the old pin
+  // only for the lifetime of the outgoing frame unless its send failed.
+  let outgoingReleases = new WeakMap<ReleaseTurnFrame, Pending | null>();
+  const retryReleases = new Map<string, Pending | null>();
   const unavailable = new Map<string, Map<string, string>>();
   const retries = new Map<string, Retry>();
   let sequence = 0;
@@ -153,15 +159,13 @@ export function createTurnReadPlanner(
   function plan(
     state: TurnReduction,
     demand: ReadonlySet<string>,
-  ): ReadTurnFrame[] {
+  ): RequestFrame[] {
     const ordered = orderedDemand(state, demand);
     for (const id of unavailable.keys())
       if (!ordered.has(id)) unavailable.delete(id);
     for (const id of retries.keys()) if (!ordered.has(id)) retries.delete(id);
     const frames: ReadTurnFrame[] = [];
-    // Reassign the bounded slots in current priority order. Retiring the
-    // request also drops its pins and stops a late denial from suppressing
-    // a later visit. A stale reply can still carry ordered manifests.
+    // Reassign the bounded slots in current priority order.
     const selected = new Map<string, Pending>();
     let large = false;
     for (const turnId of ordered) {
@@ -178,8 +182,12 @@ export function createTurnReadPlanner(
       if (!previous)
         frames.push({ kind: "readTurn", ...address, request: read.request });
     }
+    const retired = [...pending.keys()].filter((id) => !selected.has(id));
+    // The host still counts these reads. Free their slots before any new
+    // request, including a new visit to a group whose release was refused.
+    const releases = release([...retryReleases.keys(), ...retired]);
     pending = selected;
-    return frames;
+    return [...releases, ...frames];
   }
 
   function stopUnavailable(frame: TurnFrame): void {
@@ -208,6 +216,8 @@ export function createTurnReadPlanner(
     if (!read || read.request.requestId !== requestId) {
       if ([...pending.values()].some((p) => p.request.requestId === requestId))
         return null;
+      if (retryReleases.get(turnId)?.request.requestId === requestId)
+        retryReleases.set(turnId, null);
       return [];
     }
     pending.delete(turnId);
@@ -225,15 +235,18 @@ export function createTurnReadPlanner(
 
   function release(turnIds: readonly string[]): ReleaseTurnFrame[] {
     const frames: ReleaseTurnFrame[] = [];
+    outgoingReleases = new WeakMap();
     for (const turnId of new Set(turnIds)) {
+      const frame = { kind: "releaseTurn", ...address, turnId } as const;
+      outgoingReleases.set(
+        frame,
+        pending.get(turnId) ?? retryReleases.get(turnId) ?? null,
+      );
+      retryReleases.delete(turnId);
       pending.delete(turnId);
       retries.delete(turnId);
       unavailable.delete(turnId);
-      frames.push({
-        kind: "releaseTurn",
-        ...address,
-        turnId,
-      });
+      frames.push(frame);
     }
     return frames;
   }
@@ -241,16 +254,21 @@ export function createTurnReadPlanner(
   return {
     plan,
     answered,
-    sendFailed({ request }) {
-      const { turnId, requestId } = request;
+    sendFailed(frame) {
+      if (frame.kind === "releaseTurn") {
+        const read = outgoingReleases.get(frame);
+        if (read !== undefined) retryReleases.set(frame.turnId, read);
+        return;
+      }
+      const { turnId, requestId } = frame.request;
       if (pending.get(turnId)?.request.requestId !== requestId) return;
       pending.delete(turnId);
       retries.delete(turnId);
     },
     release,
     get pins() {
-      return [...pending.values()].flatMap((p) =>
-        p.declaration ? [p.declaration] : [],
+      return [...pending.values(), ...retryReleases.values()].flatMap((p) =>
+        p?.declaration ? [p.declaration] : [],
       );
     },
     get retryDelayMs() {
@@ -262,6 +280,8 @@ export function createTurnReadPlanner(
     },
     reset() {
       pending.clear();
+      outgoingReleases = new WeakMap();
+      retryReleases.clear();
       retries.clear();
       unavailable.clear();
     },
