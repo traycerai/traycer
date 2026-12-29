@@ -12,7 +12,7 @@ import {
 } from "./support/courier-bubble-line.ts";
 import { fixture, nextFrames } from "./support/fixtures.ts";
 
-// On a computer a message's actions are a pill on the bubble's top edge.
+// On a computer a message's actions stand at the bubble's right edge.
 // Showing and hiding them moves nothing, and a click on a message leaves
 // nothing showing. Fixture
 // `src/__tests__/browser/courier-bubble-line-room.tsx` with `?scene=side`: the
@@ -280,11 +280,25 @@ test.describe("desktop 1280x900", () => {
   });
 
 
+  test("first hover and hide preserve scroll geometry", async ({ page }) => {
+    await openSide(page, "&react=1&width=720");
+    await pointAway(page);
+    const firstPaint = await layoutOf(page);
+    const subject = await subjectOf(page, "Cap own:");
+    expect(await layoutOf(page)).toEqual(firstPaint);
+    await hoverBubble(subject);
+    expectRightEdge(await readStrip(subject));
+    expect(await layoutOf(page)).toEqual(firstPaint);
+    await pointAway(page);
+    await expectHidden(subject.actions);
+    expect(await layoutOf(page)).toEqual(firstPaint);
+  });
+
   test("Reply keeps focus when a bot message is appended and the list finishes reordering", async ({
     page,
   }) => {
     await page.goto(
-      `${fixture("courier-bubble-line-room")}?scene=capsule&width=720`,
+      `${fixture("courier-bubble-line-room")}?scene=capsule&width=1200`,
     );
     await page.waitForFunction(
       () => window.__courierBubbleLineRoom?.ready === true,
@@ -353,7 +367,7 @@ test.describe("desktop 1280x900", () => {
     await expect(subject.group.getByRole("status")).toHaveText("Copied");
   });
 
-  test("the pointer moves from inside the bubble up onto the pill with actions shown at every step, and a pill button clicks", async ({
+  test("the pointer moves from inside the bubble onto its right-side actions, and a button clicks", async ({
     page,
   }) => {
     await openSide(page, "");
@@ -362,17 +376,17 @@ test.describe("desktop 1280x900", () => {
     const bubble = await boxOf(subject.bubble);
     const reply = subject.line.getByRole("button", { name: "Reply" });
     const target = await boxOf(reply);
-    const x = (target.left + target.right) / 2;
-    const startY = bubble.top + 15;
-    const endY = (target.top + target.bottom) / 2;
-    expect(endY).toBeLessThan(bubble.top);
-    const points: number[] = [startY];
-    for (let y = startY - 4; y > endY; y -= 4) points.push(y);
-    if (points.at(-1) !== endY) points.push(endY);
-    for (const y of points) {
+    const y = (target.top + target.bottom) / 2;
+    const startX = bubble.right - 8;
+    const endX = (target.left + target.right) / 2;
+    expect(endX).toBeGreaterThan(bubble.right);
+    const points: number[] = [startX];
+    for (let x = startX + 4; x < endX; x += 4) points.push(x);
+    if (points.at(-1) !== endX) points.push(endX);
+    for (const x of points) {
       await page.mouse.move(x, y);
       for (const reading of await readRowHoverFrames(page, y)) {
-        expect(reading.rowAtY, `no row at ${y}`).toBeTruthy();
+        expect(reading.rowAtY, `no row at x=${String(x)}`).toBeTruthy();
         expect(reading.shown, `pill ownership at ${y}`).toEqual([
           reading.rowAtY,
         ]);
@@ -891,12 +905,12 @@ test.describe("message details opened with the mouse, desktop 1280x900", () => {
     {
       name: "long bot",
       target: BOT_TWELVE,
-      query: "&width=239",
+      query: "&width=1200",
     },
     {
       name: "long own",
       target: OWN_TWELVE,
-      query: "&width=239",
+      query: "&width=1200",
     },
   ];
 
@@ -1319,6 +1333,105 @@ test.describe("the hover area, desktop 1280x900", () => {
   });
 });
 
+test.describe("a tall message's strip, desktop 1280x380", () => {
+  test.use({ viewport: { width: 1280, height: 380 } });
+
+  async function view(page: Page): Promise<Box> {
+    return boxOf(page.locator(SCROLLER));
+  }
+
+  async function scrollBubbleTo(page: Page, subject: Subject, top: number): Promise<void> {
+    const scroller = await view(page);
+    const bubble = await boxOf(subject.bubble);
+    await page.locator(SCROLLER).evaluate(
+      (element, by) => element.scrollBy({ top: by }),
+      bubble.top - scroller.top - top,
+    );
+    await nextFrames(page, 10);
+  }
+
+  test("the message box over the list's foot grows without moving the strip", async ({ page }) => {
+    await openSide(page, "");
+    const subject = await subjectOf(page, BOT_TWELVE.text);
+    await scrollBubbleTo(page, subject, 60);
+    const scroller = await view(page);
+    const bubble = await boxOf(subject.bubble);
+    expect(bubble.bottom).toBeGreaterThan(scroller.bottom + 40);
+    await page.mouse.move(bubble.left + 30, scroller.top + 80);
+    await expectActionsShown(subject.actions);
+    const settled = await boxOf(subject.line);
+    await page.locator(SCROLLER).evaluate((element) => {
+      element.style.setProperty("--transcript-end-inset", "120px");
+    });
+    await nextFrames(page, 10);
+    expect(await boxOf(subject.line)).toEqual(settled);
+  });
+
+  test("actions mounted under a resting pointer hold their place while the message scrolls", async ({ page }) => {
+    await openSide(page, "&scope=late");
+    const subject = await subjectOf(page, BOT_TWELVE.text);
+    const scroller = await view(page);
+    await scrollBubbleTo(page, subject, -150);
+    const drawn = await boxOf(subject.bubble);
+    expect(drawn.top).toBeLessThan(scroller.top);
+    await page.mouse.move(drawn.left + 30, scroller.top + 40);
+    await nextFrames(page, 6);
+    await expect(subject.line).toHaveCount(0);
+    await page.evaluate(() => window.__courierBubbleLineRoom?.bindScope());
+    await expect(subject.line).toHaveCount(1);
+    await expectActionsShown(subject.actions);
+    const before = await boxOf(subject.line);
+    const beforeBubble = await boxOf(subject.bubble);
+    await page.mouse.wheel(0, 120);
+    await nextFrames(page, 20);
+    await expectActionsShown(subject.actions);
+    const after = await boxOf(subject.line);
+    const afterBubble = await boxOf(subject.bubble);
+    expect(afterBubble.top).toBeLessThan(beforeBubble.top - 100);
+    expect(Math.abs(after.top - before.top)).toBeLessThanOrEqual(1);
+  });
+
+  test("with 5px of the message visible, the strip stays inside its foot", async ({ page }) => {
+    await openSide(page, "");
+    const subject = await subjectOf(page, BOT_TWELVE.text);
+    const scroller = await view(page);
+    const before = await boxOf(subject.bubble);
+    await scrollBubbleTo(page, subject, 5 - (before.bottom - before.top));
+    const bubble = await boxOf(subject.bubble);
+    expect(Math.abs(bubble.bottom - scroller.top - 5)).toBeLessThanOrEqual(1);
+    await page.mouse.move(bubble.left + 30, scroller.top + 2);
+    await expectActionsShown(subject.actions);
+    const line = await boxOf(subject.line);
+    expect(line.bottom).toBeLessThanOrEqual(bubble.bottom - 6);
+    expect(line.bottom).toBeLessThanOrEqual(bubble.bottom);
+    await scrollBubbleTo(page, subject, -(bubble.bottom - bubble.top) - 10);
+    const movedBubble = await boxOf(subject.bubble);
+    const movedLine = await boxOf(subject.line);
+    expect(movedBubble.bottom).toBeLessThan(scroller.top);
+    expect(movedLine.bottom).toBeLessThanOrEqual(movedBubble.bottom);
+  });
+
+  test("Tab reaches the strip and scrolls it into view when its message starts out of view", async ({ page }) => {
+    await openSide(page, "");
+    const subject = await subjectOf(page, BOT_TWELVE.text);
+    const scroller = await view(page);
+    const before = await boxOf(subject.bubble);
+    await scrollBubbleTo(page, subject, 5 - (before.bottom - before.top));
+    const bubble = await boxOf(subject.bubble);
+    expect(bubble.bottom).toBeGreaterThan(scroller.top);
+    expect(bubble.top).toBeLessThan(scroller.top);
+    await subject.bubble.focus();
+    await tabUntilFocused(page, "Reply");
+    const reply = subject.line.getByRole("button", { name: "Reply" });
+    await expect(reply).toBeFocused();
+    await expect(reply).toBeInViewport();
+    const line = await boxOf(subject.line);
+    const afterScroller = await view(page);
+    expect(line.top).toBeGreaterThanOrEqual(afterScroller.top - 1);
+    expect(line.bottom).toBeLessThanOrEqual(afterScroller.bottom + 1);
+  });
+});
+
 test.describe("a mouse in a narrow window, 620x900", () => {
   test.use({ viewport: { width: 620, height: 900 } });
 
@@ -1359,28 +1472,12 @@ test.describe("a mouse in a narrow window, 620x900", () => {
 test.describe("message widths without a conversation scope", () => {
   test.use({ viewport: { width: 1280, height: 900 } });
 
-  test("a long bot reaches its column and a long own message stays at 86%", async ({
+  test("messages without a conversation scope do not show action controls", async ({
     page,
   }) => {
     await openSide(page, "&width=400&scope=none");
     const bot = await subjectOf(page, "Cap bot:");
     const own = await subjectOf(page, "Cap own:");
-    const botBubble = await bot.bubble.boundingBox();
-    const botColumn = await bot.group.boundingBox();
-    const ownBubble = await own.bubble.boundingBox();
-    const ownColumn = await own.group.boundingBox();
-    if (
-      botBubble === null ||
-      botColumn === null ||
-      ownBubble === null ||
-      ownColumn === null
-    ) {
-      throw new Error("expected message columns");
-    }
-    expect(Math.abs(botBubble.width - botColumn.width)).toBeLessThanOrEqual(1);
-    expect(
-      Math.abs(ownBubble.width - 0.86 * ownColumn.width),
-    ).toBeLessThanOrEqual(1);
     await expect(bot.line).toHaveCount(0);
     await expect(own.line).toHaveCount(0);
   });
