@@ -1010,7 +1010,11 @@ import {
   providersRefreshProfileStatusDowngradeV20ToV10,
 } from "@traycer/protocol/host/rate-limit/contracts";
 import { epicEditArtboardV10 } from "@traycer/protocol/host/epic/artboard-edit";
-import { epicListHtmlArtifactVersionsV10 } from "@traycer/protocol/host/epic/html-artifact-versions";
+import {
+  epicListHtmlArtifactVersionsUpgradeV10ToV11,
+  epicListHtmlArtifactVersionsV10,
+  epicListHtmlArtifactVersionsV11,
+} from "@traycer/protocol/host/epic/html-artifact-versions";
 import { epicListFileArtifactVersionsV10 } from "@traycer/protocol/host/epic/file-artifact-versions";
 import { epicReadArtifactObjectV10 } from "@traycer/protocol/host/epic/artifact-objects";
 import { epicReadDeletedChatsV10 } from "@traycer/protocol/host/epic/deleted-chats";
@@ -12422,11 +12426,16 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   },
   "epic.listHtmlArtifactVersions": {
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: epicListHtmlArtifactVersionsV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: epicListHtmlArtifactVersionsV11,
+          upgradeFromPreviousVersion:
+            epicListHtmlArtifactVersionsUpgradeV10ToV11,
         },
       },
       downgradePathsFromLatest: {},
