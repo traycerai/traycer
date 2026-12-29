@@ -5466,7 +5466,9 @@ function changedMirrorBase(
   mirrorBase: LandingDraftTab["mirrorBase"],
 ) {
   return mirrorBase &&
-    (draft.mirrorBase?.scope !== mirrorBase.scope || draft.mirrorOutstanding)
+    (draft.mirrorBase?.scope !== mirrorBase.scope ||
+      (!draft.mirrorBase.portableSettings && mirrorBase.portableSettings) ||
+      draft.mirrorOutstanding)
     ? { mirrorBase, mirrorOutstanding: undefined }
     : {};
 }
@@ -5675,6 +5677,9 @@ function incomingClosedState(
   existing: LandingDraftTab | undefined,
 ): boolean {
   if (existing === undefined) return portableClosed;
+  // A refused create returns the submitted draft to this tab. Preserve
+  // the local view through a peer close, including a deliberate local close.
+  if (existing.keepSubmittedContent) return existing.closed;
   // Foreign to the placement: a replica, or an own row adopted on a host
   // the landing placement has auto-followed away from. Its close and
   // reopen are local view state (`closeDraft` / `openDraft`), so the old
