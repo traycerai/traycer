@@ -708,9 +708,9 @@ export const epicCommentThreadRecordSchemaPreBoardSpot = lazySchema(() =>
   }),
 );
 /**
- * 1.11 adds the board a canvas-point anchor is on; 1.10 stays frozen. The rows
- * of 2.0 grew by both in place: every field is optional and the rows are not
- * strict, so an app released without them drops them.
+ * 1.11 adds the board a canvas-point anchor is on; 1.10 stays frozen. On the
+ * second major both arrive with 2.1: 2.0.0 released 2.0, which stays at the
+ * rows of 1.8.
  */
 export const epicCommentThreadRecordSchema = lazySchema(() =>
   commentThreadWireSchema.extend({
@@ -1562,7 +1562,7 @@ const epicStateSubscribeSnapshotFrameSchemaV20 = lazySchema(() =>
     reconciledWithCloud: z.boolean(),
     epicMeta: epicStateMetaProjectionSchema,
     /** Every LIVE thread on this epic. Removed threads are simply absent. */
-    commentThreads: z.array(epicCommentThreadRecordSchema),
+    commentThreads: z.array(epicCommentThreadRecordSchemaPreBesideQuote),
     ...epicLaneTextFrameFields,
   }),
 );
@@ -1574,7 +1574,7 @@ const epicStateSubscribeDeltaFrameSchemaV20 = lazySchema(() =>
     ...epicLaneEpochFrameFields,
     /** Exactly the held position plus one; see the cursor note above. */
     seq: epicLanePositionSchema,
-    commentThreadUpserts: z.array(epicCommentThreadRecordSchema),
+    commentThreadUpserts: z.array(epicCommentThreadRecordSchemaPreBesideQuote),
     commentThreadRemovals: z.array(epicCommentThreadRemovalSchema),
     epicMeta: epicStateMetaPatchSchema.nullable(),
     ...epicLaneTextFrameFields,
@@ -1614,17 +1614,15 @@ function refineDeltaCarriesChangeV20(
   });
 }
 
-const epicStateServerFrameSchemasV20 = [
-  epicStateSubscribeSnapshotFrameSchemaV20,
-  epicStateSubscribeResumedFrameSchemaV10,
-  epicStateSubscribeDeltaFrameSchemaV20,
-  epicStateSubscribeTrustChangedFrameSchemaV10,
-  z.object({ kind: z.literal("pong"), ...epicLaneTextFrameFields }),
-] as const;
-
 export const epicStateSubscribeServerFrameSchemaV20 = lazySchema(() =>
   z
-    .discriminatedUnion("kind", epicStateServerFrameSchemasV20)
+    .discriminatedUnion("kind", [
+      epicStateSubscribeSnapshotFrameSchemaV20,
+      epicStateSubscribeResumedFrameSchemaV10,
+      epicStateSubscribeDeltaFrameSchemaV20,
+      epicStateSubscribeTrustChangedFrameSchemaV10,
+      z.object({ kind: z.literal("pong"), ...epicLaneTextFrameFields }),
+    ])
     .superRefine(refineDeltaCarriesChangeV20),
 );
 export type EpicStateSubscribeServerFrameV20 = z.infer<
@@ -1642,10 +1640,25 @@ export const epicStateSubscribeV20 = defineStreamRpcContract({
 /** The minor supporting artifact change notices outside the projected cursor. */
 export const EPIC_STATE_ARTIFACT_NOTICES_MINOR = 1;
 
+/** 2.1 also carries the words beside a quote and the board a spot is on. */
+const epicStateSubscribeSnapshotFrameSchemaV21 = lazySchema(() =>
+  epicStateSubscribeSnapshotFrameSchemaV20.extend({
+    commentThreads: z.array(epicCommentThreadRecordSchema),
+  }),
+);
+const epicStateSubscribeDeltaFrameSchemaV21 = lazySchema(() =>
+  epicStateSubscribeDeltaFrameSchemaV20.extend({
+    commentThreadUpserts: z.array(epicCommentThreadRecordSchema),
+  }),
+);
 export const epicStateSubscribeServerFrameSchemaV21 = lazySchema(() =>
   z
     .discriminatedUnion("kind", [
-      ...epicStateServerFrameSchemasV20,
+      epicStateSubscribeSnapshotFrameSchemaV21,
+      epicStateSubscribeResumedFrameSchemaV10,
+      epicStateSubscribeDeltaFrameSchemaV21,
+      epicStateSubscribeTrustChangedFrameSchemaV10,
+      z.object({ kind: z.literal("pong"), ...epicLaneTextFrameFields }),
       epicArtifactsChangedSchema,
     ])
     .superRefine(refineDeltaCarriesChangeV20),
