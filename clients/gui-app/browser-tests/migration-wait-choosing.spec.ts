@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { fixture } from "./support/fixtures.ts";
+import { boxOf, fixture } from "./support/fixtures.ts";
 
 interface SeedChat {
   readonly id: string;
@@ -105,8 +105,7 @@ test("keeps the list inside the dialog and opens a hovered middle row", async ({
   await page.getByRole("button", { name: "Change to… Bot 3" }).click();
   const list = page.getByRole("listbox", { name: "Change to" });
   await list.waitFor();
-  const listBounds = await list.boundingBox();
-  if (listBounds === null) throw new Error("choice list has no bounds");
+  const listBounds = await boxOf(list);
   await page.mouse.move(listBounds.x + 12, listBounds.y + 12);
   await page.mouse.wheel(60, 0);
   const scrollOffsets = await dialog.evaluate((element) =>
@@ -160,8 +159,7 @@ test("keeps search at the same height while filtering the choice list", async ({
   await expect(list.getByRole("option")).toHaveCount(2);
   await expect(list.getByRole("option").nth(0)).toHaveText("A bot of its own");
   await expect(list.getByRole("option").nth(1)).toHaveText("Bot 12");
-  const after = await search.boundingBox();
-  expect(after?.y).toBeCloseTo(stableY, 0);
+  expect((await boxOf(search)).y).toBeCloseTo(stableY, 0);
 });
 
 /** Tab alone tells nothing: Chrome goes on from where the lost focus was. */
@@ -333,16 +331,9 @@ async function expectInsideDialog(
   dialog: Locator,
   child: Locator,
 ): Promise<void> {
-  const [dialogBounds, childBounds] = await Promise.all([
-    dialog.boundingBox(),
-    child.boundingBox(),
-  ]);
-  expect(dialogBounds).not.toBeNull();
-  expect(childBounds).not.toBeNull();
-  expect(childBounds?.x).toBeGreaterThanOrEqual((dialogBounds?.x ?? 0) - 1);
-  expect(childBounds?.x + childBounds?.width).toBeLessThanOrEqual(
-    (dialogBounds?.x ?? 0) + (dialogBounds?.width ?? 0) + 1,
-  );
+  const [around, box] = await Promise.all([boxOf(dialog), boxOf(child)]);
+  expect(box.x).toBeGreaterThanOrEqual(around.x - 1);
+  expect(box.x + box.width).toBeLessThanOrEqual(around.x + around.width + 1);
 }
 
 test("keeps close and progress inside a narrow pane with a long name", async ({
@@ -389,13 +380,11 @@ test("keeps close and progress inside a narrow pane with a long name", async ({
     ),
   ).toBe(true);
   // The long name has a line of its own, and "Undo" stands behind the words.
-  const words = await dialog
-    .getByText("will be a worker", { exact: true })
-    .boundingBox();
-  const undo = await dialog.getByRole("button", { name: "Undo" }).boundingBox();
-  expect(words).not.toBeNull();
-  expect(undo).not.toBeNull();
-  expect(Math.abs((words?.y ?? 0) - (undo?.y ?? 100))).toBeLessThanOrEqual(1);
+  const [words, undo] = await Promise.all([
+    boxOf(dialog.getByText("will be a worker", { exact: true })),
+    boxOf(dialog.getByRole("button", { name: "Undo" })),
+  ]);
+  expect(Math.abs(words.y - undo.y)).toBeLessThanOrEqual(1);
 });
 
 test("brings a moved and a late-refused chat into the visible rows", async ({
