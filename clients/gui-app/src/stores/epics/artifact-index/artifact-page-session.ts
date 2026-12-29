@@ -142,6 +142,39 @@ function answeredRefreshGeneration(
     : startedGeneration;
 }
 
+function windowReadStalled(
+  before: ArtifactPageCache,
+  after: ArtifactPageCache,
+  input: EpicIndexReadRequest,
+  response: EpicIndexReadResponse,
+): boolean {
+  let shortWindow = false;
+  for (const [
+    index,
+    { position, sort, offset, limit },
+  ] of input.windows.entries()) {
+    const { rows, total } = response.windows[index];
+    if (
+      rows.length > 0 &&
+      !artifactPageWindowIsReusable(before, {
+        position,
+        sort,
+        offset,
+        limit: rows.length,
+      })
+    )
+      return false;
+
+    const expected = Math.max(0, Math.min(limit, total - offset));
+    if (
+      rows.length < expected &&
+      !artifactPageWindowIsReusable(after, { position, sort, offset, limit })
+    )
+      shortWindow = true;
+  }
+  return shortWindow;
+}
+
 function plannedRead(
   cache: ArtifactPageCache,
   demand: ArtifactPageDemand,
@@ -447,6 +480,12 @@ export function createArtifactPageSession(
         artifactPageWindowIsReusable(drawn, window),
       );
     scope.revealWithView = false;
+    if (windowReadStalled(cache, next, input, response)) {
+      // Preserve the partial drawing while the usual retry delay runs.
+      // A notice already queued during this read can still ask immediately.
+      publish(next, flight.replyTime, undefined);
+      return "retry";
+    }
     scope.reading = null;
     if (hasMissingData(next)) request(scope, false);
     else schedule(scope);

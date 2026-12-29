@@ -173,20 +173,17 @@ function heldContent(
   previous: IndexPin | null,
   grade: EpicIndexPinGrade,
 ): IndexPinContentWithRefs | null {
-  if (grade === "row" || answer === null || answer.state === "deleted")
-    return null;
+  if (grade === "row" || answer?.state !== "live") return null;
+  if (answer.content !== null && answer.content.coverage !== "unavailable")
+    return answer.content;
   const last = previousLivePin(previous);
-  if (answer.state === "live") {
-    if (answer.content !== null && answer.content.coverage !== "unavailable")
-      return answer.content;
-    if (
-      last === null ||
-      answer.row.artifact.createdAt !== last.row.artifact.createdAt ||
-      answer.row.artifact.kind !== last.row.artifact.kind
-    )
-      return null;
-  }
-  const content = last?.content ?? null;
+  if (
+    last === null ||
+    answer.row.artifact.createdAt !== last.row.artifact.createdAt ||
+    answer.row.artifact.kind !== last.row.artifact.kind
+  )
+    return null;
+  const content = last.content;
   if (content !== null && content.coverage !== "unavailable") return content;
   return previous?.retainedContent ?? null;
 }
@@ -197,6 +194,8 @@ function pinFromPage(
   confirmation: number | null,
   grade: EpicIndexPinGrade,
 ): IndexPin {
+  const oldRow =
+    answer?.state === "unknownId" ? previousLivePin(previous) : null;
   return {
     grade,
     answeredGrade: answer === null ? null : grade,
@@ -205,10 +204,7 @@ function pinFromPage(
     // Published deletion remains evidence while its refresh is in flight.
     answer:
       confirmation !== null || answer?.state === "deleted" ? answer : null,
-    previous:
-      answer?.state === "unknownId"
-        ? (previousLivePin(previous) ?? answer)
-        : answer,
+    previous: oldRow === null ? answer : withoutAnswerContent(oldRow),
     retainedContent: heldContent(answer, previous, grade),
   };
 }
@@ -256,7 +252,7 @@ export function createArtifactPageReaders(
   const refused = new Set<string>();
   const refuseListeners = new Map<string, Set<() => void>>();
   const owner = Symbol();
-  let locate: Locate | null = null;
+  const locates = new Map<string, Locate>();
   let disposed = false;
   let held = false;
   let scheduled = false;
@@ -371,11 +367,17 @@ export function createArtifactPageReaders(
     });
   }
 
-  function finishLocate(outcome: IndexLocateOutcome): void {
-    const pending = locate;
-    locate = null;
-    pending?.reply(outcome);
+  function finishLocate(purpose: string, outcome: IndexLocateOutcome): void {
+    const pending = locates.get(purpose);
+    if (pending === undefined) return;
+    locates.delete(purpose);
+    pending.reply(outcome);
     schedule();
+  }
+
+  function cancelLocates(): void {
+    for (const purpose of locates.keys())
+      finishLocate(purpose, { kind: "cancelled" });
   }
 
   function refuseUnanswered(cache: ArtifactPageCache): void {
@@ -389,11 +391,12 @@ export function createArtifactPageReaders(
   }
 
   function answerLocate(state: ArtifactPageState, changedScope: boolean): void {
-    if (locate === null) return;
     if (changedScope || state.status === "unavailable") {
-      finishLocate({ kind: "cancelled" });
+      cancelLocates();
       return;
     }
+    const locate = locates.values().next().value;
+    if (locate === undefined) return;
     const reply = state.cache.reveal;
     if (
       reply?.answer.artifactId !== locate.artifactId ||
@@ -404,7 +407,7 @@ export function createArtifactPageReaders(
       return;
     const { answer, revision } = reply;
     const missing = answer.result === "unknown" ? "unknownId" : "deleted";
-    finishLocate({
+    finishLocate(locate.purpose, {
       kind: "answer",
       answer:
         answer.result === "found"
@@ -486,8 +489,10 @@ export function createArtifactPageReaders(
     for (const id of labelHolders.keys()) {
       if (!holders.has(id) && labelNeedsRead(state.cache, id)) ids.push(id);
     }
+    // The page request can carry just the oldest pending reveal.
+    const locate = locates.values().next().value;
     const reveal =
-      locate === null
+      locate === undefined
         ? undefined
         : { artifactId: locate.artifactId, sort: locate.sort };
     const wanted =
@@ -698,16 +703,16 @@ export function createArtifactPageReaders(
       };
     },
     locate(purpose, artifactId, sort) {
-      if (locate !== null) finishLocate({ kind: "cancelled" });
       if (disposed) return Promise.resolve({ kind: "cancelled" });
+      finishLocate(purpose, { kind: "cancelled" });
       return new Promise((reply) => {
-        locate = { purpose, artifactId, sort, reply };
+        locates.set(purpose, { purpose, artifactId, sort, reply });
         schedule();
         pages.retryMissing();
       });
     },
     cancelLocate(purpose) {
-      if (locate?.purpose === purpose) finishLocate({ kind: "cancelled" });
+      finishLocate(purpose, { kind: "cancelled" });
     },
     setTaskSelectionHeld(value) {
       if (value === held || disposed) return;
@@ -724,7 +729,7 @@ export function createArtifactPageReaders(
       disposed = true;
       unsubscribe();
       for (const cancel of [...waits]) cancel();
-      finishLocate({ kind: "cancelled" });
+      cancelLocates();
       holders.clear();
       labelHolders.clear();
       for (const level of levels.values()) {
