@@ -457,6 +457,12 @@ export function useComposerToolbarStore(
       models,
       modelsLoaded: loaded,
       modelsFailed: failed,
+      // The cloud list and the installation gate say nothing about the guest's answer.
+      guestModelsAnswered:
+        registerAs === "landing" &&
+        sandboxRunTarget === null &&
+        !modelsQuery.isPlaceholderData &&
+        (modelsQuery.data !== undefined || modelsQuery.isError),
       chatLineCarriesAutoMode,
       ultracodeCarried,
       keepsUnavailablePick,
@@ -469,6 +475,10 @@ export function useComposerToolbarStore(
     models,
     loaded,
     failed,
+    registerAs,
+    modelsQuery.isPlaceholderData,
+    modelsQuery.data,
+    modelsQuery.isError,
     currentPack,
     newBotRetry,
     held,

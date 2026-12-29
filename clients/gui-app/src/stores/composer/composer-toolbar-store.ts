@@ -119,6 +119,7 @@ export interface ComposerToolbarCatalog {
   readonly modelsLoaded: boolean;
   /** Discovery settled without any catalog for this account. */
   readonly modelsFailed: boolean;
+  readonly guestModelsAnswered?: boolean;
   readonly newBotPack?: NewBotPack | null;
   readonly waitingForPack?: boolean;
   readonly newBotRetry?: boolean;
@@ -202,6 +203,13 @@ export interface ComposerToolbarState extends ComposerToolbarDerived {
    * effort also wait for their account's catalog before reaching persistence.
    */
   readonly pendingSettingsEmit: boolean;
+  /** Display only, never a model row or evidence of guest capabilities. */
+  readonly handoffLabel: {
+    readonly hostId: string;
+    readonly harnessId: HarnessModelSelection["harnessId"];
+    readonly modelSlug: string;
+    readonly name: string;
+  } | null;
   /**
    * The sandbox this composer's send runs on instead of its host: one staged
    * for a new task, or the resting sandbox a chat's next message wakes;
@@ -478,6 +486,7 @@ export function createComposerToolbarStore(
     const update = (patch: Partial<ComposerToolbarValues>): void => {
       const state = get();
       const values = { ...state.values, ...patch };
+      const handoffLabel = patch.selection ? null : state.handoffLabel;
       const derived = deriveToolbarState(
         values,
         state.catalog,
@@ -524,7 +533,7 @@ export function createComposerToolbarStore(
               (purpose === "setting" || !state.catalog.modelsFailed))))
       ) {
         pendingSettingsLifetime = captureAccountWriteLifetime();
-        set({ values, ...derived, pendingSettingsEmit: true });
+        set({ values, ...derived, handoffLabel, pendingSettingsEmit: true });
         return;
       }
       const { values: releasedValues, derived: releasedDerived } =
@@ -540,6 +549,7 @@ export function createComposerToolbarStore(
       set({
         values: releasedValues,
         ...releasedDerived,
+        handoffLabel,
         pendingSettingsEmit: false,
       });
       const releasedSettings = withoutDefaultAccount(
@@ -560,6 +570,7 @@ export function createComposerToolbarStore(
       onSettingsChange: input.onSettingsChange,
       pendingSettingsEmit: false,
       sandboxRunTarget: null,
+      handoffLabel: null,
       pickDownloading: false,
       onShownPickKept: null,
       modelHeld: false,
@@ -864,7 +875,7 @@ function resolveReleasedToolbarState(input: {
   };
 }
 
-function catalogMatchesSelection(
+export function catalogMatchesSelection(
   catalog: ComposerToolbarCatalog,
   selection: HarnessModelSelection,
 ): boolean {
@@ -1394,6 +1405,7 @@ function sameCatalog(
     // otherwise be skipped here, stranding a deferred emit that never flushes.
     a.modelsLoaded === b.modelsLoaded &&
     a.modelsFailed === b.modelsFailed &&
+    a.guestModelsAnswered === b.guestModelsAnswered &&
     a.defaultsSignedOutAccount === b.defaultsSignedOutAccount &&
     // A pick kept or swapped is a different presented selection: a stage
     // written, or a sandbox's row answering after its catalog, changes
