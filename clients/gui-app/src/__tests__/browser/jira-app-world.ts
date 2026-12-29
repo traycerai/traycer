@@ -96,7 +96,12 @@ export class JiraAppWorld {
       case "jira-apps.list":
         return Promise.resolve({
           kind: "ok",
-          answer: { op: request.op, available: true, bots: [...this.bots] },
+          answer: {
+            op: request.op,
+            available: true,
+            // What moves later must not change an answer already given.
+            bots: structuredClone(this.bots),
+          },
         });
       case "jira-app.get":
         return Promise.resolve({

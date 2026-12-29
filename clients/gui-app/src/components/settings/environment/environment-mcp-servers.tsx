@@ -17,6 +17,7 @@ import {
   useConnectorPageUsage,
   type ConnectorUsageRead,
 } from "@/hooks/bot-connectors/use-connector-usage-query";
+import type { JiraAppBot } from "@/hooks/bot-connectors/use-jira-app-bots-query";
 import { useGitlabAccountsIn } from "@/hooks/environment/use-gitlab-projects";
 import { useHostOverridesSummaryReadQuery } from "@/hooks/environment/use-host-overrides-summary-query";
 import { useEnvironmentReachLine } from "./environment-reach-line";
@@ -129,6 +130,10 @@ import {
   DisconnectJiraDialog,
   type JiraBotAsked,
 } from "./jira-bots";
+import {
+  useFollowedJiraRow,
+  useJiraBotsWaiting,
+} from "./use-jira-bots-waiting";
 import {
   botsStopping,
   attemptFailure,
@@ -1266,7 +1271,15 @@ function EnvironmentMcpServers({
     name,
   );
   const listedTeams = teamsForList(allListings, teamsRead);
-  const listings = ownAppsListings(allListings, teamsRead.connection);
+  const { listings, awaited: jiraAwaited } = useJiraBotsWaiting(
+    ownAppsListings(allListings, teamsRead.connection),
+    {
+      environmentId,
+      canEdit,
+      windowOpen: jiraAsked !== null,
+      servicesReadAt: services.readAt,
+    },
+  );
   const firstBotPicker = useFirstBotPicker({
     environmentId: usageEnvId,
     canEdit,
@@ -1274,6 +1287,9 @@ function EnvironmentMcpServers({
     usage,
   });
   const savedRow = useSavedRow(listings, search, setSearch);
+  useFollowedJiraRow(listings, jiraAsked !== null, (key) =>
+    savedRow.note({ key }, null),
+  );
   const { disconnect, setDisconnect } = useServiceDisconnect(
     canEdit &&
       query.isSuccess &&
@@ -1930,8 +1946,11 @@ function EnvironmentMcpServers({
       });
     },
     onAddToTeam: openedAddToTeam,
-    onAddJiraBot: ({ key }: ConnectorListing, opener: HTMLElement): void =>
-      setJiraAsked({ key, opener }),
+    onAddJiraBot: (
+      { key }: ConnectorListing,
+      opener: HTMLElement,
+      goesOnWith: JiraAppBot | null,
+    ): void => setJiraAsked({ key, opener, goesOnWith }),
     teams,
   };
   return (
@@ -1982,6 +2001,7 @@ function EnvironmentMcpServers({
             addingKey={addingKey}
             offersServices={!combinedUnavailable}
             teams={listedTeams}
+            jiraAwaited={jiraAwaited}
             saved={savedRow.count}
             search={search}
             onSearch={setSearch}
