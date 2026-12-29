@@ -13,10 +13,6 @@ import {
   type QueryClient,
   type UseQueryResult,
 } from "@tanstack/react-query";
-import {
-  connectorCatalogueIdForProvider,
-  connectorOffered,
-} from "@traycer/protocol/environment/connector-catalogue";
 import type { ConnectorTriggerDescriptors } from "@traycer/protocol/environment/connector-trigger-descriptors";
 import { eventsAfterReplacing } from "@traycer/protocol/environment/connector-trigger-replacement";
 import type { ProposedStart } from "@/components/task-bots/bot-settings-dialog-store";
@@ -342,13 +338,7 @@ export function useBotTriggers(input: {
     );
   }, []);
   const available = read.visible.filter(
-    ({ provider, connected }) =>
-      !unread(provider) &&
-      setByHand(provider) &&
-      (connected ||
-        connectorOffered(
-          connectorCatalogueIdForProvider(provider) ?? provider,
-        )),
+    ({ provider }) => !unread(provider) && setByHand(provider),
   );
   const planned = servicesForWrites(available, closed);
   const stamp = heldStamp(bot, viewer);

@@ -32,6 +32,7 @@ import { SandboxRemovedLine } from "@/components/task-bots/sandbox-removed-line"
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import {
+  canAddTrigger,
   eventBindings,
   serviceOf,
 } from "@/hooks/bot-triggers/bot-trigger-model";
@@ -321,7 +322,7 @@ function offersTriggers(props: SectionProps): boolean {
   return (
     props.sandboxRemoved !== true &&
     (webhooks?.offered === true ||
-      (controller.canEdit && controller.available.length > 0))
+      (controller.canEdit && controller.available.some(canAddTrigger)))
   );
 }
 
@@ -397,7 +398,9 @@ function ServiceChooser(props: {
         <WebhookServiceRow form={props.webhooks} disabled={controller.saving} />
       }
       services={
-        controller.canEdit || controller.saving ? controller.available : []
+        controller.canEdit || controller.saving
+          ? controller.available.filter(canAddTrigger)
+          : []
       }
       disabled={controller.saving}
       onPick={(picked) => {

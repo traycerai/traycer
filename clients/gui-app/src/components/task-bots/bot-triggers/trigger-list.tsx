@@ -11,6 +11,7 @@ import {
 } from "@/components/task-bots/bot-triggers/trigger-row";
 import { Button } from "@/components/ui/button";
 import {
+  canAddTrigger,
   serviceLabels,
   serviceOf,
 } from "@/hooks/bot-triggers/bot-trigger-model";
@@ -90,7 +91,9 @@ export function TriggerList(props: {
                 className={undefined}
               />
             )}
-            {mayReconnect && !props.readOnly ? (
+            {mayReconnect &&
+            !props.readOnly &&
+            (!byPerson || canAddTrigger(service)) ? (
               <Button
                 type="button"
                 size="sm"

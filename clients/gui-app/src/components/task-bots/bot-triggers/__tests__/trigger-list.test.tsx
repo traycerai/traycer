@@ -72,6 +72,7 @@ import {
   type MountOptions,
   type Server,
 } from "./bot-triggers-test-support";
+import { PAGERDUTY, pagerDutyRow } from "./pagerduty-trigger-test-support";
 import {
   PROJECTS,
   SENTRY_FORM,
@@ -262,8 +263,11 @@ function rowSummaries(): string[] {
 }
 
 let transport: OwnEnvironmentTransport | null = null;
-/** Why the Connectors list says GitLab is off. Null: the list has no GitLab. */
-let gitlabOff: { readonly statusReason: string | null } | null = null;
+/** Why the Connectors list says a service is off, if listed. */
+let serviceOff: {
+  readonly provider: "gitlab" | "pagerduty";
+  readonly statusReason: string | null;
+} | null = null;
 
 const GITLAB_OFF: BotTriggerServiceAdvertisement = {
   ...LINEAR_DISCONNECTED,
@@ -278,12 +282,12 @@ const GITLAB_ROW = stored({
 });
 
 function connectorServices(environmentId: string): Response {
-  if (gitlabOff === null) return jsonResponse(200, { connectors: [] });
+  if (serviceOff === null) return jsonResponse(200, { connectors: [] });
   const installKey = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
   return jsonResponse(200, {
     connectors: [
       {
-        catalogueId: "gitlab",
+        catalogueId: serviceOff.provider,
         tools: null,
         events: {
           status: "disconnected",
@@ -291,12 +295,12 @@ function connectorServices(environmentId: string): Response {
             {
               id: installKey,
               environmentId,
-              provider: "gitlab",
+              provider: serviceOff.provider,
               vendorAccountId: "42",
               vendorAccountLabel: "Acme",
               botAddress: null,
               status: "disconnected",
-              statusReason: gitlabOff.statusReason,
+              statusReason: serviceOff.statusReason,
             },
           ],
         },
@@ -360,7 +364,7 @@ afterEach(() => {
   __getOpenEpicRegistryForTests().disposeAll();
   transport?.restore();
   transport = null;
-  gitlabOff = null;
+  serviceOff = null;
   resetNegotiatedManifests();
   endTriggersTest();
 });
@@ -753,7 +757,60 @@ describe("Trigger list mentions and author names", () => {
   });
 });
 
+async function settledConnectorRead(queryClient: QueryClient): Promise<void> {
+  await waitFor(() => {
+    expect(
+      transport?.requests.some(({ url }) =>
+        url.pathname.endsWith("/connector-services"),
+      ),
+    ).toBe(true);
+    expect(queryClient.isFetching()).toBe(0);
+  });
+}
+
 describe("Trigger list access ended and layout", () => {
+  it.each(["credential_revoked", null])(
+    "keeps a saved PagerDuty trigger and offers recovery only after access ended (%s)",
+    async (statusReason) => {
+      serviceOff = { provider: "pagerduty", statusReason };
+      await installEnvironmentRole("editor");
+      const reconnected: ConnectorProviderId[] = [];
+      const binding = pagerDutyRow("p1", "all", [
+        { kind: "incident.triggered", parameters: {} },
+      ]);
+      const queryClient = mountSection(createServer({ bindings: [binding] }), {
+        ...BASE,
+        services: [
+          {
+            ...PAGERDUTY,
+            connected: false,
+            installKey: null,
+            accountName: null,
+          },
+        ],
+        onReconnect: (provider) => reconnected.push(provider),
+      });
+
+      await settledConnectorRead(queryClient);
+      expect(rowSummaries()).toHaveLength(1);
+      expect(screen.queryByRole("button", { name: "Add by hand" })).toBeNull();
+      if (statusReason === null) {
+        expect(screen.getByText("PagerDuty isn't connected")).toBeTruthy();
+        expect(
+          screen.queryByRole("button", {
+            name: /Connect PagerDuty|Reconnect PagerDuty/,
+          }),
+        ).toBeNull();
+      } else {
+        expect(screen.getByText("PagerDuty access ended")).toBeTruthy();
+        fireEvent.click(
+          await screen.findByRole("button", { name: "Reconnect PagerDuty" }),
+        );
+        expect(reconnected).toEqual(["pagerduty"]);
+      }
+    },
+  );
+
   it("shows one access-ended line for two rows of the same non-Sentry service and calls Reconnect for the chosen service", async () => {
     await installEnvironmentRole("editor");
     const reconnected: ConnectorProviderId[] = [];
@@ -805,7 +862,7 @@ describe("Trigger list access ended and layout", () => {
   });
 
   it("offers Connect, and names no failure, after a person's own Disconnect", async () => {
-    gitlabOff = { statusReason: null };
+    serviceOff = { provider: "gitlab", statusReason: null };
     await installEnvironmentRole("editor");
     const reconnected: ConnectorProviderId[] = [];
     mountSection(createServer({ bindings: [GITLAB_ROW] }), {
@@ -828,7 +885,7 @@ describe("Trigger list access ended and layout", () => {
   });
 
   it("offers Reconnect when the service ended the access", async () => {
-    gitlabOff = { statusReason: "credential_revoked" };
+    serviceOff = { provider: "gitlab", statusReason: "credential_revoked" };
     await installEnvironmentRole("editor");
     const queryClient = mountSection(createServer({ bindings: [GITLAB_ROW] }), {
       ...BASE,
@@ -836,14 +893,7 @@ describe("Trigger list access ended and layout", () => {
     });
 
     await screen.findByRole("button", { name: "Reconnect GitLab" });
-    await waitFor(() => {
-      expect(
-        transport?.requests.some(({ url }) =>
-          url.pathname.endsWith("/connector-services"),
-        ),
-      ).toBe(true);
-      expect(queryClient.isFetching()).toBe(0);
-    });
+    await settledConnectorRead(queryClient);
 
     expect(screen.getByRole("alert").textContent).toBe("GitLab access ended");
     expect(screen.queryByText("GitLab isn't connected")).toBeNull();
