@@ -51,10 +51,10 @@ async function expectStacked(targets: ReadonlyArray<Locator>): Promise<void> {
   }
 }
 
-/** `target` stands within the sides of the transcript column holding it. */
+/** The target and non-action content stay inside the transcript column and list. */
 async function expectInColumn(target: Locator): Promise<void> {
   const sides = await target.evaluate((element) => {
-    const column = element.closest(".chat-transcript-column");
+    const column = element.closest<HTMLElement>(".chat-transcript-column");
     if (column === null) throw new Error("Missing transcript column");
     const bounds = element.getBoundingClientRect();
     const around = column.getBoundingClientRect();
@@ -63,30 +63,37 @@ async function expectInColumn(target: Locator): Promise<void> {
         '[data-testid="courier-bubble-line"]',
       ),
     );
-    const actionRight = actions.reduce(
-      (right, action) => Math.max(right, action.getBoundingClientRect().right),
-      around.right,
-    );
     const scroller = column.closest<HTMLElement>(
       '[data-testid="chat-messages-scroll"]',
     );
     if (scroller === null) throw new Error("Missing chat scroller");
     const scroll = scroller.getBoundingClientRect();
     const listRight = scroll.left + scroller.clientLeft + scroller.clientWidth;
+    const scrollerOverflow = scroller.scrollWidth - scroller.clientWidth;
+    const actionsInsideList = actions.every(
+      (action) => action.getBoundingClientRect().right <= listRight + 0.5,
+    );
+    const displays = actions.map((action) => action.style.display);
+    let overflow: number;
+    try {
+      for (const action of actions) action.style.display = "none";
+      overflow = column.scrollWidth - column.clientWidth;
+    } finally {
+      actions.forEach((action, index) => {
+        action.style.display = displays[index];
+      });
+    }
     return {
       pastLeft: around.left - bounds.left,
       pastRight: bounds.right - around.right,
-      overflow: column.scrollWidth - column.clientWidth,
-      allowedOverflow: Math.max(0, actionRight - around.right),
-      scrollerOverflow: scroller.scrollWidth - scroller.clientWidth,
-      actionsInsideList: actions.every(
-        (action) => action.getBoundingClientRect().right <= listRight + 0.5,
-      ),
+      overflow,
+      scrollerOverflow,
+      actionsInsideList,
     };
   });
   expect(sides.pastLeft).toBeLessThanOrEqual(0.5);
   expect(sides.pastRight).toBeLessThanOrEqual(0.5);
-  expect(sides.overflow).toBeLessThanOrEqual(sides.allowedOverflow + 0.5);
+  expect(sides.overflow).toBeLessThanOrEqual(0);
   expect(sides.scrollerOverflow).toBe(0);
   expect(sides.actionsInsideList).toBe(true);
 }

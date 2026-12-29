@@ -483,6 +483,7 @@ test.describe("message actions at the right", () => {
         width > 700
           ? await actionControl(group)
           : group.getByRole("button", { name: "Message actions" });
+      const line = group.getByTestId("courier-bubble-line");
       const bubbleBox = await boxOf(bubble);
       const targetBox = await boxOf(target);
       const steps = 8;
@@ -492,7 +493,7 @@ test.describe("message actions at the right", () => {
         const y = (bubbleBox.top + bubbleBox.bottom) / 2;
         await page.mouse.move(x, y);
         await expect(target).toBeVisible();
-        if (width > 700) await expect(target).toHaveCSS("opacity", "1");
+        await expect(line).toHaveCSS("opacity", "1");
       }
     }
   });
@@ -1371,10 +1372,31 @@ test.describe("message actions at the right", () => {
     ).toBeVisible();
     const more = own.getByRole("button", { name: "Show more" });
     await expect(more).toBeVisible();
-    await more.click();
+    const clickAtStableCenter = async (control: Locator): Promise<void> => {
+      await control.scrollIntoViewIfNeeded();
+      await expect
+        .poll(async () => {
+          const first = await boxOf(control);
+          await nextFrames(page, 1);
+          const second = await boxOf(control);
+          return (
+            Math.abs(first.left - second.left) < 0.5 &&
+            Math.abs(first.top - second.top) < 0.5 &&
+            Math.abs(first.right - second.right) < 0.5 &&
+            Math.abs(first.bottom - second.bottom) < 0.5
+          );
+        })
+        .toBe(true);
+      const bounds = await boxOf(control);
+      await page.mouse.click(
+        (bounds.left + bounds.right) / 2,
+        (bounds.top + bounds.bottom) / 2,
+      );
+    };
+    await clickAtStableCenter(more);
     const less = own.getByRole("button", { name: "Show less" });
     await expect(less).toBeVisible();
-    await less.click();
+    await clickAtStableCenter(less);
     await expect(more).toBeVisible();
   });
 });

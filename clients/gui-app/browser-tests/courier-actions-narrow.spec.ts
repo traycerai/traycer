@@ -170,6 +170,7 @@ test("comfortable, wide, and comfortable reading width switches the actions and 
 
   await setReadingWidth(page, "comfortable");
   const after = await boxOf(bubble);
+  expect(after.width).toBeCloseTo(beforeBubble.width, 0);
   expect(after.x + after.width).toBeCloseTo(
     beforeBubble.x + beforeBubble.width,
     0,
