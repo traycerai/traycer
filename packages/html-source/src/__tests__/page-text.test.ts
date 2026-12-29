@@ -3,7 +3,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { HtmlSource } from "../html-source";
 import { pageText } from "../page-text";
-import { PAGE_TEXT_RULES, textPiecesIn } from "../passages";
+import {
+  joinText,
+  PAGE_TEXT_RULES,
+  textDigest,
+  textPiecesIn,
+} from "../passages";
 
 const piecesOf = (html: string) =>
   Array.from(pageText(new HtmlSource(html).document));
@@ -78,10 +83,47 @@ describe("a page's file and the page a browser makes of it", () => {
       piecesOf(page).map(({ text, onNewLine }) => ({ text, onNewLine })),
     ).toEqual(live);
   });
+});
 
-  it("says where each piece starts in all the text that is read", () => {
-    const pieces = piecesOf("<p>one</p><script>no</script><p><b>two</b>3</p>");
+describe("a page's text as one string", () => {
+  const joined = (page: string) => joinText(piecesOf(page), 100);
 
-    expect(pieces.map(({ start }) => start)).toEqual([0, 3, 6]);
+  it("has a line end wherever a line ends, and says where each piece starts", () => {
+    const { text, starts } = joined(
+      "<p>one</p><script>no</script><p><b>two</b>3</p>",
+    );
+
+    expect(text).toBe("\none\ntwo3\n");
+    expect(Array.from(starts.values())).toEqual([1, 5, 8]);
+  });
+
+  it.each([
+    { page: "<p>on<br>line</p>", text: "\non\nline\n" },
+    { page: "<p>on<b>line</b></p>", text: "\nonline\n" },
+    { page: "", text: "\n" },
+  ])("is $text for $page", ({ page, text }) => {
+    expect(joined(page).text).toBe(text);
+  });
+
+  it("keeps the line end before a text that has no characters", () => {
+    const piece = (text: string, onNewLine: boolean) => ({ text, onNewLine });
+
+    expect(
+      joinText([piece("one", true), piece("", true), piece("two", false)], 100)
+        .text,
+    ).toBe(joinText([piece("one", true), piece("two", true)], 100).text);
+  });
+
+  it("stops once it has more characters than it may read", () => {
+    const pieces = piecesOf("<p>one</p><p>two</p><p>three</p>");
+
+    expect(joinText(pieces, 4).text).toBe("\none\ntwo\n");
+  });
+
+  it("has a digest that tells every one of many texts apart", () => {
+    const texts = Array.from({ length: 50_000 }, (_, index) => `$${index}`);
+
+    expect(new Set(texts.map(textDigest)).size).toBe(texts.length);
+    expect(texts.map(textDigest).every(Number.isSafeInteger)).toBe(true);
   });
 });

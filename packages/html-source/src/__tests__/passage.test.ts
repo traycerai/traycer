@@ -2,12 +2,13 @@ import { JSDOM } from "jsdom";
 import { describe, expect, it } from "vitest";
 
 import { HtmlSource } from "../html-source";
-import { locatePassage, type PassagePlace } from "../passage";
+import { locatePassage } from "../passage";
 import { pageText } from "../page-text";
 import {
   passageFinder,
   SEARCHED_PAGE_MAX_CHARS,
   shownText,
+  textDigest,
   type Passage,
   type PassageWords,
 } from "../passages";
@@ -325,19 +326,15 @@ describe("locatePassage on a page edited since", () => {
 });
 
 describe("where a quote stands for a page on show", () => {
-  /** A place with its text cut at the places it names. */
-  const cut = ({ text, ...place }: PassagePlace) => ({
-    marker: place.marker,
-    text,
-    element: text.slice(place.elementStart, place.elementEnd),
-    quote: text.slice(place.start, place.end),
+  /** The place of a quote, told by the stretch of the page's text it is in. */
+  const placeIn = (text: string, element: string, quote: string) => ({
+    length: text.length,
+    digest: textDigest(text),
+    elementStart: text.indexOf(element),
+    elementEnd: text.indexOf(element) + element.length,
+    start: text.indexOf(quote),
+    end: text.indexOf(quote) + quote.length,
   });
-  const alone = (quote: string) => ({ quote, before: "", after: "" });
-  const placeOf = (page: string, passage: Passage) => {
-    const located = locate(page, passage);
-    if (located === null) throw new Error("the file has no such passage");
-    return cut(located.place);
-  };
 
   const INLINE = "<p>Plans <b>start at $10</b> a month</p><p>Cancel</p>";
   const RECONSTRUCTED = "<p><b>one<p>two";
@@ -354,7 +351,7 @@ describe("where a quote stands for a page on show", () => {
         after: " a month Cancel",
       },
       tag: "<b>",
-      text: "Plans start at $10 a monthCancel",
+      text: "\nPlans start at $10 a month\nCancel\n",
       element: "start at $10",
     },
     {
@@ -362,7 +359,7 @@ describe("where a quote stands for a page on show", () => {
       page: "<p>Plans <b>start</b> today</p>",
       passage: { quote: "start today", before: "Plans ", after: "" },
       tag: "<p>",
-      text: "Plans start today",
+      text: "\nPlans start today\n",
       element: "Plans start today",
     },
     {
@@ -370,7 +367,7 @@ describe("where a quote stands for a page on show", () => {
       page: RECONSTRUCTED,
       passage: { quote: "two", before: "one ", after: "" },
       tag: "<p>two",
-      text: "onetwo",
+      text: "\none\ntwo\n",
       element: "two",
     },
     {
@@ -378,26 +375,24 @@ describe("where a quote stands for a page on show", () => {
       page: LIST,
       passage: { quote: "$20", before: "Teams ", after: "" },
       tag: "<li>Teams",
-      text: "Basic $10Teams $20",
+      text: "\nBasic $10\nTeams $20\n",
       element: "Teams $20",
     },
   ])("is $what", ({ page, passage, tag, text, element }) => {
-    expect(placeOf(page, passage)).toEqual({
+    expect(locate(page, passage)?.place).toEqual({
       marker: page.indexOf(tag),
-      text,
-      element,
-      quote: passage.quote,
+      ...placeIn(text, element, passage.quote),
     });
   });
 
   it.each([PARAGRAPHS, `<body>${PARAGRAPHS}</body>`])(
     "is the page's body for a quote across two paragraphs: %s",
     (page) => {
-      expect(placeOf(page, alone("one two"))).toEqual({
+      const passage = { quote: "one two", before: "", after: "" };
+
+      expect(locate(page, passage)?.place).toEqual({
         marker: null,
-        text: "onetwo",
-        element: "onetwo",
-        quote: "onetwo",
+        ...placeIn("\none\ntwo\n", "one\ntwo", "one\ntwo"),
       });
     },
   );
@@ -410,23 +405,29 @@ describe("where a quote stands for a page on show", () => {
         before: "Plans start at ",
         after: " a month Cancel",
       },
+      element: "start at $10",
     },
     {
       page: RECONSTRUCTED,
       passage: { quote: "two", before: "one ", after: "" },
+      element: "two",
     },
-    { page: LIST, passage: { quote: "$20", before: "Teams ", after: "" } },
+    {
+      page: LIST,
+      passage: { quote: "$20", before: "Teams ", after: "" },
+      element: "Teams $20",
+    },
   ])(
     "names the element by the position a served page stamps on it: $page",
-    ({ page, passage }) => {
+    ({ page, passage, element }) => {
       const place = locate(page, passage)?.place;
       if (place === undefined) throw new Error("the file has no such quote");
       const served = stampPositions(page, { attributeName: "data-pos" }).text;
       const { document } = new JSDOM(served).window;
       const stamped = document.querySelectorAll(`[data-pos="${place.marker}"]`);
 
-      expect(Array.from(stamped, (element) => element.textContent)).toEqual([
-        place.text.slice(place.elementStart, place.elementEnd),
+      expect(Array.from(stamped, ({ textContent }) => textContent)).toEqual([
+        element,
       ]);
     },
   );

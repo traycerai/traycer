@@ -1,6 +1,8 @@
 import {
+  joinText,
   PAGE_TEXT_RULES,
   SEARCHED_PAGE_MAX_CHARS,
+  textDigest,
   textPiecesIn,
   type PageTextRules,
 } from "@traycer/html-source";
@@ -29,12 +31,14 @@ export interface CanvasBootstrapConfig {
   readonly readPageMaxChars: number;
 }
 /**
- * Serialized into canvas documents only, with `readText`. Keep every other
- * runtime helper inside.
+ * Serialized into canvas documents only, with the three functions it is given.
+ * Keep every other runtime helper inside.
  */
 export function canvasBootstrap(
   config: CanvasBootstrapConfig,
   readText: typeof textPiecesIn,
+  join: typeof joinText,
+  digestOf: typeof textDigest,
 ): void {
   document.currentScript?.remove();
   const host = window.parent;
@@ -301,13 +305,15 @@ export function canvasBootstrap(
       ),
     };
   };
-  // The page's text and where each of its nodes starts in it, read again only
-  // once a text has changed.
+  // The page's text and where in it the text of each node and of each element
+  // is, read again only once a text has changed.
   let shownText: {
     readonly text: string;
     readonly nodes: readonly Text[];
     readonly starts: readonly number[];
-    readonly startOf: ReadonlyMap<Text, number>;
+    readonly elementStarts: ReadonlyMap<Element, number>;
+    readonly elementEnds: ReadonlyMap<Element, number>;
+    readonly digests: Map<string, number>;
   } | null = null;
   const textChanges = new MutationObserver(() => {
     shownText = null;
@@ -323,20 +329,41 @@ export function canvasBootstrap(
       });
     }
     if (shownText !== null) return shownText;
-    const chunks: string[] = [];
-    const startOf = new Map<Text, number>();
-    let length = 0;
-    for (const { node, text } of readText(document, config.pageTextRules)) {
-      if (length > config.readPageMaxChars) break;
-      chunks.push(text);
-      startOf.set(node, length);
-      length += text.length;
-    }
+    const page = join(
+      readText(document, config.pageTextRules),
+      config.readPageMaxChars,
+    );
+    const nodes = Array.from(page.starts.keys(), ({ node }) => node);
+    const starts = Array.from(page.starts.values());
+    const elementStarts = new Map<Element, number>();
+    const elementEnds = new Map<Element, number>();
+    // An element that has its place has given the elements around it theirs.
+    const placeAround = (
+      places: Map<Element, number>,
+      node: Text,
+      place: number,
+    ): void => {
+      let around = node.parentElement;
+      while (around !== null && !places.has(around)) {
+        places.set(around, place);
+        around = around.parentElement;
+      }
+    };
+    for (let index = 0; index < nodes.length; index += 1)
+      placeAround(elementStarts, nodes[index], starts[index]);
+    for (let index = nodes.length - 1; index >= 0; index -= 1)
+      placeAround(
+        elementEnds,
+        nodes[index],
+        starts[index] + nodes[index].length,
+      );
     shownText = {
-      text: chunks.join(""),
-      nodes: Array.from(startOf.keys()),
-      starts: Array.from(startOf.values()),
-      startOf,
+      text: page.text,
+      nodes,
+      starts,
+      elementStarts,
+      elementEnds,
+      digests: new Map(),
     };
     return shownText;
   };
@@ -346,40 +373,43 @@ export function canvasBootstrap(
    * were. It is looked for nowhere else, as a script can put a copy anywhere.
    */
   const passageRange = (params: Record<string, unknown>): Range | null => {
-    const { marker, text, elementStart, elementEnd, start, end } = params;
+    const { marker, length, digest, elementStart, elementEnd, start, end } =
+      params;
     if (
-      typeof text !== "string" ||
+      typeof length !== "number" ||
       typeof elementStart !== "number" ||
       typeof elementEnd !== "number" ||
       typeof start !== "number" ||
-      typeof end !== "number"
+      typeof end !== "number" ||
+      start < elementStart ||
+      end > elementEnd
     )
       return null;
     const element = marker === null ? document.body : locate({ marker });
     if (element === null) return null;
     const shown = readShownText();
-    let textStart = -1;
-    for (const { node } of readText(element, config.pageTextRules)) {
-      textStart = (shown.startOf.get(node) ?? -1) - elementStart;
-      break;
-    }
-    if (textStart < 0 || !shown.text.startsWith(text, textStart)) return null;
-    const placeAt = (offset: number): { node: Text; at: number } | null => {
+    const { text, nodes, starts, digests } = shown;
+    const ownStart = shown.elementStarts.get(element);
+    if (ownStart === undefined) return null;
+    const textStart = ownStart - elementStart;
+    // All of the element's own text, and none of what is beside it.
+    if (
+      textStart < 0 ||
+      shown.elementEnds.get(element) !== textStart + elementEnd
+    )
+      return null;
+    const key = `${String(textStart)}:${String(length)}`;
+    const shownDigest =
+      digests.get(key) ?? digestOf(text.slice(textStart, textStart + length));
+    digests.set(key, shownDigest);
+    if (shownDigest !== digest) return null;
+    const placeAt = (offset: number): { node: Text; at: number } => {
       const place = textStart + offset;
-      if (place >= shown.text.length) return null;
-      const index = shown.starts.findLastIndex((from) => from <= place);
-      return { node: shown.nodes[index], at: place - shown.starts[index] };
+      const index = starts.findLastIndex((from) => from <= place);
+      return { node: nodes[index], at: place - starts[index] };
     };
     const from = placeAt(start);
     const to = placeAt(end - 1);
-    const next = placeAt(elementEnd);
-    // Text put at the element's end changes it too.
-    if (
-      from === null ||
-      to === null ||
-      (next !== null && element.contains(next.node))
-    )
-      return null;
     const range = document.createRange();
     range.setStart(from.node, from.at);
     range.setEnd(to.node, to.at + 1);
@@ -1749,5 +1779,6 @@ function renderCanvasPrelude(config: CanvasBootstrapConfig): string {
     .replace(/</g, "\\u003c")
     .replace(/\u2028/g, "\\u2028")
     .replace(/\u2029/g, "\\u2029");
-  return `<script>(${canvasBootstrap.toString()})(${json},${textPiecesIn.toString()});</script>`;
+  const given = [textPiecesIn, joinText, textDigest].map(String).join(",");
+  return `<script>(${canvasBootstrap.toString()})(${json},${given});</script>`;
 }

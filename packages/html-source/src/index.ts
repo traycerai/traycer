@@ -35,8 +35,10 @@ export {
   type PassagePlace,
 } from "./passage";
 export {
+  joinText,
   PAGE_TEXT_RULES,
   SEARCHED_PAGE_MAX_CHARS,
+  textDigest,
   textPiecesIn,
   type PageTextRules,
   type Passage,

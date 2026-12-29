@@ -127,6 +127,63 @@ export function* textPiecesIn(
   }
 }
 
+/** Text pieces as one string, and where in it the text of each is. */
+export interface JoinedText<Piece> {
+  readonly text: string;
+  readonly starts: ReadonlyMap<Piece, number>;
+}
+
+/**
+ * A line that ends between two pieces is a line feed here, and so are the
+ * page's two ends: one that a text has instead separates words all the same. So
+ * equal strings are read alike, words and lines too. More than `maxChars` are
+ * not read to the end. A page's own frame gets this function as text.
+ */
+export function joinText<Piece extends TextPiece>(
+  pieces: Iterable<Piece>,
+  maxChars: number,
+): JoinedText<Piece> {
+  const chunks: string[] = [];
+  const starts = new Map<Piece, number>();
+  let length = 0;
+  let onNewLine = false;
+  for (const piece of pieces) {
+    if (length > maxChars) break;
+    // An empty text shows nothing, but a line can have ended before it.
+    onNewLine ||= piece.onNewLine;
+    if (piece.text === "") continue;
+    if (onNewLine) {
+      chunks.push("\n");
+      length += 1;
+    }
+    onNewLine = false;
+    chunks.push(piece.text);
+    starts.set(piece, length);
+    length += piece.text.length;
+  }
+  chunks.push("\n");
+  return { text: chunks.join(""), starts };
+}
+
+/**
+ * Tells one text from another without sending it: 53 bits, so two texts of a
+ * page don't share one by chance. A page's own frame gets this function as text.
+ */
+export function textDigest(text: string): number {
+  let low = 0xdeadbeef;
+  let high = 0x41c6ce57;
+  for (let index = 0; index < text.length; index += 1) {
+    const code = text.charCodeAt(index);
+    low = Math.imul(low ^ code, 2654435761);
+    high = Math.imul(high ^ code, 1597334677);
+  }
+  low = Math.imul(low ^ (low >>> 16), 2246822507);
+  low ^= Math.imul(high ^ (high >>> 13), 3266489909);
+  high = Math.imul(high ^ (high >>> 16), 2246822507);
+  high ^= Math.imul(low ^ (low >>> 13), 3266489909);
+  return 4294967296 * (2097151 & high) + (low >>> 0);
+}
+
 /**
  * Reads a page's text once, for any number of passages. White space, case and
  * characters nobody sees can differ between a browser and a file. Where one

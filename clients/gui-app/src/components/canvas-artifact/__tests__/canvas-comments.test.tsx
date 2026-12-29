@@ -32,6 +32,7 @@ import {
   quotedSelection,
   textSelection,
 } from "./canvas-edit-test-support";
+import { textDigest } from "@traycer/html-source";
 import type { CanvasNote } from "@traycer/protocol/persistence/epic/canvas-layout";
 import {
   setTitleLineWidth,
@@ -734,13 +735,15 @@ describe("<CanvasCommentPins /> revealing an opened thread's element", () => {
     const HTML = `<main><h2>Plans</h2><p>Plans start at $10 a month</p></main>`;
     // The quote in its paragraph, with the words beside it as the file has
     // them: those before take in the heading.
+    const TEXT = "\nPlans\nPlans start at $10 a month\n";
     const PASSAGE = {
       marker: HTML.indexOf("<p>"),
-      text: "PlansPlans start at $10 a month",
-      elementStart: 5,
-      elementEnd: 31,
-      start: 20,
-      end: 23,
+      length: TEXT.length,
+      digest: textDigest(TEXT),
+      elementStart: 7,
+      elementEnd: 33,
+      start: 22,
+      end: 25,
     };
     const PLACE = { kind: "passage", passage: PASSAGE };
 

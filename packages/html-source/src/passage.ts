@@ -1,28 +1,33 @@
 import type { HtmlSource } from "./html-source";
 import { pageText, type PageTextPiece } from "./page-text";
 import {
+  joinText,
   passageFinder,
   SEARCHED_PAGE_MAX_CHARS,
+  textDigest,
   type FindPassage,
   type FoundPassage,
+  type JoinedText,
   type Passage,
 } from "./passages";
-import type { HtmlElement } from "./types";
+import type { HtmlElement, HtmlTextNode } from "./types";
 
 /**
  * A passage as a part of one element. A page on show has it there while that
- * element has the same text and the same words stand beside the passage.
+ * element has the same text and the same words stand beside the passage. The
+ * text of both is one stretch of the page's, as `joinText` reads it, with the
+ * character on each side: what stands there can make another word of the last.
+ * It is told by its length and digest, as it can be the whole page.
  */
 export interface PassagePlace {
   /** Where the element's start tag is in the file. Null for the page's body. */
   readonly marker: number | null;
-  /** All text of the element, and what is beside it of the words that stand
-   * beside the passage. */
-  readonly text: string;
-  /** Where the element's text is in `text`. */
+  readonly length: number;
+  readonly digest: number;
+  /** Where all of the element's own text is in the stretch. */
   readonly elementStart: number;
   readonly elementEnd: number;
-  /** Where the passage is in `text`. */
+  /** Where the passage is in the stretch. */
   readonly start: number;
   readonly end: number;
 }
@@ -37,7 +42,8 @@ export interface LocatedPassage {
 }
 
 interface SearchedPage {
-  readonly text: string;
+  readonly page: JoinedText<HtmlTextNode>;
+  readonly digestOf: (first: number, last: number) => number;
   readonly find: FindPassage<PageTextPiece>;
   readonly located: Map<string, LocatedPassage | null>;
 }
@@ -48,8 +54,20 @@ function searchedPage(source: HtmlSource): SearchedPage {
     source.text.length > SEARCHED_PAGE_MAX_CHARS
       ? []
       : Array.from(pageText(source.document));
+  const { text, starts } = joinText(pieces, SEARCHED_PAGE_MAX_CHARS);
+  const digests = new Map<string, number>();
   return {
-    text: pieces.map(({ text }) => text).join(""),
+    page: {
+      text,
+      starts: new Map(Array.from(starts, ([{ node }, start]) => [node, start])),
+    },
+    // Most passages of a page are in few elements.
+    digestOf: (first, last) => {
+      const key = `${String(first)}:${String(last)}`;
+      const digest = digests.get(key) ?? textDigest(text.slice(first, last));
+      digests.set(key, digest);
+      return digest;
+    },
     find: passageFinder(pieces, SEARCHED_PAGE_MAX_CHARS),
     located: new Map(),
   };
@@ -76,29 +94,29 @@ function elementAround(
 }
 
 function placeOf(
-  page: string,
+  { page, digestOf }: SearchedPage,
   { start, end, from, to }: FoundPassage<PageTextPiece>,
 ): PassagePlace | null {
   const element = elementAround(start.piece, end.piece);
   if (element === null) return null;
-  let elementStart = 0;
-  let length = 0;
-  for (const piece of pageText(element)) {
-    if (piece.node === start.piece.node)
-      elementStart = start.piece.start - piece.start;
-    length = piece.start + piece.text.length;
-  }
-  const elementEnd = elementStart + length;
-  const first = Math.min(elementStart, from.piece.start + from.at);
-  const last = Math.max(elementEnd, to.piece.start + to.at);
+  const startOf = ({ node }: PageTextPiece): number =>
+    page.starts.get(node) ?? 0;
+  const own = Array.from(pageText(element)).filter(({ text }) => text !== "");
+  const elementStart = startOf(own[0]);
+  const lastOwn = own[own.length - 1];
+  const elementEnd = startOf(lastOwn) + lastOwn.text.length;
+  // There is always a line feed before the first text and after the last.
+  const first = Math.min(elementStart, startOf(from.piece) + from.at) - 1;
+  const last = Math.max(elementEnd, startOf(to.piece) + to.at) + 1;
   return {
     marker:
       element.tagName === "body" ? null : (element.startTag?.start ?? null),
-    text: page.slice(first, last),
+    length: last - first,
+    digest: digestOf(first, last),
     elementStart: elementStart - first,
     elementEnd: elementEnd - first,
-    start: start.piece.start + start.at - first,
-    end: end.piece.start + end.at - first,
+    start: startOf(start.piece) + start.at - first,
+    end: startOf(end.piece) + end.at - first,
   };
 }
 
@@ -119,7 +137,7 @@ export function locatePassage(
   let located = page.located.get(key);
   if (located === undefined) {
     const found = page.find({ quote, before, after }, "edited");
-    const place = found === null ? null : placeOf(page.text, found);
+    const place = found === null ? null : placeOf(page, found);
     located =
       found === null || place === null
         ? null

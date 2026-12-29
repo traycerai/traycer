@@ -481,6 +481,8 @@ interface LivePage {
   readonly bridge: SandboxBridgeHost;
   /** The canvas questions the app asked the page, by name, in order. */
   readonly asked: readonly string[];
+  /** Each of those questions as it was sent. */
+  readonly sent: readonly string[];
   /** The text of each range the page measured. */
   readonly measured: readonly string[];
 }
@@ -525,6 +527,7 @@ function livePage(markup: string): LivePage {
     },
   });
   const asked: string[] = [];
+  const sent: string[] = [];
   const bridge = bridgeTo(null, NONCE, (message) => {
     if (
       typeof message === "object" &&
@@ -532,14 +535,16 @@ function livePage(markup: string): LivePage {
       "method" in message &&
       typeof message.method === "string" &&
       message.method.startsWith("traycer/canvas/")
-    )
+    ) {
       asked.push(message.method.slice("traycer/canvas/".length));
+      sent.push(JSON.stringify(message));
+    }
     page.deliver(message);
   });
   window.postMessage = (message: unknown) => bridge.receive(message);
   bridge.frameLoaded();
   loaded(page);
-  return { window, bridge, asked, measured };
+  return { window, bridge, asked, sent, measured };
 }
 
 // The words beside it are the file's own, as far as a comment keeps them.
@@ -916,6 +921,94 @@ describe("<FrameCommentPins /> on a quote, asking the page's own script", () => 
     expect(onUnplaced).toHaveBeenLastCalledWith(["price"]);
   });
 
+  // The page still says "Plans start at $10 a month", in other elements.
+  it.each(["$10", "start"])(
+    "has no pin on %s once its element is shorter and the rest stands after it",
+    async (quote) => {
+      const { page, onUnplaced } = showPins(
+        "<p><b>Plans start at $10</b> a month</p>",
+        [
+          quoteThread("price", {
+            quote,
+            before: quote === "start" ? "Plans " : "Plans start at ",
+            after: quote === "start" ? " at $10 a month" : " a month",
+          }),
+        ],
+      );
+      await nextReading();
+      expect(pinLeft()).toBe(endOf(page, quote));
+
+      first(page, "b").textContent = "Plans start";
+      first(page, "b").after(" at $10");
+      await nextReading();
+
+      expect(pinButton()).toBeNull();
+      expect(onUnplaced).toHaveBeenLastCalledWith(["price"]);
+    },
+  );
+
+  it.each([
+    {
+      what: "a line break in its element is gone",
+      markup: "<p>Everyone is on<br>line today.</p>",
+      passage: { quote: "line", before: "Everyone is on ", after: " today." },
+      change: (page: LivePage) => {
+        first(page, "br").remove();
+      },
+    },
+    {
+      what: "a line break among the words beside it is gone",
+      markup: "<p>Everyone is on<br>line <b>today</b></p>",
+      passage: { quote: "today", before: "Everyone is on line ", after: "" },
+      change: (page: LivePage) => {
+        first(page, "br").remove();
+      },
+    },
+    {
+      what: "a digit stands right after its element, the page's last text",
+      markup: "<p>Plans start at <b>$10</b></p>",
+      passage: { quote: "$10", before: "Plans start at ", after: "" },
+      change: (page: LivePage) => {
+        first(page, "b").after("0");
+      },
+    },
+    {
+      what: "letters stand right before its element, the page's first text",
+      markup: "<p><b>$10</b> a month</p>",
+      passage: { quote: "$10", before: "", after: " a month" },
+      change: (page: LivePage) => {
+        first(page, "b").before("US");
+      },
+    },
+  ])("has no pin once $what", async ({ markup, passage, change }) => {
+    const { page, onUnplaced } = showPins(markup, [
+      quoteThread("price", passage),
+    ]);
+    await nextReading();
+    expect(pinLeft()).toBe(endOf(page, passage.quote));
+
+    change(page);
+    await nextReading();
+
+    expect(pinButton()).toBeNull();
+    expect(onUnplaced).toHaveBeenLastCalledWith(["price"]);
+  });
+
+  it("stays pinned when a script splits texts and leaves empty ones between", async () => {
+    const { page } = showPrice(PRICE_PAGE);
+    await nextReading();
+    expect(pinButton()).not.toBeNull();
+
+    const text = first(page, "p").firstChild;
+    if (!(text instanceof page.window.Text)) throw new Error("no text");
+    text.splitText("Plans start at $1".length);
+    first(page, "p").append("");
+    first(page, "p").after("");
+    await nextReading();
+
+    expect(pinLeft()).toBe(endOf(page, "$10"));
+  });
+
   it.each([
     {
       where: "between them",
@@ -1007,9 +1100,33 @@ describe("<FrameCommentPins /> on a quote, asking the page's own script", () => 
     await nextReading();
 
     expect(questions()).toBe(asked + 9);
-    // One look at the first text of each question's element, and no new
-    // reading of the page's text.
-    expect(reads).toBe(read + 9);
+    expect(reads).toBe(read);
+  });
+
+  it("asks for many quotes across paragraphs without sending the page's text", async () => {
+    const numbers = Array.from({ length: 32 }, (_, index) => index);
+    const steps = numbers.map(
+      (step) => `<p>Ship the new flow ${step}</p><p>before Friday ${step}</p>`,
+    );
+    const { page, onUnplaced } = showPins(
+      `${steps.join("")}<p>${"Nothing to ship here. ".repeat(20_000)}</p>`,
+      numbers.map((step) =>
+        quoteThread(`flow-${step}`, {
+          quote: `flow ${step} before`,
+          before: "Ship the new ",
+          after: ` Friday ${step}`,
+        }),
+      ),
+    );
+
+    await nextReading();
+
+    expect(new Set(page.measured)).toEqual(
+      new Set(numbers.map((step) => `flow ${step}before`)),
+    );
+    expect(onUnplaced).toHaveBeenLastCalledWith([]);
+    const longest = Math.max(...page.sent.map((question) => question.length));
+    expect(longest).toBeLessThan(400);
   });
 
   it("still measures an app's comment by its element", async () => {

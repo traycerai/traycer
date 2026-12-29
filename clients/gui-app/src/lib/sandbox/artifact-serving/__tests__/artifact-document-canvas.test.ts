@@ -2351,42 +2351,46 @@ describe("passage-box", () => {
   const AROUND: Box = { x: 0, y: 50, width: 400, height: 200 };
   const QUOTED: Box = { x: 10, y: 100, width: 30, height: 20 };
 
-  const { marker, text, elementStart, elementEnd, start, end } = PASSAGE;
+  const { marker, ...withoutMarker } = PASSAGE;
+  const { length, ...withoutLength } = PASSAGE;
+  const { digest, ...withoutDigest } = PASSAGE;
+  const { elementStart, ...withoutElementStart } = PASSAGE;
+  const { start, ...withoutStart } = PASSAGE;
 
   it.each([
-    {
-      what: "no marker",
-      params: { text, elementStart, elementEnd, start, end },
-    },
+    { what: "no marker", params: withoutMarker },
     { what: "a marker that is text", params: { ...PASSAGE, marker: "1" } },
     {
       what: "a marker the page does not have",
       params: { ...PASSAGE, marker: Number(marker) + 1 },
     },
+    { what: "no length", params: withoutLength },
     {
-      what: "no text",
-      params: { marker, elementStart, elementEnd, start, end },
+      what: "a shorter length than its text has",
+      params: { ...PASSAGE, length: length - 1 },
     },
-    { what: "a number for the text", params: { ...PASSAGE, text: 1 } },
+    { what: "no digest", params: withoutDigest },
     {
-      what: "a text the page does not have",
-      params: { ...PASSAGE, text: text.replace("month", "year.") },
+      what: "the digest of another text",
+      params: { ...PASSAGE, digest: digest + 1 },
     },
-    {
-      what: "no start of the element",
-      params: { marker, text, elementEnd, start, end },
-    },
+    { what: "no start of the element", params: withoutElementStart },
     {
       what: "an end of the element that is text",
       params: { ...PASSAGE, elementEnd: "18" },
     },
+    { what: "no start of the quote", params: withoutStart },
     {
-      what: "no start of the quote",
-      params: { marker, text, elementStart, elementEnd, end },
+      what: "a start of the quote that is text",
+      params: { ...PASSAGE, start: String(start) },
     },
     {
-      what: "an end of the quote past the page's text",
-      params: { ...PASSAGE, end: text.length + 1 },
+      what: "a start of the quote before its element",
+      params: { ...PASSAGE, start: elementStart - 1 },
+    },
+    {
+      what: "an end of the quote past its element",
+      params: { ...PASSAGE, end: PASSAGE.elementEnd + 1 },
     },
   ])("has no box for a question with $what", ({ params }) => {
     const { ask, scrolledBy, broughtIntoView } = passagePage(AROUND, QUOTED);
