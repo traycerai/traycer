@@ -424,19 +424,24 @@ export function canvasBootstrap(
     const inside = range.getBoundingClientRect();
     // What scrolls its own text is not scrolled by what brings it into view.
     // To the middle, or to the start of what is longer than that has room for.
+    // Boxes are measured on screen, but an element scrolls in its own pixels.
+    const zoom = element.currentCSSZoom;
     element.scrollBy({
       top:
-        inside.top -
-        around.top -
-        Math.max(0, (around.height - inside.height) / 2),
+        (inside.top -
+          around.top -
+          Math.max(0, (around.height - inside.height) / 2)) /
+        zoom,
       left:
-        inside.left -
-        around.left -
-        Math.max(0, (around.width - inside.width) / 2),
+        (inside.left -
+          around.left -
+          Math.max(0, (around.width - inside.width) / 2)) /
+        zoom,
       behavior: "instant",
     });
     // Only an element can be brought into view, and one longer than the view
-    // can be in it without the range: its margins cut it down to the range.
+    // can be in it without the range: its margins cut it down to the range. The
+    // frame's own `scrollIntoView` counts those on screen too.
     const box = range.getBoundingClientRect();
     const { cssText } = element.style;
     element.style.scrollMargin = [

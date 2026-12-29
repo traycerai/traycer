@@ -2277,9 +2277,10 @@ describe("passage-box", () => {
   /**
    * A loaded page with a layout for the quote and the element around it, which
    * keeps what it was asked to scroll. jsdom has neither way to scroll: here the
-   * element's own scroll moves the quote in it, as a browser does.
+   * element's own scroll moves the quote in it, as a browser does. The boxes are
+   * as they are on screen, `zoom` times the page's own pixels.
    */
-  function passagePage(around: Box, quoted: Box) {
+  function passagePage(around: Box, quoted: Box, zoom: number) {
     const page = runCanvasPage(MARKUP);
     let inside = quoted;
     const scrolledBy: ScrollToOptions[] = [];
@@ -2298,13 +2299,14 @@ describe("passage-box", () => {
     );
     Object.defineProperties(page.window.Element.prototype, {
       getBoundingClientRect: { value: () => rect(around) },
+      currentCSSZoom: { value: zoom },
       scrollBy: {
         value(options: ScrollToOptions) {
           scrolledBy.push(options);
           inside = {
             ...inside,
-            x: inside.x - Number(options.left),
-            y: inside.y - Number(options.top),
+            x: inside.x - Number(options.left) * zoom,
+            y: inside.y - Number(options.top) * zoom,
           };
         },
       },
@@ -2397,7 +2399,7 @@ describe("passage-box", () => {
       params: { ...PASSAGE, end: PASSAGE.elementEnd + 1 },
     },
   ])("has no box for a question with $what", ({ params }) => {
-    const { ask, scrolledBy, broughtIntoView } = passagePage(AROUND, QUOTED);
+    const { ask, scrolledBy, broughtIntoView } = passagePage(AROUND, QUOTED, 1);
 
     expect(ask({ ...params, reveal: true })).toEqual({
       box: null,
@@ -2482,7 +2484,7 @@ describe("passage-box", () => {
   });
 
   it("scrolls nothing for a box that is only measured", () => {
-    const { ask, scrolledBy, broughtIntoView } = passagePage(AROUND, QUOTED);
+    const { ask, scrolledBy, broughtIntoView } = passagePage(AROUND, QUOTED, 1);
 
     expect(ask({ ...PASSAGE, reveal: false })).toEqual({
       box: QUOTED,
@@ -2498,23 +2500,25 @@ describe("passage-box", () => {
       what: "near the start of a block far taller than the window",
       around: { x: 0, y: -1000, width: 400, height: 5000 },
       quoted: { x: 10, y: -990, width: 30, height: 20 },
+      zoom: 1,
       scroll: { top: -2480, left: -175 },
       block: "center",
       box: { top: 1490, right: 215, bottom: 1510, left: 185 },
     },
     {
       // Longer than the element has room for: to its start.
-      what: "taller than the window",
+      what: "taller than the window, on a page at 200%",
       around: AROUND,
       quoted: { x: 10, y: 100, width: 30, height: 900 },
-      scroll: { top: 50, left: -175 },
+      zoom: 2,
+      scroll: { top: 25, left: -87.5 },
       block: "start",
       box: { top: 50, right: 215, bottom: 950, left: 185 },
     },
   ])(
     "brings a quote $what into view by its own box",
-    ({ around, quoted, scroll, block, box }) => {
-      const page = passagePage(around, quoted);
+    ({ around, quoted, zoom, scroll, block, box }) => {
+      const page = passagePage(around, quoted, zoom);
       const style = page.style();
 
       page.ask({ ...PASSAGE, reveal: true });

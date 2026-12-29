@@ -939,7 +939,7 @@ async function pinInsideFrame(page: Page, threadId: string): Promise<boolean> {
   );
 }
 
-for (const { claim, threadId, block, quote } of [
+const QUOTE_CASES = [
   {
     claim: "near the start of a block several windows tall",
     threadId: "thread-quote-early",
@@ -958,7 +958,9 @@ for (const { claim, threadId, block, quote } of [
     block: "#own-scroll",
     quote: "olive token",
   },
-]) {
+];
+
+for (const { claim, threadId, block, quote } of QUOTE_CASES) {
   test(`opening a comment on a quote ${claim} brings the quote into view`, async ({
     page,
   }) => {
@@ -975,6 +977,26 @@ for (const { claim, threadId, block, quote } of [
     await expect.poll(() => pinInsideFrame(page, threadId)).toBe(true);
   });
 }
+
+test("opening a comment on a quote brings the quote into view at 150% zoom too", async ({
+  page,
+}) => {
+  await open(page);
+  await revealThread(page, "thread-quotes-top");
+  await expect(pageFrame(page).locator("#quotes-top")).toBeInViewport();
+  await page.keyboard.down("Control");
+  await wheelOnPage(page, ZOOM_TO_150_DELTA);
+  await page.keyboard.up("Control");
+  await expect(zoomReadout(page)).toHaveValue("150%");
+
+  for (const { claim, threadId, block, quote } of QUOTE_CASES) {
+    expect(await quoteInView(page, block, quote), claim).toBe(false);
+    await revealThread(page, threadId);
+    await expect
+      .poll(() => quoteInView(page, block, quote), { message: claim })
+      .toBe(true);
+  }
+});
 
 test("a missing page stays on its stand-in when Comments turns on", async ({
   page,
