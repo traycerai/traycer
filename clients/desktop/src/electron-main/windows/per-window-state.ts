@@ -166,6 +166,7 @@ function closingDraftFields({
   retainedEdit: _retained,
   authoredDigest: _digest,
   keptSource: _source,
+  returnedMirror: _returnedMirror,
   keepSubmittedContent: _returned,
   sendDuringEdit: _send,
   ...fields
@@ -247,6 +248,7 @@ type SiblingSave = NonNullable<
 >[number];
 type SiblingPlan = SiblingCopies["plans"][string];
 interface SiblingSlot {
+  readonly pickKey: string | undefined;
   windowId: string;
   plan: SiblingPlan;
   current: () => boolean;
@@ -326,6 +328,16 @@ function independentCopy(
     localContentEdit: true,
     localContentEditId: editId,
   };
+}
+
+function stagedMirror(
+  windowId: string,
+  expected: PerWindowLandingDraft,
+): StagedLandingMirror {
+  return (id, row) =>
+    id !== windowId &&
+    row.mirrorHostId === expected.mirrorHostId &&
+    passiveHostCopy(row);
 }
 
 export type PendingLandingReturnProof =
@@ -543,6 +555,29 @@ export class PerWindowState {
         hostId,
       ) === true
     );
+  }
+
+  // The pending record goes away when main returns a refused create to
+  // Drafts. Its replacement still covers the old passive host listing.
+  private returnedMirrors() {
+    const sources = new Map<
+      string,
+      NonNullable<PerWindowLandingDraft["returnedMirror"]>
+    >();
+    for (const snapshot of this.savedLandingSnapshots().values()) {
+      for (const { returnedMirror: source } of snapshot.landingDrafts) {
+        if (source) sources.set(source.draftId, source);
+      }
+    }
+    return (row: PerWindowLandingDraft) => {
+      const source = sources.get(row.id);
+      if (!source || source.hostId !== row.mirrorHostId) return false;
+      if (!row.mirrorBase) return row.lastTouchedAt <= source.submittedAt;
+      return (
+        row.mirrorBase.storeId === source.storeId &&
+        row.mirrorBase.revision <= source.revision
+      );
+    };
   }
 
   private publishMirrorRemoval(
@@ -1196,16 +1231,32 @@ export class PerWindowState {
     );
   }
 
+  // A mounted sibling may still be editing its copy when the writer
+  // retires the original. Its next projection can name the same pick.
+  private prunablePicks(lineage: LandingDraftLineage, owner: string | null) {
+    const keys = new Set(landingDraftKeysToPrune(lineage));
+    if (keys.size === 0) return keys;
+    for (const slot of this.siblings.values()) {
+      if (!slot.pickKey || !keys.has(slot.pickKey) || !slot.current()) continue;
+      const account = this.landingBindings.get(slot.windowId)?.accountId;
+      if (account && credentialAccountHash(account) === owner)
+        keys.delete(slot.pickKey);
+    }
+    return keys;
+  }
+
   retiredLandingPickKeys(accountId: string | null): ReadonlySet<string> {
-    return landingDraftKeysToPrune(
+    return this.prunablePicks(
       this.store?.getDurableLandingDraftLineage(accountId) ??
         (this.accounts === null ? this.landingDraftLineage : {}),
+      accountId === null ? null : credentialAccountHash(accountId),
     );
   }
 
   retiredLandingPickKeysForOwner(owner: string): ReadonlySet<string> {
-    return landingDraftKeysToPrune(
+    return this.prunablePicks(
       this.store?.getDurableLandingDraftLineageForOwner(owner) ?? {},
+      owner,
     );
   }
 
@@ -1279,6 +1330,7 @@ export class PerWindowState {
     // A delayed host list may still offer the old ID after the window
     // file was written, even after reload. Consult the pending send only
     // for newly arriving copies, never for an existing row or local edit.
+    let returned: ((row: PerWindowLandingDraft) => boolean) | undefined;
     const echoes: string[] = [];
     const incoming =
       patch.landingDrafts !== undefined ||
@@ -1294,7 +1346,8 @@ export class PerWindowState {
             if (
               !passiveHostCopy(row) ||
               present.has(row.id) ||
-              !this.sourceHeld(windowId, row.id, row.mirrorHostId)
+              (!this.sourceHeld(windowId, row.id, row.mirrorHostId) &&
+                !(returned ??= this.returnedMirrors())(row))
             )
               return true;
             echoes.push(row.id);
@@ -1704,6 +1757,41 @@ export class PerWindowState {
       this.store.getDurableLandingDraftLineage(accountId)[draftId]?.status ===
         "retired"
     );
+  }
+
+  /** Advisory only. Removal still checks the exact saved and live rows. */
+  stagedSourceConflict(
+    windowId: string,
+    accountId: string,
+    writeAdmissionId: number,
+    clearRevision: number,
+    expected: PerWindowLandingDraft,
+  ): "same-content" | "different-content" | "no-conflict" | "held" {
+    const binding = this.landingBindings.get(windowId);
+    if (
+      !this.isLandingBound(windowId) ||
+      binding?.accountId !== accountId ||
+      binding.writeAdmissionId !== writeAdmissionId ||
+      this.readAcceptedClear() !== clearRevision ||
+      this.landingClearRevision !== clearRevision
+    )
+      return "held";
+    const mirror = stagedMirror(windowId, expected);
+    let conflict = false;
+    for (const [id, snapshot] of [
+      ...this.snapshots,
+      ...Object.entries(this.store?.getWindowSnapshots() ?? {}),
+    ]) {
+      if (id === windowId) continue;
+      const row = snapshot.landingDrafts.find(
+        (draft) => draft.id === expected.id,
+      );
+      if (!row || mirror(id, row)) continue;
+      if (!isDeepStrictEqual(row.content, expected.content))
+        return "different-content";
+      conflict = true;
+    }
+    return conflict ? "same-content" : "no-conflict";
   }
 
   /**
@@ -2721,6 +2809,7 @@ export class PerWindowState {
     };
     if (!binding) return plan;
     this.siblings.set(key, {
+      pickKey: row && (row.runSettingsKey ?? row.id),
       windowId: peer,
       plan,
       kept: row !== undefined && keepSibling(row, plan),

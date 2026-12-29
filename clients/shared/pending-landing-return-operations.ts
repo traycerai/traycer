@@ -105,6 +105,13 @@ export type PendingLandingConfirmExistingResult = z.infer<
 export const pendingLandingReturnSyncSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("source-removal-capability") }),
   z.strictObject({
+    kind: z.literal("source-conflict"),
+    accountId: requestFields.accountId,
+    clearRevision: requestFields.clearRevision,
+    writeAdmissionId: z.number().int().positive().safe(),
+    expectedSource: z.unknown(),
+  }),
+  z.strictObject({
     kind: z.literal("unclaimed-source-absence"),
     ...requestFields,
     writeAdmissionId: z.number().int().positive().safe(),

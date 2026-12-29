@@ -112,6 +112,26 @@ function assignJsonProperty(
   });
 }
 
+function returnedMirrorFields(value: unknown) {
+  const row = parseJsonRecord(value);
+  if (!row) return {};
+  const { draftId, hostId, storeId, revision, submittedAt } = row;
+  if (
+    typeof draftId !== "string" ||
+    typeof hostId !== "string" ||
+    typeof storeId !== "string" ||
+    typeof revision !== "number" ||
+    !Number.isSafeInteger(revision) ||
+    revision <= 0 ||
+    typeof submittedAt !== "number" ||
+    !Number.isFinite(submittedAt)
+  )
+    return {};
+  return {
+    returnedMirror: { draftId, hostId, storeId, revision, submittedAt },
+  };
+}
+
 export function parseLandingDraft(
   value: unknown,
 ): PerWindowLandingDraft | null {
@@ -161,6 +181,7 @@ export function parseLandingDraft(
   const sandboxSetupStage = parseJsonValue(obj.sandboxSetupStage);
   return {
     id: obj.id,
+    ...returnedMirrorFields(obj.returnedMirror),
     content: content ?? null,
     selection: parseJsonValue(obj.selection) ?? null,
     lastTouchedAt:
