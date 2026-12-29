@@ -325,6 +325,7 @@ const MOBILE_TITLE_CLASS =
 export function MobileTileTitleText(p: {
   readonly title: string;
   readonly pending?: boolean;
+  readonly inline?: boolean;
 }): ReactNode {
   if (!p.pending) {
     return (
@@ -341,7 +342,11 @@ export function MobileTileTitleText(p: {
       data-slot="skeleton"
       data-testid="mobile-current-tile-title"
       aria-busy="true"
-      className="inline-flex h-5 min-w-0 flex-1 items-center"
+      className={
+        p.inline
+          ? "inline-flex h-5 min-w-0 items-center"
+          : "inline-flex h-5 min-w-0 flex-1 items-center"
+      }
     >
       <span
         aria-hidden="true"

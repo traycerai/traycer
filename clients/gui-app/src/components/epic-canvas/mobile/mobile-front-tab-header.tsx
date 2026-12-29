@@ -188,7 +188,7 @@ function FrontTabButton(props: {
         >
           {icon}
           {pending ? (
-            <MobileTileTitleText title="" pending />
+            <MobileTileTitleText title="" pending inline />
           ) : (
             <span className="min-w-0 truncate font-semibold text-foreground">
               {title}
