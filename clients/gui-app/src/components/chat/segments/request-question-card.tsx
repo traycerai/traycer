@@ -301,13 +301,18 @@ function OpenQuestionCard(props: {
   );
 }
 
+type RequestOwner = Pick<
+  RequestSession<ChatRequest["kind"]>,
+  "isOwner" | "ownerName"
+>;
+
 /**
  * The person who settled a request. An owner on a team's computer can be any
  * member, so the role names the owner only to a reader who isn't one.
  */
 function settlerName(
   settlement: ChatRequestSettlement,
-  session: Pick<RequestSession<ChatRequest["kind"]>, "isOwner" | "ownerName">,
+  session: RequestOwner,
   settler: RequestSettler,
 ): string {
   if (settler === "viewer") return "You";
@@ -413,7 +418,8 @@ function SettledQuestionCard(props: {
                 settlement={settlement}
                 answerOnly={delivery !== null}
               />
-              {settlement.byName === undefined ||
+              {settlement.via === "assistant" ||
+              settlement.byName === undefined ||
               settlement.outcome !== "answered"
                 ? null
                 : ` · answered by ${settlement.byName}`}
@@ -424,6 +430,10 @@ function SettledQuestionCard(props: {
           answerLink,
           notice: (
             <>
+              <RequestSettlementAttribution
+                settlement={settlement}
+                session={session}
+              />
               {preempted ? (
                 <RequestWhy>
                   {`${settlerName(settlement, session, settler)} answered this a moment ago. Your answer was not sent.`}
@@ -547,6 +557,31 @@ export function AnswerChoice(props: {
       {props.chosen ? <span className="sr-only">Chosen: </span> : null}
       <span className="min-w-0 break-words">{props.label}</span>
     </li>
+  );
+}
+
+export function RequestSettlementAttribution(props: {
+  readonly settlement: ChatRequestSettlement | null;
+  readonly session: RequestOwner;
+}): ReactNode {
+  const { settlement, session } = props;
+  return settlement?.via === "assistant" ? (
+    <AssistantSettlementAttribution settlement={settlement} session={session} />
+  ) : null;
+}
+
+function AssistantSettlementAttribution(props: {
+  readonly settlement: ChatRequestSettlement;
+  readonly session: RequestOwner;
+}): ReactNode {
+  const { settlement, session } = props;
+  const settler = useSettler(settlement);
+  return (
+    <RequestWhy>
+      {settlement.byName ?? settlerName(settlement, session, settler)}
+      {" · "}
+      <span>Answered through Tracy</span>
+    </RequestWhy>
   );
 }
 
