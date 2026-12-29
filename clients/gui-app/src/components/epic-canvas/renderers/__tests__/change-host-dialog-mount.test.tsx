@@ -60,6 +60,9 @@ const harness = vi.hoisted(() => ({
   reach: vi.fn<(hostId: string, signal: AbortSignal) => Promise<boolean>>(),
 }));
 
+vi.mock("@/hooks/sandboxes/use-task-sandbox-scope", () => ({
+  useTaskSandboxScope: () => ({ kind: "unknown", teamId: null }),
+}));
 vi.mock("sonner", () => ({ toast: vi.fn() }));
 vi.mock("@/lib/host-error-toast", () => ({ toastFromHostError: vi.fn() }));
 vi.mock("@/lib/host", () => ({ useHostBinding: () => null }));

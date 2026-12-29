@@ -28,15 +28,21 @@ import type { TabRef } from "@/stores/tabs/types";
 export function forkLandingDraftInPlace(sourceId: string): string | null {
   // The fork and its source are one draft, open together until the source
   // is retired.
-  return replacingLandingDraft(() => forkInPlace(sourceId));
+  return replacingLandingDraft(() => forkInPlace(sourceId, false));
 }
 
-function forkInPlace(sourceId: string): string | null {
+/** A competing edit stays on the host and must remain eligible for a later listing. */
+export function copyConflictingLandingDraft(sourceId: string): string | null {
+  return replacingLandingDraft(() => forkInPlace(sourceId, true));
+}
+
+function forkInPlace(sourceId: string, preserveSource: boolean): string | null {
   const nextId = allocateLandingDraftId();
   let replaced: TabRef | null;
   try {
     replaced = tabCommandCoordinator.replaceDraftWithDraft({
       previousDraftId: sourceId,
+      preserveSource,
       nextDraftId: nextId,
     });
   } catch (error: unknown) {
@@ -50,7 +56,11 @@ function forkInPlace(sourceId: string): string | null {
   // No strip item for the source (a surface outside the strip): the store
   // alone carries the fork, and the active draft follows it.
   const store = useLandingDraftStore.getState();
-  if (!store.forkDraft(sourceId, nextId)) return null;
-  store.applyHostDelete(sourceId);
+  if (
+    !store.forkDraft(preserveSource ? { preserve: sourceId } : sourceId, nextId)
+  )
+    return null;
+  if (preserveSource) store.dropLocalMirror(sourceId);
+  else store.applyHostDelete(sourceId);
   return nextId;
 }

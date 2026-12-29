@@ -29,7 +29,7 @@ import {
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { computerNameFromLabel } from "@/lib/host/host-name";
 import { useEpicStore } from "@/hooks/use-epic-store";
-import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
+import { requestPlacedTranscriptJump } from "@/lib/chats/request-placed-transcript-jump";
 
 /**
  * Closes the settings with `close`, once nothing unsaved is lost by it. The
@@ -136,7 +136,7 @@ function useWebhookReceiver(
     name,
     onOpen: (opener) =>
       onLeave(() => {
-        if (openTaskChat(bot.taskId, chatId, null)) closeBotSettings();
+        if (openTaskChat(bot.taskId, chatId, null) !== null) closeBotSettings();
       }, opener),
   };
 }
@@ -159,14 +159,12 @@ export function BotWebhookRequests(props: {
     bot,
     bindingId,
   );
-  const requestJump = useChatTranscriptJumpStore((state) => state.requestJump);
-  const chats = useEpicStore((state) => state.chats.byId);
   const openLanding = ({ chatId, messageId }: WebhookLanding): void =>
     props.onLeave(() => {
-      const hostId = chatRow(chats, chatId)?.hostId ?? form.hostId;
-      if (!openTaskChat(bot.taskId, chatId, null)) return;
+      const placement = openTaskChat(bot.taskId, chatId, null);
+      if (placement === null) return;
       if (messageId !== null) {
-        requestJump(hostId, chatId, { kind: "message", messageId });
+        requestPlacedTranscriptJump(placement, { kind: "message", messageId });
       }
       closeBotSettings();
     }, null);

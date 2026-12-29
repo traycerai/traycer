@@ -5,7 +5,8 @@
  * sends the plan under the contract's credit window and checks every frame
  * against the protocol's schemas.
  */
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { untilAborted } from "@traycer-clients/shared/auth/request-abort";
 import { ARTIFACT_SUBSCRIBE_IDENTITY_GUARD_MINOR } from "@traycer/protocol/host/epic/artifact-subscribe";
 import type { EpicIndexExportSelectionOpenRequestV10 } from "@traycer/protocol/host/epic/index-export";
 import {
@@ -15,10 +16,16 @@ import {
   PLAN_EPOCH,
   skippedFrame,
   unavailablePlanFrame,
+  type FakeBodyRead,
   type FakeIndexExportStreamClient,
   type PlanFrame,
 } from "@/lib/host/test-support/fake-index-export-stream-client";
-import { readIndexedArtifactExport } from "@/lib/artifacts/index-artifact-export";
+import { UNARY_RESPONSE_TIMEOUT_MS } from "@traycer/protocol/host-transport/remote/config";
+import { readArtifactExportWithRetry } from "@/lib/artifacts/fresh-artifact-export";
+import {
+  readArtifactExportBodies,
+  readIndexedArtifactExport,
+} from "@/lib/artifacts/index-artifact-export";
 
 const EPIC_ID = "epic-export-reader";
 const INTERRUPTED = "The export was interrupted.";
@@ -41,6 +48,7 @@ let abort: AbortController;
 
 afterEach(() => {
   abort.abort();
+  vi.useRealTimers();
 });
 
 function entry(id: string, parentId: string | null): PlanFrame {
@@ -178,8 +186,8 @@ describe("readIndexedArtifactExport", () => {
     ]);
     expect(client.bodies.map((body) => [body.request, body.closed])).toEqual([
       [bodyRequest("a-1"), true],
-      [bodyRequest("a-1"), true],
       [bodyRequest("a-2"), true],
+      [bodyRequest("a-1"), true],
     ]);
     expect(client.plans).toHaveLength(1);
     expect(result.skipped).toBe(0);
@@ -284,7 +292,7 @@ describe("readIndexedArtifactExport", () => {
     start([unavailablePlanFrame()]);
 
     await expect(read(SELECTION)).rejects.toThrow(
-      "The export plan is not available yet.",
+      "The export was interrupted.",
     );
 
     expect(client.bodies).toHaveLength(0);
@@ -374,18 +382,18 @@ describe("readIndexedArtifactExport", () => {
     client.serveBodies(() => undefined);
     const pending = read(SELECTION);
     const plan = client.plans[0];
-    await expect.poll(() => client.bodies.length).toBe(1);
+    expect(plan.closed).toBe(false);
 
     plan.setStatus("reconnecting");
 
     await expect(pending).rejects.toThrow(INTERRUPTED);
     expect(client.plans).toHaveLength(1);
     expect(plan.closed).toBe(true);
-    expect(client.bodies[0].closed).toBe(true);
+    expect(client.bodies).toHaveLength(0);
   });
 
   it("is interrupted when the caller aborts while a body is being read", async () => {
-    start([entry("a-1", null)]);
+    start([entry("a-1", null), end(1, 0)]);
     client.serveBodies(() => undefined);
     const pending = read(SELECTION);
     await expect.poll(() => client.bodies.length).toBe(1);
@@ -414,5 +422,173 @@ describe("readIndexedArtifactExport", () => {
     start([entry("a-1", null), entry("a-1", null), end(2, 0)]);
 
     await expect(read(SELECTION)).rejects.toThrow(INTERRUPTED);
+  });
+});
+
+describe("readArtifactExportBodies", () => {
+  it.each([
+    {
+      title: "80 bodies wait for the connection for 3 s",
+      waiting: "unavailable",
+      bodies: 80,
+      readyAfterMs: 3_000,
+      readMs: 500,
+      stuck: 0,
+      maxOpenings: 240,
+    },
+    {
+      title: "40 slow bodies wait for the connection for 3 s",
+      waiting: "unavailable",
+      bodies: 40,
+      readyAfterMs: 3_000,
+      readMs: 1_000,
+      stuck: 0,
+      maxOpenings: 120,
+    },
+    {
+      title: "three of five bodies become ready while two stay unavailable",
+      waiting: "unavailable",
+      bodies: 5,
+      readyAfterMs: 500,
+      readMs: 0,
+      stuck: 2,
+      maxOpenings: 8,
+    },
+    {
+      title: "all five initially unavailable bodies recover",
+      waiting: "unavailable",
+      bodies: 5,
+      readyAfterMs: 500,
+      readMs: 0,
+      stuck: 0,
+      maxOpenings: 8,
+    },
+    {
+      title: "20 bodies recover one at a time",
+      waiting: "unavailable",
+      bodies: 20,
+      readyAfterMs: null,
+      readMs: 0,
+      stuck: 0,
+      maxOpenings: 62,
+    },
+    {
+      title: "three of five bodies become ready while two seeds stay syncing",
+      waiting: "syncing",
+      bodies: 5,
+      readyAfterMs: 500,
+      readMs: 0,
+      stuck: 2,
+      maxOpenings: 8,
+    },
+    {
+      title: "all five initially syncing bodies recover",
+      waiting: "syncing",
+      bodies: 5,
+      readyAfterMs: 500,
+      readMs: 0,
+      stuck: 0,
+      maxOpenings: 8,
+    },
+    {
+      title: "four of six bodies can export while two have undelivered edits",
+      waiting: "edits",
+      bodies: 6,
+      readyAfterMs: 500,
+      readMs: 0,
+      stuck: 2,
+      maxOpenings: 4,
+    },
+  ])("$title", async (scenario) => {
+    const { waiting, bodies, readyAfterMs, readMs, stuck, maxOpenings } =
+      scenario;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    client = createFakeIndexExportStreamClient();
+    abort = new AbortController();
+    const sources = Array.from({ length: bodies }, (_, index) => ({
+      id: `a-${index}`,
+      title: `Title ${index}`,
+      parentId: null,
+    }));
+    const unreadable = new Set(sources.slice(0, stuck).map(({ id }) => id));
+    const answer = (body: FakeBodyRead, alreadySeeded: boolean) => {
+      const send = () => {
+        if (body.closed) return;
+        if (alreadySeeded) body.emitSync("synced");
+        else body.emitDoc(bodyOf(body.artifactId));
+      };
+      if (readMs === 0) send();
+      else setTimeout(send, readMs);
+    };
+
+    let available = waiting === "edits";
+    const delivery = Promise.withResolvers<void>();
+    client.serveBodies((body) => {
+      if (available && !unreadable.has(body.artifactId)) {
+        answer(body, false);
+      } else if (waiting === "syncing") {
+        body.emitDoc(
+          unreadable.has(body.artifactId)
+            ? "Unsynced seed"
+            : bodyOf(body.artifactId),
+        );
+        body.emitSync("syncing");
+      } else {
+        body.emitUnavailable("bodyUnavailable", false);
+      }
+    });
+    if (readyAfterMs !== null) {
+      setTimeout(() => {
+        available = true;
+        for (const body of client.bodies) {
+          if (!body.closed && !unreadable.has(body.artifactId)) {
+            answer(body, waiting === "syncing");
+          }
+        }
+      }, readyAfterMs);
+    }
+
+    const reading = readArtifactExportWithRetry(
+      abort.signal,
+      (signal, rememberProgress) =>
+        readArtifactExportBodies({
+          client: client.stream,
+          epicId: EPIC_ID,
+          authorityEpoch: PLAN_EPOCH,
+          sources,
+          planSkips: 0,
+          beforeBody:
+            waiting === "edits"
+              ? (id, signal) =>
+                  unreadable.has(id)
+                    ? untilAborted(delivery.promise, signal)
+                    : undefined
+              : undefined,
+          rememberProgress,
+          signal,
+        }),
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    if (readyAfterMs === null) {
+      for (let recovered = 0; recovered < bodies; recovered++) {
+        const waiting = client.bodies.find((body) => !body.closed);
+        if (waiting === undefined) throw new Error("Expected a parked body");
+        answer(waiting, false);
+        await vi.advanceTimersByTimeAsync(0);
+      }
+    }
+
+    await vi.advanceTimersByTimeAsync(UNARY_RESPONSE_TIMEOUT_MS);
+    const result = await reading;
+    expect([result.planned, result.read, result.skipped]).toEqual([
+      bodies,
+      bodies - stuck,
+      stuck,
+    ]);
+    expect(result.artifacts.map(({ markdown }) => markdown)).toEqual(
+      sources.map(({ id }) => (unreadable.has(id) ? null : bodyOf(id))),
+    );
+    expect(client.bodies.length).toBeLessThanOrEqual(maxOpenings);
+    expect(client.bodies.every((body) => body.closed)).toBe(true);
   });
 });

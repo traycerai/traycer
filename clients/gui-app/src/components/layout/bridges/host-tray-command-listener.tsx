@@ -16,6 +16,7 @@ import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-di
 import { resolveSettingsTabIntent } from "@/lib/commands/actions/open-system-tab";
 import { activateTabIntent } from "@/lib/tab-navigation";
 import { LocalHostRestartFlow } from "@/components/host/local-host-restart-flow";
+import { olderHostBusy } from "@/lib/host/older-host-work";
 import { HostUpdateBusyDialog } from "@/components/host/host-update-busy-dialog";
 import { useRunnerHostControllerStatusQuery } from "@/hooks/runner/use-runner-host-controller-status-query";
 import { useRunnerApplyStaged } from "@/hooks/runner/use-runner-apply-staged-mutation";
@@ -279,6 +280,7 @@ export function HostTrayCommandListener() {
         }}
       />
       <HostUpdateBusyDialog
+        olderHostUpdate={olderHostBusy(status)}
         // The UPDATE commands' busy verdict (`runApply` / `runActivate`);
         // the restart command's lives in `LocalHostRestartFlow` above.
         busy={busy}

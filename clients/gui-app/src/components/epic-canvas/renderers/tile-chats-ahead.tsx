@@ -25,6 +25,7 @@ export function TileChatRowsScope(props: {
   const ahead = useRowsOfOpenTask(
     brought?.rows ?? null,
     brought?.word !== "ended",
+    props.handle.servingHostId,
   );
   const value = useMemo<OpenChatRows | null>(
     () =>

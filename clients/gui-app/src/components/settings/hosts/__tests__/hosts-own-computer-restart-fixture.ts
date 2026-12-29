@@ -195,6 +195,18 @@ function HeldHostSettingsSurface(): ReactNode {
   );
 }
 
+/** One computer's row reads the same entry as the host list, as in the app. */
+function answerDirectoryFromWorld(): void {
+  const directory = teamHostBoundary.directory;
+  if (directory === null) throw new Error("The harness has no host directory");
+  const findById = directory.findById.bind(directory);
+  vi.spyOn(directory, "findById").mockImplementation(
+    (hostId) =>
+      world.directory.find((entry) => entry.hostId === hostId) ??
+      findById(hostId),
+  );
+}
+
 export function mountOwnHostSettingsTree(): () => ReactNode {
   recordNegotiatedHostManifest(WINDOW_HOST_ID, {
     ...DEVELOPMENT_MANIFEST,
@@ -231,6 +243,7 @@ export function mountOwnHostSettingsTree(): () => ReactNode {
       hosts: [],
     }),
   });
+  answerDirectoryFromWorld();
   return () =>
     createElement(
       harness.Wrapper,

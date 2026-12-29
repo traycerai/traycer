@@ -37,7 +37,7 @@ export function ChildApprovalCard(props: {
   );
   if (handle === null) return null;
   return (
-    <div className="flex min-w-0 flex-col gap-1">
+    <div data-request-card="" className="flex min-w-0 flex-col gap-1">
       <ApprovalToAnswer entry={props.entry} handle={handle} />
       <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-2 text-ui-xs text-muted-foreground">
         <span className="min-w-0 truncate">For {props.forChild.name}</span>

@@ -37,6 +37,8 @@ export type {
   HostRemovalState,
   HostRestartRequestResult,
   HostServiceRestartResult,
+  HostStartStatus,
+  StartStoppedHostInput,
   HostTrayCommand,
   HostUninstallResult,
   InstallVersionOk,

@@ -393,6 +393,7 @@ function EpicUsageContentBody(props: EpicUsageContentBodyProps): ReactNode {
       />
       <SandboxUsageSummary
         scope="task"
+        epicId={props.epicId}
         {...list}
         onSelect={
           props.onOverview === null

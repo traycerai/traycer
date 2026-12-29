@@ -73,6 +73,17 @@ describe("MCP connector catalogue matching", () => {
     ).toEqual(["discord", "teams", "telegram", "traycer", "webhook"]);
   });
 
+  it("keeps a connection at a service's former address with the service", () => {
+    const atlassian = mcpCatalogueEntryForName("atlassian");
+    expect(atlassian?.url).toBe("https://mcp.atlassian.com/v2/mcp");
+    expect(mcpCatalogueEntryForUrl("https://mcp.atlassian.com/v1/mcp/")).toBe(
+      atlassian,
+    );
+    expect(mcpCatalogueEntryForUrl("https://mcp.atlassian.com/v3/mcp")).toBe(
+      null,
+    );
+  });
+
   it("maps the Jira provider to its Atlassian catalogue entry", () => {
     expect(connectorCatalogueIdForProvider("jira")).toBe("atlassian");
   });

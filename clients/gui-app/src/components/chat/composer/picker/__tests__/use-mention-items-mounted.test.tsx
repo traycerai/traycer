@@ -221,6 +221,7 @@ vi.mock("@/stores/auth/auth-store", () => ({
 }));
 
 vi.mock("@/lib/host", () => ({
+  useHostBinding: () => null,
   useHostDirectory: () => stableMocks.hostDirectory,
 }));
 
@@ -805,6 +806,7 @@ describe("ComposerPickerItems", () => {
         mentionRoots={["/repo"]}
         currentEpicId={null}
         currentChatId={null}
+        agentSkills={null}
         isActive
         localSlashCommands={localCommands}
       />,

@@ -50,10 +50,8 @@ import {
   realPoolMessengerStack,
   type PoolEndpointSocket,
 } from "@/lib/registries/test-support/epic-session-pool-test-support";
-import {
-  createArtifactIndexSession,
-  type ArtifactIndexSession,
-} from "@/stores/epics/artifact-index/artifact-index-session";
+import { createArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-stream-session";
+import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
 import { ArtifactIndexSessionContext } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import { readArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
 import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";

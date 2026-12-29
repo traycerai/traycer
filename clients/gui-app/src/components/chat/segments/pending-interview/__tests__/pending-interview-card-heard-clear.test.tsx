@@ -71,7 +71,6 @@ async function openCard(questions: ReadonlyArray<InterviewQuestion>) {
         isBusy={false}
         onSubmit={vi.fn()}
         onSkip={null}
-        onFork={null}
         navigationHighlighted={false}
       />
     </TooltipProvider>,
@@ -91,20 +90,28 @@ it("empties a typed answer when its window hears another window's Clear, and its
   const card = await openCard([
     singleSelect("q", "Question?", ["Alpha", "Beta"]),
   ]);
-  card.fireEvent.click(card.screen.getByRole("button", { name: "Other" }));
-  card.fireEvent.change(card.screen.getByLabelText("Other answer"), {
-    target: { value: "before the clear" },
-  });
+  card.fireEvent.click(
+    card.screen.getByRole("button", { name: "Something else" }),
+  );
+  card.fireEvent.change(
+    card.screen.getByRole("textbox", { name: "Type your answer" }),
+    { target: { value: "before the clear" } },
+  );
   expect(card.stored()?.answers[0]?.otherText).toBe("before the clear");
 
   await card.clearInAnotherWindow();
 
   expect(card.stored()).toBeNull();
-  expect(card.screen.queryByLabelText("Other answer")).toBeNull();
-  card.fireEvent.click(card.screen.getByRole("button", { name: "Other" }));
-  card.fireEvent.change(card.screen.getByLabelText("Other answer"), {
-    target: { value: "after" },
-  });
+  expect(
+    card.screen.queryByRole("textbox", { name: "Type your answer" }),
+  ).toBeNull();
+  card.fireEvent.click(
+    card.screen.getByRole("button", { name: "Something else" }),
+  );
+  card.fireEvent.change(
+    card.screen.getByRole("textbox", { name: "Type your answer" }),
+    { target: { value: "after" } },
+  );
   expect(card.stored()?.answers[0]?.otherText).toBe("after");
 });
 

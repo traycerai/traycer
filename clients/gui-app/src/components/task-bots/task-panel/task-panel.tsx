@@ -1,6 +1,7 @@
 import { NotificationWatch } from "@/components/notifications/notification-watch-menu";
 import { CommGraphOpenAction } from "@/components/epic-canvas/comm-graph/comm-graph-open-button";
 import { BotsDepthOpenAction } from "@/components/task-bots/bots-depth/bots-depth-open-action";
+import { TaskChatsMenuItem } from "@/components/chat-role-change/task-chats-window";
 import {
   createContext,
   use,
@@ -80,6 +81,7 @@ import { cn } from "@/lib/utils";
 
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
+import { openTaskChatsWindow } from "@/stores/task-bots/task-chats-window-store";
 import type { TaskBotSummary } from "./task-bots-model";
 import { TaskPanelBotsTab, WaitingBots } from "./task-panel-bots-tab";
 import {
@@ -554,9 +556,9 @@ function TaskPanelDialogs(props: {
  * menu board's order: how its changes are syncing, first and read rather than
  * pressed, with outstanding changes and the paused export under it while
  * either applies; then, in the phone's drawer, the Detailed view of the chat
- * behind it; then Dashboard, or Usage on a computer without one, the office
- * and worktree cleanup; then the music. A status that wants a person to look
- * marks the button ({@link useMenuMark}).
+ * behind it; then Dashboard, or Usage on a computer without one, the office,
+ * the window of the task's chats and worktree cleanup; then the music. A status
+ * that wants a person to look marks the button ({@link useMenuMark}).
  *
  * In the column's title row (`titleRow`) the actions the person chose also
  * stand as buttons before the "…", each chosen by a pin on its row. On the
@@ -713,7 +715,7 @@ function TaskPanelMoreMenuBody(props: {
   // focuses the "…" before the dialog opens, so the dialog records the "…"
   // and hands the focus back there when it closes, not to the row, which is
   // gone by then.
-  const chosenDialog = useRef<TaskPanelDialog | null>(null);
+  const chosenDialog = useRef<TaskPanelDialog | "chats" | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const mark = useMenuMark(status, inDrawer);
   const canPin = titleRow || sharedOpenDialog !== null;
@@ -783,7 +785,8 @@ function TaskPanelMoreMenuBody(props: {
             chosenDialog.current = null;
             event.preventDefault();
             triggerRef.current?.focus();
-            openDialog(chosen);
+            if (chosen === "chats") openTaskChatsWindow(tabId);
+            else openDialog(chosen);
           }}
         >
           <EpicConnectionStatusLine status={status} />
@@ -816,6 +819,12 @@ function TaskPanelMoreMenuBody(props: {
               />
               {pinnableRow("botsDepth")}
               {pinnableRow("workerOffice")}
+              <TaskChatsMenuItem
+                epicId={epicId}
+                onSelect={() => {
+                  chosenDialog.current = "chats";
+                }}
+              />
               {pinnableRow("cleanUpWorktrees")}
             </>
           ) : null}

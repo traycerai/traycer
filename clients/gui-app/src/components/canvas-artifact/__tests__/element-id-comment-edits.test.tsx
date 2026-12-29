@@ -136,6 +136,7 @@ describe("an id the file never got", () => {
       order: [BOARD],
       drawn: { pages: [""], boards: [BOARD] },
       notePages: new Map(),
+      placedBoards: new Map(),
     });
     typeIntoEditor(composerEditorAt(0), text);
     fireEvent.click(

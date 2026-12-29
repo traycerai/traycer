@@ -25,6 +25,8 @@ export interface PagedChat {
   readonly epoch: number;
   /** Whether it is the Focused index. */
   readonly focused: boolean;
+  /** Taken from the full chat even when this index hides the last turn. */
+  readonly latestForkableAssistantMessageId?: string | null;
 }
 
 export function rowSkeletonOf(
@@ -81,7 +83,8 @@ export function pagedSnapshotOf(
         latestAssistantUsage: null,
         pinnedTodo: null,
         pinnedTaskTodoItems: [],
-        latestForkableAssistantMessageId: null,
+        latestForkableAssistantMessageId:
+          chat.latestForkableAssistantMessageId ?? null,
         restorableSetupInterruption: null,
         interviewAnswerability: [],
         latestAssistantAuthFailureTurnKey: null,

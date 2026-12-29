@@ -115,8 +115,8 @@ export interface TourScene {
   readonly lamp: boolean;
   /** Counts the times the person had the floor in view play again. */
   readonly round: number;
-  /** Whether the bot of the sandbox has been sent its message. */
-  readonly woken: boolean;
+  /** Whether the message on the Sandboxes floor was sent. */
+  readonly sent: boolean;
   /** The bot that rides along. */
   readonly look: ChatAppearance;
   /** The person's own bots, which wait on the roof with it. */

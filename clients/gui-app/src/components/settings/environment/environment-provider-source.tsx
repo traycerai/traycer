@@ -43,7 +43,7 @@ import {
   PROVIDERS_COPY,
   PROVIDER_TAB_ORDER,
   type ProviderTabKey,
-  providerSupportsManagedProfiles,
+  providerSupportsPersonalProfileSignIn,
 } from "@/components/settings/panels/provider-settings-tabs";
 import {
   useTeamViewingHostWithInventoryRetention,
@@ -177,6 +177,7 @@ type RailClass = "configured" | "unconfigured" | "unknown";
 interface ProviderRailRow {
   readonly providerId: ProviderId;
   readonly railClass: RailClass;
+  readonly hasCloudAuth: boolean;
   readonly subtitle: string | null;
 }
 
@@ -355,7 +356,11 @@ function EnvironmentProviders(
       setProviderId(request.providerId);
       setPreferredTab("usage");
       if (personal && request.profileId !== AMBIENT_PROFILE_ID_SENTINEL) {
-        if (canEditSignIns) setPersonalLogin(request);
+        if (
+          canEditSignIns &&
+          providerSupportsPersonalProfileSignIn(request.providerId)
+        )
+          setPersonalLogin(request);
         return;
       }
       const allowed =
@@ -900,7 +905,7 @@ function buildCloudProviderRailRows(
     const enabled = resolveCloudProviderEnabled({
       providerId: row.providerId,
       items,
-      hasExistingAuth: row.railClass === "configured",
+      hasExistingAuth: row.hasCloudAuth,
     });
     return {
       ...row,
@@ -956,7 +961,7 @@ function resolveEnvironmentProviderTabState(args: {
     providerId: args.providerId,
     keyAvailable: args.keyData?.profileSyncEnabled !== false,
   });
-  const defaultTab = providerSupportsManagedProfiles(args.providerId)
+  const defaultTab = providerSupportsPersonalProfileSignIn(args.providerId)
     ? "usage"
     : (tabs[0] ?? "general");
   const activeTab =
@@ -981,7 +986,7 @@ function resolvePersonalProfileSignIn(args: {
   if (
     !args.personal ||
     !args.canEditSignIns ||
-    !providerSupportsManagedProfiles(args.providerId)
+    !providerSupportsPersonalProfileSignIn(args.providerId)
   ) {
     return undefined;
   }
@@ -1761,12 +1766,11 @@ function providerRailRows(input: {
       count === 0 && word !== "key" && !linkedPlan
         ? environmentLocalSignInStatus(input.computers, provider.providerId)
         : null;
+    const cloudClass = providerRailClass(standing);
     return {
       providerId: provider.providerId,
-      railClass:
-        localStatus === "local sign-in"
-          ? "configured"
-          : providerRailClass(standing),
+      railClass: localStatus === "local sign-in" ? "configured" : cloudClass,
+      hasCloudAuth: cloudClass === "configured",
       subtitle: word === "key" ? "key" : localStatus,
     };
   });

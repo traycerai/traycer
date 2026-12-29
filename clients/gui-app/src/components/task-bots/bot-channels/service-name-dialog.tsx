@@ -26,22 +26,40 @@ interface Opening {
   readonly targets: ServiceNames;
 }
 
+function editorInstalls(
+  installKey: string | null,
+  readOnlyInstallKey: string | null | undefined,
+  opening: Opening | null,
+) {
+  if (installKey !== null) return [installKey];
+  if (
+    readOnlyInstallKey &&
+    opening?.targets[0].installKey === readOnlyInstallKey
+  )
+    return [readOnlyInstallKey];
+  return [];
+}
+
 /** A row without an editable, connected install passes null and makes no request. */
 export function useServiceNameEditor(props: {
   readonly bot: ConnectorBotKey;
   readonly provider: NameProvider;
   readonly installKey: string | null;
+  /** Keep an existing draft while this install awaits renewed approval. */
+  readonly readOnlyInstallKey?: string | null;
   readonly disabled: boolean;
   readonly onConnect: () => void;
+  readonly onFailedClose?: () => void;
 }): ServiceNameEditor {
-  const { bot, provider, installKey, disabled, onConnect } = props;
+  const { bot, provider, installKey, onConnect } = props;
+  const [opening, setOpening] = useState<Opening | null>(null);
+  const disabled = props.disabled || installKey === null;
   const edit = useBotServiceName(
     bot,
     provider,
-    installKey === null ? [] : [installKey],
+    editorInstalls(installKey, props.readOnlyInstallKey, opening),
     disabled,
   );
-  const [opening, setOpening] = useState<Opening | null>(null);
   const { key, query, save } = edit;
   const targets = query.data;
   if (opening !== null && opening.key !== key) setOpening(null);
@@ -54,19 +72,20 @@ export function useServiceNameEditor(props: {
           {`${connectorProviderLabel(provider)} doesn't allow this name.`}
         </p>
       ) : null,
-    actions: targets
-      ? [
-          {
-            icon: Pencil,
-            label: "Change name",
-            changesName: true,
-            external: false,
-            destructive: false,
-            disabled: disabled || save.isPending,
-            onSelect: (opener) => setOpening({ key, targets, opener }),
-          },
-        ]
-      : [],
+    actions:
+      targets && installKey !== null
+        ? [
+            {
+              icon: Pencil,
+              label: "Change name",
+              changesName: true,
+              external: false,
+              destructive: false,
+              disabled: disabled || save.isPending,
+              onSelect: (opener) => setOpening({ key, targets, opener }),
+            },
+          ]
+        : [],
     pending: save.isPending
       ? {
           tone: "waiting",
@@ -82,7 +101,13 @@ export function useServiceNameEditor(props: {
           initial={opening.targets}
           opener={opening.opener}
           disabled={disabled}
-          onClose={() => setOpening((now) => (now === opening ? null : now))}
+          onClose={() => {
+            setOpening((now) => (now === opening ? null : now));
+            if (save.isError && props.onFailedClose) {
+              save.reset();
+              props.onFailedClose();
+            }
+          }}
           onConnect={onConnect}
         />
       ) : null,

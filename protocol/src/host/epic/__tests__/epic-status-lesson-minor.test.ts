@@ -9,6 +9,9 @@ import {
   epicStatusSubscribeServerFrameSchemaV14,
   epicStatusSubscribeServerFrameSchemaV15,
   epicStatusSubscribeServerFrameSchemaV16,
+  epicStatusSubscribeServerFrameSchemaV17,
+  epicStatusSubscribeV17,
+  EPIC_STATUS_ARTIFACT_READ_PAIR_MINOR,
   epicStatusSubscribeV16,
 } from "../status-subscribe";
 import { hostStreamRpcRegistry } from "../../registry";
@@ -18,6 +21,11 @@ const LESSONS = [
   { state: "expected" },
   { state: "pending" },
   { state: "due", migratedAt: 42, hideForOtherTasks: "off" },
+] as const;
+const HIDDEN_LESSONS = [
+  { state: "hidden", lesson: { state: "expected" } },
+  { state: "hidden", lesson: { state: "pending" } },
+  { state: "hidden", lesson: { state: "due", migratedAt: 42 } },
 ] as const;
 
 const snapshot = {
@@ -55,8 +63,38 @@ describe("epic.status.subscribe@1.6 lesson", () => {
     },
   );
 
+  it.each(HIDDEN_LESSONS)(
+    "keeps hidden $lesson.state and its fields on both frame kinds",
+    (lesson) => {
+      for (const frame of [
+        { ...snapshot, lesson },
+        { ...sync, lesson },
+      ]) {
+        expect(
+          epicStatusSubscribeServerFrameSchemaV16.parse(frame),
+        ).toMatchObject({ lesson });
+      }
+    },
+  );
+
   it.each([
     ["unknown state", { state: "later" }],
+    ["hidden without a word", { state: "hidden" }],
+    [
+      "hidden with an unknown word",
+      { state: "hidden", lesson: { state: "later" } },
+    ],
+    [
+      "hidden due without its date",
+      { state: "hidden", lesson: { state: "due" } },
+    ],
+    [
+      "hidden in hidden",
+      {
+        state: "hidden",
+        lesson: { state: "hidden", lesson: { state: "pending" } },
+      },
+    ],
     ["due without its date", { state: "due", hideForOtherTasks: "off" }],
     [
       "due with a saved on tick",
@@ -109,11 +147,11 @@ describe("epic.status.subscribe@1.6 lesson", () => {
       for (const frame of [
         epicStatusSubscribeServerFrameSchemaV16.parse({
           ...snapshot,
-          lesson: LESSONS[2],
+          lesson: HIDDEN_LESSONS[2],
         }),
         epicStatusSubscribeServerFrameSchemaV16.parse({
           ...sync,
-          lesson: LESSONS[2],
+          lesson: HIDDEN_LESSONS[2],
         }),
       ]) {
         const projected = epicStatusFrameForNegotiatedMinor(frame, minor);
@@ -151,5 +189,41 @@ describe("epic.status.subscribe@1.6 lesson", () => {
         artifactPair: "none",
       }).success,
     ).toBe(false);
+  });
+});
+
+describe("epic.status.subscribe@1.7 artifact read pair", () => {
+  it("adds the read pair to selection without changing the released status frames", () => {
+    const { latestMinor, versions } =
+      hostStreamRpcRegistry["epic.status.subscribe"][1];
+    expect(latestMinor).toBe(EPIC_STATUS_ARTIFACT_READ_PAIR_MINOR);
+    expect(versions[EPIC_STATUS_ARTIFACT_READ_PAIR_MINOR].contract).toBe(
+      epicStatusSubscribeV17,
+    );
+    const selected = {
+      kind: "artifactPairSelected",
+      authorityEpoch: snapshot.authorityEpoch,
+      artifactPair: "state2Read1",
+      hasBinaryPayload: false,
+    };
+    for (const frame of [
+      { ...snapshot, artifactPair: "state2Read1" },
+      selected,
+    ]) {
+      expect(
+        epicStatusSubscribeServerFrameSchemaV17.parse(frame),
+      ).toMatchObject({
+        artifactPair: "state2Read1",
+      });
+      expect(
+        epicStatusSubscribeServerFrameSchemaV16.safeParse(frame).success,
+      ).toBe(false);
+      expect(
+        epicStatusSubscribeServerFrameSchemaV16.parse({
+          ...frame,
+          artifactPair: "state2Index1",
+        }),
+      ).toMatchObject({ artifactPair: "state2Index1" });
+    }
   });
 });

@@ -5,6 +5,7 @@ import {
   useEffect,
   useId,
   useImperativeHandle,
+  useLayoutEffect,
   useRef,
   useState,
   useSyncExternalStore,
@@ -18,6 +19,7 @@ import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import type { ChatActiveTurn } from "@traycer/protocol/host/agent/gui/subscribe";
 import {
+  CancelAccountWaitContext,
   ComposerSendNoticeContext,
   type ComposerSendNotice,
 } from "@/components/home/composer/composer-send-notice-context";
@@ -41,7 +43,7 @@ interface ComposerSendButtonProps {
   disabledHint: string | null;
 }
 
-const BUTTON_CLASS_NAME =
+export const BUTTON_CLASS_NAME =
   "size-8 rounded-full disabled:bg-foreground/8 disabled:text-muted-foreground aria-disabled:cursor-not-allowed aria-disabled:bg-foreground/8 aria-disabled:text-muted-foreground aria-disabled:hover:bg-foreground/8";
 
 /**
@@ -121,12 +123,9 @@ function ComposerSendButtonImpl(props: ComposerSendButtonProps) {
   // signal as the keymap, so the two can never disagree.
   const phone = useIsMobileViewport();
   const chatId = useComposerTileId();
-  // One button in one place: a phone turns Stop into Send while the draft can
-  // be sent, and back into Stop when it is cleared. Whenever nothing can be
-  // sent - the turn is stopping, an approval is pending, an attachment is
-  // still being prepared - Stop shows, as it does on desktop, so Stop is never
-  // out of reach during a turn.
-  const sendsMidTurn = phone && activeTurnStatus !== "stopping" && canSubmit;
+  // Once Stop is underway the draft can be submitted for the next turn
+  // on either screen. With no draft, keep showing the disabled Stop.
+  const sendsMidTurn = (phone || activeTurnStatus === "stopping") && canSubmit;
   const readStopHeld = (): boolean => stopHoldTimers.has(chatId);
   const stopHeldNow = useSyncExternalStore(
     subscribeStopHold,
@@ -135,17 +134,21 @@ function ComposerSendButtonImpl(props: ComposerSendButtonProps) {
   );
   const touchSlop = phone && activeTurnStatus !== null;
 
+  const cancelWait = use(CancelAccountWaitContext);
+  const submit = () => {
+    onSubmit();
+    if (phone) holdStopAfterSend(chatId);
+  };
+  const action = cancelWait
+    ? { canSubmit: true, onPress: cancelWait, disabledHint: null }
+    : { canSubmit, onPress: submit, disabledHint };
   const button =
     activeTurnStatus === null || sendsMidTurn ? (
       <SendButton
-        canSubmit={canSubmit}
+        waiting={cancelWait !== null}
+        {...action}
         attachmentPending={attachmentPending}
-        onPress={() => {
-          onSubmit();
-          if (phone) holdStopAfterSend(chatId);
-        }}
-        disabledHint={disabledHint}
-        queueing={activeTurnStatus !== null}
+        queueing={activeTurnStatus !== null && activeTurnStatus !== "stopping"}
         touchSlop={touchSlop}
       />
     ) : (
@@ -170,25 +173,42 @@ function ComposerSendButtonImpl(props: ComposerSendButtonProps) {
 export const ComposerSendButton = memo(ComposerSendButtonImpl);
 
 /**
- * A pointer click acts only if its pointer-down landed on THIS mounted button
- * while it was enabled. Send and Stop are separate buttons, so the button under
- * a finger can be swapped mid-press (a send empties the draft, a clear lands,
- * the model resolves), remounted (a queued-message edit starts or ends), or
- * enabled only after the press began (Stop's hold runs out); each such press
- * does nothing rather than the action it was not aimed at. A keyboard
- * activation (`detail` 0) has no press and acts on what is shown.
+ * Send and cancel share focus, but a press cannot cross actions. The browser
+ * clicks on Enter down or Space up. Guard those events before the click so
+ * assistive clicks with no preceding key or pointer still work.
  */
 function usePressGuard(
+  action: "Send" | "Queue" | "cancel" | "stop",
   enabled: boolean,
   onPress: () => void,
 ): {
   readonly onPointerDown: () => void;
+  readonly onKeyDown: (event: KeyboardEvent<HTMLButtonElement>) => void;
+  readonly onKeyUp: (event: KeyboardEvent<HTMLButtonElement>) => void;
+  readonly onBlur: () => void;
   readonly onClick: (event: MouseEvent<HTMLButtonElement>) => void;
 } {
   const pressedHere = useRef(false);
+  const spaceDown = useRef(false);
+  useLayoutEffect(() => {
+    pressedHere.current = false;
+    spaceDown.current = false;
+  }, [action, enabled]);
   return {
     onPointerDown: () => {
       pressedHere.current = enabled;
+    },
+    onKeyDown: (event) => {
+      if (event.key === "Enter" && event.repeat) event.preventDefault();
+      if (event.key === " " && !event.repeat) spaceDown.current = enabled;
+    },
+    onKeyUp: (event) => {
+      if (event.key !== " ") return;
+      if (!spaceDown.current) event.preventDefault();
+      spaceDown.current = false;
+    },
+    onBlur: () => {
+      spaceDown.current = false;
     },
     onClick: (event) => {
       const pressed = pressedHere.current;
@@ -205,8 +225,6 @@ const ASKED_NOTICE_MS = 4_000;
 /** What Send does and says while its tooltip holds the reason it is off. */
 interface SendOffControl {
   readonly onPress: (event: MouseEvent<HTMLButtonElement>) => void;
-  /** Keeps a held Enter to its first press: each repeat would click again. */
-  readonly onKeyDown: (event: KeyboardEvent<HTMLButtonElement>) => void;
   /** The element that holds the reason for a screen reader. */
   readonly reasonId: string;
 }
@@ -279,9 +297,6 @@ function SendOffTooltip(props: {
             event.preventDefault();
             ask();
           },
-          onKeyDown: (event) => {
-            if (event.key === "Enter" && event.repeat) event.preventDefault();
-          },
           reasonId,
         })}
         <span id={reasonId} hidden>
@@ -297,6 +312,7 @@ function SendOffTooltip(props: {
 }
 
 interface SendButtonProps {
+  readonly waiting: boolean;
   canSubmit: boolean;
   attachmentPending: boolean;
   onPress: () => void;
@@ -322,8 +338,14 @@ function SendButton(props: SendButtonProps) {
   // `title` is suppressed on a disabled <button>). Other disabled states keep
   // the real `disabled` attribute and the native title.
   const hintActive = disabledHint !== null;
-  const label = queueing ? "Queue" : "Send";
-  const press = usePressGuard(hintActive ? false : canSubmit, onPress);
+  const { waiting } = props;
+  const action = queueing ? "Queue" : "Send";
+  const label = waiting ? "Waiting for accounts" : action;
+  const press = usePressGuard(
+    waiting ? "cancel" : action,
+    hintActive ? false : canSubmit,
+    onPress,
+  );
   const joined = use(ComposerSendNoticeContext);
 
   const button = (off: SendOffControl | null): ReactNode => (
@@ -345,16 +367,18 @@ function SendButton(props: SendButtonProps) {
           size="icon"
           onPointerDown={press.onPointerDown}
           onClick={hintActive ? off?.onPress : press.onClick}
-          onKeyDown={off?.onKeyDown}
+          onKeyDown={press.onKeyDown}
+          onKeyUp={hintActive ? undefined : press.onKeyUp}
+          onBlur={press.onBlur}
           disabled={hintActive ? false : !canSubmit}
-          aria-busy={attachmentPending || undefined}
+          aria-busy={waiting || attachmentPending || undefined}
           aria-disabled={hintActive || undefined}
           aria-describedby={off?.reasonId}
-          aria-label={label}
-          aria-keyshortcuts="Meta+Enter Control+Enter"
+          aria-label={waiting ? label + ". Press to cancel" : label}
+          aria-keyshortcuts={waiting ? undefined : "Meta+Enter Control+Enter"}
           className={cn(BUTTON_CLASS_NAME, touchSlop && TOUCH_SLOP_CLASS_NAME)}
         >
-          {sendButtonIcon(attachmentPending)}
+          {sendButtonIcon(attachmentPending, waiting)}
         </Button>
       </span>
     </TooltipWrapper>
@@ -391,7 +415,7 @@ interface StopButtonProps {
 function StopButton(props: StopButtonProps) {
   const { activeTurnStatus, disabled, onPress, touchSlop } = props;
   const label = activeTurnStatus === "stopping" ? "Stopping" : "Stop";
-  const press = usePressGuard(!disabled && onPress !== null, () => {
+  const press = usePressGuard("stop", !disabled && onPress !== null, () => {
     onPress?.();
   });
   return (
@@ -409,8 +433,7 @@ function StopButton(props: StopButtonProps) {
         <Button
           type="button"
           size="icon"
-          onPointerDown={press.onPointerDown}
-          onClick={press.onClick}
+          {...press}
           disabled={disabled}
           aria-label={label}
           data-testid="chat-stop-button"
@@ -427,12 +450,17 @@ function StopButton(props: StopButtonProps) {
   );
 }
 
-function sendButtonIcon(attachmentPending: boolean): ReactNode {
-  if (attachmentPending) {
+function sendButtonIcon(
+  attachmentPending: boolean,
+  waiting: boolean,
+): ReactNode {
+  if (attachmentPending || waiting) {
     return (
       <AgentSpinningDots
         className={undefined}
-        testId="composer-attachment-pending"
+        testId={
+          waiting ? "composer-account-pending" : "composer-attachment-pending"
+        }
         variant={undefined}
       />
     );

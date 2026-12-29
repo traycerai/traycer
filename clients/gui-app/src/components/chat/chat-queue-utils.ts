@@ -4,6 +4,7 @@ import type {
   OpenChatQueuedPromptItem,
   OpenChatQueueState,
 } from "@traycer/protocol/host/agent/gui/subscribe";
+import { isDrainingQueueItem } from "@/lib/chat/draining-queue-item";
 import { isQueuedPersonReaction } from "@/lib/chat/person-reaction-rows";
 import { queueWithDrainingPrompts } from "@/stores/chats/chat-effective-queue";
 import type { ChatSessionState } from "@/stores/chats/chat-session-store";
@@ -57,7 +58,34 @@ export function isWaitingPersonSend(
   );
 }
 
-/** Focused conversations show typed sends in the transcript even when held.
+/** A service delivery with a place belongs to its activity line. Notices,
+ * trigger events and webhooks have their own presentation. */
+export function isWaitingServiceMessage(
+  item: OpenChatQueuedItem,
+): item is OpenChatQueuedPromptItem {
+  return (
+    item.kind === "prompt" &&
+    item.message.kind === "external" &&
+    item.message.place !== undefined &&
+    item.message.note === undefined &&
+    item.message.event === undefined &&
+    item.message.webhook === undefined
+  );
+}
+
+export function isHeldPrompt(
+  item: OpenChatQueuedPromptItem,
+  queue: OpenChatQueueState,
+): boolean {
+  return (
+    !isDrainingQueueItem(item) &&
+    (item.status === "paused" ||
+      (queue.status === "paused" &&
+        (item.status === "pending" || item.status === "fallback")))
+  );
+}
+
+/** Focused conversations show typed sends and service activity even when held.
  * Reactions belong with their target in either view. */
 export function splitWaitingPersonSends(
   queue: OpenChatQueueState,
@@ -66,11 +94,21 @@ export function splitWaitingPersonSends(
   readonly waiting: ReadonlyArray<OpenChatQueuedPromptItem>;
   readonly panel: OpenChatQueueState;
 } {
-  const waiting = queue.items.filter(
-    (item): item is OpenChatQueuedPromptItem =>
+  const waiting: OpenChatQueuedPromptItem[] = [];
+  for (const item of queue.items) {
+    if (steerByDefault && isWaitingServiceMessage(item)) {
+      // The queue can pause while a member is still marked pending or fallback.
+      waiting.push({
+        ...item,
+        status: isHeldPrompt(item, queue) ? "paused" : "pending",
+      });
+    } else if (
       isQueuedPersonReaction(item) ||
-      (steerByDefault && isWaitingPersonSend(item)),
-  );
+      (steerByDefault && isWaitingPersonSend(item))
+    ) {
+      waiting.push(item);
+    }
+  }
   const panelItems = steerByDefault
     ? []
     : queue.items.filter((item) => !isQueuedPersonReaction(item));

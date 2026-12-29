@@ -371,7 +371,8 @@ describe("a bot row's three-dot and right-click menu", () => {
     it("does the same on a thread's menu", async () => {
       recordNegotiatedHostManifest(HOST, {
         ...FULL_MANIFEST,
-        "epic.reparentChat": { major: 1, minor: 1 },
+        "epic.previewChatRoleChange": { major: 1, minor: 0 },
+        "epic.changeChatRole": { major: 1, minor: 0 },
       });
       const { answer } = mountBotsListAhead([
         chatAhead("a", {}),

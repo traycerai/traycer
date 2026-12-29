@@ -4,7 +4,8 @@ import { visibleErrorMessage } from "@/stores/chats/hidden-transcript-notices";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
 import type { AgentFailure } from "@traycer/protocol/persistence/epic/content-blocks";
 import {
-  BOT_COULD_NOT_REPLY,
+  failureWords,
+  codexSignOutHistory,
   errorRowPresentation,
   isSandboxRefusal,
   turnRefusalCopyFor,
@@ -269,7 +270,57 @@ function TeamFrozenErrorSegmentRow(
   );
 }
 
-function ErrorSegmentRow({
+type ResolvedErrorRowProps = ErrorSegmentRowProps & {
+  readonly refusal: SandboxRefusalCopy | null;
+};
+
+function ErrorSegmentRow(props: ResolvedErrorRowProps): ReactNode {
+  const {
+    findUnitId,
+    message,
+    harnessId,
+    failure,
+    code,
+    actions,
+    reportAction,
+    failures,
+    refusal,
+  } = props;
+  const history = codexSignOutHistory(failure?.reason ?? null, message);
+  if (history !== null && failures === undefined) {
+    return (
+      <div className="flex w-full items-start gap-2 text-ui-sm">
+        <div className="min-w-0 flex-1">
+          <span
+            data-chat-find-unit={findUnitId ?? undefined}
+            className="text-muted-foreground"
+          >
+            {history.detail}
+          </span>
+          {actions}
+        </div>
+        {reportAction}
+      </div>
+    );
+  }
+  if (failures !== undefined) {
+    const words = failureWords(failures[failures.length - 1].error);
+    return (
+      <FailureCard
+        failures={failures}
+        refusal={refusal}
+        message={refusal === null ? words.detail : message}
+        title={refusal?.headline ?? words.title}
+        reportAction={reportAction}
+        remedies={<FailureRemedies code={code} harnessId={harnessId} />}
+        actions={actions}
+      />
+    );
+  }
+  return <TranscriptErrorCard {...props} />;
+}
+
+function TranscriptErrorCard({
   findUnitId,
   message,
   harnessId,
@@ -277,34 +328,16 @@ function ErrorSegmentRow({
   code,
   actions,
   reportAction,
-  failures,
   refusal,
-}: ErrorSegmentRowProps & {
-  readonly refusal: SandboxRefusalCopy | null;
-}): ReactNode {
+}: ResolvedErrorRowProps): ReactNode {
   const { presentation, headline } =
     refusal === null
-      ? errorRowPresentation(failure?.reason ?? null, code)
+      ? errorRowPresentation(failure?.reason ?? null, code, message)
       : {
           presentation: "interrupted" as const,
           headline: refusal.headline,
         };
   const interrupted = presentation === "interrupted";
-  if (failures !== undefined) {
-    return (
-      <FailureCard
-        failures={failures}
-        refusal={refusal}
-        message={message}
-        title={
-          interrupted && headline !== null ? headline : BOT_COULD_NOT_REPLY
-        }
-        reportAction={reportAction}
-        remedies={<FailureRemedies code={code} harnessId={harnessId} />}
-        actions={actions}
-      />
-    );
-  }
   return (
     <div
       data-failure-presentation={presentation}

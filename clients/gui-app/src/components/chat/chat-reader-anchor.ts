@@ -1,3 +1,9 @@
+import {
+  type ClosedLayout,
+  type ReadingRow,
+  closedReadingRows,
+  sameReadingRows,
+} from "./closed-reading-rows";
 import type { LegendListRef, LegendListState } from "@legendapp/list/react";
 import {
   assistantRowTurnKey,
@@ -24,6 +30,12 @@ import {
   type SavedChatReaderAnchorReading,
   type SavedChatTabScrollState,
 } from "@/stores/chats/chat-tab-state-cache";
+import type { FoldedOutsideRows } from "@/components/courier/courier-outside-folds";
+import {
+  activityPartKey,
+  activitySourceId,
+  activityLineForRow,
+} from "@/components/courier/outside-fold-open";
 import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
 import { requestIdOfAnswerMessage } from "@/components/chat/segments/use-request-session";
 import { isPersonReactionEntry } from "@/lib/chat/person-reaction-rows";
@@ -128,11 +140,13 @@ export function placeChatReaderAnchor(
   {
     rows,
     listIndex,
+    activityTargets,
     folded = false,
     focused,
   }: {
     readonly folded?: boolean;
     readonly focused?: boolean;
+    readonly activityTargets?: FoldedOutsideRows["targets"];
     readonly rows: readonly TranscriptListRow[];
     readonly listIndex: ReadonlyMap<string, number>;
   },
@@ -143,14 +157,26 @@ export function placeChatReaderAnchor(
     capture.view !== undefined &&
     focused !== undefined &&
     capture.view.focused !== focused;
-  const candidates = capture.rows.map(({ rowId, segmentId, screenTop }) => {
+  const activityChoices = (
+    row: ChatTimelineReaderAnchorCapture["rows"][number],
+  ): string[] => {
+    const target = activityTargets?.get(row.activity?.key ?? row.rowId);
+    if (!target) return [];
+    return row.activity?.suffix
+      ? [target.line + row.activity.suffix, target.line]
+      : [target.line];
+  };
+  const candidates = capture.rows.map((row) => {
+    const { rowId, segmentId, screenTop } = row;
     const savedKey = segmentId === null ? rowId : `${rowId}#${segmentId}`;
     const turnKey = assistantRowTurnKey(rowId);
     const firstSlice =
       turnKey === null ? rowId : assistantSliceRowId(turnKey, 0, true);
     return {
       savedKey,
-      choices: switching ? [savedKey] : [savedKey, rowId, firstSlice],
+      choices: switching
+        ? [savedKey, ...activityChoices(row)]
+        : [savedKey, rowId, firstSlice, ...activityChoices(row)],
       screenTop,
     };
   });
@@ -184,12 +210,16 @@ export function placeChatReaderAnchor(
 
   const placements = new Map<string, ReaderAnchorPlacement>();
   if (reading !== null && preferred !== null) {
+    preferred.choices.push(...activityChoices(reading.row));
     const key = preferred.choices.find(hasKey);
     if (key !== undefined) {
       placements.set(key, {
         key,
         captureKey: preferred.savedKey,
-        offsetInRow: key === preferred.savedKey ? reading.offsetInRow : 0,
+        offsetInRow:
+          key === preferred.savedKey || reading.row.activity !== undefined
+            ? reading.offsetInRow
+            : 0,
         screenOffset: reading.screenOffset,
         reading,
       });
@@ -371,6 +401,9 @@ interface ReadingBox {
 }
 
 interface ClosedPlace extends ReadingBox {
+  readonly rows: readonly ReadingRow[] | null;
+  readonly rule: number | undefined;
+  readonly skeleton: WeakRef<object>;
   readonly stream: WeakRef<object>;
   readonly epoch: number;
   readonly index: number;
@@ -384,6 +417,7 @@ const closedPlaces = new WeakMap<SavedChatTabScrollState, ClosedPlace>();
 function measuredReading(
   saved: SavedChatTabScrollState,
   list: LegendListRef | null,
+  positionFromList: boolean,
 ): ReadingBox | null {
   // Only this row and its paragraph define the restored reading position.
   // Rows below it may correctly move down under a new unread marker.
@@ -402,7 +436,8 @@ function measuredReading(
   if (
     box.bottom <= viewport.top ||
     box.top >= viewport.bottom ||
-    Math.abs(box.top - viewport.top - saved.offset) > SAVED_READING_HELD_PX
+    (!positionFromList &&
+      Math.abs(box.top - viewport.top - saved.offset) > SAVED_READING_HELD_PX)
   )
     return null;
   const reading = saved.readerAnchorReading;
@@ -426,19 +461,45 @@ function measuredReading(
   };
 }
 
+// Never reveal on a DOM match alone. The pending restore can still move
+// the row if the list's absolute target disagrees with the scroller.
+function heldAtTarget(
+  rows: readonly ReadingRow[],
+  saved: SavedChatTabScrollState,
+  list: LegendListRef,
+) {
+  const key = saved.anchorMessageId;
+  const row = rows.find((item) => item.key === key);
+  if (!row || !key) return false;
+  const target = readingViewOffset(
+    list,
+    key,
+    saved.offset,
+    saved.readerAnchorReading ?? null,
+  );
+  return Math.abs(row.top - target) <= SAVED_READING_HELD_PX;
+}
+
 export function rememberClosedReading(
   saved: SavedChatTabScrollState,
   window: TranscriptWindow | null,
   list: LegendListRef | null,
-  inset: number,
+  layout: ClosedLayout,
 ): void {
   if (!window?.screenStream || window.invalidated || !window.skeletonComplete)
     return;
-  const box = measuredReading(saved, list);
+  if (!list || !saved.anchorMessageId || saved.mode !== "free-scrolling")
+    return;
+  const rows = closedReadingRows(window, list, layout, false);
+  if (rows && !heldAtTarget(rows, saved, list)) return;
+  const box = measuredReading(saved, list, rows !== null);
   if (!box) return;
   closedPlaces.set(saved, {
     ...box,
-    inset,
+    rows,
+    rule: window.focused?.ruleVersion,
+    skeleton: new WeakRef(window.skeleton),
+    inset: layout.inset,
     stream: new WeakRef(window.screenStream),
     epoch: window.epoch,
     index: window.indexRevision,
@@ -451,7 +512,7 @@ export function showsClosedReading(
   saved: SavedChatTabScrollState | null,
   window: TranscriptWindow | null,
   list: LegendListRef | null,
-  inset: number,
+  layout: ClosedLayout,
 ): boolean {
   if (
     !saved ||
@@ -461,18 +522,29 @@ export function showsClosedReading(
   )
     return false;
   const before = closedPlaces.get(saved);
-  if (
-    !before ||
-    before.stream.deref() !== window.screenStream ||
-    before.epoch !== window.epoch ||
-    before.index !== window.indexRevision ||
-    before.records !== window.records.revision ||
-    before.count !== window.rowCount ||
-    before.inset !== inset
-  )
+  if (!before || !sameWindow(before, window) || before.inset !== layout.inset)
     return false;
-  const box = measuredReading(saved, list);
-  return box !== null && sameReadingBox(box, before);
+  const box = measuredReading(saved, list, false);
+  if (!box || !sameReadingBox(box, before) || !list) return false;
+  if (!before.rows) return true;
+  const rows = closedReadingRows(window, list, layout, true);
+  return (
+    rows !== null &&
+    heldAtTarget(rows, saved, list) &&
+    sameReadingRows(before.rows, rows)
+  );
+}
+
+function sameWindow(before: ClosedPlace, window: TranscriptWindow) {
+  return (
+    before.stream.deref() === window.screenStream &&
+    before.epoch === window.epoch &&
+    before.index === window.indexRevision &&
+    before.skeleton.deref() === window.skeleton &&
+    before.count === window.rowCount &&
+    before.rule === window.focused?.ruleVersion &&
+    (before.rows !== null || before.records === window.records.revision)
+  );
 }
 
 function sameReadingBox(box: ReadingBox, before: ReadingBox): boolean {
@@ -603,6 +675,59 @@ function captureChatReaderFallbacks(
     .sort((left, right) => Math.abs(left.offset) - Math.abs(right.offset));
 }
 
+function activityAnchorFor(row: TranscriptListRow | null) {
+  if (row?.kind !== "hydrated") return undefined;
+  const activity = row.activity;
+  if (!activity || activity.content.kind === "thread") return undefined;
+  const source = activity.line.conversations[0].parts[0];
+  return {
+    rowId: activitySourceId(source.row),
+    part: activityPartKey(source),
+    cards: activity.content.kind === "preview",
+  };
+}
+
+/** A handoff may name a real event that this view draws inside a closed line.
+ * Keep the event itself when its conversation is already open. */
+function handedActivityLine(
+  saved: SavedChatTabScrollState,
+  targets: FoldedOutsideRows["targets"],
+  keys: readonly string[],
+): string | undefined {
+  const key = saved.anchorMessageId;
+  if (saved.standIns === undefined || !key || keys.includes(key))
+    return undefined;
+  const owner = saved.anchorRowKey ?? key;
+  const part = key.startsWith(owner + "#")
+    ? key.slice(owner.length + 1)
+    : undefined;
+  return activityLineForRow(targets, owner, part);
+}
+
+export function placeInActivityLine(
+  saved: SavedChatTabScrollState | null,
+  targets: FoldedOutsideRows["targets"],
+  keys: readonly string[],
+): SavedChatTabScrollState | null {
+  if (saved?.mode !== "free-scrolling" || !targets.size) return null;
+  const anchor = saved.activityAnchor;
+  const line = anchor
+    ? activityLineForRow(targets, anchor.rowId, anchor.part)
+    : handedActivityLine(saved, targets, keys);
+  if (!line) return null;
+  const cards = line + ":cards";
+  const key = anchor?.cards && keys.includes(cards) ? cards : line;
+  const index = keys.indexOf(key);
+  if (index < 0) return null;
+  return {
+    ...saved,
+    anchorMessageId: key,
+    anchorIndex: index,
+    anchorRowKey: undefined,
+    readerAnchorReading: anchor ? saved.readerAnchorReading : undefined,
+  };
+}
+
 export function savedReaderAnchorFields(input: {
   readonly mode: ChatTabScrollMode;
   readonly row: TranscriptListRow | null;
@@ -612,7 +737,10 @@ export function savedReaderAnchorFields(input: {
   readonly key: string | null;
 }): Pick<
   SavedChatTabScrollState,
-  "anchorRowKey" | "readerAnchorFallbacks" | "readerAnchorReading"
+  | "anchorRowKey"
+  | "activityAnchor"
+  | "readerAnchorFallbacks"
+  | "readerAnchorReading"
 > {
   const { mode, row, list, node, capture, key } = input;
   const owner =
@@ -620,6 +748,7 @@ export function savedReaderAnchorFields(input: {
       ? { anchorRowKey: row.model.id }
       : {};
   if (mode !== "free-scrolling") return owner;
+  const activityAnchor = activityAnchorFor(row);
   const readerAnchorFallbacks = captureChatReaderFallbacks(
     list,
     node,
@@ -634,6 +763,7 @@ export function savedReaderAnchorFields(input: {
   );
   return {
     ...owner,
+    ...(activityAnchor && { activityAnchor }),
     ...(readerAnchorFallbacks.length > 0 ? { readerAnchorFallbacks } : {}),
     ...(readerAnchorReading === null ? {} : { readerAnchorReading }),
   };
@@ -702,8 +832,9 @@ function isAcrossUnheldRows(
  */
 function rowsStandingInAt(
   index: ChatViewRows["index"],
-  at: number,
-): readonly string[] {
+  at: number | undefined,
+): readonly string[] | null {
+  if (at === undefined) return null;
   const nearest = [
     ...index.slice(0, at).reverse(),
     ...index.slice(at + 1),
@@ -732,6 +863,24 @@ function placeInOwnRow(
   };
 }
 
+/** A header and its cards exist only in Focused. Hand Detailed their
+ * source even if its body or its position in the index is still loading. */
+function activitySourcePlace(
+  place: SavedChatTabScrollState,
+  { rowId, part }: NonNullable<SavedChatTabScrollState["activityAnchor"]>,
+  index: ChatViewRows["index"],
+): SavedChatTabScrollState {
+  const ordinal = skeletonOrdinalByRowId(index).get(rowId);
+  return {
+    mode: place.mode,
+    anchorMessageId: part === rowId ? rowId : `${rowId}#${part}`,
+    anchorRowKey: rowId,
+    anchorIndex: ordinal ?? null,
+    offset: place.offset,
+    standIns: rowsStandingInAt(index, ordinal) ?? [],
+  };
+}
+
 /**
  * A place in the view that draws `shown` of its `rows`, for the view that draws
  * `others`: at the block being read or the nearest there. `null` if it names no
@@ -751,12 +900,14 @@ export function placeInOtherView(
   const { anchorMessageId, readerAnchorReading: reading } = place;
   if (anchorMessageId === null)
     return place.mode === "following-end" ? place : null;
+  if (place.activityAnchor)
+    return activitySourcePlace(place, place.activityAnchor, rows.index);
   const owner = place.anchorRowKey ?? anchorMessageId;
   const at = shown.findIndex(({ id }) => id === owner);
   const message = nearestIn(others, shown, at);
   const ordinalOf = skeletonOrdinalByRowId(rows.index);
   const row = ordinalOf.get(owner);
-  const standIns = row === undefined ? null : rowsStandingInAt(rows.index, row);
+  const standIns = rowsStandingInAt(rows.index, row);
   // A message that is not loaded has one name in both views.
   if (
     at === -1 ||

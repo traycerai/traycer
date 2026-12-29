@@ -27,8 +27,30 @@ export const ChatTranscriptContext =
 /** Whose chat the transcript shows: a person, or a team's environment. */
 export const ChatOwnerContext = createContext<string | null>(null);
 
+/**
+ * The host the shown chat runs on. A published copy is read from another host,
+ * which is the one its transcript identity and its tab name. `null` where the
+ * surface does not say, and empty where the copy does not know.
+ */
+export const ChatHostContext = createContext<string | null>(null);
+
 export const ChatTranscriptProvider = ChatTranscriptContext.Provider;
 
 export function useMaybeChatTranscript(): ChatTranscriptIdentity | null {
   return use(ChatTranscriptContext);
+}
+
+/**
+ * Whether the shown chat is read from another host than the one it runs on, as
+ * a published copy can be. A live session there is another chat's, even under
+ * the same id.
+ */
+export function useChatServedElsewhere(): boolean {
+  const chatHostId = use(ChatHostContext);
+  const transcript = useMaybeChatTranscript();
+  return (
+    chatHostId !== null &&
+    transcript !== null &&
+    chatHostId !== transcript.hostId
+  );
 }

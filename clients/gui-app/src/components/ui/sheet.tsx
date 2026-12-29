@@ -1,4 +1,3 @@
-import { keepNoticesAbove } from "@/components/ui/notice-clearance";
 import * as React from "react";
 import { Dialog as SheetPrimitive } from "radix-ui";
 
@@ -217,7 +216,6 @@ function SheetHeader({ className, ...props }: React.ComponentProps<"div">) {
 function SheetFooter({ className, ...props }: React.ComponentProps<"div">) {
   return (
     <div
-      ref={keepNoticesAbove}
       data-slot="sheet-footer"
       className={cn("mt-auto flex shrink-0 flex-col gap-2 p-4", className)}
       {...props}

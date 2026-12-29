@@ -417,6 +417,7 @@ export const RunnerHostInvoke = {
     "runnerHost:traycer:host:controllerStatus:get",
   // Idempotent "converge the host to reachable" (post-auth provisioning,
   // manual retry, Force restart). Resolves a `MutationOutcome`.
+  traycerHostReopenForUpdate: "runnerHost:traycer:host:reopenForUpdate",
   traycerHostConvergeReady: "runnerHost:traycer:host:convergeReady",
   // Applies the currently-staged version. Resolves a `MutationOutcome`.
   traycerHostApplyStaged: "runnerHost:traycer:host:applyStaged",
@@ -450,6 +451,9 @@ export const RunnerHostInvoke = {
     "runnerHost:traycer:freePortAndRestartIfIdle",
   traycerDoctorRepairQueued: "runnerHost:traycer:doctorRepairQueued",
   traycerCliManifestRead: "runnerHost:traycer:cli:manifestRead",
+  traycerHostStartStatus: "runnerHost:traycer:host:startStatus",
+  traycerHostStartStopped: "runnerHost:traycer:host:startStopped",
+  traycerHostOpenLoginItems: "runnerHost:traycer:host:openLoginItems",
   // Separate from `host:restart` because the lane refusal must be ATOMIC with
   // the submission: main tests the exclusive mutation lane and enqueues in one
   // synchronous stretch, which a renderer reading status and then submitting

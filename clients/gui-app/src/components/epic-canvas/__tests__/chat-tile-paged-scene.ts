@@ -40,7 +40,7 @@ import {
   holdChatRecordList,
   hostState,
   renderChatTile,
-  renderChatTileOverPrewarm,
+  renderPrewarmedTile,
   resetQueueEditTileTest,
 } from "./chat-tile-queue-edit-harness";
 
@@ -80,15 +80,24 @@ export function botChat(focused: boolean): PagedChat {
  * taken its subscription and has sent nothing yet.
  */
 export function openPagedTile(): Promise<TileStream> {
-  return openTile(true);
+  return openTile(true, null);
 }
 
 /** {@link openPagedTile}, of a task that has not said yet which chats it has. */
 export function openUnlistedTile(): Promise<TileStream> {
-  return openTile(false);
+  return openTile(false, null);
 }
 
-async function openTile(listed: boolean): Promise<TileStream> {
+export function openWrappedTile(
+  wrap: (tile: React.ReactNode) => React.ReactNode,
+): Promise<TileStream> {
+  return openTile(false, wrap);
+}
+
+async function openTile(
+  listed: boolean,
+  wrap: ((tile: React.ReactNode) => React.ReactNode) | null,
+): Promise<TileStream> {
   __setChatStreamClientFactoryForTests((_epicId, _chatId, callbacks) => {
     const stream: TileStream = { callbacks, rangeRequests: [], sent: [] };
     streams.push(stream);
@@ -118,7 +127,7 @@ async function openTile(listed: boolean): Promise<TileStream> {
     noteNewTaskBot(CHAT_ARTIFACT.hostId, EPIC_ID, CHAT_ARTIFACT.id);
     renderChatTile();
   } else {
-    renderChatTileOverPrewarm();
+    renderPrewarmedTile(wrap);
   }
   await waitFor(() => {
     expect(__getOpenEpicRegistryForTests().get(EPIC_ID)).not.toBeNull();

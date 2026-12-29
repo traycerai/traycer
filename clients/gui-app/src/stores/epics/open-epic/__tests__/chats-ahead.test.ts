@@ -47,7 +47,7 @@ function row(chatId: string, patch: Partial<AheadRow>): AheadRow {
 }
 
 function ofTask(rows: ChatRowsAhead): OpenChatRows {
-  const ahead = chatsAheadOf(rows, true, VIEWER, HOST);
+  const ahead = chatsAheadOf(rows, true, VIEWER);
   if (ahead === null) throw new Error("the rows are the viewer's own");
   return ahead;
 }
@@ -141,11 +141,25 @@ describe("chats shown ahead of the task's list", () => {
 
   it.each([
     ["somebody else's chat", { ownerUserId: "viewer-b" }],
-    ["a chat of another computer", { originHostId: "host-2" }],
+    [
+      "somebody else on another computer",
+      { ownerUserId: "viewer-b", originHostId: "host-2" },
+    ],
   ])("are none where one of them is %s", (_, patch) => {
-    expect(
-      chatsAheadOf([BOT, row("other", patch)], true, VIEWER, HOST),
-    ).toBeNull();
+    expect(chatsAheadOf([BOT, row("other", patch)], true, VIEWER)).toBeNull();
+  });
+
+  it("keeps the same rows when the list adds another bot from elsewhere", () => {
+    const away = row("away", { origin: "foreign", originHostId: "host-2" });
+    const late = { ...away, chatId: "late", title: "Late" };
+    state().showChatsAhead(ofTask([BOT, away]), streamOf().source);
+    const before = taskAsDrawn(state()).chats;
+    expect(before.byId.away.hostId).toBe("host-2");
+    listChatRecords(opened, [BOT, away, late]);
+    expect(state().chatsAhead).toBeNull();
+    const { late: added, ...rest } = state().chats.byId;
+    expect(added.title).toBe("Late");
+    expect(rest).toEqual(before.byId);
   });
 
   it("say that they are all of them only where they are", () => {
@@ -153,7 +167,6 @@ describe("chats shown ahead of the task's list", () => {
       [row("thread", { threadOf: "bot" })],
       false,
       VIEWER,
-      HOST,
     );
     const seen = one?.read(state());
 
@@ -163,7 +176,7 @@ describe("chats shown ahead of the task's list", () => {
   });
 
   it("are none before the app knows who is signed in", () => {
-    expect(chatsAheadOf([BOT], true, null, HOST)).toBeNull();
+    expect(chatsAheadOf([BOT], true, null)).toBeNull();
   });
 
   describe("beside what the task already holds", () => {
@@ -307,8 +320,9 @@ describe("chats shown ahead of the task's list", () => {
     beforeEach(() => {
       opened.store.setState({ snapshotLoaded: true });
       [a, b] = [streamOf(), streamOf()];
-      state().showChatsAhead(ofTask([BOT]), a.source);
-      state().showChatsAhead(ofTask([BOT, OTHER]), b.source);
+      const remote = row("away", { origin: "foreign", originHostId: "host-2" });
+      state().showChatsAhead(ofTask([BOT, remote]), a.source);
+      state().showChatsAhead(ofTask([BOT, OTHER, remote]), b.source);
       expect(shown()).toBe(true);
     });
 
@@ -394,6 +408,31 @@ describe("chats shown ahead of the task's list", () => {
     describe.each(["refused", "deleted"] as const)(
       "for good once the task's end is named: %s",
       (end) => {
+        it.each(["first", "second"] as const)(
+          "removes local and remote bots together when the %s stream hears it",
+          (which) => {
+            const [first, second] = which === "first" ? [a, b] : [b, a];
+            first.say("questioned");
+            expect(taskAsDrawn(state()).chats.allIds).toContain("away");
+            const seen: Array<
+              readonly [boolean, number, TakenBackWord | null]
+            > = [];
+            const stop = opened.store.subscribe((next) => {
+              seen.push([
+                showsTask(next),
+                taskAsDrawn(next).chats.allIds.length,
+                next.aheadTakenBack,
+              ]);
+            });
+            first.say(end);
+            stop();
+            expect(seen).toEqual([[false, 0, end]]);
+            second.say("ended");
+            expect(state().aheadTakenBack).toBe(end);
+            expect(drawn()).toBeNull();
+          },
+        );
+
         it.each<[string, () => void]>([
           ["is in", () => listChatRecords(opened, [listed("bot", "Listed")])],
           ["has failed", () => state().setChatRecordListFailed(true)],

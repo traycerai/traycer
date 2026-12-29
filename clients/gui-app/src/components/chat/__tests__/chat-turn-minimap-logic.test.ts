@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { personReactionContent } from "@traycer/protocol/host/courier/person-reaction";
+import { outsideArrival } from "@traycer/protocol/persistence/chat-transcript/outside-activity";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
 import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
@@ -22,6 +23,10 @@ import {
   userModel,
   windowWith,
 } from "@/components/chat/__tests__/chat-turn-minimap-test-fixtures";
+import {
+  WEBHOOK_REQUEST,
+  webhookRow,
+} from "@/components/chat/__tests__/webhook-chat-fixtures";
 import {
   DENSE_INDEX,
   DENSE_INDEX_UNLOADED_NONE,
@@ -576,6 +581,100 @@ describe("chatTurnMinimapItems and a person's reaction", () => {
   });
 });
 
+describe("chatTurnMinimapItems and what a service sent", () => {
+  type External = NonNullable<ChatMessageModel["externalMessage"]>;
+
+  const triggerEvent: External = {
+    sender: { displayName: "Ada", provider: "github" },
+    replyable: false,
+    late: false,
+    event: {
+      title: "Issue opened",
+      url: null,
+      reference: "#7",
+      facts: ["Issue #7"],
+      triggers: [],
+      batch: null,
+    },
+  };
+
+  const personInService: External = {
+    sender: { displayName: "Grace", provider: "slack" },
+    replyable: true,
+    late: false,
+  };
+
+  function placeholder(entry: RowSkeletonEntry): TranscriptListRow {
+    return {
+      kind: "placeholder",
+      key: entry.rowId,
+      ordinal: 0,
+      entry,
+      provenance: "index",
+    };
+  }
+
+  function unloaded(id: string, external: External): TranscriptListRow {
+    const outside = outsideArrival(external, id, "unknown");
+    if (outside === null) throw new Error("The message has no arrival");
+    return placeholder({ ...skeletonEntry(id, "user", id), outside });
+  }
+
+  it("leaves out loaded and unloaded events and keeps what people write in a service", () => {
+    const request = webhookRow(WEBHOOK_REQUEST, 1);
+    if (request.externalMessage === undefined)
+      throw new Error("The webhook row has no outside message");
+    const items = chatTurnMinimapItems({
+      rows: [
+        hydrated(userModel("typed-1", "first question")),
+        hydrated({ ...request, id: "webhook-loaded" }),
+        hydrated({
+          ...userModel("event-loaded", "Issue opened"),
+          externalMessage: triggerEvent,
+        }),
+        unloaded("webhook-unloaded", request.externalMessage),
+        unloaded("event-unloaded", triggerEvent),
+        hydrated({
+          ...userModel("notice-loaded", "Slack is back"),
+          externalMessage: {
+            sender: { displayName: null, provider: "slack" },
+            replyable: false,
+            late: false,
+            note: { kind: "missed", from: 1, to: 2 },
+          },
+        }),
+        hydrated({
+          ...userModel("person-loaded", "Hello from Slack"),
+          externalMessage: personInService,
+        }),
+        unloaded("person-unloaded", personInService),
+        placeholder(skeletonEntry("typed-2", "user", "second question")),
+        placeholder({
+          ...skeletonEntry("undelivered-unloaded", "user", "Are you there?"),
+          outside: { kind: "end" },
+        }),
+      ],
+      window: null,
+      senderFirst: true,
+      cache: createChatTurnMinimapItemsCache(),
+    });
+
+    expect(
+      items.map(({ messageId, rowIndex, endRowIndex }) => ({
+        messageId,
+        rowIndex,
+        endRowIndex,
+      })),
+    ).toEqual([
+      { messageId: "typed-1", rowIndex: 0, endRowIndex: 5 },
+      { messageId: "person-loaded", rowIndex: 6, endRowIndex: 6 },
+      { messageId: "person-unloaded", rowIndex: 7, endRowIndex: 7 },
+      { messageId: "typed-2", rowIndex: 8, endRowIndex: 8 },
+      { messageId: "undelivered-unloaded", rowIndex: 9, endRowIndex: 9 },
+    ]);
+  });
+});
+
 describe("chatTurnMinimapItems incremental rebuilds", () => {
   function placeholderRow(
     rowId: string,
@@ -835,6 +934,37 @@ describe("chatTurnMinimapItems incremental rebuilds", () => {
     expect(senderAfter[1].label).toBe("Grace Hopper: Add a test");
     expect(senderAfter[2]).toBe(senderBefore[2]);
     expect(previewAfter).toBe(previewBefore);
+  });
+
+  it("caches named hidden senders by source index and follows a same-size conversation switch", () => {
+    const cache = createChatTurnMinimapItemsCache();
+    const window = windowWith([]);
+    let labelReads = 0;
+    const source = ["ada", "grace"].map((id) =>
+      hydrated({
+        ...member(id, id, id),
+        get content() {
+          labelReads++;
+          return id;
+        },
+      }),
+    );
+    const targets = new Map(source.map(({ key }) => [key, { line: "line" }]));
+    const rail = (index: number, opened: readonly string[]) =>
+      chatTurnMinimapItems({
+        rows: [hydrated(assistantModel("line", "")), source[index]],
+        activity: { source, targets, opened },
+        window,
+        senderFirst: true,
+        cache,
+      });
+    const opened = ["ada"];
+    expect(rail(0, opened).map((turn) => turn.rowIndex)).toEqual([1, 0]);
+    expect(labelReads).toBeGreaterThan(0);
+    labelReads = 0;
+    rail(0, opened);
+    expect(labelReads).toBe(0);
+    expect(rail(1, ["grace"]).map((turn) => turn.rowIndex)).toEqual([0, 1]);
   });
 
   it("skips scanning placed human rows on a same-window streaming token", () => {

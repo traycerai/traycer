@@ -177,7 +177,6 @@ import type {
 import { SidebarRowMoreMenuFrame } from "@/components/epic-canvas/sidebar/sidebar-row-more-menu";
 import { useSidebarRowDropdownMount } from "@/components/epic-canvas/sidebar/use-sidebar-row-dropdown-mount";
 import { useArtifactRenameDelete } from "@/components/epic-canvas/sidebar/use-artifact-rename-delete";
-import { ArtifactRowDeleteDialog } from "@/components/epic-canvas/sidebar/artifact-row-delete-dialog";
 import {
   ArtifactRowMenuItems,
   type ArtifactRowMenuInput,
@@ -1133,10 +1132,6 @@ export const ArtifactSidebarRow = memo(function ArtifactSidebarRow(
     commitRename,
     handleRenameKeyDown,
     performDelete,
-    confirmDelete,
-    confirmDeleteOpen,
-    renderDeleteDialog,
-    changeConfirmDeleteOpen,
     deletePending,
     renameBusy,
   } = useArtifactRenameDelete({
@@ -1346,14 +1341,10 @@ export const ArtifactSidebarRow = memo(function ArtifactSidebarRow(
     createArtifactPending: createArtifact.isPending,
   });
   // The list unmounts a row scrolled out of view. A rename draft, typed or
-  // sent, an open or running delete and a child create in flight all live in
+  // sent, a running delete and a child create in flight all live in
   // this row, so the row stays mounted while any of them lasts.
   useOverlayAnchorHold(
-    isRenaming ||
-      renameSent ||
-      confirmDeleteOpen ||
-      deletePending ||
-      addChildIsPending,
+    isRenaming || renameSent || deletePending || addChildIsPending,
   );
 
   const showStatusDot = computeArtifactNodeStatusDot(artifactType, statusValue);
@@ -1405,16 +1396,12 @@ export const ArtifactSidebarRow = memo(function ArtifactSidebarRow(
       statusValue={statusValue}
       showStatusDot={showStatusDot}
       addChildIsPending={addChildIsPending}
+      deletePending={deletePending}
       onAddChild={performAddChild}
       onStartRename={
         props.renameAvailable === false ? noopRowAction : startRename
       }
       onPerformDelete={performDelete}
-      confirmDeleteOpen={confirmDeleteOpen}
-      renderDeleteDialog={renderDeleteDialog}
-      onConfirmDeleteOpenChange={changeConfirmDeleteOpen}
-      deletePending={deletePending}
-      onConfirmDelete={confirmDelete}
       selectionMode={selectionMode}
       isSelected={isSelected}
       onToggleSelection={onToggleSelection}
@@ -1458,15 +1445,10 @@ interface ArtifactNodeShellProps {
   readonly statusValue: number | null;
   readonly showStatusDot: boolean;
   readonly addChildIsPending: boolean;
+  readonly deletePending: boolean;
   readonly onAddChild: (type: EpicNodeKind) => void;
   readonly onStartRename: () => void;
   readonly onPerformDelete: () => void;
-  readonly confirmDeleteOpen: boolean;
-  /** First-open latch: see the note beside `deleteDialogEverOpened`. */
-  readonly renderDeleteDialog: boolean;
-  readonly onConfirmDeleteOpenChange: (open: boolean) => void;
-  readonly deletePending: boolean;
-  readonly onConfirmDelete: () => void;
   readonly selectionMode: boolean;
   readonly isSelected: boolean;
   readonly onToggleSelection: (id: string) => void;
@@ -1525,14 +1507,10 @@ function ArtifactNodeShellContent(
     statusValue,
     showStatusDot,
     addChildIsPending,
+    deletePending,
     onAddChild,
     onStartRename,
     onPerformDelete,
-    confirmDeleteOpen,
-    renderDeleteDialog,
-    onConfirmDeleteOpenChange,
-    deletePending,
-    onConfirmDelete,
     selectionMode,
     isSelected,
     onToggleSelection,
@@ -1553,6 +1531,7 @@ function ArtifactNodeShellContent(
     renameBusy,
     renameIdentity: props.renameIdentity,
     exportPending: exportArtifacts.isPending,
+    deletePending,
     onExport: exportArtifacts.mutate,
     onShare: () => {
       setShareOpener(
@@ -1565,6 +1544,7 @@ function ArtifactNodeShellContent(
     onPerformDelete,
   };
   const touch = useArtifactTreeSurface()?.revealRowControls ?? false;
+  const showDeleteProgress = deletePending && !addChildIsPending;
 
   return (
     <div
@@ -1618,6 +1598,7 @@ function ArtifactNodeShellContent(
             isActive={isActive}
             canEdit={canEdit}
             showAdd={showAdd}
+            showDeleteProgress={showDeleteProgress}
             openableType={openableType}
             hasChildren={hasChildren}
             expanded={expanded}
@@ -1652,6 +1633,8 @@ function ArtifactNodeShellContent(
             nodeName={nodeName}
             menuInput={menuInput}
             drawn={!touch}
+            showDeleteProgress={showDeleteProgress}
+            showAdd={showAdd}
           />
         ) : null}
       </SidebarReparentRowDropWrapper>
@@ -1665,18 +1648,6 @@ function ArtifactNodeShellContent(
           returnFocusTo={shareOpener}
         />
       </SidebarDialogMount>
-      {renderDeleteDialog ? (
-        <ArtifactRowDeleteDialog
-          tabId={tabId}
-          nodeId={nodeId}
-          name={nodeName}
-          titleOf={(name) => `Delete ${artifactType} "${name}"?`}
-          open={confirmDeleteOpen}
-          onOpenChange={onConfirmDeleteOpenChange}
-          isPending={deletePending}
-          onConfirm={onConfirmDelete}
-        />
-      ) : null}
     </div>
   );
 }
@@ -1793,6 +1764,7 @@ interface ArtifactRowButtonProps {
   readonly isActive: boolean;
   readonly canEdit: boolean;
   readonly showAdd: boolean;
+  readonly showDeleteProgress: boolean;
   readonly openableType: OpenableEpicNodeKind | null;
   readonly hasChildren: boolean;
   readonly expanded: boolean;
@@ -1820,6 +1792,7 @@ function ArtifactRowButton(props: ArtifactRowButtonProps) {
     isActive,
     canEdit,
     showAdd,
+    showDeleteProgress,
     openableType,
     hasChildren,
     expanded,
@@ -1889,11 +1862,14 @@ function ArtifactRowButton(props: ArtifactRowButtonProps) {
   const rowClassName = artifactRowClassName({
     heightClass: rowHeight.className,
     isDragging,
-    padRightClass: nodePadRightClass(
-      selectionMode ? false : canEdit,
-      selectionMode ? false : showAdd,
-      revealed,
-    ),
+    padRightClass:
+      !selectionMode && showDeleteProgress
+        ? artifactDeleteRowPadding(showAdd, revealed)
+        : nodePadRightClass(
+            !selectionMode && canEdit,
+            !selectionMode && showAdd,
+            revealed,
+          ),
     selectionMode,
     isActive,
   });
@@ -2087,28 +2063,62 @@ function ArtifactAddChildButton(props: ArtifactAddChildButtonProps) {
   );
 }
 
+function artifactDeleteRowPadding(showAdd: boolean, touch: boolean): string {
+  if (!showAdd) return "pr-8";
+  return touch ? "pr-16" : "pr-14";
+}
+
 function ArtifactMoreMenu(props: {
   readonly nodeId: string;
   readonly nodeName: string;
   readonly menuInput: ArtifactRowMenuInput;
   readonly drawn: boolean;
+  readonly showDeleteProgress: boolean;
+  readonly showAdd: boolean;
 }) {
-  const { nodeId, nodeName, menuInput } = props;
+  const { nodeId, nodeName, menuInput, drawn, showDeleteProgress } = props;
+  const progress = showDeleteProgress ? (
+    <AgentSpinningDots
+      className={undefined}
+      testId={`epic-sidebar-delete-progress-${nodeId}`}
+      variant={undefined}
+    />
+  ) : undefined;
   return (
-    <SidebarRowMoreMenuFrame
-      nodeId={nodeId}
-      label={`Artifact actions for ${nodeName}`}
-      drawn={
-        props.drawn
-          ? {
-              size: rowControlSize(false),
-              className:
-                "absolute right-1 top-1/2 -translate-y-1/2 transition-opacity opacity-0 focus-visible:opacity-100 group-hover/tree-item:opacity-100 aria-expanded:opacity-100",
-            }
-          : null
-      }
-    >
-      <ArtifactRowMenuItems input={menuInput} surface="dropdown" />
-    </SidebarRowMoreMenuFrame>
+    <>
+      <SidebarRowMoreMenuFrame
+        nodeId={nodeId}
+        label={`Artifact actions for ${nodeName}`}
+        drawn={
+          drawn
+            ? {
+                size: rowControlSize(false),
+                className: cn(
+                  "absolute right-1 top-1/2 -translate-y-1/2 transition-opacity",
+                  showDeleteProgress
+                    ? "opacity-100"
+                    : "opacity-0 focus-visible:opacity-100 group-hover/tree-item:opacity-100 aria-expanded:opacity-100",
+                ),
+              }
+            : null
+        }
+        progress={progress}
+      >
+        <ArtifactRowMenuItems input={menuInput} surface="dropdown" />
+      </SidebarRowMoreMenuFrame>
+      <span className="sr-only" role="status">
+        {showDeleteProgress ? `Deleting ${nodeName}` : null}
+      </span>
+      {!drawn && showDeleteProgress ? (
+        <span
+          className={cn(
+            "pointer-events-none absolute inset-y-0 flex w-6 items-center justify-center",
+            props.showAdd ? "right-9" : "right-1",
+          )}
+        >
+          {progress}
+        </span>
+      ) : null}
+    </>
   );
 }

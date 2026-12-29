@@ -398,7 +398,10 @@ vi.mock(
     ...(await importOriginal<
       typeof import("@/hooks/providers/use-providers-list-query")
     >()),
-    useProvidersListForClient: () => ({ data: undefined, isError: false }),
+    useProvidersListForClient: () => ({
+      data: { providers: [] },
+      isError: false,
+    }),
   }),
 );
 

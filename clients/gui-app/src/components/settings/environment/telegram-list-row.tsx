@@ -10,6 +10,7 @@ import type { UseQueryResult } from "@tanstack/react-query";
 import type { ConnectorEditableBot } from "@traycer/protocol/environment/connector-bot-settings";
 import { CONNECTOR_LIST_COPY as COPY } from "@traycer/protocol/environment/connector-list";
 import type { TelegramBotsResponse } from "@traycer/protocol/environment/connector-telegram";
+import { usageBotKey } from "@traycer/protocol/environment/connector-usage";
 import { ServiceRowButton } from "@/components/task-bots/bot-channels/service-row";
 import { TelegramSetupActions } from "@/components/task-bots/bot-channels/telegram-setup-actions";
 import { telegramSetupStatus } from "@/components/task-bots/bot-channels/telegram-setup-status";
@@ -28,12 +29,13 @@ import {
   type TelegramStanding,
 } from "@/hooks/bot-connectors/use-bot-telegram";
 import { useEditableBots } from "@/hooks/bot-connectors/use-editable-bots-query";
+import { useTelegramActivityQuery } from "@/hooks/bot-connectors/use-telegram-bots-query";
 import { useTelegramCodePress } from "@/hooks/bot-connectors/use-telegram-code-press";
 import {
   connectorAnchor,
   subscribeBotChoice,
 } from "@/stores/settings/connectors-page-store";
-import type { PickableBots } from "./add-to-bot-picker";
+import type { PickableBot, PickableBots } from "./add-to-bot-picker";
 import { Dialog, DialogContent, DialogTrigger } from "@/components/ui/dialog";
 import { ServiceBotList } from "./service-bot-list";
 import { TeamReadFailed } from "./team-read-failed";
@@ -149,17 +151,28 @@ function TelegramConnectedRow(props: TelegramEntryProps): ReactNode {
 /** The bots in Telegram that this person may change. */
 function TelegramBots(props: TelegramEntryProps): ReactNode {
   const { environmentId, telegram } = props;
+  const activity = useTelegramActivityQuery(
+    environmentId,
+    telegram.read.data?.taken,
+  );
   const bots = editableBots(
     useEditableBots(environmentId, true),
     telegram.read,
     "in Telegram",
   );
+  const timed = (known: readonly PickableBot[]): readonly PickableBot[] =>
+    known.map((bot) => ({
+      ...bot,
+      activity: activity?.get(usageBotKey(bot)),
+    }));
   return (
     <div className="flex min-w-0 flex-col divide-y text-ui-sm">
       <ListedTelegramBots
         environmentId={environmentId}
         connected={telegram.connected}
-        bots={bots}
+        bots={
+          bots.kind === "ready" ? { ...bots, bots: timed(bots.bots) } : bots
+        }
       />
     </div>
   );
@@ -361,10 +374,12 @@ function TelegramSetupRow(props: {
         }
         return;
       }
+      // What is still out could take the setup this would start with it.
+      if (stillOut) return;
       // A bot that was made already is finished, not made again.
       if (props.begin() && telegram.canEdit && kind !== "unfinished")
         press.press(false);
-      else if (kind === "none" && !stillOut) onOver();
+      else if (kind === "none") onOver();
     },
   );
   const kind = standing?.kind ?? null;

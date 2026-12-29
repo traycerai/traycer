@@ -109,6 +109,7 @@ function renderItems(store: ComposerPickerStore) {
       harnessId: "claude",
       workingDirectories: [],
       profileId: null,
+      agentSkills: null,
       localCommands: [],
     }),
   );
@@ -185,6 +186,7 @@ describe("useSlashItems retry", () => {
         harnessId: "claude",
         workingDirectories: [],
         profileId: null,
+        agentSkills: null,
         localCommands: [],
       }),
     );
@@ -247,6 +249,7 @@ describe("useSlashItems over a sleeping sandbox", () => {
             harnessId: "claude",
             workingDirectories: [],
             profileId: null,
+            agentSkills: null,
             localCommands: [],
           }),
         { wrapper: AsleepHost },

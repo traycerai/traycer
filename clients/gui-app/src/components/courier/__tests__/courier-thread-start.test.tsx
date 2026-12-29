@@ -1,3 +1,4 @@
+import type { ChatOldHistory } from "@traycer/protocol/host/bot/schemas";
 import {
   afterEach,
   beforeEach,
@@ -1831,6 +1832,29 @@ describe("who the opening line says started a thread", () => {
         `Started by you from a message ${AT_START}`,
       ),
     );
+  });
+
+  it.each<[string, ChatOldHistory]>([
+    ["nobody has written in", { version: 1, state: "unfolded" }],
+    [
+      "the reader has written in",
+      { version: 1, state: "folded", messageId: "first", at: ANCHOR_AT + 1 },
+    ],
+  ])("names nobody for a worker made a thread that %s", (_case, oldHistory) => {
+    const setup = { ...DEFAULT_SETUP, anchorMessageId: null };
+    const session = warmThreads(setup);
+    session.store.setState(({ chats }) => ({
+      chats: {
+        ...chats,
+        byId: {
+          ...chats.byId,
+          [THREAD_ID]: { ...chats.byId[THREAD_ID], oldHistory },
+        },
+      },
+    }));
+    drawOpening(session, setup, LIVE_TILE);
+
+    expect(openingLine(THREAD_ID)).toBe(`Started ${AT_START}`);
   });
 
   it("says you while no starter is recorded for a thread this window created", () => {

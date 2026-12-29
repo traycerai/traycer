@@ -61,7 +61,14 @@ export interface DeferredDefaultProfileInput {
   readonly catalogUpdatedAt: number;
 }
 
+export type DefaultAccountDecision =
+  | "waiting"
+  | "expiry"
+  | "account-positive"
+  | "other";
+
 export interface DeferredDefaultProfileResult {
+  readonly decision: DefaultAccountDecision;
   readonly profileId: string | null;
   readonly waiting: boolean;
 }
@@ -281,6 +288,7 @@ export function useSignedOutTerminalDefaultAccount(
       : null,
     ACCOUNT_PROBE_WAIT_MS,
     needsList || probing || applying,
+    useState<string | null>(null),
   );
   return !waiting && !(needsList && waitFrom === "first-list");
 }
@@ -458,6 +466,7 @@ function defaultStillSettling(input: {
  */
 export function useDeferredDefaultProfileId(
   input: DeferredDefaultProfileInput,
+  expiration: AccountWaitExpiration,
 ): DeferredDefaultProfileResult {
   const {
     requestId,
@@ -495,16 +504,14 @@ export function useDeferredDefaultProfileId(
       explicit: state.lastExplicitProfileByHarness[harnessId],
     })),
   );
+  const catalogSignedOut = newerCatalogReportsLocalSignOut(evidence, harnessId);
   const settling =
     needsDefault &&
     (providers === undefined ||
       (provider !== undefined &&
         defaultStillSettling({
           provider,
-          catalogSignedOut: newerCatalogReportsLocalSignOut(
-            evidence,
-            harnessId,
-          ),
+          catalogSignedOut,
           pin,
           resolved,
           local,
@@ -514,24 +521,59 @@ export function useDeferredDefaultProfileId(
     settling ? requestId : null,
     DEFAULT_ACCOUNT_SETTLE_WAIT_MS,
     settling,
+    expiration,
   );
+  const held = seedIsHeld(pin);
   return {
-    profileId: provider === undefined || seedIsHeld(pin) ? profileId : resolved,
+    profileId: provider === undefined || held ? profileId : resolved,
     waiting,
+    decision: accountDecision({
+      waiting,
+      expired: settling && requestId !== null && expiration[0] === requestId,
+      provider,
+      held,
+      resolved,
+      catalogSignedOut,
+    }),
   };
 }
+
+// A list can settle without confirming any login, for example on removal.
+function accountDecision(input: {
+  waiting: boolean;
+  expired: boolean;
+  provider: ProviderRow | undefined;
+  held: boolean;
+  resolved: string | null;
+  catalogSignedOut: boolean;
+}): DefaultAccountDecision {
+  if (input.waiting) return "waiting";
+  if (input.expired) return "expiry";
+  if (input.held || !input.provider) return "other";
+  if (
+    input.resolved !== null ||
+    (!input.catalogSignedOut && isProviderAmbientAuthenticated(input.provider))
+  )
+    return "account-positive";
+  return "other";
+}
+
+type AccountWaitExpiration = readonly [
+  expired: string | null,
+  setExpired: (id: string | null) => void,
+];
 
 /** Whether `requestId` is still inside its one wait, which a pause does not extend. */
 function useAccountWait(
   requestId: string | null,
   budgetMs: number,
   pending: boolean,
+  [expired, setExpired]: AccountWaitExpiration,
 ): boolean {
   const deadline = useRef<{
     readonly requestId: string;
     readonly at: number;
   } | null>(null);
-  const [expired, setExpired] = useState<string | null>(null);
   const settled = requestId !== null && !pending;
   if (settled && expired !== null) setExpired(null);
   const waitingFor = requestId === expired ? null : requestId;
@@ -555,6 +597,6 @@ function useAccountWait(
       Math.max(0, deadline.current.at - Date.now()),
     );
     return () => window.clearTimeout(timer);
-  }, [settled, waitingFor, budgetMs]);
+  }, [settled, waitingFor, budgetMs, setExpired]);
   return pending && waitingFor !== null;
 }

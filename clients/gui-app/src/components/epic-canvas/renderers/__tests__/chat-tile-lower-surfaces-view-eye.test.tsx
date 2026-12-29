@@ -273,7 +273,6 @@ function props(
       unanswerableBusy: false,
       onAnswer: () => null,
       onSkip: () => null,
-      onFork: null,
       highlightedBlockId: null,
     },
     approvals: {
@@ -453,14 +452,12 @@ describe("the view eye in a chat tile's lower surface", () => {
               pending: {
                 blockId: "block-1",
                 questions: [QUESTION, { ...QUESTION, questionId: "q-2" }],
-                assistantMessageId: null,
               },
               isBusy: false,
               unanswerable: [],
               unanswerableBusy: false,
               onAnswer: () => null,
               onSkip: () => null,
-              onFork: null,
               highlightedBlockId: null,
             },
           },
@@ -503,7 +500,6 @@ describe("the view eye in a chat tile's lower surface", () => {
       unanswerableBusy: false,
       onAnswer: () => null,
       onSkip: () => null,
-      onFork: null,
       highlightedBlockId: null,
     };
 

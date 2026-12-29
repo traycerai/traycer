@@ -8,7 +8,7 @@ export function ManagedCommandName(props: {
   const { findUnitId, title } = props;
   const description = props.description.trim();
   return (
-    <span className="min-w-0 flex-1 truncate text-ui-sm text-foreground/85">
+    <span className="min-w-0 truncate text-ui-sm text-foreground/85">
       {title.slice(0, title.length - description.length)}
       <span data-chat-find-unit={findUnitId ?? undefined}>{description}</span>
     </span>

@@ -33,6 +33,7 @@ import {
 import { Separator } from "@/components/ui/separator";
 import { TYPED_PHONE_SHEET_CLASSES } from "@/components/ui/phone-sheet";
 import { useAuthUser } from "@/hooks/auth/use-auth-user-query";
+import { useRefreshPickerBalances } from "@/hooks/sandboxes/use-refresh-picker-balances";
 import { useTeamBundleBalances } from "@/hooks/sandboxes/use-team-bundle-balances";
 import { useSandboxCatalogue } from "@/hooks/sandboxes/use-sandbox-catalogue-query";
 import { useSandboxGetReadiness } from "@/hooks/sandboxes/use-sandbox-get-readiness-query";
@@ -536,6 +537,7 @@ function ShapeSheetForm(props: {
   const { catalogue, initialShape, configuration } = props;
   const ids = useId();
   const user = useAuthUser().data ?? null;
+  useRefreshPickerBalances();
   const teamBalanceMc = useTeamBundleBalances();
   const [{ form, offeredShape }, setState] = useState<SheetState>(() => {
     const opening =

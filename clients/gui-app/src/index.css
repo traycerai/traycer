@@ -5,6 +5,7 @@
 @import "./editor-core/styles/editor.css";
 @import "./styles/usage-analytics-chart.css";
 @import "./styles/caret-rest.css";
+@import "./styles/comm-graph.css";
 @import "./styles/image-preview.css";
 @import "./styles/theme-fallback.css";
 @import "./styles/theme-surfaces.css";
@@ -423,7 +424,9 @@
       + :is([data-connector-menu], [data-connector-add])
   ) {
   display: grid;
-  grid-template-columns: max-content 5.5rem 2rem;
+  --add-width: 5.5rem;
+  --add-slot: var(--add-width);
+  grid-template-columns: max-content var(--add-slot) 2rem;
 
   > [data-connector-add] {
     width: 100%;
@@ -435,7 +438,8 @@
 
   @container (width < 560px) {
     column-gap: 0.25rem;
-    grid-template-columns: max-content 5.25rem 1.75rem;
+    --add-width: 5.25rem;
+    grid-template-columns: max-content var(--add-slot) 1.75rem;
     > [data-connector-count] {
       padding-inline: 0;
     }
@@ -450,6 +454,27 @@
     > [data-connector-add] {
       width: auto;
     }
+  }
+}
+
+/* Without Add a bot, fit just the count and menu before wrapping. Give
+   spare space to the empty column first so counts still line up. */
+.connected-services:has([data-connector-add])
+  div:has(
+    > .connector-actions > [data-connector-count]:only-child,
+    > .connector-actions
+      > [data-connector-count]:first-child
+      + [data-connector-menu]
+  ) {
+  @container (210px <= width < 560px) {
+    > :first-child {
+      flex: 0 1 auto;
+    }
+    > .connector-actions {
+      flex: 1 0 min-content;
+      --add-slot: minmax(0, var(--add-width));
+    }
+    column-gap: 0.25rem;
   }
 }
 
@@ -562,22 +587,21 @@
 .chat-transcript-column.courier-navigation-highlight::before,
 .chat-transcript-column.courier-navigation-highlight::after {
   inset-block: var(--chat-row-pad-top, 0px) var(--chat-row-pad-bottom, 0px);
-  inset-inline: calc(1rem + var(--chat-column-extra-left, 0px))
-    calc(1rem + var(--chat-column-extra-right, 0px));
+  inset-inline: 1rem;
 }
 
-/* A bubble's actions show in a capsule on its top edge
-   (`courier-bubble-actions.tsx`) that rises 1.25rem less a pixel over the gap
-   above the bubble, out of its row. A row of a bot's conversation and the
-   list's item around it contain their paint; their clip reaches 1.5rem past
+/* A bubble's actions show in a capsule at its right
+   (`courier-bubble-actions.tsx`), beside the reading column where the bubble
+   reaches its edge, and out of its row. A row of a bot's conversation and the
+   list's item around it contain their paint; their clip reaches 9rem past
    their box, growing with the text as the capsule does, so the capsule is
    drawn whole while every row stays contained. The item of the
    row the pointer, a key's focus or an open menu is in stands over the rows
-   around it, so the capsule draws over the row above; it steps back only
-   once the capsule's 100ms fade-out is over. */
+   around it, so a capsule taller than its bubble draws over them; it steps
+   back only once the capsule's 100ms fade-out is over. */
 [data-courier-row-box] > [data-row-key],
 [data-chat-transcript] div:has(> [data-courier-row-box]) {
-  overflow-clip-margin: 1.5rem;
+  overflow-clip-margin: 9rem;
 }
 
 [data-chat-transcript] div:has(> [data-courier-row-box]) {
@@ -600,7 +624,7 @@
    their paint containment instead while the pointer, a key's focus or an open
    menu is in it; the item's containment is the virtual list's own inline
    style, hence `!important`. */
-@supports not (overflow-clip-margin: 1.5rem) {
+@supports not (overflow-clip-margin: 9rem) {
   [data-chat-transcript]
     div[data-courier-pointed]
     > [data-courier-row-box]
@@ -2092,9 +2116,15 @@ html[data-chips-as-twins]
     100% - 2 * var(--chat-column-side) - var(--chat-column-extra-left) -
       var(--chat-column-extra-right)
   );
-  margin-inline: calc(var(--chat-column-side) - 1rem);
-  padding-left: calc(1rem + var(--chat-column-extra-left));
-  padding-right: calc(1rem + var(--chat-column-extra-right));
+  /* Reserve rail space outside the row. The highlight's inset is relative
+     to the row, where the same percentage would measure a narrower box. */
+  margin-left: calc(
+    var(--chat-column-side) - 1rem + var(--chat-column-extra-left)
+  );
+  margin-right: calc(
+    var(--chat-column-side) - 1rem + var(--chat-column-extra-right)
+  );
+  padding-inline: 1rem;
 }
 
 /* A list that scrolls inside its own box: its lower edge is dimmed while there
@@ -2378,6 +2408,71 @@ html[data-chips-as-twins]
     );
   }
 
+  /* The original title sets the tab width and accessible name. The split
+     copy reserves its ending first. Each strip keeps its normal cut. */
+  .tab-title-split {
+    display: none;
+  }
+
+  .tab-title-split[data-end] {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    pointer-events: none;
+  }
+
+  /* Measure the cut in the same font as the title, without taking space. */
+  .tab-title-cut {
+    position: absolute;
+    visibility: hidden;
+    width: max-content;
+    inset-inline-start: 0;
+  }
+
+  .tab-title-cut::after {
+    content: "…";
+  }
+
+  .truncate:has(> .tab-title-split[data-end]) {
+    /* Override the later utilities layer only while the split draws the dots. */
+    text-overflow: clip !important;
+  }
+
+  .tab-title-split[data-end] ~ span {
+    opacity: 0;
+  }
+
+  .tab-title-split[data-end]::before,
+  .tab-title-split[data-end]::after {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .tab-title-split[data-end]::before {
+    content: attr(data-title);
+    flex: 1;
+  }
+
+  .tab-title-split[data-end]::after {
+    content: attr(data-end);
+    max-width: 70%;
+    flex-shrink: 0;
+  }
+
+  .header-tab-title-text:has(> .tab-title-split[data-end]) {
+    position: relative;
+    mask-image: none;
+  }
+
+  .header-tab-title-text > .tab-title-split[data-end]::before {
+    text-overflow: clip;
+    mask-image: linear-gradient(
+      to right,
+      #000 calc(100% - 1.25rem),
+      transparent
+    );
+  }
+
   /* Only the title's text box shrinks. Its full-width tooltip anchor stays
      fixed so revealing the close control cannot reposition the tooltip. */
   .group\/tab:focus-visible .header-tab-title,
@@ -2417,39 +2512,47 @@ html[data-chips-as-twins]
     padding-inline-end: 0;
   }
 
-  [data-composer-editor] ul {
+  [data-composer-draft-space] [data-composer-chip="file-attachment"]::after {
+    content: "";
+    width: 1.15em;
+    flex-shrink: 0;
+  }
+
+  :is([data-composer-editor], [data-composer-draft-space]) ul {
     list-style: disc;
     padding-left: 1.5rem;
     margin: 0.25rem 0;
   }
-  [data-composer-editor] ol {
+  :is([data-composer-editor], [data-composer-draft-space]) ol {
     list-style: decimal;
     padding-left: 1.5rem;
     margin: 0.25rem 0;
   }
-  [data-composer-editor] li {
+  :is([data-composer-editor], [data-composer-draft-space]) li {
     display: list-item;
   }
-  [data-composer-editor] li > p {
+  :is([data-composer-editor], [data-composer-draft-space]) li > p {
     margin: 0;
   }
-  [data-composer-editor] strong,
-  [data-composer-editor] b {
+  :is([data-composer-editor], [data-composer-draft-space]) strong,
+  :is([data-composer-editor], [data-composer-draft-space]) b {
     font-weight: 600;
   }
-  [data-composer-editor] em,
-  [data-composer-editor] i {
+  :is([data-composer-editor], [data-composer-draft-space]) em,
+  :is([data-composer-editor], [data-composer-draft-space]) i {
     font-style: italic;
   }
-  [data-composer-editor] s {
+  :is([data-composer-editor], [data-composer-draft-space]) s {
     text-decoration: line-through;
   }
   /* Inline atom node views need a zero-width inline edge so the caret can sit
      after a terminal image chip on the same visual line. */
-  [data-composer-editor] [data-composer-image-atom]::after {
+  :is([data-composer-editor], [data-composer-draft-space])
+    [data-composer-image-atom]::after {
     content: "\200B";
   }
-  [data-composer-editor] :where(:not(pre) > code) {
+  :is([data-composer-editor], [data-composer-draft-space])
+    :where(:not(pre) > code) {
     background: color-mix(in oklch, currentColor 10%, transparent);
     border: 1px solid color-mix(in oklch, currentColor 16%, transparent);
     border-radius: 0.25rem;
@@ -2459,7 +2562,7 @@ html[data-chips-as-twins]
     font-weight: 500;
     overflow-wrap: anywhere;
   }
-  [data-composer-editor] pre {
+  :is([data-composer-editor], [data-composer-draft-space]) pre {
     font-family: var(--font-mono);
     font-size: var(--text-code-sm);
     padding: 0.75rem 1rem;
@@ -2471,13 +2574,13 @@ html[data-chips-as-twins]
     white-space: pre;
     overflow-x: auto;
   }
-  [data-composer-editor] pre code {
+  :is([data-composer-editor], [data-composer-draft-space]) pre code {
     background: transparent;
     border: 0;
     padding: 0;
     font-weight: 400;
   }
-  [data-composer-editor] a {
+  :is([data-composer-editor], [data-composer-draft-space]) a {
     color: var(--primary);
     text-decoration: underline;
   }
@@ -2486,7 +2589,7 @@ html[data-chips-as-twins]
      @apply of the SAME utilities guarantees identical computed styles
      (hand-copied declarations drifted: e.g. `border-primary/60` compiles to
      a color-mix in oklab, not oklch). */
-  [data-composer-editor] blockquote {
+  :is([data-composer-editor], [data-composer-draft-space]) blockquote {
     @apply my-0.5 border-l-2 border-primary/60 pl-3 leading-snug text-muted-foreground;
   }
 }
@@ -2511,4 +2614,70 @@ html[data-chips-as-twins]
   overflow-wrap: anywhere;
   white-space: normal;
   -webkit-line-clamp: none;
+}
+
+/*
+ * Mobile question-answer focus layout (`use-mobile-question-editing.ts`).
+ * Scoped to the active chat tile / transcript so retained tiles keep their
+ * geometry. Hides surrounding chrome and hides sibling transcript rows with
+ * `visibility: hidden` (preserving LegendList row heights and scroll anchors)
+ * while keeping the active card visible, interactive and scrollable.
+ */
+[data-mobile-question-editing] [data-testid="courier-thread-header"],
+[data-mobile-question-editing] [data-chat-unread-chip],
+[data-mobile-question-editing] [data-chat-scroll-pill],
+[data-mobile-question-editing] [data-testid="courier-floating-eye"],
+[data-mobile-question-editing] [data-chat-sandbox-footer],
+[data-mobile-question-editing="transcript"] [data-chat-lower-surfaces-overlay],
+[data-mobile-question-editing="transcript"] [data-opening-chat-dock-pane] {
+  display: none !important;
+}
+
+/* Keep the transcript scroller visible (so touch scrolling and scrollbars stay
+   active on long cards) while hiding every row and sibling element except the
+   active card, preserving LegendList row heights and scroll anchors. */
+[data-mobile-question-editing] [data-testid="chat-messages-scroll"] > * {
+  visibility: hidden;
+}
+
+/* Detailed view focuses this row when the person taps the question text. */
+[data-mobile-question-editing="transcript"]
+  [tabindex="-1"]:has(> [data-mobile-question-editing-card]),
+[data-mobile-question-editing="transcript"]
+  [data-mobile-question-editing-card] {
+  visibility: visible;
+}
+
+/* Interview card sits inside the lower overlay: hide sibling dock/needs-you/
+   approval/retry surfaces and let the card use up to the full pane height with
+   an internally scrollable question body above its pinned Submit/Skip footer. */
+[data-mobile-question-editing="interview"] [data-chat-lower-surfaces-overlay] {
+  max-height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+}
+
+[data-mobile-question-editing="interview"]
+  [data-chat-lower-surfaces-overlay]:has([data-mobile-question-editing-card])
+  > :not(:has([data-mobile-question-editing-card])),
+[data-mobile-question-editing="interview"]
+  [data-chat-lower-surfaces-overlay]
+  :has([data-mobile-question-editing-card])
+  > :not(
+    [data-mobile-question-editing-card],
+    :has([data-mobile-question-editing-card])
+  ) {
+  display: none !important;
+}
+
+[data-mobile-question-editing="interview"] [data-mobile-question-editing-card] {
+  max-height: calc(100cqh - 1rem);
+}
+
+[data-mobile-question-editing="interview"]
+  [data-mobile-question-editing-card]
+  [data-interview-scroll] {
+  max-height: none;
+  flex: 1 1 auto;
 }

@@ -40,6 +40,7 @@ function createPorts(): EpicRuntimeCorePorts & {
   const closed: string[] = [];
   const settles: string[] = [];
   return {
+    refreshArtifactMembership: () => Promise.resolve(false),
     closed,
     settles,
     releaseAllBodyHolds: () => {},

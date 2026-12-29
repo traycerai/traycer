@@ -184,6 +184,49 @@ function isKindUnstated(error: HostRpcError): boolean {
   );
 }
 
+function movePreview(
+  epicId: string,
+  chatId: string,
+  sourceHostId: string,
+  tileInstanceId: string | undefined,
+) {
+  // An owner's cloud copy is scoped to the pane that opened it.
+  const registry = getChatSessionRegistry();
+  const tile =
+    tileInstanceId === undefined
+      ? null
+      : registry.peek(epicId, { chatId, tileInstanceId }, sourceHostId);
+  const sourceHandle = tile ?? registry.peek(epicId, chatId, sourceHostId);
+  if (!sourceHandle) {
+    return {
+      carriedMessages: null,
+      carriedTranscriptWindow: null,
+      carriedSettings: null,
+    };
+  }
+  // The rows on screen are carried: those of the view the chat is shown in,
+  // or the session's while that view is still loading behind them.
+  const shown = transcriptIndexToOpen({
+    epicId,
+    chatId,
+    hostId: sourceHostId,
+  });
+  const shownState = sourceHandle.transcripts?.storeOf(shown).getState();
+  const session = sourceHandle.store.getState();
+  const sourceState = shownState?.snapshotLoaded ? shownState : session;
+  return {
+    // The transcript view beside the session does not own the picker.
+    carriedSettings: session.snapshotLoaded
+      ? (session.currentComposerSettings ?? session.chat?.settings ?? null)
+      : null,
+    carriedMessages: sourceState.snapshotLoaded ? sourceState.messages : null,
+    carriedTranscriptWindow:
+      sourceState.snapshotLoaded && sourceState.transcriptWindow.rowCount > 0
+        ? sourceState.transcriptWindow
+        : null,
+  };
+}
+
 /**
  * Moves a chat to `target` (`chat.continueHere`), keeping its id: `target`
  * asks the chat's host to hand it over and takes the saved copy when nobody
@@ -196,6 +239,7 @@ export function useChatMove(args: {
   readonly epicId: string;
   readonly chatId: string;
   readonly sourceHostId: string;
+  readonly sourceTileInstanceId?: string | undefined;
   readonly publicId?: string | null | undefined;
   readonly name: string;
   readonly target: HostScopeOption | null;
@@ -212,6 +256,7 @@ export function useChatMove(args: {
     epicId,
     chatId,
     sourceHostId,
+    sourceTileInstanceId,
     publicId: sourcePublicId,
     name,
     target,
@@ -418,24 +463,6 @@ export function useChatMove(args: {
     evictStaleNotVisibleChatSessions(epicId, chatId, targetHostId);
     // An id is sent once: a press after a lost answer is a new request.
     const operationId = crypto.randomUUID();
-    const sourceHandle = getChatSessionRegistry().peek(
-      epicId,
-      chatId,
-      sourceHostId,
-    );
-    // The rows on screen are carried: those of the view the chat is shown in,
-    // or the session's while that view is still loading behind them.
-    const shown = transcriptIndexToOpen({
-      epicId,
-      chatId,
-      hostId: sourceHostId,
-    });
-    const shownState =
-      sourceHandle?.transcripts?.storeOf(shown).getState() ?? null;
-    const sourceState =
-      shownState?.snapshotLoaded === true
-        ? shownState
-        : (sourceHandle?.store.getState() ?? null);
     const press = beginChatLiveMove({
       epicId,
       chatId,
@@ -443,13 +470,7 @@ export function useChatMove(args: {
       sourceHostId,
       targetHostId,
       targetLabel,
-      carriedMessages:
-        sourceState?.snapshotLoaded === true ? sourceState.messages : null,
-      carriedTranscriptWindow:
-        sourceState?.snapshotLoaded === true &&
-        sourceState.transcriptWindow.rowCount > 0
-          ? sourceState.transcriptWindow
-          : null,
+      ...movePreview(epicId, chatId, sourceHostId, sourceTileInstanceId),
       retry: () => startRef.current?.(),
     });
     resolveCurrentChatOwnerHostId({
@@ -468,6 +489,7 @@ export function useChatMove(args: {
     queryClient,
     sourceHostId,
     sourcePublicId,
+    sourceTileInstanceId,
     targetHostId,
     targetLabel,
   ]);

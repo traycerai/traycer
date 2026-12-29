@@ -161,9 +161,9 @@ function TaskListControls(props: {
 
 /**
  * What leads the phone shell's task history. The first row is the header's
- * own height and inset, and starts with the header's two buttons, so they stay
- * put as the sidebar opens and closes under them: the toggle and the bell,
- * with the arrows at the row's end. Then Tracy and New Task over the list. On
+ * own height and inset, and starts with the header's button, so it stays put as
+ * the sidebar opens and closes under it: the toggle, then the bell, with the
+ * arrows at the row's end. Then Tracy and New Task over the list. On
  * the open Duo the bell and New Task are on its rail instead.
  */
 function TaskHistoryControls(props: SideStripTopBlockProps): ReactNode {
@@ -188,6 +188,7 @@ function TaskHistoryControls(props: SideStripTopBlockProps): ReactNode {
             size="icon-touch"
             aria-label="Hide sidebar"
             data-testid="side-tab-strip-collapse"
+            data-status-bar-press=""
             onClick={props.onToggleCollapsed}
           >
             <PanelLeft className="size-4" />

@@ -240,7 +240,6 @@ function renderStacked(hostScope: HostWorkspaceControlsHostScope): void {
             primaryPath: null,
           }}
           seedIntent={null}
-          seedIntentOverride={null}
           layout="stacked"
           hostScope={hostScope}
         />

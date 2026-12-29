@@ -8,11 +8,10 @@ import {
   drawBehind,
   drawBoxes,
   drawInFront,
-  LAPTOP_SHUTS,
   RESIDENTS,
-  SANDBOX_SLEEPS,
   SANDBOXES,
   type Caller,
+  type HeavyWork,
   type Resident,
 } from "./living";
 import {
@@ -75,7 +74,7 @@ const LIFT_X = -26;
 /** Where the person's bot stops on each floor, and what it stands on. */
 const STOPS = [150, 48, 62, 88, 62, SANDBOXES[0]];
 const STEPS_UP = [10, 0, 0, 0, 0, 8];
-/** On the roof it waits by the laptop, until that is shut. */
+/** On the roof it stays by the laptop, up to the last screen. */
 const STOP_BY_THE_LAPTOP = 100;
 /** In the setup it stands beside the boxes it brings in. */
 const STOP_BY_THE_BOXES = 118;
@@ -227,6 +226,8 @@ export function createBuilding(options: {
    */
   let rise = 0;
 
+  /** The words of the step in view. */
+  let words: HTMLElement | null = null;
   let width = 0;
   let height = 0;
   let density = 1;
@@ -275,11 +276,9 @@ export function createBuilding(options: {
     return clock - lampOnAt;
   }
 
-  /** Pixel's sandbox, once its work is done and until it gets a message. */
-  function sandboxSleeps(): boolean {
-    if (scene.step !== FLOOR.sandboxes || !scene.lamp || scene.woken)
-      return false;
-    return calm || roomTime(FLOOR.sandboxes) > SANDBOX_SLEEPS;
+  function heavyWork(): HeavyWork {
+    if (scene.step !== FLOOR.sandboxes) return "running";
+    return scene.sent ? "sending" : "waiting";
   }
 
   /** Who stands on a floor: on the first one, the person's own agents. */
@@ -335,7 +334,7 @@ export function createBuilding(options: {
         caller,
         opening: scene.opening,
         lit: awake,
-        asleep: sandboxSleeps(),
+        work: heavyWork(),
       },
       roomTime(floor),
     );
@@ -450,15 +449,10 @@ export function createBuilding(options: {
     drawLift();
     const onStep = clamp((bot.x - 104) / 36, 0, 1) * STEPS_UP[bot.floor];
     const drawOwnBot = (feet: number): void =>
-      drawBot(
-        { x: bot.x, feet, cell: 3 },
-        scene.look,
-        sandboxSleeps() ? "away" : "working",
-        {
-          phase: 0,
-          hops: bot.walking && Math.abs(bot.x - LIFT_X) > 1,
-        },
-      );
+      drawBot({ x: bot.x, feet, cell: 3 }, scene.look, "working", {
+        phase: 0,
+        hops: bot.walking && Math.abs(bot.x - LIFT_X) > 1,
+      });
     if (!bySign) drawOwnBot(bot.y - onStep);
     for (let floor = 0; floor < FLOOR_COUNT; floor++) {
       world.save();
@@ -728,10 +722,8 @@ export function createBuilding(options: {
 
   function goalStop(): number {
     if (scene.step === "work") return STOP_BY_THE_BOXES;
-    const byTheLaptop =
-      scene.step === FLOOR.sandboxes &&
-      (!scene.lamp || roomTime(FLOOR.sandboxes) < LAPTOP_SHUTS);
-    return byTheLaptop ? STOP_BY_THE_LAPTOP : STOPS[goalFloor()];
+    if (scene.step === FLOOR.sandboxes) return STOP_BY_THE_LAPTOP;
+    return STOPS[goalFloor()];
   }
 
   /** The ceiling goes up once the bot is there, and comes down as it leaves. */
@@ -873,22 +865,43 @@ export function createBuilding(options: {
 
   // ------------------------------------------------------------------ loop
 
-  function measure(): void {
+  function measureGround(): void {
     const box = canvas.getBoundingClientRect();
     const floor = ground.getBoundingClientRect();
+    // A phone has the words under the room, and some steps have more of them.
+    const bottom =
+      narrow && words !== null
+        ? Math.min(floor.bottom, words.getBoundingClientRect().top)
+        : floor.bottom;
+    floorBox = {
+      middle: floor.left + floor.width / 2 - box.left,
+      bottom: bottom - box.top,
+      height: floor.height,
+    };
+    stale = true;
+  }
+
+  /** Each step has its own words, which can also change while it is in view. */
+  function followWords(): void {
+    reworded.disconnect();
+    words =
+      ground
+        .closest(".whats-new")
+        ?.querySelector<HTMLElement>(".whats-new-copy-floor") ?? null;
+    if (words !== null) reworded.observe(words);
+    measureGround();
+  }
+
+  function measure(): void {
+    const box = canvas.getBoundingClientRect();
     width = box.width;
     height = box.height;
     narrow = width < NARROW_STAGE_WIDTH;
-    floorBox = {
-      middle: floor.left + floor.width / 2 - box.left,
-      bottom: floor.bottom - box.top,
-      height: floor.height,
-    };
+    measureGround();
     density = Math.min(window.devicePixelRatio, 2);
     canvas.width = Math.round(width * density);
     canvas.height = Math.round(height * density);
     settle = true;
-    stale = true;
   }
 
   /** An agent switched off and on again drops in again. */
@@ -936,10 +949,12 @@ export function createBuilding(options: {
     paint();
   }
 
+  const reworded = new ResizeObserver(measureGround);
   const resized = new ResizeObserver(measure);
   resized.observe(canvas);
   resized.observe(ground);
   measure();
+  followWords();
   request = requestAnimationFrame(frame);
 
   return {
@@ -955,6 +970,7 @@ export function createBuilding(options: {
       letCrewIn(past, next);
       carryBoxesIn(past, next);
       if (past.step === next.step) return;
+      followWords();
       if ((next.step === "lighting" || next.step === "end") && !lightsOn) {
         lightsOn = true;
         lightsOnAt = clock;
@@ -966,6 +982,7 @@ export function createBuilding(options: {
     dispose: () => {
       cancelAnimationFrame(request);
       resized.disconnect();
+      reworded.disconnect();
     },
   };
 }

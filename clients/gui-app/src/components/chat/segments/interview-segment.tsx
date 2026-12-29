@@ -5,7 +5,6 @@ import type {
   InterviewQuestion,
   InterviewSettlementAuthority,
 } from "@traycer/protocol/persistence/epic/schemas";
-import type { ChatMessageForkAction } from "@/components/chat/chat-message";
 import type { InterviewDeliveryRetryAction } from "@/components/chat/segments/interview-delivery-retry-action";
 import { ResolvedInterviewCard } from "@/components/chat/segments/resolved-interview-card";
 
@@ -19,10 +18,9 @@ interface InterviewSegmentProps {
   readonly settlement: InterviewSettlementAuthority | null;
   readonly error: string | null;
   readonly delivery: InterviewDeliveryProjection | null;
-  // The question was carried into a Cross Question fork without being
-  // answered. It renders as an open, inert reference with no fork actions.
+  // The question was carried into a fork without being answered. It renders as
+  // an open, inert reference.
   readonly forkedWithoutAnswer: boolean;
-  readonly forkAction: ChatMessageForkAction | null;
   readonly interviewDeliveryRetry: InterviewDeliveryRetryAction | null;
 }
 
@@ -48,7 +46,6 @@ export function InterviewSegment(props: InterviewSegmentProps) {
         delivery: props.delivery,
         forkedWithoutAnswer: props.forkedWithoutAnswer,
       }}
-      forkAction={props.forkAction}
       interviewDeliveryRetry={props.interviewDeliveryRetry}
     />
   );

@@ -64,6 +64,8 @@ import {
   finishReconnectDraft,
   imageRootsHolder,
   editReconnectDraft,
+  reconnectEditBlocksSend,
+  watchPendingReconnectEdits,
   returnReconnectDrafts,
 } from "./reconnect-draft-return";
 import { giveBackToComposer } from "@/stores/composer/composer-draft-store";
@@ -432,11 +434,13 @@ export function useEvictedChatSend(input: {
       const finish = (ok: boolean) => {
         editing.current.delete(send);
         if (!waiting()) return false;
+        // A lost read keeps the controls, never a pending file or consent send.
+        if (ok || reconnectEditBlocksSend(send.input.restore))
+          takenRef.current.delete(send);
         if (!ok) {
           replaceParked([...parkedRef.current]);
           return false;
         }
-        takenRef.current.delete(send);
         finishReconnectDraft(send.input.restore);
         send.turn?.finish("removed");
         replaceParked(parkedRef.current.filter((item) => item !== send));
@@ -458,6 +462,21 @@ export function useEvictedChatSend(input: {
       return result.then(finish);
     },
     [chatId, epicId, hostId, releaseIfIdle, replaceParked],
+  );
+
+  useEffect(
+    () =>
+      watchPendingReconnectEdits(
+        parked,
+        (send) => {
+          void withdraw(send, false);
+        },
+        (send) => {
+          if (parkedRef.current.includes(send))
+            replaceParked([...parkedRef.current]);
+        },
+      ),
+    [parked, replaceParked, withdraw],
   );
 
   const resumeLater = useCallback(
@@ -740,6 +759,7 @@ export function useEvictedChatSend(input: {
     if (
       send === undefined ||
       editing.current.has(send) ||
+      reconnectEditBlocksSend(send.input.restore) ||
       !send.onOriginSignIn()
     )
       return [];

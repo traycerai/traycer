@@ -1,5 +1,9 @@
 import {
   SPINNER,
+  savedGithubServer as custom,
+  WAITING_ACCOUNT,
+  SUSPENDED_ACCOUNT,
+  SIGN_IN_ENDED_ACCOUNT,
   json,
   spinners,
   spinningButtons,
@@ -60,6 +64,7 @@ import {
   releasedGithubRow,
 } from "./environment-connectors-support";
 import { settled } from "./environment-connectors-plain-row-support";
+import { mountConnectorReturns } from "./connector-return-runtime-test-support";
 import {
   choose,
   isTile,
@@ -151,19 +156,7 @@ describe("GitHub's accounts in the list", () => {
 });
 
 describe("GitHub beside the tools read", () => {
-  const custom = declaredServer({
-    serverId: "srv-old-github",
-    name: "Old GitHub",
-    url: "https://api.githubcopilot.com/mcp",
-    credential: {
-      kind: "oauth",
-      secretId: null,
-      secretName: null,
-      owned: false,
-    },
-  });
-
-  it("gives an existing custom GitHub row Disconnect alone, which asks first, and hides managed rows", async () => {
+  it("puts the hand-added server's Remove action in GitHub's menu and asks first", async () => {
     const first = githubAccount(1, {});
     const world = newWorld([first]);
     world.servers = [
@@ -174,33 +167,30 @@ describe("GitHub beside the tools read", () => {
     renderPage(harness);
 
     const github = await githubItem();
-    await waitForOffer(() =>
-      expect(offeredBy(accountItem(github, "Old GitHub"))).toEqual([
-        "Disconnect",
-      ]),
-    );
-    const row = accountItem(github, "Old GitHub");
-    expect(within(row).queryByRole("switch")).toBeNull();
-    // The managed account's server is the GitHub row's: no whole-server
-    // switch, edit or Remove of its own.
     const managed = managedGithubServer(first).name;
+    await waitForOffer(() => {
+      const menu = menuOf(github);
+      expect(menu).toContain("Remove MCP server");
+      expect(menu.some((item) => item.includes(managed))).toBe(false);
+    });
+    expect(github.textContent).toContain("octo-1");
+    expect(github.textContent).not.toContain(custom.name);
+    // The managed account's server stays part of the account summary.
     expect(screen.queryByRole("switch", { name: managed })).toBeNull();
-    expect(
-      screen.queryByRole("button", { name: `Remove ${managed}` }),
-    ).toBeNull();
 
-    choose(row, "Disconnect");
+    choose(github, "Remove MCP server");
     expect(
-      within(await screen.findByRole("dialog")).getByText(
-        "Disconnect Old GitHub?",
-      ),
+      within(await screen.findByRole("dialog")).getByText("Remove MCP server?"),
     ).toBeTruthy();
+    expect(screen.getByRole("dialog").textContent).not.toContain(
+      "stop working with",
+    );
     expect(
       harness.cloudRequests.filter((request) => request.method !== "GET"),
     ).toEqual([]);
   });
 
-  it("closes a hand-added server's Disconnect question when the role becomes viewer, sends nothing, and leaves it closed", async () => {
+  it("closes a hand-added server's Remove question when the role becomes viewer, sends nothing, and leaves it closed", async () => {
     const world = newWorld([]);
     world.servers = [oauthAuthnServer(custom, "CONNECTED", true)];
     const harness = mountGithub(world, "editor", [custom], []);
@@ -211,15 +201,12 @@ describe("GitHub beside the tools read", () => {
     );
     const view = render(pageAs("editor"), { wrapper: harness.Wrapper });
     const github = await githubItem();
-    await within(github).findByText("Old GitHub");
     await waitForOffer(() =>
-      expect(offeredBy(accountItem(github, "Old GitHub"))).toEqual([
-        "Disconnect",
-      ]),
+      expect(menuOf(github)).toContain("Remove MCP server"),
     );
     await settled(harness);
 
-    choose(accountItem(github, "Old GitHub"), "Disconnect");
+    choose(github, "Remove MCP server");
     expect(await screen.findByRole("dialog")).toBeTruthy();
 
     view.rerender(pageAs("viewer"));
@@ -227,9 +214,7 @@ describe("GitHub beside the tools read", () => {
 
     view.rerender(pageAs("editor"));
     await waitForOffer(() =>
-      expect(offeredBy(accountItem(github, "Old GitHub"))).toEqual([
-        "Disconnect",
-      ]),
+      expect(menuOf(github)).toContain("Remove MCP server"),
     );
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(
@@ -247,6 +232,174 @@ describe("GitHub beside the tools read", () => {
       secretName: "Legacy GitHub token",
       owned: false,
     },
+  });
+
+  it.each([false, true])(
+    "shows the installed OAuth server once and offers account choice only when configured (app %s)",
+    async (configured) => {
+      const world = newWorld([]);
+      world.servers = [oauthAuthnServer(custom, "CONNECTED", true)];
+      const harness = mountGithub(world, "editor", [custom], []);
+      if (!configured)
+        harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () =>
+          json(200, { connectors: [] }),
+        );
+      renderPage(harness);
+      const github = await githubItem();
+      await waitForOffer(() =>
+        expect(menuOf(github)).toContain("Remove MCP server"),
+      );
+      expect(standingOf(github)).toBe("Connected · MCP server");
+      expect(
+        within(github).queryAllByRole("button", { name: "Choose an account" }),
+      ).toHaveLength(configured ? 1 : 0);
+      expect(within(github).queryByText(custom.name)).toBeNull();
+      await userEvent.type(
+        screen.getByRole("searchbox", { name: "Search connectors" }),
+        custom.name,
+      );
+      expect(await githubItem()).toBeTruthy();
+      choose(github, "Remove MCP server");
+      const dialog = await screen.findByRole("dialog");
+      expect(dialog.textContent).toContain("stop working with GitHub");
+      fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+      await waitFor(() =>
+        expect(document.activeElement).toBe(
+          within(github).getByRole("button", { name: "More for GitHub" }),
+        ),
+      );
+    },
+  );
+
+  it("keeps the sign-in status for an installed server after OAuth ends", async () => {
+    const world = newWorld([]);
+    world.servers = [oauthAuthnServer(custom, "DISCONNECTED", false)];
+    renderPage(mountGithub(world, "editor", [custom], []));
+    const github = await githubItem();
+    await waitFor(() =>
+      expect(standingOf(github)).toBe("Not logged in · api.githubcopilot.com"),
+    );
+    expect(menuOf(github)).not.toContain("Turn on");
+  });
+
+  it.each(["GitHub Work", custom.name])(
+    "names saved servers and confirms only the selected one (%s)",
+    async (name) => {
+      const other = declaredServer({
+        ...custom,
+        name,
+        serverId: "srv-github-work",
+      });
+      const numbered = declaredServer({
+        ...custom,
+        name: custom.name + " 2",
+        serverId: "srv-numbered",
+        item: null,
+      });
+      const world = newWorld([]);
+      world.servers = [custom, other, numbered].map((server) =>
+        oauthAuthnServer(server, "CONNECTED", true),
+      );
+      renderPage(mountGithub(world, "editor", [custom, other, numbered], []));
+      const github = await githubItem();
+      await waitFor(() =>
+        expect(standingOf(github)).toBe("Connected · 2 MCP servers"),
+      );
+      const second = name === custom.name ? name + " 3" : name;
+      const first = name === custom.name ? custom.name + " 1" : custom.name;
+      const items = menuOf(github);
+      expect(items).toContain("Remove " + numbered.name);
+      expect(items).toContain("Remove " + first);
+      expect(items).toContain("Remove " + second);
+      choose(github, "Remove " + second);
+      const dialog = await screen.findByRole("dialog");
+      expect(dialog.textContent).toContain(`Remove ${second}?`);
+      expect(dialog.textContent).not.toContain("stop working with");
+    },
+  );
+
+  it.each([
+    { authType: "NO_AUTH", headers: true, line: "On" },
+    { authType: "OAUTH", headers: true, line: "On" },
+    { authType: "OAUTH", headers: false, line: "On · API key" },
+  ] as const)(
+    "reports a server's own credential for $authType, headers $headers",
+    async ({ authType, headers, line }) => {
+      const world = newWorld([]);
+      world.servers = [
+        {
+          ...authnMcpServer(custom),
+          authType,
+          status: "DISCONNECTED",
+          credentials: {
+            oauth: { present: false },
+            customHeaders: {
+              present: headers,
+              secretId: headers ? "header-id" : null,
+            },
+            pat: { present: !headers, secretId: headers ? null : "key-id" },
+          },
+        },
+      ];
+      renderPage(mountGithub(world, "editor", [custom], []));
+      const github = await githubItem();
+      expect(standingOf(github)).toBe(line);
+    },
+  );
+
+  it.each([
+    { account: WAITING_ACCOUNT, line: "Waiting for a GitHub owner" },
+    { account: SUSPENDED_ACCOUNT, line: "Suspended on GitHub" },
+    { account: SIGN_IN_ENDED_ACCOUNT, line: "Not connected" },
+  ] as const)(
+    "keeps active server status and New bot above an account showing $line",
+    async ({ account, line }) => {
+      const world = newWorld([account]);
+      const ended = line === "Not connected";
+      world.signIn = signedInAs(ended ? "ended" : "linked", "octocat", false);
+      world.servers = [oauthAuthnServer(custom, "CONNECTED", true)];
+      renderPage(mountGithub(world, "editor", [custom], []));
+      const github = await githubItem();
+      expect(standingOf(github)).toBe("Connected · MCP server");
+      expect(github.textContent).toContain(line);
+      if (ended)
+        expect(
+          within(github).getByRole("button", { name: "Sign in" }),
+        ).toBeTruthy();
+      expect(menuOf(github)).toContain("New bot");
+    },
+  );
+
+  it("lets an editor switch users after sign-in ends with only a saved server", async () => {
+    const world = newWorld([]);
+    world.signIn = signedInAs("ended", "octocat", false);
+    world.servers = [oauthAuthnServer(custom, "CONNECTED", true)];
+    const harness = mountGithub(world, "editor", [custom], []);
+    const { wire } = await mountConnectorReturns(harness, {});
+    renderPage(harness);
+    await settled(harness);
+    choose(await githubItem(), "Use another account");
+    const dialog = await screen.findByRole("dialog", {
+      name: "Choose a GitHub account",
+    });
+    expect(wire.prepares()).toEqual([]);
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Switch user" }),
+    );
+    await waitFor(() => expect(wire.prepares()).toHaveLength(1));
+    expect(wire.prepares()[0].body.selection).toHaveProperty("github", {
+      trip: "switch",
+    });
+  });
+
+  it("leaves GitHub absent without a service or a saved server", async () => {
+    const harness = mountGithub(newWorld([]), "editor", [], []);
+    harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () =>
+      json(200, { connectors: [] }),
+    );
+    renderPage(harness);
+    await settled(harness);
+    expect(screen.queryByText("GitHub", { exact: true })).toBeNull();
   });
 
   const ITEMS_PATH = "/api/v3/environments/env-a/items/mcp_server";
@@ -314,73 +467,60 @@ describe("GitHub beside the tools read", () => {
     return mounted;
   }
 
-  async function legacyCard(): Promise<HTMLElement> {
-    return accountItem(await githubItem(), "Legacy GitHub");
-  }
-
   async function turnLegacyOn(): Promise<void> {
-    await userEvent.click(
-      within(await legacyCard()).getByRole("button", {
-        name: "Turn on Legacy GitHub",
-      }),
+    choose(await githubItem(), "Turn on");
+    const card = await githubItem();
+    await waitForOffer(() =>
+      expect(menuOf(card)).toContain("Remove MCP server"),
     );
-    const card = await legacyCard();
-    await waitForOffer(() => expect(offeredBy(card)).toEqual(["Disconnect"]));
   }
 
-  /** Disconnect on the legacy server: it asks, sending nothing more, then removes. */
-  async function disconnectLegacy(
-    writes: () => readonly unknown[],
-  ): Promise<void> {
+  /** Remove on the legacy server: it asks, sending nothing more, then removes. */
+  async function removeLegacy(writes: () => readonly unknown[]): Promise<void> {
     const sent = writes().length;
-    choose(await legacyCard(), "Disconnect");
+    choose(await githubItem(), "Remove MCP server");
     const dialog = within(await screen.findByRole("dialog"));
-    expect(dialog.getByText("Disconnect Legacy GitHub?")).toBeTruthy();
+    expect(dialog.getByText("Remove MCP server?")).toBeTruthy();
     expect(writes()).toHaveLength(sent);
-    const confirm = dialog.getByRole("button", { name: "Disconnect" });
+    const confirm = dialog.getByRole("button", { name: "Remove" });
     await waitFor(() => expect(confirm).toHaveProperty("disabled", false));
     fireEvent.click(confirm);
   }
 
-  it("lists a switched-off legacy token server under GitHub beside a live account, and Turn on restores it with an item PUT", async () => {
+  it("restores the switched-off server from the connected account menu with an item PUT", async () => {
     const { harness, writes } = await mountLegacy({
       accounts: [githubAccount(1, {})],
       item: false,
     });
     const github = await githubItem();
-    const card = await legacyCard();
-    expect(offeredBy(card)).toEqual(["Turn on Legacy GitHub", "Disconnect"]);
-    expect(within(card).queryByRole("switch")).toBeNull();
-    expect(within(card).queryByLabelText(/token/iu)).toBeNull();
+    expect(menuOf(github)).toEqual(
+      expect.arrayContaining(["Turn on", "Remove MCP server"]),
+    );
+    expect(within(github).queryByRole("switch")).toBeNull();
+    expect(within(github).queryByLabelText(/token/iu)).toBeNull();
     const put = harness.cloudResponses.get(`PUT ${ITEMS_PATH}`);
     if (put === undefined) throw new Error("The item PUT is not answered.");
     const held = Promise.withResolvers<void>();
     harness.cloudResponses.set(`PUT ${ITEMS_PATH}`, (request) =>
       held.promise.then(() => put(request)),
     );
-    const turnOn = within(card).getByRole("button", {
-      name: "Turn on Legacy GitHub",
+    choose(github, "Turn on");
+
+    // GitHub keeps focus while the server write is pending.
+    const more = within(github).getByRole("button", {
+      name: "More for GitHub",
     });
-
-    await userEvent.click(turnOn);
-
-    // Turn on hides at once, focus moves to the line's menu, and the menu spins until settled.
-    const more = within(card).getByRole("button", { name: /^More for /u });
-    await waitFor(() => expect(spinningButtons(card)).toEqual([more]));
-    expect(
-      within(card).queryByRole("button", { name: "Turn on Legacy GitHub" }),
-    ).toBeNull();
-    expect(spinners(card)).toHaveLength(1);
+    await waitFor(() => expect(spinningButtons(github)).toEqual([more]));
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(spinners(github)).toHaveLength(1);
     expect(more.getAttribute("aria-disabled")).toBe("true");
     expect(document.activeElement).toBe(more);
 
     held.resolve();
     await waitForOffer(() =>
-      expect(offeredBy(accountItem(github, "Legacy GitHub"))).toEqual([
-        "Disconnect",
-      ]),
+      expect(menuOf(github)).toContain("Remove MCP server"),
     );
-    await waitFor(() => expect(spinningButtons(card)).toEqual([]));
+    await waitFor(() => expect(spinningButtons(github)).toEqual([]));
 
     expect(writes()).toEqual([
       {
@@ -397,7 +537,30 @@ describe("GitHub beside the tools read", () => {
     ]);
   });
 
-  it("disconnects a legacy token server that is on by deleting its item and then the server", async () => {
+  it("keeps a failed removal on GitHub and returns focus to More", async () => {
+    const { harness, writes } = await mountLegacy({
+      accounts: [githubAccount(1, {})],
+      item: false,
+    });
+    const github = await githubItem();
+    harness.cloudResponses.set(
+      `DELETE ${MCP_SERVERS_PATH}/${legacy.serverId}`,
+      () => json(409, { error: "refused", code: "in_use" }),
+    );
+    await removeLegacy(writes);
+    expect(
+      await within(github).findByText("Couldn't remove this server."),
+    ).toBeTruthy();
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        within(github).getByRole("button", { name: "More for GitHub" }),
+      ),
+    );
+    expect(menuOf(github)).toContain("Remove MCP server");
+    expect(accountItem(github, "octo-1")).toBeTruthy();
+  });
+
+  it("removes a legacy token server that is on by deleting its item and then the server", async () => {
     const { writes } = await mountLegacy({
       accounts: [githubAccount(1, {})],
       item: false,
@@ -405,10 +568,10 @@ describe("GitHub beside the tools read", () => {
     const github = await githubItem();
     await turnLegacyOn();
 
-    await disconnectLegacy(writes);
+    await removeLegacy(writes);
 
-    await waitFor(() =>
-      expect(within(github).queryByText("Legacy GitHub")).toBeNull(),
+    await waitForOffer(() =>
+      expect(menuOf(github)).not.toContain("Remove MCP server"),
     );
     expect(
       writes()
@@ -426,21 +589,21 @@ describe("GitHub beside the tools read", () => {
       holding: "a pasted token that is on",
       item: true,
       signedIn: true,
-      standing: "Connected",
+      standing: "On · API key",
       turnOn: false,
     },
     {
       holding: "a pasted token that is off",
       item: false,
       signedIn: true,
-      standing: "Not connected",
+      standing: "Off",
       turnOn: true,
     },
     {
       holding: "no sign-in",
       item: false,
       signedIn: false,
-      standing: "Not connected",
+      standing: "Off",
       turnOn: false,
     },
   ])(
@@ -460,15 +623,10 @@ describe("GitHub beside the tools read", () => {
       renderPage(harness);
 
       const github = await githubItem();
-      await within(github).findByText("Legacy GitHub");
 
       expect(isTile(github)).toBe(false);
       await waitFor(() => expect(standingOf(github)).toBe(standing));
-      expect(
-        within(await legacyCard()).queryByRole("button", {
-          name: "Turn on Legacy GitHub",
-        }) !== null,
-      ).toBe(turnOn);
+      expect(menuOf(github).includes("Turn on")).toBe(turnOn);
     },
   );
 
@@ -479,15 +637,13 @@ describe("GitHub beside the tools read", () => {
     renderPage(harness);
 
     const github = await githubItem();
-    await within(github).findByText("Legacy GitHub");
-
     expect(
       within(github).queryByRole("button", { name: "Add a bot" }),
     ).toBeNull();
     expect(menuOf(github)).toContain("New bot");
   });
 
-  it("gives a viewer no Turn on or Disconnect on a switched-off legacy token server", async () => {
+  it("gives a viewer no Turn on or Remove on a switched-off legacy token server", async () => {
     const off = declaredServer({ ...legacy, item: null });
     const world = newWorld([]);
     world.servers = [
@@ -496,68 +652,72 @@ describe("GitHub beside the tools read", () => {
     renderPage(mountGithub(world, "viewer", [off], []));
 
     const github = await githubItem();
-    await within(github).findByText("Legacy GitHub");
     expect(isTile(github)).toBe(false);
-    const card = await legacyCard();
-    expect(within(card).getByText(/^Off · /u)).toBeTruthy();
-    expect(offeredBy(card)).toEqual([]);
-    expect(within(card).queryByRole("switch")).toBeNull();
+    expect(within(github).getByText("Off", { exact: true })).toBeTruthy();
+    expect(offeredBy(github)).toEqual([]);
+    expect(within(github).queryByRole("switch")).toBeNull();
   });
 
-  it("shows Differs on the overriding host on a legacy token server", async () => {
-    const { harness, world } = legacyHarness({
-      accounts: [githubAccount(1, {})],
-      item: true,
-    });
-    world.hosts = [reachableHost];
-    vi.spyOn(harness.auth, "fetchRegisteredHosts").mockResolvedValue({
-      hosts: world.hosts.map((host) => ({
-        ...HOST_LIST_ITEM_GOLDEN_FIXTURE,
-        hostId: host.hostId,
-        displayName: host.hostLabel ?? host.hostId,
-      })),
-    });
-    harness.cloudResponses.set(
-      "GET /api/v3/environments/env-a/host-overrides/summary",
-      () =>
-        json(200, {
-          hosts: [
-            {
-              hostId: reachableHost.hostId,
-              overrideRevision: "1",
-              entries: [
-                {
-                  kind: "mcp_server_toggle",
-                  key: `claude:${legacy.serverId}`,
-                  effectiveEnvOs: null,
-                },
-              ],
-            },
-          ],
-        }),
-    );
-    await teamPageSignedIn();
-    admitCurrentUserToTeamWindow();
-    renderPage(harness);
+  it.each(["editor", "viewer"] as const)(
+    "shows host differences for a %s without granting edit actions",
+    async (role) => {
+      const world = newWorld([githubAccount(1, {})]);
+      world.servers = [
+        { ...authnMcpServer(legacy), status: "CONNECTED", authType: "PAT" },
+      ];
+      const harness = mountGithub(world, role, [legacy], []);
+      world.hosts = [reachableHost];
+      vi.spyOn(harness.auth, "fetchRegisteredHosts").mockResolvedValue({
+        hosts: world.hosts.map((host) => ({
+          ...HOST_LIST_ITEM_GOLDEN_FIXTURE,
+          hostId: host.hostId,
+          displayName: host.hostLabel ?? host.hostId,
+        })),
+      });
+      harness.cloudResponses.set(
+        "GET /api/v3/environments/env-a/host-overrides/summary",
+        () =>
+          json(200, {
+            hosts: [
+              {
+                hostId: reachableHost.hostId,
+                overrideRevision: "1",
+                entries: [
+                  {
+                    kind: "mcp_server_toggle",
+                    key: `claude:${legacy.serverId}`,
+                    effectiveEnvOs: null,
+                  },
+                ],
+              },
+            ],
+          }),
+      );
+      await teamPageSignedIn();
+      admitCurrentUserToTeamWindow();
+      renderPage(harness);
 
-    const github = await githubItem();
-    const card = accountItem(github, "Legacy GitHub");
-    expect(
-      (await within(card).findByTestId("differs-on-link")).textContent,
-    ).toContain("Differs on Mac mini");
-  });
+      const github = await githubItem();
+      await waitForOffer(() => {
+        const menu = menuOf(github);
+        expect(menu).toContain("Differs on Mac mini");
+        if (role === "viewer") expect(menu).toEqual(["Differs on Mac mini"]);
+        else expect(menu).toContain("Remove MCP server");
+      });
+    },
+  );
 
-  it("disconnects a legacy token server that was never switched on with only the server DELETE", async () => {
+  it("removes a legacy token server that was never switched on with only the server DELETE", async () => {
     const { writes } = await mountLegacy({
       accounts: [githubAccount(1, {})],
       item: false,
     });
     const github = await githubItem();
 
-    await disconnectLegacy(writes);
+    await removeLegacy(writes);
 
-    await waitFor(() =>
-      expect(within(github).queryByText("Legacy GitHub")).toBeNull(),
+    await waitForOffer(() =>
+      expect(menuOf(github)).not.toContain("Remove MCP server"),
     );
     expect(writes().map(({ method, path }) => ({ method, path }))).toEqual([
       { method: "DELETE", path: `${MCP_SERVERS_PATH}/${legacy.serverId}` },

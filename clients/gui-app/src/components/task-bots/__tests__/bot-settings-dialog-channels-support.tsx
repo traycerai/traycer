@@ -1,5 +1,5 @@
 import { withRouter } from "@/__tests__/connector-router";
-import type { ReactNode } from "react";
+import type { ReactElement, ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -382,19 +382,25 @@ export function openWindow(server: Server, ownerId: string | null): void {
   );
 }
 
-/** Draws the task's surface for what `open` asks the settings store for. */
+/** Opens settings directly or draws the control that opens them. */
 export function openWindowWith(
   server: Server,
   ownerId: string | null,
-  open: () => void,
+  open: (() => void) | ReactElement,
 ): void {
   warmTask(ownerId);
-  act(open);
-  render(<BotSettingsDialogMount epicId={EPIC_ID} />, {
-    wrapper: withRouter({
-      Wrapper: ({ children }) => withProviders(server, children),
-    }),
-  });
+  if (typeof open === "function") act(open);
+  render(
+    <>
+      {typeof open === "function" ? null : open}
+      <BotSettingsDialogMount epicId={EPIC_ID} />
+    </>,
+    {
+      wrapper: withRouter({
+        Wrapper: ({ children }) => withProviders(server, children),
+      }),
+    },
+  );
 }
 
 /** Every write the window has sent has been answered. */

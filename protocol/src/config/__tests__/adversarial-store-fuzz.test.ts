@@ -1,78 +1,26 @@
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { AsyncLocalStorage } from "node:async_hooks";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, describe, it, vi, type TestContext } from "vitest";
+import { TEST_FILE_BUDGET_MS } from "../../../scripts/test-budget";
+import { withDataRootPaths } from "../data-root";
+import type { CliConfig } from "../schema";
+import * as store from "../store";
 
-// Same harness seams the sibling store.test.ts uses: redirect the config file
-// to a per-test temp home via os.homedir, and pin the passwd login shell so
-// defaultShellPath() is deterministic (the mirror's args-only-auto branch reads
-// it). os.platform() stays real: on the macOS/Linux CI runner isWindows === false,
-// so path comparison is case-sensitive throughout.
-//
-// The home is BOUND per test via AsyncLocalStorage, not just read from the
-// shared mutable: when vitest times a test out, its async body keeps running
-// (a "zombie"), and any store mutator it is mid-await on resolves
-// cliConfigPath() during that in-flight work. With only a shared `h.home`,
-// that resolution can land in the NEXT test's freshly-minted store. Under
-// ALS every continuation of the zombie keeps ITS OWN home for life, so its
-// reads and writes stay in its own dead directory. `h.home` remains as the
-// fallback for any execution context the ALS binding does not reach.
-const h = vi.hoisted(() => ({
-  home: "",
-  passwdShell: "/bin/zsh",
-  homeCtx: null as AsyncLocalStorage<{ readonly home: string }> | null,
-}));
+// Each seed must stay in its own temporary root, including any continuations
+// that outlive a timeout. Never fall back to the developer's home.
 vi.mock("node:os", async (importActual) => {
   const actual = await importActual<typeof import("node:os")>();
-  const hooks = await import("node:async_hooks");
-  h.homeCtx = new hooks.AsyncLocalStorage<{ readonly home: string }>();
   return {
     ...actual,
-    homedir: () => h.homeCtx?.getStore()?.home ?? h.home,
-    userInfo: (...args: Parameters<typeof actual.userInfo>) => {
-      const base = actual.userInfo(...args);
-      return { ...base, shell: h.passwdShell };
+    homedir: () => {
+      throw new Error("Store fuzz escaped its temporary data root");
     },
+    userInfo: () => ({ shell: "/bin/zsh" }),
   };
 });
 
-import { cliConfigPath } from "../paths";
-import type { CliConfig } from "../schema";
-import {
-  addShell,
-  defaultShellArgs,
-  defaultShellPath,
-  readCliConfig,
-  removeShell,
-  resetShell,
-  revertShellArgs,
-  setShell,
-} from "../store";
-
-const DEFAULT_PATH = "/bin/zsh"; // == passwdShell, so defaultShellPath() returns it.
-
-beforeEach(async () => {
-  h.home = await mkdtemp(join(tmpdir(), "traycer-fuzz-config-"));
-  h.passwdShell = "/bin/zsh";
-});
-
-/**
- * Run a test body with its home pinned for every continuation via
- * AsyncLocalStorage. `run()` (not `enterWith`) is essential: an `enterWith`
- * issued inside one beforeEach does not reliably reach the NEXT test's body
- * under vitest's hook/test chaining — sequential tests then all inherit the
- * first binding and poison each other. `run()` scopes the binding exactly to
- * this body and all of its async descendants, which is also what pins a
- * timed-out zombie to its own dead directory forever.
- */
-function withPinnedHome(body: () => Promise<void>): Promise<void> {
-  const ctx = h.homeCtx;
-  if (ctx === null) {
-    throw new Error("os mock did not initialize the home ALS context");
-  }
-  return ctx.run({ home: h.home }, body);
-}
+const DEFAULT_PATH = "/bin/zsh";
 
 // ------------------------------------------------------------------ //
 // Independent reference model of the intended (contract) semantics.
@@ -88,7 +36,7 @@ interface RefState {
 }
 
 function famDefault(path: string): string[] {
-  return [...defaultShellArgs(path)];
+  return [...store.defaultShellArgs(path)];
 }
 
 function eq(a: readonly string[], b: readonly string[]): boolean {
@@ -224,7 +172,7 @@ function sortEntries(entries: readonly RefEntry[]): RefEntry[] {
 }
 
 // The invariants the contract promises after EVERY write.
-function assertInvariants(cfg: CliConfig, entryPathsBefore: Set<string>): void {
+function assertInvariants(cfg: CliConfig, expect: TestContext["expect"]): void {
   // Mirror: outside pure system default, shell.args === resolved args for path.
   if (!(cfg.shell.path === null && cfg.shell.args === null)) {
     const path = cfg.shell.path ?? DEFAULT_PATH;
@@ -240,40 +188,62 @@ function assertInvariants(cfg: CliConfig, entryPathsBefore: Set<string>): void {
       expect(eq(e.args, famDefault(e.path))).toBe(false);
     }
   }
-  // Entries are only ever ADDED or kept by non-remove ops; the fuzz checks the
-  // remove-only-deletes rule at the call site by diffing against the model.
-  void entryPathsBefore;
 }
 
 describe("adversarial: property-style op-sequence fuzz vs reference model", () => {
-  // A seed is about a second of real file writes on CI. Every push runs six;
-  // the nightly `measurements.yml` runs all thirty.
+  // Preserve the same six sequences on every push and all thirty nightly.
   const SEED_COUNT = process.env.HOST_MEASUREMENT_FULL === "1" ? 30 : 6;
   const SEEDS = Array.from({ length: SEED_COUNT }, (_, i) => i * 1013 + 7);
   const OPS_PER_SEED = 500;
-  // Correctness-only test: the timeout exists to catch hangs, not to assert
-  // speed. 500 ops typically finish in <1s, but a contended 2-core CI runner
-  // has pushed marginal seeds past vitest's 5s default (seed 7 twice on
-  // 2026-07-16). 12x headroom keeps load out of the verdict.
+  // This per-seed timeout catches hangs. The separate 10-second file
+  // budget still measures the wall time of all six seeds on each push.
   const FUZZ_TEST_TIMEOUT_MS = 60_000;
 
-  it.each(SEEDS)(
+  // Store mutations share a module-level queue, even for unrelated roots.
+  // Load a second copy once, before any seed starts. The two queues can
+  // overlap filesystem waits without reordering any seed's 500 operations.
+  const first = { store, withDataRootPaths };
+  let second: typeof first;
+  beforeAll(async () => {
+    const started = performance.now();
+    const cpu = process.cpuUsage();
+    vi.resetModules();
+    second = {
+      store: await import("../store"),
+      withDataRootPaths: (await import("../data-root")).withDataRootPaths,
+    };
+    return () => {
+      const wallMs = performance.now() - started;
+      if (wallMs < TEST_FILE_BUDGET_MS) return;
+      const { user, system } = process.cpuUsage(cpu);
+      console.info("store fuzz timing", {
+        seeds: SEED_COUNT,
+        wallMs: Math.round(wallMs),
+        userCpuMs: Math.round(user / 1000),
+        systemCpuMs: Math.round(system / 1000),
+      });
+    };
+  });
+
+  it.concurrent.for(SEEDS)(
     "holds mirror/canonicalisation/resolution invariants (seed %i)",
-    (seed) =>
-      withPinnedHome(async () => {
+    { timeout: FUZZ_TEST_TIMEOUT_MS },
+    async (seed, { signal, expect }) => {
+      const instance = seed % 2 === 0 ? first : second;
+      const {
+        addShell,
+        readCliConfig,
+        removeShell,
+        resetShell,
+        revertShellArgs,
+        setShell,
+      } = instance.store;
+      const root = await mkdtemp(join(tmpdir(), "traycer-fuzz-config-"));
+      await instance.withDataRootPaths(root, async () => {
         const rng = mulberry32(seed);
         const ref: RefState = { path: null, args: null, entries: [] };
-        // Zombie fallback guard: the ALS home binding (see the os mock) is
-        // the primary isolation — a timed-out seed's continuations keep their
-        // own dead home, so in-flight mutator writes cannot land in the next
-        // seed's store (observed in CI: seed 7 timed out at ~5s, then seed
-        // 1020 "failed" at 60ms). This check only stops the zombie's pointless
-        // work in any execution context the ALS binding does not reach.
-        const myHome = h.home;
-
         for (let step = 0; step < OPS_PER_SEED; step++) {
-          if (h.home !== myHome) return;
-          const before = new Set(ref.entries.map((e) => e.path));
+          signal.throwIfAborted();
           const opRoll = rng();
           if (opRoll < 0.4) {
             // setShell across all four shapes.
@@ -331,9 +301,9 @@ describe("adversarial: property-style op-sequence fuzz vs reference model", () =
             entries: sortEntries(ref.entries),
           });
           // 2. Contract invariants hold on the persisted config.
-          assertInvariants(cfg, before);
+          assertInvariants(cfg, expect);
         }
-      }),
-    FUZZ_TEST_TIMEOUT_MS,
+      });
+    },
   );
 });

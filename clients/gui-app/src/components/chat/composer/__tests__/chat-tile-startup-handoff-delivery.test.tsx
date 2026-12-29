@@ -123,7 +123,6 @@ describe("text typed before the chat's host answers", () => {
           allowsCustomAnswer: null,
         },
       ],
-      assistantMessageId: null,
     };
     view.rerender(tileUi(TILE, true, { pendingInterview }));
 

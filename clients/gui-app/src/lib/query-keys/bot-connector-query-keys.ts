@@ -116,6 +116,21 @@ export const botConnectorQueryKeys = {
     ...scopeParts(scope),
     environmentId,
   ],
+  /**
+   * When the bots in Telegram were last active. A bot's own changes don't read
+   * it again; `turn` goes up when a bot comes that the last read didn't cover.
+   */
+  telegramActivity: (
+    scope: BotConnectorReadScope,
+    environmentId: string,
+    turn: number,
+  ): readonly unknown[] => [
+    "bot-connector-settings",
+    "telegram-activity",
+    ...scopeParts(scope),
+    environmentId,
+    turn,
+  ],
   proposal: (
     scope: BotConnectorReadScope,
     bot: ConnectorBotKey,
@@ -624,6 +639,11 @@ export const botConnectorMutationKeys = {
   claimTelegram: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
     [
       "bot-connector-settings.claimTelegram",
+      hashAppQueryKey(botConnectorQueryKeys.telegram(scope, bot)),
+    ] as const,
+  endTelegramClaim: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
+    [
+      "bot-connector-settings.endTelegramClaim",
       hashAppQueryKey(botConnectorQueryKeys.telegram(scope, bot)),
     ] as const,
   writeTelegram: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>

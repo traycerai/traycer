@@ -2993,12 +2993,15 @@ describe("StableTileSurfaceHost permanent lifecycle matrix (real store/coordinat
 
     const target = `${CHAT_TRACKED.id}-message-40`;
     act(() => {
-      useChatTranscriptJumpStore
-        .getState()
-        .requestJump(CHAT_TRACKED.hostId, CHAT_TRACKED.id, {
+      useChatTranscriptJumpStore.getState().requestJump({
+        tileInstanceId: CHAT_TRACKED.instanceId,
+        chatId: CHAT_TRACKED.id,
+        publicId: null,
+        target: {
           kind: "message",
           messageId: target,
-        });
+        },
+      });
     });
     setTopLevelVisible(CHAT_TRACKED.instanceId, false);
     await settleLegendList();

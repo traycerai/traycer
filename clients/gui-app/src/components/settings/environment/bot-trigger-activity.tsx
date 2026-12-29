@@ -248,7 +248,7 @@ function ChatLink(props: {
       type="button"
       variant="link"
       size="inline"
-      className="max-sm:-ms-px"
+      className="max-sm:-ms-px max-sm:max-w-full max-sm:whitespace-normal"
       onClick={() => openChat(props.taskId, props.chatId)}
     >
       {props.children}

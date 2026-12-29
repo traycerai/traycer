@@ -11,6 +11,7 @@ import type {
   MentionSuggestionEntry,
   WorkspaceEntry,
 } from "@/lib/composer/types";
+import { isAnyAssistantTaskId } from "@/hooks/epic/use-is-assistant-task";
 import { basenameOfPath } from "@/lib/path";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import type {
@@ -1751,7 +1752,8 @@ function suggestionEntry(entry: MentionSuggestionEntry): MentionMenuEntry[] {
       icon: iconForSuggestion(entry),
       action,
       updatedAt:
-        entry.kind === "epic" || (isAgent && !entry.archived)
+        entry.kind === "epic" ||
+        (isAgent && !entry.archived && !isAnyAssistantTaskId(entry.epicId))
           ? entry.updatedAt
           : null,
       archived: isAgent ? entry.archived : false,

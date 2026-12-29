@@ -1,11 +1,11 @@
-import type { EpicMigrationLesson } from "@traycer/protocol/host/epic/migration-lesson";
+import type { CountedMigrationLesson } from "@/components/epic-canvas/use-migration-lesson";
 import type { EpicMigrationSlice } from "@/stores/epics/open-epic/store";
 
 /** All that decides which window the migration of a task shows. */
 export interface MigrationMoment {
   readonly migration: EpicMigrationSlice["status"];
   /** The host's word on this connection, `null` for none. */
-  readonly word: EpicMigrationLesson["state"] | null;
+  readonly word: CountedMigrationLesson["state"] | null;
   /** Whether the host has answered on this connection, about the task as it is now. */
   readonly settled: boolean;
   /** Whether the big window showed the wait until now. */

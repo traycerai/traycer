@@ -208,7 +208,7 @@ function mountSubmit(args: {
     ultracodeCarried: false,
     hostId: null,
   });
-  return renderHook(() =>
+  const hook = renderHook(() =>
     useChatComposerSubmit({
       taskId: args.taskId,
       draftAddress: epic1Chat(args.taskId),
@@ -239,6 +239,7 @@ function mountSubmit(args: {
       getDraftBlobBridgeSupported: () => args.draftBlobBridgeSupported ?? false,
     }),
   );
+  return { ...hook, toolbarStore };
 }
 
 beforeEach(() => {
@@ -351,6 +352,30 @@ describe("useChatComposerSubmit draft images", () => {
     const atoms = collectImageAtoms(submit.mock.calls[0][0].content);
     expect(atoms[0]?.hash).toBe(HOST_HELD_HASH);
     expect(atoms[0]?.b64content).toBeNull();
+  });
+
+  it("retains the draft if the model must be checked again during image preparation", async () => {
+    const bytes = Promise.withResolvers<typeof IMAGE_BYTES>();
+    resolveMocks.resolveDraftImageBytes.mockImplementation(() => bytes.promise);
+    const editor = mutableFakeEditor(
+      docWithHashOnlyImage(HASH_ONLY_IMAGE_HASH),
+      null,
+    );
+    const submit = vi.fn((_input: ChatComposerSubmitInput) => true);
+    const { result, toolbarStore } = mountSubmit({
+      taskId: "chat-recovery-during-image",
+      editor: editor.handle,
+      onSubmitMessage: submit,
+    });
+    act(() => result.current.submitDraft("enter"));
+    expect(resolveMocks.resolveDraftImageBytes).toHaveBeenCalled();
+    await act(async () => {
+      toolbarStore.setState({ checkingNewBot: true });
+      bytes.resolve(IMAGE_BYTES);
+      await bytes.promise;
+    });
+    expect(submit).not.toHaveBeenCalled();
+    expect(editor.clearCount).toBe(0);
   });
 
   it("a keystroke during byte resolution is neither dropped nor cleared", async () => {
