@@ -38,6 +38,8 @@ import {
   type TranscriptWindow,
 } from "@/stores/chats/transcript-window";
 import {
+  imageCardId,
+  isLocalImageCard,
   segmentBlockChildren,
   segmentContainsBlockId,
   type SegmentBlockNode,
@@ -390,10 +392,42 @@ export function landingOfJumpTarget(input: {
 }): LocatedRow | null {
   const { located, messages, target } = input;
   const landed = locatedLanding(located, messages);
+  if (target.kind === "block" && target.messageId !== undefined) {
+    const blockId = imageCardId(target.messageId, target.blockId);
+    const rowId = messageIdForBlock(messages, blockId);
+    return rowId === null ? null : { rowId, blockId };
+  }
+  if (target.kind === "block" && located.status === "found") {
+    const rowId =
+      landed?.rowId ??
+      input.transcriptWindow?.skeleton.at(located.ordinal)?.rowId;
+    const card = locatedImageCard(messages, rowId, target.blockId);
+    if (card) return card;
+  }
   const blockId =
     landingBlockIdForJumpTarget(messages, target) ?? landed?.blockId ?? null;
   const rowId = landingRowIdForJumpTarget({ ...input, landed, blockId });
   return rowId === null ? null : { rowId, blockId };
+}
+
+// A host answer can disambiguate the same block id in two rows. An
+// unqualified link still uses the first occurrence, as on legacy windows.
+function locatedImageCard(
+  messages: readonly ChatMessageModel[],
+  rowId: string | undefined,
+  blockId: string,
+): LocatedRow | null {
+  if (!rowId || messageIdForBlock(messages, blockId) === rowId) return null;
+  const row = messages.find((message) => message.id === rowId);
+  for (const segment of row?.segments ?? []) {
+    if (
+      segment.kind === "tool" &&
+      segment.id === blockId &&
+      segment.imageCardId
+    )
+      return { rowId, blockId: segment.imageCardId };
+  }
+  return null;
 }
 
 function landingRowIdForJumpTarget(input: {
@@ -903,7 +937,7 @@ export function hostLocatorForJumpTarget(input: {
     return hostLocatorForBlockTarget({
       messages,
       pendingInterviewBlockId,
-      blockId: target.blockId,
+      target,
       transcriptWindow,
     });
   }
@@ -950,11 +984,17 @@ export function hostLocatorForJumpTarget(input: {
 function hostLocatorForBlockTarget(input: {
   readonly messages: ReadonlyArray<ChatMessageModel>;
   readonly pendingInterviewBlockId: string | null;
-  readonly blockId: string;
+  readonly target: Extract<ChatTranscriptJumpTarget, { kind: "block" }>;
   readonly transcriptWindow: TranscriptWindow;
 }): TranscriptRowLocator | null {
-  const { blockId, messages, pendingInterviewBlockId, transcriptWindow } =
-    input;
+  const { target, messages, pendingInterviewBlockId, transcriptWindow } = input;
+  const { blockId, messageId } = target;
+  if (isLocalImageCard(transcriptWindow, blockId)) return null;
+  if (messageId !== undefined) {
+    return messageIdForBlock(messages, imageCardId(messageId, blockId)) === null
+      ? { kind: "message", messageId }
+      : null;
+  }
   if (
     pendingInterviewBlockId === blockId ||
     isStreamingInterviewBlock(messages, blockId)

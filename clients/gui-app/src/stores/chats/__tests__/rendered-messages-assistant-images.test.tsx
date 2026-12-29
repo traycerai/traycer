@@ -1,5 +1,29 @@
-import { describe, expect, it } from "vitest";
-import { renderHook } from "@testing-library/react";
+import { runningTurn } from "./windowed-session-fixtures";
+import { findAssistantImageResolution } from "@/lib/images/assistant-image-resolution";
+import { describe, expect, it, vi } from "vitest";
+import { fireEvent, render, renderHook } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  AssistantMarkdownImageNode,
+  AssistantMarkdownImageProvider,
+} from "@/components/chat/segments/assistant-markdown-image";
+import { ImageGenerationCard } from "@/components/chat/segments/image-generation-card";
+import { ChatScrollToBlockContext } from "@/components/chat/chat-scroll-to-block";
+import { isLocalImageCard } from "../segment-block-ids";
+import { emptyTranscriptWindow } from "../transcript-window";
+import {
+  chatTimelineRowKeyForBlock,
+  jumpLandingPlace,
+} from "@/components/chat/chat-messages-scroll-helpers";
+import { queryMountedChatBlock } from "@/components/chat/chat-find-highlighter";
+import {
+  buildReplyQuoteIndex,
+  heldRowOfBlock,
+  hostLocatorForJumpTarget,
+  landingOfJumpTarget,
+  messageIdForBlock,
+} from "@/components/epic-canvas/renderers/chat-tile-jump-logic";
+import { assistantTurnPartIndexOfSegment } from "../assistant-turn-parts";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
   AgentSender,
@@ -24,6 +48,20 @@ import {
   type RenderedMessagesInput,
 } from "@/stores/chats/rendered-messages";
 import type { MessageSegment } from "@/stores/composer/chat-store";
+
+vi.mock(
+  "@/lib/attachments/use-attachment-blob-src",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/lib/attachments/use-attachment-blob-src")
+    >()),
+    useChatAttachmentBlobSrc: (hash: string) => ({
+      status: "ready",
+      src: `blob:http://localhost/${hash}`,
+      mediaType: "image/png",
+    }),
+  }),
+);
 
 const CONTENT: JsonContent = {
   type: "doc",
@@ -254,6 +292,253 @@ function textSegmentContexts(
 }
 
 describe("useRenderedMessages assistant image echo dedup", () => {
+  it.each(["focused", "detailed"] as const)(
+    "keeps the original image block address through a %s jump and save",
+    (recordView) => {
+      const m = {
+        ...assistantMessage("t", 100),
+        messageId: "m",
+        blocks: [
+          textBlock("s1", 101, "first"),
+          textBlock("s2", 102, "second"),
+          toolCallWithImages({
+            blockId: "img",
+            timestamp: 103,
+            imageResults: [imageResult({ attachmentHash: "ha" })],
+          }),
+        ],
+      };
+      const messages = renderRenderedMessages({ recordView, messages: [m] })
+        .result.current;
+      const rowId = "assistant:t";
+      const blockId = "img";
+      const target = { kind: "block" as const, blockId };
+      expect(messageIdForBlock(messages, blockId)).toBe(rowId);
+      expect(heldRowOfBlock(messages, blockId, null)).toBe(rowId);
+      const input = {
+        target,
+        messages,
+        transcriptWindow: null,
+        locateGivenUp: true,
+      };
+      expect(
+        landingOfJumpTarget({
+          ...input,
+          located: { status: "missing", cause: "absent" },
+        }),
+      ).toEqual({ rowId, blockId });
+      expect(
+        landingOfJumpTarget({
+          ...input,
+          located: { status: "found", ordinal: 0, row: { rowId, blockId } },
+        }),
+      ).toEqual({ rowId, blockId });
+      const key = chatTimelineRowKeyForBlock(messages, rowId, blockId, true);
+      expect(key).toBe("assistant:t#s2");
+      expect(jumpLandingPlace(rowId, key)).toMatchObject({
+        anchorRowKey: rowId,
+        anchorMessageId: "assistant:t#s2",
+      });
+      expect(buildReplyQuoteIndex(messages, null).blockIds).toEqual(
+        new Set(["s1", "s2", "img"]),
+      );
+      expect(
+        hostLocatorForJumpTarget({
+          target,
+          messages: [],
+          transcriptWindow: emptyTranscriptWindow(),
+          pendingInterviewBlockId: null,
+        }),
+      ).toEqual(target);
+      expect(m.blocks[2].blockId).toBe("img");
+    },
+  );
+
+  it.each([
+    ["focused", false, "hb"],
+    ["focused", true, "hb"],
+    ["detailed", false, "hb"],
+    ["detailed", true, "hb"],
+    ["detailed", false, "ha"],
+  ] as const)(
+    "links each %s echo to its own card (steer %s, second hash %s)",
+    (recordView, split, secondHash) => {
+      const source = "/workspace/chart.png";
+      const chart = (
+        messageId: string,
+        hash: string,
+        prefix: ContentBlock[],
+      ): Message => ({
+        ...assistantMessage("charts", 100),
+        messageId,
+        blocks: [
+          ...prefix,
+          toolCallWithImages({
+            blockId: "img",
+            timestamp: 101,
+            imageResults: [imageResult({ attachmentHash: hash })],
+          }),
+          textBlock("text", 102, `![chart](${source})`),
+        ],
+        imageResolutions: [resolvedEntry(source, hash, {})],
+      });
+      const steer: ContentBlock = {
+        type: "steer",
+        blockId: "steer",
+        status: "completed",
+        timestamp: 103,
+        queueItemId: "queue",
+        messageId: "prompt",
+        mode: "safe_point",
+        sender: null,
+        content: CONTENT,
+      };
+      const { result } = renderRenderedMessages({
+        recordView,
+        messages: [
+          chart("a", "ha", []),
+          chart("b", secondHash, split ? [steer] : []),
+        ],
+      });
+      const rows = result.current;
+      const targets = textSegmentContexts(
+        rows.flatMap((row) => row.segments),
+      ).map((context) => context.deduplicatedTargetsBySource.get(source));
+      const expected = ["a", "b"].map((owner, index) => ({
+        toolBlockId: `image:["${owner}","img"]`,
+        rowId: split ? `assistant:charts:part:${index}` : "assistant:charts",
+      }));
+      expect(targets).toEqual(expected);
+      const link = { kind: "block" as const, blockId: "img", messageId: "b" };
+      expect(
+        landingOfJumpTarget({
+          target: link,
+          messages: rows,
+          transcriptWindow: null,
+          locateGivenUp: true,
+          located: { status: "missing", cause: "absent" },
+        }),
+      ).toEqual({ rowId: expected[1].rowId, blockId: expected[1].toolBlockId });
+      expect(messageIdForBlock(rows, "img")).toBe(expected[0].rowId);
+      expect(
+        hostLocatorForJumpTarget({
+          target: link,
+          messages: [],
+          transcriptWindow: emptyTranscriptWindow(),
+          pendingInterviewBlockId: null,
+        }),
+      ).toEqual({ kind: "message", messageId: "b" });
+
+      const transcriptWindow = Object.assign(emptyTranscriptWindow(), {
+        turns: {},
+      });
+      const blockId = expected[1].toolBlockId;
+      expect(isLocalImageCard(transcriptWindow, blockId)).toBe(true);
+      expect(isLocalImageCard(emptyTranscriptWindow(), blockId)).toBe(false);
+      expect(
+        hostLocatorForJumpTarget({
+          target: { kind: "block", blockId },
+          messages: [],
+          transcriptWindow,
+          pendingInterviewBlockId: null,
+        }),
+      ).toBeNull();
+      if (split) {
+        expect(
+          landingOfJumpTarget({
+            target: { kind: "block", blockId: "img" },
+            messages: rows,
+            transcriptWindow: null,
+            locateGivenUp: false,
+            located: {
+              status: "found",
+              ordinal: 2,
+              row: { rowId: expected[1].rowId, blockId: "img" },
+            },
+          }),
+        ).toEqual({ rowId: expected[1].rowId, blockId });
+      }
+      const jump = vi.fn();
+      const client = new QueryClient();
+      const transcript = (mounted: boolean) => (
+        <QueryClientProvider client={client}>
+          <ChatScrollToBlockContext.Provider value={jump}>
+            {rows.map((row) => (
+              <div key={row.id} data-message-id={row.id}>
+                {row.segments.map((segment) => {
+                  if (segment.kind === "tool" && mounted)
+                    return (
+                      <div
+                        key={segment.imageCardId ?? segment.id}
+                        data-block-id={segment.id}
+                      >
+                        <ImageGenerationCard {...segment} />
+                      </div>
+                    );
+                  if (segment.kind !== "text" || !segment.assistantImageContext)
+                    return null;
+                  return (
+                    <AssistantMarkdownImageProvider
+                      key={
+                        segment.assistantImageContext.resolutions[0].messageId
+                      }
+                      context={segment.assistantImageContext}
+                    >
+                      <AssistantMarkdownImageNode src={source} alt="chart" />
+                    </AssistantMarkdownImageProvider>
+                  );
+                })}
+              </div>
+            ))}
+          </ChatScrollToBlockContext.Provider>
+        </QueryClientProvider>
+      );
+      const view = render(transcript(true));
+      expect(
+        Array.from(
+          view.container.querySelectorAll("img"),
+          (image) => image.src,
+        ),
+      ).toEqual([
+        "blob:http://localhost/ha",
+        `blob:http://localhost/${secondHash}`,
+      ]);
+      const cards = view.container.querySelectorAll<HTMLElement>(
+        "[data-image-generation-card]",
+      );
+      const chips = view.getAllByRole("button", { name: "chart" });
+      expect(chips).toHaveLength(2);
+      expect(queryMountedChatBlock(view.container, "img")).toBe(
+        cards[0].parentElement,
+      );
+      for (const [index, target] of expected.entries())
+        expect(queryMountedChatBlock(view.container, target.toolBlockId)).toBe(
+          cards[index],
+        );
+      for (const [index, chip] of chips.entries()) {
+        cards[index].scrollIntoView = vi.fn();
+        fireEvent.click(chip);
+        expect(document.activeElement).toBe(cards[index]);
+      }
+      expect(jump).not.toHaveBeenCalled();
+      view.rerender(transcript(false));
+      for (const [index, chip] of chips.entries()) {
+        fireEvent.click(chip);
+        const { toolBlockId, rowId } = expected[index];
+        expect(jump).toHaveBeenNthCalledWith(index + 1, toolBlockId, "tool");
+        expect(messageIdForBlock(rows, toolBlockId)).toBe(rowId);
+        expect(
+          assistantTurnPartIndexOfSegment(
+            rows[split ? index * 2 : 0].segments,
+            toolBlockId,
+          ),
+        ).toBe(split ? 0 : index);
+      }
+      view.unmount();
+      client.clear();
+    },
+  );
+
   it("projects source -> {toolBlockId,rowId} when resolution hash matches imageResults", () => {
     const source = "/generated/cat.png";
     const hash = "hash-cat-1";
@@ -473,6 +758,105 @@ describe("useRenderedMessages assistant image echo dedup", () => {
 });
 
 describe("useRenderedMessages image resolution stable-row identity", () => {
+  it.each(["focused", "detailed"] as const)(
+    "refreshes an earlier chart without proof of unchanged records in %s",
+    (recordView) => {
+      const source = "/workspace/chart.png";
+      const chart = (hash: string) => ({
+        ...assistantMessage("chart", 100),
+        blocks: [textBlock("plot", 101, `![chart](${source})`)],
+        imageResolutions: [resolvedEntry(source, hash, {})],
+      });
+      const current = assistantMessage("current", 200);
+      const driver = renderRenderedMessages({
+        recordView,
+        activeTurn: runningTurn("current"),
+        runStatus: "running",
+        messages: [chart("ha"), current],
+        messageUpdate: { turnId: "current", indices: [1] },
+      });
+      driver.patch({ messages: [chart("hb"), current] });
+      const context = textSegmentContext(driver.result.current[0].segments);
+      expect(context?.resolutions[0].entry.attachmentHash).toBe("hb");
+    },
+  );
+
+  it("keeps a reused block id scoped to its record across a steer and an owner change", () => {
+    const source = "/workspace/chart 1.png";
+    const chart = textBlock(
+      "chart",
+      2001,
+      "![chart](/workspace/chart%201.png)",
+    );
+    const first = {
+      ...assistantMessage("charts", 2000),
+      messageId: "first",
+      blocks: [chart],
+    };
+    const second: Message = {
+      ...assistantMessage("charts", 2000),
+      messageId: "second",
+      blocks: [
+        {
+          type: "steer",
+          blockId: "steer",
+          status: "completed",
+          timestamp: 2002,
+          queueItemId: "queue",
+          messageId: "prompt",
+          mode: "safe_point",
+          sender: null,
+          content: CONTENT,
+        },
+        { ...chart, timestamp: 2003 },
+      ],
+      imageResolutions: [
+        resolvedEntry("./chart.png", "hash-b", { canonicalSource: source }),
+      ],
+    };
+    // No accompanying event or user row. The steer carries its own content.
+    const driver = renderRenderedMessages({
+      recordView: "detailed",
+      messages: [first, second],
+    });
+    const pictures = () =>
+      driver.result.current.flatMap((row) =>
+        textSegmentContexts(row.segments).map(({ resolutions }) => {
+          const picture = findAssistantImageResolution(
+            resolutions,
+            "/workspace/chart%201.png",
+            (item) => item.entry,
+          );
+          return picture && [picture.messageId, picture.entry.attachmentHash];
+        }),
+      );
+    expect(driver.result.current.map((row) => row.role)).toEqual([
+      "assistant",
+      "user",
+      "assistant",
+    ]);
+    expect(pictures()).toEqual([null, ["second", "hash-b"]]);
+    const resolved = {
+      ...first,
+      imageResolutions: [resolvedEntry(source, "hash-a", {})],
+    };
+    driver.patch({ messages: [resolved, second] });
+    expect(pictures()).toEqual([
+      ["first", "hash-a"],
+      ["second", "hash-b"],
+    ]);
+    driver.patch({ messages: [{ ...resolved, messageId: "moved" }, second] });
+    expect(pictures()).toEqual([
+      ["moved", "hash-a"],
+      ["second", "hash-b"],
+    ]);
+    driver.patch({
+      recordView: "focused",
+      messages: [first, { ...second, blocks: [chart] }],
+    });
+    expect(pictures()).toEqual([null, ["second", "hash-b"]]);
+  });
+
   it("keeps same-source resolutions scoped to their owning message", () => {
     const source = "/workspace/shared.png";
     const first: Message = {

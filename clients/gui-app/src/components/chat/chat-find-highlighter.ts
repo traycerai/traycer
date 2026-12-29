@@ -103,6 +103,11 @@ export function queryMountedChatBlock(
   for (const element of root.querySelectorAll<HTMLElement>("[data-block-id]")) {
     if (element.dataset.blockId === blockId) return element;
   }
+  for (const card of root.querySelectorAll<HTMLElement>(
+    "[data-image-generation-card]",
+  )) {
+    if (card.dataset.imageGenerationCard === blockId) return card;
+  }
   return null;
 }
 

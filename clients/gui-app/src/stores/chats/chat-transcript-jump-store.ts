@@ -8,7 +8,11 @@ export type ChatTranscriptJumpTarget =
   /** The current end of the transcript. */
   | { readonly kind: "end" }
   /** A tool / sub-agent card inside the transcript. */
-  | { readonly kind: "block"; readonly blockId: string }
+  | {
+      readonly kind: "block";
+      readonly blockId: string;
+      readonly messageId?: string;
+    }
   /** A delivered message row. */
   | { readonly kind: "message"; readonly messageId: string }
   /**

@@ -185,6 +185,8 @@ export interface SkillChangeWorker {
 
 export interface ToolSegment {
   id: string;
+  /** Only for locally addressing the card when two records reuse a tool id. */
+  imageCardId?: string;
   kind: "tool";
   toolName: string;
   // Precomputed display data (the raw harness input is no longer persisted): the

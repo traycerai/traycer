@@ -2387,6 +2387,7 @@ export function AssistantSegment({
         <>
           <ToolSegment
             id={segment.id}
+            imageCardId={segment.imageCardId}
             toolName={segment.toolName}
             inputSummary={segment.inputSummary}
             inputDetail={segment.inputDetail}

@@ -71,6 +71,7 @@ import {
   type ChatSessionState,
 } from "@/stores/chats/chat-session-store";
 import {
+  recordProjection,
   useRenderedMessages,
   type RenderedMessagesInput,
 } from "@/stores/chats/rendered-messages";
@@ -393,6 +394,9 @@ function RestoredActivity({
       ),
     [profile, identify],
   );
+  const window = useStore(store, (s) =>
+    isWindowedTranscript(s) ? s.transcriptWindow : null,
+  );
   const input = useStore(store, useShallow(selectTranscript));
   const liveAssistantMessage = useFocusedLiveMessage(
     input.liveAssistantMessage,
@@ -408,6 +412,7 @@ function RestoredActivity({
   const displayedMessages = useRenderedMessages(
     {
       ...input,
+      ...recordProjection(window, courier),
       waitingPersonSends,
       liveAssistantMessage,
       epicId,
@@ -416,9 +421,6 @@ function RestoredActivity({
       viewTabId,
     },
     display,
-  );
-  const window = useStore(store, (s) =>
-    isWindowedTranscript(s) ? s.transcriptWindow : null,
   );
   const hold = useStore(store, (s) => s.holdTranscriptOrdinals);
   const exchangePeers = useChatExchangePeers(chatId);
