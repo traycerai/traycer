@@ -43,6 +43,10 @@ import {
 export interface IndexWrites extends PendingFieldWrites {
   /** Each write's target and the value it was stamped against, in stamp order. */
   readonly overlay: PendingMetadataOverlay;
+  readonly awaitingPublication: ReadonlySet<string>;
+  /** The open pin still draws these writes after the list has caught up. */
+  readonly pinOnly: ReadonlySet<string>;
+  readonly deletedIds: ReadonlySet<string>;
   /**
    * The artifact each write was made on, by write: a write is drawn only on
    * a row of that artifact, never on another under the same id.
@@ -63,6 +67,9 @@ export interface IndexWrites extends PendingFieldWrites {
 
 export const NO_INDEX_WRITES: IndexWrites = {
   overlay: EMPTY_PENDING_OVERLAY,
+  awaitingPublication: new Set(),
+  pinOnly: new Set(),
+  deletedIds: new Set(),
   confirmed: new Map(),
   identities: new Map(),
   pinnedRows: new Map(),
@@ -131,6 +138,7 @@ function writesOn(
       return {
         overlay: new Map([...writes.overlay].filter(drawsOn)),
         confirmed: writes.confirmed,
+        awaitingPublication: writes.awaitingPublication,
       };
     }
   }
@@ -319,28 +327,30 @@ function hiddenOffsets(
   for (const range of level.ranges) {
     range.rows.forEach((row, index) => {
       if (row.row !== "artifact") return;
-      const parent = resolvePendingField(
-        writesOn(row.artifact, writes),
-        "reparent",
-        row.artifact.id,
-        row.artifact.parentId,
-      );
-      if (
-        !parent.changed ||
-        !(parent.value === null || typeof parent.value === "string")
-      ) {
-        return;
-      }
-      const target = listedPosition(parent.value, row.artifact.relativePath);
-      if (!samePosition(target, level.key.position)) {
-        const offset = range.start + index;
-        hidden.add(offset);
+      if (!writes.deletedIds.has(row.artifact.id)) {
+        const parent = resolvePendingField(
+          writesOn(row.artifact, writes),
+          "reparent",
+          row.artifact.id,
+          row.artifact.parentId,
+        );
         if (
-          level.totalRevision === undefined ||
-          range.revision === level.totalRevision
+          !parent.changed ||
+          !(parent.value === null || typeof parent.value === "string") ||
+          samePosition(
+            listedPosition(parent.value, row.artifact.relativePath),
+            level.key.position,
+          )
         )
-          shifted.push(offset);
+          return;
       }
+      const offset = range.start + index;
+      hidden.add(offset);
+      if (
+        level.totalRevision === undefined ||
+        range.revision === level.totalRevision
+      )
+        shifted.push(offset);
     });
   }
   return { shifted: shifted.sort((a, b) => a - b), hidden };
@@ -373,7 +383,8 @@ function insertedRows(
     [];
   for (const id of reparentedIds(writes.overlay)) {
     const pinned = writes.pinnedRows.get(id);
-    if (pinned === undefined || listed.has(id)) continue;
+    if (pinned === undefined || listed.has(id) || writes.deletedIds.has(id))
+      continue;
     const parentId = movedParent(id, pinned, writesOn(pinned.artifact, writes));
     if (parentId === undefined) continue;
     const position = listedPosition(parentId, pinned.artifact.relativePath);
@@ -406,10 +417,22 @@ function insertedRows(
  */
 export function drawnIndexLevel(
   level: IndexLevel,
-  writes: IndexWrites,
+  indexWrites: IndexWrites,
 ): DrawnIndexLevel {
+  const writes =
+    indexWrites.pinOnly.size === 0
+      ? indexWrites
+      : {
+          ...indexWrites,
+          overlay: new Map(
+            [...indexWrites.overlay].filter(
+              ([id]) => !indexWrites.pinOnly.has(id),
+            ),
+          ),
+        };
   const moving = writes.overlay.size > 0;
-  const cuts = moving ? hiddenOffsets(level, writes) : null;
+  const cuts =
+    moving || writes.deletedIds.size > 0 ? hiddenOffsets(level, writes) : null;
   const hiddenList = cuts?.shifted ?? [];
   const hidden = cuts?.hidden ?? new Set<number>();
   const deltas = writes.childDeltas;

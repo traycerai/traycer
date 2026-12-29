@@ -104,7 +104,11 @@ import { useCanvasHostId } from "@/components/epic-canvas/hooks/use-canvas-host-
 import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { requestArtifactEditorFocus } from "@/lib/artifacts/pending-editor-focus";
-import { openProjectedSidebarNodeInTabWhenAvailable } from "@/components/epic-canvas/sidebar/open-projected-sidebar-node";
+import {
+  createdArtifactPublication,
+  openProjectedSidebarNodeInTabWhenAvailable,
+  type CreatedArtifactPublication,
+} from "@/components/epic-canvas/sidebar/open-projected-sidebar-node";
 import { type EpicNodeRef } from "@/stores/epics/canvas/types";
 import { LeftPanelSectionHeader } from "@/components/epic-canvas/sidebar/epic-sidebar-header";
 import { BotsRailFilter } from "@/components/task-bots/task-panel/task-panel-bots-filter";
@@ -2143,10 +2147,15 @@ export function TreePanelActions(props: TreePanelActionsProps) {
     props.panelId,
   ]);
   const openRootWhenProjected = useCallback(
-    (nodeId: string, onBeforeOpen: ((node: EpicNodeRef) => void) | null) => {
+    (
+      nodeId: string,
+      publication: CreatedArtifactPublication | null,
+      onBeforeOpen: ((node: EpicNodeRef) => void) | null,
+    ) => {
       const cancel = openProjectedSidebarNodeInTabWhenAvailable({
         epicHandle,
         nodeId,
+        ...(publication === null ? {} : { publication }),
         fallbackHostId: activeHostId,
         openNode: (nodeRef) => {
           openTile(
@@ -2219,6 +2228,9 @@ export function TreePanelActions(props: TreePanelActionsProps) {
       }
       const pendingName = DEFAULT_EPIC_NODE_NAMES[type];
       setLocalRootCreatePending(props.epicId, props.panelId, pendingName);
+      const mode = epicHandle.store.getState().artifactRecordMode;
+      const authority =
+        mode?.pair === "state2Read1" ? mode.authorityEpoch : null;
       // Settled on the returned promise rather than per-call callbacks, which
       // stop firing once this control unmounts (a task panel tab switch) and
       // would leave the pending flag holding Add disabled.
@@ -2238,7 +2250,12 @@ export function TreePanelActions(props: TreePanelActionsProps) {
               result.artifactId,
               pendingName,
             );
-            openRootWhenProjected(result.artifactId, (node) => {
+            const publication = createdArtifactPublication(
+              epicHandle,
+              authority,
+              result.committedSeq,
+            );
+            openRootWhenProjected(result.artifactId, publication, (node) => {
               // Only a markdown tile mounts the editor that consumes the mark.
               if (isMarkdownArtifactKind(type))
                 requestArtifactEditorFocus(node.id, node.instanceId);
@@ -2253,6 +2270,7 @@ export function TreePanelActions(props: TreePanelActionsProps) {
       canMutate,
       clearLocalRootCreatePending,
       createArtifact,
+      epicHandle,
       props.epicId,
       props.panelId,
       openRootWhenProjected,

@@ -25,12 +25,33 @@ import type { EpicIndexArtifact } from "@traycer/protocol/host/epic/index-subscr
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
 import { readArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
 import { liveIndexArtifact } from "@/stores/epics/artifact-index/pinned-artifact";
+import { artifactPublicationCovers } from "@/stores/epics/artifact-index/artifact-page-cache";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 
 const PROJECTED_NODE_OPEN_WAIT_MS = 30_000;
+
+export interface CreatedArtifactPublication {
+  readonly authorityEpoch: string;
+  readonly committedSeq: number;
+}
+
+export function createdArtifactPublication(
+  handle: OpenEpicStoreHandle,
+  authorityEpoch: string | null,
+  committedSeq: number | null,
+): CreatedArtifactPublication | null {
+  return handle.hostId === POOL_HOST_ID &&
+    authorityEpoch !== null &&
+    committedSeq !== null
+    ? { authorityEpoch, committedSeq }
+    : null;
+}
 
 export interface ProjectedSidebarNodeOpenArgs {
   readonly epicHandle: OpenEpicStoreHandle;
   readonly nodeId: string;
+  /** A durable create can wait through a frozen publication during a rebuild. */
+  readonly publication?: CreatedArtifactPublication;
   readonly fallbackHostId: string;
   /** Opens the resolved node - the caller builds the whole `openTile` intent
    * (gesture, placement, target tab) and closes over it. */
@@ -49,7 +70,8 @@ export interface ProjectedSidebarNodeOpenArgs {
  * Returns a cancel function. If the node is already projected, it opens
  * synchronously and the returned cancel is a no-op; otherwise the store (and,
  * where the task is read through the index lane, the node's pin) is watched
- * until the node appears or the wait times out.
+ * until the node appears. A durable cloud create waits for its publication
+ * within the same authority. Other opens keep the existing timeout.
  *
  * Caller-cancel vs timeout are distinct give-ups: the returned cancel is
  * SILENT (tears the wait down, notifies `onCleanup`, but never fires
@@ -105,13 +127,24 @@ export function openProjectedSidebarNodeInTabWhenAvailable(
   };
   // Returned to the caller: a silent cancel (no `onUnavailable`).
   const cancel = () => teardown(null);
-  const resolve = () =>
-    resolveProjectedSidebarNode(
-      (registry.peek(epicId) ?? args.epicHandle).store.getState(),
+  const resolve = (): ProjectedSidebarNodeResolution => {
+    const handle = registry.peek(epicId) ?? args.epicHandle;
+    const state = handle.store.getState();
+    const publication = args.publication;
+    if (publication !== undefined)
+      return resolvePublishedCreate(
+        handle,
+        publication,
+        args.nodeId,
+        args.fallbackHostId,
+      );
+    return resolveProjectedSidebarNode(
+      state,
       indexSession,
       args.nodeId,
       args.fallbackHostId,
     );
+  };
   const open = (node: ProjectedSidebarNode) => {
     const nodeRef = makeOpenableNodeRef({ ...node, instanceId: uuidv4() });
     if (args.onBeforeOpen !== null) {
@@ -143,6 +176,10 @@ export function openProjectedSidebarNodeInTabWhenAvailable(
 
   watchPin();
   const unsubscribeCaller = args.epicHandle.store.subscribe(wake);
+  const unsubscribePages =
+    args.publication === undefined
+      ? undefined
+      : args.epicHandle.artifactPages?.store.subscribe(wake);
   const unsubscribeMounted = subscribeToRegisteredEpics(
     registry,
     [epicId],
@@ -159,14 +196,16 @@ export function openProjectedSidebarNodeInTabWhenAvailable(
   });
   unsubscribe = () => {
     unsubscribeCaller();
+    unsubscribePages?.();
     unsubscribeMounted();
     unsubscribeController();
   };
   // The genuine give-up: fire `onUnavailable` so the caller can fall back.
-  timeoutId = window.setTimeout(
-    () => teardown(args.onTimeout ?? args.onUnavailable),
-    PROJECTED_NODE_OPEN_WAIT_MS,
-  );
+  if (args.publication === undefined)
+    timeoutId = window.setTimeout(
+      () => teardown(args.onTimeout ?? args.onUnavailable),
+      PROJECTED_NODE_OPEN_WAIT_MS,
+    );
   return cancel;
 }
 
@@ -181,6 +220,38 @@ type ProjectedSidebarNodeResolution =
   | { readonly kind: "open"; readonly node: ProjectedSidebarNode }
   | { readonly kind: "wait" }
   | { readonly kind: "gone" };
+
+function resolvePublishedCreate(
+  handle: OpenEpicStoreHandle,
+  publication: CreatedArtifactPublication,
+  nodeId: string,
+  hostId: string,
+): ProjectedSidebarNodeResolution {
+  const state = handle.store.getState();
+  const mode = state.artifactRecordDisplayMode;
+  if (
+    state.writeSessionEnded ||
+    mode?.pair !== "state2Read1" ||
+    mode.authorityEpoch !== publication.authorityEpoch
+  )
+    return { kind: "gone" };
+  const pages = handle.artifactPages?.store.getState();
+  const scope = pages?.scope;
+  if (scope?.authorityEpoch !== publication.authorityEpoch || !scope.current())
+    return { kind: "wait" };
+  const answer = pages?.cache.ids.get(nodeId);
+  if (
+    answer?.kind !== "answer" ||
+    !artifactPublicationCovers(
+      answer.revision.published,
+      publication.committedSeq,
+    )
+  )
+    return { kind: "wait" };
+  return answer.answer.result === "live"
+    ? openableArtifact(answer.answer.row.artifact, hostId)
+    : { kind: "gone" };
+}
 
 function resolveProjectedSidebarNode(
   state: OpenEpicState,
@@ -218,6 +289,13 @@ function resolveProjectedSidebarNode(
       artifact = liveIndexArtifact(view);
     }
   }
+  return openableArtifact(artifact, fallbackHostId);
+}
+
+function openableArtifact(
+  artifact: Pick<EpicIndexArtifact, "id" | "kind" | "title"> | null,
+  hostId: string,
+): ProjectedSidebarNodeResolution {
   if (artifact === null || !isOpenableEpicNodeKind(artifact.kind)) {
     return { kind: "wait" };
   }
@@ -227,7 +305,7 @@ function resolveProjectedSidebarNode(
       id: artifact.id,
       type: artifact.kind,
       name: displayTitle(artifact.title, artifact.kind),
-      hostId: fallbackHostId,
+      hostId,
     },
   };
 }

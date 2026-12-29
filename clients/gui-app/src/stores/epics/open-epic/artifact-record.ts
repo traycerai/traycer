@@ -60,6 +60,8 @@ export interface ArtifactRecordPort {
   readonly laggingCopies?: (
     artifactId: string,
   ) => readonly EpicIndexArtifact[] | null;
+  /** Known artifact ancestry in the held index. */
+  readonly knownParents?: () => ReadonlyMap<string, string | null>;
   /** A held pin row that can supply the drawing of a pending move. */
   readonly drawnPin?: (artifactId: string) => EpicIndexPinnedRow | null;
   /** The present pin, else a present level, compared with the pressed creation. */

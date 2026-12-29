@@ -87,6 +87,14 @@ interface HeldArtifactReveal {
   readonly refreshGeneration: number;
 }
 
+/** Compare a durable receipt with an accepted page under the same authority. */
+export function artifactPublicationCovers(
+  published: number | null,
+  committedSeq: number,
+): boolean {
+  return published !== null && published >= committedSeq;
+}
+
 export interface ArtifactPageCache {
   readonly revision: ArtifactPageRevision | null;
   readonly noticedRevision: ArtifactPageRevision | null;

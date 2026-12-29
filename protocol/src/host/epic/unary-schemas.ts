@@ -2016,8 +2016,12 @@ export const createArtifactRequestSchema = lazySchema(() =>
 export type CreateArtifactRequest = z.infer<typeof createArtifactRequestSchema>;
 
 /**
- * The task Records sequence of the committed write, compared with a paged
- * index's published revision. Null for queued writes, no-ops and computers.
+ * The last Records sequence of the committed write. A page whose published
+ * revision reaches it contains the write or a newer change to the same
+ * field. A deletion covers the artifact and its descendants. A replay can
+ * return a later sequence than the original write, never an earlier one.
+ * Null for queued writes, writes known to have changed nothing, and writes
+ * on a computer.
  */
 const artifactWriteCommittedSequenceSchema = lazySchema(() =>
   z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).nullable(),

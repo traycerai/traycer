@@ -32,7 +32,11 @@ import {
 } from "@/providers/use-open-epic-handle";
 import { useWriteFieldBusy } from "@/hooks/epic/use-write-field-busy";
 import { requestArtifactEditorFocus } from "@/lib/artifacts/pending-editor-focus";
-import { openProjectedSidebarNodeInTabWhenAvailable } from "@/components/epic-canvas/sidebar/open-projected-sidebar-node";
+import {
+  createdArtifactPublication,
+  openProjectedSidebarNodeInTabWhenAvailable,
+  type CreatedArtifactPublication,
+} from "@/components/epic-canvas/sidebar/open-projected-sidebar-node";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import {
   modifiersFromMouseEvent,
@@ -1178,6 +1182,7 @@ export const ArtifactSidebarRow = memo(function ArtifactSidebarRow(
   const openProjectedChildInTab = useCallback(
     (
       projectedNodeId: string,
+      publication: CreatedArtifactPublication | null,
       onBeforeOpen: ((node: EpicNodeRef) => void) | null,
     ) => {
       pendingProjectedOpenCancelRef.current?.();
@@ -1185,6 +1190,7 @@ export const ArtifactSidebarRow = memo(function ArtifactSidebarRow(
         openProjectedSidebarNodeInTabWhenAvailable({
           epicHandle,
           nodeId: projectedNodeId,
+          ...(publication === null ? {} : { publication }),
           fallbackHostId: activeHostId,
           openNode: (nodeRef) => {
             openTile(
@@ -1299,6 +1305,9 @@ export const ArtifactSidebarRow = memo(function ArtifactSidebarRow(
       }
       onEnsureExpanded(nodeId);
       onPendingChildChange(nodeId, DEFAULT_EPIC_NODE_NAMES[type]);
+      const mode = epicHandle.store.getState().artifactRecordMode;
+      const authority =
+        mode?.pair === "state2Read1" ? mode.authorityEpoch : null;
       createArtifact.mutate(
         {
           epicId,
@@ -1309,7 +1318,12 @@ export const ArtifactSidebarRow = memo(function ArtifactSidebarRow(
         {
           onSuccess: (result) => {
             onChildCreated?.(nodeId, result.artifactId);
-            openProjectedChildInTab(result.artifactId, (node) => {
+            const publication = createdArtifactPublication(
+              epicHandle,
+              authority,
+              result.committedSeq,
+            );
+            openProjectedChildInTab(result.artifactId, publication, (node) => {
               // Only a markdown tile mounts the editor that consumes the mark.
               if (isMarkdownArtifactKind(type))
                 requestArtifactEditorFocus(node.id, node.instanceId);
@@ -1326,6 +1340,7 @@ export const ArtifactSidebarRow = memo(function ArtifactSidebarRow(
       isFileLayout,
       clearPendingChildCreate,
       createArtifact,
+      epicHandle,
       epicId,
       nodeId,
       onEnsureExpanded,
