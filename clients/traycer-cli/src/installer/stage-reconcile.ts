@@ -69,6 +69,7 @@ export type StageDeletionReason =
 export type StagedAsideOutcome = "deleted" | "restored" | "none";
 
 export interface StageReconcileResult {
+  readonly stageChecked: boolean;
   readonly targetMissingRecovered: boolean;
   readonly installTrashSwept: boolean;
   readonly stageDeletedReason: StageDeletionReason | null;
@@ -377,16 +378,19 @@ async function reconcileHostStageWithVerifier(
       logger,
       verifyMutationCapability,
     ));
-  if (installRestore.kind === "unread") {
-    throw cliError({
-      code: CLI_ERROR_CODES.HOST_INSTALL_RECORD_INVALID,
-      message:
-        "Could not read the previous host installation. Restore read access and try again.",
-      details: { environment },
-      exitCode: 1,
-    });
-  }
   const installRecord = await readHostInstallRecord(environment);
+  // A fresh install can repair the target without using the stage. Leave
+  // both trees and their backups in place until the install is known.
+  if (installRestore.kind === "unread") {
+    return {
+      stageChecked: false,
+      targetMissingRecovered,
+      installTrashSwept,
+      stageDeletedReason: null,
+      stagedAsideOutcome: "none",
+      tempsSwept: [],
+    };
+  }
   let stageDeletedReason = await evaluateStageForDeletion(
     environment,
     installRecord,
@@ -453,12 +457,35 @@ async function reconcileHostStageWithVerifier(
     tempsSweptCount: tempsSwept.length,
   });
   return {
+    stageChecked: true,
     targetMissingRecovered,
     installTrashSwept,
     stageDeletedReason,
     stagedAsideOutcome,
     tempsSwept,
   };
+}
+
+// Only a caller about to consume or replace staged bytes needs a completed
+// check. An empty slot has nothing to protect, including after a failed swap.
+export async function requireSafeStageMutation(
+  environment: Environment,
+  reconciliation: StageReconcileResult,
+): Promise<void> {
+  if (reconciliation.stageChecked) return;
+  const dir = hostStagedDir(environment);
+  if (
+    !(await installPathExists(dir)) &&
+    (await listOldAsideDirsNewestFirst(dir)).length === 0
+  )
+    return;
+  throw cliError({
+    code: CLI_ERROR_CODES.HOST_INSTALL_RECORD_INVALID,
+    message:
+      "Could not read the previous host installation. Restore read access and try again.",
+    details: { environment },
+    exitCode: 1,
+  });
 }
 
 // Legacy maintenance callers retain their established no-capability behavior.

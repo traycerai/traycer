@@ -79,6 +79,7 @@ import {
   purgeHostStage,
   installPathExists,
   reconcileHostStageWithAttempt,
+  requireSafeStageMutation,
 } from "./stage-reconcile";
 
 // `host download` - the CLI's half of the two-phase split (Host Update
@@ -434,7 +435,7 @@ export async function downloadAndStageHostInSegment(
           ...contenderOptions,
           reason: "host-download-precheck",
         });
-      await reconcileHostStageWithAttempt(
+      const reconciliation = await reconcileHostStageWithAttempt(
         opts.environment,
         verifyMutationCapability,
       );
@@ -447,6 +448,7 @@ export async function downloadAndStageHostInSegment(
           exitCode: 1,
         });
       }
+      await requireSafeStageMutation(opts.environment, reconciliation);
       await discardIneligibleStagedVersion(
         opts.environment,
         manifest,
@@ -827,11 +829,13 @@ async function transferHostStage(
           });
         }
 
-        await reconcileHostStageWithAttempt(opts.environment, () =>
-          requireCliUpdateMutationCapability(capability, {
-            ...contenderOptions,
-            reason: "host-download-promote",
-          }),
+        const reconciliation = await reconcileHostStageWithAttempt(
+          opts.environment,
+          () =>
+            requireCliUpdateMutationCapability(capability, {
+              ...contenderOptions,
+              reason: "host-download-promote",
+            }),
         );
         const freshInstalled = await readHostInstallRecord(opts.environment);
         if (freshInstalled === null) {
@@ -854,6 +858,7 @@ async function transferHostStage(
           } satisfies HostDownloadOutcome;
         }
 
+        await requireSafeStageMutation(opts.environment, reconciliation);
         const explicitVersionRequested = !requestedLatest;
         // Installed-monotonicity, re-evaluated against this fresh locked
         // read (the installed version can change during the unlocked

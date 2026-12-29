@@ -393,10 +393,14 @@ describe("reconcileHostStage", () => {
     const aside = await writeAttestedAside("1.0.0", 1000);
     await writeAttestedInstall("2.0.0");
     refuseExecutable(installDirFor(ENV));
+    const stageAside = stagedDirFor(ENV) + ".old-2000";
+    await writeStagedAt(stageAside, "3.0.0", {});
 
-    await expect.soft(reconcileHostStage(ENV)).rejects.toMatchObject({
-      code: "E_HOST_INSTALL_RECORD_INVALID",
-    });
+    const result = await reconcileHostStage(ENV);
+
+    expect(result.stageDeletedReason).toBeNull();
+    expect(existsSync(stagedDirFor(ENV))).toBe(false);
+    expect(existsSync(join(stageAside, "staged.json"))).toBe(true);
     expect((await readHostInstallRecord(ENV))?.version).toBe("2.0.0");
     expect(existsSync(aside)).toBe(true);
     expect(warnings()).toEqual([LEFT_AS_THEY_ARE]);
@@ -483,19 +487,27 @@ describe("reconcileHostStage", () => {
     );
   });
 
-  it("moves and sweeps nothing where the only earlier install cannot be read", async () => {
+  it("leaves the staged tree and unreadable install aside when install recovery is unresolved", async () => {
     const aside = await writeAttestedAside("1.0.0", 1000);
     refuseExecutable(aside);
     await writeAttestedInstall("2.0.0");
     truncateExecutable(installDirFor(ENV));
 
-    await writeStagedAt(stagedDirFor(ENV), "1.5.0", {});
-    await expect.soft(reconcileHostStage(ENV)).rejects.toMatchObject({
-      code: "E_HOST_INSTALL_RECORD_INVALID",
-    });
-    expect(existsSync(join(stagedDirFor(ENV), "traycer-host"))).toBe(true);
+    const stage = await writeStagedAt(stagedDirFor(ENV), "1.5.0", {});
+    const stageAside = stagedDirFor(ENV) + ".old-2000";
+    await writeStagedAt(stageAside, "3.0.0", {});
+
+    const result = await reconcileHostStage(ENV);
+
+    expect(result.stageDeletedReason).toBeNull();
+    expect(
+      readFileSync(join(stagedDirFor(ENV), stage.executablePath), "utf8"),
+    ).toBe("binary");
+    expect(readFileSync(join(stageAside, "traycer-host"), "utf8")).toBe(
+      "binary",
+    );
     expect((await readHostInstallRecord(ENV))?.version).toBe("2.0.0");
-    expect(existsSync(aside)).toBe(true);
+    expect(readFileSync(join(aside, "traycer-host"), "utf8")).toBe("binary");
     expect(warnings()).toEqual([LEFT_AS_THEY_ARE]);
   });
 
@@ -539,10 +551,9 @@ describe("reconcileHostStage", () => {
     const asideDir = await writeAttestedAside("1.0.0", 1000);
     refuseExecutable(asideDir);
 
-    await expect.soft(reconcileHostStage(ENV)).rejects.toMatchObject({
-      code: "E_HOST_INSTALL_RECORD_INVALID",
-    });
+    const result = await reconcileHostStage(ENV);
 
+    expect(result.stageDeletedReason).toBeNull();
     expect(existsSync(join(stagedDirFor(ENV), "traycer-host"))).toBe(true);
     expect(existsSync(asideDir)).toBe(true);
   });
