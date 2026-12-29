@@ -52,6 +52,7 @@ import {
 } from "@/components/chat/use-request-place";
 import {
   listeningAsk,
+  permissionApprovalSubject,
   type PermissionSubject,
 } from "@/components/chat/segments/request-card-text";
 import { ChildApprovalCard } from "@/components/chat/segments/child-approval-card";
@@ -156,7 +157,8 @@ function requestTitle(
         KIND_NOUN.input.label
       );
     case "permission": {
-      const { approval, change, listening } = request.payload;
+      const { approval, change, listening, relayed } = request.payload;
+      if (relayed !== undefined) return approvalTitle(relayed.approval, []);
       if (change !== undefined) return change.question;
       if (listening !== undefined)
         return (
@@ -625,28 +627,7 @@ function permissionSubjectOf(
 ): PermissionSubject {
   const { approval, listening } = request.payload;
   if (listening !== undefined) return { kind: "listening", listening };
-  if (approval.kind === "fileEdit") {
-    return {
-      kind: "fileEdit",
-      paths: approval.card.paths,
-      operation: approval.card.operation,
-    };
-  }
-  const { toolName } = approval.card;
-  return {
-    kind: "tool",
-    segment: {
-      id: request.blockId,
-      kind: "approval",
-      toolName,
-      ...approvalDisplay(
-        toolName,
-        approval.card.description,
-        approval.card.input,
-      ),
-      decision: null,
-    },
-  };
+  return permissionApprovalSubject(approval, request.blockId);
 }
 
 /**

@@ -169,7 +169,7 @@ describe("validateVersionedStreamRpcRegistry", () => {
     // @1.79 confirms unchanged ranges of a running turn.
     // @1.80 reads the outcome of an earlier send.
     // @1.81 carries provider usage.
-    expect(hostStreamRpcRegistry["chat.subscribe"][1].latestMinor).toBe(81);
+    expect(hostStreamRpcRegistry["chat.subscribe"][1].latestMinor).toBe(82);
     // @1.6 added the `viewer` intent on the open request; @1.7 added the
     // `viewer` client frame; @1.8 added the `viewers` server frame.
     expect(hostStreamRpcRegistry["terminal.subscribe"][1].latestMinor).toBe(8);
