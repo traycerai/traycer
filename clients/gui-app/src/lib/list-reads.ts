@@ -78,7 +78,10 @@ function fetchTrigger(
   if (!query) return source;
   if (focusing.delete(query)) return triggered("focus");
   if (mounting.delete(query)) return triggered("mount");
-  if (query.state.isInvalidated) return triggered("mutation");
+  // A failed background fetch also marks the rows stale. Its error status
+  // survives until the next answer, even after the retry count resets.
+  if (query.state.isInvalidated && query.state.status === "success")
+    return triggered("mutation");
   if (source.endsWith(":timer") && !query.getObserversCount())
     return triggered("user-action");
   if (
