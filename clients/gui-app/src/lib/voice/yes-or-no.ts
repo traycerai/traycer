@@ -85,6 +85,49 @@ const CHOICES_FORMS: ReadonlySet<string> = new Set(
   ),
 );
 
+const WAITING_FORMS: ReadonlySet<string> = new Set([
+  "what's waiting",
+  "whats waiting",
+  "what is waiting",
+  "what's waiting for me",
+  "whats waiting for me",
+  "what is waiting for me",
+  "is anything waiting",
+  "is anything waiting for me",
+  "anything waiting",
+  "anything pending",
+  "is anything pending",
+  "what's pending",
+  "what is pending",
+  "what do you need from me",
+  "what needs me",
+  "what needs my attention",
+  "anything that needs my attention",
+  "any questions for me",
+  "do you have any questions for me",
+  "what are the open questions",
+  ...[
+    "read them out",
+    "read my cards",
+    "read the cards",
+    "go through them",
+    "go through my cards",
+  ].flatMap((request) => [
+    request,
+    `can you ${request}`,
+    `could you ${request}`,
+  ]),
+]);
+const WAITING_LEADS: ReadonlySet<string> = new Set([
+  "hi",
+  "hello",
+  "hey",
+  "tracy",
+  "so",
+  "ok",
+  "okay",
+]);
+
 /** The words of a reply, without what it carries at either end. */
 function coreWords(said: string): ReadonlyArray<string> {
   const words = said
@@ -122,4 +165,13 @@ export function askedToHear(said: string): "last" | "choices" | null {
   const core = coreWords(said).join(" ");
   if (AGAIN_FORMS.has(core)) return "last";
   return CHOICES_FORMS.has(core) ? "choices" : null;
+}
+
+/** Whether a whole reply asks to hear the cards waiting for the person. */
+export function askedForWaitingCards(said: string): boolean {
+  const core = coreWords(said);
+  const start = core.findIndex(
+    (word) => !WAITING_LEADS.has(word) && !PADDING.has(word),
+  );
+  return start >= 0 && WAITING_FORMS.has(core.slice(start).join(" "));
 }

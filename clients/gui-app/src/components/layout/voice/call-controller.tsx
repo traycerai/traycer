@@ -19,6 +19,7 @@ import {
   normalizePermissionMode,
 } from "@/components/home/data/landing-options";
 import { dictationCaptureConstraints } from "@/hooks/composer/dictation-capture-constraints";
+import { readAssistantTaskId } from "@/hooks/epic/use-is-assistant-task";
 import { useGuiHarnessesQueryForClient } from "@/hooks/harnesses/use-gui-harness-catalog";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
@@ -584,6 +585,9 @@ export function CallController(): ReactNode {
     setConversation(opened);
     const openedCards = createCallCards({
       speech: ensureSpeech,
+      isAssistantChat:
+        useVoiceSessionStore.getState().placedFrom?.epicId ===
+        readAssistantTaskId(),
       inputHeard: () => useVoiceSessionStore.getState().inputHeard,
       takesWords: opened.takesWords,
       route: routeCardAnswer,

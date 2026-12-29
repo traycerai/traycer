@@ -43,7 +43,11 @@ import {
   type SpokenCard,
 } from "@/lib/voice/spoken-card";
 import { canBeHeardWhole } from "@/lib/voice/spoken-length";
-import { askedToHear, yesOrNo } from "@/lib/voice/yes-or-no";
+import {
+  askedForWaitingCards,
+  askedToHear,
+  yesOrNo,
+} from "@/lib/voice/yes-or-no";
 import type { ChatSessionState } from "@/stores/chats/chat-session-store";
 
 /** One thing the person said on the call, closed by the voice's acknowledgement. */
@@ -57,6 +61,8 @@ export interface CallUtterance {
 
 export interface CallCardsDeps {
   readonly speech: () => SpeechScheduler;
+  /** Tracy answers requests to hear what's waiting across tasks. */
+  readonly isAssistantChat: boolean;
   /** How much the person has said on the call so far, as an input position. */
   readonly inputHeard: () => number;
   /** Whether the chat takes words now; it does not while it is away. */
@@ -79,17 +85,17 @@ export interface CallCardsDeps {
 }
 
 /**
- * One call's side of the cards its chat raises: each is read aloud, one at a
- * time, and what the person says next is held to it. The card on screen is
- * the same one, and settling it there ends it here without a word.
+ * One call's side of its chat's cards. Cards already open wait for the person
+ * to ask to hear them. New cards are read when they arrive, one at a time,
+ * and the person's answer is held to the card being read. A settlement on
+ * screen ends the card here without a word.
  */
 export interface CallCards {
   /** Reads the cards of `store` from now on, in place of any before it. */
   readonly attach: (store: ChatStore) => void;
   /**
-   * A voice session of the call is live, its first or one in place of another:
-   * a card already open is read now, and what one was asked with before is
-   * asked again.
+   * The first live session holds the cards already open. A replacement voice
+   * session asks again for the card already being answered.
    */
   readonly begin: () => void;
   /** The person's words so far now hold more, and the session's clock puts their start there. */
@@ -232,6 +238,8 @@ export function createCallCards(deps: CallCardsDeps): CallCards {
   let unsubscribe = (): void => undefined;
   let phase: "dialling" | "live" | "over" = "dialling";
   let active: AnyActive | null = null;
+  /** The cards open at the first live look, still waiting to be asked for. */
+  let heldCards: ReadonlyArray<SpokenCard> | null = null;
   /** The cards not read yet, in the order they were raised. */
   let waiting: ReadonlyArray<SpokenCard> = [];
   /** Every card the call has taken up, so that none is read twice. */
@@ -456,14 +464,14 @@ export function createCallCards(deps: CallCardsDeps): CallCards {
     deps.onRouting(false);
   };
 
-  const takeUp = (card: SpokenCard): void => {
+  const takeUp = (card: SpokenCard, lead: string): void => {
     taken.add(card.key);
     const from = deps.inputHeard();
     if (card.kind === "onScreen") {
       const held = activeOf(card, from);
       active = held;
       const { line } = card;
-      speak(held, lineText(line, ""), line.closing, {
+      speak(held, lineText(line, lead), line.closing, {
         onHeard: () => release(held),
         onGivenUp: () => release(held),
       });
@@ -471,7 +479,7 @@ export function createCallCards(deps: CallCardsDeps): CallCards {
     }
     const held = activeOf(card, from);
     active = held;
-    read(held, "");
+    read(held, lead);
   };
 
   const look = (): void => {
@@ -482,15 +490,21 @@ export function createCallCards(deps: CallCardsDeps): CallCards {
     if (!showsNow(state)) return;
     const open = openCards(state);
     if (active !== null) followActive(active, { store: from, state, open });
-    const known = new Set(waiting.map(({ key }) => key));
+    const stillOpen = ({ key }: SpokenCard): ReadonlyArray<SpokenCard> =>
+      open.filter((card) => card.key === key);
+    heldCards =
+      heldCards === null
+        ? open.filter(({ key }) => !taken.has(key))
+        : heldCards.flatMap(stillOpen);
+    const known = new Set([...waiting, ...heldCards].map(({ key }) => key));
     waiting = [
-      ...waiting.flatMap(({ key }) => open.filter((card) => card.key === key)),
+      ...waiting.flatMap(stillOpen),
       ...open.filter(({ key }) => !known.has(key) && !taken.has(key)),
     ];
     if (active === null && waiting.length > 0) {
       const [next, ...rest] = waiting;
       waiting = rest;
-      takeUp(next);
+      takeUp(next, "");
     }
     const nowOpen = open.length > 0;
     if (nowOpen !== anyOpen) {
@@ -516,7 +530,7 @@ export function createCallCards(deps: CallCardsDeps): CallCards {
       // answer to it.
       hush(held);
       leave();
-      takeUp(now);
+      takeUp(now, "");
     }
   };
 
@@ -566,7 +580,29 @@ export function createCallCards(deps: CallCardsDeps): CallCards {
     deps.toBot(said);
   };
 
+  const takeWaitingRequest = (said: string): boolean => {
+    const cards = heldCards ?? [];
+    if (!deps.isAssistantChat && (active !== null || cards.length === 0))
+      return false;
+    if (!askedForWaitingCards(said)) return false;
+    if (deps.isAssistantChat) {
+      toBot(said);
+      return true;
+    }
+    const [next, ...rest] = cards;
+    heldCards = [];
+    waiting = [...rest, ...waiting];
+    takeUp(
+      next,
+      cards.length === 1
+        ? "1 card is waiting."
+        : `${cards.length} cards are waiting.`,
+    );
+    return true;
+  };
+
   const take = (utterance: CallUtterance): void => {
+    if (takeWaitingRequest(utterance.said)) return;
     const held = active;
     if (
       held === null ||

@@ -501,7 +501,7 @@ describe("the life of a card", () => {
     expect(sentTexts(bot())).toEqual(["what is option B?"]);
   });
 
-  it("reads a card open at dial once, and after a reconnect only one that is new", async () => {
+  it("reads a card open at dial on request, and after a reconnect only one that is new", async () => {
     bot().pendingApprovals = [MIGRATION];
     // The chat loads, card and all, while the voice session is still minting.
     let minted: (result: VoiceSessionMintFetchResult) => void = () => undefined;
@@ -514,20 +514,21 @@ describe("the life of a card", () => {
     expect(phase()).toBe("connecting");
     minted(okMint("vs1"));
     await settle();
+    await say("what is waiting");
     await hear();
-    expectSpoken([MIGRATION_READING]);
+    expectSpoken([`1 card is waiting. ${MIGRATION_READING}`]);
 
     disconnect(bot());
     openChat(bot());
     await quiet();
-    expectSpoken([MIGRATION_READING]);
+    expectSpoken([`1 card is waiting. ${MIGRATION_READING}`]);
 
     disconnect(bot());
     bot().pendingApprovals = [toolCall("approval-2", "Push", "Push")];
     openChat(bot());
     await soon();
     expectSpoken([
-      MIGRATION_READING,
+      `1 card is waiting. ${MIGRATION_READING}`,
       "Permission needed: Push. Allow or deny?",
     ]);
   });
@@ -551,7 +552,7 @@ describe("the life of a card", () => {
   ];
 
   it.each(REQUESTS)(
-    "reads $kind open in the windowed snapshot at dial, once, after the call is live",
+    "reads $kind open in the windowed snapshot at dial when asked",
     async ({ request, reading }) => {
       bot().autoOpen = false;
       let minted: (result: VoiceSessionMintFetchResult) => void = () =>
@@ -569,11 +570,12 @@ describe("the life of a card", () => {
 
       minted(okMint("vs1"));
       await settle();
-      expect(await hear()).toBe(reading);
+      await say("what is waiting");
+      expect(await hear()).toBe(`1 card is waiting. ${reading}`);
       openHolding([request]);
       await quiet();
 
-      expectSpoken([reading]);
+      expectSpoken([`1 card is waiting. ${reading}`]);
     },
   );
 
@@ -599,6 +601,7 @@ describe("the life of a card", () => {
     bot().autoOpen = false;
     await dialLive(CALL);
     openHolding([permissionRequest("p1", {})]);
+    await say("what is waiting");
     await hear();
 
     await answer("do that", { outcome: "decision", decision: "allow" });
@@ -615,12 +618,13 @@ describe("the life of a card", () => {
     bot().autoOpen = false;
     await dialLive(CALL);
     openHolding([question("r1")]);
+    await say("what is waiting");
     await hear();
 
     disconnect(bot());
     openHolding([question("r1")]);
     await quiet();
-    expectSpoken([questionReading("r1")]);
+    expectSpoken([`1 card is waiting. ${questionReading("r1")}`]);
     await answer("number one", picked(["1"], null, true));
 
     expect(cardActions(bot())).toMatchObject([
@@ -632,6 +636,7 @@ describe("the life of a card", () => {
     bot().autoOpen = false;
     await dialLive(CALL);
     openHolding([question("r1")]);
+    await say("what is waiting");
     await hear();
 
     disconnect(bot());
@@ -639,7 +644,7 @@ describe("the life of a card", () => {
     await quiet();
     await say("the second one");
 
-    expectSpoken([questionReading("r1")]);
+    expectSpoken([`1 card is waiting. ${questionReading("r1")}`]);
     expect(world().answer).not.toHaveBeenCalled();
     expect(sentTexts(bot())).toEqual(["the second one"]);
   });
