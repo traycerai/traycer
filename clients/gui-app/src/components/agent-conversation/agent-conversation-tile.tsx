@@ -1,3 +1,4 @@
+import type { SavedChatTabScrollState } from "@/stores/chats/chat-tab-state-cache";
 import {
   useCallback,
   useEffect,
@@ -291,7 +292,8 @@ function PairConversationBody(
     list,
     awaitsList: computers.awaitsList,
   });
-  if (source.waits && !window.showing) {
+  const handoff = useWindowHandoff(window, list);
+  if (source.waits && !window.showing && !window.exit) {
     return <WaitingConversationBody {...view} sides={sides} teams={teams} />;
   }
   return (
@@ -301,6 +303,7 @@ function PairConversationBody(
       {...view}
       list={list}
       window={window}
+      handoff={handoff}
       undeliverable={undeliverable || nobodyToAsk}
       retry={bothRetries(source.kind === "feed" ? retry : null, teams.retry)}
     />
@@ -340,7 +343,12 @@ function useTileWindow(args: {
     [node.epicId, pool, teams.environmentIds],
   );
   const windowReaders: WindowReader[] = [
-    { id: null, read, client: relay?.reads ?? null },
+    {
+      id: null,
+      read,
+      client: relay?.reads ?? null,
+      ...(relay === null ? {} : { ended: relay.turn.ended }),
+    },
   ];
   for (const [id, team] of teams.teams) {
     if (team.kind !== "denied")
@@ -367,9 +375,8 @@ function useTileWindow(args: {
     pending:
       teams.pending === true ||
       teams.teams.size !== teams.environmentIds.length,
+    unavailable: unavailable || teams.pending === "failed",
     failed:
-      unavailable ||
-      teams.pending === "failed" ||
       read.reads.some(({ sides }) => sides === null) ||
       [...teams.teams.values()].some(({ kind }) => kind === "denied"),
     join,
@@ -422,6 +429,7 @@ export function PairConversationView(
   props: ConversationBodyProps & {
     readonly list: ConversationList;
     readonly window?: ConversationWindowView;
+    readonly handoff?: WindowHandoff;
     /** Nothing can be delivered for now, whatever is in already. */
     readonly undeliverable: boolean;
     readonly retry: (() => void) | null;
@@ -431,17 +439,9 @@ export function PairConversationView(
     props;
   const { sides } = list.drawn;
   const { pause = false, rows = null } = window ?? {};
-  const handoff = useWindowHandoff(window, list);
-  const events = rows === null ? handoff.events : rows.events;
-  useLayoutEffect(() => {
-    onListed(events);
-  }, [events, onListed]);
-  const [previous, setPrevious] = useState<AgentConversation | null>(null);
-  const conversation = useMemo(
-    () => agentConversation(events, sides, previous),
-    [events, previous, sides],
-  );
-  if (conversation !== previous) setPrevious(conversation);
+  const handoff = props.handoff ?? NO_WINDOW_HANDOFF;
+  const events = rows?.events ?? handoff.kept ?? list.drawn.events;
+  const conversation = useDrawnConversation(events, sides, onListed);
   const scroll = useWindowViewport({
     window,
     conversation,
@@ -455,7 +455,7 @@ export function PairConversationView(
     window,
     scroll,
     events,
-    stopHandoff: handoff.stop,
+    handoff,
   });
   // A message that is not in yet: the one the tab was opened at, or the place the
   // reader left it. It is looked for as far back as there are messages.
@@ -489,6 +489,23 @@ export function PairConversationView(
   );
 }
 
+function useDrawnConversation(
+  events: ReadonlyArray<CommGraphEvent>,
+  sides: AgentConversationSides,
+  onListed: (events: ReadonlyArray<CommGraphEvent>) => void,
+): AgentConversation {
+  useLayoutEffect(() => {
+    onListed(events);
+  }, [events, onListed]);
+  const [previous, setPrevious] = useState<AgentConversation | null>(null);
+  const conversation = useMemo(
+    () => agentConversation(events, sides, previous),
+    [events, previous, sides],
+  );
+  if (conversation !== previous) setPrevious(conversation);
+  return conversation;
+}
+
 function listHistory(
   list: ConversationList,
   undeliverable: boolean,
@@ -500,24 +517,68 @@ function listHistory(
   });
 }
 
+interface WindowHandoff {
+  readonly top: string | null;
+  readonly setTop: (rowId: string | null) => void;
+  readonly record: (snapshot: SavedChatTabScrollState) => void;
+  readonly seeking: boolean;
+  readonly request: ChatMessageScrollRequest | null;
+  readonly stop: () => void;
+  readonly kept: ReadonlyArray<CommGraphEvent> | null;
+}
+
+const NO_WINDOW_HANDOFF: WindowHandoff = {
+  top: null,
+  setTop: ignore,
+  record: ignore,
+  seeking: false,
+  request: null,
+  stop: ignore,
+  kept: null,
+};
+
 function useWindowHandoff(
-  window: ConversationWindowView | undefined,
+  window: ConversationWindowView,
   list: ConversationList,
-) {
+): WindowHandoff {
   const [top, setTop] = useState<string | null>(null);
-  const drawn = list.drawn.events;
-  const stop = useCallback(() => setTop(null), []);
-  const seeking =
-    window?.exit === true &&
-    top !== null &&
-    !list.complete &&
-    !drawn.some((event) => conversationRowId(event) === top);
+  const [snapshot, setSnapshot] = useState<Extract<
+    ChatMessageScrollRequest,
+    { kind: "boundary" }
+  > | null>(null);
+  const stop = useCallback(() => {
+    setTop(null);
+    setSnapshot(null);
+  }, []);
+  const record = useCallback((reading: SavedChatTabScrollState) => {
+    const rowId = reading.anchorRowKey ?? reading.anchorMessageId;
+    if (rowId === null) return;
+    setSnapshot((current) => {
+      if (current?.rowId === rowId && current.viewOffset === reading.offset)
+        return current;
+      return {
+        kind: "boundary",
+        rowId,
+        viewOffset: reading.offset,
+        requestId: nextConversationRequestId(),
+      };
+    });
+  }, []);
+  const row = snapshot?.rowId ?? top;
+  const present =
+    row !== null &&
+    list.drawn.events.some((event) =>
+      isAnchoredAt(row, conversationRowId(event)),
+    );
+  const seeking = window.exit && row !== null && !list.complete && !present;
   return {
     top,
     setTop,
     seeking,
+    record,
     stop,
-    events: seeking ? (window.kept ?? drawn) : drawn,
+    request: window.exit && present ? snapshot : null,
+    kept: seeking ? window.kept : null,
   };
 }
 
@@ -527,12 +588,12 @@ function useWindowLanding(args: {
   readonly window: ConversationWindowView | undefined;
   readonly scroll: WindowViewport;
   readonly events: ReadonlyArray<CommGraphEvent>;
-  readonly stopHandoff: () => void;
+  readonly handoff: WindowHandoff;
 }): {
   readonly landing: AgentConversationLanding;
   readonly restorePending: boolean;
 } {
-  const { node, conversation, window, scroll, events, stopHandoff } = args;
+  const { node, conversation, window, scroll, events, handoff } = args;
   const openedLanding = useLandingRequest(
     node.id,
     conversation.rowByMessageId,
@@ -542,6 +603,7 @@ function useWindowLanding(args: {
   // given up, like a landing, once the reader moves first.
   const [savedAnchor] = useState(() => savedReadingAnchor(node));
   const [readerMoved, setReaderMoved] = useState(false);
+  if (scroll.endRequest !== null && !readerMoved) setReaderMoved(true);
   const restorePending =
     !readerMoved &&
     savedAnchor !== null &&
@@ -550,12 +612,16 @@ function useWindowLanding(args: {
   const landing = useMemo(
     (): AgentConversationLanding => ({
       ...openedLanding,
-      request: scroll.endRequest ?? openedLanding.request,
+      request: scroll.endRequest ?? handoff.request ?? openedLanding.request,
+      settled: (id) => {
+        if (handoff.request?.requestId === id) handoff.stop();
+        else openedLanding.settled(id);
+      },
       onEndRequestTaken: scroll.settled,
       readerMoved: () => {
         setReaderMoved(true);
         if (window?.pause && !window.showing) window.drop();
-        if (window?.exit === true) stopHandoff();
+        if (window?.exit === true) handoff.stop();
         landingReaderMoved();
       },
     }),
@@ -564,7 +630,7 @@ function useWindowLanding(args: {
       openedLanding,
       scroll.endRequest,
       scroll.settled,
-      stopHandoff,
+      handoff,
       window,
     ],
   );
@@ -585,17 +651,14 @@ function useWindowViewport(args: {
   readonly conversation: AgentConversation;
   readonly events: ReadonlyArray<CommGraphEvent>;
   readonly visible: boolean;
-  readonly handoff: {
-    readonly top: string | null;
-    readonly setTop: (rowId: string | null) => void;
-  };
+  readonly handoff: WindowHandoff;
 }): WindowViewport {
   const {
     window,
     conversation,
     events,
     visible,
-    handoff: { top, setTop },
+    handoff: { top, setTop, record, stop },
   } = args;
   const [endRequest, setEndRequest] = useState<number | null>(null);
   const [bottom, setBottom] = useState<string | null>(null);
@@ -611,9 +674,11 @@ function useWindowViewport(args: {
     {
       onBottomMessageChange: shown ? setBottom : ignore,
       onScrollDirection: shown ? setDirection : ignore,
+      ...(shown ? { onSnapshot: record } : {}),
       requestNewest: shown
         ? () => {
             window.drop();
+            stop();
             setEndRequest(nextConversationRequestId());
           }
         : null,

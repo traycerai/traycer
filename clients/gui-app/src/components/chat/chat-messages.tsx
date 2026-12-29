@@ -499,6 +499,7 @@ interface ChatMessagesProps {
   conversationViewport?: {
     readonly onBottomMessageChange: (messageId: string | null) => void;
     readonly onScrollDirection: (towardNewest: boolean | null) => void;
+    readonly onSnapshot?: (snapshot: SavedChatTabScrollState) => void;
     readonly requestNewest: (() => void) | null;
     readonly positionOf: (
       messageId: string,
@@ -877,6 +878,7 @@ interface PendingScrollRequestLanding {
     readonly showing: CourierUnreadLine["showing"];
   };
   readonly kind: "message" | "boundary";
+  readonly viewOffset?: number | undefined;
   /**
    * Who is owed the outcome: the `owner` that passed the request, or no one
    * for a local jump requested by New or the minimap.
@@ -1080,7 +1082,7 @@ export type ChatMessageScrollRequest = (
       /** History edits should follow the replacement without animating through deleted rows. */
       readonly animated?: boolean;
     }
-) & { readonly jump?: ChatTranscriptJumpRequest };
+) & { readonly jump?: ChatTranscriptJumpRequest; readonly viewOffset?: number };
 
 const EMPTY_BACKGROUND_TOOL_BLOCK_IDS: ReadonlySet<string> = new Set();
 const lastListIndex = new WeakMap<
@@ -6986,6 +6988,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   const recordVisibleScrollSnapshot = useCallback(
     (snapshot: Omit<SaveChatTabStateInput, "identity">): void => {
       lastVisibleScrollSnapshotRef.current = snapshot;
+      conversationViewportRef.current?.onSnapshot?.(snapshot);
       lastVisibleCourierBodyInsetRef.current = captureCourierAnchorBodyInset({
         courierSkin,
         list: chatTimelineRef.current,
@@ -7039,6 +7042,16 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     checkRowSlice(false);
     const scrollNode = chatTimelineRef.current?.getScrollableNode();
     if (scrollNode !== undefined && scrollNode.clientHeight > 0) {
+      const oldTop = lastVisibleScrollTopRef.current;
+      const viewport = conversationViewportRef.current;
+      if (
+        viewport?.requestNewest &&
+        oldTop !== null &&
+        oldTop !== scrollNode.scrollTop &&
+        timelineScrollModeRef.current === "free-scrolling" &&
+        pendingScrollRequestLandingRef.current === null
+      )
+        viewport.onScrollDirection(scrollNode.scrollTop > oldTop);
       lastVisibleScrollTopRef.current = scrollNode.scrollTop;
     }
     scheduleActiveViewportUpdate(
@@ -8034,6 +8047,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         listRowsRef.current[initialIndex - 1],
       );
       const viewOffset = (): number => {
+        if (request.viewOffset !== undefined) return request.viewOffset;
         if (request.kind === "message") {
           const offset = CHAT_TIMELINE_NAVIGATION_VIEW_OFFSET_PX;
           if (!pendingDay) return offset;
@@ -11124,6 +11138,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     const stopJump = watchRequestAbort(request.jump?.signal, request.requestId);
     const landing: PendingScrollRequestLanding = {
       kind: request.kind,
+      viewOffset: request.viewOffset,
       source: "owner",
       requestId: request.requestId,
       holdAt: holdActivityTarget(messageId),

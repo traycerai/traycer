@@ -399,7 +399,9 @@ function linkedPairPage(
   }
   const live = request.after !== null && request.after !== undefined;
   const older = request.before !== null;
-  const page = linkedPage(look ?? null, older);
+  const before =
+    request.before === null ? null : Number(request.before.eventId.slice(-12));
+  const page = linkedPage(look ?? null, before);
   const result = live ? { ...page, next: null } : page;
   const heldHead = holdLinkedHead && !look && !older && !live;
   if (!live && !heldHead) return result;
@@ -414,28 +416,24 @@ function linkedPairPage(
 
 function linkedPage(
   look: NonNullable<PairRequest["around"]> | null,
-  older: boolean,
+  before: number | null,
 ): PairResponse {
-  let start = 60;
-  if (look) start = 10;
-  else if (older) start = 1;
   const anchorIndex =
     look?.kind === "position"
       ? Number(look.eventId.slice(-12))
       : Number(look?.messageId.slice(13) ?? 32);
-  if (look?.kind === "position" && anchorIndex >= 60) start = 60;
-  const anchored = look !== null && start === 10;
-  let next: PairRequest["before"] = null;
-  if (anchored) next = browserPosition(10);
-  if (start === 60) next = browserPosition(60);
+  const anchored = look !== null && anchorIndex < 60;
+  const openingStart = anchored ? 10 : 60;
+  const start = before === null ? openingStart : Math.max(1, before - 50);
   return {
     result: "page",
-    events: Array.from({ length: older ? 9 : 50 }, (_, index) =>
-      pairWireEvent(start + index),
+    events: Array.from(
+      { length: before === null ? 50 : before - start },
+      (_, index) => pairWireEvent(start + index),
     ),
     anchor: look ? browserPosition(anchorIndex) : null,
     newer: anchored ? browserPosition(59) : null,
-    next,
+    next: start === 1 ? null : browserPosition(start),
     resumeCursor: { ingestVersion: 500, eventId: browserPosition(500).eventId },
   };
 }

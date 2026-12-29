@@ -1,17 +1,21 @@
+import { DEFAULT_TRANSPORT_RETRY_POLICY } from "@traycer-clients/shared/host-transport/retrying-messenger";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { act, renderHook } from "@testing-library/react";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import type { CommGraphFeedReads } from "@/lib/comm-graph/comm-graph-feed-reads";
 import type { HostCommunicationGraphPairPageResponseV21 } from "@traycer/protocol/host/epic/communication-graph";
 import { openedPages, withStep, type PairStep } from "../conversation-source";
 import {
   useConversationWindow,
   type WindowReader,
+  type ConversationWindowView,
 } from "../conversation-window";
 import {
   deferred,
   pairCursor,
   pairEvent,
   pairPosition,
+  type PairPosition,
 } from "./pair-read-fixtures";
 
 type Page = Extract<
@@ -220,9 +224,9 @@ it("retires both issued edges when a new link or Newest wins", async () => {
 
     await act(() => Promise.resolve());
     expect(
-      result.current.rows?.events.map(({ eventId }) => eventId).toSorted(),
+      result.current.rows?.events.map(({ eventId }) => eventId),
       `seed ${seed}`,
-    ).toEqual([32, 44].map((id) => pairCursor(id).eventId).toSorted());
+    ).toEqual([32, 44].map((id) => pairCursor(id).eventId));
     act(() => {
       result.current.older();
       result.current.newer();
@@ -319,11 +323,11 @@ it("waits for an older peer’s empty newest page and leaves if that feed gets a
     { initialProps: { person: personal, pending: true } },
   );
   await act(() => Promise.resolve());
-  expect(result.current.pause).toBe(true);
+  expect(result.current.pause).toBe(false);
   expect(result.current.rows).toBeNull();
   rerender({ person: personal, pending: false });
   await act(() => Promise.resolve());
-  expect(result.current.pause).toBe(true);
+  expect(result.current.pause).toBe(false);
   expect(result.current.rows).toBeNull();
 
   const empty = withStep(
@@ -345,4 +349,424 @@ it("waits for an older peer’s empty newest page and leaves if that feed gets a
   expect(result.current.exit).toBe(true);
   expect(result.current.pause).toBe(false);
   expect(result.current.rows).toBeNull();
+});
+
+it.each([1, 2, 3, 4])(
+  "finds window invariant %i in generated histories",
+  async (fault) => {
+    for (let seed = 0; seed < 12; seed += 1) {
+      const id = 32 + seed;
+      const before = id - 8;
+      const end = id + 10;
+      const old = id - 10;
+      const middle = id + 1;
+      const newTarget = 95;
+      const edge = deferred<Page>();
+      const replacement = deferred<Page>();
+      const edgeReads: Array<{
+        before: PairPosition | null;
+        b: ReadonlyArray<string>;
+      }> = [];
+      const anchors: Array<number | string> = [];
+      const tail = historyBeforeLink();
+      const reader: WindowReader = {
+        id: null,
+        read: tail,
+        client: {
+          pairPage: (request) => {
+            edgeReads.push({ before: request.before, b: request.sides.b });
+            return edge.promise;
+          },
+          pairWindow: (request) => {
+            if (request.after) throw new Error("unexpected forward page");
+            const { around } = request;
+            if (around.kind === "receipt") {
+              anchors.push(around.messageId);
+              return replacement.promise;
+            }
+            const second = request.sides.b.includes("peer-32");
+            anchors.push(around.capturedAt / 1000);
+            if (around.eventId === pairCursor(newTarget).eventId)
+              return replacement.promise;
+            return Promise.resolve({
+              ...page(
+                second
+                  ? []
+                  : [
+                      [old, 0],
+                      [id, 0],
+                    ],
+                second ? before + 1 : before - 2,
+                end,
+                100,
+              ),
+              anchor: pairPosition(id),
+            });
+          },
+        },
+      };
+      const initial = {
+        id: 1,
+        anchor: { kind: "position" as const, ...pairPosition(id) },
+      };
+      const { result, rerender, unmount } = renderHook<
+        ConversationWindowView,
+        {
+          ask: Parameters<typeof useConversationWindow>[0]["ask"];
+          current: WindowReader;
+        }
+      >(
+        ({
+          ask,
+          current,
+        }: {
+          ask: Parameters<typeof useConversationWindow>[0]["ask"];
+          current: WindowReader;
+        }) =>
+          useConversationWindow({
+            ask,
+            readers: [current],
+            pending: false,
+            failed: false,
+            join: () => {
+              throw new Error("joined before covering the newest page");
+            },
+          }),
+        { initialProps: { ask: initial, current: reader } },
+      );
+      await act(() => Promise.resolve());
+      expect(result.current.showing, `seed ${seed}`).toBe(true);
+      if (fault <= 2) {
+        act(() => result.current.older());
+        expect(edgeReads, `seed ${seed}`).toEqual([
+          { before: pairPosition(before + 1), b: ["peer-32"] },
+        ]);
+        if (fault === 1) {
+          await act(async () => {
+            edge.reject(new Error("relay interrupted"));
+            await edge.promise.catch(() => undefined);
+          });
+          expect(result.current.showing, `seed ${seed}`).toBe(true);
+          expect(result.current.loadingOlder).toBe(false);
+        } else {
+          // These are ordered by capture time, then by event id. The live
+          // message shares the target's capture time and arrives much later.
+          const live = {
+            ...row(middle, 0),
+            capturedAt: pairPosition(id).capturedAt,
+            ingestVersion: 130,
+          };
+          const current = {
+            ...reader,
+            read: withStep(tail, { type: "rows", events: [live] }, null),
+          };
+          rerender({ ask: initial, current });
+          await act(async () => {
+            edge.resolve(page([[before, 32]], before - 3, null, 120));
+            await edge.promise;
+          });
+          const server = [old, before, id, middle];
+          expect(
+            result.current.rows?.events.map(({ eventId }) => eventId),
+            `seed ${seed}`,
+          ).toEqual(
+            server
+              .filter((value) => value >= before - 2)
+              .map((value) => pairCursor(value).eventId),
+          );
+        }
+      } else if (fault === 3) {
+        rerender({
+          ask: {
+            id: 2,
+            anchor: { kind: "position", ...pairPosition(newTarget) },
+          },
+          current: reader,
+        });
+        rerender({ ask: null, current: reader });
+        expect(result.current.showing, `seed ${seed}`).toBe(false);
+        expect(result.current.pause, `seed ${seed}`).toBe(false);
+      } else {
+        rerender({
+          ask: {
+            id: 2,
+            anchor: {
+              kind: "receipt",
+              messageId: `receipt-${old}`,
+              senderAgentId: "launch",
+              receiverAgentId: "peer-0",
+            },
+          },
+          current: reader,
+        });
+        expect(anchors, `seed ${seed}`).toContain(`receipt-${old}`);
+        expect(result.current.showing).toBe(false);
+      }
+      unmount();
+    }
+  },
+);
+
+it("runs the main walk when a listed reader has no usable client (5)", () => {
+  const read = historyBeforeLink();
+  const { result } = renderHook(() =>
+    useConversationWindow({
+      ask: { id: 1, anchor: { kind: "position", ...pairPosition(32) } },
+      readers: [{ id: "team", read, client: null }],
+      pending: false,
+      failed: false,
+      join: () => undefined,
+    }),
+  );
+  expect(result.current.pause).toBe(false);
+});
+
+it.each([8, 9, 10])(
+  "handles a page or reader constraint (%i)",
+  async (fault) => {
+    const tail = historyBeforeLink();
+    const read =
+      fault === 10
+        ? withStep(
+            tail,
+            {
+              type: "newest",
+              pages: [
+                page([[65, 0]], 60, null, 100),
+                page([[95, 32]], 90, null, 105),
+              ],
+            },
+            null,
+          )
+        : tail;
+    const asks: PairPosition[] = [];
+    const joins: PairStep[] = [];
+    const reader: WindowReader = {
+      id: null,
+      read,
+      client: {
+        pairPage: (request) => {
+          if (request.before !== null) asks.push(request.before);
+          return Promise.resolve(page([[19, 32]], 18, null, 99));
+        },
+        pairWindow: (request) => {
+          const second = request.sides.b.includes("peer-32");
+          return Promise.resolve({
+            ...page(
+              second ? [] : [[32, 0]],
+              second ? 25 : 20,
+              fault === 10 ? 95 : 50,
+              105,
+            ),
+            anchor: pairPosition(32),
+          });
+        },
+      },
+    };
+    const losing: WindowReader = {
+      id: "empty",
+      read: {
+        ...tail,
+        events: new Map(),
+        reads: tail.reads.map((share) => ({ ...share, before: null })),
+      },
+      client: {
+        pairPage: () => Promise.resolve(null),
+        pairWindow: () =>
+          Promise.reject(
+            new HostRpcError({
+              code: "DOWNGRADE_UNSUPPORTED",
+              message: "older peer",
+              method: "host.communicationGraph.readPairPage",
+              requestId: "older",
+              fatalDetails: null,
+            }),
+          ),
+      },
+    };
+    const ask = {
+      id: 6,
+      anchor: { kind: "position" as const, ...pairPosition(32) },
+    };
+    const readers = fault === 9 ? [reader, losing] : [reader];
+    const { result, rerender } = renderHook(
+      ({ current }) =>
+        useConversationWindow({
+          ask,
+          readers: current,
+          pending: false,
+          failed: false,
+          join: (_, step) => {
+            joins.push(step);
+          },
+        }),
+      { initialProps: { current: readers } },
+    );
+    await act(() => Promise.resolve());
+    expect(result.current.showing).toBe(true);
+    if (fault === 8) {
+      await act(() => {
+        result.current.older();
+        return Promise.resolve();
+      });
+      expect(asks).toEqual([pairPosition(25)]);
+      expect(result.current.rows?.before).toEqual(pairPosition(25));
+    } else if (fault === 10) {
+      expect(joins).toHaveLength(0);
+      const caughtUp = withStep(read, { type: "caughtUp", version: 105 }, null);
+      rerender({ current: [{ ...reader, read: caughtUp }] });
+      expect(joins).toHaveLength(1);
+    }
+  },
+);
+
+it("keeps the stretch across a failed edge and a hidden reader (1)", async () => {
+  vi.useFakeTimers();
+  try {
+    const read = historyBeforeLink();
+    const controller = new AbortController();
+    const before: Array<PairPosition | null> = [];
+    const client: NonNullable<WindowReader["client"]> = {
+      pairPage: (request) => {
+        before.push(request.before);
+        return before.length === 1
+          ? Promise.reject(new Error("connection lost"))
+          : Promise.resolve(page([], null, null, 120));
+      },
+      pairWindow: (request) =>
+        Promise.resolve({
+          ...page(
+            request.sides.b.includes("peer-32") ? [] : [[32, 0]],
+            20,
+            45,
+            100,
+          ),
+          anchor: pairPosition(32),
+        }),
+    };
+    const reader = { id: null, read, client, ended: controller.signal };
+    const ask = {
+      id: 2,
+      anchor: { kind: "position" as const, ...pairPosition(32) },
+    };
+    const { result, rerender, unmount } = renderHook<
+      ConversationWindowView,
+      { current: WindowReader }
+    >(
+      ({ current }) =>
+        useConversationWindow({
+          ask,
+          readers: [current],
+          pending: false,
+          failed: false,
+          join: () => undefined,
+        }),
+      { initialProps: { current: reader } },
+    );
+    await act(() => Promise.resolve());
+    await act(() => {
+      result.current.older();
+      return Promise.resolve();
+    });
+    act(() => result.current.older());
+    expect(before).toEqual([pairPosition(20)]);
+    expect(result.current.loadingOlder).toBe(false);
+    act(() => controller.abort());
+    rerender({ current: { id: null, read, client: null } });
+    expect(result.current.rows?.events.map(({ eventId }) => eventId)).toEqual([
+      pairCursor(32).eventId,
+    ]);
+    act(() => result.current.older());
+    expect(before).toHaveLength(1);
+    await act(() =>
+      vi.advanceTimersByTimeAsync(DEFAULT_TRANSPORT_RETRY_POLICY.maxDelayMs),
+    );
+    rerender({ current: { id: null, read, client } });
+    await act(() => {
+      result.current.older();
+      return Promise.resolve();
+    });
+    expect(before).toEqual([pairPosition(20), pairPosition(20)]);
+    expect(result.current.showing).toBe(true);
+    unmount();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("resumes the ordinary walk when the probing computer loses its turn (5)", async () => {
+  const controller = new AbortController();
+  const pageOut = deferred<Page>();
+  const { result } = renderHook(() =>
+    useConversationWindow({
+      ask: { id: 1, anchor: { kind: "position", ...pairPosition(32) } },
+      readers: [
+        {
+          id: null,
+          read: historyBeforeLink(),
+          ended: controller.signal,
+          client: {
+            pairPage: () => Promise.resolve(null),
+            pairWindow: () => pageOut.promise,
+          },
+        },
+      ],
+      pending: false,
+      failed: false,
+      join: () => undefined,
+    }),
+  );
+  expect(result.current.pause).toBe(true);
+  act(() => controller.abort());
+  expect(result.current.pause).toBe(false);
+  await act(async () => {
+    pageOut.resolve({
+      ...page([[32, 0]], 20, 50, 100),
+      anchor: pairPosition(32),
+    });
+    await pageOut.promise;
+  });
+  expect(result.current.showing).toBe(false);
+});
+
+it("keeps one probe when the renderer replays effects and the directory changes", async () => {
+  const reply = deferred<Page>();
+  const pairWindow = vi.fn(() => reply.promise);
+  const reader: WindowReader = {
+    id: null,
+    read: historyBeforeLink(),
+    client: { pairWindow, pairPage: () => Promise.resolve(null) },
+  };
+  const { result, rerender } = renderHook(
+    ({ pending }: { pending: boolean }) =>
+      useConversationWindow({
+        ask: {
+          id: 1,
+          anchor: {
+            kind: "receipt",
+            messageId: "receipt-32",
+            senderAgentId: "launch",
+            receiverAgentId: "peer-0",
+          },
+        },
+        readers: [reader],
+        pending,
+        failed: false,
+        join: () => undefined,
+      }),
+    { initialProps: { pending: false }, reactStrictMode: true },
+  );
+  rerender({ pending: true });
+  rerender({ pending: false });
+  expect(pairWindow).toHaveBeenCalledTimes(1);
+  await act(async () => {
+    reply.resolve({
+      ...page([[32, 0]], 20, 50, 100),
+      anchor: pairPosition(32),
+    });
+    await reply.promise;
+  });
+  expect(result.current.rows?.events.map(({ eventId }) => eventId)).toEqual([
+    pairCursor(32).eventId,
+  ]);
 });

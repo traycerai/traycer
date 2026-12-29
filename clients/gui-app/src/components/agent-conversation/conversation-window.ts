@@ -10,7 +10,11 @@ import {
   isCursorAfter,
   normalizeCloudEvent,
 } from "@/lib/comm-graph/comm-graph-cloud-subscription";
-import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
+import {
+  compareCommGraphEvents,
+  type CommGraphEvent,
+} from "@/lib/comm-graph/comm-graph-events";
+import { DEFAULT_TRANSPORT_RETRY_POLICY } from "@traycer-clients/shared/host-transport/retrying-messenger";
 import { compareStretchPlaces } from "@/lib/comm-graph/held-stretch";
 import {
   isReadBackTo,
@@ -33,6 +37,7 @@ type Part = {
 export interface WindowReader {
   readonly id: string | null;
   readonly read: PairState;
+  readonly ended?: AbortSignal;
   readonly client: Pick<CommGraphFeedReads, "pairPage" | "pairWindow"> | null;
 }
 
@@ -44,14 +49,16 @@ type Stretch = {
   readonly reader: WindowReader;
   readonly parts: ReadonlyArray<Part>;
 };
-type Attempt =
-  | { readonly ask: Ask; readonly kind: "probed"; readonly match: Probe }
-  | { readonly ask: Ask; readonly kind: "shown"; readonly stretch: Stretch }
-  | {
-      readonly ask: Ask;
-      readonly kind: "ended";
-      readonly exit?: Stretch;
-    };
+type Attempt = { readonly ask: Ask; readonly controller: AbortController } & (
+  | { readonly kind: "opening" }
+  | { readonly kind: "probed"; readonly match: Probe }
+  | { readonly kind: "shown"; readonly stretch: Stretch }
+  | { readonly kind: "ended"; readonly exit?: Stretch }
+);
+type WindowState = {
+  readonly seen: number | undefined;
+  readonly active: Attempt | null;
+};
 
 const LIMITS = { maxRows: 50, maxBytes: 256 * 1024 };
 
@@ -100,7 +107,13 @@ async function probe(
         throw new Error("Window read is unavailable");
     }),
   ).catch((error) => {
-    if (!(error instanceof HostRpcError) || !isUnservedMethodCode(error.code))
+    if (
+      !(error instanceof HostRpcError) ||
+      !(
+        isUnservedMethodCode(error.code) ||
+        error.code === "DOWNGRADE_UNSUPPORTED"
+      )
+    )
       throw error;
   });
   return { reader, pages };
@@ -111,8 +124,7 @@ function sameReader(expected: WindowReader, current: WindowReader): boolean {
     expected.id === current.id &&
     expected.read.readId === current.read.readId &&
     expected.read.feed === current.read.feed &&
-    expected.read.sidesKey === current.read.sidesKey &&
-    expected.client === current.client
+    expected.read.sidesKey === current.read.sidesKey
   );
 }
 
@@ -180,7 +192,8 @@ function shownRows(stretch: Stretch, read: PairState) {
           (newer === null || compareStretchPlaces(place, newer) <= 0)
         );
       })
-      .map(([, row]) => row),
+      .map(([, row]) => row)
+      .sort(compareCommGraphEvents),
   };
 }
 
@@ -217,24 +230,37 @@ export interface ConversationWindowView {
   readonly drop: () => void;
 }
 
-function attemptFor(ask: Ask | null, attempt: Attempt | null): Attempt | null {
-  const askedReceipt = ask?.anchor.kind === "receipt" ? ask.anchor : null;
-  return ask !== null &&
-    attempt?.ask.id !== ask.id &&
-    !(
-      attempt?.kind === "shown" &&
-      askedReceipt !== null &&
-      attempt.stretch.parts.some(({ events }) =>
-        events.some(
-          (event) =>
-            event.originRefId === askedReceipt.messageId &&
-            event.senderAgentId === askedReceipt.senderAgentId &&
-            event.receiverAgentId === askedReceipt.receiverAgentId,
-        ),
-      )
+function nextWindowState(
+  ask: Ask | null,
+  current: Attempt | null,
+  readers: ReadonlyArray<WindowReader>,
+): WindowState {
+  const shown = current?.kind === "shown" ? current : null;
+  if (ask === null) return { seen: undefined, active: shown };
+  if (shown && isReceiptDrawn(ask.anchor, shown.stretch, readers))
+    return { seen: ask.id, active: shown };
+  return {
+    seen: ask.id,
+    active: { ask, kind: "opening", controller: new AbortController() },
+  };
+}
+
+function isReceiptDrawn(
+  anchor: Anchor,
+  stretch: Stretch,
+  readers: ReadonlyArray<WindowReader>,
+): boolean {
+  if (anchor.kind !== "receipt") return false;
+  const reader = readers.find((item) => sameReader(stretch.reader, item));
+  return (
+    reader !== undefined &&
+    shownRows(stretch, reader.read).events.some(
+      (event) =>
+        event.originRefId === anchor.messageId &&
+        event.senderAgentId === anchor.senderAgentId &&
+        event.receiverAgentId === anchor.receiverAgentId,
     )
-    ? null
-    : attempt;
+  );
 }
 
 function ownerOf(attempt: Attempt | null): WindowReader | null {
@@ -293,95 +319,41 @@ export function useConversationWindow(args: {
   readonly readers: ReadonlyArray<WindowReader>;
   readonly pending: boolean;
   readonly failed: boolean;
+  readonly unavailable?: boolean;
   readonly join: (
     reader: WindowReader,
     step: Extract<PairStep, { type: "stretch" }>,
   ) => void;
 }): ConversationWindowView {
-  const { ask, readers, pending, failed, join } = args;
-  const [attempt, setAttempt] = useState<Attempt | null>(null);
-  const [olderFlight, setOlderFlight] = useState<EdgeFlight | null>(null);
+  const { ask, readers, pending, failed, unavailable, join } = args;
+  const [olderFlight, setOlderFlight] = useState<{
+    readonly flight: EdgeFlight | null;
+  }>({ flight: null });
   const edges = useRef(new Map<Edge, EdgeFlight>());
-  const abort = useRef<AbortController | null>(null);
-  const placement = useRef<number | null>(null);
-  const active = attemptFor(ask, attempt);
-  const winning = ownerOf(active);
+  const { active, update, retire } = useOwnedAttempt(ask, readers);
   const { reader, invalid, canPlace, ready } = inspectReaders(
     readers,
-    winning,
+    ownerOf(active),
     pending,
-    failed,
+    failed || (unavailable === true && active?.kind !== "shown"),
   );
-  const currentAsk = active?.ask ?? ask;
-  function finish(owner: Ask, next: Attempt): void {
-    setAttempt((current) => (current?.ask.id === owner.id ? next : current));
-  }
-  const launch = useEffectEvent((owner: Ask, signal: AbortSignal) => {
-    const anchor = owner.anchor;
-    void Promise.all(
-      readers.map((feed) => probe(feed, owner.anchor, signal)),
-    ).then(
-      (answers) => {
-        if (signal.aborted) return;
-        const matches = answers.filter(({ pages }) =>
-          [...pages.values()].some(
-            (page) =>
-              anchor.kind === "receipt" ||
-              page.events.some(({ eventId }) => eventId === anchor.eventId),
-          ),
-        );
-        setAttempt(
-          matches.length === 1
-            ? { ask: owner, kind: "probed", match: matches[0] }
-            : { ask: owner, kind: "ended" },
-        );
-      },
-      () => {
-        if (!signal.aborted) setAttempt({ ask: owner, kind: "ended" });
-      },
-    );
-  });
-  const launchAsk = active === null && ready && !invalid ? ask : null;
-  useEffect(() => {
-    if (launchAsk === null) return;
-    abort.current?.abort();
-    const controller = new AbortController();
-    abort.current = controller;
-    launch(launchAsk, controller.signal);
-  }, [launchAsk]);
-
-  const place = useEffectEvent(
-    (candidate: Extract<Attempt, { kind: "probed" }>, owner: WindowReader) => {
-      const controller = abort.current;
-      if (
-        !controller ||
-        controller.signal.aborted ||
-        placement.current === candidate.ask.id
-      )
-        return;
-      placement.current = candidate.ask.id;
-      void settle(candidate.match, owner, candidate.ask, controller.signal)
-        .catch(() => null)
-        .then((stretch) => {
-          if (!controller.signal.aborted)
-            finish(
-              candidate.ask,
-              stretch === null
-                ? { ask: candidate.ask, kind: "ended" }
-                : { ask: candidate.ask, kind: "shown", stretch },
-            );
-        });
-    },
-  );
-  const ended = endedAttempt(active, currentAsk, invalid);
-  if (ended !== null) setAttempt(ended);
+  retire(invalid);
   const terminal = active?.kind === "ended";
+  const controller = active?.controller;
+  useAttemptLifetime(controller);
   useEffect(() => {
-    if (terminal) abort.current?.abort();
-    else if (active?.kind === "probed" && canPlace && reader)
-      place(active, reader);
-  }, [active, canPlace, terminal, reader]);
+    if (terminal) controller?.abort();
+  }, [controller, terminal]);
 
+  const reading = useWindowAdmission({
+    active,
+    readers,
+    reader,
+    ready,
+    canPlace,
+    invalid,
+    update,
+  });
   const window = active?.kind === "shown" && !invalid ? active.stretch : null;
   const leaving = abandonedStretch(active, !invalid);
   const projected = windowProjection({
@@ -389,23 +361,19 @@ export function useConversationWindow(args: {
     window,
     leaving,
     failed,
-    olderFlight,
+    olderFlight: olderFlight.flight,
   });
-  useWindowJoin({ window, reader, ask: currentAsk, join, finish });
-
-  const askId = currentAsk?.id;
-  useEffect(() => () => abort.current?.abort(), [askId]);
+  useWindowJoin({ window, reader, active, join, update });
 
   const page = (edge: Edge) =>
     requestWindowEdge(
       {
         window,
         reader,
-        owner: currentAsk,
-        abort,
+        owner: active,
         edges,
-        setOlderFlight,
-        setAttempt,
+        refresh: (flight) => setOlderFlight({ flight }),
+        update,
       },
       edge,
     );
@@ -413,24 +381,170 @@ export function useConversationWindow(args: {
     showing: window !== null,
     exit: leaving !== undefined,
     ...projected,
-    pause: currentAsk !== null && !invalid && !terminal,
+    pause: reading || window !== null,
     older: () => page("before"),
     newer: () => page("newer"),
     drop: () => {
-      abort.current?.abort();
-      if (currentAsk) setAttempt({ ask: currentAsk, kind: "ended" });
+      if (active) update(active, (current) => ({ ...current, kind: "ended" }));
     },
   };
 }
 
+function useAttemptLifetime(controller: AbortController | undefined): void {
+  const lifetime = useRef<{ controller: AbortController | undefined } | null>(
+    null,
+  );
+  useEffect(() => {
+    if (lifetime.current?.controller !== controller)
+      lifetime.current?.controller?.abort();
+    const current = { controller };
+    lifetime.current = current;
+    return () => {
+      // Strict Mode sets this effect up again for the same attempt.
+      queueMicrotask(() => {
+        if (lifetime.current === current) controller?.abort();
+      });
+    };
+  }, [controller]);
+}
+
+function useWindowAdmission(args: {
+  readonly active: Attempt | null;
+  readonly readers: ReadonlyArray<WindowReader>;
+  readonly reader: WindowReader | undefined;
+  readonly ready: boolean;
+  readonly canPlace: boolean;
+  readonly invalid: boolean;
+  readonly update: (
+    owner: Attempt,
+    change: (current: Attempt) => Attempt,
+  ) => void;
+}): boolean {
+  const { active, readers, reader, ready, canPlace, invalid, update } = args;
+  const started = useRef<Attempt | null>(null);
+  const launch = useEffectEvent((owner: Attempt) => {
+    if (started.current === owner) return;
+    started.current = owner;
+    const { controller, ask } = owner;
+    const signal = AbortSignal.any([
+      controller.signal,
+      ...readerSignals(readers),
+    ]);
+    const end = () =>
+      update(owner, (current) => ({ ...current, kind: "ended" }));
+    if (signal.aborted) {
+      end();
+      return;
+    }
+    signal.addEventListener("abort", end, { once: true });
+    void Promise.all(readers.map((feed) => probe(feed, ask.anchor, signal)))
+      .then((answers) => {
+        if (signal.aborted) return;
+        const matches = matchingProbes(answers, ask.anchor);
+        update(owner, (current) =>
+          matches.length === 1
+            ? { ...current, kind: "probed", match: matches[0] }
+            : { ...current, kind: "ended" },
+        );
+      }, end)
+      .finally(() => signal.removeEventListener("abort", end));
+  });
+  const opening =
+    active?.kind === "opening" && ready && !invalid ? active : null;
+  useEffect(() => {
+    if (opening) launch(opening);
+  }, [opening]);
+
+  const place = useEffectEvent(
+    (candidate: Extract<Attempt, { kind: "probed" }>) => {
+      if (!reader?.client || started.current === candidate) return;
+      started.current = candidate;
+      const signal = AbortSignal.any([
+        candidate.controller.signal,
+        ...readerSignals([reader]),
+      ]);
+      const end = () =>
+        update(candidate, (current) => ({ ...current, kind: "ended" }));
+      if (signal.aborted) {
+        end();
+        return;
+      }
+      signal.addEventListener("abort", end, { once: true });
+      void settle(candidate.match, reader, candidate.ask, signal)
+        .then((stretch) => {
+          if (!signal.aborted)
+            update(candidate, (current) =>
+              stretch
+                ? { ...current, kind: "shown", stretch }
+                : { ...current, kind: "ended" },
+            );
+        }, end)
+        .finally(() => signal.removeEventListener("abort", end));
+    },
+  );
+  const placing =
+    active?.kind === "probed" && canPlace && !invalid && reader?.client
+      ? active
+      : null;
+  useEffect(() => {
+    if (placing) place(placing);
+  }, [placing]);
+
+  return opening !== null || placing !== null;
+}
+
+function useOwnedAttempt(
+  ask: Ask | null,
+  readers: ReadonlyArray<WindowReader>,
+) {
+  const [state, setState] = useState(() => nextWindowState(ask, null, readers));
+  const next =
+    state.seen === ask?.id
+      ? state
+      : nextWindowState(ask, state.active, readers);
+  if (next !== state) setState(next);
+  const { active } = next;
+  function update(owner: Attempt, change: (current: Attempt) => Attempt): void {
+    setState((current) => {
+      if (
+        current.active?.controller !== owner.controller ||
+        current.active.kind === "ended"
+      )
+        return current;
+      return { ...current, active: change(current.active) };
+    });
+  }
+  function retire(invalid: boolean): void {
+    const ended = endedAttempt(active, invalid);
+    if (ended) setState({ ...next, active: ended });
+  }
+  return { active, update, retire };
+}
+
+function readerSignals(readers: ReadonlyArray<WindowReader>): AbortSignal[] {
+  return readers.flatMap(({ ended }) => (ended === undefined ? [] : [ended]));
+}
+
+function matchingProbes(
+  answers: ReadonlyArray<Probe>,
+  anchor: Anchor,
+): Probe[] {
+  return answers.filter(({ pages }) =>
+    [...pages.values()].some(
+      (page) =>
+        anchor.kind === "receipt" ||
+        page.events.some(({ eventId }) => eventId === anchor.eventId),
+    ),
+  );
+}
+
 function endedAttempt(
   active: Attempt | null,
-  ask: Ask | null,
   invalid: boolean,
 ): Attempt | null {
-  if (!invalid || !ask || active?.kind === "ended") return null;
+  if (!invalid || !active || active.kind === "ended") return null;
   const exit = abandonedStretch(active, false);
-  return { ask, kind: "ended", ...(exit === undefined ? {} : { exit }) };
+  return { ...active, kind: "ended", ...(exit === undefined ? {} : { exit }) };
 }
 
 function windowProjection(args: {
@@ -462,29 +576,38 @@ function abandonedStretch(
 function useWindowJoin(args: {
   readonly window: Stretch | null;
   readonly reader: WindowReader | undefined;
-  readonly ask: Ask | null;
+  readonly active: Attempt | null;
   readonly join: (
     reader: WindowReader,
     step: Extract<PairStep, { type: "stretch" }>,
   ) => void;
-  readonly finish: (ask: Ask, state: Attempt) => void;
+  readonly update: (
+    owner: Attempt,
+    change: (current: Attempt) => Attempt,
+  ) => void;
 }): void {
-  const { window, reader, ask, join, finish } = args;
+  const { window, reader, active, join, update } = args;
   const apply = useEffectEvent(
-    (owner: WindowReader, stretch: Stretch, target: Ask) => {
+    (owner: WindowReader, stretch: Stretch, target: Attempt) => {
       join(owner, {
         type: "stretch",
         before: stretch.parts.map(({ before }) => before),
         events: stretch.parts.flatMap(({ events }) => events),
       });
-      finish(target, { ask: target, kind: "ended" });
+      update(target, (current) => ({ ...current, kind: "ended" }));
     },
   );
   useEffect(() => {
-    if (!reader || !window || !ask || newerEdge(window.parts, reader.read))
+    if (
+      !reader ||
+      !window ||
+      !active ||
+      reader.read.unreplayed !== null ||
+      newerEdge(window.parts, reader.read)
+    )
       return;
-    apply(reader, window, ask);
-  }, [ask, reader, window]);
+    apply(reader, window, active);
+  }, [active, reader, window]);
 }
 
 interface EdgeFlight {
@@ -498,21 +621,24 @@ function requestWindowEdge(
   args: {
     readonly window: Stretch | null;
     readonly reader: WindowReader | undefined;
-    readonly owner: Ask | null;
-    readonly abort: { readonly current: AbortController | null };
+    readonly owner: Attempt | null;
     readonly edges: { readonly current: Map<Edge, EdgeFlight> };
-    readonly setOlderFlight: (flight: EdgeFlight | null) => void;
-    readonly setAttempt: (
-      update: (state: Attempt | null) => Attempt | null,
+    readonly refresh: (flight: EdgeFlight | null) => void;
+    readonly update: (
+      owner: Attempt,
+      change: (current: Attempt) => Attempt,
     ) => void;
   },
   edge: Edge,
 ): void {
-  const { window, reader, owner, abort, edges, setOlderFlight, setAttempt } =
-    args;
-  const signal = abort.current?.signal;
-  if (!window || !reader?.client || !owner || !signal || signal.aborted) return;
-  if (edges.current.get(edge)?.signal === signal) return;
+  const { window, reader, owner, edges, refresh, update } = args;
+  if (!window || !reader?.client || !owner) return;
+  const signal = AbortSignal.any([
+    owner.controller.signal,
+    ...readerSignals([reader]),
+  ]);
+  if (signal.aborted || edges.current.get(edge)?.signal.aborted === false)
+    return;
   const part =
     edge === "before"
       ? pairReachHolding(window.parts)
@@ -522,47 +648,75 @@ function requestWindowEdge(
   const index = window.parts.indexOf(part);
   const { sides } = reader.read.reads[index];
   if (!sides) return;
+
   const flight = { edge, index, bound, signal };
   edges.current.set(edge, flight);
-  if (edge === "before") setOlderFlight(flight);
+  if (edge === "before") refresh(flight);
+  const release = () => {
+    if (edges.current.get(edge) !== flight) return;
+    edges.current.delete(edge);
+    refresh(edges.current.get("before") ?? null);
+  };
+  signal.addEventListener("abort", release, { once: true });
   const answer =
     edge === "before"
       ? reader.client.pairPage({ ...LIMITS, sides, before: bound }, signal)
       : reader.client.pairWindow({ ...LIMITS, sides, after: bound }, signal);
   void answer
     .catch(() => null)
-    .then((result) => {
-      if (edges.current.get(edge) !== flight) return;
-      edges.current.delete(edge);
-      if (edge === "before") setOlderFlight(null);
-      if (!signal.aborted)
-        setAttempt((state) => applyWindowPage(state, owner, flight, result));
+    .then((page) => {
+      if (signal.aborted) return;
+      const change = readEdge(reader.read, flight, page);
+      if (change === null) {
+        refresh(
+          edge === "newer" ? (edges.current.get("before") ?? null) : null,
+        );
+        const timer = setTimeout(
+          release,
+          DEFAULT_TRANSPORT_RETRY_POLICY.maxDelayMs,
+        );
+        signal.addEventListener("abort", () => clearTimeout(timer), {
+          once: true,
+        });
+        return;
+      }
+      release();
+      update(owner, (current) => applyWindowPage(current, flight, change));
     });
 }
 
-function applyWindowPage(
-  state: Attempt | null,
-  ask: Ask,
-  { edge, index, bound }: EdgeFlight,
+function readEdge(
+  read: PairState,
+  { edge, bound }: EdgeFlight,
   page:
-    | Page
+    | HostCommunicationGraphPairPageResponseV21
     | Omit<Page, "newer" | "anchor">
-    | { readonly result: "unavailable" | "not-found" }
     | null,
-): Attempt | null {
-  if (state?.kind !== "shown" || state.ask.id !== ask.id) return state;
-  const part = state.stretch.parts[index];
-  if (part[edge] !== bound) return state;
-  if (page?.result !== "page") return { ask, kind: "ended" };
+): (Pick<Part, "events"> & { readonly bound: PairPosition | null }) | null {
+  if (page?.result !== "page") return null;
+  const floor = read.opening?.cursor ?? null;
+  if (floor !== null && isCursorAfter(floor, page.resumeCursor)) return null;
   const next = advancedBound(page, edge);
-  const delta = next === null ? 0 : compareStretchPlaces(next, bound);
-  if (next !== null && (edge === "before" ? delta >= 0 : delta <= 0))
-    return { ask, kind: "ended" };
-  const parts = state.stretch.parts.slice();
+  if (next !== null) {
+    const delta = compareStretchPlaces(next, bound);
+    if (edge === "before" ? delta >= 0 : delta <= 0) return null;
+  }
+  return { bound: next, events: page.events };
+}
+
+function applyWindowPage(
+  current: Attempt,
+  { edge, index, bound }: EdgeFlight,
+  change: Pick<Part, "events"> & { readonly bound: PairPosition | null },
+): Attempt {
+  if (current.kind !== "shown") return current;
+  const parts = current.stretch.parts.slice();
+  const part = parts[index];
+  if (part[edge] !== bound) return current;
   parts[index] = {
     ...part,
-    [edge]: next,
-    events: [...part.events, ...page.events],
+    [edge]: change.bound,
+    events: [...part.events, ...change.events],
   };
-  return { ...state, stretch: { ...state.stretch, parts } };
+  return { ...current, stretch: { ...current.stretch, parts } };
 }
