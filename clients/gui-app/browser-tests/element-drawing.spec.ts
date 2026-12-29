@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { expect, test, type FrameLocator, type Page } from "@playwright/test";
 
 import type { DrawingFixture } from "../src/__tests__/browser/element-drawing-fixture.ts";
+import { CANVAS_PICTURE } from "../src/lib/sandbox/canvas-bridge.ts";
 import { fixture } from "./support/fixtures.ts";
 import { photo } from "./support/photo.ts";
 
@@ -581,6 +582,13 @@ const HALF_MEGABYTES = ["a", "b", "c", "d", "e"].map(
 const longStyle = (characters: number): string =>
   `<script>const long=document.createElement("style");long.textContent="/*"+"a".repeat(${String(characters)})+"*/";document.head.append(long)</script>`;
 
+// What is only just too much is written out, not worked out from the limit, so
+// that a limit raised turns those rows red.
+/** A photo whose address alone is just too much. */
+const HEAVY_ADDRESS = `data:image/png;base64,${photo(1_150_000).toString("base64")}`;
+/** The text of a rule that is just too long, as a script writes it. */
+const LONG_RULE = `'x{--a:"'+"a".repeat(1_520_000)+'"}'`;
+
 /** Every file those pages name, but for one that is not there. */
 async function namedFiles(page: Page): Promise<Record<string, Served>> {
   const webp = await page.evaluate(() => {
@@ -616,7 +624,8 @@ async function namedFiles(page: Page): Promise<Record<string, Served>> {
     "half.png": png,
     "700k.png": { type: "image/png", body: photo(700_000) },
     "1000k.png": { type: "image/png", body: photo(1_000_000) },
-    "1200k.png": { type: "image/png", body: photo(1_200_000) },
+    "800k.png": { type: "image/png", body: photo(800_000) },
+    "1600k.png": { type: "image/png", body: photo(1_600_000) },
     ...Object.fromEntries(
       HALF_MEGABYTES.map((name) => [
         name,
@@ -670,8 +679,18 @@ const REFUSED_ALONE: Record<string, string> = {
   ).join(""),
   "a photo of 0.7 MB shown four times": `<img src="700k.png">`.repeat(4),
   // Said for its length alone: nothing of it is needed in the picture.
-  "a style of 2 million characters": longStyle(2_020_000),
-  "1.2 MB of text and a photo of 1.2 MB": `${longStyle(1_200_000)}<img src="1200k.png">`,
+  "a photo of 1.6 MB": `<img src="1600k.png">`,
+  "a style of 1.52 million characters": longStyle(1_520_000),
+  "text of 1.52 million characters": `<p hidden></p><script>document.querySelector("p").textContent="a".repeat(1_520_000)</script>`,
+  // Chinese characters, of three bytes each: few characters, and 1.56 MB.
+  "text of 0.52 million Chinese characters": `<p hidden></p><script>document.querySelector("p").textContent=String.fromCharCode(0x6f22).repeat(520_000)</script>`,
+  "0.8 MB of text and a photo of 0.8 MB": `${longStyle(800_000)}<img src="800k.png">`,
+  "a heavy photo in the address of a srcset": `<img srcset="${HEAVY_ADDRESS}">`,
+  "a heavy photo in the address of a picture's source": `<picture><source srcset="${HEAVY_ADDRESS}"><img></picture>`,
+  "a long rule that a script put in a style": `<style id="s"></style><script>s.sheet.insertRule(${LONG_RULE})</script>`,
+  "a long rule in an adopted sheet": `<script>const sheet=new CSSStyleSheet();sheet.replaceSync(${LONG_RULE});document.adoptedStyleSheets=[sheet]</script>`,
+  // Noise, which a picture file cannot make small.
+  "a canvas whose picture is 3 MB": `<canvas id="k" width="1000" height="800" style="width:200px;height:120px"></canvas><script>const c=k.getContext("2d"),noise=c.createImageData(1000,800);for(let i=0;i<noise.data.length;i++)noise.data[i]=i%4===3?255:Math.random()*256;c.putImageData(noise,0,0)</script>`,
 };
 
 const DRAWN_ALONE: Record<string, string> = {
@@ -970,60 +989,108 @@ test("a heavy photo outside the picture is neither weighed nor asked for", async
   expect(askedAs).toEqual(["image"]);
 });
 
+test("a picture that many elements show from one style is read once", async ({
+  page,
+}) => {
+  const address = `data:image/png;base64,${photo(1_000_000).toString("base64")}`;
+  // One rule holds the address. Some show the picture alone, some under another
+  // image, so their styles differ.
+  const { frame, draw } = await openPage(page, {
+    html: alone(`<script>
+const fetched = window.fetch.bind(window);
+window.fetch = (address, options) => {
+  if (String(address).startsWith("data:"))
+    document.body.dataset.reads = String(Number(document.body.dataset.reads ?? 0) + 1);
+  return fetched(address, options);
+};
+</script><style>i{display:inline-block;width:9px;height:9px;--photo:url(${address});background-image:var(--photo)}
+.under{background-image:linear-gradient(transparent,transparent),var(--photo)}</style>${"<i></i>".repeat(8)}${'<i class="under"></i>'.repeat(4)}`),
+    kind: "board",
+    limit: "unhurried",
+    size: { width: 600, height: 420 },
+    files: {},
+  });
+
+  expect(await read(page, await draw("t", "div"), {})).toEqual({
+    size: size(200 + 2 * MARGIN, 120 + 2 * MARGIN),
+  });
+  // At the one attempt that drew it.
+  await expect(frame.locator("body")).toHaveAttribute("data-reads", "1");
+});
+
 interface BoardWindow extends Window {
   /** The signal of each request the board answers itself. */
   asked?: readonly AbortSignal[];
 }
 
 /**
- * Has the board answer the drawing's request for `own.png` itself, with a body
- * that never ends: parts of `partBytes`, up to 10 MB, or nothing at all where
- * that is 0. The body's `data-given` says how much each answer gave. The one
- * for `waiting.png`, asked for beside it, is never answered.
+ * How the board answers a request for a file: what the answer says of it, and
+ * how much of it comes, in parts of 100 kB, before it stays open. One that is
+ * "never" answered stays so, and one that "fails" does so once a part of
+ * another has come.
  */
-const endlessFile = (
-  headers: Readonly<Record<string, string>>,
-  partBytes: number,
+type BoardFile =
+  | {
+      readonly headers: Readonly<Record<string, string>>;
+      readonly comes: number;
+    }
+  | "never"
+  | "fails";
+
+/**
+ * A page with an element for each of these files, which the board answers
+ * itself. The body's `data-given` says how much each answer with a body gave.
+ */
+const boardFiles = (
+  files: Readonly<Record<string, BoardFile>>,
 ): string => `<script>
+const files = ${JSON.stringify(files)};
 const given = [];
 const asked = [];
 window.asked = asked;
 const tell = () => (document.body.dataset.given = given.join());
+const failing = [];
 const fetched = window.fetch.bind(window);
 window.fetch = (address, options) => {
-  const name = String(address).split("/").pop();
-  if (name !== "own.png" && name !== "waiting.png") return fetched(address, options);
+  const file = files[String(address).split("/").pop()];
+  if (file === undefined) return fetched(address, options);
   asked.push(options.signal);
-  if (name === "waiting.png") return new Promise(() => {});
+  if (file === "never") return new Promise(() => {});
+  if (file === "fails") return new Promise((_, fail) => failing.push(fail));
   const answer = given.push(0) - 1;
   tell();
   const body = new ReadableStream({
     async pull(controller) {
-      if (${partBytes} === 0 || given[answer] >= 10_000_000) await new Promise(() => {});
+      if (given[answer] >= file.comes) await new Promise(() => {});
       await new Promise((resolve) => setTimeout(resolve));
-      given[answer] += ${partBytes};
+      given[answer] += 100_000;
       tell();
-      controller.enqueue(new Uint8Array(${partBytes}));
+      controller.enqueue(new Uint8Array(100_000));
+      for (const fail of failing.splice(0)) fail(new TypeError("the connection is lost"));
     },
   });
-  return Promise.resolve(new Response(body, { headers: ${JSON.stringify(headers)} }));
+  return Promise.resolve(new Response(body, { headers: file.headers }));
 };
-</script><div style="height:40px;background-image:url(own.png)"></div><div style="height:40px;background-image:url(waiting.png)"></div>`;
+</script>${Object.keys(files)
+  .map(
+    (name) => `<div style="height:40px;background-image:url(${name})"></div>`,
+  )
+  .join("")}`;
 
 /**
  * The drawing of a page with such files, what was given, and which of its
- * requests were ended.
+ * requests were ended. Two files are asked for at each of the two tries.
  */
-async function drawEndless(
+async function drawFromBoard(
   page: Page,
-  html: string,
+  files: Readonly<Record<string, BoardFile>>,
 ): Promise<{
   readonly picture: string | null;
   readonly given: number[];
   readonly ended: boolean[];
 }> {
   const { frame, draw } = await openPage(page, {
-    html: alone(html),
+    html: alone(boardFiles(files)),
     kind: "board",
     limit: "unhurried",
     size: { width: 600, height: 420 },
@@ -1039,31 +1106,80 @@ async function drawEndless(
   return { picture, given: (given ?? "").split(",").map(Number), ended };
 }
 
+// A browser opens few connections to a server, so one left open keeps the next
+// try waiting.
+const ALL_ENDED = [true, true, true, true];
+
 test("a file that says it is too large is refused without waiting for it", async ({
   page,
 }) => {
-  const { picture, given, ended } = await drawEndless(
-    page,
-    endlessFile({ "Content-Length": "3000000" }, 0),
-  );
+  const { picture, given, ended } = await drawFromBoard(page, {
+    "large.png": { headers: { "Content-Length": "3000000" }, comes: 0 },
+    "waiting.png": "never",
+  });
 
   expect(picture).toBeNull();
   // It was asked for, and nothing of it ever came.
   expect(new Set(given)).toEqual(new Set([0]));
-  // A browser opens few connections to a server, so one left open keeps the
-  // next try waiting. Both requests are ended, at both tries.
-  expect(ended).toEqual([true, true, true, true]);
+  expect(ended).toEqual(ALL_ENDED);
 });
 
 test("a file of no said size is read no further than a picture may weigh", async ({
   page,
 }) => {
-  const { picture, given } = await drawEndless(page, endlessFile({}, 100_000));
+  const { picture, given } = await drawFromBoard(page, {
+    "endless.png": { headers: {}, comes: 10_000_000 },
+    "waiting.png": "never",
+  });
 
   expect(picture).toBeNull();
-  expect(Math.max(...given)).toBeGreaterThan(1_900_000);
+  const { mostBytes } = CANVAS_PICTURE;
+  expect(Math.max(...given)).toBeGreaterThan(mostBytes - 100_000);
   // A few parts are read ahead of the one that is weighed.
-  expect(Math.max(...given)).toBeLessThan(2_500_000);
+  expect(Math.max(...given)).toBeLessThan(mostBytes + 500_000);
+});
+
+test("files that are each light enough are refused for what they weigh together, as they come", async ({
+  page,
+}) => {
+  const open = { headers: {}, comes: 800_000 };
+
+  const { picture, ended } = await drawFromBoard(page, {
+    "one.png": open,
+    "other.png": open,
+  });
+
+  expect(picture).toBeNull();
+  expect(ended).toEqual(ALL_ENDED);
+});
+
+test("files that are each light enough are refused for what they say together, before they come", async ({
+  page,
+}) => {
+  const announced = { headers: { "Content-Length": "800000" }, comes: 0 };
+
+  const { picture, given, ended } = await drawFromBoard(page, {
+    "one.png": announced,
+    "other.png": announced,
+  });
+
+  expect(picture).toBeNull();
+  expect(new Set(given)).toEqual(new Set([0]));
+  expect(ended).toEqual(ALL_ENDED);
+});
+
+test("a file that fails ends the request of one that is still coming", async ({
+  page,
+}) => {
+  const { picture, given, ended } = await drawFromBoard(page, {
+    "lost.png": "fails",
+    "coming.png": { headers: {}, comes: 100_000 },
+  });
+
+  expect(picture).toBeNull();
+  // Part of it had come at each try.
+  expect(given).toEqual([100_000, 100_000]);
+  expect(ended).toEqual(ALL_ENDED);
 });
 
 /** The one thing by which the drawing tells WebKit from another engine. */

@@ -1191,17 +1191,24 @@ export function canvasBootstrap(
     const { maxChars, timeoutMs, mostParts, margin, ...size } = config.picture;
     if (document.querySelectorAll("*").length > mostParts)
       return { picture: null };
-    const signal = AbortSignal.timeout(timeoutMs);
-    const drawWithin = (around: number): Promise<string | null> =>
-      given
-        .drawElement(element, box, {
+    const timeLimit = AbortSignal.timeout(timeoutMs);
+    const drawWithin = async (around: number): Promise<string | null> => {
+      const attempt = new AbortController();
+      try {
+        return await given.drawElement(element, box, {
           ...size,
           backdrop,
           colorScheme,
-          signal,
+          signal: AbortSignal.any([timeLimit, attempt.signal]),
           margin: around,
-        })
-        .catch(() => null);
+        });
+      } catch {
+        return null;
+      } finally {
+        // Files still on their way would keep those of the next one waiting.
+        attempt.abort();
+      }
+    };
     // What cannot be drawn can be beside the element, not in it.
     const picture = (await drawWithin(margin)) ?? (await drawWithin(0));
     return {

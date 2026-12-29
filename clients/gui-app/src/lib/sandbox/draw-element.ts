@@ -32,10 +32,7 @@ export async function drawElement(
   box: CanvasBox,
   drawing: ElementDrawing,
 ): Promise<string> {
-  const refusal = new AbortController();
   const refuse: (why: string) => never = (why) => {
-    // Files still on their way would keep the next ones waiting.
-    refusal.abort();
     throw new Error(`Not drawn: ${why}`);
   };
   interface Area {
@@ -156,72 +153,61 @@ export async function drawElement(
         copy.style.setProperty(name, value, "important");
   };
 
-  // Files, each as an address that holds it.
+  // What goes into the image, each file as an address that holds it.
 
+  let left = drawing.mostBytes;
   /**
-   * A page that writes large photos into a copy is busy for longer than a
-   * picture may take, and cannot even say where to photograph the element.
+   * All that is written into the image comes out of one budget, and is paid for
+   * before any work is done on it. A page that writes large photos into a copy
+   * is busy for longer than a picture may take, and cannot even say where to
+   * photograph the element.
    */
-  let written = 0;
-  const checkRoomFor = (bytes: number): void => {
-    if (written + bytes > drawing.mostBytes) refuse("too much to write");
+  const pay = (bytes: number): void => {
+    left -= bytes;
+    if (left < 0) refuse("too much to write");
   };
-  const countAsWritten = (bytes: number): void => {
-    checkRoomFor(bytes);
-    written += bytes;
+  const payForText = (text: string): void => pay(new Blob([text]).size);
+  const ask = async (address: string): Promise<Response> => {
+    const response = await fetch(address, { signal: drawing.signal });
+    return response.ok ? response : refuse(`no file at ${address}`);
   };
-  const readIfRoom = (response: Response): Promise<Blob> => {
-    // Most files say their size before they come. The others are read up to it.
-    checkRoomFor(Number(response.headers.get("Content-Length")));
-    let read = 0;
-    const body = response.body?.pipeThrough(
-      new TransformStream<Uint8Array, Uint8Array>({
-        transform: (part, copy) => {
-          read += part.byteLength;
-          checkRoomFor(read);
-          copy.enqueue(part);
-        },
-      }),
-    );
-    return new Response(body, { headers: response.headers }).blob();
-  };
-  const signal = AbortSignal.any([drawing.signal, refusal.signal]);
-  const askedFiles = new Map<string, Promise<Blob>>();
   const fileAt = async (address: string): Promise<Blob> => {
-    // It is in the page's own text, and counted with that.
-    const isCounted = address.startsWith("data:");
-    const asked =
-      askedFiles.get(address) ??
-      fetch(address, { signal }).then((response) => {
-        if (!response.ok) refuse(`no file at ${address}`);
-        return isCounted ? response.blob() : readIfRoom(response);
-      });
-    askedFiles.set(address, asked);
-    const file = await asked;
-    // Each time it is asked for, it is written once more.
-    if (!isCounted) countAsWritten(file.size);
-    return file;
+    let paid = 0;
+    const payUpTo = (bytes: number): void => {
+      pay(Math.max(0, bytes - paid));
+      paid = Math.max(paid, bytes);
+    };
+    // An address can hold its file. Most others say their size before they come.
+    payUpTo(address.length);
+    const { body, headers } = await ask(address);
+    payUpTo(Number(headers.get("Content-Length")));
+    let read = 0;
+    const paying = new TransformStream<Uint8Array, Uint8Array>({
+      transform: (part, file) => {
+        read += part.byteLength;
+        payUpTo(read);
+        file.enqueue(part);
+      },
+    });
+    return new Response(body?.pipeThrough(paying), { headers }).blob();
   };
-  const textAt = async (address: string): Promise<string> =>
-    (await fileAt(address)).text();
   /**
-   * A picture of several moments, of which a copy shows the first. Every GIF
-   * counts as one: only reading all of it would tell.
+   * Of a picture of several moments, a copy shows the first. Every GIF counts
+   * as one: only reading all of it would tell.
    */
-  const isAnimated = async (file: Blob): Promise<boolean> => {
+  const checkIsStill = async (file: Blob): Promise<void> => {
     const bytes = new TextDecoder("latin1").decode(await file.arrayBuffer());
-    return (
+    if (
       bytes.startsWith("GIF") ||
       (bytes.startsWith("RIFF") && bytes.includes("ANMF")) ||
       (bytes.startsWith("PNG", 1) && bytes.includes("acTL")) ||
       // An AVIF names what it is at its start.
       /^[^]{4}ftyp[^]{0,64}avis/.test(bytes) ||
       /<svg[^]*(?:<animate|<set\b|@keyframes)/.test(bytes)
-    );
+    )
+      refuse("a picture that moves");
   };
-  const dataOf = async (address: string): Promise<string> => {
-    const file = await fileAt(address);
-    if (await isAnimated(file)) refuse("a picture that moves");
+  const dataUrlOf = async (file: Blob): Promise<string> => {
     const reader = new FileReader();
     const isRead = new Promise((resolve) => {
       reader.onloadend = resolve;
@@ -229,8 +215,23 @@ export async function drawElement(
     reader.readAsDataURL(file);
     await isRead;
     return typeof reader.result === "string"
-      ? reader.result + new URL(address).hash
-      : refuse(`cannot read ${address}`);
+      ? reader.result
+      : refuse("a file that cannot be read");
+  };
+  const encode = async (address: string): Promise<string> => {
+    const file = await fileAt(address);
+    await checkIsStill(file);
+    return (await dataUrlOf(file)) + new URL(address).hash;
+  };
+  const encoded = new Map<string, Promise<string>>();
+  const dataOf = async (address: string): Promise<string> => {
+    const before = encoded.get(address);
+    const data = before ?? encode(address);
+    encoded.set(address, data);
+    const file = await data;
+    // Encoded once, it is written anew in each place.
+    if (before !== undefined) pay(file.length);
+    return file;
   };
   /** Begun only once nothing more can refuse, so that none fails unheard. */
   const writing: (() => Promise<void>)[] = [];
@@ -303,8 +304,8 @@ export async function drawElement(
     isScrolled(node) ||
     isStuck(node) ||
     isOddField(node);
-  /** What a script drew. WebGL reads empty, and another site's pixels not at all. */
-  const readCanvas = (canvas: HTMLCanvasElement): string => {
+  /** WebGL reads empty, and another site's pixels not at all. */
+  const checkReadsWell = (canvas: HTMLCanvasElement): void => {
     const sample = document.createElement("canvas");
     sample.width = sample.height = 64;
     const context = sample.getContext("2d");
@@ -312,9 +313,8 @@ export async function drawElement(
     const [first, ...others] = new Uint32Array(
       context?.getImageData(0, 0, 64, 64).data.buffer ?? [0],
     );
-    return others.every((pixel) => pixel === first)
-      ? refuse("a canvas that reads empty")
-      : canvas.toDataURL();
+    if (others.every((pixel) => pixel === first))
+      refuse("a canvas that reads empty");
   };
 
   // What the elements hold that their markup does not say.
@@ -340,21 +340,22 @@ export async function drawElement(
     for (const name of ["srcset", "sizes", "loading"])
       copy.removeAttribute(name);
     copy.setAttribute("decoding", "sync");
-    if (isShown) writing.push(() => setFile(node, "src", node.currentSrc));
     // One out of the picture still takes the room of its size.
-    else copy.setAttribute("src", blankImage(naturalWidth, naturalHeight));
+    copy.setAttribute("src", blankImage(naturalWidth, naturalHeight));
+    if (isShown) writing.push(() => setFile(node, "src", node.currentSrc));
   };
   /** One without a box is a part that other shapes use: a pattern, a mask. */
   const writeImageInDrawing = (
     node: SVGImageElement | SVGFEImageElement,
+    copy: Element,
   ): void => {
     const address = node.href.baseVal;
-    if (
-      !address.startsWith("#") &&
-      (inPicture.has(node) || isEmpty(node.getBoundingClientRect()))
-    )
+    if (address.startsWith("#")) return;
+    for (const name of ["href", "xlink:href"]) copy.removeAttribute(name);
+    if (inPicture.has(node) || isEmpty(node.getBoundingClientRect()))
       writing.push(() => setFile(node, "href", address));
   };
+  const canvases: (() => Promise<void>)[] = [];
   const writeCanvas = (node: HTMLCanvasElement, copy: Element): void => {
     // Where no script runs, a canvas is an empty box.
     copy.replaceChildren();
@@ -363,8 +364,15 @@ export async function drawElement(
     const { backgroundImage, backgroundColor, objectFit } =
       getComputedStyle(node);
     if (objectFit !== "fill") refuse("a canvas that does not fill its box");
-    setStyles(node, {
-      background: `url("${readCanvas(node)}") 0 0 / 100% 100% no-repeat content-box, ${backgroundImage} ${backgroundColor}`,
+    checkReadsWell(node);
+    // Taken now, and made a file while the page goes on: a large one takes long.
+    const taken = new Promise<Blob | null>((resolve) => node.toBlob(resolve));
+    canvases.push(async () => {
+      const file = (await taken) ?? refuse("a canvas that cannot be read");
+      pay(file.size);
+      setStyles(node, {
+        background: `url("${await dataUrlOf(file)}") 0 0 / 100% 100% no-repeat content-box, ${backgroundImage} ${backgroundColor}`,
+      });
     });
   };
   const writeState = (node: Element, copy: Element): void => {
@@ -374,7 +382,7 @@ export async function drawElement(
       node instanceof SVGImageElement ||
       node instanceof SVGFEImageElement
     )
-      writeImageInDrawing(node);
+      writeImageInDrawing(node, copy);
     else if (node instanceof HTMLSourceElement) copy.removeAttribute("srcset");
     else if (node instanceof HTMLInputElement) {
       // A button that names no text gets its own from the browser.
@@ -385,7 +393,8 @@ export async function drawElement(
       copy.textContent = node.value;
     else if (node instanceof HTMLOptionElement)
       copy.toggleAttribute("selected", node.selected);
-    else if (node.matches("script")) copy.textContent = "";
+    // The styles that apply are written later.
+    else if (node.matches("script, style")) copy.textContent = "";
     else if (node.matches("noscript, [data-traycer-html-scrollbars]"))
       setStyles(node, { display: "none" });
   };
@@ -437,18 +446,21 @@ export async function drawElement(
       ])
       .filter(({ content }) => content !== "none"),
   ];
-  const contentShown = stylesShown.map(({ content }) => content).join();
-  const imagesShown = stylesShown
-    .flatMap((style) => [
-      style.backgroundImage,
-      // The name that the engines before Chrome 120 know too.
-      style.getPropertyValue("-webkit-mask-image"),
-      style.borderImageSource,
-      style.listStyleImage,
-      style.shapeOutside,
-    ])
-    .concat(contentShown)
-    .join();
+  /** Many elements can show the same large picture. */
+  const eachOnce = (values: string[]): string => [...new Set(values)].join();
+  const contentShown = eachOnce(stylesShown.map(({ content }) => content));
+  const imagesShown = eachOnce(
+    stylesShown
+      .flatMap((style) => [
+        style.backgroundImage,
+        // The name that the engines before Chrome 120 know too.
+        style.getPropertyValue("-webkit-mask-image"),
+        style.borderImageSource,
+        style.listStyleImage,
+        style.shapeOutside,
+      ])
+      .concat(contentShown),
+  );
   const plainName = (family: string): string => family.replace(/["']/g, "");
   const fontName = (font: {
     readonly family: string;
@@ -562,7 +574,8 @@ export async function drawElement(
       async (address) => {
         if (imported.has(address)) return null;
         imported.add(address);
-        const sheet = await selfContained(await textAt(address), address);
+        const text = await (await fileAt(address)).text();
+        const sheet = await selfContained(text, address);
         return `@import url("data:text/css;charset=utf-8,${encodeURIComponent(sheet)}")`;
       },
     );
@@ -584,13 +597,17 @@ export async function drawElement(
     Array.from(sheet.cssRules, (rule) => rule.cssText);
   /** What a style element says, or its rules once a script changed them. */
   const styleOf = (sheet: CSSStyleSheet, text: string): string => {
+    payForText(text);
     const written = new CSSStyleSheet();
     written.replaceSync(text);
     const rules = rulesOf(sheet);
     const isAsWritten =
       rulesOf(written).join() ===
       rules.filter((rule) => !rule.startsWith("@import")).join();
-    return isAsWritten ? text : rules.join("\n");
+    if (isAsWritten) return text;
+    const changed = rules.join("\n");
+    payForText(changed);
+    return changed;
   };
   const writeSheet = async (sheet: CSSStyleSheet): Promise<void> => {
     const owner = sheet.ownerNode;
@@ -601,7 +618,7 @@ export async function drawElement(
     style.textContent = await selfContained(
       sheet.href === null
         ? styleOf(sheet, owner.textContent)
-        : await textAt(sheet.href),
+        : await (await fileAt(sheet.href)).text(),
       sheet.href ?? document.baseURI,
     );
   };
@@ -614,6 +631,7 @@ export async function drawElement(
     const last = make("style");
     page.append(last);
     const adopted = document.adoptedStyleSheets.flatMap(rulesOf).join("\n");
+    payForText(adopted);
     // One that has ended would start again in the copy.
     last.textContent = `${await selfContained(adopted, document.baseURI)}
 *,::before,::after{animation:none!important;transition:none!important}`;
@@ -640,6 +658,8 @@ export async function drawElement(
     if (/(?:^|[ ,])paint\(/.test(imagesShown)) refuse("paint()");
     // What stands in the place of text cannot be blended.
     if (isWebKit && contentShown.includes("url(")) refuse("a picture as text");
+    // First, as each becomes a style of its element.
+    await Promise.all(canvases.map((write) => write()));
     await Promise.all([
       ...writing.map((write) => write()),
       ...Array.from(document.styleSheets, writeSheet),
@@ -648,8 +668,13 @@ export async function drawElement(
     ]);
     if (Array.from(fontsLoaded).some(isWrittenByScript))
       refuse("a font of a script");
-    for (const [, , address] of imagesShown.matchAll(ADDRESS))
-      if (address.startsWith("data:")) await dataOf(address);
+    const addresses = new Set(
+      Array.from(imagesShown.matchAll(ADDRESS), ([, , address]) => address),
+    );
+    for (const address of addresses)
+      // Its style has it already, and is paid for.
+      if (address.startsWith("data:"))
+        await checkIsStill(await (await ask(address)).blob());
       else if (isOfFile(address) && !filesInStyles.has(address))
         refuse(`a file named in a way not seen: ${address}`);
   };
@@ -772,8 +797,8 @@ export async function drawElement(
   for (const [node, copy] of copyOf) writeElement(node, copy);
   hideBars();
   writePage();
-  // Its own text, which can hold large photos too.
-  countAsWritten(page.outerHTML.length);
+  // Its own text, without the styles and pictures that are yet to be written.
+  payForText(page.outerHTML);
   await writeStyles();
   const markup = markupOfCopy();
   if (!(await isBoxInPlace(markup))) refuse("a box out of its place");
