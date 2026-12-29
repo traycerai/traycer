@@ -108,6 +108,8 @@
 }
 
 .whats-new-content {
+  --copy-left: clamp(20px, 4.4cqi, 68px);
+  --copy-width: min(388px, 33.5cqi);
   position: absolute;
   top: var(--safe-area-inset-top);
   right: var(--safe-area-inset-right);
@@ -127,10 +129,10 @@
   position: absolute;
   top: 0;
   bottom: 0;
-  left: clamp(20px, 4.4cqi, 68px);
+  left: var(--copy-left);
   display: flex;
   flex-direction: column;
-  width: min(388px, 33.5cqi);
+  width: var(--copy-width);
   height: fit-content;
   max-height: calc(100% - 32px);
   margin-block: auto;
@@ -713,9 +715,9 @@
       background: linear-gradient(90deg, #060e10 35.5%, #060e1000 41.5%);
     }
 
-    .whats-new-copy {
-      left: clamp(160px, 14.2cqi, 236px);
-      width: min(380px, 25.5cqi);
+    .whats-new-content {
+      --copy-left: clamp(160px, 14.2cqi, 236px);
+      --copy-width: min(380px, 25.5cqi);
     }
 
     .whats-new-copy h1 {
@@ -796,6 +798,8 @@
 
 .whats-new-leave {
   position: absolute;
+  /* Over the lamp's press area, which reaches it on a small phone. */
+  z-index: 1;
   top: 14px;
   right: 16px;
   padding: 8px 14px;
@@ -830,7 +834,8 @@
   position: absolute;
   right: 1.5%;
   bottom: 41cqb;
-  left: 44.5%;
+  /* The safe area narrows this but not the words: the switch keeps its room. */
+  left: max(44.5%, var(--copy-left) + var(--copy-width) + 36px);
   height: min(66cqi * 0.62, 59cqb - 72px);
   container-type: size;
   animation: whats-new-dock 0.4s 0.95s cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
@@ -3010,13 +3015,14 @@
   }
 
   .whats-new-window {
+    top: 58px;
     bottom: 23.5cqb;
-    height: calc(76.5cqb - 58px);
+    height: auto;
   }
 
   .whats-new-window:is([data-floor="1"], [data-floor="4"]) {
-    bottom: 6cqb;
-    height: calc(94cqb - 58px);
+    bottom: max(8px, 6cqb - var(--safe-area-inset-bottom));
+    height: auto;
   }
 
   /* The way on takes most of the row beside the setup. */
@@ -3144,7 +3150,7 @@
   }
 }
 
-@container (max-height: 300px) {
+@container (max-height: 320px) {
   .whats-new-homes {
     padding: 0.4em 0.6em;
   }
