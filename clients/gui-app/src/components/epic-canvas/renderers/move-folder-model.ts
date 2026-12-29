@@ -40,6 +40,14 @@ function repoKey(folder: Folder): string | null {
     : formatRepoIdentifier(folder.repoIdentifier).toLowerCase();
 }
 
+function repoChanged(saved: Folder, current: Folder): boolean {
+  return (
+    saved.repoIdentifier !== null &&
+    current.repoIdentifier !== null &&
+    repoKey(saved) !== repoKey(current)
+  );
+}
+
 function matching<T extends Folder>(
   folders: readonly T[],
   folder: Folder,
@@ -75,7 +83,7 @@ function liveFolders({ entries, mappings, summaries }: TargetFolders) {
   const live = new Map<string, Summary>();
   for (const entry of entries) {
     const summary = summaries.get(entry.workspacePath);
-    if (summary?.presence === "present")
+    if (summary?.presence === "present" && !repoChanged(entry, summary))
       kept.set(entry.workspacePath, {
         ...entry,
         repoIdentifier: summary.repoIdentifier,
@@ -198,12 +206,7 @@ export function rowIntent(
   branches: readonly WorktreeBranch[],
 ): WorktreeFolderIntent | null {
   if (summary.presence === "absent" || row.folder === null) return null;
-  if (
-    row.folder.repoIdentifier !== null &&
-    summary.repoIdentifier !== null &&
-    repoKey(summary) !== repoKey(row.folder)
-  )
-    return null;
+  if (repoChanged(row.folder, summary)) return null;
   const choice = row.choice;
   if (choice !== null) {
     if (

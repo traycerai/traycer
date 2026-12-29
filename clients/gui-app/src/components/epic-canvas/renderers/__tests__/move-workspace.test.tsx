@@ -49,6 +49,7 @@ const harness = vi.hoisted(() => ({
   failTargetBinding: false,
   failBranches: false,
   absentPaths: new Set<string>(),
+  repoByPath: new Map<string, typeof REPO>(),
   readTarget: vi.fn<() => Promise<WorktreeGetBindingResponse>>(),
   sourceEntries: [] as WorktreeBindingEntry[],
   targets: [] as string[],
@@ -97,10 +98,13 @@ function additionalCheckout(path: string) {
 }
 
 function summary(workspacePath: string): WorktreeWorkspaceSummaryV15 {
+  const isGitRepo = workspacePath === SOURCE_PATH || harness.git;
   return {
     workspacePath,
-    isGitRepo: workspacePath === SOURCE_PATH || harness.git,
-    repoIdentifier: workspacePath === SOURCE_PATH || harness.git ? REPO : null,
+    isGitRepo,
+    repoIdentifier: isGitRepo
+      ? (harness.repoByPath.get(workspacePath) ?? REPO)
+      : null,
     mainBranch: "main",
     worktrees: [
       ...additionalCheckout(workspacePath),
@@ -239,6 +243,7 @@ afterEach(() => {
   harness.failTargetBinding = false;
   harness.failBranches = false;
   harness.absentPaths.clear();
+  harness.repoByPath.clear();
 });
 
 const params = {
@@ -252,6 +257,13 @@ const kept = {
   ...sourceEntry,
   workspacePath: "/kept/app",
   worktreePath: "/kept/tree",
+};
+const keptLocal: WorktreeBindingEntry = {
+  ...sourceEntry,
+  workspacePath: TARGET_PATH,
+  mode: "local",
+  worktreePath: null,
+  branch: null,
 };
 function mount(
   fixture: { Wrapper: (props: { children: ReactNode }) => ReactNode },
@@ -316,16 +328,8 @@ function MoveSurface() {
 describe("move worktree pairing", () => {
   it("pairs a kept Local folder without a saved repository ID exactly once using its live identity", async () => {
     const fixture = setup();
-    const localKept = {
-      ...kept,
-      workspacePath: TARGET_PATH,
-      mode: "local" as const,
-      repoIdentifier: null,
-      worktreePath: null,
-      branch: null,
-    };
     harness.readTarget.mockResolvedValue({
-      binding: { entries: [localKept] },
+      binding: { entries: [{ ...keptLocal, repoIdentifier: null }] },
       missingWorktreePaths: [],
     });
 
@@ -344,6 +348,22 @@ describe("move worktree pairing", () => {
         },
       ],
     });
+  });
+
+  it("drops a kept primary folder replaced by another owner's repository and uses the valid clone", async () => {
+    const fixture = setup();
+    harness.readTarget.mockResolvedValue({
+      binding: { entries: [keptLocal] },
+      missingWorktreePaths: [],
+    });
+    harness.repoByPath.set(TARGET_PATH, { owner: "other", repo: "app" });
+    harness.targets = ["/work/new"];
+
+    const rendered = mount(fixture, true);
+    await waitFor(() => expect(rendered.result.current.intent).toBeDefined());
+    expect(rendered.result.current.intent?.entries).toMatchObject([
+      { workspacePath: "/work/new", repoIdentifier: REPO, isPrimary: true },
+    ]);
   });
 
   it("chooses the sole live clone when another mapping is stale, and leaves two live clones ambiguous", async () => {
