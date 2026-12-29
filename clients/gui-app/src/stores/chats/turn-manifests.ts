@@ -1,0 +1,593 @@
+import { TRANSCRIPT_WINDOW_MAX_BYTES } from "@/stores/replica-memory/budget-limits";
+import { utf8ByteLength } from "@traycer/protocol/utils/text/utf8";
+import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-wire";
+import { accumulateTurnContent } from "@traycer/protocol/host/agent/gui/agent-runtime-accumulator";
+import type {
+  RecordFrame,
+  RecordKey,
+  RecordRef,
+  TurnBodies,
+  TurnManifest,
+} from "@traycer/protocol/host/agent/gui/subscribe-records";
+import { recordByteLength } from "@traycer/protocol/persistence/chat-transcript/record-bytes";
+import type {
+  TaggedLedgerEntry,
+  TurnInput,
+  TurnPublication,
+  TurnReducer,
+  TurnReduction,
+  TurnTarget,
+} from "./turn-records";
+
+function keyOf({ kind, id }: RecordKey): string {
+  return kind + ":" + id;
+}
+
+function refOf({ record, tag }: TaggedLedgerEntry): RecordRef {
+  return "role" in record
+    ? { kind: "message", id: record.messageId, tag }
+    : { kind: "event", id: record.eventId, tag };
+}
+
+// Copy only the path to one leaf. Prior publications (including one being
+// painted) keep their original tags and bodies, even during a long stream.
+interface Slot {
+  readonly ref: RecordRef;
+  readonly entry: TaggedLedgerEntry | undefined;
+}
+type Slots =
+  | Slot
+  | { readonly mid: number; readonly left: Slots; readonly right: Slots };
+
+function build(slots: Slot[], start: number, end: number): Slots {
+  if (end - start === 1) return slots[start];
+  const mid = Math.floor((start + end) / 2);
+  return { mid, left: build(slots, start, mid), right: build(slots, mid, end) };
+}
+
+function at(node: Slots, index: number): Slot {
+  while ("mid" in node) node = index < node.mid ? node.left : node.right;
+  return node;
+}
+
+function replace(node: Slots, index: number, slot: Slot): Slots {
+  if (!("mid" in node)) return slot;
+  return index < node.mid
+    ? { ...node, left: replace(node.left, index, slot) }
+    : { ...node, right: replace(node.right, index, slot) };
+}
+
+function* ordered(node: Slots | null): Iterable<Slot> {
+  if (!node) return;
+  if ("mid" in node) {
+    yield* ordered(node.left);
+    yield* ordered(node.right);
+  } else yield node;
+}
+
+class Target implements TurnTarget {
+  readonly manifest: TurnManifest;
+  constructor(
+    private readonly structure: Omit<TurnManifest, "order">,
+    private readonly indices: ReadonlyMap<string, number>,
+    private readonly slots: Slots | null,
+    readonly missingCount: number,
+  ) {
+    let order: RecordRef[] | undefined;
+    this.manifest = {
+      ...structure,
+      get order() {
+        return (order ??= Array.from(ordered(slots), (slot) => slot.ref));
+      },
+    };
+  }
+
+  static from(
+    manifest: TurnManifest,
+    lookup: (ref: RecordRef) => TaggedLedgerEntry | undefined,
+  ): Target {
+    const { order, ...structure } = manifest;
+    const indices = new Map<string, number>();
+    let missing = 0;
+    const slots = order.map((ref, index) => {
+      indices.set(keyOf(ref), index);
+      const entry = lookup(ref);
+      if (!entry) missing++;
+      return { ref, entry };
+    });
+    return new Target(
+      structure,
+      indices,
+      slots.length ? build(slots, 0, slots.length) : null,
+      missing,
+    );
+  }
+
+  slot(key: RecordKey): Slot | undefined {
+    const index = this.indices.get(keyOf(key));
+    return index === undefined || !this.slots
+      ? undefined
+      : at(this.slots, index);
+  }
+
+  get(key: RecordKey): TaggedLedgerEntry | undefined {
+    return this.slot(key)?.entry;
+  }
+
+  withSlot(slot: Slot): Target {
+    const index = this.indices.get(keyOf(slot.ref));
+    if (index === undefined || !this.slots)
+      throw new Error("Unknown turn member");
+    const missing =
+      this.missingCount +
+      Number(!slot.entry) -
+      Number(!at(this.slots, index).entry);
+    return new Target(
+      this.structure,
+      this.indices,
+      replace(this.slots, index, slot),
+      missing,
+    );
+  }
+
+  get missing(): readonly RecordRef[] {
+    if (!this.missingCount) return [];
+    const refs: RecordRef[] = [];
+    for (const { ref, entry } of ordered(this.slots))
+      if (!entry) refs.push(ref);
+    return refs;
+  }
+
+  *entries(): Iterable<TaggedLedgerEntry> {
+    for (const { entry } of ordered(this.slots)) if (entry) yield entry;
+  }
+}
+
+function entryFor(
+  record: TaggedLedgerEntry["record"],
+  tag: string,
+  clock: number,
+): TaggedLedgerEntry {
+  let bytes: number | undefined;
+  return {
+    record,
+    tag,
+    servedAt: clock,
+    touchedAt: clock,
+    get bytes() {
+      return (bytes ??= recordByteLength(record));
+    },
+  };
+}
+
+type Assistant = Extract<OpenMessage, { role: "assistant" }>;
+
+function encodedSize(value: object | string): number {
+  return utf8ByteLength(JSON.stringify(value));
+}
+
+// The accumulator already copied the block array. Avoid serializing it or
+// the growing text once per token just to charge its new ledger entry.
+function textBytes(
+  base: TaggedLedgerEntry,
+  before: Assistant,
+  after: Assistant,
+  { blockId, delta }: { blockId: string; delta: string },
+): number {
+  const index = before.blocks.findIndex(
+    (b) => b.type === "text" && b.blockId === blockId,
+  );
+  if (index < 0) return recordByteLength(after);
+  const prev = before.blocks[index];
+  const next = after.blocks[index];
+  if (prev.type !== "text" || next.type !== "text")
+    return recordByteLength(after);
+  // A surrogate pair straddling the append is encoded as one character,
+  // where the halves would each have been JSON escapes in isolation.
+  const tail = prev.text.slice(-1);
+  const added = encodedSize(tail + delta) - encodedSize(tail);
+  const envelope = (message: Assistant) =>
+    JSON.stringify([message.timestamp, message.blocksVersion]).length;
+  return (
+    base.bytes +
+    added +
+    envelope(after) -
+    envelope(before) +
+    encodedSize({ ...next, text: "" }) -
+    encodedSize({ ...prev, text: "" })
+  );
+}
+
+function advance(
+  frame: RecordFrame,
+  base: TaggedLedgerEntry | undefined,
+  clock: number,
+): TaggedLedgerEntry | undefined {
+  const { change, to } = frame;
+  if (change.op === "whole") return entryFor(change.body.value, to, clock);
+  if (!base || change.op === "notice") return undefined;
+  const { record } = base;
+  if (change.op === "retag")
+    return { ...base, tag: to, servedAt: clock, touchedAt: clock };
+  if (!("role" in record) || record.role !== "assistant") return undefined;
+  const content = accumulateTurnContent(
+    { blocks: record.blocks, blocksVersion: record.blocksVersion ?? 0 },
+    change.event,
+  );
+  if (content.blocks === record.blocks) return undefined;
+  const after = {
+    ...record,
+    blocks: content.blocks,
+    ...(record.blocksVersion === undefined
+      ? {}
+      : { blocksVersion: content.blocksVersion }),
+    timestamp: change.event.timestamp,
+  };
+  if (change.event.type !== "text.delta") return entryFor(after, to, clock);
+  return {
+    record: after,
+    tag: to,
+    servedAt: clock,
+    touchedAt: clock,
+    bytes: textBytes(base, record, after, change.event),
+  };
+}
+
+function* supplied(
+  { messages, events, recordTags }: TurnBodies,
+  clock: number,
+): Iterable<TaggedLedgerEntry> {
+  for (const message of messages)
+    yield entryFor(message, recordTags.messages[message.messageId], clock);
+  for (const event of events)
+    yield entryFor(event, recordTags.events[event.eventId], clock);
+}
+
+function* owners({ order, placement }: TurnManifest): Iterable<string> {
+  for (const ref of order) yield keyOf(ref);
+  for (const row of placement.rows) yield "row:" + row.rowId;
+}
+
+function* blockKeys({ record }: TaggedLedgerEntry): Iterable<string> {
+  if ("role" in record && record.role === "assistant")
+    for (const block of record.blocks) yield block.type + ":" + block.blockId;
+}
+
+/** One FIFO in one effective chat/view. All state here is local to the fold.
+ * Reconnect preserves the last picture. A different scope starts a new fold. */
+export function createTurnReducer(): TurnReducer {
+  let clock = 0;
+  const targets = new Map<string, Target>();
+  const published = new Map<string, Target>();
+  const frozen = new Set<string>();
+  const check = new Set<string>();
+  const linked = new Map<string, ReadonlySet<string>>();
+  const targetOwners = new Map<string, string>();
+  const drawnOwners = new Map<string, string>();
+  const retainedBlocks = new Map<string, Set<string>>();
+  const offers = new Map<string, TaggedLedgerEntry>();
+  let offerSnapshot: ReadonlyMap<string, TaggedLedgerEntry> | undefined;
+  let bytes = 0;
+
+  function forget(key: string) {
+    const prev = offers.get(key);
+    if (prev) {
+      bytes -= prev.bytes;
+      offers.delete(key);
+      offerSnapshot = undefined;
+    }
+  }
+
+  function take(ref: RecordRef) {
+    const key = keyOf(ref);
+    const entry = offers.get(key);
+    if (entry?.tag !== ref.tag) return undefined;
+    forget(key);
+    return entry;
+  }
+
+  // Structural frames can overlap while the first is still waiting. Keep
+  // the union until every member can be replaced in the same publication.
+  function link(ids: Iterable<string>) {
+    const set = new Set<string>();
+    for (const id of ids) {
+      if (set.has(id)) continue;
+      for (const member of linked.get(id) ?? [id]) set.add(member);
+    }
+    if (set.size > 1) for (const id of set) linked.set(id, set);
+  }
+
+  function linkBlocks(id: string, entry: TaggedLedgerEntry) {
+    if (!retainedBlocks.size) return;
+    for (const key of blockKeys(entry))
+      for (const owner of retainedBlocks.get(key) ?? [])
+        if (owner !== id && frozen.has(owner)) link([id, owner]);
+  }
+
+  function retire(id: string) {
+    const previous = published.get(id);
+    if (!previous) return;
+    for (const key of owners(previous.manifest)) drawnOwners.delete(key);
+    if (retainedBlocks.size)
+      for (const entry of previous.entries())
+        for (const key of blockKeys(entry)) {
+          const set = retainedBlocks.get(key);
+          if (set?.delete(id) && !set.size) retainedBlocks.delete(key);
+        }
+    published.delete(id);
+  }
+
+  function finish(touched: Set<string>) {
+    for (const id of touched) {
+      const group = linked.get(id) ?? new Set([id]);
+      const ready = new Map<string, Target>();
+      for (const member of group) {
+        touched.delete(member);
+        const t = targets.get(member);
+        if (t && !check.has(member) && !t.missingCount) ready.set(member, t);
+        frozen.add(member);
+      }
+      if (ready.size !== group.size) continue;
+      for (const member of group) {
+        retire(member);
+        linked.delete(member);
+        frozen.delete(member);
+      }
+      for (const [member, t] of ready) {
+        published.set(member, t);
+        for (const key of owners(t.manifest)) {
+          drawnOwners.set(key, member);
+          forget(key);
+        }
+        if (t.manifest.dependsOn) link([member, ...t.manifest.dependsOn]);
+      }
+    }
+  }
+
+  function lookup(ref: RecordRef): TaggedLedgerEntry | undefined {
+    const key = keyOf(ref);
+    const owner = targetOwners.get(key);
+    const staged =
+      owner === undefined ? undefined : targets.get(owner)?.get(ref);
+    if (staged?.tag === ref.tag) return staged;
+    const old = drawnOwners.get(key);
+    const drawn = old === undefined ? undefined : published.get(old)?.get(ref);
+    if (drawn?.tag === ref.tag) return drawn;
+    return take(ref);
+  }
+
+  function validateOwners(
+    turns: TurnManifest[],
+    ids: ReadonlySet<string>,
+  ): Map<string, string> {
+    const incoming = new Map<string, string>();
+    for (const t of turns) {
+      for (const key of owners(t)) {
+        const owner = targetOwners.get(key);
+        if (incoming.has(key) || (owner !== undefined && !ids.has(owner)))
+          throw new Error("Overlapping turn owners");
+        incoming.set(key, t.turnId);
+      }
+    }
+    return incoming;
+  }
+
+  function install(
+    turns: TurnManifest[],
+    batch: boolean,
+    touched: Set<string>,
+  ) {
+    const ids = new Set(turns.map((t) => t.turnId));
+    const incoming = validateOwners(turns, ids);
+    if (batch) link(ids);
+    const next = new Map<string, Target>();
+    for (const t of turns) {
+      const id = t.turnId;
+      if (t.dependsOn) link([id, ...t.dependsOn]);
+      for (const key of owners(t)) {
+        const owner = drawnOwners.get(key);
+        if (owner !== undefined && owner !== id) link([owner, id]);
+      }
+      const target = Target.from(t, lookup);
+      next.set(id, target);
+      if (retainedBlocks.size)
+        for (const entry of target.entries()) linkBlocks(id, entry);
+    }
+    for (const [id, t] of next) {
+      const old = targets.get(id);
+      if (old) for (const key of owners(old.manifest)) targetOwners.delete(key);
+      targets.set(id, t);
+      check.delete(id);
+      touched.add(id);
+    }
+    for (const [key, id] of incoming) targetOwners.set(key, id);
+  }
+
+  function offer(entry: TaggedLedgerEntry, touched: Set<string>) {
+    const ref = refOf(entry);
+    const key = keyOf(ref);
+    const id = targetOwners.get(key);
+    if (id !== undefined) {
+      const target = targets.get(id);
+      const slot = target?.slot(ref);
+      if (target && slot?.ref.tag === ref.tag) {
+        if (!slot.entry) {
+          targets.set(id, target.withSlot({ ref, entry }));
+          linkBlocks(id, entry);
+          touched.add(id);
+        }
+        return;
+      }
+    }
+    // A body can precede a move. Keep only a bounded set of unmatched
+    // offers, never as authority and never at the cost of a painted body.
+    forget(key);
+    offers.set(key, entry);
+    offerSnapshot = undefined;
+    bytes += entry.bytes;
+    for (const oldest of offers.keys()) {
+      if (bytes <= TRANSCRIPT_WINDOW_MAX_BYTES) break;
+      forget(oldest);
+    }
+  }
+
+  function invalidate(id: string): void {
+    for (const member of linked.get(id) ?? [id]) {
+      check.add(member);
+      frozen.add(member);
+    }
+  }
+
+  function stagedDelta(frame: RecordFrame, next: Target): boolean {
+    return (
+      frame.change.op === "delta" &&
+      next.missingCount > 0 &&
+      frozen.has(frame.turnId)
+    );
+  }
+
+  function record(
+    frame: RecordFrame,
+    touched: Set<string>,
+  ): Pick<TurnPublication, "changed" | "stagedChange"> {
+    const { turnId: id } = frame;
+    const ref: RecordRef = {
+      kind: frame.recordKind,
+      id: frame.id,
+      tag: frame.to,
+    };
+    const target = targets.get(id);
+    const slot = target?.slot(ref);
+    if (!target || slot?.ref.tag !== frame.from || check.has(id)) {
+      invalidate(id);
+      return {};
+    }
+    const updated = advance(frame, slot.entry, clock);
+    const entry = updated ?? take(ref);
+    const next = target.withSlot({ ref, entry });
+    targets.set(id, next);
+    if (entry && published.get(id) === target && !frozen.has(id)) {
+      published.set(id, next);
+      return { changed: { turnId: id, ref } };
+    }
+    touched.add(id);
+    if (updated && stagedDelta(frame, next)) {
+      const before =
+        slot.entry === published.get(id)?.get(ref) ? undefined : slot.entry;
+      return { stagedChange: { turnId: id, ref, before, after: entry } };
+    }
+    if (entry) linkBlocks(id, entry);
+    return {};
+  }
+
+  function reconnect() {
+    frozen.clear();
+    check.clear();
+    targets.clear();
+    targetOwners.clear();
+    offers.clear();
+    offerSnapshot = undefined;
+    bytes = 0;
+    retainedBlocks.clear();
+    // Dependencies without a picture belong to the retired subscription.
+    // A fresh opening can omit those groups forever. Rebuild links to new
+    // targets from the retained owners and the incoming manifests.
+    const groups = new Set(linked.values());
+    linked.clear();
+    for (const group of groups)
+      link([...group].filter((id) => published.has(id)));
+    for (const [id, t] of published) {
+      frozen.add(id);
+      check.add(id);
+      for (const entry of t.entries())
+        for (const key of blockKeys(entry)) {
+          const set = retainedBlocks.get(key) ?? new Set<string>();
+          set.add(id);
+          retainedBlocks.set(key, set);
+        }
+    }
+  }
+
+  function evict(ids: readonly string[], touched: Set<string>) {
+    for (const id of ids) {
+      const target = targets.get(id);
+      if (target)
+        for (const key of owners(target.manifest)) {
+          targetOwners.delete(key);
+          forget(key);
+        }
+      targets.delete(id);
+      retire(id);
+      frozen.delete(id);
+      check.delete(id);
+      const group = linked.get(id);
+      if (!group) continue;
+      for (const member of group) linked.delete(member);
+      const rest = [...group].filter((member) => member !== id);
+      link(rest);
+      for (const member of rest) touched.add(member);
+    }
+    for (const id of ids) touched.delete(id);
+  }
+
+  function apply(input: TurnInput & { revalidate?: boolean }): TurnReduction {
+    clock++;
+    let change: Pick<TurnPublication, "changed" | "stagedChange"> = {};
+    const touched = new Set<string>();
+    switch (input.kind) {
+      case "reconnect":
+        reconnect();
+        break;
+      case "evict":
+        evict(input.turnIds, touched);
+        break;
+      case "record":
+        change = record(input, touched);
+        break;
+      case "offerPinned":
+        for (const entry of input.entries) offer(entry, touched);
+        break;
+      case "snapshot":
+      case "turn":
+      case "offer":
+        // Only an attachment invalidates off-tail proof. Auxiliary snapshots
+        // on the same FIFO replace just the groups they actually name.
+        if (input.kind === "snapshot" && input.revalidate !== false)
+          reconnect();
+        if (input.kind !== "offer")
+          install(input.turns, input.kind === "turn", touched);
+        for (const entry of supplied(input.bodies, clock))
+          offer(entry, touched);
+        break;
+    }
+    finish(touched);
+    const current = new Map(targets);
+    const visible = new Map(published);
+    const waiting = new Set(frozen);
+    const extra = (offerSnapshot ??= new Map(offers));
+    return {
+      targets: current,
+      check: new Set(check),
+      publication: {
+        published: visible,
+        frozen: waiting,
+        linked: new Map(linked),
+        transferBytes: 0,
+        ...change,
+        staged: {
+          *[Symbol.iterator]() {
+            yield* extra.values();
+            for (const id of waiting) {
+              const t = current.get(id);
+              if (!t) continue;
+              const old = visible.get(id);
+              for (const entry of t.entries())
+                if (old?.get(refOf(entry)) !== entry) yield entry;
+            }
+          },
+        },
+      },
+    };
+  }
+  return { apply };
+}
