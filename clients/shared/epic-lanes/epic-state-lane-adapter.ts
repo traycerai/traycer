@@ -72,7 +72,7 @@ import type {
 import {
   epicArtifactRecordSchema,
   type EpicArtifactRecord,
-  type EpicStateSubscribeServerFrameV20,
+  type EpicStateSubscribeServerFrameV21,
 } from "@traycer/protocol/host/epic/state-subscribe";
 import {
   ARTIFACT_TOMBSTONE_REMOVE_REASON,
@@ -91,10 +91,10 @@ import {
 
 type StateSnapshot =
   | EpicStateSnapshotFrame
-  | Extract<EpicStateSubscribeServerFrameV20, { kind: "snapshot" }>;
+  | Extract<EpicStateSubscribeServerFrameV21, { kind: "snapshot" }>;
 type StateDelta =
   | EpicStateDeltaFrame
-  | Extract<EpicStateSubscribeServerFrameV20, { kind: "delta" }>;
+  | Extract<EpicStateSubscribeServerFrameV21, { kind: "delta" }>;
 type StateFrameKind = "snapshot" | "resumed" | "delta" | "trustChanged";
 
 /** Normalize frozen host rows through the live schema's defaults. */

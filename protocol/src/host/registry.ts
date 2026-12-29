@@ -907,10 +907,12 @@ import {
 } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
 import {
   hostSandboxResourcesV10,
-  hostSandboxUsageSummaryDowngradeV20ToV10,
+  hostSandboxUsageSummaryDowngradeV21ToV10,
   hostSandboxUsageSummaryUpgradeV10ToV20,
+  hostSandboxUsageSummaryUpgradeV20ToV21,
   hostSandboxUsageSummaryV10,
   hostSandboxUsageSummaryV20,
+  hostSandboxUsageSummaryV21,
   hostUsageSummaryDowngradeV20ToV10,
   hostUsageSummaryDowngradeV30ToV10,
   hostUsageSummaryDowngradeV30ToV20,
@@ -16999,15 +17001,19 @@ const HOST_RPC_DASHBOARD_CHANGES_REGISTRY_DEFINITION = {
     },
     // A MAJOR: the request is `.strict()`. The downgrade refuses a page by time awake.
     2: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: hostSandboxUsageSummaryV20,
           upgradeFromPreviousVersion: hostSandboxUsageSummaryUpgradeV10ToV20,
         },
+        1: {
+          contract: hostSandboxUsageSummaryV21,
+          upgradeFromPreviousVersion: hostSandboxUsageSummaryUpgradeV20ToV21,
+        },
       },
       downgradePathsFromLatest: {
-        1: hostSandboxUsageSummaryDowngradeV20ToV10,
+        1: hostSandboxUsageSummaryDowngradeV21ToV10,
       },
     },
   },
