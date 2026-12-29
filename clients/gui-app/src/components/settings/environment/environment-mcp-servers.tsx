@@ -1271,14 +1271,9 @@ function EnvironmentMcpServers({
     name,
   );
   const listedTeams = teamsForList(allListings, teamsRead);
-  const { listings, awaited: jiraAwaited } = useJiraBotsWaiting(
+  const { listings, ...jiraBots } = useJiraBotsWaiting(
     ownAppsListings(allListings, teamsRead.connection),
-    {
-      environmentId,
-      canEdit,
-      windowOpen: jiraAsked !== null,
-      servicesReadAt: services.readAt,
-    },
+    { environmentId, canEdit, windowOpen: jiraAsked !== null },
   );
   const firstBotPicker = useFirstBotPicker({
     environmentId: usageEnvId,
@@ -1287,8 +1282,10 @@ function EnvironmentMcpServers({
     usage,
   });
   const savedRow = useSavedRow(listings, search, setSearch);
-  useFollowedJiraRow(listings, jiraAsked !== null, (key) =>
-    savedRow.note({ key }, null),
+  useFollowedJiraRow(
+    listings,
+    { open: jiraAsked !== null, settling: jiraBots.settling },
+    (key) => savedRow.note({ key }, null),
   );
   const { disconnect, setDisconnect } = useServiceDisconnect(
     canEdit &&
@@ -2001,7 +1998,7 @@ function EnvironmentMcpServers({
             addingKey={addingKey}
             offersServices={!combinedUnavailable}
             teams={listedTeams}
-            jiraAwaited={jiraAwaited}
+            jiraAwaited={jiraBots.awaited}
             saved={savedRow.count}
             search={search}
             onSearch={setSearch}

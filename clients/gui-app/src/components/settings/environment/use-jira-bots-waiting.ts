@@ -4,6 +4,8 @@ import {
   useJiraAppBotsWatch,
   type JiraAppBot,
 } from "@/hooks/bot-connectors/use-jira-app-bots-query";
+import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
+import { botConnectorMutationKeys } from "@/lib/query-keys";
 import {
   takesJiraWait,
   withBotsInJira,
@@ -35,38 +37,36 @@ export function useJiraBotsWaiting(
     readonly canEdit: boolean;
     /** Jira's window looks at its bot by itself. */
     readonly windowOpen: boolean;
-    /** When the services behind `listings` were read. */
-    readonly servicesReadAt: number;
   },
 ): {
   readonly listings: readonly ConnectorListing[];
   /** The bots are being read for the first time. */
   readonly awaited: boolean;
+  /** What a press in Jira's window did can still show up in `listings`. */
+  readonly settling: boolean;
 } {
-  const { data, dataUpdatedAt, isLoading } = useJiraAppBotsWatch(
+  const writing = useIsMutatingOf({
+    mutationKey: botConnectorMutationKeys.writeJiraAppPrefix,
+  });
+  const { data, isFetching, isLoading } = useJiraAppBotsWatch(
     page.canEdit && listings.some(takesJiraWait) ? page.environmentId : null,
     !page.windowOpen,
   );
   return {
-    listings:
-      data === undefined
-        ? listings
-        : withJiraBots(listings, data, dataUpdatedAt > page.servicesReadAt),
+    listings: data === undefined ? listings : withJiraBots(listings, data),
     awaited: isLoading,
+    settling: writing > 0 || isFetching,
   };
 }
 
 function withJiraBots(
   listings: readonly ConnectorListing[],
   bots: readonly JiraAppBot[],
-  newer: boolean,
 ): readonly ConnectorListing[] {
   // The services count the bots in Jira, and can miss one that just got there.
-  const siteUrls = newer
-    ? bots.flatMap(({ jiraApp }) =>
-        jiraApp.state === "connected" ? [jiraApp.siteUrl] : [],
-      )
-    : [];
+  const siteUrls = bots.flatMap(({ jiraApp }) =>
+    jiraApp.state === "connected" ? [jiraApp.siteUrl] : [],
+  );
   if (siteUrls.length > 0)
     return listings.map((listing) => withBotsInJira(listing, siteUrls));
   const wait = jiraWaitOf(bots);
@@ -76,19 +76,20 @@ function withJiraBots(
 }
 
 /**
- * Runs `follow` with Atlassian's key when a bot starts to wait after Jira's
- * window was opened: the tile the person pressed is then a row, in the list's
- * other part.
+ * Runs `follow` with Atlassian's key when a bot starts to wait because of Jira's
+ * window: the tile the person pressed is then a row, in the list's other part.
  */
 export function useFollowedJiraRow(
   listings: readonly ConnectorListing[],
-  windowOpen: boolean,
+  jiraWindow: { readonly open: boolean; readonly settling: boolean },
   follow: (key: string) => void,
 ): void {
   const row = listings.find(({ jiraWait }) => jiraWait !== null)?.key ?? null;
-  const [seen, setSeen] = useState({ row, opened: windowOpen });
-  const opened = seen.opened || windowOpen;
-  if (seen.row === row && seen.opened === opened) return;
-  setSeen({ row, opened });
-  if (row !== null && seen.row === null && opened) follow(row);
+  const [seen, setSeen] = useState({ row, fromWindow: jiraWindow.open });
+  const fromWindow =
+    jiraWindow.open || (seen.fromWindow && jiraWindow.settling);
+  if (seen.row === row && seen.fromWindow === fromWindow) return;
+  setSeen({ row, fromWindow });
+  if (row !== null && seen.row === null && (fromWindow || seen.fromWindow))
+    follow(row);
 }

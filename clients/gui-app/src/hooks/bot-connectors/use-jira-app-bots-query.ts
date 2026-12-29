@@ -118,19 +118,25 @@ export function useJiraAppBotsQuery(
   return useQuery(jiraAppBotsQueryOptions(viewer, environmentId));
 }
 
-/** The same, read again and again while one of the bots waits. */
+/**
+ * The same, read again and again while one of the bots waits, or is in Jira: the
+ * list is watched only while the services count none there.
+ */
 export function useJiraAppBotsWatch(
   environmentId: string | null,
   watching: boolean,
 ): UseQueryResult<readonly JiraAppBot[]> {
   const viewer = useBotConnectorViewer();
-  const waits = (bots: readonly JiraAppBot[] | undefined): boolean =>
-    watching && bots?.some(({ jiraApp }) => jiraAppWaits(jiraApp)) === true;
+  const moves = (bots: readonly JiraAppBot[] | undefined): boolean =>
+    watching &&
+    bots?.some(
+      ({ jiraApp }) => jiraApp.state === "connected" || jiraAppWaits(jiraApp),
+    ) === true;
   return useQuery({
     ...jiraAppBotsQueryOptions(viewer, environmentId),
     refetchInterval: ({ state }) =>
-      waits(state.data) ? JIRA_BOTS_WATCH_MS : false,
-    refetchOnWindowFocus: ({ state }) => (waits(state.data) ? "always" : false),
+      moves(state.data) ? JIRA_BOTS_WATCH_MS : false,
+    refetchOnWindowFocus: ({ state }) => (moves(state.data) ? "always" : false),
   });
 }
 

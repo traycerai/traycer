@@ -146,6 +146,50 @@ describe("Atlassian while a bot is on its way into Jira", () => {
     await waitingRow("Jira connected · acme");
   });
 
+  it("goes by the bots while the services count none", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    onTestFinished(() => void vi.useRealTimers());
+    const world = new JiraAppWorld();
+    world.move("Reviewer", "connected");
+    const { harness } = await mountAtlassian({ row, world, role: "editor" });
+    await waitingRow("Jira connected · acme");
+
+    // A quiet reread that fails keeps the answer from before.
+    harness.cloudResponses.set(SERVICES_ROUTE, () => ({
+      status: 503,
+      text: "{}",
+    }));
+    await act(() => rereadServices(harness));
+    await settled(harness);
+    expect(isTile(connectorNamed(ROW))).toBe(false);
+
+    world.move("Reviewer", "none");
+    await act(() => vi.advanceTimersByTimeAsync(15_000));
+    await waitFor(() => expect(isTile(connectorNamed(ROW))).toBe(true));
+  });
+
+  it("doesn't move the person for a wait that another window began", async () => {
+    const world = new JiraAppWorld();
+    const { harness } = await mountAtlassian({ row, world, role: "editor" });
+    const user = setupConnectorUser();
+    pressTile();
+    await screen.findByRole("button", { name: "Add Reviewer to Jira" });
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await settled(harness);
+
+    world.move("Reviewer", "install");
+    await act(() =>
+      harness.queryClient.refetchQueries({
+        queryKey: botConnectorQueryKeys.jiraAppBotsPrefix,
+      }),
+    );
+    const waiting = await waitingRow(WAITING);
+    await settled(harness);
+
+    expect(waiting.contains(document.activeElement)).toBe(false);
+  });
+
   it("stays a tile for a bot the person can't change", async () => {
     const world = new JiraAppWorld();
     world.move("Reviewer", "install");
