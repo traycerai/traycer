@@ -436,6 +436,7 @@ function AgentsGuideEditor(props: {
   const isSaving =
     !hasError && (state.saveInFlight || state.resetInFlight || isDirty);
   const disabled = !canSave || state.resetInFlight;
+  const showResetConfirmation = state.confirmOpen && canReset;
 
   return (
     <>
@@ -451,10 +452,7 @@ function AgentsGuideEditor(props: {
         editorClassName="flex-1"
         className="h-full"
         revertDisabled={
-          !canReset ||
-          isAtDefault ||
-          state.saveInFlight ||
-          state.resetInFlight
+          !canReset || isAtDefault || state.saveInFlight || state.resetInFlight
         }
         onRevert={() => dispatch({ type: "confirm-open-changed", open: true })}
         revertTestId="agents-selection-guide-revert"
@@ -462,7 +460,7 @@ function AgentsGuideEditor(props: {
       />
       <ConfirmDestructiveDialog
         blockedReason={null}
-        open={state.confirmOpen && canReset}
+        open={showResetConfirmation}
         onOpenChange={(open) =>
           dispatch({ type: "confirm-open-changed", open })
         }
