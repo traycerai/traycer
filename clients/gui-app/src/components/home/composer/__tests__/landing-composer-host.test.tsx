@@ -760,6 +760,97 @@ describe("mounted landing editor host body updates", () => {
     return { peer, peerHash, writing };
   }
 
+  it.each([false, true])(
+    "keeps a drop after a held deletion meets a pending caret (relist=%s)",
+    async (relist) => {
+      const id = "held-delete";
+      const host = "host-test";
+      registerPersonalDraftComputers("user-1", [host]);
+      recordNegotiatedHostManifest(host, CHECKED_DRAFT_MANIFEST);
+      bindLandingAdoptionHost(host);
+      const computer = checkedComputerDrafts(host, "user-1");
+      const initial = landingDocument(id, 1, typed("original"));
+      initial.portable.closed = true;
+      computer.rows.set(id, initial);
+      const live = mirrorComputer(mirror, computer);
+      const double = installDecodeOrderDouble();
+      const upload = vi
+        .spyOn(blobs, "putDraftBlobsForWrite")
+        .mockImplementation((_h, _c, w) =>
+          Promise.resolve(w.kind === "landing" ? w.portable.blobHashes : []),
+        );
+      const answer = Promise.withResolvers<void>();
+      try {
+        await live.listed;
+        await mirror.settleLandingAppliesForTests();
+        const state = useLandingDraftStore.getState;
+        state().openDraft(id);
+        const stored = Promise.withResolvers<void>();
+        computer.answers = answer.promise;
+        computer.onStored = () => stored.resolve();
+        const write = live.session.flush([id]);
+        await stored.promise;
+        render(<MountedDraft />);
+        await waitForEditorReady();
+        const zone = screen.getByTestId("composer-editor");
+        expect(computer.rows.get(id)?.revision).toBe(2);
+        computer.rows.delete(id);
+        computer.listedDeletes = {
+          snapshotSeq: 3,
+          tombstones: [{ draftId: id, revision: 3 }],
+        };
+        act(() => {
+          live.emitFrame({
+            kind: "delete",
+            draftId: id,
+            revision: 3,
+            storeSeq: 3,
+            hasBinaryPayload: false,
+          });
+        });
+        await startLocalInput("caret", id, zone, double.gates);
+        expect(draftRuntimeRegistry.workInFlight(id)).toBe(true);
+        expect(state().activeDraftId).toBe(id);
+        expect(computer.upserts).toHaveLength(1);
+        await act(async () => {
+          answer.resolve();
+          await answer.promise;
+        });
+        expect(state().drafts[0]?.hostRevision).toBe(2);
+        expect(state().activeDraftId).toBe(id);
+        const hash = await startLocalInput("drop", id, zone, double.gates);
+        expect(draftRuntimeRegistry.workInFlight(id)).toBe(true);
+        if (relist)
+          await act(async () => {
+            await live.session.refresh();
+          });
+        expect(state().activeDraftId).toBe(id);
+        expect(screen.getByTestId("composer-editor")).toBe(zone);
+        double.gates[0]?.();
+        await waitFor(() => expect(setGates.has(hash)).toBe(true));
+        setGates.get(hash)?.release();
+        await waitForPasteToSettle();
+        await act(async () => {
+          await write;
+          await live.session.flush([id]);
+          await live.session.drainWrites([id]);
+        });
+        const [copy] = state().drafts;
+        expect(copy.id).not.toBe(id);
+        expect(
+          collectImageAtoms(copy.content).map((atom) => atom.hash),
+        ).toEqual([hash]);
+      } finally {
+        answer.resolve();
+        double.gates[0]?.();
+        upload.mockRestore();
+        live.release();
+        resetNegotiatedManifests();
+        forgetDraftComputers();
+      }
+    },
+  );
+
   it.each(["drop", "caret", "detach", "retire", "early drop"])(
     "waits for a local %s while installing a peer picture after an unanswered reopen",
     async (action) => {

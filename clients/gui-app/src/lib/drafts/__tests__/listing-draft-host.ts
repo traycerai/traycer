@@ -8,6 +8,7 @@ import { hostRpcRegistry } from "@traycer/protocol/host";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
   DraftDocument,
+  DraftsListResponseV22,
   DraftWrite,
 } from "@traycer/protocol/host/drafts/schemas";
 import {
@@ -32,6 +33,8 @@ export interface ComputerDrafts {
   onStored?: () => void;
   /** Hold the captured snapshot while the window continues to save. */
   beforeListReply?: () => Promise<void>;
+  /** Include peer deletions at the sequence number delivered by the stream. */
+  listedDeletes?: Pick<DraftsListResponseV22, "tombstones" | "snapshotSeq">;
   /** How long a window waits with a save. */
   readonly timing: { readonly debounceMs: number; readonly maxWaitMs: number };
 }
@@ -161,6 +164,7 @@ export function mirrorComputer(
         tombstones: [],
         snapshotSeq:
           computer.storeId === null ? 0 : computer.upserts.length + 1,
+        ...computer.listedDeletes,
         ...(computer.storeId !== null && { storeId: computer.storeId }),
       };
       if (computer.beforeListReply)
