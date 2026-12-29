@@ -333,7 +333,6 @@
   font-size: var(--text-ui-xs);
   line-height: 1;
   font-variant-numeric: tabular-nums;
-  white-space: nowrap;
   pointer-events: none;
   user-select: none;
 }
@@ -342,17 +341,18 @@
  * The time, on a line of its own under the content, at the bubble's end. It
  * keeps the same room as the copy above: a hidden copy of the label in the
  * same cell as the time, and the same least width, so a bubble that ends on a
- * block is not widened by a wider time. Over the copy, it covers just the
+ * block is not widened by a wider time. In a bubble too narrow for the time it
+ * breaks between words, at the bubble's end. Over the copy, it covers just the
  * copy.
  */
 [data-courier-bubble-stamp] {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   justify-items: end;
-  min-width: var(--courier-stamp-min, 0);
   max-width: 100%;
   margin-top: 0.25rem;
   line-height: 1;
-  white-space: nowrap;
+  text-align: end;
 }
 
 [data-courier-bubble-stamp] > *,
@@ -363,6 +363,8 @@
 
 [data-courier-bubble-stamp]::before {
   content: var(--courier-stamp) / "";
+  min-width: var(--courier-stamp-min, 0);
+  white-space: nowrap;
   height: 0;
   overflow: clip;
   visibility: hidden;
@@ -376,6 +378,7 @@
   position: absolute;
   inset-inline-end: 0;
   bottom: 0;
+  min-width: var(--courier-stamp-min, 0);
   margin-top: 0;
 }
 
