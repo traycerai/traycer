@@ -33,6 +33,11 @@ export interface AttachedCommentPlace {
   readonly boardPath: string;
   /** `null` for one on the board or page as a whole. */
   readonly element: CanvasElementCapture | null;
+  /**
+   * The revision of that file the comment was made on, `null` where this
+   * device does not know it.
+   */
+  readonly servedSha256: string | null;
 }
 
 /**

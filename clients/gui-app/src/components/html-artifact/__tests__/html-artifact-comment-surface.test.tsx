@@ -728,7 +728,11 @@ describe("<HtmlArtifactCommentSurface /> pages", () => {
           viewTabId: "tab-1",
           tileInstanceId: "html-tile",
         },
-        { boardPath: "report.html", element: attachedElement({}) },
+        {
+          boardPath: "report.html",
+          element: attachedElement({}),
+          servedSha256: null,
+        },
       ),
     );
 

@@ -1,7 +1,8 @@
-import { useEffect, useEffectEvent, useSyncExternalStore } from "react";
+import { useEffect, useEffectEvent, useRef, useSyncExternalStore } from "react";
 import { toast } from "sonner";
 import type { CanvasElementCapture } from "@traycer/protocol/persistence/epic/messages";
 import { useTileBodyVisible } from "@/components/epic-canvas/hooks/use-tile-body-visible";
+import { followPlace, type BoardFile } from "@/lib/comments/board-file-order";
 import {
   awaitedAttachedComment,
   finishAttachedComment,
@@ -9,20 +10,25 @@ import {
   subscribeToReveals,
   type AwaitedAttachedComment,
 } from "@/lib/comments/comment-editor-registry";
-import type { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
 import type {
   CanvasElement,
   CanvasElementLocator,
 } from "@/lib/sandbox/canvas-bridge";
 import type { CanvasFrameRegistry } from "./canvas-frame-registry";
 import { measureOnLayout } from "./canvas-selection-refresh";
-import { useCanvasSelectionStore } from "./canvas-selection-store";
+import {
+  useCanvasSelectionStore,
+  type CanvasSelection,
+} from "./canvas-selection-store";
 
 /**
  * How long a loaded page is asked before its element counts as missing: a page
  * can go on drawing itself with a script for a moment.
  */
 const PATIENCE_MS = 1_000;
+
+const CHANGED = "This element was changed or removed";
+const HIDDEN = "This element is hidden right now";
 
 function wordsOf({
   textPreview,
@@ -33,7 +39,7 @@ function wordsOf({
   return JSON.stringify([textPreview ?? "", accessibleName ?? ""]);
 }
 
-/** Whether an element found by its place alone is still the one attached. */
+/** Whether the element at the attached one's place still reads as it did. */
 function isStillAttached(
   found: CanvasElement,
   attached: CanvasElementCapture,
@@ -53,30 +59,35 @@ function isStillAttached(
 }
 
 /**
- * Where the page has the attached element, or `null` where that cannot be told
- * for certain. Its id outlasts any change. Its offset in the page's file and
- * its selector can be another element's since, so they need its words too.
+ * Where to look for the attached element on the page's revision `sha256`, or
+ * `null` where nothing says for certain which element that is. Its Traycer id
+ * and its HTML id outlast any change. Its offset in the file and its place among
+ * others lead to the same element only while nothing but this app's own ids and
+ * texts changed the file: a row can have gone where an equal one stands now.
  */
-async function locateAttached(
-  bridge: SandboxBridgeHost,
+function placeOfAttached(
+  file: BoardFile,
   attached: CanvasElementCapture,
-): Promise<CanvasElementLocator | null> {
+  servedSha256: string | null,
+  sha256: string,
+): CanvasElementLocator | null {
   const { tid, sourceRange, selector } = attached;
-  if (tid !== null && (await bridge.describeElement({ tid })) !== null)
-    return { tid };
-  const places: readonly CanvasElementLocator[] = [
-    ...(sourceRange === null ? [] : [{ marker: sourceRange.start }]),
-    { selector },
-  ];
-  const found = await Promise.all(
-    places.map((place) => bridge.describeElement(place)),
-  );
-  return (
-    places.find((_place, index) => {
-      const element = found[index];
-      return element !== null && isStillAttached(element, attached);
-    }) ?? null
-  );
+  if (tid !== null) return { tid };
+  const marker = sourceRange?.start ?? null;
+  const now =
+    servedSha256 === null
+      ? null
+      : followPlace(file, { servedSha256, marker }, sha256);
+  if (now === null) {
+    const isHtmlId = selector.startsWith("#") && !selector.includes(" > ");
+    return isHtmlId ? { selector } : null;
+  }
+  return now.marker === null ? { selector } : { marker: now.marker };
+}
+
+interface FoundElement {
+  readonly locator: CanvasElementLocator;
+  readonly selection: CanvasSelection;
 }
 
 /**
@@ -112,6 +123,18 @@ export function useAttachedCommentElement({
   const isStillHere = useEffectEvent(
     (comment: AwaitedAttachedComment) => onScreen && isStillAt(comment),
   );
+  /** The generation of the selection this made last. */
+  const selected = useRef<number | null>(null);
+  // Without an id, what is selected is another element on another page.
+  useEffect(
+    () => () => {
+      const { generation, selection, clear } =
+        useCanvasSelectionStore.getState();
+      if (generation === selected.current && selection?.element.tid === null)
+        clear();
+    },
+    [bridge, readyDocument],
+  );
   useEffect(() => {
     const attached = awaitedHere?.place.element ?? null;
     if (awaitedHere === null || attached === null || bridge === null || !shown)
@@ -133,12 +156,48 @@ export function useAttachedCommentElement({
       if (performance.now() - missingSince < PATIENCE_MS) return;
       if (finishAttachedComment(awaitedHere)) toast.error(notice);
     };
-    const select = async (
-      locator: CanvasElementLocator,
-      generation: number,
-    ): Promise<void> => {
+    /** The element as the page draws it now, or what to tell the reader. */
+    const find = async (): Promise<FoundElement | string> => {
       // The revision the page describes the element on.
       const { page, sha256 } = registry.get(boardPath);
+      if (sha256 === null) return CHANGED;
+      const locator = placeOfAttached(
+        { artifactId, boardPath },
+        attached,
+        awaitedHere.place.servedSha256,
+        sha256,
+      );
+      if (locator === null) return CHANGED;
+      const [box, element] = await Promise.all([
+        bridge.elementPlace(locator),
+        bridge.describeElement(locator),
+      ]);
+      if (
+        element === null ||
+        (attached.tid === null && !isStillAttached(element, attached))
+      )
+        return CHANGED;
+      if (box === "not-drawn") return HIDDEN;
+      if (box === null || box === "not-there") return CHANGED;
+      return {
+        locator,
+        selection: {
+          artifactId,
+          boardPath,
+          page,
+          servedSha256: sha256,
+          element,
+          textRange: null,
+        },
+      };
+    };
+    const select = async (): Promise<void> => {
+      // Also ends what an earlier press has yet to select.
+      useCanvasSelectionStore.getState().clear();
+      const { generation } = useCanvasSelectionStore.getState();
+      // The page would report text the reader had selected there as picked in
+      // this element, which opens a comment on it.
+      void bridge.clearTextSelection();
       // The page can answer much later, and must not take what the person does
       // by now.
       const maySelect = (): boolean =>
@@ -147,40 +206,28 @@ export function useAttachedCommentElement({
           registry.view?.outlinesSelection === true) &&
         isPageOnShow() &&
         isStillHere(awaitedHere);
-      if (sha256 === null || !maySelect()) return;
-      const element = await bridge.describeElement(locator);
-      if (element === null || !maySelect()) return;
-      useCanvasSelectionStore.getState().select({
-        artifactId,
-        boardPath,
-        page,
-        servedSha256: sha256,
-        element,
-        textRange: null,
-      });
+      if (!maySelect()) return;
+      // A script can have put another element there since it was found.
+      const found = await find();
+      if (!maySelect()) return;
+      if (typeof found === "string") {
+        toast.error(found);
+        return;
+      }
+      useCanvasSelectionStore.getState().select(found.selection);
+      selected.current = useCanvasSelectionStore.getState().generation;
     };
     return measureOnLayout(bridge, async (isWanted) => {
-      const locator = await locateAttached(bridge, attached);
-      const drawn =
-        locator === null ? null : await bridge.elementPlace(locator);
+      const found = await find();
       if (!isWanted() || !isPageOnShow()) return;
-      if (locator === null) {
-        giveUp("This element was changed or removed");
+      if (typeof found === "string") {
+        giveUp(found);
         return;
       }
-      if (drawn === "not-drawn") {
-        giveUp("This element is hidden right now");
-        return;
-      }
-      // Also ends what an earlier press has yet to select.
-      useCanvasSelectionStore.getState().clear();
-      const { generation } = useCanvasSelectionStore.getState();
-      // The page would report text the reader had selected there as picked in
-      // this element, which opens a comment on it.
-      void bridge.clearTextSelection();
-      if (!(await bridge.revealElement(locator)) || !isPageOnShow()) return;
-      if (!finishAttachedComment(awaitedHere)) return;
-      await select(locator, generation);
+      const isInView = await bridge.revealElement(found.locator);
+      if (!isPageOnShow()) return;
+      if (!isInView) giveUp(CHANGED);
+      else if (finishAttachedComment(awaitedHere)) await select();
     });
   }, [
     awaitedHere,

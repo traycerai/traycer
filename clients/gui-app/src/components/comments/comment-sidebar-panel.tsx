@@ -1,7 +1,4 @@
-import {
-  CanvasCommentDraftContext,
-  canvasCommentDraftStore,
-} from "./canvas-comment-drafts";
+import { ThreadDraftContext, threadDraftStore } from "./thread-drafts";
 import { useArtifactCommentTarget } from "@/hooks/epic/use-artifact-comment-target";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import {
@@ -72,15 +69,17 @@ export function CommentSidebarPanel(props: CommentSidebarPanelProps) {
   if (artifact === null || !artifact.commentable) return null;
   const artifactKind = artifact.kind;
 
+  // A thread's card goes when something else opens its place, and the panel
+  // with it when that is on another artifact.
   const drafts =
-    artifactKind === "canvas" && hostClient !== null
-      ? canvasCommentDraftStore(
+    hostClient !== null
+      ? threadDraftStore(
           hostClient,
           JSON.stringify([viewTabId, epicId, activeArtifactId]),
         )
       : null;
   return (
-    <CanvasCommentDraftContext value={drafts}>
+    <ThreadDraftContext value={drafts}>
       <CommentSidebar
         epicId={epicId}
         hostClient={hostClient}
@@ -115,6 +114,6 @@ export function CommentSidebarPanel(props: CommentSidebarPanelProps) {
           );
         }}
       />
-    </CanvasCommentDraftContext>
+    </ThreadDraftContext>
   );
 }

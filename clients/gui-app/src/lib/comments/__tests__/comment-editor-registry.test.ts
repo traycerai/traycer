@@ -699,10 +699,12 @@ describe("requestAttachedCommentReveal", () => {
   const ON_ELEMENT: AttachedCommentPlace = {
     boardPath: "about.html",
     element: attachedElement({}),
+    servedSha256: null,
   };
   const ON_BOARD: AttachedCommentPlace = {
     boardPath: "about.html",
     element: null,
+    servedSha256: null,
   };
   const ARTIFACT_PLACE = { epicId: EPIC, artifactId: ARTIFACT };
 

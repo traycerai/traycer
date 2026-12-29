@@ -92,19 +92,30 @@ const canvas = artifactOf(
     ),
   }),
 );
-const page = artifactOf(
-  "page",
-  "html",
-  "Release plan",
-  await storeFiles({
-    "index.html": htmlPage(
-      "Release plan",
-      `<nav><a href="rollback.html">Rollback</a></nav>${SECTIONS}`,
-    ),
-    "rollback.html": htmlPage("Rollback", SECTIONS),
-  }),
-);
-const ARTIFACTS = [canvas, page];
+/**
+ * The HTML artifact, its first page listing `approvers` in rows alike. Each row
+ * has a Traycer id, and the button in it has none.
+ */
+async function releasePlan(
+  approvers: readonly string[],
+): Promise<ArtifactProjection> {
+  const rows = approvers.map(
+    (name) => `<li data-tid="row-${name}">${name} <button>Open</button></li>`,
+  );
+  return artifactOf(
+    "page",
+    "html",
+    "Release plan",
+    await storeFiles({
+      "index.html": htmlPage(
+        "Release plan",
+        `<nav><a href="rollback.html">Rollback</a></nav><ul>${rows.join("")}</ul>${SECTIONS}`,
+      ),
+      "rollback.html": htmlPage("Rollback", SECTIONS),
+    }),
+  );
+}
+const ARTIFACTS = [canvas, await releasePlan(["Ada", "Bob"])];
 const canvasStore = openProofCanvas(canvas.id, {
   v: 1,
   title: canvas.title,
@@ -211,6 +222,8 @@ declare global {
       readonly openArtifact: (id: string) => void;
       /** Takes the artifact out of the task, as another person's delete does. */
       readonly removeArtifact: (id: string) => void;
+      /** Writes the first page anew, its two approvers the other way round. */
+      readonly swapApprovers: () => Promise<void>;
     };
   }
 }
@@ -232,6 +245,8 @@ window.__attachedCommentProbe = {
   },
   removeArtifact: (id) =>
     setArtifacts(ARTIFACTS.filter((artifact) => artifact.id !== id)),
+  swapApprovers: async () =>
+    setArtifacts([canvas, await releasePlan(["Bob", "Ada"])]),
 };
 
 const queryClient = createPageQueryClient();

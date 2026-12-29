@@ -40,6 +40,7 @@ interface ProbeWindow extends Window {
     readonly serve: (url: string) => Promise<ServedFile>;
     readonly openArtifact: (id: string) => void;
     readonly removeArtifact: (id: string) => void;
+    readonly swapApprovers: () => Promise<void>;
   };
   __photograph?: (clip: Box) => Promise<string>;
 }
@@ -78,6 +79,12 @@ const startBoard = (page: Page) =>
 
 const selection = (page: Page) =>
   startBoard(page).locator("[data-canvas-selection-outline].ring-1");
+
+const approver = (page: Page, place: number) =>
+  page.frameLocator("iframe").locator(`li:nth-of-type(${String(place)})`);
+
+const pageSelection = (page: Page) =>
+  page.locator("[data-canvas-selection-outline].ring-1");
 
 async function open(page: Page, query: string): Promise<void> {
   await serveArtifactFiles(page, (url) =>
@@ -335,6 +342,64 @@ test("an unsent comment box on the page stays open with its text when the chip i
   await expectFarParagraphShown(page, title);
   await expect(commentBox(page)).toHaveCount(1);
   await expect(commentBox(page).getByRole("textbox")).toHaveText(DRAFT);
+});
+
+/** Attaches a comment on `selector` of the first page and shows its place. */
+async function showApprover(page: Page, selector: string): Promise<void> {
+  await openDesktop(page);
+  await writeInChat(page);
+  await openArtifact(page, "page");
+  await expect(approver(page, 1)).toHaveText("Ada Open");
+  await commentsButton(page).click();
+  await commentOn(page, { title: "Release plan", selector }, click, COMMENT);
+  await sendToChat(page);
+  await chip(page, "Release plan").click();
+  await expect(pageSelection(page)).toHaveCount(1);
+}
+
+async function swapApprovers(page: Page): Promise<void> {
+  await page.evaluate(() =>
+    (window as ProbeWindow).__attachedCommentProbe?.swapApprovers(),
+  );
+  await expect(approver(page, 1)).toHaveText("Bob Open");
+}
+
+test("a button without an id is not outlined once its row changes places with one alike", async ({
+  page,
+}) => {
+  await showApprover(page, "li:nth-of-type(1) button");
+
+  await swapApprovers(page);
+  await expect(pageSelection(page)).toHaveCount(0);
+  await chip(page, "Release plan").click();
+
+  await expect(
+    page.getByText("This element was changed or removed"),
+  ).toBeVisible();
+  await expect(pageSelection(page)).toHaveCount(0);
+});
+
+test("a row with a Traycer id is outlined where it went", async ({ page }) => {
+  await showApprover(page, "li:nth-of-type(1)");
+  const expectAdaOutlined = async (): Promise<void> => {
+    await expect(pageSelection(page)).toHaveCount(1);
+    await expect
+      .poll(async () =>
+        edgeApart(
+          await boxOnScreen(page, "Release plan", "li:nth-of-type(2)"),
+          await boxOf(pageSelection(page)),
+        ),
+      )
+      .toBeLessThanOrEqual(2);
+  };
+
+  await swapApprovers(page);
+  await expectAdaOutlined();
+  await commentsOff(page);
+  await expect(pageSelection(page)).toHaveCount(0);
+  await chip(page, "Release plan").click();
+
+  await expectAdaOutlined();
 });
 
 test("the chip of a comment on an artifact that left the task says so and stays", async ({

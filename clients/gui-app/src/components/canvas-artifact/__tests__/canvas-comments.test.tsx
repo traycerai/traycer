@@ -462,6 +462,7 @@ describe("<CanvasCommentIndex /> showing an attached comment's board", () => {
         requestAttachedCommentReveal(PLACE, {
           boardPath: BOARD,
           element: attachedElement({}),
+          servedSha256: null,
         }),
       );
       act(() => registry.setView({ ...view }));
@@ -526,6 +527,7 @@ describe("<CanvasCommentIndex /> showing an attached comment's board", () => {
         requestAttachedCommentReveal(PLACE, {
           boardPath: BOARD,
           element: on,
+          servedSha256: null,
         }),
       );
 

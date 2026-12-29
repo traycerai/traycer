@@ -27,6 +27,7 @@ const CHAT = "chat-phone";
 const PLACE = {
   boardPath: CANVAS_COMMENT.source.boardPath,
   element: PAY_BUTTON,
+  servedSha256: null,
 };
 
 let viewTabId = "";

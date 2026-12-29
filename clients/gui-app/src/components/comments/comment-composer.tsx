@@ -1,4 +1,4 @@
-import type { SharedCommentComposerDraft } from "./canvas-comment-drafts";
+import type { SharedCommentComposerDraft } from "./thread-drafts";
 import {
   useCallback,
   useEffectEvent,

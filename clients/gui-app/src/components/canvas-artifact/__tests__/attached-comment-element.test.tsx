@@ -37,7 +37,9 @@ import {
   BOARD,
   BOARD_HTML,
   installLiveCommentHooks,
+  commentAndSave,
   openLiveBoardsInTile,
+  sha256,
   type LiveBoards,
 } from "./live-board-test-support";
 
@@ -57,11 +59,17 @@ const HIDDEN = "This element is hidden right now";
 /** Where the second paragraph of `BOARD_HTML` starts, and its selector. */
 const OFFSET = BOARD_HTML.indexOf("<p>Two");
 const SELECTOR = "main > p:nth-of-type(2)";
+const FIRST_SELECTOR = "main > p:nth-of-type(1)";
+/** The revision of the board as it is opened, and one something else made. */
+const REVISION = sha256(BOARD_HTML);
+const OTHER_REVISION = sha256("<main></main>");
 
 interface DrawnElement {
-  readonly marker: number;
+  /** `null` for one the page's script drew. */
+  readonly marker: number | null;
   readonly selector: string;
   readonly tid: string | null;
+  readonly htmlId: string | null;
   readonly text: string;
   readonly drawn: boolean;
 }
@@ -71,6 +79,7 @@ function paragraph(overrides: Partial<DrawnElement>): DrawnElement {
     marker: OFFSET,
     selector: SELECTOR,
     tid: null,
+    htmlId: null,
     text: "Two",
     drawn: true,
     ...overrides,
@@ -94,6 +103,12 @@ class DrawnPage {
   readonly elements: DrawnElement[];
   /** The element whose text the reader has selected in the page. */
   selectedText: DrawnElement | null = null;
+  /** Runs once it has answered a scroll, as its script can redraw then. */
+  onReveal: () => void = () => undefined;
+  refusesReveal = false;
+  /** How many descriptions it still answers with no element. */
+  undescribed = 0;
+  boxesNothing = false;
   private handled: number;
   private hasScrolled = false;
   /** What it was asked to describe after a scroll, where it keeps that back. */
@@ -156,8 +171,10 @@ class DrawnPage {
     return canvasElement({
       marker: element.marker,
       tid: element.tid,
+      elementId: element.htmlId,
       selector: element.selector,
       textPreview: element.text,
+      generated: element.marker === null,
     });
   }
 
@@ -165,19 +182,23 @@ class DrawnPage {
     const element = this.find(params);
     switch (method) {
       case "traycer/canvas/describe-element":
+        if (this.undescribed > 0) {
+          this.undescribed -= 1;
+          return { element: null };
+        }
         return {
           element: element === undefined ? null : this.describe(element),
         };
       case "traycer/canvas/element-box":
         return {
           box:
-            element === undefined
+            element === undefined || this.boxesNothing
               ? null
               : { x: 0, y: 0, width: 50, height: 20 },
           drawn: element?.drawn === true,
         };
       case "traycer/canvas/reveal-element":
-        return { revealed: element !== undefined };
+        return { revealed: element !== undefined && !this.refusesReveal };
       case "traycer/canvas/clear-text-selection":
         this.selectedText = null;
         return {};
@@ -207,6 +228,7 @@ class DrawnPage {
       id,
       result: { ...result, nonce: params.nonce },
     });
+    if (method === "traycer/canvas/reveal-element") this.onReveal();
     // The page reports the text still selected in it once it is told which
     // element text is picked in.
     const selected = this.selectedText;
@@ -276,7 +298,11 @@ async function openBoard(elements: readonly DrawnElement[]): Promise<{
   return { boards, page };
 }
 
-function press(element: CanvasElementCapture): void {
+/** `servedSha256` is the revision of the board the comment was made on. */
+function press(
+  element: CanvasElementCapture,
+  servedSha256: string | null,
+): void {
   act(() =>
     requestAttachedCommentReveal(
       {
@@ -285,7 +311,7 @@ function press(element: CanvasElementCapture): void {
         viewTabId: "tab-1",
         tileInstanceId: "tile-1",
       },
-      { boardPath: BOARD, element },
+      { boardPath: BOARD, element, servedSha256 },
     ),
   );
 }
@@ -306,27 +332,37 @@ function pickFirstParagraph(boards: LiveBoards): void {
 describe("finding the element of an attached comment on its board", () => {
   it.each([
     {
-      found: "by its id, though its words changed",
+      found: "by its Traycer id, though its words and offset changed",
       drawn: paragraph({ tid: "two", text: "Rewritten", marker: 900 }),
       attached: attachedParagraph({ tid: "two" }),
+      servedSha256: null,
       locator: { tid: "two" },
     },
     {
-      found: "without an id by its offset in the file",
+      found: "by its offset in the file the comment was made on",
       drawn: paragraph({ selector: "main > p:last-child" }),
       attached: attachedParagraph({}),
+      servedSha256: REVISION,
       locator: { marker: OFFSET },
     },
     {
-      found: "by its selector once the offset moved",
-      drawn: paragraph({ marker: OFFSET + 40 }),
-      attached: attachedParagraph({}),
+      found: "by its HTML id after something else changed the file",
+      drawn: paragraph({ selector: "#two", htmlId: "two", marker: 900 }),
+      attached: attachedParagraph({ selector: "#two", elementId: "two" }),
+      servedSha256: OTHER_REVISION,
+      locator: { selector: "#two" },
+    },
+    {
+      found: "by its selector when a script drew it",
+      drawn: paragraph({ marker: null }),
+      attached: attachedParagraph({ sourceRange: null }),
+      servedSha256: REVISION,
       locator: { selector: SELECTOR },
     },
   ])("is scrolled to and selected, found $found", async (scenario) => {
     const { page } = await openBoard([scenario.drawn]);
 
-    press(scenario.attached);
+    press(scenario.attached, scenario.servedSha256);
     await pass(page, 100);
 
     expect(page.scrolls()).toEqual([scenario.locator]);
@@ -339,10 +375,76 @@ describe("finding the element of an attached comment on its board", () => {
     expect(notices()).toEqual([]);
   });
 
-  it("leaves alone another element now at its offset and selector, and says so once after a while", async () => {
-    const { page } = await openBoard([paragraph({ text: "Other words" })]);
+  it("is found by its offset after a comment's id was written earlier in the file", async () => {
+    const boards = await openLiveBoardsInTile(session, { [BOARD]: BOARD_HTML });
+    await commentAndSave(session, boards, 0, "On the first one");
+    await boards.show(BOARD);
+    const shifted = boards.files.text(BOARD).indexOf("<p>Two");
+    expect(shifted).toBeGreaterThan(OFFSET);
+    const page = new DrawnPage(boards.page(BOARD).served, [
+      paragraph({ marker: shifted }),
+    ]);
 
-    press(attachedParagraph({}));
+    press(attachedParagraph({}), REVISION);
+    await pass(page, 100);
+
+    expect(page.scrolls()).toEqual([{ marker: shifted }]);
+    expect(selection()?.element.marker).toBe(shifted);
+    expect(notices()).toEqual([]);
+  });
+
+  it.each([
+    {
+      left: "another element with other words at its place",
+      drawn: [paragraph({ text: "Other words" })],
+      attached: attachedParagraph({}),
+      servedSha256: REVISION,
+    },
+    {
+      left: "a row with the same words that changed places with it",
+      drawn: [
+        paragraph({ marker: BOARD_HTML.indexOf("<p>One") }),
+        paragraph({ selector: FIRST_SELECTOR }),
+      ],
+      attached: attachedParagraph({}),
+      servedSha256: OTHER_REVISION,
+    },
+    {
+      left: "an equal row that stands where its deleted row was",
+      drawn: [paragraph({})],
+      attached: attachedParagraph({}),
+      servedSha256: OTHER_REVISION,
+    },
+    {
+      left: "an equal element with another Traycer id at its place",
+      drawn: [paragraph({ tid: "bob" })],
+      attached: attachedParagraph({ tid: "ada" }),
+      servedSha256: REVISION,
+    },
+    {
+      left: "an equal element where the comment's revision is unknown",
+      drawn: [paragraph({})],
+      attached: attachedParagraph({}),
+      servedSha256: null,
+    },
+    {
+      left: "an element only placed under an HTML id, in a changed file",
+      drawn: [paragraph({ selector: "#people > p" })],
+      attached: attachedParagraph({ selector: "#people > p" }),
+      servedSha256: OTHER_REVISION,
+    },
+    {
+      left: "its HTML id on an element with other words, in a changed file",
+      drawn: [
+        paragraph({ selector: "#two", htmlId: "two", text: "Other words" }),
+      ],
+      attached: attachedParagraph({ selector: "#two", elementId: "two" }),
+      servedSha256: OTHER_REVISION,
+    },
+  ])("leaves alone $left, and says so once after a while", async (scenario) => {
+    const { page } = await openBoard(scenario.drawn);
+
+    press(scenario.attached, scenario.servedSha256);
     await pass(page, 800);
     expect(notices()).toEqual([]);
 
@@ -355,10 +457,68 @@ describe("finding the element of an attached comment on its board", () => {
     expect(selection()).toBeNull();
   });
 
+  it("says an element the page has no box for was changed or removed", async () => {
+    const { page } = await openBoard([paragraph({})]);
+    page.boxesNothing = true;
+
+    press(attachedParagraph({}), REVISION);
+    await pass(page, 2_500);
+
+    expect(notices()).toEqual([CHANGED]);
+    expect(page.scrolls()).toEqual([]);
+    expect(selection()).toBeNull();
+  });
+
+  it("stops trying to scroll to an element after a while, and says so once", async () => {
+    const { page } = await openBoard([paragraph({})]);
+    page.refusesReveal = true;
+
+    press(attachedParagraph({}), REVISION);
+    await pass(page, 800);
+    expect(notices()).toEqual([]);
+    await pass(page, 1_200);
+    expect(notices()).toEqual([CHANGED]);
+    const tries = page.scrolls().length;
+    expect(tries).toBeGreaterThan(1);
+
+    await pass(page, 3_000);
+    expect(page.scrolls()).toHaveLength(tries);
+    expect(notices()).toEqual([CHANGED]);
+    expect(selection()).toBeNull();
+  });
+
+  it.each([
+    {
+      redraw: "puts another element at its place",
+      onReveal: (page: DrawnPage) => {
+        page.elements.splice(0, 1, paragraph({ text: "Other words" }));
+      },
+    },
+    {
+      redraw: "has no element there for a moment",
+      onReveal: (page: DrawnPage) => {
+        page.undescribed = 1;
+      },
+    },
+  ])(
+    "is scrolled to once and not selected when the page then $redraw",
+    async (scenario) => {
+      const { page } = await openBoard([paragraph({})]);
+      page.onReveal = () => scenario.onReveal(page);
+
+      press(attachedParagraph({}), REVISION);
+      await pass(page, 3_000);
+
+      expect(page.scrolls()).toHaveLength(1);
+      expect(selection()).toBeNull();
+      expect(notices()).toEqual([CHANGED]);
+    },
+  );
+
   it("finds an element the page's script draws a moment later", async () => {
     const { page } = await openBoard([]);
 
-    press(attachedParagraph({}));
+    press(attachedParagraph({}), REVISION);
     await pass(page, 500);
     expect(selection()).toBeNull();
     page.elements.push(paragraph({}));
@@ -372,7 +532,7 @@ describe("finding the element of an attached comment on its board", () => {
   it("says an element that is not drawn is hidden, after a while", async () => {
     const { page } = await openBoard([paragraph({ drawn: false })]);
 
-    press(attachedParagraph({}));
+    press(attachedParagraph({}), REVISION);
     await pass(page, 800);
     expect(notices()).toEqual([]);
     await pass(page, 1_500);
@@ -386,7 +546,7 @@ describe("finding the element of an attached comment on its board", () => {
 describe("after the element of an attached comment was shown", () => {
   it("stays where the reader has it through a new revision and a reload, until pressed again", async () => {
     const { boards, page } = await openBoard([paragraph({})]);
-    press(attachedParagraph({}));
+    press(attachedParagraph({}), REVISION);
     await pass(page, 100);
     expect(page.scrolls()).toHaveLength(1);
     act(() => useCanvasSelectionStore.getState().clear());
@@ -408,17 +568,33 @@ describe("after the element of an attached comment was shown", () => {
     expect(reloaded.scrolls()).toEqual([]);
     expect(selection()).toBeNull();
 
-    press(attachedParagraph({}));
+    press(attachedParagraph({}), sha256(boards.files.text(BOARD)));
     await pass(reloaded, 100);
 
     expect(reloaded.scrolls()).toEqual([{ marker: OFFSET }]);
     expect(selection()?.element.marker).toBe(OFFSET);
   });
 
+  it("is let go, found by its place alone, once another revision is shown", async () => {
+    const { boards, page } = await openBoard([paragraph({})]);
+    press(attachedParagraph({}), REVISION);
+    await pass(page, 100);
+    expect(selection()?.element.marker).toBe(OFFSET);
+
+    boards.files.write(BOARD, `${BOARD_HTML}<footer></footer>`);
+    await boards.show(BOARD);
+    await boards.serveReplacement(BOARD);
+    const revised = new DrawnPage(boards.page(BOARD).served, [paragraph({})]);
+    await pass(revised, 500);
+
+    expect(revised.scrolls()).toEqual([]);
+    expect(selection()).toBeNull();
+  });
+
   it("does nothing once the person chose another tile before the page answered", async () => {
     const { page } = await openBoard([paragraph({})]);
 
-    press(attachedParagraph({}));
+    press(attachedParagraph({}), REVISION);
     act(() => personChoosesTile(EPIC_ID, "tab-1", "tile-2"));
     await pass(page, 1_500);
 
@@ -430,7 +606,7 @@ describe("after the element of an attached comment was shown", () => {
   it("does nothing once the person chose another tile while the element was still looked for", async () => {
     const { page } = await openBoard([]);
 
-    press(attachedParagraph({}));
+    press(attachedParagraph({}), REVISION);
     await pass(page, 500);
     act(() => personChoosesTile(EPIC_ID, "tab-1", "tile-2"));
     page.elements.push(paragraph({}));
@@ -444,12 +620,12 @@ describe("after the element of an attached comment was shown", () => {
   it("leaves the person's own pick selected when the element is drawn after it", async () => {
     const other = paragraph({
       marker: BOARD_HTML.indexOf("<p>One"),
-      selector: "main > p:nth-of-type(1)",
+      selector: FIRST_SELECTOR,
       text: "One",
     });
     const { boards, page } = await openBoard([other]);
 
-    press(attachedParagraph({}));
+    press(attachedParagraph({}), REVISION);
     await pass(page, 500);
     pickFirstParagraph(boards);
     page.elements.push(paragraph({}));
@@ -471,12 +647,16 @@ describe("after the element of an attached comment was shown", () => {
       artifactId: ARTIFACT_ID,
       tileInstanceId: "tile-3",
     };
-    const place = { boardPath: BOARD, element: attachedParagraph({}) };
+    const place = {
+      boardPath: BOARD,
+      element: attachedParagraph({}),
+      servedSha256: REVISION,
+    };
     act(() =>
       requestAttachedCommentReveal({ ...other, viewTabId: "tab-2" }, place),
     );
 
-    press(attachedParagraph({}));
+    press(attachedParagraph({}), REVISION);
     await pass(page, 100);
     expect(selection()?.element.marker).toBe(OFFSET);
 
@@ -500,7 +680,7 @@ describe("after the element of an attached comment was shown", () => {
     // Also from the reads of `settle`, which the new revision is served through.
     boards.page(BOARD).silent.add("traycer/canvas/describe-element");
     page.keepDescriptionsAfterScroll();
-    press(attachedParagraph({}));
+    press(attachedParagraph({}), REVISION);
     await pass(page, 100);
     expect(page.scrolls()).toHaveLength(1);
     expect(page.keptDescriptions()).toBe(1);
@@ -520,7 +700,7 @@ describe("after the element of an attached comment was shown", () => {
 
   it("is not shown by a page that opens after the board's page failed", async () => {
     const { boards, page } = await openBoard([]);
-    press(attachedParagraph({}));
+    press(attachedParagraph({}), REVISION);
     await pass(page, 200);
 
     // A page that loads a second time is one the app no longer trusts.
@@ -551,7 +731,7 @@ describe("after the element of an attached comment was shown", () => {
     async (scenario) => {
       const { page } = await openBoard([paragraph({})]);
       page.keepDescriptionsAfterScroll();
-      press(attachedParagraph({}));
+      press(attachedParagraph({}), REVISION);
       await pass(page, 100);
       expect(page.scrolls()).toHaveLength(1);
       expect(page.keptDescriptions()).toBe(1);
@@ -567,12 +747,12 @@ describe("after the element of an attached comment was shown", () => {
   it("leaves the person's own pick selected when the page describes the element late", async () => {
     const other = paragraph({
       marker: BOARD_HTML.indexOf("<p>One"),
-      selector: "main > p:nth-of-type(1)",
+      selector: FIRST_SELECTOR,
       text: "One",
     });
     const { boards, page } = await openBoard([other, paragraph({})]);
     page.keepDescriptionsAfterScroll();
-    press(attachedParagraph({}));
+    press(attachedParagraph({}), REVISION);
     await pass(page, 100);
     expect(page.scrolls()).toHaveLength(1);
     expect(page.keptDescriptions()).toBe(1);
@@ -589,19 +769,21 @@ describe("after the element of an attached comment was shown", () => {
     const old = boards.page(BOARD);
     old.silent.add("traycer/canvas/describe-element");
 
-    press(attachedParagraph({}));
+    press(attachedParagraph({ tid: "two" }), REVISION);
     await boards.settle();
     boards.files.write(BOARD, `${BOARD_HTML}<footer></footer>`);
     await boards.show(BOARD);
     await boards.serveReplacement(BOARD);
-    const revised = new DrawnPage(boards.page(BOARD).served, [paragraph({})]);
+    const revised = new DrawnPage(boards.page(BOARD).served, [
+      paragraph({ tid: "two" }),
+    ]);
     expect(revised.served).not.toBe(old.served);
     await pass(revised, 1_500);
 
     expect(old.served.requests.map(({ method }) => method)).not.toContain(
       "traycer/canvas/reveal-element",
     );
-    expect(revised.scrolls()).toEqual([{ marker: OFFSET }]);
+    expect(revised.scrolls()).toEqual([{ tid: "two" }]);
     expect(selection()?.element.marker).toBe(OFFSET);
     expect(notices()).toEqual([]);
   });
@@ -611,7 +793,7 @@ describe("after the element of an attached comment was shown", () => {
     boards.close();
     await boards.reopen();
 
-    press(attachedParagraph({}));
+    press(attachedParagraph({}), REVISION);
     await advance(1_500);
     expect(notices()).toEqual([]);
     await boards.serve(BOARD);
@@ -623,21 +805,26 @@ describe("after the element of an attached comment was shown", () => {
     expect(notices()).toEqual([]);
   });
 
-  it("lets go of text selected in the page first, so no comment box opens", async () => {
+  it("lets go of text selected in the page before selecting the element, so no comment box opens", async () => {
     const drawn = paragraph({});
     const { page } = await openBoard([drawn]);
     page.selectedText = drawn;
 
-    press(attachedParagraph({}));
+    press(attachedParagraph({}), REVISION);
     await pass(page, 500);
 
-    const order = page.served.requests.map(({ method }) => method);
-    expect(
-      order.indexOf("traycer/canvas/clear-text-selection"),
-    ).toBeGreaterThan(-1);
-    expect(order.indexOf("traycer/canvas/clear-text-selection")).toBeLessThan(
-      order.indexOf("traycer/canvas/reveal-element"),
+    const { requests } = page.served;
+    const letGo = requests.findIndex(
+      ({ method }) => method === "traycer/canvas/clear-text-selection",
     );
+    // From here the page reports text selected in it as picked in the element.
+    const pickedIn = requests.findIndex(
+      ({ method, params }) =>
+        method === "traycer/canvas/set-text-selection-target" &&
+        params.target !== null,
+    );
+    expect(letGo).toBeGreaterThan(-1);
+    expect(letGo).toBeLessThan(pickedIn);
     expect(selection()?.element.marker).toBe(OFFSET);
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(useAnchoredDraftStore.getState().byEpicId).toEqual({});
@@ -654,7 +841,7 @@ describe("after the element of an attached comment was shown", () => {
     const page = new DrawnPage(boards.page(BOARD).served, [paragraph({})]);
     page.selectedText = paragraph({});
 
-    press(attachedParagraph({}));
+    press(attachedParagraph({}), REVISION);
     await pass(page, 500);
 
     expect(selection()?.element.marker).toBe(OFFSET);

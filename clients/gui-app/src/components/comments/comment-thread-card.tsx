@@ -10,11 +10,11 @@ import {
   type ReactNode,
 } from "react";
 import {
-  CanvasCommentDraftContext,
-  EMPTY_CANVAS_THREAD_DRAFT,
+  ThreadDraftContext,
+  EMPTY_THREAD_DRAFT,
   type SharedCommentComposerDraft,
-  type CanvasCommentDraftStore,
-} from "./canvas-comment-drafts";
+  type ThreadDraftStore,
+} from "./thread-drafts";
 import { MoreHorizontal, CheckCircle2, RotateCcw, Trash2 } from "lucide-react";
 import { type JsonContent } from "@traycer/protocol/common/registry";
 import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schemas";
@@ -74,12 +74,12 @@ import {
 import "@/lib/composer/tiptap-json-content";
 
 function sharedComposerDraft(
-  store: CanvasCommentDraftStore | null,
+  store: ThreadDraftStore | null,
   threadId: string,
   commentId: string | null,
 ): SharedCommentComposerDraft | undefined {
   if (store === null) return undefined;
-  const draft = store.getState().threads[threadId] ?? EMPTY_CANVAS_THREAD_DRAFT;
+  const draft = store.getState().threads[threadId] ?? EMPTY_THREAD_DRAFT;
   const edit = draft.edit;
   if (commentId !== null && edit?.commentId !== commentId) return undefined;
   return {
@@ -87,8 +87,7 @@ function sharedComposerDraft(
     dirty: commentId === null ? draft.reply !== null : edit?.dirty === true,
     pending: false,
     onChange: (content, empty) => {
-      const current =
-        store.getState().threads[threadId] ?? EMPTY_CANVAS_THREAD_DRAFT;
+      const current = store.getState().threads[threadId] ?? EMPTY_THREAD_DRAFT;
       if (commentId === null)
         store
           .getState()
@@ -106,11 +105,10 @@ function useCommentDraft(
   threadId: string,
   returnedEdit: PendingThreadChange | undefined,
 ) {
-  const sharedStore = useContext(CanvasCommentDraftContext);
+  const sharedStore = useContext(ThreadDraftContext);
   const shared = useSyncExternalStore(
     (listener) => sharedStore?.subscribe(listener) ?? (() => undefined),
-    () =>
-      sharedStore?.getState().threads[threadId] ?? EMPTY_CANVAS_THREAD_DRAFT,
+    () => sharedStore?.getState().threads[threadId] ?? EMPTY_THREAD_DRAFT,
   );
   const [localEditingComment, setEditingComment] = useState<{
     readonly commentId: string;
@@ -125,7 +123,7 @@ function useCommentDraft(
       return;
     }
     const state = sharedStore.getState();
-    const draft = state.threads[threadId] ?? EMPTY_CANVAS_THREAD_DRAFT;
+    const draft = state.threads[threadId] ?? EMPTY_THREAD_DRAFT;
     // The other card may have taken the draft before this effect runs.
     if (draft.edit !== null) return;
     const { commentId, content } = returnedEdit.variables;

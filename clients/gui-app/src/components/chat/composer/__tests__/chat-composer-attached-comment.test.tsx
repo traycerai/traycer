@@ -65,6 +65,8 @@ vi.mock("@/components/home/composer/composer-shell", () => ({
   ),
 }));
 
+import { canvasSelectionAnnotationRecord } from "@/components/canvas-artifact/canvas-annotation-send";
+import { canvasElement } from "@/components/canvas-artifact/__tests__/canvas-edit-test-support";
 import { NO_PROVIDER_FALLBACK } from "@/components/chat/fallback/fallback-state";
 import {
   CANVAS_ARTIFACT_ID,
@@ -258,6 +260,7 @@ function expectMessageKept(
 const PAYMENT_PLACE = {
   boardPath: "boards/payment.html",
   element: PAY_BUTTON,
+  servedSha256: null,
 };
 
 describe("the chip of an attached comment above a chat's box", () => {
@@ -273,6 +276,43 @@ describe("the chip of an attached comment above a chat's box", () => {
     expect(surfaceOf(CANVAS_ARTIFACT_ID).places).toEqual([PAYMENT_PLACE]);
     expectMessageKept(box, content, CANVAS_COMMENT);
     expect(document.activeElement).toBe(box);
+  });
+
+  it("asks for the element on the file revision the comment was made on", async () => {
+    const record = canvasSelectionAnnotationRecord(
+      {
+        epicId: TASK,
+        artifactId: CANVAS_ARTIFACT_ID,
+        artifactTitle: "Checkout",
+        artifactType: "canvas",
+        hostId: "test-host",
+        viewTabId,
+      },
+      {
+        artifactId: CANVAS_ARTIFACT_ID,
+        boardPath: "boards/payment.html",
+        page: null,
+        servedSha256: "sha-commented",
+        // Drawn by a script, so the record needs no source text.
+        element: canvasElement({ generated: true }),
+        textRange: null,
+      },
+      { source: undefined, authority: null },
+      "Make this bigger",
+    );
+    await typeAndAttach(record);
+
+    await userEvent.click(
+      screen.getByRole("button", { name: CANVAS_CHIP_NAME }),
+    );
+
+    expect(surfaceOf(CANVAS_ARTIFACT_ID).places).toEqual([
+      {
+        boardPath: "boards/payment.html",
+        element: record.elements[0],
+        servedSha256: "sha-commented",
+      },
+    ]);
   });
 
   it.each([

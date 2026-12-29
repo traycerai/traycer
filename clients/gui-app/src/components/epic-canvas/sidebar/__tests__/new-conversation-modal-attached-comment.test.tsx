@@ -464,7 +464,11 @@ describe("a New bot dialog with an attached comment", () => {
     });
     disposers.push(surface.dispose);
     expect(surface.places).toEqual([
-      { boardPath: CANVAS_COMMENT.source.boardPath, element: PAY_BUTTON },
+      {
+        boardPath: CANVAS_COMMENT.source.boardPath,
+        element: PAY_BUTTON,
+        servedSha256: null,
+      },
     ]);
   });
 

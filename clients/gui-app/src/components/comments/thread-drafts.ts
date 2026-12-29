@@ -11,7 +11,7 @@ export interface SharedCommentComposerDraft {
   readonly onChange: (content: JsonContent, empty: boolean) => void;
 }
 
-interface CanvasThreadDraft {
+interface ThreadDraft {
   readonly reply: JsonContent | null;
   readonly edit: {
     readonly commentId: string;
@@ -19,28 +19,27 @@ interface CanvasThreadDraft {
     readonly dirty: boolean;
   } | null;
 }
-export const EMPTY_CANVAS_THREAD_DRAFT: CanvasThreadDraft = {
+export const EMPTY_THREAD_DRAFT: ThreadDraft = {
   reply: null,
   edit: null,
 };
-interface CanvasCommentDraftState {
-  readonly threads: Readonly<Record<string, CanvasThreadDraft | undefined>>;
-  readonly update: (threadId: string, draft: CanvasThreadDraft) => void;
+interface ThreadDraftState {
+  readonly threads: Readonly<Record<string, ThreadDraft | undefined>>;
+  readonly update: (threadId: string, draft: ThreadDraft) => void;
 }
-export type CanvasCommentDraftStore = StoreApi<CanvasCommentDraftState>;
-export const CanvasCommentDraftContext =
-  createContext<CanvasCommentDraftStore | null>(null);
+export type ThreadDraftStore = StoreApi<ThreadDraftState>;
+export const ThreadDraftContext = createContext<ThreadDraftStore | null>(null);
 
 // The normal and fullscreen sidebars belong to the same Epic session client.
 // Weak ownership releases drafts with that session; panel unmounts do not.
 const sessions = new WeakMap<
   HostClient<HostRpcRegistry>,
-  Map<string, CanvasCommentDraftStore>
+  Map<string, ThreadDraftStore>
 >();
-export function canvasCommentDraftStore(
+export function threadDraftStore(
   client: HostClient<HostRpcRegistry>,
   scope: string,
-): CanvasCommentDraftStore {
+): ThreadDraftStore {
   let scopes = sessions.get(client);
   if (scopes === undefined) {
     scopes = new Map();
@@ -48,7 +47,7 @@ export function canvasCommentDraftStore(
   }
   const existing = scopes.get(scope);
   if (existing !== undefined) return existing;
-  const store = createStore<CanvasCommentDraftState>((set) => ({
+  const store = createStore<ThreadDraftState>((set) => ({
     threads: {},
     update: (threadId, draft) =>
       set((state) => {

@@ -38,9 +38,9 @@ import { createAppQueryClient } from "@/lib/query-client";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { useEpicCommentThreadsForClient } from "@/hooks/comments/use-epic-comment-threads";
 import {
-  CanvasCommentDraftContext,
-  canvasCommentDraftStore,
-} from "@/components/comments/canvas-comment-drafts";
+  ThreadDraftContext,
+  threadDraftStore,
+} from "@/components/comments/thread-drafts";
 import { CommentThreadCard } from "@/components/comments/comment-thread-card";
 import { useThreadsWithPending } from "@/hooks/comments/use-threads-with-pending";
 import { SAVE_COMMENT_FAILED } from "@/lib/comments/pending-comment-text";
@@ -963,13 +963,13 @@ describe("<CommentThreadCard /> resolving closes the card", () => {
 
 describe("<CommentThreadCard /> sharing a draft across two mounted instances", () => {
   // The normal left panel and the fullscreen sidebar mount their own
-  // `CommentThreadCard` for the same thread; `CanvasCommentDraftContext`
-  // (canvas-comment-drafts.ts) is what makes the SAME in-progress reply or
+  // `CommentThreadCard` for the same thread; `ThreadDraftContext`
+  // (thread-drafts.ts) is what makes the SAME in-progress reply or
   // edit show in both rather than only in whichever one the person is
   // looking at. The host is real, same as the suites above - only the
   // outcome of the one in-flight request is what the test decides.
   function pairElement(showFirst: boolean) {
-    const drafts = canvasCommentDraftStore(hostClient, "shared-pair");
+    const drafts = threadDraftStore(hostClient, "shared-pair");
     const card = (
       <ShownThreadCard
         epicId={EPIC_ID}
@@ -989,10 +989,10 @@ describe("<CommentThreadCard /> sharing a draft across two mounted instances", (
     return (
       <QueryClientProvider client={queryClient}>
         <EpicSessionContext.Provider value={epicHandle}>
-          <CanvasCommentDraftContext value={drafts}>
+          <ThreadDraftContext value={drafts}>
             {showFirst ? card : null}
             {card}
-          </CanvasCommentDraftContext>
+          </ThreadDraftContext>
         </EpicSessionContext.Provider>
       </QueryClientProvider>
     );
