@@ -1,4 +1,3 @@
-import { useCanStartRowAction } from "@/components/chat/chat-timeline-row-share";
 import { useState, type MouseEvent, type ReactNode } from "react";
 import { ArrowUpRight, Check } from "lucide-react";
 import { toast } from "sonner";
@@ -361,7 +360,6 @@ interface ChangeAnswersProps {
 }
 
 function ChangeAnswers(props: ChangeAnswersProps): ReactNode {
-  const canStart = useCanStartRowAction();
   const { always, change, onSavedAlways, requestId, session, settlement } =
     props;
   const wrapLabel = change.provider === "jira";
@@ -377,7 +375,7 @@ function ChangeAnswers(props: ChangeAnswersProps): ReactNode {
     ? (pressed ?? heldAnswer(settlement, always?.granted === true))
     : null;
   function press(given: "no" | "yes"): void {
-    if (held || !canStart()) return;
+    if (held) return;
     setPressed(given);
     setUnsaved(false);
     session.decideRequest(
@@ -387,7 +385,7 @@ function ChangeAnswers(props: ChangeAnswersProps): ReactNode {
     );
   }
   function pressAlways(standing: ChangeAlways): void {
-    if (held || !canStart()) return;
+    if (held) return;
     const release = saving.take("always");
     if (release === null) return;
     setPressed("always");
@@ -559,11 +557,10 @@ function OutcomeAction(props: {
   readonly url: string | null;
 }): ReactNode {
   const { always, url } = props;
-  const canStart = useCanStartRowAction();
   const openLink = useOpenLink();
   const [unsaved, setUnsaved] = useState(false);
   function askAgain({ askAgain: takeBack, pending }: ChangeAlways): void {
-    if (pending || !canStart()) return;
+    if (pending) return;
     setUnsaved(false);
     takeBack().catch(() => setUnsaved(true));
   }

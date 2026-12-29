@@ -1,4 +1,3 @@
-import { useCanStartRowAction } from "@/components/chat/chat-timeline-row-share";
 import { useEffect, useRef, useState } from "react";
 import { isNoOpCheckpointEntry } from "@traycer/protocol/persistence/epic/checkpoint-manifests";
 import type {
@@ -64,7 +63,6 @@ export function RestoreCheckpointDialog(props: RestoreCheckpointDialogProps) {
 
 function RestoreCheckpointDialogContent(props: RestoreCheckpointDialogProps) {
   const { hasLaterOverlappingChanges, manifest, onOpenChange, open } = props;
-  const canStart = useCanStartRowAction();
   const submittedCheckpointIdRef = useRef<string | null>(null);
   const restore = useChatRestoreContext();
   // No-op entries (a path touched but left net-unchanged this turn) are not
@@ -184,7 +182,6 @@ function RestoreCheckpointDialogContent(props: RestoreCheckpointDialogProps) {
             size="sm"
             disabled={restoreConfirmDisabled(state, restore)}
             onClick={() => {
-              if (!canStart()) return;
               submittedCheckpointIdRef.current = manifest.checkpointId;
               if (
                 restore?.restoreCheckpoint(

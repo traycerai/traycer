@@ -1,4 +1,3 @@
-import { useCanStartRowAction } from "@/components/chat/chat-timeline-row-share";
 import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
 import {
   appendBlocks,
@@ -200,7 +199,6 @@ function OpenQuestionCard(props: {
   readonly askedAt: number | null;
 }): ReactNode {
   const { requestId, input, session } = props;
-  const canStart = useCanStartRowAction();
   const { live, draft } = session;
   const address = useQuestionAddress();
   const mayAnswer =
@@ -219,8 +217,7 @@ function OpenQuestionCard(props: {
   }));
   const given = answersGiven(answers);
   const send = (answerList: typeof answers | null): void => {
-    if (!canStart() || session.requestAnswer(requestId, answerList) === null)
-      return;
+    if (session.requestAnswer(requestId, answerList) === null) return;
     updateRequestDraft(requestId, (current) => ({
       ...current,
       sent: answerList === null ? "skip" : "send",
@@ -230,7 +227,6 @@ function OpenQuestionCard(props: {
   // delay and the next page with the request rather than a mounted button.
   function choose(page: number, optionId: string) {
     if (
-      !canStart() ||
       !mayAnswer ||
       session.busy ||
       (readRequestDraft(requestId)?.highlight ?? null) !== null
@@ -691,7 +687,6 @@ function InterruptNow(props: {
   readonly requestId: string;
   readonly session: InterruptSession;
 }): ReactNode {
-  const canStart = useCanStartRowAction();
   const { session } = props;
   if (
     !session.running ||
@@ -706,9 +701,7 @@ function InterruptNow(props: {
       size="xs"
       variant="outline"
       disabled={session.interrupting}
-      onClick={() => {
-        if (canStart()) session.interruptRequestNow(props.requestId);
-      }}
+      onClick={() => session.interruptRequestNow(props.requestId)}
     >
       Interrupt now
       {session.interrupting ? (

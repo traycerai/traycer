@@ -1,6 +1,4 @@
 import {
-  createContext,
-  use,
   useCallback,
   useLayoutEffect,
   useRef,
@@ -11,17 +9,10 @@ import type { ChatMessageActions } from "@/components/chat/chat-message";
 import type { NextStepActionHandler } from "@/components/chat/segments/next-steps-action-group";
 import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
 
-// Only new mutations consult the freeze. Already started actions finish once under host validation.
-export const CanStartRowAction = createContext<() => boolean>(() => true);
-export function useCanStartRowAction() {
-  return use(CanStartRowAction);
-}
-
 /** What the timeline hands every row. */
 export interface ChatTimelineRowSharedState {
   readonly taskTitle: string;
   readonly backgroundToolBlockIds: ReadonlySet<string>;
-  readonly canActOnRow?: ((id: string) => boolean) | undefined;
   readonly getMessageActions: (
     message: ChatMessageModel,
   ) => ChatMessageActions | null;
@@ -44,7 +35,6 @@ export interface ChatTimelineRowSharedStore {
 
 /** What one row draws from the shared state. */
 export interface ChatTimelineRowShare {
-  readonly canStartAction: () => boolean;
   readonly actions: ChatMessageActions | null;
   readonly backgroundToolBlockIds: ReadonlySet<string>;
   readonly nextStepActions: NextStepActionHandler | null;
@@ -133,7 +123,6 @@ function shareOf(
   const { nextStepActions, backgroundToolBlockIds, onRowMount } = state;
   if (
     previous !== null &&
-    previous.sources.state.canActOnRow === state.canActOnRow &&
     sameActions(previous.sources.actions, actions, message) &&
     sameData(previous.sources.nextStepActions, nextStepActions) &&
     sameSet(previous.share.backgroundToolBlockIds, backgroundToolBlockIds) &&
@@ -146,16 +135,13 @@ function shareOf(
     return previous;
   }
   const sources = { state, message, actions, nextStepActions };
-  const allowed = () => sources.state.canActOnRow?.(sources.message.id) ?? true;
   return {
     sources,
     share: {
-      canStartAction: allowed,
-      actions: callingLatest(actions, () => sources.actions, allowed),
+      actions: callingLatest(actions, () => sources.actions),
       nextStepActions: callingLatest(
         nextStepActions,
         () => sources.nextStepActions,
-        allowed,
       ),
       backgroundToolBlockIds:
         previous !== null &&
@@ -237,27 +223,17 @@ function containsFunction(value: unknown): boolean {
  * same place in `latest()`. Data, and every part holding no function, is
  * kept as it is, so a document or a list keeps its identity.
  */
-function callingLatest<T>(
-  value: T,
-  latest: () => unknown,
-  allowed: () => boolean,
-): T {
-  return rebuilt(value, latest, [], allowed) as T;
+function callingLatest<T>(value: T, latest: () => unknown): T {
+  return rebuilt(value, latest, []) as T;
 }
 
 function rebuilt(
   value: unknown,
   latest: () => unknown,
   path: ReadonlyArray<string | number>,
-  allowed: () => boolean,
 ): unknown {
   if (typeof value === "function") {
     return (...args: unknown[]): unknown => {
-      // Pending is a render-time query. Every mutation, including next
-      // steps and actions retained by a dialog, checks the current owner.
-      const name = path.at(-1);
-      if (name !== "isPending" && !allowed())
-        return name === "onSend" ? false : undefined;
       const current = valueAt(latest(), path);
       return typeof current === "function"
         ? Reflect.apply(current, undefined, args)
@@ -267,14 +243,14 @@ function rebuilt(
   if (!containsFunction(value)) return value;
   if (Array.isArray(value)) {
     return value.map((item: unknown, index) =>
-      rebuilt(item, latest, [...path, index], allowed),
+      rebuilt(item, latest, [...path, index]),
     );
   }
   if (!isPlainRecord(value)) return value;
   return Object.fromEntries(
     Object.entries(value).map(([key, item]) => [
       key,
-      rebuilt(item, latest, [...path, key], allowed),
+      rebuilt(item, latest, [...path, key]),
     ]),
   );
 }

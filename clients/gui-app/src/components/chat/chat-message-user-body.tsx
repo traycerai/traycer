@@ -1,4 +1,3 @@
-import { useCanStartRowAction } from "@/components/chat/chat-timeline-row-share";
 import {
   ArrowUp,
   Check,
@@ -3197,11 +3196,6 @@ function UserMessageTouchMenu({
   readonly copyText: string;
   readonly structuredContent: JsonContent | null;
 }): ReactNode {
-  const canStart = useCanStartRowAction();
-  const select = (action: () => void) => (event: Event) => {
-    if (canStart()) action();
-    else event.preventDefault();
-  };
   const { onCopy } = useUserMessageCopy(copyText, structuredContent, null);
   const place = useUserMessageCornerPlace();
   const canModify = actions !== null && actions.enabled;
@@ -3248,7 +3242,7 @@ function UserMessageTouchMenu({
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
           {onEdit !== null ? (
-            <DropdownMenuItem onSelect={select(onEdit)}>
+            <DropdownMenuItem onSelect={onEdit}>
               <Pencil className="size-3.5" />
               Edit
             </DropdownMenuItem>
@@ -3264,7 +3258,7 @@ function UserMessageTouchMenu({
               {onEdit !== null || canCopy ? <DropdownMenuSeparator /> : null}
               <DropdownMenuItem
                 variant="destructive"
-                onSelect={select(onDeleteRequest)}
+                onSelect={onDeleteRequest}
               >
                 <Trash2 className="size-3.5" />
                 Delete

@@ -1871,9 +1871,8 @@ function foldedTurnKey(
   return turn;
 }
 
-// The next index can already split a reply whose old single row is
-// still published. Its slices and the steers between them occupy that
-// one seat until the manifest commits, even at the end of the screen.
+// The next index can split a reply again before its replacement is ready.
+// Keep the old published rows and skip the new slices and steers as a unit.
 const splitEndsBySeats = new WeakMap<
   NonNullable<TranscriptWindow["turnLayout"]>["rows"],
   ReadonlyMap<number, number>
@@ -1899,23 +1898,44 @@ function frozenSplitEnds(
     if (!rows) continue;
     for (const { rowId } of rows) {
       const key = assistantRowTurnKey(rowId);
-      if (key === null || position(rowId) !== undefined) continue;
+      if (key === null) continue;
       const start = position(assistantSliceRowId(key, 0, true));
-      if (start === undefined) continue;
+      if (start === undefined || ends.has(start)) continue;
       let end = start;
       for (let part = 1; ; part++) {
         const at = position(assistantSliceRowId(key, part, true));
         if (at === undefined || at <= end) break;
         end = at;
       }
-      // A steer may arrive at the end of one part, before the next slice.
-      ends.set(
-        start,
-        end === start && !window.skeletonComplete ? through : end + 1,
-      );
+      ends.set(start, afterFrozenSplit(window, end + 1, through));
     }
   }
   return ends;
+}
+
+// A delivery can stop between any two slices, even midway through
+// consecutive steers. Persisted steers carry ordinary user message IDs.
+// Defer an ambiguous suffix only until the next part tells us what follows.
+function afterFrozenSplit(
+  window: TranscriptWindow,
+  from: number,
+  through: number,
+): number {
+  let end = from;
+  while (
+    end < through &&
+    window.skeleton[end]?.rowId.startsWith(queueSteerRowId(""))
+  )
+    end++;
+  if (window.skeletonComplete) return end;
+  for (let at = end; at < through; at++) {
+    const entry = window.skeleton[at];
+    if (entry?.role !== "user" && !entry?.rowId.startsWith(queueSteerRowId("")))
+      return end;
+  }
+  // The unverified suffix may still belong to the turn even when all
+  // previously published slices already have ordinals.
+  return window.rowCount;
 }
 
 function currentIndexEnd(window: TranscriptWindow) {

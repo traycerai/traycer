@@ -4,7 +4,6 @@ import { outsideActivityView } from "@/stores/chats/outside-activity-view";
 import { WebhookRequestArrival } from "./segments/webhook/webhook-request-arrival";
 import { isReplyBubble } from "@traycer/protocol/persistence/chat-transcript/reply-bubble";
 import {
-  publishedRowOwners,
   releaseScreenForJump,
   rememberDrawnScreen,
   screenFor,
@@ -10558,15 +10557,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     readonly extended: boolean;
   } | null>(null);
 
-  // Menus and editors can outlive the render that opened them. Resolve
-  // permission at dispatch against the publication of this tile.
-  const canActOnRow = useCallback((id: string) => {
-    const window = transcriptWindowRef.current;
-    if (!window?.turns || !window.turnLayout) return false;
-    const turn = publishedRowOwners(window.turnLayout.rows).get(id);
-    return turn === undefined || !window.turns.frozen.has(turn);
-  }, []);
-
   const rowStartRef = useRef<((key: string) => HeldRowStart) | null>(null);
   const canRememberScreen =
     visible &&
@@ -11432,7 +11422,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
           onVisibleRowRangeChange={onChatTimelineVisibleRowsChange}
           taskTitle={taskTitle}
           backgroundToolBlockIds={backgroundToolBlockIds}
-          canActOnRow={transcriptWindow?.turns ? canActOnRow : undefined}
           getMessageActions={getMessageActions}
           nextStepActions={nextStepActions}
           listRef={chatTimelineRef}

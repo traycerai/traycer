@@ -1,15 +1,9 @@
-import { model } from "@/stores/chats/__tests__/transcript-list-rows-fixtures";
-import {
-  useChatTimelineRowSharedStore,
-  useChatTimelineRowShare,
-} from "../chat-timeline-row-share";
 import { WithTestQueryClient } from "@/__tests__/with-test-query-client";
 import {
   act,
   cleanup,
   fireEvent,
   render,
-  renderHook,
   screen,
   waitFor,
 } from "@testing-library/react";
@@ -471,36 +465,6 @@ describe("ChatForkDialog explicit account pick", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Select other host" }));
   }
-
-  it("confirms a fork once when its row freezes after opening the dialog", async () => {
-    let frozen = false;
-    const message = model("assistant:a");
-    const { result } = renderHook(() => {
-      const store = useChatTimelineRowSharedStore({
-        taskTitle: "chat",
-        backgroundToolBlockIds: new Set(),
-        onRowMount: undefined,
-        canActOnRow: () => !frozen,
-        getMessageActions: () => ({
-          type: "assistant",
-          fork: {
-            enabled: true,
-            pending: false,
-            onFork: () => renderForkDialog("row-a"),
-          },
-        }),
-        nextStepActions: null,
-      });
-      return useChatTimelineRowShare(store, message);
-    });
-    const { actions } = result.current;
-    if (actions?.type !== "assistant" || !actions.fork)
-      throw new Error("No fork action");
-    actions.fork.onFork();
-    frozen = true;
-    await submitFork();
-    expect(dialogMocks.createRequests).toHaveLength(1);
-  });
 
   it("F1: B takes the seed's alias, then the alias goes: the pick stays", async () => {
     renderForkDialog("row-a");

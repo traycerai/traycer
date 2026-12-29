@@ -1,4 +1,3 @@
-import { CanStartRowAction } from "../../chat-timeline-row-share";
 import { markedLine } from "@/components/chat/__tests__/marked-line-matcher";
 import {
   act,
@@ -378,22 +377,6 @@ describe("RequestPermissionCard open", () => {
       target: { value: "Not yet." },
     });
     expect(press("Don't post").getAttribute("type")).toBe("submit");
-  });
-
-  it("consults the current row at the start of a permission decision", () => {
-    const request = permissionRequest("frozen", {});
-    seatRequests(session, OWNER_ACCESS, [request]);
-    let frozen = true;
-    render(
-      <CanStartRowAction value={() => !frozen}>
-        {card(stampOf(request.id, null, null))}
-      </CanStartRowAction>,
-    );
-    fireEvent.click(press("Allow once"));
-    expect(decisions()).toHaveLength(0);
-    frozen = false;
-    fireEvent.click(press("Allow once"));
-    expect(decisions()).toHaveLength(1);
   });
 
   it("draws the request in a shell with its footer actions and sends Allow once", () => {

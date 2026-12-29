@@ -19,7 +19,6 @@ import {
 } from "@/components/sandbox-setup/sandbox-setup-transcript-model";
 import { useStableValue } from "@/hooks/ui/use-stable-value";
 import {
-  CanStartRowAction,
   useChatTimelineRowShare,
   useChatTimelineRowSharedStore,
   type ChatTimelineRowShare,
@@ -243,7 +242,6 @@ export interface ChatTimelineProps {
   ) => void;
   readonly taskTitle: string;
   readonly backgroundToolBlockIds: ReadonlySet<string>;
-  readonly canActOnRow?: ChatTimelineRowSharedState["canActOnRow"];
   readonly getMessageActions: (
     message: ChatMessageModel,
   ) => ChatMessageActions | null;
@@ -389,7 +387,6 @@ export const ChatTimeline = memo(function ChatTimeline({
   onVisibleRowRangeChange,
   taskTitle,
   backgroundToolBlockIds,
-  canActOnRow,
   getMessageActions,
   nextStepActions,
   listRef,
@@ -658,7 +655,6 @@ export const ChatTimeline = memo(function ChatTimeline({
     () => ({
       taskTitle,
       backgroundToolBlockIds,
-      canActOnRow,
       getMessageActions,
       nextStepActions,
       onRowMount,
@@ -666,7 +662,6 @@ export const ChatTimeline = memo(function ChatTimeline({
     [
       taskTitle,
       backgroundToolBlockIds,
-      canActOnRow,
       getMessageActions,
       nextStepActions,
       onRowMount,
@@ -1392,31 +1387,27 @@ const ChatTimelineRow = memo(function ChatTimelineRow({
     // same item, such as a sandbox tools update.
     return (
       <div ref={rowRef} data-courier-row-box="">
-        <CanStartRowAction value={share.canStartAction}>
-          <CourierTimelineRow
-            rowKey={rowKey}
-            message={message}
-            part={part}
-            activity={activity}
-            marks={marks}
-            highlightRow={highlightRow}
-            share={share}
-          />
-        </CanStartRowAction>
+        <CourierTimelineRow
+          rowKey={rowKey}
+          message={message}
+          part={part}
+          activity={activity}
+          marks={marks}
+          highlightRow={highlightRow}
+          share={share}
+        />
       </div>
     );
   }
 
   const said = (
-    <CanStartRowAction value={share.canStartAction}>
-      <ChatMessage
-        message={message}
-        actions={share.actions}
-        backgroundToolBlockIds={share.backgroundToolBlockIds}
-        nextStepActions={share.nextStepActions}
-        part={part}
-      />
-    </CanStartRowAction>
+    <ChatMessage
+      message={message}
+      actions={share.actions}
+      backgroundToolBlockIds={share.backgroundToolBlockIds}
+      nextStepActions={share.nextStepActions}
+      part={part}
+    />
   );
   return (
     <div

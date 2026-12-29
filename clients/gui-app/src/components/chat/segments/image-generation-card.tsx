@@ -20,7 +20,6 @@ import {
 
 interface ImageGenerationCardProps {
   readonly id: string;
-  readonly imageCardId?: string;
   readonly inputSummary: string | null;
   readonly inputDetail: ToolInputDetail | null;
   readonly error: string | null;
@@ -54,7 +53,7 @@ export function ImageGenerationCard(
   return (
     <section
       tabIndex={-1}
-      data-image-generation-card={props.imageCardId ?? props.id}
+      data-image-generation-card={props.id}
       className="w-full max-w-full outline-none focus-visible:ring-2 focus-visible:ring-ring"
       aria-label="Image generation"
     >
