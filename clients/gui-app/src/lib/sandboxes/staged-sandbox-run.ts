@@ -63,6 +63,7 @@ import { couldntStartLine } from "@/lib/sandboxes/sandbox-strings";
 import { sandboxCreateFailureMessage } from "@/hooks/sandboxes/sandbox-failure-copy";
 import { SandboxCreateError } from "@/hooks/sandboxes/use-sandbox-create-mutation";
 import {
+  fetchSandboxListObservation,
   sandboxListQueryOptions,
   sandboxListReadBoundary,
   sandboxListReadSequence,
@@ -1116,20 +1117,18 @@ async function listProvesGone(
   hostId: string,
   boundary: number,
 ): Promise<boolean> {
-  const { queryKey } = sandboxListQueryOptions(deps.auth, deps.userId, true);
-  await deps.queryClient.cancelQueries({ queryKey });
-  noteListJoin(deps.queryClient, queryKey, "sandbox-destroy:reconcile");
-  const response = await deps.queryClient
-    .fetchQuery({
-      ...sandboxListQueryOptions(
-        deps.auth,
-        deps.userId,
-        true,
-        "sandbox-destroy:reconcile",
-      ),
-      staleTime: 0,
-    })
-    .catch(() => undefined);
+  const options = sandboxListQueryOptions(
+    deps.auth,
+    deps.userId,
+    true,
+    "sandbox-destroy:reconcile",
+  );
+  await deps.queryClient.cancelQueries({ queryKey: options.queryKey });
+  noteListJoin(deps.queryClient, options.queryKey, "sandbox-destroy:reconcile");
+  const response = await fetchSandboxListObservation(
+    deps.queryClient,
+    options,
+  ).catch(() => undefined);
   if (response === undefined || response === null) return false;
   const sequence = sandboxListReadSequence(response);
   if (sequence === null || sequence <= boundary) return false;

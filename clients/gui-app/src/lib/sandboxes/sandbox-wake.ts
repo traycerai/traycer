@@ -53,6 +53,7 @@ import {
 import { dialableHostEndpoint } from "@/lib/host/transport-key";
 import {
   recordSandboxRowAnswer,
+  fetchSandboxListObservation,
   sandboxListQueryOptions,
   sandboxListReadBoundary,
   sandboxListReadSequence,
@@ -199,13 +200,10 @@ export async function readListedRow(
     "sandbox-wake:mutation",
   );
   noteListJoin(origin.client, options.queryKey, "sandbox-wake:mutation");
-  const answer = await origin.client
-    .fetchQuery({
-      ...options,
-      staleTime: 0,
-      retry: false,
-    })
-    .catch(() => undefined);
+  const answer = await fetchSandboxListObservation(origin.client, {
+    ...options,
+    retry: false,
+  }).catch(() => undefined);
   assertStillSignedIn(origin.current);
   if (answer === undefined || answer === null) return undefined;
   return answer.sandboxes.find((item) => item.hostId === hostId) ?? null;

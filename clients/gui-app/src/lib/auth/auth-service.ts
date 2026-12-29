@@ -1,5 +1,10 @@
 import { listActivity } from "@/lib/list-reads";
 import type { ListRead } from "@traycer/protocol/common/list-read";
+import {
+  BASE_COUNT,
+  BASE_TOTAL_BYTES,
+} from "@traycer/protocol/common/list-check";
+import { ListCheckReader } from "@traycer/protocol/common/list-check-reader";
 import type {
   SandboxSetupApproval,
   SandboxSetupServerResult,
@@ -118,6 +123,7 @@ import type {
   SandboxCreateFetchResult,
   SandboxDestroyGuard,
   SandboxListFetchResult,
+  SandboxListSend,
   SandboxCancelWakeFetchResult,
   SandboxLifecycleVerbFetchResult,
   SandboxVerbFetchResult,
@@ -1137,6 +1143,10 @@ export class AuthService
   private readonly runnerHost: IRunnerHost;
   private readonly tokenStore: AuthTokenStore;
   private readonly contextProvider: DefaultRequestContextProvider;
+  private readonly sandboxLists = new ListCheckReader({
+    count: BASE_COUNT,
+    bytes: BASE_TOTAL_BYTES,
+  });
   private readonly listeners = new Set<AuthListener>();
   private readonly errorListeners = new Set<AuthErrorListener>();
   private readonly cloudAuthorizationRevokedListeners = new Set<
@@ -1523,6 +1533,8 @@ export class AuthService
     this.contextProvider = new DefaultRequestContextProvider({
       origin: "renderer",
     });
+    this.contextProvider.onChange(() => this.sandboxLists.clear());
+    this.contextProvider.onBearerRotated(() => this.sandboxLists.clear());
     this.refreshScheduler = createProactiveRefreshScheduler<number>({
       getToken: () => this.currentBearer,
       revalidate: () => this.forceRefresh(),
@@ -5362,6 +5374,35 @@ export class AuthService
     );
   }
 
+  /** Only the account query negotiates list checks. Resolve the live bearer
+   * after proxy preparation, including on recovery, without exposing it to
+   * the query or retaining it alongside a list. */
+  beginSandboxListQuery(userId: string | null) {
+    const transport = this.runnerHost.sandboxListTransport;
+    if (!transport || userId === null || this.cloudBearer() === null)
+      return null;
+    const chosen = this.chosenSignIn();
+    const credentialGeneration = this.getCredentialGeneration();
+    const current = () =>
+      userId === chosen.userId &&
+      this.signInCurrent(chosen) &&
+      this.getCredentialGeneration() === credentialGeneration &&
+      this.cloudBearer() !== null;
+    return {
+      reader: this.sandboxLists,
+      userId,
+      credentialGeneration,
+      current,
+      prepare: () => transport.prepare(),
+      send: (id: number, request: Omit<SandboxListSend, "bearer">) => {
+        const bearer = this.cloudBearer();
+        if (bearer === null || !current()) return null;
+        return transport.send(id, { ...request, bearer });
+      },
+      finish: transport.finish.bind(transport),
+    };
+  }
+
   async listSandboxes(read: ListRead | void): Promise<SandboxListFetchResult> {
     const bearer = this.cloudBearer();
     if (bearer === null) {
@@ -5593,6 +5634,7 @@ export class AuthService
    */
   private advanceIdentityGeneration(): void {
     this.identityGeneration += 1;
+    this.sandboxLists.clear();
     this.releaseStaleQueuedForceRefresh();
     for (const { listener } of Array.from(
       this.voiceCallStandingRegistrations,

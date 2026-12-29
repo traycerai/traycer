@@ -1,3 +1,4 @@
+import type { SandboxListTransport } from "@traycer-clients/shared/host-client/sandbox-control";
 import { type ListRead } from "@traycer/protocol/common/list-read";
 import { invokeRunnerHost } from "./runner-host-invoke";
 import {
@@ -221,6 +222,7 @@ export interface AuthBridgeSurface {
   rebuildSandboxSetup: SandboxSetupBuildCalls["rebuildSandboxSetup"];
   cancelSandboxSetupBuild: SandboxSetupBuildCalls["cancelSandboxSetupBuild"];
   useSandboxSetupBuild: SandboxSetupBuildCalls["useSandboxSetupBuild"];
+  readonly sandboxListTransport: SandboxListTransport;
   listSandboxes(
     bearerToken: string,
     read: ListRead | void,
@@ -501,6 +503,13 @@ export function buildAuthBridge(): AuthBridgeSurface {
         turnOnCount,
       ) as SandboxSetupBuildReturn<"useSandboxSetupBuild">,
 
+    sandboxListTransport: {
+      prepare: () => invokeRunnerHost(RunnerHostInvoke.prepareSandboxList),
+      send: (id, request) =>
+        invokeRunnerHost(RunnerHostInvoke.sendSandboxList, id, request),
+      finish: (id, outcome) =>
+        invokeRunnerHost(RunnerHostInvoke.finishSandboxList, id, outcome),
+    },
     listSandboxes: (bearerToken, read) =>
       invokeRunnerHost(
         RunnerHostInvoke.listSandboxes,
