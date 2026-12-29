@@ -1030,6 +1030,25 @@ describe("host method poll policy table", () => {
     expect(policy.classify({ submodules: [] })).toBe(false);
   });
 
+  it.each([
+    "epic.listHtmlArtifactVersions",
+    "epic.listFileArtifactVersions",
+  ] as const)(
+    "asks %s again each minute only while no listed version holds what the artifact holds now",
+    (method) => {
+      const policy = HOST_METHOD_POLL_TABLE[method].poll;
+      const everyMinute = { initialDelayMs: 60_000, maxDelayMs: 60_000 };
+
+      expect(policy.classify({ currentVersionNumber: null })).toMatchObject(
+        everyMinute,
+      );
+      expect(policy.classify({ currentVersionNumber: 4 })).toBe(false);
+      expect(policy.classify(undefined)).toBe(false);
+      expect(policy.initialErrorLane).toMatchObject(everyMinute);
+      expect(policy.staleDataErrorLane).toMatchObject(everyMinute);
+    },
+  );
+
   it("keeps notification indicator polling terminal until a future classifier is declared", () => {
     const policy =
       HOST_METHOD_POLL_TABLE["host.notifications.indicatorState"].poll;
