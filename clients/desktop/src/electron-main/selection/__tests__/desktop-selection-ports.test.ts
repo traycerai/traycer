@@ -34,6 +34,7 @@ import {
 import { createFakeAuthorityClock } from "@traycer-clients/shared/host-selection/__tests__/selection-authority-harness";
 import {
   fetchRegisteredHostsUnpinned,
+  fetchRegisteredHostsUnpinnedWithSignal,
   type HostListFetchResult,
 } from "@traycer-clients/shared/host-client/remote-fetcher";
 import {
@@ -94,6 +95,7 @@ import {
   createDesktopLocalHostEnsurePort,
   DesktopAuthorityIdentitySource,
   DesktopHostFleetSource,
+  type DesktopHostFleetSourceOptions,
   DesktopLocalHostOutageSignal,
 } from "../desktop-selection-ports";
 import { startLocalHostInventorySubscription } from "../local-host-inventory-subscription";
@@ -539,10 +541,7 @@ function buildFleetSourceWithPublisher(overrides: {
   identity: AuthorityIdentitySource;
   authSession: DesktopAuthSession;
   host: FakeHostLifecycle;
-  listRegisteredHosts: (
-    authnBaseUrl: string,
-    bearerToken: string,
-  ) => Promise<HostListFetchResult>;
+  listRegisteredHosts: DesktopHostFleetSourceOptions["listRegisteredHosts"];
 }): {
   readonly fleet: DesktopHostFleetSource;
   readonly published: RegisteredHostsPush[];
@@ -595,7 +594,10 @@ describe("conditional desktop registry reads", () => {
       identity: new FakeIdentitySource("user-a", 0),
       authSession,
       host: new FakeHostLifecycle(),
-      listRegisteredHosts: fetchRegisteredHostsUnpinned,
+      listRegisteredHosts: checked
+        ? fetchRegisteredHostsUnpinned
+        : (url, token, read) =>
+            fetchRegisteredHostsUnpinnedWithSignal(url, token, null, read),
     });
     const requests: Request[] = [];
     const replies: Array<(request: Request) => Promise<Response>> = [];
@@ -608,16 +610,20 @@ describe("conditional desktop registry reads", () => {
     });
     function queue(
       hosts: HostListItem[],
-      change: {
-        base: HostListItem[];
-        order: (HostListItem | number)[] | null;
-      } | null,
+      change:
+        | {
+            base: HostListItem[];
+            order: (HostListItem | number)[] | null;
+          }
+        | null
+        | Response,
     ) {
       const sent = deferred<void>();
       const release = deferred<void>();
       replies.push(async (request) => {
         sent.resolve();
         await release.promise;
+        if (change instanceof Response) return change;
         if (change === null || request.method === "GET")
           return Response.json(
             { hosts },
@@ -641,6 +647,51 @@ describe("conditional desktop registry reads", () => {
     vi.unstubAllGlobals();
     clearHostKeyPinStore();
   });
+
+  it.each(["local identity", "unsupported 404"])(
+    "reports published when a newer refresh wins while waiting for %s",
+    async (waitingFor) => {
+      const { fleet, published, requests, queue } = registry(true);
+      const failed = vi.fn();
+      fleet.onReadFailed(failed);
+      const base = [buildHostListItem("one"), buildHostListItem("two")];
+      const after = [base[1]];
+      try {
+        queue(base, null).release();
+        await fleet.refresh();
+        const disk = deferred<string | null>();
+        const pending =
+          waitingFor === "unsupported 404"
+            ? queue(base, Response.json({}, { status: 404 }))
+            : null;
+        if (!pending) {
+          localHostIdentityTestDoubles.readLastKnownLocalHostId.mockReturnValueOnce(
+            disk.promise,
+          );
+        }
+        const older = fleet.refresh("desktop-fleet:timer");
+        if (pending) await pending.sent;
+        const newerReply = queue(after, { base, order: [1] });
+        const newer = fleet.refresh("desktop-fleet:mutation");
+        await newerReply.sent;
+        newerReply.release();
+        await expect(newer).resolves.toEqual({ kind: "published" });
+        if (pending) pending.release();
+        else disk.resolve(null);
+        await expect(older).resolves.toEqual({ kind: "published" });
+        expect(failed).not.toHaveBeenCalled();
+        expect(published.map((p) => p.response.hosts)).toEqual([base, after]);
+        expect(requests.map((r) => r.method)).toEqual(
+          pending ? ["GET", "POST", "POST"] : ["GET", "POST"],
+        );
+        queue(after, { base: after, order: null }).release();
+        await fleet.refresh();
+        expect(await requests.at(-1)?.text()).toEqual(proof(after));
+      } finally {
+        fleet.dispose();
+      }
+    },
+  );
 
   it.each(["valid", "malformed"])(
     "orders a %s check by refresh start even when local identity finishes out of order",
@@ -683,6 +734,58 @@ describe("conditional desktop registry reads", () => {
     },
   );
 
+  it.each([
+    ["cold", '{"hosts":[]}', "published"],
+    ["cold", "<html>proxy</html>", "unavailable"],
+    ["cold", '{"hosts":null}', "unavailable"],
+    ["recovery", "<html>proxy</html>", "unavailable"],
+    ["recovery", '{"hosts":null}', "unavailable"],
+  ])(
+    "matches direct reads when a superseded %s GET returns %s",
+    async (start, body, expected) => {
+      const seed = [buildHostListItem("seed")];
+      const after = [buildHostListItem("newer")];
+      async function run(checked: boolean) {
+        const { fleet, published, requests, queue } = registry(checked);
+        try {
+          if (start === "recovery") {
+            queue(seed, null).release();
+            await fleet.refresh();
+            if (checked)
+              queue(seed, Response.json({}, { status: 404 })).release();
+          }
+          const older = queue([], new Response(body));
+          const poll = fleet.refresh("desktop-fleet:timer");
+          await older.sent;
+          expect(requests.map((r) => r.method)).toEqual(
+            start === "cold"
+              ? ["GET"]
+              : checked
+                ? ["GET", "POST", "GET"]
+                : ["GET", "GET"],
+          );
+          queue(after, null).release();
+          const newer = await fleet.refresh("desktop-fleet:mutation");
+          older.release();
+          const previous = await poll;
+          const settled = fleet.snapshot();
+          queue(after, { base: after, order: null }).release();
+          await fleet.refresh();
+          if (checked)
+            expect(await requests.at(-1)?.text()).toEqual(proof(after));
+          return { previous, newer, settled, published };
+        } finally {
+          fleet.dispose();
+        }
+      }
+      const ordinary = await run(false);
+      expect(ordinary.previous).toEqual({ kind: expected });
+      expect(ordinary.newer).toEqual({ kind: "published" });
+      expect(ordinary.settled.registryHostIds).toEqual(["newer"]);
+      expect(await run(true)).toStrictEqual(ordinary);
+    },
+  );
+
   it.each(["older", "newer"])(
     "matches full reads when the %s answer lands first across deregistration and loss of a team seat",
     async (first) => {
@@ -709,7 +812,7 @@ describe("conditional desktop registry reads", () => {
           await (olderFirst ? poll : mutation);
           const during = fleet.snapshot();
           (olderFirst ? newer : older).release();
-          await Promise.all([poll, mutation]);
+          const outcomes = await Promise.all([poll, mutation]);
           const settled = fleet.snapshot();
           queue(after, { base: after, order: null }).release();
           await fleet.refresh("desktop-fleet:timer");
@@ -733,7 +836,7 @@ describe("conditional desktop registry reads", () => {
               await Promise.all(requests.slice(1).map((r) => r.text())),
             ).toEqual([proof(base), proof(base), proof(after)]);
           }
-          return { during, settled, published };
+          return { during, settled, published, outcomes };
         } finally {
           fleet.dispose();
         }

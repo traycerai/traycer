@@ -82,14 +82,14 @@ afterEach(() => {
 });
 
 describe("conditional registry transport", () => {
-  async function against(response: Response) {
+  async function against(response: Response, recovery: Response | void) {
     const seed = jsonResponse(200, envelope());
     seed.headers.set(LIST_CHECK_HEADER, "hosts/1");
     const send = vi
       .fn<typeof fetch>()
       .mockResolvedValueOnce(seed)
       .mockResolvedValueOnce(response)
-      .mockResolvedValueOnce(jsonResponse(200, { hosts: [] }));
+      .mockResolvedValueOnce(recovery ?? jsonResponse(200, { hosts: [] }));
     vi.stubGlobal("fetch", send);
     const check = {
       reader: new ListCheckReader({ bytes: 8192, count: 2 }),
@@ -110,7 +110,7 @@ describe("conditional registry transport", () => {
     expect(send.mock.calls[1][0]).toBe(
       AUTHN + "/prefix/api/v3/hosts/list-check",
     );
-    return { send, result, fallback: check.fallback };
+    return { send, result, read, fallback: check.fallback };
   }
 
   it.each([401, 403])(
@@ -141,6 +141,28 @@ describe("conditional registry transport", () => {
     expect(
       new Headers(recovery?.headers).get(LIST_READ_HEADER)?.split(";")[0],
     ).toBe("desktop-fleet:retry");
+  });
+
+  it("returns the recovery GET denial and drops the unsupported check hint", async () => {
+    const { send, result, read, fallback } = await against(
+      jsonResponse(404, {}),
+      jsonResponse(403, {}),
+    );
+    expect(result).toStrictEqual({ kind: "unauthorized", status: 403 });
+    expect(fallback).toHaveBeenCalledExactlyOnceWith("unsupported");
+    expect(send.mock.calls.map(([, init]) => init?.method)).toEqual([
+      "GET",
+      "POST",
+      "GET",
+    ]);
+
+    send.mockResolvedValueOnce(jsonResponse(200, envelope()));
+    const next = await read();
+    next.candidate?.discard();
+    expect(next.kind).toBe("ok");
+    expect(send.mock.calls.slice(3).map(([, init]) => init?.method)).toEqual([
+      "GET",
+    ]);
   });
 
   it("does not spend recovery after an interrupted body", async () => {

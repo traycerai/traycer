@@ -162,7 +162,9 @@ export async function fetchRegisteredHostsUnpinned(
     ? authnBaseUrl
     : `${authnBaseUrl}/`;
   const label = read ?? "shared-client:user-action";
-  let completed = false;
+  // A newer publication can win before dispatch or between attempts. Only
+  // discard a superseded read when no dispatched request failed.
+  let canDiscard = () => true;
   let failure: HostListFetchResult = { kind: "network-error" };
   try {
     const candidate = await check.reader.read({
@@ -180,6 +182,7 @@ export async function fetchRegisteredHostsUnpinned(
         const retry = attempt.kind === "ordinary" && attempt.recovery;
         const attribution = retry ? retryListRead(label) : label;
         if (!dispatch()) throw new Error("Registry read superseded");
+        canDiscard = () => false;
         const response = await sendRegistryRequest(
           service,
           bearerToken,
@@ -189,7 +192,12 @@ export async function fetchRegisteredHostsUnpinned(
         );
         if (response.ok) {
           const answer = await readListCheckResponse(response);
-          completed = true;
+          // The reader skips decode after supersession. Validate an ordinary
+          // GET here only in that case, so a bad body still counts as a failure.
+          canDiscard = () =>
+            attempt.kind === "conditional" ||
+            (answer.kind === "response" &&
+              hostListResponseSchema.safeParse(answer.body).success);
           return answer;
         }
         if (attempt.kind === "conditional") {
@@ -213,6 +221,7 @@ export async function fetchRegisteredHostsUnpinned(
             })
           ) {
             void response.body?.cancel().catch(() => undefined);
+            canDiscard = () => true;
             return { kind: "unsupported" };
           }
         }
@@ -222,7 +231,7 @@ export async function fetchRegisteredHostsUnpinned(
     });
     return candidate
       ? { kind: "ok", response: candidate.value, candidate }
-      : completed && !check.current()
+      : !abort.signal.aborted && !check.current() && canDiscard()
         ? { kind: "network-error", discarded: true }
         : { kind: "network-error" };
   } catch {
