@@ -103,7 +103,7 @@ function ChatGreetingIntro(props: {
 function ChatGreetingBubble(props: {
   readonly script: IntroScript;
 }): ReactNode {
-  const group = useCourierThreadMarks()?.group === true;
+  const group = useCourierThreadMarks()?.botFace === true;
   const pointerBubbles = useCourierPointerBubbles();
   const bubble = (
     <CourierBotBubble

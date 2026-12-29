@@ -40,6 +40,7 @@ function setup(minor: number) {
   const { wsStreamClient, session } = stubClientAtVersion({ major: 1, minor });
   const onRecordFrame = vi.fn();
   const onWindowedSnapshot = vi.fn();
+  const onSkeletonChunk = vi.fn();
   const reconnect = vi.spyOn(session, "requestReconnect");
   const client = new ChatStreamClient({
     wsStreamClient,
@@ -47,9 +48,20 @@ function setup(minor: number) {
     expected: null,
     expectationChecked: false,
     onExpectationChecked: () => undefined,
-    callbacks: noopCallbacks({ onRecordFrame, onWindowedSnapshot }),
+    callbacks: noopCallbacks({
+      onRecordFrame,
+      onSkeletonChunk,
+      onWindowedSnapshot,
+    }),
   });
-  return { client, session, onRecordFrame, onWindowedSnapshot, reconnect };
+  return {
+    client,
+    session,
+    onRecordFrame,
+    onSkeletonChunk,
+    onWindowedSnapshot,
+    reconnect,
+  };
 }
 
 function split() {
@@ -84,14 +96,17 @@ it("reassembles one ordered record across a split UTF-8 character", () => {
   expect(session.sent).toEqual([read]);
 });
 
-it("leaves 1.81 on its existing callbacks with no turn reads", () => {
-  const { session, onRecordFrame, client, onWindowedSnapshot } = setup(81);
-  session.deliver(snapshotEnvelope([], []));
-  expect(onWindowedSnapshot).toHaveBeenCalledTimes(1);
-  client.requestTurn(read);
-  expect(session.sent).toEqual([]);
-  expect(onRecordFrame).not.toHaveBeenCalled();
-});
+it.each([81, 82])(
+  "leaves 1.%i on its existing callbacks with no turn reads",
+  (minor) => {
+    const { session, onRecordFrame, client, onWindowedSnapshot } = setup(minor);
+    session.deliver(snapshotEnvelope([], []));
+    expect(onWindowedSnapshot).toHaveBeenCalledTimes(1);
+    client.requestTurn(read);
+    expect(session.sent).toEqual([]);
+    expect(onRecordFrame).not.toHaveBeenCalled();
+  },
+);
 
 it("rejects an interrupted transfer and never dispatches the suffix", () => {
   const { session, onRecordFrame, reconnect } = setup(
@@ -103,6 +118,22 @@ it("rejects an interrupted transfer and never dispatches the suffix", () => {
   session.deliver(notice);
   expect(reconnect).toHaveBeenCalledOnce();
   expect(onRecordFrame).not.toHaveBeenCalled();
+});
+
+it("forwards the revision of each index part and rejects an unversioned part", () => {
+  const { session, onSkeletonChunk, reconnect } = setup(
+    CHAT_SUBSCRIBE_RECORDS_MINOR,
+  );
+  const chunk = { epoch: 1, fromOrdinal: 0, entries: [], isFinal: true };
+  const frame = {
+    ...base,
+    kind: "skeletonChunk",
+    chunk: { ...chunk, recordIndexRevision: 9 },
+  };
+  session.deliver(frame);
+  expect(onSkeletonChunk).toHaveBeenCalledExactlyOnceWith(frame);
+  session.deliver({ ...frame, chunk });
+  expect(reconnect).toHaveBeenCalledOnce();
 });
 
 it("preserves the roster and rejects an untagged record snapshot", () => {
@@ -117,6 +148,7 @@ it("preserves the roster and rejects an untagged record snapshot", () => {
     chatRole: { kind: "bot" },
     accessVerdict: { kind: "allowed" },
     publication: { kind: "published" },
+    recordIndexRevision: 7,
     turns: [],
     liveTurnIds: [],
     tail: {
@@ -235,14 +267,14 @@ const range = {
   },
   held: [ref],
 };
-it.each([81, CHAT_SUBSCRIBE_RECORDS_MINOR])(
+it.each([81, 82, CHAT_SUBSCRIBE_RECORDS_MINOR])(
   "offers only the proofs understood by minor %i",
   (minor) => {
     const { session, client } = setup(minor);
     client.requestTranscriptRange(range);
     const { heldTurn, ...records } = range;
     expect(session.sent[0]?.request).toEqual(
-      minor === 81 ? { ...records, heldTurn } : records,
+      minor < CHAT_SUBSCRIBE_RECORDS_MINOR ? { ...records, heldTurn } : records,
     );
   },
 );

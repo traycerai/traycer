@@ -13,7 +13,7 @@ import {
   chatSubscribeSnapshotServerFrameShallowSchema,
   chatSubscribeSnapshotServerFrameShallowSchemaV16,
   openChatSubscribeWindowedServerFrameSchema,
-  openChatSubscribeWindowedServerFrameSchemaV182,
+  openChatSubscribeWindowedServerFrameSchemaV183,
   type ChatSendStatus,
   type ChatSubscribeClientFrame,
   type ChatSubscribeServerFrame,
@@ -75,8 +75,16 @@ import type { IStreamClient, StreamParamsProvider } from "./i-stream-client";
 
 // All other kinds keep their existing control handlers and parser.
 const recordKinds: ReadonlySet<string> = new Set<
-  RecordStreamFrame["kind"] | "part"
->(["part", "snapshot", "openingTranscript", "range", "turn", "record"]);
+  RecordStreamFrame["kind"] | "part" | "skeletonChunk"
+>([
+  "part",
+  "snapshot",
+  "openingTranscript",
+  "range",
+  "turn",
+  "record",
+  "skeletonChunk",
+]);
 
 /**
  * Typed handlers for a `chat.subscribe@1.1` session. The GUI chat store binds
@@ -1307,7 +1315,7 @@ export class ChatStreamClient {
    * malformed publication could apply a sibling delta to the wrong group. */
   private handleRecordEnvelope(envelope: StreamFrameEnvelope): void {
     const parsed =
-      openChatSubscribeWindowedServerFrameSchemaV182.safeParse(envelope);
+      openChatSubscribeWindowedServerFrameSchemaV183.safeParse(envelope);
     if (
       !parsed.success ||
       envelope.epicId !== this.epicId ||
@@ -1324,6 +1332,9 @@ export class ChatStreamClient {
       case "turn":
       case "record":
         this.dispatchRecordFrame(frame);
+        return;
+      case "skeletonChunk":
+        this.callbacks.onSkeletonChunk(frame);
         return;
       case "part":
         break;

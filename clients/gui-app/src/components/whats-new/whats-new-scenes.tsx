@@ -77,8 +77,8 @@ const SCENES: Readonly<Record<FloorIndex, (props: SceneProps) => ReactNode>> = {
  * The large picture of a floor. Its lamp is off while it shows what version 1
  * already did, and turning it on moves the same things into 2.0
  * (`whats-new.css` holds both ends, under `data-lamp`). Somebody who used
- * version 1 can work the lamp's switch. The words beside the picture say what
- * it shows, so it is a picture to a screen reader.
+ * version 1 can work the light's switch on the wall. The words beside the
+ * picture say what it shows, so it is a picture to a screen reader.
  */
 export function WhatsNewScene(props: {
   readonly floor: FloorIndex;
@@ -115,11 +115,7 @@ export function WhatsNewScene(props: {
         />
       </div>
       {onLamp !== null || onReplay === null || !lamp ? null : (
-        <button
-          type="button"
-          className="whats-new-switch whats-new-replay"
-          onClick={onReplay}
-        >
+        <button type="button" className="whats-new-replay" onClick={onReplay}>
           <RotateCcw aria-hidden="true" /> Play again
         </button>
       )}
@@ -136,9 +132,23 @@ export function WhatsNewScene(props: {
             onLamp(!lamp);
           }}
         >
-          <span>Version 1</span>
-          <i />
-          <span>2.0</span>
+          <svg
+            viewBox="0 0 10 15"
+            shapeRendering="crispEdges"
+            aria-hidden="true"
+          >
+            <path fill="var(--plate-shadow)" d="M1 1h9v14H1z" />
+            <path fill="var(--plate)" d="M0 0h9v14H0z" />
+            <path fill="var(--plate-light)" d="M0 0h9v1H1v13H0z" />
+            <path fill="var(--plate-dark)" d="M8 1h1v13H1v-1h7z" />
+            <path fill="var(--slot)" d="M2 2h5v8H2z" />
+            <path
+              className="whats-new-switch-lever"
+              fill="var(--lever)"
+              d="M3 2h3v4H3z"
+            />
+            <path fill="var(--dot)" d="M4 11h1v1H4z" />
+          </svg>
         </button>
       )}
     </div>
