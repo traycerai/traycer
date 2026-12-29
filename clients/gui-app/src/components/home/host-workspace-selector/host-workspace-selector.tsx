@@ -2084,6 +2084,27 @@ interface InEpicSurfaceProps {
   readonly hostClient: HostClient<HostRpcRegistry> | null;
 }
 
+interface FolderRemoval {
+  readonly workspacePath: string;
+  readonly stagedKey: WorktreeStagingKey;
+  readonly lifetime: AccountWriteLifetime;
+  readonly priorDraft: WorktreeFolderIntent | null;
+  readonly holders: readonly WorktreeBusyHolder[];
+  readonly stopTargets: readonly TeardownStopTarget[];
+  readonly failures: Readonly<Record<string, string>>;
+}
+
+function restoreFolderChoice({
+  lifetime,
+  stagedKey,
+  priorDraft,
+}: FolderRemoval): void {
+  if (priorDraft === null) return;
+  applyWorktreeStagingWrite(lifetime, (staging) => {
+    staging.seedIntent(stagedKey, { entries: [priorDraft] });
+  });
+}
+
 // Coordinates host-bound folder metadata, staged worktree edits, add/remove
 // mutations, in one owner-scoped surface.
 // eslint-disable-next-line complexity
@@ -2108,14 +2129,9 @@ function InEpicSurface(props: InEpicSurfaceProps) {
     hasActiveTurn: false,
   });
   const stopManagedCommand = useManagedCommandStop();
-  const [teardownDialog, setTeardownDialog] = useState<{
-    readonly workspacePath: string;
-    readonly lifetime: AccountWriteLifetime;
-    readonly priorDraft: WorktreeFolderIntent | null;
-    readonly holders: readonly WorktreeBusyHolder[];
-    readonly stopTargets: readonly TeardownStopTarget[];
-    readonly failures: Readonly<Record<string, string>>;
-  } | null>(null);
+  const [teardownDialog, setTeardownDialog] = useState<FolderRemoval | null>(
+    null,
+  );
   const [teardownCommitPending, setTeardownCommitPending] = useState(false);
   const [commitRunPending, setCommitRunPending] = useState(false);
   const teardownRunIdRef = useRef(0);
@@ -2387,49 +2403,56 @@ function InEpicSurface(props: InEpicSurfaceProps) {
     clearStagedWorktreeIntent(stagedKey);
     setPendingRemovedPath(null);
   }, [clearStagedWorktreeIntent, stagedKey]);
-  // Removes the disclosed folder once its holders have stopped. Cancellation
-  // may suppress the removal, never the acknowledgment of one that committed.
-  const removeDisclosedFolder = useCallback(
-    (
+  // Every successful write owes its own acknowledgement, even when a
+  // second row has already started a mutation on the same observer.
+  const removeFolder = useCallback(
+    async (
       workspacePath: string,
-      isCancelled: () => boolean,
-      lifetime: AccountWriteLifetime,
-    ): void => {
-      if (isCancelled()) {
-        setCommitRunPending(false);
-        return;
-      }
-      void removeBindingEntryMutation
-        .mutateAsync({
+      disclosure: {
+        readonly dialog: FolderRemoval;
+        readonly isCancelled: () => boolean;
+      } | null,
+    ): Promise<void> => {
+      const lifetime =
+        disclosure === null
+          ? captureAccountWriteLifetime()
+          : disclosure.dialog.lifetime;
+      const key = disclosure?.dialog.stagedKey ?? stagedKey;
+      try {
+        await removeBindingEntryMutation.mutateAsync({
           epicId: surface.epicId,
           ownerId: surface.ownerId,
           ownerKind: BOUND_OWNER_KIND,
           workspacePath,
-        })
-        .then(() => {
-          applyWorktreeStagingWrite(lifetime, (staging) => {
-            pendingDefaultPathsRef.current.delete(workspacePath);
-            staging.unstageEntry(stagedKey, workspacePath);
-          });
-          setPendingRemovedPath(null);
-          setCommitRunPending(false);
-          handleBindingCommitted([workspacePath]);
-        })
-        .catch((error: unknown) => {
-          setCommitRunPending(false);
-          if (isCancelled()) return;
-          setPendingRemovedPath(null);
-          reportableErrorToast(
-            folderRemovalFailureMessage(workspacePath, error),
-            undefined,
-            {
-              title: "Folder update incomplete",
-              message: null,
-              code: null,
-              source: "Worktree update",
-            },
-          );
         });
+      } catch (error) {
+        // The mutation reports an ordinary removal failure.
+        if (disclosure === null) return;
+        setCommitRunPending(false);
+        if (disclosure.isCancelled()) return;
+        setPendingRemovedPath(null);
+        restoreFolderChoice(disclosure.dialog);
+        reportableErrorToast(
+          folderRemovalFailureMessage(workspacePath, error),
+          undefined,
+          {
+            title: "Folder update incomplete",
+            message: null,
+            code: null,
+            source: "Worktree update",
+          },
+        );
+        return;
+      }
+      applyWorktreeStagingWrite(lifetime, (staging) => {
+        pendingDefaultPathsRef.current.delete(workspacePath);
+        staging.unstageEntry(key, workspacePath);
+      });
+      if (disclosure !== null) {
+        setPendingRemovedPath(null);
+        setCommitRunPending(false);
+      }
+      handleBindingCommitted([workspacePath]);
     },
     [
       handleBindingCommitted,
@@ -2471,9 +2494,9 @@ function InEpicSurface(props: InEpicSurfaceProps) {
       return;
     }
     setTeardownDialog(null);
-    removeDisclosedFolder(dialog.workspacePath, isCancelled, dialog.lifetime);
+    await removeFolder(dialog.workspacePath, { dialog, isCancelled });
   }, [
-    removeDisclosedFolder,
+    removeFolder,
     stopManagedCommand,
     surface.epicId,
     surface.hostId,
@@ -2485,43 +2508,9 @@ function InEpicSurface(props: InEpicSurfaceProps) {
     setTeardownCommitPending(false);
     setCommitRunPending(false);
     setPendingRemovedPath(null);
-    if (teardownDialog !== null && teardownDialog.priorDraft !== null) {
-      const priorDraft = teardownDialog.priorDraft;
-      applyWorktreeStagingWrite(teardownDialog.lifetime, (staging) => {
-        staging.stageIntent(stagedKey, { entries: [priorDraft] });
-      });
-    }
+    if (teardownDialog !== null) restoreFolderChoice(teardownDialog);
     setTeardownDialog(null);
-  }, [stagedKey, teardownDialog]);
-  const removeFolderNow = useCallback(
-    (workspacePath: string): void => {
-      const lifetime = captureAccountWriteLifetime();
-      removeBindingEntryMutation.mutate(
-        {
-          epicId: surface.epicId,
-          ownerId: surface.ownerId,
-          ownerKind: BOUND_OWNER_KIND,
-          workspacePath,
-        },
-        {
-          onSuccess: () => {
-            applyWorktreeStagingWrite(lifetime, (staging) => {
-              pendingDefaultPathsRef.current.delete(workspacePath);
-              staging.unstageEntry(stagedKey, workspacePath);
-            });
-            handleBindingCommitted([workspacePath]);
-          },
-        },
-      );
-    },
-    [
-      handleBindingCommitted,
-      removeBindingEntryMutation,
-      stagedKey,
-      surface.epicId,
-      surface.ownerId,
-    ],
-  );
+  }, [teardownDialog]);
   const requestChatFolderRemoval = useCallback(
     (workspacePath: string): void => {
       const snapshot = snapshotOwnerTeardown(
@@ -2532,7 +2521,7 @@ function InEpicSurface(props: InEpicSurfaceProps) {
         }),
       );
       if (snapshot.holders.length === 0) {
-        removeFolderNow(workspacePath);
+        void removeFolder(workspacePath, null);
         return;
       }
       const priorDraft = stagedEntryByPath.get(workspacePath) ?? null;
@@ -2540,6 +2529,7 @@ function InEpicSurface(props: InEpicSurfaceProps) {
       unstageWorktreeEntry(stagedKey, workspacePath);
       setPendingRemovedPath(workspacePath);
       setTeardownDialog({
+        stagedKey,
         workspacePath,
         lifetime: captureAccountWriteLifetime(),
         priorDraft,
@@ -2549,7 +2539,7 @@ function InEpicSurface(props: InEpicSurfaceProps) {
       });
     },
     [
-      removeFolderNow,
+      removeFolder,
       snapshotOwnerTeardown,
       stagedEntryByPath,
       stagedKey,
@@ -2737,15 +2727,17 @@ function InEpicSurface(props: InEpicSurfaceProps) {
         }
         if (intent.kind === "local") {
           unstageWorktreeEntry(stagedKey, ws.workspacePath);
-          setEntryModeMutation.mutate(
-            {
+          void setEntryModeMutation
+            .mutateAsync({
               epicId: surface.epicId,
               ownerId: surface.ownerId,
               ownerKind: BOUND_OWNER_KIND,
               workspacePath: ws.workspacePath,
-            },
-            { onSuccess: () => handleBindingCommitted([ws.workspacePath]) },
-          );
+            })
+            .then(
+              () => handleBindingCommitted([ws.workspacePath]),
+              () => undefined,
+            );
           return;
         }
         if (intent.kind === "import") {
@@ -2758,8 +2750,8 @@ function InEpicSurface(props: InEpicSurfaceProps) {
             surface.binding,
             ws.workspacePath,
           );
-          importMutation.mutate(
-            {
+          void importMutation
+            .mutateAsync({
               epicId: surface.epicId,
               ownerId: surface.ownerId,
               ownerKind: BOUND_OWNER_KIND,
@@ -2771,14 +2763,14 @@ function InEpicSurface(props: InEpicSurfaceProps) {
                   isPrimary: boundEntry?.isPrimary ?? true,
                 },
               ],
-            },
-            {
-              onSuccess: (result) => {
+            })
+            .then(
+              (result) => {
                 handleBindingCommitted([ws.workspacePath]);
                 trackUserInitiatedWorktreeWrite([intent], result);
               },
-            },
-          );
+              () => undefined,
+            );
           return;
         }
         stageWorktreeIntent(stagedKey, { entries: [intent] });

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 import { typed } from "@/lib/drafts/__tests__/draft-listing-test-support";
 import { heldComposerDraftKeyPrefix } from "@/lib/persist";
@@ -87,6 +87,98 @@ it("joins what two windows left, in the order it was written, and passes over wh
     ...(typed("written first").content ?? []),
     ...(typed("written second").content ?? []),
   ]);
+});
+
+async function reopenAfterReload() {
+  vi.resetModules();
+  const fresh = await import("@/stores/composer/held-composer-draft");
+  const { useAuthStore: auth } = await import("@/stores/auth/auth-store");
+  auth.setState({
+    contextMetadata: { userId: "account-1", username: "account-1" },
+  });
+  return fresh.openHeldComposerDraft(CHAT);
+}
+
+it("keeps another window's text durable when writing the merged replacement fails", async () => {
+  const key = leaveBehind("other-window", "unsent words", 1);
+  const original = window.localStorage.getItem(key);
+  const setItem = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementationOnce(() => {
+      throw new DOMException("quota", "QuotaExceededError");
+    });
+
+  try {
+    expect(openHeldComposerDraft(CHAT)?.content).toEqual(typed("unsent words"));
+  } finally {
+    setItem.mockRestore();
+  }
+
+  expect.soft(window.localStorage.getItem(key)).toBe(original);
+  expect((await reopenAfterReload())?.content).toEqual(typed("unsent words"));
+});
+
+it("opens both source records in a fresh window when removing one source fails", async () => {
+  const firstKey = leaveBehind("first-source", "first words", 1);
+  const secondKey = leaveBehind("second-source", "second words", 2);
+  const originalRemoveItem = window.localStorage.removeItem.bind(
+    window.localStorage,
+  );
+  let removedOne = false;
+  const removeItem = vi
+    .spyOn(Storage.prototype, "removeItem")
+    .mockImplementation(function (key: string): void {
+      if (key === secondKey && removedOne)
+        throw new DOMException("storage unavailable", "InvalidStateError");
+      if (key === firstKey) removedOne = true;
+      originalRemoveItem(key);
+    });
+  try {
+    openHeldComposerDraft(CHAT);
+  } finally {
+    removeItem.mockRestore();
+  }
+
+  expect(window.localStorage.getItem(firstKey)).toBeNull();
+  expect(window.localStorage.getItem(secondKey)).not.toBeNull();
+  expect((await reopenAfterReload())?.content.content).toEqual([
+    ...(typed("first words").content ?? []),
+    ...(typed("second words").content ?? []),
+  ]);
+});
+
+it("retires held text after joining it to a newer draft even when the editor must refresh", () => {
+  holdComposerDraft(
+    CHAT,
+    { content: typed("held"), selection: null },
+    typed("saved"),
+  );
+  saveDraft("changed");
+  expect(storeHeldComposerDraft(CHAT, HOST)).toBe(false);
+  expect(draft().content.content).toEqual([
+    ...(typed("changed").content ?? []),
+    ...(typed("held").content ?? []),
+  ]);
+  expect(heldComposerDraft(CHAT)).toBeNull();
+});
+
+it("retains held text when its replacement write throws", () => {
+  holdComposerDraft(
+    CHAT,
+    { content: typed("held words"), selection: null },
+    typed("saved"),
+  );
+  const write = vi
+    .spyOn(useComposerDraftStore.getState(), "setSnapshot")
+    .mockImplementationOnce(() => {
+      throw new Error("write failed");
+    });
+  try {
+    expect(() => storeHeldComposerDraft(CHAT, HOST)).toThrow("write failed");
+  } finally {
+    write.mockRestore();
+  }
+  expect(heldComposerDraft(CHAT)?.content).toEqual(typed("held words"));
 });
 
 it("is the text of the account that wrote it", () => {

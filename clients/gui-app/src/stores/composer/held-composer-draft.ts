@@ -12,7 +12,7 @@
  * any window, takes what is there.
  */
 import { useSyncExternalStore } from "react";
-import { v4 as uuid } from "uuid";
+import { v4 as uuid, v5 as uuidv5 } from "uuid";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { registerContentRootSource } from "@/lib/composer/landing-image-budget";
 import { isEmptyLandingDraftContent } from "@/lib/composer/landing-draft-empty";
@@ -48,10 +48,12 @@ export interface HeldComposerDraft {
   readonly replacements: number;
 }
 
-type HeldText = Omit<HeldEntry, "replacements" | "stored">;
+type HeldText = Omit<HeldEntry, "replacements" | "stored" | "incorporated">;
 
 interface HeldEntry extends HeldComposerDraft {
   readonly heldAt: number;
+  /** Exact source snapshots already joined, even if cleanup failed. */
+  readonly incorporated: readonly string[];
   /** Whether storage took the entry as it is here. */
   readonly stored: boolean;
 }
@@ -129,13 +131,16 @@ function parseEntry(raw: string | null): HeldEntry | null {
     selection: isSelection(value.selection) ? value.selection : null,
     from: value.from,
     heldAt: value.heldAt,
+    incorporated: Array.isArray(value.incorporated)
+      ? value.incorporated.filter((id): id is string => typeof id === "string")
+      : [],
     replacements: 0,
     stored: true,
   };
 }
 
 /** Keeps `entry` for this window, here and in storage. */
-function keep(prefix: string, entry: Omit<HeldEntry, "stored">): void {
+function keep(prefix: string, entry: Omit<HeldEntry, "stored">): boolean {
   const stored = withStorage("write", false, (storage) => {
     storage.setItem(
       ownKey(prefix),
@@ -144,12 +149,13 @@ function keep(prefix: string, entry: Omit<HeldEntry, "stored">): void {
         ...stripBase64ImageNodesWithSelection(entry.content, entry.selection),
         from: entry.from,
         heldAt: entry.heldAt,
+        incorporated: entry.incorporated,
       }),
     );
     return true;
   });
   entries.set(prefix, { ...entry, stored });
-  publish();
+  return stored;
 }
 
 function forget(prefix: string): void {
@@ -251,31 +257,50 @@ export function openHeldComposerDraft(
 ): HeldComposerDraft | null {
   const prefix = prefixOf(address);
   if (prefix === null) return null;
-  const left = withStorage<readonly HeldEntry[]>("read", [], (storage) =>
+  const left = withStorage("read", [], (storage) =>
     storageKeys(storage)
       .filter((key) => key.startsWith(prefix) && key !== ownKey(prefix))
       .flatMap((key) => {
-        const entry = parseEntry(storage.getItem(key));
-        storage.removeItem(key);
-        return entry === null ? [] : [entry];
+        const raw = storage.getItem(key);
+        const entry = parseEntry(raw);
+        if (raw === null || entry === null) return [];
+        // A window may have edited the same key again at the same heldAt.
+        return [{ key, raw, entry, id: uuidv5(key + "\0" + raw, uuidv5.URL) }];
       }),
   );
   if (left.length > 0) {
     const own = entries.get(prefix);
-    // This window's own text went on in the window that took it over, which
-    // may have changed or erased it since.
-    const texts: readonly HeldText[] =
-      own === undefined || takenOver(prefix, own) ? left : [own, ...left];
+    const current = own && !takenOver(prefix, own) ? own : null;
+    // Removal is best-effort. A fresh window may see both the merged
+    // replacement and some of the exact records that contributed to it.
+    const included = new Set([
+      ...(current?.incorporated ?? []),
+      ...left.flatMap(({ entry }) => entry.incorporated),
+    ]);
+    const texts: HeldText[] = current ? [current] : [];
+    for (const { id, entry } of left) {
+      if (!included.has(id)) texts.push(entry);
+    }
+    if (!texts.length) return current;
     const { content, selection, from, heldAt } = texts
       .toSorted((a, b) => a.heldAt - b.heldAt)
       .reduce(merged);
-    keep(prefix, {
+    const stored = keep(prefix, {
       content,
       selection,
       from,
       heldAt,
+      incorporated: left.map(({ id }) => id),
       replacements: (own?.replacements ?? 0) + 1,
     });
+    if (stored) {
+      for (const { key, raw } of left) {
+        withStorage("write", undefined, (storage) => {
+          if (storage.getItem(key) === raw) storage.removeItem(key);
+        });
+      }
+    }
+    publish();
   }
   return entries.get(prefix) ?? null;
 }
@@ -307,7 +332,9 @@ function hold(
     from: before === undefined ? shown : startOfWriting(prefix, before),
     replacements: (before?.replacements ?? 0) + replacements,
     heldAt: Date.now(),
+    incorporated: before?.incorporated ?? [],
   });
+  publish();
 }
 
 /** Keeps where the caret is in the text held for the chat, if any is. */
@@ -362,12 +389,13 @@ export function storeHeldComposerDraft(
   const prefix = prefixOf(address);
   const held = prefix === null ? undefined : entries.get(prefix);
   if (prefix === null || held === undefined) return true;
-  const elsewhere = takenOver(prefix, held);
-  forget(prefix);
   const stored =
-    !elsewhere &&
+    !takenOver(prefix, held) &&
     !sameDraftHostContent(held.content, held.from) &&
     storeAsDraft(address, hostId, held);
+  // A joined draft returns false because the box must refresh. Only an
+  // exception means the handoff did not finish.
+  forget(prefix);
   publish();
   return stored;
 }
