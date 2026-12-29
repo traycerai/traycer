@@ -1902,6 +1902,7 @@ it.each([
   "after reply",
   "after listing",
   "later typing",
+  "busy at reply",
   "no delete",
 ])(
   "orders a peer deletion of a newly saved copy against a stale listing (%s)",
@@ -1939,6 +1940,29 @@ it.each([
       useLandingDraftStore
         .getState()
         .setDraftContent(copy, typed("more typing"), null);
+    if (order === "busy at reply") {
+      const runtime = draftRuntimeRegistry.attach(copy);
+      if (!runtime) throw new Error("missing copy editor");
+      const finish = runtime.beginWork();
+      const synced = Promise.withResolvers<void>();
+      const stop = useLandingDraftStore.subscribe(({ drafts }) => {
+        if (drafts.find((d) => d.id === copy)?.hostRevision === 1)
+          synced.resolve();
+      });
+      try {
+        erase();
+        expect(stripIds()).toEqual([copy]);
+        answer.resolve();
+        await synced.promise;
+        // The acknowledgement applies the newer deletion even while
+        // local work is live, before another listing can arrive.
+        expect(stripIds()).not.toContain(copy);
+      } finally {
+        stop();
+        finish();
+        draftRuntimeRegistry.detachRuntime(runtime);
+      }
+    }
     answer.resolve();
     await writing;
     await live.session.drainWrites([copy]);
