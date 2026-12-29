@@ -348,28 +348,6 @@ vi.mock("@/hooks/epic/use-epic-create-mutation", async (importOriginal) => ({
   }),
 }));
 vi.mock(
-  "@/hooks/epic/use-epic-attach-environment-mutation",
-  async (importOriginal) => ({
-    ...(await importOriginal<
-      typeof import("@/hooks/epic/use-epic-attach-environment-mutation")
-    >()),
-    useEpicAttachmentClient: () => null,
-    useEpicAttachEnvironment: () => ({
-      mutateAsync: vi.fn(),
-      isPending: false,
-    }),
-  }),
-);
-vi.mock(
-  "@/hooks/epic/use-epic-batch-delete-mutation",
-  async (importOriginal) => ({
-    ...(await importOriginal<
-      typeof import("@/hooks/epic/use-epic-batch-delete-mutation")
-    >()),
-    useEpicDiscardCreatedIfEmpty: () => vi.fn(() => Promise.resolve(false)),
-  }),
-);
-vi.mock(
   "@/hooks/harnesses/use-gui-harness-catalog",
   async (importOriginal) => ({
     ...(await importOriginal<

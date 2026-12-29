@@ -18,6 +18,7 @@ interface FieldSample {
   readonly visible: boolean;
   readonly focused: boolean;
   readonly text: string;
+  readonly scrollTop: number;
 }
 
 declare global {
@@ -95,6 +96,7 @@ async function watchField(page: Page): Promise<void> {
         visible: box !== null && box.bottom > view.top && box.top < view.bottom,
         focused: active === field,
         text: field?.isContentEditable ? field.textContent : "",
+        scrollTop: node.scrollTop,
       });
     });
     window.__answerFieldSamples = {
@@ -312,6 +314,18 @@ function expectSecretStayed(samples: FieldSample[]): void {
   ).toBeLessThanOrEqual(1);
 }
 
+/** Every frame that painted the field somewhere else, to show what moved it. */
+function fieldMoves(samples: FieldSample[]): string {
+  return samples
+    .map((sample, frame) => ({ ...sample, frame }))
+    .filter(({ top, frame }) => frame === 0 || top !== samples[frame - 1].top)
+    .map(
+      ({ top, scrollTop, text, frame }) =>
+        `frame ${frame} at ${top}px, view at ${scrollTop}px, ${text.length} letters`,
+    )
+    .join("; ");
+}
+
 function expectStayed(samples: FieldSample[], label: string): void {
   const positions = samples.flatMap((sample) =>
     sample.top === null ? [] : [sample.top],
@@ -323,7 +337,7 @@ function expectStayed(samples: FieldSample[], label: string): void {
   expect(samples.length, `${label}: sampled frames`).toBeGreaterThan(3);
   expect(
     drift,
-    `${label}: top drift ${drift.toFixed(2)}px across ${samples.length} frames`,
+    `${label}: top drift ${drift.toFixed(2)}px across ${samples.length} frames (${fieldMoves(samples)})`,
   ).toBeLessThanOrEqual(1);
   expect(
     samples.every((sample) => sample.visible),

@@ -38,6 +38,7 @@ import { ChangeHostDialog } from "@/components/epic-canvas/renderers/change-host
 import { useChatOfferOwner } from "@/components/epic-canvas/renderers/use-chat-clone-offer";
 import { registerChatCloneOpener } from "@/lib/chats/chat-clone-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import type { TaskSandboxScope } from "@/lib/sandboxes/task-sandbox-scope";
 import {
   getChatLiveMove,
   resetChatLiveMovesForTests,
@@ -95,8 +96,12 @@ const harness = vi.hoisted(() => ({
   reach: vi.fn<(hostId: string, signal: AbortSignal) => Promise<boolean>>(),
   clone: vi.fn(),
   finishClone: null as (() => void) | null,
+  scope: { kind: "unknown", teamId: null } as TaskSandboxScope,
 }));
 
+vi.mock("@/hooks/sandboxes/use-task-sandbox-scope", () => ({
+  useTaskSandboxScope: () => harness.scope,
+}));
 vi.mock("sonner", () => ({ toast: harness.toast }));
 vi.mock("@/lib/host-error-toast", () => ({
   toastFromHostError: harness.toastFromHostError,
@@ -333,6 +338,7 @@ beforeEach(() => {
   harness.ownerLoading = false;
   harness.clientHostIds.length = 0;
   harness.finishClone = null;
+  harness.scope = { kind: "unknown", teamId: null };
   for (const mock of [
     harness.retryFailed,
     harness.openTile,
@@ -728,6 +734,18 @@ describe("who can receive the chat", () => {
     expect(only.textContent).toContain(
       harness.directory.find((entry) => entry.hostId === "host-team")?.label,
     );
+  });
+
+  it("says a team's task keeps a person's chat off their own computers", () => {
+    harness.scope = { kind: "known", teamId: TEAM_ID };
+    openDialog(null);
+
+    expect(
+      screen.getByText(
+        "This task belongs to a team, so this agent can’t move to your own computers.",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByRole("option")).toBeNull();
   });
 
   it("speaks of Personal, not the team, for another person's chat", () => {

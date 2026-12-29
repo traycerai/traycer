@@ -35,7 +35,6 @@ import {
   type CreateEpicResponseV17,
   type CreateEpicRequestV15,
   type CreateEpicWorkspaceIdentifier,
-  type EpicCreateOwner,
   type TaskRepoIdentifier,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { WorktreeBindingSelectorRowV12 } from "@traycer/protocol/host/worktree-schemas";
@@ -68,17 +67,7 @@ import {
   isEpicCreateTerminalPreChatStep,
   reportEpicCreateIntentPreChatOutcome,
 } from "@/lib/epics/report-epic-create-refusal";
-import {
-  ATTACH_ENVIRONMENT_NEEDS_OWN_HOST_COPY,
-  isAttachPromotionPending,
-  pressedSignInCurrent,
-  stagedAttachRefusalLine,
-  stagedAttachRefused,
-  stagedTeamPlanRefusalLine,
-  useEpicAttachmentClient,
-  useEpicAttachEnvironment,
-} from "@/hooks/epic/use-epic-attach-environment-mutation";
-import { useEpicDiscardCreatedIfEmpty } from "@/hooks/epic/use-epic-batch-delete-mutation";
+import { pressedSignInCurrent } from "@/hooks/epic/use-epic-attach-environment-mutation";
 import {
   authorizesCloudCapability,
   useAuthStore,
@@ -294,7 +283,6 @@ import type {
 import {
   classifySendRefusal,
   toastFromHostError,
-  toastSendRefusal,
 } from "@/lib/host-error-toast";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
 import { flattenStripItemRefs } from "@/stores/tabs/layout";
@@ -405,17 +393,14 @@ export interface LandingStagedSandboxTaskArgs {
   /** The caller-owned draft the task replaces, or null. */
   readonly draftId: string | null;
   readonly onCreated?: ((epicId: string) => void) | undefined;
-  /** As `LandingComposerSubmitArgs.owner`. */
+  /** The sandbox's owner, whose task this is; `null` is the person. */
   readonly owner: LandingOwnerTeam | null;
-  /** The sandbox's team, independent of the task's placement and owner. */
-  readonly sandboxTeamId: string | null;
   /** The message, as the task's first prompt. */
   readonly text: string;
   /**
    * Desktop hands the original draft to a guarded placement. Browser callers
    * hand the message to the new task before it opens. They `confirm` once the
-   * task is created and attached to the sandbox's team, which lets the sandbox
-   * start; `giveBack` returns the message to a draft that records its
+   * task is created, which lets the sandbox start; `giveBack` returns the message to a draft that records its
    * sandbox if setup fails, for the composer showing it to stage. A
    * reused source keeps its newer choice, and the message is saved in
    * Drafts. `null` when there was nothing to hand, and nothing is created.
@@ -501,10 +486,6 @@ export type LandingStagedSandboxResult =
 export interface LandingPlacementRefusal {
   readonly message: string;
 }
-
-type LandingEpicCreateResult = CreateEpicResponseV17 & {
-  readonly createdOwner: EpicCreateOwner | null;
-};
 
 function epicCreateResponseUncommitted(
   response: CreateEpicResponseV17,
@@ -1297,11 +1278,7 @@ export function useLandingComposerActions(
     [localOwnerQuery],
   );
   const createEpic = useEpicCreateForClient(target.client);
-  const attachClient = useEpicAttachmentClient(target.client);
-  const attachEnvironment = useEpicAttachEnvironment(attachClient, "landing");
-  const attachEnvironmentAsync = attachEnvironment.mutateAsync;
   const takeOperation = useEnvironmentCloud();
-  const discardCreatedIfEmpty = useEpicDiscardCreatedIfEmpty();
   const createEpicMutateAsync = createEpic.mutateAsync;
   // The one client every request this hook makes goes out on - the placement's
   // own, never an app-wide read. Named here so the by-hash upload and the
@@ -1380,7 +1357,7 @@ export function useLandingComposerActions(
        * this epic's binding refetches until the window is reloaded.
        */
       readonly captureSeedRecovery: (recover: () => void) => void;
-    }): Promise<LandingEpicCreateResult> => {
+    }): Promise<CreateEpicResponseV17> => {
       const owner = epicCreateOwnerFor(input.owner);
       const hostId = input.hostId;
       const optimisticRows = buildOptimisticWorkspaceBindingRows(
@@ -1597,8 +1574,7 @@ export function useLandingComposerActions(
             queryClient.removeQueries({ queryKey: seededBindingsKey });
           }
           throw error;
-        })
-        .then((response) => ({ ...response, createdOwner: owner }));
+        });
     },
     [createEpicMutateAsync, queryClient, submitClient],
   );
@@ -2501,7 +2477,7 @@ export function useLandingComposerActions(
             // its late open.
             createDispatched = true;
             void created.then(launchIds.close, launchIds.close);
-            const acceptCreate = (response: LandingEpicCreateResult): void => {
+            const acceptCreate = (response: CreateEpicResponseV17): void => {
               if (!finish()) return;
               const settlement = draftRuntimeRegistry.settlement(attempt);
               if (
@@ -3458,21 +3434,7 @@ export function useLandingComposerActions(
       if (placement.kind === "refused") {
         return { message: placement.message };
       }
-      const attachTeamId = sandboxTeamToJoin(args.sandboxTeamId, args.owner);
-      const taskHostRefusal = (): LandingPlacementRefusal | null => {
-        const hostRefusal = refuseTaskStart(args, placement.hostId);
-        if (hostRefusal !== null) return hostRefusal;
-        const attachmentHostId = attachClient?.getActiveHostId() ?? null;
-        if (
-          attachTeamId !== null &&
-          (attachmentHostId === null ||
-            (args.owner !== null && attachmentHostId === placement.hostId))
-        ) {
-          return { message: ATTACH_ENVIRONMENT_NEEDS_OWN_HOST_COPY };
-        }
-        return null;
-      };
-      const refusal = taskHostRefusal();
+      const refusal = refuseTaskStart(args, placement.hostId);
       if (refusal !== null) return refusal;
       const hostId = placement.hostId;
       const epicId = uuidv4();
@@ -3508,9 +3470,10 @@ export function useLandingComposerActions(
       const tabId = uuidv4();
       // Stored untitled; the displayed label is derived at render.
       const epicTitle = "";
-      const environment = listedUnderJoinedTeam(
-        taskEnvironmentForCreate(dispatchUserId, args.owner, hostId),
-        attachTeamId,
+      const environment = taskEnvironmentForCreate(
+        dispatchUserId,
+        args.owner,
+        hostId,
       );
       const desktopPressUnready = (): boolean =>
         args.draftId === null ||
@@ -3707,18 +3670,6 @@ export function useLandingComposerActions(
         forgetCreate();
         giveBack();
       };
-      const attachRefused = (error: unknown): void => {
-        // The account moved on, or the person took the message back: nothing
-        // here is theirs to hear about.
-        if (!sameAccount() || !handed.isCurrent()) return;
-        const returned = giveBack();
-        const line = landingAttachRefusalLine(error, returned);
-        if (line !== null) toastSendRefusal(error, line);
-        if (returned === null || !isAttachPromotionPending(error)) return;
-        void discardCreatedIfEmpty({ epicId, hostId }).then((discarded) => {
-          if (discarded) forgetCreate();
-        });
-      };
       /** The unused tab goes, and the draft the person sees next takes its place. */
       const presentReturn = (draftId: string): void =>
         onceReturnedDraftHeld(draftId, tabId, (shown) => {
@@ -3747,40 +3698,6 @@ export function useLandingComposerActions(
             if (authorized()) toast(returnedSandboxMessageLine(!reopened));
           }
         });
-      /** The team sandbox to attach after create, unless the created task already has that team. */
-      const attachTeamAfterCreate = (
-        createdOwner: EpicCreateOwner | null,
-      ): string | null =>
-        args.sandboxTeamId !== null &&
-        args.sandboxTeamId !==
-          (createdOwner?.kind === "team" ? createdOwner.teamId : null)
-          ? args.sandboxTeamId
-          : null;
-      // The sandbox's team refused the task, so the message must not wait for
-      // that sandbox: main takes it back to Drafts before the landing ends.
-      // The draft opens again unless the person has left the task's tab.
-      const desktopAttachRefused = async (
-        handoff: DesktopLandingHandoff,
-        error: HostRpcError,
-      ): Promise<void> => {
-        if (!currentDesktopIssue()) return;
-        const draftId = await handoff.recoverUnissued();
-        if (!authorized()) return;
-        // `null`: main could not take it back yet, and its driver will.
-        if (draftId !== null)
-          onceReturnedDraftHeld(draftId, tabId, (shown) => {
-            if (shown) openLandingDraft(navigate, draftId);
-            else if (sameAccount()) toastSavedInDrafts(draftId);
-          });
-        // While the message isn't back, no line may offer another Send of it.
-        // The FORBIDDEN lines do; the one for an old host doesn't.
-        toastSendRefusal(
-          error,
-          draftId === null && error.code === "FORBIDDEN"
-            ? "Couldn't send your message."
-            : stagedAttachRefusalLine(error),
-        );
-      };
       const landDesktopCreate = (): void => {
         if (!currentDesktopIssue()) return;
         args.onCreated?.(epicId);
@@ -3813,9 +3730,7 @@ export function useLandingComposerActions(
           }
         }
       };
-      const settleCreated = async (
-        createdOwner: EpicCreateOwner | null,
-      ): Promise<void> => {
+      const settleCreated = async (): Promise<void> => {
         if (desktop !== undefined && !currentDesktopIssue()) {
           skipSettle("created");
           return;
@@ -3826,28 +3741,6 @@ export function useLandingComposerActions(
         ) {
           skipSettle("created-marked");
           return;
-        }
-        // The task stays on its placement, with its chosen owner. Its team
-        // sandbox may serve it only after this personal-host attachment.
-        const settledAttachTeamId = attachTeamAfterCreate(createdOwner);
-        if (settledAttachTeamId !== null) {
-          try {
-            await attachEnvironmentAsync({
-              epicId,
-              teamId: settledAttachTeamId,
-              operation,
-            });
-          } catch (error) {
-            logLandingSendStop("attach-refused", {
-              code: error instanceof HostRpcError ? error.code : null,
-            });
-            // Without a refusal, the unconfirmed desktop send's driver attaches
-            // again, then confirms it or gives the message back with the reason.
-            if (desktop === undefined) attachRefused(error);
-            else if (stagedAttachRefused(error))
-              await desktopAttachRefused(desktop, error);
-            return;
-          }
         }
         if (desktop !== undefined) {
           if (!currentDesktopIssue()) {
@@ -3887,12 +3780,7 @@ export function useLandingComposerActions(
           );
           logLandingSendStop("create-lookup", { outcome });
           if (!sameAccount()) return;
-          if (outcome === "landed")
-            await settleCreated(
-              args.owner === null
-                ? { kind: "person" }
-                : { kind: "team", teamId: args.owner.teamId },
-            );
+          if (outcome === "landed") await settleCreated();
           else if (outcome === "deadline-absent") await returnUnissued();
           else if (outcome === "awaiting-readiness") {
             await waitForDeadlineReadiness(
@@ -3973,7 +3861,7 @@ export function useLandingComposerActions(
               return;
             }
             markSandboxCreate(handed.sendId, "taskCreated");
-            await settleCreated(response.createdOwner);
+            await settleCreated();
           },
           async (error: unknown) => {
             if (desktop === undefined) {
@@ -4002,10 +3890,7 @@ export function useLandingComposerActions(
       return null;
     },
     [
-      attachClient,
-      attachEnvironmentAsync,
       createLandingEpic,
-      discardCreatedIfEmpty,
       taskEnvironmentForCreate,
       navigate,
       resolveAdmittedPlacement,
@@ -4201,7 +4086,6 @@ export function useLandingComposerActions(
       // multi-megabyte `drafts.putBlob` pass and keep Send live through it.
       isPending:
         createEpic.isPending ||
-        attachEnvironment.isPending ||
         preparing !== null ||
         supplyingAttemptId !== null,
       retryingActionId: preparing?.retryActionId ?? null,
@@ -4214,7 +4098,6 @@ export function useLandingComposerActions(
       retryOpening,
       preparing,
       supplyingAttemptId,
-      attachEnvironment.isPending,
       createEpic.isPending,
       localOwnership.fetchStatus,
       localOwnership.isPending,
@@ -4235,38 +4118,6 @@ function fullDiskLine(error: HostRpcError, hostId: string): string | null {
   if (isSandboxHostId(hostId)) return SANDBOX_DISK_FULL_LINE;
   const refusal = classifySendRefusal(error);
   return refusal.kind === "actionable" ? refusal.message : null;
-}
-
-/**
- * What a landing Send refused at its attachment says, given where its message
- * went (`returned`), or `null` to say nothing. Saved in Drafts, `giveBack`'s
- * own line says so. With nothing returned, no line may claim the message is
- * back, or offer another Send of it.
- */
-function landingAttachRefusalLine(
-  error: unknown,
-  returned: LandingGiveBack | null,
-): string | null {
-  const planLine = stagedTeamPlanRefusalLine(error);
-  if (planLine !== null) {
-    return returned === null ? "Couldn't send your message." : planLine;
-  }
-  const refusal = classifySendRefusal(error);
-  switch (refusal.kind) {
-    case "silent":
-      return null;
-    case "actionable":
-      return refusal.message;
-    case "setting-up":
-      return returned === null
-        ? "Couldn't send your message."
-        : "This task was still being set up. Send again in a moment.";
-    case "failed":
-      if (returned === null) return "Couldn't send your message.";
-      return returned.kind === "opened"
-        ? "Couldn't send your message. It's back in the composer."
-        : null;
-  }
 }
 
 function epicTabFocused(tabId: string): boolean {
@@ -4537,33 +4388,6 @@ function placeCreatedEpicInBackground(epicId: string, epicTitle: string): void {
   scheduleLandingImageReconcile();
   useEpicCanvasStore.getState().openEpicTabInBackground(epicId, epicTitle);
   toast.info("Task created in the background.");
-}
-
-/**
- * The team a task started on a staged sandbox joins as it starts
- * (`attachTeamAfterCreate`): the sandbox's, when the task is not created
- * under it; `null` for a personal sandbox or the owner's own team.
- */
-function sandboxTeamToJoin(
-  sandboxTeamId: string | null,
-  owner: LandingOwnerTeam | null,
-): string | null {
-  return sandboxTeamId !== null && sandboxTeamId !== owner?.teamId
-    ? sandboxTeamId
-    : null;
-}
-
-/**
- * Where a new task lists until its first sync: under the team it joins as it
- * starts, so it does not show under Personal in between.
- */
-function listedUnderJoinedTeam(
-  created: TaskSyncTarget | undefined,
-  joinedTeamId: string | null,
-): TaskSyncTarget | undefined {
-  return created === undefined || joinedTeamId === null
-    ? created
-    : { teamId: joinedTeamId, environmentId: null };
 }
 
 /** A title is generated only for a task created untitled, so only it waits for one. */

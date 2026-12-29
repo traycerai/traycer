@@ -471,7 +471,10 @@ function ThreadList(
                     thread={thread}
                     pinNumber={
                       thread.data.anchorKind === undefined ||
-                      thread.data.anchorKind === "artifact"
+                      // It has a pin only where its quote has a place.
+                      (thread.data.anchorKind === "artifact" &&
+                        (thread.data.artboard === undefined ||
+                          anchorPosition === null))
                         ? null
                         : (props.pinNumbers?.get(thread.threadId) ?? null)
                     }

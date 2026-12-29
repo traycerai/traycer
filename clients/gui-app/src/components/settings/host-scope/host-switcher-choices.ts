@@ -40,11 +40,25 @@ export function selectedDestinationId(
   return selected?.hostId ?? null;
 }
 
+/** The host in use stays listed, whoever owns it. */
+function offersHost(
+  composer: HostSwitcherComposerMode | null,
+  host: HostScopeOption,
+  keptId: string | null,
+): boolean {
+  return host.hostId === keptId || composer?.offersHost?.(host) !== false;
+}
+
 function offeredHosts(
   scope: SwitcherScope,
   keptId: string | null,
 ): readonly HostScopeOption[] {
-  if (scope.composer !== null) return pickableHostOptions(scope.hosts, keptId);
+  const { composer } = scope;
+  if (composer !== null) {
+    return pickableHostOptions(scope.hosts, keptId).filter((host) =>
+      offersHost(composer, host, keptId),
+    );
+  }
   const groups = groupHostOptions(
     scope.hosts,
     scope.action?.kind === "add-host",
@@ -135,7 +149,10 @@ function switcherRow(
 }
 
 /** Use the task's ordering and the current scoped data for each row. */
-function taskRows(scope: SwitcherScope): Map<string, SwitcherRow> {
+function taskRows(
+  scope: SwitcherScope,
+  keptId: string | null,
+): Map<string, SwitcherRow> {
   const byId = new Map<string, SwitcherRow>();
   const scopedHosts = new Map(scope.hosts.map((host) => [host.hostId, host]));
   for (const taskHost of scope.composer?.inThisTask ?? []) {
@@ -143,6 +160,7 @@ function taskRows(scope: SwitcherScope): Map<string, SwitcherRow> {
     if (
       host !== undefined &&
       !byId.has(host.hostId) &&
+      offersHost(scope.composer, host, keptId) &&
       host.sandbox?.summary !== null &&
       hostOptionPickerGroup(host, true) !== "hidden"
     )
@@ -173,12 +191,12 @@ export function hostSwitcherChoices(
   readonly rows: readonly HostChoice[];
   readonly byId: ReadonlyMap<string, SwitcherRow>;
 } {
-  const byId = taskRows(scope);
   const { composer } = scope;
   // Only a still-scoped, resolved destination gets the visibility exception. A
   // draft's old stage cannot bring back a sandbox that has left its audience.
   const keptId =
     composer === null || composer.stagedLabel === null ? selectedId : null;
+  const byId = taskRows(scope, keptId);
   for (const host of offeredHosts(scope, keptId)) {
     if (
       byId.has(host.hostId) ||
