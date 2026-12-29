@@ -127,11 +127,8 @@ export function ContextUsageChip(props: ContextUsageChipProps) {
   );
 }
 
-function roundedTo(
-  decimals: number,
-  value: number | undefined,
-): number | undefined {
-  return value === undefined ? undefined : Number(value.toFixed(decimals));
+function roundedTo(decimals: number, value: number): number {
+  return Number(value.toFixed(decimals));
 }
 
 function ProviderUsageChip({
@@ -145,10 +142,15 @@ function ProviderUsageChip({
 }) {
   // Some providers meter a session in credits and report occupancy directly.
   // Neither reading implies a token count or a currency conversion.
-  const percentUsed = roundedTo(1, providerUsage.contextUsedPercent);
-  const credits = roundedTo(2, providerUsage.sessionCredits);
+  const percentUsed = providerUsage.contextUsedPercent;
+  const credits =
+    providerUsage.sessionCredits === undefined
+      ? undefined
+      : roundedTo(2, providerUsage.sessionCredits);
   const label = [
-    percentUsed === undefined ? null : `${percentUsed}% context used`,
+    percentUsed === undefined
+      ? null
+      : `${roundedTo(1, percentUsed)}% context used`,
     credits === undefined
       ? null
       : `${credits} session ${credits === 1 ? "credit" : "credits"}`,

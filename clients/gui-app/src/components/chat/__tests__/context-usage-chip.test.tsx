@@ -374,6 +374,25 @@ describe("ContextUsageChip", () => {
     },
   );
 
+  it("draws a provider's ring from the exact reading, not the shown one", () => {
+    useLayoutStore
+      .getState()
+      .setRegionValues("contextUsage", { style: "ring" });
+    render(
+      <ContextUsageChip
+        usage={null}
+        providerUsage={{ contextUsedPercent: 99.54 }}
+      />,
+    );
+    const chip = screen.getByTestId("context-usage-chip");
+    expect(chip.getAttribute("aria-label")).toBe("99.5% context used");
+    expect(
+      chip
+        .querySelector("[data-percent-left]")
+        ?.getAttribute("data-percent-left"),
+    ).toBe("0");
+  });
+
   it("renders nothing when usage is null", () => {
     const { container } = render(<ContextUsageChip usage={null} />);
     expect(container.firstChild).toBe(null);
