@@ -6,7 +6,7 @@ import {
 } from "./first-sandbox-send";
 import { shallow } from "zustand/vanilla/shallow";
 import {
-  hasReadyRemoteSession,
+  captureReadyRemoteSession,
   subscribeRemoteSessionReadiness,
 } from "@traycer-clients/shared/host-transport/remote/index";
 import { CancelAccountWaitContext } from "./composer-send-notice-context";
@@ -568,6 +568,10 @@ function confirmedGuestProfile(
   return usable ? profileId : undefined;
 }
 
+function providerEnvironment(list: ProvidersListResponse | undefined) {
+  return list && (list.profileRecordsEnvironmentId ?? null);
+}
+
 function confirmedDraftModel(
   state: ComposerToolbarState,
   hostId: string | null,
@@ -948,6 +952,7 @@ function useStagedLandingChatReadiness(input: {
 }
 
 function useLandingStagedHandoffReadiness(input: {
+  readonly waiting: boolean;
   readonly defaultAccountReady: boolean;
   readonly surfaceKey: string;
   readonly ownerId: string | null;
@@ -980,7 +985,21 @@ function useLandingStagedHandoffReadiness(input: {
   });
   const chatLaunch = handoff?.chatLaunch ?? null;
   const checkProviders = chatLaunch !== null;
-  const catalog = useStore(toolbarStore, (s) => s.handoffLabel && s.catalog);
+  // A first press can outlive the handoff label. The last answer may
+  // change only harness availability, leaving the displayed pick intact.
+  const { catalog } = useStore(
+    toolbarStore,
+    useShallow((s) =>
+      input.waiting
+        ? {
+            catalog: s.catalog,
+            account: s.defaultAccount,
+            confirmed: confirmedDraftModel(s, hostId),
+            ...buildChatRunSettings(s),
+          }
+        : { catalog: s.handoffLabel && s.catalog },
+    ),
+  );
   const providers = useProvidersListForClient(client, {
     enabled: checkProviders,
     subscribed: checkProviders || catalog !== null,
@@ -1399,18 +1418,27 @@ interface WaitingPress extends FirstSend, ManualSendAuthority {
   readonly read: (team: string | undefined) => FirstSendIntent;
 }
 
-function useFirstAccountPress(
-  toolbarStore: ComposerToolbarStore,
-  gate: ComposerToolbarState["handoffLabel"] | "ready",
-  pressAllowed: boolean,
-  providerError: boolean,
-) {
+function useFirstAccountPress({
+  waiting,
+  setWaiting,
+  toolbarStore,
+  gate,
+  pressAllowed,
+  providerError,
+}: {
+  readonly waiting: boolean;
+  readonly setWaiting: (waiting: boolean) => void;
+  readonly toolbarStore: ComposerToolbarStore;
+  readonly gate: ComposerToolbarState["handoffLabel"] | "ready";
+  readonly pressAllowed: boolean;
+  readonly providerError: boolean;
+}) {
   const pressRef = useRef<WaitingPress | null>(null);
-  const [waiting, setWaiting] = useState(false);
+
   const cancelWait = useCallback(() => {
     pressRef.current = null;
     setWaiting(false);
-  }, []);
+  }, [setWaiting]);
   useLayoutEffect(() => {
     if (!waiting) return;
     const timer = window.setTimeout(cancelWait, ACCOUNT_PROBE_WAIT_MS);
@@ -1441,7 +1469,6 @@ function useFirstAccountPress(
     pressAllowed && !providerError && gate !== "ready" ? gate : null;
   return {
     pressRef,
-    setWaiting,
     heldPick,
     cancel: waiting ? cancelWait : null,
     canSubmit: pressAllowed && gate === "ready",
@@ -2213,6 +2240,7 @@ function ComputerLandingComposer(
     ): StagedResubmit => stagedSubmitRef.current(retry, current, issueCurrent),
     [],
   );
+  const [waiting, setWaiting] = useState(false);
   const {
     guestProviders,
     providerError,
@@ -2224,6 +2252,7 @@ function ComputerLandingComposer(
     retryHandoff,
     retryReadIdentity,
   } = useLandingStagedHandoffReadiness({
+    waiting,
     defaultAccountReady,
     surfaceKey: composerSurfaceKey,
     ownerId: stagedOwnerId,
@@ -2234,13 +2263,15 @@ function ComputerLandingComposer(
     canSubmitCaptured,
     profileDisabled: profileEligibility.disabled,
   });
-  const { pressRef, setWaiting, heldPick, cancel, enabled, canSubmit } =
-    useFirstAccountPress(
+  const { pressRef, heldPick, cancel, enabled, canSubmit } =
+    useFirstAccountPress({
+      waiting,
+      setWaiting,
       toolbarStore,
-      accountGate,
+      gate: accountGate,
       pressAllowed,
       providerError,
-    );
+    });
   const watchStagedOwner = useMemo(
     () => watchLandingStageOwner(composerSurfaceKey, stagedOwnerId),
     [composerSurfaceKey, stagedOwnerId],
@@ -3388,12 +3419,13 @@ function ComputerLandingComposer(
         };
       };
       const intent = read(owner?.teamId);
+      const connected = captureReadyRemoteSession(slot.hostId, intent.person);
       const editor = editorRef.current.getEditorIncarnation();
       const expires = Date.now() + ACCOUNT_PROBE_WAIT_MS;
       const current = () =>
         Date.now() < expires &&
         authority.current() &&
-        hasReadyRemoteSession(slot.hostId) &&
+        connected() &&
         editorRef.current?.getEditorIncarnation() === editor &&
         findLandingDraft(runtime.draftId)?.workspace === draftWorkspace &&
         shallow(intent, read(intent.team));
@@ -3402,7 +3434,9 @@ function ComputerLandingComposer(
         current,
         intent,
         read,
-        profile: undefined,
+        environment: providerEnvironment(guestProviders),
+        settings: buildChatRunSettings(toolbarStore.getState()),
+        profile: confirmedGuestProfile(toolbarStore.getState(), guestProviders),
       };
       setWaiting(true);
       return false;
@@ -3451,6 +3485,7 @@ function ComputerLandingComposer(
     stagedOwnerId,
     enabled,
     heldPick,
+    guestProviders,
     owner,
     setWaiting,
     pressRef,
@@ -3483,19 +3518,22 @@ function ComputerLandingComposer(
         canSubmitCaptured,
       ),
       ready: defaultAccountReady,
+      environment: providerEnvironment(guestProviders),
+      settings: buildChatRunSettings(state),
       profile: confirmedGuestProfile(state, guestProviders),
       models:
         catalog.guestModelsAnswered === true &&
         catalogMatchesSelection(catalog, selection),
       harnesses: catalog.harnesses,
-      model:
-        canSubmit && confirmedDraftModel(state, resolvedHostId)
-          ? selection.modelSlug
-          : null,
+      confirmed: canSubmit && confirmedDraftModel(state, resolvedHostId),
     });
     if (!next) return cancel();
     if (!next.send) {
-      pressRef.current = { ...press, profile: next.profile };
+      pressRef.current = {
+        ...press,
+        profile: next.profile,
+        environment: next.environment,
+      };
       return;
     }
     cancel();
@@ -3503,7 +3541,10 @@ function ComputerLandingComposer(
       ...press,
       current: () =>
         press.current() &&
-        toolbarStore.getState().selection.profileId === next.profile,
+        shallow(buildChatRunSettings(toolbarStore.getState()), {
+          ...press.settings,
+          profileId: next.profile,
+        }),
     });
   });
 

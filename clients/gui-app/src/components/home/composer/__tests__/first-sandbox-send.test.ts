@@ -1,3 +1,4 @@
+import { buildChatRunSettings } from "@/lib/composer/chat-run-settings";
 import { describe, expect, it } from "vitest";
 import {
   decideFirstSend,
@@ -22,6 +23,13 @@ const intent: FirstSendIntent = {
   },
 };
 const { values } = intent;
+const settings = buildChatRunSettings(values);
+const initial: FirstSend = {
+  intent,
+  settings,
+  environment: undefined,
+  profile: undefined,
+};
 const harnesses = [
   { id: "codex", available: true, availabilityPending: false },
 ] as const;
@@ -60,7 +68,7 @@ describe.each(["PMH", "PHM", "MPH", "MHP", "HPM", "HMP"])(
     it.each(["company", null])(
       "keeps the first confirmed login %s and checks every change at every boundary",
       (profile) => {
-        let press: FirstSend = { intent, profile: undefined };
+        let press = initial;
         for (let i = 0; i <= order.length; i++) {
           const seen = order.slice(0, i);
           const ready = seen.includes("P");
@@ -70,7 +78,9 @@ describe.each(["PMH", "PHM", "MPH", "MHP", "HPM", "HMP"])(
             ready,
             profile: ready ? profile : undefined,
             models: seen.includes("M"),
-            model: "luna",
+            settings: { ...settings, profileId: profile },
+            environment: ready ? "A" : undefined,
+            confirmed: true,
             harnesses: seen.includes("H") ? harnesses : undefined,
           };
           for (const [field, patch] of Object.entries(changes)) {
@@ -96,24 +106,54 @@ describe.each(["PMH", "PHM", "MPH", "MHP", "HPM", "HMP"])(
               ).toBeNull();
             }
           }
+          if (press.environment !== undefined) {
+            for (const environment of ["B", null, undefined])
+              expect(
+                decideFirstSend(press, { ...evidence, environment }),
+              ).toBeNull();
+          }
+          for (const patch of [
+            { model: "astra" },
+            { permissionMode: "full_access" },
+            { reasoningEffort: "high" },
+            { serviceTier: "priority" },
+            { ultracode: true },
+          ] as const) {
+            const clamped = decideFirstSend(press, {
+              ...evidence,
+              settings: { ...evidence.settings, ...patch },
+            });
+            if (i === 3) expect(clamped).toBeNull();
+            else expect(clamped).toMatchObject({ send: false });
+          }
           const result = decideFirstSend(press, evidence);
-          expect(result).toEqual({ send: i === 3, profile: evidence.profile });
-          press = { intent, profile: evidence.profile };
+          expect(result).toEqual({
+            send: i === 3,
+            profile: evidence.profile,
+            environment: evidence.environment,
+          });
+          press = {
+            ...initial,
+            profile: evidence.profile,
+            environment: evidence.environment,
+          };
         }
       },
     );
   },
 );
 
-it("rejects expiry, an absent harness, a missing model and a fallback", () => {
-  const press = { intent, profile: undefined };
+it("rejects expiry, an absent harness, an unconfirmed model", () => {
+  const press = initial;
   const yes = {
     intent,
     valid: true,
     ready: true,
     profile: "company",
     models: true,
-    model: "luna",
+    confirmed: true,
+    settings: { ...settings, profileId: "company" },
+    environment: null,
     harnesses,
   };
   const unavailable = { ...harnesses[0], available: false };
@@ -122,14 +162,13 @@ it("rejects expiry, an absent harness, a missing model and a fallback", () => {
       ...yes,
       harnesses: [{ ...unavailable, availabilityPending: true }],
     }),
-  ).toEqual({ send: false, profile: "company" });
+  ).toEqual({ send: false, profile: "company", environment: null });
   for (const no of [
     { valid: false },
     { harnesses: [unavailable] },
     { profile: undefined },
     { harnesses: [] },
-    { model: null },
-    { model: "astra" },
+    { confirmed: false },
   ])
     expect(decideFirstSend(press, { ...yes, ...no })).toBeNull();
 });
