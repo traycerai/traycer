@@ -135,7 +135,8 @@ export function shownRows(
   const soFar = open.get(topId) ?? JUST_OPENED;
   if (soFar.whole.has(side) || !isListOfMany(rows)) return allOf(rows);
   const first = firstOf(rows, FIRST_SHOWN);
-  const shown = rows.filter(
+  const shown = withThoseAbove(
+    rows,
     ({ chat: { id } }) =>
       first.has(id) ||
       soFar.chats.has(id) ||
@@ -150,6 +151,24 @@ export function shownRows(
         more: countChats(rows) - countChats(shown),
         last: shown[together - 1].chat.id,
       };
+}
+
+/**
+ * The rows that are `kept`, each with the chats it stands under. Without them it
+ * would seem to stand under the chat that is shown before it.
+ */
+function withThoseAbove(
+  rows: readonly BeforeNowRow[],
+  kept: (row: BeforeNowRow) => boolean,
+): readonly BeforeNowRow[] {
+  const shown: BeforeNowRow[] = [];
+  let depth = 0;
+  for (const row of rows.toReversed()) {
+    if (!kept(row) && row.depth >= depth) continue;
+    shown.push(row);
+    depth = row.depth;
+  }
+  return shown.reverse();
 }
 
 /** The first `count` chats. One that only holds the place of the next is no more. */

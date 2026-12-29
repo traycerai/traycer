@@ -246,13 +246,8 @@ async function openAllLists(
 ): Promise<void> {
   if (largeBotOnly)
     await dialog.page().evaluate(() => window.__largeTask.onlyLargeBot());
-  const phone = await dialog.page().evaluate(() => window.innerWidth <= 600);
   const sides = ["Before", "Now"] as const;
   for (const side of sides) {
-    if (phone)
-      await dialog
-        .getByRole("tab", { name: side === "Now" ? /^(Now|After)/ : /^Before/ })
-        .click();
     const group = dialog.getByRole("group", { name: side });
     for (;;) {
       const folds = group
@@ -363,9 +358,9 @@ test.describe("phone search and role changes", () => {
     await expect(retry).toBeVisible();
     for (let press = 0; press < 10; press += 1)
       await page.keyboard.press("Backspace");
-    await page.waitForTimeout(300);
-    await nextFrames(page, 2);
     await expect(search).toHaveValue("");
+    await expect(dialog.locator("[data-now-row^='worker-']")).toHaveCount(61);
+    await nextFrames(page, 2);
     await expect(dialog.getByRole("tab", { name: /^Now/ })).toHaveAttribute(
       "aria-selected",
       "true",
@@ -395,9 +390,9 @@ test.describe("phone search and role changes", () => {
     await search.focus();
     await page.keyboard.press("Control+A");
     await page.keyboard.press("Backspace");
-    await page.waitForTimeout(300);
-    await nextFrames(page, 2);
     await expect(search).toHaveValue("");
+    await expect(dialog.locator("[data-now-row^='worker-']")).toHaveCount(61);
+    await nextFrames(page, 2);
     await expect(dialog.getByRole("tab", { name: /^Now/ })).toHaveAttribute(
       "aria-selected",
       "true",
@@ -1986,23 +1981,6 @@ test("Tab skips the list to the checkbox and reaches Continue without rows", asy
   await expect(dialog.getByRole("button", { name: "Continue" })).toBeFocused();
 });
 
-/** With "Now" shown, or "After" in the wait. */
-async function openAllOnPhone(
-  page: Page,
-  mode: "lesson" | "wait",
-): Promise<Locator> {
-  const dialog = await openLesson(
-    page,
-    `${fixture("migration-large-task")}?mode=${mode}&largeBot`,
-  );
-  await page.setViewportSize({ width: 390, height: 844 });
-  await nextFrames(page, 2);
-  await dialog.getByRole("tab", { name: /^Before/ }).click();
-  await openAllLargeWorkers(dialog);
-  await dialog.getByRole("tab", { name: /^(Now|After)/ }).click();
-  return dialog;
-}
-
 test.describe("phone tabs", () => {
   test.use({ hasTouch: true });
 
@@ -2078,7 +2056,8 @@ test.describe("phone tabs", () => {
   test("a scrolled-into-view row opens its phone menu and Cancel returns focus", async ({
     page,
   }) => {
-    const dialog = await openAllOnPhone(page, "lesson");
+    const dialog = await openPhoneLesson(page, TASK);
+    await dialog.getByRole("tab", { name: /^Now/ }).click();
     await waitForRoleChangeSupport(page);
     await dialog.getByRole("button", { name: "340 workers" }).click();
     await dialog.getByRole("button", { name: "Show 50 more" }).click();
