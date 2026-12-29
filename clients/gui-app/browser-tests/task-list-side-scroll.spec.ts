@@ -48,20 +48,33 @@ async function trackScroll(list: Locator): Promise<void> {
   });
 }
 
+/** Wheels over the list, and waits until it has scrolled further down. */
+async function wheelDown(
+  page: Page,
+  list: Locator,
+  deltaX: number,
+): Promise<void> {
+  const readTop = () => list.evaluate((scroller) => scroller.scrollTop);
+  const before = await readTop();
+  await page.mouse.wheel(deltaX, 40);
+  await expect.poll(readTop).toBeGreaterThan(before);
+}
+
 /**
- * Wheels sideways, then down and sideways at once, over the list. The second
- * one scrolls the list down, which shows that both were handled.
+ * Wheels down and sideways at once over the list, then sideways alone, then
+ * down, which shows that the one before it was handled.
+ *
+ * The first one has to scroll the list: on Linux, Chrome gives every wheel of a
+ * pointer at rest to what took the first, and a sideways one first would go
+ * past the list and take the others with it.
  */
 async function expectOnlyScrollsDown(page: Page, list: Locator): Promise<void> {
   await trackScroll(list);
   const at = await centreOf(list);
   await page.mouse.move(at.x, at.y);
+  await wheelDown(page, list, 120);
   await page.mouse.wheel(300, 0);
-  await nextFrames(page, 4);
-  await page.mouse.wheel(120, 60);
-  await expect
-    .poll(() => list.evaluate((scroller) => scroller.scrollTop))
-    .toBeGreaterThan(0);
+  await wheelDown(page, list, 0);
   await nextFrames(page, 4);
   await expect(list).toHaveAttribute("data-max-left", "0");
 }
