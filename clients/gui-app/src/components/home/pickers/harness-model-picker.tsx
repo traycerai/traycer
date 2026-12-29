@@ -63,6 +63,7 @@ import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
 import { useSurfacePresence } from "@/components/epic-tabs/surface-presence";
 import {
   chipModelName,
+  pickMemoryHost,
   type ComposerToolbarStore,
   type ComposerToolbarStoreState,
 } from "@/stores/composer/composer-toolbar-store";
@@ -659,7 +660,22 @@ function useChipLook(
   const sandboxName = useStore(store, (s) =>
     s.sandboxRunTarget === null ? null : chipModelName(s),
   );
+  const held = useStore(store, (state) => {
+    const label = state.handoffLabel;
+    return label?.hostId === answers.target &&
+      label.harnessId === harnessId &&
+      label.modelSlug === state.values.selection.modelSlug &&
+      (!modelSlug || modelSlug === label.modelSlug)
+      ? label
+      : null;
+  });
   const bound = useChatOpencodeLine();
+  if (held) {
+    return {
+      savedLook: { name: held.name, model: null, waiting: true, account: null },
+      heldModelName: held.name,
+    };
+  }
   if (waiting) {
     const own = canUseChatLook(look, bound, harnessId);
     const name =
@@ -1675,7 +1691,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
         );
         store.getState().onExplicitPick?.({ profileId });
         store.getState().recordAccountPick();
-        if (store.getState().catalog.hostId !== null) {
+        if (pickMemoryHost(store.getState()) !== null) {
           useComposerHarnessMemoryStore
             .getState()
             .recordExplicitProfilePick(providerId, profileId);

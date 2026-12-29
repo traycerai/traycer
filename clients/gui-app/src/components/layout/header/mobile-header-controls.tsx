@@ -1,7 +1,7 @@
-import type { ReactNode } from "react";
+import type { CSSProperties, ReactNode } from "react";
 import { useMobileQuestionEditingActive } from "@/hooks/ui/use-mobile-question-editing";
 import { useNativeKeyboardOpen } from "@/hooks/ui/use-native-keyboard-open";
-import { useStatusColumn } from "@/lib/layout/status-column";
+import { useClockReach, useStatusColumn } from "@/lib/layout/status-column";
 import { cn } from "@/lib/utils";
 import { useMobileHeaderStore } from "@/stores/layout/mobile-header-store";
 import "./mobile-header-controls.css";
@@ -17,6 +17,7 @@ export function MobileHeaderControls(props: {
   readonly children: ReactNode;
 }): ReactNode {
   const rail = useStatusColumn();
+  const clockReach = useClockReach();
   const questionEditing = useMobileQuestionEditingActive();
   const keyboard = useNativeKeyboardOpen();
   const setNewTaskSlot = useMobileHeaderStore((state) => state.setNewTaskSlot);
@@ -29,6 +30,7 @@ export function MobileHeaderControls(props: {
     <>
       <div
         hidden={questionEditing}
+        style={{ "--clock-reach": clockReach } as CSSProperties}
         data-mobile-status-rail={rail}
         data-mobile-shell-touch-scope=""
         className={cn(
@@ -64,6 +66,7 @@ export function MobileHeaderControls(props: {
         <div
           ref={setNewTaskSlot}
           hidden={questionEditing}
+          style={{ "--clock-reach": clockReach } as CSSProperties}
           data-mobile-rail-new-task={rail}
           data-mobile-shell-touch-scope=""
           className={cn(

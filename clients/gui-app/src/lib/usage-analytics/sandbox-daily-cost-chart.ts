@@ -48,7 +48,11 @@ export function isSandboxSummaryEmpty(
   if (summary.sandboxes.length > 0) return false;
   const totals = summary.totals;
   if (totals === null) return true;
-  return totals.settledAmountMc === 0 && totals.days.length === 0;
+  // Earlier @2 peers send aggregate charges without a daily breakdown.
+  return (
+    totals.settledAmountMc === 0 &&
+    (!Array.isArray(totals.days) || totals.days.length === 0)
+  );
 }
 
 function dailyPointsMatchTotal(
@@ -79,7 +83,12 @@ export function hasUsableDailyTotals(
   days: readonly string[],
   supportsDailyTotals: boolean,
 ): boolean {
-  if (!supportsDailyTotals || summary === null || summary.totals === null) {
+  if (
+    !supportsDailyTotals ||
+    summary === null ||
+    summary.totals === null ||
+    !Array.isArray(summary.totals.days)
+  ) {
     return false;
   }
   if (summary.coverage === "partial" && summary.totals.sandboxCount === 0) {

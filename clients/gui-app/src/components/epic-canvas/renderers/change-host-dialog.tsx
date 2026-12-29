@@ -89,6 +89,7 @@ export function ChangeHostDialog(props: ChangeHostDialogProps): ReactNode {
     epicId: chat.epicId,
     chatId: chat.chatId,
     sourceHostId: chat.sourceHostId,
+    sourceTileInstanceId: chat.sourceTileInstanceId,
     publicId: chat.publicId,
     name: props.name,
     target,

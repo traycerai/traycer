@@ -2414,6 +2414,29 @@ describe("compat recovery: staged-artifact policy", () => {
     expect(updater.getAppUpdateSnapshot().latestCompatibilityEpoch).toBeNull();
   });
 
+  it("keeps the manual steps of a failed Linux install whose build clears the floor", async () => {
+    setPlatform("linux");
+    const { autoUpdater, updater } = await loadUpdater({
+      packageType: "deb",
+      silentInstallSupported: true,
+      isEscalationError: true,
+    });
+    await stageReadyBuild(updater, autoUpdater);
+    updater.installDownloadedUpdate();
+    autoUpdater.emit("error", new Error("Command pkexec exited with code 127"));
+    const failed = updater.getAppUpdateSnapshot();
+    expect(failed.status).toBe("error");
+    expect(failed.installGuidance).not.toBeNull();
+
+    const plan = await updater.resolveCompatRecovery({
+      minimumEpoch: 1,
+      hostAllowsRcRecovery: true,
+    });
+
+    expect(plan.route).toBe("update-available");
+    expect(updater.getAppUpdateSnapshot()).toEqual(failed);
+  });
+
   it("on darwin, an insufficient staged build routes restart-to-clear-staged and mutates nothing", async () => {
     setPlatform("darwin");
     const { autoUpdater, updater } = await loadUpdater(NOT_LINUX_GUIDANCE);

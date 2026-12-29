@@ -1,9 +1,10 @@
-import { useEffect, useId, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import {
   queryOptions,
   useMutation,
   useQuery,
   useQueryClient,
+  type UseQueryResult,
 } from "@tanstack/react-query";
 import { toast } from "sonner";
 import type {
@@ -22,6 +23,7 @@ import {
   AboveWindowDialogs,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { useRunnerHostControllerStatusQuery } from "@/hooks/runner/use-runner-host-controller-status-query";
 import { useWriteSlot } from "@/hooks/use-write-slot";
 import {
   runnerMutationKeys,
@@ -93,6 +95,73 @@ function needsNoStart(status: HostStartStatus | null | undefined): boolean {
   );
 }
 
+// The menu and Settings can own a recovery dialog independently of the launch
+// offer. Treat live events as reasons to re-read the guarded status, never as
+// authorization to start the host or to clear a login item approval.
+function useRecoveryChecks(active: boolean, refetch: () => Promise<unknown>) {
+  const runner = useRunnerHost();
+  const { data: controller } = useRunnerHostControllerStatusQuery();
+  const previous = useRef(controller);
+  useEffect(() => {
+    if (!active) return;
+    const subscription = runner.onLocalHostChange((snapshot) => {
+      if (snapshot?.availability === "available" && snapshot.websocketUrl)
+        void refetch();
+    });
+    return () => subscription.dispose();
+  }, [active, runner, refetch]);
+
+  useEffect(() => {
+    if (!active || !controller) return;
+    const before = previous.current;
+    previous.current = controller;
+    if (!before) {
+      if (
+        controller.reachable ||
+        controller.removedByUser ||
+        controller.installedVersion !== null
+      )
+        void refetch();
+      return;
+    }
+    // Ignore progress ticks. A completed mutation can replace the installed
+    // generation even when its version string stays the same.
+    if (
+      before.installedVersion !== controller.installedVersion ||
+      before.reachable !== controller.reachable ||
+      before.removedByUser !== controller.removedByUser ||
+      before.activation !== controller.activation ||
+      (before.mutation && !controller.mutation)
+    )
+      void refetch();
+  }, [active, controller, refetch]);
+}
+
+// Only the initial probe may open the normal restart confirmation directly.
+// Once we offer recovery, a live host retires the entire flow instead.
+function useStartDialogMode(
+  check: UseQueryResult<HostStartStatus | null>,
+  canRestart: boolean,
+  busy: boolean,
+  onClose: StartProps["onClose"],
+) {
+  const [mode, setMode] = useState<"opening" | "recovery" | "restart">(
+    "opening",
+  );
+  const noStart = !check.isError && needsNoStart(check.data);
+  if (mode === "opening" && !check.isPending && !noStart) setMode("recovery");
+  const recovered = noStart && (mode === "recovery" || !canRestart);
+  useRecoveryChecks(mode === "recovery" && !noStart && !busy, check.refetch);
+  useEffect(() => {
+    if (recovered) onClose(null);
+  }, [onClose, recovered]);
+  return {
+    hidden: check.isPending || recovered,
+    restart: mode === "restart" || noStart,
+    confirmRestart: () => setMode("restart"),
+  };
+}
+
 function StartDialog(
   props: StartProps & {
     readonly management: IHostManagement;
@@ -110,7 +179,6 @@ function StartDialog(
       ? readTarget()
       : { hostId: props.hostId, lastVersion: props.lastVersion },
   );
-  const [restart, setRestart] = useState(false);
   const slot = useWriteSlot<"start" | "settings">();
   const dialogId = useId();
   const check = useQuery(
@@ -126,9 +194,7 @@ function StartDialog(
   );
   const refresh = async () => {
     const result = await check.refetch();
-    if (result.isError) return null;
-    if (needsNoStart(result.data)) onClose(null);
-    return result.data;
+    return result.isError ? undefined : result.data;
   };
   const start = useMutation({
     mutationKey: runnerMutationKeys.hostStart(props.ownerId ?? null),
@@ -137,8 +203,9 @@ function StartDialog(
     mutationFn: (input: StartStoppedHostInput) => props.start(input),
     onSuccess: async (result) => {
       if (result.kind === "declined") {
-        toast.info("Host not started", { description: result.message });
-        await refresh();
+        const current = await refresh();
+        if (current?.state !== "running")
+          toast.info("Host not started", { description: result.message });
         return;
       }
       toast.success("Host start requested");
@@ -168,13 +235,14 @@ function StartDialog(
     },
   });
   const status = check.isError ? undefined : check.data;
-  useEffect(() => {
-    // Reopening from the stopped card has no restart confirmation to fall
-    // through to. Retire the card if a fresh observation found a live host.
-    if (!props.children && needsNoStart(status)) onClose(null);
-  }, [onClose, props.children, status]);
-  if (check.isPending) return null;
-  if (restart || needsNoStart(status)) return props.children;
+  const dialog = useStartDialogMode(
+    check,
+    Boolean(props.children),
+    slot.holder !== null,
+    onClose,
+  );
+  if (dialog.hidden) return null;
+  if (dialog.restart) return props.children;
   const failed = props.initialStatus !== undefined || start.isError;
   const copy = startCopy(status, failed);
   const pending = slot.holder !== null || check.isFetching;
@@ -248,7 +316,7 @@ function StartDialog(
           props.children &&
           status?.state !== "stopped" &&
           copy.action !== "approve"
-            ? () => setRestart(true)
+            ? dialog.confirmRestart
             : null
         }
       />

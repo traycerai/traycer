@@ -22,6 +22,7 @@ import {
   storedInterview,
   typed,
   savedDraftEntries,
+  writesTo,
 } from "@/lib/drafts/__tests__/draft-listing-test-support";
 import { drivenDraftStreamClient } from "@/lib/drafts/__tests__/draft-mirror-test-stream";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
@@ -69,18 +70,6 @@ const COMPOSER_KEY = recordMapStorageKey(
   persistKey(STORE_KEYS.composerDraftByTask),
   "user-1",
 );
-
-function writesTo(
-  setItem: { readonly mock: { readonly calls: ReadonlyArray<unknown[]> } },
-  key: string,
-): number {
-  return setItem.mock.calls.filter(
-    (call) =>
-      typeof call[0] === "string" &&
-      call[0].startsWith(key + ":records:") &&
-      !call[0].startsWith(recordMapStorageKey(key, '["pending",')),
-  ).length;
-}
 
 interface HostLog {
   lists: number;

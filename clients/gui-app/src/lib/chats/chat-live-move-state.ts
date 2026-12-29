@@ -1,6 +1,7 @@
 import { useCallback, useSyncExternalStore } from "react";
 import type { ChatServingKey } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
+import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-wire";
 import { holdChatOnItsHost } from "@/lib/chats/chat-continuing-on-host";
 import { CHAT_MOVE_FAILED } from "@/lib/chats/fatal-close-copy";
@@ -57,6 +58,7 @@ export interface ChatLiveMoveState {
   /** The destination has taken this move, so its chat stream answers for it. */
   readonly accepted: boolean;
   readonly errorMessage: string | null;
+  readonly carriedSettings: ChatRunSettings | null;
   /**
    * Snapshot of the outgoing session's rendered transcript captured right
    * before the move swapped the tab, keeping the conversation visible while
@@ -154,6 +156,7 @@ export function beginChatLiveMove(input: {
   readonly sourceHostId: string;
   readonly targetHostId: string;
   readonly targetLabel: string | null;
+  readonly carriedSettings?: ChatRunSettings | null;
   readonly carriedMessages: ReadonlyArray<OpenMessage> | null;
   readonly carriedTranscriptWindow: TranscriptWindow | null;
   readonly retry: (() => void) | null;
@@ -198,6 +201,7 @@ export function beginChatLiveMove(input: {
       phase: "moving",
       accepted: false,
       errorMessage: null,
+      carriedSettings: input.carriedSettings ?? null,
       carriedMessages: input.carriedMessages,
       carriedTranscriptWindow: input.carriedTranscriptWindow,
       retry: input.retry,
@@ -287,9 +291,16 @@ export function completeChatLiveMoveRequest(input: {
     epicId: input.epicId,
     chatId: input.chatId,
   });
-  const prior = existing?.state;
+  const prior = existing?.state ?? {
+    operationId: null,
+    targetLabel: null,
+    carriedSettings: null,
+    carriedMessages: null,
+    carriedTranscriptWindow: null,
+    retry: null,
+  };
   const { epicId, chatId } = input;
-  const operationId = prior?.operationId ?? input.operationId ?? null;
+  const operationId = prior.operationId ?? input.operationId ?? null;
   entries.set(key, {
     state: {
       epicId: input.epicId,
@@ -297,13 +308,14 @@ export function completeChatLiveMoveRequest(input: {
       operationId,
       sourceHostId: input.sourceHostId,
       targetHostId: input.ownerHostId,
-      targetLabel: input.targetLabel ?? prior?.targetLabel ?? null,
+      targetLabel: input.targetLabel ?? prior.targetLabel,
       phase: "moving",
       accepted: true,
       errorMessage: null,
-      carriedMessages: prior?.carriedMessages ?? null,
-      carriedTranscriptWindow: prior?.carriedTranscriptWindow ?? null,
-      retry: prior?.retry ?? null,
+      carriedSettings: prior.carriedSettings,
+      carriedMessages: prior.carriedMessages,
+      carriedTranscriptWindow: prior.carriedTranscriptWindow,
+      retry: prior.retry,
     },
     releaseHostHold: boundUnconfirmedHold(
       epicId,
@@ -348,6 +360,7 @@ export function failChatLiveMove(input: {
       phase: "failed",
       accepted: false,
       errorMessage: input.errorMessage,
+      carriedSettings: null,
       carriedMessages: null,
       carriedTranscriptWindow: null,
       retry: input.retry ?? existing?.state.retry ?? null,
