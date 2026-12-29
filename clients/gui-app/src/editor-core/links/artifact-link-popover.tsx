@@ -253,6 +253,49 @@ function rangeAnchor(
   };
 }
 
+function replaceLinkLabel(
+  transaction: Transaction,
+  { from, to }: Range,
+  text: string,
+): void {
+  // Count inline atoms as one position. Compare code points, but keep offsets
+  // in UTF-16 units for ProseMirror and never match the same character twice.
+  const before = transaction.doc.textBetween(from, to, "", "\uFFFC");
+  let start = 0;
+  for (const char of before) {
+    if (!text.startsWith(char, start)) break;
+    start += char.length;
+  }
+  let end = text.length;
+  for (const char of Array.from(before.slice(start)).reverse()) {
+    if (end - char.length < start || !text.endsWith(char, end)) break;
+    end -= char.length;
+  }
+  const replaceTo = to - (text.length - end);
+  if (start === end) {
+    transaction.delete(from + start, replaceTo);
+    return;
+  }
+
+  // Preserve only whole-label marks on new text. Thread anchors can share a
+  // mark type while pointing at different comments.
+  const schema = transaction.doc.type.schema;
+  let marks: Mark[] | undefined;
+  transaction.doc.nodesBetween(from, to, (node) => {
+    if (!node.isInline) return;
+    marks =
+      marks === undefined
+        ? node.marks.filter((mark) => mark.type !== schema.marks.link)
+        : marks.filter((mark) => mark.isInSet(node.marks));
+    return false;
+  });
+  transaction.replaceWith(
+    from + start,
+    replaceTo,
+    schema.text(text.slice(start, end), marks),
+  );
+}
+
 function markAtRange(editor: Editor, range: Range): Mark | null {
   const linkType = editor.schema.marks.link;
   return (
@@ -1419,37 +1462,18 @@ export function ArtifactLinkPopover(props: ArtifactLinkPopoverProps) {
     const transaction = editor.state.tr;
     const linkType = editor.schema.marks.link;
     const nextAttrs = { ...current.attrs, href: nextHref };
-    if (text === current.text) {
-      transaction.removeMark(current.range.from, current.range.to, linkType);
-      if (nextHref.length > 0) {
-        transaction.addMark(
-          current.range.from,
-          current.range.to,
-          linkType.create(nextAttrs),
-        );
-      }
+    const { from, to } = current.range;
+    if (text !== current.text)
+      replaceLinkLabel(transaction, current.range, text);
+    const end = text === current.text ? to : from + text.length;
+    if (nextHref.length === 0) {
+      transaction.removeMark(from, end, linkType);
     } else {
-      // Only marks covering the entire old label can follow its replacement.
-      // Multiple thread anchors can share a mark type but have different IDs.
-      const { from, to } = current.range;
-      let marks: Mark[] | undefined;
-      transaction.doc.nodesBetween(from, to, (node) => {
-        if (!node.isInline) return;
-        marks =
-          marks === undefined
-            ? node.marks.filter((mark) => mark.type !== linkType)
-            : marks.filter((mark) => mark.isInSet(node.marks));
-        return false;
-      });
-      const shared = marks ?? [];
-      if (nextHref.length > 0) shared.push(linkType.create(nextAttrs));
-      transaction.replaceWith(from, to, editor.schema.text(text, shared));
+      transaction.addMark(from, end, linkType.create(nextAttrs));
     }
-    transaction.setSelection(
-      TextSelection.create(transaction.doc, current.range.from + text.length),
-    );
+    transaction.setSelection(TextSelection.create(transaction.doc, end));
     view.dispatch(transaction);
-    expectCaretPosition(current.range.from + text.length);
+    expectCaretPosition(end);
     if (!view.isDestroyed) view.focus();
   }, [
     dismissAndFocusEditor,
