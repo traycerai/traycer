@@ -1,0 +1,480 @@
+import { MoveFolderPairs } from "@/components/epic-canvas/renderers/move-folder-pairs";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { useRemoteFolderPickerStore } from "@/stores/workspace/remote-folder-picker-store";
+import {
+  recordNegotiatedHostManifest,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  renderHook,
+  waitFor,
+} from "@testing-library/react";
+import type { ReactNode } from "react";
+import { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import {
+  mockLocalHostEntry,
+  mockRemoteHostEntry,
+} from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import type {
+  WorktreeBindingEntry,
+  WorktreeWorkspaceSummaryV15,
+} from "@traycer/protocol/host/worktree-schemas";
+import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
+import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
+import { useMoveWorkspace } from "@/components/epic-canvas/renderers/use-move-workspace";
+import { readLastLiveChat } from "@/stores/chats/last-live-chat";
+import type { WorktreeGetBindingResponse } from "@traycer/protocol/host/worktree-schemas";
+
+vi.mock("@/stores/chats/last-live-chat", () => ({ readLastLiveChat: vi.fn() }));
+
+const SOURCE_HOST = mockRemoteHostEntry.hostId;
+const TARGET_HOST = mockLocalHostEntry.hostId;
+const REPO = { owner: "acme", repo: "app" };
+const SOURCE_PATH = "/repos/app";
+const TARGET_PATH = "/work/app";
+
+const harness = vi.hoisted(() => ({
+  clients: new Map<string, HostClient<HostRpcRegistry>>(),
+  failTargetBinding: false,
+  readTarget: vi.fn<() => Promise<WorktreeGetBindingResponse>>(),
+  sourceEntries: [] as WorktreeBindingEntry[],
+  targets: [] as string[],
+  checkedOut: null as string | null,
+  branch: null as string | null,
+  git: true,
+}));
+
+vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
+  useHostClientForHostId: (hostId: string | null) =>
+    hostId === null ? null : (harness.clients.get(hostId) ?? null),
+}));
+vi.mock("@/hooks/chats/use-cloud-chat-queries", () => ({
+  useCloudChatViewerId: () => "viewer-1",
+}));
+
+const sourceEntry: WorktreeBindingEntry = {
+  workspacePath: SOURCE_PATH,
+  mode: "worktree",
+  repoIdentifier: REPO,
+  worktreePath: "/worktrees/feature",
+  branch: "old-branch",
+  isPrimary: true,
+  isImported: false,
+  setupState: "succeeded",
+  setupTerminalSessionId: null,
+  setupExitCode: 0,
+  setupFailedAt: null,
+  createdAt: 1,
+  ownedSubmodules: [],
+};
+
+function additionalCheckout(path: string) {
+  const source = path === SOURCE_PATH;
+  if (!source && harness.checkedOut === null) return [];
+  return [
+    {
+      worktreePath: source ? "/worktrees/feature" : "/kept/tree",
+      branch: source ? harness.branch : harness.checkedOut,
+      head: "abc",
+      isMain: false,
+      isLocked: false,
+    },
+  ];
+}
+
+function summary(workspacePath: string): WorktreeWorkspaceSummaryV15 {
+  return {
+    workspacePath,
+    isGitRepo: workspacePath === SOURCE_PATH || harness.git,
+    repoIdentifier: workspacePath === SOURCE_PATH || harness.git ? REPO : null,
+    mainBranch: "main",
+    worktrees: [
+      ...additionalCheckout(workspacePath),
+      {
+        worktreePath: workspacePath,
+        branch: "main",
+        sourceBranch: null,
+        head: "abc",
+        isMain: true,
+        isLocked: false,
+      },
+    ],
+    scripts: null,
+    repoBranchPrefix: { status: "absent" },
+    resolvedAt: 1,
+    presence: "present",
+  };
+}
+
+function makeClient(
+  hostId: string,
+  target: boolean,
+  queryClient: QueryClient,
+): HostClient<HostRpcRegistry> {
+  const messenger = new MockHostMessenger<HostRpcRegistry>({
+    registry: hostRpcRegistry,
+    requestId: () => `move-${hostId}`,
+    handlers: {
+      "workspace.prepareFolders": ({ operation, folderPaths }) =>
+        Promise.resolve({
+          operation,
+          folders: (folderPaths ?? []).map((workspacePath) => ({
+            workspacePath,
+            workspaceName: "located",
+            repoIdentifier: REPO,
+            repoUrl: null,
+          })),
+          repoIdentifiers: operation === "prepare" ? [REPO] : [],
+          homeDir: null,
+          validation: null,
+          recentWorkspaces: [],
+        }),
+      "worktree.getBinding": async () => {
+        if (target && harness.failTargetBinding)
+          throw new Error("binding read failed");
+        if (target) return harness.readTarget();
+        return {
+          binding: { entries: harness.sourceEntries },
+          missingWorktreePaths: [],
+        };
+      },
+      "worktree.listByWorkspacePaths": (params) =>
+        Promise.resolve({
+          workspaces: params.workspacePaths.map(summary),
+          scriptsAtRefs: [],
+        }),
+      "workspace.resolvePathsByRepoIdentifiers": (params) =>
+        Promise.resolve({
+          mappings: params.repoIdentifiers.flatMap((repoIdentifier) =>
+            harness.targets.map((workspacePath) => ({
+              repoIdentifier,
+              workspacePath,
+            })),
+          ),
+        }),
+      "worktree.listBranches": () =>
+        Promise.resolve({
+          branches: [
+            { name: "main", isRemoteOnly: false, isCurrent: true },
+            { name: "feature", isRemoteOnly: false, isCurrent: false },
+            { name: "upstream/team/fix", isRemoteOnly: true, isCurrent: false },
+          ],
+          uncommittedFileCount: 0,
+        }),
+    },
+  });
+  const hostEntry = target ? mockLocalHostEntry : mockRemoteHostEntry;
+  const client = new HostClient<HostRpcRegistry>({
+    registry: hostRpcRegistry,
+    invalidator: createHostQueryInvalidator(queryClient),
+    findHostById: (id) => (id === hostEntry.hostId ? hostEntry : null),
+    messenger,
+  });
+  client.setRequestContext(
+    createRequestContextFixture({ origin: "renderer", bearerToken: "tok-1" }),
+  );
+  return client.createRequester(hostEntry);
+}
+
+function setup(): {
+  readonly Wrapper: (props: { readonly children: ReactNode }) => ReactNode;
+} {
+  harness.readTarget
+    .mockReset()
+    .mockResolvedValue({ binding: null, missingWorktreePaths: [] });
+  harness.sourceEntries = [sourceEntry];
+  harness.targets = [TARGET_PATH];
+  harness.branch = "feature";
+  harness.git = true;
+  harness.checkedOut = null;
+  vi.mocked(readLastLiveChat).mockReturnValue(null);
+  recordNegotiatedHostManifest(TARGET_HOST, {
+    "chat.continueHere": { major: 1, minor: 3 },
+    "workspace.prepareFolders": { major: 1, minor: 4 },
+  });
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  harness.clients = new Map([
+    [SOURCE_HOST, makeClient(SOURCE_HOST, false, queryClient)],
+    [TARGET_HOST, makeClient(TARGET_HOST, true, queryClient)],
+  ]);
+  return {
+    Wrapper: ({ children }) => (
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    ),
+  };
+}
+
+afterEach(() => {
+  cleanup();
+  resetNegotiatedManifests();
+  useRemoteFolderPickerStore.getState().settle(null);
+  harness.clients.clear();
+  harness.failTargetBinding = false;
+});
+
+const params = {
+  epicId: "epic-1",
+  chatId: "chat-1",
+  sourceHostId: SOURCE_HOST,
+  online: true,
+  targetHostId: TARGET_HOST,
+};
+const kept = {
+  ...sourceEntry,
+  workspacePath: "/kept/app",
+  worktreePath: "/kept/tree",
+};
+function mount(
+  fixture: { Wrapper: (props: { children: ReactNode }) => ReactNode },
+  online: boolean,
+) {
+  return renderHook(
+    ({ host }: { host: string | null }) =>
+      useMoveWorkspace({ ...params, online, targetHostId: host }),
+    { wrapper: fixture.Wrapper, initialProps: { host: TARGET_HOST } },
+  );
+}
+
+function PairChoices() {
+  const workspace = useMoveWorkspace(params);
+  if (workspace.pairs === null) return null;
+  return (
+    <TooltipProvider>
+      <MoveFolderPairs
+        workspace={workspace}
+        pairs={workspace.pairs}
+        boundary={null}
+        hostId={TARGET_HOST}
+        name="Office Linux"
+      />
+      <output>{JSON.stringify(workspace.intent)}</output>
+    </TooltipProvider>
+  );
+}
+
+describe("move worktree pairing", () => {
+  it.each([
+    {
+      branch: "feature",
+      checkedOut: null,
+      git: true,
+      choice: {
+        kind: "worktree",
+        scripts: null,
+        branch: { type: "existing", name: "feature" },
+      },
+    },
+    {
+      branch: "team/fix",
+      checkedOut: null,
+      git: true,
+      choice: {
+        kind: "worktree",
+        scripts: null,
+        branch: {
+          type: "new",
+          name: "team/fix",
+          source: "upstream/team/fix",
+          carryUncommittedChanges: false,
+          collision: "fail",
+        },
+      },
+    },
+    {
+      branch: "feature",
+      checkedOut: "feature",
+      git: true,
+      choice: { kind: "import", worktreePath: "/kept/tree" },
+    },
+    { branch: "main", checkedOut: null, git: true, choice: { kind: "local" } },
+    {
+      branch: "absent",
+      checkedOut: null,
+      git: true,
+      choice: { kind: "local" },
+    },
+    { branch: null, checkedOut: null, git: true, choice: { kind: "local" } },
+    {
+      branch: "feature",
+      checkedOut: null,
+      git: false,
+      choice: { kind: "local" },
+    },
+  ])(
+    "uses the current checkout $branch with $checkedOut already in a worktree (Git $git)",
+    async ({ branch, checkedOut, git, choice }) => {
+      const fixture = setup();
+      harness.branch = branch;
+      harness.checkedOut = checkedOut;
+      harness.git = git;
+      const { result } = mount(fixture, true);
+      await waitFor(() =>
+        expect(result.current.intent).toEqual({
+          entries: [
+            {
+              workspacePath: TARGET_PATH,
+              repoIdentifier: git ? REPO : null,
+              isPrimary: true,
+              ...choice,
+            },
+          ],
+        }),
+      );
+      expect(result.current.pairs?.[0].row.source?.branch).toBe(branch);
+    },
+  );
+
+  it("prefers the kept worktree even with two mapped clones, unless it disappeared", async () => {
+    const fixture = setup();
+    harness.checkedOut = "other";
+    harness.targets.push(kept.workspacePath);
+    harness.readTarget
+      .mockResolvedValueOnce({
+        binding: { entries: [kept] },
+        missingWorktreePaths: [],
+      })
+      .mockResolvedValue({
+        binding: { entries: [kept] },
+        missingWorktreePaths: [kept.workspacePath],
+      });
+    const view = mount(fixture, true);
+    await waitFor(() =>
+      expect(view.result.current.intent?.entries).toEqual([
+        {
+          workspacePath: kept.workspacePath,
+          repoIdentifier: REPO,
+          isPrimary: true,
+          kind: "import",
+          worktreePath: kept.worktreePath,
+        },
+      ]),
+    );
+    view.unmount();
+    const second = mount(fixture, true);
+    await waitFor(() =>
+      expect(second.result.current.intent).toEqual({ entries: [] }),
+    );
+    expect(second.result.current.pairs?.[0].row.folder).toBeNull();
+  });
+
+  it("locates a missing folder on the picked host and removes it without retaining edits across openings", async () => {
+    const fixture = setup();
+    harness.targets = [];
+    const view = render(<PairChoices />, { wrapper: fixture.Wrapper });
+    await screen.findByText("Not available on Office Linux");
+    fireEvent.click(
+      screen.getByRole("button", { name: "Locate on this host…" }),
+    );
+    const picker = useRemoteFolderPickerStore.getState();
+    expect(picker.client?.getActiveHostId()).toBe(TARGET_HOST);
+    act(() => picker.settle({ kind: "prepare", folderPaths: ["/located"] }));
+    await screen.findByText("/located");
+    expect(screen.getByRole("status").textContent).toContain(
+      '"workspacePath":"/located"',
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Move without located" }),
+    );
+    await screen.findByText("Move without this folder");
+    expect(screen.getByRole("status").textContent).toBe('{"entries":[]}');
+    view.unmount();
+    render(<PairChoices />, { wrapper: fixture.Wrapper });
+    await screen.findByText("Not available on Office Linux");
+  });
+
+  it("retains a target-only folder for an unbound bot and lets it be removed", async () => {
+    const fixture = setup();
+    harness.sourceEntries = [];
+    harness.readTarget.mockResolvedValue({
+      binding: { entries: [{ ...kept, mode: "local", worktreePath: null }] },
+      missingWorktreePaths: [],
+    });
+    const { result } = mount(fixture, true);
+    await waitFor(() =>
+      expect(result.current.pairs?.[0].row.source).toBeNull(),
+    );
+    expect(result.current.intent?.entries).toMatchObject([
+      { workspacePath: kept.workspacePath, kind: "local" },
+    ]);
+    act(() =>
+      result.current.update(new Map([["kept:" + kept.workspacePath, null]])),
+    );
+    await waitFor(() => expect(result.current.intent).toEqual({ entries: [] }));
+    expect(result.current.pairs).toEqual([]);
+  });
+
+  it("uses last live folders offline and omits the intent if they were never known", async () => {
+    const fixture = setup();
+    const unknown = mount(fixture, false);
+    await waitFor(() => expect(harness.readTarget).toHaveBeenCalledTimes(1));
+    expect(unknown.result.current.intent).toBeUndefined();
+    unknown.unmount();
+    vi.mocked(readLastLiveChat).mockReturnValue({
+      folders: [
+        { entry: sourceEntry, summary: summary(SOURCE_PATH), missing: false },
+      ],
+      usage: null,
+    });
+    const known = mount(fixture, false);
+    await waitFor(() =>
+      expect(known.result.current.intent?.entries[0]).toMatchObject({
+        kind: "worktree",
+        branch: { name: "feature" },
+      }),
+    );
+    expect(readLastLiveChat).toHaveBeenCalledWith("viewer-1", {
+      epicId: params.epicId,
+      chatId: params.chatId,
+      hostId: SOURCE_HOST,
+    });
+  });
+
+  it("discards a late target read after switching away and back", async () => {
+    const fixture = setup();
+    const late = Promise.withResolvers<WorktreeGetBindingResponse>();
+    harness.readTarget.mockReturnValueOnce(late.promise);
+    const view = mount(fixture, true);
+    await waitFor(() => expect(harness.readTarget).toHaveBeenCalledTimes(1));
+    expect(view.result.current.checking).toBe(true);
+    view.rerender({ host: SOURCE_HOST });
+    view.rerender({ host: TARGET_HOST });
+    await waitFor(() =>
+      expect(view.result.current.intent?.entries[0].workspacePath).toBe(
+        TARGET_PATH,
+      ),
+    );
+    await act(async () => {
+      late.resolve({ binding: { entries: [kept] }, missingWorktreePaths: [] });
+      await late.promise;
+    });
+    expect(view.result.current.intent?.entries[0].workspacePath).toBe(
+      TARGET_PATH,
+    );
+  });
+
+  it("offers a retry after the target binding read fails and recovers on retry", async () => {
+    const fixture = setup();
+    harness.failTargetBinding = true;
+    const rendered = mount(fixture, true);
+    await waitFor(() => expect(rendered.result.current.retry).not.toBeNull());
+    expect(rendered.result.current.intent).toBeUndefined();
+
+    harness.failTargetBinding = false;
+    act(() => rendered.result.current.retry?.());
+    await waitFor(() =>
+      expect(rendered.result.current.intent?.entries).toHaveLength(1),
+    );
+    expect(rendered.result.current.retry).toBeNull();
+  });
+});

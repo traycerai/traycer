@@ -1,3 +1,4 @@
+import type { WorktreeIntent } from "@traycer/protocol/host/worktree-schemas";
 import { PRESTART_SETTINGS } from "@/lib/epics/__tests__/new-chat-prestart-fixtures";
 import { writeTransferDraft } from "@/lib/drafts/__tests__/chat-transfer-draft.fixture";
 import { readComposerDraftSnapshot } from "@/stores/composer/composer-draft-store";
@@ -135,6 +136,7 @@ vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
 }));
 
 interface ChatMove {
+  readonly rejectedFolders: boolean;
   readonly move: () => void;
   readonly refusal: ChatMoveRefusal | null;
 }
@@ -176,8 +178,9 @@ function wrapper({ children }: { readonly children: ReactNode }): ReactNode {
   );
 }
 
-function useMoveToTarget(): ChatMove {
+function useMoveToTarget(worktreeIntent: WorktreeIntent | undefined): ChatMove {
   return useChatMove({
+    worktreeIntent,
     sourceTileInstanceId: "moving-tile",
     epicId: "epic-1",
     chatId: "chat-1",
@@ -190,7 +193,7 @@ function useMoveToTarget(): ChatMove {
 }
 
 function renderMove(): RenderHookResult<ChatMove, undefined> {
-  return renderHook(useMoveToTarget, { wrapper });
+  return renderHook(() => useMoveToTarget(undefined), { wrapper });
 }
 
 /** Presses Move and waits for the dialog to be closed or told why not. */
@@ -265,6 +268,51 @@ describe("a move in flight", () => {
     ownerHostId: TARGET_HOST_ID,
     ...MOVED_STAY,
   };
+  const selectedFolder: WorktreeIntent = {
+    entries: [
+      {
+        kind: "local",
+        workspacePath: "/work/app",
+        repoIdentifier: null,
+        isPrimary: true,
+      },
+    ],
+  };
+
+  it("leaves a rejected folder choice open for correction before handover", async () => {
+    harness.client = Object.assign(clientAnswering(accepted), {
+      requestWithSignalRequiringHostMethodVersion: () =>
+        Promise.reject(rpcError("E_INVALID_ARGUMENT")),
+    });
+    const { result } = renderHook(() => useMoveToTarget(selectedFolder), {
+      wrapper,
+    });
+    act(() => result.current.move());
+    await waitFor(() => expect(result.current.rejectedFolders).toBe(true));
+    expect(harness.closed).not.toHaveBeenCalled();
+    expect(getChatLiveMove("epic-1", "chat-1")).toBeNull();
+  });
+
+  it.each([{ entries: [] }, selectedFolder])(
+    "sends the preview on a connection that accepts folder choices ($entries)",
+    async (intent) => {
+      const send = vi.fn(() => Promise.resolve(accepted));
+      const legacy = vi.fn(() => Promise.resolve(accepted));
+      harness.client = Object.assign(chatMoveClient(legacy), {
+        requestWithSignalRequiringHostMethodVersion: send,
+      });
+      const view = renderHook(() => useMoveToTarget(intent), { wrapper });
+      act(() => view.result.current.move());
+      await waitFor(() => expect(harness.closed).toHaveBeenCalledTimes(1));
+      expect(send).toHaveBeenCalledWith(
+        "chat.continueHere",
+        expect.objectContaining({ worktreeIntent: intent }),
+        undefined,
+        { method: "chat.continueHere", version: { major: 1, minor: 3 } },
+      );
+      expect(legacy).not.toHaveBeenCalled();
+    },
+  );
 
   it.each(["snapshot", "failed"] as const)(
     "settles from the warm destination stream after the tile closes (%s)",
@@ -471,6 +519,7 @@ describe("a move in flight", () => {
   // The banner adds its own headline, so a generic failure carries no detail.
   it.each([
     { code: "RPC_ERROR", shown: null },
+    { code: "E_INVALID_ARGUMENT", shown: null },
     { code: "TASK_UPDATING", shown: TASK_UPDATING_MESSAGE },
     {
       code: "CHAT_STORE_FEATURE_UNAVAILABLE",
@@ -1174,7 +1223,7 @@ describe("a move names the chat by its kind", () => {
   function renderMoveIn(
     task: OpenedStoreForTest,
   ): RenderHookResult<ChatMove, undefined> {
-    return renderHook(useMoveToTarget, {
+    return renderHook(() => useMoveToTarget(undefined), {
       wrapper: ({ children }: { readonly children: ReactNode }) => (
         <EpicSessionContext.Provider value={task}>
           {wrapper({ children })}
