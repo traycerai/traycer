@@ -408,7 +408,13 @@ function main(args) {
     return;
   }
   if (command === "cache-paths") {
-    append(process.env.GITHUB_OUTPUT, `lock-digest=${sha256(lockPath)}`);
+    // A saved cache keeps its files for as long as its key lasts, and the ones
+    // under the plain digest have no Electron checksums.
+    const suffix = names.includes("electron") ? "-checksums" : "";
+    append(
+      process.env.GITHUB_OUTPUT,
+      `lock-digest=${sha256(lockPath)}${suffix}`,
+    );
     if (!names.every((name) => /^[a-z0-9-]+$/.test(name)))
       throw new Error("Invalid tool cache name");
     const paths = names.map((name) =>
@@ -527,11 +533,15 @@ function main(args) {
       );
       if (!metadata)
         throw new Error("Electron checksum metadata is missing from the lock");
+      // Beside the archive, in the directory the cache keeps.
       const metadataPath = path.join(
-        cache,
+        path.dirname(archive),
         `${metadata.sha256}-SHASUMS256.txt`,
       );
-      const source = download(metadata, metadataPath, mirror);
+      const source =
+        fs.existsSync(metadataPath) && sha256(metadataPath) === metadata.sha256
+          ? metadata.upstreamUrl
+          : download(metadata, metadataPath, mirror);
       const remote = new URL(source);
       remote.pathname = path.posix.dirname(remote.pathname);
       const cacheKey = crypto

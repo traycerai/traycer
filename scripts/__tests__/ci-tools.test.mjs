@@ -1,13 +1,16 @@
-// `download` in scripts/ci-tools.cjs: which failed reads it repeats. It runs in
-// a child whose only `curl` is a fake that records each call, and whose waits
-// are recorded instead of slept.
+// `download` in scripts/ci-tools.cjs: which failed reads it repeats, and which
+// Electron files an install takes from the cache. Both run in a child whose
+// only `curl` is a fake that records each call. `download`'s waits are recorded
+// instead of slept.
 
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -143,3 +146,85 @@ describe.skipIf(process.platform === "win32")("ci-tools download", () => {
     expect(result.saved).toBe(PAYLOAD);
   });
 });
+
+describe.skipIf(process.platform === "win32")(
+  "ci-tools install electron",
+  () => {
+    const RELEASE = "https://upstream.example.test/download/v1.0.0";
+    const lockedFile = (filename, body, more) => ({
+      name: "electron",
+      version: "1.0.0",
+      sha256: createHash("sha256").update(body).digest("hex"),
+      upstreamUrl: `${RELEASE}/${filename}`,
+      os: "any",
+      arch: "any",
+      kind: "electron",
+      ...more,
+    });
+    const ARCHIVE = "electron archive bytes";
+    const CHECKSUMS = "electron checksum bytes";
+    const LOCK = {
+      schemaVersion: 1,
+      artifacts: [
+        lockedFile("electron.zip", ARCHIVE, {}),
+        lockedFile("SHASUMS256.txt", CHECKSUMS, { role: "metadata" }),
+      ],
+    };
+
+    /** One job's directory, and what its commands read and wrote. */
+    function job(answers) {
+      const directory = mkdtempSync(join(tmpdir(), "ci-tools-electron-"));
+      onTestFinished(() => rmSync(directory, { recursive: true, force: true }));
+      const file = (name) => join(directory, name);
+      writeFileSync(file("lock.json"), JSON.stringify(LOCK));
+      const calls = writeFakeCommand(directory, "curl", answers, FAKE_CURL);
+      const run = (command) => {
+        const written = file(`${command}.txt`);
+        const result = spawnSync(
+          process.execPath,
+          [CI_TOOLS, command, file("lock.json"), "electron"],
+          {
+            env: {
+              PATH: directory,
+              CI_TOOLS_CACHE: file("cache"),
+              GITHUB_ENV: written,
+              GITHUB_OUTPUT: written,
+            },
+            encoding: "utf8",
+            timeout: 30_000,
+          },
+        );
+        expect(result.status, result.stderr).toBe(0);
+        return readFileSync(written, "utf8");
+      };
+      return {
+        cache: file("cache"),
+        run,
+        urls: () => calls().map((args) => args[args.indexOf("--url") + 1]),
+      };
+    }
+
+    it("needs no download when the cached paths of an earlier job are restored", () => {
+      const first = job([
+        { ...SERVED, body: ARCHIVE },
+        { ...SERVED, body: CHECKSUMS },
+      ]);
+      const paths = first.run("cache-paths");
+      first.run("install");
+      expect(first.urls()).toEqual([
+        `${RELEASE}/electron.zip`,
+        `${RELEASE}/SHASUMS256.txt`,
+      ]);
+
+      const second = job([UNAVAILABLE]);
+      const kept = join("archives", "electron");
+      expect(paths).toContain(`\n${join(first.cache, kept)}\n`);
+      mkdirSync(join(second.cache, "archives"), { recursive: true });
+      renameSync(join(first.cache, kept), join(second.cache, kept));
+
+      const environment = second.run("install");
+      expect(second.urls()).toEqual([]);
+      expect(environment).toContain("ELECTRON_CUSTOM_DIR=v1.0.0");
+    });
+  },
+);
