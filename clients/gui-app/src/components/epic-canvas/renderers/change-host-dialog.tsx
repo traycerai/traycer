@@ -78,6 +78,7 @@ export function ChangeHostDialog(props: ChangeHostDialogProps): ReactNode {
   const noun = chatNoun(useChatTitleKind(chat.chatId));
   const clones = !useIsAssistantTask(chat.epicId);
   const destinations = useChatMoveDestinations({
+    epicId: chat.epicId,
     sourceHostId: chat.sourceHostId,
     owner: useChatOfferOwner(chat),
   });
@@ -342,6 +343,8 @@ function receiversLine(
   destinations: ChatMoveDestinations,
   noun: string,
 ): string {
+  if (destinations.heldByTeamTask)
+    return `This task belongs to a team, so this ${noun} can’t move to your own computers.`;
   return `Only a computer in ${destinations.teamOwned ? "the team" : "Personal"} can receive this ${noun}.`;
 }
 

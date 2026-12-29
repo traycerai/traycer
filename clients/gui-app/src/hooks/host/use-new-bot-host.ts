@@ -6,8 +6,6 @@ import {
   subscribeSandboxStarts,
 } from "@/components/host/sandbox-starts";
 import { useHostReadinessController } from "@/components/layout/host-readiness-controller-context";
-import { hostChoiceOwner } from "@/components/settings/host-scope/host-choice-consequence";
-import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 import { useHostOptions } from "@/components/settings/host-scope/use-host-options";
 import { useRegisteredHosts } from "@/hooks/auth/use-registered-hosts-query";
 import {
@@ -49,6 +47,7 @@ import {
   type NewBotTaskTeam,
 } from "@/lib/composer/new-bot-host";
 import { useHostBinding } from "@/lib/host";
+import { owningTeamIdOf } from "@/lib/sandboxes/task-sandbox-scope";
 import { queryClient } from "@/lib/query-client";
 import {
   getEpicSessionHostId,
@@ -67,7 +66,7 @@ export function useNewBotHost(
   stagedAhead: boolean,
 ): NewBotHostAnswer {
   const account = useAccountFacts();
-  const { hosts, viewerId } = account;
+  const { viewerId } = account;
   const lastUsedHostId = useMaybeEpicStore(
     (state) => lastUsedBotHostId(state, viewerId),
     null,
@@ -77,7 +76,7 @@ export function useNewBotHost(
     true,
   );
   const taskHostIds = useEpicNodeHostIds();
-  const team = useTaskTeam(epicId, hosts);
+  const team = useTaskTeam(epicId);
   return useMemo(
     () =>
       newBotHost({
@@ -172,7 +171,7 @@ export function readNewBotHost(
   return newBotHost({
     ...account,
     ...readTaskChats(epicId, account.viewerId),
-    team: readTaskTeam(epicId, account.hosts),
+    team: readTaskTeam(epicId),
     stagedAhead,
   });
 }
@@ -191,46 +190,33 @@ function readTaskChats(
   };
 }
 
-function anyTeamHost(hosts: readonly HostScopeOption[]): boolean {
-  return hosts.some((host) => hostChoiceOwner(host).kind === "team");
-}
-
 const TEAM_PENDING: NewBotTaskTeam = { kind: "pending" };
 const TEAM_UNKNOWN: NewBotTaskTeam = { kind: "unknown" };
 
 function teamOf(view: EpicCollaboratorsView): NewBotTaskTeam {
-  return { kind: "read", teamId: view.ownerTeam?.teamId ?? null };
+  return { kind: "read", teamId: owningTeamIdOf(view) };
 }
 
-/** Asked only while the account can reach a team's host at all. */
-function useTaskTeam(
-  epicId: string,
-  hosts: readonly HostScopeOption[],
-): NewBotTaskTeam {
+function useTaskTeam(epicId: string): NewBotTaskTeam {
   const client = useEpicSessionHostClient();
   const cloudAuthorized = useCloudChatHasCloudAuthorization();
-  const asks = cloudAuthorized && anyTeamHost(hosts);
   const { data, isLoading } = useEpicCollaboratorsQuery(epicId, {
     client,
-    enabled: asks,
+    enabled: cloudAuthorized,
     poll: false,
     staleTime: undefined,
   });
   return useMemo(() => {
     if (data !== undefined) return teamOf(data);
-    return asks && isLoading ? TEAM_PENDING : TEAM_UNKNOWN;
-  }, [asks, data, isLoading]);
+    return isLoading ? TEAM_PENDING : TEAM_UNKNOWN;
+  }, [data, isLoading]);
 }
 
-function readTaskTeam(
-  epicId: string,
-  hosts: readonly HostScopeOption[],
-): NewBotTaskTeam {
+function readTaskTeam(epicId: string): NewBotTaskTeam {
   const sessionHostId = getEpicSessionHostId(epicId);
   if (
     sessionHostId === null ||
-    !authorizesCloudCapability(useAuthStore.getState().status) ||
-    !anyTeamHost(hosts)
+    !authorizesCloudCapability(useAuthStore.getState().status)
   )
     return TEAM_UNKNOWN;
   const state = queryClient.getQueryState<ListEpicCollaboratorsResponse>(

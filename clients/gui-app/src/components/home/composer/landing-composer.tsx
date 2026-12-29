@@ -287,6 +287,11 @@ import { usePendingTaskFailure } from "@/stores/home/pending-task";
 import { measureSentBox, startTaskEntrance } from "@/stores/home/task-entrance";
 import { NewTaskIdeas } from "@/components/home/new-task-ideas";
 import { useLandingOwner } from "@/hooks/home/use-landing-owner";
+import {
+  resolveLandingOwner,
+  type LandingOwnerTeam,
+} from "@/components/home/composer/landing-owner-model";
+import type { StageConfiguration } from "@/lib/sandboxes/sandbox-stage-model";
 import type { LandingDraftIntro } from "@/stores/home/landing-draft-intro";
 import { introDraftMarker } from "@/components/task-bots/intro-drafts";
 import { useLandingReturnedSandbox } from "@/hooks/sandboxes/use-returned-sandbox-stage";
@@ -1293,6 +1298,21 @@ function useSettleDraftPlacement(
       byRule: placedByRule,
     });
   }, [draftId, listed, named, placedByRule, resolvedHostId, stagedAhead]);
+}
+
+/**
+ * Whether a task created here is owned as its staged sandbox is. A person's own
+ * computer creates a team's task too; any other mismatch is created on the
+ * sandbox itself.
+ */
+function createsSandboxTask(
+  configuration: StageConfiguration,
+  sandboxOwner: LandingOwnerTeam | null,
+  createOwner: LandingOwnerTeam | null,
+): boolean {
+  if (configuration.kind === "personal") return createOwner === null;
+  if (sandboxOwner === null) return false;
+  return createOwner === null || createOwner.teamId === sandboxOwner.teamId;
 }
 
 function useDraftSendAvailable(
@@ -2576,10 +2596,12 @@ function ComputerLandingComposer(
         if (refusal === null) setComposerExpanded(false);
         return refusal === null;
       };
-      const sandboxTeamId =
-        staged.target.configuration.kind === "team"
-          ? staged.target.configuration.teamId
-          : null;
+      const { configuration } = staged.target;
+      const sandboxOwner = resolveLandingOwner({
+        resolvedHostTeamId:
+          configuration.kind === "team" ? configuration.teamId : null,
+        teams: useAuthStore.getState().shareableTeams,
+      });
 
       // Check the selected model and credits before creating or waking the sandbox.
       const pressedAt = sandboxTimingNow();
@@ -2603,7 +2625,11 @@ function ComputerLandingComposer(
           }
           if (scopeRemovalRefuses()) return false;
           const text = composerDisplayPlainText(content);
-          if (props.poolUnavailable || !actions.placementAdmitsTask())
+          if (
+            props.poolUnavailable ||
+            !createsSandboxTask(configuration, sandboxOwner, resolvedOwner) ||
+            !actions.placementAdmitsTask()
+          )
             return interceptOnStagedSandbox();
           if (stagedDesktop && desktopPreparationRefused(text)) return false;
           const handoff = { handed: false, refused: false };
@@ -2627,8 +2653,7 @@ function ComputerLandingComposer(
               stagedScopeRetryCurrent(scope, scope.auth, signedInUserId()),
             draftId: draftId ?? createdUnboundDraftIdRef.current,
             onCreated: captureSetupTaskOrigin(staged),
-            owner: resolvedOwner,
-            sandboxTeamId,
+            owner: sandboxOwner,
             text,
             hand: (epicId, taskHostId) => {
               const result = handLandingSandboxSend({

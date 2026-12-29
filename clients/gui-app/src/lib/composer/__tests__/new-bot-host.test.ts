@@ -85,28 +85,42 @@ describe("newBotHost tiers", () => {
     ).toMatchObject({ hostId: "serving", tier: "effective" });
   });
 
-  it("goes from the serving computer to this machine, the person's others, then the team's, by name", () => {
-    const hosts = [
-      computer("team-a", TEAM),
-      computer("own-b", OWN),
-      computer("own-a", OWN),
-      thisMachine("this"),
-    ];
-    const leases = leasesOf("ready", "team-a", "own-b", "own-a", "this");
-    const facts = { hosts, leases, team: TEAM_READ };
-    const pick = (without: readonly string[]): string | null =>
-      answer({
-        ...facts,
-        hosts: hosts.filter((host) => !without.includes(host.hostId)),
-      }).hostId;
+  it.each([
+    {
+      task: "a person's",
+      team: { kind: "read", teamId: null } as const,
+      expected: ["this", "own-a", "own-b", null],
+    },
+    {
+      task: "a team's",
+      team: TEAM_READ,
+      expected: ["team-a", "team-a", "team-a", "team-a"],
+    },
+  ])(
+    "goes from this machine to the other computers of $task task's owner, by name",
+    ({ team, expected }) => {
+      const hosts = [
+        computer("team-a", TEAM),
+        computer("own-b", OWN),
+        computer("own-a", OWN),
+        thisMachine("this"),
+      ];
+      const leases = leasesOf("ready", "team-a", "own-b", "own-a", "this");
+      const pick = (without: readonly string[]): string | null =>
+        answer({
+          leases,
+          team,
+          hosts: hosts.filter((host) => !without.includes(host.hostId)),
+        }).hostId;
 
-    expect([
-      pick([]),
-      pick(["this"]),
-      pick(["this", "own-a"]),
-      pick(["this", "own-a", "own-b"]),
-    ]).toEqual(["this", "own-a", "own-b", "team-a"]);
-  });
+      expect([
+        pick([]),
+        pick(["this"]),
+        pick(["this", "own-a"]),
+        pick(["this", "own-a", "own-b"]),
+      ]).toEqual(expected);
+    },
+  );
 
   it("goes from a ready computer to one in an expected restart, then to a sandbox", () => {
     const hosts = [
@@ -131,24 +145,25 @@ describe("newBotHost tiers", () => {
     ]);
   });
 
-  it("lets a sandbox the task has a chat on go first, then the person's own before the team's", () => {
-    const hosts = [
-      awake("team-sandbox", TEAM),
-      awake("b-own", OWN),
-      awake("a-own", OWN),
-    ];
-    const base = {
-      hosts,
-      leases: leasesOf("ready", "team-sandbox", "b-own", "a-own"),
-      team: TEAM_READ,
-    };
+  it.each([
+    { owner: OWN, team: { kind: "read", teamId: null } as const },
+    { owner: TEAM, team: TEAM_READ },
+  ])(
+    "lets a sandbox the task has a chat on go first, for a $owner.kind owner",
+    ({ owner, team }) => {
+      const hosts = [awake("b-box", owner), awake("a-box", owner)];
+      const base = {
+        hosts,
+        leases: leasesOf("ready", "b-box", "a-box"),
+        team,
+      };
 
-    expect(answer(base).hostId).toBe("a-own");
-    expect(answer({ ...base, taskHostIds: new Set(["b-own"]) }).hostId).toBe(
-      "b-own",
-    );
-    expect(answer({ ...base, hosts: [hosts[0]] }).hostId).toBe("team-sandbox");
-  });
+      expect(answer(base).hostId).toBe("a-box");
+      expect(answer({ ...base, taskHostIds: new Set(["b-box"]) }).hostId).toBe(
+        "b-box",
+      );
+    },
+  );
 
   it("answers none, with nothing unread, when no host can take the bot", () => {
     expect(answer({ hosts: [asleep("asleep")] })).toMatchObject({
@@ -360,6 +375,18 @@ describe("newBotHost allows only the hosts this task may use", () => {
       on({ kind: "read", teamId: null }),
       on({ kind: "unknown" }),
     ]).toEqual(["team-pc", null, null, null]);
+  });
+
+  it("no computer of the person's own in a team's task, even the last used and serving one", () => {
+    const facts = {
+      hosts: [computer("own", OWN), awake("own-box", OWN)],
+      leases: leasesOf("ready", "own", "own-box"),
+      lastUsedHostId: "own",
+      servingHostId: "own",
+      team: TEAM_READ,
+    };
+
+    expect(answer(facts).hostId).toBeNull();
   });
 
   it("another person's host, never", () => {
