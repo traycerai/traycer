@@ -1704,7 +1704,7 @@ function composerStandIn(
     const actions = (
       <PoolChatActions
         model={model}
-        changeHost={<ChatChangeHost model={model} size="default" />}
+        changeHost={<PoolChatChangeHost model={model} />}
       />
     );
     return (
@@ -2529,25 +2529,47 @@ function offerSourceOf(model: ComposerSurfaceModel): ChatOfferSource {
   };
 }
 
-/** Change host in the message box's place, for whoever may move the chat. */
-function ChatChangeHost(props: {
-  readonly model: ComposerSurfaceModel;
-  readonly size: "default" | "xs";
-}): ReactNode {
-  const chat = offerSourceOf(props.model);
+/** Opens the Change host dialog, or `null` for someone who may not move the chat. */
+function useChangeHostPress(model: ComposerSurfaceModel): (() => void) | null {
+  const chat = offerSourceOf(model);
   const { sourceTitle, sourceOwnerUserId } = useChatCloneOffer(chat);
   const moves = useMayMoveChat(chat, sourceOwnerUserId);
   const open = useOpenChangeHost();
-  if (!moves) return null;
+  return moves
+    ? () => open({ chat, name: sourceTitle, pickedHostId: null })
+    : null;
+}
+
+/** Change host beside the pool's actions, for whoever may move the chat. */
+function PoolChatChangeHost(props: {
+  readonly model: ComposerSurfaceModel;
+}): ReactNode {
+  const changeHost = useChangeHostPress(props.model);
+  if (changeHost === null) return null;
   return (
-    <Button
-      type="button"
-      variant="outline"
-      size={props.size}
-      onClick={() => open({ chat, name: sourceTitle, pickedHostId: null })}
-    >
+    <Button type="button" variant="outline" onClick={changeHost}>
       Change host
     </Button>
+  );
+}
+
+/**
+ * Change host with `clone` in a notice, for whoever may move the chat. Clone
+ * alone stays beside the sentence.
+ */
+function NoticeChangeHost(props: {
+  readonly model: ComposerSurfaceModel;
+  readonly clone: ReactNode;
+}): ReactNode {
+  const changeHost = useChangeHostPress(props.model);
+  if (changeHost === null) return props.clone;
+  return (
+    <ReadOnlyNoticeActions>
+      <Button type="button" variant="outline" size="xs" onClick={changeHost}>
+        Change host
+      </Button>
+      {props.clone}
+    </ReadOnlyNoticeActions>
   );
 }
 
@@ -2590,13 +2612,37 @@ function PoolChatActions(props: {
   );
 }
 
+/** Clone, and Change host where the notice offers the move. */
+function ViewerNoticeActions(props: {
+  readonly model: ComposerSurfaceModel;
+}): ReactNode {
+  const { access, composer } = props.model;
+  const assistantTask = useIsAssistantTask(composer.currentEpicId);
+  if (access.readOnlyNotice?.startsWith(CHAT_COMPUTER_RETURN) === true)
+    return null;
+  const clone = assistantTask ? null : (
+    <Button
+      type="button"
+      variant="outline"
+      size="xs"
+      onClick={composer.onClone}
+    >
+      Clone
+    </Button>
+  );
+  return access.noticeOffersMove === true && access.readOnlyNotice !== null ? (
+    <NoticeChangeHost model={props.model} clone={clone} />
+  ) : (
+    clone
+  );
+}
+
 /** What stands in the composer's slot for someone who cannot send. */
 function ViewerComposerSurface(props: {
   readonly model: ComposerSurfaceModel;
   readonly layout: ComposerSurfaceLayout;
 }): ReactNode {
   const { model, layout } = props;
-  const assistantTask = useIsAssistantTask(model.composer.currentEpicId);
   // An agent's chat has no message box for anyone, its owner included: a
   // viewer gets the same notice, not the viewer's.
   if (!model.access.messageInput) {
@@ -2623,27 +2669,7 @@ function ViewerComposerSurface(props: {
       >
         <ReadOnlyComposerNotice
           notice={model.access.readOnlyNotice}
-          actions={
-            model.access.readOnlyNotice?.startsWith(CHAT_COMPUTER_RETURN) ===
-            true ? null : (
-              <ReadOnlyNoticeActions>
-                {model.access.noticeOffersMove === true &&
-                model.access.readOnlyNotice !== null ? (
-                  <ChatChangeHost model={model} size="xs" />
-                ) : null}
-                {assistantTask ? null : (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="xs"
-                    onClick={model.composer.onClone}
-                  >
-                    Clone
-                  </Button>
-                )}
-              </ReadOnlyNoticeActions>
-            )
-          }
+          actions={<ViewerNoticeActions model={model} />}
         />
         {model.composer.workspaceControls === null ? null : (
           <ComposerReadonlyWorkspaceModeRow
