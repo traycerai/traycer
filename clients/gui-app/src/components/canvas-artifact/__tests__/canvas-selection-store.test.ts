@@ -394,8 +394,13 @@ describe("subscribeToCanvasPicks", () => {
       heard: 0,
     },
     {
-      change: "a selection of another element",
+      change: "another element selected by the app",
       arrange: () => () => state().select(another),
+      heard: 0,
+    },
+    {
+      change: "another element a person picks",
+      arrange: () => () => state().pick(another),
       heard: 1,
     },
     {

@@ -15,9 +15,9 @@ import {
 } from "@/components/canvas-artifact/__tests__/canvas-edit-test-support";
 import { useCanvasSelectionStore } from "@/components/canvas-artifact/canvas-selection-store";
 import {
-  awaitedAttachedPlace,
+  awaitedAttachedComment,
   clearCommentEditorRegistryForTests,
-  finishAttachedPlace,
+  finishAttachedComment,
   requestAttachedCommentReveal,
   requestCommentThreadAnchorReveal,
   registerCommentEditor,
@@ -726,7 +726,7 @@ describe("requestAttachedCommentReveal", () => {
     return { revealAttached, unregister };
   }
 
-  const awaitedInA = () => awaitedAttachedPlace(ARTIFACT_PLACE, "A");
+  const awaitedInA = () => awaitedAttachedComment(ARTIFACT_PLACE, "A");
 
   it("asks only the named tile's surface once it is on screen, until it no longer waits", () => {
     requestAttachedCommentReveal(PLACE, ON_ELEMENT);
@@ -757,15 +757,15 @@ describe("requestAttachedCommentReveal", () => {
     attachedSurface("A", true, "shown").unregister();
 
     const awaited = awaitedInA();
-    expect(awaited).toEqual(ON_ELEMENT);
-    expect(awaitedAttachedPlace(ARTIFACT_PLACE, "B")).toBeNull();
+    expect(awaited?.place).toEqual(ON_ELEMENT);
+    expect(awaitedAttachedComment(ARTIFACT_PLACE, "B")).toBeNull();
     // The board is in view by now, and is not brought there a second time.
     expect(
       attachedSurface("A", true, "shown").revealAttached,
     ).not.toHaveBeenCalled();
-    if (awaited === null) throw new Error("no awaited place");
+    if (awaited === null) throw new Error("no awaited comment");
 
-    finishAttachedPlace(EPIC, awaited);
+    expect(finishAttachedComment(awaited)).toBe(true);
     expect(awaitedInA()).toBeNull();
   });
 
@@ -794,7 +794,7 @@ describe("requestAttachedCommentReveal", () => {
   it("ends when the person chooses another tile while the element is awaited", () => {
     requestAttachedCommentReveal(PLACE, ON_ELEMENT);
     attachedSurface("A", true, "shown").unregister();
-    expect(awaitedInA()).toEqual(ON_ELEMENT);
+    expect(awaitedInA()?.place).toEqual(ON_ELEMENT);
 
     personChoosesTile(EPIC, VIEW, "B");
     personChoosesTile(EPIC, VIEW, "A");
@@ -834,7 +834,7 @@ describe("requestAttachedCommentReveal", () => {
     ({ answer, awaited }) => {
       requestAttachedCommentReveal(PLACE, ON_ELEMENT);
       attachedSurface("A", true, answer).unregister();
-      expect(awaitedInA()).toEqual(awaited);
+      expect(awaitedInA()?.place ?? null).toEqual(awaited);
 
       personPicksOnACanvas();
 
@@ -852,7 +852,7 @@ describe("requestAttachedCommentReveal", () => {
 
     expect(useCommentThreadsStore.getState().activeByEpicId[EPIC]).toBeFalsy();
     attachedSurface("A", true, "shown").unregister();
-    expect(awaitedInA()).toEqual(ON_ELEMENT);
+    expect(awaitedInA()?.place).toEqual(ON_ELEMENT);
 
     activate("thread-b");
 
@@ -863,12 +863,12 @@ describe("requestAttachedCommentReveal", () => {
     const surface = attachedSurface("A", true, "shown");
     requestAttachedCommentReveal(PLACE, ON_ELEMENT);
     const earlier = awaitedInA();
-    if (earlier === null) throw new Error("no awaited place");
+    if (earlier === null) throw new Error("no awaited comment");
 
     requestAttachedCommentReveal(PLACE, ON_ELEMENT);
 
     expect(surface.revealAttached).toHaveBeenCalledTimes(2);
-    finishAttachedPlace(EPIC, earlier);
-    expect(awaitedInA()).toEqual(ON_ELEMENT);
+    expect(finishAttachedComment(earlier)).toBe(false);
+    expect(awaitedInA()?.place).toEqual(ON_ELEMENT);
   });
 });

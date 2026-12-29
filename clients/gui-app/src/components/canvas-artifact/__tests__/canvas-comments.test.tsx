@@ -65,6 +65,7 @@ import {
   requestCommentThreadAnchorReveal,
 } from "@/lib/comments/comment-editor-registry";
 import {
+  personChoosesTile,
   putTileInFront,
   registerShownSurface,
   showTiles,
@@ -82,6 +83,7 @@ import { useAnchorPositionsStore } from "@/stores/comments/anchor-positions-stor
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 import { usePendingCommentStore } from "@/stores/comments/pending-comment-store";
 import { TileFindContext } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
+import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import {
   activateTile,
   leaveEveryTile,
@@ -89,6 +91,8 @@ import {
 import { toast } from "sonner";
 import { openCommentThread } from "@/lib/comments/open-comment-thread";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { resetNestedFocusNavigationIntentsForTests } from "@/lib/nested-focus-navigation-intent";
 
 const EPIC_ID = "epic-1";
 const ARTIFACT_ID = "canvas-1";
@@ -966,7 +970,14 @@ describe("<CanvasCommentPins /> revealing an opened thread's element", () => {
         frame: document.createElement("iframe"),
       }),
     );
-    return { revealElement, describeElement, revealed, passageBox, placed };
+    return {
+      bridge,
+      revealElement,
+      describeElement,
+      revealed,
+      passageBox,
+      placed,
+    };
   }
 
   function pinsFor(path: string, from: CanvasFrameRegistry) {
@@ -1104,6 +1115,33 @@ describe("<CanvasCommentPins /> revealing an opened thread's element", () => {
     expect(board.revealElement).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    { inComments: true, left: undefined },
+    { inComments: false, left: "other" },
+  ])(
+    "touches a selection as the comment is opened, and not once its page gets ready, with comment mode $inComments",
+    async ({ inComments, left }) => {
+      const [first] = renderSplit(inComments);
+      act(() => first.registry.update(BOARD, { readyDocument: null }));
+      pickElement(OTHER_BOARD, "other");
+
+      openThreadIn("tile-first");
+      expect(selectedElement()).toBe(left);
+
+      const changes: Array<string | null | undefined> = [];
+      onTestFinished(
+        useCanvasSelectionStore.subscribe(() => {
+          changes.push(selectedElement());
+        }),
+      );
+      act(() => first.registry.update(BOARD, { readyDocument: 1 }));
+      await act(() => first.revealed);
+
+      expect(first.revealElement).toHaveBeenCalledTimes(1);
+      await waitFor(() => expect(changes).toEqual(inComments ? ["hero"] : []));
+    },
+  );
+
   it("does not ask a replaced frame for a comment already shown, until it is opened again", async () => {
     const board = answeringBoard(BOARD, registry);
     act(() => registry.setView(viewOf(() => true, false, {})));
@@ -1184,32 +1222,194 @@ describe("<CanvasCommentPins /> revealing an opened thread's element", () => {
     expect(board.revealElement).not.toHaveBeenCalled();
   });
 
-  it("leaves the comment to the next page when the frame is replaced before the first answered", async () => {
-    const board = answeringBoard(BOARD, registry);
-    const first = createDeferred<boolean>();
-    board.revealElement.mockReturnValue(first.promise);
-    act(() => registry.setView(viewOf(() => true, true, {})));
-    renderInTile(pinsFor(BOARD, registry));
-    openThread(THREAD_ID);
+  it.each([
+    {
+      then: "its own element is selected for it",
+      happens: async () => {
+        setPageReady(true);
+        await waitFor(() => expect(selectedElement()).toBe("hero"));
+      },
+      revealed: [["thread-doc"]],
+    },
+    {
+      then: "the person presses an element",
+      happens: () => {
+        act(() => {
+          useCanvasSelectionStore
+            .getState()
+            .beginPick(Symbol("press"), ARTIFACT_ID, BOARD);
+        });
+      },
+      revealed: [],
+    },
+  ])(
+    "shows another task's waiting comment unless a person picks: $then",
+    async ({ happens, revealed }) => {
+      openBeforeReady();
+      putTileInFront("tab-2", "tile-doc");
+      act(() => {
+        useCommentThreadsStore
+          .getState()
+          .setActiveThread("epic-2", "thread-doc");
+        requestCommentThreadAnchorReveal(
+          {
+            epicId: "epic-2",
+            artifactId: "doc-1",
+            viewTabId: "tab-2",
+            tileInstanceId: "tile-doc",
+          },
+          "thread-doc",
+        );
+      });
+      await happens();
 
-    // A frame that goes ends its open requests before it hands back its bridge.
-    await act(async () => {
-      first.resolve(false);
-      registry.update(BOARD, { bridge: null, readyDocument: null });
-      await first.promise;
-    });
-    const next = answeringBoard(BOARD, registry);
+      const reveal = vi.fn((_threadId: string) => true);
+      act(() =>
+        registerShownSurface(
+          {
+            epicId: "epic-2",
+            artifactId: "doc-1",
+            tileInstanceId: "tile-doc",
+          },
+          reveal,
+        ),
+      );
 
-    await waitFor(() => expect(selectedElement()).toBe("hero"));
+      expect(reveal.mock.calls).toEqual(revealed);
+    },
+  );
+
+  /** The board's page reports that it stopped working. */
+  function failBoard(bridge: SandboxBridgeHost): void {
+    vi.spyOn(bridge, "status", "get").mockReturnValue("crashed");
+    act(() => registry.setCrashed(BOARD, true));
+  }
+
+  function recoverBoard(): void {
+    act(() => registry.setCrashed(BOARD, false));
+    setPageReady(true);
+  }
+
+  it("does not ask a page that failed before it answered, also once it works again", () => {
+    const board = openBeforeReady();
+    failBoard(board.bridge);
+
+    recoverBoard();
+
+    expect(board.revealElement).not.toHaveBeenCalled();
+  });
+
+  it("asks a new page filed over one that had failed", () => {
+    failBoard(answeringBoard(BOARD, registry).bridge);
+    const next = openBeforeReady();
+
+    recoverBoard();
+
     expect(next.revealElement).toHaveBeenCalledExactlyOnceWith({ tid: "hero" });
   });
 
+  it.each([{ scrolled: false }, { scrolled: true }])(
+    "leaves the comment to the next page when the first, replaced before its answer is taken, answers $scrolled",
+    async ({ scrolled }) => {
+      const board = answeringBoard(BOARD, registry);
+      const first = createDeferred<boolean>();
+      board.revealElement.mockReturnValue(first.promise);
+      act(() => registry.setView(viewOf(() => true, true, {})));
+      renderInTile(pinsFor(BOARD, registry));
+      openThread(THREAD_ID);
+
+      // The frame hands back its bridge before the answer is taken.
+      await act(async () => {
+        first.resolve(scrolled);
+        registry.update(BOARD, { bridge: null, readyDocument: null });
+        await first.promise;
+      });
+      const next = answeringBoard(BOARD, registry);
+
+      await waitFor(() => expect(selectedElement()).toBe("hero"));
+      expect(next.revealElement).toHaveBeenCalledExactlyOnceWith({
+        tid: "hero",
+      });
+      expect(next.describeElement).toHaveBeenCalledExactlyOnceWith({
+        tid: "hero",
+      });
+    },
+  );
+
+  interface AskedPage {
+    readonly revealElement: MockInstance<SandboxBridgeHost["revealElement"]>;
+  }
+
   it.each([
-    { unanswered: "revealElement", answeredFirst: false, described: 0 },
-    { unanswered: "describeElement", answeredFirst: true, described: 1 },
+    {
+      since: "the person picked another element",
+      unanswered: "revealElement",
+      happens: (page: AskedPage) => {
+        pickElement(BOARD, "cta");
+        return page;
+      },
+      described: 0,
+      asked: 1,
+      selected: "cta",
+    },
+    {
+      since: "the person picked another element",
+      unanswered: "describeElement",
+      happens: (page: AskedPage) => {
+        pickElement(BOARD, "cta");
+        return page;
+      },
+      described: 1,
+      asked: 1,
+      selected: "cta",
+    },
+    {
+      since: "the person picked an element and let it go",
+      unanswered: "describeElement",
+      happens: (page: AskedPage) => {
+        pickElement(BOARD, "cta");
+        act(() => useCanvasSelectionStore.getState().clear());
+        return page;
+      },
+      described: 1,
+      asked: 1,
+      selected: undefined,
+    },
+    {
+      since: "comment mode was turned off",
+      unanswered: "describeElement",
+      happens: (page: AskedPage) => {
+        act(() => registry.setView(viewOf(() => true, false, {})));
+        return page;
+      },
+      described: 1,
+      asked: 1,
+      selected: undefined,
+    },
+    {
+      since: "the thread was closed",
+      unanswered: "describeElement",
+      happens: (page: AskedPage) => {
+        act(() => {
+          useCommentThreadsStore.getState().setActiveThread(EPIC_ID, null);
+        });
+        return page;
+      },
+      described: 1,
+      asked: 1,
+      selected: undefined,
+    },
+    {
+      since: "the frame was replaced",
+      unanswered: "describeElement",
+      happens: (): AskedPage => answeringBoard(BOARD, registry),
+      described: 1,
+      asked: 0,
+      selected: undefined,
+    },
   ])(
-    "keeps the pick the person makes while $unanswered is unanswered",
-    async ({ answeredFirst, described }) => {
+    "selects no comment element once $since while $unanswered is unanswered",
+    async ({ unanswered, happens, described, asked, selected }) => {
       const board = answeringBoard(BOARD, registry);
       const shown = createDeferred<boolean>();
       const element = createDeferred<CanvasElement | null>();
@@ -1223,8 +1423,8 @@ describe("<CanvasCommentPins /> revealing an opened thread's element", () => {
           shown.resolve(true);
           await shown.promise;
         });
-      if (answeredFirst) await answerReveal();
-      pickElement(BOARD, "cta");
+      if (unanswered === "describeElement") await answerReveal();
+      const pageOnShow = happens(board);
 
       await answerReveal();
       await act(async () => {
@@ -1233,7 +1433,111 @@ describe("<CanvasCommentPins /> revealing an opened thread's element", () => {
       });
 
       expect(board.describeElement).toHaveBeenCalledTimes(described);
-      expect(selectedElement()).toBe("cta");
+      expect(pageOnShow.revealElement).toHaveBeenCalledTimes(asked);
+      expect(selectedElement()).toBe(selected);
+    },
+  );
+
+  it.each([
+    {
+      since: "the person went to another tile",
+      happens: () => act(() => personChoosesTile(EPIC_ID, "tab-1", "tile-2")),
+      described: 0,
+      selected: undefined,
+    },
+    {
+      since: "its tile left the screen",
+      happens: (leaveScreen: () => void) => leaveScreen(),
+      described: 0,
+      selected: undefined,
+    },
+    {
+      since: "the person went to another tile and back",
+      happens: () => {
+        act(() => personChoosesTile(EPIC_ID, "tab-1", "tile-2"));
+        act(() => personChoosesTile(EPIC_ID, "tab-1", "tile-1"));
+      },
+      described: 1,
+      selected: "hero",
+    },
+  ])(
+    "scrolls to the comment, selecting it only for a person still there, when $since before the page is ready",
+    async ({ happens, described, selected }) => {
+      onTestFinished(() => {
+        resetNestedFocusNavigationIntentsForTests();
+        useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+      });
+      useEpicCanvasStore.getState().openEpicTabWithId("tab-1", EPIC_ID, "Task");
+      showTiles("tab-1", ["tile-1", "tile-2"], "tile-1");
+      const board = answeringBoard(BOARD, registry);
+      setPageReady(false);
+      act(() => registry.setView(viewOf(() => true, true, {})));
+      render(tree(registry));
+      const client = createAppQueryClient();
+      const pins = (onScreen: boolean) => (
+        <QueryClientProvider client={client}>
+          {inFrontTile(
+            <TabBodySelectedContext value={onScreen}>
+              {pinsFor(BOARD, registry)}
+            </TabBodySelectedContext>,
+          )}
+        </QueryClientProvider>
+      );
+      const view = render(pins(true));
+      openThread(THREAD_ID);
+      happens(() => view.rerender(pins(false)));
+
+      setPageReady(true);
+      await act(() => board.revealed);
+
+      expect(board.revealElement).toHaveBeenCalledExactlyOnceWith({
+        tid: "hero",
+      });
+      expect(board.describeElement).toHaveBeenCalledTimes(described);
+      await waitFor(() => expect(selectedElement()).toBe(selected));
+    },
+  );
+
+  it.each(["revealElement", "describeElement"])(
+    "scrolls once for one opening when the board's text lands while %s is unanswered",
+    async (unanswered) => {
+      mocks.pins = null;
+      const sha256 = "1".repeat(64);
+      const read = boardSource({
+        artifactId: ARTIFACT_ID,
+        path: BOARD,
+        html: `<main><p data-tid="hero">A</p></main>`,
+        sha256,
+        deferred: true,
+      });
+      const board = answeringBoard(BOARD, registry);
+      const shown = createDeferred<boolean>();
+      const element = createDeferred<CanvasElement | null>();
+      board.revealElement.mockReturnValue(shown.promise);
+      board.describeElement.mockReturnValue(element.promise);
+      act(() => registry.update(BOARD, { source: read.source, sha256 }));
+      act(() => registry.setView(viewOf(() => true, true, {})));
+      renderInTile(pinsFor(BOARD, registry));
+      openThread(THREAD_ID);
+      expect(board.revealElement).toHaveBeenCalledTimes(1);
+      const answerReveal = () =>
+        act(async () => {
+          shown.resolve(true);
+          await shown.promise;
+        });
+      if (unanswered === "describeElement") await answerReveal();
+      await waitFor(() => expect(read.started()).toBe(true));
+
+      act(() => read.resolve());
+      await waitFor(() => expect(mocks.pins?.source).toBeTruthy());
+      await answerReveal();
+      await act(async () => {
+        element.resolve(canvasElement({ tid: "hero" }));
+        await element.promise;
+      });
+
+      expect(selectedElement()).toBe("hero");
+      expect(board.revealElement).toHaveBeenCalledTimes(1);
     },
   );
 

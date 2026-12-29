@@ -22,7 +22,12 @@ import {
   personChoosesTile,
   showTiles,
 } from "@/lib/comments/__tests__/comment-tile-test-support";
-import { requestAttachedCommentReveal } from "@/lib/comments/comment-editor-registry";
+import {
+  registerCommentEditor,
+  requestAttachedCommentReveal,
+  type AttachedBoardReveal,
+  type AttachedCommentPlace,
+} from "@/lib/comments/comment-editor-registry";
 import { resetNestedFocusNavigationIntentsForTests } from "@/lib/nested-focus-navigation-intent";
 import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -90,6 +95,9 @@ class DrawnPage {
   /** The element whose text the reader has selected in the page. */
   selectedText: DrawnElement | null = null;
   private handled: number;
+  private hasScrolled = false;
+  /** What it was asked to describe after a scroll, where it keeps that back. */
+  private kept: PageRequest[] | null = null;
 
   constructor(
     readonly served: ServedPage,
@@ -111,6 +119,21 @@ class DrawnPage {
 
   scrolls(): Record<string, unknown>[] {
     return this.asked("traycer/canvas/reveal-element");
+  }
+
+  /** From its scroll on, it is slow to say what an element is. */
+  keepDescriptionsAfterScroll(): void {
+    this.kept = [];
+  }
+
+  keptDescriptions(): number {
+    return this.kept?.length ?? 0;
+  }
+
+  answerKept(): void {
+    const kept = this.kept ?? [];
+    this.kept = null;
+    for (const request of kept) this.answer(request);
   }
 
   answerNew(): number {
@@ -163,7 +186,17 @@ class DrawnPage {
     }
   }
 
-  private answer({ id, method, params }: PageRequest): void {
+  private answer(request: PageRequest): void {
+    const { id, method, params } = request;
+    if (
+      this.kept !== null &&
+      this.hasScrolled &&
+      method === "traycer/canvas/describe-element"
+    ) {
+      this.kept.push(request);
+      return;
+    }
+    if (method === "traycer/canvas/reveal-element") this.hasScrolled = true;
     if (method === "ping") {
       this.served.reply(id);
       return;
@@ -255,6 +288,19 @@ function press(element: CanvasElementCapture): void {
       { boardPath: BOARD, element },
     ),
   );
+}
+
+/** The person presses the board's first paragraph, as in comment mode. */
+function pickFirstParagraph(boards: LiveBoards): void {
+  act(() => {
+    const owner = Symbol("press");
+    const { beginPick, completePick } = useCanvasSelectionStore.getState();
+    completePick(
+      owner,
+      beginPick(owner, ARTIFACT_ID, BOARD),
+      boards.selectionOf(BOARD, 0),
+    );
+  });
 }
 
 describe("finding the element of an attached comment on its board", () => {
@@ -405,21 +451,137 @@ describe("after the element of an attached comment was shown", () => {
 
     press(attachedParagraph({}));
     await pass(page, 500);
-    act(() => {
-      const owner = Symbol("press");
-      const { beginPick, completePick } = useCanvasSelectionStore.getState();
-      completePick(
-        owner,
-        beginPick(owner, ARTIFACT_ID, BOARD),
-        boards.selectionOf(BOARD, 0),
-      );
-    });
+    pickFirstParagraph(boards);
     page.elements.push(paragraph({}));
     await pass(page, 1_500);
 
     expect(page.scrolls()).toEqual([]);
     expect(selection()?.element.marker).toBe(other.marker);
     expect(notices()).toEqual([]);
+  });
+
+  it("leaves an attached comment of another task waiting", async () => {
+    useEpicCanvasStore
+      .getState()
+      .openEpicTabWithId("tab-2", "epic-2", "Other task");
+    showTiles("tab-2", ["tile-3"], "tile-3");
+    const { page } = await openBoard([paragraph({})]);
+    const other = {
+      epicId: "epic-2",
+      artifactId: ARTIFACT_ID,
+      tileInstanceId: "tile-3",
+    };
+    const place = { boardPath: BOARD, element: attachedParagraph({}) };
+    act(() =>
+      requestAttachedCommentReveal({ ...other, viewTabId: "tab-2" }, place),
+    );
+
+    press(attachedParagraph({}));
+    await pass(page, 100);
+    expect(selection()?.element.marker).toBe(OFFSET);
+
+    const revealAttached = vi.fn<
+      (place: AttachedCommentPlace) => AttachedBoardReveal
+    >(() => "gone");
+    const unregister = registerCommentEditor({
+      ...other,
+      isActive: true,
+      isOnScreen: true,
+      reveal: () => false,
+      revealAttached,
+    });
+    unregister();
+
+    expect(revealAttached).toHaveBeenCalledExactlyOnceWith(place);
+  });
+
+  it("is not scrolled to again by a new revision while the page is slow to describe it", async () => {
+    const { boards, page } = await openBoard([paragraph({})]);
+    // Also from the reads of `settle`, which the new revision is served through.
+    boards.page(BOARD).silent.add("traycer/canvas/describe-element");
+    page.keepDescriptionsAfterScroll();
+    press(attachedParagraph({}));
+    await pass(page, 100);
+    expect(page.scrolls()).toHaveLength(1);
+    expect(page.keptDescriptions()).toBe(1);
+
+    boards.files.write(BOARD, `${BOARD_HTML}<footer></footer>`);
+    await boards.show(BOARD);
+    await boards.serveReplacement(BOARD);
+    const revised = new DrawnPage(boards.page(BOARD).served, [paragraph({})]);
+    expect(revised.served).not.toBe(page.served);
+    await pass(revised, 500);
+    page.answerKept();
+    await pass(revised, 100);
+
+    expect(revised.scrolls()).toEqual([]);
+    expect(selection()).toBeNull();
+  });
+
+  it("is not shown by a page that opens after the board's page failed", async () => {
+    const { boards, page } = await openBoard([]);
+    press(attachedParagraph({}));
+    await pass(page, 200);
+
+    // A page that loads a second time is one the app no longer trusts.
+    act(() => page.served.load());
+    await pass(page, 200);
+    boards.close();
+    await boards.reopen();
+    await boards.serve(BOARD);
+    const later = new DrawnPage(boards.page(BOARD).served, [paragraph({})]);
+    await pass(later, 1_500);
+
+    expect(later.scrolls()).toEqual([]);
+    expect(selection()).toBeNull();
+    expect(notices()).toEqual([]);
+  });
+
+  it.each([
+    {
+      does: "goes to another tile",
+      act: () => personChoosesTile(EPIC_ID, "tab-1", "tile-2"),
+    },
+    {
+      does: "clears the selection",
+      act: () => useCanvasSelectionStore.getState().clear(),
+    },
+  ])(
+    "is not selected by a late description once the person $does",
+    async (scenario) => {
+      const { page } = await openBoard([paragraph({})]);
+      page.keepDescriptionsAfterScroll();
+      press(attachedParagraph({}));
+      await pass(page, 100);
+      expect(page.scrolls()).toHaveLength(1);
+      expect(page.keptDescriptions()).toBe(1);
+
+      act(scenario.act);
+      page.answerKept();
+      await pass(page, 100);
+
+      expect(selection()).toBeNull();
+    },
+  );
+
+  it("leaves the person's own pick selected when the page describes the element late", async () => {
+    const other = paragraph({
+      marker: BOARD_HTML.indexOf("<p>One"),
+      selector: "main > p:nth-of-type(1)",
+      text: "One",
+    });
+    const { boards, page } = await openBoard([other, paragraph({})]);
+    page.keepDescriptionsAfterScroll();
+    press(attachedParagraph({}));
+    await pass(page, 100);
+    expect(page.scrolls()).toHaveLength(1);
+    expect(page.keptDescriptions()).toBe(1);
+
+    pickFirstParagraph(boards);
+    page.answerKept();
+    await pass(page, 100);
+
+    expect(selection()?.element.marker).toBe(other.marker);
   });
 
   it("is shown by the page that replaces one that had not answered, once", async () => {

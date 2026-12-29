@@ -1,10 +1,13 @@
-import { useEffect, useSyncExternalStore } from "react";
+import { useEffect, useEffectEvent, useSyncExternalStore } from "react";
 import { toast } from "sonner";
 import type { CanvasElementCapture } from "@traycer/protocol/persistence/epic/messages";
+import { useTileBodyVisible } from "@/components/epic-canvas/hooks/use-tile-body-visible";
 import {
-  awaitedAttachedPlace,
-  finishAttachedPlace,
+  awaitedAttachedComment,
+  finishAttachedComment,
+  isStillAt,
   subscribeToReveals,
+  type AwaitedAttachedComment,
 } from "@/lib/comments/comment-editor-registry";
 import type { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
 import type {
@@ -97,69 +100,56 @@ export function useAttachedCommentElement({
   readonly shown: boolean;
 }): void {
   const awaited = useSyncExternalStore(subscribeToReveals, () =>
-    awaitedAttachedPlace({ epicId, artifactId }, tileInstanceId),
+    awaitedAttachedComment({ epicId, artifactId }, tileInstanceId),
   );
-  const place = awaited?.boardPath === boardPath ? awaited : null;
-  const bridge = useSyncExternalStore(
-    registry.subscribe,
-    () => registry.get(boardPath).bridge,
+  const awaitedHere = awaited?.place.boardPath === boardPath ? awaited : null;
+  const entry = useSyncExternalStore(registry.subscribe, () =>
+    registry.get(boardPath),
   );
-  const readyDocument = useSyncExternalStore(
-    registry.subscribe,
-    () => registry.get(boardPath).readyDocument,
+  const { bridge, readyDocument, crashed } = entry;
+  const served = entry.sha256 !== null;
+  const onScreen = useTileBodyVisible();
+  const isStillHere = useEffectEvent(
+    (comment: AwaitedAttachedComment) => onScreen && isStillAt(comment),
   );
   useEffect(() => {
-    const attached = place?.element ?? null;
-    if (
-      place === null ||
-      attached === null ||
-      bridge === null ||
-      readyDocument === null ||
-      !shown
-    )
+    const attached = awaitedHere?.place.element ?? null;
+    if (awaitedHere === null || attached === null || bridge === null || !shown)
       return;
+    // The page before this one can have failed too.
+    if (crashed && bridge.status !== "loading") {
+      finishAttachedComment(awaitedHere);
+      return;
+    }
+    if (readyDocument === null || !served) return;
     let missingSince: number | null = null;
-    // Not once the wait is over, nor on a page that gave way to another, which
-    // leaves the element to that one.
-    const isCurrent = (): boolean => {
+    // A page that gave way to another leaves the element to that one.
+    const isPageOnShow = (): boolean => {
       const onShow = registry.get(boardPath);
-      return (
-        awaitedAttachedPlace({ epicId, artifactId }, tileInstanceId) ===
-          place &&
-        onShow.bridge === bridge &&
-        onShow.readyDocument === readyDocument &&
-        onShow.sha256 !== null
-      );
+      return onShow.bridge === bridge && onShow.readyDocument === readyDocument;
     };
     const giveUp = (notice: string): void => {
       missingSince ??= performance.now();
       if (performance.now() - missingSince < PATIENCE_MS) return;
-      finishAttachedPlace(epicId, place);
-      toast.error(notice);
+      if (finishAttachedComment(awaitedHere)) toast.error(notice);
     };
-    return measureOnLayout(bridge, async (isWanted) => {
-      if (!isCurrent()) return;
-      const locator = await locateAttached(bridge, attached);
-      const drawn =
-        locator === null ? null : await bridge.elementPlace(locator);
-      if (!isWanted() || !isCurrent()) return;
-      if (locator === null) {
-        giveUp("This element was changed or removed");
-        return;
-      }
-      if (drawn === "not-drawn") {
-        giveUp("This element is hidden right now");
-        return;
-      }
-      // The page would report text the reader had selected there as picked in
-      // this element, which opens a comment on it.
-      void bridge.clearTextSelection();
-      await bridge.revealElement(locator);
+    const select = async (
+      locator: CanvasElementLocator,
+      generation: number,
+    ): Promise<void> => {
+      // The revision the page describes the element on.
+      const { page, sha256 } = registry.get(boardPath);
+      // The page can answer much later, and must not take what the person does
+      // by now.
+      const maySelect = (): boolean =>
+        useCanvasSelectionStore.getState().generation === generation &&
+        (registry.view?.commenting === true ||
+          registry.view?.outlinesSelection === true) &&
+        isPageOnShow() &&
+        isStillHere(awaitedHere);
+      if (sha256 === null || !maySelect()) return;
       const element = await bridge.describeElement(locator);
-      const { sha256, page } = registry.get(boardPath);
-      if (!isWanted() || !isCurrent() || element === null || sha256 === null)
-        return;
-      finishAttachedPlace(epicId, place);
+      if (element === null || !maySelect()) return;
       useCanvasSelectionStore.getState().select({
         artifactId,
         boardPath,
@@ -168,16 +158,39 @@ export function useAttachedCommentElement({
         element,
         textRange: null,
       });
+    };
+    return measureOnLayout(bridge, async (isWanted) => {
+      const locator = await locateAttached(bridge, attached);
+      const drawn =
+        locator === null ? null : await bridge.elementPlace(locator);
+      if (!isWanted() || !isPageOnShow()) return;
+      if (locator === null) {
+        giveUp("This element was changed or removed");
+        return;
+      }
+      if (drawn === "not-drawn") {
+        giveUp("This element is hidden right now");
+        return;
+      }
+      // Also ends what an earlier press has yet to select.
+      useCanvasSelectionStore.getState().clear();
+      const { generation } = useCanvasSelectionStore.getState();
+      // The page would report text the reader had selected there as picked in
+      // this element, which opens a comment on it.
+      void bridge.clearTextSelection();
+      if (!(await bridge.revealElement(locator)) || !isPageOnShow()) return;
+      if (!finishAttachedComment(awaitedHere)) return;
+      await select(locator, generation);
     });
   }, [
-    place,
+    awaitedHere,
     bridge,
     readyDocument,
+    crashed,
+    served,
     shown,
     registry,
     boardPath,
-    epicId,
     artifactId,
-    tileInstanceId,
   ]);
 }
