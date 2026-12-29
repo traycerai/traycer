@@ -4,9 +4,10 @@ import { act, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { toast } from "sonner";
 import type { CanvasElementCapture } from "@traycer/protocol/persistence/epic/messages";
-import type {
-  PageRequest,
-  ServedPage,
+import {
+  advance,
+  type PageRequest,
+  type ServedPage,
 } from "@/components/sandbox/__tests__/served-page-test-support";
 import {
   composerEditorAt,
@@ -391,6 +392,72 @@ describe("after the element of an attached comment was shown", () => {
 
     expect(page.scrolls()).toEqual([]);
     expect(selection()).toBeNull();
+    expect(notices()).toEqual([]);
+  });
+
+  it("leaves the person's own pick selected when the element is drawn after it", async () => {
+    const other = paragraph({
+      marker: BOARD_HTML.indexOf("<p>One"),
+      selector: "main > p:nth-of-type(1)",
+      text: "One",
+    });
+    const { boards, page } = await openBoard([other]);
+
+    press(attachedParagraph({}));
+    await pass(page, 500);
+    act(() => {
+      const owner = Symbol("press");
+      const { beginPick, completePick } = useCanvasSelectionStore.getState();
+      completePick(
+        owner,
+        beginPick(owner, ARTIFACT_ID, BOARD),
+        boards.selectionOf(BOARD, 0),
+      );
+    });
+    page.elements.push(paragraph({}));
+    await pass(page, 1_500);
+
+    expect(page.scrolls()).toEqual([]);
+    expect(selection()?.element.marker).toBe(other.marker);
+    expect(notices()).toEqual([]);
+  });
+
+  it("is shown by the page that replaces one that had not answered, once", async () => {
+    const { boards } = await openBoard([]);
+    const old = boards.page(BOARD);
+    old.silent.add("traycer/canvas/describe-element");
+
+    press(attachedParagraph({}));
+    await boards.settle();
+    boards.files.write(BOARD, `${BOARD_HTML}<footer></footer>`);
+    await boards.show(BOARD);
+    await boards.serveReplacement(BOARD);
+    const revised = new DrawnPage(boards.page(BOARD).served, [paragraph({})]);
+    expect(revised.served).not.toBe(old.served);
+    await pass(revised, 1_500);
+
+    expect(old.served.requests.map(({ method }) => method)).not.toContain(
+      "traycer/canvas/reveal-element",
+    );
+    expect(revised.scrolls()).toEqual([{ marker: OFFSET }]);
+    expect(selection()?.element.marker).toBe(OFFSET);
+    expect(notices()).toEqual([]);
+  });
+
+  it("waits for a page that takes longer to load than the element is looked for", async () => {
+    const { boards } = await openBoard([]);
+    boards.close();
+    await boards.reopen();
+
+    press(attachedParagraph({}));
+    await advance(1_500);
+    expect(notices()).toEqual([]);
+    await boards.serve(BOARD);
+    const loaded = new DrawnPage(boards.page(BOARD).served, [paragraph({})]);
+    await pass(loaded, 500);
+
+    expect(loaded.scrolls()).toEqual([{ marker: OFFSET }]);
+    expect(selection()?.element.marker).toBe(OFFSET);
     expect(notices()).toEqual([]);
   });
 

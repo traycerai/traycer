@@ -10,8 +10,8 @@ export type { AnchorPositionMap };
 /** Where an artifact's threads are, as the surface that shows it reports them. */
 export interface ReportedAnchors extends AnchorPositionMap {
   /**
-   * The threads whose file is still being read: they have no position, and
-   * nothing says yet that their place is gone.
+   * The threads whose file is still being read: nothing says yet that their
+   * place is gone. A position one of them has is from the file before.
    */
   readonly unread?: ReadonlySet<string>;
 }

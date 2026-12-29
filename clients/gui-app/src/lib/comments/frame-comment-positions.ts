@@ -12,6 +12,7 @@ import type { ReportedAnchors } from "./comment-filter-utils";
 
 export interface FrameCommentDocument {
   readonly path: string;
+  /** Of the file, or of the one before while `reading`. */
   readonly source: HtmlSource | null;
   /** Whether the file is being read, with no text of it yet. */
   readonly reading: boolean;

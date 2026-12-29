@@ -2,6 +2,7 @@ import type { Editor } from "@tiptap/core";
 import type { Transaction } from "@tiptap/pm/state";
 import { ySyncPluginKey } from "@tiptap/y-tiptap";
 import type { CanvasElementCapture } from "@traycer/protocol/persistence/epic/messages";
+import { subscribeToCanvasPicks } from "@/components/canvas-artifact/canvas-selection-store";
 import {
   selectMobileSecondaryTile,
   selectMobileTile,
@@ -78,7 +79,8 @@ type RevealTarget =
 /**
  * An opened thread or an attached comment whose place in the artifact is still
  * to be shown. One tile owes it, named as it was opened. It waits for that tile
- * to be on screen and ready, and ends once shown or {@link isOver}.
+ * to be on screen and ready, and ends once shown, once {@link isOver}, or once
+ * the person picks something on a canvas instead.
  */
 interface PendingReveal extends CommentThreadPlace {
   readonly target: RevealTarget;
@@ -92,7 +94,7 @@ const pendingReveals = new Map<string, PendingReveal>();
 let unsubscribePending: (() => void) | null = null;
 const surfaceListeners = new Set<() => void>();
 
-/** By task, the opened thread a tile was last told to show. */
+/** By task, the opened thread its tile has turned to. */
 const revealedThreads = new Map<string, RevealedThread>();
 const revealListeners = new Set<() => void>();
 
@@ -102,8 +104,22 @@ export interface RevealedThread {
   readonly tileInstanceId: string;
 }
 
+/**
+ * What the page in that tile still has to bring into view. The first page that
+ * can do so uses it up ({@link finishRevealedThread}), so no later one moves for
+ * it. It also ends once the thread is closed or opened again, or once the person
+ * picks something on a canvas.
+ */
 export function revealedThread(epicId: string): RevealedThread | null {
   return revealedThreads.get(epicId) ?? null;
+}
+
+/** The page has brought it into view, or has no place for it. */
+export function finishRevealedThread(
+  epicId: string,
+  revealed: RevealedThread,
+): void {
+  if (revealedThreads.get(epicId) === revealed) retireRevealed(epicId);
 }
 
 /** Hears {@link revealedThread} and {@link awaitedAttachedPlace} change. */
@@ -216,6 +232,10 @@ function isInView(viewTabId: string, tileInstanceId: string): boolean {
   );
 }
 
+function openThreadId(epicId: string): string | null {
+  return useCommentThreadsStore.getState().activeByEpicId[epicId] ?? null;
+}
+
 /**
  * Whether the person opened another thread or closed this one, went to another
  * tile of the view, or the tile is gone. No thread is open as an attached
@@ -225,10 +245,9 @@ function isInView(viewTabId: string, tileInstanceId: string): boolean {
  */
 function isOver(pending: PendingReveal): boolean {
   const { epicId, viewTabId, tileInstanceId } = pending;
-  const { activeByEpicId } = useCommentThreadsStore.getState();
   const { target } = pending;
   const awaitedThreadId = target.kind === "thread" ? target.threadId : null;
-  if ((activeByEpicId[epicId] ?? null) !== awaitedThreadId) return true;
+  if (openThreadId(epicId) !== awaitedThreadId) return true;
   if (!isInView(viewTabId, tileInstanceId)) return true;
   if (lastExplicitNestedFocusIntentSeq(epicId, viewTabId) <= pending.chosenSeq)
     return false;
@@ -236,18 +255,34 @@ function isOver(pending: PendingReveal): boolean {
   return chosen !== null && chosen.tileInstanceId !== tileInstanceId;
 }
 
+function stopWatchingOnceIdle(): void {
+  if (pendingReveals.size > 0 || revealedThreads.size > 0) return;
+  unsubscribePending?.();
+  unsubscribePending = null;
+}
+
 function retirePending(epicId: string): void {
   pendingReveals.delete(epicId);
-  if (pendingReveals.size === 0) {
-    unsubscribePending?.();
-    unsubscribePending = null;
-  }
+  stopWatchingOnceIdle();
+  revealsChanged();
+}
+
+function retireRevealed(epicId: string): void {
+  if (!revealedThreads.delete(epicId)) return;
+  stopWatchingOnceIdle();
   revealsChanged();
 }
 
 function retireOver(): void {
   for (const [epicId, pending] of pendingReveals)
     if (isOver(pending)) retirePending(epicId);
+  for (const [epicId, { threadId }] of revealedThreads)
+    if (openThreadId(epicId) !== threadId) retireRevealed(epicId);
+}
+
+function retireAll(): void {
+  for (const epicId of pendingReveals.keys()) retirePending(epicId);
+  for (const epicId of revealedThreads.keys()) retireRevealed(epicId);
 }
 
 function retireLeftSecond(
@@ -265,6 +300,7 @@ function watchPending(): () => void {
     useEpicCanvasStore.subscribe(retireOver),
     useEpicCanvasStore.subscribe(retireLeftSecond),
     subscribeExplicitNestedFocusIntents(retireOver),
+    subscribeToCanvasPicks(retireAll),
   ];
   return () => unsubscribes.forEach((unsubscribe) => unsubscribe());
 }
@@ -333,18 +369,14 @@ export function awaitedAttachedPlace(
     : null;
 }
 
-/**
- * Ends the wait for that attached comment's element, so that a board loaded
- * again does not go back to it. `false` where it was over already.
- */
-export function settleAttachedPlace(
+/** The board has brought that element into view, or said that it cannot. */
+export function finishAttachedPlace(
   epicId: string,
   place: AttachedCommentPlace,
-): boolean {
+): void {
   const target = pendingReveals.get(epicId)?.target;
-  if (target?.kind !== "attached" || target.place !== place) return false;
-  retirePending(epicId);
-  return true;
+  if (target?.kind === "attached" && target.place === place)
+    retirePending(epicId);
 }
 
 /**
@@ -377,6 +409,7 @@ export function requestAttachedCommentReveal(
 
 function requestReveal(place: CommentThreadPlace, target: RevealTarget): void {
   const { epicId, artifactId, viewTabId, tileInstanceId } = place;
+  retireRevealed(epicId);
   if (tileInstanceId === null) {
     retirePending(epicId);
     return;

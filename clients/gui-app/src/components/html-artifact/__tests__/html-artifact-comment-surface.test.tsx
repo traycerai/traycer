@@ -827,6 +827,44 @@ describe("<HtmlArtifactCommentSurface /> pages", () => {
     expect(revealElement).toHaveBeenCalledTimes(2);
   });
 
+  it("does not ask a replaced frame for a comment already shown, until it is opened again", async () => {
+    const panels = useLeftPanelStore.getState();
+    onTestFinished(() => {
+      useLeftPanelStore.setState(panels);
+    });
+    const shown = Promise.resolve(true);
+    const first = provenBridge();
+    first.revealElement.mockReturnValue(shown);
+    commentThreads.current = [elementThread("thread-p", "index.html")];
+    mount();
+    markReady();
+    const open = (): void => {
+      act(() =>
+        openCommentThread(
+          {
+            epicId: "epic-1",
+            artifactId: "html-1",
+            viewTabId: "tab-1",
+            tileInstanceId: "html-tile",
+            usesModal: false,
+          },
+          "thread-p",
+        ),
+      );
+    };
+    open();
+    await act(() => shown);
+    expect(first.revealElement).toHaveBeenCalledExactlyOnceWith({ tid: "p" });
+
+    const next = provenBridge();
+    act(() => frames.latest?.onBridge?.(frames.bridge));
+    markReady();
+    expect(next.revealElement).not.toHaveBeenCalled();
+    open();
+
+    expect(next.revealElement).toHaveBeenCalledExactlyOnceWith({ tid: "p" });
+  });
+
   it("re-reads a missing page when the thread on it is revealed", () => {
     commentThreads.current = [elementThread("thread-report", "report.html")];
     render(

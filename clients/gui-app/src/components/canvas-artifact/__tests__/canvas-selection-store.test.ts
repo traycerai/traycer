@@ -1,10 +1,11 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type {
   CanvasElement,
   CanvasTextSelection,
 } from "@/lib/sandbox/canvas-bridge";
 import {
   sameCanvasElement,
+  subscribeToCanvasPicks,
   useCanvasSelectionStore,
   type CanvasSelection,
 } from "../canvas-selection-store";
@@ -368,5 +369,53 @@ describe("retire", () => {
     state().retire(owner, "other.html");
     state().retire(Symbol("other tile"), "board.html");
     expect(currentSelection()).toBe(selection);
+  });
+});
+
+describe("subscribeToCanvasPicks", () => {
+  const held = selectionOf(element({ tid: "held" }));
+  const another = selectionOf(element({ tid: "another" }));
+
+  it.each([
+    {
+      change: "a press that begins a pick",
+      arrange: () => () => {
+        state().beginPick(Symbol("press"), "art", "board.html");
+      },
+      heard: 1,
+    },
+    {
+      change: "the answer to that press",
+      arrange: () => {
+        const owner = Symbol("press");
+        const generation = state().beginPick(owner, "art", "board.html");
+        return () => state().completePick(owner, generation, another);
+      },
+      heard: 0,
+    },
+    {
+      change: "a selection of another element",
+      arrange: () => () => state().select(another),
+      heard: 1,
+    },
+    {
+      change: "the same element selected on a newer revision",
+      arrange: () => () => state().select({ ...held, servedSha256: "next" }),
+      heard: 0,
+    },
+    {
+      change: "a cleared selection",
+      arrange: () => () => state().clear(),
+      heard: 0,
+    },
+  ])("hears $change $heard times", ({ arrange, heard }) => {
+    state().select(held);
+    const change = arrange();
+    const listener = vi.fn();
+    onTestFinished(subscribeToCanvasPicks(listener));
+
+    change();
+
+    expect(listener).toHaveBeenCalledTimes(heard);
   });
 });

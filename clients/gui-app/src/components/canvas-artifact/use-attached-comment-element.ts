@@ -3,7 +3,7 @@ import { toast } from "sonner";
 import type { CanvasElementCapture } from "@traycer/protocol/persistence/epic/messages";
 import {
   awaitedAttachedPlace,
-  settleAttachedPlace,
+  finishAttachedPlace,
   subscribeToReveals,
 } from "@/lib/comments/comment-editor-registry";
 import type { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
@@ -104,27 +104,45 @@ export function useAttachedCommentElement({
     registry.subscribe,
     () => registry.get(boardPath).bridge,
   );
+  const readyDocument = useSyncExternalStore(
+    registry.subscribe,
+    () => registry.get(boardPath).readyDocument,
+  );
   useEffect(() => {
     const attached = place?.element ?? null;
-    if (place === null || attached === null || bridge === null || !shown)
+    if (
+      place === null ||
+      attached === null ||
+      bridge === null ||
+      readyDocument === null ||
+      !shown
+    )
       return;
     let missingSince: number | null = null;
-    const isReady = (): boolean =>
-      bridge.status === "ready" && registry.get(boardPath).sha256 !== null;
+    // Not once the wait is over, nor on a page that gave way to another, which
+    // leaves the element to that one.
+    const isCurrent = (): boolean => {
+      const onShow = registry.get(boardPath);
+      return (
+        awaitedAttachedPlace({ epicId, artifactId }, tileInstanceId) ===
+          place &&
+        onShow.bridge === bridge &&
+        onShow.readyDocument === readyDocument &&
+        onShow.sha256 !== null
+      );
+    };
     const giveUp = (notice: string): void => {
       missingSince ??= performance.now();
-      if (
-        performance.now() - missingSince >= PATIENCE_MS &&
-        settleAttachedPlace(epicId, place)
-      )
-        toast.error(notice);
+      if (performance.now() - missingSince < PATIENCE_MS) return;
+      finishAttachedPlace(epicId, place);
+      toast.error(notice);
     };
     return measureOnLayout(bridge, async (isWanted) => {
-      if (!isReady()) return;
+      if (!isCurrent()) return;
       const locator = await locateAttached(bridge, attached);
       const drawn =
         locator === null ? null : await bridge.elementPlace(locator);
-      if (!isWanted() || !isReady()) return;
+      if (!isWanted() || !isCurrent()) return;
       if (locator === null) {
         giveUp("This element was changed or removed");
         return;
@@ -139,13 +157,9 @@ export function useAttachedCommentElement({
       await bridge.revealElement(locator);
       const element = await bridge.describeElement(locator);
       const { sha256, page } = registry.get(boardPath);
-      if (
-        !isWanted() ||
-        element === null ||
-        sha256 === null ||
-        !settleAttachedPlace(epicId, place)
-      )
+      if (!isWanted() || !isCurrent() || element === null || sha256 === null)
         return;
+      finishAttachedPlace(epicId, place);
       useCanvasSelectionStore.getState().select({
         artifactId,
         boardPath,
@@ -155,5 +169,15 @@ export function useAttachedCommentElement({
         textRange: null,
       });
     });
-  }, [place, bridge, shown, registry, boardPath, epicId, artifactId]);
+  }, [
+    place,
+    bridge,
+    readyDocument,
+    shown,
+    registry,
+    boardPath,
+    epicId,
+    artifactId,
+    tileInstanceId,
+  ]);
 }
