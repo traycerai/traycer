@@ -203,8 +203,12 @@ function useSandboxDetailView(
   const selectedRead = useSelectedSandbox(sandboxId, rows);
   const authorizedSelection = selectedRead.summary;
   // An errored list can retain newer lifecycle evidence than the detail read.
-  // Withhold the selection until the list succeeds again.
-  const currentSelection = listError ? null : authorizedSelection;
+  // Withhold the selection until the list succeeds again. Destroyed rows have
+  // no live detail or task reporting even when GET /api/sandboxes/:id returns them.
+  const currentSelection =
+    listError || authorizedSelection?.state === "destroyed"
+      ? null
+      : authorizedSelection;
   const hint = useSandboxUsageNavigation((state) =>
     enabled &&
     userId !== null &&

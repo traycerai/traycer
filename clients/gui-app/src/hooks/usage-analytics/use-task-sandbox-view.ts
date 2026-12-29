@@ -15,6 +15,7 @@ export interface SandboxUsageRow {
 }
 
 interface TaskSandboxReport {
+  readonly epicId: string | null;
   readonly summary: HostSandboxUsageSummaryResponse | null;
   readonly loading: boolean;
   /** Pages follow the ones read so far. */
@@ -71,28 +72,39 @@ export function useTaskSandboxView(
   };
 }
 
-const NO_DRAWN_ROWS: readonly SandboxUsageRow[] = [];
+interface RetainedSandboxRow {
+  readonly sandboxId: string;
+  readonly label: string | null;
+}
 
-/** What retained rows draw while their report reloads. */
-function drawnKey(rows: readonly SandboxUsageRow[]): string {
-  return JSON.stringify(
-    rows.map((row) => [row.sandboxId, row.name ?? null, row.selectable]),
-  );
+const NO_RETAINED_ROWS: readonly RetainedSandboxRow[] = [];
+
+/** What retained rows keep across a reload: ids, order, and server labels. */
+function retainedKey(rows: readonly RetainedSandboxRow[]): string {
+  return JSON.stringify(rows.map((row) => [row.sandboxId, row.label]));
 }
 
 /**
- * The rows last drawn stay while the report reloads, so a focused row and the
- * list's order survive a change of period or task hosts.
+ * The rows last answered keep their order while the report reloads, while
+ * their names and openability rederive from current live rows and task
+ * membership so a rename, removal or ended host takes effect at once.
  */
 function useTaskRows(
   report: TaskSandboxReport,
   summary: HostSandboxUsageSummaryResponse | null,
 ): readonly SandboxUsageRow[] {
-  const [drawn, setDrawn] = useState<readonly SandboxUsageRow[]>(NO_DRAWN_ROWS);
-  if (summary === null) return report.loading ? drawn : [];
-  const rows = taskSummaryRows(report, summary);
-  if (drawnKey(rows) !== drawnKey(drawn)) setDrawn(rows);
-  return rows;
+  const [retained, setRetained] =
+    useState<readonly RetainedSandboxRow[]>(NO_RETAINED_ROWS);
+  if (summary === null) {
+    return report.loading ? deriveTaskRows(report, retained, false) : [];
+  }
+  const nextRetained: readonly RetainedSandboxRow[] = summary.sandboxes.map(
+    (entry) => ({ sandboxId: entry.sandboxId, label: entry.label }),
+  );
+  if (retainedKey(nextRetained) !== retainedKey(retained)) {
+    setRetained(nextRetained);
+  }
+  return deriveTaskRows(report, summary.sandboxes, true);
 }
 
 /** Whether the task's hosts and live sandbox list are known. */
@@ -118,23 +130,43 @@ function sandboxesById(
   );
 }
 
-function taskSummaryRows(
+/**
+ * Matches `SandboxUsageDetail`'s binding rule: an existing sandbox opens detail
+ * only when it is live, its host is not marked ended on the task, and it either
+ * runs a chat on an active task host or was created by this task.
+ */
+function canOpenTaskSandboxDetail(
+  sandbox: SandboxSummary | undefined,
+  activeTaskRowIds: ReadonlySet<string>,
+  ended: ReadonlySet<string>,
+  epicId: string | null,
+): boolean {
+  if (sandbox === undefined || ended.has(sandbox.hostId)) return false;
+  if (activeTaskRowIds.has(sandbox.id)) return true;
+  return epicId !== null && sandbox.createdByTaskId === epicId;
+}
+
+function deriveTaskRows(
   report: TaskSandboxReport,
-  summary: HostSandboxUsageSummaryResponse,
+  entries:
+    | readonly HostSandboxUsageSummaryResponse["sandboxes"][number][]
+    | readonly RetainedSandboxRow[],
+  includeReport: boolean,
 ): readonly SandboxUsageRow[] {
-  const { taskRows, taskHosts } = report;
+  const { taskRows, taskHosts, epicId } = report;
   const byId = sandboxesById(report.sandboxes);
   const ended = endedHostIds(taskHosts);
-  return summary.sandboxes.map((entry) => {
+  const activeTaskRowIds = new Set(taskRows?.map((sandbox) => sandbox.id));
+  return entries.map((entry) => {
     const sandbox = byId.get(entry.sandboxId);
     return {
       sandboxId: entry.sandboxId,
       name: resolveSandboxUsageName(sandbox?.displayName, entry.label),
-      report: entry,
+      report: includeReport && "days" in entry ? entry : undefined,
       selectable:
         taskRows === undefined
-          ? true
-          : sandbox !== undefined && !ended.has(sandbox.hostId),
+          ? false
+          : canOpenTaskSandboxDetail(sandbox, activeTaskRowIds, ended, epicId),
     };
   });
 }

@@ -79,6 +79,7 @@ type OnSelectSandbox = (sandboxId: string, name: string) => void;
 
 interface TaskSandboxUsageProps extends SandboxUsageReportProps {
   readonly scope: "task";
+  readonly epicId?: string;
   readonly onSelect: OnSelectSandbox | null;
   readonly taskRows?: readonly SandboxSummary[] | null;
   readonly taskHosts?: TaskHostsView;
@@ -947,6 +948,7 @@ interface NamedTaskSandboxUsageProps extends TaskSandboxUsageProps {
  */
 function TaskSandboxUsage(props: NamedTaskSandboxUsageProps): ReactNode {
   const view = useTaskSandboxView({
+    epicId: props.epicId ?? null,
     summary: props.summary,
     loading: props.loading === true,
     hasMore: props.paging.hasMore,

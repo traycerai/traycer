@@ -96,6 +96,21 @@ function listedNames(): string[] {
     .map((button) => button.textContent);
 }
 
+/** The names of the listed rows that open. */
+function listedButtons(): (string | null)[] {
+  return within(screen.getByTestId("task-sandbox-usage"))
+    .getAllByRole("button")
+    .map((button) => button.textContent);
+}
+
+/** Every listed row's name, whether or not it opens. */
+function rowNames(): (string | null)[] {
+  return within(screen.getByTestId("task-sandbox-usage"))
+    .getAllByRole("row")
+    .slice(1)
+    .map((row) => within(row).getAllByRole("cell")[0].textContent);
+}
+
 describe("<EpicUsageDialog /> sandbox usage", () => {
   it("does not dispatch model usage for card-selected detail until All usage", async () => {
     const user = userEvent.setup();
@@ -550,6 +565,12 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
           hostId: "host-old",
           displayName: "Former sandbox",
         }),
+        sandboxSummaryFixture({
+          id: "sandbox-new",
+          hostId: "host-new",
+          displayName: "Created box",
+          createdByTaskId: "epic-1",
+        }),
       ];
       mocks.taskHosts = ["host-a"];
       renderDialog(usageSummaryResponse, (request: SandboxUsageRequest) =>
@@ -575,11 +596,20 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
               lifetimeAwakeMinutes: 700,
               days: [],
             },
+            {
+              sandboxId: "sandbox-new",
+              settledAmountMc: 1000,
+              awakeMinutes: 5,
+              suspendedMinutes: 0,
+              label: null,
+              lifetimeAwakeMinutes: 5,
+              days: [],
+            },
           ],
         }),
       );
       const heading = await screen.findByRole("heading", {
-        name: "Sandboxes · $6.25",
+        name: "Sandboxes · $7.25",
       });
       const summary = heading.closest("section");
       if (summary === null) throw new Error("missing sandbox summary");
@@ -588,9 +618,11 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
         expect(
           within(summary).getByText("Sandbox charges are still catching up."),
         ).toBeDefined();
+      expect(screen.getByRole("button", { name: "Created box" })).toBeDefined();
+      expect(within(summary).getByText("Former sandbox")).toBeDefined();
       expect(
-        screen.getByRole("button", { name: "Former sandbox" }),
-      ).toBeDefined();
+        screen.queryByRole("button", { name: "Former sandbox" }),
+      ).toBeNull();
       expect(within(summary).getByText("$5.00")).toBeDefined();
     },
   );
@@ -758,6 +790,103 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
       await screen.findByRole("heading", { name: "Sandboxes · $1.25" }),
     ).toBeDefined();
   });
+
+  it.each([
+    {
+      change: "is renamed",
+      apply: () => {
+        mocks.sandboxRows = mocks.sandboxRows.map((row) =>
+          row.id === "sandbox-b" ? { ...row, displayName: "Renamed" } : row,
+        );
+      },
+      shown: "Renamed",
+      opens: true,
+    },
+    {
+      change: "leaves the list",
+      apply: () => {
+        mocks.sandboxRows = mocks.sandboxRows.filter(
+          (row) => row.id !== "sandbox-b",
+        );
+      },
+      shown: "Beta at report",
+      opens: false,
+    },
+    {
+      change: "is destroyed",
+      apply: () => {
+        mocks.sandboxRows = mocks.sandboxRows.map((row) =>
+          row.id === "sandbox-b" ? { ...row, state: "destroyed" } : row,
+        );
+      },
+      shown: "Beta at report",
+      opens: false,
+    },
+    {
+      change: "ends on its computer",
+      apply: () => {
+        mocks.endedTaskHosts = ["host-b"];
+      },
+      shown: "Beta",
+      opens: false,
+    },
+    {
+      change: "leaves the task's computers",
+      apply: () => {
+        mocks.taskHosts = ["host-a"];
+      },
+      shown: "Beta",
+      opens: false,
+    },
+  ])(
+    "keeps the row order during a held reload when a sandbox $change",
+    async ({ apply, shown, opens }) => {
+      mocks.sandboxRows = [
+        sandboxSummaryFixture({
+          id: "sandbox-a",
+          hostId: "host-a",
+          displayName: "Alpha",
+        }),
+        sandboxSummaryFixture({
+          id: "sandbox-b",
+          hostId: "host-b",
+          displayName: "Beta",
+        }),
+      ];
+      mocks.taskHosts = ["host-a", "host-b"];
+      const report = {
+        window: { fromAtMs: 0, toAtMs: 1 },
+        coverage: "complete" as const,
+        sandboxes: [
+          { ...usage(2), sandboxId: "sandbox-a" },
+          { ...usage(1), sandboxId: "sandbox-b", label: "Beta at report" },
+        ],
+      };
+      const pending = Promise.withResolvers<SandboxUsageResponse>();
+      const handler = vi
+        .fn()
+        .mockImplementationOnce((request: SandboxUsageRequest) =>
+          sandboxUsageAnswer(request, report),
+        )
+        .mockReturnValue(pending.promise);
+      const { queryClient, rerender } = renderDialog(
+        usageSummaryResponse,
+        handler,
+      );
+      await screen.findByRole("button", { name: "Beta" });
+
+      act(() => {
+        void queryClient.invalidateQueries();
+      });
+      await waitFor(() => expect(handler).toHaveBeenCalledTimes(2));
+      apply();
+      act(() => rerender());
+
+      expect(screen.getByText("Loading sandbox usage…")).toBeDefined();
+      expect(rowNames()).toEqual(["Alpha", shown]);
+      expect(listedButtons()).toEqual(opens ? ["Alpha", shown] : ["Alpha"]);
+    },
+  );
 
   it("revalidates a prior A report after membership changes A to B to A", async () => {
     mocks.queryStaleTime = 60_000;
@@ -1133,10 +1262,11 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
     mocks.taskHosts = ["host-1"];
     renderDialog(usageSummaryResponse, answerFrom(charged));
     await screen.findByRole("heading", { name: "Sandboxes · $66.00" });
-    expect(listedNames()).toEqual(namesFor(charged.slice(0, 10)));
+    expect(rowNames()).toEqual(namesFor(charged.slice(0, 10)));
     await user.click(screen.getByTestId("sandbox-usage-show-more"));
     await screen.findByRole("button", { name: "Box 1" });
-    expect(listedNames()).toEqual(namesFor(charged));
+    expect(rowNames()).toEqual(namesFor(charged));
+    expect(listedNames()).toEqual(["Box 1"]);
     expect(screen.queryByTestId("sandbox-usage-show-more")).toBeNull();
   });
 

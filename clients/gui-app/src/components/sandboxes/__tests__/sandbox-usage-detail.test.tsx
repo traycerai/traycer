@@ -1058,6 +1058,50 @@ describe("sandbox usage resource subscriptions", () => {
     },
   );
 
+  it.each([
+    { list: "omits it", listedAt: null },
+    { list: "still lists it awake", listedAt: 100 },
+  ])(
+    "withholds a destroyed sandbox the task created while the list $list",
+    async ({ listedAt }) => {
+      sandboxACreatedBy("epic-1");
+      fake.dailyCharges = {
+        coverage: "complete",
+        windowDays: 7,
+        timezone: "UTC",
+        fromAtMs: Date.UTC(2026, 11, 4),
+        toAtMs: Date.UTC(2026, 11, 11),
+        days: [{ date: "2026-12-10", settledAmountMc: 9876 }],
+      };
+      const created = fake.rows[0];
+      fake.auth.getSandbox.mockResolvedValue({
+        kind: "ok",
+        sandbox: { ...created, state: "destroyed", lastTransitionAt: 200 },
+      });
+      fake.rows =
+        listedAt === null
+          ? []
+          : [{ ...created, state: "awake", lastTransitionAt: listedAt }];
+      const queryClient = mountUsage("a", false, "task");
+
+      await waitFor(() =>
+        expect(fake.auth.getSandbox).toHaveBeenCalledWith("a"),
+      );
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+      expect(
+        screen.getByText("Sandbox information unavailable."),
+      ).toBeDefined();
+      expect(
+        screen.queryByRole("heading", { name: created.displayName }),
+      ).toBeNull();
+      expect(screen.queryByText(/Total awake time/)).toBeNull();
+      expect(screen.queryByText("Daily sandbox cost")).toBeNull();
+      expect(screen.queryByTestId("usage-daily-chart")).toBeNull();
+      expect(screen.queryByText("Resources")).toBeNull();
+      expect(fake.streams).toHaveLength(0);
+    },
+  );
+
   it.each(["unresolved", "unbound"] as const)(
     "withholds a task-origin selection while membership is %s",
     async (state) => {
