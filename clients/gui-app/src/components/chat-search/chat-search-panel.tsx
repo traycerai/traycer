@@ -69,10 +69,7 @@ const ROLE_OPTIONS: ReadonlyArray<{
   readonly label: string;
 }> = [
   { value: "any", label: "All messages" },
-  {
-    value: "human",
-    label: "People and services",
-  },
+  { value: "human", label: "People" },
   {
     value: "assistant",
     label: chatSearchRoleLabels({ tier: "assistant", interAgent: false }).full,

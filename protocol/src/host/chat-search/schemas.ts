@@ -64,10 +64,11 @@ export const chatSearchScopeSchema = lazySchema(() =>
 export type ChatSearchScope = z.infer<typeof chatSearchScopeSchema>;
 
 /**
- * Whose words a body match may land on. `human` selects user documents,
- * including messages from connected services. `assistant` selects the
- * chat's own replies. `person` (1.1) selects user documents and the
- * `reply` documents delivered to the person. Title matches are unaffected.
+ * Whose words a body match may land on. `human` selects what people wrote,
+ * also from a connected service, and not the events a service reports; older
+ * hosts return those events too. `assistant` selects the chat's own replies.
+ * `person` (1.1) selects every user document and the `reply` documents
+ * delivered to the person. Title matches are unaffected.
  */
 export const chatSearchRoleFilterSchema = lazySchema(() =>
   z.enum(["any", "human", "assistant", "person"]),
