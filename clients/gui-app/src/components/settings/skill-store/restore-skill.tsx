@@ -106,7 +106,8 @@ function RestoreAction(props: {
 }): ReactNode {
   const { onRestore } = props;
   const viewerLock = useViewerLock();
-  const locked = onRestore === null ? LOCK_TOOLTIP_MEMBER : viewerLock;
+  const locked =
+    viewerLock ?? (onRestore === null ? LOCK_TOOLTIP_MEMBER : null);
   const button = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
     const node = button.current;

@@ -463,17 +463,18 @@ interface Reading {
   readonly services: ReadonlySet<string>;
   /** A line for each group of buttons that breaks a rule. */
   readonly broken: readonly string[];
-  /** How many of GitHub's account lines were judged. */
-  readonly accountLines: number;
   /** How many groups offered Disconnect, which is read out of a "⋯". */
   readonly disconnects: number;
 }
 
 /** The page's rows; `stateOf` names the state behind a service's row. */
-export function readRows(stateOf: (service: string) => string): Reading {
+export function readRows(
+  stateOf: (service: string) => string,
+  accounts: readonly GithubConnectorAccount[],
+): Reading {
   const services = new Set<string>();
   const broken: string[] = [];
-  let accountLines = 0;
+  const logins: string[] = [];
   let disconnects = 0;
   // Plain DOM reads: a role query over this many rows is many times slower.
   const items = document.querySelectorAll<HTMLElement>(
@@ -490,8 +491,14 @@ export function readRows(stateOf: (service: string) => string): Reading {
     services.add(service);
     const standing = standingKind(row);
     const units = unitsOf(row, service);
-    // Every group but the first, which is the row's top, is an account's line.
-    accountLines += units.length - 1;
+    if (service === GITHUB_NAME) {
+      // A single healthy account shares the service header and its actions.
+      const names = row.querySelectorAll(
+        '[data-connector-status="GitHub"] + span[id], [data-connector^="github/"] [data-connector-name]',
+      );
+      for (const name of names)
+        logins.push(name.textContent.replace(/^ · /u, ""));
+    }
     for (const buttons of units) {
       if (offersDisconnect(buttons)) disconnects += 1;
       const rules = rulesBrokenBy(standing, buttons);
@@ -501,7 +508,10 @@ export function readRows(stateOf: (service: string) => string): Reading {
       );
     }
   }
-  return { services, broken, accountLines, disconnects };
+  expect(logins.sort(), stateOf(GITHUB_NAME)).toEqual(
+    accounts.map((account) => account.accountLogin).sort(),
+  );
+  return { services, broken, disconnects };
 }
 
 export function mountSweep(
@@ -566,7 +576,7 @@ export async function expectRulesWithReadFailed(
 ): Promise<void> {
   await settled(harness);
   const state = `services read failed; ${server.name}`;
-  const reading = readRows(() => state);
+  const reading = readRows(() => state, []);
   // Without the read only the listed servers have rows.
   expect(reading.services.size, state).toBe(
     server.signIn === null ? 0 : CATALOGUE.length,

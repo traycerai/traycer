@@ -1,3 +1,4 @@
+import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import type { UseMutationResult } from "@tanstack/react-query";
 import {
   useMutation,
@@ -187,7 +188,7 @@ function askedAgain({ state }: Mutation) {
 export function useProvidersAskedAgain(
   serverName: string | undefined,
 ): readonly ProviderId[] {
-  const hostId = useHostClient().getActiveHostId();
+  const hostId = useRequesterHostId(useHostClient());
   const asked = useMutationStateOf(
     { mutationKey: providersMutationKeys.mcpDiscover(), status: "pending" },
     askedAgain,

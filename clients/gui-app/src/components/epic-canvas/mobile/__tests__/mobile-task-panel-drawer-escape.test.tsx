@@ -827,6 +827,7 @@ describe("a failed comment and the phone's drawer", () => {
       sourceForBoard: () => null,
       revealBoard: () => false,
       notePages: new Map(),
+      placedBoards: new Map(),
       placedNotesOn: () => new Map(),
       revealCanvasPin: () => false,
       clearNodeSelection: () => undefined,

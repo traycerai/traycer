@@ -74,10 +74,13 @@ import {
 } from "@/components/epic-canvas/comm-graph/comm-graph-agent-node";
 import type { CommGraphFlowEdge } from "@/components/epic-canvas/comm-graph/comm-graph-edge";
 import {
+  commGraphForeignEndAmong,
   commGraphPeerTaskStubs,
   type CommGraphAgentNode,
 } from "@/lib/comm-graph/comm-graph-model";
+import { heldFeedOf } from "@/lib/comm-graph/__tests__/held-feed-fixture";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
+import type { CommGraphTimeCursor } from "@/lib/comm-graph/comm-graph-timeline";
 import { DEFAULT_COMM_GRAPH_VIEW } from "@/stores/epics/canvas/tile-schema/comm-graph-tile";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { WithTestQueryClient } from "@/__tests__/with-test-query-client";
@@ -139,46 +142,73 @@ const SAME_TASK_EVENT = event({
 const STAND_IN_ID = commGraphPeerTaskStubs(
   [CROSS_TASK_EVENT],
   new Set([AGENT.id]),
+  commGraphForeignEndAmong(new Set([AGENT.id])),
 )[0].nodeId;
 
 /** The canvas over `AGENT` alone, with `events` as its whole feed. */
 function renderCanvas(events: ReadonlyArray<CommGraphEvent>) {
-  return renderCanvasOf([AGENT], events);
+  return renderCanvasOf([AGENT], events, null);
 }
 
 function renderCanvasOf(
   agents: ReadonlyArray<CommGraphAgentNode>,
   events: ReadonlyArray<CommGraphEvent>,
+  position: CommGraphTimeCursor | null,
 ) {
   return render(
+    canvasElement(
+      agents,
+      new Set(agents.map((agent) => agent.id)),
+      events,
+      position,
+    ),
+  );
+}
+
+function canvasElement(
+  agents: ReadonlyArray<CommGraphAgentNode>,
+  shownIds: ReadonlySet<string>,
+  events: ReadonlyArray<CommGraphEvent>,
+  position: CommGraphTimeCursor | null,
+) {
+  return (
     <WithTestQueryClient>
       <TooltipProvider>
         <CommGraphCanvas
           epicId="epic-1"
           tileInstanceId="comm-graph-instance-1"
+          epicAgents={agents}
           agents={agents}
-          agentIds={new Set(agents.map((agent) => agent.id))}
+          agentIds={shownIds}
           events={events}
-          allEvents={events}
+          foreignEndOf={commGraphForeignEndAmong(
+            new Set(agents.map((agent) => agent.id)),
+          )}
+          held={heldFeedOf({})}
+          placedEvents={events}
+          asOfEvents={events}
           hosts={[]}
           initialHistoryCaughtUp={false}
           playing={false}
           pulse={null}
           pulseKey={null}
           modeToggle={null}
+          notice={null}
+          position={position}
           view={DEFAULT_COMM_GRAPH_VIEW}
           onCameraChange={vi.fn()}
-          canOpenAgentForEvent={() => true}
           canJump={() => false}
           onJump={vi.fn()}
           canJumpToSender={() => false}
           onJumpToSender={vi.fn()}
           canJumpToCreated={() => false}
           onJumpToCreated={vi.fn()}
-          onOpenAgent={vi.fn()}
+          openerOf={(agentId) =>
+            agents.some((agent) => agent.id === agentId) ? vi.fn() : null
+          }
         />
       </TooltipProvider>
-    </WithTestQueryClient>,
+    </WithTestQueryClient>
   );
 }
 
@@ -232,6 +262,17 @@ describe("CommGraphCanvas peer-task stand-in", () => {
     );
     expect(stubEdge).toBeDefined();
   });
+
+  it("draws no stand-in beside an agent with a place until it is shown", () => {
+    const events = [CROSS_TASK_EVENT];
+    const view = render(canvasElement([AGENT], new Set(), events, null));
+    const drawn = () => latestReactFlowProps().nodes.map((node) => node.id);
+    expect(drawn()).toEqual([]);
+
+    view.rerender(canvasElement([AGENT], new Set([AGENT.id]), events, null));
+
+    expect(drawn()).toEqual(["agent:agent-1", STAND_IN_ID]);
+  });
 });
 
 /** One agent id, held by a different agent in each of two other tasks. */
@@ -273,7 +314,7 @@ describe("CommGraphCanvas with one agent id in two other tasks", () => {
     for (const data of standIns) {
       render(
         <ReactFlowProvider>
-          <CommGraphAgentNodeView {...peerTaskNodeProps(data)} />
+          <CommGraphAgentNodeView {...nodeProps(data)} />
         </ReactFlowProvider>,
       );
       fireEvent.click(
@@ -350,7 +391,7 @@ const FROM_B_TO_ALPHA = event({
 
 describe("CommGraphCanvas with a local agent's id spelled like a stand-in's", () => {
   function renderLookalikes(): void {
-    renderCanvasOf(LOOKALIKE_AGENTS, [FROM_LOOKALIKE, FROM_B_TO_ALPHA]);
+    renderCanvasOf(LOOKALIKE_AGENTS, [FROM_LOOKALIKE, FROM_B_TO_ALPHA], null);
   }
 
   function drawnNode(id: string): CommGraphAgentFlowNode {
@@ -431,11 +472,11 @@ describe("CommGraphCanvas with a local agent's id spelled like a stand-in's", ()
   });
 });
 
-function peerTaskNodeProps(
-  data: CommGraphPeerTaskNodeData,
+function nodeProps(
+  data: CommGraphAgentFlowNode["data"],
 ): NodeProps<CommGraphAgentFlowNode> {
   return {
-    id: data.nodeId,
+    id: "node",
     data,
     type: COMM_GRAPH_AGENT_NODE_TYPE,
     dragging: false,
@@ -463,10 +504,47 @@ const PEER_TASK_DATA: CommGraphPeerTaskNodeData = {
 function renderPeerTaskNode() {
   return render(
     <ReactFlowProvider>
-      <CommGraphAgentNodeView {...peerTaskNodeProps(PEER_TASK_DATA)} />
+      <CommGraphAgentNodeView {...nodeProps(PEER_TASK_DATA)} />
     </ReactFlowProvider>,
   );
 }
+
+describe("CommGraphCanvas with an archived agent", () => {
+  const ARCHIVED_AT = 500;
+  const ARCHIVED_AGENT: CommGraphAgentNode = {
+    ...AGENT,
+    archived: true,
+    archivedAt: ARCHIVED_AT,
+  };
+
+  it.each([
+    { where: "held before it was archived", ms: 400, archived: "false" },
+    { where: "held after it was archived", ms: 600, archived: "true" },
+    { where: "live", ms: null, archived: "true" },
+  ])("marks its node $archived for Archived, $where", ({ ms, archived }) => {
+    renderCanvasOf(
+      [ARCHIVED_AGENT],
+      [],
+      ms === null ? null : { timestamp: ms, hostId: "host-1", id: 1 },
+    );
+    const node = latestReactFlowProps().nodes[0];
+    cleanup();
+
+    render(
+      <WithTestQueryClient>
+        <ReactFlowProvider>
+          <CommGraphAgentNodeView {...nodeProps(node.data)} />
+        </ReactFlowProvider>
+      </WithTestQueryClient>,
+    );
+
+    expect(
+      screen
+        .getByTestId(`comm-graph-node-${AGENT.id}`)
+        .getAttribute("data-archived"),
+    ).toBe(archived);
+  });
+});
 
 describe("CommGraphAgentNodeView peer-task variant", () => {
   it("shows the registered task's title when this client knows it", () => {

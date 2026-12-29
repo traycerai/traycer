@@ -584,12 +584,14 @@ export function CanvasSelectionProvider(
           rect,
         });
       },
-      renderCanvasPins: (page, viewport, notes) => (
+      renderCanvasPins: (page, viewport, notes, boards) => (
         <CanvasCommentPointPins
           scope={scope}
+          registry={registry}
           page={page}
           viewport={viewport}
           notes={notes}
+          boards={boards}
         />
       ),
       renderNoteOutline: (item) => (

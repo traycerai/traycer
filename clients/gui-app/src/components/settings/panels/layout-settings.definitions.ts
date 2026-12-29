@@ -208,6 +208,7 @@ export const LAYOUT_MEMBERS = {
     availableWhen: isDesktopLayoutRowAvailable,
     keywords: [
       ...TASK_TITLE_ACTION_IDS.map((id) => TASK_TITLE_ACTIONS[id].label),
+      "worker office",
       "pin",
       "task title",
       "buttons",

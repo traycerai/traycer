@@ -465,9 +465,13 @@ export function useGuiHarnessModelsQueryForClient(
   client: HostClient<HostRpcRegistry> | null,
   harnessId: GuiHarnessId,
   workingDirectory: string | null,
-  activity: QueryActivityOptions & { readonly profileId: string | null },
+  activity: QueryActivityOptions & {
+    readonly profileId: string | null;
+    readonly line?: OpencodeLine | null;
+  },
 ): SingleHostQueryResult<ListGuiAgentModelsResponse> {
-  const opencodeLine = useChatOpencodeLine();
+  const chatLine = useChatOpencodeLine();
+  const opencodeLine = activity.line ?? chatLine;
   const params = useMemo(
     () => ({
       harnessId,
@@ -833,6 +837,7 @@ const REFRESHABLE_CATALOG_METHODS = [
   "agent.gui.listHarnesses",
   "agent.gui.listModels",
   "agent.gui.listCommands",
+  "agent.gui.listAgentSkills",
 ] as const;
 
 /**

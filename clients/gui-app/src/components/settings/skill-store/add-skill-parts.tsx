@@ -149,16 +149,21 @@ export function AddSkillFooter(props: {
   readonly onSubmit: () => void;
 }): ReactNode {
   const { pending, refusal } = props;
+  const cancel = useRef<HTMLButtonElement>(null);
   const submit = useRef<HTMLButtonElement>(null);
-  // The button is off while its press is on the way, which takes the keyboard from it.
+  // The button is off while its press is on the way, which takes the keyboard
+  // from it. It stays off where the skill turns out to be there.
   useEffect(() => {
-    if (refusal !== null && !pending) submit.current?.focus();
+    if (refusal === null || pending) return;
+    const isOff = submit.current?.disabled === true;
+    (isOff ? cancel : submit).current?.focus();
   }, [refusal, pending]);
   return (
     <>
       <RefusalLine words={refusal} />
       <DialogFooter ref={keepNoticesAbove}>
         <Button
+          ref={cancel}
           type="button"
           variant="ghost"
           size="default-touch"

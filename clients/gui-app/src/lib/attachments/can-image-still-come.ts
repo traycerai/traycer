@@ -8,6 +8,9 @@ import {
 /** Nobody could be asked for the image yet, so nobody has refused it. */
 export class ImageSourceNotReadyError extends Error {}
 
+/** A chat message may reach the reader before its picture does. */
+export class ChatImageMissingError extends Error {}
+
 /**
  * Whether a failed fetch leaves open if there is an image for this person. A
  * computer that hasn't got it answers `missing`, and it says so when they may

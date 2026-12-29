@@ -1,5 +1,11 @@
 import "../../../../../__tests__/test-browser-apis";
-import { act, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -14,7 +20,6 @@ import {
   NEW_FROM_AGENTS,
   NO_NEW_ARRIVE,
   TRAYCER_SOURCE,
-  UNREACHABLE,
   followedSkill,
   isSpinning,
   moreFor,
@@ -112,14 +117,12 @@ describe("SO4: how many skills came from each source", () => {
       ];
     };
 
-    expect(counted("Made here")).toEqual(["1 skill", null]);
     expect(counted(HANDLE)).toEqual(["2 skills", "1 off"]);
     expect(counted("acme/library")).toEqual(["1 of 40 skills imported", null]);
     expect(counted(TRAYCER_SOURCE)).toEqual(["2 skills", "1 off"]);
   });
 
   it.each([
-    { source: "Made here", count: "1 skill", shown: ["notes"] },
     { source: HANDLE, count: "2 skills", shown: ["held-1", "held-2"] },
     { source: "acme/library", count: "1 of 40", shown: ["taken"] },
     { source: TRAYCER_SOURCE, count: "2 skills", shown: ["plan", "debug"] },
@@ -179,16 +182,16 @@ describe("SO4: how many skills came from each source", () => {
 });
 
 describe("SO10 and SO11: what each source says", () => {
-  it("has a row for Made here and Traycer alone where no repository is followed, with no way to add one there", async () => {
+  it("has a row for Traycer alone where no repository is followed, with no way to add one there", async () => {
     await openSources(new SkillStoreShell(), "admin");
 
-    expect(sourceNames()).toEqual(["Made here", TRAYCER_SOURCE]);
+    expect(sourceNames()).toEqual([TRAYCER_SOURCE]);
     expect(
       within(sourcesTable()).queryByRole("button", { name: /repository/i }),
     ).toBeNull();
   });
 
-  it("says of an imported repository that new skills don't arrive, with nothing to press in the sentence", async () => {
+  it("says of an imported repository that a new skill doesn't arrive, with nothing to press in the sentence", async () => {
     await openSources(shellWith([importedRepository()]), "admin");
 
     const sentence = within(sourceRow("acme/library")).getByText(NO_NEW_ARRIVE);
@@ -294,6 +297,28 @@ describe("SO10 and SO11: what each source says", () => {
       expect(await tooltipOf(badge)).toBe(why);
     },
   );
+
+  it("says why some skills were skipped on a press alone, as a finger has no hover", async () => {
+    const why = "SKILL.md has no name.";
+    await openSources(
+      shellWith([
+        {
+          ...writableRepository(),
+          failure: { kind: "skill_unreadable", message: why },
+        },
+      ]),
+      "admin",
+    );
+    const mark = within(sourceRow(HANDLE)).getByRole("button", {
+      name: "Some skills skipped",
+    });
+    expect(screen.queryByRole("tooltip")).toBeNull();
+
+    // The press and nothing before it: no pointer over it, no focus on it.
+    fireEvent.click(mark);
+
+    expect((await screen.findByRole("tooltip")).textContent).toBe(why);
+  });
 });
 
 describe("SO5: Check now", () => {
@@ -390,54 +415,34 @@ describe("SO5: Check now", () => {
     expect(await findListRow("came")).toBeTruthy();
   });
 
-  it.each([
-    {
-      failure: "GitHub is limiting requests",
-      arrange: (shell: SkillStoreShell) => {
-        shell.onRepositoryCheck = () => {
-          const failure = { kind: "rate_limited", message: GITHUB_LIMITS };
-          shell.repositories = [{ ...writableRepository(), failure }];
-          return answered({
-            added: 0,
-            updated: 0,
-            removed: 0,
-            waiting: 0,
-            failures: [failure],
-          });
-        };
-      },
-      cause: GITHUB_LIMITS,
-      mark: "Couldn't check",
-    },
-    {
-      failure: "Traycer does not answer",
-      arrange: (shell: SkillStoreShell) => {
-        shell.failing.set("repository/check", { kind: "no_response" });
-      },
-      cause: UNREACHABLE,
-      mark: null,
-    },
-  ])(
-    "says what went wrong, and not what came, when $failure",
-    async ({ arrange, cause, mark }) => {
-      const shell = shellWith([writableRepository()]);
-      arrange(shell);
-      await openSources(shell, "admin");
-      const user = userEvent.setup();
-
-      await pickMore(user, HANDLE, "Check now");
-
-      const notice = await findNotice("Couldn't check acme/skills.");
-      expect(within(notice).getByText(cause)).toBeTruthy();
-      await waitFor(() => {
-        expect(said(HANDLE)).toBe("");
-        expect(
-          within(sourceRow(HANDLE)).queryByText("Couldn't check") === null,
-        ).toBe(mark === null);
+  it("says what went wrong, and not what came, when GitHub is limiting requests", async () => {
+    const shell = shellWith([writableRepository()]);
+    shell.onRepositoryCheck = () => {
+      const failure = { kind: "rate_limited", message: GITHUB_LIMITS };
+      shell.repositories = [{ ...writableRepository(), failure }];
+      return answered({
+        added: 0,
+        updated: 0,
+        removed: 0,
+        waiting: 0,
+        failures: [failure],
       });
-      expect(noticeIsShown("Nothing new")).toBe(false);
-    },
-  );
+    };
+    await openSources(shell, "admin");
+    const user = userEvent.setup();
+
+    await pickMore(user, HANDLE, "Check now");
+
+    const notice = await findNotice("Couldn't check acme/skills.");
+    expect(within(notice).getByText(GITHUB_LIMITS)).toBeTruthy();
+    await waitFor(() => {
+      expect(said(HANDLE)).toBe("");
+      expect(
+        within(sourceRow(HANDLE)).getByText("Couldn't check"),
+      ).toBeTruthy();
+    });
+    expect(noticeIsShown("Nothing new")).toBe(false);
+  });
 
   it("keeps the keyboard on the row's menu button while a check runs and after", async () => {
     const shell = shellWith([writableRepository()]);

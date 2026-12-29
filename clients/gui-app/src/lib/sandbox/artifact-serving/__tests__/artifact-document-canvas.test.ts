@@ -1,4 +1,9 @@
-import { JSDOM, VirtualConsole, type DOMWindow } from "jsdom";
+import {
+  HtmlSource,
+  locatePassage,
+  SEARCHED_PAGE_MAX_CHARS,
+} from "@traycer/html-source";
+import { JSDOM, VirtualConsole } from "jsdom";
 import { afterEach, describe, expect, it } from "vitest";
 import { MAX_INBOUND_MESSAGE_BYTES } from "../../bridge-host";
 import {
@@ -8,42 +13,32 @@ import {
   parseCanvasScroll,
 } from "../../canvas-bridge";
 import { buildHtmlSelectionPrelude } from "../../canvas-bootstrap";
-import type { SandboxTheme } from "../../theme-map";
-import {
-  buildArtifactDocument,
-  type ArtifactDocumentOptions,
-} from "../artifact-document";
+import { buildArtifactDocument } from "../artifact-document";
 import { buildHtmlViewerPrelude } from "../../html-viewer-bootstrap";
 import { buildPageFindPrelude } from "../../page-find-prelude";
+import {
+  closeComposedPages,
+  installPaintObserver,
+  loaded,
+  NONCE,
+  optionsFor,
+  request,
+  runComposedPage,
+  scriptsOf,
+  type ObserverRecord,
+  type Page,
+  type Posted,
+  windows,
+} from "./composed-page-support";
 
-const NONCE = "canvas-doc-nonce";
+function runCanvasPage(markup: string): Page {
+  return runComposedPage(buildArtifactDocument(markup, optionsFor(true)));
+}
+
+afterEach(closeComposedPages);
+
 const STAMP = "data-traycer-pos";
 const STAMP_PATTERN = new RegExp(` ${STAMP}="\\d+"`, "g");
-
-const THEME: SandboxTheme = {
-  appliesToRoot: true,
-  colorScheme: "light",
-  background: null,
-  variables: {},
-};
-
-function optionsFor(canvas: boolean | undefined): ArtifactDocumentOptions {
-  return {
-    policySource: "traycer-sandbox:",
-    csp: null,
-    theme: THEME,
-    nonce: NONCE,
-    shortcuts: [],
-    ...(canvas === undefined ? {} : { canvas }),
-  };
-}
-
-/** Every inline `<script>` a composed document carries, in document order. */
-function scriptsOf(composed: string): string[] {
-  return [...composed.matchAll(/<script>[\s\S]*?<\/script>/g)].map(
-    (match) => match[0],
-  );
-}
 
 describe("canvas documents stamp source positions", () => {
   it("stamps every element with its original start-tag offset", () => {
@@ -203,157 +198,6 @@ describe("a commentable html page", () => {
   });
 });
 
-interface Posted {
-  readonly jsonrpc?: string;
-  readonly id?: unknown;
-  readonly method?: string;
-  readonly params?: Record<string, unknown>;
-  readonly result?: Record<string, unknown>;
-}
-
-const windows: DOMWindow[] = [];
-
-afterEach(() => {
-  for (const window of windows.splice(0)) window.close();
-});
-
-interface Page {
-  readonly window: DOMWindow;
-  readonly posted: Posted[];
-  /** Deliver a message as if the app had posted it to the page. */
-  readonly deliver: (data: unknown) => void;
-  /** Deliver a message whose `event.source` is something else. */
-  readonly deliverFrom: (data: unknown, source: unknown) => void;
-  readonly canvasPosts: () => Posted[];
-  /** Every ResizeObserver the page's scripts built, in construction order. */
-  readonly observers: ObserverRecord[];
-  /** Runs the animation frames the page asked for, once each. */
-  readonly flushFrames: () => void;
-  /** The browser records a paint entry. */
-  readonly paint: () => void;
-}
-
-/**
- * jsdom has no `PerformanceObserver`. This one hands out paint entries as a
- * browser does: an observer that asks for buffered ones also gets those
- * recorded before it began, and a disconnected one gets no more.
- */
-function installPaintObserver(window: DOMWindow): () => void {
-  const observers = new Set<() => void>();
-  let painted = false;
-  Object.defineProperty(window, "PerformanceObserver", {
-    value: class {
-      private readonly deliver: () => void;
-      constructor(callback: (entries: null, observer: unknown) => void) {
-        this.deliver = () => callback(null, this);
-      }
-      observe(options: { type: string; buffered: boolean }): void {
-        if (options.type !== "paint") return;
-        observers.add(this.deliver);
-        if (painted && options.buffered) this.deliver();
-      }
-      disconnect(): void {
-        observers.delete(this.deliver);
-      }
-    },
-  });
-  return () => {
-    painted = true;
-    for (const deliver of [...observers]) deliver();
-  };
-}
-
-interface ObserverRecord {
-  readonly callback: () => void;
-  readonly observed: Set<Element>;
-}
-
-/**
- * Runs a composed canvas document's real scripts in an isolated jsdom window.
- * The window is its own parent, so what it posts to its parent lands here.
- */
-function runCanvasPage(markup: string): Page {
-  const composed = buildArtifactDocument(markup, optionsFor(true));
-  const dom = new JSDOM("<!doctype html><html><body></body></html>", {
-    runScripts: "dangerously",
-    url: "https://sandbox.test/page.html",
-  });
-  const { window } = dom;
-  windows.push(window);
-  const observers: ObserverRecord[] = [];
-  window.ResizeObserver = class {
-    private readonly record: ObserverRecord;
-    constructor(callback: () => void) {
-      this.record = { callback, observed: new Set() };
-      observers.push(this.record);
-    }
-    observe(target: Element): void {
-      this.record.observed.add(target);
-    }
-    unobserve(target: Element): void {
-      this.record.observed.delete(target);
-    }
-  };
-  const paint = installPaintObserver(window);
-  // The page's frames are driven by the test, not a clock.
-  const frames: FrameRequestCallback[] = [];
-  window.requestAnimationFrame = (callback) => frames.push(callback);
-  // jsdom has no layout, so a range has no rectangles.
-  Object.defineProperties(window.Range.prototype, {
-    getClientRects: { value: () => [] },
-    getBoundingClientRect: { value: () => new DOMRect() },
-  });
-  // jsdom has neither; the page's own bootstrap relies on both.
-  Object.defineProperty(window, "CSS", {
-    value: { escape: (value: string) => value },
-  });
-  const posted: Posted[] = [];
-  window.postMessage = (message: Posted) => {
-    posted.push(message);
-  };
-  // The stamped markup is what a real canvas page would parse.
-  const stamped = composed.slice(
-    composed.lastIndexOf("</script>") + "</script>".length,
-  );
-  window.document.body.innerHTML = stamped;
-  for (const script of scriptsOf(composed)) {
-    window.eval(script.slice("<script>".length, -"</script>".length));
-  }
-  const dispatchFrom = (data: unknown, source: unknown): void => {
-    const event = new window.MessageEvent("message", { data });
-    Object.defineProperty(event, "source", { value: source });
-    window.dispatchEvent(event);
-  };
-  return {
-    window,
-    posted,
-    deliver: (data) => {
-      dispatchFrom(data, window);
-    },
-    deliverFrom: dispatchFrom,
-    observers,
-    paint,
-    flushFrames: () => {
-      for (const frame of frames.splice(0)) frame(0);
-    },
-    canvasPosts: () =>
-      posted.filter(
-        (message) =>
-          message.method?.startsWith("traycer/canvas/") === true ||
-          (message.result !== undefined && "nonce" in message.result),
-      ),
-  };
-}
-
-function request(id: number, method: string, params: Record<string, unknown>) {
-  return {
-    jsonrpc: "2.0",
-    id,
-    method: `traycer/canvas/${method}`,
-    params: { ...params, nonce: NONCE },
-  };
-}
-
 /**
  * Presses a key and returns whether the page kept the event (not cancelled),
  * after the page's deferred verdict callbacks, captured from its own window
@@ -387,10 +231,6 @@ function pressAndSettle(
   } finally {
     page.window.setTimeout = pageSetTimeout;
   }
-}
-
-function loaded(page: Page): void {
-  page.window.dispatchEvent(new page.window.Event("load"));
 }
 
 describe("the canvas bootstrap in a running page", () => {
@@ -2426,4 +2266,291 @@ describe("startup errors in a real composed document", () => {
       ),
     ).toBe(true);
   });
+});
+
+describe("passage-box", () => {
+  const MARKUP =
+    '<p>Plans start at <b style="scroll-margin-top: 7px; color: red">$10</b> a month</p>';
+  const located = locatePassage(new HtmlSource(MARKUP), {
+    quote: "$10",
+    before: "Plans start at ",
+    after: " a month",
+  });
+  if (located === null) throw new Error("the file has no quote");
+  const PASSAGE = located.place;
+
+  interface Box {
+    readonly x: number;
+    readonly y: number;
+    readonly width: number;
+    readonly height: number;
+  }
+
+  /**
+   * A loaded page with a layout for the quote and the element around it, which
+   * keeps what it was asked to scroll. jsdom has neither way to scroll: here the
+   * element's own scroll moves the quote in it, as a browser does. The boxes are
+   * as they are on screen, `zoom` times the page's own pixels; null for a page
+   * at 100% in a browser that doesn't tell an element's zoom.
+   */
+  function passagePage(around: Box, quoted: Box, zoom: number | null) {
+    const page = runCanvasPage(MARKUP);
+    let inside = quoted;
+    const scrolledBy: ScrollToOptions[] = [];
+    const broughtIntoView: {
+      tag: string;
+      block: ScrollLogicalPosition | undefined;
+      inline: ScrollLogicalPosition | undefined;
+      box: { top: number; right: number; bottom: number; left: number };
+    }[] = [];
+    const rect = ({ x, y, width, height }: Box): DOMRect =>
+      new DOMRect(x, y, width, height);
+    Object.defineProperty(
+      page.window.Range.prototype,
+      "getBoundingClientRect",
+      { value: () => rect(inside) },
+    );
+    Object.defineProperties(page.window.Element.prototype, {
+      getBoundingClientRect: { value: () => rect(around) },
+      ...(zoom === null ? {} : { currentCSSZoom: { value: zoom } }),
+      scrollBy: {
+        value(options: ScrollToOptions) {
+          scrolledBy.push(options);
+          inside = {
+            ...inside,
+            x: inside.x - Number(options.left) * (zoom ?? 1),
+            y: inside.y - Number(options.top) * (zoom ?? 1),
+          };
+        },
+      },
+      scrollIntoView: {
+        value(this: HTMLElement, options: ScrollIntoViewOptions) {
+          // What the frame's own `scrollIntoView` brings into view: the box and
+          // its scroll margins, both on screen, whatever the element's zoom.
+          const { style } = this;
+          const element = rect(around);
+          broughtIntoView.push({
+            tag: this.localName,
+            block: options.block,
+            inline: options.inline,
+            box: {
+              top: element.top - parseFloat(style.scrollMarginTop),
+              right: element.right + parseFloat(style.scrollMarginRight),
+              bottom: element.bottom + parseFloat(style.scrollMarginBottom),
+              left: element.left - parseFloat(style.scrollMarginLeft),
+            },
+          });
+        },
+      },
+    });
+    loaded(page);
+    const quotedElement = page.window.document.querySelector("b");
+    if (quotedElement === null) throw new Error("the page has no quote");
+    // jsdom has the four scroll margins and not their shorthand.
+    Object.defineProperty(quotedElement.style, "scrollMargin", {
+      set(this: CSSStyleDeclaration, value: string) {
+        const [top, right, bottom, left] = value.split(" ");
+        this.setProperty("scroll-margin-top", top);
+        this.setProperty("scroll-margin-right", right);
+        this.setProperty("scroll-margin-bottom", bottom);
+        this.setProperty("scroll-margin-left", left);
+      },
+    });
+    const ask = (params: Record<string, unknown>) => {
+      page.deliver(request(1, "passage-box", params));
+      return page.canvasPosts().at(-1)?.result;
+    };
+    return {
+      ask,
+      scrolledBy,
+      broughtIntoView,
+      style: () => quotedElement.style.cssText,
+    };
+  }
+
+  const AROUND: Box = { x: 0, y: 50, width: 400, height: 200 };
+  const QUOTED: Box = { x: 10, y: 100, width: 30, height: 20 };
+
+  const { marker, ...withoutMarker } = PASSAGE;
+  const { length, ...withoutLength } = PASSAGE;
+  const { digest, ...withoutDigest } = PASSAGE;
+  const { elementStart, ...withoutElementStart } = PASSAGE;
+  const { start, ...withoutStart } = PASSAGE;
+
+  it.each([
+    { what: "no marker", params: withoutMarker },
+    { what: "a marker that is text", params: { ...PASSAGE, marker: "1" } },
+    {
+      what: "a marker the page does not have",
+      params: { ...PASSAGE, marker: Number(marker) + 1 },
+    },
+    { what: "no length", params: withoutLength },
+    {
+      what: "a shorter length than its text has",
+      params: { ...PASSAGE, length: length - 1 },
+    },
+    { what: "no digest", params: withoutDigest },
+    {
+      what: "the digest of another text",
+      params: { ...PASSAGE, digest: digest + 1 },
+    },
+    { what: "no start of the element", params: withoutElementStart },
+    {
+      what: "an end of the element that is text",
+      params: { ...PASSAGE, elementEnd: "18" },
+    },
+    { what: "no start of the quote", params: withoutStart },
+    {
+      what: "a start of the quote that is text",
+      params: { ...PASSAGE, start: String(start) },
+    },
+    {
+      what: "a start of the quote before its element",
+      params: { ...PASSAGE, start: elementStart - 1 },
+    },
+    {
+      what: "an end of the quote past its element",
+      params: { ...PASSAGE, end: PASSAGE.elementEnd + 1 },
+    },
+  ])("has no box for a question with $what", ({ params }) => {
+    const { ask, scrolledBy, broughtIntoView } = passagePage(AROUND, QUOTED, 1);
+
+    expect(ask({ ...params, reveal: true })).toEqual({
+      box: null,
+      nonce: NONCE,
+    });
+    expect(scrolledBy).toEqual([]);
+    expect(broughtIntoView).toEqual([]);
+  });
+
+  /** As many letters as are read on one side of a quote. */
+  const WORD = "abcdefgh".repeat(8);
+  const PARTED = `<p>${`${WORD} `.repeat(2)}</p>`;
+
+  it.each([
+    {
+      what: "a digit typed after an unseen character at its end",
+      markup: "<p>Due <b>June 1</b>&#8203;</p>",
+      passage: { quote: "June 1", before: "Due ", after: "" },
+      edit: (paragraph: Element) => paragraph.append("5"),
+    },
+    {
+      what: "a minus put before an unseen character at its start",
+      markup: "<p>&#8288;<b>$10</b> a month</p>",
+      passage: { quote: "$10", before: "", after: " a month" },
+      edit: (paragraph: Element) => paragraph.prepend("-"),
+    },
+    {
+      what: "a digit typed after several unseen characters",
+      markup: "<p>Due <b>June 1</b>&#8203;&#8205;&shy;&#xFEFF;</p>",
+      passage: { quote: "June 1", before: "Due ", after: "" },
+      edit: (paragraph: Element) => paragraph.append("5"),
+    },
+    {
+      what: "another emoji with the same first half after its words",
+      markup: `<p><b>Order</b>${WORD}<i>🙂</i></p>`,
+      passage: { quote: "Order", before: "", after: WORD },
+      edit: (paragraph: Element) =>
+        paragraph.lastElementChild?.replaceWith("🙃"),
+    },
+    {
+      what: "another emoji with the same second half before its words",
+      markup: `<p><i>\u{1F600}</i>${WORD}<b>Order</b></p>`,
+      passage: { quote: "Order", before: WORD, after: "" },
+      edit: (paragraph: Element) =>
+        paragraph.firstElementChild?.replaceWith("\u{1F200}"),
+    },
+    {
+      what: "a digit typed after it where the page is too long to be read on",
+      markup: `<h1>Plan</h1>${PARTED}<p>Due <b>June 1</b></p>`,
+      passage: { quote: "June 1", before: "Due ", after: "" },
+      edit: (paragraph: Element, title: Element | null) => {
+        paragraph.append("5");
+        // All that is read before the quote, with the end of each line.
+        const read = `\n\n${WORD} ${WORD} \nDue `.length;
+        title?.replaceChildren("x".repeat(SEARCHED_PAGE_MAX_CHARS - read));
+      },
+    },
+  ])("has no box for a quote with $what", ({ markup, passage, edit }) => {
+    const place = locatePassage(new HtmlSource(markup), passage)?.place;
+    if (place === undefined) throw new Error("the file has no quote");
+    const boxAfter = (
+      change: (paragraph: Element, title: Element | null) => void,
+    ) => {
+      const page = runCanvasPage(markup);
+      const { x, y, width, height } = QUOTED;
+      Object.defineProperty(
+        page.window.Range.prototype,
+        "getBoundingClientRect",
+        { value: () => new DOMRect(x, y, width, height) },
+      );
+      loaded(page);
+      const { document } = page.window;
+      const paragraph = document.querySelector("p:last-of-type");
+      if (paragraph === null) throw new Error("the page has no paragraph");
+      change(paragraph, document.querySelector("h1"));
+      page.deliver(request(1, "passage-box", { ...place, reveal: false }));
+      return page.canvasPosts().at(-1)?.result;
+    };
+
+    expect(boxAfter(() => {})).toEqual({ box: QUOTED, nonce: NONCE });
+    expect(boxAfter(edit)).toEqual({ box: null, nonce: NONCE });
+  });
+
+  it("scrolls nothing for a box that is only measured", () => {
+    const { ask, scrolledBy, broughtIntoView } = passagePage(AROUND, QUOTED, 1);
+
+    expect(ask({ ...PASSAGE, reveal: false })).toEqual({
+      box: QUOTED,
+      nonce: NONCE,
+    });
+    expect(scrolledBy).toEqual([]);
+    expect(broughtIntoView).toEqual([]);
+  });
+
+  it.each([
+    {
+      // To the middle of the element: 2490 above and below its 20 of 5000.
+      what: "near the start of a block far taller than the window",
+      around: { x: 0, y: -1000, width: 400, height: 5000 },
+      quoted: { x: 10, y: -990, width: 30, height: 20 },
+      zoom: 1,
+      scroll: { top: -2480, left: -175 },
+      block: "center",
+      box: { top: 1490, right: 215, bottom: 1510, left: 185 },
+    },
+    {
+      // Longer than the element has room for: to its start.
+      what: "taller than the window, on a page at 200%",
+      around: AROUND,
+      quoted: { x: 10, y: 100, width: 30, height: 900 },
+      zoom: 2,
+      scroll: { top: 25, left: -87.5 },
+      block: "start",
+      box: { top: 50, right: 215, bottom: 950, left: 185 },
+    },
+    {
+      what: "in a browser that doesn't tell an element's zoom",
+      around: AROUND,
+      quoted: QUOTED,
+      zoom: null,
+      scroll: { top: -40, left: -175 },
+      block: "center",
+      box: { top: 140, right: 215, bottom: 160, left: 185 },
+    },
+  ])(
+    "brings a quote $what into view by its own box",
+    ({ around, quoted, zoom, scroll, block, box }) => {
+      const page = passagePage(around, quoted, zoom);
+      const style = page.style();
+
+      page.ask({ ...PASSAGE, reveal: true });
+
+      expect(page.scrolledBy).toEqual([{ ...scroll, behavior: "instant" }]);
+      expect(page.broughtIntoView).toEqual([
+        { tag: "b", block, inline: "nearest", box },
+      ]);
+      expect(page.style()).toBe(style);
+    },
+  );
 });

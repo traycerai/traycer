@@ -121,6 +121,8 @@ const PLATFORM_READ_ONLY_EXPORTS = new Set([
   "linux/linuxServiceIsStartable",
   // launchctl print and print-disabled read registration and enabled state.
   "macos/macosServiceIsStartable",
+  "macos/probeLabelLoaded",
+  "macos/probeLabelDisabled",
   // One `ps -o ppid= -p <pid>`: a process-table read the CLI uses to tell
   // whether it runs inside the host's own process tree. It signals nothing.
   "macos/readParentPidWithPs",
@@ -131,6 +133,8 @@ const PLATFORM_READ_ONLY_EXPORTS = new Set([
   // windows-task-gate.ts: a pure `error instanceof CliError && error.code ===
   // ...` predicate - no task query, no spawn.
   "windows-task-gate/isServiceTaskNotOwnedError",
+  // Builds a CliError from the task name, verb and reason - no task query or spawn.
+  "windows-task-gate/serviceTaskNotOwnedError",
   // windows.ts: one read-only `schtasks /Query /XML` (see its own doc
   // comment) plus, for a non-SID principal, an in-memory-compared account SID
   // lookup - never a write verb.

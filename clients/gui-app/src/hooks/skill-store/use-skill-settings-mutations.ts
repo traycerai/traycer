@@ -29,6 +29,7 @@ import type {
 import {
   checkSkillRepository,
   NewSkillsFolderRefusedError,
+  SkillStoreUnreachableError,
   stopFollowingSkillRepository,
   writeSkillSetting,
   type SkillSettingChange,
@@ -40,6 +41,7 @@ import {
   neverSeen,
   readList,
   readRepositories,
+  SkillWriteUnknownError,
 } from "@/lib/skill-store/skill-write";
 import {
   useSkillStoreViewer,
@@ -371,7 +373,11 @@ export function useSkillRepositoryCheck(
     },
     onError: (error) => {
       if (error instanceof SupersededAuthEraError) return;
-      toastFromAuthError(error, `Couldn't check ${name}.`);
+      const told =
+        error instanceof SkillStoreUnreachableError
+          ? new SkillWriteUnknownError("The check may have run.")
+          : error;
+      toastFromAuthError(told, failedLine(told, `Couldn't check ${name}.`));
     },
     onSettled: () => rereadSkillLists(queryClient, userId, environmentId),
   });

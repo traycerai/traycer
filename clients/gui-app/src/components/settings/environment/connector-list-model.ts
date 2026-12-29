@@ -1,6 +1,7 @@
 import type { ConnectorUsageResponse } from "@traycer/protocol/environment/connector-bindings";
 import {
   CONNECTOR_CATALOGUE,
+  catalogueEntryUrls,
   connectorOffered,
   connectorCatalogueProvider,
   isGithubMcpUrl,
@@ -14,6 +15,7 @@ import {
   type GithubConnectorAccount,
 } from "@traycer/protocol/environment/connector-installs";
 import {
+  connectorUnnamedBots,
   connectorUsageBots,
   usageBotKey,
   type ConnectorUsageBot,
@@ -291,7 +293,7 @@ function foldedConnectorEntry(
   }
   const sameKind = allServers.filter(
     (candidate) =>
-      sameConnectorUrl(candidate.url, entry.url) &&
+      isEntryUrl(candidate.url, entry) &&
       isOAuthCatalogueServer(candidate, entry),
   );
   return sameKind.length === 1 ? entry : null;
@@ -390,10 +392,17 @@ function sameConnectorUrl(first: string | null, second: string): boolean {
   }
 }
 
+function isEntryUrl(
+  url: string | null,
+  entry: ConnectorCatalogueEntry,
+): boolean {
+  return catalogueEntryUrls(entry).some((own) => sameConnectorUrl(url, own));
+}
+
 export function catalogueEntry(
   url: string | null,
 ): ConnectorCatalogueEntry | undefined {
-  return CONNECTOR_CATALOGUE.find((entry) => sameConnectorUrl(url, entry.url));
+  return CONNECTOR_CATALOGUE.find((entry) => isEntryUrl(url, entry));
 }
 
 export function catalogueLabel(server: EnvironmentMcpServer): string | null {
@@ -752,9 +761,7 @@ export function connectorListings(input: {
       const offered =
         environmentId === null
           ? entry !== undefined &&
-            !own.some(({ server }) =>
-              sameConnectorUrl(server?.url ?? null, entry.url),
-            )
+            !own.some(({ server }) => isEntryUrl(server?.url ?? null, entry))
           : service !== undefined &&
             (entry !== undefined || service.events !== null);
       if (!offered) return [];
@@ -1061,7 +1068,7 @@ function connectorUse(
     connectedBy: only?.connectedBy ?? null,
     connected: service.events?.status === "connected",
     bots,
-    more: 0,
+    more: connectorUnnamedBots(service, usage),
   };
 }
 
@@ -1101,6 +1108,7 @@ export function listedBots(usedBy: ConnectorBots): ConnectorUse | null {
 }
 
 const ADD_TO_BOT_TITLES: ReadonlyMap<string | null, string> = new Map([
+  ["github", "Add GitHub to a bot"],
   ["sentry", "Add Sentry to a bot"],
   ["pagerduty", "Add PagerDuty to a bot"],
 ]);

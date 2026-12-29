@@ -7,8 +7,9 @@
  * against the two REAL painters, rather than against the shared function in
  * isolation.
  */
+import { busyAgentIds } from "@/lib/comm-graph/office/__tests__/busy-agent-ids";
 import { describe, expect, it } from "vitest";
-import { partitionOfficePopulation } from "@/lib/comm-graph/office/office-population";
+import { shownOfficePopulation } from "@/lib/comm-graph/office/__tests__/office-population-fixtures";
 import { makeTestEpic } from "@/lib/comm-graph/office/office-test-epic";
 import type {
   OfficeAgentStatus,
@@ -41,16 +42,18 @@ const VIEWPORT = { width: 1280, height: 700 };
 const EPIC = makeTestEpic("triage", 3, 1);
 const LAYOUT = planFloor({
   agents: EPIC.agents,
-  partition: partitionOfficePopulation({
+  partition: shownOfficePopulation({
     agents: EPIC.agents,
-    statusById: EPIC.statusById,
-    previous: null,
+    namedAgentIds: busyAgentIds(EPIC.statusById),
   }),
   occupancy: new Map(),
   needsCapacity: [],
+  placesHad: new Map(),
+  atWork: new Set(),
   activityById: new Map(EPIC.agents.map((agent) => [agent.id, 0])),
   viewport: VIEWPORT,
   previous: null,
+  draft: null,
 } satisfies OfficePlanInput);
 /**
  * A narrowing THROUGH A FUNCTION, because a module-level `if (x === undefined)

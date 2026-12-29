@@ -2705,6 +2705,7 @@ describe("agent.gui.listCommands is keyed by the selected profile (real hook -> 
           harnessId: "claude",
           profileId,
           workingDirectories: ["/repo", "/repo"],
+          agentSkills: null,
           enabled: true,
           localCommands: NO_LOCAL_SLASH_COMMANDS,
         });
@@ -2713,6 +2714,7 @@ describe("agent.gui.listCommands is keyed by the selected profile (real hook -> 
           harnessId: "claude",
           profileId,
           workingDirectories: ["/repo"],
+          agentSkills: null,
           enabled: true,
           localCommands: NO_LOCAL_SLASH_COMMANDS,
         });
@@ -2795,6 +2797,7 @@ describe("agent.gui.listCommands is keyed by the selected profile (real hook -> 
           mentionRoots: ["/repo"],
           currentEpicId: null,
           currentChatId: null,
+          agentSkills: null,
           isActive: true,
           localSlashCommands: NO_LOCAL_SLASH_COMMANDS,
         });

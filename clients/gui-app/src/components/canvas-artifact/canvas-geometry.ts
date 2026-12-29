@@ -223,9 +223,12 @@ export function showsInk(note: CanvasNote): boolean {
  * box can be far from anything drawn, so there the pin sits on the ink. A
  * Text's pin sits at the end of its words.
  */
-export function notePinSpot({ note, frame }: PlacedNote): CanvasPoint {
+export function notePinSpot(
+  { note, frame }: PlacedNote,
+  titleWidth: number | undefined,
+): CanvasPoint {
   if (note.type === "title") {
-    const words = titleWords(note, frame.w);
+    const words = titleWords(note, frame.w, titleWidth);
     return { x: frame.x + words.x + words.width, y: frame.y + words.y };
   }
   let share = pinShares.get(note);

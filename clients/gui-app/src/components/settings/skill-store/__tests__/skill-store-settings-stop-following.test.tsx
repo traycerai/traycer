@@ -112,7 +112,7 @@ describe("ST: Stop following", () => {
       // Keeping is one step for all of them: no mode is set, no skill written.
       expect(changesAsked(shell)).toEqual(["repository/stop"]);
       await waitFor(() => {
-        expect(sourceNames()).toEqual(["Made here", TRAYCER_SOURCE]);
+        expect(sourceNames()).toEqual([TRAYCER_SOURCE]);
       });
       expect(document.activeElement).toBe(
         screen.getByRole("tab", { name: "Sources" }),
@@ -179,7 +179,6 @@ describe("ST: Stop following", () => {
     await openSources(shell, "admin");
     const user = userEvent.setup();
     expect(sourceNames()).toEqual([
-      "Made here",
       "acme/skills · main",
       "acme/skills · next",
       "acme/handbook",

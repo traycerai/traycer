@@ -58,7 +58,7 @@ describe("Add skill, a repository that has no skills yet", () => {
       }),
     ).toBeTruthy();
     expect(modeOf(dialog).textContent).toBe("Auto-update");
-    expect(laterOf(dialog).textContent).toBe("Used right away");
+    expect(laterOf(dialog).textContent).toBe("On from the start");
     expect(followButton(dialog).hasAttribute("disabled")).toBe(false);
     expect(within(dialog).queryByRole("radiogroup")).toBeNull();
     expect(within(dialog).queryByRole("switch")).toBeNull();

@@ -125,6 +125,7 @@ export const CHAT_STATE_FIELD_ACCOUNTING = {
   preSnapshotReloadStartedAt: "timestamp included in the fixed store charge",
   transcriptBaselineEpoch: "counter included in the fixed store charge",
   connectionEpoch: "counter included in the fixed store charge",
+  pendingResume: "one request callback included in the fixed store charge",
   transcriptHydrationSequence: "counter included in the fixed store charge",
   transcriptRowContext:
     "derived span context; span contextBytes and per-record transcript overhead cover it",
@@ -183,7 +184,7 @@ export const CHAT_STATE_FIELD_ACCOUNTING = {
   openingTakenBack: "word included in the fixed store charge",
   accumulatedFileChangeCount: "counter included in the fixed store charge",
   coldRewrittenMessageIds: true,
-  jumpTargetOrdinal: "ordinal included in the fixed store charge",
+  heldJumpOrdinals: "ordinals included in the session state charge",
   findReadOrdinal: "ordinal included in the fixed store charge",
   heldReadOrdinals:
     "one ordinal per surface showing a held row, included in the fixed store charge",
@@ -210,6 +211,7 @@ export const CHAT_STATE_FIELD_ACCOUNTING = {
     "epoch number or null, included in the fixed store charge",
   subscriberMayAct: "boolean or null included in the fixed store charge",
   history: true,
+  historyIsDue: "boolean included in the fixed store charge",
   retryingHistoryFromRevision:
     "small scalar included in the fixed store charge",
   codexGoal: true,
@@ -223,6 +225,7 @@ export const CHAT_STATE_FIELD_ACCOUNTING = {
   settledRestoreCompletions: true,
   pendingActions: true,
   acceptedActions: true,
+  lastAcceptedStopId: "short key included in the fixed store charge",
   pendingUserMessages: true,
   errorNotices: true,
   evictedSendRefusal: true,
@@ -240,6 +243,7 @@ export const CHAT_STATE_FIELD_ACCOUNTING = {
   currentComposerSettings: true,
   liveAssistantMessage: true,
   liveTurnUsage: true,
+  liveProviderUsage: true,
   worktreeBinding: true,
   missingWorktreePaths: true,
   opencodeLineHeld: true,

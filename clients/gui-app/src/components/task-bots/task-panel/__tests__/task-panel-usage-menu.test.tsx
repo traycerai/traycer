@@ -121,6 +121,7 @@ const hostClient = {
           settledAmountMc: 1250,
           awakeMinutes: 1,
           suspendedMinutes: 0,
+          label: null,
           lifetimeAwakeMinutes: 1,
           days: [],
         })),

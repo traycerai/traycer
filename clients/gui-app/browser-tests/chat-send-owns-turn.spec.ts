@@ -389,6 +389,28 @@ for (const arrival of ["accept first", "turn first"] as const) {
   });
 }
 
+test("a one-line prompt keeps its height when the host confirms its place in the queue", async ({
+  page,
+}) => {
+  await openScenario(page, "running");
+  const messageId = await typeAndPressEnter(page);
+  const row = page
+    .getByTestId("queued-message-row")
+    .filter({ hasText: PROMPT });
+  const mark = row.getByTestId("queued-message-in-flight-mark");
+  await expect(mark).toBeVisible();
+  const before = await row.evaluate(
+    (node) => node.getBoundingClientRect().height,
+  );
+
+  await host(page, { kind: "queueAdded", messageId });
+  await expect(mark).toHaveCount(0);
+  await expect(row).toBeVisible();
+  expect(
+    await row.evaluate((node) => node.getBoundingClientRect().height),
+  ).toBe(before);
+});
+
 for (const kind of ["activating", "running"] as const) {
   test(`${kind}: the prompt waits in the dock and the transcript has no copy of it yet, then a drain with the queue item leaving first never leaves it undrawn`, async ({
     page,

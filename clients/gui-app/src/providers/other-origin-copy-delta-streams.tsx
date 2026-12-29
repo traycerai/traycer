@@ -1,3 +1,4 @@
+import { canServePersonalNotifications } from "@/lib/notifications/notification-computer";
 import {
   useEffect,
   useLayoutEffect,
@@ -135,7 +136,7 @@ function OtherOriginCopyDeltaStream(props: {
   // entry demands: a replacement arrives a commit after the entry moves
   // (the notification host's stream reads it the same way).
   const ownerIdentity = remoteAwareOwnerIdentityKey(
-    reachable && !dead ? entry : null,
+    reachable && !dead && canServePersonalNotifications(entry) ? entry : null,
     requestContextUserId,
   );
   const notServed = useSyncExternalStore(

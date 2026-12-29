@@ -1,3 +1,4 @@
+import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import { useEffect, useRef } from "react";
 import { useSurfacePresence } from "@/components/epic-tabs/surface-presence";
 import { useListActivity } from "@/components/home/composer/surface-activity-hooks";
@@ -236,6 +237,27 @@ export function useLandingProviderReauthGate(
     list: query.data,
     providerId,
     profileId,
+    enabled,
+    authoritative: false,
+  });
+}
+
+/** The failed account can need sign-in or have been removed altogether. */
+export function useRunReauthGate(
+  client: HostClient<HostRpcRegistry> | null,
+  run: Pick<ChatRunSettings, "harnessId" | "profileId"> | null,
+): ProviderReauthGate {
+  const providerId =
+    run === null ? null : providerCliIdForHarness(run.harnessId);
+  const enabled = providerId !== null;
+  const query = useProvidersListForClient(client, {
+    enabled,
+    subscribed: enabled,
+  });
+  return resolveProviderReauthGate({
+    list: query.data,
+    providerId,
+    profileId: run?.profileId ?? null,
     enabled,
     authoritative: false,
   });

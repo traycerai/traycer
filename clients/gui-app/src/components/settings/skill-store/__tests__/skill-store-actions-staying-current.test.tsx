@@ -334,7 +334,7 @@ describe("the page keeps itself true", () => {
 
     expect(shell.callsTo("list")).toHaveLength(readsBeforeRetry + 1);
     expect(
-      screen.getByRole("tab", { name: /^Needs approval\s*1$/ }),
+      screen.getByRole("tab", { name: "Needs approval, 1 waiting" }),
     ).toBeTruthy();
     expect(screen.queryByText("Couldn't read Acme's skills.")).toBeNull();
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();

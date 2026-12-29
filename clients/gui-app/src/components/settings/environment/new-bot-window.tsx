@@ -41,7 +41,7 @@ import { useSelectionAuthorityAttached } from "@/hooks/host/use-selection-author
 import { canStartHostDraft } from "@/hooks/host/use-start-host-landing-draft";
 import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
 import { useWriteSlot } from "@/hooks/use-write-slot";
-import { readComposerHostIdSnapshot } from "@/lib/composer/composer-host-snapshot";
+import { useLandingDraftHostPin } from "@/hooks/host/use-composer-surface-host-pin";
 import { isEditableRole } from "@/lib/epic-permissions";
 import { DEFAULT_HISTORY_SEARCH } from "@/lib/history-search";
 import { cn } from "@/lib/utils";
@@ -244,7 +244,7 @@ function useNewTaskHostId(environmentId: string): string | null {
     (host) =>
       host.reachable && canStartHostDraft(host.hostId, attached, leases, true),
   );
-  const composerHostId = readComposerHostIdSnapshot(null);
+  const composerHostId = useLandingDraftHostPin(null).resolvedHostId;
   const own = ready.find((host) => host.hostId === composerHostId);
   return (own ?? ready.at(0))?.hostId ?? null;
 }

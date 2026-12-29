@@ -344,7 +344,7 @@ describe("the Buttons by the task title row", () => {
     expect(boxes.map((box) => box.closest("label")?.textContent)).toEqual([
       "Dashboard",
       "Workers",
-      "Worker office",
+      "Office",
       "Clean up worktrees",
     ]);
     expect(screen.queryByRole("button", REVERT)).toBeNull();
@@ -367,7 +367,7 @@ describe("the Buttons by the task title row", () => {
     beginSession();
     render(<AreaRows surface="sidebar" place="leading" />);
 
-    fireEvent.click(screen.getByRole("checkbox", { name: "Worker office" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Office" }));
     expect(historyDepth()).toBe(1);
 
     useLayoutEditorStore.getState().undo();

@@ -1,6 +1,12 @@
 import { expect, test, type Page } from "@playwright/test";
 
-import { centreOf, fixture, nextFrames } from "./support/fixtures.ts";
+import {
+  centreOf,
+  fixture,
+  nextFrames,
+  settledLayer,
+  waitForFiniteAnimations,
+} from "./support/fixtures.ts";
 
 // Pictures of a task row's Labels submenu, in dark and light, on desktop
 // (1280). Factory is a task's type, not a label, so neither the submenu nor the
@@ -38,7 +44,7 @@ for (const theme of ["dark", "light"] as const) {
         await expect(row).toBeVisible();
         const { x, y } = await centreOf(row);
         await page.mouse.click(x, y, { button: "right" });
-        await expect(page.getByRole("menu").first()).toBeVisible();
+        await settledLayer(page, page.getByRole("menu").first());
 
         await page.getByRole("menuitem", { name: "Labels" }).hover();
         await expect(page.getByRole("menu")).toHaveCount(2);
@@ -48,7 +54,7 @@ for (const theme of ["dark", "light"] as const) {
         await expect(
           page.getByRole("menuitem", { name: "Type", exact: true }),
         ).toHaveCount(0);
-        await nextFrames(page, 4);
+        await waitForFiniteAnimations(page);
 
         // On desktop the submenu opens beside its Labels row, not over it.
         const rowBox = await page

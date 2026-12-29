@@ -5,10 +5,11 @@
  * invariant this suite pins: "A first sync MATERIALIZES the floor as of the
  * cursor; it does not replay the row the cursor happens to be sitting on."
  */
+import { busyAgentIds } from "@/lib/comm-graph/office/__tests__/busy-agent-ids";
 import { describe, expect, it } from "vitest";
 import { OfficeScene } from "@/lib/comm-graph/office/office-scene";
 import { layoutOffice } from "@/lib/comm-graph/office/office-layout";
-import { partitionOfficePopulation } from "@/lib/comm-graph/office/office-population";
+import { shownOfficePopulation } from "@/lib/comm-graph/office/__tests__/office-population-fixtures";
 import { OFFICE_VIEWS } from "@/lib/comm-graph/office/views/office-view";
 import type { OfficeView } from "@/lib/comm-graph/office/views/office-view";
 import {
@@ -51,9 +52,9 @@ function agent(
 }
 
 function testView(
-  plan: (agents: ReadonlyArray<OfficeAgentInput>) => OfficeLayout,
+  plan: (agents: ReadonlyArray<OfficeAgentInput>, before: null) => OfficeLayout,
 ): OfficeView {
-  return { ...OFFICE_VIEWS.floor, plan: (input) => plan(input.agents) };
+  return { ...OFFICE_VIEWS.floor, plan: (input) => plan(input.agents, null) };
 }
 
 const WHOLE_WORLD: OfficeRect = { x: 0, y: 0, width: 4000, height: 4000 };
@@ -80,10 +81,9 @@ function sceneInput(
     overrides.statusById ?? new Map<string, OfficeAgentStatus>();
   return {
     statusById,
-    partition: partitionOfficePopulation({
+    partition: shownOfficePopulation({
       agents,
-      statusById,
-      previous: null,
+      namedAgentIds: busyAgentIds(statusById),
     }),
     activityById: new Map<string, number>(),
     viewport: { width: 1040, height: 700 },

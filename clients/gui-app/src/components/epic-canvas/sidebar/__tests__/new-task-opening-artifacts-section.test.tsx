@@ -13,16 +13,24 @@ import {
   indexStreamClientFactory,
 } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
 import { FakeEpicIndexLane } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
+import {
+  recordNegotiatedHostMethods,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import {
+  useAwaitingArtifacts,
+  useEngagedFirstChat,
+} from "@/components/epic-canvas/first-artifacts";
+import { createArtifactPageReaders } from "@/stores/epics/artifact-index/artifact-page-readers";
+import { createArtifactPageSession } from "@/stores/epics/artifact-index/artifact-page-session";
 import { EpicLeftPanelLoneSection } from "@/components/epic-canvas/sidebar/epic-sidebar";
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import { SidebarProvider } from "@/components/ui/sidebar";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import {
-  createArtifactIndexSession,
-  type ArtifactIndexSession,
-} from "@/stores/epics/artifact-index/artifact-index-session";
+import { createArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-stream-session";
+import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
 import {
   ArtifactIndexDisplaySessionContext,
   ArtifactIndexSessionContext,
@@ -115,6 +123,7 @@ interface SectionRenderState {
   readonly snapshotFetchError: SnapshotFetchError | null;
   readonly indexSession: ArtifactIndexSession | null;
   readonly displaySession: ArtifactIndexSession | null;
+  readonly firstChat?: ReactElement;
 }
 
 function registerOpeningHandoff(): void {
@@ -167,6 +176,7 @@ function buildSectionTree(
                     tabId={TAB_ID}
                     panelId="artifacts"
                   />
+                  {state.firstChat}
                 </SnapshotLoadingProvider>
               </ArtifactIndexDisplaySessionContext.Provider>
             </ArtifactIndexSessionContext.Provider>
@@ -200,6 +210,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  resetNegotiatedManifests();
   openIndexSession?.dispose();
   openIndexSession = null;
   openHandle?.dispose();
@@ -416,6 +427,78 @@ describe('<EpicLeftPanelLoneSection panelId="artifacts" /> for a newly opened ta
     expect(addButton.getAttribute("aria-disabled")).toBeNull();
     expect(addButton).toHaveProperty("disabled", false);
   });
+
+  it.each(["read fails", "attachment loses standing"] as const)(
+    "releases the first chat when the artifact page %s",
+    async (outcome) => {
+      useInitialChatHandoffStore.getState().resetForTests();
+      useLeftPanelStore.setState({ mainCollapsedByTabId: { [TAB_ID]: false } });
+      recordNegotiatedHostMethods(HOST_ID, ["epic.index.read"]);
+      const opened = openStoreForTest({
+        epicId: EPIC_ID,
+        userId: USER_ID,
+        factories: silentLaneFactories(),
+        writeCommand: null,
+      });
+      openHandle = opened;
+      const mode = {
+        pair: "state2Read1" as const,
+        authorityEpoch: "epoch-1",
+        replicaGeneration: 1,
+        cycle: 1,
+      };
+      opened.store.setState({
+        snapshotLoaded: true,
+        permissionRole: "editor",
+        artifactRecordMode: mode,
+        artifactRecordDisplayMode: mode,
+      });
+      const pages = createArtifactPageSession(EPIC_ID, undefined);
+      const index = createArtifactPageReaders(EPIC_ID, pages);
+      openIndexSession = index;
+      const sent = Promise.withResolvers<void>();
+      const reply = Promise.withResolvers<never>();
+      const attachment = pages.attach({
+        authorityEpoch: mode.authorityEpoch,
+        current: () => true,
+        read: () => {
+          sent.resolve();
+          return reply.promise;
+        },
+      });
+      function FirstChat() {
+        useEngagedFirstChat(TAB_ID, CHAT_ID);
+        const waiting = useAwaitingArtifacts(TAB_ID, CHAT_ID, true);
+        return (
+          <div>{waiting ? "Chat waiting for artifacts" : "Chat released"}</div>
+        );
+      }
+      try {
+        renderSection({
+          handle: { ...opened, hostId: HOST_ID, artifactPages: pages },
+          snapshotLoaded: true,
+          snapshotFetchError: null,
+          indexSession: index,
+          displaySession: index,
+          firstChat: <FirstChat />,
+        });
+        await act(() => sent.promise);
+        expect(screen.getByText("Chat waiting for artifacts")).toBeTruthy();
+        if (outcome === "read fails") {
+          await act(async () => {
+            reply.reject(new Error("Artifact page unavailable"));
+            await reply.promise.catch(() => undefined);
+          });
+        } else {
+          act(() => attachment.hold());
+          expect(pages.store.getState().status).toBe("loading");
+        }
+        expect(screen.getByText("Chat released")).toBeTruthy();
+      } finally {
+        act(() => attachment.close());
+      }
+    },
+  );
 
   it("renders the snapshot error banner instead of the empty copy or a skeleton when the snapshot fails", () => {
     const handle = openStoreForTest({

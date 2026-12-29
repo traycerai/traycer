@@ -265,6 +265,16 @@ bot or thread is private answers the new `CHAT_PARENT_PRIVATE` error code
 (409), which an older peer narrows to `RPC_ERROR` with the status kept. Both
 methods stay optional capabilities that degrade `unsupported`.
 
+### Logged change: a cloud chat row states the chat's public id
+
+`epic.listCloudChats` 1.7 and `environment.chats.subscribe` 1.2 add `publicId`
+to a cloud chat row, with the meaning it has on `epic.listChatRecords` since
+1.8: `null` when the chat's public id is its storage id or it has none yet,
+never the storage id itself. The key is required and nullable at these minors. A
+1.6 list peer's rows upgrade to `null`; a 1.1 stream's frames carry no key, which
+a caller reads as `null`. An older peer's schema strips the key. No record
+changes: the host and the pool read the id from the cloud row and store nothing.
+
 ### Logged change: a chat's history fact says where the chat stood before
 
 `oldHistory` on a chat's list row and cloud summary takes two optional keys on
@@ -1057,7 +1067,10 @@ the person who wrote it), and `before` (what was written there before it, which
 the bot reads and no row draws). A request stamp may carry `change`,
 `listening` and `answersEvent`, a settlement `byName` and `byUserId`, a
 connector proposal `channel` (with the Discord `server` it asks for) or
-`place`, and a trigger proposal `to` and `heldBecause`.
+`place`, and a trigger proposal `to`, `heldBecause` and `instruction` (what
+the bot does with each event). The deferred stamp is closed, so none of the
+three is on it: the host keeps them beside its queue and writes them on the
+verified replacement.
 
 `webhook` is an optional key in two places:
 

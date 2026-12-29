@@ -11,6 +11,7 @@ import type {
   UpdateArtifactShareResponse,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import { createFixtureSessionHostClient } from "@/__tests__/browser/chat-tree-fixture-session";
+import { setArtifactSharingDogfoodEnvironment } from "@/lib/artifacts/artifact-sharing-dogfood";
 import {
   EpicSessionContext,
   EpicSessionHostClientContext,
@@ -35,8 +36,8 @@ export interface ShareHost {
 }
 
 /**
- * Signs the account in and serves `handle`'s task from a host that advertised
- * `methods`.
+ * Signs the account in, in a staging install, and serves `handle`'s task from
+ * a host that advertised `methods`.
  */
 export function serveArtifactShare(input: {
   readonly handle: OpenedStoreForTest;
@@ -48,6 +49,7 @@ export function serveArtifactShare(input: {
     request: UpdateArtifactShareRequest,
   ) => UpdateArtifactShareResponse | Promise<UpdateArtifactShareResponse>;
 }): ShareHost {
+  setArtifactSharingDogfoodEnvironment("staging");
   useAuthStore.setState({
     status: "signed-in",
     contextMetadata: { userId: "share-owner", username: "Owner" },

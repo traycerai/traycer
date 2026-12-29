@@ -1,5 +1,6 @@
 import { createContext } from "react";
 
-export const IndexedBulkDeleteRequestContext = createContext<
-  ((opener: HTMLElement) => void) | null
->(null);
+export const IndexedBulkDeleteRequestContext = createContext<{
+  readonly remove: () => void;
+  readonly pending: boolean;
+} | null>(null);

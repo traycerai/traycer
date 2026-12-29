@@ -29,7 +29,7 @@ import {
 } from "electron";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { canRecordSoundtrack, config } from "../../config";
+import { config, soundtrackAllowed } from "../../config";
 import { describeLogError, log } from "../app/logger";
 import { resolveIapKeyFilePath } from "../auth/iap-proxy-token";
 import type { DesktopTrayController } from "../tray/tray";
@@ -198,6 +198,7 @@ import {
   aggregateUnsyncedSnapshots,
   registerLifecycleIpc,
 } from "./lifecycle-ipc";
+import type { HostStartStatus } from "../../ipc-contracts/host-management-types";
 import type {
   ActivateInstalledOk,
   ApplyStagedOutcome,
@@ -654,6 +655,7 @@ export interface IpcHostController {
    */
   readonly lifecycleAdmissionBlock: LifecycleAdmissionBlock | null;
   getStatus(): Promise<HostControllerStatus>;
+  getHostStartStatus?(): Promise<HostStartStatus | null>;
   /** `getStatus`, plus the instant the clock alone would change it. */
   readTimedStatus(): Promise<TimedHostControllerStatus>;
   /** Every file whose change can change `getStatus`'s answer. */
@@ -778,6 +780,7 @@ export interface RunnerIpcRegistryOptions {
   readonly support?: IpcSupportService;
   readonly zoomController: IpcZoomController | undefined;
   readonly quitState?: IpcShellQuitState;
+  readonly reopenForHostUpdate?: () => void;
 }
 
 export type RunnerIpcBridgeOptions =
@@ -1171,9 +1174,11 @@ export class RunnerIpcBridge {
     // Power IPC (renderer-driven sleep prevention) registers a `disposeFn`
     // that releases the OS power-save blocker on teardown.
     registerPowerIpc(this);
-    // The key that crosses IAP on a staging build also reads the track set.
+    const allowSoundtrack = soundtrackAllowed(config.environment);
     registerSoundtrackIpc(this, {
-      keyFilePath: resolveIapKeyFilePath(process.resourcesPath),
+      keyFilePath: allowSoundtrack
+        ? resolveIapKeyFilePath(process.resourcesPath)
+        : null,
       audience: config.iapAudience,
       set: "team",
       manifestVersion: 2,
@@ -1183,7 +1188,7 @@ export class RunnerIpcBridge {
     });
     this.finishRecordings = registerSoundtrackRecordingIpc(
       this,
-      canRecordSoundtrack
+      allowSoundtrack
         ? new SessionRecordings({
             folder: () => join(app.getPath("userData"), "soundtrack-sessions"),
             now: () => new Date(),
@@ -1806,6 +1811,26 @@ export class RunnerIpcBridge {
   /** The quit transaction's progress, to every window. */
   publishHostQuitState(event: HostQuitStateEvent): void {
     this.fanOut(RunnerHostEvent.hostQuitState, event);
+  }
+
+  /**
+   * Electron closes the windows after before-quit. Their preloads can still
+   * call sendSync (notably connectorReturnOwners on pagehide). Without a
+   * reply the renderer stalls in unload until Chromium forces the close.
+   * Retire the real handlers now, including writes to already-flushed state,
+   * and answer only with the bridge's unavailable value until will-quit.
+   */
+  disposeForQuit(): () => void {
+    const channels = new Set(this.syncListeners.map(({ channel }) => channel));
+    this.dispose();
+    const unavailable = (event: IpcMainEvent): void => {
+      event.returnValue = null;
+    };
+    for (const channel of channels) ipcMain.on(channel, unavailable);
+    return () => {
+      for (const channel of channels)
+        ipcMain.removeListener(channel, unavailable);
+    };
   }
 
   dispose(): void {

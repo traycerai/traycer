@@ -168,6 +168,22 @@ const ALLOWED_UNANALYSED: ReadonlyMap<
     },
   ],
   [
+    "parse-runs-callbacks rowKindSchema.safeParse (clients/shared/environment/one-plan-move.ts)",
+    {
+      count: 1,
+      reason:
+        "the schema is a z.object of one z.string with no refine or transform callback; the call sits in a preprocess callback, so it runs at parse time, not at build",
+    },
+  ],
+  [
+    "parse-runs-callbacks moveRowSettingKindSchema.safeParse (clients/shared/environment/one-plan-move.ts)",
+    {
+      count: 1,
+      reason:
+        "the schema is a z.enum with no refine or transform callback; the call sits in a preprocess callback, so it runs at parse time, not at build",
+    },
+  ],
+  [
     "method-on-non-schema admitted.includes (protocol/src/host/factory-dashboard/schemas.ts)",
     {
       count: 1,
@@ -1640,7 +1656,7 @@ describe("allow-list premises", () => {
     );
   });
 
-  it("absoluteHostPathSchema, sha256HexSchema, commentClientIdSchema, the two connector-mentions schemas and the connector readers are each a lazySchema with no callback-running method in its initialiser", () => {
+  it("absoluteHostPathSchema, sha256HexSchema, commentClientIdSchema, the two connector-mentions schemas, the connector readers and the move-plan row kinds are each a lazySchema with no callback-running method in its initialiser", () => {
     for (const { file, name } of [
       {
         file: "protocol/src/host/workspace/unary-schemas.ts",
@@ -1669,6 +1685,14 @@ describe("allow-list premises", () => {
       {
         file: "protocol/src/environment/connector-chat-services.ts",
         name: "waitingBotReaderSchema",
+      },
+      {
+        file: "clients/shared/environment/one-plan-move.ts",
+        name: "rowKindSchema",
+      },
+      {
+        file: "protocol/src/environment/move-plan.ts",
+        name: "moveRowSettingKindSchema",
       },
       {
         file: "protocol/src/environment/connector-places.ts",

@@ -1,3 +1,4 @@
+import * as spool from "@traycer/protocol/config/crash-report-spool";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 // The REAL, unmocked module - for locating/reading the golden files on THIS
@@ -75,6 +76,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllEnvs();
 });
 
@@ -97,11 +99,43 @@ describe("Windows: buildScheduledTaskXml and buildWindowsHiddenHostLauncher (win
     expect(xml).toBe(golden("task.xml"));
   });
 
-  it("matches the retrying hidden launcher golden byte-for-byte", async () => {
+  it("leaves the personal launcher byte-for-byte unchanged without a sandbox marker", async () => {
     const { buildWindowsHiddenHostLauncher } = await import("../windows");
 
+    vi.spyOn(spool, "isSandboxHostDataDir").mockReturnValue(false);
     const vbs = buildWindowsHiddenHostLauncher(windowsCli, productionLabel);
 
     expect(vbs).toBe(golden("hidden-host-launcher.vbs"));
+  });
+
+  it("only a marked guest tries to release a regular reserve before the first probe and nonce write", async () => {
+    const { buildWindowsHiddenHostLauncher } = await import("../windows");
+    const marker = vi
+      .spyOn(spool, "isSandboxHostDataDir")
+      .mockReturnValue(true);
+    const vbs = buildWindowsHiddenHostLauncher(windowsCli, productionLabel);
+    expect(marker).toHaveBeenCalledWith(
+      `${PLACEHOLDER_HOME_WINDOWS}\\.traycer\\host`,
+    );
+    const release = golden("sandbox-reserve.vbs");
+    const freeSpace = vbs.indexOf('fileSystem.GetDrive("C:").AvailableSpace');
+    expect(freeSpace).toBeGreaterThan(0);
+    expect(freeSpace).toBeLessThan(vbs.indexOf("shell.Run"));
+    expect(vbs).toContain(
+      "If Err.Number = 0 And availableBytes < 8388608 Then\r\n  shell.Run",
+    );
+    expect(release).toContain("WindowsIdentity]::GetCurrent().Name");
+    expect(release).toContain("AvailableFreeSpace -ge 8MB");
+    expect(release).toContain("ReparsePoint");
+    expect(release).toContain(".LinkType");
+    expect(release).toContain("[IO.File]::Delete");
+    expect(vbs).toContain(release);
+    expect(vbs.indexOf(release)).toBeLessThan(
+      vbs.indexOf("probeStatus = shell.Run"),
+    );
+    expect(vbs.indexOf(release)).toBeLessThan(
+      vbs.indexOf("nonceStatus = shell.Run"),
+    );
+    expect(vbs.replace(release, "")).toBe(golden("hidden-host-launcher.vbs"));
   });
 });

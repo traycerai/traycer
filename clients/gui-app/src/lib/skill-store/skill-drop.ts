@@ -2,8 +2,10 @@ import { unzipSync } from "fflate";
 import { parseDocument } from "yaml";
 import { utf8Text } from "@traycer-clients/shared/cloud-chat/bytes";
 import { artifactManifestPathSchema } from "@traycer/protocol/persistence/epic/artifacts";
-import { SKILL_NAME_PATTERN } from "@/components/settings/panels/provider-skill-composer-model";
-import { SKILL_ENTRY_FILE } from "@/components/settings/panels/provider-skill-markdown";
+import {
+  SKILL_ENTRY_FILE,
+  SKILL_NAME_PATTERN,
+} from "@/components/settings/panels/provider-skill-markdown";
 
 /** One file of a skill folder, by its path from the folder's root. */
 export interface SkillFolderFile {

@@ -151,6 +151,7 @@ function HistoryTable(props: {
       <TableRowsTools
         table={table}
         searchLabel="Search history"
+        beside={19.5}
         countedAs={{ one: "entry", many: "entries" }}
         after={null}
       />

@@ -131,6 +131,7 @@ const LONG_PRESS_MS = 500;
  * so does a click with no press before it (a screen reader's, or a switch's).
  */
 export function CourierTouchLayer(props: {
+  readonly enabled?: boolean;
   /**
    * Holds the conversation's view still as a finger resting on it does, and
    * returns the release: held while a message's actions are open, so a
@@ -234,9 +235,9 @@ export function CourierTouchLayer(props: {
     };
   }, [marker, selection]);
   return (
-    <CourierTouchLayerContext value={value}>
+    <CourierTouchLayerContext value={props.enabled === false ? null : value}>
       {props.children}
-      <span ref={setMarker} hidden />
+      {props.enabled !== false && <span ref={setMarker} hidden />}
     </CourierTouchLayerContext>
   );
 }

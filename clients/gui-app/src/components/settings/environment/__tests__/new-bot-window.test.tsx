@@ -108,9 +108,17 @@ vi.mock("@/hooks/environment/use-configuration-host-list-query", async () => {
   };
 });
 
-vi.mock("@/lib/composer/composer-host-snapshot", () => ({
-  readComposerHostIdSnapshot: () => fakes.world.composerHostId,
-}));
+vi.mock("@/hooks/host/use-composer-surface-host-pin", async () => {
+  const { useSyncExternalStore } = await import("react");
+  return {
+    useLandingDraftHostPin: () => ({
+      resolvedHostId: useSyncExternalStore(
+        fakes.subscribe,
+        () => fakes.world.composerHostId,
+      ),
+    }),
+  };
+});
 
 vi.mock("@/components/task-bots/use-usage-bot-status", async () => {
   const { useSyncExternalStore } = await import("react");
@@ -574,6 +582,26 @@ describe("NewBotWindow: the computer New task uses", () => {
       uses: "host-a",
     },
   ];
+
+  it("starts a new task on the computer picked while the task list was open", async () => {
+    givenComputers(
+      [
+        { hostId: "host-a", reachable: true },
+        { hostId: "host-b", reachable: true },
+      ],
+      "host-a",
+      [],
+    );
+    mount("Look into it");
+    settle(() => {
+      fakes.world.composerHostId = "host-b";
+    });
+    await userEvent.click(screen.getByRole("button", { name: "New task" }));
+    await userEvent.click(sendButton());
+    expect(fakes.world.installHostLandingDraft.mock.calls[0][0]).toMatchObject({
+      hostId: "host-b",
+    });
+  });
 
   it.each(CASES)("uses $name", async (given) => {
     givenComputers(given.hosts, given.composerHostId, given.dead);

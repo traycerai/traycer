@@ -1,6 +1,7 @@
 export const providersMutationKeys = {
   profileRecordAction: (action: "sign-out" | "remove", hostId: string | null) =>
     ["providers.profileRecordAction", action, hostId] as const,
+  createKiroProfile: () => ["providers.createKiroProfile"] as const,
   signOutProfile: () => ["providers.signOutProfile"] as const,
   setSelection: () => ["providers.setSelection"] as const,
   addCustomPath: () => ["providers.addCustomPath"] as const,
@@ -61,7 +62,6 @@ export const providersMutationKeys = {
   awaitModelProviderAuth: () => ["providers.awaitModelProviderAuth"] as const,
   cancelModelProviderAuth: () => ["providers.cancelModelProviderAuth"] as const,
   pluginsMutate: () => ["providers.pluginsMutate"] as const,
-  skillsMutate: () => ["providers.skillsMutate"] as const,
   consumeRateLimitResetCredit: () =>
     ["providers.consumeRateLimitResetCredit"] as const,
   refreshProfileStatus: (hostId: string | null) =>

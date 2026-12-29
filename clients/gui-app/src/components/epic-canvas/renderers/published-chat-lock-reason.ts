@@ -5,6 +5,7 @@
  * file that exports both components and non-components breaks fast refresh for
  * everything importing it. Pure string builders.
  */
+import type { CopyOwnerRead } from "@/lib/registries/chat-session-registry";
 import { formatAbsoluteDateTime } from "@/lib/relative-time";
 import { collaboratorReference } from "@/lib/chats/collaborator-reference";
 import {
@@ -13,6 +14,9 @@ import {
 } from "@/lib/bots-in-tasks/unlabelled-cloud-chat";
 import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
 import { chatNoun } from "@/lib/display-title";
+
+export const CHAT_COMPUTER_RETURN =
+  "Reconnecting to your computer. Sending is paused.";
 
 /**
  * What the copy on screen is doing about a NEWER publication, once the record
@@ -67,6 +71,7 @@ export function publishedChatLockReason(input: {
    * cross-host one.
    */
   readonly ownerIsThisHost: boolean;
+  readonly ownerRead?: CopyOwnerRead;
   /**
    * Whether the chat belongs to the signed-in viewer. `false` is a
    * collaborator's shared chat, and it outranks both reachability arms: the
@@ -176,6 +181,7 @@ export function replicaChatLockReason(input: {
   readonly ownerRefusesStore: boolean;
   /** Same fact, same reason, as `publishedChatLockReason`'s. */
   readonly ownerIsThisHost: boolean;
+  readonly ownerRead?: CopyOwnerRead;
   /** Same fact, same reason, as `publishedChatLockReason`'s. */
   readonly ownedByViewer: boolean;
   /** Same fact, same reason, as `publishedChatLockReason`'s. */
@@ -211,6 +217,16 @@ export function hostCannotOpenReason(input: {
   return `${host} can't open this ${chatNoun(input.chatKind)} right now — showing the last published copy. Traycer keeps trying.`;
 }
 
+function sameHostCopySentence(
+  copy: string,
+  read: CopyOwnerRead | undefined,
+): string {
+  if (read === "pending") return CHAT_COMPUTER_RETURN;
+  return read === "missing"
+    ? `${copy} Its live history is no longer on this host.`
+    : copy;
+}
+
 /**
  * Which copy the published branch is showing, and where its live counterpart
  * is - the sentence the tails above are appended to.
@@ -227,12 +243,8 @@ export function hostCannotOpenReason(input: {
  * The reachable arm splits again on WHOSE host the owner is. "lives on <label>"
  * describes one machine holding the chat and a second one reading it, so
  * when the owner IS the host serving this read it turns false: it prints the
- * reader's own machine as elsewhere. What is true there is narrower and says
- * nothing about devices - this host no longer has the live chat. Neither arm
- * claims the chat is unavailable live from here: a copy whose reachable owner
- * holds the chat converts itself into the live tile before anyone reads the
- * footer, and the copies left on this arm (no local record under that owner)
- * are described by what IS said, where the chat lives.
+ * reader's own machine as elsewhere. A computer can return before its
+ * chat stream answers. Only that stream's CHAT_NOT_VISIBLE confirms loss.
  *
  * The unreachable arm stays one sentence for both, because nothing answered:
  * there is no "the host said it isn't here" to report, only a host to wait
@@ -242,6 +254,7 @@ function publishedCopySentence(input: {
   readonly ownerIsReachable: boolean;
   readonly ownerRefusesStore: boolean;
   readonly ownerIsThisHost: boolean;
+  readonly ownerRead?: CopyOwnerRead;
   readonly ownedByViewer: boolean;
   readonly environmentOwned: boolean;
   readonly ownerName: string | null;
@@ -281,7 +294,10 @@ function publishedCopySentence(input: {
       : `Showing the last published copy of this ${noun}, which lives on ${input.ownerLabel}. That host needs an update to read its live history.`;
   }
   if (input.ownerIsThisHost) {
-    return `Showing the last published copy of this ${noun}. Its live history is no longer on this host.`;
+    return sameHostCopySentence(
+      `Showing the last published copy of this ${noun}.`,
+      input.ownerRead,
+    );
   }
   return `Showing the last published copy of this ${noun}, which lives on ${input.ownerLabel}.`;
 }
@@ -309,6 +325,7 @@ function replicaCopySentence(input: {
   readonly ownerIsReachable: boolean;
   readonly ownerRefusesStore: boolean;
   readonly ownerIsThisHost: boolean;
+  readonly ownerRead?: CopyOwnerRead;
   readonly ownedByViewer: boolean;
   readonly environmentOwned: boolean;
   readonly ownerName: string | null;
@@ -340,7 +357,10 @@ function replicaCopySentence(input: {
       : `Showing this device's synced copy of this ${noun}, which lives on ${input.ownerLabel}. That host needs an update to read its live history.`;
   }
   if (input.ownerIsThisHost) {
-    return `Showing this device's synced copy of this ${noun}. Its live history is no longer on this host.`;
+    return sameHostCopySentence(
+      `Showing this device's synced copy of this ${noun}.`,
+      input.ownerRead,
+    );
   }
   return `Showing this device's synced copy of this ${noun}, which lives on ${input.ownerLabel}.`;
 }

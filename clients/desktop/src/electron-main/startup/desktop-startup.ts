@@ -153,6 +153,7 @@ import { bootstrapHostWithInstallState } from "./host-install-state";
 import {
   checkForUpdatesAfterResume,
   checkForUpdatesNow,
+  disarmQuitInstall,
   installAutoUpdater,
   isInstallingUpdate,
 } from "../app/updater";
@@ -1352,6 +1353,11 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
     support,
     zoomController: createdZoomController,
     quitState: shellQuitState,
+    reopenForHostUpdate: () => {
+      if (app.isPackaged && !isRelaunchIntendedQuit()) {
+        shellQuitState.requestHostUpdateReopen(() => app.quit());
+      }
+    },
   });
   bridge.install();
   bridge.warmBearerKeys();
@@ -2156,10 +2162,12 @@ function wireAppLifecycle(
   );
 
   const teardownShellObservers = (): void => {
+    if (services.bridge.isDisposed()) return;
     authorizeWindowTeardown();
     log.info("[desktop] before-quit - disposing bridge and tray");
     services.menu.dispose();
-    services.bridge.dispose();
+    const stopAnswering = services.bridge.disposeForQuit();
+    app.on("will-quit", stopAnswering);
     services.tray?.dispose();
   };
 
@@ -2307,6 +2315,23 @@ function wireAppLifecycle(
     // non-last windows a Cmd+Q closes. Idempotent across the multi-pass quit.
     services.quitState.markQuitting();
     if (quitGate.isAuthorized()) {
+      // Relaunch only after the ordinary quit guards approved this attempt.
+      // Electron waits for exit. Explorer gives the next desktop a live parent.
+      if (
+        services.quitState.consumeHostUpdateReopen() &&
+        !isRelaunchIntendedQuit()
+      ) {
+        // A downloaded Windows installer also listens for quit. Give the
+        // Explorer relaunch sole ownership only once quit is authorized.
+        disarmQuitInstall();
+        app.relaunch({
+          execPath: join(
+            process.env.SystemRoot ?? "C:\\Windows",
+            "explorer.exe",
+          ),
+          args: [process.execPath],
+        });
+      }
       teardownShellObservers();
       return;
     }

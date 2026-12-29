@@ -1,3 +1,14 @@
+import { taskArtifactModeUsesIndex } from "@/stores/epics/open-epic/artifact-record";
+import type {
+  EpicIndexReadRequest,
+  EpicIndexReadResult,
+} from "@traycer/protocol/host/epic/index-read";
+import {
+  createArtifactPageSession,
+  type ArtifactPageAttachment,
+  type ArtifactPageSession,
+} from "@/stores/epics/artifact-index/artifact-page-session";
+import type { CloudChatSummaryV14 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { checkedPlacing, type CheckedPlacing } from "./runtime/held-deletion";
 import { statePlacing } from "./runtime/worker/own-body-edits";
 import type {
@@ -5,6 +16,7 @@ import type {
   WriteCommandOutcome,
 } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import { HELD_BODY_RESTORE_HOLD_MS } from "./held-body-restore-hold";
+import { mintIngestFenceIdentity } from "./ingest-fence-identity";
 import {
   NO_SESSION_RECORDS,
   askedDocuments,
@@ -372,6 +384,11 @@ export interface OpenEpicStoreOptions {
    * its index lane's row pins. See `artifactRecordOf`.
    */
   readonly artifactRecords?: ArtifactRecordPort;
+  readonly readArtifactPage?: (
+    request: EpicIndexReadRequest,
+    signal: AbortSignal,
+    current: () => boolean,
+  ) => Promise<EpicIndexReadResult>;
   /**
    * The host this session is established against. Carried straight onto the
    * returned handle - see {@link OpenEpicStoreHandle.hostId}.
@@ -620,10 +637,21 @@ export interface OpenEpicState {
    * list. Transient failures and unsupported methods confer no authority.
    */
   readonly chatRecordListAuthoritative: boolean;
+  /**
+   * The {@link OpenEpicState.statusCycle} the last applied list answer was
+   * asked under. `null` before the first, and after one the table held a row
+   * back from. The list is whole now only while the two are equal.
+   */
+  readonly chatRecordListCycle: number | null;
   /** Tabs reading this session's list, including answers awaiting projection. */
   readonly chatRecordListReaders: number;
   /** The chat list exhausted its retries; cleared by its next settled answer. */
   readonly chatRecordListFailed: boolean;
+  /** The pool's full list for this viewer, including the chats absent from the editable projection. */
+  readonly poolChatList: {
+    readonly viewerUserId: string;
+    readonly chats: readonly CloudChatSummaryV14[];
+  } | null;
   /**
    * The task's chats as the streams of its drawn chats brought them ahead of
    * that list, in the order they came. The first is drawn (`useChatsAhead`);
@@ -661,6 +689,7 @@ export interface OpenEpicState {
   readonly installedArm: EpicAdapterArm | null;
   readonly poolTaskStatus: EpicRuntimeProjection["poolTaskStatus"];
   readonly artifactRecordMode: EpicRuntimeProjection["artifactRecordMode"];
+  readonly artifactMembershipNeedsSnapshot: boolean;
   /** The last selected record source for drawing during a lane hold. */
   readonly artifactRecordDisplayMode: EpicRuntimeProjection["artifactRecordMode"];
   readonly poolTaskUnserved: EpicRuntimeProjection["poolTaskUnserved"];
@@ -772,6 +801,8 @@ export interface OpenEpicState {
   readonly permissionRole: PermissionRole | null;
   /** See `EpicControlProjection.confirmedPermissionRole`. */
   readonly confirmedPermissionRole: PermissionRole | null;
+  /** See `EpicControlProjection.permissionRevision`. */
+  readonly permissionRevision: number;
   /** See `EpicControlProjection.statusAuthorityEpoch`. */
   readonly statusAuthorityEpoch: string | null;
   /**
@@ -859,6 +890,11 @@ export interface OpenEpicState {
    * that is held and resumed is still the same one.
    */
   readonly hasCurrentStatusSnapshot: boolean;
+  /**
+   * Goes up with each new connection after the first, as the task begins to
+   * load again, and with each new state of it the host names on an open one.
+   */
+  readonly statusCycle: number;
   /**
    * Whether the peer serving this stream negotiated the `@1.6` minor that
    * carries the three legs above - `s5-status-truthfulness`. Every one of
@@ -953,6 +989,7 @@ export interface OpenEpicState {
    * Y.Doc replica without dropping the owning registry/session entry.
    */
   requestFreshSnapshot: () => void;
+  refreshArtifactMembership: () => Promise<boolean>;
   /**
    * Stops this session's transport waiting out its backoff and re-dials now.
    *
@@ -1114,6 +1151,8 @@ export interface OpenEpicState {
   showChatsAhead: (ahead: OpenChatRows, source: ChatsAheadSource) => void;
   /** Marks the record list authoritative after success or unsupported. */
   markChatRecordListAuthoritative: () => void;
+  /** Sent after an answer's rows, so it is read back once they are applied. */
+  noteChatRecordListCycle: (statusCycle: number) => void;
   setChatRecordListFailed: (failed: boolean) => void;
   recordChatPublicationRedirectRevision: (
     revision: string | null,
@@ -1702,6 +1741,7 @@ export interface HeldBodyRestore extends RestoredBodyEdits {
 
 export interface OpenEpicStoreHandle {
   readonly epicId: string;
+  readonly artifactPages?: ArtifactPageSession;
   readonly userId: string | null;
   /**
    * The host this session was established against - fixed for the handle's
@@ -1950,13 +1990,6 @@ export interface OpenEpicStoreHandle {
 }
 
 /**
- * Mints {@link OpenEpicState.ingestFenceIdentity} - one value per store
- * construction, module-monotonic so no two generations (even of the same
- * epic) ever share one.
- */
-let nextIngestFenceIdentity = 1;
-
-/**
  * A published slice, as far as this layer checks.
  *
  * A predicate rather than an assertion, and a CHEAP one on purpose: the
@@ -2136,7 +2169,16 @@ function chatRecordRefsPatch(
 export function createOpenEpicStore(
   options: OpenEpicStoreOptions,
 ): OpenEpicStoreHandle {
-  const { epicId, userId, hostId } = options;
+  const { epicId, userId, hostId, readArtifactPage } = options;
+  const artifactPages =
+    readArtifactPage === undefined
+      ? undefined
+      : createArtifactPageSession(epicId, undefined);
+  let pageAttachment: {
+    readonly mode: NonNullable<EpicRuntimeProjection["artifactRecordMode"]>;
+    readonly handle: ArtifactPageAttachment;
+    held: boolean;
+  } | null = null;
   let lastExternalViewer = useAuthStore.getState().profile?.userId ?? null;
   let externalViewerEpoch = 1;
   let externalFactsTrusted = false;
@@ -2153,8 +2195,7 @@ export function createOpenEpicStore(
       readonly release: () => void;
     }
   >();
-  const mintedIngestFenceIdentity = nextIngestFenceIdentity;
-  nextIngestFenceIdentity += 1;
+  const mintedIngestFenceIdentity = mintIngestFenceIdentity();
 
   let storeApi: StoreApi<OpenEpicState> | null = null;
   const externalWriterLoss = new Map<string, "writable" | "lost" | undefined>();
@@ -2567,6 +2608,7 @@ export function createOpenEpicStore(
   function endSession(reason: string): void {
     if (sessionEndedReason !== null) return;
     sessionEndedReason = reason;
+    closeArtifactPages();
     chatsAhead.close();
     heldBodyCarryAttempts.clear();
     writeReservations.clear();
@@ -2843,6 +2885,7 @@ export function createOpenEpicStore(
     | "bindingEpoch"
     | "externalFactsEpoch"
     | "snapshotAppliedAt"
+    | "artifactIndexNotice"
     | "chatIngestSeq"
   >;
 
@@ -3130,6 +3173,73 @@ export function createOpenEpicStore(
       : null;
   }
 
+  function closeArtifactPages(): void {
+    const previous = pageAttachment;
+    pageAttachment = null;
+    previous?.handle.close();
+  }
+
+  function holdDisplayedArtifactPages(state: OpenEpicState): boolean {
+    const shown = state.artifactRecordDisplayMode;
+    const attachment = pageAttachment;
+    if (
+      attachment === null ||
+      shown?.pair !== "state2Read1" ||
+      shown.authorityEpoch !== attachment.mode.authorityEpoch ||
+      shown.replicaGeneration !== attachment.mode.replicaGeneration
+    )
+      return false;
+    attachment.held = true;
+    attachment.handle.hold();
+    return true;
+  }
+
+  function followArtifactPages(
+    state: OpenEpicState,
+    notice: EpicRuntimeProjection["artifactIndexNotice"],
+  ): void {
+    if (
+      artifactPages === undefined ||
+      readArtifactPage === undefined ||
+      sessionEndedReason !== null
+    )
+      return;
+    const mode = state.artifactRecordMode;
+    if (state.accessLost || state.epicDeleted !== null) {
+      closeArtifactPages();
+      return;
+    }
+    if (mode?.pair !== "state2Read1") {
+      if (mode !== null || !holdDisplayedArtifactPages(state))
+        closeArtifactPages();
+      return;
+    }
+    if (pageAttachment?.mode !== mode || pageAttachment.held) {
+      closeArtifactPages();
+      const current = () => {
+        const standing = storeApi?.getState();
+        return (
+          standing?.artifactRecordMode === mode &&
+          !standing.accessLost &&
+          standing.epicDeleted === null &&
+          !isDisposed() &&
+          sessionEndedReason === null
+        );
+      };
+      pageAttachment = {
+        mode,
+        held: false,
+        handle: artifactPages.attach({
+          authorityEpoch: mode.authorityEpoch,
+          current,
+          read: (request, signal) => readArtifactPage(request, signal, current),
+        }),
+      };
+    }
+    if (notice?.cycle === mode.cycle)
+      pageAttachment.handle.notice(notice.frame);
+  }
+
   function applyProjection(
     patch: Partial<Omit<EpicRuntimeProjection, "snapshotAppliedAt">>,
     revision: number,
@@ -3156,11 +3266,16 @@ export function createOpenEpicStore(
         "[open-epic] projection applied before the store attached",
       );
     }
-    const { externalFactsEpoch, ...projectionPatch } = patch;
+    const { externalFactsEpoch, artifactIndexNotice, ...projectionPatch } =
+      patch;
     const safePatch = maskUntrustedExternalFacts(
       projectionPatch,
       externalFactsEpoch,
     );
+    if (Object.keys(safePatch).length === 0) {
+      followArtifactPages(api.getState(), artifactIndexNotice);
+      return;
+    }
     const {
       bindingEpoch,
       chatIngestSeq: ingestSeq,
@@ -3245,6 +3360,7 @@ export function createOpenEpicStore(
     // Zustand notifies synchronously and a subscriber may dispose this store
     // before setState returns. Its port has then released every holder.
     if (isDisposed()) return;
+    followArtifactPages(api.getState(), artifactIndexNotice);
     const projectionSize = mainProjectionAccount.recordPatch(projected);
     if (projectionSize !== null) {
       options.accounting.settleMainProjectionBytes(
@@ -3275,7 +3391,7 @@ export function createOpenEpicStore(
   function carriedLaneAuthority(): string | null {
     const mode = storeApi?.getState().artifactRecordMode ?? null;
     return laneWrites !== null &&
-      mode?.pair === "state2Index1" &&
+      taskArtifactModeUsesIndex(mode) &&
       options.artifactRecords?.authorityEpoch() === mode.authorityEpoch
       ? mode.authorityEpoch
       : null;
@@ -3355,7 +3471,7 @@ export function createOpenEpicStore(
     const mode = storeApi?.getState().artifactRecordMode ?? null;
     if (
       laneWrites === null ||
-      mode?.pair !== "state2Index1" ||
+      !taskArtifactModeUsesIndex(mode) ||
       !isLaneWriteIntent(intent) ||
       options.artifactRecords?.authorityEpoch() !== mode.authorityEpoch
     ) {
@@ -3368,7 +3484,7 @@ export function createOpenEpicStore(
       intent: {
         ...intent,
         lane: {
-          pair: "state2Index1",
+          pair: mode.pair,
           authorityEpoch: mode.authorityEpoch,
           baseline: start.baseline,
           identity: start.identity,
@@ -7807,6 +7923,7 @@ export function createOpenEpicStore(
           indexWrites: NO_INDEX_WRITES,
           ...INITIAL_CONTROL_PROJECTION,
           artifactRecordMode: null,
+          artifactMembershipNeedsSnapshot: false,
           artifactRecordDisplayMode: null,
           // Not on the control slice, so it has its own seed. `null` is "no arm
           // selected yet", which is what every reader already treats it as.
@@ -7842,6 +7959,7 @@ export function createOpenEpicStore(
           evictedChatIds: EMPTY_EVICTED_CHAT_IDS,
           chatRecordListReaders: 0,
           chatRecordListFailed: false,
+          poolChatList: null,
           chatsAhead: [],
           aheadTakenBack: null,
           aloneInTask: false,
@@ -7870,6 +7988,13 @@ export function createOpenEpicStore(
             heldBodyCarryAttempts.clear();
             discardNamedBodyBinding();
           },
+          refreshArtifactMembership: () =>
+            runtime.port
+              .call("artifact-membership/refresh", {}, NO_TRANSFER)
+              .then(
+                ({ applied }) => applied,
+                () => false,
+              ),
           requestFreshSnapshot: () => {
             runtime.command({ kind: "request-fresh-snapshot", payload: {} });
           },
@@ -8349,6 +8474,12 @@ export function createOpenEpicStore(
               payload: {},
             });
           },
+          noteChatRecordListCycle: (statusCycle) => {
+            runtime.command({
+              kind: "note-chat-record-list-cycle",
+              payload: { statusCycle },
+            });
+          },
           setChatRecordListFailed: (failed) => {
             // The list fails with the refusal that is being asked about, whose
             // answer says more.
@@ -8584,6 +8715,7 @@ export function createOpenEpicStore(
             unsubscribeInstalledArm?.();
             unsubscribeInstalledArm = null;
             disposed = true;
+            closeArtifactPages();
             syncRecordHolds();
             // No pane shows the task any more: a first chat still waiting for
             // its row is not drawn as its bot when the task opens again.
@@ -8873,7 +9005,7 @@ export function createOpenEpicStore(
           scheduler: bodyScheduler,
           scope: () => {
             const mode = store.getState().artifactRecordMode;
-            return mode?.pair === "state2Index1"
+            return taskArtifactModeUsesIndex(mode)
               ? { authorityEpoch: mode.authorityEpoch, cycle: mode.cycle }
               : null;
           },
@@ -8935,6 +9067,7 @@ export function createOpenEpicStore(
     chatRecordListAnswerSequence.setState(0);
     store.setState({
       chatRecordListFailed: false,
+      poolChatList: null,
       chatPublicationRedirectRevision: null,
       chatPublicationRedirectRevisionSupported: null,
       chatPublicationTargetCoverage: [],
@@ -8965,6 +9098,7 @@ export function createOpenEpicStore(
     epicId,
     userId,
     hostId,
+    ...(artifactPages === undefined ? {} : { artifactPages }),
     getBodyWriteBinding,
     bindOwedBodyWork: (resolve) => {
       resolveBodyWork = resolve;
@@ -9224,6 +9358,7 @@ export function createOpenEpicStore(
         bodyProgressDestinations.get(docKey)?.onPlacedRefused(docGuid);
       },
       onWorkerLost: () => {
+        closeArtifactPages();
         bodyWorkerLost = true;
         for (const drain of bodyWriterDrains) drain();
         if (namedBodies.workerLost()) workerReplicaIsDirty = true;

@@ -67,7 +67,7 @@ vi.mock("@/lib/epic-selectors", () => ({
   useChildIdsOf: (parentId: string) =>
     epicSelectors.childIdsByParent[parentId] ?? [],
   useTreeNodeById: (nodeId: string) => epicSelectors.nodesById[nodeId] ?? null,
-  epicNodeRefForNodeId: () => epicSelectors.sameEpicNodeRef,
+  epicNodeTargetForNodeId: () => epicSelectors.sameEpicNodeRef,
 }));
 
 vi.mock("@/hooks/host/use-addressable-host-id", () => ({
@@ -77,7 +77,10 @@ vi.mock("@/hooks/host/use-addressable-host-id", () => ({
 const referenceOpenEpicHandle = vi.hoisted<{
   handle: {
     readonly epicId: string;
-    readonly store: { readonly getState: () => object };
+    readonly store: {
+      readonly getState: () => object;
+      subscribe: () => () => void;
+    };
   } | null;
 }>(() => ({
   handle: null,
@@ -216,7 +219,7 @@ const ROWS: ReadonlyArray<OpenerFixtureRow> = [
     build: (epicId, _tabId) => {
       referenceOpenEpicHandle.handle = {
         epicId,
-        store: { getState: () => ({}) },
+        store: { getState: () => ({}), subscribe: () => () => undefined },
       };
       epicSelectors.sameEpicNodeRef = {
         id: "spec-1",

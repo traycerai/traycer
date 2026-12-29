@@ -13,6 +13,7 @@ export function HtmlArtifactFrame(props: {
   readonly menuItems?: ReactNode;
   readonly versionItem?: ReactNode;
   readonly keepPlaceFor?: string;
+  readonly openingNotice?: ReactNode;
 }) {
   return (
     <ArtifactExpansion title={props.title} commentsInline>
@@ -33,6 +34,7 @@ export function HtmlArtifactFrame(props: {
         toolbarControls={props.toolbarControls}
         menuItems={props.menuItems}
         versionItem={props.versionItem}
+        openingNotice={props.openingNotice}
         keepPlaceFor={props.keepPlaceFor}
       />
     </ArtifactExpansion>

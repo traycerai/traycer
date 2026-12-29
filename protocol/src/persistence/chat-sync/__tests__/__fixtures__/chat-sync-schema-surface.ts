@@ -2458,13 +2458,13 @@ export const chatSyncSchemaSurfaceBaseline = {
                                     "type": "string",
                                     "const": "external"
                                   },
+                                  "content": {
+                                    "$ref": "#/$defs/__schema0"
+                                  },
                                   "before": {
                                     "type": "string",
                                     "minLength": 1,
                                     "maxLength": 65536
-                                  },
-                                  "content": {
-                                    "$ref": "#/$defs/__schema0"
                                   },
                                   "sender": {
                                     "type": "object",
@@ -3440,6 +3440,26 @@ export const chatSyncSchemaSurfaceBaseline = {
                                     "type": "string",
                                     "minLength": 1,
                                     "maxLength": 1000
+                                  },
+                                  "workerAnswer": {
+                                    "type": "object",
+                                    "properties": {
+                                      "chatId": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 255
+                                      },
+                                      "sendId": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 255
+                                      }
+                                    },
+                                    "required": [
+                                      "chatId",
+                                      "sendId"
+                                    ],
+                                    "additionalProperties": false
                                   },
                                   "ended": {
                                     "type": "boolean",
@@ -6418,6 +6438,11 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                   "maxLength": 300,
                                                   "pattern": "^[^\\r\\n\\u2028\\u2029]+$"
                                                 },
+                                                "instruction": {
+                                                  "type": "string",
+                                                  "minLength": 1,
+                                                  "maxLength": 2000
+                                                },
                                                 "installSnapshot": {
                                                   "oneOf": [
                                                     {
@@ -7381,6 +7406,13 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                 "reason"
                                               ],
                                               "additionalProperties": false
+                                            },
+                                            "reading": {
+                                              "type": "string",
+                                              "enum": [
+                                                "must_read",
+                                                "skippable"
+                                              ]
                                             }
                                           },
                                           "required": [

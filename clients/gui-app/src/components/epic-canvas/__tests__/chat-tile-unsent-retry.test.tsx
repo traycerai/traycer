@@ -54,7 +54,7 @@ afterEach(() => {
 });
 
 function retryButton(): HTMLElement {
-  return screen.getByRole("button", { name: "Retry unsent message" });
+  return screen.getByRole("button", { name: "Send again" });
 }
 
 function sends() {

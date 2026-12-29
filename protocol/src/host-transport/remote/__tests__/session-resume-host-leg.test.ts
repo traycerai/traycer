@@ -1654,6 +1654,36 @@ describe("RemoteSession host-leg resume", () => {
       expect(fixture.readinessLost).not.toHaveBeenCalled();
     });
 
+    it("keeps a pending stream reopen through a hold on the same connection", async () => {
+      const { host, session, stream } = await readyFixture(LIVE);
+      const log = vi
+        .spyOn(console, "error")
+        .mockImplementation(() => undefined);
+      stream.onServerFrame(() => {
+        throw new Error("bad tick");
+      });
+      await host.tick(1);
+      await until(() => log.mock.calls.length === 1);
+      expect(session.streamReopenStateForTests().timers).toBe(1);
+      const received = vi.fn();
+      stream.onServerFrame(received);
+      host.detach();
+      await step(RESUME_MASK_MS);
+      expect(session.isReady()).toBe(false);
+      host.attach();
+      await until(() => session.isHostAttached());
+      await until(() => host.subscribedStreams.length === 2);
+      await host.sendServerStreamFrame(host.subscribedStreams[1], {
+        kind: "tick",
+        n: 2,
+        hasBinaryPayload: false,
+      });
+      await until(() => received.mock.calls.length === 1);
+      expect(session.streamReopenStateForTests().attempts).toBe(0);
+      expect(host.handshakes).toBe(1);
+      expect(new Set(host.subscribedStreams).size).toBe(2);
+    });
+
     it("reports the host back once on a resume from down, with the availability edge", async () => {
       const fixture = await readyFixture(LIVE);
       const { host, session } = fixture;
@@ -4020,6 +4050,7 @@ describe("RemoteSession host-leg resume", () => {
 
   describe("epic.state.subscribe on one connection serving two lines", () => {
     const STATE_LATEST_V1 = hostStreamRpcRegistry[STATE_METHOD][1].latestMinor;
+    const STATE_LATEST_V2 = hostStreamRpcRegistry[STATE_METHOD][2].latestMinor;
     const DUAL_OFFER: ManifestMethodEntry = buildStreamManifest(
       streamRegistry,
       SERVES_EVERY_INSTALLED_MAJOR,
@@ -4111,12 +4142,12 @@ describe("RemoteSession host-leg resume", () => {
         {
           streamId: expect.any(Number),
           method: STATE_METHOD,
-          schemaVersion: { major: 2, minor: 0 },
+          schemaVersion: { major: 2, minor: STATE_LATEST_V2 },
           params: { epicId: "task-b", resume: null },
         },
       ]);
       expect(one.provided).toEqual([{ major: 1, minor: STATE_LATEST_V1 }]);
-      expect(two.provided).toEqual([{ major: 2, minor: 0 }]);
+      expect(two.provided).toEqual([{ major: 2, minor: STATE_LATEST_V2 }]);
 
       // Frames the peers emit reach each session under its own negotiated
       // version, read inside the frame callback.
@@ -4138,7 +4169,7 @@ describe("RemoteSession host-leg resume", () => {
       );
       expect(seenByFrame).toEqual([
         [{ major: 1, minor: STATE_LATEST_V1 }],
-        [{ major: 2, minor: 0 }],
+        [{ major: 2, minor: STATE_LATEST_V2 }],
       ]);
       expect(fixture.host.handshakes).toBe(1);
       expect(fixture.host.opens).toBe(1);
@@ -4211,13 +4242,13 @@ describe("RemoteSession host-leg resume", () => {
           (entry) => entry.streamId === siblingId,
         ),
       ).toHaveLength(1);
-      expect(sibling.provided).toEqual([{ major: 2, minor: 0 }]);
+      expect(sibling.provided).toEqual([{ major: 2, minor: STATE_LATEST_V2 }]);
       await fixture.host.sendServerStreamFrame(siblingId, {
         kind: "pong",
         hasBinaryPayload: false,
       });
       await until(() => siblingFrames.length === 1);
-      expect(siblingFrames).toEqual([{ major: 2, minor: 0 }]);
+      expect(siblingFrames).toEqual([{ major: 2, minor: STATE_LATEST_V2 }]);
       expect(sibling.fatalCode()).toBeNull();
       expect(fixture.host.handshakes).toBe(1);
     });
@@ -4523,7 +4554,7 @@ describe("RemoteSession host-leg resume", () => {
       expect(lower.fatalCode()).toBe(STATE_STREAM_VERSION_UNAVAILABLE);
       expect(lower.provided).toEqual([]);
       expect(stateSubscribes(fixture)[0]).toMatchObject({
-        schemaVersion: { major: 2, minor: 0 },
+        schemaVersion: { major: 2, minor: STATE_LATEST_V2 },
         params: { epicId: "task-b", resume: null },
       });
       const seen: (SchemaVersion | null)[] = [];
@@ -4535,7 +4566,7 @@ describe("RemoteSession host-leg resume", () => {
         { kind: "pong", hasBinaryPayload: false },
       );
       await until(() => seen.length === 1);
-      expect(seen).toEqual([{ major: 2, minor: 0 }]);
+      expect(seen).toEqual([{ major: 2, minor: STATE_LATEST_V2 }]);
       expect(canonical.fatalCode()).toBeNull();
       expect(fixture.host.handshakes).toBe(1);
       expect(fixture.host.opens).toBe(1);

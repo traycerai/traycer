@@ -32,10 +32,13 @@ export type TeamsRowStep =
   | { readonly kind: "leave" };
 
 export interface TeamsRow {
+  readonly cancelling: boolean;
   readonly tone: ServiceRowStatus["tone"];
   readonly line: string;
   /** Said after the bot's name in `line`, and cut where there is no room. */
   readonly detail: string | null;
+  /** Shown in full under the status where there is room for more than a line. */
+  readonly note: string | null;
   /** What Copy request copies. */
   readonly request: string | null;
   readonly action: {
@@ -87,7 +90,9 @@ export interface TeamsRowInput {
 
 /** Every part of a row that says nothing and offers nothing. */
 const BARE: Omit<TeamsRow, "tone" | "line"> = {
+  cancelling: false,
   detail: null,
+  note: null,
   request: null,
   action: null,
   end: null,
@@ -100,8 +105,17 @@ function primary(label: string, step: TeamsRowStep): TeamsRow["action"] {
   return { label, primary: true, step };
 }
 
-function disconnect(installKey: string | null): TeamsRowStep {
-  return { kind: "write", write: { op: "disconnect", installKey } };
+function disconnect(
+  label: "Cancel" | "Dismiss",
+  installKey: string | null,
+): TeamsRow["end"] {
+  return {
+    label,
+    step: {
+      kind: "write",
+      write: { op: "disconnect", installKey, cancelSetup: label === "Cancel" },
+    },
+  };
 }
 
 /** "Engineering", "Engineering and Marketing", "Engineering, Sales and Support". */
@@ -125,7 +139,13 @@ export function teamsAppInTeams(
       return false;
     return !app.removedInTeams && app.access === "each";
   }
-  return !app.teams.every((team) => team.state === "adding");
+  return !allTeamsAdding(app);
+}
+
+export function allTeamsAdding(app: ConnectedTeamsApp): boolean {
+  return (
+    app.teams.length > 0 && app.teams.every((team) => team.state === "adding")
+  );
 }
 
 /**
@@ -134,6 +154,21 @@ export function teamsAppInTeams(
  */
 export function teamsRow(input: TeamsRowInput): TeamsRow | null {
   const { app, canEdit, removalsOnly } = input;
+  if (
+    input.pending.some(
+      (write) =>
+        write.op === "disconnect" &&
+        write.cancelSetup &&
+        (write.installKey === null ||
+          ("installKey" in app && write.installKey === app.installKey)),
+    )
+  )
+    return {
+      ...BARE,
+      cancelling: true,
+      tone: "waiting",
+      line: COPY.cancelling,
+    };
   let row: TeamsRow;
   switch (app.state) {
     case "creating":
@@ -167,7 +202,7 @@ function addingRow(name: string, installKey: string | null): TeamsRow {
     ...BARE,
     tone: "waiting",
     line: COPY.adding(name),
-    end: { label: "Cancel", step: disconnect(installKey) },
+    end: disconnect("Cancel", installKey),
   };
 }
 
@@ -175,7 +210,6 @@ function submittedRow(
   { bot }: TeamsRowInput,
   app: Extract<TeamsAppState, { readonly state: "submitted" }>,
 ): TeamsRow {
-  const step = disconnect(app.installKey);
   // A null request is a reader who can't write: the state, and nothing to press.
   if (app.request === null)
     return app.answer === "refused"
@@ -190,25 +224,38 @@ function submittedRow(
         kind: "write",
         write: { op: "submit" },
       }),
-      end: { label: "Dismiss", step },
+      end: disconnect("Dismiss", app.installKey),
     };
   return {
     ...BARE,
     tone: "asked",
     line: COPY.waitingForTeamsAdmin,
     request: requestText(app.request, bot),
-    end: { label: "Cancel", step },
+    end: disconnect("Cancel", app.installKey),
   };
 }
 
 function connectedRow(input: TeamsRowInput, app: ConnectedTeamsApp): TeamsRow {
   const { bot, pending } = input;
   const { installKey, teams } = app;
+  if (allTeamsAdding(app))
+    return {
+      ...addingRow(app.name, installKey),
+      note: COPY.setupTime,
+    };
+  const adding = teams.filter((team) => team.state === "adding");
   const failed = teams.filter((team) => team.state === "failed");
   const inTeams: TeamsRow = {
     ...BARE,
     tone: "plain",
     line: `@${app.name}`,
+    note:
+      adding.length === 0
+        ? null
+        : COPY.stillAdding(
+            app.name,
+            adding.map(({ name }) => name),
+          ),
     inTeams: app,
   };
   if (failed.length > 0)
@@ -231,8 +278,6 @@ function connectedRow(input: TeamsRowInput, app: ConnectedTeamsApp): TeamsRow {
       return addingRow(app.name, installKey);
     return noTeamRow(app, bot, inTeams);
   }
-  if (teams.every((team) => team.state === "adding"))
-    return addingRow(app.name, installKey);
   if (app.change === "asked")
     return {
       ...inTeams,
@@ -288,7 +333,7 @@ function noTeamRow(
       tone: "plain",
       line: COPY.removedInTeams,
       action: add && primary(COPY.addAgain, add),
-      end: { label: "Dismiss", step: disconnect(installKey) },
+      end: disconnect("Dismiss", installKey),
     };
   if (access === "full")
     return {
@@ -300,7 +345,7 @@ function noTeamRow(
         primary: false,
         step: { kind: "pick" },
       },
-      end: { label: "Cancel", step: disconnect(installKey) },
+      end: disconnect("Cancel", installKey),
     };
   return {
     ...inTeams,

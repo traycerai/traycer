@@ -115,7 +115,13 @@ import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 export const epicArtifactPairSchema = lazySchema(() =>
   z.enum(["state1", "state2Index1"]),
 );
-export type EpicArtifactPair = z.infer<typeof epicArtifactPairSchema>;
+export type ReleasedEpicArtifactPair = z.infer<typeof epicArtifactPairSchema>;
+
+/** Status 1.7 can select reads on state 2.1 with epic.index.read 1.0. */
+export const epicArtifactPairSchemaV17 = lazySchema(() =>
+  z.enum(["state1", "state2Index1", "state2Read1"]),
+);
+export type EpicArtifactPair = z.infer<typeof epicArtifactPairSchemaV17>;
 
 /**
  * The fatal code that ends an authorized `epic.state.subscribe` or
@@ -124,3 +130,10 @@ export type EpicArtifactPair = z.infer<typeof epicArtifactPairSchema>;
  * the peer and never selects a pair.
  */
 export const EPIC_ARTIFACT_PAIR_NOT_SELECTED_CODE = "PAIR_NOT_SELECTED";
+
+/** Both pairs select a projected state lane and bounded artifact records. */
+export function isIndexedArtifactPair(
+  pair: EpicArtifactPair | "none" | null | undefined,
+): pair is "state2Index1" | "state2Read1" {
+  return pair === "state2Index1" || pair === "state2Read1";
+}

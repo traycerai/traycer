@@ -17,7 +17,13 @@ import { sandboxHostEntryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fix
 import {
   readNextBotHostId,
   useNewBotHostPin,
+  useNewBotHostChoice,
 } from "@/hooks/host/use-new-bot-host-pin";
+import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
+import {
+  useComposerSurfaceHostKey,
+  useComposerSurfacePick,
+} from "@/hooks/host/use-composer-surface-host-pin";
 import { AuthService } from "@/lib/auth/auth-service";
 import { SETTINGS } from "@/lib/bots-in-tasks/__tests__/first-send-test-support";
 import {
@@ -622,4 +628,51 @@ describe("useNewBotHostPin and the task's pin", () => {
 
     expect(readNextBotHostId(EPIC)).toBe("pc-last");
   });
+});
+
+function checkStage(surface: string, selection: () => string | null) {
+  const hostId = "sbx-host";
+  const stages = useStagedSandboxStore.getState();
+  expect(selection()).toBe(hostId);
+  act(() => {
+    stages.stage(surface, {
+      kind: "existing",
+      hostId,
+      sandboxId: "sbx-1",
+      name: "build-box",
+      configuration: { kind: "personal" },
+      verb: "resume",
+    });
+  });
+  try {
+    expect(selection()).toBeNull();
+  } finally {
+    act(() => {
+      stages.clear(surface);
+    });
+  }
+  expect(selection()).toBe(hostId);
+}
+
+it("suspends the new bot pin while the same sandbox is staged", () => {
+  useSurfaceHostSelectionStore
+    .getState()
+    .setSelection(newBotSurfaceKey(EPIC), "sbx-host");
+  const { result } = renderHook(() => useNewBotHostChoice(EPIC));
+  checkStage(
+    newConversationSurfaceKey(EPIC),
+    () => result.current.honoredSelection,
+  );
+});
+
+it("suspends the Start page pin while the same sandbox is staged", () => {
+  const { result } = renderHook(() => ({
+    surface: useComposerSurfaceHostKey(),
+    pick: useComposerSurfacePick(),
+  }));
+  const { surface } = result.current;
+  act(() =>
+    useSurfaceHostSelectionStore.getState().setSelection(surface, "sbx-host"),
+  );
+  checkStage(surface, () => result.current.pick.honoredSelection);
 });

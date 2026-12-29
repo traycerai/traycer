@@ -472,6 +472,7 @@ export function Shell(): ReactNode {
                         followsOpenDrag={false}
                         label="Menu"
                         widthClassName="w-4/5"
+                        groundClassName="bg-popover"
                       >
                         Menu
                       </MobileNavDrawerSurface>

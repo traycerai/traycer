@@ -7,6 +7,9 @@ import {
   TEAM_ID,
   TEAMMATE,
   bot,
+  botRow,
+  chatAhead,
+  mountBotsBeforeList,
   botsListState,
   cleanupBotsListAfterEach,
   mountBotsList,
@@ -73,6 +76,42 @@ beforeEach(resetBotsListBeforeEach);
 afterEach(cleanupBotsListAfterEach);
 
 describe("task panel Bots order", () => {
+  it.each([false, true])(
+    "inserts a late bot without replacing its neighbours (saved first: %s)",
+    (first) => {
+      const remote = { originHostId: "other-host", origin: "foreign" } as const;
+      const rows = [
+        chatAhead("a", { createdAt: 1 }),
+        chatAhead("b", { ...remote, createdAt: 2 }),
+      ];
+      const mounted = mountBotsBeforeList(rows, [
+        ...rows,
+        chatAhead("late", { ...remote, createdAt: 3 }),
+      ]);
+      mounted.view.rerender(
+        <OrganizationBotOrderFixture
+          botOrders={[
+            {
+              taskId: EPIC_ID,
+              version: "1",
+              entries: first ? ["me:late"] : [],
+            },
+          ]}
+        >
+          {mounted.panelTree("visible")}
+        </OrganizationBotOrderFixture>,
+      );
+      const before = ["bot:a", "bot:b"];
+      expect(rowOrder()).toEqual(before);
+      const kept = botRow("b");
+      mounted.answer();
+      expect(rowOrder()).toEqual(
+        first ? ["bot:late", ...before] : [...before, "bot:late"],
+      );
+      expect(botRow("b")).toBe(kept);
+    },
+  );
+
   it("interleaves own and teammate bots by creation time for a served empty order", () => {
     mountWithOrder(
       bots([

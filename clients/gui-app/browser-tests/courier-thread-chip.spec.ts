@@ -16,6 +16,8 @@ const CHIP = '[data-testid="courier-thread-chip"]';
 test.use({ locale: "en-US" });
 
 async function openChip(page: Page, name: "long" | "short"): Promise<void> {
+  // Keep the January fixture's date in the same year as the clock.
+  await page.clock.setFixedTime(new Date("2026-07-01T12:00:00Z"));
   await page.goto(`${fixture("courier-thread-chip")}?name=${name}`);
   await expect(page.locator(CHIP)).toBeVisible();
   await expect(
@@ -81,6 +83,6 @@ test.describe("desktop", () => {
     // Measured before the name could shrink: its natural width, in a chip
     // as wide as its content.
     expect(Math.abs(name.width - 79.5)).toBeLessThanOrEqual(2);
-    expect(Math.abs(chip.width - 366.6)).toBeLessThanOrEqual(2);
+    expect(Math.abs(chip.width - 420.4)).toBeLessThanOrEqual(2);
   });
 });

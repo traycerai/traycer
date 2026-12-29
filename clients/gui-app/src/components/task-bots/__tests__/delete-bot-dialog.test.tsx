@@ -1,3 +1,4 @@
+import { linearApp } from "@/components/task-bots/bot-channels/__tests__/linear-test-fixtures";
 import {
   afterEach,
   beforeEach,
@@ -43,6 +44,7 @@ import {
   webhookRule,
   type MountedBotTask,
   type RulesServer,
+  linearChannelRule,
   ownJiraApp,
 } from "@/components/task-bots/__tests__/bot-rules-test-support";
 import { __setAgentActivityStateForTests } from "@/stores/agent-activity-store";
@@ -103,6 +105,22 @@ const WORKER = chatProjection(WORKER_ID, {
 });
 const THREAD = chatProjection(THREAD_ID, {
   title: "Changelog thread",
+  hostId: HOST_ID,
+  userId: BOT_OWNER,
+  parentId: BOT_ID,
+  threadOf: BOT_ID,
+  chatKind: "thread",
+});
+const THREAD_TWO = chatProjection("delete-bot-thread-two", {
+  title: "Test thread",
+  hostId: HOST_ID,
+  userId: BOT_OWNER,
+  parentId: BOT_ID,
+  threadOf: BOT_ID,
+  chatKind: "thread",
+});
+const THREAD_THREE = chatProjection("delete-bot-thread-three", {
+  title: "Review thread",
   hostId: HOST_ID,
   userId: BOT_OWNER,
   parentId: BOT_ID,
@@ -236,9 +254,19 @@ describe("<DeleteBotDialog /> what goes with the bot", () => {
     expect(screen.queryByText(/Comment naming the bot|@traycerai/u)).toBeNull();
   });
 
-  it("counts its thread and its worker, and lists what is removed", async () => {
+  it("labels the one deletion row as chat history when the bot has no children", async () => {
+    mountDialog([BOT], createRulesServer([]), () => undefined);
+    const dialog = screen.getByTestId("confirm-destructive-dialog");
+
+    await waitFor(() => expect(confirmButton().disabled).toBe(false));
+    expect(within(dialog).getAllByText("Deleted with it")).toHaveLength(1);
+    expect(dialog.textContent).toContain("Chat history");
+    expect(dialog.textContent).not.toMatch(/Shared connection|Stays/u);
+  });
+
+  it("counts its threads and its worker, and lists what is removed", async () => {
     mountDialog(
-      [BOT, THREAD, WORKER],
+      [BOT, THREAD, THREAD_TWO, THREAD_THREE, WORKER],
       createRulesServer([
         webhookRule("rule-1", "Alerts"),
         webhookRule("rule-2", "Deploys"),
@@ -248,14 +276,37 @@ describe("<DeleteBotDialog /> what goes with the bot", () => {
     );
     await screen.findByRole("list", { name: "Triggers" });
     expect(
-      screen.getByText("Deleted with it").nextElementSibling?.textContent,
-    ).toBe("1 thread, 1 worker");
+      within(screen.getByTestId("confirm-destructive-dialog")).getAllByText(
+        "Deleted with it",
+      ),
+    ).toHaveLength(1);
+    expect(
+      screen.getByText("Deleted with it").parentElement?.textContent,
+    ).toContain("Chat history, 3 threads, 1 worker");
+    expect(screen.queryByText("Shared connection")).toBeNull();
+    expect(screen.queryByText("Stays")).toBeNull();
     expect(removedRows("Triggers")).toEqual([
       "WebhookAlerts",
       "WebhookDeploys",
     ]);
     expect(removedRows("Channels")).toEqual(["Slack@releasebot"]);
     expect(screen.getByText("This can't be undone.")).not.toBeNull();
+  });
+
+  it("names the bot’s own Linear app under Channels", async () => {
+    const server = createRulesServer([linearChannelRule(BOT_ID)]);
+    server.linearApp = Promise.resolve({
+      kind: "ok",
+      answer: { op: "linear-app.get", ...linearApp("Reviewer") },
+    });
+    mountDialog([BOT], server, () => undefined);
+    await waitFor(() =>
+      expect(removedRows("Channels")).toEqual(["LinearReviewer"]),
+    );
+    expect(server.requests).toContainEqual({
+      op: "linear-app.get",
+      bot: { taskId: TASK_ID, botOwnerKey: BOT_OWNER, botChatId: BOT_ID },
+    });
   });
 
   it("lists a bot's name in Jira as a channel, and no trigger", async () => {
@@ -279,10 +330,10 @@ describe("<DeleteBotDialog /> what goes with the bot", () => {
   });
 
   it.each([
-    { chats: [BOT, WORKER], counts: "1 worker" },
-    { chats: [BOT], counts: undefined },
+    { chats: [BOT, WORKER], counts: "Chat history, 1 worker" },
+    { chats: [BOT], counts: "Chat history" },
   ])(
-    "lists nothing with nothing in use, beside it: $counts",
+    "lists history and only the children that exist: $counts",
     async ({ chats, counts }) => {
       mountDialog(chats, createRulesServer([]), () => undefined);
       await waitFor(() => expect(confirmButton().disabled).toBe(false));

@@ -85,6 +85,7 @@ export const CONNECTOR_LIST_COPY = {
     withPlace("Jira connected", siteUrls.map(jiraSiteName).join(", ") || null),
   openJira: "Open Jira",
   notConnected: "Not connected",
+  noBrowserLogin: "This connector doesn’t offer a browser login",
   notLoggedIn: (address: string) => `Not logged in · ${address}`,
   off: (address: string | null) => withPlace("Off", address),
   unfinished: "Setup not finished",
@@ -102,8 +103,6 @@ export const CONNECTOR_LIST_COPY = {
   noLinearTeams: (place: string | null) =>
     `${withPlace("Connected", place)} · No Linear teams yet`,
   openLinear: "Open Linear",
-  unnamedBot: "When no bot is named",
-  nobody: "Nobody",
   /** Its sign-in ended there. Only a Reconnect brings it back. */
   accessEnded: (name: string, place: string | null) =>
     withPlace(`${name} ended the access`, place),
@@ -357,6 +356,8 @@ const OWN_OPTIONS_AFTER: Readonly<Record<string, string>> = {
   docker: "compose",
 };
 
+const POWERSHELL = /^(?:powershell|pwsh)$/i;
+
 function programName(word: string): string {
   return (word.split(/[\\/]/).at(-1) ?? "").replace(/\.(?:cmd|exe)$/i, "");
 }
@@ -373,6 +374,7 @@ function shownWords(
   const shown: string[] = [];
   let previous = before.at(-1) ?? "";
   let ownOptions = startsOwnOptions(before.at(-2) ?? "", previous);
+  let inPowerShell = POWERSHELL.test(programName(previous));
   for (const word of args) {
     const kept =
       ownOptions &&
@@ -383,7 +385,9 @@ function shownWords(
     shown.push(kept || afterOwn ? word : shownWord(previous, word, hide));
     ownOptions =
       startsOwnOptions(previous, word) || (ownOptions && (kept || afterOwn));
-    previous = word;
+    inPowerShell ||= POWERSHELL.test(programName(word));
+    // PowerShell takes `-C` for `-c`. Elsewhere, as in git, it is a folder.
+    previous = inPowerShell && word === "-C" ? "-c" : word;
   }
   return shown;
 }
@@ -769,8 +773,9 @@ export function connectorFailureLine(
     case "mcp_server_not_found":
       return final("The connector was removed");
     case "oauth_client_unconfigured":
-    case "oauth_not_enabled":
       return final(`${name} has no browser login. Use an API key`);
+    case "oauth_not_enabled":
+      return final(CONNECTOR_LIST_COPY.noBrowserLogin);
     case "connector_credential_conflict":
       return final("Remove the existing credential before connecting.");
     case "github_connect_required":

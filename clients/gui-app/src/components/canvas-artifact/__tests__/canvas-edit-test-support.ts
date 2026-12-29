@@ -158,6 +158,7 @@ export function canvasCommentView(
     sourceForBoard: () => null,
     revealBoard: () => true,
     notePages: new Map(),
+    placedBoards: new Map(),
     placedNotesOn: () => new Map(),
     revealCanvasPin: () => true,
     clearNodeSelection: () => undefined,

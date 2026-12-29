@@ -16,6 +16,7 @@ import {
   draftTabIntent,
   newMarkedDraftTabIntent,
 } from "@/lib/tab-navigation/intents";
+import { deferDraftUntilBound } from "@/lib/drafts/defer-draft-until-bound";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import {
@@ -90,6 +91,7 @@ export function openIntroDraft(
   navigate: UseNavigateResult<string>,
   options: { readonly replace: boolean } | undefined,
 ): void {
+  if (deferDraftUntilBound(() => openIntroDraft(navigate, options))) return;
   const existing = openNewTaskDraftId();
   if (existing !== null) {
     navigateToTabIntent(navigate, draftTabIntent(existing), options);
@@ -112,6 +114,10 @@ export function openIntroDraftWithText(
   text: string,
   hostIds: readonly string[] | null,
 ): void {
+  if (
+    deferDraftUntilBound(() => openIntroDraftWithText(navigate, text, hostIds))
+  )
+    return;
   const { hostId: current, byRule } = readComposerPlacementSnapshot(null);
   let hostId = current;
   if (hostIds !== null) {

@@ -195,6 +195,18 @@ export interface ComposerPickerState {
    */
   readonly clientRect: ComposerPickerClientRect | null;
   /**
+   * Live viewport rect of the selection head (`coordsAtPos(selection.head)`),
+   * used for scroll-clipping dismissal so a wrapped multi-line query dismisses
+   * as soon as the caret itself scrolls out of its container.
+   */
+  readonly caretRect: ComposerPickerClientRect | null;
+  /**
+   * DOM element anchoring the suggestion (typically the editor root), passed
+   * as Floating UI's `contextElement` so nested scroll containers reposition
+   * the menu with the caret.
+   */
+  readonly anchorElement: Element | null;
+  /**
    * Known slash commands for this composer's harness as a map of lowercased
    * name → the catalog option, or null until the command catalog has loaded.
    * Populated eagerly by `useComposerPickerItems` so the raw-text converters can
@@ -216,6 +228,7 @@ export interface ComposerPickerState {
    * hook-owned like `knownSlashCommands`, so it survives close/reset.
    */
   readonly onMentionPick: ((entry: MentionMenuEntry) => void) | null;
+  readonly confirmPick: ComposerPickConfirm | null;
   /**
    * The box takes text only (`TextOnlyBoxGate`): `@`, `/` and `$` are
    * characters, and nothing typed or pasted becomes more than plain lines
@@ -244,6 +257,10 @@ export interface ComposerPickerState {
   readonly sessionId: number | null;
 }
 
+type ComposerPickConfirm = (
+  item: ComposerPickerItem,
+) => Promise<boolean> | null;
+
 export interface ComposerPickerActions {
   readonly openPicker: (input: {
     readonly sessionId: number;
@@ -256,6 +273,8 @@ export interface ComposerPickerActions {
     readonly dismiss: (() => void) | null;
     readonly focusEditor: ((resumeText: string | null) => void) | null;
     readonly clientRect: ComposerPickerClientRect | null;
+    readonly caretRect?: ComposerPickerClientRect | null;
+    readonly anchorElement?: Element | null;
   }) => void;
   readonly updateRange: (input: {
     readonly sessionId: number;
@@ -298,12 +317,14 @@ export interface ComposerPickerActions {
   readonly setActiveIndex: (index: number) => void;
   readonly moveActive: (direction: 1 | -1) => void;
   readonly commitActiveItem: () => boolean;
+  readonly pickPending: () => boolean;
   readonly setKnownSlashCommands: (
     commands: ReadonlyMap<string, SlashCommand> | null,
   ) => void;
   readonly setMentionPickObserver: (
     observer: ((entry: MentionMenuEntry) => void) | null,
   ) => void;
+  readonly setConfirmPick: (confirm: ComposerPickConfirm | null) => void;
   readonly setTextOnly: (textOnly: boolean) => void;
   readonly setOwnChatId: (chatId: string | null) => void;
   /** Unconditional close, for callers that are not a suggestion session. */
@@ -342,22 +363,21 @@ const INITIAL_STATE: ComposerPickerState = {
   retryLoad: null,
   stepChrome: null,
   clientRect: null,
+  caretRect: null,
+  anchorElement: null,
   knownSlashCommands: null,
   onMentionPick: null,
+  confirmPick: null,
   textOnly: false,
   ownChatId: null,
 };
 
 /** The state a composer's hooks own, which a popover's close keeps. */
-function hookOwned(
-  state: ComposerPickerState,
-): Pick<
-  ComposerPickerState,
-  "knownSlashCommands" | "onMentionPick" | "textOnly" | "ownChatId"
-> {
+function hookOwned(state: ComposerPickerState) {
   return {
     knownSlashCommands: state.knownSlashCommands,
     onMentionPick: state.onMentionPick,
+    confirmPick: state.confirmPick,
     textOnly: state.textOnly,
     ownChatId: state.ownChatId,
   };
@@ -395,6 +415,16 @@ function isMentionPick(entry: MentionMenuEntry): boolean {
     kind === "mention-user" ||
     kind === "attach-tab-preview"
   );
+}
+
+function commitItem(state: ComposerPickerState, item: ComposerPickerItem) {
+  if (
+    state.onMentionPick !== null &&
+    item.kind === "mention" &&
+    isMentionPick(item.entry)
+  )
+    state.onMentionPick(item.entry);
+  state.commit?.(item);
 }
 
 function stepIdOf(step: MentionFlowStep): string {
@@ -465,7 +495,46 @@ function findEnabledIndex(
   return null;
 }
 
+const menuElements = new WeakMap<ComposerPickerStore, HTMLElement>();
+let activeMenuStore: ComposerPickerStore | null = null;
+
+/**
+ * Registers the DOM root of `store`'s mounted menu for scoped chrome lookup,
+ * dismissing any other currently mounted menu so only one composer menu is on
+ * screen at a time. Cleanup on unmount clears the entry so no store is held
+ * past its mounted menu's lifetime.
+ */
+export function registerComposerMenuElement(
+  store: ComposerPickerStore,
+  element: HTMLElement | null,
+): void {
+  if (element === null) {
+    menuElements.delete(store);
+    if (activeMenuStore === store) activeMenuStore = null;
+    return;
+  }
+  const previous = activeMenuStore;
+  activeMenuStore = store;
+  menuElements.set(store, element);
+  if (previous !== null && previous !== store) {
+    const previousState = previous.getState();
+    if (previousState.open) {
+      if (previousState.dismiss !== null) previousState.dismiss();
+      else previousState.close();
+    }
+  }
+}
+
+/** The DOM root of `store`'s mounted menu, or `null` when none is mounted. */
+export function getComposerMenuElement(
+  store: ComposerPickerStore,
+): HTMLElement | null {
+  return menuElements.get(store) ?? null;
+}
+
 export function createComposerPickerStore(): ComposerPickerStore {
+  let openCount = 0;
+  let pending: { open: number } | null = null;
   return createStore<ComposerPickerStoreState>((set, get) => ({
     ...INITIAL_STATE,
 
@@ -480,7 +549,11 @@ export function createComposerPickerStore(): ComposerPickerStore {
       dismiss,
       focusEditor,
       clientRect,
+      caretRect,
+      anchorElement,
     }) => {
+      openCount += 1;
+      pending = null;
       set({
         open: true,
         sessionId,
@@ -505,6 +578,8 @@ export function createComposerPickerStore(): ComposerPickerStore {
         retryLoad: null,
         stepChrome: null,
         clientRect,
+        caretRect: caretRect ?? null,
+        anchorElement: anchorElement ?? null,
       });
     },
 
@@ -533,6 +608,7 @@ export function createComposerPickerStore(): ComposerPickerStore {
       // scope. Drop it now rather than rendering (and accepting commits on)
       // rows whose policy no longer holds for this caret position.
       const scopeChanged = previous.slashScope !== slashScope;
+      if (previous.query !== query || scopeChanged) pending = null;
       set({
         range,
         query,
@@ -550,6 +626,7 @@ export function createComposerPickerStore(): ComposerPickerStore {
     setStep: (step) => {
       const previous = get();
       if (stepIdOf(previous.step) === stepIdOf(step)) return;
+      pending = null;
       set({
         step,
         items: [],
@@ -665,6 +742,8 @@ export function createComposerPickerStore(): ComposerPickerStore {
       set({ activeIndex: next, navigated: true });
     },
 
+    pickPending: () => pending?.open === openCount,
+
     commitActiveItem: () => {
       const state = get();
       if (!state.open || state.commit === null) return false;
@@ -680,14 +759,29 @@ export function createComposerPickerStore(): ComposerPickerStore {
       }
       const item = state.items[state.activeIndex];
       if (pickerItemDisabledReason(item) !== null) return false;
-      if (
-        state.onMentionPick !== null &&
-        item.kind === "mention" &&
-        isMentionPick(item.entry)
-      ) {
-        state.onMentionPick(item.entry);
+      if (state.pickPending()) return false;
+      const confirmed = state.confirmPick?.(item) ?? null;
+      if (confirmed !== null) {
+        const entry = { open: openCount };
+        pending = entry;
+        void confirmed
+          .catch(() => false)
+          .then((ok) => {
+            const current = pending === entry;
+            if (current) pending = null;
+            const cur = get();
+            if (
+              ok &&
+              current &&
+              openCount === entry.open &&
+              cur.open &&
+              cur.commit !== null
+            )
+              commitItem(cur, item);
+          });
+        return false;
       }
-      state.commit(item);
+      commitItem(state, item);
       return true;
     },
 
@@ -699,6 +793,10 @@ export function createComposerPickerStore(): ComposerPickerStore {
     setMentionPickObserver: (observer) => {
       if (get().onMentionPick === observer) return;
       set({ onMentionPick: observer });
+    },
+
+    setConfirmPick: (confirmPick) => {
+      if (get().confirmPick !== confirmPick) set({ confirmPick });
     },
 
     setTextOnly: (textOnly) => {
@@ -716,6 +814,7 @@ export function createComposerPickerStore(): ComposerPickerStore {
     // observer (registered once per composer), neither of which is
     // per-popover-session state.
     close: () => {
+      pending = null;
       set((previous) => ({
         ...INITIAL_STATE,
         ...hookOwned(previous),
@@ -724,6 +823,7 @@ export function createComposerPickerStore(): ComposerPickerStore {
 
     closeSession: (sessionId) => {
       if (get().sessionId !== sessionId) return;
+      pending = null;
       set((previous) => ({
         ...INITIAL_STATE,
         ...hookOwned(previous),
@@ -731,6 +831,7 @@ export function createComposerPickerStore(): ComposerPickerStore {
     },
 
     reset: () => {
+      pending = null;
       set((previous) => ({
         ...INITIAL_STATE,
         ...hookOwned(previous),

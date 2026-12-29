@@ -21,7 +21,7 @@ export function InstalledComputerPicker(props: {
   const { openSettings } = useSystemTabModalActions();
   useRegisteredHostsPollLiveness();
   return (
-    <div ref={ref} className="w-[clamp(11rem,22vw,17rem)] max-w-full">
+    <div ref={ref} className="w-44 max-w-full">
       <HostSwitcher
         hosts={hosts}
         selected={scope.host}

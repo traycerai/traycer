@@ -51,6 +51,7 @@ import {
   restoreTaskFollowUps,
   taskFollowUpBlocks,
   selectInitialChatHandoff,
+  selectSentDraftQueue,
   selectSettledFollowUpIds,
   selectUnsettledFollowUps,
   trackChatView,
@@ -167,18 +168,21 @@ export function useInitialChatHandoffDriver(
     handle,
     nodeId,
     draftTarget,
-    scope,
+    scope: taskScope,
     profileUserId,
     getDraftBlobBridgeSupported,
     isQueueEditOpen,
     supplyFiles,
   } = options;
-  const { handoff, firstUnsettled, openingSettled } =
+  const { handoff, scope, firstUnsettled, openingSettled } =
     useInitialChatHandoffStore(
       useShallow((state) => {
-        const current = selectInitialChatHandoff(state, scope);
+        const current =
+          selectSentDraftQueue(state, taskScope, nodeId) ??
+          selectInitialChatHandoff(state, taskScope);
         return {
           handoff: current,
+          scope: current?.sentDraftId === undefined ? taskScope : current,
           firstUnsettled:
             current?.chatId === nodeId
               ? selectUnsettledFollowUps(state, current).at(0)
@@ -301,11 +305,7 @@ export function useInitialChatHandoffDriver(
       readState: handle.store.getState,
       step,
     };
-    if (
-      step.kind === "consume" &&
-      handoff?.opening &&
-      !desktopUndeliveredSends()
-    )
+    if (step.kind === "consume" && needsStorageTurn(handoff))
       return consumeBrowserOpening(input, handoff, lifetime);
     applyInitialChatHandoffStep(input);
   }, [
@@ -853,7 +853,7 @@ function deliverFollowUps(
       clientActionId: item.clientActionId,
       content: prepared.content,
       sender: { type: "user", userId: owner },
-      settings: handoff.settings,
+      settings: item.settings ?? handoff.settings,
       accountContext: item.accountContext ?? handoff.accountContext,
       worktreeIntent: null,
       deliveryPolicy,
@@ -1029,6 +1029,16 @@ function openingTakesFollowUps(
   );
 }
 
+function needsStorageTurn(
+  row: InitialChatHandoff | null,
+): row is InitialChatHandoff {
+  if (!row) return false;
+  return (
+    row.sentDraftId !== undefined ||
+    (row.opening !== undefined && !desktopUndeliveredSends())
+  );
+}
+
 function consumeBrowserOpening(
   input: ApplyInitialChatHandoffStepInput,
   handoff: InitialChatHandoff,
@@ -1037,7 +1047,8 @@ function consumeBrowserOpening(
   if (
     !supportsExclusiveDraftWrites() ||
     lifetime?.owner !== handoff.userId ||
-    !openingTakesFollowUps(input, handoff)
+    (handoff.sentDraftId === undefined &&
+      !openingTakesFollowUps(input, handoff))
   )
     return undefined;
   let active = true;

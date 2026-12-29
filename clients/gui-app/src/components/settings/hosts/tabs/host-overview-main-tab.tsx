@@ -120,6 +120,7 @@ export function HostOverviewMainTab(
         <LocalUpgradeCard hostId={props.hostId} hostName={props.hostName} />
       ) : null}
       <HostOverviewAttention
+        hostId={props.hostId}
         hostName={props.hostName}
         isLocalMachine={props.scope.host?.isLocalMachine ?? false}
         isSandbox={props.sandbox !== null}

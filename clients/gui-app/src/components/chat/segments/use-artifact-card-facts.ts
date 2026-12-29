@@ -6,7 +6,7 @@ import {
   useEpicFileArtifactViewer,
 } from "@/lib/epic-selectors";
 import type { ArtifactFileViewer } from "@/lib/files/artifact-file-viewer";
-import { projectionDisplaysArtifactRecords } from "@/lib/registries/artifact-index-seam";
+import { wholeListArtifactAnswer } from "@/lib/registries/artifact-index-seam";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import {
   useArtifactIndexDisplaySession,
@@ -16,6 +16,7 @@ import { useDrawnIndexArtifact } from "@/stores/epics/artifact-index/use-drawn-i
 import {
   artifactPinView,
   useHeldIndexPin,
+  usePinAnswerConfirmed,
 } from "@/stores/epics/artifact-index/use-artifact-pin";
 import {
   drawableIndexArtifact,
@@ -56,7 +57,7 @@ export interface ArtifactCardFacts {
   /** The viewer a file opens in, for its glyph; `null` for another kind. */
   readonly fileViewer: ArtifactFileViewer | null;
   /**
-   * Whether an artifact neither live nor deleted reads as deleted. A whole
+   * Whether an artifact neither live nor deleted reads as deleted. A current whole
    * list holds every artifact, so there it does. Anywhere else such an
    * artifact is unanswered or unknown, and the card keeps its label.
    */
@@ -89,13 +90,16 @@ export function useArtifactCardFacts(
   const active = useArtifactIndexSession();
   const display = useArtifactIndexDisplaySession();
   const pin = useHeldIndexPin(display, artifactId, "row");
+  const confirmed = usePinAnswerConfirmed(active, artifactId);
   const legacyId = display === null ? artifactId : null;
   const projected = useArtifactById(legacyId);
   const projectedTombstone = useEpicDeletedArtifact(legacyId);
   const projectedViewer = useEpicFileArtifactViewer(legacyId);
-  const holdsWholeList = useMaybeEpicStore(
-    projectionDisplaysArtifactRecords,
-    projectionDisplaysArtifactRecords(null),
+  const wholeListSaysDeleted = useMaybeEpicStore(
+    (state) =>
+      legacyId !== null &&
+      wholeListArtifactAnswer(state, legacyId) === "deleted",
+    false,
   );
   const view = artifactPinView(pin, "row");
   const shown = useDrawnIndexArtifact(
@@ -107,13 +111,9 @@ export function useArtifactCardFacts(
       shown: projected,
       tombstone: projectedTombstone,
       fileViewer: projectedViewer,
-      absenceIsDeletion: holdsWholeList,
+      absenceIsDeletion: wholeListSaysDeleted,
     };
   }
-  const confirmed =
-    active !== null &&
-    artifactId !== null &&
-    active.pinAnswerConfirmed(artifactId);
   // While the pin waits, the last answer this device heard draws it.
   const answer = view.state === "pending" ? view.previous : view;
   const marker = answer?.state === "deleted" ? answer.marker : null;
@@ -132,6 +132,6 @@ export function useArtifactCardFacts(
                 : null,
           },
     fileViewer: pinnedFileViewer(pin),
-    absenceIsDeletion: false,
+    absenceIsDeletion: answer?.state === "deleted",
   };
 }

@@ -1,3 +1,4 @@
+import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import {
   memo,
   useCallback,
@@ -211,7 +212,7 @@ function VisibleSweepHost(props: {
   const { row, reportRequester } = props;
   const hostId = row.host.hostId;
   const requester = useHostClientForHostId(hostId);
-  const client = requester?.getActiveHostId() === hostId ? requester : null;
+  const client = useRequesterHostId(requester) === hostId ? requester : null;
   const refused = client === null;
   useLayoutEffect(() => {
     if (!refused) return;

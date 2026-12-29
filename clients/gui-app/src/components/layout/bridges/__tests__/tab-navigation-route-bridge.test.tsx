@@ -62,6 +62,7 @@ import {
   applyLandingDraftDesktopProjection,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
+import * as landingDrafts from "@/stores/home/landing-draft-store";
 import * as DesktopTabsPersistence from "@/stores/tabs/desktop-tabs-persistence";
 import * as preferenceStorage from "@/lib/persist/preference-storage";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -345,6 +346,59 @@ function seedRestoredRoute(route: string | null): void {
     return value;
   });
 }
+
+it.each([true, false])(
+  "follows a kept draft only when it replaces the routed tab (selected %s)",
+  (selected) => {
+    const blank = { kind: "draft", id: "blank" } as const;
+    const source = { kind: "draft", id: "original" } as const;
+    const kept = { kind: "draft", id: "kept" } as const;
+    const show = (draft: typeof source | typeof kept) => {
+      const refs = [blank, draft];
+      useTabsStore.setState({
+        items: refs.map((ref) => ({ kind: "tab", id: tabItemId(ref), ref })),
+        stripOrder: refs,
+        activeItemId: tabItemId(selected ? draft : blank),
+      });
+    };
+    const drafts = useLandingDraftStore.getState();
+    drafts.createDraftWithId(blank.id, null);
+    drafts.createDraftWithId(source.id, null);
+    show(source);
+    const pathname = draftPathname(selected ? source.id : blank.id);
+    testState.routerLocation = { ...testState.routerLocation, pathname };
+    testState.historyLocation = {
+      ...testState.historyLocation,
+      href: pathname,
+    };
+    render(<TabNavigationRouteBridge />);
+    testState.navigate.mockClear();
+    vi.spyOn(landingDrafts, "replacedSiblingId").mockImplementation((row) =>
+      row.id === kept.id ? source.id : undefined,
+    );
+    act(() => {
+      drafts.createDraftWithId(kept.id, null);
+      useLandingDraftStore.setState((state) => ({
+        drafts: state.drafts.filter((row) => row.id !== source.id),
+      }));
+      show(kept);
+    });
+    expect(useTabsStore.getState().activeItemId).toBe(
+      tabItemId(selected ? kept : blank),
+    );
+    if (!selected) {
+      expect(testState.navigate).not.toHaveBeenCalled();
+      return;
+    }
+    expect(testState.navigate).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        to: "/draft/$draftId",
+        params: { draftId: kept.id },
+        replace: true,
+      }),
+    );
+  },
+);
 
 describe("TabNavigationRouteBridge restored-route replacement", () => {
   it("keeps the bookkeeping replace unobserved even with a navigation blocker registered", async () => {
@@ -927,6 +981,17 @@ describe("TabNavigationRouteBridge restored-route replacement", () => {
         action: { type: "PUSH" },
       });
       testState.hydrated = true;
+      rerender(<TabNavigationRouteBridge />);
+    });
+    expect(useLandingDraftStore.getState().drafts).toEqual([]);
+    act(() => {
+      const settled = {
+        ...initial,
+        landingRoutePending: false,
+        landingAdmissionId: 41,
+      };
+      DesktopTabsPersistence.hydrateDesktopTabs(settled, true, null);
+      DesktopTabsPersistence.observeDesktopLandingRoute(settled);
       rerender(<TabNavigationRouteBridge />);
     });
     expect(useLandingDraftStore.getState().drafts).toHaveLength(1);

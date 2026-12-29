@@ -12,6 +12,7 @@
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
 import {
   createImagePreparationSession,
+  ImagePreparationStopped,
   PREPARED_IMAGE_MAX_BYTES,
   PREPARED_IMAGE_POLICY,
   type ImagePreparationSession,
@@ -32,12 +33,8 @@ export type { ImagePreparationSession };
  * re-ingests a draft's pending nodes). Awaiting inside each job serializes
  * nothing, since the jobs do not await each other.
  *
- * It belongs to the SESSION rather than to the module for blast radius: a
- * preparation is not time-bounded (neither `createImageBitmap` nor `toBlob`
- * takes a timeout), so a process-wide queue would let one wedged decode block
- * image paste in every composer in the window. A session is owned by a
- * composer mount, which keeps a wedged decode confined to the surface whose
- * decode wedged.
+ * One queue per mount keeps a slow decode from delaying another composer.
+ * Each picture gets its own deadline once the previous one settles.
  */
 export function createComposerImagePreparationSession(): ImagePreparationSession {
   const session = createImagePreparationSession({
@@ -134,7 +131,8 @@ export async function prepareComposerImageBytesOrRefuse(
         byHashEligible: true,
       },
     };
-  } catch {
+  } catch (error) {
+    if (error instanceof ImagePreparationStopped) throw error;
     if (bytes.byteLength <= PREPARED_IMAGE_MAX_BYTES) {
       return {
         kind: "prepared",

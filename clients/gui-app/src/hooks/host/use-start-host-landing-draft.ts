@@ -1,3 +1,5 @@
+import { deferDraftUntilBound } from "@/lib/drafts/defer-draft-until-bound";
+import { desktopSavedTabsPending } from "@/stores/tabs/desktop-landing-admission";
 import { useCallback } from "react";
 import { useNavigate, type UseNavigateResult } from "@tanstack/react-router";
 import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
@@ -37,8 +39,9 @@ export function useStartHostLandingDraft(
   const restoreWorkspace = options?.restoreWorkspace ?? true;
   const navigate = useNavigate();
   const start = useCallback(
-    (content: JsonContent): boolean => {
+    function open(content: JsonContent): boolean {
       if (hostId === null) return false;
+      if (deferDraftUntilBound(() => open(content))) return true;
       const draftId = installHostLandingDraft({
         hostId,
         content,
@@ -59,6 +62,8 @@ export function installHostLandingDraft(input: {
   readonly requirePublishedLease: boolean;
   readonly restoreWorkspace: boolean;
 }): string | null {
+  // Direct sends must leave the message in the form for the person to retry.
+  if (desktopSavedTabsPending()) return null;
   const { hostId, content } = input;
   const authority = useSelectionAuthorityStore.getState();
   if (

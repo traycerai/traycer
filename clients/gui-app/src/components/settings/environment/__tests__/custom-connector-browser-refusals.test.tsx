@@ -7,6 +7,8 @@ import {
   KEY,
   mountFormAuthn,
   NEW_ID,
+  openForm,
+  paste,
   press,
   SAVED_ID,
   type,
@@ -53,6 +55,26 @@ describe("A browser login of the custom connector form that goes wrong", () => {
     });
     expect(dialog().getByText("Couldn't cancel")).toBeTruthy();
     expect(screen.queryByText("Sign-in wasn’t finished")).toBeNull();
+  });
+
+  it("keeps the chosen login when the connector offers no browser login", async () => {
+    const { fake } = await mountBrowserForm({
+      prepare: () => wireRefusal(403, "oauth_not_enabled", null),
+    });
+    fake.check = () => checked({ signIn: "none" });
+    await openForm();
+    paste(ADDRESS);
+    await dialog().findByText("No login needed");
+
+    fireEvent.click(dialog().getByRole("radio", { name: "Browser login" }));
+    press("Connect");
+
+    await dialog().findByText("This connector doesn’t offer a browser login");
+    expect(
+      dialog().getByRole("radio", { name: "Browser login", checked: true }),
+    ).toBeTruthy();
+    expect(dialog().getByRole("radio", { name: "API key" })).toBeTruthy();
+    expect(dialog().getByRole("radio", { name: "No login" })).toBeTruthy();
   });
 
   it("comes back filled with the reason when the sign-in is refused, with no key dialog over it", async () => {

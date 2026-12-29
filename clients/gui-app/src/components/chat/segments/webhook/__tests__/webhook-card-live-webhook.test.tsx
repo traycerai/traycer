@@ -100,7 +100,13 @@ describe("WebhookCardLive, the webhook itself", () => {
     await user.click(await findButton("More for Alerts"));
     expect(
       screen.getAllByRole("menuitem").map((item) => item.textContent),
-    ).toEqual(["Recent requests", "Key", "Edit", "Remove"]);
+    ).toEqual([
+      "Recent requests",
+      "Key",
+      "Copy example request",
+      "Edit",
+      "Remove",
+    ]);
 
     await user.keyboard("{Escape}");
     await gate.release();
@@ -479,7 +485,7 @@ describe("WebhookCardLive, without the list", () => {
     expect(screen.getByRole("status").textContent).toBe(
       "Couldn’t add the webhook",
     );
-    expect(screen.queryByText("Adding")).toBeNull();
+    expect(screen.queryByText("Preparing")).toBeNull();
     expect(screen.queryByRole("button")).toBeNull();
     expect(calls).toEqual([]);
   });
@@ -616,7 +622,7 @@ describe("WebhookCardLive, without the list", () => {
 
     expect(
       screen.getAllByRole("menuitem").map((item) => item.textContent),
-    ).toEqual(["Key", "Pause", "Remove"]);
+    ).toEqual(["Key", "Copy example request", "Pause", "Remove"]);
   });
 
   it("names the bot's computer, not its thread's, for requests that wait", async () => {

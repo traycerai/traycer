@@ -10,14 +10,12 @@ import {
 } from "@/lib/task-bots/mascot-mark";
 import type { WhatsNewBot } from "@/stores/onboarding/whats-new-progress-store";
 
-const BOT_NAME_LENGTH = 14;
-
 /** The part worn after `worn`, back to nothing worn after the last. */
 function nextPart(parts: readonly string[], worn: string): string {
   return parts[(parts.indexOf(worn) + 1) % parts.length];
 }
 
-/** Names and dresses the person's first bot. */
+/** Dresses the person's first bot. */
 export function WhatsNewMaker(props: {
   readonly bot: WhatsNewBot;
   readonly onBot: (bot: WhatsNewBot) => void;
@@ -27,25 +25,9 @@ export function WhatsNewMaker(props: {
   const color = bot.look.color ?? MASCOT_DEFAULT_COLORS[0].hex;
   const accessory = bot.look.accessory ?? "none";
   const eyewear = bot.look.eyewear ?? "none";
-  const wear = (look: ChatAppearance): void => onBot({ ...bot, look });
+  const wear = (look: ChatAppearance): void => onBot({ look });
   return (
     <div className="whats-new-maker">
-      <label className="whats-new-name">
-        Name
-        <input
-          // The field keeps what is typed, blanks included; the bot's name is
-          // what remains after trimming.
-          defaultValue={bot.name}
-          maxLength={BOT_NAME_LENGTH}
-          autoComplete="off"
-          spellCheck={false}
-          enterKeyHint="done"
-          onChange={(event) => onBot({ ...bot, name: event.target.value })}
-          onKeyDown={(event) => {
-            if (event.key === "Enter") event.currentTarget.blur();
-          }}
-        />
-      </label>
       <div className="whats-new-row" role="group" aria-label="Shape">
         {MASCOT_SHAPES.map((each) => (
           <button

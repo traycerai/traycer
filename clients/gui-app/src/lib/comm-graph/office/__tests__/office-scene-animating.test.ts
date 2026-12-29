@@ -1,6 +1,7 @@
+import { busyAgentIds } from "@/lib/comm-graph/office/__tests__/busy-agent-ids";
 import { describe, expect, it } from "vitest";
 import { layoutOffice } from "@/lib/comm-graph/office/office-layout";
-import { partitionOfficePopulation } from "@/lib/comm-graph/office/office-population";
+import { shownOfficePopulation } from "@/lib/comm-graph/office/__tests__/office-population-fixtures";
 import { OfficeScene } from "@/lib/comm-graph/office/office-scene";
 import { OFFICE_VIEWS } from "@/lib/comm-graph/office/views/office-view";
 import { agentAppearance } from "@/lib/comm-graph/office/office-appearance";
@@ -21,9 +22,12 @@ import type { OfficeView } from "@/lib/comm-graph/office/views/office-view";
 
 /** The Floor's painter, wrapped around a plain layout function. */
 function testView(
-  plan: (agents: ReadonlyArray<OfficeAgentInput>) => OfficeLayout,
+  plan: (agents: ReadonlyArray<OfficeAgentInput>, before: null) => OfficeLayout,
 ): OfficeView {
-  return { ...OFFICE_VIEWS.floor, plan: (planInput) => plan(planInput.agents) };
+  return {
+    ...OFFICE_VIEWS.floor,
+    plan: (planInput) => plan(planInput.agents, null),
+  };
 }
 
 /** Large enough to hold every fixture in this file with room to spare. */
@@ -67,10 +71,9 @@ function input(overrides: Partial<OfficeSceneInput>): OfficeSceneInput {
     agents,
     visibleAgentIds: BOTH,
     statusById,
-    partition: partitionOfficePopulation({
+    partition: shownOfficePopulation({
       agents,
-      statusById,
-      previous: null,
+      namedAgentIds: busyAgentIds(statusById),
     }),
     activityById: new Map<string, number>(),
     viewport: { width: 1000, height: 700 },
@@ -134,7 +137,7 @@ function onlyKinds(
   kinds: ReadonlyArray<string>,
 ): (agents: ReadonlyArray<OfficeAgentInput>) => OfficeLayout {
   return (agents) => {
-    const base = layoutOffice(agents);
+    const base = layoutOffice(agents, null);
     return {
       ...base,
       floors: base.floors.map((entry) => ({
@@ -155,7 +158,7 @@ function onlyKinds(
  */
 const BIN_CREW: ReadonlyArray<OfficeAgentInput> = [agent("alpha")];
 const BIN_IDS: ReadonlySet<string> = new Set(BIN_CREW.map((one) => one.id));
-const BIN_LAYOUT: OfficeLayout = layoutOffice(BIN_CREW);
+const BIN_LAYOUT: OfficeLayout = layoutOffice(BIN_CREW, null);
 
 function binCrewSeatedRect(agentId: string): OfficeRect {
   const desk = BIN_LAYOUT.desks.get(agentId);
@@ -209,9 +212,9 @@ function paperBallCount(frame: OfficeFrame): number {
  * `input` resolves one status map and hands that same map to the partitioner.
  * Nothing else in this file would notice if the partition were built from an
  * empty map instead: every case below asserts on motion, and a partition with
- * nobody hot in it still produces a floor that moves for other reasons. So the
+ * nobody named in it still produces a floor that moves for other reasons. So the
  * agreement is asserted directly - the members this fixture marks working and
- * attention have to come back hot from the partition it produced.
+ * attention have to come back named from the partition it produced.
  */
 describe("the animating fixture", () => {
   it("partitions the statuses the case passed in, not an empty map", () => {
@@ -222,8 +225,8 @@ describe("the animating fixture", () => {
 
     const { partition } = input({ statusById });
 
-    expect(partition.members.get("alpha")?.hot).toBe(true);
-    expect(partition.members.get("beta")?.hot).toBe(true);
+    expect(partition.members.get("alpha")?.named).toBe(true);
+    expect(partition.members.get("beta")?.named).toBe(true);
   });
 });
 

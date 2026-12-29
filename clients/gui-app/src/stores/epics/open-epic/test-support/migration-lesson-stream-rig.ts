@@ -18,6 +18,8 @@ import type { EpicMigrationLesson } from "@traycer/protocol/host/epic/migration-
 import { absentLaneUnaries } from "./absent-lane-unaries";
 import { openLaneRigOverStatusStream } from "./lane-arm-rig";
 
+const DEFAULT_EPIC_ID = "epic-lane-authority-replacement";
+
 export const EXPECTED_LESSON: EpicMigrationLesson = { state: "expected" };
 export const PENDING_LESSON: EpicMigrationLesson = { state: "pending" };
 export const DUE_LESSON: EpicMigrationLesson = {
@@ -25,6 +27,12 @@ export const DUE_LESSON: EpicMigrationLesson = {
   migratedAt: 42,
   hideForOtherTasks: "off",
 };
+/** Each word as the host says it while the person's tick is on. */
+export const HIDDEN_LESSONS = [
+  { state: "hidden", lesson: { state: "expected" } },
+  { state: "hidden", lesson: { state: "pending" } },
+  { state: "hidden", lesson: { state: "due", migratedAt: 42 } },
+] as const satisfies readonly EpicMigrationLesson[];
 
 export function lessonSnapshot(
   lesson: unknown,
@@ -116,6 +124,11 @@ function streamHarness(minor: number) {
       if (stream === null) throw new Error("status stream was not created");
       stream.notifyStatus("open", null, null);
     },
+    reopen: () => {
+      if (stream === null) throw new Error("status stream was not created");
+      stream.updateSchemaVersion({ major: 1, minor: 6 });
+      stream.notifyStatus("open", null, null);
+    },
     reconnect: (nextMinor: number, frame: StreamFrameEnvelope) => {
       if (stream === null) throw new Error("status stream was not created");
       stream.notifyStatus("reconnecting", null, null);
@@ -137,21 +150,47 @@ function streamHarness(minor: number) {
   };
 }
 
+/** One `epic.retryMigration` request, out until the test settles it. */
+export interface HeldRetry {
+  readonly accept: () => void;
+  readonly refuse: () => void;
+}
+
 export async function openRigWithoutRecords(minor: number) {
+  return openRigWithoutRecordsOfTask(minor, DEFAULT_EPIC_ID);
+}
+
+export async function openRigWithoutRecordsOfTask(
+  minor: number,
+  epicId: string,
+) {
   const transport = streamHarness(minor);
+  const retries: HeldRetry[] = [];
+  const retryMigration = (): Promise<void> =>
+    new Promise((resolve, reject) => {
+      retries.push({
+        accept: resolve,
+        refuse: () => reject(new Error("The retry was refused")),
+      });
+    });
   const rig = openLaneRigOverStatusStream(
-    { unaries: absentLaneUnaries() },
+    { unaries: { ...absentLaneUnaries(), retryMigration } },
     transport.factory,
+    epicId,
   );
   onTestFinished(() => rig.handle.dispose());
   rig.openStateLaneSocket();
   transport.open();
   await rig.handle.flush();
-  return { rig, transport };
+  return { rig, transport, retries };
 }
 
 export async function makeRig(minor: number) {
-  const opened = await openRigWithoutRecords(minor);
+  return makeRigOfTask(minor, DEFAULT_EPIC_ID);
+}
+
+export async function makeRigOfTask(minor: number, epicId: string) {
+  const opened = await openRigWithoutRecordsOfTask(minor, epicId);
   const { rig, transport } = opened;
   transport.send(lessonSnapshot(undefined, "lesson-epoch-1", null));
   rig.deliverStateSnapshot("lesson-epoch-1", "cold", 1);

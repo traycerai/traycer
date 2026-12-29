@@ -1,7 +1,179 @@
 diff --git a/dist/editor/editor.js b/dist/editor/editor.js
 --- a/dist/editor/editor.js
 +++ b/dist/editor/editor.js
-@@ -1527,7 +1527,8 @@ class Editor {
+@@ -1,8 +1,9 @@
++import { snapCharacterToGraphemeBoundary } from "./selection.js";
+ import { dequeueRender, queueRender } from "../managers/UniversalRenderingManager.js";
+ import { isGutterUtilityPath } from "../utils/isGutterUtilityPath.js";
+ import { getFiletypeFromFileName } from "../utils/getFiletypeFromFileName.js";
+ import { isSafari } from "../utils/platform.js";
+-import { isMoveCursorShortcut, isPrimaryModifier } from "./platform.js";
++import { isMacLike, isMoveCursorShortcut, isPrimaryModifier } from "./platform.js";
+ import { resolveEditorCommandFromKeyboardEvent, resolveFindAgainShortcut } from "./command.js";
+ import editor_default from "./editor2.js";
+ import { EditStack } from "./editStack.js";
+@@ -95,6 +96,8 @@
+ 	#canMountSelectionAction = true;
+ 	#shouldIgnoreSelectionChange = false;
+ 	#suppressNativeSelectionSync = false;
++	// Where the editor itself last put the browser's selection, until a person moves it.
++	#placedSelection;
+ 	#contentHasFocus = false;
+ 	#replacementFocusRequest;
+ 	#isComposing = false;
+@@ -105,6 +108,7 @@
+ 	#deletedSelectionText = "";
+ 	#reservedSelections;
+ 	#initSelections;
++	#reportedRenderError = false;
+ 	#selections;
+ 	#matches;
+ 	#scrollingToLine;
+@@ -218,6 +222,46 @@
+ 	getText() {
+ 		return this.#textDocument?.getText() ?? "";
+ 	}
++	// Only the attached editor can confirm the version the next keystroke will edit.
++	refreshCleanFile(previous, next) {
++		const doc = this.#textDocument;
++		if (this.#isDiff || !doc || !this.#contentElement || !this.#tokenizer || doc.getText() !== previous) return false;
++		if (this.#isComposing || this.#isContentMouseDown || this.#isGutterMouseDown || this.#searchPanel || this.#selections?.some(s => !isCollapsedSelection(s))) return false;
++		// Keep carets in the unchanged prefix or suffix anchored to the same text.
++		let prefix = 0;
++		if (!next.endsWith(previous)) while (prefix < previous.length && previous[prefix] === next[prefix]) prefix++;
++		let suffix = 0;
++		while (suffix < previous.length - prefix && suffix < next.length - prefix && previous.at(-1 - suffix) === next.at(-1 - suffix)) suffix++;
++		const offsets = this.#selections?.map(s => doc.offsetAt(s.start));
++		const before = this.#selections;
++		const paint = (change, selections) => {
++			this.#applyChange(change, selections, void 0, { fromDisk: true, skipFocus: true });
++			if (this.#contentHasFocus && selections?.length) this.#setWindowSelection(selections.at(-1));
++		};
++		try {
++			const change = doc.replaceText(next);
++			const selections = before?.map((s, i) => {
++				const offset = offsets[i];
++				const position = offset <= prefix ? doc.positionAt(offset)
++					: offset >= previous.length - suffix ? doc.positionAt(offset + next.length - previous.length)
++					: doc.normalizePosition(s.start);
++				position.character = snapCharacterToGraphemeBoundary(doc.getLineText(position.line), position.character);
++				return { ...s, start: position, end: position };
++			});
++			paint(change, selections);
++		} catch (error) {
++			// Some rows may already have changed. Restore the whole document before the next input.
++			const rollback = doc.replaceText(previous);
++			try {
++				paint(rollback, before);
++			} catch {
++				this.#fileInstance.rerender();
++			}
++			return "failed";
++		}
++		doc.commitReset();
++		return doc.getText() === next;
++	}
+ 	getState() {
+ 		const fileInstance = this.#fileInstance;
+ 		return {
+@@ -669,6 +713,7 @@
+ 		this.#lastAccessedCharX = void 0;
+ 	}
+ 	#resetState() {
++		this.#placedSelection = void 0;
+ 		this.#setEditorActiveLineSafe(null);
+ 		this.#gutterWidthCache = void 0;
+ 		this.#contentWidthCache = void 0;
+@@ -740,6 +785,35 @@
+ 			this.#contentHasFocus = false;
+ 			this.#shouldIgnoreSelectionChange = false;
+ 		};
++		const syncNativeSelection = () => {
++			const shadowRoot = this.#fileContainer?.shadowRoot;
++			if (this.#shouldIgnoreSelectionChange || this.#suppressNativeSelectionSync || shadowRoot == null || !this.#contentHasFocus) return;
++			if (this.#selections !== void 0 && this.#selections.length > 1 && !this.#isContentMouseDown) return;
++			const selectionRaw = document.getSelection();
++			if (selectionRaw == null) return;
++			const composedRange = typeof selectionRaw.getComposedRanges === "function" ? selectionRaw.getComposedRanges({ shadowRoots: [shadowRoot] })?.[0] : getShadowRootRange(shadowRoot);
++			if (composedRange === void 0 || !this.#rangeBelongsToEditor(composedRange)) return;
++			let selection = convertSelection(composedRange, 0);
++			if (selection === void 0) return;
++			// The browser may report the editor's own placement after newer keys changed #selections.
++			const placed = this.#placedSelection;
++			if (!this.#isContentMouseDown && placed !== void 0 && comparePosition(placed.start, selection.start) === 0 && comparePosition(placed.end, selection.end) === 0) return;
++			this.#placedSelection = void 0;
++			if (this.#isContentMouseDown && this.#shiftKeyPressed && this.#selections !== void 0 && this.#selections.length > 0) {
++				const primarySelection = this.#selections.at(-1);
++				this.#updateSelections([extendSelection(primarySelection, selection)]);
++				return;
++			}
++			if (this.#isContentMouseDown) if (this.#selectionStart !== void 0) selection = createSelectionFrom(this.#selectionStart, selection);
++			else this.#selectionStart = selection;
++			else if (this.#selectionStart !== void 0) selection.direction = createSelectionFrom(this.#selectionStart, selection).direction;
++			else if (this.#selections !== void 0 && this.#selections.length === 1) {
++				const previous = this.#selections[0];
++				if (comparePosition(previous.start, selection.start) === 0 && comparePosition(previous.end, selection.end) === 0) selection.direction = previous.direction;
++			}
++			if (this.#reservedSelections !== void 0) this.#updateSelections([...this.#reservedSelections.filter((reservedSelection) => !selectionIntersects(reservedSelection, selection)), selection]);
++			else this.#updateSelections([selection]);
++		};
+ 		this.#globalEventDisposes = [
+ 			addEventListener(document, "focusin", (event) => {
+ 				if (!replacementFocusTargetIsContent(event)) cancelReplacementFocus();
+@@ -750,33 +824,11 @@
+ 				capture: true,
+ 				passive: true
+ 			}),
+-			addEventListener(document, "selectionchange", () => {
+-				const shadowRoot = this.#fileContainer?.shadowRoot;
+-				if (this.#shouldIgnoreSelectionChange || this.#suppressNativeSelectionSync || shadowRoot == null || !this.#contentHasFocus) return;
+-				if (this.#selections !== void 0 && this.#selections.length > 1 && !this.#isContentMouseDown) return;
+-				const selectionRaw = document.getSelection();
+-				if (selectionRaw == null) return;
+-				const composedRange = typeof selectionRaw.getComposedRanges === "function" ? selectionRaw.getComposedRanges({ shadowRoots: [shadowRoot] })?.[0] : getShadowRootRange(shadowRoot);
+-				if (composedRange === void 0 || !this.#rangeBelongsToEditor(composedRange)) return;
+-				let selection = convertSelection(composedRange, 0);
+-				if (selection === void 0) return;
+-				if (this.#isContentMouseDown && this.#shiftKeyPressed && this.#selections !== void 0 && this.#selections.length > 0) {
+-					const primarySelection = this.#selections.at(-1);
+-					this.#updateSelections([extendSelection(primarySelection, selection)]);
+-					return;
+-				}
+-				if (this.#isContentMouseDown) if (this.#selectionStart !== void 0) selection = createSelectionFrom(this.#selectionStart, selection);
+-				else this.#selectionStart = selection;
+-				else if (this.#selectionStart !== void 0) selection.direction = createSelectionFrom(this.#selectionStart, selection).direction;
+-				else if (this.#selections !== void 0 && this.#selections.length === 1) {
+-					const previous = this.#selections[0];
+-					if (comparePosition(previous.start, selection.start) === 0 && comparePosition(previous.end, selection.end) === 0) selection.direction = previous.direction;
+-				}
+-				if (this.#reservedSelections !== void 0) this.#updateSelections([...this.#reservedSelections.filter((reservedSelection) => !selectionIntersects(reservedSelection, selection)), selection]);
+-				else this.#updateSelections([selection]);
+-			}, { passive: true }),
++			addEventListener(document, "selectionchange", syncNativeSelection, { passive: true }),
+ 			addEventListener(document, "pointerup", (e) => {
+ 				if (e.pointerType !== "mouse") return;
++				// The browser reports nothing when its caret was already where the click landed.
++				if (e.button === 0 && !(isMacLike() && e.ctrlKey) && this.#isContentMouseDown && !this.#shiftKeyPressed && this.#selectionStart === void 0) syncNativeSelection();
+ 				this.#selectEventDisposes?.forEach((dispose) => dispose());
+ 				this.#selectEventDisposes = void 0;
+ 				if (this.#isGutterMouseDown) {
+@@ -832,6 +884,7 @@
+ 			addEventListener(contentEl, "pointerdown", (e) => {
+ 				this.#canMountSelectionAction = true;
+ 				this.#suppressNativeSelectionSync = false;
++				this.#placedSelection = void 0;
+ 				if (e.pointerType !== "mouse") return;
+ 				if (this.#isDeletedLineTarget(e)) {
+ 					this.#setDeletedTextSelectionActive(true);
+@@ -860,6 +913,7 @@
+ 							end: pos,
+ 							direction: 0
+ 						});
++						this.#placedSelection = void 0;
+ 					}
+ 					this.#shiftKeyPressed = true;
+ 				}
+@@ -1527,7 +1581,8 @@
  		}
  		if (this.#selections !== void 0 || this.#matches !== void 0 || this.#markerRenderer !== void 0) {
  			this.#updateSelections(this.#selections ?? []);
@@ -11,7 +183,46 @@ diff --git a/dist/editor/editor.js b/dist/editor/editor.js
  		}
  		this.#markerRenderer?.removePopover();
  		this.#computeContentOffset(this.#contentElement);
-@@ -2691,8 +2692,7 @@ class Editor {
+@@ -1816,6 +1871,7 @@
+ 		];
+ 		try {
+ 			winSelection.setBaseAndExtent(anchorNode, clampDomOffset(anchorNode, anchorOffset), focusNode, clampDomOffset(focusNode, focusOffset));
++			this.#placedSelection = { start, end };
+ 		} catch (err) {
+ 			console.error("[diffs/editor] failed to update window selection:", err);
+ 		}
+@@ -2562,7 +2618,7 @@
+ 	}
+ 	#applyChange(change, newSelections, newLineAnnotations, options) {
+ 		const fileRef = this.getFile();
+-		const onChange = this.#options.onChange;
++		const onChange = options?.fromDisk ? void 0 : this.#options.onChange;
+ 		if (fileRef !== void 0 && onChange !== void 0) {
+ 			const lineAnnotations = newLineAnnotations ?? this.#lineAnnotations;
+ 			onChange(fileRef, lineAnnotations, {
+@@ -2597,8 +2653,19 @@
+ 				} else shouldUpdateBuffer = true;
+ 			}
+ 		}
+-		this.#rerender(change, newLineAnnotations, renderRange, shouldUpdateBuffer);
+-		if (options?.skipSearchRefresh !== true && this.#searchPanel !== void 0 && this.#matches !== void 0) this.#searchPanel.updateMatches({ syncSelection: false });
++		// The edit is already published. A paint failure must not leave the next key at the old selection.
++		try {
++			this.#rerender(change, newLineAnnotations, renderRange, shouldUpdateBuffer);
++			if (options?.skipSearchRefresh !== true && this.#searchPanel !== void 0 && this.#matches !== void 0) this.#searchPanel.updateMatches({ syncSelection: false });
++		} catch (error) {
++			// Partial rows cannot represent the attached document. Preserve the diff hydration error.
++			if (this.#isDiff && this.#fileInstance.fileDiffCache?.isPartial) throw error;
++			if (!this.#reportedRenderError) {
++				this.#reportedRenderError = true;
++				console.error("[diffs/editor] redraw failed", error);
++			}
++			if (options?.fromDisk) throw error;
++		}
+ 		if (newSelections !== void 0) {
+ 			this.#updateSelections(newSelections);
+ 			if (options?.skipFocus !== true) {
+@@ -2691,8 +2758,7 @@
  		if (cachedY !== void 0) return cachedY;
  		const lineElement = this.#getLineElement(line);
  		if (lineElement === void 0) return -1;
@@ -21,6 +232,121 @@ diff --git a/dist/editor/editor.js b/dist/editor/editor.js
  		this.#lineYCache.set(line, y);
  		return y;
  	}
+diff --git a/dist/editor/selection.js b/dist/editor/selection.js
+--- a/dist/editor/selection.js
++++ b/dist/editor/selection.js
+@@ -190,7 +190,7 @@
+ 		character: landedCharacter > targetLineText.length ? landedCharacter : snapCharacterToGraphemeBoundary(targetLineText, landedCharacter)
+ 	};
+ }
+-function snapCharacterToGraphemeBoundary(lineText, character) {
++export function snapCharacterToGraphemeBoundary(lineText, character) {
+ 	if (character <= 0 || character >= lineText.length) return character;
+ 	const segmenter = getGraphemeSegmenter();
+ 	if (segmenter !== void 0) {
+diff --git a/dist/editor/editor.d.ts b/dist/editor/editor.d.ts
+--- a/dist/editor/editor.d.ts
++++ b/dist/editor/editor.d.ts
+@@ -89,6 +89,7 @@
+   redo(): void;
+   getFile(): FileContents | undefined;
+   getText(): string;
++  refreshCleanFile(previous: string, next: string): boolean | "failed";
+   getState(): EditorState;
+   setState({
+     selections,
+diff --git a/dist/editor/textDocument.js b/dist/editor/textDocument.js
+--- a/dist/editor/textDocument.js
++++ b/dist/editor/textDocument.js
+@@ -18,6 +18,18 @@
+ 		this.#version = version;
+ 		this.#pieceTable = new PieceTable(text);
+ 		this.#editStack = editStack;
++		this.#detectEol();
++	}
++	replaceText(text) {
++		const change = this.#applyResolvedEditsToBuffer([{ start: 0, end: this.getText().length, text }], new PieceTable(text));
++		this.#detectEol();
++		return change;
++	}
++	commitReset() {
++		this.#version++;
++		this.#editStack.clear();
++	}
++	#detectEol() {
+ 		const firstLineBreak = this.#pieceTable.getLineText(0, true);
+ 		if (firstLineBreak.endsWith("\r\n")) this.#eol = "\r\n";
+ 		else if (firstLineBreak.endsWith("\r")) this.#eol = "\r";
+@@ -189,14 +201,16 @@
+ 		for (let i = 0; i < sortedEdits.length - 1; i++) if (sortedEdits[i].end > sortedEdits[i + 1].start) throw new Error("Overlapping text edits are not supported");
+ 		return sortedEdits;
+ 	}
+-	#applyResolvedEditsToBuffer(edits) {
++	#applyResolvedEditsToBuffer(edits, replacement) {
+ 		const previousLineCount = this.#pieceTable.lineCount;
+ 		const editPositions = this.positionsAt(edits.flatMap((edit) => [edit.start, edit.end]));
+ 		const changedLineRange = this.#computeChangedLineRange(edits, editPositions);
+ 		const startPosition = editPositions[0];
+ 		const endPosition = editPositions[editPositions.length - 1];
+ 		const endedAtDocumentEnd = endPosition.line === previousLineCount - 1 && endPosition.character === this.#pieceTable.getLineLength(endPosition.line);
+-		this.#pieceTable.applyEdits(edits);
++		// Compute the ranges against the old table, then release its entire append buffer.
++		if (replacement) this.#pieceTable = replacement;
++		else this.#pieceTable.applyEdits(edits);
+ 		const lineCount = this.#pieceTable.lineCount;
+ 		return {
+ 			changes: edits.map((edit, index) => ({
+diff --git a/dist/editor/tokenizer.js b/dist/editor/tokenizer.js
+--- a/dist/editor/tokenizer.js
++++ b/dist/editor/tokenizer.js
+@@ -8,6 +8,8 @@
+ /** Stoppable code tokenizer for the editor */
+ var EditorTokenizer = class {
+ 	#highlighter;
++	#reportedGrammarError = false;
++	#needsRecolor = false;
+ 	#grammar;
+ 	#mediaQueryList;
+ 	#themeType = "dark";
+@@ -42,11 +44,25 @@
+ 		const { startingLine = 0, totalLines = Infinity } = renderRange ?? {};
+ 		const endLine = Math.min(totalLines === Infinity ? Infinity : startingLine + totalLines, this.#textDocument.lineCount);
+ 		if (this.#grammar === void 0 && !isGrammarlessLanguage(this.#textDocument.languageId)) {
+-			await this.#highlighter.loadLanguage(this.#textDocument.languageId);
+-			if (this.#isCleanedUp) return;
+-			this.#grammar = this.#highlighter.getLanguage(this.#textDocument.languageId);
++			try {
++				await this.#highlighter.loadLanguage(this.#textDocument.languageId);
++				if (this.#isCleanedUp) return;
++				this.#grammar = this.#highlighter.getLanguage(this.#textDocument.languageId);
++			} catch (error) {
++				if (!this.#reportedGrammarError) {
++					this.#reportedGrammarError = true;
++					console.error("[diffs/editor] grammar unavailable", error);
++				}
++				return;
++			}
+ 		}
+ 		this.#ensureActiveTheme();
++		if (this.#needsRecolor && this.#grammar !== void 0) {
++			this.#needsRecolor = false;
++			this.#stateStack = [INITIAL];
++			this.#scheduleBackgroundTokenize(0);
++			return;
++		}
+ 		this.#scheduleStatePrebuild(endLine);
+ 	}, 500);
+ 	#onMessage = ({ data }) => {
+@@ -187,7 +203,8 @@
+ 	tokenize(change, renderRange) {
+ 		this.#ensureGrammar();
+ 		this.#ensureActiveTheme();
+-		if (this.#grammar === void 0 && !isGrammarlessLanguage(this.#textDocument.languageId)) throw new Error(`Grammar for language "${this.#textDocument.languageId}" not loaded`);
++		// #tokenizeLineAt uses plain text until the editor's grammar loads.
++		if (this.#grammar === void 0 && !isGrammarlessLanguage(this.#textDocument.languageId)) this.#needsRecolor = true;
+ 		if (this.#matchBrackets) this.#bracketIgnoredRanges.length = Math.min(this.#bracketIgnoredRanges.length, change.startLine);
+ 		const { lineCount } = this.#textDocument;
+ 		const { startingLine = 0, totalLines = Infinity } = renderRange ?? {};
 diff --git a/dist/components/FileDiff.js b/dist/components/FileDiff.js
 --- a/dist/components/FileDiff.js
 +++ b/dist/components/FileDiff.js
@@ -44,7 +370,18 @@ diff --git a/dist/components/FileDiff.js b/dist/components/FileDiff.js
  		this.expandHunk(hunkIndex, direction, expansionLineCountOverride);
  	};
  	expandHunk = (hunkIndex, direction, expansionLineCountOverride) => {
-@@ -592,10 +598,18 @@ var FileDiff = class {
+@@ -564,7 +570,9 @@
+ 		} catch (error) {
+ 			if (disableErrorHandling) throw error;
+ 			console.error(error);
+-			if (error instanceof Error) this.applyErrorToDOM(error, fileContainer);
++			// Removing a live editor on a failed repaint takes away its keyboard input and undo history.
++			const editing = this.editor != null && this.fileDiffCache?.isPartial === false && this.pre?.querySelector('[contenteditable="true"]') != null;
++			if (error instanceof Error && !editing) this.applyErrorToDOM(error, fileContainer);
+ 		}
+ 		if (!preventEmit) this.emitPostRender();
+ 		return true;
+@@ -592,10 +600,18 @@ var FileDiff = class {
  		const fileDiff = this.fileDiffCache;
  		const lineAnnotations = this.lineAnnotations;
  		const renderRange = this.computeEditorRenderRange(this.renderRange);
@@ -195,6 +532,19 @@ diff --git a/dist/renderers/DiffHunksRenderer.js b/dist/renderers/DiffHunksRende
  	}));
  	if (type !== "additions") context.incrementRowCount(1);
  	context.hunkData.push({
+diff --git a/dist/utils/renderDiffWithHighlighter.js b/dist/utils/renderDiffWithHighlighter.js
+--- a/dist/utils/renderDiffWithHighlighter.js
++++ b/dist/utils/renderDiffWithHighlighter.js
+@@ -250,7 +250,8 @@
+ 			return getLineNodes(highlighter.codeToHast(cleanLastNewline(deletionFile.contents), hastConfig));
+ 		})(),
+ 		additionLines: (() => {
+-			if (additionFile.contents === "") return [];
++			// An emptied editor still has one editable line. Only a missing addition has no rows.
++			if (additionInfo.length === 0) return [];
+ 			hastConfig.lang = additionLang;
+ 			hastConfig.decorations = additionDecorations;
+ 			state.lineInfo = additionInfo;
 diff --git a/dist/utils/createSeparator.js b/dist/utils/createSeparator.js
 --- a/dist/utils/createSeparator.js
 +++ b/dist/utils/createSeparator.js

@@ -171,7 +171,7 @@ export function sourceValue(
       };
 }
 
-export const MADE_HERE: ColumnValue = {
+const MADE_HERE: ColumnValue = {
   key: "here",
   label: "Made here",
   mark: { kind: "made_here" },

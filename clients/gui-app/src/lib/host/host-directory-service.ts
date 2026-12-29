@@ -1,3 +1,4 @@
+import { useHostCredentialStatusStore } from "@/stores/host/host-credential-status-store";
 import { clearHostDoorStateOfKind } from "@/stores/host/host-door-state-store";
 import type { AuthEra } from "@traycer-clients/shared/auth/request-context-provider";
 import {
@@ -550,14 +551,23 @@ export class HostDirectoryService implements IHostDirectoryService {
     // flight on its sockets. An absent host is not an instance. The snapshot
     // carries no start time, so a pid that the same host id reuses goes unseen.
     this.localSubscription = this.runnerHost.onLocalHostChange((snapshot) => {
+      const local = this.localEntry;
+      if (
+        local !== null &&
+        (local.hostId !== snapshot?.hostId ||
+          local.websocketUrl !== snapshot.websocketUrl)
+      )
+        useHostCredentialStatusStore.getState().clear(local.hostId, null);
       if (snapshot !== null) {
         const previous = processReleasedHosts.currentInstance(snapshot.hostId);
         processReleasedHosts.observeInstance(
           snapshot.hostId,
           String(snapshot.pid),
         );
-        if (!processReleasedHosts.isCurrent(previous))
+        if (!processReleasedHosts.isCurrent(previous)) {
           clearHostDoorStateOfKind(snapshot.hostId, "local-record-stalled");
+          useHostCredentialStatusStore.getState().clear(snapshot.hostId, null);
+        }
       }
       // A shell with no local host has no local ENTRY either, whatever a
       // snapshot says: the directory answers for this launch's capability.
@@ -1030,6 +1040,20 @@ export class HostDirectoryService implements IHostDirectoryService {
   knownHostIds(): readonly string[] | null {
     if (!this.hasObservedRemoteListing) return null;
     return this.snapshot().map((entry) => entry.hostId);
+  }
+
+  /**
+   * The computers in the signed-in account's own listing, and this machine also
+   * where that lacks it. `null` until the registry has answered for that
+   * account: until then the rows cannot say who owns this machine, and after a
+   * switch they are still the previous account's. The directory emits nothing at
+   * the switch itself. The same array until a row changes.
+   */
+  listedEntries(): readonly HostDirectoryEntry[] | null {
+    return this.hasObservedRemoteListing &&
+      this.lastCommitIdentity === this.authContextId()
+      ? this.snapshot()
+      : null;
   }
 
   /**

@@ -34,7 +34,7 @@ export interface TableColumns {
 }
 
 const ROW_LINE =
-  "grid w-full items-center gap-x-4 gap-y-1 px-3 py-1.5 text-left text-ui-sm";
+  "grid w-full items-center gap-x-4 gap-y-1 px-3 py-1.5 text-left text-ui-sm @max-3xs/skills:gap-x-1.5 @max-3xs/skills:px-1.5";
 
 export function TableBox(props: {
   readonly label: string;
@@ -65,7 +65,7 @@ export function TableHeads(props: {
       role="row"
       aria-rowindex={1}
       className={cn(
-        "flex min-h-10 flex-wrap items-center gap-x-4 px-3 py-1 text-ui-xs text-muted-foreground @xl/skills:grid",
+        "flex min-h-10 flex-wrap items-center gap-x-4 px-3 py-1 text-ui-xs text-muted-foreground @max-3xs/skills:gap-x-1.5 @max-3xs/skills:px-1.5 @xl/skills:grid",
         props.columns.grid,
       )}
     >
@@ -124,8 +124,9 @@ export function TickableTable(props: {
     <div
       ref={table}
       data-slot={TICKABLE_TABLE}
-      // What the keyboard comes to stops above the bar, which can take two lines.
-      className={cn(ticked && "[&_button]:scroll-mb-28")}
+      // What the keyboard comes to in the table stops above the bar, which can
+      // take two lines. The bar's own buttons are in view already.
+      className={cn(ticked && "[&_[role=table]_button]:scroll-mb-28")}
       onKeyDown={(press) => {
         // In the Settings window its dialog has asked `TickedBar` before.
         if (press.key !== "Escape" || press.defaultPrevented || !ticked) return;
@@ -138,7 +139,7 @@ export function TickableTable(props: {
     >
       <TableBox label={props.label} rowCount={props.rowCount}>
         <TableHeads columns={props.columns}>
-          <span role="columnheader" className="flex">
+          <span role="columnheader" className="flex min-w-4">
             {tickAll === null ? null : <TickAllBox {...tickAll} />}
           </span>
           {props.heads}
@@ -297,7 +298,7 @@ export function TableGroupHeading(props: {
           // heading with it.
           currentTarget.scrollIntoView({ block: "nearest" });
         }}
-        className="flex w-full min-w-0 items-center gap-2 px-3 py-1.5 bg-foreground/3 text-left text-ui-sm outline-none hover:bg-foreground/8 focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset"
+        className="flex w-full min-w-0 items-center gap-2 px-3 py-1.5 @max-3xs/skills:flex-wrap @max-3xs/skills:gap-1 @max-3xs/skills:px-1.5 bg-foreground/3 text-left text-ui-sm outline-none hover:bg-foreground/8 focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset"
       >
         <ChevronRight
           aria-hidden
@@ -348,6 +349,8 @@ export function TableRow({
       className={cn(
         ROW_LINE,
         "group/selectable-row border-t border-border/60",
+        // A wrapped group heading can also cover the controls below the name.
+        "@max-3xs/skills:[&_button]:scroll-mt-20",
         onOpen !== null &&
           "hover:bg-foreground/5 has-[[data-slot=row-opener]:focus-visible]:bg-foreground/5 has-[[data-slot=row-opener]:focus-visible]:ring-2 has-[[data-slot=row-opener]:focus-visible]:ring-ring/50 has-[[data-slot=row-opener]:focus-visible]:ring-inset",
         props.ticked && "bg-foreground/5",
@@ -413,7 +416,7 @@ export function RowOpener(props: {
       data-row-key={props.rowKey}
       className={cn(
         // Room for a heading in view, or the row the keyboard goes up to ends under it.
-        "min-w-0 scroll-mt-14 truncate text-left outline-none",
+        "min-w-0 scroll-mt-14 text-left wrap-anywhere outline-none @xl/skills:truncate",
         props.className,
       )}
     >

@@ -1,10 +1,7 @@
 import "../../../../../__tests__/test-browser-apis";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { HOST_LIST_ITEM_GOLDEN_FIXTURE } from "@traycer/protocol/host/__fixtures__/host-status-golden-fixture";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { reachableHost } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
-import { authnAnswer } from "@/components/settings/environment/__tests__/team-configuration-test-support";
+import { afterEach, describe, expect, it } from "vitest";
 import {
   EVERYWHERE,
   PERSONAL_OWNER,
@@ -26,7 +23,6 @@ import {
   minutesAgo,
   modeValue,
   mountSkillsPage,
-  mountSkillsPageWithHandlers,
   rowAround,
   tooltipOf,
   traycerSkill,
@@ -60,6 +56,21 @@ const RELEASE_BOT_IN_TASK: Place = {
   ...RELEASE_BOT,
   taskName: "Release 2.1",
 };
+
+/** A task, and a bot of another, that the person may not open. */
+const PRIVATE_TASK: Place = {
+  kind: "factory",
+  taskId: "task-x",
+  name: null,
+  taskKind: "factory",
+  appearance: null,
+};
+const PRIVATE_BOT = {
+  kind: "bot",
+  taskId: "task-y",
+  chatId: "chat-x",
+  name: null,
+} as const;
 
 describe("the list's rows", () => {
   it("are one per skill, Traycer's among them and none for one that only waits, each with its name, one line of description, its source and its mode", async () => {
@@ -99,7 +110,7 @@ describe("the list's rows", () => {
     expect(await tooltipOf(mode)).toBe("Updates with the app.");
   });
 
-  it("name at most two places and then …, say them all with their kind on hover and to a screen reader, and mark a bot with its own picture", async () => {
+  it("name the first of several places and how many more, say them all with their kind on hover and to a screen reader, and mark a bot with its own picture", async () => {
     mountListOf([
       skillOn(TEAM_OWNER, "on-three", [
         FACTORY,
@@ -107,6 +118,7 @@ describe("the list's rows", () => {
         RELEASE_BOT_IN_TASK,
       ]),
       skillOn(TEAM_OWNER, "on-a-bot", [RELEASE_BOT_IN_TASK]),
+      skillOn(TEAM_OWNER, "bot-first", [RELEASE_BOT_IN_TASK, FACTORY]),
       skillOn(TEAM_OWNER, "on-all", [WHOLE_ENVIRONMENT]),
       skillOn(TEAM_OWNER, "on-everywhere", [EVERYWHERE]),
     ]);
@@ -115,8 +127,8 @@ describe("the list's rows", () => {
     const bot = await findListRow("on-a-bot");
 
     expect(within(three).getByText("Launch")).toBeTruthy();
-    expect(within(three).getByText("Release 2.1")).toBeTruthy();
-    expect(within(three).getByText("…")).toBeTruthy();
+    expect(within(three).getByText("+2")).toBeTruthy();
+    expect(within(three).queryByText("Release 2.1")).toBeNull();
     expect(within(three).queryByText("Release bot")).toBeNull();
     const everyPlace = [
       "Factory · Launch",
@@ -128,8 +140,13 @@ describe("the list's rows", () => {
     );
     expect(within(three).getByText(everyPlace.join(", "))).toBeTruthy();
     expect(within(bot).getByText("Release bot")).toBeTruthy();
-    expect(within(bot).queryByText("…")).toBeNull();
+    expect(within(bot).queryByText(/^\+/)).toBeNull();
     expect(botPictureIn(bot, RELEASE_BOT.chatId)).not.toBeNull();
+    const botFirst = await findListRow("bot-first");
+    expect(drawnIn(botFirst, "Release bot")).toBeTruthy();
+    expect(drawnIn(botFirst, "+1")).toBeTruthy();
+    expect(botPictureIn(botFirst, RELEASE_BOT.chatId)).not.toBeNull();
+    expect(within(botFirst).queryByText("Launch")).toBeNull();
     expect(drawnIn(await findListRow("on-all"), "All of Acme")).toBeTruthy();
     expect(
       drawnIn(
@@ -141,30 +158,13 @@ describe("the list's rows", () => {
 
   it("show a task or a bot the person may not open as A task and A bot, never a name, in the cell, on hover, in the filter and as a heading", async () => {
     mountListOf([
-      skillOn(TEAM_OWNER, "private-notes", [
-        {
-          kind: "factory",
-          taskId: "task-x",
-          name: null,
-          taskKind: "factory",
-          appearance: null,
-        },
-        {
-          kind: "bot",
-          taskId: "task-y",
-          chatId: "chat-x",
-          name: null,
-        },
-      ]),
+      skillOn(TEAM_OWNER, "private-notes", [PRIVATE_TASK, PRIVATE_BOT]),
     ]);
     const user = userEvent.setup();
     const row = await findListRow("private-notes");
 
-    expect(within(row).getByText("A task")).toBeTruthy();
-    // A bot the person may not open has the plain sign, and no picture.
-    expect(row.querySelector(".lucide-bot")).not.toBeNull();
-    expect(botPictureIn(row, "chat-x")).toBeNull();
-    expect(await tooltipOf(within(row).getByText("A bot"))).toBe(
+    expect(within(row).getByText("+1")).toBeTruthy();
+    expect(await tooltipOf(within(row).getByText("A task"))).toBe(
       "A task\nA bot",
     );
     await user.click(screen.getByRole("button", { name: "Filter" }));
@@ -188,6 +188,16 @@ describe("the list's rows", () => {
         expanded: true,
       }),
     ).toBeTruthy();
+  });
+
+  it("give a bot the person may not open the plain sign and no picture, as A bot", async () => {
+    mountListOf([skillOn(TEAM_OWNER, "private-notes", [PRIVATE_BOT])]);
+
+    const row = await findListRow("private-notes");
+
+    expect(drawnIn(row, "A bot")).toBeTruthy();
+    expect(row.querySelector(".lucide-bot")).not.toBeNull();
+    expect(botPictureIn(row, PRIVATE_BOT.chatId)).toBeNull();
   });
 
   it("say where a skill comes from, followed and imported alike, and in Personal name the team of a skill that reaches it", async () => {
@@ -215,12 +225,14 @@ describe("the list's rows", () => {
     expect(
       drawnIn(await findListRow("my-notes"), "All your agents"),
     ).toBeTruthy();
-    expect(
-      within(await findListRow("followed")).getByText("acme/followed"),
-    ).toBeTruthy();
-    expect(
-      within(await findListRow("imported")).getByText("acme/imported"),
-    ).toBeTruthy();
+    for (const [name, repository] of [
+      ["followed", "acme/followed"],
+      ["imported", "acme/imported"],
+    ]) {
+      const source = within(await findListRow(name)).getByText(repository);
+      // It may be cut in its column, so the whole name is on hover.
+      expect(await tooltipOf(source)).toBe(repository);
+    }
     const teams = await findListRow("from-the-team");
     expect(within(teams).getByText("traycerai")).toBeTruthy();
     expect(within(teams).queryByText("acme/team")).toBeNull();
@@ -334,7 +346,7 @@ describe("a row under a task's heading", () => {
     // Both of its places are under the one heading, which cannot say them all.
     const both = await findListRow("for-both");
     expect(drawnIn(both, "Release 2.1")).toBeTruthy();
-    expect(drawnIn(both, "Release bot")).toBeTruthy();
+    expect(drawnIn(both, "+1")).toBeTruthy();
     expect(within(both).queryByText(/^Whole /)).toBeNull();
   });
 });
@@ -367,57 +379,14 @@ describe("pressing a row", () => {
   );
 });
 
-describe("a skill a computer sets differently", () => {
-  it.each([
-    ["the whole environment", WHOLE_ENVIRONMENT],
-    ["everyone", EVERYWHERE],
-    ["one bot", RELEASE_BOT],
-  ])(
-    "on %s keeps its Differs on link beside its row, and no other row has one",
-    async (_, place) => {
-      const shell = new SkillStoreShell();
-      shell.skills = [
-        skillOn(TEAM_OWNER, "deploy", [place]),
-        skillOn(TEAM_OWNER, "notes", [place]),
-      ];
-      const { harness } = mountSkillsPageWithHandlers(shell, "team", "admin", {
-        "environment.host.list": () => ({ hosts: [reachableHost] }),
-      });
-      vi.spyOn(harness.auth, "fetchRegisteredHosts").mockResolvedValue({
-        hosts: [
-          {
-            ...HOST_LIST_ITEM_GOLDEN_FIXTURE,
-            hostId: reachableHost.hostId,
-            displayName: "Mac mini",
-          },
-        ],
-      });
-      harness.cloudResponses.set(
-        "GET /api/v3/environments/env-a/host-overrides/summary",
-        () =>
-          authnAnswer(200, {
-            hosts: [
-              {
-                hostId: reachableHost.hostId,
-                overrideRevision: "1",
-                entries: [
-                  {
-                    kind: "skill_provider_toggle",
-                    key: "claude:store:deploy",
-                    effectiveEnvOs: null,
-                  },
-                ],
-              },
-            ],
-          }),
-      );
+it.each([
+  ["the whole environment", WHOLE_ENVIRONMENT],
+  ["everyone", EVERYWHERE],
+  ["one bot", RELEASE_BOT],
+])("the row of a skill on %s has six cells", async (_, place) => {
+  mountListOf([skillOn(TEAM_OWNER, "deploy", [place])]);
 
-      const link = await screen.findByTestId("differs-on-link");
-
-      expect(link.textContent).toContain("Differs on Mac mini");
-      const row = link.closest('[role="row"]');
-      expect(row?.textContent).toContain("deploy");
-      expect(screen.getAllByTestId("differs-on-link")).toHaveLength(1);
-    },
+  expect(within(await findListRow("deploy")).getAllByRole("cell")).toHaveLength(
+    6,
   );
 });

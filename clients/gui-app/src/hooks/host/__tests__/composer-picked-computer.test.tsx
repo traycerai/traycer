@@ -5,6 +5,13 @@
  */
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import { mockRemoteHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import {
+  hostRpcRegistry,
+  type HostRpcRegistry,
+} from "@traycer/protocol/host/index";
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 import { useComposerPlacement } from "@/hooks/host/use-composer-placement";
@@ -38,10 +45,12 @@ vi.mock("@/lib/browser-tab-identity", () => ({
   browserTabId: () => "tab-test",
   subscribeBrowserTabId: () => () => {},
 }));
+let spine: HostClient<HostRpcRegistry> | null = null;
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
-  useHostClientForHostId: (hostId: string | null) => ({
-    getActiveHostId: () => hostId ?? "app-wide-mutable",
-  }),
+  useHostClientForHostId: (hostId: string | null) =>
+    spine?.createRequesterForHostId(hostId) ?? {
+      getActiveHostId: () => hostId ?? "app-wide-mutable",
+    },
 }));
 vi.mock("@/hooks/host/use-host-directory-list-query", () => ({
   useHostDirectoryList: () => ({ data: [] }),
@@ -163,30 +172,146 @@ function pickedHostId(): string | undefined {
   return useSurfaceHostSelectionStore.getState().selections[COMPOSER];
 }
 
+function installRequester(listed: () => boolean): void {
+  spine = new HostClient<HostRpcRegistry>({
+    registry: hostRpcRegistry,
+    messenger: new MockHostMessenger({
+      registry: hostRpcRegistry,
+      requestId: () => "request",
+      handlers: {},
+    }),
+    invalidator: { invalidateHostScope: () => {} },
+    findHostById: (id) =>
+      listed() && id === mockRemoteHostEntry.hostId
+        ? mockRemoteHostEntry
+        : null,
+  });
+}
+
 function reset(): void {
   useSurfaceHostSelectionStore.getState().resetForTests();
   useStagedSandboxStore.setState({ bySurface: {} });
 }
 
-beforeEach(() => {
-  reset();
+function signIn(userId: string): void {
   useAuthStore.setState({
     profile: {
-      userId: ACCOUNT,
+      userId,
       userName: "Me",
       email: "me@example.test",
       avatarUrl: null,
     },
   });
+}
+
+beforeEach(() => {
+  reset();
+  signIn(ACCOUNT);
 });
 
 afterEach(() => {
   cleanup();
+  spine = null;
   reset();
   useAuthStore.setState({ profile: null });
 });
 
 describe("the computer picked on the Start page", () => {
+  it.each(["empty", "nonempty"])(
+    "ignores the previous account's %s list when sending to a named computer",
+    (list) => {
+      const remote = mockRemoteHostEntry.hostId;
+      let listed = false;
+      installRequester(() => listed);
+      const hosts = list === "empty" ? [] : [OWN_ENTRY];
+      const authority = mountTestSelectionAuthority({
+        hosts,
+        accountId: ACCOUNT,
+        localHostId: list === "empty" ? null : OWN,
+      });
+      authority.publishRegistry(hosts.map((host) => host.hostId));
+      const { result } = renderHook(() => useComposerPlacement(remote, null));
+      const send = () => resolveLandingPlacement(result.current.submitTarget);
+      expect(result.current.submitTarget.namedHostDead).toBe(true);
+      act(() => signIn("other-account"));
+      expect(send()).toEqual({
+        kind: "refused",
+        message:
+          "The selected device isn't connected yet. Wait for it to come up and send again.",
+      });
+      listed = true;
+      expect(send()).toMatchObject({ kind: "ready", hostId: remote });
+    },
+  );
+
+  it.each(["picked", "named"])(
+    "keeps a %s computer while the account list is loading",
+    (choice) => {
+      const remote = mockRemoteHostEntry.hostId;
+      let listed = true;
+      installRequester(() => listed);
+      const authority = mountTestSelectionAuthority({
+        hosts: [],
+        accountId: ACCOUNT,
+        discovery: "pending",
+      });
+      authority.publishRegistry(null);
+      if (choice === "picked") {
+        useSurfaceHostSelectionStore.getState().setSelection(COMPOSER, remote);
+      }
+      const { result } = renderHook(() =>
+        useComposerPlacement(choice === "named" ? remote : null, null),
+      );
+      const send = () => resolveLandingPlacement(result.current.submitTarget);
+      // Receiving this machine's lease must not break a working requester.
+      expect(send()).toMatchObject({ kind: "ready", hostId: remote });
+      act(() => {
+        authority.publishFleet([OWN_ENTRY], OWN);
+        authority.connectComputer(OWN);
+        authority.publishRegistry(null);
+      });
+      expect(send()).toMatchObject({ kind: "ready", hostId: remote });
+      listed = false;
+      expect(result.current.submitTarget.resolvedHostId).toBe(remote);
+      expect(send()).toEqual({
+        kind: "refused",
+        message:
+          "The selected device isn't connected yet. Wait for it to come up and send again.",
+      });
+
+      // The requester's directory can learn the address before the account read completes.
+      listed = true;
+      expect(send()).toMatchObject({ kind: "ready", hostId: remote });
+      act(() => {
+        authority.publishFleet(
+          [OWN_ENTRY, { ...SANDBOX_ENTRY, hostId: remote }],
+          OWN,
+        );
+        authority.connectComputer(remote);
+        authority.goCold(remote);
+        authority.publishRegistry(null);
+      });
+      const offline = {
+        kind: "refused",
+        message:
+          "The selected device is offline. Start this from another device, or try again once it's back.",
+      };
+      expect(send()).toEqual(offline);
+      act(() => {
+        authority.publishFleet([OWN_ENTRY], OWN);
+        authority.publishRegistry([OWN]);
+      });
+      expect(result.current.submitTarget.resolvedHostId).toBe(remote);
+      expect(send()).toEqual(offline);
+      act(() => {
+        authority.publishFleet([], null);
+        authority.publishRegistry([]);
+      });
+      expect(result.current.submitTarget.resolvedHostId).toBe(remote);
+      expect(send()).toEqual(offline);
+    },
+  );
+
   it("stays the picked sandbox when it falls asleep, and Send wakes it", () => {
     const fleet = mountFleet();
     pickSandbox();

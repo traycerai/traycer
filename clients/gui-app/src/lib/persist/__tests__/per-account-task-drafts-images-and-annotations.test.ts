@@ -1,3 +1,4 @@
+import type { ImageJob } from "@/lib/composer/composer-image-jobs";
 import { installDraftStorageLock } from "@/lib/persist/test-support/draft-storage-lock";
 import { recordMapStorageKey } from "@/lib/persist/keys";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -683,11 +684,9 @@ describe("per-account task drafts: phone image GC roots and async annotation/ima
       },
     };
     const pendingJobs: Array<Promise<void>> = [];
-    const runPendingImageJob = (
-      job: (signal: AbortSignal) => Promise<void>,
-    ): void => {
+    const runPendingImageJob = (job: ImageJob): void => {
       const controller = new AbortController();
-      pendingJobs.push(job(controller.signal));
+      pendingJobs.push(job(controller.signal, (insert) => insert()));
     };
 
     try {

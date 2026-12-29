@@ -15,8 +15,11 @@ export const STATUS_TAP_EVENT = "statusTap";
 export class MobileStatusBarTap implements IStatusBarTapHost {
   constructor(private readonly target: EventTarget) {}
 
-  onTap(handler: () => void): Disposable {
-    const listener = (): void => handler();
+  onTap(handler: (x: number | null) => void): Disposable {
+    const listener = (event: Event): void => {
+      const x: unknown = Reflect.get(event, "tapX");
+      handler(typeof x === "number" ? x : null);
+    };
     this.target.addEventListener(STATUS_TAP_EVENT, listener);
     return {
       dispose: () => {

@@ -324,7 +324,9 @@ function RowTitle(props: {
       >
         {props.pinned ? <span className="sr-only">Pinned, </span> : null}
         {typeof props.title === "string" ? (
-          <span className="header-tab-title-text min-w-0 flex-1">
+          // `relative` holds the unread word, which is laid out after the whole
+          // name: outside this box it would widen the list by what is cut off.
+          <span className="header-tab-title-text relative min-w-0 flex-1">
             {/* The name in its own element, apart from the unread word. */}
             <span data-task-row-name-text className="inline-block">
               {props.title}

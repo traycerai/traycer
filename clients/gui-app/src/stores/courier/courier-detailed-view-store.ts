@@ -1,4 +1,5 @@
-import { use } from "react";
+import { useStoreWhen } from "@/hooks/use-store-when";
+import { use, useCallback, useLayoutEffect, useRef, useState } from "react";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import type { ChatHistoryFact } from "@traycer/protocol/host/epic/chat-records";
@@ -32,6 +33,8 @@ import {
  * until a later write lands (`unsavedPicks`).
  */
 interface CourierDetailedViewState {
+  /** Local intent only. Storage rehydration must not animate another window. */
+  readonly pick?: { readonly chatId: string; readonly choice: ViewChoice };
   readonly detailedChatIds: Readonly<Record<string, true>>;
   readonly conversationChatIds: Readonly<Record<string, true>>;
 }
@@ -233,7 +236,54 @@ export function setCourierDetailedView(
     storedThen:
       stored === null ? null : viewChoiceOf(storedChoices(stored), chatId),
   });
-  useCourierDetailedViewStore.setState(withChoice(fresh, chatId, choice));
+  useCourierDetailedViewStore.setState({
+    ...withChoice(fresh, chatId, choice),
+    pick: { chatId, choice },
+  });
+}
+
+/** Watch only the switch we start, until a later pick takes it over. */
+function beginLinkedSwitch(
+  chatId: string,
+  onPick: () => void,
+): (() => void) | null {
+  const current = useCourierDetailedViewStore.getState();
+  if (viewChoiceOf(current, chatId) === "detailed") return null;
+  setCourierDetailedView(chatId, true);
+  return useCourierDetailedViewStore.subscribe((state, before) => {
+    if (
+      (state.pick !== before.pick && state.pick?.chatId === chatId) ||
+      viewChoiceOf(state, chatId) !== "detailed"
+    )
+      onPick();
+  });
+}
+
+/**
+ * Until Detailed reaches the screen, reader movement can withdraw a switch
+ * started by a link. Replacing the landing leaves the switch alone. An
+ * explicit pick for this chat takes over even if it picks Detailed again.
+ */
+export function useDetailedViewForLink(chatId: string, focused: boolean) {
+  const pending = useRef<(() => void) | null>(null);
+  const release = useCallback(() => {
+    pending.current?.();
+    pending.current = null;
+  }, []);
+  useLayoutEffect(() => release, [chatId, focused, release]);
+
+  const open = useCallback(() => {
+    if (pending.current === null) {
+      pending.current = beginLinkedSwitch(chatId, release);
+    }
+  }, [chatId, release]);
+
+  const cancel = useCallback(() => {
+    if (pending.current === null) return;
+    release();
+    setCourierDetailedView(chatId, false);
+  }, [chatId, release]);
+  return { open, cancel };
 }
 
 /**
@@ -278,6 +328,27 @@ function viewChoiceOf(
   return null;
 }
 
+/** Which view to prepare even while history is pending. A transcript
+ * already drawn before the cloud identified the chat stays in Detailed
+ * unless the reader chose a view for this chat. */
+export function useCourierViewPreference(
+  chatId: string,
+  enabled: boolean,
+): {
+  choice: ViewChoice | null;
+  preference: ViewChoice;
+} {
+  const choice = useCourierViewChoiceWhen(chatId, enabled);
+  const byDefault = useDefaultDetailedViewWhen(enabled && choice === null);
+  const cloudChat = use(PublishedCloudChatHistoryContext);
+  const drawnBefore = cloudChat?.chatId === chatId && cloudChat.drawnBefore;
+  return {
+    choice,
+    preference:
+      choice ?? (drawnBefore || byDefault ? "detailed" : "conversation"),
+  };
+}
+
 /**
  * Whether this chat shows the Detailed view on this device: the person's own
  * choice when they made one, even while its history is `pending`; else
@@ -289,16 +360,11 @@ function viewChoiceOf(
  * (`useIsCourierChat`), so a worker's chat is the same whatever this says.
  */
 export function useCourierDetailedView(chatId: string): boolean {
-  const choice = useCourierViewChoice(chatId);
-  const byDefault = useDefaultDetailedView();
+  const { choice, preference } = useCourierViewPreference(chatId, true);
   const history = useResolvedChatHistoryFact(chatId);
-  const cloudChat = use(PublishedCloudChatHistoryContext);
   if (history?.state === "unavailable") return false;
-  if (choice !== null) return choice === "detailed";
-  if (history?.state === "pending") return false;
-  if (cloudChat?.chatId === chatId && cloudChat.drawnBefore === true)
-    return true;
-  return byDefault;
+  if (history?.state === "pending" && choice === null) return false;
+  return preference === "detailed";
 }
 
 /**
@@ -327,15 +393,85 @@ export function subscribeCourierViewPick(
 }
 
 /** The view the person chose for this chat on this device, or `null` for none. */
-export function useCourierViewChoice(
+export function useCourierViewChoice(chatId: string): ViewChoice | null {
+  return useCourierViewChoiceWhen(chatId, true);
+}
+
+export function useCourierViewChoiceWhen(
   chatId: string,
+  enabled: boolean,
 ): "detailed" | "conversation" | null {
-  return useCourierDetailedViewStore((state) => viewChoiceOf(state, chatId));
+  return useStoreWhen(
+    enabled,
+    {
+      subscribe: useCourierDetailedViewStore.subscribe,
+      getState: useCourierDetailedViewStore.getState,
+      getInitialState: useCourierDetailedViewStore.getInitialState,
+    },
+    (state) => viewChoiceOf(state, chatId),
+  );
+}
+
+/**
+ * Only replace the list when a local pick reaches the screen. A second pick
+ * can withdraw the first while its rows are still on the way. A history or
+ * role arriving late changes the presentation inside the existing list.
+ */
+export function useLandedViewPick(
+  chatId: string,
+  focused: boolean,
+  enabled: boolean,
+): number {
+  const pick = useStoreWhen(
+    enabled,
+    {
+      subscribe: useCourierDetailedViewStore.subscribe,
+      getState: useCourierDetailedViewStore.getState,
+      getInitialState: useCourierDetailedViewStore.getInitialState,
+    },
+    (s) => (s.pick?.chatId === chatId ? s.pick : null),
+  );
+  const choice = useCourierViewChoiceWhen(chatId, enabled);
+  const [prior, remember] = useState({
+    chatId,
+    pick,
+    focused,
+    pending: null as ViewChoice | null,
+    key: 0,
+  });
+  const shown = focused ? "conversation" : "detailed";
+  const requested =
+    pick !== null && prior.pick !== pick ? pick.choice : prior.pending;
+  const target =
+    prior.chatId === chatId && requested === choice ? requested : null;
+  const pending = shown === target ? null : target;
+  const key = prior.key + Number(prior.focused !== focused && shown === target);
+  if (
+    pick !== prior.pick ||
+    pending !== prior.pending ||
+    focused !== prior.focused ||
+    chatId !== prior.chatId
+  ) {
+    remember({ chatId, pick, focused, pending, key });
+  }
+  return key;
 }
 
 /** Whether this device's default view is the Detailed view. */
 export function useDefaultDetailedView(): boolean {
-  return useDefaultViewStore((state) => state.detailed);
+  return useDefaultDetailedViewWhen(true);
+}
+
+export function useDefaultDetailedViewWhen(enabled: boolean): boolean {
+  return useStoreWhen(
+    enabled,
+    {
+      subscribe: useDefaultViewStore.subscribe,
+      getState: useDefaultViewStore.getState,
+      getInitialState: useDefaultViewStore.getInitialState,
+    },
+    (state) => state.detailed,
+  );
 }
 
 export function setDefaultDetailedView(detailed: boolean): void {

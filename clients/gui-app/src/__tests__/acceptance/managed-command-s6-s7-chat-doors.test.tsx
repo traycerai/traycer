@@ -22,6 +22,7 @@ import {
   render,
   screen,
 } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -182,11 +183,13 @@ function renderInChatContext(children: React.ReactNode): void {
     writeCommand: null,
   });
   render(
-    <TabHostProvider hostId={HOST_ID}>
-      <EpicSessionContext.Provider value={epicHandle}>
-        <TooltipProvider>{children}</TooltipProvider>
-      </EpicSessionContext.Provider>
-    </TabHostProvider>,
+    <QueryClientProvider client={new QueryClient()}>
+      <TabHostProvider hostId={HOST_ID}>
+        <EpicSessionContext.Provider value={epicHandle}>
+          <TooltipProvider>{children}</TooltipProvider>
+        </EpicSessionContext.Provider>
+      </TabHostProvider>
+    </QueryClientProvider>,
   );
 }
 

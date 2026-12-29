@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 
-import { fixture, nextFrames } from "./support/fixtures.ts";
+import { fixture, nextFrames, settledLayer } from "./support/fixtures.ts";
 
 // A task's desktop side column, the real `EpicSidebarColumn`: the rail's row of
 // icons over a header row and the open panel, and, collapsed, the same icons
@@ -706,7 +706,8 @@ async function expectHeaderMenusBeside(
     const button = page.getByRole("button", { name, exact: true });
     const trigger = await button.boundingBox();
     await button.click();
-    const menu = await page.getByRole("menu").boundingBox();
+    const layer = await settledLayer(page, page.getByRole("menu"));
+    const menu = await layer.boundingBox();
     if (trigger === null || menu === null) throw new Error(`${name}: no box`);
     expect(menu.x).toBeGreaterThanOrEqual(trigger.x + trigger.width - 1);
     await page.keyboard.press("Escape");
@@ -734,7 +735,7 @@ test("a terminal row's actions wait for hover", async ({ page }) => {
 });
 
 test.describe("column header menu and status dot", () => {
-  test("at default width shows only the task name and More, and reaches Usage, Worker office and Clean up worktrees through the menu", async ({
+  test("at default width shows only the task name and More, and reaches Usage, Office and Clean up worktrees through the menu", async ({
     page,
   }) => {
     await openColumn(page);
@@ -750,7 +751,7 @@ test.describe("column header menu and status dot", () => {
       page.getByRole("button", { name: "Usage", exact: true }),
     ).toHaveCount(0);
     await expect(
-      page.getByRole("button", { name: "Worker office", exact: true }),
+      page.getByRole("button", { name: "Office", exact: true }),
     ).toHaveCount(0);
     await expect(
       page.getByRole("button", { name: "Clean up worktrees", exact: true }),
@@ -775,7 +776,7 @@ test.describe("column header menu and status dot", () => {
     await expect(page.getByRole("menu")).toHaveCount(0);
     await expect(more).toBeFocused();
 
-    // Worker office opens its tile from the menu.
+    // Office opens its tile from the menu.
     await more.click();
     await expect(page.getByRole("menu")).toBeVisible();
     await expect(
@@ -1037,7 +1038,7 @@ test.describe("the buttons beside the task's title", () => {
       );
 
   const DASHBOARD = "Dashboard";
-  const OFFICE = "Worker office";
+  const OFFICE = "Office";
   const CLEAN_UP = "Clean up worktrees";
 
   test("go one by one from the menu's side as the column narrows, and leave the title about eight letters", async ({
@@ -1923,7 +1924,7 @@ for (const phone of [false, true]) {
 test("a message from a hidden archived bot is searchable before inventory answers", async ({
   page,
 }) => {
-  await page.goto(fixture("task-column") + "?hold");
+  await page.goto(fixture("task-column") + "?hold&ownedHost");
   await page.waitForFunction(() => window.__taskColumnProbe !== undefined);
   await page.evaluate(() => {
     window.__taskColumnProbe?.openSession();

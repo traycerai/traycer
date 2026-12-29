@@ -57,7 +57,7 @@ export function ConnectorReturnControls({
   const status = (
     <span
       role={attempt.status.tone === "failed" ? "alert" : "status"}
-      className="min-w-0"
+      className="min-w-0 flex-auto @max-md:basis-full"
     >
       <AttemptStatus attempt={attempt} title={view.name} />
     </span>

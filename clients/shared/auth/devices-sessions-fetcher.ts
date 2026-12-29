@@ -46,9 +46,8 @@ export type WhatsNewRelease = "2.0";
 const whatsNewClaimSchema = z.object({
   /** This sign-in is the one of the account's that shows the tour. */
   show: z.boolean(),
-  /** What the account shows of use before the release. */
+  /** `computer`: one of the account's computers ran the version before. */
   earlierUse: z.enum(["none", "account", "computer"]),
-  releasedAt: z.iso.datetime(),
 });
 
 export type WhatsNewClaim = z.infer<typeof whatsNewClaimSchema>;

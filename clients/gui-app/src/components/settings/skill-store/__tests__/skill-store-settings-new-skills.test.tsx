@@ -26,6 +26,7 @@ import {
   settingsSent,
   shellWith,
   sourceRow,
+  underSwitch,
 } from "./skill-settings-test-support";
 import {
   ACME_PLACE,
@@ -210,7 +211,7 @@ describe("SO2: how agents' new skills start", () => {
         "a pull request in acme/skills",
       );
       expect(
-        within(sourceRow("Made here")).getByText("New skills can't be saved"),
+        within(underSwitch()).getByText("New skills can't be saved"),
       ).toBeTruthy();
     },
   );
@@ -266,7 +267,7 @@ describe("SO6: how the skills a followed repository adds later start", () => {
     await pick(user, newFrom(HANDLE), PROPOSING);
     await shows(shell, PROPOSING);
     await pick(user, newFrom(HANDLE), OFF_UNTIL);
-    await shows(shell, "off until you turn them on");
+    await shows(shell, "off until you turn it on");
     await pick(user, newFrom(HANDLE), "Auto-update");
     await shows(shell, "Auto-update");
 
@@ -295,7 +296,7 @@ describe("SO6: how the skills a followed repository adds later start", () => {
 
     await pick(user, newFrom(HANDLE), PROPOSING);
 
-    await shows(shell, "off until you turn them on");
+    await shows(shell, "off until you turn it on");
     expect(settingsSent(shell)).toEqual([
       sent({ set: "agents_propose", agentsPropose: true }),
     ]);
@@ -412,27 +413,25 @@ describe("SO9 and WG: who gets the skills a followed repository adds later", () 
 });
 
 describe("SO8: Traycer's later skills", () => {
-  it("says whether a new one is used right away or stays off, and sends what is picked", async () => {
+  it("says whether a new one is on from the start or stays off, and sends what is picked", async () => {
     const shell = shellWith([]);
     await openSources(shell, "admin");
     const user = userEvent.setup();
     const cell = () => sourceRow(TRAYCER_SOURCE).textContent;
-    expect(cell()).toContain("New skills from Traycer are used right away");
+    expect(cell()).toContain("It is on from the start");
 
     await pick(user, NEW_FROM_TRAYCER, "Off until");
 
     await waitFor(() => {
-      expect(cell()).toContain(
-        "New skills from Traycer stay off until you turn them on",
-      );
+      expect(cell()).toContain("It stays off until you turn it on");
     });
     expect(settingsSent(shell)).toEqual([
       { setting: "later_traycer_skills", on: false },
     ]);
-    await pick(user, NEW_FROM_TRAYCER, "Used right away");
+    await pick(user, NEW_FROM_TRAYCER, "On from the start");
 
     await waitFor(() => {
-      expect(cell()).toContain("New skills from Traycer are used right away");
+      expect(cell()).toContain("It is on from the start");
     });
     expect(settingsSent(shell)[1]).toEqual({
       setting: "later_traycer_skills",

@@ -11,7 +11,6 @@ import type { AuthIdentityValidationResult } from "@traycer-clients/shared/auth/
 import type { HostOverrideRow } from "@traycer-clients/shared/environment/host-overrides";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
-import type { SkillsRequestResult } from "@traycer-clients/shared/host-client/skills-request";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { LocalHostSnapshot } from "@traycer-clients/shared/platform/runner-host";
 import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
@@ -20,21 +19,26 @@ import type {
   ProviderMcpCapabilities,
   ProviderMcpServer,
   ProviderPlugin,
-  ProviderSkill,
 } from "@traycer/protocol/host/provider-native-schemas";
 import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
+import { providerProfile } from "@/components/chat/fallback/__tests__/fallback-fixtures";
+import { RateLimitPopover } from "@/components/layout/header/rate-limit-popover";
 import { providerState } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
+import {
+  hostScopeFixture,
+  hostScopeOptionFixture,
+} from "@/components/settings/host-scope/host-scope-fixture";
 import { HostConnectorsSegment } from "@/components/settings/hosts/tabs/providers/host-connectors-segment";
 import { HostPluginsSegment } from "@/components/settings/hosts/tabs/providers/host-plugins-segment";
-import { HostSkillsSegment } from "@/components/settings/hosts/tabs/providers/host-skills-segment";
 import { ProviderMcpTab } from "@/components/settings/panels/provider-mcp-tab";
 import { ProviderPluginsTab } from "@/components/settings/panels/provider-plugins-tab";
-import { ProviderSkillsTab } from "@/components/settings/panels/provider-skills-tab";
 import {
   PersonalPageContext,
   type PersonalPageContextValue,
 } from "@/components/settings/personal/personal-page-context";
+import { Popover, PopoverTrigger } from "@/components/ui/popover";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { useRateLimitProfileSelection } from "@/hooks/rate-limits/use-rate-limit-profile-selection";
 import {
   environmentStatusFixture,
   itemStatusFixture,
@@ -46,6 +50,7 @@ import {
   type HostRpcRegistry,
   type MessengerFactory,
 } from "@/lib/host";
+import { hostQueryKeys } from "@/lib/query-keys";
 import "@/lib/theme-applier";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import "@/index.css";
@@ -53,10 +58,10 @@ import { ConnectorPageRunner } from "./connector-page-runner";
 import { createPageQueryClient } from "./page-query-client";
 
 /**
- * Every provider list of plugins, skills and connectors, on the host page and
- * on the Providers page, over fake answers. Each sits in a scroll box like the
- * Settings tab body's, and every text a person or a tool can choose is far
- * wider than its row.
+ * Every provider list of plugins and connectors, on the host page and on the
+ * Providers page, over fake answers. Each sits in a scroll box like the Settings
+ * tab body's, and every text a person or a tool can choose is far wider than its
+ * row. With `?panel=usage`, open Usage limits for a single signed-in profile.
  */
 const ENVIRONMENT_ID = "env-a";
 const ENVIRONMENT_NAME =
@@ -66,7 +71,6 @@ const HOST_NAME =
 const LONG_NAME = "long-name-".repeat(11);
 const LONG_PATH = `/synthetic/home/.traycer/${"nested-folder/".repeat(12)}1.9.0`;
 const LONG_VERSION = "1.9.0-nightly.20261226+4616546c798c57216808444843b779ef";
-const LONG_TEXT = "A description that goes on. ".repeat(12);
 
 const LOCAL_HOST: LocalHostSnapshot = {
   hostId: "provider-rows-fixture",
@@ -88,7 +92,7 @@ const SERVED_TEAM = {
   effectiveRole: "editor",
 } as const;
 
-// What the marks beside a server and a skill read, and "Add to" beside them.
+// What the mark beside a server reads, and "Add to" beside it.
 recordNegotiatedHostManifest(LOCAL_HOST.hostId, {
   "environment.status": { major: 1, minor: 1 },
   "environment.host.read": { major: 1, minor: 1 },
@@ -104,11 +108,6 @@ const STATUS = environmentStatusFixture({
       key: LONG_NAME,
       appliedAs: { entryKind: "mcp", name: LONG_NAME },
     }),
-    itemStatusFixture({
-      kind: "skill",
-      key: LONG_NAME,
-      appliedAs: { entryKind: "skills", name: LONG_NAME },
-    }),
   ],
 });
 
@@ -121,13 +120,6 @@ const PERSONAL_PAGE: PersonalPageContextValue = {
   client: null,
   notices: [],
 };
-
-const TRAYCER_SKILLS = [LONG_NAME, "short-skill"].map((name) => ({
-  name,
-  description: LONG_TEXT,
-  files: [],
-  off: null,
-}));
 
 const EPOCH = new Date(0);
 const TEAM_MEMBER = createAuthenticatedUserFixture({
@@ -164,18 +156,6 @@ const TEAM_MEMBER = createAuthenticatedUserFixture({
 class RowsRunner extends ConnectorPageRunner {
   override validateAuthTokenIdentity(): Promise<AuthIdentityValidationResult> {
     return Promise.resolve({ kind: "valid", user: TEAM_MEMBER });
-  }
-
-  override skillsRequest(): Promise<SkillsRequestResult> {
-    return Promise.resolve({
-      kind: "answered",
-      status: 200,
-      text: JSON.stringify({
-        newSkillsMode: "self_evolving",
-        skills: [],
-        traycerSkills: TRAYCER_SKILLS,
-      }),
-    });
   }
 }
 
@@ -249,14 +229,6 @@ const PLUGINS: ProviderPlugin[] = [
   plugin("short-source", "user"),
 ];
 
-const SKILLS: ProviderSkill[] = [LONG_NAME, "short-skill"].map((name) => ({
-  name,
-  description: LONG_TEXT,
-  path: `${LONG_PATH}/${name}`,
-  source: "provider",
-  conflict: true,
-}));
-
 function mcpServer(
   name: string,
   overrides: Partial<ProviderMcpServer>,
@@ -322,13 +294,6 @@ const OVERRIDES: HostOverrideRow[] = [
     command: LONG_PATH,
     enabled: true,
   }),
-  override("skill_provider_toggle", "claude:builtin:short-skill", {
-    enabled: false,
-  }),
-  override("host_skill", `claude:${LONG_NAME}`, {
-    enabled: true,
-    origin: "added",
-  }),
 ];
 
 function withEveryAction(
@@ -346,13 +311,49 @@ function withEveryAction(
         },
       };
 }
+
+const params = new URLSearchParams(window.location.search);
+const usage = params.get("panel") === "usage";
+
+function Usage({
+  client,
+}: {
+  readonly client: HostClient<HostRpcRegistry>;
+}): ReactNode {
+  const host = hostScopeOptionFixture({ hostId: LOCAL_HOST.hostId });
+  const selection = useRateLimitProfileSelection(host.hostId);
+  return (
+    <Popover open>
+      <PopoverTrigger>Usage limits</PopoverTrigger>
+      <RateLimitPopover
+        side="bottom"
+        align="start"
+        scope={hostScopeFixture({ host, client })}
+        hasExplicitPick={false}
+        profileSelection={selection}
+        onClose={() => undefined}
+      />
+    </Popover>
+  );
+}
+
 const MCP_STATE = providerState("claude-code", ["global"]);
 const MCP_CAPABILITIES = withEveryAction(MCP_STATE.nativeCapabilities.mcp);
 const STATE: ProviderCliState = {
   ...MCP_STATE,
+  profiles: usage
+    ? [
+        providerProfile({
+          profileId: "work",
+          kind: "managed",
+          label: "Work",
+          authenticated: true,
+        }),
+      ]
+    : MCP_STATE.profiles,
   nativeCapabilities: {
     ...MCP_STATE.nativeCapabilities,
-    supportedTabs: ["mcp", "plugins", "skills"],
+    supportedTabs: ["mcp", "plugins"],
     plugins: {
       addModes: ["cli-source"],
       marketplaceBrowse: false,
@@ -364,17 +365,16 @@ const STATE: ProviderCliState = {
       },
       traycerSessionToolsNotice: false,
     },
-    skills: {
-      actionScopes: {
-        list: ["global"],
-        add: ["global"],
-        create: ["global"],
-        import: ["global"],
-        remove: ["global"],
-      },
-    },
   },
 };
+
+if (usage) {
+  document.documentElement.style.fontSize = `${params.get("text") ?? "15"}px`;
+  queryClient.setQueryData(
+    hostQueryKeys.method(LOCAL_HOST.hostId, "providers.list", { native: null }),
+    { providers: [STATE], native: null },
+  );
+}
 
 let requestCounter = 0;
 const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
@@ -422,11 +422,6 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
             return {
               providers: [],
               native: { ok: true, kind: "plugins", plugins: PLUGINS },
-            };
-          case "skills":
-            return {
-              providers: [],
-              native: { ok: true, kind: "skills", skills: SKILLS },
             };
           case "mcp":
             return {
@@ -494,9 +489,6 @@ function Lists(props: {
           antigravitySelection={null}
         />
       </ScrollBox>
-      <ScrollBox testId="host-skills">
-        <HostSkillsSegment {...host} readiness={readiness} liveState={STATE} />
-      </ScrollBox>
       <ScrollBox testId="host-connectors">
         <HostConnectorsSegment {...host} />
       </ScrollBox>
@@ -504,9 +496,6 @@ function Lists(props: {
         <ProviderPluginsTab state={STATE} />
       </ScrollBox>
       <PersonalPageContext.Provider value={PERSONAL_PAGE}>
-        <ScrollBox testId="provider-skills">
-          <ProviderSkillsTab state={STATE} />
-        </ScrollBox>
         <ScrollBox testId="provider-connectors">
           {MCP_CAPABILITIES === null ? null : (
             <ProviderMcpTab
@@ -538,7 +527,8 @@ export function FixtureLists(): ReactNode {
     );
     return unsubscribe;
   }, [binding, client]);
-  return client === null ? null : <Lists client={client} />;
+  if (client === null) return null;
+  return usage ? <Usage client={client} /> : <Lists client={client} />;
 }
 
 export function Page(): ReactNode {

@@ -159,7 +159,7 @@ test.describe("wide pane", () => {
     const bots = await rect(option(page, "Bots"));
     const threads = await rect(option(page, "Threads"));
     const workers = await rect(option(page, "Workers"));
-    const office = await rect(option(page, "Worker office"));
+    const office = await rect(option(page, "Office"));
     const files = await rect(option(page, "Files"));
     expect(Math.abs(bots.y - threads.y)).toBeLessThan(2);
     expect(threads.x).toBeGreaterThan(bots.x + 2);
@@ -189,7 +189,7 @@ test.describe("wide pane", () => {
     await page.keyboard.press("ArrowRight");
     await expectSelected(page, "Threads");
     await page.keyboard.press("ArrowDown");
-    await expectSelected(page, "Worker office");
+    await expectSelected(page, "Office");
     await page.keyboard.press("ArrowDown");
     await expectSelected(page, "Diff");
     await page.keyboard.press("ArrowLeft");
@@ -372,12 +372,10 @@ test.describe("wide pane", () => {
     });
   }
 
-  test("choosing Worker office opens the Worker office tile", async ({
-    page,
-  }) => {
+  test("choosing Office opens the Office tile", async ({ page }) => {
     await openPage(page, openerUrl("lone", "dark"));
 
-    await option(page, "Worker office").click();
+    await option(page, "Office").click();
 
     await expect
       .poll(() =>
@@ -385,7 +383,7 @@ test.describe("wide pane", () => {
           () => window.__paneOpenerGridProbe?.tiles().map((t) => t.name) ?? [],
         ),
       )
-      .toEqual(["Worker office"]);
+      .toEqual(["Office"]);
   });
 
   // An archived match is the sole row, so nothing but the first-filter
@@ -507,7 +505,9 @@ test.describe("wide pane", () => {
     const secondInput = secondPane.getByRole("combobox", {
       name: "Open into pane",
     });
-    await secondPane.getByRole("option", { name: "Worker office" }).hover();
+    await secondPane
+      .getByRole("option", { name: "Office", exact: true })
+      .hover();
     await page.keyboard.press("s");
 
     await expect(searchField(page)).toBeFocused();

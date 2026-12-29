@@ -1,3 +1,10 @@
+import {
+  artifactIndexPinConfirmsAbsence,
+  artifactIndexReadAttachment,
+  artifactIndexReadAttachmentCurrent,
+  retainedIndexReferences,
+  artifactIndexAttachmentSubscription,
+} from "@/stores/epics/artifact-index/artifact-index-record-evidence";
 /**
  * A pinned artifact's content, for a viewer on a task read through the index
  * lane: the row and the references of one content pin answer, and a byte
@@ -9,7 +16,8 @@
  *   the pin still retains exactly that content: a later answer is never
  *   paired with earlier references. A viewer that showed nothing says the
  *   content is unavailable.
- * - `deleted` and `unknownId` close it; a pin not answered yet waits.
+ * - Published deletion closes the page-backed body. Stream readers also
+ *   close on an answered `unknownId`. An unanswered reader waits.
  *
  * A read is sent only while the requester, the session and its authority
  * epoch are the ones the reader was made for, and the pin's own answer names
@@ -66,6 +74,7 @@ import type { IndexPinContentWithRefs } from "@/stores/epics/artifact-index/arti
 import {
   readArtifactPin,
   useArtifactPinOn,
+  usePinAnswerConfirmed,
   type ArtifactPinView,
 } from "@/stores/epics/artifact-index/use-artifact-pin";
 
@@ -180,10 +189,9 @@ function pinNames(
   sha256: string,
 ): boolean {
   const view = readArtifactPin(session, artifactId, "content");
-  if (view.state === "deleted" || view.state === "unknownId") return false;
   return (
     contentNames(answerOf(view)?.content ?? null, sha256) ||
-    contentNames(view.retained, sha256)
+    contentNames(retainedIndexReferences(session, artifactId, view), sha256)
   );
 }
 
@@ -292,10 +300,11 @@ async function liveAnswerNames(
  * while the pin retains exactly the content shown with it.
  */
 function pairToShow(
-  view: ArtifactPinView,
+  view: ArtifactPinView | null,
   last: ShownPair | null,
   confirmed: boolean,
 ): ShownPair | null {
+  if (view === null) return null;
   if (view.state === "deleted" || view.state === "unknownId")
     return confirmed ? null : last;
   const answer = answerOf(view);
@@ -319,6 +328,7 @@ function createIndexContentReader(input: {
     readonly hostId: string;
     readonly userId: string | null;
     readonly epoch: string | null;
+    readonly attachment: object | null;
   };
   readonly artifactId: string;
 }): {
@@ -336,6 +346,7 @@ function createIndexContentReader(input: {
     binding.hostId,
     binding.userId,
     binding.epoch,
+    binding.attachment === null ? null : tokenOf(binding.attachment),
     artifactId,
   ]);
   const self = {};
@@ -359,6 +370,7 @@ function createIndexContentReader(input: {
             session.epicId,
           ) === session)) &&
       session.store.getState().authorityEpoch === binding.epoch &&
+      artifactIndexReadAttachmentCurrent(session, binding.attachment) &&
       pinNames(session, artifactId, sha256)
     );
   };
@@ -478,6 +490,10 @@ function useIndexContentReader(
     session === null ? NO_SUBSCRIPTION : session.store.subscribe,
     () => session?.store.getState().authorityEpoch ?? null,
   );
+  const attachment = useSyncExternalStore(
+    artifactIndexAttachmentSubscription(session),
+    () => artifactIndexReadAttachment(session),
+  );
   const made = useMemo(
     () =>
       session === null || client === null || hostId === null
@@ -485,10 +501,10 @@ function useIndexContentReader(
         : createIndexContentReader({
             session,
             client,
-            binding: { hostId, userId, epoch },
+            binding: { hostId, userId, epoch, attachment },
             artifactId,
           }),
-    [session, client, hostId, userId, epoch, artifactId],
+    [session, client, hostId, userId, epoch, attachment, artifactId],
   );
   // A replaced or unmounted reader reads only for another viewer still
   // holding a reader of its cohort.
@@ -522,11 +538,13 @@ export function useDisplayedIndexArtifactContent(
     readonly scope: string | null;
   } | null>(null);
   const kept = last !== null && last.scope === scope ? last.pair : null;
+  const answered = usePinAnswerConfirmed(session, artifactId);
   const confirmed =
     active &&
-    (!TASK_STATE_SELECTION_SUPPORTED ||
-      session?.pinAnswerConfirmed(artifactId) === true);
-  const pair = view === null ? null : pairToShow(view, kept, confirmed);
+    (!TASK_STATE_SELECTION_SUPPORTED || answered) &&
+    (view?.state !== "unknownId" ||
+      artifactIndexPinConfirmsAbsence(session, view.state));
+  const pair = pairToShow(view, kept, confirmed);
   if (
     last === null ? pair !== null : last.pair !== pair || last.scope !== scope
   )

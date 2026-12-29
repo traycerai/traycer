@@ -190,9 +190,9 @@ const SECTION_ROWS = [
   },
   {
     tab: "Start page & tools",
-    section: "Worker office",
-    description: "The view a task's worker office opens in.",
-    rows: ["Worker office default view"],
+    section: "Office",
+    description: "The view a task's office opens in.",
+    rows: ["Office default view"],
   },
 ];
 
@@ -223,12 +223,12 @@ const TABS = [
   },
   {
     tab: "Start page & tools",
-    line: "Terminal, diff viewer, worker office",
+    line: "Terminal, diff viewer, office",
     sections: [
       ["Start page", "Wallpaper, greeting, tasks"],
       ["Terminal", "Font, cursor"],
       ["Diff viewer", "Split or unified, line marks"],
-      ["Worker office", "Default view"],
+      ["Office", "Default view"],
     ],
   },
 ] as const;

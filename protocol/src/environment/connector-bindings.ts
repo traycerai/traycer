@@ -14,6 +14,7 @@ export const CONNECTOR_PROVIDER_IDS = [
   "gitlab",
   "jira",
   "webhook",
+  "traycer",
 ] as const;
 
 export const connectorProviderIdSchema = lazySchema(() =>
@@ -62,6 +63,13 @@ const proposalField = lazySchema(() =>
     .min(1),
 );
 
+/** The longest text that tells a bot what to do with a trigger's events. */
+export const CONNECTOR_INSTRUCTION_MAX = 2_000;
+/** What the bot does with each event, in the person's or the bot's words. */
+export const connectorTriggerInstructionSchema = lazySchema(() =>
+  z.string().trim().min(1).max(CONNECTOR_INSTRUCTION_MAX),
+);
+
 /** A single proposed rule. A disconnected scope can still be named by slug. */
 export const triggerProposalRuleSchema = lazySchema(() =>
   z.strictObject({
@@ -97,6 +105,8 @@ export const triggerProposalInputSchema = lazySchema(() =>
   triggerProposalRuleSchema.extend({
     scopeLabel: proposalField.max(255),
     reason: proposalField.max(300),
+    /** Absent for none. The server says which services take one. */
+    instruction: connectorTriggerInstructionSchema.optional(),
   }),
 );
 
@@ -184,6 +194,9 @@ export const CONNECTOR_USAGE_APPEARANCE_CAPABILITY =
 /** Sent on the usage read by a caller that reads `more`, for the same reason. */
 export const CONNECTOR_USAGE_MORE_CAPABILITY = "connector-usage-more";
 
+/** Sent on the usage read by a caller that reads `unnamedBots`, likewise. */
+export const CONNECTOR_USAGE_UNNAMED_CAPABILITY = "connector-usage-unnamed";
+
 /** Only callers that opt in can read the number of triggers Disconnect ends in Jira. */
 export const CONNECTOR_USAGE_JIRA_DISCONNECT_TRIGGERS_CAPABILITY =
   "connector-usage-jira-disconnect-triggers";
@@ -224,6 +237,23 @@ export const CONNECTOR_TRIGGER_ANSWERS_CAPABILITY = "connector-trigger-answers";
  */
 export const CONNECTOR_USAGE_PAUSED_CAPABILITY = "connector-usage-paused";
 
+/**
+ * Sent on the usage read and on the read of the bots in Telegram by a caller
+ * that reads `activity`. Both answers are strict.
+ */
+export const CONNECTOR_USAGE_ACTIVITY_CAPABILITY = "connector-usage-activity";
+
+/** When a bot was last active in a service, in either direction, and since when it is there. */
+export const connectorBotActivitySchema = lazySchema(() =>
+  z.strictObject({
+    /** Null when it never was. */
+    lastAt: z.string().datetime({ offset: true }).nullable(),
+    /** Null when that isn't known. */
+    addedAt: z.string().datetime({ offset: true }).nullable(),
+  }),
+);
+export type ConnectorBotActivity = z.infer<typeof connectorBotActivitySchema>;
+
 /** The computer a bot runs on. */
 export const connectorBotComputerSchema = lazySchema(() =>
   z.strictObject({
@@ -258,6 +288,16 @@ export const connectorTriggerLineSchema = lazySchema(() =>
   }),
 );
 export type ConnectorTriggerLine = z.infer<typeof connectorTriggerLineSchema>;
+
+/**
+ * Sent on the usage read by a caller that reads GitHub apart from the other
+ * services, whose bots are counted sooner. An older server ignores both names
+ * and answers for every service, so the caller takes only what it asked for.
+ */
+export const CONNECTOR_USAGE_ONLY_GITHUB_CAPABILITY =
+  "connector-usage-only-github";
+export const CONNECTOR_USAGE_WITHOUT_GITHUB_CAPABILITY =
+  "connector-usage-without-github";
 
 /** Readers also understand the directory of bots reachable by name alone. */
 export const CONNECTOR_USAGE_GITHUB_BOTS_CAPABILITY =
@@ -312,6 +352,8 @@ const usageBot = lazySchema(() =>
        */
       paused: z.literal(true).optional(),
       github: githubUsage.optional(),
+      /** Absent if unknown. */
+      activity: connectorBotActivitySchema.optional(),
       /** The last event that reached the bot. Null before the first one. */
       lastEvent: z
         .strictObject({
@@ -358,7 +400,11 @@ function countsItsBots(row: {
 /** GET /api/connector-bindings/usage. A missing install has no known count. */
 const usageInstall = lazySchema(() => {
   const identity = {
-    provider: connectorProviderIdSchema.exclude(["telegram", "webhook"]),
+    provider: connectorProviderIdSchema.exclude([
+      "telegram",
+      "webhook",
+      "traycer",
+    ]),
     installKey: identifier,
     // A new account can reuse the same direct install key. Managed GitHub
     // accounts and older replies do not carry an ownership generation.
@@ -368,7 +414,7 @@ const usageInstall = lazySchema(() => {
      * Null when it is no longer known.
      */
     connectedBy: identifier.nullable().optional(),
-    /** There are bots here that this reader may not see. */
+    /** There are bots here that this answer doesn't name. */
     moreBots: z.literal(true).optional(),
   };
   return z.discriminatedUnion("complete", [
@@ -393,6 +439,15 @@ export const connectorUsageResponseSchema = lazySchema(() =>
   z.strictObject({
     environmentId: identifier,
     installs: z.array(usageInstall),
+    /**
+     * How many of a service's bots no row names, though this person can see
+     * them: a row names 1,000 at most. Each counts once, whatever the number of
+     * its rows. Jira's leave out the bots with an app of their own, which the
+     * Jira list names. A service without such bots isn't here.
+     */
+    unnamedBots: z
+      .partialRecord(connectorProviderIdSchema, z.number().int().positive())
+      .optional(),
     /** Running triggers that Disconnect ends in Jira. Absent when unknown. */
     jiraDisconnectTriggers: z.number().int().nonnegative().optional(),
     /** The bots that have a webhook here. A webhook is a bot's, with no install. */

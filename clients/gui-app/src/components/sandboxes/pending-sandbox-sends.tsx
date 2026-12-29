@@ -6,6 +6,7 @@ import {
   markSandboxDelivery,
   markSandboxDeliveryListed,
   markSandboxDeliveryReadiness,
+  type AgentGate,
   type SandboxDeliveryOutcome,
 } from "@/lib/sandboxes/sandbox-delivery-timing";
 import {
@@ -387,6 +388,7 @@ import {
 } from "@/lib/sandboxes/staged-sandbox-run";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { carryComposerDraft } from "@/lib/drafts/carry-composer-draft";
 import {
   holdHandoffOwner,
   readStagedSandbox,
@@ -1496,14 +1498,29 @@ function PendingSendDelivery(
   );
   useEarlyImageUpload(send, stage, client);
   const delivering = stage.phase === "handoff" && stage.failure === null;
-  const { agentsAnswered, providersAnswered } = requested;
-  useEffect(() => {
+  const { agentsAnswered, providersAnswered, gate } = requested;
+  // Open the delivery before the scoped query's mount dispatch can attach its hint.
+  useLayoutEffect(() => {
     if (delivering)
-      markSandboxDeliveryReadiness(send.id, environment, {
-        agents: agentsAnswered,
-        providers: providersAnswered,
-      });
-  }, [delivering, send.id, environment, agentsAnswered, providersAnswered]);
+      markSandboxDeliveryReadiness(
+        send.id,
+        environment,
+        {
+          agents: agentsAnswered,
+          providers: providersAnswered,
+          gate,
+        },
+        stage,
+      );
+  }, [
+    delivering,
+    send.id,
+    environment,
+    agentsAnswered,
+    providersAnswered,
+    gate,
+    stage,
+  ]);
   const waitingForEarlierRequest = usePreparingDeliveries((running) => {
     const earlier = running.get(send.id);
     return earlier !== undefined && !sameHandoffTarget(earlier, stage);
@@ -1887,6 +1904,7 @@ function usePendingProbeRefresh(
 }
 
 interface PendingAgentReadiness {
+  readonly gate: AgentGate | undefined;
   readonly readiness: RequestedAgentReadiness | null;
   readonly profileId: string | null;
   readonly profiles: ReadonlyArray<ProviderProfile> | undefined;
@@ -2005,10 +2023,17 @@ function useRequestedAgentOnHost(input: {
     answeredAt: harnesses.dataUpdatedAt,
     askAgain: refetchHarnesses,
   });
+  const activeChat = active && isNewChat;
+  const launchReady = baseReadiness?.kind === "ready";
   const defaultAccount = useFirstMessageDefaultProfileId({
-    client: active && isNewChat ? client : null,
+    pendingSandbox: {
+      fullEntryHash: providers.entryHash,
+      hintBuilt: (attempt) =>
+        markSandboxDelivery(send.id, attempt === 1 ? "hint1" : "hint2"),
+    },
+    client: activeChat ? client : null,
     requestId: send.id,
-    active: active && isNewChat && baseReadiness?.kind === "ready",
+    active: activeChat && launchReady,
     hostId,
     harnessId,
     profileId: send.settings.profileId,
@@ -2043,8 +2068,10 @@ function useRequestedAgentOnHost(input: {
     void refetchProviders({ cancelRefetch: false });
     void refetchScopedProvider?.({ cancelRefetch: false });
   }, [refetchHarnesses, refetchProviders, refetchScopedProvider]);
+  const gate = launchReady ? defaultAccount.decision : "pending-executable";
   return {
     readiness,
+    gate: isNewChat ? gate : undefined,
     profileId: defaultAccount.profileId,
     profiles,
     removedProfiles,
@@ -4707,6 +4734,17 @@ function finishDispatchUi(
     return;
   }
   if (send.request.kind !== "fork") return;
+  if (
+    send.request.carriesComposerDraft === true &&
+    send.request.forkSource.boundary === "latest" &&
+    response.refusal === undefined &&
+    useAuthStore.getState().profile?.userId === send.userId
+  ) {
+    carryComposerDraft(
+      { epicId: send.epicId, chatId: send.request.forkSource.sourceChatId },
+      { epicId: send.epicId, chatId: response.chatId },
+    );
+  }
   Analytics.getInstance().track(AnalyticsEvent.ChatForked, {
     source: "direct_ui",
     include_history: true,

@@ -6,7 +6,6 @@ import type {
   WorktreeWorkspaceSummary,
 } from "@traycer/protocol/host/worktree-schemas";
 import {
-  applySeedIntentOverride,
   defaultFolderIntent,
   mainCheckoutHasCommit,
   rememberedNeedsBranchValidation,
@@ -228,28 +227,6 @@ describe("mainCheckoutHasCommit", () => {
         }),
       ),
     ).toBe(true);
-  });
-});
-
-describe("applySeedIntentOverride", () => {
-  it("keeps the seed entry for a repo with no commit instead of forking a worktree off it", () => {
-    const seedEntry = rememberedLocal;
-    expect(
-      applySeedIntentOverride({
-        override: "worktree-carry",
-        seedEntry,
-        folder: folderContext({ hasCommit: false, currentBranch: "dev" }),
-      }),
-    ).toBe(seedEntry);
-  });
-
-  it("forks a worktree carrying the working tree when the repo has a commit", () => {
-    const entry = applySeedIntentOverride({
-      override: "worktree-carry",
-      seedEntry: rememberedLocal,
-      folder: folderContext({}),
-    });
-    expect(entry?.kind).toBe("worktree");
   });
 });
 

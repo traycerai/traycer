@@ -28,11 +28,33 @@ import {
   useLayoutStore,
 } from "@/stores/layout/layout-store";
 import { TaskPanelMoreMenu } from "../task-panel";
+import { TaskChatsWindowMount } from "@/components/chat-role-change/task-chats-window";
+import { TabSurfaceActivityProvider } from "@/components/layout/tab-surface-activity";
 
 const tileNavigation = vi.hoisted(() => ({ openTile: vi.fn() }));
+const taskChatsEntry = vi.hoisted(() => ({ enabled: false }));
 vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
   useEpicTileNavigation: () => tileNavigation,
 }));
+vi.mock(
+  "@/components/chat-role-change/task-chats-window",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/components/chat-role-change/task-chats-window")
+      >();
+    const { DropdownMenuItem } = await import("@/components/ui/dropdown-menu");
+    return {
+      ...actual,
+      TaskChatsMenuItem: (props: { readonly onSelect: () => void }) =>
+        taskChatsEntry.enabled ? (
+          <DropdownMenuItem onSelect={props.onSelect}>
+            Bots, threads and workers
+          </DropdownMenuItem>
+        ) : null,
+    };
+  },
+);
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: () => null,
 }));
@@ -100,11 +122,16 @@ function mountMenu(
     <QueryClientProvider client={new QueryClient()}>
       <TooltipProvider>
         <EpicSessionContext value={handle}>
-          <TaskPanelMoreMenu
-            epicId={EPIC_ID}
-            tabId={TAB_ID}
-            titleRow={titleRow}
-          />
+          <TabSurfaceActivityProvider
+            activity={{ visible: true, focused: true }}
+          >
+            <TaskPanelMoreMenu
+              epicId={EPIC_ID}
+              tabId={TAB_ID}
+              titleRow={titleRow}
+            />
+            <TaskChatsWindowMount epicId={EPIC_ID} tabId={TAB_ID} />
+          </TabSurfaceActivityProvider>
         </EpicSessionContext>
       </TooltipProvider>
     </QueryClientProvider>,
@@ -139,6 +166,7 @@ function resizeTo(width: number): void {
 
 beforeEach(() => {
   tileNavigation.openTile.mockClear();
+  taskChatsEntry.enabled = false;
   useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
 });
 
@@ -155,21 +183,44 @@ describe.each([
     resizeTo(width);
   });
 
-  it("offers Workers then Worker office between Usage and Clean up worktrees", async () => {
+  it("offers Workers, Office, then the chat window between Usage and Clean up worktrees", async () => {
+    taskChatsEntry.enabled = true;
     mountMenu(true, "with-usage", true);
     await userEvent.setup().click(screen.getByTestId("task-panel-more"));
 
     const labels = menuLabels();
     const usage = labels.findIndex((label) => label.startsWith("Usage"));
     const workers = labels.indexOf("Workers");
-    const office = labels.indexOf("Worker office");
+    const office = labels.indexOf("Office");
+    const chats = labels.indexOf("Bots, threads and workers");
     const sweep = labels.findIndex((label) =>
       label.startsWith("Clean up worktrees"),
     );
     expect(usage).toBeGreaterThanOrEqual(0);
     expect(workers).toBe(usage + 1);
     expect(office).toBe(workers + 1);
-    expect(sweep).toBe(office + 1);
+    expect(chats).toBe(office + 1);
+    expect(sweep).toBe(chats + 1);
+  });
+
+  it("opens the chat window from the menu and returns focus to the ellipsis after Done", async () => {
+    taskChatsEntry.enabled = true;
+    mountMenu(true, "with-usage", true);
+    const user = userEvent.setup();
+    const more = screen.getByTestId("task-panel-more");
+    await user.click(more);
+    await user.click(
+      screen.getByRole("menuitem", { name: "Bots, threads and workers" }),
+    );
+
+    await screen.findByRole("dialog", { name: "Bots, threads and workers" });
+    await user.click(screen.getByRole("button", { name: "Done" }));
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: "Bots, threads and workers" }),
+      ).toBeNull(),
+    );
+    expect(document.activeElement).toBe(more);
   });
 
   it("opens the office tile when it is chosen", async () => {
@@ -228,9 +279,9 @@ describe("the buttons beside the task's title", () => {
     mountMenu(true, "with-dashboard", true);
     const user = userEvent.setup();
 
-    await user.click(screen.getByRole("button", { name: "Worker office" }));
+    await user.click(screen.getByRole("button", { name: "Office" }));
     await user.click(screen.getByTestId("task-panel-more"));
-    await user.click(row("Worker office"));
+    await user.click(row("Office"));
 
     expect(tileNavigation.openTile.mock.calls).toEqual([
       OFFICE_OPENED,
@@ -245,7 +296,7 @@ describe("the buttons beside the task's title", () => {
     });
     mountMenu(true, "with-usage", true);
 
-    expect(titleButtons()).toEqual(["Worker office"]);
+    expect(titleButtons()).toEqual(["Office"]);
     await userEvent.setup().click(screen.getByTestId("task-panel-more"));
     expect(screen.queryByRole("menuitem", { name: "Dashboard" })).toBeNull();
   });
@@ -284,7 +335,7 @@ describe("the buttons beside the task's title", () => {
 
     expect(titleButtons()).toEqual([]);
     await userEvent.setup().click(screen.getByTestId("task-panel-more"));
-    expect(row("Worker office")).toBeTruthy();
+    expect(row("Office")).toBeTruthy();
     expect(screen.queryAllByTestId(/^task-title-pin-/)).toEqual([]);
   });
 });
@@ -309,21 +360,21 @@ describe("the pins in the title row's menu", () => {
         .map((control) => control.getAttribute("aria-label")),
     ).toEqual([
       "Show Workers next to the title",
-      "Show Worker office next to the title",
+      "Show Office next to the title",
       "Show Clean up worktrees next to the title",
     ]);
   });
 
   it("shows and hides the button by a press, without running the action or closing the menu", async () => {
     const user = await openMenu("with-dashboard");
-    expect(pin("Worker office").getAttribute("aria-pressed")).toBe("false");
+    expect(pin("Office").getAttribute("aria-pressed")).toBe("false");
 
-    await user.click(pin("Worker office"));
+    await user.click(pin("Office"));
     expect(chosen()).toEqual(["workerOffice"]);
-    expect(pin("Worker office").getAttribute("aria-pressed")).toBe("true");
-    expect(titleButtons()).toEqual(["Worker office"]);
+    expect(pin("Office").getAttribute("aria-pressed")).toBe("true");
+    expect(titleButtons()).toEqual(["Office"]);
 
-    await user.click(pin("Worker office"));
+    await user.click(pin("Office"));
     expect(chosen()).toEqual([]);
     expect(titleButtons()).toEqual([]);
 
@@ -334,11 +385,11 @@ describe("the pins in the title row's menu", () => {
   it("is reached from its row by ArrowRight, toggled by Enter and Space, and left by ArrowLeft", async () => {
     const user = await openMenu("with-dashboard");
     act(() => {
-      row("Worker office").focus();
+      row("Office").focus();
     });
 
     await user.keyboard("{ArrowRight}");
-    expect(document.activeElement).toBe(pin("Worker office"));
+    expect(document.activeElement).toBe(pin("Office"));
     await user.keyboard("{Enter}");
     expect(chosen()).toEqual(["workerOffice"]);
     await user.keyboard(" ");
@@ -347,7 +398,7 @@ describe("the pins in the title row's menu", () => {
     expect(tileNavigation.openTile).not.toHaveBeenCalled();
 
     await user.keyboard("{ArrowLeft}");
-    expect(document.activeElement).toBe(row("Worker office"));
+    expect(document.activeElement).toBe(row("Office"));
   });
 
   it("moves to the neighbouring rows by ArrowUp and ArrowDown, a row with nothing to do included", async () => {
@@ -362,12 +413,10 @@ describe("the pins in the title row's menu", () => {
       pin("Workers").focus();
     });
     await user.keyboard("{ArrowDown}");
-    await waitFor(() =>
-      expect(document.activeElement).toBe(row("Worker office")),
-    );
+    await waitFor(() => expect(document.activeElement).toBe(row("Office")));
 
     act(() => {
-      pin("Worker office").focus();
+      pin("Office").focus();
     });
     await user.keyboard("{ArrowDown}");
     await waitFor(() =>

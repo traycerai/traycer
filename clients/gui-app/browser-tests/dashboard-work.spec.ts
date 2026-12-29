@@ -1,5 +1,5 @@
-import { expect, test, type Page } from "@playwright/test";
-import { fixture, nextFrames } from "./support/fixtures.ts";
+import { expect, test, type Locator, type Page } from "@playwright/test";
+import { fixture } from "./support/fixtures.ts";
 
 /** Noon of the fixture's last day, its `DASHBOARD_NOW`. */
 const NOW = new Date("2026-12-21T12:00:00Z");
@@ -13,6 +13,96 @@ async function openWork(page: Page, query: string): Promise<void> {
   await expect(
     page.getByTestId("factory-recent-work-row").first(),
   ).toBeVisible();
+}
+
+/** One row of the long list, as it stands on screen. */
+interface DrawnRow {
+  readonly index: number;
+  readonly title: string;
+  readonly box: DOMRect;
+}
+
+/**
+ * Scrolls `panel` down to the last of the list's `count` rows, and looks at
+ * each view on the way: the drawn rows follow one another, each under its own
+ * title, and leave no blank stretch in the panel. How many different titles
+ * were drawn, the most rows drawn at once, and the first view that was wrong.
+ */
+function walkToTheLast(
+  panel: Locator,
+  count: number,
+): Promise<{
+  readonly titles: number;
+  readonly mostDrawn: number;
+  readonly fault: string | null;
+}> {
+  return panel.evaluate(async (node, total) => {
+    const frame = () =>
+      new Promise((resolve) => requestAnimationFrame(resolve));
+    const rows = (): readonly DrawnRow[] =>
+      [
+        ...node.querySelectorAll<HTMLElement>(
+          '[data-testid="dashboard-all-work"] tbody[data-index]',
+        ),
+      ].map((row) => ({
+        index: Number(row.dataset.index),
+        title:
+          row.querySelector('[data-testid="factory-work-item-toggle"]')
+            ?.textContent ?? "",
+        box: row.getBoundingClientRect(),
+      }));
+    // The first fourteen rows are the fixture's own items; the long day's
+    // deliveries follow them in order.
+    const titles = new Map<number, string>();
+    const faultOf = (drawn: readonly DrawnRow[]): string | null => {
+      const first = drawn.at(0);
+      const last = drawn.at(-1);
+      if (first === undefined || last === undefined) return "no row drawn";
+      const view = node.getBoundingClientRect();
+      // Above the first row and under the last, the panel holds other things.
+      let covered =
+        first.index === 0 ? Math.max(view.top, first.box.top) : view.top;
+      const end =
+        last.index === total - 1
+          ? Math.min(view.bottom, last.box.bottom)
+          : view.bottom;
+      for (const [at, { index, title, box }] of drawn.entries()) {
+        if (index !== first.index + at)
+          return `row ${String(index)} follows ${String(first.index + at - 1)}`;
+        const expected =
+          index < 14
+            ? (titles.get(index) ?? title)
+            : `Delivery ${String(index - 13)} of a long day`;
+        if (title === "" || title !== expected)
+          return `row ${String(index)} shows "${title}"`;
+        if (box.bottom <= covered || box.top >= end) continue;
+        if (box.top > covered + 1) return `blank above row ${String(index)}`;
+        covered = box.bottom;
+      }
+      return covered < end - 1 ? `blank under row ${String(last.index)}` : null;
+    };
+    let mostDrawn = 0;
+    let fault: string | null = null;
+    for (let step = 0; step < total; step += 1) {
+      let drawn = rows();
+      fault = faultOf(drawn);
+      // A view is drawn a frame or more after the scroll, and the next page of
+      // the list arrives in its own time.
+      for (let waited = 0; fault !== null && waited < 30; waited += 1) {
+        await frame();
+        drawn = rows();
+        fault = faultOf(drawn);
+      }
+      if (fault !== null) break;
+      mostDrawn = Math.max(mostDrawn, drawn.length);
+      for (const { index, title } of drawn) titles.set(index, title);
+      const from = node.scrollTop;
+      node.scrollTop += node.clientHeight - 60;
+      if (node.scrollTop === from && drawn.at(-1)?.index === total - 1) break;
+      await frame();
+    }
+    return { titles: new Set(titles.values()).size, mostDrawn, fault };
+  }, count);
 }
 
 test("a list of 500 items draws the rows on screen, reaches the last one and goes back where it was", async ({
@@ -30,24 +120,10 @@ test("a list of 500 items draws the rows on screen, reaches the last one and goe
   await expect(list.getByRole("button", { name: "All 514" })).toBeVisible();
   expect(await panel.evaluate((node) => node.scrollTop)).toBe(0);
 
-  const titles = new Set<string>();
   const rows = list.getByTestId("factory-work-item-toggle");
-  let mostDrawn = 0;
-  await expect
-    .poll(
-      async () => {
-        const drawn = await rows.allTextContents();
-        mostDrawn = Math.max(mostDrawn, drawn.length);
-        for (const title of drawn) titles.add(title);
-        await panel.evaluate((node) => {
-          node.scrollTop += node.clientHeight - 60;
-        });
-        await nextFrames(page, 2);
-        return titles.size;
-      },
-      { intervals: [0], timeout: 20_000 },
-    )
-    .toBe(514);
+  const { titles, mostDrawn, fault } = await walkToTheLast(panel, 514);
+  expect(fault).toBeNull();
+  expect(titles).toBe(514);
   expect(mostDrawn).toBeLessThan(60);
   await expect(rows.filter({ hasText: "Delivery 500 of" })).toBeInViewport();
 

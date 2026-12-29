@@ -5,6 +5,7 @@ import {
   desktopWriteAdmission,
   installedAccountPreferences,
   subscribeAccountPreferences,
+  subscribeAppliedClear,
   type PreferenceAdmission,
 } from "@/lib/persist/preference-storage";
 import { admitsLocalPlane, useAuthStore } from "@/stores/auth/auth-store";
@@ -289,6 +290,21 @@ export function desktopRestoredRouteWaiting(): boolean {
 export function desktopLandingRoutePending(): boolean {
   return landingRouteState === "waiting";
 }
+
+// The route and the account allowed to write its drafts can arrive in either order.
+export function subscribePendingLandingStart(listener: () => void): () => void {
+  const stopRoute = subscribeDesktopRestoredRoute(listener);
+  const stopAuth = useAuthStore.subscribe(listener);
+  const stopPreferences = subscribeAccountPreferences(listener);
+  const stopClear = subscribeAppliedClear(listener);
+  return () => {
+    stopRoute();
+    stopAuth();
+    stopPreferences();
+    stopClear();
+  };
+}
+
 export function desktopPendingLandingStartAdmission(): number | null {
   const admission = desktopWriteAdmission();
   const { applied } = desktopLandingAdmission();
@@ -883,6 +899,15 @@ export function clearDesktopTabsPersistence(): void {
 }
 
 export function updateDesktopTabsActiveRoute(route: string): void {
+  // After startup, a rebind can offer the old route just before a queued
+  // New task commits. Don't replay that offer over the now-focused draft.
+  if (
+    landingRouteState === "done" &&
+    pendingRestoredRoute !== null &&
+    routeRef(route)?.kind === "draft" &&
+    isProjectionCoherent(route, currentLayout())
+  )
+    consumeDesktopRestoredRoute();
   activeController?.setActiveRoute(route);
 }
 

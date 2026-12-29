@@ -1,8 +1,11 @@
-import { use, useMemo } from "react";
+import { use } from "react";
 import { formatHex, parse } from "culori";
 import type { TerminalThemeHint } from "@traycer/protocol/host/terminal/unary-schemas";
-import { ResolvedThemeContext } from "@/providers/use-resolved-theme";
-import { useThemeRevision } from "@/providers/use-theme-revision";
+import {
+  ResolvedThemeContext,
+  type ResolvedThemeContextValue,
+} from "@/providers/use-resolved-theme";
+import { useTerminalPalette } from "@/lib/terminal-palette";
 import { readCssVar } from "@/lib/css-color";
 
 // Per-appearance fallbacks matching the neutral canvas tokens, for the
@@ -61,6 +64,16 @@ export function buildTerminalThemeHint(
   };
 }
 
+function readHint(
+  doc: Document,
+  theme: ResolvedThemeContextValue | null,
+): TerminalThemeHint {
+  const appearance =
+    theme?.resolvedTheme ??
+    (doc.documentElement.classList.contains("dark") ? "dark" : "light");
+  return buildTerminalThemeHint(appearance, doc);
+}
+
 /**
  * React-side entry point, memoized on the same identity as
  * `useTerminalTheme` so the hint tracks live light/dark and preset switches.
@@ -73,18 +86,5 @@ export function buildTerminalThemeHint(
  * making theme context a hard dependency of terminal creation.
  */
 export function useTerminalThemeHint(): TerminalThemeHint {
-  const themeRevision = useThemeRevision();
-  const themeContext = use(ResolvedThemeContext);
-  const resolvedTheme = themeContext?.resolvedTheme ?? null;
-  const themePreset = themeContext?.themePreset ?? null;
-  return useMemo(() => {
-    // Part of the memo identity for the same reason as `useTerminalTheme`:
-    // the preset's values flow in through the CSS cascade, not the closure.
-    themePreset;
-    themeRevision;
-    const appearance =
-      resolvedTheme ??
-      (document.documentElement.classList.contains("dark") ? "dark" : "light");
-    return buildTerminalThemeHint(appearance, document);
-  }, [resolvedTheme, themePreset, themeRevision]);
+  return useTerminalPalette(use(ResolvedThemeContext), readHint);
 }

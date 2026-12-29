@@ -1,3 +1,4 @@
+import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import { useMemo } from "react";
 import { useSimulatorPanelAvailability } from "@/components/epic-canvas/sidebar/use-simulator-panel-availability";
 import { useHostOptions } from "@/components/settings/host-scope/use-host-options";
@@ -44,13 +45,14 @@ export function useSimulatorsOpenerItems(
   const taskHostId =
     projection === null ? null : selectSoleEpicNodeHostId(projection);
   const readerClient = useHostClientForHostId(taskHostId);
+  const readerHostId = useRequesterHostId(readerClient);
   const catalog = useSimulatorCatalogInventory({ epicId, readerClient });
   const servingLocalHostId = useServingLocalHostId();
   const { localHostRunsSimulators } = useSimulatorPanelAvailability();
   const suggested = suggestedSimulatorHostId({
     servingLocalHostId,
     localHostRunsSimulators,
-    taskHostId: taskHostId ?? readerClient?.getActiveHostId() ?? null,
+    taskHostId: taskHostId ?? readerHostId,
   });
   const catalogHostKey =
     catalog.scope === "cloud"

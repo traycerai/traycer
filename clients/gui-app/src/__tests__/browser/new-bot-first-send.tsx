@@ -25,7 +25,10 @@ import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { ThemeProvider } from "@/providers/theme-provider";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useTabsStore } from "@/stores/tabs/store";
-import { createChatDraft } from "@/stores/task-bots/chat-draft-store";
+import {
+  createChatDraft,
+  readChatDraft,
+} from "@/stores/task-bots/chat-draft-store";
 import { createPageQueryClient } from "./page-query-client";
 import {
   EPIC_ID,
@@ -54,19 +57,24 @@ const DRAFT_INSTANCE_ID = "inst-new-bot-first-send";
 const messengerFactory: MessengerFactory<HostRpcRegistry> =
   newBotMessengerFactory("new-bot-first-send", {});
 
-const draft = await createChatDraft(
-  {
-    userId: OWNER_ID,
-    epicId: EPIC_ID,
-    hostId: HOST_ID,
-    thread: null,
-    fork: null,
-    anchorTitle: null,
-    anchorText: null,
-    startMessage: null,
-  },
-  null,
-);
+const savedId = sessionStorage.getItem("new-bot-draft");
+const restored = savedId ? await readChatDraft(OWNER_ID, savedId) : undefined;
+const draft =
+  restored ??
+  (await createChatDraft(
+    {
+      userId: OWNER_ID,
+      epicId: EPIC_ID,
+      hostId: HOST_ID,
+      thread: null,
+      fork: null,
+      anchorTitle: null,
+      anchorText: null,
+      startMessage: null,
+    },
+    null,
+  ));
+sessionStorage.setItem("new-bot-draft", draft.id);
 const VIEW_TAB_ID = useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Task");
 useTabsStore.getState().ensurePresent({ kind: "epic", id: VIEW_TAB_ID });
 useEpicCanvasStore.getState().prepareOpenBotsPaneTileFocusTarget(VIEW_TAB_ID, {

@@ -1,5 +1,5 @@
 import "../../../../../__tests__/test-browser-apis";
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { skillStoreQueryKeys } from "@/lib/query-keys";
 import { resetSettingsOpenIntentForTests } from "@/stores/tabs/settings-open-intent-store";
@@ -252,6 +252,22 @@ describe("Who gets it in an opened skill", () => {
     await waitFor(() => {
       expect(button.hasAttribute("aria-disabled")).toBe(false);
     });
+  });
+
+  it("is where Tab goes from the skill's Close", async () => {
+    mountSkillsPage(
+      shellWithSkill(teamSkill({ skillId: "notes" })),
+      "team",
+      "admin",
+    );
+    const user = setupUser();
+    await user.click(await findListRow("notes"));
+    const dialog = await screen.findByRole("dialog", { name: "notes" });
+
+    act(() => within(dialog).getByRole("button", { name: "Close" }).focus());
+    await user.tab();
+
+    expect(document.activeElement).toBe(appliesToButton(dialog, "All of Acme"));
   });
 
   it("draws Who gets it off, saying why, while a visible change waits, and opens no panel when it is pressed", async () => {

@@ -304,11 +304,16 @@ export function chatAhead(
  * The list of a task that holds no chat yet, drawing `rows`, which came ahead
  * of the task's own list of them; `answer` is that list, saying the same.
  */
-export function mountBotsListAhead(
+export function mountBotsListAhead(rows: ChatRowsAhead) {
+  return mountBotsBeforeList(rows, rows);
+}
+
+export function mountBotsBeforeList(
   rows: ChatRowsAhead,
+  listed: ChatRowsAhead,
 ): MountedPanel & { readonly answer: () => void } {
   const handle = warmTask([]);
-  const ahead = chatsAheadOf(rows, true, OWNER, HOST);
+  const ahead = chatsAheadOf(rows, true, OWNER);
   if (ahead === null) throw new Error("the rows are not the person's own");
   handle.store.getState().showChatsAhead(ahead, {
     word: () => "open",
@@ -318,7 +323,9 @@ export function mountBotsListAhead(
     ...mountPanel(handle),
     answer: () => {
       act(() => {
-        const { chats, chatRecordStarters, artifacts } = ahead.read(
+        const answer = chatsAheadOf(listed, true, OWNER);
+        if (!answer) throw new Error("Expected the owner's chats");
+        const { chats, chatRecordStarters, artifacts } = answer.read(
           handle.store.getState(),
         );
         handle.store.setState({

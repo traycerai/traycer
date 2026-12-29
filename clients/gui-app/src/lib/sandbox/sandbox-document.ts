@@ -25,13 +25,17 @@ export interface LoaderTheme {
  * A served plain-html artifact is a folder of pages: `"found"` lets a link to
  * a sibling page navigate the frame and reports which page is showing, and
  * `"missing"` is the stand-in the artifact server composes for a page the
- * folder lacks, which also says so. `"unreachable"` is the second stand-in,
- * for a page the folder HAS whose bytes the host would not give up; the two
- * are separate roles because the app answers them with different sentences and
- * a different offer. `null` for loader documents and canvas boards, whose
+ * folder lacks. A listed page whose bytes have yet to arrive is `"waiting"`;
+ * a refusal is `"unreachable"` and only the reader may try it again.
+ * `null` for loader documents and canvas boards, whose
  * links the app handles itself.
  */
-export type ArtifactPageRole = "found" | "missing" | "unreachable" | null;
+export type ArtifactPageRole =
+  | "found"
+  | "missing"
+  | "waiting"
+  | "unreachable"
+  | null;
 
 export interface LoaderResource {
   readonly canvas?: boolean;
@@ -108,6 +112,8 @@ function bootstrapMain(config: BootstrapConfig): void {
   };
 
   const reportSize = (): void => {
+    // The temporary document has no page content to measure.
+    if (config.artifactPage === "waiting") return;
     const height = measureHeight();
     const width = Math.ceil(document.documentElement.scrollWidth);
     if (height === lastHeight && width === lastWidth) return;
@@ -884,7 +890,12 @@ function bootstrapMain(config: BootstrapConfig): void {
         "traycer/notifications/document-ready",
         config.artifactPage === null && !config.canvas
           ? { nonce: config.nonce, height: lastHeight }
-          : { nonce: config.nonce, height: lastHeight, url: location.href },
+          : {
+              nonce: config.nonce,
+              height: lastHeight,
+              url: location.href,
+              ...(config.artifactPage === "waiting" ? { waiting: true } : {}),
+            },
       );
       if (config.artifactPage === "missing") {
         notify("traycer/notifications/page-missing", { nonce: config.nonce });

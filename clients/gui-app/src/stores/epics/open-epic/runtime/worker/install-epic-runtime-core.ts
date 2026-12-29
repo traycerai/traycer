@@ -191,6 +191,8 @@ export function epicRuntimeCorePortSourceOf(
     applyUnlistedChatRows: (change) => runtime.applyUnlistedChatRows(change),
     markChatRecordListAuthoritative: () =>
       runtime.markChatRecordListAuthoritative(),
+    noteChatRecordListCycle: (statusCycle) =>
+      runtime.noteChatRecordListCycle(statusCycle),
     markChatRecordListNotAuthoritative: () =>
       runtime.markChatRecordListNotAuthoritative(),
     beginPendingChatCreation: (pending) =>
@@ -211,6 +213,7 @@ export function epicRuntimeCorePortSourceOf(
     discardUnsyncedEdits: () => runtime.discardUnsyncedEdits(),
     requestFreshSnapshot: (hostChanged) =>
       runtime.requestFreshSnapshot(hostChanged),
+    refreshArtifactMembership: () => runtime.refreshArtifactMembership(),
     retryMigration: () => runtime.retryMigration(),
     retryChatMigration: () => runtime.retryChatMigration(),
     retryWriteCommand: (commandId) => runtime.retryWriteCommand(commandId),

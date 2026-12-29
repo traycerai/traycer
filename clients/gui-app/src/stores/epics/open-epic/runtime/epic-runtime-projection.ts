@@ -19,6 +19,7 @@ import {
   type OccupiedWriteFields,
 } from "../write-field-key";
 import type { EpicAdapterArm } from "./epic-adapter-selection";
+import type { EpicArtifactsChanged } from "@traycer/protocol/host/epic/index-read";
 import type { EpicArtifactPair } from "@traycer/protocol/host/epic/artifact-pair";
 import {
   EMPTY_CHAT_MIGRATION_SLICE,
@@ -99,8 +100,11 @@ export interface SnapshotFetchError {
    * `describeVersionSkew` (`@/lib/host/version-skew-copy`).
    */
   readonly upgradeGuidance: FatalErrorDetails["upgradeGuidance"];
+  readonly clientCompatibilityRequirement?: FatalErrorDetails["clientCompatibilityRequirement"];
   /** The local-store repair copy is carried separately from the error text. */
   readonly localStoreRemedy?: string;
+  /** The relay withdrew this host's access. This alone does not imply a destroyed sandbox. */
+  readonly hostAccessRevoked?: true;
 }
 
 /**
@@ -124,6 +128,8 @@ export interface EpicMigrationSlice {
   readonly failureCode?: string;
   readonly waitingForConnection?: boolean;
   readonly waitingFor?: "removal";
+  /** Retry was pressed, and the host has not said yet that it runs again. */
+  readonly retryIsUnanswered?: true;
   readonly phase: EpicMigrationPhase | null;
   readonly chunksDone: number;
   readonly chunksTotal: number;
@@ -181,6 +187,12 @@ export interface EpicRecordsProjection extends EpicProjectedSlices {
    * Missing rows are not deletion evidence until this is true.
    */
   readonly chatRecordListAuthoritative: boolean;
+  /**
+   * The {@link EpicControlProjection.statusCycle} the last applied list answer
+   * was asked under. `null` before the first, and after one the table held a
+   * row back from. The list is whole now only while the two are equal.
+   */
+  readonly chatRecordListCycle: number | null;
   /**
    * The record table's ingest counter, projected.
    *
@@ -267,6 +279,7 @@ export const EMPTY_RECORDS_PROJECTION: EpicRecordsProjection = Object.freeze({
   ...EMPTY_PROJECTED_SLICES,
   chatRecords: EMPTY_CHATS_SLICE,
   chatRecordListAuthoritative: false,
+  chatRecordListCycle: null,
   chatIngestSeq: 0,
   chatSnapshotIncompleteSeq: 0,
   chatDeltaIncompleteSeq: 0,
@@ -330,6 +343,8 @@ export interface EpicControlProjection {
    * cycle has proved, and gates writes.
    */
   readonly confirmedPermissionRole: PermissionRole | null;
+  /** Counts `permission-changed` events that leave a role, even unchanged. */
+  readonly permissionRevision: number;
   /** The authority epoch status has confirmed, or `null` while none is. */
   readonly statusAuthorityEpoch: string | null;
   /**
@@ -425,6 +440,11 @@ export interface EpicControlProjection {
    * that is held and resumed is still the same one.
    */
   readonly hasCurrentStatusSnapshot: boolean;
+  /**
+   * Goes up with each new connection after the first, as the task begins to
+   * load again, and with each new state of it the host names on an open one.
+   */
+  readonly statusCycle: number;
   /**
    * Whether the peer serving this stream negotiated the `@1.6` minor that
    * carries the three legs above - `s5-status-truthfulness`.
@@ -522,6 +542,7 @@ export const NO_REFUSED_CHANGES: readonly RefusedChange[] = [];
 export const INITIAL_CONTROL_PROJECTION: EpicControlProjection = Object.freeze({
   permissionRole: null,
   confirmedPermissionRole: null,
+  permissionRevision: 0,
   statusAuthorityEpoch: null,
   connectionStatus: "connecting",
   hostTransportStatus: "connecting",
@@ -540,6 +561,7 @@ export const INITIAL_CONTROL_PROJECTION: EpicControlProjection = Object.freeze({
   conversionLoss: null,
   lesson: null,
   hasCurrentStatusSnapshot: false,
+  statusCycle: 0,
   durabilityLegsNegotiated: false,
   durabilityStatusNegotiated: false,
   retainedDurabilityStatus: null,
@@ -589,6 +611,13 @@ export interface ArtifactRecordMode {
 export interface EpicRuntimeProjection
   extends EpicRecordsProjection, EpicRoomsProjection, EpicControlProjection {
   readonly artifactRecordMode: ArtifactRecordMode | null;
+  /** An ordered state-lane notice, consumed before committing the projection. */
+  readonly artifactIndexNotice?: {
+    readonly cycle: number;
+    readonly frame: EpicArtifactsChanged;
+  };
+  /** A resume acknowledges the old cursor before replay sends its last delta. */
+  readonly artifactMembershipNeedsSnapshot: boolean;
   /** Lead snapshot publication only. Removed before applying the store patch. */
   readonly snapshotAppliedAt?: number;
   /** Viewer generation whose full chat-record answer reached this worker. */

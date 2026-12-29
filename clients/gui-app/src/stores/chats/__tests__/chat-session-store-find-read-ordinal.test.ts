@@ -1,3 +1,4 @@
+import { moveJumpHold } from "./jump-hydration-fixture";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { Message } from "@traycer/protocol/persistence/epic/schemas";
@@ -166,7 +167,7 @@ describe("chat-session-store - find read ordinal (F14-8)", () => {
 
       const state = harness.handle.store.getState();
       expect(state.findReadOrdinal).toBe(5);
-      expect(state.jumpTargetOrdinal).toBeNull();
+      expect(state.heldJumpOrdinals).toEqual([]);
       // One row, the one named - the viewport (30..40) is unchanged.
       expect(harness.rangeRequests).toHaveLength(1);
       expect(harness.rangeRequests[0]).toMatchObject({
@@ -221,12 +222,12 @@ describe("chat-session-store - find read ordinal (F14-8)", () => {
     try {
       primeWindowAtTail(harness);
       harness.handle.store.getState().requestFindReadOrdinal(5);
-      harness.handle.store.getState().requestTranscriptOrdinal(8);
-      harness.handle.store.getState().requestTranscriptOrdinal(null);
+      moveJumpHold(harness.handle.store.getState(), 8);
+      moveJumpHold(harness.handle.store.getState(), null);
 
       const state = harness.handle.store.getState();
       expect(state.findReadOrdinal).toBe(5);
-      expect(state.jumpTargetOrdinal).toBeNull();
+      expect(state.heldJumpOrdinals).toEqual([]);
     } finally {
       harness.handle.dispose();
     }

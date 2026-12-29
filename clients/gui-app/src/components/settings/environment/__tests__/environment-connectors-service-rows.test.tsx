@@ -109,10 +109,10 @@ function linearActionSnapshot(eventsConnected: boolean) {
   };
 }
 
-/** Linear's row: a tools server and an events install, each connected or not. */
+/** A null events part means Linear offers tools alone. */
 function combinedConnectorAnswer(
   toolsStatus: "connected" | "disconnected",
-  eventsStatus: "connected" | "disconnected",
+  eventsStatus: "connected" | "disconnected" | null,
 ) {
   const eventsConnected = eventsStatus === "connected";
   return {
@@ -123,23 +123,26 @@ function combinedConnectorAnswer(
           status: toolsStatus,
           serverId: SELECTED_TOOLS_SERVER_ID,
         },
-        events: {
-          status: eventsStatus,
-          installs: eventsConnected
-            ? [
-                {
-                  id: LINEAR_INSTALL_ID,
-                  environmentId: "env-a",
-                  provider: "linear",
-                  vendorAccountId: null,
-                  vendorAccountLabel: null,
-                  botAddress: null,
-                  status: "connected",
-                  statusReason: null,
-                },
-              ]
-            : [],
-        },
+        events:
+          eventsStatus === null
+            ? null
+            : {
+                status: eventsStatus,
+                installs: eventsConnected
+                  ? [
+                      {
+                        id: LINEAR_INSTALL_ID,
+                        environmentId: "env-a",
+                        provider: "linear",
+                        vendorAccountId: null,
+                        vendorAccountLabel: null,
+                        botAddress: null,
+                        status: "connected",
+                        statusReason: null,
+                      },
+                    ]
+                  : [],
+              },
         actionSnapshot: linearActionSnapshot(eventsConnected),
       },
     ],
@@ -258,20 +261,29 @@ describe("Unified catalogue service rows", () => {
       toolsStatus: "connected" as const,
       eventsStatus: "connected" as const,
       connected: true,
+      actions: ["New bot"],
     },
     {
       toolsStatus: "disconnected" as const,
       eventsStatus: "connected" as const,
       connected: false,
+      actions: ["Reconnect"],
     },
     {
       toolsStatus: "connected" as const,
       eventsStatus: "disconnected" as const,
       connected: false,
+      actions: ["Reconnect"],
+    },
+    {
+      toolsStatus: "connected" as const,
+      eventsStatus: null,
+      connected: true,
+      actions: [],
     },
   ])(
     "selects the UUID tools server and keeps a same-URL custom row intact ($toolsStatus/$eventsStatus)",
-    async ({ toolsStatus, eventsStatus, connected }) => {
+    async ({ toolsStatus, eventsStatus, connected, actions }) => {
       negotiateMethods(ALL_METHODS);
       const entry = CONNECTOR_CATALOGUE.find(
         (candidate) => candidate.id === "linear",
@@ -340,11 +352,11 @@ describe("Unified catalogue service rows", () => {
         throw new Error("The selected catalogue server row was not rendered.");
       const customRow = connectorNamed("Work Linear custom");
 
-      expect(offeredBy(selectedListItem)).toEqual(
-        connected
-          ? ["New bot", "Tools", "Disconnect for Acme"]
-          : ["Reconnect", "Tools", "Disconnect for Acme"],
-      );
+      expect(offeredBy(selectedListItem)).toEqual([
+        ...actions,
+        "Tools",
+        "Disconnect for Acme",
+      ]);
       expect(standingOf(selectedListItem)).toBe(
         connected ? "Connected" : "Setup not finished",
       );
@@ -895,10 +907,14 @@ describe("GitHub servers beside the generic sign-in", () => {
       const { wire } = await mountConnectorReturns(harness, {});
 
       render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
-      const line = (await screen.findByText("Old GitHub")).closest("li");
-      if (line === null) throw new Error("Old GitHub has no line.");
+      const line = (await screen.findByText("GitHub")).closest("li");
+      if (line === null) throw new Error("GitHub has no line.");
 
-      await waitForOffer(() => expect(offeredBy(line)).toEqual(["Disconnect"]));
+      await waitForOffer(() =>
+        expect(offeredBy(line)).toContain("Remove MCP server"),
+      );
+      expect(offeredBy(line)).toContain("Choose an account");
+      expect(within(line).queryByText("Old GitHub")).toBeNull();
       expect(screen.queryByLabelText("Secret value")).toBeNull();
       expect(screen.queryByRole("dialog")).toBeNull();
       expectNothingStarted(harness, wire);

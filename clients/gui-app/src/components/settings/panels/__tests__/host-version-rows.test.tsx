@@ -1,5 +1,6 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { MINIMUM_HOST_VERSION } from "@traycer-clients/shared/host-client/minimum-host-version";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   VersionPicker,
@@ -45,6 +46,43 @@ function renderRows(
 }
 
 describe("HostVersionRows store-format actions", () => {
+  it("hides the latest pill below the minimum but retains installed status", () => {
+    renderRows(
+      [
+        {
+          ...baseRow,
+          version: "1.5.5",
+          isLatest: true,
+          isInstalled: true,
+        },
+      ],
+      vi.fn(),
+    );
+
+    expect(screen.queryByText("latest")).toBeNull();
+    expect(screen.getByText("installed")).toBeTruthy();
+  });
+
+  it.each([MINIMUM_HOST_VERSION, `${MINIMUM_HOST_VERSION}-rc.1`])(
+    "shows both latest and installed pills for supported version %s",
+    (version) => {
+      renderRows(
+        [
+          {
+            ...baseRow,
+            version,
+            isLatest: true,
+            isInstalled: true,
+          },
+        ],
+        vi.fn(),
+      );
+
+      expect(screen.getByText("latest")).toBeTruthy();
+      expect(screen.getByText("installed")).toBeTruthy();
+    },
+  );
+
   it("keeps pending rows disabled but enables a blocked row through Install anyway", () => {
     const { onInstallAnyway } = renderRows(
       [

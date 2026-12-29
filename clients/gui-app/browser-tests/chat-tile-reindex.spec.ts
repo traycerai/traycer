@@ -133,6 +133,109 @@ for (const view of views) {
   });
 }
 
+// Older Focused history can land on either side of the final close. Hold the
+// actual response so neither order depends on the speed of the machine.
+const reopenCases = {
+  before: "when older history lands before close",
+  after: "when older history lands after close",
+  changed: "waits when a visible question changed while closed",
+  image: "waits for normal positioning with an unsized image loading",
+};
+for (const [order, title] of Object.entries(reopenCases)) {
+  test("Focused reading " + title, async ({ page }, info) => {
+    await page.setViewportSize({ width: 960, height: 760 });
+    const image = page.locator('img[alt="Held photo"]');
+    const photoRow = page.locator("[data-row-key]").filter({ has: image });
+    let requested = false;
+    if (order === "image") {
+      // Keep the real Markdown request pending across the remount.
+      await page.route("https://example.invalid/reopen.png", () => {
+        requested = true;
+      });
+    }
+    await page.goto(
+      fixture("courier-old-chat-eye") +
+        "?held=1&history=new&resetRows=900" +
+        (order === "image" ? "&pendingImage=1" : ""),
+    );
+    await page.waitForFunction(() => "__resetTile" in window);
+    await page.evaluate(() => {
+      window.__resetTile.holdOlderPage();
+      window.__resetTile.start();
+    });
+    await ready(page, "focused");
+    await park(page, "above");
+    await page.waitForFunction(() => window.__resetTile.olderPageHeld());
+    if (order === "image") await expect(photoRow).toBeInViewport();
+    const track = await record(page);
+    await nextFrames(page, 2);
+    await page.evaluate(
+      ({ before, scroll }) => {
+        const host = window.__resetTile;
+        if (!before) return host.mount(null);
+        const viewport = document.querySelector<HTMLElement>(scroll);
+        if (!viewport) throw new Error("Missing chat viewport");
+        // Close on the real list correction, before React moves the row
+        // boxes. Forward both scrollTo overloads and their targets unchanged.
+        viewport.scrollTo = new Proxy(viewport.scrollTo.bind(viewport), {
+          apply(move, node: HTMLElement, args: unknown[]) {
+            const old = node.scrollTop;
+            Reflect.apply(move, node, args);
+            if (node.scrollTop !== old) {
+              node.scrollTo = move;
+              host.mount(null);
+            }
+          },
+        });
+        host.releaseOlderPage();
+      },
+      { before: order === "before", scroll },
+    );
+    await expect(page.locator(scroll)).toHaveCount(0);
+    await page.evaluate((order) => {
+      const host = window.__resetTile;
+      if (order !== "before") host.releaseOlderPage();
+      if (order === "changed") host.replaceVisibleQuestion(653);
+      host.mount(crypto.randomUUID());
+    }, order);
+    await ready(page, "focused");
+    if (order === "changed") {
+      await expect(
+        page.getByText("Changed question", { exact: true }).first(),
+      ).toBeVisible();
+    }
+    // Observe beyond the ordinary scroll acknowledgements too. A late
+    // correction must fail the same first-frame and position assertions.
+    await nextFrames(page, 16);
+    const frames = await stop(track, info, "reopen");
+    const closed = frames.findIndex((frame) => !frame.height);
+    expect(closed).toBeGreaterThan(0);
+    const reopened = frames.slice(closed).filter((frame) => frame.height > 0);
+    expect(reopened.length).toBeGreaterThan(0);
+    if (order === "image") {
+      await expect(photoRow).toBeInViewport();
+      expect(requested).toBe(true);
+      await expect(image).toHaveJSProperty("complete", false);
+      expect(reopened[0].visible).toHaveLength(0);
+      expect(reopened.some((frame) => frame.visible.length > 0)).toBe(true);
+    } else if (order === "changed") {
+      expect(reopened[0].visible).toHaveLength(0);
+      const versions = reopened
+        .flatMap((frame) => frame.visible)
+        .filter((row) => row.id === "row-653");
+      expect(versions.length).toBeGreaterThan(0);
+      expect(
+        versions.every((row) => row.text.includes("Changed question")),
+      ).toBe(true);
+    } else
+      checkStationary(
+        frames.filter((frame) => frame.height > 0),
+        "reopen",
+        false,
+      );
+  });
+}
+
 test("reopening a closed chat in Focused shows its final replies on the first visible frame", async ({
   page,
 }, info) => {
@@ -167,10 +270,46 @@ test("reopening a closed chat in Focused shows its final replies on the first vi
 });
 
 const places = ["above", "end"] as const;
-for (const view of views)
+for (const view of views) {
   for (const place of places) {
-    test(`tile reindex ${view} ${place}`, async ({ page }, info) => {
-      test.setTimeout(150000);
+    test.describe(() => registerReindexTests(view, place));
+  }
+}
+
+function registerReindexTests(view: View, place: Place) {
+  test.describe.configure({ mode: "default" });
+  let tile: Page | undefined;
+  let opened = false;
+  let parked = false;
+  test.afterAll(async () => {
+    await tile?.close();
+  });
+
+  async function parkedReindexTile(browser: Browser) {
+    if (tile && parked) return tile;
+    if (!tile || !opened) {
+      await tile?.close();
+      const page = await browser.newPage({
+        baseURL: test.info().project.use.baseURL,
+      });
+      tile = page;
+      await open(page, view, "");
+      await page.evaluate(() => window.__resetTile.start());
+      await finish(page, "burst");
+      await ready(page, view);
+      opened = true;
+    }
+    await park(tile, place);
+    parked = true;
+    return tile;
+  }
+
+  if (place === "above") {
+    test(`tile cold open before reindex ${view}`, async ({ browser }, info) => {
+      const page = await browser.newPage({
+        baseURL: test.info().project.use.baseURL,
+      });
+      tile = page;
       await open(page, view, "");
       const cold = await record(page);
       await page.evaluate(() => window.__resetTile.start());
@@ -179,60 +318,106 @@ for (const view of views)
       const initial = await stop(cold, info, "cold");
       const first = initial.findIndex((f) => f.visible.length > 0);
       expect(first).toBeGreaterThanOrEqual(0);
-      const coldFrames = initial.slice(first);
-      checkStationary(coldFrames, "cold", false);
-      await park(page, place);
-      const track = await record(page);
-      await nextFrames(page, 2);
-      for (let i = 0; i < 3; i++) await interrupt(page, "reset");
-      await checkRetainedAnchor(track);
-      await finish(page, "frame");
-      const frames = await stop(track, info, "resets");
-      const resetState = await page.evaluate(() => window.__resetTile.state());
-      expect(resetState.index[3]).toBe(true);
-      expect(resetState.epoch).toBe(4);
-      expect(resetState.through).toBe(rows);
-      expect(frames.some((f) => f.through < rows && f.epoch === 4)).toBe(true);
-      if (place === "above") expect(frames[0].end).toBeGreaterThan(1000);
-      checkStationary(frames, "interrupted reindex", false);
-      const reconnect = await record(page);
-      await nextFrames(page, 2);
-      await interrupt(page, "reconnect");
-      const beforeGap = await page.evaluate(
-        () => window.__resetTile.state().snapshotCount,
+      checkStationary(initial.slice(first), "cold", false);
+      opened = true;
+      parked = false;
+    });
+  } else {
+    test(`tile parks at end before reindex ${view}`, async ({ browser }) => {
+      const page = await parkedReindexTile(browser);
+      await expect(page.locator(scroll)).toHaveAttribute(
+        "data-scroll-mode",
+        "following-end",
       );
-      await finish(page, "burst");
-      const state = await page.evaluate(() => window.__resetTile.state());
-      expect(state.epoch).toBe(4);
-      expect(state.log).toContain("omitted middle chunk");
-      await page.waitForFunction(
-        (n) => window.__resetTile.state().snapshotCount > n,
-        beforeGap,
-        { timeout: 6000 },
-      );
-      expect(
-        (await page.evaluate(() => window.__resetTile.state())).log,
-      ).toContain("requested gap recovery");
-      await finish(page, "burst");
-      const recovered = await page.evaluate(() => window.__resetTile.state());
-      expect(recovered.index[3]).toBe(true);
-      expect(recovered.through).toBe(rows);
-      expect(recovered.held).toBe(0);
-      checkStationary(
-        await stop(reconnect, info, "reconnect"),
-        "same epoch with gap",
-        place === "end",
-      );
-
-      const remount = await record(page);
-      await nextFrames(page, 2);
-      await page.evaluate(() => window.__resetTile.remount());
-      await nextFrames(page, 2);
-      await finish(page, "burst");
-      await ready(page, view);
-      checkStationary(await stop(remount, info, "remount"), "remount", false);
     });
   }
+
+  test(`tile reindex ${view} ${place}`, async ({ browser }, info) => {
+    test.setTimeout(150000);
+    const page = await parkedReindexTile(browser);
+    opened = false;
+    parked = false;
+    const epochBefore = (await page.evaluate(() => window.__resetTile.state()))
+      .epoch;
+    const track = await record(page);
+    await nextFrames(page, 2);
+    for (let i = 0; i < 3; i++) await interrupt(page, "reset");
+    await checkRetainedAnchor(track);
+    await finish(page, "frame");
+    const frames = await stop(track, info, "resets");
+    const resetState = await page.evaluate(() => window.__resetTile.state());
+    const expectedEpoch = epochBefore + 3;
+    expect(resetState.index[3]).toBe(true);
+    expect(resetState.epoch).toBe(expectedEpoch);
+    expect(resetState.through).toBe(rows);
+    expect(
+      frames.some((f) => f.through < rows && f.epoch === expectedEpoch),
+    ).toBe(true);
+    if (place === "above") expect(frames[0].end).toBeGreaterThan(1000);
+    checkStationary(frames, "interrupted reindex", false);
+    opened = true;
+    parked = true;
+  });
+
+  test(`tile reconnect gap recovery ${view} ${place}`, async ({
+    browser,
+  }, info) => {
+    test.setTimeout(150000);
+    const page = await parkedReindexTile(browser);
+    opened = false;
+    parked = false;
+    const epochBefore = (await page.evaluate(() => window.__resetTile.state()))
+      .epoch;
+    const reconnect = await record(page);
+    await nextFrames(page, 2);
+    await interrupt(page, "reconnect");
+    const beforeGap = await page.evaluate(
+      () => window.__resetTile.state().snapshotCount,
+    );
+    await finish(page, "burst");
+    const state = await page.evaluate(() => window.__resetTile.state());
+    expect(state.epoch).toBe(epochBefore);
+    expect(state.log).toContain("omitted middle chunk");
+    await page.waitForFunction(
+      (n) => window.__resetTile.state().snapshotCount > n,
+      beforeGap,
+      { timeout: 6000 },
+    );
+    expect(
+      (await page.evaluate(() => window.__resetTile.state())).log,
+    ).toContain("requested gap recovery");
+    await finish(page, "burst");
+    const recovered = await page.evaluate(() => window.__resetTile.state());
+    expect(recovered.index[3]).toBe(true);
+    expect(recovered.through).toBe(rows);
+    expect(recovered.held).toBe(0);
+    checkStationary(
+      await stop(reconnect, info, "reconnect"),
+      "same epoch with gap",
+      place === "end",
+    );
+    opened = true;
+    parked = true;
+  });
+
+  test(`tile remount after reindex ${view} ${place}`, async ({
+    browser,
+  }, info) => {
+    test.setTimeout(150000);
+    const page = await parkedReindexTile(browser);
+    opened = false;
+    parked = false;
+    const remount = await record(page);
+    await nextFrames(page, 2);
+    await page.evaluate(() => window.__resetTile.remount());
+    await nextFrames(page, 2);
+    await finish(page, "burst");
+    await ready(page, view);
+    checkStationary(await stop(remount, info, "remount"), "remount", false);
+    opened = true;
+    parked = true;
+  });
+}
 
 for (const view of views) {
   test.describe(() => registerLiveTests(view, "reindex"));
@@ -776,3 +961,83 @@ for (const replies of [1, 18])
       } else await expectNoMoreReads(page, []);
     },
   );
+
+for (const settled of ["unfolded", "new"] as const) {
+  test(`late facts: reading wins over a parked restore when history becomes ${settled}`, async ({
+    page,
+  }) => {
+    await page.goto(
+      fixture("courier-old-chat-eye") +
+        "?held=1&history=none&parkHistory&resetRows=900&fullIndex=1&leftAt=row-100",
+    );
+    await page.waitForFunction(() => "__resetTile" in window);
+    await page.evaluate(() => window.__resetTile.start());
+    await page.waitForFunction(() =>
+      window.__resetTile
+        .state()
+        .pages.some(([from, to]) => from <= 100 && to >= 100),
+    );
+    // The cold saved row may gate the opening of the Detailed pane. A
+    // change to Focused releases it without waiting for the old read.
+    const pane = page.locator(scroll);
+    await page.evaluate(
+      (state) => window.__eyeProbe?.settleHistory(state, false),
+      settled,
+    );
+    await expect(page.getByTestId("chat-history-issue-notice")).toHaveCount(0);
+    await expect(pane).toBeVisible();
+    await expect(
+      pane.getByText("Transcript line 899", { exact: true }),
+    ).toBeInViewport();
+    await nextFrames(page, 8);
+    const before = await pane.evaluateHandle((n) => n);
+    // Scroll to a loaded question shared by both views before the held range
+    // answers. Real wheel ownership supersedes the saved row.
+    await pane.evaluate((node) => {
+      const move = node.scrollHeight - node.clientHeight - node.scrollTop - 720;
+      node.dispatchEvent(
+        new WheelEvent("wheel", { deltaY: move, bubbles: true }),
+      );
+      node.scrollBy(0, move);
+    });
+    await expect(pane).toHaveAttribute("data-scroll-mode", "free-scrolling");
+    await nextFrames(page, 12);
+    const line = await pane.evaluate((node) => {
+      const top = node.getBoundingClientRect().top;
+      return Array.from(node.querySelectorAll("p")).find((el) => {
+        const delta = el.getBoundingClientRect().top - top;
+        return (
+          delta > 10 &&
+          delta < 410 &&
+          el.textContent.startsWith("Transcript line ")
+        );
+      })?.textContent;
+    });
+    if (!line) throw new Error("expected a visible loaded line");
+    const visible = pane.getByText(line, { exact: true });
+    await expect(visible).toBeInViewport();
+    const y = await visible.evaluate((n) => n.getBoundingClientRect().top);
+    await finish(page, "burst");
+    await nextFrames(page, 10);
+    expect(await before.evaluate((n) => n.isConnected)).toBe(true);
+    await expect(visible).toBeInViewport();
+    expect(
+      Math.abs(
+        (await visible.evaluate((n) => n.getBoundingClientRect().top)) - y,
+      ),
+    ).toBeLessThanOrEqual(2);
+    await page.evaluate(() => window.__resetTile.show(false));
+    await nextFrames(page, 3);
+    await page.evaluate(() => window.__resetTile.show(true));
+    await nextFrames(page, 6);
+    await expect(visible).toBeInViewport();
+    await page.evaluate(() => window.__resetTile.remount());
+    await nextFrames(page, 12);
+    await expect(visible).toBeInViewport();
+    expect(
+      Math.abs(
+        (await visible.evaluate((n) => n.getBoundingClientRect().top)) - y,
+      ),
+    ).toBeLessThanOrEqual(2);
+  });
+}

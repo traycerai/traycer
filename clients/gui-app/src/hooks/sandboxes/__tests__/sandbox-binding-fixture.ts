@@ -86,6 +86,7 @@ export interface FakeSandboxBinding {
     readonly findById: Mock<(hostId: string) => HostDirectoryEntry | null>;
     /** No computer of this machine's own: whether one is unavailable reads it. */
     readonly getLocalHostId: () => string | null;
+    readonly getLocalEntry: () => HostDirectoryEntry | null;
     readonly onChange: () => { readonly dispose: () => void };
     readonly isRefreshing: () => boolean;
     readonly onRefreshStateChange: () => { readonly dispose: () => void };
@@ -166,6 +167,7 @@ export function createFakeSandboxBinding(): FakeSandboxBinding {
         () => null,
       ),
       getLocalHostId: () => null,
+      getLocalEntry: () => null,
       onChange: () => ({ dispose: () => undefined }),
       isRefreshing: () => false,
       onRefreshStateChange: () => ({ dispose: () => undefined }),

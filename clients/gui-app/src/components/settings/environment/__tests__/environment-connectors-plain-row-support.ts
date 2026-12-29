@@ -1,3 +1,4 @@
+import { emptyConnectorUsage } from "@/__tests__/empty-connector-usage";
 import { withRouter } from "@/__tests__/connector-router";
 import {
   ALL_METHODS,
@@ -6,6 +7,7 @@ import {
 } from "./environment-mcp-servers-test-support";
 import {
   answerEnvironmentB,
+  environmentARead,
   newWorld,
 } from "./environment-connectors-github-test-support";
 import { Fragment, createElement } from "react";
@@ -356,6 +358,16 @@ export function holdNext(harness: TeamPageHarness, route: string): HeldAnswer {
   };
 }
 
+/** Releases a held list reread and waits until its answer replaced the one on screen. */
+export async function landReread(harness: TeamPageHarness, reread: HeldAnswer) {
+  const read = environmentARead(harness);
+  const before = read.state.dataUpdateCount;
+  reread.release(null);
+  await waitFor(() =>
+    expect(read.state.dataUpdateCount).toBeGreaterThan(before),
+  );
+}
+
 /** Every press and every refresh it started has finished. */
 export async function settled(harness: TeamPageHarness): Promise<void> {
   await waitFor(() => {
@@ -563,6 +575,8 @@ export class OneBotUsageClient implements BotConnectorSettingsClient {
   ): Promise<BotConnectorSettingsResult> {
     if (request.op !== "usage.list")
       return Promise.resolve({ kind: "not_found" });
+    if (request.part === "github")
+      return emptyConnectorUsage(request.environmentId);
     const usage: ConnectorUsageResponse = {
       environmentId: "env-a",
       installs: this.providers.map((provider) => ({

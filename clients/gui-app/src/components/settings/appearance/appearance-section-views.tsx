@@ -127,7 +127,7 @@ export const APPEARANCE_SECTION_VIEWS: Readonly<
   },
   workerOffice: {
     icon: Building2,
-    description: "The view a task's worker office opens in.",
+    description: "The view a task's office opens in.",
     detail: "Default view",
     body: rowsOf(APPEARANCE.definitions.workerOffice, <WorkerOfficeViewRow />),
   },

@@ -1,6 +1,7 @@
 import { v5 as uuidv5 } from "uuid";
 import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
+import { CONNECTOR_INSTRUCTION_MAX } from "@traycer/protocol/environment/connector-bindings";
 import { connectorBotKeySchema } from "@traycer/protocol/environment/connector-bot-settings";
 
 /**
@@ -33,7 +34,7 @@ export const connectorWebhookNameSchema = lazySchema(() =>
 
 /** What the bot does with each request. Empty when the person cleared it. */
 export const connectorWebhookInstructionSchema = lazySchema(() =>
-  z.string().trim().max(2_000),
+  z.string().trim().max(CONNECTOR_INSTRUCTION_MAX),
 );
 
 /**

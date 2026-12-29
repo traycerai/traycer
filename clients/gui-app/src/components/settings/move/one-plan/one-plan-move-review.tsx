@@ -6,6 +6,7 @@ import {
   ChevronUp,
   Cloud,
   KeyRound,
+  Minus,
   Laptop,
   Network,
   Plug,
@@ -57,6 +58,16 @@ export function OnePlanMoveDialogFrame(props: {
       </DialogContent>
     </Dialog>
   );
+}
+
+export function MoveIntro(props: {
+  readonly lines: readonly string[];
+}): ReactNode {
+  return props.lines.map((line) => (
+    <p key={line} className="text-ui-sm wrap-anywhere">
+      {line}
+    </p>
+  ));
 }
 
 export function OnePlanMoveReviewView(props: {
@@ -116,6 +127,7 @@ export function OnePlanMoveReviewView(props: {
             {PLAN_CHANGED_NOTICE}
           </p>
         ) : null}
+        <MoveIntro lines={review.intro} />
         {review.sections.map((section) => (
           <ReviewSectionCard key={sectionKey(section)} section={section} />
         ))}
@@ -217,6 +229,7 @@ function sectionKey(section: MoveReviewSection): string {
     case "remote_access":
     case "replaced":
       return section.kind;
+    case "lost_skills":
     case "gain":
     case "same":
       return `${section.kind}:${section.title}`;
@@ -292,6 +305,20 @@ function ReviewSectionCard(props: {
             ))}
           </div>
         </section>
+      );
+    case "lost_skills":
+      return (
+        <SummaryNamesCard
+          testId="one-plan-move-section-lost-skills"
+          icon={
+            <Minus
+              className="mt-0.5 size-4 shrink-0 text-muted-foreground"
+              aria-hidden="true"
+            />
+          }
+          title={section.title}
+          names={section.names}
+        />
       );
     case "gain":
       return (
@@ -530,7 +557,7 @@ function GroupIcon(props: { readonly id: string }): ReactNode {
     return <SquareTerminal className={cls} aria-hidden="true" />;
   if (props.id === "connector" || props.id === "machine_connector")
     return <Plug className={cls} aria-hidden="true" />;
-  if (props.id === "skill" || props.id === "machine_skill")
+  if (props.id === "skill")
     return <Sparkles className={cls} aria-hidden="true" />;
   if (props.id === "provider_auto_judge" || props.id.includes("auto_judge"))
     return <KeyRound className={cls} aria-hidden="true" />;

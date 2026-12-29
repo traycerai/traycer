@@ -646,7 +646,6 @@ function viewerSurfacesProps(): ChatLowerInteractionSurfacesProps {
     unanswerableBusy: false,
     onAnswer: () => null,
     onSkip: () => null,
-    onFork: null,
     highlightedBlockId: null,
   };
   const approvals: ChatLowerApprovalsState = {

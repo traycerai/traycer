@@ -66,7 +66,6 @@ function botParts(bot: ConnectorBotKey): readonly string[] {
 
 const bindingsPrefix = ["bot-connector-settings", "bindings"] as const;
 const usagePrefix = ["bot-connector-settings", "usage"] as const;
-const UNNAMED_BOT = "unnamed-bot";
 const jiraAppBotsPrefix = ["bot-connector-settings", "jira-apps"] as const;
 const discordPrefix = ["bot-connector-settings", "discord"] as const;
 const discordServersPrefix = [
@@ -90,12 +89,11 @@ export const botConnectorQueryKeys = {
   usagePrefix,
   usage: (scope: BotConnectorReadScope, environmentId: string | null) =>
     [...usagePrefix, ...scopeParts(scope), environmentId] as const,
-  /**
-   * The bot that gets a message naming none. It lies under the environment's
-   * usage: whatever moves the bots there can move which one it is.
-   */
-  unnamedBot: (scope: BotConnectorReadScope, environmentId: string | null) =>
-    [...usagePrefix, ...scopeParts(scope), environmentId, UNNAMED_BOT] as const,
+  usagePart: (
+    scope: BotConnectorReadScope,
+    environmentId: string | null,
+    part: "github" | "others",
+  ) => [...botConnectorQueryKeys.usage(scope, environmentId), part] as const,
   jiraAppBotsPrefix,
   jiraAppBots: (scope: BotConnectorReadScope, environmentId: string | null) =>
     [...jiraAppBotsPrefix, ...scopeParts(scope), environmentId] as const,
@@ -117,6 +115,21 @@ export const botConnectorQueryKeys = {
     ...telegramBotsPrefix,
     ...scopeParts(scope),
     environmentId,
+  ],
+  /**
+   * When the bots in Telegram were last active. A bot's own changes don't read
+   * it again; `turn` goes up when a bot comes that the last read didn't cover.
+   */
+  telegramActivity: (
+    scope: BotConnectorReadScope,
+    environmentId: string,
+    turn: number,
+  ): readonly unknown[] => [
+    "bot-connector-settings",
+    "telegram-activity",
+    ...scopeParts(scope),
+    environmentId,
+    turn,
   ],
   proposal: (
     scope: BotConnectorReadScope,
@@ -320,6 +333,15 @@ export const botConnectorQueryKeys = {
     ...scopeParts(scope),
     ...botParts(bot),
   ],
+  linearApp: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+  ): readonly unknown[] => [
+    "bot-connector-settings",
+    "linear-app",
+    ...scopeParts(scope),
+    ...botParts(bot),
+  ],
   jiraApp: (
     scope: BotConnectorReadScope,
     bot: ConnectorBotKey,
@@ -495,14 +517,6 @@ export function isBotConnectorRead(
   );
 }
 
-/** Which bot gets a message that names none, in any environment. */
-export function isUnnamedBotRead(queryKey: readonly unknown[]): boolean {
-  return (
-    usagePrefix.every((part, index) => queryKey[index] === part) &&
-    queryKey.at(-1) === UNNAMED_BOT
-  );
-}
-
 /** The places and numbers a service itself has, which no trigger moves. */
 export function isConnectorServiceRead(queryKey: readonly unknown[]): boolean {
   return (
@@ -627,6 +641,11 @@ export const botConnectorMutationKeys = {
       "bot-connector-settings.claimTelegram",
       hashAppQueryKey(botConnectorQueryKeys.telegram(scope, bot)),
     ] as const,
+  endTelegramClaim: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
+    [
+      "bot-connector-settings.endTelegramClaim",
+      hashAppQueryKey(botConnectorQueryKeys.telegram(scope, bot)),
+    ] as const,
   writeTelegram: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
     [
       "bot-connector-settings.writeTelegram",
@@ -684,6 +703,11 @@ export const botConnectorMutationKeys = {
       "bot-connector-settings.removePerson",
       hashAppQueryKey(botConnectorQueryKeys.people(scope, bot, provider)),
       person,
+    ] as const,
+  writeLinearApp: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
+    [
+      "bot-connector-settings.linearApp",
+      hashAppQueryKey(botConnectorQueryKeys.linearApp(scope, bot)),
     ] as const,
   writeJiraApp: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
     [

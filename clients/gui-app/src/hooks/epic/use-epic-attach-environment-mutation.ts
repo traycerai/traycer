@@ -1,3 +1,4 @@
+import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import { useMutation } from "@tanstack/react-query";
 import { toast } from "sonner";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
@@ -34,7 +35,7 @@ import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-r
 
 /** Shown when the person may not attach the task to the team. */
 export const ATTACH_ENVIRONMENT_REFUSED_COPY =
-  "Ask the task's owner to continue it on a team host.";
+  "This task can't use that team's computers. Choose another computer or sandbox.";
 
 /** Shown when no host of the person's own is connected to send it from. */
 export const ATTACH_ENVIRONMENT_NEEDS_OWN_HOST_COPY =
@@ -146,8 +147,8 @@ export function useEpicAttachmentClient(
   servingClient: HostClient<HostRpcRegistry> | null,
 ): HostClient<HostRpcRegistry> | null {
   const appWideClient = useHostClient();
-  const servingHostId = servingClient?.getActiveHostId() ?? null;
-  const appWideHostId = appWideClient.getActiveHostId();
+  const servingHostId = useRequesterHostId(servingClient);
+  const appWideHostId = useRequesterHostId(appWideClient);
   const servingTeamId = useHostOwnerTeamId(servingHostId);
   const appWideTeamId = useHostOwnerTeamId(appWideHostId);
   if (servingHostId !== null && servingTeamId === null) return servingClient;

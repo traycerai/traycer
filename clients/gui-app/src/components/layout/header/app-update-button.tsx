@@ -110,7 +110,10 @@ export function AppUpdateHeaderButton(props: {
     );
   }
 
-  if (snapshot.status !== "ready") {
+  // A failed install keeps the button only while manual steps can finish it.
+  const canFinishFailedInstall =
+    snapshot.status === "error" && snapshot.installGuidance !== null;
+  if (snapshot.status !== "ready" && !canFinishFailedInstall) {
     return null;
   }
 

@@ -2,13 +2,13 @@ import { useCallback, useMemo } from "react";
 import { useLandingDraftHostPin } from "@/hooks/host/use-composer-surface-host-pin";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useHostDirectoryList } from "@/hooks/host/use-host-directory-list-query";
-import { useHostLeases } from "@/hooks/host/use-host-lease";
-import { useSelectionAuthorityAttached } from "@/hooks/host/use-selection-authority-attached";
 import { useNewBotHostPin } from "@/hooks/host/use-new-bot-host-pin";
 import type { SurfaceHostPin } from "@/hooks/host/use-surface-host-pin";
-import { isSurfacePinDeposed } from "@/stores/host/surface-host-selection-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import {
   composerHostLabel,
+  namedComputerIsDead,
   type LandingPlacementTarget,
 } from "@/lib/composer/landing-placement";
 
@@ -170,15 +170,15 @@ function useComposerPlacementForPin(
   const submitClient = useHostClientForHostId(resolvedHostId);
   // A caller-NAMED host and a composer's own one do not re-resolve when they
   // die: what the person wrote is for that machine, so submit refuses.
-  //
-  // Derived from the lease, on the same rule the pin resolver uses, so the two
-  // cannot disagree about what "dead" means.
-  const leases = useHostLeases();
-  const authorityAttached = useSelectionAuthorityAttached();
   const namedHostId = overrideHostId ?? pin.honoredSelection;
-  const namedHostDead =
-    namedHostId !== null &&
-    isSurfacePinDeposed(namedHostId, { authorityAttached, leases });
+  const accountId = useAuthStore((state) => state.profile?.userId ?? null);
+  const namedHostDead = useSelectionAuthorityStore((state) =>
+    namedComputerIsDead(namedHostId, accountId, {
+      authorityAttached: state.attached,
+      leases: state.leases,
+      membership: state.fleetMembership,
+    }),
+  );
   const directory = useHostDirectoryList();
   const entries = directory.data ?? null;
   const hostLabelFor = useCallback(

@@ -217,7 +217,7 @@ export function topFaceMatrix(lift: number, rowTop: number): string {
   return `matrix(${ISO_COS}, ${ISO_SIN}, ${ISO_COS}, ${-ISO_SIN}, 0, ${rowTop + lift})`;
 }
 
-/** The drawing's size and `lift`, for the lanes' depths as they stand. */
+/** The drawing's size and `lift` for lanes of the given depths. */
 export function drawingBox(
   frontHeight: number,
   lanes: ReadonlyArray<{ readonly top: number; readonly depth: number }>,

@@ -7,7 +7,6 @@ import {
   GitBranch,
   GitPullRequest,
   Globe2,
-  Layers,
   LayoutDashboard,
   type LucideIcon,
 } from "lucide-react";
@@ -38,7 +37,10 @@ import {
   EpicArtifactIcon,
   StaticEpicNodeIcon,
 } from "@/components/epic-canvas/epic-node-tab-icon";
+import { TracyGlyph } from "@/components/bots/tracy-glyph";
 import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
+import { TaskIcon } from "@/components/epics/task-icon";
+import { useAssistantTaskOwnership } from "@/hooks/epic/use-is-assistant-task";
 import { useMaybeOpenEpicId } from "@/lib/epic-selectors";
 
 const MENTION_ICON_CLASS = "size-3.5 shrink-0 text-muted-foreground";
@@ -109,6 +111,14 @@ function ChatUserMessageMentionChipImpl({
   openable,
 }: ChatUserMessageMentionChipProps): ReactNode {
   useComposerChipSelection();
+  const assistantOwner = useAssistantTaskOwnership(
+    "epicId" in mention ? mention.epicId : null,
+  );
+  if (assistantOwner === "other") {
+    // Another person's Tracy in a shared task is plain text: opens nothing,
+    // triggers no task lookup, and carries no clipboard token with her ids.
+    return <span data-find-include="true">{mentionChipLabel(mention)}</span>;
+  }
   const target = openable ? mentionTarget(mention) : null;
   const pathKind = mention.pathKind ?? inferPathKind(mention.path);
   // A GitHub mention's `path` is a synthetic token (`github-pr:org/repo#12`),
@@ -185,7 +195,6 @@ const PLAIN_MENTION_ICONS: Partial<
 > = {
   git: GitBranch,
   worktree: FolderGit2,
-  epic: Layers,
   "dashboard-request": LayoutDashboard,
   bot: Bot,
   github_pull_request: GitPullRequest,
@@ -206,6 +215,15 @@ function MentionChipIcon({
   const PlainIcon = PLAIN_MENTION_ICONS[mention.contextType];
   if (PlainIcon !== undefined) {
     return <PlainIcon className={MENTION_ICON_CLASS} aria-hidden />;
+  }
+  if (mention.contextType === "epic") {
+    return (
+      <TaskIcon
+        taskId={mention.epicId}
+        unknown="task"
+        className={MENTION_ICON_CLASS}
+      />
+    );
   }
   // A chat mention of the open task wears its mark; a terminal or a chat from
   // another task keeps the static node icon.
@@ -248,6 +266,11 @@ function ChatMentionChipIcon(props: {
   readonly chatId: string;
 }): ReactElement {
   const openEpicId = useMaybeOpenEpicId();
+  const assistantOwner = useAssistantTaskOwnership(props.epicId);
+  if (assistantOwner === "own") {
+    // The mark's pixels are whole only at its own size.
+    return <TracyGlyph size="xs" className="size-4 shrink-0" />;
+  }
   const glyph = (
     <StaticEpicNodeIcon type="chat" className={NODE_MENTION_ICON_CLASS} />
   );

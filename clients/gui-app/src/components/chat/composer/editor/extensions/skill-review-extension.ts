@@ -90,6 +90,24 @@ export const SkillReviewNode = TiptapNode.create({
     };
   },
 
+  addKeyboardShortcuts() {
+    return {
+      // Out of a code block that ends the text. The caret can't stand on what
+      // follows, so it needs a line of its own there.
+      ArrowDown: ({ editor }) => {
+        const { doc, selection } = editor.state;
+        const { $from, empty } = selection;
+        return (
+          empty &&
+          $from.parent.type.spec.code === true &&
+          $from.parentOffset === $from.parent.content.size &&
+          doc.nodeAt($from.after())?.type === this.type &&
+          editor.commands.exitCode()
+        );
+      },
+    };
+  },
+
   addProseMirrorPlugins() {
     return [
       new Plugin({

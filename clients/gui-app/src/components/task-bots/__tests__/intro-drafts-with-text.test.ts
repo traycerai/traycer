@@ -1,4 +1,8 @@
 import {
+  setDesktopLandingAdmission,
+  clearDesktopLandingAdmission,
+} from "@/stores/tabs/desktop-landing-admission";
+import {
   afterEach,
   beforeEach,
   describe,
@@ -26,6 +30,10 @@ import { draftTabIntent } from "@/lib/tab-navigation/intents";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { useSurfaceHostSelectionStore } from "@/stores/host/surface-host-selection-store";
+import {
+  registerNewTaskTarget,
+  startNewTask,
+} from "../new-conversation-actions";
 import { isIntroDraft, openIntroDraftWithText } from "../intro-drafts";
 
 const activateTabIntent = vi.hoisted(() => vi.fn(() => true));
@@ -76,6 +84,32 @@ afterEach(() => {
 });
 
 describe("a new task opened with text", () => {
+  it("keeps a service prompt and its computers only for the requesting account", () => {
+    onTestFinished(clearDesktopLandingAdmission);
+    setDesktopLandingAdmission({ accountScoped: true, applied: null });
+    startNewTask({ replace: false, text: "Before the shell mounted" });
+    openIntroDraftWithText(navigate, "Private request", ["host-a"]);
+    useAuthStore
+      .getState()
+      .setSignedIn(
+        { userId: "user-2", userName: "V", email: "v@example.com" },
+        { userId: "user-2", username: "V" },
+        [],
+      );
+    onTestFinished(registerNewTaskTarget({ navigate }));
+    openIntroDraftWithText(navigate, "Add a webhook", ["host-b"]);
+    expect(useLandingDraftStore.getState().drafts).toEqual([]);
+    setDesktopLandingAdmission({ accountScoped: true, applied: 2 });
+    setDesktopLandingAdmission({ accountScoped: true, applied: 2 });
+    expect(activateTabIntent).toHaveBeenCalledTimes(1);
+    expect(useLandingDraftStore.getState().drafts).toMatchObject([
+      {
+        intro: { accountId: "user-2", hostId: "host-b" },
+        content: { content: [{ content: [{ text: "Add a webhook" }] }] },
+      },
+    ]);
+  });
+
   it.each(["Add yourself to Discord, in Acme HQ.", "Add yourself to Discord."])(
     "opens a fresh Start page Discord wish: %s",
     (text) => {

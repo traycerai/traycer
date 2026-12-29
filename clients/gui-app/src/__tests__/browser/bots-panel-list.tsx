@@ -28,6 +28,7 @@ import {
   BrowserSessionsContext,
   type BrowserSessionsState,
 } from "@/components/epic-canvas/renderers/browser-sessions-context";
+import { PaneDropZone } from "@/components/epic-canvas/dnd/pane-drop-zone";
 import { RootDndProvider } from "@/components/epic-canvas/dnd/root-dnd-provider";
 import { EpicSidebarColumn } from "@/components/epic-canvas/sidebar/epic-sidebar-column";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
@@ -42,6 +43,12 @@ import {
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { makeBotsDepthTileRef } from "@/stores/epics/canvas/tile-schema/bots-depth-tile";
+import {
+  collectPanes,
+  type TileLayoutNode,
+} from "@/stores/epics/canvas/tile-tree";
+import { registerInitialChatHandoff } from "@/stores/epics/initial-chat-handoff-store";
 import {
   chatRecordsSlice,
   projectTreeSlice,
@@ -83,7 +90,10 @@ import { createPageQueryClient } from "./page-query-client";
  * draws.
  *
  * `?depth=1` draws the task's bots in 3D (`BotsDepthView`) beside the column,
- * over the same task.
+ * over the same task, as the body of the view's one pane, which takes a
+ * dropped tile. `?inventory=loading` holds the bot list after the
+ * task snapshot. `empty` and `failed` give it an empty answer or a failure.
+ * Add `handoff=1` for a first Send whose bot has no chat record yet.
  */
 interface BotsPanelProbe {
   readonly ready: true;
@@ -94,6 +104,11 @@ interface BotsPanelProbe {
   readonly reveal: (chatId: string) => void;
   /** The chats open as tiles on the task's canvas. */
   readonly openedChatIds: () => ReadonlyArray<string>;
+  /**
+   * The canvas's layout, by its tiles' names: a pane as `[a, b]`, a split as
+   * `horizontal([a] [b])`.
+   */
+  readonly layout: () => string;
 }
 
 declare global {
@@ -107,12 +122,16 @@ const EPIC_ID = "bots-panel-epic";
 const HOST_ID = "bots-panel-host";
 const VIEWER_ID = "bots-panel-viewer";
 const NOW = Date.now();
+const INVENTORY = new URLSearchParams(window.location.search).get("inventory");
 
 const queryClient = createPageQueryClient();
 const runnerHost = createFixtureRunnerHost();
 // The host serves the legacy terminal list: its rows rename through
 // `terminal.rename`.
 recordNegotiatedHostManifest(HOST_ID, {
+  ...(INVENTORY === null
+    ? {}
+    : { "epic.listChatRecords": { major: 1, minor: 8 } }),
   "epic.createChat": { major: 1, minor: 6 },
   "epic.listCloudChats": { major: 1, minor: 6 },
   "epic.setChatArchived": { major: 1, minor: 0 },
@@ -554,10 +573,8 @@ const NESTED_FAMILY_ROWS: ReadonlyArray<HeldChatRecordRow> =
         });
 
 const nestedChats = chatRecordsSlice(NESTED_FAMILY_ROWS, VIEWER_ID, null);
-const CHATS: ReadonlyArray<(typeof BASE_CHATS)[number]> = [
-  ...BASE_CHATS,
-  ...Object.values(nestedChats.byId),
-];
+const CHATS: ReadonlyArray<(typeof BASE_CHATS)[number]> =
+  INVENTORY === null ? [...BASE_CHATS, ...Object.values(nestedChats.byId)] : [];
 const CHATS_SLICE: ChatsSlice = {
   allIds: CHATS.map((chat) => chat.id),
   byId: Object.fromEntries(CHATS.map((chat) => [chat.id, chat])),
@@ -589,12 +606,35 @@ useAgentActivityStore.setState((state) => {
 });
 
 SESSION.store.setState({
-  chatRecordListAuthoritative: true,
+  chatRecordListAuthoritative: INVENTORY === null || INVENTORY === "empty",
+  chatRecordListFailed: INVENTORY === "failed",
   snapshotLoaded: true,
   tree: TREE,
   artifacts: ARTIFACTS_SLICE,
   chats: CHATS_SLICE,
 });
+
+if (new URLSearchParams(window.location.search).has("handoff")) {
+  registerInitialChatHandoff({
+    hostId: HOST_ID,
+    userId: VIEWER_ID,
+    epicId: EPIC_ID,
+    chatId: "opening-bot",
+    content: {
+      type: "doc",
+      content: [
+        { type: "paragraph", content: [{ type: "text", text: "Start" }] },
+      ],
+    },
+    settings: runSettings("codex"),
+    worktreeIntent: null,
+    placement: null,
+    opensNewTask: true,
+    messageId: "opening-message",
+    clientActionId: "opening-action",
+    createdAt: NOW,
+  });
+}
 
 if (PENDING === "all")
   useHostNotificationsStore.getState().applySnapshot({
@@ -686,6 +726,10 @@ useTabsStore.getState().ensurePresent({ kind: "epic", id: VIEW_TAB_ID });
 const DRAWER =
   new URLSearchParams(window.location.search).get("drawer") === "1";
 const DEPTH = new URLSearchParams(window.location.search).get("depth") === "1";
+if (DEPTH)
+  useEpicCanvasStore
+    .getState()
+    .openTileInTab(VIEW_TAB_ID, makeBotsDepthTileRef(EPIC_ID));
 useLeftPanelStore.getState().setActivePanelIdAndExpand(VIEW_TAB_ID, "bots");
 if (!DRAWER)
   useLeftPanelStore.getState().togglePanelSectionCollapsed("artifacts");
@@ -699,6 +743,10 @@ const ARCHIVE_VIEWS: Readonly<
 };
 
 export function Column(): ReactNode {
+  const pane = useEpicCanvasStore((state) => {
+    const canvas = state.canvasByTabId[VIEW_TAB_ID];
+    return canvas === undefined ? null : (collectPanes(canvas.root)[0] ?? null);
+  });
   useEffect(() => {
     window.__botsPanelProbe = {
       ready: true,
@@ -725,7 +773,18 @@ export function Column(): ReactNode {
         Object.values(
           useEpicCanvasStore.getState().canvasByTabId[VIEW_TAB_ID]
             ?.tilesByInstanceId ?? {},
-        ).flatMap((tile) => (tile === undefined ? [] : [tile.id])),
+        ).flatMap((tile) => (tile?.type === "chat" ? [tile.id] : [])),
+      layout: () => {
+        const canvas = useEpicCanvasStore.getState().canvasByTabId[VIEW_TAB_ID];
+        if (canvas === undefined || canvas.root === null) return "";
+        const described = (node: TileLayoutNode): string =>
+          node.kind === "pane"
+            ? `[${node.tabInstanceIds
+                .map((id) => canvas.tilesByInstanceId[id]?.name ?? id)
+                .join(", ")}]`
+            : `${node.direction}(${node.children.map(described).join(" ")})`;
+        return described(canvas.root);
+      },
     };
     return () => {
       window.__botsPanelProbe = undefined;
@@ -763,8 +822,19 @@ export function Column(): ReactNode {
     <div className="flex h-safe-dvh w-full bg-canvas text-canvas-foreground">
       <RootDndProvider>
         <EpicSidebarColumn epicId={EPIC_ID} tabId={VIEW_TAB_ID} side="left" />
-        <main data-testid="bots-panel-main" className="min-w-0 flex-1">
-          {DEPTH ? <BotsDepthView epicId={EPIC_ID} /> : null}
+        <main data-testid="bots-panel-main" className="relative min-w-0 flex-1">
+          {DEPTH ? (
+            <>
+              <BotsDepthView epicId={EPIC_ID} viewTabId={VIEW_TAB_ID} />
+              {pane === null ? null : (
+                <PaneDropZone
+                  paneId={pane.id}
+                  viewTabId={VIEW_TAB_ID}
+                  tabCount={pane.tabInstanceIds.length}
+                />
+              )}
+            </>
+          ) : null}
         </main>
       </RootDndProvider>
     </div>

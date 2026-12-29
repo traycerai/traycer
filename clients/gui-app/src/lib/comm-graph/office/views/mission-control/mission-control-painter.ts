@@ -9,7 +9,6 @@ import {
   OFFICE_TILE,
 } from "@/lib/comm-graph/office/office-types";
 import {
-  missionControlLettersReserve,
   originColFor,
   ROWS_PER_TIER,
   seatingWidth,
@@ -403,7 +402,7 @@ function envelopeStackFor(openRequests: number): EnvelopeStackArt | null {
 }
 
 function paintSeat(
-  layout: OfficeLayout,
+  _layout: OfficeLayout,
   seat: OfficeSeat,
   state: OfficeDeskState,
   lod: OfficeLod,
@@ -526,9 +525,8 @@ function paintSeat(
     return out;
   }
   if (reserve) {
-    // ONCE A TIER, not once a console - the oblique views' rule, which this
-    // view was missing. See `MissionControlFrozen.reserveLabelSeatIds`.
-    if (lod === 2 && missionControlLettersReserve(layout, seat.seatId)) {
+    // ONCE A TIER, not once a console; see `spareConsoles`.
+    if (lod === 2 && state.saysReserve === true) {
       out.push(
         worldOf(
           {

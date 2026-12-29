@@ -20,11 +20,14 @@ import {
   completeChatLiveMoveRequest,
   failChatLiveMove,
   isChatLiveMoveSuperseded,
+  recordNumberedChatAnswer,
 } from "@/lib/chats/chat-live-move-state";
 import {
   patchCachedCloudChatOwnerHost,
   replaceMovedChatTabsInEpic,
+  resolveCurrentChatOwnerHostId,
 } from "@/lib/chats/chat-tab-ownership";
+import { makeBoundChatTileRef } from "@/lib/chats/chat-open-tile-ref";
 import { transcriptIndexToOpen } from "@/lib/chats/transcript-index-to-open";
 import { TASK_UPDATING_MESSAGE } from "@/lib/chats/task-updating-copy";
 import { chatContinueMutationKeys, hostQueryKeys } from "@/lib/query-keys";
@@ -39,10 +42,7 @@ import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
 import { chatNoun } from "@/lib/display-title";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
-import {
-  makeOpenableNodeRef,
-  type EpicArtifactRef,
-} from "@/stores/epics/canvas/types";
+import type { EpicArtifactRef } from "@/stores/epics/canvas/types";
 
 /** The task lists that place a chat under its owning host. */
 const TASK_LIST_METHODS = ["epic.listCloudChats", "epic.listTaskHosts"];
@@ -88,24 +88,6 @@ export function invalidateTaskLists(
   void queryClient
     .cancelQueries(filters)
     .then(() => queryClient.invalidateQueries(filters));
-}
-
-function makeReplacedChatTileRef(input: {
-  readonly chatId: string;
-  readonly name: string;
-  readonly ownerHostId: string;
-  readonly ownerUserId: string | undefined;
-}): EpicArtifactRef {
-  const replacement = makeOpenableNodeRef({
-    id: input.chatId,
-    instanceId: crypto.randomUUID(),
-    type: "chat",
-    name: input.name,
-    hostId: input.ownerHostId,
-  });
-  return input.ownerUserId === undefined
-    ? replacement
-    : { ...replacement, ownerUserId: input.ownerUserId };
 }
 
 function shouldReplaceMovedChatTile(
@@ -176,11 +158,16 @@ export function replaceMovedChatTabs(args: {
           tab.tabId,
           pane.id,
           instanceId,
-          makeReplacedChatTileRef({
+          makeBoundChatTileRef({
+            type: "chat",
+            taskId: epicId,
             chatId,
             name,
-            ownerHostId,
-            ownerUserId: nextOwnerUserId ?? tile.ownerUserId,
+            hostId: ownerHostId,
+            ownerHostId: null,
+            ownerUserId: null,
+            ownerTag: nextOwnerUserId ?? tile.ownerUserId,
+            publicId: tile.publicId,
           }),
         );
         replaced = true;
@@ -197,6 +184,49 @@ function isKindUnstated(error: HostRpcError): boolean {
   );
 }
 
+function movePreview(
+  epicId: string,
+  chatId: string,
+  sourceHostId: string,
+  tileInstanceId: string | undefined,
+) {
+  // An owner's cloud copy is scoped to the pane that opened it.
+  const registry = getChatSessionRegistry();
+  const tile =
+    tileInstanceId === undefined
+      ? null
+      : registry.peek(epicId, { chatId, tileInstanceId }, sourceHostId);
+  const sourceHandle = tile ?? registry.peek(epicId, chatId, sourceHostId);
+  if (!sourceHandle) {
+    return {
+      carriedMessages: null,
+      carriedTranscriptWindow: null,
+      carriedSettings: null,
+    };
+  }
+  // The rows on screen are carried: those of the view the chat is shown in,
+  // or the session's while that view is still loading behind them.
+  const shown = transcriptIndexToOpen({
+    epicId,
+    chatId,
+    hostId: sourceHostId,
+  });
+  const shownState = sourceHandle.transcripts?.storeOf(shown).getState();
+  const session = sourceHandle.store.getState();
+  const sourceState = shownState?.snapshotLoaded ? shownState : session;
+  return {
+    // The transcript view beside the session does not own the picker.
+    carriedSettings: session.snapshotLoaded
+      ? (session.currentComposerSettings ?? session.chat?.settings ?? null)
+      : null,
+    carriedMessages: sourceState.snapshotLoaded ? sourceState.messages : null,
+    carriedTranscriptWindow:
+      sourceState.snapshotLoaded && sourceState.transcriptWindow.rowCount > 0
+        ? sourceState.transcriptWindow
+        : null,
+  };
+}
+
 /**
  * Moves a chat to `target` (`chat.continueHere`), keeping its id: `target`
  * asks the chat's host to hand it over and takes the saved copy when nobody
@@ -209,6 +239,8 @@ export function useChatMove(args: {
   readonly epicId: string;
   readonly chatId: string;
   readonly sourceHostId: string;
+  readonly sourceTileInstanceId?: string | undefined;
+  readonly publicId?: string | null | undefined;
   readonly name: string;
   readonly target: HostScopeOption | null;
   /** A refusal's words, for a move whose dialog is gone when it is refused. */
@@ -224,6 +256,8 @@ export function useChatMove(args: {
     epicId,
     chatId,
     sourceHostId,
+    sourceTileInstanceId,
+    publicId: sourcePublicId,
     name,
     target,
     refusalMessage,
@@ -257,7 +291,11 @@ export function useChatMove(args: {
   const mutation = useHostMutation({
     client: targetClient,
     method: "chat.continueHere",
-    mapVariables: (variables: { readonly operationId: string }) => ({
+    mapVariables: (variables: {
+      readonly operationId: string;
+      readonly press: number;
+      readonly publicId: string | null;
+    }) => ({
       epicId,
       chatId,
       operationId: variables.operationId,
@@ -268,10 +306,17 @@ export function useChatMove(args: {
       // A Give can close the source session before the reply arrives.
       // Mutation-level callbacks survive the source tile unmounting.
       onSuccess: (answer, variables) => {
-        if (isChatLiveMoveSuperseded(epicId, chatId, variables.operationId)) {
+        if (
+          isChatLiveMoveSuperseded(
+            epicId,
+            chatId,
+            variables.operationId,
+            variables.press,
+          )
+        ) {
           return;
         }
-        if (answer.kind === "refused") {
+        if (answer.kind === "refused" && answer.reason !== "already-moved") {
           if (answer.reason === "other-environment") {
             refuse("not-taken", variables.operationId);
             return;
@@ -281,17 +326,33 @@ export function useChatMove(args: {
             return;
           }
           clearChatLiveMoveForOperation(epicId, chatId, variables.operationId);
-          if (answer.reason === "never-published") {
-            toast(`This ${noun} has nothing saved to continue from.`);
-            dialogRef.current?.close();
-            return;
-          }
+          toast(`This ${noun} has nothing saved to continue from.`);
+          dialogRef.current?.close();
+          return;
         }
         dialogRef.current?.close();
         // Accepted, ready, or already moved by another press: open the
         // chat where it now belongs.
-        const ownerHostId = answer.ownerHostId;
-        if (ownerHostId === null) {
+        const { ownerHostId, ownerUserId, ownerEpoch } = answer;
+        // A held record can already have settled this chat while the RPC was out.
+        resolveCurrentChatOwnerHostId({
+          queryClient,
+          epicId,
+          chatId,
+          staleHostId: sourceHostId,
+          ownerUserId,
+          publicId: variables.publicId,
+        });
+        if (
+          !recordNumberedChatAnswer({
+            epicId,
+            chatId,
+            operationId: variables.operationId,
+            press: variables.press,
+            stay: { ownerHostId, ownerUserId, ownerEpoch },
+            confirmed: answer.kind !== "accepted",
+          })
+        ) {
           clearChatLiveMoveForOperation(epicId, chatId, variables.operationId);
           return;
         }
@@ -317,9 +378,10 @@ export function useChatMove(args: {
           replaceMovedChatTabsInEpic({
             epicId,
             chatId,
+            publicId: variables.publicId,
             sourceHostId,
             ownerHostId,
-            ownerUserId: undefined,
+            ownerUserId,
             name,
           })
         ) {
@@ -327,13 +389,17 @@ export function useChatMove(args: {
         }
         openTile(
           {
-            node: {
-              id: chatId,
-              instanceId: crypto.randomUUID(),
+            node: makeBoundChatTileRef({
+              taskId: epicId,
+              chatId,
+              publicId: variables.publicId,
               type: "chat",
               name,
               hostId: ownerHostId,
-            },
+              ownerHostId,
+              ownerUserId,
+              ownerTag: ownerUserId,
+            }),
             target: { epicId },
             gesture: "explicit",
             modifiers: null,
@@ -347,7 +413,14 @@ export function useChatMove(args: {
         );
       },
       onError: (error, variables) => {
-        if (isChatLiveMoveSuperseded(epicId, chatId, variables.operationId)) {
+        if (
+          isChatLiveMoveSuperseded(
+            epicId,
+            chatId,
+            variables.operationId,
+            variables.press,
+          )
+        ) {
           return;
         }
         if (isUnservedMethodCode(error.code)) {
@@ -388,45 +461,38 @@ export function useChatMove(args: {
   const start = useCallback(() => {
     if (targetHostId === null) return;
     evictStaleNotVisibleChatSessions(epicId, chatId, targetHostId);
-    // One id per press: the mutation's own retry (and a lost answer) reuses
-    // it, so the server moves the chat at most once for this press.
+    // An id is sent once: a press after a lost answer is a new request.
     const operationId = crypto.randomUUID();
-    const sourceHandle = getChatSessionRegistry().peek(
-      epicId,
-      chatId,
-      sourceHostId,
-    );
-    // The rows on screen are carried: those of the view the chat is shown in,
-    // or the session's while that view is still loading behind them.
-    const shown = transcriptIndexToOpen({
-      epicId,
-      chatId,
-      hostId: sourceHostId,
-    });
-    const shownState =
-      sourceHandle?.transcripts?.storeOf(shown).getState() ?? null;
-    const sourceState =
-      shownState?.snapshotLoaded === true
-        ? shownState
-        : (sourceHandle?.store.getState() ?? null);
-    beginChatLiveMove({
+    const press = beginChatLiveMove({
       epicId,
       chatId,
       operationId,
       sourceHostId,
       targetHostId,
       targetLabel,
-      carriedMessages:
-        sourceState?.snapshotLoaded === true ? sourceState.messages : null,
-      carriedTranscriptWindow:
-        sourceState?.snapshotLoaded === true &&
-        sourceState.transcriptWindow.rowCount > 0
-          ? sourceState.transcriptWindow
-          : null,
+      ...movePreview(epicId, chatId, sourceHostId, sourceTileInstanceId),
       retry: () => startRef.current?.(),
     });
-    mutate({ operationId });
-  }, [chatId, epicId, mutate, sourceHostId, targetHostId, targetLabel]);
+    resolveCurrentChatOwnerHostId({
+      queryClient,
+      epicId,
+      chatId,
+      staleHostId: sourceHostId,
+      ownerUserId: undefined,
+      publicId: sourcePublicId,
+    });
+    mutate({ operationId, press, publicId: sourcePublicId ?? null });
+  }, [
+    chatId,
+    epicId,
+    mutate,
+    queryClient,
+    sourceHostId,
+    sourcePublicId,
+    sourceTileInstanceId,
+    targetHostId,
+    targetLabel,
+  ]);
   useLayoutEffect(() => {
     startRef.current = start;
   }, [start]);

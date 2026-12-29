@@ -1,9 +1,4 @@
 import { useEffect, useRef, type ReactNode } from "react";
-import { DiffersOnLink } from "@/components/settings/environment/environment-host-controls";
-import {
-  diffingHostIdsForKeySuffix,
-  type EnvironmentOverrideHost,
-} from "@/components/settings/environment/environment-host-controls-model";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import {
   skillName,
@@ -20,7 +15,6 @@ import type { BotPlace } from "@/lib/skill-store/skill-store-words";
 import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import { cn } from "@/lib/utils";
 import { useJustAddedSkillStore } from "@/stores/settings/just-added-skill-store";
-import type { HostOverrideSummaryHostRead } from "@traycer-clients/shared/environment/host-overrides";
 import { PlaceName, PlacesCell } from "./places-cell";
 import { UPDATES_WITH_THE_APP } from "./skill-dialog-words";
 import { placeKey, whoKeys, type ListRow } from "./skill-list-model";
@@ -38,14 +32,8 @@ import {
   TableRow,
   type TableColumns,
 } from "./skill-table-parts";
-import { SkillValueMark } from "./skill-value-mark";
+import { SkillValueMark, SkillValueName } from "./skill-value-mark";
 import { SkillWaitingDot } from "./skill-waiting-dot";
-
-/** What the environment's computers set differently, for the "Differs on …" beside a skill. */
-export interface SkillRowOverrides {
-  readonly hosts: readonly EnvironmentOverrideHost[];
-  readonly summary: readonly HostOverrideSummaryHostRead[] | undefined;
-}
 
 /**
  * One skill: a press on its row opens it, and its box, mode, switch and bin
@@ -64,7 +52,6 @@ export function SkillTableRow(props: {
   readonly under: { readonly column: ValueColumn; readonly key: string } | null;
   /** It was just added, first of those that were, so it comes into view. */
   readonly added: boolean;
-  readonly overrides: SkillRowOverrides;
   /** Null for one the person can do nothing with but read. */
   readonly tick: { readonly on: boolean; readonly toggle: () => void } | null;
   readonly onOpen: () => void;
@@ -87,7 +74,7 @@ export function SkillTableRow(props: {
       onOpen={props.onOpen}
       ticked={tick !== null && tick.on}
       className={cn(
-        "scroll-my-12 grid-cols-[1rem_minmax(0,1fr)_auto]",
+        "scroll-my-12 grid-cols-[1rem_minmax(0,1fr)] @3xs/skills:grid-cols-[1rem_minmax(0,1fr)_auto]",
         tinted && "skill-row-added",
       )}
     >
@@ -102,7 +89,7 @@ export function SkillTableRow(props: {
         )}
       </RowControls>
       <NameCell row={row} />
-      <span className="col-span-2 col-start-2 row-start-2 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 @xl/skills:contents">
+      <span className="col-span-2 row-start-2 @3xs/skills:col-start-2 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 @xl/skills:contents">
         {bot === null ? (
           <PlacesCell
             environment={environment}
@@ -141,7 +128,7 @@ export function SkillTableRow(props: {
             </span>
           </TooltipWrapper>
         ) : (
-          <RowControls className="ms-auto flex min-w-0 shrink-0 @xl/skills:col-start-5 @xl/skills:row-start-1 @xl/skills:ms-0 @xl/skills:shrink">
+          <RowControls className="ms-auto flex min-w-0 @3xs/skills:shrink-0 @xl/skills:col-start-5 @xl/skills:row-start-1 @xl/skills:ms-0 @xl/skills:shrink">
             <SkillSettingPicker
               environmentId={environment.environmentId}
               skill={skill}
@@ -151,7 +138,7 @@ export function SkillTableRow(props: {
           </RowControls>
         )}
       </span>
-      <RowControls className="col-start-3 row-start-1 flex justify-end @xl/skills:col-start-6">
+      <RowControls className="flex justify-end @max-3xs/skills:col-span-full @3xs/skills:col-start-3 @3xs/skills:row-start-1 @xl/skills:col-start-6">
         {skill === null ? (
           <TraycerSkillSwitchAndBin
             place="row"
@@ -170,7 +157,6 @@ export function SkillTableRow(props: {
           />
         )}
       </RowControls>
-      <DiffersOn row={row} overrides={props.overrides} />
     </TableRow>
   );
 }
@@ -182,7 +168,7 @@ function NameCell(props: { readonly row: ListRow }): ReactNode {
     .find((publisher): publisher is string => publisher !== null);
   return (
     <span role="cell" className="col-start-2 row-start-1 flex min-w-0 flex-col">
-      <span className="flex min-w-0 items-center gap-1.5 font-medium">
+      <span className="flex min-w-0 items-center gap-1.5 font-medium @max-3xs/skills:flex-wrap">
         {row.waiting.length === 0 ? null : (
           <SkillWaitingDot
             words={
@@ -251,46 +237,22 @@ function SourceCell(props: {
   return (
     <span
       role="cell"
-      className="flex min-w-0 items-center gap-1 text-ui-xs text-muted-foreground @xl/skills:col-start-4 @xl/skills:row-start-1"
+      className="flex min-w-0 text-ui-xs text-muted-foreground @xl/skills:col-start-4 @xl/skills:row-start-1"
     >
       {props.blank ? null : (
-        <>
-          {mark === null ? null : <SkillValueMark mark={mark} />}
-          <span className="min-w-0 truncate">{label}</span>
-        </>
+        <TooltipWrapper
+          label={mark?.kind === "repository" ? label : null}
+          side="top"
+          sideOffset={undefined}
+          align="start"
+        >
+          <span className="flex min-w-0 items-center gap-1">
+            {mark === null ? null : <SkillValueMark mark={mark} />}
+            <SkillValueName mark={mark} name={label} />
+          </span>
+        </TooltipWrapper>
       )}
     </span>
-  );
-}
-
-function DiffersOn(props: {
-  readonly row: ListRow;
-  readonly overrides: SkillRowOverrides;
-}): ReactNode {
-  const { row, overrides } = props;
-  const diffingIds = diffingHostIdsForKeySuffix(
-    overrides.summary,
-    ["skill_provider_toggle"],
-    row.skill === null ? `:builtin:${row.name}` : `:store:${row.skill.skillId}`,
-  );
-  if (diffingIds.length === 0) return null;
-  return (
-    <RowControls className="col-start-2 -col-end-1 row-start-3 flex @xl/skills:row-start-2">
-      <DiffersOnLink
-        hosts={overrides.hosts}
-        diffingHostIds={diffingIds}
-        tab="providers"
-        providerId={null}
-        segment="skills"
-        focusKey={row.skill?.skillId ?? row.name}
-        returnTo={{
-          section: "skills",
-          label: "Skills",
-        }}
-        hostFilterLabel={row.name}
-        className={undefined}
-      />
-    </RowControls>
   );
 }
 

@@ -142,6 +142,20 @@ function tripOfBot(
   return { attempt, finishFailed: waits && failed };
 }
 
+function canRemoveSlack(
+  canEdit: boolean,
+  services: BotSlackApp["status"],
+  service: ChatService | null,
+): boolean {
+  return (
+    canEdit &&
+    services.isSuccess &&
+    !services.isFetching &&
+    !serviceUnread(services.data, "slack") &&
+    service?.canEdit !== false
+  );
+}
+
 /** One bot in Slack, wherever its row is drawn: Edit bot, or a bubble in chat. */
 export function useSlackRow(args: {
   readonly bot: ConnectorBotKey;
@@ -185,6 +199,7 @@ export function useSlackRow(args: {
     refusal: slackApp.refusal,
     failed: slackApp.failed,
     statusUnread,
+    canRemove: canRemoveSlack(canEdit, services, service),
     service,
   };
   const latest = useRef(facts);
@@ -466,7 +481,12 @@ export function useSlackRow(args: {
         chat.mutate({ provider: "slack", action: "turned_down" });
     },
     remove: async () => {
-      if (!latest.current.statusUnread && app?.state === "connected")
+      if (
+        latest.current.canRemove &&
+        app?.state === "connected" &&
+        latest.current.app?.state === "connected" &&
+        app.installKey === latest.current.app.installKey
+      )
         await slackApp.disconnect(app.installKey);
     },
   };

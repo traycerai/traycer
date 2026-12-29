@@ -1,5 +1,12 @@
 import "../../../../__tests__/test-browser-apis";
 import {
+  runnerOpenExternalLinkModule,
+  epicNestedFocusNavigationModule,
+  hostDirectoryEntryModule,
+  streamAuthRevalidatorModule,
+  tabHostIdModule,
+} from "@/components/browser-tile/__tests__/browser-peek-tile-module-mocks";
+import {
   act,
   cleanup,
   createEvent,
@@ -18,16 +25,11 @@ import {
   CURRENT_SCREENCAST_LINE,
   ScreencastLineStreamClient,
   FakeStreamClient,
-  runnerOpenExternalLinkModule,
   type FakeStreamSession,
   PEEK_NODE,
-  epicNestedFocusNavigationModule,
   agentOpenedHeldHereSessions,
   peekSessions,
-  hostDirectoryEntryModule,
   liveStream as fixtureLiveStream,
-  streamAuthRevalidatorModule,
-  tabHostIdModule,
 } from "@/components/browser-tile/__tests__/browser-peek-tile-stream-fixture";
 import {
   BrowserPeekTile,

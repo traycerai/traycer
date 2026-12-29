@@ -18,6 +18,7 @@ import { RootDndProvider } from "@/components/epic-canvas/dnd/root-dnd-provider"
 import { TabNavigationRouteBridge } from "@/components/layout/bridges/tab-navigation-route-bridge";
 import { SideTabStrip } from "@/components/layout/tabs/side-strip/side-tab-strip";
 import { SettingsSurface } from "@/components/settings/settings-surface";
+import type { DesktopMenuPopupBridge } from "@/lib/windows/types";
 import { HistorySurface } from "@/components/epics/history-surface";
 import { historySearchParamsSchema } from "@/lib/history-search";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -73,6 +74,19 @@ const runnerHost = new MockRunnerHost({
   hasLocalHost: undefined,
   traycerCli: undefined,
 });
+
+if (
+  new URLSearchParams(window.location.search).get("desktopMenu") === "linux"
+) {
+  const menu: DesktopMenuPopupBridge & { readonly platform: "linux" } = {
+    platform: "linux",
+    onChange: () => ({ dispose: () => undefined }),
+    getSnapshot: () => Promise.resolve({ revision: 0, menus: [] }),
+    executeItem: () => Promise.resolve(),
+    openTopLevel: () => Promise.resolve(),
+  };
+  Object.defineProperty(runnerHost, "menu", { value: menu });
+}
 
 let requestCounter = 0;
 const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>

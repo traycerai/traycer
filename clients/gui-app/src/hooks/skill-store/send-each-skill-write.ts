@@ -7,7 +7,10 @@ import {
 import { SupersededAuthEraError } from "@/lib/auth/auth-service";
 import { SettingsSaveSignInEndedError } from "@/lib/environment/settings-save-follow";
 import { mapWithConcurrency } from "@/lib/map-with-concurrency";
-import { SkillWriteUnknownError } from "@/lib/skill-store/skill-write";
+import {
+  MAY_BE_MADE,
+  SkillWriteUnknownError,
+} from "@/lib/skill-store/skill-write";
 
 /**
  * How many skills are written side by side. Each write locks its own skill,
@@ -21,19 +24,20 @@ export interface SentEach<Item> {
   readonly done: readonly Item[];
   readonly stale: number;
   readonly failed: number;
-  /** Of one or more that failed, nobody knows whether they did. */
-  readonly unknown: boolean;
+  /** Of those that failed, how many nobody knows it of. */
+  readonly lost: number;
   /** Where that is so of one, it says it of all. */
   readonly firstError: Error | null;
 }
 
-/** Of the ones that are not done and did not come too late. */
-export function notSavedWords({
-  unknown,
-}: {
-  readonly unknown: boolean;
-}): string {
-  return unknown ? "may not be saved" : "couldn't be saved";
+/** What became of the ones that are not known to be done, where an answer was lost; null where none was. `asked`: what they may be all the same, "declined". */
+export function restWords(
+  { stale, failed, lost }: Pick<SentEach<unknown>, "stale" | "failed" | "lost">,
+  asked: string,
+): string | null {
+  if (lost === 0) return null;
+  const may = `may have been ${asked}`;
+  return lost === stale + failed ? may : `changed, couldn't be saved or ${may}`;
 }
 
 /**
@@ -86,10 +90,14 @@ export async function sendEachSkillWrite<Item>(
     done,
     stale,
     failed,
-    unknown: lost.length > 0,
+    lost: lost.length,
     firstError:
       lost.length > 0
-        ? new SkillWriteUnknownError(items.length > 1)
+        ? new SkillWriteUnknownError(
+            items.length > 1
+              ? "Some of the changes may have been made."
+              : MAY_BE_MADE,
+          )
         : firstError,
   };
 }

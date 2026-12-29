@@ -184,8 +184,8 @@ vi.mock("@/lib/epic-selectors", () => {
 
 // A thread's tab reads its name from the task's records; these tests render
 // outside an Epic session and open no thread.
-vi.mock("@/components/epic-canvas/canvas/use-thread-tab-title", () => ({
-  useThreadTabTitle: () => null,
+vi.mock("@/components/epic-canvas/canvas/use-conversation-tab-title", () => ({
+  useConversationTabTitle: () => null,
 }));
 
 // TabItem resolves the tab's bound-host client for terminal renames; these
@@ -727,12 +727,7 @@ describe("<TabStrip />", () => {
       originHostId: CHAT_TAB.hostId,
       docResident: false,
     });
-    const ahead = chatsAheadOf(
-      [chatRowAhead(record, {})],
-      true,
-      "viewer-1",
-      CHAT_TAB.hostId,
-    );
+    const ahead = chatsAheadOf([chatRowAhead(record, {})], true, "viewer-1");
     if (ahead === null) throw new Error("the row is the viewer's own");
     const actual = await vi.importActual<typeof import("@/lib/epic-selectors")>(
       "@/lib/epic-selectors",

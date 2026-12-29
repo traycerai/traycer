@@ -124,7 +124,8 @@ function SelectTrigger({
           "max-w-full min-w-0 not-hover:not-focus-visible:not-data-[state=open]:border-transparent not-hover:not-focus-visible:not-data-[state=open]:bg-transparent",
         variant === "quiet" && "h-auto! min-h-7 py-0",
         variant === "word" &&
-          "h-6! gap-0.5 px-1 py-0 text-foreground [&>svg]:size-3.5",
+          // Its ring goes inside, or it would cover the end of the word before it.
+          "h-6! gap-0.5 px-1 py-0 text-foreground focus-visible:ring-inset [&>svg]:size-3.5",
         variant === "field" && "h-9! w-full min-w-0 py-0",
         className,
       )}

@@ -5,6 +5,7 @@ import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { FactoryBadge } from "@/components/task-bots/factory-badge";
 import { HarnessIcon } from "@/components/home/pickers/harness-icon";
 import { TraycerIcon } from "@/components/home/pickers/harness-icons";
+import { StartTruncatedText } from "@/components/ui/start-truncated-text";
 import { providerIdToGuiHarnessId } from "@/lib/provider-ordering";
 import type { ValueMark } from "./table-values";
 
@@ -38,6 +39,18 @@ export function SkillValueMark({
         </MarkBox>
       ))}
     </span>
+  );
+}
+
+/** The name after the picture, on one line. A repository's is cut at its start: what tells two of one owner apart is at the end. */
+export function SkillValueName(props: {
+  readonly mark: ValueMark | null;
+  readonly name: string;
+}): ReactNode {
+  return props.mark?.kind === "repository" ? (
+    <StartTruncatedText className="min-w-0">{props.name}</StartTruncatedText>
+  ) : (
+    <span className="min-w-0 truncate">{props.name}</span>
   );
 }
 

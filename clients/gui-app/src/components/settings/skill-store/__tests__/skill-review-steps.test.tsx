@@ -33,6 +33,7 @@ import {
   needsApprovalNames,
   decide,
   stepButton,
+  askFor,
 } from "./skill-review-steps-test-support";
 
 vi.mock("@/components/diff/diff-content-primitive", async () => {
@@ -428,16 +429,6 @@ describe("a review that steps through the changes waiting", () => {
 });
 
 /** Asks for a review as a chat's card does. */
-function askFor(skillId: string, version: string): void {
-  act(() =>
-    armSkillReviewOpenIntent({
-      environmentId: ENVIRONMENT_ID,
-      skillId,
-      opens: { kind: "review", version },
-    }),
-  );
-}
-
 describe("a review that a chat card opens while the decision on another is on its way", () => {
   it.each<{
     readonly what: string;

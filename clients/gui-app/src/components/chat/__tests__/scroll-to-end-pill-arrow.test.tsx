@@ -29,6 +29,7 @@ describe("ScrollToEndPill arrow variant", () => {
     [{ kind: "plain" }, "Jump to latest"],
     [{ kind: "streaming", workingVerb: "Noodling" }, "Jump to latest"],
     [{ kind: "new-reply" }, "New reply, jump to latest"],
+    [{ kind: "new-activity" }, "New activity, jump to latest"],
   ] as const)("renders only the named arrow for %s", (state, name) => {
     renderArrow(state);
     const button = screen.getByRole("button", { name });
@@ -39,7 +40,7 @@ describe("ScrollToEndPill arrow variant", () => {
     expect(button.getAttribute("data-chat-scroll-pill-state")).toBe(state.kind);
     expect(
       Boolean(screen.queryByTestId("scroll-to-end-pill-new-reply-dot")),
-    ).toBe(state.kind === "new-reply");
+    ).toBe(state.kind === "new-reply" || state.kind === "new-activity");
     expect(button.classList.contains("size-8")).toBe(true);
     expect(button.classList.contains("pointer-coarse:size-[44px]")).toBe(true);
     expect(
@@ -86,6 +87,7 @@ describe("ScrollToEndPill arrow variant", () => {
   it.each([
     [{ kind: "plain" }, "Jump to latest"],
     [{ kind: "new-reply" }, "New reply, jump to latest"],
+    [{ kind: "new-activity" }, "New activity, jump to latest"],
   ] as const)("shows its tooltip on focus for %s", async (state, label) => {
     renderArrow(state);
     fireEvent.focus(screen.getByRole("button", { name: label }));

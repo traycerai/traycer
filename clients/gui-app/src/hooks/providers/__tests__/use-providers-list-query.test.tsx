@@ -27,6 +27,7 @@ import {
 } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { createAppQueryClient } from "@/lib/query-client";
 import { getConditionPollEpisodeCoordinator } from "@/lib/query/condition-poll-episode-coordinator";
+import { useCachedProvidersList } from "@/hooks/providers/use-cached-providers-list";
 import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
 
 function profile(
@@ -198,6 +199,24 @@ describe("useProvidersListForClient table cadence", () => {
     focusManager.setFocused(undefined);
     cleanup();
     vi.useRealTimers();
+  });
+
+  it("shows the first provider answer to a mounted cache reader without starting another request", async () => {
+    const fixture = createProvidersFixture();
+    const view = renderHook(
+      () => {
+        useProvidersListForClient(fixture.client, {
+          enabled: true,
+          subscribed: true,
+        });
+        return useCachedProvidersList(fixture.client);
+      },
+      { wrapper: fixture.Wrapper },
+    );
+    expect(view.result.current).toBeUndefined();
+    await act(async () => vi.advanceTimersByTimeAsync(0));
+    expect(fixture.requestCount.value).toBe(1);
+    expect(view.result.current?.providers).toHaveLength(1);
   });
 
   it("stamps hostRpcMethod, forces retry:false, and uses the branded interval", async () => {

@@ -1,9 +1,11 @@
+import { expandCompactIndexSuffix } from "@traycer/protocol/persistence/chat-transcript/compact-index-suffix";
 import {
   chatSubscribeFullSnapshotSchemaVersion,
   chatSubscribeServerFrameSchema,
   chatSubscribeSnapshotServerFrameShallowSchema,
   chatSubscribeSnapshotServerFrameShallowSchemaV16,
   openChatSubscribeWindowedServerFrameSchema,
+  type ChatSendStatus,
   type ChatSubscribeClientFrame,
   type ChatSubscribeServerFrame,
   type OpenChatSubscribeWindowedServerFrame,
@@ -27,7 +29,10 @@ import {
 import type { ChatSkeletonResume } from "@traycer/protocol/persistence/chat-transcript/skeleton-resume";
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
 import {
+  awaitHostHandoff,
   guardHostDispatch,
+  hostWithdrawal,
+  withHostWithdrawal,
   hostDispatchIsCurrent,
 } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import {
@@ -44,6 +49,7 @@ import {
   supportsAutoPermissionMode,
   supportsInterviewSettlementActions,
   type ProjectedChatSubscribeClientFrame,
+  chatSubscribeSupportsSendCheck,
   chatSubscribeSupportsSecretSaved,
 } from "@traycer/protocol/host/agent/gui/chat-frame-compat";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
@@ -302,6 +308,7 @@ export interface ChatStreamCallbacks {
       { readonly kind: "snapshot" }
     >,
   ) => void;
+  readonly onSendStatus?: (frame: ChatSendStatus) => void;
   readonly onSkeletonChunk: (
     frame: Extract<
       OpenChatSubscribeWindowedServerFrame,
@@ -634,6 +641,13 @@ export class ChatStreamClient {
     });
   }
 
+  sendCheckProtocolSupported(): boolean {
+    return (
+      !this.closed &&
+      chatSubscribeSupportsSendCheck(this.session.getNegotiatedSchemaVersion())
+    );
+  }
+
   /**
    * Send an action, ENCODED for the line this session negotiated.
    *
@@ -646,6 +660,8 @@ export class ChatStreamClient {
    * exactly what a pre-`1.7` peer receives.
    */
   sendAction(frame: ChatSubscribeClientFrame): void {
+    const withdrawal = hostWithdrawal(frame);
+    if (withdrawal !== undefined) awaitHostHandoff(withdrawal);
     if (this.closed || !hostDispatchIsCurrent(frame)) return;
     let projected: ProjectedChatSubscribeClientFrame;
     try {
@@ -659,7 +675,10 @@ export class ChatStreamClient {
     this.session.sendClientFrame(
       projected === frame
         ? projected
-        : guardHostDispatch(projected, () => hostDispatchIsCurrent(frame)),
+        : withHostWithdrawal(
+            guardHostDispatch(projected, () => hostDispatchIsCurrent(frame)),
+            withdrawal,
+          ),
       null,
     );
   }
@@ -995,7 +1014,21 @@ export class ChatStreamClient {
     const frame: OpenChatSubscribeWindowedServerFrame = parsed.data;
     switch (frame.kind) {
       case "snapshot": {
-        this.callbacks.onWindowedSnapshot(frame);
+        if (frame.snapshot.compactIndexSuffix) {
+          const { compactIndexSuffix, ...snapshot } = frame.snapshot;
+          this.callbacks.onWindowedSnapshot({
+            ...frame,
+            snapshot: {
+              ...snapshot,
+              indexSuffix: expandCompactIndexSuffix(compactIndexSuffix),
+            },
+          });
+        } else this.callbacks.onWindowedSnapshot(frame);
+        return;
+      }
+      case "sendStatus": {
+        if (this.sendCheckProtocolSupported())
+          this.callbacks.onSendStatus?.(frame);
         return;
       }
       case "openingTranscript": {

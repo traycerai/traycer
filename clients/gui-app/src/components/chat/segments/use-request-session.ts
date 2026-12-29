@@ -12,7 +12,17 @@ import type {
   ChatRequestSettlement,
 } from "@traycer/protocol/persistence/epic/content-blocks";
 import type { ChatRequest } from "@traycer/protocol/host/agent/gui/subscribe";
-import type { JsonContent } from "@traycer/protocol/common/registry";
+import {
+  dropRequestDraft,
+  updateRequestDraft,
+  useRequestDraftStore,
+  type RequestDraft,
+} from "@/stores/composer/request-drafts";
+export {
+  readRequestDraft,
+  updateRequestDraft,
+  type FieldDraft,
+} from "@/stores/composer/request-drafts";
 import { personReactionOfContent } from "@traycer/protocol/host/courier/person-reaction";
 import {
   answeredCallSubject,
@@ -288,62 +298,6 @@ function outsideAskIn(
     : null;
 }
 
-/** What the person has chosen for one field, before it is sent. */
-export interface FieldDraft {
-  readonly optionIds: ReadonlyArray<string>;
-  /** The typed answer as it is sent: the plain text of `content` once edited. */
-  readonly text: string;
-  /**
-   * The typed answer as the editor holds it, mention chips included; `null`
-   * until the person edits it.
-   */
-  readonly content: JsonContent | null;
-  readonly otherSelected: boolean;
-}
-
-/** A request's choices in this window, by field id, and whether they went out. */
-interface RequestDraft {
-  readonly fields: Readonly<Record<string, FieldDraft>>;
-  readonly sent: boolean;
-}
-
-/**
- * Choices by request id. Outside the card because the windowed transcript
- * unmounts a row scrolled far away; a draft is the person's work. A request
- * with no entry here has not been touched. A card that unmounts once its
- * request is no longer open drops the entry.
- */
-const useRequestDraftStore = create<{
-  readonly drafts: Readonly<Record<string, RequestDraft>>;
-}>()(() => ({ drafts: {} }));
-
-function dropRequestDraft(requestId: string): void {
-  useRequestDraftStore.setState((state) => {
-    if (!Object.hasOwn(state.drafts, requestId)) return state;
-    return {
-      drafts: Object.fromEntries(
-        Object.entries(state.drafts).filter(([id]) => id !== requestId),
-      ),
-    };
-  });
-}
-
-/** An `update` that returns the draft it was given writes nothing. */
-export function updateRequestDraft(
-  requestId: string,
-  update: (current: RequestDraft) => RequestDraft,
-): void {
-  useRequestDraftStore.setState((state) => {
-    const current = Object.hasOwn(state.drafts, requestId)
-      ? state.drafts[requestId]
-      : { fields: {}, sent: false };
-    const next = update(current);
-    return next === current
-      ? state
-      : { drafts: { ...state.drafts, [requestId]: next } };
-  });
-}
-
 type CardSessionSlice = Pick<
   ChatSessionState,
   | "pendingRequests"
@@ -500,6 +454,8 @@ export interface RequestSession<K extends ChatRequest["kind"]> {
   readonly running: boolean;
   readonly supported: boolean;
   readonly requestAnswer: ChatSessionState["requestAnswer"];
+  /** Delayed answers must re-check a request even when its row no longer exists. */
+  readonly canStillAnswer: () => boolean;
   readonly decideRequest: ChatSessionState["decideRequest"];
   /**
    * Sends a permission decision only while the request is still open in the
@@ -527,6 +483,7 @@ export interface RequestSession<K extends ChatRequest["kind"]> {
  * longer open drops the draft.
  */
 function useRequestDraftUpkeep(input: {
+  readonly settled: boolean;
   readonly store: { getState(): Pick<ChatSessionState, "pendingRequests"> };
   readonly requestId: string;
   readonly draft: RequestDraft | null;
@@ -534,11 +491,21 @@ function useRequestDraftUpkeep(input: {
   readonly live: ChatRequest | null;
 }): void {
   const { store, requestId, draft, busy, live } = input;
+  // A settled card can still show that somebody else answered first. Retain
+  // the choices for that rendering, but they are no longer editable.
+  const settled = input.settled || (live !== null && live.settlement !== null);
+  useEffect(() => {
+    if (settled && draft?.address)
+      updateRequestDraft(requestId, (current) => ({
+        ...current,
+        address: null,
+      }));
+  }, [settled, draft, requestId]);
   const refused =
-    draft !== null && draft.sent && !busy && live?.settlement === null;
+    draft !== null && draft.sent !== null && !busy && live?.settlement === null;
   useEffect(() => {
     if (refused) {
-      updateRequestDraft(requestId, (current) => ({ ...current, sent: false }));
+      updateRequestDraft(requestId, (current) => ({ ...current, sent: null }));
     }
   }, [refused, requestId]);
   useEffect(
@@ -616,7 +583,14 @@ export function useRequestSession<K extends ChatRequest["kind"]>(
   const draft = useRequestDraftStore((state) =>
     Object.hasOwn(state.drafts, requestId) ? state.drafts[requestId] : null,
   );
-  useRequestDraftUpkeep({ store, requestId, draft, busy, live });
+  useRequestDraftUpkeep({
+    store,
+    requestId,
+    draft,
+    busy,
+    live,
+    settled: settlement !== null,
+  });
   const isOwner = access?.role === "owner";
   const ownerName = useCollaboratorDisplayName(
     isOwner || scope === null ? "" : scope.epicId,
@@ -636,6 +610,22 @@ export function useRequestSession<K extends ChatRequest["kind"]>(
     running,
     supported,
     requestAnswer,
+    canStillAnswer: () => {
+      const state = store.getState();
+      const current = state.pendingRequests.find(
+        (item) => item.id === requestId,
+      );
+      return (
+        live !== null &&
+        current?.kind === "input" &&
+        current.blockId === live.blockId &&
+        current.settlement === null &&
+        !state.settledRequests.has(requestId) &&
+        state.requestsProtocolSupported &&
+        existingRequestActionId(state, requestId) === null &&
+        (state.access?.role === "owner" || current.responders === "members")
+      );
+    },
     decideRequest,
     confirmDecision: (targetRequestId, decision) =>
       confirmDecisionInStore(store, targetRequestId, decision),

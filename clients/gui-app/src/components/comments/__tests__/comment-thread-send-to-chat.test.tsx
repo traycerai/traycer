@@ -169,6 +169,18 @@ describe("a comment thread's Send to", () => {
     expect(onQuoted).toHaveBeenCalledOnce();
   });
 
+  // A reader of the shared page comments on a page without quoting any of it.
+  it("names the whole page for a discussion on none of its text", async () => {
+    const task = warmSendToTask(EPIC_ID, [bot("bot-first", 1)]);
+    renderSendTo(task, "html", [thread("thread-1", "")], null);
+
+    await userEvent.click(
+      screen.getByRole("button", { name: /^Send to\s*bot-first$/ }),
+    );
+
+    expect(draftOf("bot-first")).toContain("Comments on Whole page");
+  });
+
   // The host names a file's comment folder, so no path is made up here.
   it("names a file's thread by its id alone", async () => {
     const task = warmSendToTask(EPIC_ID, [bot("bot-first", 1)]);
@@ -184,9 +196,16 @@ describe("a comment thread's Send to", () => {
     expect(quoted).not.toContain(".md");
   });
 
-  // Without the item's key the bot could not tell which item of the canvas
-  // the discussion is about.
-  it("names the drawn item a discussion is on", async () => {
+  // Without the item's key or the board's path the bot could not tell which
+  // item or board of the canvas the discussion is about.
+  it.each([
+    { what: "drawn item", key: { noteId: "note-7" }, named: "note-7" },
+    {
+      what: "board",
+      key: { board: "boards/home.html" },
+      named: "boards/home.html",
+    },
+  ])("names the $what a discussion is on", async ({ key, named }) => {
     const task = warmSendToTask(EPIC_ID, [bot("bot-first", 1)]);
     const onItem = thread("thread-1", "rectangle");
     renderSendTo(
@@ -199,7 +218,7 @@ describe("a comment thread's Send to", () => {
             ...onItem.data,
             anchorKind: "canvas-point",
             page: "page-1",
-            noteId: "note-7",
+            ...key,
           },
         },
       ],
@@ -211,7 +230,7 @@ describe("a comment thread's Send to", () => {
     );
 
     expect(draftOf("bot-first")).toContain(
-      "Comments on page-1 · note-7 · rectangle",
+      `Comments on page-1 · ${named} · rectangle`,
     );
   });
 

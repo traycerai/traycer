@@ -478,7 +478,7 @@ describe("Add skill dialog", () => {
     expect(shell.writes()).toMatchObject([{ kind: "create", mode: "frozen" }]);
   });
 
-  it("turns Replace, Cancel and Who gets it off while Add is on its way", async () => {
+  it("turns Replace, Cancel, Close and Who gets it off while Add is on its way", async () => {
     const shell = new SkillStoreShell();
     const releaseWrite = shell.hold("write");
     mountSkillsPage(shell, "team", "admin");
@@ -502,11 +502,11 @@ describe("Add skill dialog", () => {
           .hasAttribute("disabled"),
       ).toBe(true);
     });
-    expect(
-      within(dialog)
-        .getByRole("button", { name: "Cancel" })
-        .hasAttribute("disabled"),
-    ).toBe(true);
+    for (const name of ["Cancel", "Close"]) {
+      expect(
+        within(dialog).getByRole("button", { name }).hasAttribute("disabled"),
+      ).toBe(true);
+    }
     const appliesTo = within(dialog).getByRole("button", {
       name: `${PICKER_NAME} All of Acme`,
     });

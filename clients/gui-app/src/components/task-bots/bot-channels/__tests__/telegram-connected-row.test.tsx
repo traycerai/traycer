@@ -71,7 +71,7 @@ vi.mock(
   }),
 );
 
-const SCAN = "Scan to open it on your phone";
+const SCAN = "Or scan with your phone";
 const DESKTOP_WIDTH = window.innerWidth;
 
 function setWidth(width: number): void {
@@ -753,6 +753,13 @@ describe("getting into Telegram", () => {
     expect(await screen.findByRole("img", { name: SCAN })).not.toBeNull();
     expect(personLinkCloud.requests).toHaveLength(1);
     expect(view.runnerHost.openedExternalLinks).toEqual([]);
+
+    await view.user.click(
+      screen.getByRole("button", { name: "Open Telegram" }),
+    );
+    await waitFor(() =>
+      expect(view.runnerHost.openedExternalLinks).toEqual([PERSON_LINK]),
+    );
   });
 
   it("closes the panel and says so when the link is refused", async () => {
@@ -859,6 +866,15 @@ describe("getting into Telegram", () => {
 
     expect(await screen.findByRole("img", { name: SCAN })).not.toBeNull();
     expect(view.runnerHost.openedExternalLinks).toEqual([]);
+
+    await view.user.click(
+      screen.getByRole("button", { name: "Open Telegram" }),
+    );
+    await waitFor(() =>
+      expect(view.runnerHost.openedExternalLinks).toEqual([
+        "https://t.me/triage_bot?startgroup=true",
+      ]),
+    );
   });
 });
 
@@ -900,9 +916,10 @@ describe("what the bot's groups need", () => {
   );
 });
 
-describe("removing", () => {
-  const STAYS = "It stays in your Telegram until you delete it there.";
+const REMOVAL_WARNING =
+  "It stays in your Telegram until you delete it there. If you add the bot to Telegram again, it gets a new @name.";
 
+describe("removing", () => {
   async function askToRemove(view: Connected) {
     await drawn(view);
     await openMore(view.user);
@@ -913,17 +930,17 @@ describe("removing", () => {
   }
 
   it.each([
-    [[], `@triage_bot stops answering. ${STAYS}`],
-    [["Launch"], `@triage_bot stops answering and leaves Launch. ${STAYS}`],
+    [[], "@triage_bot stops answering."],
+    [["Launch"], "@triage_bot stops answering and leaves Launch."],
     [
       ["Launch", "Support"],
-      `@triage_bot stops answering and leaves Launch and Support. ${STAYS}`,
+      "@triage_bot stops answering and leaves Launch and Support.",
     ],
     [
       ["A", "B", "C", "D"],
-      `@triage_bot stops answering and leaves A, B and 2 more. ${STAYS}`,
+      "@triage_bot stops answering and leaves A, B and 2 more.",
     ],
-  ])("says what removal does for groups %j", async (groups, words) => {
+  ])("says what removal does for groups %j", async (groups, firstSentence) => {
     const view = mountConnected(
       telegramRead(telegramConnected({ groups })),
       {},
@@ -931,8 +948,24 @@ describe("removing", () => {
 
     const dialog = await askToRemove(view);
 
-    expect(within(dialog).getByText(words)).not.toBeNull();
+    expect(
+      within(dialog).getByText(
+        `${firstSentence} ${REMOVAL_WARNING} To keep @triage_bot, switch it off instead.`,
+      ),
+    ).not.toBeNull();
     expect(opsOf(view.server, "telegram.remove")).toEqual([]);
+  });
+
+  it.each([
+    ["the bot is off", OFF],
+    ["a notice replaces the switch", CANNOT_READ],
+  ])("omits the switch advice when %s", async (_reason, telegram) => {
+    const dialog = await askToRemove(mountConnected(telegram, {}));
+    expect(
+      within(dialog).getByText(
+        `@triage_bot stops answering. ${REMOVAL_WARNING}`,
+      ),
+    ).not.toBeNull();
   });
 
   it("takes the row away on confirming, before the answer", async () => {
@@ -1036,6 +1069,11 @@ describe("Remove while the switch is still out", () => {
       ),
     );
     await screen.findByText("@other_bot");
+    expect(
+      within(screen.getByRole("dialog")).getByText(
+        `@triage_bot stops answering. ${REMOVAL_WARNING}`,
+      ),
+    ).not.toBeNull();
 
     await release(gate);
     await waitFor(() => expect(view.queryClient.isMutating()).toBe(0));

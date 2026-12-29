@@ -92,8 +92,7 @@ export function McpScopePicker(props: {
   readonly onSelectProject: (path: string) => void;
   /**
    * Accessible name prefix for the trigger (the destination is appended).
-   * Defaults to MCP wording so existing call sites stay correct; Plugins and
-   * Skills pass their own labels so the control does not pretend to be MCP.
+   * Plugins passes its own label so the control does not pretend to be MCP.
    */
   readonly locationLabel: string;
 }): ReactNode {

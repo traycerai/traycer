@@ -5,7 +5,6 @@ import {
 } from "@/components/layout/tabs/sheet-join";
 import { DesktopMenuHeader } from "@/components/layout/header/desktop-menu-header";
 import type { AppColumnChrome } from "@/components/layout/header/app-title-band-kind";
-import { SWIPE_NAV_SCREEN_ATTRIBUTE } from "@/components/layout/shell/screen-snapshot";
 import { sideTabStripEdge } from "@/lib/layout/layout-arrangement";
 
 export interface AppColumnFrameSlots {
@@ -64,7 +63,6 @@ export function AppColumnFrame(props: AppColumnFrameProps): ReactNode {
       // Scoped so a picture of the frame inside it (the layout editor's
       // preset miniatures) can never lend the bridge its anchors.
       className="relative flex h-safe-dvh min-w-0 flex-1 flex-col [anchor-scope:--sheet-joined,--task-frame] md:bg-shell-ground"
-      {...{ [SWIPE_NAV_SCREEN_ATTRIBUTE]: "" }}
     >
       {titleBand === "header" && edge === null ? props.header : null}
       {titleBand === "band" ? <DesktopMenuHeader variant="title-band" /> : null}

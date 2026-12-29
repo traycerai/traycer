@@ -9,6 +9,7 @@ import { tanstackRouter } from "@tanstack/router-plugin/vite";
 import react, { reactCompilerPreset } from "@vitejs/plugin-react";
 import { defineConfig, type Connect, type Plugin, type UserConfig } from "vite";
 import { asciiOnlyOutput } from "../gui-app/vite/ascii-only-output";
+import { launchCover } from "../gui-app/vite/launch-cover";
 import { pdfjsAssets } from "../gui-app/vite/pdfjs-assets";
 import { sandboxAssets } from "../gui-app/vite/sandbox-assets";
 import { unicodeLicense } from "../gui-app/vite/unicode-license";
@@ -405,6 +406,8 @@ export default defineConfig(async (): Promise<UserConfig> => {
     },
     plugins: [
       pageCsp(environment),
+      // The native launch image's ground, in every theme.
+      launchCover({ ground: "#09090b", ink: "#ffffff", script: null }),
       ...(config.devHost === null
         ? []
         : [devHostEndpoint(config.devHost.host.label)]),

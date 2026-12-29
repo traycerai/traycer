@@ -32,6 +32,7 @@ export {
 export type { EpicSessionTransportCloseTrigger } from "@/stores/epics/open-epic/session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { taskAsDrawn } from "@/stores/epics/open-epic/chats-ahead";
+import type { ClientCompatibilityRequirement } from "@traycer/protocol/framework/index";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type { ArtifactIndexAccount } from "@/stores/epics/open-epic/runtime/process-backed-accounting-port";
 import type { ChatsSlice } from "@/stores/epics/open-epic/types";
@@ -39,6 +40,10 @@ import type { HostClient } from "@traycer-clients/shared/host-client/host-client
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
+import {
+  discardAllChatMoves,
+  discardChatMovesForTask,
+} from "@/lib/chats/chat-live-move-state";
 import { releaseDesktopEpicOwnershipForEpic } from "@/lib/windows/desktop-epic-ownership";
 
 export const EpicSessionContext = createStableDevContext(
@@ -70,6 +75,8 @@ export type EpicSessionPresentationState =
        * Such a failure is never shown with Retry, and clears by itself.
        */
       readonly unserved?: EpicSessionUnserved;
+      /** The replacement computer's refusal, while the previous task stays mounted. */
+      readonly clientUpdate?: ClientCompatibilityRequirement | "no-floor";
     };
 
 /**
@@ -242,6 +249,7 @@ export const registry = new OpenEpicSessionRegistry({
 const ownershipReleasedListeners = new Set<(epicId: string) => void>();
 
 registry.setReleaseListener((epicId) => {
+  discardChatMovesForTask(epicId);
   void releaseDesktopEpicOwnershipForEpic(epicId);
   // Told AFTER the release is issued, so whoever tracks which tabs hold a
   // claim (the session controller) can be reconciled to what just happened
@@ -974,5 +982,6 @@ export function releaseOpenEpicSessionIfUnused(
  * starts fresh from a host snapshot.
  */
 export function disposeAllOpenEpicSessions(): void {
+  discardAllChatMoves();
   registry.disposeAll();
 }

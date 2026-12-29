@@ -52,6 +52,7 @@
 import {
   normalizeSelectionServing,
   SELECTION_AUTHORITY_CONTRACT_VERSION,
+  type EditorRecovery,
   type HostLeaseSnapshot,
   type HostSignIn,
   type LiveSessionAnnouncement,
@@ -81,6 +82,7 @@ import { type SelectionEvidenceTarget } from "./transport-evidence";
 export interface SelectionKernelSnapshot {
   readonly departedHostIds?: readonly string[];
   readonly returnWatchHostIds?: readonly string[];
+  readonly editorRecoveries?: readonly EditorRecovery[];
   readonly fleetMembership?: SelectionFleetMembership;
   readonly attached: boolean;
   /**
@@ -235,6 +237,13 @@ export class SelectionEvidenceKernel implements SelectionEvidenceTarget {
    * attempt may publish, and none may publish after dispose.
    */
   private attachAttempt = 0;
+  private attachmentToken: symbol | null = null;
+
+  /** Buffered events can precede the attach reply and still carry a slice
+   * from the previous attachment. Only share projections after installation. */
+  get settledAttachment(): symbol | null {
+    return this.attachmentToken;
+  }
   private started = false;
   private disposed = false;
   private readonly subscriptions: SelectionSubscription[] = [];
@@ -423,6 +432,14 @@ export class SelectionEvidenceKernel implements SelectionEvidenceTarget {
     if (afterSettle) this.reportHostSignIn(hostId, sessionId, hostSignIn);
   }
 
+  reportRelayDemand(hostId: string): void {
+    void this.options.client.reportEvidence({
+      kind: "relay-demand",
+      hostId,
+      at: this.options.now(),
+    });
+  }
+
   /**
    * A loss seen asleep, or of a host that still settles, waits for the settle:
    * the session it ends was opened before the sleep.
@@ -432,11 +449,24 @@ export class SelectionEvidenceKernel implements SelectionEvidenceTarget {
     sessionId: string,
     transportKind: SelectionTransportKind,
   ): void {
+    this.endSession(hostId, sessionId, transportKind, false);
+  }
+
+  relayRetired(hostId: string, sessionId: string): void {
+    this.endSession(hostId, sessionId, "remote-relay", true);
+  }
+
+  private endSession(
+    hostId: string,
+    sessionId: string,
+    transportKind: SelectionTransportKind,
+    idle: boolean,
+  ): void {
     this.sessions.delete(sessionId);
     if (this.asleep || this.settlingHosts.has(hostId)) {
       this.settlingHosts.add(hostId);
       const report = (): void => {
-        this.reportSessionLost(hostId, sessionId, transportKind);
+        this.reportSessionLost(hostId, sessionId, transportKind, false);
       };
       this.held.push({
         hostId,
@@ -446,19 +476,21 @@ export class SelectionEvidenceKernel implements SelectionEvidenceTarget {
       });
       return;
     }
-    this.reportSessionLost(hostId, sessionId, transportKind);
+    this.reportSessionLost(hostId, sessionId, transportKind, idle);
   }
 
   private reportSessionLost(
     hostId: string,
     sessionId: string,
     transportKind: SelectionTransportKind,
+    idle: boolean,
   ): void {
     void this.options.client.reportEvidence({
       kind: "session",
       hostId,
       sessionId,
       transition: "lost",
+      ...(idle ? { idleRetirement: true as const } : {}),
       transportKind,
       at: this.options.now(),
     });
@@ -766,6 +798,7 @@ export class SelectionEvidenceKernel implements SelectionEvidenceTarget {
   }
 
   private attach(): Promise<SelectionAttachResult> {
+    this.attachmentToken = null;
     this.attachAttempt += 1;
     const attempt = this.attachAttempt;
     return this.options.client
@@ -792,6 +825,7 @@ export class SelectionEvidenceKernel implements SelectionEvidenceTarget {
           this.publish(DETACHED_SNAPSHOT);
           return result;
         }
+        this.attachmentToken = Symbol();
         this.installSnapshot(result.snapshot);
         // FIRST THING after the attach lands, before any post-attach evidence
         // can race it: a tombstone describes a host that is ALREADY going
@@ -854,6 +888,9 @@ export class SelectionEvidenceKernel implements SelectionEvidenceTarget {
       ...(change.returnWatchHostIds === undefined
         ? {}
         : { returnWatchHostIds: change.returnWatchHostIds }),
+      ...(change.editorRecoveries === undefined
+        ? {}
+        : { editorRecoveries: change.editorRecoveries }),
       ...(change.fleetMembership === undefined
         ? {}
         : { fleetMembership: change.fleetMembership }),
@@ -897,6 +934,9 @@ export class SelectionEvidenceKernel implements SelectionEvidenceTarget {
     const returnWatchHostIds = selectionIsFresher
       ? snapshot.returnWatchHostIds
       : this.current.returnWatchHostIds;
+    const editorRecoveries = selectionIsFresher
+      ? snapshot.editorRecoveries
+      : this.current.editorRecoveries;
     const fleetMembership = selectionIsFresher
       ? snapshot.fleetMembership
       : this.current.fleetMembership;
@@ -904,6 +944,7 @@ export class SelectionEvidenceKernel implements SelectionEvidenceTarget {
       attached: true,
       ...(departedHostIds === undefined ? {} : { departedHostIds }),
       ...(returnWatchHostIds === undefined ? {} : { returnWatchHostIds }),
+      ...(editorRecoveries === undefined ? {} : { editorRecoveries }),
       ...(fleetMembership === undefined ? {} : { fleetMembership }),
       targetHostId: selectionIsFresher
         ? snapshot.targetHostId

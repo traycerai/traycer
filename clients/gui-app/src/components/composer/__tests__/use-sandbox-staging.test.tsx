@@ -113,6 +113,7 @@ import {
   useStagedSandboxStore,
 } from "@/stores/composer/staged-sandbox-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import type { TaskSandboxScope } from "@/lib/sandboxes/task-sandbox-scope";
 import {
   emptyLandingDraftWorkspaceSnapshot,
   useLandingDraftStore,
@@ -141,7 +142,21 @@ const mocks = vi.hoisted(() => ({
   costs: null as UserSandboxCost | null,
   openSettings: vi.fn<(opts: { readonly section: string | null }) => void>(),
   teamBalancesMc: new Map<string, number>(),
+  scope: null as TaskSandboxScope | null,
 }));
+
+vi.mock("@/hooks/sandboxes/use-task-sandbox-scope", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/hooks/sandboxes/use-task-sandbox-scope")
+    >();
+  return {
+    useTaskSandboxScope: (epicId: string | null) => {
+      const read = actual.useTaskSandboxScope(epicId);
+      return mocks.scope ?? read;
+    },
+  };
+});
 
 vi.mock(
   "@/hooks/sandboxes/use-team-bundle-balances",
@@ -484,6 +499,7 @@ beforeEach(() => {
   mocks.costs = null;
   mocks.openSettings.mockClear();
   mocks.teamBalancesMc = new Map();
+  mocks.scope = null;
   useStagedSandboxStore.setState({ bySurface: {} });
   usePendingSandboxSendStore.setState({ sends: {} });
   useSandboxShapeMemoryStore.setState({
@@ -1643,6 +1659,39 @@ describe("useSandboxStaging New rows", () => {
 });
 
 describe("useSandboxStaging In this task", () => {
+  it("offers a team's task only that team's sandboxes", () => {
+    mocks.scope = { kind: "known", teamId: "team-1" };
+    function InTeamTask() {
+      const result = useSandboxStaging({
+        surface: {
+          surfaceKey: SURFACE,
+          task: {
+            epicId: "epic-1",
+            hosts: [],
+            groups: [],
+            collaborators: null,
+          },
+          stageAction: null,
+        },
+        memoryHostId: MEMORY_HOST,
+        hosts: [LAPTOP, AWAKE, TEAM_SUSPENDED],
+      });
+      useEffect(() => {
+        latest = result;
+      }, [result]);
+      return null;
+    }
+    render(<InTeamTask />);
+    const { composer } = staging();
+
+    expect(composer.newRows.map((row) => row.configurationKey)).toEqual([
+      "team-1",
+    ]);
+    expect(composer.offersHost?.(AWAKE)).toBe(false);
+    expect(composer.offersHost?.(TEAM_SUSPENDED)).toBe(true);
+    expect(composer.offersHost?.(LAPTOP)).toBe(false);
+  });
+
   it("lists every host the task uses, an agent's burst sandbox included, but never Automations", () => {
     const burst = sandboxHost(
       "box-burst",

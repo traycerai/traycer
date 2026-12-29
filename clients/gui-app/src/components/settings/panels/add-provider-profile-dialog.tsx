@@ -1,7 +1,15 @@
+import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import { useSubmittedSecretInput } from "@/hooks/use-submitted-secret-input";
 import { reportedSaveFailure } from "@/lib/environment/settings-save-follow";
 import { useProvidersLoginOwnershipForClient } from "@/hooks/providers/use-providers-login-ownership";
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 import { toast } from "sonner";
 import {
   AlertTriangle,
@@ -37,7 +45,7 @@ import {
 } from "@/components/providers/profile-sync-copy";
 import {
   useCachedProviderProfilesReader,
-  useCachedProvidersList,
+  useCachedProvidersListSource,
   type CachedProviderProfilesReader,
 } from "@/hooks/providers/use-cached-providers-list";
 import {
@@ -704,7 +712,14 @@ function useAddProfileOutcomes(input: {
   const { client, providerId, target, open, validatedOutcomes } = input;
   const source =
     target === null && validatedOutcomes === undefined ? client : null;
-  const liveOffersSignIns = listOffersSignIns(useCachedProvidersList(source));
+  // Only the sign-in offer shapes this dialog. Profile changes already
+  // reach its parent through the provider query.
+  const { read, subscribe } = useCachedProvidersListSource(
+    useRequesterHostId(source),
+  );
+  const liveOffersSignIns = useSyncExternalStore(subscribe, () =>
+    listOffersSignIns(read().list),
+  );
   const [offersSignInsAtOpen, setOffersSignInsAtOpen] = useState<
     boolean | null
   >(open ? liveOffersSignIns : null);

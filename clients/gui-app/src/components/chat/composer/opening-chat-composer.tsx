@@ -14,7 +14,10 @@ import {
   type ChatAttachmentScopeValue,
 } from "@/components/chat/chat-attachment-scope-context";
 import { NO_PROVIDER_FALLBACK } from "@/components/chat/fallback/fallback-state";
-import { QueuedMessageStagesContext } from "@/components/chat/queued-message-stages";
+import {
+  QueuedMessageStagesContext,
+  ReconnectNotice,
+} from "@/components/chat/queued-message-stages";
 import {
   ChatOpencodeLineContext,
   ChatOpencodeLineHeldContext,
@@ -29,6 +32,7 @@ import {
   TabHostContext,
   useTabHostId,
 } from "@/components/epic-canvas/hooks/use-tab-host-id";
+import { useMobileQuestionEditingForTile } from "@/hooks/ui/use-mobile-question-editing";
 import {
   PaneActivationFocusIntentContext,
   type PaneActivationFocusIntent,
@@ -86,6 +90,7 @@ interface ComposerSlotContexts {
   readonly focusIntent: PaneActivationFocusIntent;
   readonly focusProbe: () => boolean;
   readonly queuedMessageStages: ContextType<typeof QueuedMessageStagesContext>;
+  readonly reconnectNotice: string | null;
   readonly opencodeLine: ContextType<typeof ChatOpencodeLineContext>;
   readonly opencodeLineHeld: ContextType<typeof ChatOpencodeLineHeldContext>;
   readonly paneActivity: PaneSurfaceActivity;
@@ -109,6 +114,7 @@ function useComposerSlotContexts(): ComposerSlotContexts {
     focusIntent: use(PaneActivationFocusIntentContext),
     focusProbe: use(PaneFocusProbeContext),
     queuedMessageStages: use(QueuedMessageStagesContext),
+    reconnectNotice: use(ReconnectNotice),
     opencodeLine: use(ChatOpencodeLineContext),
     opencodeLineHeld: use(ChatOpencodeLineHeldContext),
     paneActivity: use(PaneSurfaceActivityContext),
@@ -321,11 +327,18 @@ function ComposerDockPane(props: {
     // handling and the pane's claim.
     return { claim: dropClaim, eventsReachPane: false };
   }, [dropClaim]);
+  const questionEditing = useMobileQuestionEditingForTile(
+    binding.tile.tileInstanceId,
+    binding.tile.chatId,
+    null,
+  );
+  const hiddenForTranscriptQuestion = questionEditing?.kind === "transcript";
   return (
     <div
       data-chat-pane=""
       data-opening-chat-dock-pane=""
-      aria-hidden={hiddenByItself || undefined}
+      hidden={hiddenForTranscriptQuestion || undefined}
+      aria-hidden={hiddenByItself || hiddenForTranscriptQuestion || undefined}
       className={cn(
         "pointer-events-none absolute inset-x-0 bottom-0 z-10 h-full [container-type:size]",
         hiddenByItself && "invisible",
@@ -380,39 +393,47 @@ function ComposerDockPane(props: {
                                               <PanePortalContainerContext
                                                 value={contexts.panePortal}
                                               >
-                                                <QueuedMessageStagesContext
+                                                <ReconnectNotice
                                                   value={
-                                                    contexts.queuedMessageStages
+                                                    contexts.reconnectNotice
                                                   }
                                                 >
-                                                  <ChatOpencodeLineContext
+                                                  <QueuedMessageStagesContext
                                                     value={
-                                                      contexts.opencodeLine
+                                                      contexts.queuedMessageStages
                                                     }
                                                   >
-                                                    <ChatOpencodeLineHeldContext
+                                                    <ChatOpencodeLineContext
                                                       value={
-                                                        contexts.opencodeLineHeld
+                                                        contexts.opencodeLine
                                                       }
                                                     >
-                                                      <ComposerTopJoinContext
-                                                        value={contexts.topJoin}
+                                                      <ChatOpencodeLineHeldContext
+                                                        value={
+                                                          contexts.opencodeLineHeld
+                                                        }
                                                       >
-                                                        <TextOnlyBoxGate
-                                                          textOnly={
-                                                            input.openingDraft
-                                                              ?.unsent !==
-                                                            undefined
+                                                        <ComposerTopJoinContext
+                                                          value={
+                                                            contexts.topJoin
                                                           }
                                                         >
-                                                          <ChatComposer
-                                                            {...input}
-                                                          />
-                                                        </TextOnlyBoxGate>
-                                                      </ComposerTopJoinContext>
-                                                    </ChatOpencodeLineHeldContext>
-                                                  </ChatOpencodeLineContext>
-                                                </QueuedMessageStagesContext>
+                                                          <TextOnlyBoxGate
+                                                            textOnly={
+                                                              input.openingDraft
+                                                                ?.unsent !==
+                                                              undefined
+                                                            }
+                                                          >
+                                                            <ChatComposer
+                                                              {...input}
+                                                            />
+                                                          </TextOnlyBoxGate>
+                                                        </ComposerTopJoinContext>
+                                                      </ChatOpencodeLineHeldContext>
+                                                    </ChatOpencodeLineContext>
+                                                  </QueuedMessageStagesContext>
+                                                </ReconnectNotice>
                                               </PanePortalContainerContext>
                                             </EpicSessionContext>
                                           </TombstonedProfileContext>

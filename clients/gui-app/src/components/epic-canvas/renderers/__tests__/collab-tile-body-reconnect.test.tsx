@@ -1,3 +1,4 @@
+import { localHostCredential } from "@/lib/host/test-support/local-host-credential";
 /**
  * A mounted CollabTileBody owns a document lease. These tests deliver host
  * frames through the real store and worker so that the rendered status,
@@ -53,6 +54,13 @@ import {
   type HostRpcRegistry,
 } from "@traycer/protocol/host/index";
 import type { Editor } from "@tiptap/react";
+import { Fragment, Slice } from "@tiptap/pm/model";
+import { CellSelection } from "@tiptap/pm/tables";
+import {
+  clipboard as pageClipboard,
+  page,
+  table,
+} from "@/editor-core/links/__tests__/artifact-clipboard-support";
 import { NodeSelection, type Transaction } from "@tiptap/pm/state";
 import { ySyncPluginKey } from "@tiptap/y-tiptap";
 import type {
@@ -123,6 +131,11 @@ import { buildArtifactExtensions, deriveCollabUser } from "@/editor-core";
 import { CLOUD_LINK_GRACE_MS } from "../../panels/use-cloud-link-grace";
 import { CollabTileBody } from "../collab-tile-body";
 import type { EditorHandoff } from "../use-collab-tile-editor";
+
+vi.mock("@/lib/host", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host")>()),
+  useAuthService: () => ({ signIn: vi.fn() }),
+}));
 
 const TEST_ID = "collab-tile";
 const EPOCH = "epoch-1";
@@ -1865,6 +1878,31 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
     expect(composerEditors()).toHaveLength(0);
   });
 
+  it("offers sign-in before the text arrives and leaves a bound editor intact", async () => {
+    const computer = localHostCredential("host-1");
+    const rig = rigUnderTest();
+    await rig.announceEpoch("editor");
+    const queryClient = createAppQueryClient();
+    onTestFinished(() => queryClient.clear());
+    render(
+      <QueryClientProvider client={queryClient}>
+        {tileElement(rig.handle, COMMENT_NODE_A, null)}
+      </QueryClientProvider>,
+    );
+    await settleLeaseAttach(rig.handle);
+    computer.report("needs-reauth", false);
+    expect(
+      screen.getByText("Sign in again to open this document."),
+    ).toBeTruthy();
+    await rig.seedDoc(COMMENT_NODE_A.id, "text", true);
+    expect(screen.queryByText("Sign in again")).toBeNull();
+    const editor = latestBodyEditor();
+    expect(editor).toBeDefined();
+    computer.report("active", false);
+    computer.report("needs-reauth", false);
+    expect(latestBodyEditor()).toBe(editor);
+  });
+
   it("a cold first open reported retrying keeps the skeleton, never a reconnect sentence", async () => {
     const rig = rigUnderTest();
     await rig.announceEpoch("editor");
@@ -2615,6 +2653,128 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
         expect(imageOperations.prepareBytes).not.toHaveBeenCalled();
       });
     });
+
+    const clipboardPicture = {
+      type: "image",
+      attrs: {
+        src: "images/shot.png",
+        attachmentHash: "b".repeat(64),
+        mediaType: "image/png",
+      },
+    };
+
+    it.each(["writable", "read-only"] as const)(
+      "refuses a cross-task drop on a %s page before Tiptap can delete the source",
+      async (mode) => {
+        const { editor: target, rig } = await mountBody("keep this text");
+        if (mode === "read-only")
+          await rig.seedDoc(NODE_A.id, "real-hook-paste", true);
+        expect(target.isEditable).toBe(mode === "writable");
+        const source = page("another-task");
+        const container = document.createElement("div");
+        document.body.append(container);
+        container.append(source.view.dom);
+        onTestFinished(() => container.remove());
+        source.commands.setContent({
+          type: "doc",
+          content: [
+            { type: "paragraph", content: [{ type: "text", text: "moving" }] },
+            clipboardPicture,
+          ],
+        });
+        source.commands.selectAll();
+        const before = source.getJSON();
+        const targetBefore = target.getJSON();
+        const dataTransfer = pageClipboard().data;
+        using _start = vi
+          .spyOn(source.view, "posAtCoords")
+          .mockReturnValue({ pos: 1, inside: 0 });
+        using _end = vi
+          .spyOn(target.view, "posAtCoords")
+          .mockReturnValue({ pos: 1, inside: 0 });
+        reportableErrorToast.mockClear();
+        vi.useFakeTimers();
+        try {
+          fireEvent.dragStart(source.view.dom, { dataTransfer });
+          fireEvent.drop(target.view.dom, { dataTransfer });
+          fireEvent.dragEnd(source.view.dom, { dataTransfer });
+          // Tiptap schedules source deletion ten milliseconds after an external drop.
+          act(() => {
+            vi.advanceTimersByTime(15);
+          });
+          expect(source.getJSON()).toEqual(before);
+          expect(target.getJSON()).toEqual(targetBefore);
+          expect(reportableErrorToast).toHaveBeenCalledOnce();
+        } finally {
+          vi.useRealTimers();
+        }
+      },
+    );
+
+    it.each(["cell", "text"] as const)(
+      "keeps the selected %s when another task's picture leaves only empty blocks",
+      async (kind) => {
+        const { editor: target } = await mountBody("keep this text");
+        const source = page("another-task");
+        const clip = pageClipboard();
+        if (kind === "cell") {
+          source.commands.setContent(table([clipboardPicture]));
+          target.commands.setContent(
+            "<table><tbody><tr><td>keep</td></tr></tbody></table>",
+          );
+          for (const editor of [source, target]) {
+            editor.view.dispatch(
+              editor.state.tr.setSelection(
+                CellSelection.create(editor.state.doc, 2),
+              ),
+            );
+          }
+        } else {
+          source.commands.setContent({
+            type: "doc",
+            content: [clipboardPicture, { type: "paragraph" }],
+          });
+          source.commands.selectAll();
+          target.commands.setTextSelection({ from: 6, to: 10 });
+        }
+        const before = target.state;
+        clip.send(source, "copy");
+        reportableErrorToast.mockClear();
+        clip.send(target, "paste");
+        expect(reportableErrorToast).toHaveBeenCalledOnce();
+        expect(target.state.doc.eq(before.doc)).toBe(true);
+        expect(target.state.selection.eq(before.selection)).toBe(true);
+      },
+    );
+
+    it.each(["paste", "drop"] as const)(
+      "keeps a picture from this task on %s while its server moves",
+      async (gesture) => {
+        const { rig, editor } = await mountBody("");
+        setReconnecting(rig, true);
+        const picture = editor.schema.nodes.image.create(
+          clipboardPicture.attrs,
+        );
+        const { dom, text } = editor.view.serializeForClipboard(
+          new Slice(Fragment.from(picture), 0, 0),
+        );
+        const data = clipboard(
+          { "text/html": dom.innerHTML, "text/plain": text },
+          [],
+        );
+        if (gesture === "paste") {
+          fireEvent.paste(editor.view.dom, { clipboardData: data });
+        } else {
+          using _hit = vi
+            .spyOn(editor.view, "posAtCoords")
+            .mockReturnValue({ pos: 1, inside: 0 });
+          fireEvent.drop(editor.view.dom, { dataTransfer: data });
+        }
+        expect(editor.getJSON().content).toContainEqual(picture.toJSON());
+        expect(imageOperations.prepareBytes).not.toHaveBeenCalled();
+        expect(imageOperations.prepareRemote).not.toHaveBeenCalled();
+      },
+    );
 
     it("keeps formatted list text and never reaches Prepare for a held HTML-only image paste", async () => {
       const { rig, editor } = await mountBody("");

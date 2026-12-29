@@ -3,7 +3,7 @@ import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import type { WaitingChange } from "@/lib/skill-store/skill-store-answers";
 import { authorName } from "@/lib/skill-store/skill-store-words";
 import { authorValue } from "./author-value";
-import { SkillValueMark } from "./skill-value-mark";
+import { SkillValueMark, SkillValueName } from "./skill-value-mark";
 
 /** Who asked: the first by name, and how many more; all of them on hover. */
 export function WaitingAuthors(props: {
@@ -22,7 +22,7 @@ export function WaitingAuthors(props: {
       >
         <span aria-hidden className="flex min-w-0 items-center gap-1">
           {mark === null ? null : <SkillValueMark mark={mark} />}
-          <span className="min-w-0 truncate">{names[0]}</span>
+          <SkillValueName mark={mark} name={names[0]} />
           {names.length > 1 ? (
             <span className="shrink-0">+{names.length - 1}</span>
           ) : null}

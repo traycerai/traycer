@@ -103,23 +103,27 @@ test.describe("pending requests in narrow touch columns", () => {
     locale: "en-US",
   });
 
-  test("every pending request header and the Detailed connector card fit", async ({
+  test("pending request headers and both connector views fit", async ({
     page,
   }) => {
     await page.goto(`${fixture("trigger-proposal-card")}?pending-requests`);
-    const requests = page.locator("[data-request-card]");
-    await expect(requests).toHaveCount(5);
+    const connectors = page.getByRole("region", { name: "Proposed connector" });
+    const headers = page.locator(
+      '[data-request-card]:not([aria-label="Proposed connector"])',
+    );
+    await expect(headers).toHaveCount(4);
+    await expect(connectors).toHaveCount(2);
     await page.evaluate(async () => {
       await document.fonts.ready;
     });
     for (const width of [390, 768]) {
       await page.setViewportSize({ width, height: 844 });
       await nextFrames(page, 2);
-      await expect(requests.first()).toHaveJSProperty(
+      await expect(headers.first()).toHaveJSProperty(
         "offsetWidth",
         width === 390 ? 204 : 111,
       );
-      for (const card of await requests.all()) {
+      for (const card of await headers.all()) {
         await expectNoOverflow(card, width);
         const time = card.locator("time");
         const question = (await card.getAttribute("aria-label")) === "Question";
@@ -160,10 +164,7 @@ test.describe("pending requests in narrow touch columns", () => {
         );
       }
 
-      const connector = page.getByTestId("connector-proposal");
-      const focused = requests.filter({ has: connector });
-      const detailed = page.locator("main > [data-testid=connector-proposal]");
-      for (const card of [focused, detailed]) {
+      for (const card of await connectors.all()) {
         await expectNoOverflow(card, width);
         await expect(card).toContainText("Sentry");
         for (const name of ["Not now", "Connect"]) {

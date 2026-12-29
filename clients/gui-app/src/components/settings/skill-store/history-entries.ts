@@ -581,7 +581,8 @@ function settingWords(
         return `New skills from agents start as ${skillModeLabel(start.as)}`;
       return start.folder === null
         ? `New skills from agents start as Pull request in ${start.repository}`
-        : `Folder for new skills in ${start.repository}: ${start.folder === "" ? "the top of the repository" : start.folder}`;
+        : // Counted from the folder followed, which the log does not name.
+          `Folder for new skills in ${start.repository}: ${start.folder === "" ? "the top of what is followed" : start.folder}`;
     }
     case "later_traycer_skills":
       return laterWords("Traycer", change.on);
@@ -601,7 +602,7 @@ function settingWords(
 
 /** Whether the skills that `source` adds later are used as they come. */
 function laterWords(source: string, on: boolean): string {
-  return `New skills from ${source} ${on ? "are used right away" : "stay off until you turn them on"}`;
+  return `New skills from ${source} ${on ? "are on from the start" : "stay off until you turn them on"}`;
 }
 
 /** What a row was, as the filter names it. A row can be several. */

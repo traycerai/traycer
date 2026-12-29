@@ -1,5 +1,5 @@
 import "fake-indexeddb/auto";
-import { cleanup, waitFor } from "@testing-library/react";
+import { cleanup } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { StableTileSurfaceHost } from "@/components/epic-canvas/surface-host/stable-tile-surface-host";
 import {
@@ -44,10 +44,9 @@ it("keeps the message box absent before any session answers", async () => {
   restored.start(PROMPT_ANSWERS, taskArea());
   await restored.firstLoadDone();
   signIn();
-  await waitFor(() => {
-    expect(restored.boxDraft()?.tile).toEqual(restored.savedTile);
-    expect(messageBox()).toBeNull();
-  });
+  await restored.draftShown();
+  expect(restored.boxDraft()?.tile).toEqual(restored.savedTile);
+  expect(messageBox()).toBeNull();
 });
 
 it("keeps it absent also when this computer's id arrives after the tasks", async () => {
@@ -58,14 +57,12 @@ it("keeps it absent also when this computer's id arrives after the tasks", async
   );
   await restored.firstLoadDone();
   signIn();
-  await waitFor(() => {
-    expect(openTasks()).toEqual([restored.savedTile.viewTabId]);
-  });
+  await restored.taskShown();
+  expect(openTasks()).toEqual([restored.savedTile.viewTabId]);
   expect(messageBox()).toBeNull();
 
   localHostId.resolve(RESTORED_HOST);
-  await waitFor(() => {
-    expect(restored.boxDraft()?.tile).toEqual(restored.savedTile);
-    expect(messageBox()).toBeNull();
-  });
+  await restored.draftShown();
+  expect(restored.boxDraft()?.tile).toEqual(restored.savedTile);
+  expect(messageBox()).toBeNull();
 });

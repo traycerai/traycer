@@ -28,7 +28,7 @@ import {
   TickableTable,
   type TableColumns,
 } from "./skill-table-parts";
-import { SkillTableRow, type SkillRowOverrides } from "./skill-table-row";
+import { SkillTableRow } from "./skill-table-row";
 import { SkillValueMark } from "./skill-value-mark";
 import { SkillWaitingDot } from "./skill-waiting-dot";
 import { sortAfterPress } from "./table-sort";
@@ -59,7 +59,6 @@ export function SkillTable(props: {
   readonly onView: ChangeSkillListView;
   /** Empties the search and the ticks. */
   readonly onClear: () => void;
-  readonly rowOverrides: SkillRowOverrides;
   readonly onOpen: (row: ListRow) => void;
   readonly onReview: (skill: SkillWithCopy, change: WaitingChange) => void;
 }): ReactNode {
@@ -116,7 +115,6 @@ export function SkillTable(props: {
               : { column: groupBy, key: heading }
           }
           added={row === firstAdded}
-          overrides={props.rowOverrides}
           tick={selection.tickOf(row)}
           onOpen={() => {
             setOpened(row.key);
@@ -135,6 +133,8 @@ export function SkillTable(props: {
       runsDown={false}
       sort={sort}
       align="start"
+      // Narrow, "Sort by" over the table has the others.
+      shownNarrow={column === "name"}
       className={className}
       onSort={(pressed) =>
         onView((set) => ({

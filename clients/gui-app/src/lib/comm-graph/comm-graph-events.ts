@@ -16,17 +16,51 @@ export type CommGraphEvent = EpicCommunicationGraphEvent & {
   readonly hostId: string;
   /** Canonical cloud identity. Absent only on the host-local plane. */
   readonly eventId?: string;
-  /** Cloud ingestion order. Timeline order remains capture time/origin/id. */
+  /**
+   * The order rows reached the cloud, which is for keeping up with its feed.
+   * People see the rows by capture time.
+   */
   readonly ingestVersion?: number;
+  /**
+   * The team environment whose feed the row is from, `null` for the person's
+   * own. Each feed counts its versions by itself. Absent where nobody compares
+   * the rows of two feeds.
+   */
+  readonly environmentId?: string | null;
   /** Backlog rows render normally but never drive a live arrival pulse. */
   readonly historicalUpload?: boolean;
+  /** The page omitted text and origin. An opened panel can ask for them. */
+  readonly detailsMissing?: boolean;
 };
+
+let arrivalOrder = 0;
+
+export interface CommGraphArrival {
+  readonly event: CommGraphEvent;
+  /** When the reader received the row, independent of its capture time. */
+  readonly receivedAt: number;
+  readonly order: number;
+}
+
+export function commGraphArrival(event: CommGraphEvent): CommGraphArrival {
+  return { event, receivedAt: Date.now(), order: ++arrivalOrder };
+}
 
 /** The two ends of a row, by the log's own sender and receiver. */
 export type CommGraphEventEnds = Pick<
   CommGraphEvent,
   "senderAgentId" | "receiverAgentId"
 >;
+
+export type CommGraphEnd = "sender" | "receiver";
+
+/** The agent at one end of a row, or `null` without one. */
+export function commGraphAgentAt(
+  ends: CommGraphEventEnds,
+  end: CommGraphEnd,
+): string | null {
+  return end === "sender" ? ends.senderAgentId : ends.receiverAgentId;
+}
 
 export interface CommGraphEventDirection {
   readonly fromAgentId: string | null;
@@ -42,19 +76,24 @@ export interface CommGraphEventDirection {
  * awaiting the reply, so their visible direction is the reverse of the raw log
  * ownership fields.
  */
+export function commGraphDirectionEnds(kind: CommGraphEvent["kind"]): {
+  readonly from: CommGraphEnd;
+  readonly to: CommGraphEnd;
+} {
+  return kind === "a2a_notice"
+    ? { from: "receiver", to: "sender" }
+    : { from: "sender", to: "receiver" };
+}
+
+/** `ends` in the direction of `commGraphDirectionEnds`. */
 export function commGraphEventDirection(
   kind: CommGraphEvent["kind"],
   ends: CommGraphEventEnds,
 ): CommGraphEventDirection {
-  if (kind === "a2a_notice") {
-    return {
-      fromAgentId: ends.receiverAgentId,
-      toAgentId: ends.senderAgentId,
-    };
-  }
+  const { from, to } = commGraphDirectionEnds(kind);
   return {
-    fromAgentId: ends.senderAgentId,
-    toAgentId: ends.receiverAgentId,
+    fromAgentId: commGraphAgentAt(ends, from),
+    toAgentId: commGraphAgentAt(ends, to),
   };
 }
 
@@ -180,11 +219,7 @@ export const EMPTY_COMM_GRAPH_SNAPSHOT: CommGraphSnapshot = {
  *   evidence and break the timeline's no-coalescing invariant. If you are here
  *   to "fix" duplicate rows: don't.
  *
- * Ordering is stable and total: timestamp, then hostId, then the host's row id.
- * The hostId tiebreak only ever separates events from DIFFERENT hosts, which
- * are causally unrelated by construction (both ends of a conversation live on
- * one host), so it cannot misorder a conversation - it just keeps the sort
- * deterministic under cross-host clock skew.
+ * The order is stable and total; see {@link compareCommGraphSortKeys}.
  */
 export function mergeCommGraphEvents(
   byHost: ReadonlyArray<ReadonlyArray<CommGraphEvent>>,
@@ -199,7 +234,7 @@ export function mergeCommGraphEvents(
 
 /**
  * The array's total order, as a standalone key so a TIME CURSOR can be compared
- * against rows without being one. The timeline's cursor is exactly this triple
+ * against rows without being one. The timeline's cursor is exactly this key
  * (see `comm-graph-timeline.ts`) - keeping one comparator is what guarantees
  * "everything at or before the cursor" and "the display order" can never
  * disagree.
@@ -212,17 +247,36 @@ export interface CommGraphSortKey {
   readonly eventId?: string;
 }
 
+/**
+ * By capture time. Within one millisecond:
+ *
+ * - Cloud rows go by event id and by nothing else. The cloud's pages by time
+ *   (`GET /api/communication-graph/timeline/:epicId` and
+ *   `host.communicationGraph.readPairPage`) are cut in this order, so a tie
+ *   across two of them has to be drawn in it too. The live feed is cut by
+ *   arrival and says nothing about it. Neither do the host and its row id: the
+ *   receiving computer's copy of a message carries the sender's host with a row
+ *   id of its own.
+ * - Rows that never went through the cloud go by host, then by that host's row
+ *   id. Two hosts' rows are unrelated there.
+ * - A row without an event id comes before every cloud row, which keeps the order
+ *   total. The graph's own rows are all cloud rows; what meets them is a cursor
+ *   saved before rows had event ids.
+ */
 export function compareCommGraphSortKeys(
   a: CommGraphSortKey,
   b: CommGraphSortKey,
 ): number {
   if (a.timestamp !== b.timestamp) return a.timestamp - b.timestamp;
-  if (a.hostId !== b.hostId) return a.hostId < b.hostId ? -1 : 1;
-  if (a.id !== b.id) return a.id - b.id;
-  const aEventId = a.eventId ?? "";
-  const bEventId = b.eventId ?? "";
-  if (aEventId === bEventId) return 0;
-  return aEventId < bEventId ? -1 : 1;
+  if (a.eventId !== undefined || b.eventId !== undefined) {
+    return compareText(a.eventId ?? "", b.eventId ?? "");
+  }
+  return compareText(a.hostId, b.hostId) || a.id - b.id;
+}
+
+function compareText(a: string, b: string): number {
+  if (a === b) return 0;
+  return a < b ? -1 : 1;
 }
 
 export function compareCommGraphEvents(

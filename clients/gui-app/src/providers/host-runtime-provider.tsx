@@ -51,6 +51,7 @@ import {
   type RuntimeHostMessengerBinding,
 } from "@/lib/host/host-messenger";
 import { subscribeTaskHostRefusalReset } from "@/hooks/epic/use-task-hosts-query";
+import { subscribeTaskListRecovery } from "@/lib/host/task-list-recovery";
 import { subscribeSignInReadsReask } from "@/lib/auth/sign-in-moves";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { recordingRefusedHost } from "@/lib/host/refused-host";
@@ -740,6 +741,11 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
       requestCoordinator,
       queryClient,
     ]);
+
+    useEffect(() => {
+      if (binding === null) return;
+      return subscribeTaskListRecovery(binding, runnerHost, queryClient);
+    }, [binding, runnerHost, queryClient]);
 
     // A frozen window's failures describe the freeze, not its hosts, so the
     // window's kernel holds them back while it sleeps (`noteSuspended`). An

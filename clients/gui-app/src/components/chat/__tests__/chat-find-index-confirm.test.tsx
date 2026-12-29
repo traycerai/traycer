@@ -470,7 +470,7 @@ function renderFind(input: {
       visible: true,
       getFirstRowKey: () => null,
       revealRowInSlice: NOTHING_OUTSIDE_THE_LIST,
-      openFoldOverRow: () => undefined,
+      openFoldOverRow: () => false,
       getScroller,
       scrollToLocation: callbacks.scrollToLocation,
       cancelManualNavigation: callbacks.cancelManualNavigation,

@@ -1,3 +1,10 @@
+import {
+  entryOf,
+  indexStreamClientFactory,
+} from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
+import { FakeEpicIndexLane } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
+import { createArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-stream-session";
+import { ArtifactIndexSessionContext } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import { QUESTION } from "./chat-interview-fixture";
 import { useMobileHeaderStore } from "@/stores/layout/mobile-header-store";
 import { createPersistentMemoryHistory } from "@/lib/persistent-history";
@@ -40,6 +47,10 @@ import {
   readComposerDraftSnapshot,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
+import {
+  APP_FONT_WAIT_LIMIT_MS,
+  waitForAppFonts,
+} from "@/lib/wait-for-app-fonts";
 import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
 import {
   keepStartupKeys,
@@ -101,8 +112,10 @@ import {
 import { __setChatStreamClientFactoryForTests } from "@/lib/registries/chat-session-registry";
 import {
   EpicSessionContext,
+  EpicSessionPresentationContext,
   getOpenEpicRegistry,
   handleHostIds,
+  type EpicSessionPresentationState,
 } from "@/lib/registries/epic-session-registry";
 import { registerHostPickerDirectory } from "@/hooks/host/use-host-picker-list";
 import { hostQueryKeys, uiQueryKeys } from "@/lib/query-keys";
@@ -112,7 +125,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { parseChatModelLook } from "@/stores/epics/canvas/tile-schema/chat-model-look";
 import type { ChatMigrationResult } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
-import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { openStoreForTestAtHost } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import "@/lib/theme-applier";
 import "@/index.css";
 import {
@@ -167,6 +180,7 @@ declare global {
     __rejectSave?: () => () => (string | number | null)[];
     __allowSave?: () => void;
     __readSaved?: () => string;
+    __releaseArtifacts?: () => void;
     __botListReady?: () => void;
     __cancelOpen?: () => void;
     __restoreChat?: {
@@ -185,6 +199,15 @@ declare global {
       actions: () => string;
     };
     __unlabelledClosed?: UnlabelledClosedDriver;
+    __chatReturn?: {
+      change: (kind: "establishing" | "ready", targetHostId: string) => void;
+      blurToBody: () => void;
+      openDialog: () => void;
+      closeDialog: () => void;
+      blurWindow: () => void;
+      switchAway: () => void;
+      switchBack: () => void;
+    };
   }
 }
 
@@ -193,10 +216,25 @@ const OWNER_ID = "owner-unlabelled-closed";
 const EPIC_ID = options.has("fixed")
   ? assistantTaskIdFor(OWNER_ID)
   : "epic-unlabelled-closed";
+function heldArtifactPage() {
+  if (!options.has("holdArtifacts")) return null;
+  const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "queued" });
+  if (options.has("plan"))
+    lane.upsert([entryOf("plan", { title: "Rollout plan" })]);
+  window.__releaseArtifacts = () => lane.flush();
+  return createArtifactIndexSession({
+    epicId: EPIC_ID,
+    streamClientFactory: indexStreamClientFactory(lane),
+    schedule: queueMicrotask,
+    now: () => 0,
+  });
+}
+const heldIndex = heldArtifactPage();
 const CHAT_ID = "chat-unlabelled-closed";
 const OTHER_ID = "chat-other-bot";
 
 const HOST_ID = "host-unlabelled-closed";
+const returnFocus = options.has("returnFocus");
 
 const holdReads = new URLSearchParams(location.search).has("holdReads");
 const directory = Promise.withResolvers<void>();
@@ -545,12 +583,15 @@ __setChatStreamClientFactoryForTests((_epicId, chatId, callbacks) => {
   };
 });
 
-const SESSION = openStoreForTest({
-  epicId: EPIC_ID,
-  userId: OWNER_ID,
-  factories: silentLaneFactories(),
-  writeCommand: null,
-});
+const SESSION = openStoreForTestAtHost(
+  {
+    epicId: EPIC_ID,
+    userId: OWNER_ID,
+    factories: silentLaneFactories(),
+    writeCommand: null,
+  },
+  HOST_ID,
+);
 handleHostIds.set(SESSION, HOST_ID);
 if (!options.has("arm")) getOpenEpicRegistry().acquire(EPIC_ID, () => SESSION);
 
@@ -911,6 +952,12 @@ const node = {
     ? { modelLabel: MODEL_LABEL }
     : {}),
 };
+const returnOtherNode = {
+  ...node,
+  id: OTHER_ID,
+  instanceId: "return-other-tile",
+  name: "Other conversation",
+};
 // A second bot is selected for the first time after the task has already
 // received its messages. Only the selected chat has ever had a tile.
 function SiblingSwitch() {
@@ -955,6 +1002,7 @@ const tabs = [
       : "Earlier conversation " + String(n),
   })),
   { ...node, chatMark: { kind: "bot" as const, appearance: null } },
+  ...(returnFocus ? [returnOtherNode] : []),
 ];
 if (options.has("shell")) {
   window.__allowSave = () => claim();
@@ -1111,7 +1159,7 @@ if (options.has("shell")) {
     SESSION.store.setState({
       chatRecordListAuthoritative: false,
       artifactRecordMode: {
-        pair: "state1",
+        pair: heldIndex ? "state2Index1" : "state1",
         authorityEpoch: "epoch",
         replicaGeneration: 1,
         cycle: 1,
@@ -1190,6 +1238,12 @@ function LandingShell({
 }
 
 function FirstTask() {
+  const [presentation, setPresentation] =
+    useState<EpicSessionPresentationState>({
+      kind: "ready",
+      targetHostId: HOST_ID,
+      originalHostId: HOST_ID,
+    });
   const [client] = useState(() =>
     createFixtureSessionHostClient({
       queryClient,
@@ -1206,6 +1260,36 @@ function FirstTask() {
   const [ready, giveHandle] = useState(!options.has("arm"));
   const [active, activate] = useState(!options.has("history"));
   useLayoutEffect(() => {
+    window.__chatReturn = returnFocus
+      ? {
+          change: (kind, targetHostId) =>
+            setPresentation({ kind, targetHostId, originalHostId: HOST_ID }),
+          blurToBody: () => {
+            document.activeElement instanceof HTMLElement &&
+              document.activeElement.blur();
+            document.body.focus();
+          },
+          openDialog: () => {
+            document
+              .querySelector<HTMLDialogElement>("[data-chat-return-dialog]")
+              ?.showModal();
+          },
+          closeDialog: () => {
+            document
+              .querySelector<HTMLDialogElement>("[data-chat-return-dialog]")
+              ?.close();
+          },
+          blurWindow: () => window.dispatchEvent(new Event("blur")),
+          switchAway: () =>
+            useEpicCanvasStore
+              .getState()
+              .setActiveTileTab(tabId, "pane", returnOtherNode.instanceId),
+          switchBack: () =>
+            useEpicCanvasStore
+              .getState()
+              .setActiveTileTab(tabId, "pane", node.instanceId),
+        }
+      : undefined;
     window.__mountTask = () => setOpen(true);
     window.__activateHistoryTask = options.has("warm")
       ? (ownRoute) => {
@@ -1243,48 +1327,97 @@ function FirstTask() {
       </button>
     );
   return (
-    <EpicSessionContext value={ready ? SESSION : null}>
-      <EpicSessionHostClientContext value={client}>
-        <EpicViewTabContext value={tabId}>
-          <RootDndProvider>
-            <div className="task-ground-scope canvas-token-scope flex h-safe-dvh w-full">
-              {options.has("panel") ? (
-                <BrowserSessionsProvider epicId={EPIC_ID}>
-                  <EpicSidebarColumn
-                    epicId={EPIC_ID}
-                    tabId={tabId}
-                    side="left"
-                  />
-                </BrowserSessionsProvider>
-              ) : null}
-              {landing ? (
-                <LandingShell active={active} ready={ready} />
-              ) : (
-                !cancelled && <EpicShell epicId={EPIC_ID} tabId={tabId} />
-              )}
-              <StableTileSurfaceHost
-                renderRecordBody={({ identity }) =>
-                  !landing && identity.instanceId !== node.instanceId ? (
-                    <div>Other pane</div>
-                  ) : (
-                    <ChatTile
-                      node={
-                        landing
-                          ? { ...node, instanceId: identity.instanceId }
-                          : node
-                      }
-                      viewTabId={tabId}
-                      tileId="pane"
-                      isActive
-                    />
-                  )
-                }
-              />
-            </div>
-          </RootDndProvider>
-        </EpicViewTabContext>
-      </EpicSessionHostClientContext>
-    </EpicSessionContext>
+    <EpicSessionPresentationContext
+      value={
+        returnFocus
+          ? {
+              ...presentation,
+              retry: () => undefined,
+              openOnOriginalHost: () => undefined,
+            }
+          : null
+      }
+    >
+      <EpicSessionContext value={ready ? SESSION : null}>
+        <EpicSessionHostClientContext value={client}>
+          <EpicViewTabContext value={tabId}>
+            <RootDndProvider>
+              <div className="task-ground-scope canvas-token-scope flex h-safe-dvh w-full">
+                {returnFocus ? (
+                  <>
+                    <button
+                      type="button"
+                      data-chat-return-interrupt
+                      className="absolute left-0 top-0 z-50"
+                    >
+                      Interrupt chat focus
+                    </button>
+                    <dialog data-chat-return-dialog>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          document
+                            .querySelector<HTMLDialogElement>(
+                              "[data-chat-return-dialog]",
+                            )
+                            ?.close()
+                        }
+                      >
+                        Close interrupt dialog
+                      </button>
+                    </dialog>
+                  </>
+                ) : null}
+                {options.has("panel") ? (
+                  <BrowserSessionsProvider epicId={EPIC_ID}>
+                    <ArtifactIndexSessionContext
+                      value={ready ? heldIndex : null}
+                    >
+                      <EpicSidebarColumn
+                        epicId={EPIC_ID}
+                        tabId={tabId}
+                        side="left"
+                      />
+                    </ArtifactIndexSessionContext>
+                  </BrowserSessionsProvider>
+                ) : null}
+                {landing ? (
+                  <LandingShell active={active} ready={ready} />
+                ) : (
+                  !cancelled && <EpicShell epicId={EPIC_ID} tabId={tabId} />
+                )}
+                <StableTileSurfaceHost
+                  renderRecordBody={({ identity }) => {
+                    if (
+                      !landing &&
+                      identity.instanceId !== node.instanceId &&
+                      !(
+                        returnFocus &&
+                        identity.instanceId === returnOtherNode.instanceId
+                      )
+                    )
+                      return <div>Other pane</div>;
+                    let tileNode = node;
+                    if (landing)
+                      tileNode = { ...node, instanceId: identity.instanceId };
+                    else if (identity.instanceId === returnOtherNode.instanceId)
+                      tileNode = returnOtherNode;
+                    return (
+                      <ChatTile
+                        node={tileNode}
+                        viewTabId={tabId}
+                        tileId="pane"
+                        isActive
+                      />
+                    );
+                  }}
+                />
+              </div>
+            </RootDndProvider>
+          </EpicViewTabContext>
+        </EpicSessionHostClientContext>
+      </EpicSessionContext>
+    </EpicSessionPresentationContext>
   );
 }
 const container = document.querySelector("#root");
@@ -1357,7 +1490,11 @@ const router = createRouter({
     ? createPersistentMemoryHistory("/", null)
     : createMemoryHistory({ initialEntries: ["/"] }),
 });
-createRoot(container).render(<RouterProvider router={router} />);
+const root = createRoot(container);
+// The app renders only once its font is ready, so the fixture does too.
+void waitForAppFonts(document.fonts, APP_FONT_WAIT_LIMIT_MS).then(() => {
+  root.render(<RouterProvider router={router} />);
+});
 
 window.__unlabelledClosed = {
   ready: true,

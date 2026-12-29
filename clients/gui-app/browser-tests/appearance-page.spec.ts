@@ -162,7 +162,7 @@ const SECTION_LABELS = {
   startPage: "Start page",
   terminal: "Terminal",
   diffViewer: "Diff viewer",
-  workerOffice: "Worker office",
+  workerOffice: "Office",
 } as const;
 type SectionId = keyof typeof SECTION_LABELS;
 
@@ -1352,7 +1352,7 @@ test.describe("a settings row's control", () => {
   test("a control keeps the limit it sets, and one without a limit stops at the row", async () => {
     await atEachSize("workerOffice", async (page) => {
       const picker = page.getByRole("combobox", {
-        name: "Worker office default view",
+        name: "Office default view",
       });
       expect((await boxOf(picker)).width).toBeCloseTo(8 * 15, 0);
       await picker.evaluate((node) => {

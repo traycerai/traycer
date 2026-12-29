@@ -42,7 +42,7 @@ import { jsonValuesEqual } from "@/lib/json-values-equal";
 
 type RunOperation = Extract<
   AccountPreferenceOperation,
-  { kind: "run-global" | "run-epic" | "run-clear" }
+  { kind: "run-global" | "run-epic" | "run-clear" | "run-draft" }
 >;
 type HarnessOperation = Extract<
   AccountPreferenceOperation,
@@ -162,6 +162,22 @@ function applyRunOperation(
   state: PreferenceFieldRecord,
   operation: RunOperation,
 ): PreferenceFieldRecord {
+  if (operation.kind === "run-draft") {
+    // An edit held through a failed read must defer to the recovered pick.
+    const picks = objectField(state.landingRunSettingsByDraftId);
+    if (operation.onlyIfMissing && Object.hasOwn(picks, operation.draftKey))
+      return state;
+    return {
+      ...state,
+      landingRunSettingsByDraftId: {
+        ...picks,
+        [operation.draftKey]: {
+          settings: { ...operation.settings },
+          followsDefault: operation.followsDefault,
+        },
+      },
+    };
+  }
   if (operation.kind === "run-clear") return clearRunEpics(state, operation);
   const { hostId } = operation;
   const settings = { ...operation.settings, ultracode: false };
@@ -427,12 +443,37 @@ function applyOperation(
 ): StagingStateOutcome {
   if (isStagingOperation(operation))
     return applyStagingStateOperation(state, operation);
+  if (operation.kind === "run-release-draft-profile") {
+    // A computer change may race a recovered pick or another window's edit.
+    // Only the live automatic account belongs to the previous computer.
+    const picks = objectField(state.landingRunSettingsByDraftId);
+    const pick = objectField(picks[operation.draftKey]);
+    const settings = objectField(pick.settings);
+    if (pick.followsDefault !== true || typeof settings.profileId !== "string")
+      return { kind: "unchanged" };
+    return {
+      kind: "applied",
+      state: {
+        ...state,
+        landingRunSettingsByDraftId: {
+          ...picks,
+          [operation.draftKey]: {
+            ...pick,
+            settings: { ...settings, profileId: null },
+          },
+        },
+      },
+    };
+  }
   return { kind: "applied", state: applyRecordOperation(state, operation) };
 }
 
 function applyRecordOperation(
   state: PreferenceFieldRecord,
-  operation: Exclude<AccountPreferenceOperation, StagingOperation>,
+  operation: Exclude<
+    AccountPreferenceOperation,
+    StagingOperation | { kind: "run-release-draft-profile" }
+  >,
 ): PreferenceFieldRecord {
   switch (operation.kind) {
     case "pin-set":
@@ -441,16 +482,6 @@ function applyRecordOperation(
     case "pin-prune":
       return applySurfacePinOperation(state, operation);
     case "run-draft":
-      return {
-        ...state,
-        landingRunSettingsByDraftId: {
-          ...objectField(state.landingRunSettingsByDraftId),
-          [operation.draftKey]: {
-            settings: { ...operation.settings },
-            followsDefault: operation.followsDefault,
-          },
-        },
-      };
     case "run-global":
     case "run-epic":
     case "run-clear":

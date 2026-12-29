@@ -28,8 +28,9 @@ export function GithubDialog(props: {
     dropSecondPress();
     return dropSecondPress;
   }, []);
+  // Leave room for focus rings at the scroll edges without shifting the controls.
   const body = (
-    <div className="flex min-h-0 flex-col gap-4 overflow-y-auto">
+    <div className="-m-1 flex min-h-0 flex-col gap-4 overflow-y-auto p-1">
       {props.children}
     </div>
   );

@@ -1,6 +1,10 @@
 /** A same-epic reference to an artifact opens on its pin's live answer, where the task is read through the index lane. */
+import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import type { ReactElement } from "react";
 import {
+  act,
+  renderHook,
   cleanup,
   fireEvent,
   render,
@@ -123,6 +127,39 @@ describe("useTraycerReferenceOpenHandler through the index lane", () => {
 
     expect(screen.queryByRole("button", { name: "reference" })).toBeNull();
     expect(screen.getAllByText("plain")).toHaveLength(2);
+  });
+
+  it("makes a reference clickable when its chat arrives and withdraws it on removal", async () => {
+    const lane = indexLaneWith([]);
+    const { result } = renderHook(
+      () => ({
+        handle: useMaybeOpenEpicHandle(),
+        ...useTraycerReferenceOpenHandler({
+          epicId: TASK_EPIC_ID,
+          nodeId: "late",
+          requiresNode: true,
+          nodeIsArtifact: false,
+        }),
+      }),
+      { wrapper: InIndexLaneTask },
+    );
+    await waitFor(() => expect(lane.sessions).toHaveLength(1));
+    expect(result.current.onOpen).toBeNull();
+    const handle = result.current.handle;
+    if (!handle) throw new Error("Missing open task");
+    const chat = chatProjection("late", { title: "Late chat" });
+    act(() =>
+      handle.store.setState({
+        chats: { byId: { late: chat }, allIds: ["late"] },
+      }),
+    );
+    expect(result.current.onOpen).not.toBeNull();
+    expect(result.current.sameEpicNodeRef).toMatchObject({
+      id: "late",
+      type: "chat",
+    });
+    act(() => handle.store.setState({ chats: { byId: {}, allIds: [] } }));
+    expect(result.current.onOpen).toBeNull();
   });
 
   it("never pins a chat reference", async () => {

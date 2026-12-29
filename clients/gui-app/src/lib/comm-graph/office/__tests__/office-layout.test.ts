@@ -116,7 +116,7 @@ function wallRingTiles(bounds: OfficeTileRect): ReadonlyArray<OfficeTilePos> {
 
 describe("layoutOffice", () => {
   it("renders a minimal room with a door and no desks when empty", () => {
-    const layout = layoutOffice([]);
+    const layout = layoutOffice([], null);
 
     expect(layout.cols).toBe(8);
     expect(layout.rows).toBe(6);
@@ -133,12 +133,15 @@ describe("layoutOffice", () => {
   });
 
   it("seats a family contiguously and gives only the root a plant", () => {
-    const layout = layoutOffice([
-      agent({ id: "root-a", createdAt: 1 }),
-      agent({ id: "child-1", parentId: "root-a", createdAt: 2 }),
-      agent({ id: "child-2", parentId: "root-a", createdAt: 3 }),
-      agent({ id: "root-b", createdAt: 4 }),
-    ]);
+    const layout = layoutOffice(
+      [
+        agent({ id: "root-a", createdAt: 1 }),
+        agent({ id: "child-1", parentId: "root-a", createdAt: 2 }),
+        agent({ id: "child-2", parentId: "root-a", createdAt: 3 }),
+        agent({ id: "root-b", createdAt: 4 }),
+      ],
+      null,
+    );
 
     // Root, then its subtree, then the next root - never interleaved.
     expect(deskColumns(layout)).toEqual([
@@ -164,11 +167,14 @@ describe("layoutOffice", () => {
   });
 
   it("keeps every slot the same width whether or not it holds a plant", () => {
-    const layout = layoutOffice([
-      agent({ id: "root", createdAt: 1 }),
-      agent({ id: "child-a", parentId: "root", createdAt: 2 }),
-      agent({ id: "child-b", parentId: "root", createdAt: 3 }),
-    ]);
+    const layout = layoutOffice(
+      [
+        agent({ id: "root", createdAt: 1 }),
+        agent({ id: "child-a", parentId: "root", createdAt: 2 }),
+        agent({ id: "child-b", parentId: "root", createdAt: 3 }),
+      ],
+      null,
+    );
 
     // Two siblings side by side sit exactly one slot plus one gap apart. A
     // manager-only widening would make a desk's column depend on how many
@@ -190,8 +196,8 @@ describe("layoutOffice", () => {
       agent({ id: "child-a", parentId: "root", createdAt: 2 }),
     ];
 
-    const forward = layoutOffice(agents);
-    const reversed = layoutOffice([...agents].reverse());
+    const forward = layoutOffice(agents, null);
+    const reversed = layoutOffice([...agents].reverse(), null);
 
     expect(deskColumns(reversed)).toEqual(deskColumns(forward));
     expect(reversed.desks).toEqual(forward.desks);
@@ -203,11 +209,11 @@ describe("layoutOffice", () => {
     const existing = [1, 2, 3, 4, 5].map((index) =>
       agent({ id: `agent-${index}`, createdAt: index }),
     );
-    const before = layoutOffice(existing);
-    const after = layoutOffice([
-      ...existing,
-      agent({ id: "agent-6", createdAt: 6 }),
-    ]);
+    const before = layoutOffice(existing, null);
+    const after = layoutOffice(
+      [...existing, agent({ id: "agent-6", createdAt: 6 })],
+      null,
+    );
 
     expect(after.cols).toBe(before.cols);
     expect(after.rows).toBe(before.rows);
@@ -219,10 +225,13 @@ describe("layoutOffice", () => {
   });
 
   it("blocks desks, chairs and props but leaves the door and rug open", () => {
-    const layout = layoutOffice([
-      agent({ id: "root", createdAt: 1 }),
-      agent({ id: "child", parentId: "root", createdAt: 2 }),
-    ]);
+    const layout = layoutOffice(
+      [
+        agent({ id: "root", createdAt: 1 }),
+        agent({ id: "child", parentId: "root", createdAt: 2 }),
+      ],
+      null,
+    );
 
     for (const desk of layout.desks.values()) {
       expect(layout.walkable[desk.deskTile.row][desk.deskTile.col]).toBe(false);
@@ -264,7 +273,7 @@ describe("layoutOffice", () => {
   });
 
   it("mounts the whiteboard and windows on the wall face", () => {
-    const layout = layoutOffice([agent({ id: "solo", createdAt: 1 })]);
+    const layout = layoutOffice([agent({ id: "solo", createdAt: 1 })], null);
 
     const mounted = layout.props.filter(
       (prop) =>
@@ -278,13 +287,16 @@ describe("layoutOffice", () => {
   });
 
   it("gives every root a cabin and keeps its whole subtree inside it", () => {
-    const layout = layoutOffice([
-      agent({ id: "root-a", createdAt: 1 }),
-      agent({ id: "child-a", parentId: "root-a", createdAt: 2 }),
-      agent({ id: "grandchild-a", parentId: "child-a", createdAt: 3 }),
-      agent({ id: "root-b", createdAt: 4 }),
-      agent({ id: "child-b", parentId: "root-b", createdAt: 5 }),
-    ]);
+    const layout = layoutOffice(
+      [
+        agent({ id: "root-a", createdAt: 1 }),
+        agent({ id: "child-a", parentId: "root-a", createdAt: 2 }),
+        agent({ id: "grandchild-a", parentId: "child-a", createdAt: 3 }),
+        agent({ id: "root-b", createdAt: 4 }),
+        agent({ id: "child-b", parentId: "root-b", createdAt: 5 }),
+      ],
+      null,
+    );
 
     expect(layout.rooms.map((room) => room.rootAgentId)).toEqual([
       "root-a",
@@ -310,11 +322,14 @@ describe("layoutOffice", () => {
   });
 
   it("signs each cabin's wall face and opens a door in its bottom wall", () => {
-    const layout = layoutOffice([
-      agent({ id: "root-a", createdAt: 1 }),
-      agent({ id: "child-a", parentId: "root-a", createdAt: 2 }),
-      agent({ id: "root-b", createdAt: 3 }),
-    ]);
+    const layout = layoutOffice(
+      [
+        agent({ id: "root-a", createdAt: 1 }),
+        agent({ id: "child-a", parentId: "root-a", createdAt: 2 }),
+        agent({ id: "root-b", createdAt: 3 }),
+      ],
+      null,
+    );
 
     for (const room of layout.rooms) {
       const { col, row, cols, rows } = room.bounds;
@@ -350,7 +365,7 @@ describe("layoutOffice", () => {
       agent({ id: "child-b1", parentId: "root-b", createdAt: 6 }),
       agent({ id: "root-c", createdAt: 7 }),
     ];
-    const layout = layoutOffice(agents);
+    const layout = layoutOffice(agents, null);
 
     // A cabin nobody can reach is a cabin nobody can be seated in, so this is
     // the invariant the corridor row under the lowest band exists for.
@@ -373,12 +388,15 @@ describe("layoutOffice", () => {
   });
 
   it("nests a pod inside a pod inside the cabin", () => {
-    const layout = layoutOffice([
-      agent({ id: "root", createdAt: 1 }),
-      agent({ id: "lead", parentId: "root", createdAt: 2 }),
-      agent({ id: "sub", parentId: "lead", createdAt: 3 }),
-      agent({ id: "sub-kid", parentId: "sub", createdAt: 4 }),
-    ]);
+    const layout = layoutOffice(
+      [
+        agent({ id: "root", createdAt: 1 }),
+        agent({ id: "lead", parentId: "root", createdAt: 2 }),
+        agent({ id: "sub", parentId: "lead", createdAt: 3 }),
+        agent({ id: "sub-kid", parentId: "sub", createdAt: 4 }),
+      ],
+      null,
+    );
 
     const room = layout.rooms[0];
     const pods = new Map(room.pods.map((pod) => [pod.leadAgentId, pod]));
@@ -419,12 +437,15 @@ describe("layoutOffice", () => {
   });
 
   it("seals a pod's outline but leaves it one way in", () => {
-    const layout = layoutOffice([
-      agent({ id: "root", createdAt: 1 }),
-      agent({ id: "lead", parentId: "root", createdAt: 2 }),
-      agent({ id: "kid-1", parentId: "lead", createdAt: 3 }),
-      agent({ id: "kid-2", parentId: "lead", createdAt: 4 }),
-    ]);
+    const layout = layoutOffice(
+      [
+        agent({ id: "root", createdAt: 1 }),
+        agent({ id: "lead", parentId: "root", createdAt: 2 }),
+        agent({ id: "kid-1", parentId: "lead", createdAt: 3 }),
+        agent({ id: "kid-2", parentId: "lead", createdAt: 4 }),
+      ],
+      null,
+    );
 
     const pod = layout.rooms[0].pods[0];
     expect(pod).toBeDefined();
@@ -478,7 +499,7 @@ describe("layoutOffice", () => {
         }
       }
     }
-    const layout = layoutOffice(agents);
+    const layout = layoutOffice(agents, null);
     const room = layout.rooms[0];
     expect(Math.max(...room.pods.map((pod) => pod.depth))).toBeGreaterThan(1);
     // EVERY sub-team keeps its boundary. A pod the door cannot reach inside of
@@ -518,7 +539,7 @@ describe("layoutOffice", () => {
       createdAt += 1;
       agents.push(agent({ id: `${lead}-kid`, parentId: lead, createdAt }));
     }
-    const layout = layoutOffice(agents);
+    const layout = layoutOffice(agents, null);
     const siblings = layout.rooms[0].pods
       .filter((pod) => pod.depth === 1)
       .map((pod) => pod.style);
@@ -534,7 +555,7 @@ describe("layoutOffice", () => {
       agent({ id: "c", parentId: "b", createdAt: 4 }),
       agent({ id: "d", parentId: "c", createdAt: 5 }),
     ];
-    const layout = layoutOffice(agents);
+    const layout = layoutOffice(agents, null);
     const byDepth = new Map(
       layout.rooms[0].pods.map((pod) => [pod.depth, pod.tint]),
     );
@@ -555,11 +576,14 @@ describe("layoutOffice", () => {
       agent({ id: "root-b", createdAt: 3 }),
       agent({ id: "root-c", createdAt: 4 }),
     ];
-    const before = layoutOffice(existing);
-    const after = layoutOffice([
-      ...existing,
-      agent({ id: "child-a2", parentId: "root-a", createdAt: 5 }),
-    ]);
+    const before = layoutOffice(existing, null);
+    const after = layoutOffice(
+      [
+        ...existing,
+        agent({ id: "child-a2", parentId: "root-a", createdAt: 5 }),
+      ],
+      null,
+    );
 
     // Cabins never reorder: the newcomer joins its family's room, and the rooms
     // are still the same rooms in the same sequence.
@@ -608,7 +632,7 @@ describe("layoutOffice", () => {
         );
       }
     }
-    const layout = layoutOffice(agents);
+    const layout = layoutOffice(agents, null);
 
     // An overlap is invisible in the plan and catastrophic on screen: one
     // cabin's wall ring would be painted straight through the other's floor.
@@ -642,15 +666,18 @@ describe("layoutOffice", () => {
   });
 
   it("names each cabin after the agent whose room it is", () => {
-    const layout = layoutOffice([
-      agent({ id: "root-a", name: "Planner", createdAt: 1 }),
-      agent({
-        id: "child-a",
-        name: "Worker",
-        parentId: "root-a",
-        createdAt: 2,
-      }),
-    ]);
+    const layout = layoutOffice(
+      [
+        agent({ id: "root-a", name: "Planner", createdAt: 1 }),
+        agent({
+          id: "child-a",
+          name: "Worker",
+          parentId: "root-a",
+          createdAt: 2,
+        }),
+      ],
+      null,
+    );
 
     expect(layout.rooms).toHaveLength(1);
     expect(layout.rooms[0].name).toBe("Planner");
@@ -669,7 +696,7 @@ const TWO_HOSTS: ReadonlyArray<OfficeAgentInput> = [
 
 describe("layoutOffice floors", () => {
   it("gives a single-host epic exactly one floor and the building's own door", () => {
-    const layout = layoutOffice(SINGLE_HOST);
+    const layout = layoutOffice(SINGLE_HOST, null);
 
     expect(layout.floors).toHaveLength(1);
     expect(layout.floors[0].hostId).toBe("host-a");
@@ -680,11 +707,14 @@ describe("layoutOffice floors", () => {
   });
 
   it("keeps a single host's geometry exactly where it always was", () => {
-    const hostless = layoutOffice([
-      agent({ id: "root-a", createdAt: 1 }),
-      agent({ id: "child-a", parentId: "root-a", createdAt: 2 }),
-    ]);
-    const hosted = layoutOffice(SINGLE_HOST);
+    const hostless = layoutOffice(
+      [
+        agent({ id: "root-a", createdAt: 1 }),
+        agent({ id: "child-a", parentId: "root-a", createdAt: 2 }),
+      ],
+      null,
+    );
+    const hosted = layoutOffice(SINGLE_HOST, null);
 
     // One group is one storey, whether or not that group happens to name a
     // host: grouping must not move a desk.
@@ -697,10 +727,10 @@ describe("layoutOffice floors", () => {
   });
 
   it("stacks one floor per host, in host-id order with the hostless last", () => {
-    const layout = layoutOffice([
-      ...TWO_HOSTS,
-      agent({ id: "legacy", createdAt: 5 }),
-    ]);
+    const layout = layoutOffice(
+      [...TWO_HOSTS, agent({ id: "legacy", createdAt: 5 })],
+      null,
+    );
 
     expect(layout.floors.map((floor) => floor.hostId)).toEqual([
       "host-a",
@@ -721,7 +751,7 @@ describe("layoutOffice floors", () => {
   });
 
   it("never lets a walk cross between two floors", () => {
-    const layout = layoutOffice(TWO_HOSTS);
+    const layout = layoutOffice(TWO_HOSTS, null);
     expect(layout.floors).toHaveLength(2);
 
     const deskA = layout.desks.get("root-a");
@@ -742,7 +772,7 @@ describe("layoutOffice floors", () => {
   });
 
   it("routes each floor's own lobby to every cabin on that floor", () => {
-    const layout = layoutOffice(TWO_HOSTS);
+    const layout = layoutOffice(TWO_HOSTS, null);
 
     for (const room of layout.rooms) {
       const floor = floorOfRow(layout, room.bounds.row);
@@ -761,7 +791,7 @@ describe("layoutOffice floors", () => {
   });
 
   it("fits every floor with a reception, a queue, a clock and stairs", () => {
-    const layout = layoutOffice(TWO_HOSTS);
+    const layout = layoutOffice(TWO_HOSTS, null);
 
     for (const floor of layout.floors) {
       // The counter stands on the lobby row, left of the door and clear of it.
@@ -822,7 +852,7 @@ describe("layoutOffice floors", () => {
   });
 
   it("queues on the bell's side of the counter first", () => {
-    const layout = layoutOffice(SINGLE_HOST);
+    const layout = layoutOffice(SINGLE_HOST, null);
     const floor = layout.floors[0];
 
     // The bell is at the counter's right end, so the nearest slot is the one
@@ -832,15 +862,18 @@ describe("layoutOffice floors", () => {
   });
 
   it("splits a family across floors when its members live on two hosts", () => {
-    const layout = layoutOffice([
-      agent({ id: "root", hostId: "host-a", createdAt: 1 }),
-      agent({
-        id: "remote-child",
-        hostId: "host-b",
-        parentId: "root",
-        createdAt: 2,
-      }),
-    ]);
+    const layout = layoutOffice(
+      [
+        agent({ id: "root", hostId: "host-a", createdAt: 1 }),
+        agent({
+          id: "remote-child",
+          hostId: "host-b",
+          parentId: "root",
+          createdAt: 2,
+        }),
+      ],
+      null,
+    );
 
     // A child on another machine cannot sit inside its creator's cabin, so it
     // opens its own room on its own storey.
@@ -859,8 +892,8 @@ describe("layoutOffice floors", () => {
   });
 
   it("is a pure function of the set on a stacked building too", () => {
-    const forward = layoutOffice(TWO_HOSTS);
-    const reversed = layoutOffice([...TWO_HOSTS].reverse());
+    const forward = layoutOffice(TWO_HOSTS, null);
+    const reversed = layoutOffice([...TWO_HOSTS].reverse(), null);
 
     expect(reversed.desks).toEqual(forward.desks);
     expect(reversed.floors).toEqual(forward.floors);
@@ -871,7 +904,7 @@ describe("layoutOffice floors", () => {
     // The stairwell only exists to join storeys, so a building with exactly
     // one has nothing to climb to. A regression that always reserved a
     // stairwell corner would show up here first.
-    const layout = layoutOffice(SINGLE_HOST);
+    const layout = layoutOffice(SINGLE_HOST, null);
     expect(layout.floors).toHaveLength(1);
     expect(layout.floors[0].stairsTile).toBeNull();
   });
@@ -908,7 +941,7 @@ describe("layoutOffice floors", () => {
           parentId: index === 0 ? null : "stair-b0",
         }),
       );
-      const layout = layoutOffice([...hostA, ...hostB]);
+      const layout = layoutOffice([...hostA, ...hostB], null);
 
       // Two storeys, so both get a stairwell - a `null` here is itself the
       // bug this sweep exists to catch on a multi-floor building.
@@ -936,7 +969,7 @@ describe("layoutOffice floors", () => {
   );
 
   it("walls a cafeteria into every storey's top-right corner", () => {
-    const layout = layoutOffice(TWO_HOSTS);
+    const layout = layoutOffice(TWO_HOSTS, null);
 
     expect(layout.floors.length).toBeGreaterThan(1);
     for (const floor of layout.floors) {
@@ -963,7 +996,7 @@ describe("layoutOffice floors", () => {
   });
 
   it("moves the coffee machine and the cooler inside the cafeteria", () => {
-    const layout = layoutOffice(SINGLE_HOST);
+    const layout = layoutOffice(SINGLE_HOST, null);
     const bounds = layout.floors[0].cafeteria;
     if (bounds === null) throw new Error("expected a cafeteria");
 
@@ -996,7 +1029,7 @@ describe("layoutOffice floors", () => {
       agent({ id: "root-b", createdAt: 4 }),
       agent({ id: "b1", parentId: "root-b", createdAt: 5 }),
     ];
-    const layout = layoutOffice(agents);
+    const layout = layoutOffice(agents, null);
     const floor = layout.floors[0];
     expect(floor.errandSpots.length).toBeGreaterThan(4);
 
@@ -1024,7 +1057,7 @@ describe("layoutOffice floors", () => {
   });
 
   it("offers a spread of things to walk to, tables included", () => {
-    const layout = layoutOffice(SINGLE_HOST);
+    const layout = layoutOffice(SINGLE_HOST, null);
     const floor = layout.floors[0];
     const kinds = new Set(floor.errandSpots.map((spot) => spot.kind));
 
@@ -1072,6 +1105,7 @@ describe("layoutOffice floors", () => {
       // the storey is widened to fit one however few cabins there are.
       const layout = layoutOffice(
         Array.from({ length: count }, (_, index) => agent({ id: `a${index}` })),
+        null,
       );
 
       expect(layout.floors[0].cafeteria).not.toBeNull();
@@ -1091,7 +1125,7 @@ describe("layoutOffice floors", () => {
   );
 
   it("stands a sofa in the break room with a seat in front of each half", () => {
-    const layout = layoutOffice(SINGLE_HOST);
+    const layout = layoutOffice(SINGLE_HOST, null);
     const floor = layout.floors[0];
     const room = floor.cafeteria;
     if (room === null) throw new Error("no cafeteria");
@@ -1139,7 +1173,7 @@ describe("layoutOffice floors", () => {
   });
 
   it("walls a game room into every storey, with a table and a cabinet", () => {
-    const layout = layoutOffice(SINGLE_HOST);
+    const layout = layoutOffice(SINGLE_HOST, null);
     const floor = layout.floors[0];
     const room = floor.gameRoom;
     const cafeteria = floor.cafeteria;
@@ -1182,7 +1216,7 @@ describe("layoutOffice floors", () => {
   });
 
   it("puts an end spot either side of the table, facing each other", () => {
-    const layout = layoutOffice(SINGLE_HOST);
+    const layout = layoutOffice(SINGLE_HOST, null);
     const floor = layout.floors[0];
     const table = layout.props.find(
       (prop) => prop.sprite.name === "pingpong-table",
@@ -1208,7 +1242,7 @@ describe("layoutOffice floors", () => {
   });
 
   it("names every amenity on its own wall face", () => {
-    const layout = layoutOffice(SINGLE_HOST);
+    const layout = layoutOffice(SINGLE_HOST, null);
     const floor = layout.floors[0];
     // The three unconditional rooms, in the order they stack down the columns.
     expect(floor.areaSigns.map((sign) => sign.name)).toEqual([
@@ -1279,10 +1313,10 @@ describe("layoutOffice floors", () => {
     const deep = Array.from({ length: 14 }, (_, index) =>
       agent({ id: `deep-${index}`, hostId: "host-a", createdAt: index }),
     );
-    const layout = layoutOffice([
-      ...deep,
-      agent({ id: "root-b", hostId: "host-b", createdAt: 99 }),
-    ]);
+    const layout = layoutOffice(
+      [...deep, agent({ id: "root-b", hostId: "host-b", createdAt: 99 })],
+      null,
+    );
     const floor = layout.floors[0];
     const stairs = floor.stairsTile;
     if (stairs === null) throw new Error("expected a stairwell on floor 0");
@@ -1333,7 +1367,7 @@ describe("layoutOffice floors", () => {
     const deep = Array.from({ length: 14 }, (_, index) =>
       agent({ id: `deep-${index}`, createdAt: index }),
     );
-    const floor = layoutOffice(deep).floors[0];
+    const floor = layoutOffice(deep, null).floors[0];
     expect(floor.amenities.map((room) => room.kind)).toEqual([
       "cafeteria",
       "game",
@@ -1416,7 +1450,7 @@ describe("layoutOffice floors", () => {
   it("opens a second room column when the storey runs out of rows", () => {
     // Two agents make a shallow storey, so the rooms cannot all stack: what
     // does not fit under the first column starts a second one beside it.
-    const floor = layoutOffice(SINGLE_HOST).floors[0];
+    const floor = layoutOffice(SINGLE_HOST, null).floors[0];
     const rooms = columnRooms(floor);
     const first = rooms[0];
     // The rightmost column's rooms share one right edge and follow each other
@@ -1444,7 +1478,7 @@ describe("layoutOffice floors", () => {
       agent({ id: "a1", parentId: "root-a", createdAt: 2 }),
       agent({ id: "root-b", createdAt: 3 }),
     ];
-    const layout = layoutOffice(agents);
+    const layout = layoutOffice(agents, null);
     const bins = layout.props.filter((prop) => prop.sprite.name === "bin");
     expect(bins).toHaveLength(layout.rooms.length);
 
@@ -1477,7 +1511,7 @@ describe("layoutOffice floors", () => {
   });
 
   it("puts a watering spot beside each plant and the looking spot behind it", () => {
-    const layout = layoutOffice(SINGLE_HOST);
+    const layout = layoutOffice(SINGLE_HOST, null);
     const spots = layout.floors[0].errandSpots;
     const plants = layout.props.filter((prop) => prop.sprite.name === "plant");
     expect(plants.length).toBeGreaterThan(0);
@@ -1517,7 +1551,7 @@ describe("layoutOffice floors", () => {
       agent({ id: "root-b", createdAt: 2 }),
       agent({ id: "root-c", createdAt: 3 }),
     ];
-    const layout = layoutOffice(agents);
+    const layout = layoutOffice(agents, null);
     const peeks = layout.floors[0].errandSpots.filter(
       (spot) => spot.kind === "peek",
     );
@@ -1539,10 +1573,13 @@ describe("layoutOffice floors", () => {
   });
 
   it("hangs the menu board over the coffee machine on every floor", () => {
-    const layout = layoutOffice([
-      agent({ id: "a", hostId: "host-a" }),
-      agent({ id: "b", hostId: "host-b" }),
-    ]);
+    const layout = layoutOffice(
+      [
+        agent({ id: "a", hostId: "host-a" }),
+        agent({ id: "b", hostId: "host-b" }),
+      ],
+      null,
+    );
 
     expect(layout.floors.length).toBe(2);
     const coffee = layout.props
@@ -1563,7 +1600,7 @@ describe("layoutOffice floors", () => {
   });
 
   it("falls back to corner fittings on a floor with no room for a cafeteria", () => {
-    const layout = layoutOffice([]);
+    const layout = layoutOffice([], null);
     const floor = layout.floors[0];
 
     // The empty building is six by eight; a ten-tile break room would seal it.
@@ -1625,7 +1662,7 @@ describe("layoutOffice amenities", () => {
       rooms: ["cafeteria", "game", "nap", "library", "garden", "gym"],
     },
   ])("gives a $agents-agent floor $rooms", ({ agents, rooms }) => {
-    const floor = layoutOffice(crew(agents)).floors[0];
+    const floor = layoutOffice(crew(agents), null).floors[0];
     expect(floor.amenities.map((room) => room.kind)).toEqual(rooms);
     // Every one of them is named, on the list and on its sign alike.
     expect(floor.areaSigns.map((sign) => sign.name)).toEqual(
@@ -1684,7 +1721,7 @@ describe("layoutOffice amenities", () => {
   ])(
     "scales the fixtures of a $agents-agent floor",
     ({ agents, tables, sofas, bags, chairs, benches, mills }) => {
-      const layout = layoutOffice(crew(agents));
+      const layout = layoutOffice(crew(agents), null);
 
       expect(propCount(layout, "cafe-table")).toBe(tables);
       // The break room's sofas, plus the one under the television once the
@@ -1714,7 +1751,7 @@ describe("layoutOffice amenities", () => {
   ])(
     "earns the game room's extra tables at $agents agents",
     ({ agents, foosball, chess, television }) => {
-      const layout = layoutOffice(crew(agents));
+      const layout = layoutOffice(crew(agents), null);
       const floor = layout.floors[0];
 
       // Always: a table and a cabinet. The rest arrive with the population.
@@ -1734,7 +1771,7 @@ describe("layoutOffice amenities", () => {
   );
 
   it("faces the two sides of every shared table at each other", () => {
-    const layout = layoutOffice(crew(8));
+    const layout = layoutOffice(crew(8), null);
     const floor = layout.floors[0];
 
     for (const kind of ["pingpong", "foosball", "chess"]) {
@@ -1755,7 +1792,7 @@ describe("layoutOffice amenities", () => {
   });
 
   it("stands the darts line back from the board, looking up at it", () => {
-    const layout = layoutOffice(crew(4));
+    const layout = layoutOffice(crew(4), null);
     const board = layout.props.find((prop) => prop.sprite.name === "dartboard");
     const line = layout.floors[0].errandSpots.find(
       (spot) => spot.kind === "darts",
@@ -1774,7 +1811,7 @@ describe("layoutOffice amenities", () => {
   });
 
   it("puts the console seats in front of the sofa under the television", () => {
-    const layout = layoutOffice(crew(8));
+    const layout = layoutOffice(crew(8), null);
     const floor = layout.floors[0];
     const television = layout.props.find((prop) => prop.sprite.name === "tv");
     if (television === undefined) throw new Error("no television");
@@ -1798,7 +1835,7 @@ describe("layoutOffice amenities", () => {
   });
 
   it("lays the errand spot ON the bag, the armchair and the treadmill", () => {
-    const layout = layoutOffice(crew(12));
+    const layout = layoutOffice(crew(12), null);
     const floor = layout.floors[0];
     const pairs: ReadonlyArray<{
       readonly kind: string;
@@ -1829,7 +1866,7 @@ describe("layoutOffice amenities", () => {
   });
 
   it("seats a garden bench and leaves room to stand on the grass", () => {
-    const layout = layoutOffice(crew(12));
+    const layout = layoutOffice(crew(12), null);
     const floor = layout.floors[0];
     const garden = floor.amenities.find((room) => room.kind === "garden");
     if (garden === undefined) throw new Error("no garden");
@@ -1863,7 +1900,7 @@ describe("layoutOffice amenities", () => {
   it.each([1, 3, 6, 10, 20])(
     "never overlaps a room with a room or a cabin at %i agents",
     (count) => {
-      const layout = layoutOffice(crew(count));
+      const layout = layoutOffice(crew(count), null);
       const boxes: ReadonlyArray<{
         readonly name: string;
         readonly bounds: OfficeTileRect;
@@ -1899,7 +1936,7 @@ describe("layoutOffice amenities", () => {
   it.each([1, 3, 6, 10, 20])(
     "keeps every spot walkable and reachable from every desk at %i agents",
     (count) => {
-      const layout = layoutOffice(crew(count));
+      const layout = layoutOffice(crew(count), null);
       const floor = layout.floors[0];
       const seen = new Set<string>();
 
@@ -1929,8 +1966,8 @@ describe("layoutOffice amenities", () => {
 
   it("plans the same amenities however the agent set is ordered", () => {
     const agents = crew(12);
-    const forward = layoutOffice(agents);
-    const reversed = layoutOffice([...agents].reverse());
+    const forward = layoutOffice(agents, null);
+    const reversed = layoutOffice([...agents].reverse(), null);
 
     expect(reversed.cols).toBe(forward.cols);
     expect(reversed.rows).toBe(forward.rows);
@@ -1959,14 +1996,17 @@ describe("layoutOffice amenities", () => {
   const NO_GYM_STOREY_AGENTS = 4;
 
   it("gives every storey of a stacked building its own amenities", () => {
-    const layout = layoutOffice([
-      ...Array.from({ length: GYM_STOREY_AGENTS }, (_, index) =>
-        agent({ id: `a${index}`, hostId: "host-a", createdAt: index }),
-      ),
-      ...Array.from({ length: NO_GYM_STOREY_AGENTS }, (_, index) =>
-        agent({ id: `b${index}`, hostId: "host-b", createdAt: 100 + index }),
-      ),
-    ]);
+    const layout = layoutOffice(
+      [
+        ...Array.from({ length: GYM_STOREY_AGENTS }, (_, index) =>
+          agent({ id: `a${index}`, hostId: "host-a", createdAt: index }),
+        ),
+        ...Array.from({ length: NO_GYM_STOREY_AGENTS }, (_, index) =>
+          agent({ id: `b${index}`, hostId: "host-b", createdAt: 100 + index }),
+        ),
+      ],
+      null,
+    );
 
     expect(layout.floors).toHaveLength(2);
     // Sized from the agents on THAT storey, not from the building's total: a

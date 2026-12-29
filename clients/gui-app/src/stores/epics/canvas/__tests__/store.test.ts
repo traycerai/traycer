@@ -1546,6 +1546,7 @@ describe("closeConfirmedDeletedAgentTiles", () => {
       "epic-deleted-chat",
       CHAT_A.id,
       TEST_HOST_ID,
+      null,
     );
 
     expect(

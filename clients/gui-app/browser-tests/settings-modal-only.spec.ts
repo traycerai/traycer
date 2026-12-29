@@ -125,6 +125,35 @@ test.describe("desktop window", () => {
     }
   });
 
+  test("Connect a computer on Manage opens one dialog at 390px", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 800 });
+    await open(page, "kind=settings&section=environments&theme=dark");
+    await pickPersonal(page);
+    await page.getByRole("button", { name: "Connect a computer" }).click();
+    await expect(page.getByTestId("add-host-dialog")).toBeVisible();
+  });
+
+  test("Connect a computer stays open across the Settings breakpoint", async ({
+    page,
+  }) => {
+    await open(page, "kind=settings&section=environments&theme=dark");
+    await pickPersonal(page);
+    await page.getByRole("button", { name: "Connect a computer" }).click();
+    const dialog = page.getByTestId("add-host-dialog");
+    const homebrew = dialog.getByRole("tab", { name: "Homebrew" });
+    await homebrew.click();
+    for (const width of [767, 768]) {
+      await page.setViewportSize({ width, height: 800 });
+      const sidebar = page.locator("[data-settings-sidebar]");
+      if (width < 768) await expect(sidebar).toBeHidden();
+      else await expect(sidebar).toBeVisible();
+      await expect(dialog).toBeVisible();
+      await expect(homebrew).toHaveAttribute("aria-selected", "true");
+    }
+  });
+
   test("Personal keeps its name and current check in narrow environment lists", async ({
     page,
   }) => {
@@ -156,6 +185,43 @@ test.describe("desktop window", () => {
           await part.evaluate((el) => el.scrollWidth - el.clientWidth),
         ).toBeLessThanOrEqual(1);
       }
+    }
+  });
+
+  test("Finish moving leaves room for the computer name in a narrow list", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 800, height: 840 });
+    await open(
+      page,
+      "kind=settings&section=environments&finishMoving=1&theme=dark",
+    );
+
+    const row = page.getByTestId("environments-row-local-fixture-host-studio");
+    const group = row.locator("..");
+    const name = row.getByText("Studio", { exact: true });
+    const finish = group.getByRole("button", { name: "Finish moving" });
+    await expect(name).toBeVisible();
+    await expect(finish).toHaveText("Finish moving");
+
+    for (const width of [800, 990, 1180, 1280]) {
+      await page.setViewportSize({ width, height: 840 });
+      await settleAnimations(frame(page));
+      const groupBox = await boxOf(group);
+      const nameBox = await boxOf(name);
+      const finishBox = await boxOf(finish);
+      for (const part of [name, finish]) {
+        expect(
+          await part.evaluate((node) => node.scrollWidth - node.clientWidth),
+        ).toBeLessThanOrEqual(1);
+      }
+      for (const box of [nameBox, finishBox]) {
+        expect(box.x).toBeGreaterThanOrEqual(groupBox.x - 0.5);
+        expect(box.x + box.width).toBeLessThanOrEqual(
+          groupBox.x + groupBox.width + 0.5,
+        );
+      }
+      expect(finishBox.y).toBeGreaterThanOrEqual(nameBox.y + nameBox.height);
     }
   });
 
@@ -285,7 +351,7 @@ test.describe("desktop window", () => {
       );
     expect(rows).toBe(1);
     const names = await tabs.getByRole("tab").allTextContents();
-    expect(names).toHaveLength(8);
+    expect(names).toHaveLength(7);
     await modal.getByRole("tab", { name: "Env", exact: true }).click();
     await page.setViewportSize({ width: 884, height: 940 });
     await expect(section).toHaveText("Env");

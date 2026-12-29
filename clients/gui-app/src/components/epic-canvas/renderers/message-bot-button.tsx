@@ -2,7 +2,6 @@ import {
   useCallback,
   useEffect,
   useMemo,
-  useReducer,
   useRef,
   useSyncExternalStore,
   type ReactNode,
@@ -139,89 +138,84 @@ export function MessageBotButton(props: {
   );
   if (targets === null) return null;
   return (
-    // On a phone, or in a bar narrower than 36rem (a split pane), the
-    // sentence keeps the bar's width and the button takes a line of its own
-    // under it, at the right.
-    <div className="flex shrink-0 justify-end max-md:basis-full @max-[36rem]/read-only-notice:basis-full">
-      <ButtonGroup data-testid="message-bot-button">
-        <Button
-          type="button"
-          variant="outline"
+    <ButtonGroup data-testid="message-bot-button">
+      <Button
+        type="button"
+        variant="outline"
+        size="xs"
+        data-testid="message-bot-primary"
+        onClick={() => {
+          message(targets.primary.id);
+        }}
+      >
+        <BotMascot
+          chatId={targets.primary.id}
+          appearance={targets.primary.appearance ?? null}
+          taskId={null}
           size="xs"
-          data-testid="message-bot-primary"
-          onClick={() => {
-            message(targets.primary.id);
+        />
+        <span className="max-w-48 truncate">
+          {messageLabel(targets.primary)}
+        </span>
+      </Button>
+      {others.length === 0 ? null : (
+        <DropdownMenu
+          onOpenChange={(open) => {
+            if (!open) return;
+            pickedRef.current = null;
+            keepFocusOnCloseRef.current = false;
           }}
         >
-          <BotMascot
-            chatId={targets.primary.id}
-            appearance={targets.primary.appearance ?? null}
-            taskId={null}
-            size="xs"
-          />
-          <span className="max-w-48 truncate">
-            {messageLabel(targets.primary)}
-          </span>
-        </Button>
-        {others.length === 0 ? null : (
-          <DropdownMenu
-            onOpenChange={(open) => {
-              if (!open) return;
-              pickedRef.current = null;
+          <DropdownMenuTrigger asChild>
+            <Button
+              type="button"
+              variant="outline"
+              size="icon-xs"
+              aria-label="Message another bot"
+              data-testid="message-bot-more"
+            >
+              <ChevronDown aria-hidden />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent
+            align="end"
+            className="w-[min(90vw,16rem)]"
+            data-testid="message-bot-menu"
+            ref={onMenuContent}
+            onCloseAutoFocus={(event) => {
+              // A pick takes the caret to the bot's message box; Escape
+              // and a click away return it to the caret.
+              if (keepFocusOnCloseRef.current) event.preventDefault();
               keepFocusOnCloseRef.current = false;
+              runPick();
             }}
           >
-            <DropdownMenuTrigger asChild>
-              <Button
-                type="button"
-                variant="outline"
-                size="icon-xs"
-                aria-label="Message another bot"
-                data-testid="message-bot-more"
+            <DropdownMenuLabel>Message another bot</DropdownMenuLabel>
+            {others.map((bot) => (
+              <DropdownMenuItem
+                key={bot.id}
+                data-testid="message-bot-menu-item"
+                data-chat-id={bot.id}
+                onSelect={() => {
+                  pickedRef.current = bot.id;
+                  keepFocusOnCloseRef.current = true;
+                }}
               >
-                <ChevronDown aria-hidden />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent
-              align="end"
-              className="w-[min(90vw,16rem)]"
-              data-testid="message-bot-menu"
-              ref={onMenuContent}
-              onCloseAutoFocus={(event) => {
-                // A pick takes the caret to the bot's message box; Escape
-                // and a click away return it to the caret.
-                if (keepFocusOnCloseRef.current) event.preventDefault();
-                keepFocusOnCloseRef.current = false;
-                runPick();
-              }}
-            >
-              <DropdownMenuLabel>Message another bot</DropdownMenuLabel>
-              {others.map((bot) => (
-                <DropdownMenuItem
-                  key={bot.id}
-                  data-testid="message-bot-menu-item"
-                  data-chat-id={bot.id}
-                  onSelect={() => {
-                    pickedRef.current = bot.id;
-                    keepFocusOnCloseRef.current = true;
-                  }}
-                >
-                  <BotMascot
-                    chatId={bot.id}
-                    appearance={bot.appearance ?? null}
-                    taskId={null}
-                    size="xs"
-                  />
-                  <span className="min-w-0 truncate">
-                    {displayTitle(bot.title, "bot")}
-                  </span>
-                </DropdownMenuItem>
-              ))}
-            </DropdownMenuContent>
-          </DropdownMenu>
-        )}
-      </ButtonGroup>
-    </div>
+                <BotMascot
+                  chatId={bot.id}
+                  appearance={bot.appearance ?? null}
+                  taskId={null}
+                  size="xs"
+                />
+                <span className="min-w-0 truncate">
+                  {displayTitle(bot.title, "bot")}
+                </span>
+              </DropdownMenuItem>
+            ))}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      )}
+    </ButtonGroup>
   );
 }
 
@@ -248,7 +242,6 @@ function useMessageBotTargets(
 } {
   const chats = useTaskSlice(handle, selectChats);
   const chatMigration = useTaskSlice(handle, selectChatMigration);
-  const [version, refresh] = useReducer((count: number) => count + 1, 0);
   const hostKey = useMemo(() => {
     if (chats === null || sessionHostId === null) return "";
     const hostIds = new Set(
@@ -259,41 +252,76 @@ function useMessageBotTargets(
     );
     return [...hostIds].sort().join("\n");
   }, [chats, sessionHostId]);
-  useEffect(() => {
-    const hostIds = hostKey.length === 0 ? [] : hostKey.split("\n");
-    const unwatch = hostIds.flatMap((hostId) => [
-      subscribeHostOlderThanDataRefusal(hostId, taskId, refresh),
-      subscribeHostRowChanged(hostId, refresh),
-    ]);
-    let tiles = taskTiles(taskId);
-    unwatch.push(
-      useEpicCanvasStore.subscribe(() => {
-        const next = taskTiles(taskId);
-        if (next === tiles) return;
-        tiles = next;
-        refresh();
+  const manualRefresh = useRef<(() => void) | null>(null);
+  const refresh = useCallback(() => manualRefresh.current?.(), []);
+  const subscribe = useCallback(
+    (listener: () => void) => {
+      const hostIds = hostKey.length === 0 ? [] : hostKey.split("\n");
+      const unwatch = hostIds.flatMap((hostId) => [
+        subscribeHostOlderThanDataRefusal(hostId, taskId, listener),
+        subscribeHostRowChanged(hostId, listener),
+      ]);
+      let tiles = taskTiles(taskId);
+      unwatch.push(
+        useEpicCanvasStore.subscribe(() => {
+          const next = taskTiles(taskId);
+          if (next === tiles) return;
+          tiles = next;
+          listener();
+        }),
+      );
+      manualRefresh.current = listener;
+      return () => {
+        manualRefresh.current = null;
+        for (const stop of unwatch) stop();
+      };
+    },
+    [hostKey, taskId],
+  );
+  const read = useMemo(
+    () =>
+      targetReader(() => {
+        if (
+          chats === null ||
+          chatMigration === null ||
+          sessionHostId === null
+        ) {
+          return null;
+        }
+        if (chatRow(chats.byId, chatId) === null) return null;
+        const state = {
+          epicId: taskId,
+          chats,
+          chatMigration,
+        };
+        return messageBotTargets(state, chatId, (bot) =>
+          personCanWriteIn(state, bot, sessionHostId),
+        );
       }),
-    );
-    return () => {
-      for (const stop of unwatch) stop();
-    };
-  }, [hostKey, taskId]);
-  const targets = useMemo(() => {
-    void version;
-    if (chats === null || chatMigration === null || sessionHostId === null) {
-      return null;
-    }
-    if (chatRow(chats.byId, chatId) === null) return null;
-    const state = {
-      epicId: taskId,
-      chats,
-      chatMigration,
-    };
-    return messageBotTargets(state, chatId, (bot) =>
-      personCanWriteIn(state, bot, sessionHostId),
-    );
-  }, [chatId, chatMigration, chats, sessionHostId, taskId, version]);
+    [chatId, chatMigration, chats, sessionHostId, taskId],
+  );
+  const targets = useSyncExternalStore(subscribe, read, read);
   return { targets, refresh };
+}
+
+// A reader belongs to one immutable set of chat rows and migration state.
+// Between their changes only which bots are writable can move.
+function targetReader(read: () => MessageBotTargets | null) {
+  let previous: MessageBotTargets | null = null;
+  return () => {
+    const next = read();
+    if (
+      previous !== null &&
+      next !== null &&
+      previous.primary.id === next.primary.id &&
+      previous.others.length === next.others.length &&
+      previous.others.every((bot, index) => bot.id === next.others[index]?.id)
+    ) {
+      return previous;
+    }
+    previous = next;
+    return next;
+  };
 }
 
 /** The tabs of the task's header, by identity: where an open published copy is read. */

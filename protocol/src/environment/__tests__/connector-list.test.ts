@@ -355,7 +355,7 @@ const CASES: ReadonlyArray<
   [
     failure("oauth_not_enabled", {}),
     CUSTOM,
-    final("wiki has no browser login. Use an API key"),
+    final("This connector doesn’t offer a browser login"),
   ],
   [
     failure("connector_credential_conflict", {}),
@@ -429,6 +429,12 @@ describe("CONNECTOR_LIST_SERVICES", () => {
     expect(
       CONNECTOR_LIST_SERVICES.find(({ id }) => id === "webhook")?.category,
     ).toBe("Development");
+  });
+
+  it("does not offer Traycer", () => {
+    expect(CONNECTOR_LIST_SERVICES.map(({ id }) => id)).not.toContain(
+      "traycer",
+    );
   });
 });
 

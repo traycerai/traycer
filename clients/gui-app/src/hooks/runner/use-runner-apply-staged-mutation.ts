@@ -8,6 +8,7 @@ import type {
   ApplyStagedTrigger,
   MutationOutcome,
 } from "@traycer-clients/shared/platform/runner-host";
+import { useLocalUpdateRecovery } from "@/stores/host/host-start-failure";
 import { useRunnerHost } from "@/providers/use-runner-host";
 import { runnerMutationKeys, runnerQueryKeys } from "@/lib/query-keys";
 
@@ -32,6 +33,7 @@ export function useRunnerApplyStaged(): UseMutationResult<
   ApplyStagedVariables
 > {
   const runnerHost = useRunnerHost();
+  const recover = useLocalUpdateRecovery();
   const queryClient = useQueryClient();
   const management = runnerHost.hostManagement;
   return useMutation<
@@ -44,7 +46,7 @@ export function useRunnerApplyStaged(): UseMutationResult<
       if (management === null) {
         return Promise.reject(new Error("Host management unavailable"));
       }
-      return management.applyStaged(trigger, force);
+      return recover(management, () => management.applyStaged(trigger, force));
     },
     onSuccess: (outcome) => {
       if (outcome.kind !== "ok" || management === null) return;

@@ -654,6 +654,7 @@ export class DesktopStateTestBridge implements DesktopPreferenceBridge {
     };
     return this.deliver(
       this.service.markSeen(serviceRequest).then((result) => ({
+        outcome: result.outcome,
         requestId: result.requestId,
         record: toPreferenceRecord(result.record),
       })),
@@ -923,6 +924,7 @@ function toPreferenceChange(change: DesktopStateChange): PreferenceChange {
   return {
     kind: "record",
     requestId: change.requestId,
+    applied: change.applied,
     id: { key: change.id.key, accountId: change.id.accountId },
     record: toPreferenceRecord(change.record),
   };

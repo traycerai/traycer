@@ -123,10 +123,13 @@ function renderWithReadiness(
 
 function resetStores(): void {
   useAuthStore.setState({ status: "signed-in" });
-  useOnboardingStore.setState({ completedAt: Date.now(), step: 0 });
+  useOnboardingStore.setState({ completedAt: Date.now() });
   useOnboardingTourOpenStore.getState().setOpen(false);
   useBrowserFocusStore.setState({ openImportLogins: false });
-  useFeatureAnnouncementsStore.setState({ consumed: {} });
+  useFeatureAnnouncementsStore.setState({
+    consumed: {},
+    claim: useFeatureAnnouncementsStore.getInitialState().claim,
+  });
   window.localStorage.clear();
 }
 
@@ -195,7 +198,7 @@ describe("<LoginImportAnnouncementController />", () => {
   });
 
   it("does not show before onboarding is complete", () => {
-    useOnboardingStore.setState({ completedAt: null, step: 0 });
+    useOnboardingStore.setState({ completedAt: null });
     render(<LoginImportAnnouncementController />);
 
     expect(toastMock).not.toHaveBeenCalled();
@@ -234,6 +237,30 @@ describe("<LoginImportAnnouncementController />", () => {
     expect(
       useFeatureAnnouncementsStore.getState().consumed["login-import"],
     ).toBeDefined();
+  });
+
+  it("shows after the move ask when its claim was won while the ask held", async () => {
+    const answer = Promise.withResolvers<boolean>();
+    const claim = vi.fn(() => answer.promise);
+    useFeatureAnnouncementsStore.setState({ claim });
+    const { rerender } = render(<LoginImportAnnouncementController />);
+    expect(claim).toHaveBeenCalledTimes(1);
+
+    moveAskHoldMock.value = true;
+    rerender(<LoginImportAnnouncementController />);
+    await act(async () => {
+      useFeatureAnnouncementsStore.setState({
+        consumed: { "login-import": 1 },
+      });
+      answer.resolve(true);
+      await answer.promise;
+    });
+    expect(toastMock).not.toHaveBeenCalled();
+
+    moveAskHoldMock.value = false;
+    rerender(<LoginImportAnnouncementController />);
+    expect(toastMock).toHaveBeenCalledTimes(1);
+    expect(claim).toHaveBeenCalledTimes(1);
   });
 
   it("keeps a shown announcement up when the move ask begins", async () => {

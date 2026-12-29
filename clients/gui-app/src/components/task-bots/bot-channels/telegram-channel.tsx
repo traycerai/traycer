@@ -10,6 +10,7 @@ import { TelegramRow } from "./telegram-row";
 
 /** Telegram in a bot's Channels: its row, or the tile that adds it. */
 export interface TelegramChannel {
+  readonly removalRead: BotTelegram["removalRead"];
   /** Null while the bot has nothing in Telegram. */
   readonly row: ReactNode;
   /** Null once it has, and for someone who can't add it. */
@@ -42,9 +43,10 @@ export function useTelegramChannel(args: {
     listedLook: undefined,
   });
   const press = useTelegramCodePress(telegram);
-  const { standing, unread } = telegram;
+  const { standing, unread, removalRead } = telegram;
   const connected = standing?.kind === "connected";
-  if (standing === null) return { row: null, tile: null, connected, unread };
+  if (standing === null)
+    return { row: null, tile: null, connected, unread, removalRead };
   if (standing.kind === "none") {
     const adds = telegram.canEdit && !removalsOnly && takesConnectors;
     return {
@@ -58,10 +60,11 @@ export function useTelegramChannel(args: {
         : null,
       connected,
       unread,
+      removalRead,
     };
   }
   if (removalsOnly && !connected)
-    return { row: null, tile: null, connected, unread };
+    return { row: null, tile: null, connected, unread, removalRead };
   return {
     row: (
       <TelegramRow
@@ -78,5 +81,6 @@ export function useTelegramChannel(args: {
     tile: null,
     connected,
     unread,
+    removalRead,
   };
 }

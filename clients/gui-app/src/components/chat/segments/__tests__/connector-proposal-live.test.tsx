@@ -759,7 +759,7 @@ describe("ConnectorProposalLive", () => {
     expect(screen.queryByRole("button", { name: "Not now" })).toBeNull();
   });
 
-  it("collapses a connected Focused connector request without actions", async () => {
+  it("keeps a connected Focused connector visible without actions", async () => {
     renderFocusedConnectorLive({
       canEdit: true,
       viewer: false,
@@ -767,21 +767,13 @@ describe("ConnectorProposalLive", () => {
       catalogueId: CATALOGUE_ID,
     });
 
-    // The settled row and the body both say Connected.
-    const [connector, ...rest] = await screen.findAllByText("Connected");
-    expect(rest).toHaveLength(1);
+    const connector = await screen.findByText("Connected");
     const card = connector.closest<HTMLElement>("[data-request-card]");
     if (card === null) {
       throw new Error("Focused connector request was not mounted.");
     }
     expect(card.hasAttribute("data-settled")).toBe(true);
-    expect(
-      within(card)
-        .getByRole("button", { name: /Connected/ })
-        .getAttribute("aria-expanded"),
-    ).toBe("false");
-    expect(within(card).queryByRole("button", { name: "Connect" })).toBeNull();
-    expect(within(card).queryByRole("button", { name: "Not now" })).toBeNull();
+    expect(within(card).queryByRole("button")).toBeNull();
   });
 
   it("calls connect with the rendered connector row after click", async () => {

@@ -1,6 +1,10 @@
 import { use, type ReactNode } from "react";
 import type { ExternalMessageNote } from "@traycer/protocol/persistence/epic/outside-conversation";
-import { externalNoteSentence } from "@/components/chat/external-sender-label";
+import { chatFindMessageSenderUnitId } from "@/components/chat/chat-find";
+import {
+  externalNoteSentence,
+  externalSenderOwnName,
+} from "@/components/chat/external-sender-label";
 import { NewestConnectionNotesContext } from "@/components/chat/newest-connection-notes";
 import type { EndedConnection } from "@/components/chat/segments/connector-ended";
 import { ConnectorProposalLive } from "@/components/chat/segments/connector-proposal-live";
@@ -19,7 +23,10 @@ export function ConnectionNote(props: {
   const newest = use(NewestConnectionNotesContext).has(messageId);
   const { words } = externalNoteSentence(external, note, "", "");
   const sentence = (
-    <p className="m-0 wrap-anywhere" data-find-skip="">
+    <p
+      className="m-0 wrap-anywhere"
+      data-chat-find-unit={chatFindMessageSenderUnitId(messageId)}
+    >
       {words}
     </p>
   );
@@ -61,7 +68,7 @@ function ConnectionCard(props: {
     <ConnectorProposalLive
       blockId={messageId}
       catalogueId={sender.provider}
-      ended={{ reason, at, byName: sender.displayName }}
+      ended={{ reason, at, byName: externalSenderOwnName(sender) }}
       dismissed={false}
       repository={undefined}
       place={undefined}

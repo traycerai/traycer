@@ -22,9 +22,8 @@ import { useHostNegotiatedMethodVersion } from "@/hooks/host/use-host-negotiated
 import { useProvidersPromoteToPersonal } from "@/hooks/providers/use-providers-promote-to-personal-mutation";
 import { useHostClient } from "@/lib/host";
 
-/** Which list a mark is drawn in: the entry kind, provider and scope. */
+/** Which list a mark is drawn in: the provider and scope. */
 export interface PersonalMarkTarget {
-  readonly entryKind: "mcp" | "skills";
   readonly providerId: ProviderId;
   readonly scope: ProviderNativeScope;
 }
@@ -36,12 +35,11 @@ function servedEnvironmentName(status: EnvironmentStatusResponse): string {
 }
 
 /**
- * Whether an MCP server or skill on this host is one of the settings of the
- * environment it serves, and if not, the one way to make it one.
+ * Whether an MCP server on this host is one of the settings of the environment
+ * it serves, and if not, the one way to make it one.
  *
  * - In the environment: the host applied one of its items as this entry
- *   (`environment.status` `appliedAs`; a client cannot compose a skill's
- *   item key, so the host's word is the only mark), badged with its name.
+ *   (`environment.status` `appliedAs`), badged with its name.
  * - Otherwise, at global scope: "On <host> only" with "Add to <name>",
  *   which a CLI- or agent-added entry needs before it goes anywhere else.
  * - Project scope: nothing. A project's entries stay with the project.
@@ -57,11 +55,7 @@ export function PersonalEntryMark(props: {
 }): ReactNode {
   const state = usePersonalHostState();
   const hostName = usePersonalHostName();
-  const applied = usePersonalEntryApplied(
-    props.target.entryKind,
-    props.name,
-    props.target.scope,
-  );
+  const applied = usePersonalEntryApplied(props.name, props.target.scope);
   if (
     props.target.providerId === "antigravity" ||
     props.target.scope !== "global" ||
@@ -90,14 +84,11 @@ export function PersonalEntryMark(props: {
         text={`On ${hostName ?? "this host"} only`}
         className="truncate"
       />
-      {props.target.entryKind === "mcp" ? (
-        <AddToPersonalButton
-          entryKind="mcp"
-          providerId={props.target.providerId}
-          name={props.name}
-          environmentName={environmentName}
-        />
-      ) : null}
+      <AddToPersonalButton
+        providerId={props.target.providerId}
+        name={props.name}
+        environmentName={environmentName}
+      />
     </span>
   );
 }
@@ -109,7 +100,6 @@ export function PersonalEntryMark(props: {
  * host on 1.2 or older refuses it.
  */
 export function AddToPersonalButton(props: {
-  readonly entryKind: "mcp";
   readonly providerId: ProviderId;
   readonly name: string;
   readonly environmentName: string;
@@ -152,7 +142,6 @@ export function AddToPersonalButton(props: {
             promote.mutate(
               {
                 providerId: props.providerId,
-                entryKind: props.entryKind,
                 scope: "global",
                 workspaceRoot: null,
                 name: props.name,

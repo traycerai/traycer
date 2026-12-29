@@ -22,6 +22,7 @@ import {
   HANDLE,
   reach,
   teamShell,
+  underSwitch,
 } from "./skill-settings-test-support";
 import {
   findNotice,
@@ -73,7 +74,7 @@ describe("a change on Sources while it is slow, and when it fails", () => {
     {
       control: "how agents' new skills start",
       at: () => picker(NEW_FROM_AGENTS),
-      region: () => sourceRow("Made here"),
+      region: underSwitch,
       press: (user) => pick(user, NEW_FROM_AGENTS, "Supervised"),
       shows: () => picker(NEW_FROM_AGENTS).textContent,
       before: "Self-evolving",
@@ -84,11 +85,10 @@ describe("a change on Sources while it is slow, and when it fails", () => {
       control: "how a repository's later skills start",
       at: () => picker(newFrom(HANDLE)),
       region: () => sourceRow(HANDLE),
-      press: (user) =>
-        pick(user, newFrom(HANDLE), "Off until you turn them on"),
+      press: (user) => pick(user, newFrom(HANDLE), "Off until you turn it on"),
       shows: () => picker(newFrom(HANDLE)).textContent,
       before: "Auto-update",
-      picked: "off until you turn them on",
+      picked: "off until you turn it on",
       failure: "Couldn't change how new skills start.",
     },
     {
@@ -97,8 +97,8 @@ describe("a change on Sources while it is slow, and when it fails", () => {
       region: () => sourceRow(TRAYCER_SOURCE),
       press: (user) => pick(user, NEW_FROM_TRAYCER, "Off until"),
       shows: () => picker(NEW_FROM_TRAYCER).textContent,
-      before: "used right away",
-      picked: "off until you turn them on",
+      before: "on from the start",
+      picked: "off until you turn it on",
       failure: "Couldn't change how new skills start.",
     },
     {

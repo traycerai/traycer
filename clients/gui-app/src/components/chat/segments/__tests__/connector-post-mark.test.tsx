@@ -24,6 +24,7 @@ import {
   ConnectorPostFiles,
   ConnectorPostMark,
 } from "@/components/chat/segments/connector-post-mark";
+import { ActivityTabContentContext } from "@/components/courier/outside-activity-context";
 import { ProposalEditContext } from "@/components/chat/segments/trigger-proposal-context";
 import { coolAllEpics } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -80,6 +81,8 @@ describe("ConnectorPostMark", () => {
     render(<ConnectorPostMark blockId="block-1" post={POSTED} />);
     const button = screen.getByRole("button");
     expect(button.textContent).toBe("Sent to #eng");
+    expect(button.dataset.chatFindUnit).toBe("segment:block-1:delivery");
+    expect(button.dataset.findInclude).toBe("true");
 
     fireEvent.click(button);
 
@@ -113,6 +116,11 @@ describe("ConnectorPostMark", () => {
       what: "a GitHub conversation not yet confirmed",
       post: { ...PULL_POST, status: "checking" },
       words: "Checking that acme/web #42 got this",
+    },
+    {
+      what: "a Slack direct message with only a saved account id",
+      post: { place: { id: "D1", name: "U023ABCDE45", kind: "direct" } },
+      words: "Sent to Slack",
     },
     {
       what: "a Slack thread, without its id",
@@ -246,6 +254,12 @@ describe("ConnectorPostMark", () => {
     {
       cause: "not_in_place" as const,
       reason: null,
+      line: "Not in a direct message. Add Reviewer there in Slack.",
+      place: { ...POSTED.place, name: "UAB12345CD", kind: "direct" },
+    },
+    {
+      cause: "not_in_place" as const,
+      reason: null,
       line: "Not in #eng. Add Reviewer there in Slack.",
     },
     {
@@ -269,6 +283,35 @@ describe("ConnectorPostMark", () => {
       },
     },
     { cause: "no_answer" as const, reason: null, line: "Slack didn’t answer" },
+    {
+      cause: "no_answer" as const,
+      reason: "The comment wasn’t sent",
+      line: "The comment wasn’t sent",
+      post: PULL_POST,
+    },
+    {
+      cause: "no_answer" as const,
+      reason: "It wasn’t sent to GitHub",
+      line: "It wasn’t sent to GitHub",
+      post: { ...PULL_POST, text: null },
+    },
+    {
+      cause: "no_answer" as const,
+      reason: "Unexpected detail",
+      line: "GitHub didn’t answer",
+      post: PULL_POST,
+    },
+    {
+      cause: "no_answer" as const,
+      reason: null,
+      line: "GitHub didn’t answer",
+      post: PULL_POST,
+    },
+    {
+      cause: "no_answer" as const,
+      reason: "The comment wasn’t sent",
+      line: "Slack didn’t answer",
+    },
     {
       cause: "place_archived" as const,
       reason: null,
@@ -299,6 +342,111 @@ describe("ConnectorPostMark", () => {
             reason,
             place: place ?? FAILED.place,
             ...post,
+          }}
+        />,
+      );
+
+      expect(screen.getByRole("alert").textContent).toBe(line);
+    },
+  );
+
+  it.each(["The comment wasn’t sent", "It wasn’t sent to GitHub"])(
+    "shows only Not sent in activity when GitHub delivery failed with %s",
+    (reason) => {
+      renderInBotChat(
+        <ActivityTabContentContext value>
+          <ConnectorPostMark
+            blockId="block-1"
+            post={{ ...FAILED, ...PULL_POST, reason }}
+          />
+        </ActivityTabContentContext>,
+      );
+
+      expect(screen.getByRole("alert").textContent).toBe("Not sent");
+    },
+  );
+
+  it.each<{
+    readonly provider: string;
+    readonly kind: ConnectorPostStamp["place"]["kind"];
+    readonly line: string;
+  }>([
+    {
+      provider: "discord",
+      kind: "public",
+      line: "Couldn’t find that channel in Discord. If it’s private, add Reviewer there.",
+    },
+    {
+      provider: "teams",
+      kind: "team",
+      line: "Couldn’t find that team in Teams. If it’s private, add Reviewer there.",
+    },
+    {
+      provider: "slack",
+      kind: "group",
+      line: "Couldn’t find that group message in Slack.",
+    },
+    {
+      provider: "jira",
+      kind: "issue",
+      line: "Couldn’t find that issue in Jira.",
+    },
+    {
+      provider: "gitlab",
+      kind: "project",
+      line: "Couldn’t find that project in GitLab.",
+    },
+    {
+      provider: "github",
+      kind: "project",
+      line: "Couldn’t find that repository in GitHub.",
+    },
+    {
+      provider: "github",
+      kind: "public",
+      line: "Couldn’t find that repository in GitHub.",
+    },
+    {
+      provider: "github",
+      kind: "team",
+      line: "Couldn’t find that repository in GitHub.",
+    },
+    {
+      provider: "gitlab",
+      kind: "public",
+      line: "Couldn’t find that project in GitLab.",
+    },
+    {
+      provider: "jira",
+      kind: "team",
+      line: "Couldn’t find that project in Jira.",
+    },
+    {
+      provider: "telegram",
+      kind: "public",
+      line: "Couldn’t find that chat in Telegram.",
+    },
+    {
+      provider: "telegram",
+      kind: "group",
+      line: "Couldn’t find that chat in Telegram.",
+    },
+    {
+      provider: "slack",
+      kind: "direct",
+      line: "Not in a direct message. Add Reviewer there in Slack.",
+    },
+  ])(
+    "reports a failed post to an unnamed place ($provider, $kind)",
+    ({ provider, kind, line }) => {
+      renderInBotChat(
+        <ConnectorPostMark
+          blockId="block-1"
+          post={{
+            ...FAILED,
+            provider,
+            cause: "not_in_place",
+            place: { id: "404", name: "", kind },
           }}
         />,
       );
@@ -397,10 +545,16 @@ describe("ConnectorPostMark", () => {
 describe("ConnectorPostFiles", () => {
   it("names the files a post carried", () => {
     const { container } = render(
-      <ConnectorPostFiles files={["report.pdf", "trace.log"]} />,
+      <ConnectorPostFiles
+        blockId="upload"
+        files={["report.pdf", "trace.log"]}
+      />,
     );
 
-    expect(container.textContent).toBe("report.pdf, trace.log");
+    expect(
+      container.querySelector('[data-chat-find-unit="segment:upload:files"]')
+        ?.textContent,
+    ).toBe("report.pdf, trace.log");
   });
 });
 
@@ -456,6 +610,35 @@ describe("ConnectorPostMark, on a post that did not go out", () => {
     renderInBotChat(mark(cause, true));
 
     expect(buttonNames()).toEqual(buttons);
+  });
+
+  it("uses the activity failure wording and keeps retry available in a tab", () => {
+    computer({});
+    takesPresses();
+
+    renderInBotChat(
+      <ActivityTabContentContext value>
+        {mark("no_answer", true)}
+      </ActivityTabContentContext>,
+    );
+
+    expect(screen.getByRole("alert").textContent).toContain(
+      "Not sent · Slack didn’t respond",
+    );
+    expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+  });
+
+  it("does not add a reason for an unclassified failed post in a tab", () => {
+    renderInBotChat(
+      <ActivityTabContentContext value>
+        <ConnectorPostMark
+          blockId="block-1"
+          post={{ ...FAILED, cause: null, reason: null }}
+        />
+      </ActivityTabContentContext>,
+    );
+
+    expect(screen.getByRole("alert").textContent).toBe("Not sent");
   });
 
   it.each([

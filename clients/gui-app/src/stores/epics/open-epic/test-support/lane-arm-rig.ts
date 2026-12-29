@@ -113,19 +113,21 @@ export const EDITOR_OF_LIVE_TASK: LaneStatusFacts = {
 };
 
 export function openLaneRig(options: LaneRigOptions): LaneRig {
-  return openLaneRigWithStatusStream(options, null);
+  return openLaneRigWithStatusStream(options, null, EPIC_ID);
 }
 
 export function openLaneRigOverStatusStream(
   options: LaneRigOptions,
   statusFactory: EpicStatusStreamClientFactory,
+  epicId: string,
 ): LaneRig {
-  return openLaneRigWithStatusStream(options, statusFactory);
+  return openLaneRigWithStatusStream(options, statusFactory, epicId);
 }
 
 function openLaneRigWithStatusStream(
   options: LaneRigOptions,
   statusFactoryOverride: EpicStatusStreamClientFactory | null,
+  epicId: string,
 ): LaneRig {
   // The LATEST callbacks only, reassigned on every factory call - which is
   // exactly what a re-dial through `requestFreshSnapshot` produces: the
@@ -167,7 +169,7 @@ function openLaneRigWithStatusStream(
   };
 
   const handle = openStoreForTest({
-    epicId: EPIC_ID,
+    epicId,
     userId: null,
     factories: {
       laneSelection,

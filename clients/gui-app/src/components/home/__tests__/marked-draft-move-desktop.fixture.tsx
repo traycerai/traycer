@@ -27,6 +27,7 @@ import type {
 } from "@/lib/windows/types";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import type { LandingDraftRunSelection } from "@/stores/composer/composer-run-settings-persisted";
+import { DraftSurfaceProvider } from "@/providers/draft-surface-provider";
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
 import {
   flushLandingDraftProjection,
@@ -427,7 +428,7 @@ export async function mountMarkedEditor(
   signal: AbortSignal,
   id: string,
 ) {
-  const runtime = draftRuntimeRegistry.attach(id);
+  const runtime = draftRuntimeRegistry.getOrHydrate(id);
   if (runtime === null) throw new Error("missing runtime");
   const query = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
@@ -439,43 +440,43 @@ export async function mountMarkedEditor(
   let unmount = (): void => undefined;
   let detach: Promise<void> | null = null;
   const releaseEditor = () => {
-    detach ??= finishLandingFixture(
-      unmount,
-      () => draftRuntimeRegistry.detachRuntime(runtime),
-      () => query.clear(),
-    );
+    detach ??= finishLandingFixture(unmount, () => query.clear());
     return detach;
   };
   bound.beforeClose(releaseEditor);
   const view = render(
-    <ComposerPromptEditor
-      ref={(value) => {
-        handle.current = value;
-      }}
-      initialContent={INITIAL}
-      initialSelection={null}
-      pickerStore={createComposerPickerStore()}
-      placeholder="test"
-      editorClassName={undefined}
-      stabilizeImageAttachmentCaret={false}
-      isActive
-      disabled={false}
-      slashProviderId={null}
-      hasPastedImageBytes={null}
-      ingestPastedComposerImages={null}
-      onDocumentChange={(content, caret) => runtime.setSnapshot(content, caret)}
-      onSelectionChange={(caret, changed) => {
-        if (!changed) runtime.setSelection(caret);
-      }}
-      onSubmit={() => undefined}
-      onPaste={() => undefined}
-      onDragOver={() => undefined}
-      onDrop={() => undefined}
-      onKeyDown={undefined}
-      onFocus={() => undefined}
-      onBlur={() => undefined}
-      onEditorReady={() => ready.resolve()}
-    />,
+    <DraftSurfaceProvider draftId={id}>
+      <ComposerPromptEditor
+        ref={(value) => {
+          handle.current = value;
+        }}
+        initialContent={INITIAL}
+        initialSelection={null}
+        pickerStore={createComposerPickerStore()}
+        placeholder="test"
+        editorClassName={undefined}
+        stabilizeImageAttachmentCaret={false}
+        isActive
+        disabled={false}
+        slashProviderId={null}
+        hasPastedImageBytes={null}
+        ingestPastedComposerImages={null}
+        onDocumentChange={(content, caret) =>
+          runtime.setSnapshot(content, caret)
+        }
+        onSelectionChange={(caret, changed) => {
+          if (!changed) runtime.setSelection(caret);
+        }}
+        onSubmit={() => undefined}
+        onPaste={() => undefined}
+        onDragOver={() => undefined}
+        onDrop={() => undefined}
+        onKeyDown={undefined}
+        onFocus={() => undefined}
+        onBlur={() => undefined}
+        onEditorReady={() => ready.resolve()}
+      />
+    </DraftSurfaceProvider>,
     { wrapper: queryClientWrapper(query) },
   );
   unmount = view.unmount;

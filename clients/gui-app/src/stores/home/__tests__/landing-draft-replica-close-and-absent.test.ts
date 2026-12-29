@@ -1,4 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  rememberLandingSave,
+  forgetLandingSave,
+} from "@/lib/drafts/landing-save-evidence";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import type { DraftDocument } from "@traycer/protocol/host";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import { chatRunSettingsSchemaPreUltracode } from "@traycer/protocol/persistence/epic/foundation";
@@ -943,7 +948,8 @@ describe("landing draft store: accountFollowsDefault across an own echo and a pe
     expect(held.content).toEqual(NON_EMPTY_CONTENT);
     expect(held.accountFollowsDefault).toBe(true);
     expect(held.generation).toBeGreaterThan(held.syncedGeneration);
-    expect(held.hostRevision).toBe(ownRevision + 1);
+    // Observing another writer's body cannot rebase the pending edit.
+    expect(held.hostRevision).toBe(0);
     expect(held.ownerHostId).toBe("host-a");
 
     landingDraftRememberSynced("echo-clamped", ownRevision, held.generation, {
@@ -955,7 +961,7 @@ describe("landing draft store: accountFollowsDefault across an own echo and a pe
     if (acked === undefined)
       throw new Error("the acknowledgement dropped the draft");
     expect(acked.generation).toBe(acked.syncedGeneration);
-    expect(acked.hostRevision).toBe(ownRevision + 1);
+    expect(acked.hostRevision).toBe(ownRevision);
 
     expect(applyLandingHostDocument(foreign, foreignContent)).toBe(true);
     const after = useLandingDraftStore
@@ -964,6 +970,7 @@ describe("landing draft store: accountFollowsDefault across an own echo and a pe
     if (after === undefined) throw new Error("the replay dropped the draft");
     expect(after.accountFollowsDefault).toBe(false);
     expect(after.content).toEqual(foreignContent);
+    expect(after.hostRevision).toBe(ownRevision + 1);
     expect(after.settings?.profileId).toBeNull();
   });
 
@@ -1087,11 +1094,29 @@ describe("landing draft store: closeDraft on empty content routes host delete on
     expect(deleted).toEqual([]);
   });
 
-  it("destroys an empty own adopted row locally and routes a host delete", () => {
+  it("destroys an empty own adopted row locally and routes a host delete", ({
+    onTestFinished,
+  }) => {
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "user-1", username: "user-1" },
+    });
+    onTestFinished(() => useAuthStore.getState().setSignedOut());
     const deleted: string[] = [];
     setDraftLocalDeleteListener((id) => deleted.push(id));
 
+    const installed = ownEcho("own-empty", null, 2);
+    if (installed.kind !== "landing") throw new Error("expected landing");
+    const mirrorBase = rememberLandingSave(installed, {
+      hostId: "host-a",
+      storeId: crypto.randomUUID(),
+      owner: "user-1",
+      generation: null,
+    });
+    onTestFinished(() => forgetLandingSave("own-empty", "host-a"));
     const draft = baseDraft("own-empty", {
+      mirrorBase,
+      hostRevision: installed.revision,
       content: EMPTY_LANDING_DRAFT_CONTENT,
       origin: "own",
       adoption: { state: "adopted", hostId: "host-a" },

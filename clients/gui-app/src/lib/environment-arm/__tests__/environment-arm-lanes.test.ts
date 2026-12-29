@@ -1,4 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+  type Mock,
+} from "vitest";
 import { resetHostConnectionRegistryForTest } from "@traycer-clients/shared/host-client/host-connection-registry";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import {
@@ -13,9 +21,9 @@ import type {
 import { installHostRow } from "@/hooks/host/__tests__/installed-host-row";
 import {
   createEnvironmentArmLanes,
-  type EnvironmentArmFrame,
   type EnvironmentArmLaneSpec,
 } from "../environment-arm-lanes";
+import type { EnvironmentArmFrame } from "../environment-arm-stream";
 
 type State = readonly string[];
 type Frame = { readonly value: string };
@@ -204,6 +212,32 @@ describe("createEnvironmentArmLanes", () => {
     expect(lanes.read("k", [])).toEqual(["a", "b"]);
   });
 
+  it("says when a stream is gone: on a redial, a close and a replacement, not while it is held", async () => {
+    lanes.acquire({
+      ...spec("k"),
+      dropped: (state) => [...state, "dropped"],
+    });
+    sessions[0].emit(frameEnvelope(0, "a"), null);
+
+    sessions[0].emitContinuityStatus("reconnecting", "held");
+    sessions[0].emitContinuityStatus("open", "continued");
+    expect(lanes.read("k", [])).toEqual(["a"]);
+
+    sessions[0].emitStatus("reconnecting");
+    sessions[0].emitStatus("open");
+    expect(lanes.read("k", [])).toEqual(["a", "dropped"]);
+
+    sessions[0].closeWith(fatal("UNAUTHORIZED"));
+    expect(lanes.read("k", [])).toEqual(["a", "dropped", "dropped"]);
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(sessions).toHaveLength(2);
+
+    sessions[1].emit(frameEnvelope(0, "b"), null);
+    const answered = lanes.read("k", []);
+    lanes.reopen("k");
+    expect(lanes.read("k", [])).toEqual([...answered, "dropped"]);
+  });
+
   it("applies generation 0 again on a reopened session", async () => {
     lanes.acquire(spec("k"));
     sessions[0]?.emit(frameEnvelope(2, "a"), null);
@@ -326,6 +360,63 @@ describe("createEnvironmentArmLanes", () => {
     expect(readStates).toEqual([[], ["a"]]);
     sessions[1]?.emit(frameEnvelope(1, "b"), null);
     expect(lanes.read("k", [])).toEqual(["a", "b"]);
+  });
+
+  describe("a stream that is opened again, and is not wanted by the time it is there", () => {
+    /** An ended lane whose listener calls `then` as it opens again. */
+    function reopenWith(
+      then: (release: () => void) => void,
+      open: EnvironmentArmLaneSpec<State, Frame>["open"],
+    ): Mock<() => void> {
+      const heard = vi.fn(() => {
+        if (heard.mock.calls.length === 2) then(release);
+      });
+      lanes.subscribe("k", heard);
+      const release = lanes.acquire({
+        ...spec("k"),
+        reopenedFromEnd: ["reopened"],
+        dropped: (state) => [...state, "dropped"],
+        open: (...args) =>
+          sessions.length === 0 ? spec("k").open(...args) : open(...args),
+      });
+      sessions[0]?.closeWith(fatal("FORBIDDEN"));
+      lanes.reopen("k");
+      return heard;
+    }
+
+    it("is closed once its last holder has gone", () => {
+      reopenWith((release) => release(), spec("k").open);
+
+      expect(sessions.map((session) => session.closed)).toEqual([true, true]);
+    });
+
+    it("is closed once another has replaced it", () => {
+      reopenWith(() => lanes.reopen("k"), spec("k").open);
+
+      // The one opened last came back first.
+      expect(sessions.map((session) => session.closed)).toEqual([
+        true,
+        false,
+        true,
+      ]);
+      sessions[1]?.emit(frameEnvelope(0, "a"), null);
+      expect(lanes.read("k", []).at(-1)).toBe("a");
+    });
+
+    it("says nothing where it could not be opened", async () => {
+      const heard = reopenWith(
+        (release) => release(),
+        () => {
+          throw new Error("no stream");
+        },
+      );
+      const said = heard.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(600_000);
+
+      // Ended, open again, and gone with its last holder.
+      expect(said).toBe(3);
+      expect(heard).toHaveBeenCalledTimes(3);
+    });
   });
 
   it("lets a reader subscribe before the lane exists and hear its first frame", () => {

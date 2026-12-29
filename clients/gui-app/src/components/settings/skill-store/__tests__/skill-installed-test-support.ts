@@ -40,11 +40,16 @@ export function useHostScopeForComputers(
     hosts: list.map(({ host }) => host),
     host: shown?.host ?? null,
     setHostId: selection.setScopedHostId,
+    // As the app's own: the pick is dropped, and the first computer shows.
+    returnToActive: () => selection.setScopedHostId(null),
     ...shown?.scope,
   });
 }
 
-export type Folders = Partial<Record<ProviderId, readonly string[] | Error>>;
+/** What a provider reads, by its folders; how that fails; or that the computer can't tell where it would read. */
+export type Folders = Partial<
+  Record<ProviderId, readonly string[] | Error | "unsupported_scope">
+>;
 
 export const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: false } },
@@ -84,9 +89,13 @@ export function computer(
   hostId: string,
   name: string,
   input: {
-    readonly providers: readonly ProviderCliState[];
+    /** Or what gives them, each time the computer is asked. */
+    readonly providers:
+      | readonly ProviderCliState[]
+      | (() => readonly ProviderCliState[]);
     readonly foldersOf: (
       account: ProviderNativeAccountSelector | null,
+      providerId: ProviderId,
     ) => Folders | Promise<Folders>;
   },
 ): MockHostMessenger<HostRpcRegistry> {
@@ -96,11 +105,27 @@ export function computer(
     requestId: () => "req-installed",
     handlers: {
       "providers.list": async ({ native }) => {
-        if (native === null) return { providers: [...input.providers], native };
+        if (native === null) {
+          const { providers } = input;
+          return {
+            providers: [
+              ...(typeof providers === "function" ? providers() : providers),
+            ],
+            native,
+          };
+        }
         if (native.kind !== "skills") throw new Error("asked for no skills");
-        const folders = await input.foldersOf(native.account ?? null);
+        const folders = await input.foldersOf(
+          native.account ?? null,
+          native.providerId,
+        );
         const paths = folders[native.providerId] ?? [];
         if (paths instanceof Error) throw paths;
+        if (paths === "unsupported_scope")
+          return {
+            providers: [],
+            native: { ok: false, code: paths, detail: null },
+          };
         return {
           providers: [],
           native: {

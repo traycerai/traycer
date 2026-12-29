@@ -24,6 +24,8 @@ import {
   ActualSizeGlyph,
   ZoomLevelField,
 } from "@/components/epic-canvas/zoom-controls/zoom-controls";
+import { useOnScreen } from "@/hooks/ui/use-on-screen";
+import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import {
   SandboxFrame,
@@ -243,7 +245,10 @@ function pageNavigationFor(
   // A link to a page the folder lacks leaves the reader on the page that had
   // it, and Home is the way out. An unreachable page is not: Home would read
   // the same failed page again, which is what its own Retry is for.
-  return { canGoBack, canGoHome: awayFromEntry || history.missing };
+  return {
+    canGoBack,
+    canGoHome: awayFromEntry || history.status === "missing",
+  };
 }
 
 interface PageControlsProps {
@@ -420,9 +425,9 @@ interface PageHistory {
   readonly currentPath: string;
   /** Pages to go back to, the most recent last. There is no Forward. */
   readonly backStack: readonly string[];
-  readonly missing: boolean;
-  /** The current page exists and its bytes did not arrive from the host. */
-  readonly unreachable: boolean;
+  readonly status: "page" | "missing" | "unreachable" | "waiting" | "retrying";
+  /** Retire a waiting frame when asking again or leaving it. */
+  readonly frame: number;
   /** Counts Back, Home and retry, see {@link SandboxPageNavigation.visit}. */
   readonly visit: number;
 }
@@ -432,9 +437,31 @@ function freshHistory(entryPath: string): PageHistory {
     entryPath,
     currentPath: entryPath,
     backStack: [],
-    missing: false,
-    unreachable: false,
+    status: "page",
+    frame: 0,
     visit: 0,
+  };
+}
+
+function nextVisit(previous: PageHistory): PageHistory {
+  // A retry that loses a race with Back or Home must lose its bridge too.
+  // Normal navigation keeps the same frame, including after recovery.
+  const retire =
+    previous.status === "waiting" || previous.status === "retrying";
+  return {
+    ...previous,
+    status: "page",
+    visit: previous.visit + 1,
+    frame: retire ? previous.frame + 1 : previous.frame,
+  };
+}
+
+function pageAt(previous: PageHistory, path: string): PageHistory {
+  if (path === previous.currentPath) return previous;
+  return {
+    ...previous,
+    currentPath: path,
+    backStack: [...previous.backStack, previous.currentPath],
   };
 }
 
@@ -476,7 +503,9 @@ function openingPlace(
       (path, index, kept) =>
         path !== (kept[index + 1] ?? place.history.currentPath),
     );
-  return { ...place, history: { ...place.history, backStack } };
+  // The new frame is already asking for the page. Never start a timer
+  // from the previous frame's answer before this one replies.
+  return { ...place, history: { ...place.history, backStack, status: "page" } };
 }
 
 function useKeepPlace(
@@ -550,8 +579,7 @@ function commentPageOnShow(
 } {
   if (
     !ready ||
-    history.missing ||
-    history.unreachable ||
+    history.status !== "page" ||
     provenPage?.path !== history.currentPath
   )
     return { commentPage: null, uncommentable: false };
@@ -577,6 +605,14 @@ function CutPage(props: {
 }) {
   const expanded = useArtifactExpanded();
   const cut = props.onPress !== undefined && !expanded && !props.standIn;
+  // A short swipe on the chat's scroll bar makes iOS click the nearest button,
+  // which is this one, so a click counts only after a press that began here.
+  const pressBeganHere = useRef(false);
+  const openAfterPress = (): void => {
+    if (!pressBeganHere.current) return;
+    pressBeganHere.current = false;
+    props.onPress?.();
+  };
   return (
     <>
       <div inert={cut} className={cn("contents", cut && CUT_PAGE_FADE)}>
@@ -588,7 +624,13 @@ function CutPage(props: {
           // Beside the card's own Open, which says the same by name.
           aria-hidden
           tabIndex={-1}
-          onClick={props.onPress}
+          onPointerDown={() => {
+            pressBeganHere.current = true;
+          }}
+          onPointerCancel={() => {
+            pressBeganHere.current = false;
+          }}
+          onClick={openAfterPress}
           className="absolute inset-0 z-10 w-full cursor-pointer select-none"
         />
       ) : null}
@@ -623,6 +665,7 @@ interface ArtifactPagesFrameProps {
    * pages, and `null` while a page loads, fails or is not one of them.
    */
   readonly onCommentPage: ((page: ProvenPage | null) => void) | null;
+  readonly onPageWaiting?: () => void;
   readonly onSize: (size: SandboxSize) => void;
   readonly onStatus: (status: SandboxStatus) => void;
   readonly onBridge: ((bridge: SandboxBridgeHost | null) => void) | null;
@@ -651,6 +694,7 @@ interface ArtifactPagesFrameProps {
   readonly versionItem?: ReactNode;
   /** The artifact whose reader finds their page again when it is shown again. */
   readonly keepPlaceFor?: string;
+  readonly openingNotice?: ReactNode;
 }
 
 /**
@@ -714,6 +758,7 @@ export function ArtifactPagesFrame(props: ArtifactPagesFrameProps) {
   const [scale, setScale] = useState(opening.scale);
   const scrollRef = useRef(opening.scroll);
   const [ready, setReady] = useState(false);
+  const [wasReady, setWasReady] = useState(false);
   // The page of the document that last proved itself. Back and Home move
   // `currentPath` at once while the page they leave is still loaded, so the
   // comment mode follows this, not the request.
@@ -738,33 +783,29 @@ export function ArtifactPagesFrame(props: ArtifactPagesFrameProps) {
       const target = previous.backStack.at(-1);
       if (target === undefined) return previous;
       return {
-        ...previous,
+        ...nextVisit(previous),
         currentPath: target,
         backStack: previous.backStack.slice(0, -1),
-        missing: false,
-        unreachable: false,
-        visit: previous.visit + 1,
       };
     });
   };
   const goHome = (): void => {
     setHistory((previous) => ({
-      ...previous,
+      ...nextVisit(previous),
       currentPath: previous.entryPath,
       backStack: [],
-      missing: false,
-      unreachable: false,
-      visit: previous.visit + 1,
     }));
   };
-  // The same page again, which is a reload: the server caches nothing it could
-  // not read, so this is a fresh read of the page the reader asked for.
   const readAgain = (): void => {
-    setHistory((previous) => ({
-      ...previous,
-      unreachable: false,
-      visit: previous.visit + 1,
-    }));
+    setHistory(nextVisit);
+  };
+  const retryWaiting = (): void => {
+    setHistory((previous) =>
+      previous === current &&
+      (previous.status === "waiting" || previous.status === "retrying")
+        ? { ...nextVisit(previous), status: "retrying" }
+        : previous,
+    );
   };
   useImperativeHandle(
     ref,
@@ -772,23 +813,18 @@ export function ArtifactPagesFrame(props: ArtifactPagesFrameProps) {
       // Asking for the page already asked for reads it again, which is what
       // gets a reader off a stand-in shown in its place.
       openPage: (path) => {
-        setHistory((previous) => ({
-          ...previous,
-          currentPath: path,
-          backStack:
-            path === previous.currentPath
-              ? previous.backStack
-              : [...previous.backStack, previous.currentPath],
-          missing: false,
-          unreachable: false,
-          visit: previous.visit + 1,
-        }));
+        setHistory((previous) => nextVisit(pageAt(previous, path)));
       },
     }),
     [],
   );
 
-  const standIn = pageStandIn(current, { goHome, readAgain });
+  const standIn = pageStandIn(current, source.manifest, {
+    goHome,
+    readAgain,
+    retryWaiting,
+  });
+  const openingNotice = wasReady ? null : props.openingNotice;
   // An expanded surface fills its panel whatever sizing the inline row asked
   // for - the same substitution the detached copy used to make for itself by
   // passing `height={null}` and `h-full w-full`. It carries the zoom controls
@@ -847,17 +883,15 @@ export function ArtifactPagesFrame(props: ArtifactPagesFrameProps) {
     onNavigate: (path) => {
       scrollRestore.onNavigate(path);
       setProvenPage({ path });
-      setHistory((previous) =>
-        path === previous.currentPath
-          ? { ...previous, missing: false, unreachable: false }
-          : {
-              ...previous,
-              currentPath: path,
-              backStack: [...previous.backStack, previous.currentPath],
-              missing: false,
-              unreachable: false,
-            },
-      );
+      setHistory((previous) => ({ ...pageAt(previous, path), status: "page" }));
+    },
+    onPageWaiting: (path) => {
+      props.onPageWaiting?.();
+      setProvenPage(null);
+      setHistory((previous) => ({
+        ...pageAt(previous, path),
+        status: "waiting",
+      }));
     },
     // One load has one answer, so each of these displaces the other rather
     // than stacking a second overlay on the first.
@@ -867,15 +901,13 @@ export function ArtifactPagesFrame(props: ArtifactPagesFrameProps) {
         resolveManifestPath(source.manifest, current.entryPath) !== null;
       setHistory((previous) => ({
         ...previous,
-        missing: arrived,
-        unreachable: !arrived,
+        status: arrived ? "missing" : "unreachable",
       }));
     },
     onPageUnreachable: () => {
       setHistory((previous) => ({
         ...previous,
-        missing: false,
-        unreachable: true,
+        status: "unreachable",
       }));
     },
   };
@@ -906,6 +938,7 @@ export function ArtifactPagesFrame(props: ArtifactPagesFrameProps) {
       <div className={cn("relative w-full", fills && "min-h-0 flex-1")}>
         <CutPage onPress={props.onCutPress} standIn={standIn !== null}>
           <SandboxFrame
+            key={current.frame}
             pageInsetTop={pageInsetTop}
             source={source}
             kind="page"
@@ -920,13 +953,23 @@ export function ArtifactPagesFrame(props: ArtifactPagesFrameProps) {
             onSize={onSize}
             onStatus={(status) => {
               setReady(status === "ready");
+              if (status === "ready") setWasReady(true);
               onStatus(status);
             }}
             onRequestTeardown={noop}
             displayMode={expanded ? "fullscreen" : "inline"}
             onBridge={(bridge) => {
               bridgeRef.current = bridge;
-              if (bridge === null) setReady(false);
+              if (bridge === null) {
+                setReady(false);
+                // A replacement can open the same path with new bytes. Its
+                // read is already underway, so retire the old bridge's timer.
+                setHistory((previous) =>
+                  previous.status === "waiting"
+                    ? { ...previous, status: "retrying" }
+                    : previous,
+                );
+              }
               onBridge?.(bridge);
             }}
             onHtmlZoom={(next) => {
@@ -952,7 +995,9 @@ export function ArtifactPagesFrame(props: ArtifactPagesFrameProps) {
               action="Go home"
               onAct={goHome}
             />
-          ) : null)}
+          ) : (
+            openingNotice
+          ))}
       </div>
     </div>
   );
@@ -969,12 +1014,27 @@ export function ArtifactPagesFrame(props: ArtifactPagesFrameProps) {
  */
 function pageStandIn(
   history: PageHistory,
-  actions: { readonly goHome: () => void; readonly readAgain: () => void },
+  manifest: ArtifactManifest,
+  actions: {
+    readonly goHome: () => void;
+    readonly readAgain: () => void;
+    readonly retryWaiting: () => void;
+  },
 ): ReactNode {
-  if (history.unreachable) {
+  if (history.status === "waiting" || history.status === "retrying") {
+    if (resolveManifestPath(manifest, history.currentPath) !== null)
+      return (
+        <WaitingPage
+          key={history.currentPath}
+          pending={history.status === "retrying"}
+          onRetry={actions.retryWaiting}
+        />
+      );
+  }
+  if (history.status === "unreachable") {
     return <UnreachablePageStandIn onRetry={actions.readAgain} />;
   }
-  if (history.missing) {
+  if (history.status !== "page") {
     return (
       <PageStandIn
         sentence="This page is not in the artifact."
@@ -984,6 +1044,39 @@ function pageStandIn(
     );
   }
   return null;
+}
+
+/** Only an unanswered, listed page waits. The next delay starts after the
+ * next answer, so a slow read is never overtaken by another one. */
+function WaitingPage(props: {
+  readonly pending: boolean;
+  readonly onRetry: () => void;
+}) {
+  const selected = useTabBodySelected();
+  const visible = useOnScreen();
+  const connection = useMaybeEpicStore(
+    (state) => state.hostTransportStatus,
+    null,
+  );
+  const delay = useRef(1000);
+  const connected = connection === null || connection === "open";
+  const canRetry = connected && visible && selected && !props.pending;
+  const retry = useEffectEvent(() => {
+    if (canRetry) props.onRetry();
+  });
+  useEffect(() => {
+    if (!connected) {
+      delay.current = 0;
+      return;
+    }
+    if (!canRetry) return;
+    const timer = window.setTimeout(() => {
+      delay.current = Math.min(15_000, Math.max(1000, delay.current * 2));
+      retry();
+    }, delay.current);
+    return () => window.clearTimeout(timer);
+  }, [connected, canRetry]);
+  return <UnreachablePageStandIn onRetry={props.onRetry} />;
 }
 
 /** Stands in for a page whose bytes did not arrive, and offers the read again. */
