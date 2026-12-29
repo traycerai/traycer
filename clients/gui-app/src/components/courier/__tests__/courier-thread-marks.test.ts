@@ -741,7 +741,8 @@ describe("courierThreadMarks, an answer to a request", () => {
       { ...CONTEXT, viewerUserId: OWNER, ownerUserId: OWNER },
     );
 
-    expect(marks.group).toBe(false);
+    expect(marks.group).toBe(true);
+    expect(marks.botFace).toBe(false);
     const others = [requestAnswerMessageId("r1"), "message-3", "message-4"];
     expect([...marks.otherPersonRows.keys()]).toEqual(others);
     expect([...marks.authorStart]).toEqual(others);

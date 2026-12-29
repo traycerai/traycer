@@ -66,17 +66,21 @@ export interface CourierThreadMarks {
   /**
    * Whether the chat is a team environment's and another person wrote in it: a
    * member other than the viewer, or someone in Slack. Only then, or in a
-   * conversation between two chats, do the bot's runs show its face.
+   * conversation between two chats, does a run show who wrote it.
    */
   readonly group: boolean;
+  /**
+   * Whether the bot's runs show its face: in a group chat, except a person's
+   * own one, where only a connected service brought another person's message.
+   */
+  readonly botFace: boolean;
   /** List key of the item each run of the bot or of another person opens on. */
   readonly authorStart: ReadonlySet<string>;
   /**
-   * List key of each message another person wrote, with their member id:
-   * `null` for someone the chat cannot name, a Slack author with no linked
-   * member, or a member who answered one of the bot's requests whose record
-   * does not say which. A personal chat has them only where a connected
-   * service brought a person's message.
+   * List key of each message another person wrote, in a group chat, with
+   * their member id: `null` for someone the chat cannot name, a Slack author
+   * with no linked member, or a member who answered one of the bot's requests
+   * whose record does not say which.
    */
   readonly otherPersonRows: ReadonlyMap<string, string | null>;
   /**
@@ -118,6 +122,7 @@ const MARK_UNCHANGED: {
     sameBubbleTimes(a.personBubbleTime, b.personBubbleTime),
   afterRunEnd: (a, b) => shallow(a.afterRunEnd, b.afterRunEnd),
   group: (a, b) => a.group === b.group,
+  botFace: (a, b) => a.botFace === b.botFace,
   authorStart: (a, b) => shallow(a.authorStart, b.authorStart),
   otherPersonRows: (a, b) => shallow(a.otherPersonRows, b.otherPersonRows),
   cardRunTime: (a, b) => sameBubbleTimes(a.cardRunTime, b.cardRunTime),
@@ -224,6 +229,7 @@ interface MutableMarks {
   readonly runEnd: Set<string>;
   readonly cardRunTime: Map<string, CourierBubbleTime>;
   readonly group: boolean;
+  readonly botFace: boolean;
   readonly authorStart: Set<string>;
   readonly otherPersonRows: Map<string, string | null>;
   unreadFrom: string | null;
@@ -365,7 +371,6 @@ interface Walk {
   /** The bubbles the person had not seen; `null` marks none. */
   readonly unseen: CourierUnseen | null;
   readonly authors: ReadonlyMap<string, string> | null;
-  readonly tellsWriters: boolean;
 }
 
 /** What tells who wrote a person's row, beside the row itself. */
@@ -538,7 +543,7 @@ function walkTurn(
   ) {
     closeRun(walk.run, marks, walk.now);
     walk.run = openRun(side, rowKey, floor, message.id);
-    if (marks.group) marks.authorStart.add(rowKey);
+    if (marks.botFace) marks.authorStart.add(rowKey);
   }
   const run = walk.run;
   for (const segment of message.segments) {
@@ -621,11 +626,11 @@ function walkPersonRow(
 }
 
 /**
- * Whether another person's row is told from the viewer's: in a conversation
- * between two chats, in a team environment's chat with another person's
- * message, here or shown before, and where a connected service brought one.
+ * Whether the rows are drawn as a group chat: a conversation between two
+ * chats, or a team environment's chat with another person's message, here or
+ * shown before.
  */
-function tellsWriters(
+function isGroupChat(
   rows: ReadonlyArray<TranscriptListRow>,
   context: CourierMarksContext,
   authorship: Authorship,
@@ -728,7 +733,7 @@ function walkMessage(
     endRun(walk, marks);
     return;
   }
-  const side = walk.tellsWriters ? personSide(message, authorship) : "you";
+  const side = marks.group ? personSide(message, authorship) : "you";
   walkPersonRow(walk, { key: row.key, at, messageId: message.id, side }, marks);
   if (isPersonBubble(message)) {
     placeTime(
@@ -768,14 +773,15 @@ export function courierThreadMarks(
     ownerUserId: context.ownerUserId,
     settlements: rowSettlements(rows),
   };
-  const writers = tellsWriters(rows, context, authorship);
+  const group = isGroupChat(rows, context, authorship);
   const marks: MutableMarks = {
     dayBefore: new Map(),
     botBubbleTime: new Map(),
     personBubbleTime: new Map(),
     runEnd: new Set(),
     cardRunTime: new Map(),
-    group: writers && (context.authors !== null || context.teamChat),
+    group,
+    botFace: group && (context.authors !== null || context.teamChat),
     authorStart: new Set(),
     otherPersonRows: new Map(),
     unreadFrom: null,
@@ -793,7 +799,6 @@ export function courierThreadMarks(
     },
     unseen: context.unseen,
     authors: context.authors,
-    tellsWriters: writers,
   };
   const now = context.now;
   let previousMessage: ChatMessage | null = null;
@@ -839,6 +844,7 @@ export function courierThreadMarks(
     personBubbleTime: marks.personBubbleTime,
     afterRunEnd: rowsAfter(rows, marks.runEnd),
     group: marks.group,
+    botFace: marks.botFace,
     authorStart: marks.authorStart,
     otherPersonRows: marks.otherPersonRows,
     cardRunTime: marks.cardRunTime,

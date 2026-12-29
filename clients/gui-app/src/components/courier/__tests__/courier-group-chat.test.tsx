@@ -763,7 +763,6 @@ describe("messages from outside, in a bot's thread", () => {
       ),
     ).toEqual(["person"]);
     expect(document.querySelector(MASCOT)).toBeNull();
-    expect(useCourierGroupChatStore.getState().chatIds).not.toHaveProperty(BOT);
   });
 
   it("gives a connection's note the bot's face in a team's chat", async () => {
