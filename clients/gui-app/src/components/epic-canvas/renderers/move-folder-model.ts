@@ -24,6 +24,7 @@ export interface MoveRow {
   readonly key: string;
   readonly source: SourceFolder | null;
   readonly kept: WorktreeBindingEntry | null;
+  readonly wasTargetPrimary: boolean;
   readonly folder: Folder | null;
   readonly choice: WorktreeFolderIntent | null;
   readonly removed: boolean;
@@ -135,6 +136,7 @@ export function moveRows(
       key,
       source,
       kept: edit === undefined && folder !== null ? prior : null,
+      wasTargetPrimary: prior?.isPrimary === true,
       folder,
       choice: folder === null ? null : (edit?.choice ?? null),
       removed: edit === null,
@@ -263,10 +265,19 @@ export interface MovePair {
   readonly intent: WorktreeFolderIntent | null;
 }
 
-export function moveIntent(pairs: readonly MovePair[]): WorktreeIntent {
+export function moveIntent(
+  pairs: readonly MovePair[],
+  edits: MoveEdits,
+): WorktreeIntent | undefined {
   const selected = pairs.filter((pair) => pair.intent !== null);
+  // Only a deliberate removal may omit an edited row, even after a fresh
+  // read loses its folder or worktree.
+  const resolved = new Set(selected.map(({ row }) => row.key));
+  for (const [key, edit] of edits) {
+    if (edit !== null && !resolved.has(key)) return undefined;
+  }
   const primary = (
-    selected.find(({ row }) => row.kept?.isPrimary) ??
+    selected.find(({ row }) => row.wasTargetPrimary) ??
     selected.find(({ row }) => row.source?.isPrimary) ??
     selected.at(0)
   )?.row.key;

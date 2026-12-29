@@ -1,5 +1,11 @@
 import { test, expect } from "@playwright/test";
-import { boxOf, centreOf, fixture, settledLayer } from "./support/fixtures";
+import {
+  boxOf,
+  centreOf,
+  fixture,
+  nextFrames,
+  settledLayer,
+} from "./support/fixtures";
 
 for (const width of [1024, 416]) {
   test(
@@ -96,6 +102,7 @@ test("a second press where a computer was picked cannot choose the late arrival"
   );
   await expect(page.getByText("Checking other computers…")).toHaveCount(0);
   await page.mouse.click(x, y);
+  await nextFrames(page, 2);
   await expect(page.locator("body")).not.toHaveAttribute("data-moved");
   await expect(page.locator("body")).not.toHaveAttribute("data-closed");
   await expect(page.getByRole("option")).toHaveCount(0);
@@ -159,4 +166,24 @@ test("changing Local to New worktree asks which branch to use", async ({
     "data-moved",
     /"workspacePath":"~\/code\/api".*"branch":\{"type":"existing","name":"hotfix"\}/,
   );
+});
+
+test("Escape from a new worktree picker returns to the same Local control", async ({
+  page,
+}) => {
+  await page.goto(fixture("move-dialog"));
+  const localControl = page
+    .getByRole("button", { name: "Choose run location" })
+    .last();
+  await localControl.click();
+  await page.getByRole("menuitem", { name: "New worktree" }).click();
+  await expect(page.getByRole("option", { name: /hotfix/ })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("option", { name: /hotfix/ })).toHaveCount(0);
+  await nextFrames(page, 2);
+  await expect(localControl).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(
+    page.getByRole("menuitem", { name: "New worktree" }),
+  ).toBeVisible();
 });

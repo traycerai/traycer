@@ -391,15 +391,20 @@ export function useMoveWorkspace(
     input,
     draft,
   );
-  const missingDraft = draft.edits.size > 0 && pairs === null;
+  const intent =
+    pairs === null || preparing ? undefined : moveIntent(pairs, draft.edits);
+  const missingDraft = draft.edits.size > 0 && intent === undefined;
   return {
     pairs,
     target,
     needsUpdate,
-    intent: pairs === null || preparing ? undefined : moveIntent(pairs),
+    intent,
     checking,
     blocked: preparing || missingDraft,
-    retry: !checking && !preparing && (missingDraft || failed) ? retry : null,
+    retry:
+      !checking && !preparing && ((missingDraft && pairs === null) || failed)
+        ? retry
+        : null,
     update,
     prepare,
     preparing,

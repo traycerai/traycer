@@ -141,6 +141,7 @@ interface EditableFolderProps {
 
 function EditableFolder(props: EditableFolderProps) {
   const { summary, intent, branches, boundary, emit } = props;
+  const controls = useRef<HTMLDivElement>(null);
   const openBranchAfterMenu = useRef(false);
   const [choosingBranch, setChoosingBranch] = useState(false);
   const { workspacePath, repoIdentifier, isPrimary } = intent;
@@ -206,7 +207,7 @@ function EditableFolder(props: EditableFolderProps) {
   );
   if (!summary.isGitRepo) return <div className={CONTROLS}>{location}</div>;
   return (
-    <div className={CONTROLS}>
+    <div className={CONTROLS} ref={controls}>
       {location}
       {intent.kind !== "worktree" && !choosingBranch ? (
         <FolderBranchControl
@@ -263,7 +264,15 @@ function EditableFolder(props: EditableFolderProps) {
           align="start"
           side="bottom"
           defaultOpen={choosingBranch}
-          onDismiss={() => setChoosingBranch(false)}
+          onDismiss={() => {
+            if (!choosingBranch) return;
+            setChoosingBranch(false);
+            // The temporary branch trigger unmounts on dismissal. Restore the
+            // menu button that opened it instead of leaving focus on the page.
+            controls.current
+              ?.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')
+              ?.focus({ preventScroll: true });
+          }}
           contentClassName={undefined}
           portalContainer={boundary}
           onSelectRow={(row) => {
@@ -294,7 +303,9 @@ export function MoveFolderPairs(props: MoveFolderProps) {
     enabled: true,
   });
   const paths = new Set(
-    pairs.flatMap((p) => (p.intent === null ? [] : [p.intent.workspacePath])),
+    pairs.flatMap(({ row }) =>
+      row.folder === null ? [] : [row.folder.workspacePath],
+    ),
   );
   const recent = (recents.data?.recentWorkspaces ?? []).filter(
     (r) => !paths.has(r.path),
@@ -322,6 +333,9 @@ export function MoveFolderPairs(props: MoveFolderProps) {
         return null;
       const next = new Map<string, { folder: MoveFolder; choice: null }>();
       const selected = new Set(paths);
+      const current = pairs.find((pair) => pair.row.key === key);
+      if (current?.intent === null && current.row.folder !== null)
+        selected.delete(current.row.folder.workspacePath);
       for (const folder of result.folders) {
         if (selected.has(folder.workspacePath)) continue;
         selected.add(folder.workspacePath);
@@ -337,11 +351,28 @@ export function MoveFolderPairs(props: MoveFolderProps) {
   return (
     <>
       {pairs.map(({ row, intent, summary, branches }) => {
-        const path = intent?.workspacePath;
+        const path = row.folder?.workspacePath;
         const pick = () => void locate(row.key, null);
+        const remove =
+          path === undefined ? null : (
+            <button
+              type="button"
+              aria-label={"Move without " + workspaceFolderName(path)}
+              className="inline-flex size-6 shrink-0 items-center justify-center rounded-md hover:bg-foreground/5"
+              onClick={() => update(new Map([[row.key, null]]))}
+            >
+              <CircleMinus className={ICON} aria-hidden />
+            </button>
+          );
         const right =
           intent === null || summary === null || path === undefined ? (
             <div className={cn(CELL, "items-start gap-1 border-dashed px-3")}>
+              {path === undefined ? null : (
+                <div className="flex w-full min-w-0 items-center gap-1.5">
+                  <FolderName path={path} />
+                  {remove}
+                </div>
+              )}
               <span className="text-ui-sm text-muted-foreground">
                 {row.removed
                   ? "Move without this folder"
@@ -362,14 +393,7 @@ export function MoveFolderPairs(props: MoveFolderProps) {
                   <FolderName path={path} />
                   <ChevronDown className={ICON} aria-hidden />
                 </button>
-                <button
-                  type="button"
-                  aria-label={"Move without " + workspaceFolderName(path)}
-                  className="inline-flex size-6 shrink-0 items-center justify-center rounded-md hover:bg-foreground/5"
-                  onClick={() => update(new Map([[row.key, null]]))}
-                >
-                  <CircleMinus className={ICON} aria-hidden />
-                </button>
+                {remove}
               </div>
               <EditableFolder
                 key={path}

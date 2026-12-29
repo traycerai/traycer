@@ -96,7 +96,7 @@ export function Fixture() {
       intent: summary === null ? null : rowIntent(row, summary, branches),
     };
   });
-  const intent = needsUpdate ? undefined : moveIntent(pairs);
+  const intent = needsUpdate ? undefined : moveIntent(pairs, edits);
   return (
     <MoveDialog
       title="Move bot"
@@ -118,7 +118,7 @@ export function Fixture() {
                 update((old) => new Map([...old, ...changes])),
               checking: false,
               preparing: false,
-              blocked: false,
+              blocked: !needsUpdate && intent === undefined,
               prepare: () => Promise.resolve(),
               retry: null,
               target: null,

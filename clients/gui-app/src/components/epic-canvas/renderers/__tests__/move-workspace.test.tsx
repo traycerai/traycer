@@ -43,6 +43,7 @@ vi.mock("@/stores/chats/last-live-chat", () => ({ readLastLiveChat: vi.fn() }));
 const SOURCE_HOST = mockRemoteHostEntry.hostId;
 const TARGET_HOST = mockLocalHostEntry.hostId;
 const REPO = { owner: "acme", repo: "app" };
+const OTHER_REPO = { owner: "acme", repo: "other" };
 const SOURCE_PATH = "/repos/app";
 const TARGET_PATH = "/work/app";
 
@@ -339,6 +340,180 @@ function MoveSurface(props: {
 }
 
 describe("move worktree pairing", () => {
+  it("blocks an explicit import missing after retry until the choice is removed", async () => {
+    const fixture = setup();
+    harness.checkedOut = "other";
+    const { result } = mount(fixture, true);
+    const key = "source:" + SOURCE_PATH;
+    const folder = { workspacePath: TARGET_PATH, repoIdentifier: REPO };
+    const choice = {
+      ...folder,
+      kind: "import" as const,
+      isPrimary: false,
+      worktreePath: kept.worktreePath,
+    };
+    await waitFor(() =>
+      expect(result.current.intent?.entries[0].kind).toBe("worktree"),
+    );
+    act(() => result.current.update(new Map([[key, { folder, choice }]])));
+    expect(result.current.intent?.entries[0]).toMatchObject({
+      kind: "import",
+      worktreePath: kept.worktreePath,
+    });
+
+    harness.failBranches = true;
+    const extra = { workspacePath: "/work/extra", repoIdentifier: OTHER_REPO };
+    harness.repoByPath.set(extra.workspacePath, OTHER_REPO);
+    act(() =>
+      result.current.update(
+        new Map([["added:extra", { folder: extra, choice: null }]]),
+      ),
+    );
+    await waitFor(() => expect(result.current.retry).not.toBeNull());
+    harness.failBranches = false;
+    harness.checkedOut = null;
+    act(() => result.current.retry?.());
+    await waitFor(() => expect(result.current.pairs).toHaveLength(2));
+    expect(result.current.pairs?.[0].intent).toBeNull();
+    expect(result.current.blocked).toBe(true);
+    expect(result.current.intent).toBeUndefined();
+    act(() => result.current.update(new Map([[key, null]])));
+    await waitFor(() =>
+      expect(result.current.intent).toEqual({
+        entries: [{ ...extra, kind: "local", isPrimary: true }],
+      }),
+    );
+    expect(result.current.blocked).toBe(false);
+  });
+
+  it.each(["locate", "remove"])(
+    "blocks a missing added folder until resolved by %s",
+    async (resolution) => {
+      const fixture = setup();
+      harness.sourceEntries = [];
+      harness.absentPaths.add("/work/extra");
+      render(<MoveSurface />, { wrapper: fixture.Wrapper });
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Add folder" }),
+      );
+      act(() =>
+        useRemoteFolderPickerStore
+          .getState()
+          .settle({ kind: "prepare", folderPaths: ["/work/extra"] }),
+      );
+      await screen.findByText("Not available on Office Linux");
+      expect(
+        screen.getByRole("button", { name: "Move" }).matches(":disabled"),
+      ).toBe(true);
+      fireEvent.click(screen.getByRole("button", { name: "Move" }));
+      expect(movePressed).not.toHaveBeenCalled();
+      if (resolution === "remove") {
+        fireEvent.click(
+          screen.getByRole("button", { name: "Move without extra" }),
+        );
+        await waitFor(() =>
+          expect(
+            screen.getByRole("button", { name: "Move" }).matches(":disabled"),
+          ).toBe(false),
+        );
+        fireEvent.click(screen.getByRole("button", { name: "Move" }));
+        expect(movePressed).toHaveBeenCalledWith({ entries: [] });
+        return;
+      }
+      fireEvent.click(
+        screen.getByRole("button", { name: "Locate on this host…" }),
+      );
+      act(() =>
+        useRemoteFolderPickerStore
+          .getState()
+          .settle({ kind: "prepare", folderPaths: ["/work/replacement"] }),
+      );
+      await screen.findByRole("button", { name: "Move without replacement" });
+      fireEvent.click(screen.getByRole("button", { name: "Move" }));
+      expect(movePressed).toHaveBeenCalledWith({
+        entries: [
+          expect.objectContaining({
+            workspacePath: "/work/replacement",
+            isPrimary: true,
+          }),
+        ],
+      });
+    },
+  );
+
+  it.each(["paired", "target-only"])(
+    "keeps a %s destination primary through branch, Local and Locate edits until removed",
+    async (pairing) => {
+      const fixture = setup();
+      const folder = {
+        workspacePath: "/work/other",
+        repoIdentifier: OTHER_REPO,
+      };
+      const replacement = { ...folder, workspacePath: "/work/replacement" };
+      const secondary = {
+        ...keptLocal,
+        repoIdentifier: OTHER_REPO,
+        workspacePath: "/repos/other",
+        isPrimary: false,
+      };
+      if (pairing === "paired") harness.sourceEntries.push(secondary);
+      for (const row of [folder, replacement, secondary])
+        harness.repoByPath.set(row.workspacePath, OTHER_REPO);
+      harness.readTarget.mockResolvedValue({
+        binding: {
+          entries: [
+            { ...keptLocal, isPrimary: false },
+            { ...keptLocal, ...folder },
+          ],
+        },
+        missingWorktreePaths: [],
+      });
+
+      const { result } = mount(fixture, true);
+      const key =
+        pairing === "paired"
+          ? "source:" + secondary.workspacePath
+          : "kept:" + folder.workspacePath;
+      const expectPrimary = (workspacePath: string, kind: string) =>
+        expect(result.current.intent?.entries).toMatchObject([
+          { workspacePath: TARGET_PATH, isPrimary: false },
+          { workspacePath, kind, isPrimary: true },
+        ]);
+      await waitFor(() => expectPrimary(folder.workspacePath, "local"));
+
+      const worktree = {
+        ...folder,
+        kind: "worktree" as const,
+        isPrimary: false,
+        scripts: null,
+        branch: { type: "existing" as const, name: "feature" },
+      };
+      act(() =>
+        result.current.update(new Map([[key, { folder, choice: worktree }]])),
+      );
+      expectPrimary(folder.workspacePath, "worktree");
+
+      const local = { ...folder, kind: "local" as const, isPrimary: false };
+      act(() =>
+        result.current.update(new Map([[key, { folder, choice: local }]])),
+      );
+      expectPrimary(folder.workspacePath, "local");
+
+      act(() =>
+        result.current.update(
+          new Map([[key, { folder: replacement, choice: null }]]),
+        ),
+      );
+      await waitFor(() => expectPrimary(replacement.workspacePath, "local"));
+      act(() => result.current.update(new Map([[key, null]])));
+      await waitFor(() =>
+        expect(result.current.intent?.entries).toMatchObject([
+          { workspacePath: TARGET_PATH, isPrimary: true },
+        ]),
+      );
+    },
+  );
+
   it("replaces all folder controls on a 1.2 computer and never carries edits across computers", async () => {
     const fixture = setup();
     const older = hostScopeOptionFixture({ hostId: "older", name: "Home Mac" });
