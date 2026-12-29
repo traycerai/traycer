@@ -701,6 +701,7 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
       # Compared with the last push this workflow PASSED on, as
       # `macos-packaging-changes` does, so a red merge is not forgotten by the
@@ -954,6 +955,7 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
       # A push run is compared with the last push this workflow PASSED on, not
       # with the push before it. A team PR is not tested before it merges, so a
@@ -1080,9 +1082,10 @@ jobs:
   # launchctl-adjacent test forces `process.platform` OFF darwin internally, so
   # nothing in this job can touch the runner's real launchd/BTM state.
   #
-  # The Electron zips the pack downloads are the one cache here: 235 MB restores
-  # in 2 s. Bun's package cache is not: its 885 MB took 138 s to restore, and
-  # the install it replaces takes under 30 s uncached.
+  # Restores two small caches: the Electron zips the pack downloads (235 MB, 2 s)
+  # and the compiled renderer modules `pre-commit.yml`'s `build` lane saved on
+  # `main`. Bun's package cache is left out: its 885 MB took 138 s to restore,
+  # and the install it replaces takes under 30 s uncached.
   #
   # It runs when `macos-packaging-changes` says the change touches what it
   # covers. It is not a required check, so a skipped run holds no pull
@@ -1153,6 +1156,14 @@ jobs:
         with:
           path: ~/Library/Caches/electron
           key: electron-${{ runner.os }}-${{ steps.electron.outputs.version }}
+      - name: Restore the compiled renderer modules
+        if: ${{ !inputs.cold }}
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: .nx/react-compiler-cache
+          key: Linux-nx-build-${{ hashFiles('bun.lock') }}-${{ github.sha }}
+          restore-keys: |
+            Linux-nx-build-${{ hashFiles('bun.lock') }}-
       # Every file the suite marks darwin-only, and the files that reach a
       # production branch macOS takes and Linux does not without forcing
       # `process.platform`: the shortcut, window and preload branches, and the
@@ -1176,8 +1187,10 @@ jobs:
         working-directory: clients/shared
         run: bunx vitest run __tests__/exec-sync-stderr.test.ts
       - name: Real electron-builder packaging test
-        run: bun run test:packaging
         working-directory: clients/desktop
+        env:
+          TRAYCER_REACT_COMPILER_CACHE_DIR: ${{ !inputs.cold && format('{0}/.nx/react-compiler-cache', github.workspace) || '' }}
+        run: bun run test:packaging
       - name: Assert cold census tool steps executed
         if: inputs.cold
         shell: bash
