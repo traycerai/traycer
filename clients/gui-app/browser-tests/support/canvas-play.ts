@@ -43,6 +43,13 @@ export interface PlayProbe {
   readonly isBoardReloadReadComplete: () => boolean;
   readonly publishStampedBoardA: () => boolean;
   readonly changeStylesheet: () => void;
+  /** With `?teammate`, someone else changes boards and the reading order. */
+  readonly changeAsTeammate: (change: {
+    readonly boards: Readonly<
+      Record<string, Readonly<Record<string, string | number>>>
+    >;
+    readonly order: readonly string[];
+  }) => void;
   /** With `?teammate`, someone else drags these; none ends their drag. */
   readonly dragAsTeammate: (items: readonly TeammateDragItem[]) => void;
   readonly serve: (url: string) => Promise<{

@@ -75,6 +75,13 @@ export function outsideCategory({
     : "message";
 }
 
+/** Whether a person wrote it, rather than the service reporting an event. */
+export function isWrittenByPerson(
+  category: OutsideArrival["category"],
+): boolean {
+  return category === "message" || category === "comment";
+}
+
 function incidentService(facts: readonly string[]): string {
   const last = facts.at(-1);
   return facts.length < 2 ||

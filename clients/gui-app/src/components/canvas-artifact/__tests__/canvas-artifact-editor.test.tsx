@@ -272,8 +272,9 @@ interface Mounted {
 
 function editorElement(
   store: FixtureCanvasStore,
-  sourceForBoard: Mounted["sourceForBoard"],
+  sourceForBoard: (path: string) => SandboxSource | null,
   frameEvents: CanvasFrameEvents | null,
+  liveSlotBudget: number,
 ): ReactNode {
   return (
     <CanvasArtifactEditor
@@ -283,7 +284,7 @@ function editorElement(
       sourceForBoard={sourceForBoard}
       boardFiles={null}
       frameEvents={frameEvents}
-      liveSlotBudget={0}
+      liveSlotBudget={liveSlotBudget}
       boardByteLengths={null}
     />
   );
@@ -299,7 +300,7 @@ function mountEditorWrapped(
   );
   render(
     <TooltipProvider>
-      {wrap(editorElement(store, sourceForBoard, frameEvents))}
+      {wrap(editorElement(store, sourceForBoard, frameEvents, 0))}
     </TooltipProvider>,
   );
   return { store, sourceForBoard };
@@ -556,6 +557,51 @@ describe("CanvasArtifactEditor opening a board in full view", () => {
     expect(screen.getByRole("button", { name: "Back to canvas" })).toBeTruthy();
     expect(document.activeElement).toBe(
       screen.getByRole("button", { name: "Expand" }),
+    );
+  });
+});
+
+// A board that full view has run stays loaded as another page is shown, and is
+// drawn among the boards in reading order: before that page's own.
+describe("CanvasArtifactEditor boards of another page, still loaded", () => {
+  const PRICING = "boards/pricing.html";
+  const threeThenOne: CanvasFixtureFile = {
+    ...file,
+    boards: {
+      ...file.boards,
+      [PRICING]: { x: 2100, y: 0, w: 640, h: 480, title: "Pricing" },
+    },
+    notes: {
+      "note-2": {
+        type: "sticky",
+        page: "page-2",
+        x: 100,
+        y: 200,
+        text: "on specs",
+      },
+    },
+    order: [HOME, CHECKOUT, PRICING, DETAILS],
+  };
+
+  it("keeps a note above the shown page's board", () => {
+    render(
+      <TooltipProvider>
+        {editorElement(storeFromFixture(threeThenOne), () => null, null, 8)}
+      </TooltipProvider>,
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Play Home fullscreen" }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Next board" }));
+    fireEvent.click(screen.getByRole("button", { name: "Next board" }));
+    fireEvent.click(screen.getByRole("button", { name: "Back to canvas" }));
+    openPageMenu();
+    fireEvent.click(screen.getByRole("button", { name: "Details" }));
+
+    // Still loaded, with the other page shown.
+    expect(flow.nodes.map((node) => node.id)).toContain(`board:${PRICING}`);
+    expect(nodeNamed("note:note-2").zIndex).toBeGreaterThan(
+      nodeNamed(`board:${DETAILS}`).zIndex ?? 0,
     );
   });
 });
@@ -1529,13 +1575,13 @@ describe("CanvasArtifactEditor late resize commits", () => {
     );
     const { rerender } = render(
       <TooltipProvider>
-        {editorElement(first, sourceForBoard, null)}
+        {editorElement(first, sourceForBoard, null, 0)}
       </TooltipProvider>,
     );
     const gestureStart = resizeEndAtGestureStart(`board:${HOME}`);
     rerender(
       <TooltipProvider>
-        {editorElement(second, sourceForBoard, null)}
+        {editorElement(second, sourceForBoard, null, 0)}
       </TooltipProvider>,
     );
 
@@ -1583,6 +1629,7 @@ describe("CanvasArtifactEditor clicking a board", () => {
           store,
           sourceForBoard,
           canvasFrameEvents({ onBoardSelect }),
+          0,
         )}
       </TooltipProvider>
     );
@@ -1999,6 +2046,7 @@ describe("CanvasArtifactEditor where a page's view lands", () => {
           store,
           vi.fn<(path: string) => SandboxSource | null>(() => null),
           null,
+          0,
         )}
       </TooltipProvider>,
     );
