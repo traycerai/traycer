@@ -722,6 +722,31 @@ describe("courierThreadMarks, an answer to a request", () => {
     });
   }
 
+  it("stays another person's in a personal chat a connected service brought a message to, as an older Slack message does, with no face for the bot", () => {
+    const outside: ChatMessage = {
+      ...teammate(3, START + 3 * MINUTE, "slack:dan-kim"),
+      externalMessage: {
+        sender: { displayName: "Dan Kim", provider: "slack" },
+        replyable: true,
+        late: false,
+      },
+    };
+    const marks = courierThreadMarks(
+      [
+        ...answered("member"),
+        outside,
+        slackFrom(4, null, START + 4 * MINUTE),
+        bot(5, START + 5 * MINUTE, [text("a")]),
+      ].map(row),
+      { ...CONTEXT, viewerUserId: OWNER, ownerUserId: OWNER },
+    );
+
+    expect(marks.group).toBe(false);
+    const others = [requestAnswerMessageId("r1"), "message-3", "message-4"];
+    expect([...marks.otherPersonRows.keys()]).toEqual(others);
+    expect([...marks.authorStart]).toEqual(others);
+  });
+
   it("is another person's, unnamed and on its own run, when a member answered and the viewer owns the chat", () => {
     const marks = marksFor(answered("member"), OWNER);
 

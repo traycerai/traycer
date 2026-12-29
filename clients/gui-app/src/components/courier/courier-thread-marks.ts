@@ -75,8 +75,8 @@ export interface CourierThreadMarks {
    * List key of each message another person wrote, with their member id:
    * `null` for someone the chat cannot name, a Slack author with no linked
    * member, or a member who answered one of the bot's requests whose record
-   * does not say which. In a personal chat only a message from a connected
-   * service is one.
+   * does not say which. A personal chat has them only where a connected
+   * service brought a person's message.
    */
   readonly otherPersonRows: ReadonlyMap<string, string | null>;
   /**
@@ -365,6 +365,7 @@ interface Walk {
   /** The bubbles the person had not seen; `null` marks none. */
   readonly unseen: CourierUnseen | null;
   readonly authors: ReadonlyMap<string, string> | null;
+  readonly tellsWriters: boolean;
 }
 
 /** What tells who wrote a person's row, beside the row itself. */
@@ -474,6 +475,7 @@ const activityWriters = new WeakMap<object, boolean>();
 function holdsOtherPersonMessage(
   row: TranscriptListRow,
   authorship: Authorship,
+  teamChat: boolean,
 ): boolean {
   if (row.kind !== "hydrated") return false;
   if (row.activity?.content.kind === "head") {
@@ -490,6 +492,9 @@ function holdsOtherPersonMessage(
     return written;
   }
   if (row.model.role !== "user") return false;
+  // A fork can carry its source's members. A message from a connected service
+  // still has an outside author, even on a personal computer.
+  if (!teamChat && row.model.externalMessage === undefined) return false;
   return (
     !isExternalNoteLine(row.model) &&
     row.model.externalMessage?.webhook === undefined &&
@@ -616,20 +621,21 @@ function walkPersonRow(
 }
 
 /**
- * Whether the rows are drawn as a group chat: a conversation between two
- * chats, or a team environment's chat with another person's message, here or
- * shown before.
+ * Whether another person's row is told from the viewer's: in a conversation
+ * between two chats, in a team environment's chat with another person's
+ * message, here or shown before, and where a connected service brought one.
  */
-function isGroupChat(
+function tellsWriters(
   rows: ReadonlyArray<TranscriptListRow>,
   context: CourierMarksContext,
   authorship: Authorship,
 ): boolean {
   return (
     context.authors !== null ||
-    (context.teamChat &&
-      (context.group ||
-        rows.some((row) => holdsOtherPersonMessage(row, authorship))))
+    (context.teamChat && context.group) ||
+    rows.some((row) =>
+      holdsOtherPersonMessage(row, authorship, context.teamChat),
+    )
   );
 }
 
@@ -722,12 +728,7 @@ function walkMessage(
     endRun(walk, marks);
     return;
   }
-  // In a personal chat only a message from a connected service is another
-  // person's: a fork can carry its source's members.
-  const side =
-    marks.group || message.externalMessage !== undefined
-      ? personSide(message, authorship)
-      : "you";
+  const side = walk.tellsWriters ? personSide(message, authorship) : "you";
   walkPersonRow(walk, { key: row.key, at, messageId: message.id, side }, marks);
   if (isPersonBubble(message)) {
     placeTime(
@@ -767,13 +768,14 @@ export function courierThreadMarks(
     ownerUserId: context.ownerUserId,
     settlements: rowSettlements(rows),
   };
+  const writers = tellsWriters(rows, context, authorship);
   const marks: MutableMarks = {
     dayBefore: new Map(),
     botBubbleTime: new Map(),
     personBubbleTime: new Map(),
     runEnd: new Set(),
     cardRunTime: new Map(),
-    group: isGroupChat(rows, context, authorship),
+    group: writers && (context.authors !== null || context.teamChat),
     authorStart: new Set(),
     otherPersonRows: new Map(),
     unreadFrom: null,
@@ -791,6 +793,7 @@ export function courierThreadMarks(
     },
     unseen: context.unseen,
     authors: context.authors,
+    tellsWriters: writers,
   };
   const now = context.now;
   let previousMessage: ChatMessage | null = null;
