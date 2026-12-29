@@ -248,6 +248,10 @@ import {
   epicIndexDeleteSubtreeResponseSchema,
 } from "@traycer/protocol/host/epic/index-delete";
 import {
+  epicIndexReadRequestSchema,
+  epicIndexReadResultSchema,
+} from "@traycer/protocol/host/epic/index-read";
+import {
   epicIndexCanExportSelectionRequestSchema,
   epicIndexCanExportSelectionResponseSchema,
   epicIndexFirstOpenableRequestSchema,
@@ -2241,6 +2245,14 @@ export const epicListChatRecordsUpgradeV117ToV118 = defineUpgradePath<
   to: epicListChatRecordsV118.schemaVersion,
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => response,
+});
+
+// Bounded windows and ids read from the selected task's artifact index.
+export const epicIndexReadV10 = defineRpcContract({
+  method: "epic.index.read",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: epicIndexReadRequestSchema,
+  responseSchema: epicIndexReadResultSchema,
 });
 
 // The artifact index questions (`index-questions.ts`), answered by the
