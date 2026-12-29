@@ -34,9 +34,10 @@ import {
 export const CLIENT_SERVED_STREAM_MAJORS: ServedStreamVersionsByMethod = {
   /**
    * This client reads the released state/index pair, through status 1.6, and
-   * the words beside a comment's quote, which state 1.10 carries.
+   * the place of a comment from a shared page: the words beside its quote in
+   * state 1.10, and the board it is on in 1.11.
    */
-  "epic.state.subscribe": { latestMinorByMajor: { 1: 10, 2: 0 } },
+  "epic.state.subscribe": { latestMinorByMajor: { 1: 11, 2: 0 } },
   "epic.status.subscribe": { latestMinorByMajor: { 1: 6 } },
   /**
    * `@2` only: this client has no `@1` half. The registry still installs `@1`

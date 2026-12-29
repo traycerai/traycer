@@ -569,10 +569,12 @@ import {
   commentsListThreadsV13,
   commentsListThreadsV14,
   commentsListThreadsV15,
+  commentsListThreadsV16,
   commentsListThreadsUpgradeV11ToV12,
   commentsListThreadsUpgradeV12ToV13,
   commentsListThreadsUpgradeV13ToV14,
   commentsListThreadsUpgradeV14ToV15,
+  commentsListThreadsUpgradeV15ToV16,
   commentsListThreadsUpgradeV10ToV11,
   commentsSetThreadStatusV10,
 } from "@traycer/protocol/host/comments/contracts";
@@ -1164,10 +1166,12 @@ import {
   epicListCommentThreadsV13,
   epicListCommentThreadsV14,
   epicListCommentThreadsV15,
+  epicListCommentThreadsV16,
   epicListCommentThreadsUpgradeV11ToV12,
   epicListCommentThreadsUpgradeV12ToV13,
   epicListCommentThreadsUpgradeV13ToV14,
   epicListCommentThreadsUpgradeV14ToV15,
+  epicListCommentThreadsUpgradeV15ToV16,
   epicListCommentThreadsUpgradeV10ToV11,
   epicReadChatAttachmentUpgradeV10ToV11,
   epicReadChatAttachmentV10,
@@ -1270,6 +1274,7 @@ import {
   epicStateSubscribeV18,
   epicStateSubscribeV19,
   epicStateSubscribeV110,
+  epicStateSubscribeV111,
   epicStateSubscribeV20,
   epicStateSubscribeV21,
 } from "@traycer/protocol/host/epic/state-subscribe";
@@ -9170,7 +9175,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
   "comments.listThreads": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 5,
+      latestMinor: 6,
       versions: {
         0: {
           contract: commentsListThreadsV10,
@@ -9202,6 +9207,10 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
         5: {
           contract: commentsListThreadsV15,
           upgradeFromPreviousVersion: commentsListThreadsUpgradeV14ToV15,
+        },
+        6: {
+          contract: commentsListThreadsV16,
+          upgradeFromPreviousVersion: commentsListThreadsUpgradeV15ToV16,
         },
       },
       downgradePathsFromLatest: {},
@@ -11516,7 +11525,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   "epic.listCommentThreads": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 5,
+      latestMinor: 6,
       versions: {
         0: {
           contract: epicListCommentThreadsV10,
@@ -11546,6 +11555,10 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
         5: {
           contract: epicListCommentThreadsV15,
           upgradeFromPreviousVersion: epicListCommentThreadsUpgradeV14ToV15,
+        },
+        6: {
+          contract: epicListCommentThreadsV16,
+          upgradeFromPreviousVersion: epicListCommentThreadsUpgradeV15ToV16,
         },
       },
       downgradePathsFromLatest: {},
@@ -17970,7 +17983,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
   // released floor (`released-floor.ts`), which is fail-closed on the name set.
   "epic.state.subscribe": {
     1: {
-      latestMinor: 10,
+      latestMinor: 11,
       versions: {
         0: {
           contract: epicStateSubscribeV10,
@@ -18003,6 +18016,8 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
         9: { contract: epicStateSubscribeV19 },
         // 1.10's thread rows gain the words beside a quote.
         10: { contract: epicStateSubscribeV110 },
+        // 1.11's thread rows gain the board a spot is on.
+        11: { contract: epicStateSubscribeV111 },
       },
     },
     // `@2` drops the artifact rows and tombstones, which ride

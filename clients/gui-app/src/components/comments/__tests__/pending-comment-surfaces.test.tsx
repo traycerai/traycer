@@ -26,6 +26,7 @@ import type {
   CreateCommentThreadResponse,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import { CanvasCommentPointPins } from "@/components/canvas-artifact/canvas-comments";
+import { CanvasFrameRegistry } from "@/components/canvas-artifact/canvas-frame-registry";
 import {
   disposeBridges,
   realBridge,
@@ -245,6 +246,8 @@ describe("the canvas pins", () => {
               hostId: "host-1",
               viewTabId: "tab-1",
             }}
+            registry={new CanvasFrameRegistry()}
+            boards={new Map()}
             page="p1"
             viewport={{ x: 0, y: 0, zoom: 1 }}
             notes={new Map()}
@@ -281,6 +284,8 @@ describe("the canvas pins", () => {
           hostId: "host-1",
           viewTabId: "tab-1",
         }}
+        registry={new CanvasFrameRegistry()}
+        boards={new Map()}
         page="p1"
         viewport={{ x: 0, y: 0, zoom: 1 }}
         notes={
@@ -844,6 +849,8 @@ describe("a comment that is listed before its save is answered", () => {
             hostId: "host-1",
             viewTabId: "tab-1",
           }}
+          registry={new CanvasFrameRegistry()}
+          boards={new Map()}
           page="p1"
           viewport={{ x: 0, y: 0, zoom: 1 }}
           notes={new Map()}
