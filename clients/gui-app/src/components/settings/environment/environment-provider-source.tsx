@@ -43,7 +43,7 @@ import {
   PROVIDERS_COPY,
   PROVIDER_TAB_ORDER,
   type ProviderTabKey,
-  providerSupportsManagedProfiles,
+  providerSupportsPersonalProfileSignIn,
 } from "@/components/settings/panels/provider-settings-tabs";
 import {
   useTeamViewingHostWithInventoryRetention,
@@ -356,7 +356,11 @@ function EnvironmentProviders(
       setProviderId(request.providerId);
       setPreferredTab("usage");
       if (personal && request.profileId !== AMBIENT_PROFILE_ID_SENTINEL) {
-        if (canEditSignIns) setPersonalLogin(request);
+        if (
+          canEditSignIns &&
+          providerSupportsPersonalProfileSignIn(request.providerId)
+        )
+          setPersonalLogin(request);
         return;
       }
       const allowed =
@@ -957,7 +961,7 @@ function resolveEnvironmentProviderTabState(args: {
     providerId: args.providerId,
     keyAvailable: args.keyData?.profileSyncEnabled !== false,
   });
-  const defaultTab = providerSupportsManagedProfiles(args.providerId)
+  const defaultTab = providerSupportsPersonalProfileSignIn(args.providerId)
     ? "usage"
     : (tabs[0] ?? "general");
   const activeTab =
@@ -982,7 +986,7 @@ function resolvePersonalProfileSignIn(args: {
   if (
     !args.personal ||
     !args.canEditSignIns ||
-    !providerSupportsManagedProfiles(args.providerId)
+    !providerSupportsPersonalProfileSignIn(args.providerId)
   ) {
     return undefined;
   }

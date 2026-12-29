@@ -1,5 +1,13 @@
 import { useId, useRef, useState, type ReactNode } from "react";
 import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
+import { useQueryClient } from "@tanstack/react-query";
+import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
+import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
+import { kiroProfileAvailable } from "@/components/providers/provider-signin-availability";
+import { readHostMethodSupport } from "@/hooks/host/use-host-supports-method";
+import type { HostDispatchAdmission } from "@/hooks/host/use-host-query";
+import type { HostRpcRegistry } from "@/lib/host";
+import { providersListQueryKey } from "@/lib/query-keys/providers-query-keys";
 import { providersMutationKeys } from "@/lib/query-keys";
 import { Button } from "@/components/ui/button";
 import {
@@ -17,7 +25,33 @@ import { useSetProviderProfileApiKey } from "@/hooks/providers/use-set-provider-
 import { useSubmittedSecretInput } from "@/hooks/use-submitted-secret-input";
 import { LocalProviderSignInDialog } from "./local-provider-sign-in-dialog";
 
+// A new report can arrive while creation or terminal sign-in waits in the host queue.
+function useKiroProfileAdmission(
+  hostId: string,
+): () => Promise<HostDispatchAdmission> {
+  const queryClient = useQueryClient();
+  return () =>
+    Promise.resolve({
+      signal: guardHostDispatch(AbortSignal.any([]), () => {
+        const report = queryClient.getQueryState<
+          ResponseOfMethod<HostRpcRegistry, "providers.list">
+        >(providersListQueryKey(hostId));
+        if (report?.status !== "success") return false;
+        const current = report.data?.providers.find(
+          (provider) => provider.providerId === "kiro",
+        );
+        return (
+          current !== undefined &&
+          kiroProfileAvailable(current) &&
+          readHostMethodSupport(hostId, "providers.createKiroProfile") === true
+        );
+      }),
+      release: () => {},
+    });
+}
+
 interface KiroSignInProps {
+  readonly canStart: boolean;
   readonly hostId: string;
   readonly state: ProviderCliState;
   readonly onClose: () => void;
@@ -26,13 +60,14 @@ interface KiroSignInProps {
 export function KiroProfileSignIn(
   props: KiroSignInProps & { readonly profileId: string },
 ): ReactNode {
+  const admitStart = useKiroProfileAdmission(props.hostId);
   return (
     <LocalProviderSignInDialog
       {...props}
       hostName="this computer"
       mode="terminal"
-      canRetry
-      admitScopedStart={null}
+      canRetry={props.canStart}
+      admitScopedStart={admitStart}
       beforeWrite={null}
     />
   );
@@ -50,8 +85,10 @@ export function KiroProfileDialog(
   const id = useId();
   const submitting = useRef(false);
   const client = useHostClientForHostId(props.hostId);
+  const admitDispatch = useKiroProfileAdmission(props.hostId);
   const create = useHostScopedMutationForClient(client, {
     method: "providers.createKiroProfile",
+    admitDispatch,
     mutationKey: providersMutationKeys.createKiroProfile(),
     errorMessage: "Couldn't add the Kiro account.",
     errorToastDetail: true,
@@ -63,13 +100,13 @@ export function KiroProfileDialog(
   const save = useSetProviderProfileApiKey(
     submitted.read,
     submitted.clear,
-    props.onClose,
+    undefined,
   );
-  const busy = create.isPending || save.isPending;
+  const busy = !props.canStart || create.isPending || save.isPending;
   if (profileId !== null && terminal)
     return <KiroProfileSignIn {...props} profileId={profileId} />;
   const add = (): void => {
-    if (submitting.current || !label.trim()) return;
+    if (busy || submitting.current || !label.trim()) return;
     submitting.current = true;
     create.mutate(
       { label: label.trim() },
@@ -85,13 +122,15 @@ export function KiroProfileDialog(
     );
   };
   const addKey = (): void => {
-    if (submitting.current || profileId === null || !key.trim()) return;
+    if (busy || submitting.current || profileId === null || !key.trim()) return;
     submitting.current = true;
     submitted.set(key.trim());
     setKey("");
     save.mutate(
       { providerId: "kiro", profileId },
       {
+        // Per-call callbacks detach when this dialog closes. Invalidation stays on the mutation.
+        onSuccess: props.onClose,
         onSettled: () => {
           submitting.current = false;
         },

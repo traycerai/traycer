@@ -5721,6 +5721,150 @@ describe("<ProvidersSettingsPanel />", () => {
     ).toBeNull();
   });
 
+  function kiroWithManagedAccount(): ProviderCliState {
+    return providerState({
+      providerId: "kiro",
+      selected: { kind: "bundled" },
+      candidates: [
+        {
+          kind: "bundled",
+          path: "/opt/traycer/bin/kiro-cli",
+          version: "3.14.0",
+          available: true,
+          versionPending: false,
+        },
+      ],
+      envOverrides: [],
+      profiles: [
+        profile({
+          profileId: "managed-1",
+          kind: "managed",
+          label: "Work",
+          email: null,
+          tier: null,
+          authStatus: "unauthenticated",
+          duplicateOfProfileId: null,
+          ambientDriftNotice: null,
+        }),
+      ],
+    });
+  }
+
+  it("blocks Kiro account creation and managed sign-in when the provider turns off", () => {
+    const state = kiroWithManagedAccount();
+    providerMocks.listResult.data = { providers: [state] };
+    const panel = () => (
+      <TooltipProvider>
+        <ProvidersSettingsPanel />
+      </TooltipProvider>
+    );
+    const view = render(panel());
+    openProfilesTab();
+    const action = (name: string) =>
+      screen.getByRole<HTMLButtonElement>("button", { name });
+    expect(action("Sign in").disabled).toBe(false);
+    fireEvent.click(action("Add a profile"));
+    fireEvent.change(screen.getByLabelText("Account name"), {
+      target: { value: "Other" },
+    });
+    providerMocks.listResult.data = {
+      providers: [{ ...state, enabled: false }],
+    };
+    view.rerender(panel());
+    expect(action("Add account").disabled).toBe(true);
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(action("Add a profile").disabled).toBe(true);
+    expect(action("Sign in").disabled).toBe(true);
+  });
+
+  function renderKiroAccounts() {
+    const sent = Promise.withResolvers<void>();
+    const held = Promise.withResolvers<void>();
+    recordNegotiatedHostManifest(hostScopeMocks.hostId, {
+      "providers.createKiroProfile": { major: 1, minor: 0 },
+      "providers.setProfileApiKey": { major: 1, minor: 0 },
+    });
+    const { client, messenger } = buildEnvironmentClient({
+      hostId: hostScopeMocks.hostId,
+      handlers: {
+        "providers.createKiroProfile": () => ({ profileId: "managed-2" }),
+        "providers.setProfileApiKey": async ({ profileId }) => {
+          sent.resolve();
+          await held.promise;
+          return { profileId, apiKey: { supported: true, configured: true } };
+        },
+      },
+    });
+    providerMocks.liveClient = client;
+    providerMocks.realStartLogin = true;
+    providerMocks.listResult.data = { providers: [kiroWithManagedAccount()] };
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(
+      providersListQueryKey(hostScopeMocks.hostId),
+      providerMocks.listResult.data,
+    );
+    rtlRender(
+      <QueryClientProvider client={queryClient}>
+        <TooltipProvider>
+          <ProvidersSettingsPanel />
+        </TooltipProvider>
+      </QueryClientProvider>,
+    );
+    openProfilesTab();
+    const openAccount = (value: string) => {
+      fireEvent.click(screen.getByRole("button", { name: "Add a profile" }));
+      fireEvent.change(screen.getByLabelText("Account name"), {
+        target: { value },
+      });
+    };
+    return { openAccount, queryClient, sent, held, messenger };
+  }
+
+  it("rechecks the Kiro host report before dispatching from a stale dialog", async () => {
+    const { openAccount, queryClient, messenger } = renderKiroAccounts();
+    openAccount("Work two");
+    // The host report arrives before the panel redraws.
+    queryClient.setQueryData(providersListQueryKey(hostScopeMocks.hostId), {
+      providers: [{ ...kiroWithManagedAccount(), cliBinaryResolved: false }],
+      native: null,
+    });
+    fireEvent.keyDown(screen.getByLabelText("Account name"), { key: "Enter" });
+    await within(screen.getByRole("dialog")).findByRole("alert");
+    expect(
+      messenger.calls.some(
+        (call) => call.method === "providers.createKiroProfile",
+      ),
+    ).toBe(false);
+  });
+
+  it("preserves a second Kiro draft when a dismissed account's key save finishes", async () => {
+    const { openAccount, queryClient, sent, held } = renderKiroAccounts();
+    openAccount("First");
+    fireEvent.click(screen.getByRole("button", { name: "Add account" }));
+    fireEvent.change(
+      await within(screen.getByRole("dialog")).findByLabelText("API key"),
+      { target: { value: "synthetic-profile-api-key" } },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Save key" }));
+    await sent.promise;
+    fireEvent.keyDown(document, { key: "Escape" });
+    openAccount("Second");
+    const listKey = providersListQueryKey(hostScopeMocks.hostId);
+    queryClient.setQueryData(listKey, providerMocks.listResult.data);
+    held.resolve();
+    await waitFor(() =>
+      expect(
+        queryClient.isMutating({
+          mutationKey: providersMutationKeys.setProfileApiKey(),
+        }),
+      ).toBe(0),
+    );
+    expect(queryClient.getQueryState(listKey)?.isInvalidated).toBe(true);
+    expect(screen.getByLabelText<HTMLInputElement>("Account name").value).toBe(
+      "Second",
+    );
+  });
+
   it.each([
     { providerId: "kiro", label: "Kiro" },
     { providerId: "cursor", label: "Cursor" },

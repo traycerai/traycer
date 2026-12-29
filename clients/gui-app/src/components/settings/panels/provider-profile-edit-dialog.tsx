@@ -775,6 +775,7 @@ export function ProfileEditDialog(props: ProfileEditDialogProps): ReactNode {
     return props.open && hostId !== null ? (
       <KiroProfileSignIn
         key={hostId}
+        canStart={props.canOauth}
         state={props.state}
         hostId={hostId}
         profileId={props.profile.profileId}

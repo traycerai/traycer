@@ -149,7 +149,10 @@ import {
 } from "@/components/providers/provider-profile-model";
 import { LOCAL_SIGN_IN_LABEL } from "@traycer/protocol/host/agent/gui/profile-label";
 import { AMBIENT_PROFILE_ID_SENTINEL } from "@traycer/protocol/host/agent/shared";
-import { providerCanStartProfileOauth } from "@/components/providers/provider-signin-availability";
+import {
+  kiroProfileAvailable,
+  providerCanStartProfileOauth,
+} from "@/components/providers/provider-signin-availability";
 import {
   readLocalProviderSignInMode,
   useLocalProviderSignInMode,
@@ -1445,14 +1448,7 @@ function ProviderDetail({
     providerId === "kiro"
       ? canCreateKiroProfile &&
         accountHost !== null &&
-        state.candidates.some(
-          (candidate) =>
-            candidate.kind === state.selected.kind &&
-            (state.selected.kind !== "custom" ||
-              state.selected.path === candidate.path) &&
-            candidate.available &&
-            /^(?:kiro-cli )?v?3\./.test(candidate.version ?? ""),
-        )
+        kiroProfileAvailable(state)
       : providerCanStartProfileOauth(state, isSelectedHostLocal);
   const shouldStartInReauth = startsFocusedProfileReauth({
     initialSignIn,
@@ -1541,6 +1537,7 @@ function ProviderDetail({
       {addProfileOpen && providerId === "kiro" && accountHost !== null ? (
         <KiroProfileDialog
           key={accountHost}
+          canStart={canAddProfile}
           state={state}
           hostId={accountHost}
           onCreated={setSelectedProfileId}
