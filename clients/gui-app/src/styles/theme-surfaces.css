@@ -30,7 +30,9 @@
   :where([data-appearance="tooltip"], [data-appearance="callout"])
 ),
 [data-slot="dropdown-menu-content"],
-[data-slot="dropdown-menu-sub-content"],
+[data-slot="dropdown-menu-sub-content"]:not(
+  :where([data-appearance="tooltip"])
+),
 [data-slot="context-menu-content"],
 [data-slot="context-menu-sub-content"],
 [data-slot="select-content"],
@@ -58,7 +60,8 @@
 [data-composer-shell][data-composer-expanded] {
   background-color: var(--card);
 }
-[data-composer-editor] {
+[data-composer-editor],
+[data-composer-draft-space] {
   font-family: var(--traycer-font-prompt, var(--traycer-font-ui));
   font-size: var(--prompt-font-size, inherit);
   font-variant-ligatures: var(--appearance-ligatures, normal);

@@ -435,7 +435,6 @@ describe("a remembered chat tab once the lists answer", () => {
       ],
       true,
       VIEWER_ID,
-      MARK_HOST_ID,
     );
     if (ahead === null) throw new Error("the row is the viewer's own");
 

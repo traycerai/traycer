@@ -1,9 +1,15 @@
+import { LocalHostStartDialog } from "@/components/host/local-host-start-dialog";
 import { useRef } from "react";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
 
 import { HostRestartSessions } from "@/components/host/host-restart-sessions";
 
 interface RestartHostConfirmDialogProps {
+  readonly local?: {
+    readonly lastVersion: string | null;
+    readonly ownerId?: string;
+    readonly canStart?: () => boolean;
+  };
   readonly hostId: string | null;
   readonly open: boolean;
   readonly isPending: boolean;
@@ -13,7 +19,7 @@ interface RestartHostConfirmDialogProps {
 
 export function RestartHostConfirmDialog(props: RestartHostConfirmDialogProps) {
   const navigationCloseRef = useRef(false);
-  return (
+  const confirm = (
     <ConfirmDestructiveDialog
       blockedReason={null}
       open={props.open}
@@ -41,5 +47,15 @@ export function RestartHostConfirmDialog(props: RestartHostConfirmDialogProps) {
         />
       ) : null}
     </ConfirmDestructiveDialog>
+  );
+  if (!props.open || !props.local) return confirm;
+  return (
+    <LocalHostStartDialog
+      hostId={props.hostId}
+      {...props.local}
+      onClose={() => props.onOpenChange(false)}
+    >
+      {confirm}
+    </LocalHostStartDialog>
   );
 }

@@ -1,6 +1,6 @@
 import { chatTitleKindIn } from "@/lib/bots-in-tasks/task-chat-census";
 import { displayTitle } from "@/lib/display-title";
-import { withKnownChatTilePublicId } from "@/lib/chats/chat-open-tile-ref";
+import { withKnownChatTilePublicId } from "@/lib/chats/held-chat-public-id";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import {
   isPublishedChatTileRef,

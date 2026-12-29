@@ -1,3 +1,4 @@
+import { useChatRowMove } from "@/hooks/chats/use-chat-row-move";
 import {
   use,
   useLayoutEffect,
@@ -5,6 +6,7 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type MouseEvent,
   type ReactNode,
 } from "react";
 import { PanelRightOpen } from "lucide-react";
@@ -40,6 +42,7 @@ import {
   useOpenTaskHoldings,
   useTaskChatFailures,
 } from "@/components/task-bots/task-panel/use-task-bots";
+import { useTaskChatNameDrag } from "@/components/task-bots/task-panel/use-task-panel-chat-drag";
 import { useThreadDisplayTitle } from "@/components/task-bots/task-panel/use-thread-display-title";
 import { ThreadMark } from "@/components/task-bots/thread-mark";
 import { WorkerMark } from "@/components/task-bots/worker-mark";
@@ -309,6 +312,7 @@ function BotsDepthBody(props: {
       ) : null}
       {selected !== null && !listFolded ? (
         <BotsDepthWorkers
+          epicId={epicId}
           // A new row starts its list over: the search, the page.
           key={selected.id}
           rows={rows}
@@ -408,27 +412,13 @@ function RowLane(props: {
         {cover}
         {lane.drawn.map((worker, index) =>
           open ? (
-            <button
+            <LaneWorker
               key={worker.id}
-              type="button"
-              data-testid="bots-depth-lane-worker"
-              data-worker-id={worker.id}
-              className={cn(
-                "pointer-events-auto flex min-w-0 cursor-pointer items-center gap-1.5 overflow-hidden border-s border-border px-1.5 outline-none transition-[width] hover:ring-2 hover:ring-ring/50 hover:ring-inset focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset",
-                SIDE_TONE[states[index]],
-              )}
-              style={{ width: depths.worker }}
-              onClick={(event) => props.onOpenWorker(worker, event)}
-              // A middle press is no click: it reaches the placement as one.
-              onAuxClick={(event) => {
-                if (event.button === 1) props.onOpenWorker(worker, event);
-              }}
-            >
-              <WorkerMark className="size-3.5" />
-              <span className="min-w-0 truncate text-ui-xs text-foreground">
-                {displayTitle(worker.title, "agent")}
-              </span>
-            </button>
+              worker={worker}
+              state={states[index]}
+              width={depths.worker}
+              onOpen={(event) => props.onOpenWorker(worker, event)}
+            />
           ) : (
             <div
               key={worker.id}
@@ -474,6 +464,48 @@ function RowLane(props: {
         )}
       </div>
     </div>
+  );
+}
+
+/** A worker's named block in an open lane: a press opens it, a drag places it. */
+function LaneWorker(props: {
+  readonly worker: TaskChatRow;
+  readonly state: WorkerState;
+  readonly width: number;
+  readonly onOpen: (event: MouseEvent<HTMLButtonElement>) => void;
+}): ReactNode {
+  const { worker } = props;
+  const { setNodeRef, onPointerDown, cursorClass, isDragging } =
+    useTaskChatNameDrag({
+      chatId: worker.id,
+      hostId: worker.hostId,
+      jump: null,
+    });
+  return (
+    <button
+      type="button"
+      data-testid="bots-depth-lane-worker"
+      data-worker-id={worker.id}
+      ref={setNodeRef}
+      className={cn(
+        "pointer-events-auto flex min-w-0 cursor-pointer items-center gap-1.5 overflow-hidden border-s border-border px-1.5 outline-none transition-[width] hover:ring-2 hover:ring-ring/50 hover:ring-inset focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset",
+        SIDE_TONE[props.state],
+        cursorClass,
+        isDragging && "opacity-60",
+      )}
+      style={{ width: props.width }}
+      onPointerDown={onPointerDown}
+      onClick={props.onOpen}
+      // A middle press is no click: it reaches the placement as one.
+      onAuxClick={(event) => {
+        if (event.button === 1) props.onOpen(event);
+      }}
+    >
+      <WorkerMark className="size-3.5" />
+      <span className="min-w-0 truncate text-ui-xs text-foreground">
+        {displayTitle(worker.title, "agent")}
+      </span>
+    </button>
   );
 }
 
@@ -524,7 +556,7 @@ function FrontRow(props: {
         {row.thread === null ? (
           <BotRowBody row={row} epicId={props.epicId} />
         ) : (
-          <ThreadRowBody row={row} thread={row.thread} />
+          <ThreadRowBody epicId={props.epicId} row={row} thread={row.thread} />
         )}
       </button>
     </>
@@ -536,6 +568,7 @@ function BotRowBody(props: {
   readonly epicId: string;
 }): ReactNode {
   const { bot } = props.row;
+  const move = useChatRowMove(props.epicId, bot.chat.id);
   const now = useSampledNow();
   const pausedService = usePausedService(props.epicId, bot.chat.id);
   return (
@@ -551,8 +584,10 @@ function BotRowBody(props: {
           {displayTitle(bot.chat.title, "bot")}
         </span>
         <BotStateMarks
-          state={bot.state}
-          activity={botActivityParts(bot.state, bot.chat, false, now)}
+          state={move?.state ?? bot.state}
+          activity={
+            move?.activity ?? botActivityParts(bot.state, bot.chat, false, now)
+          }
           pausedService={pausedService}
           className="pointer-events-none"
         />
@@ -562,16 +597,24 @@ function BotRowBody(props: {
 }
 
 function ThreadRowBody(props: {
+  readonly epicId: string;
   readonly row: DepthRow;
   readonly thread: TaskThreadSummary;
 }): ReactNode {
-  const { row, thread } = props;
+  const { row } = props;
+  const move = useChatRowMove(props.epicId, props.thread.chat.id);
+  const thread = move?.state ?? props.thread;
   const title = useThreadDisplayTitle(row.chat);
   return (
     <>
       <ThreadMark className="size-3.5" />
       <span className="min-w-0 flex-1 truncate">{title}</span>
-      {thread.activity === "working" ? <WorkingDots /> : null}
+      {thread.activity === "working" ? (
+        <>
+          <WorkingDots />
+          <span className="sr-only">{move?.activity.word ?? "Working"}</span>
+        </>
+      ) : null}
       {thread.activity === "waiting" ? (
         <StatusGlyph
           status="background"

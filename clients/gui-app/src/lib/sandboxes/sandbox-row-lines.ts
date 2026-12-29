@@ -647,11 +647,14 @@ export function sandboxDestroyedLine(
   ended: {
     readonly name: string;
     readonly at: number;
-    readonly actor: SandboxMember;
+    readonly actor: SandboxMember | string;
   },
   viewerUserId: string | null,
 ): string {
-  const who = facingMemberName(ended.actor, viewerUserId);
+  const who =
+    typeof ended.actor === "string"
+      ? ended.actor
+      : facingMemberName(ended.actor, viewerUserId);
   const by = who === null ? "" : ` by ${who}`;
   return `${ended.name} was destroyed${by} at ${formatSandboxTime(ended.at)}.`;
 }

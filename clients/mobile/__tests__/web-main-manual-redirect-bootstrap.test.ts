@@ -155,6 +155,10 @@ vi.mock("../src/link-login-deep-links", () => ({
     start(): void {}
   },
 }));
+vi.mock("../src/covered-areas", () => ({
+  CoveredAreasNative: {},
+  startCoveredAreas: vi.fn(),
+}));
 vi.mock("../src/status-bar-tap", () => ({ MobileStatusBarTap: class {} }));
 vi.mock("../src/system-back", () => ({ MobileSystemBack: class {} }));
 vi.mock("../src/system-gesture-insets", () => ({

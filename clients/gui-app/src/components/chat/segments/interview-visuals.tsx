@@ -190,6 +190,19 @@ export function InterviewQuestionPager(props: {
   );
 }
 
+/** How many of a card's questions have an answer: the others may be left out. */
+export function InterviewProgress(props: {
+  readonly answeredCount: number;
+  readonly total: number;
+}) {
+  if (props.total === 0) return null;
+  return (
+    <div className="text-ui-xs text-muted-foreground">
+      Answered {props.answeredCount}/{props.total}
+    </div>
+  );
+}
+
 // Hit-slop only - the `?` stays visually 20px while its tap target grows to
 // 32px. Deliberately short of the 44px guideline: the row's own select target
 // is underneath and the next option is 6px away, so a 44px box would steal

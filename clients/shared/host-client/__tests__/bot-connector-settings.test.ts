@@ -161,7 +161,7 @@ describe("botConnectorSettingsViaHttp routes", () => {
       Authorization: `Bearer ${BEARER}`,
       Accept: "application/json",
       "x-traycer-host-capabilities":
-        "connector-usage-appearance,connector-usage-more,connector-usage-unnamed,connector-usage-webhooks,connector-usage-jira-disconnect-triggers,connector-usage-triggers,connector-usage-paused,connector-usage-github-bots,connector-usage-computer,connector-trigger-answers,connector-usage-without-github",
+        "connector-usage-appearance,connector-usage-more,connector-usage-unnamed,connector-usage-webhooks,connector-usage-jira-disconnect-triggers,connector-usage-triggers,connector-usage-paused,connector-usage-activity,connector-usage-github-bots,connector-usage-computer,connector-trigger-answers,connector-usage-without-github",
     });
   });
 
@@ -202,6 +202,7 @@ describe("botConnectorSettingsViaHttp routes", () => {
     const names =
       sent[0]?.request.headers["x-traycer-host-capabilities"]?.split(",");
     expect(names).toContain("connector-usage-only-github");
+    expect(names).toContain("connector-usage-activity");
     expect(names).not.toContain("connector-usage-without-github");
   });
 
@@ -2504,6 +2505,7 @@ describe("botConnectorSettingsViaHttp the Sentry redesign's routes", () => {
       await sendOne(json(200, { ...telegram, addedLater: true }), {
         op: "bots.telegram",
         environmentId: "env-1",
+        activity: false,
       }),
     ).toStrictEqual({
       result: { kind: "ok", answer: { op: "bots.telegram", telegram } },
@@ -2513,6 +2515,30 @@ describe("botConnectorSettingsViaHttp the Sentry redesign's routes", () => {
       body: null,
     });
   });
+
+  it.each([true, false])(
+    "asks when the bots in Telegram were last active only for a read of it: %s",
+    async (activity) => {
+      const times = { lastAt: "2026-12-12T08:30:00.000Z", addedAt: null };
+      const telegram = {
+        connected: 1,
+        waiting: [],
+        taken: [activity ? { ...BOT, activity: times } : BOT],
+      };
+      const { transport, sent } = transportAnswering(json(200, telegram));
+
+      expect(
+        await call(transport, {
+          op: "bots.telegram",
+          environmentId: "env-1",
+          activity,
+        }),
+      ).toEqual({ kind: "ok", answer: { op: "bots.telegram", telegram } });
+      expect(sent[0]?.request.headers["x-traycer-host-capabilities"]).toBe(
+        activity ? "connector-usage-activity" : undefined,
+      );
+    },
+  );
 
   it("asks for counts with one scopeKey each and answers in the order asked", async () => {
     const counted = (scopeKey: string, week: number) => ({
@@ -2845,6 +2871,28 @@ describe("botConnectorSettingsViaHttp service names", () => {
     expect(await call(transport, { op: "service-name.get", query })).toEqual({
       kind: "ok",
       answer: { op: "service-name.get", name: null },
+    });
+  });
+
+  it("treats a Linear 400 as unsupported only for the read and preserves a refused write", async () => {
+    const linear = { ...query, provider: "linear" as const };
+    const { transport } = transportAnswering(
+      json(400, { code: "SERVICE_NAME_INVALID" }),
+    );
+    expect(
+      await call(transport, { op: "service-name.get", query: linear }),
+    ).toEqual({
+      kind: "ok",
+      answer: { op: "service-name.get", name: null },
+    });
+    expect(
+      await call(transport, {
+        op: "service-name.update",
+        write: { ...linear, version: "v1", name: "Bad" },
+      }),
+    ).toMatchObject({
+      kind: "service_name_refused",
+      code: "SERVICE_NAME_INVALID",
     });
   });
 

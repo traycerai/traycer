@@ -1,3 +1,4 @@
+import type { ActivityItem } from "@/components/courier/outside-activity";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import {
   isUnstoredLocalSend,
@@ -11,6 +12,7 @@ import {
   spanEvents,
   spanMessages,
   staleSpansByFreshestServe,
+  type OrdinalRange,
   type TranscriptWindow,
 } from "@/stores/chats/transcript-window";
 import {
@@ -156,48 +158,6 @@ export interface BotSend {
   readonly rowKey: string;
 }
 
-/** The divider an outside exchange folds into. */
-export interface OutsideFoldHead {
-  /** The outside messages it stands for, by id, oldest first. */
-  readonly events: ReadonlyArray<string>;
-  readonly label: string;
-  /** After the label, "!42": which merge request or issue of the project it is. */
-  readonly number: string | null;
-  /** How many messages it stands for. */
-  readonly count: number;
-  /** What they are, where the label doesn't say it: "PagerDuty · 4 incidents". */
-  readonly noun?: string;
-  /**
-   * Whether someone wrote one of them, rather than each being a note of what
-   * happened or a webhook's request.
-   */
-  readonly written: boolean;
-  /** It counts a webhook's requests under the webhook's name alone. */
-  readonly requests?: boolean;
-  readonly open: boolean;
-  /** The messages the bot sent the person that the fold holds. */
-  readonly sends: ReadonlyArray<BotSend>;
-}
-
-export interface OutsideFoldEdges {
-  /** The divider above the item; closed, it is all the item draws. */
-  readonly head: OutsideFoldHead | null;
-  /** The item is the last of an open fold, which a rule closes under it. */
-  readonly end: boolean;
-  /** Under that last item the line of the next open fold stands, not a rule. */
-  readonly endsAtLine: boolean;
-  /** The box it is drawn in, one for what a webhook's turn took in and answered. */
-  readonly box?: OutsideFoldBox;
-}
-
-/** Where in its open fold's box an item stands. */
-export interface OutsideFoldBox {
-  readonly first: boolean;
-  readonly last: boolean;
-  /** The divider does not name the box's requests, so each says its own title. */
-  readonly titled: boolean;
-}
-
 /** The space and day line above a row whose predecessor is off the saved screen. */
 export interface HeldRowStart {
   readonly opensDay: boolean;
@@ -225,8 +185,8 @@ export type TranscriptListRow =
        * assistant turn with at most one text block.
        */
       readonly part: TranscriptRowPart | null;
-      /** What the fold of an outside exchange draws around this item. */
-      readonly outsideFold?: OutsideFoldEdges;
+      readonly activity?: ActivityItem;
+      readonly activityPieceOf?: string;
       readonly heldStart?: HeldRowStart;
     }
   | {
@@ -1155,6 +1115,30 @@ function seatCarriedRows(input: StaleRowSeats): void {
   }
 }
 
+function splitTurnBounds<T>(
+  rows: readonly T[],
+  modelOf: (row: T) => ChatMessageModel | null,
+) {
+  const sliceRangeByTurnKey = new Map<
+    string,
+    { first: number; last: number }
+  >();
+  rows.forEach((row, index) => {
+    const model = modelOf(row);
+    if (model === null) return;
+    const turnKey = assistantRowTurnKey(model.id);
+    // The bare `assistant:<key>` id is the unsplit row, not a slice.
+    if (turnKey === null || model.id === assistantRowId(turnKey)) return;
+    const range = sliceRangeByTurnKey.get(turnKey);
+    if (range === undefined) {
+      sliceRangeByTurnKey.set(turnKey, { first: index, last: index });
+    } else {
+      range.last = index;
+    }
+  });
+  return sliceRangeByTurnKey;
+}
+
 /**
  * The rows of a live split turn the skeleton still names in its UNSPLIT shape,
  * held back from one-by-one seating so they can replace the unsplit turn as a
@@ -1194,21 +1178,10 @@ function preSplitSkeletonTurnRows(input: {
   readonly indexedOrdinal: (rowId: string) => number | undefined;
   readonly suppressedOrdinals: Set<number>;
 }): ReadonlyMap<string, number> {
-  const sliceRangeByTurnKey = new Map<
-    string,
-    { first: number; last: number }
-  >();
-  input.projected.forEach((model, index) => {
-    const turnKey = assistantRowTurnKey(model.id);
-    // The bare `assistant:<key>` id is the unsplit row, not a slice.
-    if (turnKey === null || model.id === assistantRowId(turnKey)) return;
-    const range = sliceRangeByTurnKey.get(turnKey);
-    if (range === undefined) {
-      sliceRangeByTurnKey.set(turnKey, { first: index, last: index });
-    } else {
-      range.last = index;
-    }
-  });
+  const sliceRangeByTurnKey = splitTurnBounds(
+    input.projected,
+    (model) => model,
+  );
   const held = new Map<string, number>();
   for (const [turnKey, range] of sliceRangeByTurnKey) {
     const unsplitOrdinal = input.indexedOrdinal(assistantRowId(turnKey));
@@ -2353,7 +2326,85 @@ function appendRowsWithoutOrdinals(
     }
     while (next < displaced.length) appendWithoutOrdinal(displaced[next++]);
   }
-  for (const model of unplaced) appendWithoutOrdinal(model);
+  const moved = insertSplitSiblings(rows, unplaced);
+  for (const model of unplaced) {
+    if (!moved?.has(model.id)) appendWithoutOrdinal(model);
+  }
+}
+
+function siblingSeats(rows: readonly TranscriptListRow[]): ReadonlySet<string> {
+  const seats = new Set<string>();
+  for (const row of rows) {
+    if (
+      row.kind === "hydrated" ||
+      (row.kind === "placeholder" &&
+        row.entry !== null &&
+        row.provenance === "index")
+    ) {
+      seats.add(row.key);
+    }
+  }
+  return seats;
+}
+
+/**
+ * A range serving the end of a split reply carries the whole turn. Before
+ * the index catches up its earlier slices have bodies but no ordinals. Appending
+ * them puts them after the served end, directly above the live continuation.
+ *
+ * A steer can be the only sibling with a seat. Use the same plan that names
+ * both kinds of steer, including consecutive ones. A carried placeholder
+ * cannot order a new body. Leave the moved rows without hydration ordinals.
+ */
+function insertSplitSiblings(
+  rows: TranscriptListRow[],
+  unplaced: readonly ChatMessageModel[],
+): ReadonlySet<string> | null {
+  // A live continuation can be followed by other new messages. Only look
+  // for seats when a sibling follows an unplaced row in its own reply.
+  const turns = new Set<readonly string[]>();
+  for (const model of unplaced) {
+    const order = model.splitTurnRowIds;
+    if (order && order.at(-1) !== model.id) turns.add(order);
+  }
+  if (turns.size === 0) return null;
+
+  const waiting = new Map(unplaced.map((model) => [model.id, model]));
+  let seats: ReadonlySet<string> | undefined;
+  const before = new Map<string, ChatMessageModel[]>();
+  for (const order of turns) {
+    let run: ChatMessageModel[] = [];
+    for (const rowId of order) {
+      const model = waiting.get(rowId);
+      if (model !== undefined) {
+        run.push(model);
+      } else if (run.length > 0) {
+        seats ??= siblingSeats(rows);
+        if (!seats.has(rowId)) continue;
+        before.set(rowId, run);
+        run = [];
+      }
+    }
+  }
+  if (before.size === 0) return null;
+  const moved = new Set<string>();
+  for (const row of rows.splice(0)) {
+    const run = before.get(row.key);
+    if (run !== undefined) {
+      for (const model of run) {
+        rows.push({
+          kind: "hydrated",
+          key: model.id,
+          model,
+          ordinal: null,
+          part: null,
+        });
+        moved.add(model.id);
+      }
+    }
+    rows.push(row);
+  }
+  return moved;
 }
 
 /**
@@ -2468,13 +2519,49 @@ export function transcriptRowsForView(
   // Folding has already placed unknown rows on either side of the cut.
   // When opened, the classic part must keep its placeholders to hydrate.
   const classicEnd = rows[0]?.kind === "fold" ? rows[0].ordinalEnd : 0;
-  const drawsNothing = (row: TranscriptListRow): boolean =>
-    row.kind === "placeholder" &&
-    row.ordinal >= classicEnd &&
-    (view.withheldRowIds.has(row.key) ||
-      view.hidesUnloadedRow(row.entry, row.ordinal));
+  // The eager tail normally needs no placeholders. But collapsing a known
+  // hole between two visible parts of one reply joins unrelated text. Keep
+  // that slot even when the host won't be able to answer another request.
+  let bounds: Map<string, { first: number; last: number }> | undefined;
+  function separatesParts(row: Placeholder, index: number): boolean {
+    if (
+      row.provenance !== "index" ||
+      !row.entry ||
+      row.entry.role !== "assistant" ||
+      (!row.unavailable && row.entry.focusedClass !== "drawn") ||
+      view?.hidesIndexedRow?.(row.entry)
+    )
+      return false;
+    const turn = assistantRowTurnKey(row.key);
+    if (turn === null || row.key === assistantRowId(turn)) return false;
+    bounds ??= splitTurnBounds(rows, (item) =>
+      item.kind === "hydrated" ? item.model : null,
+    );
+    const range = bounds.get(turn);
+    return range !== undefined && range.first < index && index < range.last;
+  }
+  const drawsNothing = (row: TranscriptListRow, index: number): boolean => {
+    if (row.kind !== "placeholder" || row.ordinal < classicEnd) return false;
+    const entry = row.entry;
+    const outside = entry?.outside;
+    if (outside?.kind === "arrival") return false;
+    if (outside?.kind === "work") {
+      // A decoration can still supply the last unposted words of a turn.
+      return outside.workerOnly === true;
+    }
+    if (
+      entry?.focusedClass === "decoration" &&
+      !entry.focusedExchangeAgentIds?.length &&
+      outside?.kind !== "mixed"
+    )
+      return true;
+    return (
+      view.withheldRowIds.has(row.key) ||
+      (view.hidesUnloadedRow(entry, row.ordinal) && !separatesParts(row, index))
+    );
+  };
   return rows.some(drawsNothing)
-    ? rows.filter((row) => !drawsNothing(row))
+    ? rows.filter((row, index) => !drawsNothing(row, index))
     : rows;
 }
 
@@ -2491,19 +2578,59 @@ export function visibleOrdinalRange(
   rows: readonly TranscriptListRow[],
   fromIndex: number,
   toIndex: number,
-): { readonly fromOrdinal: number; readonly toOrdinal: number } | null {
-  let lowest: number | null = null;
-  let highest: number | null = null;
+): OrdinalRange | null {
   const start = Math.max(0, fromIndex);
   const end = Math.min(rows.length, toIndex);
+  let lowest: number | null = null;
+  let highest: number | null = null;
   for (let index = start; index < end; index += 1) {
     // `number` on a placeholder, `number | null` on a hydrated row - the union
     // narrows to `number | null`, which is exactly the check below.
-    const ordinal = rows[index].ordinal;
+    const row = rows[index];
+    if (row.kind === "hydrated" && row.activity)
+      return activityOrdinalRange(rows, start, end);
+    const ordinal = row.ordinal;
     if (ordinal === null) continue;
     if (lowest === null || ordinal < lowest) lowest = ordinal;
     if (highest === null || ordinal > highest) highest = ordinal;
   }
   if (lowest === null || highest === null) return null;
   return { fromOrdinal: lowest, toOrdinal: highest + 1 };
+}
+
+/** Even one run stays exact: speculative paging must not widen it into a closed line. */
+export function sparseOrdinalRange(
+  ordinals: readonly number[],
+): OrdinalRange | null {
+  const ordered = [...new Set(ordinals)].sort((a, b) => a - b);
+  if (!ordered.length) return null;
+  const runs: { fromOrdinal: number; toOrdinal: number }[] = [];
+  for (const ordinal of ordered) {
+    const last = runs.at(-1);
+    if (last?.toOrdinal === ordinal) last.toOrdinal++;
+    else runs.push({ fromOrdinal: ordinal, toOrdinal: ordinal + 1 });
+  }
+  return {
+    fromOrdinal: runs[0].fromOrdinal,
+    toOrdinal: runs[runs.length - 1].toOrdinal,
+    runs,
+  };
+}
+
+export function activityOrdinalRange(
+  rows: readonly TranscriptListRow[],
+  start: number,
+  end: number,
+): OrdinalRange | null {
+  return sparseOrdinalRange(
+    rows.slice(Math.max(0, start), end).flatMap((item) => {
+      if (
+        item.kind === "hydrated" &&
+        item.activity &&
+        item.activity.content.kind !== "thread"
+      )
+        return item.activity.demand;
+      return item.ordinal === null ? [] : [item.ordinal];
+    }),
+  );
 }

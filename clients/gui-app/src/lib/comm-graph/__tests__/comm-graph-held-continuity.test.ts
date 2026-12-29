@@ -5,6 +5,8 @@ import { CommGraphSubscriptionManager } from "@/lib/comm-graph/comm-graph-subscr
 import { createCommGraphSubscriptionOpener } from "@/lib/comm-graph/comm-graph-stream-opener";
 import { CommGraphCloudSubscriptionManager } from "@/lib/comm-graph/comm-graph-cloud-subscription";
 import { createCommGraphCloudSubscriptionOpener } from "@/lib/comm-graph/comm-graph-cloud-stream-opener";
+import { personComputer, relaysThrough } from "./listed-computers";
+import { attachCloudManager, cloudPagePorts } from "./cloud-page-ports";
 
 // The real opener over a drivable session, under the real manager: the status
 // handler the opener registers is the one that receives each four-argument
@@ -140,24 +142,33 @@ describe("cloud relay failover while the host holds the stream", () => {
 
   // Alternate-host failover includes held streams. A continued open cancels
   // the deadline without requiring another snapshot.
-  it("fails over to the alternate relay 15 s into a hold, and a continued open cancels the deadline first", () => {
+  it("fails over to the alternate relay 15 s into a hold, and a continued open cancels the deadline first", async () => {
     vi.useFakeTimers();
     const opened: string[] = [];
     const clients = new Map<string, FakeStreamClient>();
     const manager = new CommGraphCloudSubscriptionManager(
       "epic-1",
-      createCommGraphCloudSubscriptionOpener((hostId) => {
-        opened.push(hostId);
-        const fake = new FakeStreamClient(false);
-        clients.set(hostId, fake);
-        return { wsStreamClient: fake, close: vi.fn() };
-      }),
+      cloudPagePorts(
+        createCommGraphCloudSubscriptionOpener((hostId) => {
+          opened.push(hostId);
+          const fake = new FakeStreamClient(false);
+          clients.set(hostId, fake);
+          return { wsStreamClient: fake, close: vi.fn() };
+        }),
+      ),
       () => undefined,
       0,
     );
     try {
+      manager.reconcileRelays({
+        ...relaysThrough([
+          personComputer("relay-a"),
+          personComputer("relay-b"),
+        ]),
+        hostIds: [],
+      });
       manager.setRelayHostIds(["relay-a", "relay-b"]);
-      manager.attach();
+      await attachCloudManager(manager);
       const session = clients.get("relay-a")?.sessions[0];
       if (session === undefined) throw new Error("relay-a was not opened");
 

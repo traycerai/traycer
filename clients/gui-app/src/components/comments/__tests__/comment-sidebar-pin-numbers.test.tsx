@@ -217,6 +217,57 @@ describe("pin numbers in the canvas comment list", () => {
   });
 });
 
+describe("comments on a spot of a board in the canvas comment list", () => {
+  it("lists them under their board, and says one with its board gone lost its place", () => {
+    const spot = (label: string) => ({
+      anchorKind: "canvas-point" as const,
+      page: "page-1",
+      x: 10,
+      y: 20,
+      label,
+    });
+    const onBoard = (label: string) => ({
+      ...spot(label),
+      board: "boards/home.html",
+      boardX: 4,
+      boardY: 8,
+    });
+    const threads = [
+      thread("placed", 1, onBoard("still there")),
+      thread("gone", 2, onBoard("moved away")),
+      thread("point", 3, spot("bare spot")),
+    ];
+    const pin = pageNumbers("canvas", threads);
+
+    renderSidebar(
+      "canvas",
+      threads,
+      new Map([
+        ["placed", 1],
+        ["point", 2],
+      ]),
+    );
+
+    expect(
+      screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent),
+    ).toEqual(["home.html", "Pinned on canvas"]);
+    expect(
+      screen
+        .getAllByRole("list")
+        .map((group) => within(group).getAllByRole("button").length),
+    ).toEqual([2, 1]);
+    expectListed([
+      openCard("still there", pin("placed")),
+      openCard("moved away", pin("gone")),
+      openCard("bare spot", pin("point")),
+    ]);
+    expect(screen.getAllByText("Anchor missing")).toHaveLength(1);
+    expect(
+      within(screen.getAllByRole("listitem")[1]).queryByText("Anchor missing"),
+    ).not.toBeNull();
+  });
+});
+
 describe("pin numbers in the HTML comment list", () => {
   it("shows each card the number its pin has on the page", () => {
     const threads = [
@@ -249,6 +300,67 @@ describe("pin numbers in the HTML comment list", () => {
       openCard("Page title", pin("heading")),
       openCard("Lorem ipsum", pin("paragraph")),
     ]);
+  });
+});
+
+describe("a comment that was never put at a place", () => {
+  // As a reader of the shared page writes it.
+  it.each([
+    { kind: "html" as const, quotedText: "Launch in May", missing: false },
+    { kind: "html" as const, quotedText: "", missing: false },
+    { kind: "canvas" as const, quotedText: "", missing: false },
+    { kind: "file" as const, quotedText: "", missing: false },
+    { kind: "spec" as const, quotedText: "Launch in May", missing: true },
+  ])(
+    "is said to have lost its place on $kind quoting '$quotedText': $missing",
+    ({ kind, quotedText, missing }) => {
+      renderSidebar(kind, [thread("reader", 1, { quotedText })], new Map());
+
+      expect(screen.queryByText("Anchor missing") !== null).toBe(missing);
+    },
+  );
+
+  it.each([
+    { kind: "canvas" as const, quotedText: "", reads: "Whole canvas" },
+    { kind: "html" as const, quotedText: "", reads: "Whole page" },
+    {
+      kind: "html" as const,
+      quotedText: "Launch in May",
+      reads: "Launch in May",
+    },
+  ])(
+    "is listed on $kind quoting '$quotedText' as $reads",
+    ({ kind, quotedText, reads }) => {
+      renderSidebar(kind, [thread("reader", 1, { quotedText })], new Map());
+
+      expectListed([openCard(reads, null)]);
+    },
+  );
+});
+
+describe("comments a reader of the shared page wrote on page text", () => {
+  it("numbers only the quote with a place, names the page of each, and calls neither lost", () => {
+    const onPage = (quotedText: string) => ({
+      anchorKind: "artifact" as const,
+      artboard: "pricing.html",
+      quotedText,
+    });
+    const threads = [
+      thread("placed", 1, onPage("ten dollars")),
+      thread("gone", 2, onPage("free forever")),
+      thread("whole", 3, { anchorKind: "artifact", quotedText: "" }),
+    ];
+    const pin = pageNumbers("html", threads);
+
+    renderSidebar("html", threads, new Map([["placed", 1]]));
+
+    expectListed([
+      openCard("ten dollars", pin("placed")),
+      openCard("free forever", null),
+      openCard("Whole page", null),
+    ]);
+    expect(screen.queryAllByText("pricing.html")).toHaveLength(2);
+    expect(screen.queryByText("Anchor missing")).toBeNull();
   });
 });
 

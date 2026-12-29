@@ -29,7 +29,10 @@ import {
 } from "@/lib/comments/comment-filter-utils";
 import { Checkbox } from "@/components/ui/checkbox";
 import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
-import { threadQuotedText } from "@/lib/comments/thread-quoted-text";
+import {
+  isUnplacedThread,
+  threadQuotedText,
+} from "@/lib/comments/thread-quoted-text";
 import {
   usePendingCommentStatuses,
   type PendingCommentStatus,
@@ -299,17 +302,17 @@ function groupThreadsByLocation(
     return [{ key: "all", heading: null, threads: [...sorted] }];
   const groups = new Map<string, SidebarLocationGroup>();
   for (const entry of sorted) {
-    const data = entry.thread.data;
+    const { anchorKind, artboard, board } = entry.thread.data;
+    const boardPath = anchorKind === "canvas-point" ? board : artboard;
     let location: { key: string; heading: string };
-    if (data.anchorKind === "canvas-point")
-      location = { key: "points", heading: "Pinned on canvas" };
-    else if (data.artboard === undefined)
-      location = { key: "canvas", heading: "Whole canvas" };
-    else
+    if (boardPath !== undefined)
       location = {
-        key: `board:${data.artboard}`,
-        heading: data.artboard.split("/").at(-1) ?? data.artboard,
+        key: `board:${boardPath}`,
+        heading: boardPath.split("/").at(-1) ?? boardPath,
       };
+    else if (anchorKind === "canvas-point")
+      location = { key: "points", heading: "Pinned on canvas" };
+    else location = { key: "canvas", heading: "Whole canvas" };
     const group = groups.get(location.key);
     if (group === undefined)
       groups.set(location.key, { ...location, threads: [entry] });
@@ -468,7 +471,10 @@ function ThreadList(
                     thread={thread}
                     pinNumber={
                       thread.data.anchorKind === undefined ||
-                      thread.data.anchorKind === "artifact"
+                      // It has a pin only where its quote has a place.
+                      (thread.data.anchorKind === "artifact" &&
+                        (thread.data.artboard === undefined ||
+                          anchorPosition === null))
                         ? null
                         : (props.pinNumbers?.get(thread.threadId) ?? null)
                     }
@@ -478,6 +484,7 @@ function ThreadList(
                     isExpanded={props.activeThreadId === thread.threadId}
                     hasAnchor={
                       anchorPosition !== null ||
+                      isUnplacedThread(props.artifactType, thread) ||
                       props.pendingStatuses.has(thread.threadId)
                     }
                     onExpandedChange={(next) =>

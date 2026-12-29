@@ -23,6 +23,7 @@ import { resolveHostAuth } from "./internal/host-auth";
 import { currentCliAuthMode } from "./internal/managed-host-auth";
 import { resolveCliVersion } from "./cli-version";
 import { admitCliInvocation } from "./data-migration-admission";
+import { readBlockedDoctorStatus } from "./doctor/blocked-macos";
 import {
   applyRunnerErrorRouting,
   argvCommandPath,
@@ -101,7 +102,6 @@ import {
   buildMetricsPublishCommand,
   readMetricsPublishStdin,
 } from "./commands/metrics-publish";
-import { buildNotificationsFollowCommand } from "./commands/notifications-follow";
 import { buildWorktreeListCommand } from "./commands/worktree-list";
 import { buildWorktreeDeleteCommand } from "./commands/worktree-delete";
 import {
@@ -912,7 +912,6 @@ function registerCommands(program: Command): void {
   registerSandboxCommands(program);
   registerTaskCommands(program);
   registerMetricsCommands(program);
-  registerNotificationsCommands(program);
   registerAgentCommands(program);
 }
 
@@ -2293,6 +2292,10 @@ function registerServiceCommands(host: Command): void {
         "Run the host with administrator rights. Needs --start-at-boot.",
       )
       .addOption(new Option("--desktop-register-over-park").hideHelp())
+      .addOption(new Option("--enable-disabled-fallback").hideHelp())
+      .addOption(
+        new Option("--expect-install-generation <generation>").hideHelp(),
+      )
       .addOption(
         new Option("--only-if-host-down")
           .hideHelp()
@@ -2312,6 +2315,11 @@ function registerServiceCommands(host: Command): void {
         startAtBoot: opts.startAtBoot === true,
         runAsAdministrator: opts.runAsAdministrator === true,
         desktopRegisterOverPark: opts.desktopRegisterOverPark === true,
+        enableDisabledFallback: opts.enableDisabledFallback === true,
+        expectedInstallGeneration:
+          typeof opts.expectInstallGeneration === "string"
+            ? opts.expectInstallGeneration
+            : null,
         expectedHost:
           opts.onlyIfHostDown === true
             ? "down"
@@ -3321,49 +3329,6 @@ function stringValues(value: unknown): string[] {
     : [];
 }
 
-function registerNotificationsCommands(program: Command): void {
-  const notifications = program
-    .command("notifications")
-    .description("Follow your notifications");
-
-  withRunner(
-    notifications
-      .command("follow")
-      .description(
-        "Print each new notification as one JSON line until you stop it. The first run starts from now and prints nothing you already have.",
-      )
-      .option(
-        "--kind <list>",
-        "Only these kinds: needs_action, failure, done, info. Separate several with commas.",
-        collectRepeatedOption,
-        [],
-      )
-      .option(
-        "--category <list>",
-        "Only these categories: task, collaboration. Separate several with commas.",
-        collectRepeatedOption,
-        [],
-      )
-      .option("--unread", "Leave out notifications you have already read")
-      .option(
-        "--include-own-task",
-        "In a shell Traycer started, also print notifications from that shell's own Task",
-      )
-      .option(
-        "--cursor <name>",
-        "Continue where the last run with this name stopped. Without it, a shell Traycer started continues from its own last run.",
-      ),
-    (opts) =>
-      buildNotificationsFollowCommand({
-        kinds: stringValues(opts.kind),
-        categories: stringValues(opts.category),
-        unread: opts.unread === true,
-        includeOwnTask: opts.includeOwnTask === true,
-        cursor: typeof opts.cursor === "string" ? opts.cursor : null,
-      }),
-  );
-}
-
 function registerAgentCommands(program: Command): void {
   // `--cwd` help points at `traycer worktree create` only for a caller that
   // command will run for; see `registerWorktreeCommands`, which hides it on
@@ -3884,6 +3849,7 @@ if (
     selectsWindowsBytesOnlyInstall(program, process.argv);
   void runCliEntry({
     program,
+    readBlockedDoctorStatus,
     refuseBeforeAdmission: windowsBytesOnly ? refuseStaleWindowsSlot : null,
     skipSlotRefresh:
       process.platform === "win32" &&

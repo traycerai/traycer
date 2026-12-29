@@ -13,12 +13,24 @@ import {
  * How much of each row a listing prints.
  *
  * `compact` is the row a caller needs to ADDRESS an agent and nothing else:
- * id, `[self]` / `[archived]`, title, `surface/harness` and the capability
- * token. It exists because a full row repeats every folder path the agent
- * runs in, and on a task with thousands of agents those paths are most of the
- * bytes.
+ * id, `[self]` / `[archived]`, title, `surface/harness`, the kind and the
+ * capability token. It exists because a full row repeats every folder path the
+ * agent runs in, and on a task with thousands of agents those paths are most
+ * of the bytes.
  */
 export type AgentListDetail = "full" | "compact";
+
+/** What an agent in the app is, and the agent it belongs to. */
+export type AgentRowKind =
+  | { readonly role: "bot" | "unknown" }
+  | {
+      readonly role: "thread" | "worker";
+      /**
+       * The id to print for a thread's bot or a worker's parent, `null` when the
+       * caller may not see that agent or the row does not name exactly one.
+       */
+      readonly of: string | null;
+    };
 
 export type AgentListRenderOptions = {
   readonly detail: AgentListDetail;
@@ -30,6 +42,12 @@ export type AgentListRenderOptions = {
    * caller picks a bot by. `undefined` prints none.
    */
   readonly rowDescription: ((row: AgentSummary) => string | null) | undefined;
+  /**
+   * What a row's agent is, or `null` for a row that has no kind (a terminal
+   * agent). Printed on compact and full rows alike. Absent prints none: the
+   * wire row carries no kind, so only the host's own listing supplies one.
+   */
+  readonly rowKind?: (row: AgentSummary) => AgentRowKind | null;
   /**
    * The window of agent rows to print: `offset` rows are skipped (an integer,
    * 0 or more) and at most `limit` follow (an integer, 1 or more). `null`
@@ -259,7 +277,7 @@ function formatAgentListBody(
       const lines = section.rows
         .map(
           (row) =>
-            `${row.prefix}${formatAgentListLine(row.agent, showSend, options.detail, renderedAgentId(row.agent, options.renderRowId))}${
+            `${row.prefix}${formatAgentListLine(row.agent, showSend, options.detail, renderedAgentId(row.agent, options.renderRowId), options.rowKind?.(row.agent) ?? null)}${
               row.cycle ? " [cycle]" : ""
             }${prefixedToken(formatDescriptionToken(row.agent, options.rowDescription))}`,
         )
@@ -288,6 +306,12 @@ function formatDescriptionToken(
   if (text === null) return "";
   const collapsed = text.replace(/\s+/g, " ").trim();
   return collapsed === "" ? "" : `description: ${JSON.stringify(collapsed)}`;
+}
+
+function formatKindToken(kind: AgentRowKind): string {
+  return kind.role === "thread" || kind.role === "worker"
+    ? `${kind.role}@${kind.of ?? "?"}`
+    : kind.role;
 }
 
 function prefixedToken(token: string): string {
@@ -590,6 +614,7 @@ function formatAgentListLine(
   showSend: boolean,
   detail: AgentListDetail,
   id: string,
+  kind: AgentRowKind | null,
 ): string {
   const self = agent.isSelf ? " [self]" : "";
   const archived = isArchivedAgent(agent) ? " [archived]" : "";
@@ -605,6 +630,7 @@ function formatAgentListLine(
     `${id}${self}${archived}${unreachable}${formatTitleToken(agent)}`,
     `${agent.surface}/${agent.harnessId ?? "-"}`,
   ];
+  if (kind !== null) parts.push(formatKindToken(kind));
   const full = detail === "full";
   const runConfig = full ? formatRunConfigToken(agent) : "";
   if (runConfig.length > 0) parts.push(runConfig);

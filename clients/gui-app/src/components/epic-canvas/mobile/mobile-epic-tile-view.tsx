@@ -53,6 +53,10 @@ import {
   KEYBOARD_FOCUS_OWNER_PROPS,
   useShortKeyboardViewport,
 } from "@/hooks/ui/use-keyboard-focus-layout";
+import {
+  endMobileQuestionEditingForTile,
+  useMobileQuestionEditingForTile,
+} from "@/hooks/ui/use-mobile-question-editing";
 import { useShortLandscape } from "@/hooks/ui/use-short-landscape";
 import { useVirtualKeyboardInset } from "@/hooks/ui/use-virtual-keyboard-inset";
 import { useNativeKeyboardOpen } from "@/hooks/ui/use-native-keyboard-open";
@@ -456,7 +460,13 @@ function MobileTilePane(props: {
     () => useMobileTaskPanelStore.getState().openFrom(tabId, slot),
     [slot, tabId],
   );
-  const { tileRef, takesSystemBack } = useTakesSystemBack(engaged);
+  const { tile, tileRef, takesSystemBack } = useTakesSystemBack(engaged);
+  const questionEditing = useTileQuestionEditing(
+    selection.ref.instanceId,
+    chatId,
+    tile,
+    paneVisible,
+  );
   // State, not a ref: what is portalled into it is published during render.
   const [dock, setDock] = useState<HTMLElement | null>(null);
   const dockFilled = useHasChildren(dock);
@@ -465,7 +475,7 @@ function MobileTilePane(props: {
     keyboardInset,
   );
   const { dockFillsScreen, barHidden, askForWholeScreen } = useWholeScreenOwner(
-    { dockFilled, form, alone: props.alone },
+    { dockFilled, form, alone: props.alone, questionEditing },
   );
   const headerProps = useLandingHeader(selection.ref.instanceId, readOnly);
   const [barSlot, setBarSlot] = useState<HTMLElement | null>(null);
@@ -578,6 +588,20 @@ function MobileTilePane(props: {
   );
 }
 
+function useTileQuestionEditing(
+  tileInstanceId: string,
+  chatId: string | null,
+  tile: HTMLElement | null,
+  paneVisible: boolean,
+): boolean {
+  const editing =
+    useMobileQuestionEditingForTile(tileInstanceId, chatId, tile) !== null;
+  useEffect(() => {
+    if (!paneVisible) endMobileQuestionEditingForTile(tileInstanceId, chatId);
+  }, [paneVisible, tileInstanceId, chatId]);
+  return editing;
+}
+
 /**
  * What takes the phone's whole screen from the app's header and the tile's own
  * bar, if anything does:
@@ -589,6 +613,7 @@ function MobileTilePane(props: {
  *   no height to spare for the rows above it. A wider pane keeps them.
  */
 function useWholeScreenOwner(tile: {
+  readonly questionEditing: boolean;
   readonly dockFilled: boolean;
   readonly form: MobileTileListForm;
   readonly alone: boolean;
@@ -602,7 +627,11 @@ function useWholeScreenOwner(tile: {
   const onPhone = tile.form === "bar" || shortLandscape;
   const barHidden = dockFillsScreen || (asked && tile.alone && onPhone);
   useFillScreen(barHidden && paneVisible);
-  return { dockFillsScreen, barHidden, askForWholeScreen };
+  return {
+    dockFillsScreen,
+    barHidden: barHidden || tile.questionEditing,
+    askForWholeScreen,
+  };
 }
 
 /**
@@ -621,7 +650,7 @@ function useTakesSystemBack(engaged: boolean) {
         : null;
     return tileOfPage === null ? engaged : tileOfPage === tile;
   }, [engaged, tile]);
-  return { tileRef, takesSystemBack };
+  return { tile, tileRef, takesSystemBack };
 }
 
 function useHasChildren(element: HTMLElement | null): boolean {

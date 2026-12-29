@@ -1613,7 +1613,7 @@ describe("a request to add the bot to Teams", () => {
     const server = await waitingCard();
     expect(
       screen.getByText(
-        "Teams is still setting up this bot. This can take a few hours. Traycer tells you when it's ready.",
+        "Teams is still setting up this bot. This can take a few hours.",
       ),
     ).not.toBeNull();
     expect(screen.queryByText("Needs you")).toBeNull();
@@ -1623,6 +1623,26 @@ describe("a request to add the bot to Teams", () => {
     await screen.findByText("Waiting for a Teams admin");
     expect(screen.getByText("Needs you")).not.toBeNull();
     expect(button("Cancel").disabled).toBe(false);
+  });
+
+  it("shows only progress while cancelling a Teams request", async () => {
+    const server = await waitingCard();
+    const gate = Promise.withResolvers<void>();
+    server.state.teamsApp = TEAMS_PAGE_STATES.submitted.app;
+    server.state.teamsWriteGate = gate.promise;
+    server.state.onTeamsWrite = () => ({ kind: "unavailable" });
+    await act(() => queryClient.invalidateQueries());
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+    try {
+      await screen.findByText("Cancelling…");
+      expect(screen.queryByRole("button")).toBeNull();
+      expect(screen.queryByText("Needs you")).toBeNull();
+    } finally {
+      act(() => gate.resolve());
+    }
+    await waitFor(() => expect(button("Cancel").disabled).toBe(false));
+    expect(screen.getByText("Needs you")).not.toBeNull();
+    expect(dismissals).toEqual([]);
   });
 
   it("offers neither a disconnect nor a dismissal on the setup card", async () => {
@@ -1719,7 +1739,6 @@ describe("a request to add the bot to Teams", () => {
         "Teams is still setting up this bot. This can take a few hours.",
       ),
     ).not.toBeNull();
-    expect(screen.queryByText(/Traycer tells you when it's ready/)).toBeNull();
     expect(screen.queryByText("Connected")).toBeNull();
     expect(screen.queryByText("Needs you")).toBeNull();
     expect(screen.queryByRole("button", { name: "Dismiss" })).toBeNull();

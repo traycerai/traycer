@@ -1,13 +1,22 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
+import { CommGraphNotice } from "@/components/epic-canvas/comm-graph/comm-graph-notice";
 import { CommGraphOfficeCanvas } from "@/components/epic-canvas/comm-graph/office/comm-graph-office-canvas";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
-import type { CommGraphAgentNode } from "@/lib/comm-graph/comm-graph-model";
+import {
+  commGraphForeignEndAmong,
+  type CommGraphAgentNode,
+} from "@/lib/comm-graph/comm-graph-model";
+import {
+  commGraphMessageOf,
+  heldFeedOf,
+} from "@/lib/comm-graph/__tests__/held-feed-fixture";
+import { OfficeScene } from "@/lib/comm-graph/office/office-scene";
 import { OFFICE_VIEWS } from "@/lib/comm-graph/office/views/office-view";
 import {
   EpicSessionContext,
@@ -269,6 +278,9 @@ const AGENTS: ReadonlyArray<CommGraphAgentNode> = [
 
 const AGENT_IDS: ReadonlySet<string> = new Set(AGENTS.map((agent) => agent.id));
 
+const FOREIGN_END_OF = commGraphForeignEndAmong(AGENT_IDS);
+const HELD = heldFeedOf({});
+
 const OFFICE_VIEW: CommGraphTileViewState = {
   x: 0,
   y: 0,
@@ -308,7 +320,90 @@ const messengerFactory = createFixtureMessengerFactory({
 
 const noop = (): void => undefined;
 
+const OPENING_PREVIEW = new URLSearchParams(window.location.search).has(
+  "opening",
+);
+if (OPENING_PREVIEW) {
+  const frameOffice = Reflect.getOwnPropertyDescriptor(
+    OfficeScene.prototype,
+    "frame",
+  )?.value;
+  if (frameOffice === undefined)
+    throw new Error("expected the Office frame method");
+  OfficeScene.prototype.frame = function (this: OfficeScene, lod, view) {
+    const frame = frameOffice.call(this, lod, view);
+    const canvas = document.querySelector<HTMLElement>(
+      '[data-testid="comm-graph-office-canvas"] canvas',
+    );
+    if (canvas !== null) {
+      const visible = frame.hitRegions.some(({ sprite, rect }) => {
+        if (sprite === undefined) return false;
+        const x = rect.x + rect.width / 2;
+        const y = rect.y + rect.height / 2;
+        return (
+          x > view.x &&
+          x < view.x + view.width &&
+          y > view.y &&
+          y < view.y + view.height
+        );
+      });
+      canvas.dataset.visiblePerson = String(visible);
+    }
+    return frame;
+  };
+}
+const PREVIEW_LIST = Array.from(
+  { length: 16 },
+  (_, index): CommGraphAgentNode => ({
+    id: `preview-bot-${index + 1}`,
+    kind: "chat",
+    name: `Bot ${index + 1}`,
+    hostId: HOST_ID,
+    parentId: null,
+    harnessId: null,
+    model: null,
+    archived: false,
+    archivedAt: null,
+    createdAt: index + 1,
+  }),
+);
+const PREVIEW_WORKERS: ReadonlyArray<CommGraphAgentNode> = Array.from(
+  { length: 120 },
+  (_, index) => ({
+    id: `preview-worker-${index + 1}`,
+    kind: "chat",
+    name: `Worker ${index + 1}`,
+    hostId: HOST_ID,
+    parentId: PREVIEW_LIST[index % PREVIEW_LIST.length].id,
+    harnessId: null,
+    model: null,
+    archived: false,
+    archivedAt: null,
+    createdAt: index + 1,
+  }),
+);
+const PREVIEW_POPULATION = [...PREVIEW_LIST, ...PREVIEW_WORKERS];
+const PREVIEW_EVENTS = PREVIEW_WORKERS.map((agent, index) =>
+  commGraphMessageOf({
+    id: index + 1,
+    hostId: HOST_ID,
+    senderAgentId: agent.id,
+    receiverAgentId: PREVIEW_LIST[index % PREVIEW_LIST.length].id,
+  }),
+);
+const PREVIEW_LOADING = heldFeedOf({ opened: false, state: "loading" });
+const PREVIEW_READY = heldFeedOf({ events: PREVIEW_EVENTS });
+
 export function OfficeBotMascotsFixture(): ReactNode {
+  const [arrived, setArrived] = useState(false);
+  const previewAgents = arrived ? PREVIEW_POPULATION : PREVIEW_LIST;
+  const agents = OPENING_PREVIEW ? previewAgents : AGENTS;
+  const agentIds = OPENING_PREVIEW
+    ? new Set(agents.map(({ id }) => id))
+    : AGENT_IDS;
+  const previewHeld = arrived ? PREVIEW_READY : PREVIEW_LOADING;
+  const held = OPENING_PREVIEW ? previewHeld : HELD;
+  const rows = held.events;
   return (
     <FixtureProviders
       queryClient={queryClient}
@@ -323,37 +418,56 @@ export function OfficeBotMascotsFixture(): ReactNode {
             <EpicViewTabContext value={VIEW_TAB_ID}>
               <TabHostContext value={HOST_ID}>
                 <div className="flex h-full w-full items-center justify-center bg-background p-4">
+                  {OPENING_PREVIEW ? (
+                    <button
+                      type="button"
+                      className="absolute top-0 right-0"
+                      onClick={() => setArrived(true)}
+                    >
+                      Deliver messages
+                    </button>
+                  ) : null}
                   <div className="relative h-[760px] w-[1160px] overflow-hidden rounded-lg border border-border">
                     <CommGraphOfficeCanvas
                       epicId={EPIC_ID}
                       tileInstanceId="office-bot-mascots-tile"
-                      agents={AGENTS}
-                      epicAgents={AGENTS}
-                      placedEvents={[]}
-                      asOfEvents={[]}
-                      agentIds={AGENT_IDS}
+                      agents={agents}
+                      epicAgents={agents}
+                      placedEvents={rows}
+                      asOfEvents={rows}
+                      agentIds={agentIds}
                       position={null}
-                      events={[]}
+                      events={rows}
+                      foreignEndOf={
+                        OPENING_PREVIEW
+                          ? commGraphForeignEndAmong(agentIds)
+                          : FOREIGN_END_OF
+                      }
+                      held={held}
                       hosts={[]}
-                      initialHistoryCaughtUp
+                      initialHistoryCaughtUp={held.opened}
                       playing={false}
                       pulse={null}
                       pulseKey={null}
                       modeToggle={null}
+                      notice={
+                        OPENING_PREVIEW ? (
+                          <CommGraphNotice epicId={EPIC_ID} held={held} />
+                        ) : null
+                      }
                       view={OFFICE_VIEW}
                       officeView={OFFICE_VIEWS.floor}
                       ready
                       onRegisterFlush={noop}
                       viewPicker={null}
                       onCameraChange={noop}
-                      canOpenAgentForEvent={() => true}
                       canJump={() => false}
                       onJump={noop}
                       canJumpToSender={() => false}
                       onJumpToSender={noop}
                       canJumpToCreated={() => false}
                       onJumpToCreated={noop}
-                      onOpenAgent={noop}
+                      openerOf={() => null}
                     />
                   </div>
                 </div>

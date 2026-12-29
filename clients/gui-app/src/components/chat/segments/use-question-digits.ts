@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { conversationFoot } from "@/components/chat/use-request-place";
 import { useTabBodySelected } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import {
   usePaneFocused,
@@ -8,6 +9,7 @@ import { isEditableEventTarget } from "@/lib/keybindings/editable-target";
 
 const CHAT = "[data-chat-keyboard-scroll-scope]";
 const PAGE = "[data-open-question]";
+const CURRENT_PAGE = `[data-current-request] ${PAGE}`;
 const OVERLAY =
   'dialog[open], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]';
 
@@ -15,6 +17,11 @@ const OVERLAY =
 // the same way. They are boxes around text, with no use for a digit.
 const TEXT_BOX =
   ':is(div, section, article, h2)[tabindex="-1"]:is(:not([role]), [role="group"])';
+
+// The "needs you" chip and the arrows beside it. An open list covers the
+// conversation, so a digit there is for no question.
+const REQUEST_CONTROLS = '[data-dock-focus-key="requests"]';
+const OPEN_LIST = "[data-dock-list-open]";
 
 /** Read the current bounds at keydown. A scroll may have just moved a mounted
  * card off the transcript before an intersection observer can report it. */
@@ -46,14 +53,27 @@ function onScreen(node: Element, whole: boolean): boolean {
   return right > left && bottom > top;
 }
 
+/** Whether the reader sees `node` of a question: it is on the screen, above the
+ * dock and the message box. */
+function inSight(node: Element, whole: boolean): boolean {
+  if (!onScreen(node, whole)) return false;
+  const pane = node.closest("[data-chat-pane]");
+  if (pane === null) return true;
+  const { top, bottom } = node.getBoundingClientRect();
+  return (whole ? bottom : top) <= conversationFoot(pane);
+}
+
 // An edge of the card can be in view while every choice is still hidden.
 // Select one page first, then require the numbered row itself to be visible.
-function latestVisiblePage(chat: Element): Element | undefined {
+// The request the person went to comes before a later one: it is the marked one.
+function numberedPage(chat: Element): Element | undefined {
+  const current = chat.querySelector(CURRENT_PAGE);
+  if (current !== null && inSight(current, false)) return current;
   let latest: Element | undefined;
   let time = -Infinity;
   for (const page of chat.querySelectorAll<HTMLElement>(PAGE)) {
     const asked = Number(page.dataset.openQuestion);
-    if (asked < time || !onScreen(page, false)) continue;
+    if (asked < time || !inSight(page, false)) continue;
     latest = page;
     time = asked;
   }
@@ -76,13 +96,17 @@ function mayAnswer(
     )
   )
     return false;
+  // From the chip or an arrow a digit is for the question they stand at, never
+  // for another one in view.
+  if (active?.closest(REQUEST_CONTROLS))
+    return chat.querySelector(CURRENT_PAGE) === page;
   // Clicking a question's text focuses its bubble. Keep the digit there
   // even if the reader has since scrolled that question out of view.
   const scope =
     active && chat.contains(active) && active.querySelector(PAGE)
       ? active
       : chat;
-  return card.contains(active) || latestVisiblePage(scope) === page;
+  return card.contains(active) || numberedPage(scope) === page;
 }
 
 function bareDigit(event: KeyboardEvent): boolean {
@@ -108,7 +132,13 @@ function ownsFocus(node: EventTarget | null, card: Element): boolean {
   )
     return false;
   if (card.contains(node) || node.contains(card)) return true;
-  return node.matches(TEXT_BOX) && card.closest(CHAT)?.contains(node) === true;
+  const chat = card.closest(CHAT);
+  if (chat?.contains(node) !== true) return false;
+  return (
+    node.matches(TEXT_BOX) ||
+    (node.closest(REQUEST_CONTROLS) !== null &&
+      chat.querySelector(OPEN_LIST) === null)
+  );
 }
 
 /** Only an explicit choice (including Other) may move focus. A digit activates
@@ -133,7 +163,7 @@ export function useQuestionDigits(open: boolean) {
       // A tall row can show only a border or blank padding. The shortcut
       // belongs to its visible number, not the row's hit area.
       const hint = page.querySelector(`[data-question-number="${event.key}"]`);
-      if (!button || button.disabled || !hint || !onScreen(hint, true)) return;
+      if (!button || button.disabled || !hint || !inSight(hint, true)) return;
       event.preventDefault();
       button.click();
     }

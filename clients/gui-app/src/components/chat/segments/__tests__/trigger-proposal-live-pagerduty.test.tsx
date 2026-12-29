@@ -791,7 +791,7 @@ describe("a proposed PagerDuty trigger", () => {
           proposal: {
             proposalRef: BLOCK_ID,
             installSnapshot: PROPOSAL.installSnapshot,
-            to: undefined,
+            to: { chatId: BOT.botChatId },
           },
         },
       },

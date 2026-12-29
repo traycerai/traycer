@@ -1,3 +1,4 @@
+import type { NewBotPack } from "@/components/providers/provider-pack-readiness";
 import {
   applyAccountWrite,
   captureAccountWriteLifetime,
@@ -118,6 +119,10 @@ export interface ComposerToolbarCatalog {
   readonly modelsLoaded: boolean;
   /** Discovery settled without any catalog for this account. */
   readonly modelsFailed: boolean;
+  readonly guestModelsAnswered?: boolean;
+  readonly newBotPack?: NewBotPack | null;
+  readonly waitingForPack?: boolean;
+  readonly newBotRetry?: boolean;
   /**
    * The person's pick is presented and sent as it is, never swapped for the
    * first runnable harness: either the send goes to a sandbox that is staged
@@ -174,7 +179,13 @@ interface ComposerToolbarDerived {
   readonly selectionHealedForDisplay: boolean;
 }
 
+/** A preview can display the destination catalog but cannot change its remembered picks. */
+export function pickMemoryHost(state: ComposerToolbarState): string | null {
+  return state.previewSettings ? null : state.catalog.hostId;
+}
+
 export interface ComposerToolbarState extends ComposerToolbarDerived {
+  readonly previewSettings?: boolean;
   /** Only a deliberate pick, never catalog normalization or restored memory. */
   readonly onExplicitPick?:
     | ((values: Partial<ChatRunSettings>) => void)
@@ -192,6 +203,13 @@ export interface ComposerToolbarState extends ComposerToolbarDerived {
    * effort also wait for their account's catalog before reaching persistence.
    */
   readonly pendingSettingsEmit: boolean;
+  /** Display only, never a model row or evidence of guest capabilities. */
+  readonly handoffLabel: {
+    readonly hostId: string;
+    readonly harnessId: HarnessModelSelection["harnessId"];
+    readonly modelSlug: string;
+    readonly name: string;
+  } | null;
   /**
    * The sandbox this composer's send runs on instead of its host: one staged
    * for a new task, or the resting sandbox a chat's next message wakes;
@@ -202,6 +220,9 @@ export interface ComposerToolbarState extends ComposerToolbarDerived {
   readonly sandboxRunTarget: "staged" | "resting" | null;
   /** The picked agent is downloading on this host, with nothing else to run it. */
   readonly pickDownloading: boolean;
+  /** Immediate launch fence. A recovery can race capture in the same turn,
+   * before React publishes the new catalog. */
+  readonly checkingNewBot?: boolean;
   /**
    * Where a stage's kept pick (`shownPickValues`) is written: the surface's
    * own draft, so a reload that shows the draft shows that pick. `null` on a
@@ -465,6 +486,7 @@ export function createComposerToolbarStore(
     const update = (patch: Partial<ComposerToolbarValues>): void => {
       const state = get();
       const values = { ...state.values, ...patch };
+      const handoffLabel = patch.selection ? null : state.handoffLabel;
       const derived = deriveToolbarState(
         values,
         state.catalog,
@@ -500,6 +522,7 @@ export function createComposerToolbarStore(
       // the chat as its model - the user's next explicit model pick flushes
       // the deferred edit together with the real choice.
       if (
+        state.catalog.waitingForPack ||
         settings.model.length === 0 ||
         rerouted ||
         derived.selectionHealedForDisplay ||
@@ -510,7 +533,7 @@ export function createComposerToolbarStore(
               (purpose === "setting" || !state.catalog.modelsFailed))))
       ) {
         pendingSettingsLifetime = captureAccountWriteLifetime();
-        set({ values, ...derived, pendingSettingsEmit: true });
+        set({ values, ...derived, handoffLabel, pendingSettingsEmit: true });
         return;
       }
       const { values: releasedValues, derived: releasedDerived } =
@@ -526,6 +549,7 @@ export function createComposerToolbarStore(
       set({
         values: releasedValues,
         ...releasedDerived,
+        handoffLabel,
         pendingSettingsEmit: false,
       });
       const releasedSettings = withoutDefaultAccount(
@@ -546,6 +570,7 @@ export function createComposerToolbarStore(
       onSettingsChange: input.onSettingsChange,
       pendingSettingsEmit: false,
       sandboxRunTarget: null,
+      handoffLabel: null,
       pickDownloading: false,
       onShownPickKept: null,
       modelHeld: false,
@@ -633,7 +658,11 @@ export function createComposerToolbarStore(
         if (state.seedKey === seedKey) return;
         // A seed that names what the box already holds takes nothing from an
         // edit that still waits for its provider's models.
-        if (state.pendingSettingsEmit && seedNamesHeldValues(values, state)) {
+        if (
+          !state.previewSettings &&
+          state.pendingSettingsEmit &&
+          seedNamesHeldValues(values, state)
+        ) {
           seedAccount = accountOf(values);
           set({ seedKey, values });
           return;
@@ -798,7 +827,7 @@ export function createComposerToolbarStore(
 
       setAccountChosen: (chosen) => {
         const state = get();
-        if (state.accountChosen === chosen) return;
+        if (state.previewSettings || state.accountChosen === chosen) return;
         const next = { ...state, accountChosen: chosen };
         set({
           accountChosen: chosen,
@@ -846,7 +875,7 @@ function resolveReleasedToolbarState(input: {
   };
 }
 
-function catalogMatchesSelection(
+export function catalogMatchesSelection(
   catalog: ComposerToolbarCatalog,
   selection: HarnessModelSelection,
 ): boolean {
@@ -1034,7 +1063,11 @@ export function settingsFromDerived(
 export function earlyStartSettings(
   state: ComposerToolbarState,
 ): ChatRunSettings | null {
-  return state.pickDownloading ? null : settingsFromDerived(state);
+  return state.pickDownloading ||
+    state.checkingNewBot ||
+    state.catalog.waitingForPack
+    ? null
+    : settingsFromDerived(state);
 }
 
 /**
@@ -1372,10 +1405,14 @@ function sameCatalog(
     // otherwise be skipped here, stranding a deferred emit that never flushes.
     a.modelsLoaded === b.modelsLoaded &&
     a.modelsFailed === b.modelsFailed &&
+    a.guestModelsAnswered === b.guestModelsAnswered &&
     a.defaultsSignedOutAccount === b.defaultsSignedOutAccount &&
     // A pick kept or swapped is a different presented selection: a stage
     // written, or a sandbox's row answering after its catalog, changes
     // nothing else.
+    a.newBotPack === b.newBotPack &&
+    a.waitingForPack === b.waitingForPack &&
+    a.newBotRetry === b.newBotRetry &&
     a.keepsUnavailablePick === b.keepsUnavailablePick &&
     // The third field to belong here for the same reason as the two above, and
     // the costliest to omit: `deriveToolbarState` reads this one as the CLAMP
@@ -1497,7 +1534,8 @@ function presentedHarnessSelection(
     catalog.harnesses,
     catalog.keepsUnavailablePick,
   );
-  return account !== null &&
+  return !catalog.newBotPack?.pending &&
+    account !== null &&
     catalog.defaultsSignedOutAccount === true &&
     catalog.hostId === account.hostId &&
     available.harnessId === account.harnessId &&
@@ -1550,4 +1588,32 @@ function effectiveSelectionFromHarnesses(
   // profile belongs to the harness being rerouted OFF of, so it never carries
   // over onto the new one.
   return { harnessId: fallback.id, modelSlug: "", profileId: null };
+}
+
+// Only the catalog that belongs to this choice can name its engine or
+// authorize a retry. A user's pick changes before the next catalog push.
+export function currentNewBotPack(
+  state: ComposerToolbarState,
+  hostId: string | null,
+): NewBotPack | null {
+  const { catalog, selection } = state;
+  return catalog.hostId === hostId &&
+    catalog.modelsHarnessId === selection.harnessId &&
+    catalog.modelsProfileId === selection.profileId
+    ? (catalog.newBotPack ?? null)
+    : null;
+}
+
+// An annotation may finish after reconnect invalidated the launch.
+export function stillReadyAfterCapture(
+  before: ComposerToolbarState,
+  now: ComposerToolbarState,
+) {
+  if (now.checkingNewBot || now.catalog.waitingForPack) return false;
+  if (!before.catalog.newBotPack && !now.catalog.newBotPack) return true;
+  return (
+    before.catalog.hostId === now.catalog.hostId &&
+    before.catalog.newBotPack?.line === now.catalog.newBotPack?.line &&
+    sameShownPick(before.selection, now.selection)
+  );
 }

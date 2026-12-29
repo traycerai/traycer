@@ -113,13 +113,11 @@ import {
 import { PrimaryChangeLiveRegion } from "./primary-change-live-region";
 import { usePrimaryChangeAnnouncement } from "./use-primary-change-announcement";
 import {
-  applySeedIntentOverride,
   defaultFolderIntent,
   mainCheckoutHasCommit,
   rememberedNeedsBranchValidation,
   seedEntryForFolder,
   type SeedFolderContext,
-  type SeedIntentOverride,
 } from "@/lib/worktree/worktree-intent-seeding";
 import { useHostQueries } from "@/hooks/host/use-host-queries";
 import {
@@ -424,7 +422,6 @@ function HomeSurface(props: HomeSurfaceProps) {
       layout="inline"
       workspaceSeed={null}
       seedIntent={null}
-      seedIntentOverride={null}
       folderless={false}
       hostScope={
         namedHostId === null
@@ -465,13 +462,6 @@ type ActiveHostWorkspaceControlsProps = {
    * workspace as the latest conversation.
    */
   readonly seedIntent: WorktreeIntent | null;
-  /**
-   * Per-folder transform applied on top of `seedIntent` when seeding: force
-   * every seeded folder to a new worktree carrying the working tree ("A/B
-   * Fork"). `null` stages the seed verbatim (the Cross Question fork's "same
-   * working copy" semantics).
-   */
-  readonly seedIntentOverride: SeedIntentOverride | null;
   // "inline" (landing composer): folder rows with the host chip pushed to the
   // far right of row 1. "stacked" (chat fork): a file-tree-style Host list above a Folders section, no trailing
   // chip.
@@ -680,7 +670,6 @@ export function ActiveHostWorkspaceControls(
               hostLabel={hostLabel}
               stagingKey={props.stagingKey}
               seedIntent={props.seedIntent}
-              seedIntentOverride={props.seedIntentOverride}
               restingMode="rows"
               hostSlot={null}
               foldersHidden={false}
@@ -728,7 +717,6 @@ export function ActiveHostWorkspaceControls(
         hostLabel={hostLabel}
         stagingKey={props.stagingKey}
         seedIntent={props.seedIntent}
-        seedIntentOverride={props.seedIntentOverride}
         restingMode="summary"
         hostSlot={deviceSelect}
         foldersHidden={foldersHidden}
@@ -981,9 +969,6 @@ function HomeWorkspaceRows(props: {
    * per-epic / per-folder memory / default seeding applies instead.
    */
   readonly seedIntent: WorktreeIntent | null;
-  // Per-folder transform on top of `seedIntent` (A/B Fork → new worktree
-  // carrying the working tree; null = verbatim). See `SeedIntentOverride`.
-  readonly seedIntentOverride: SeedIntentOverride | null;
   readonly restingMode: "rows" | "summary";
   readonly hostSlot: ReactNode;
   /** A sandbox is staged or the chat takes no folders: the summary shows no folder control. */
@@ -997,7 +982,6 @@ function HomeWorkspaceRows(props: {
     activeHostClient,
     stagingKey,
     seedIntent,
-    seedIntentOverride,
   } = props;
   // Remembered defaults are host-local, so every read and write here is bound
   // to the surface's target host. Both maps are stable references (the bucket
@@ -1336,17 +1320,10 @@ function HomeWorkspaceRows(props: {
         ).name,
         summary,
       };
-      // A fork surface may override the seed's per-folder disposition (Cross
-      // Question → local, A/B Fork → new worktree carrying the working tree);
-      // the overridden entry stays top-precedence like the verbatim seed.
-      const seedEntry = applySeedIntentOverride({
-        override: seedIntentOverride,
-        seedEntry:
-          seedIntent?.entries.find(
-            (entry) => entry.workspacePath === summary.workspacePath,
-          ) ?? null,
-        folder,
-      });
+      const seedEntry =
+        seedIntent?.entries.find(
+          (entry) => entry.workspacePath === summary.workspacePath,
+        ) ?? null;
       const epicEntry = epicEntryFor(summary.workspacePath);
       const remembered = rememberedFor(summary.workspacePath);
       // A seed (the source conversation's live binding) is authoritative and
@@ -1381,7 +1358,6 @@ function HomeWorkspaceRows(props: {
     resolvedPrimaryPath,
     branchesByValidationPath,
     seedIntent,
-    seedIntentOverride,
   ]);
 
   const baseItems = useMemo<ReadonlyArray<WorkspaceRunItem>>(

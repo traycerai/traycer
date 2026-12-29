@@ -372,6 +372,7 @@ export function publishedChatSessionState(
     accessVerdictEpoch: 0,
     subscriberMayAct: false,
     history: null,
+    historyIsDue: false,
     retryingHistoryFromRevision: null,
     codexGoal: null,
     runStatus: "idle",
@@ -417,8 +418,8 @@ export function publishedChatSessionState(
     // A published copy is static: nothing evicts, nothing jumps, and there is
     // no stream to request hydration from. All are the inert values.
     coldRewrittenMessageIds: new Set(),
-    jumpTargetOrdinal: null,
-    requestTranscriptOrdinal: () => undefined,
+    heldJumpOrdinals: [],
+    holdJumpTranscriptOrdinal: () => () => undefined,
     requestPassiveFollowBodyProof: () => undefined,
     completePassiveFollowBodyProof: () => undefined,
     findReadOrdinal: null,
@@ -516,6 +517,7 @@ export function publishedChatSessionState(
     // so a viewport report has nothing to request.
     reportVisibleTranscriptRange: () => undefined,
     askAgainForMissingRows: () => undefined,
+    watchActivityReplies: () => () => undefined,
     readOlderFocusedRows: () => "done",
     transcriptReadsSettled: true,
     sendMessage: () => null,

@@ -312,11 +312,11 @@ function renderCachedUpdateAction(input: {
         </Button>
       );
     } else if (
-      snapshot.status === "ready" &&
+      isInstallOffered(snapshot) &&
       snapshot.installBlockedReason === null
     ) {
       const needsManualInstall = snapshot.installGuidance !== null;
-      return (
+      const button = (
         <Button
           type="button"
           size="sm"
@@ -350,9 +350,28 @@ function renderCachedUpdateAction(input: {
           </span>
         </Button>
       );
+      if (snapshot.status !== "error") return button;
+      // The update notice waits while no computer can serve the window, so the
+      // failed install is explained here.
+      return (
+        <>
+          <p role="alert" className="w-full text-xs text-muted-foreground">
+            {snapshot.errorMessage}
+          </p>
+          {button}
+        </>
+      );
     }
   }
   return null;
+}
+
+/** An install to press: a ready build, or a failed one with manual steps left. */
+function isInstallOffered(snapshot: DesktopAppUpdateSnapshot): boolean {
+  return (
+    snapshot.status === "ready" ||
+    (snapshot.status === "error" && snapshot.installGuidance !== null)
+  );
 }
 
 function BrowserReloadButton(): ReactNode {

@@ -1,16 +1,15 @@
+import { useAwaitingArtifacts } from "../first-artifacts";
 import { useMemo } from "react";
 import { useStore, type StoreApi } from "zustand";
 import type {
   ChatSessionState,
   ChatSessionStoreHandle,
 } from "@/stores/chats/chat-session-store";
-import {
-  chatTranscriptJumpForTile,
-  chatTranscriptJumpKey,
-  useChatTranscriptJumpStore,
-} from "@/stores/chats/chat-transcript-jump-store";
+import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
+import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import type { ViewOpening } from "@/stores/chats/opening-screen";
 import {
+  isFromTaskHost,
   sessionWithOpening,
   type ChatOpeningTranscript,
 } from "@/stores/chats/opening-transcript";
@@ -22,8 +21,9 @@ import { holdsFirstScreen } from "@/stores/chats/use-first-screen-loaded";
 import { useBotServiceNeedsStore } from "@/stores/task-bots/bot-service-needs-store";
 
 interface OpeningTextInput {
+  readonly tabId: string;
   readonly handle: ChatSessionStoreHandle;
-  readonly hostId: string;
+  readonly jumpInstanceId: string;
   readonly tileInstanceId: string;
   /** The view the chat shows, or `null` while that is not known. */
   readonly wanted: TranscriptIndex | null;
@@ -52,14 +52,10 @@ interface OpeningTextInput {
 export function useOpeningText(
   input: OpeningTextInput,
 ): ChatOpeningTranscript | null {
-  const { handle, hostId, tileInstanceId, wanted, opening, carried, drawn } =
-    input;
+  const { handle, jumpInstanceId, tileInstanceId, drawn } = input;
   const text = useStore(handle.store, (state) => state.openingTranscript);
   const jumps = useChatTranscriptJumpStore((state) => {
-    const jump = chatTranscriptJumpForTile(
-      state.requestsByChatId[chatTranscriptJumpKey(hostId, handle.chatId)],
-      tileInstanceId,
-    );
+    const jump = state.requestsByTileId[jumpInstanceId];
     return jump !== undefined && jump.target.kind !== "end";
   });
   const keptOut = useBotServiceNeedsStore(({ byTask }) =>
@@ -67,19 +63,32 @@ export function useOpeningText(
       ({ chatId }) => chatId === handle.chatId,
     ),
   );
+  const taskHost = useMaybeOpenEpicHandle()?.hostId ?? null;
   const isDrawn = text !== null && text.frame === drawn?.frame;
-  const draws =
-    isDrawn ||
-    (text !== null &&
-      !text.frozen &&
-      !carried &&
-      !jumps &&
-      !keptOut &&
-      wanted !== null &&
-      !quotesItsStart(text) &&
-      opens(text, wanted, opening));
-  const kept = input.visible ? null : drawn;
-  return draws ? text : kept;
+  const candidate = !isDrawn && !jumps && !keptOut && opensHere(input, text);
+  const waiting = useAwaitingArtifacts(
+    input.tabId,
+    tileInstanceId,
+    candidate && input.visible,
+  );
+  if (!isFromTaskHost(taskHost, handle.servingHostId)) return null;
+  if (waiting) return null;
+  if (isDrawn || candidate) return text;
+  return input.visible ? null : drawn;
+}
+
+function opensHere(
+  { wanted, opening, carried }: OpeningTextInput,
+  text: ChatOpeningTranscript | null,
+) {
+  return (
+    text !== null &&
+    !text.frozen &&
+    !carried &&
+    wanted !== null &&
+    !quotesItsStart(text) &&
+    opens(text, wanted, opening)
+  );
 }
 
 function quotesItsStart({ frame }: ChatOpeningTranscript): boolean {

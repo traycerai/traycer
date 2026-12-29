@@ -3,6 +3,14 @@ import {
   type ContextUsageRowKey,
 } from "@/lib/context-usage-rows";
 import type { TokenUsage } from "@traycer/protocol/persistence/epic/foundation";
+import type { ProviderUsage } from "@traycer/protocol/host/agent/gui/agent-runtime";
+
+export function providerReading(usage: ProviderUsage | null | undefined) {
+  return usage?.contextUsedPercent !== undefined ||
+    usage?.sessionCredits !== undefined
+    ? usage
+    : undefined;
+}
 
 /**
  * "Tokens occupying the window" / "window size" pair plus the derived "% left",

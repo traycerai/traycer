@@ -21,10 +21,29 @@ export function readAssistantTaskId(): string | null {
   return userId === null ? null : assistantTaskIdFor(userId);
 }
 
-/** Whether `epicId` is the signed-in person's assistant task. */
-export function useIsAssistantTask(epicId: string | null): boolean {
+/** A version-8 UUID: reserved for a person's assistant task and no other task. */
+const ASSISTANT_TASK_ID_SHAPE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+/**
+ * Whether `epicId` has the reserved version-8 UUID shape of a person's
+ * assistant task (either the signed-in person's or someone else's).
+ */
+export function isAnyAssistantTaskId(epicId: string): boolean {
+  return ASSISTANT_TASK_ID_SHAPE.test(epicId);
+}
+
+/**
+ * Whether `epicId` is the signed-in person's assistant task (`"own"`), another
+ * person's assistant task or viewed signed out (`"other"`), or not an
+ * assistant task (`"none"`). Non-assistant ids do not subscribe to auth state.
+ */
+export function useAssistantTaskOwnership(
+  epicId: string | null,
+): "none" | "own" | "other" {
+  const isAssistantShape = epicId !== null && isAnyAssistantTaskId(epicId);
   const userId = useStoreWhen(
-    epicId !== null,
+    isAssistantShape,
     {
       subscribe: useAuthStore.subscribe,
       getState: useAuthStore.getState,
@@ -32,9 +51,15 @@ export function useIsAssistantTask(epicId: string | null): boolean {
     },
     (state) => state.contextMetadata?.userId ?? null,
   );
-  return useMemo(
-    () =>
-      epicId !== null && userId !== null && isAssistantTaskId(epicId, userId),
-    [epicId, userId],
-  );
+  return useMemo(() => {
+    if (!isAssistantShape) return "none";
+    return userId !== null && isAssistantTaskId(epicId, userId)
+      ? "own"
+      : "other";
+  }, [epicId, isAssistantShape, userId]);
+}
+
+/** Whether `epicId` is the signed-in person's assistant task. */
+export function useIsAssistantTask(epicId: string | null): boolean {
+  return useAssistantTaskOwnership(epicId) === "own";
 }

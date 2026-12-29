@@ -421,7 +421,7 @@ describe("<BrowserTileToolbar /> clear cookies for this site", () => {
     expect(item.getAttribute("aria-disabled")).toBe("true");
   });
 
-  it("confirms before clearing, and only then runs it", () => {
+  it("asks the desktop once to confirm the clear, without another prompt", () => {
     const onClearSite = vi.fn();
     renderWith({
       ...makeController(MENU_CAPABILITIES, null),
@@ -433,27 +433,8 @@ describe("<BrowserTileToolbar /> clear cookies for this site", () => {
     fireEvent.click(
       screen.getByRole("menuitem", { name: "Clear cookies for example.com" }),
     );
-    expect(onClearSite).not.toHaveBeenCalled();
-
-    fireEvent.click(screen.getByTestId("confirm-action"));
     expect(onClearSite).toHaveBeenCalledOnce();
-  });
-
-  it("does not clear when the confirm is cancelled", () => {
-    const onClearSite = vi.fn();
-    renderWith({
-      ...makeController(MENU_CAPABILITIES, null),
-      url: "https://app.example.com/inbox",
-      onClearSite,
-    });
-
-    openMoreMenu();
-    fireEvent.click(
-      screen.getByRole("menuitem", { name: "Clear cookies for example.com" }),
-    );
-    fireEvent.click(screen.getByTestId("confirm-cancel"));
-
-    expect(onClearSite).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("confirm-action")).toBeNull();
   });
 });
 

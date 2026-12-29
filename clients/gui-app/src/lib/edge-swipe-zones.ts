@@ -10,22 +10,28 @@ import {
 
 const EDGE_ZONE_PX = 32;
 
-/** The navigable strips, measured from the viewport rather than the window. */
+/**
+ * The navigable strips, measured from the viewport rather than the window. Each
+ * runs from the system's own strip, across the safe-area inset, to a band
+ * inside it: a finger that starts at the glass's edge starts in the inset.
+ */
 function readEdgeSwipeZones(): {
+  readonly systemLeft: number;
   readonly left: number;
   readonly right: number;
+  readonly systemRight: number;
 } {
   const safe =
     getMobileAppPlatform() === "android"
       ? readFreshSafeAreaInsets()
       : readSafeAreaInsets();
   const system = readSystemGestureInsets();
+  const width = window.innerWidth;
   return {
-    left: Math.min(window.innerWidth, Math.max(0, safe.left, system.left)),
-    right: Math.max(
-      0,
-      window.innerWidth - Math.max(0, safe.right, system.right),
-    ),
+    systemLeft: Math.max(0, system.left),
+    left: Math.min(width, Math.max(0, safe.left, system.left)),
+    right: Math.max(0, width - Math.max(0, safe.right, system.right)),
+    systemRight: width - Math.max(0, system.right),
   };
 }
 
@@ -33,21 +39,12 @@ export function edgeSwipeDirectionAt(
   clientX: number,
 ): "back" | "forward" | null {
   if (!systemGestureInsetsReady()) return null;
-  const { left, right } = readEdgeSwipeZones();
-  if (
-    left < right &&
-    clientX >= left &&
-    clientX <= Math.min(right, left + EDGE_ZONE_PX)
-  ) {
+  const { systemLeft, left, right, systemRight } = readEdgeSwipeZones();
+  if (left >= right) return null;
+  if (clientX >= systemLeft && clientX <= Math.min(right, left + EDGE_ZONE_PX))
     return "back";
-  }
-  if (
-    left < right &&
-    clientX <= right &&
-    clientX >= Math.max(left, right - EDGE_ZONE_PX)
-  ) {
+  if (clientX <= systemRight && clientX >= Math.max(left, right - EDGE_ZONE_PX))
     return "forward";
-  }
   return null;
 }
 

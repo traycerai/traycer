@@ -1,3 +1,4 @@
+import type { ProviderUsage } from "@traycer/protocol/host/agent/gui/agent-runtime";
 import {
   useCallback,
   useLayoutEffect,
@@ -22,6 +23,7 @@ import { useMotionEnabled } from "@/lib/animation/use-motion-enabled";
 import {
   buildContextUsageRows,
   computeEffectiveContextUsage,
+  providerReading,
   contextUsageTone,
   DESTRUCTIVE_PERCENT_LEFT,
   formatContextWindowTokens,
@@ -46,6 +48,7 @@ interface ContextUsageChipProps {
    * percent isn't a finite number.
    */
   readonly usage: TokenUsage | null;
+  readonly providerUsage?: ProviderUsage | undefined;
   /** Hold just the track while a new conversation awaits its first reading. */
   readonly awaitingFirstUsage?: boolean;
 }
@@ -112,7 +115,11 @@ export function ContextUsageChip(props: ContextUsageChipProps) {
   // chip hides itself outside an editing session when no turn has carried a
   // usable rollup, and a `display: contents` trigger around nothing would
   // still answer a press landing on whatever is behind it.
-  if (!contextUsageChipDraws(props.usage, editing)) return chip;
+  if (
+    !providerReading(props.providerUsage) &&
+    !contextUsageChipDraws(props.usage, editing)
+  )
+    return chip;
   return (
     <LayoutRegionContextMenu regionId="contextUsage">
       {chip}
@@ -120,8 +127,50 @@ export function ContextUsageChip(props: ContextUsageChipProps) {
   );
 }
 
+function ProviderUsageChip({
+  providerUsage,
+  indicatorStyle,
+  ref: contextHotspotRef,
+}: {
+  providerUsage: ProviderUsage;
+  indicatorStyle: ContextStyle;
+  ref: ((node: HTMLElement | null) => void) | null;
+}) {
+  // Some providers meter a session in credits and report occupancy directly.
+  // Neither reading implies a token count or a currency conversion.
+  const percentUsed = providerUsage.contextUsedPercent;
+  const credits = providerUsage.sessionCredits;
+  const label = [
+    percentUsed === undefined ? null : `${percentUsed}% context used`,
+    credits === undefined
+      ? null
+      : `${credits} session ${credits === 1 ? "credit" : "credits"}`,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  return (
+    <TooltipWrapper label={label} side="top" sideOffset={6} align={undefined}>
+      <span
+        ref={contextHotspotRef}
+        data-testid="context-usage-chip"
+        className="inline-flex min-w-0 items-center gap-1 text-ui-sm tabular-nums text-muted-foreground"
+        aria-label={label}
+      >
+        {percentUsed !== undefined && indicatorStyle !== "text" && (
+          <ContextUsageRing
+            percent={Math.round(100 - percentUsed)}
+            style={indicatorStyle}
+          />
+        )}
+        <span className="truncate">{label}</span>
+      </span>
+    </TooltipWrapper>
+  );
+}
+
 export function ContextUsageChipView({
   usage,
+  providerUsage: reading,
   awaitingFirstUsage,
   ref: contextHotspotRef,
   contextEditing,
@@ -158,6 +207,16 @@ export function ContextUsageChipView({
       compactTriggerRef.current?.focus();
     }
   }, [pinContextUsageBreakdown]);
+
+  const providerUsage = providerReading(reading);
+  if (providerUsage)
+    return (
+      <ProviderUsageChip
+        providerUsage={providerUsage}
+        indicatorStyle={indicatorStyle}
+        ref={contextHotspotRef}
+      />
+    );
 
   // The chip ONLY renders when we can compute a reliable percent from the
   // harness's real SDK data (`contextTokens` + `contextWindow` both

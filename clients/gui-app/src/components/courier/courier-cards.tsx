@@ -1,6 +1,6 @@
 import type { ReactNode, Ref } from "react";
 import { useCourierTouchLine } from "@/components/courier/use-courier-touch-line";
-import { useOutsideFoldBox } from "@/components/courier/outside-fold-box";
+import { useOutsideConversation } from "@/components/courier/outside-conversation-context";
 import { cn } from "@/lib/utils";
 import {
   COURIER_TAP_RING,
@@ -35,13 +35,25 @@ export const COURIER_BOT_BUBBLE = `${COURIER_BOT_CORNER} ${COURIER_BOT_OUTLINE} 
 export const COURIER_PERSON_FILL = "bg-foreground/6 dark:bg-foreground/12";
 
 /**
+ * How much further in than the column's edge a message that reaches it ends,
+ * so that the three dots fit at its right: what they lack there
+ * (`CourierActionRoom`), nothing where the buttons fit or on a touch screen.
+ * It holds the person's messages with what stands under them, and the cards
+ * as wide as the column.
+ */
+export const COURIER_DOTS_INSET = "pr-[var(--courier-dots-inset,0px)]";
+
+/**
  * A bubble's widest off a touch screen (`useCourierPointerBubbles`): its
  * column less 3rem on the side away from its sender, the bot's and the
  * person's alike, so a long message uses the room and still reads as standing
- * on its sender's side. Its actions take no room: they show on its top edge.
+ * on its sender's side. The person's stands in a column that keeps
+ * {@link COURIER_DOTS_INSET} and is as wide as without it, so its text wraps
+ * the same.
  */
 export const COURIER_BOT_BUBBLE_WIDTH = "max-w-[calc(100%_-_3rem)]";
-export const COURIER_PERSON_BUBBLE_WIDTH = "max-w-[calc(100%_-_3rem)]";
+export const COURIER_PERSON_BUBBLE_WIDTH =
+  "max-w-[calc(100%_-_3rem_+_var(--courier-dots-inset,0px))]";
 
 /**
  * The bot's message bubble, on the left. A `focusable` one takes focus from a
@@ -67,8 +79,8 @@ export function CourierBotBubble(props: {
 }) {
   const { ref, focusable, pointerBubbles, fills, children } = props;
   const touch = useCourierTouchLine();
-  // An open fold's box is the outline its answer stands in.
-  const boxed = useOutsideFoldBox() !== null;
+  // A conversation already groups its replies with a rule.
+  const inConversation = useOutsideConversation();
   return (
     <div
       ref={ref}
@@ -80,11 +92,12 @@ export function CourierBotBubble(props: {
         "relative min-w-0 outline-none [--md-block-measure:none] [overflow-wrap:anywhere] [&_.prose]:leading-normal [&_.prose_:is(p,ul,ol)]:my-2",
         fills ? "w-full" : "w-fit",
         pointerBubbles ? COURIER_BOT_BUBBLE_WIDTH : "max-w-full",
-        !boxed && COURIER_BOT_BUBBLE,
+        "@max-xs/thread:max-w-full",
+        !inConversation && COURIER_BOT_BUBBLE,
         // The outline brightens while the bubble's actions show, as
         // `SHOWN_WHILE_POINTED` in courier-bubble-actions.tsx decides.
         focusable &&
-          !boxed &&
+          !inConversation &&
           cn(
             "transition-colors pointer-fine:not-in-[[data-courier-menu-open]]:hover:border-foreground/25 pointer-fine:focus-visible:border-foreground/25",
             "pointer-fine:group-has-[[data-courier-line]_:focus-visible]/courier-bubble:border-foreground/25 pointer-fine:group-has-[[data-courier-line]_[data-state=open]]/courier-bubble:border-foreground/25",

@@ -1,3 +1,4 @@
+import { postedJumpForChat } from "@/__tests__/posted-transcript-jump";
 import {
   draw,
   listening,
@@ -20,11 +21,6 @@ import { describe, expect, it } from "vitest";
 import type { ConnectorReceivedEvent } from "@traycer/protocol/environment/connector-bot-settings";
 
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
-
-import {
-  chatTranscriptJumpKey,
-  useChatTranscriptJumpStore,
-} from "@/stores/chats/chat-transcript-jump-store";
 
 import { connectorNamed, standingOf } from "./connector-list-test-support";
 
@@ -268,8 +264,7 @@ describe("what a bot received from PagerDuty", () => {
       within(list).getByRole("button", { name: /Checkout is failing/u }),
     );
 
-    const jumps = useChatTranscriptJumpStore.getState().requestsByChatId;
-    expect(jumps[chatTranscriptJumpKey("host-a", "thread-1")]?.target).toEqual({
+    expect(postedJumpForChat("thread-1", "host-a")?.target).toEqual({
       kind: "message",
       messageId: "delivery-a",
     });

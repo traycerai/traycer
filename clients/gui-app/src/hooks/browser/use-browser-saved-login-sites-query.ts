@@ -25,6 +25,7 @@ export const BROWSER_SAVED_LOGIN_SITES_METHOD = "browser.savedLoginSites";
  */
 export function useBrowserSavedLoginSitesQuery(args: {
   readonly enabled: boolean;
+  readonly viewerId: string | null;
 }): HostQueryResult<BrowserSavedLoginSitesResponse> {
   const client = useHostClient();
   const hostId = useAddressableHostId();
@@ -33,16 +34,14 @@ export function useBrowserSavedLoginSitesQuery(args: {
     BROWSER_SAVED_LOGIN_SITES_METHOD,
   );
   return useHostQuery<HostRpcRegistry, "browser.savedLoginSites">({
-    cacheKeyIdentity: undefined,
+    cacheKeyIdentity: [args.viewerId],
     client,
     method: BROWSER_SAVED_LOGIN_SITES_METHOD,
     params: {},
     options: {
       enabled: args.enabled && supported,
-      // The list moves when a site writes a cookie in a browser tile, which
-      // this page cannot observe; a short window keeps a revisit honest
-      // without polling a settings page.
-      staleTime: 30 * 1000,
+      // A host may have retried a pending removal while Settings was closed.
+      refetchOnMount: "always",
     },
   });
 }

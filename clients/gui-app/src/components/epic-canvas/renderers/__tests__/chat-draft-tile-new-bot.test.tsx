@@ -13,6 +13,7 @@ import {
   HOST,
   locks,
   mountDraftTileRig,
+  pickerSeam,
   startDraftTileCase,
   useDictationSeam,
   USER,
@@ -331,6 +332,21 @@ beforeEach(() => {
 afterEach(endDraftTileCase);
 
 describe("ChatDraftTile New bot draft", () => {
+  it("lists no bot's skills, the draft belonging to none", async () => {
+    await mountDraftTileRig({
+      thread: null,
+      remoteHosts: [],
+      rows: [],
+      prepareDraft: () => Promise.resolve(),
+      handlers: claudeCatalog([CLAUDE_SETTINGS.model], []),
+    });
+
+    expect(pickerSeam.agentSkills).toEqual({
+      epicId: EPIC,
+      chat: { kind: "new", botChatId: null },
+    });
+  });
+
   it("seeds the picker from the latest conversation on the selected computer, else from that computer's folders", async () => {
     const folderRead = Promise.withResolvers<WorktreeGetBindingResponse>();
     const { draft, messenger } = await mountDraftTileRig({
@@ -1385,9 +1401,10 @@ describe("ChatDraftTile New bot draft", () => {
 
     claudePack = { status: "downloading", percent: 40 };
     await act(() => queryClient.invalidateQueries());
+    // A frozen request has no launch hint. Wait for the picker itself to
+    // see the download before pressing Retry.
     await untilClockless(
-      () =>
-        composerBody().workspaceDisabledHint?.startsWith("Preparing") ?? false,
+      () => composerBody().toolbarStore.getState().pickDownloading,
     );
     expect(retry()?.disabled).toBe(false);
 

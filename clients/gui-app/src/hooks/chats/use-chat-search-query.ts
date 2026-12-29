@@ -8,6 +8,7 @@ import type {
   ChatSearchResponse,
 } from "@traycer/protocol/host/chat-search/schemas";
 import type { HostRpcRegistry } from "@/lib/host";
+import { withKnownWriters } from "@/lib/chat-search/legacy-search-writer";
 import { useChatSearchServesOneList } from "@/hooks/chats/use-chat-search-host";
 import { TILE_CONTENT_BUDGET_MS } from "@/lib/host/bounded-load-budgets";
 import { hostClientUnavailableError } from "@/hooks/host/use-host-query";
@@ -205,7 +206,7 @@ export function useChatSearchResults(args: {
     combine: (results) =>
       base === null
         ? { status: { kind: "idle" }, nextSteps: null }
-        : answerOf(results, steps, client),
+        : answerOf(results, steps, client, hostId),
   });
   // React's "adjust state during render" idiom: the next page is asked for in
   // the same pass as the empty one that named it.
@@ -249,6 +250,7 @@ function answerOf(
   results: ReadonlyArray<ChatSearchPageResult>,
   steps: ReadonlyArray<ChatSearchStep>,
   client: HostClient<HostRpcRegistry> | null,
+  hostId: string | null,
 ): ChatSearchAnswer {
   const [first, ...rest] = results;
   // Only the first page decides the whole surface: a later page the host
@@ -294,7 +296,12 @@ function answerOf(
   return {
     status: {
       kind: "ready",
-      results: merged,
+      results: {
+        ...merged,
+        messageMatches: merged.messageMatches.map((match) =>
+          withKnownWriters(match, hostId),
+        ),
+      },
       loadingMore,
       loadMoreError,
       recheck:
@@ -406,6 +413,22 @@ export interface ChatSearchPageError {
   readonly retry: () => void;
 }
 
+function expansionPagesWithWriters(
+  pages: ReadonlyArray<ChatSearchResponse | undefined>,
+  client: HostClient<HostRpcRegistry> | null,
+): ReadonlyArray<ChatSearchResponse | undefined> {
+  const hostId = client?.getActiveHostId() ?? null;
+  return pages.map(
+    (page) =>
+      page && {
+        ...page,
+        messageMatches: page.messageMatches.map((match) =>
+          withKnownWriters(match, hostId),
+        ),
+      },
+  );
+}
+
 /** A task panel expansion stays within the read that supplied the group. */
 export interface ChatSearchReadScope {
   readonly ownerUserId: string;
@@ -488,7 +511,9 @@ export function useChatSearchMessageRows(args: {
           message: "Message search isn't available right now.",
         };
       }
-      const merged = mergeChatSearchExpansionPages(pages);
+      const merged = mergeChatSearchExpansionPages(
+        expansionPagesWithWriters(pages, client),
+      );
       // An expanded task result advances by explicit pages. A host
       // repeating its cursor must not loop or issue the same read twice.
       if (

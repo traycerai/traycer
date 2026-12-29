@@ -111,10 +111,7 @@ import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
 import { installTabSyncCoordinator } from "@/lib/tab-sync/tab-sync-coordinator";
 import { KeybindingProvider } from "@/providers/keybinding-provider";
 import { WindowsBridgeContext } from "@/providers/windows-bridge-context";
-import {
-  chatTranscriptJumpKey,
-  useChatTranscriptJumpStore,
-} from "@/stores/chats/chat-transcript-jump-store";
+import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import { usePaneEmphasisStore } from "@/stores/epics/canvas/pane-emphasis-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
@@ -131,6 +128,7 @@ import {
 } from "@/stores/layout/layout-store";
 import type { LayoutSnapshot } from "@/lib/layout/layout-snapshot";
 import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
+import { useDockedSidebarStore } from "@/stores/layout/docked-sidebar-store";
 import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
 import { tabItemId } from "@/stores/tabs/layout";
 import { useTabsStore } from "@/stores/tabs/store";
@@ -913,6 +911,7 @@ function resetStores(): void {
     groupBy: "kind",
   });
   useAuthStore.setState({ status: "signed-in", profile: AUTH_PROFILE });
+  useDockedSidebarStore.setState(useDockedSidebarStore.getInitialState(), true);
 }
 
 /** Opens one epic tab per name, the first one active. */
@@ -1359,7 +1358,7 @@ describe("<SideTabStrip />", () => {
           phoneForm: "hidden",
           phoneRoom: { widthPx: 300, contentWidth: 868, tiles: 1 },
         },
-        "300px",
+        "100%",
         [],
       ],
       ["on a desktop", LEFT_STRIP, "240px", ["side-tab-strip-resize-handle"]],
@@ -1491,6 +1490,54 @@ describe("<SideTabStrip />", () => {
       expect(useSideTabStripStore.getState().mobileWidthPx).toBe(300);
       fireEvent(handle, phonePointer("pointerup", 240));
 
+      expect(useSideTabStripStore.getState().mobileWidthPx).toBe(240);
+    });
+
+    it("puts the sidebar away on a release far past the minimum, keeping the person's width", async () => {
+      useDockedSidebarStore.setState({ docked: true });
+      const handle = await pressPhoneHandle();
+      const strip = screen.getByTestId("side-tab-strip");
+
+      // A frame on the way stores its width, which the release must undo.
+      fireEvent(handle, phonePointer("pointermove", 300));
+      fireEvent(handle, phonePointer("pointermove", 40));
+      expect(strip.style.opacity).toBe("0.5");
+      fireEvent(handle, phonePointer("pointerup", 40));
+
+      expect(useDockedSidebarStore.getState().docked).toBe(false);
+      expect(useSideTabStripStore.getState().mobileWidthPx).toBe(240);
+      expect(strip.style.opacity).toBe("");
+      expect(strip.style.width).toBe("240px");
+    });
+
+    it("clears the dim when the finger comes back, and keeps the sidebar at its minimum", async () => {
+      useDockedSidebarStore.setState({ docked: true });
+      const handle = await pressPhoneHandle();
+      const strip = screen.getByTestId("side-tab-strip");
+
+      fireEvent(handle, phonePointer("pointermove", 100));
+      expect(strip.style.opacity).toBe("0.5");
+      expect(strip.style.width).toBe("192px");
+      fireEvent(handle, phonePointer("pointermove", 150));
+      expect(strip.style.opacity).toBe("");
+      fireEvent(handle, phonePointer("pointerup", 150));
+
+      expect(useDockedSidebarStore.getState().docked).toBe(true);
+      expect(useSideTabStripStore.getState().mobileWidthPx).toBe(192);
+    });
+
+    it("puts nothing away when Escape cancels a dimmed drag", async () => {
+      useDockedSidebarStore.setState({ docked: true });
+      const handle = await pressPhoneHandle();
+      const strip = screen.getByTestId("side-tab-strip");
+
+      fireEvent(handle, phonePointer("pointermove", 40));
+      expect(strip.style.opacity).toBe("0.5");
+      fireEvent.keyDown(window, { key: "Escape" });
+
+      expect(strip.style.opacity).toBe("");
+      expect(strip.style.width).toBe("240px");
+      expect(useDockedSidebarStore.getState().docked).toBe(true);
       expect(useSideTabStripStore.getState().mobileWidthPx).toBe(240);
     });
   });
@@ -2442,7 +2489,7 @@ describe("<SideTabStrip />", () => {
       useStripDisclosureStore.setState({ expanded: {} });
       indicatorState.value = { epics: {}, chats: {} };
       useLayoutStore.setState({ ...OPEN_SIDEBAR_SNAPSHOT });
-      useChatTranscriptJumpStore.setState({ requestsByChatId: {} });
+      useChatTranscriptJumpStore.setState({ requestsByTileId: {} });
       usePaneEmphasisStore.setState({ outlinedInstanceId: null, flash: null });
     });
 
@@ -2932,12 +2979,6 @@ describe("<SideTabStrip />", () => {
             : "right";
         }
 
-        function requestedJump(chatId: string) {
-          return useChatTranscriptJumpStore.getState().requestsByChatId[
-            chatTranscriptJumpKey(HOST_ID, chatId)
-          ]?.target;
-        }
-
         async function renderAlphaWithChats(): Promise<void> {
           openEpicTabs(["Alpha"]);
           warmEpic(
@@ -3149,7 +3190,18 @@ describe("<SideTabStrip />", () => {
             expect(focusedPaneOf("e-alpha")).toBe(focused);
             const flash = usePaneEmphasisStore.getState().flash;
             expect(flash?.instanceId).toBe(flashes ? "tile-c-side" : undefined);
-            expect(requestedJump(chat)).toEqual({ kind: "end" });
+            const canvas =
+              useEpicCanvasStore.getState().canvasByTabId["e-alpha"];
+            const pane = collectPanes(canvas?.root ?? null).find(
+              ({ id }) => id === canvas?.activePaneId,
+            );
+            const instanceId = pane?.activeTabId;
+            if (instanceId === null || instanceId === undefined)
+              throw new Error("expected the receiving tab");
+            const pending =
+              useChatTranscriptJumpStore.getState().requestsByTileId;
+            expect(Object.keys(pending)).toEqual([instanceId]);
+            expect(pending[instanceId]?.target).toEqual({ kind: "end" });
           },
         );
 
@@ -3187,7 +3239,9 @@ describe("<SideTabStrip />", () => {
             "tile-c-side",
           );
           // The prompt's own landing is the live point: nothing parks an end jump.
-          expect(requestedJump("c-side")).toBeUndefined();
+          expect(
+            useChatTranscriptJumpStore.getState().requestsByTileId,
+          ).toEqual({});
         });
       });
     });

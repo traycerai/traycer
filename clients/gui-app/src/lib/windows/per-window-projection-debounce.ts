@@ -1,8 +1,15 @@
-import type { DesktopPerWindowStatePatch } from "@/lib/windows/types";
+import type {
+  LandingSiblingSave,
+  DesktopPerWindowStatePatch,
+} from "@/lib/windows/types";
 
 export interface DesktopPerWindowProjectionBridge {
   /** Resolves once main has this patch on disk; rejects when it does not. */
   update(patch: DesktopPerWindowStatePatch): Promise<void>;
+  saveSibling?(
+    patch: DesktopPerWindowStatePatch,
+    expected: LandingSiblingSave,
+  ): Promise<void>;
   /** Resolves once everything this window projected is on disk. */
   flush(): Promise<void>;
   dispose(): void;
@@ -14,6 +21,31 @@ interface DesktopPerWindowProjectionTarget {
   /** Newer shells distinguish projection receipts from independent layout saves. */
   project?(patch: DesktopPerWindowStatePatch): Promise<unknown>;
   requestWrite?(): Promise<void>;
+}
+
+function confirmsSibling(
+  acknowledgement: unknown,
+  expected: LandingSiblingSave,
+): boolean {
+  return (
+    acknowledgement !== null &&
+    typeof acknowledgement === "object" &&
+    "landingSiblingSaves" in acknowledgement &&
+    Array.isArray(acknowledgement.landingSiblingSaves) &&
+    acknowledgement.landingSiblingSaves.some(
+      (save: unknown) =>
+        typeof save === "object" &&
+        save !== null &&
+        "draftId" in save &&
+        save.draftId === expected.draftId &&
+        "successorId" in save &&
+        save.successorId === expected.successorId &&
+        "editId" in save &&
+        save.editId === expected.editId &&
+        "sequence" in save &&
+        save.sequence === expected.sequence,
+    )
+  );
 }
 
 let activeProjectionBridge: DesktopPerWindowProjectionBridge | null = null;
@@ -77,7 +109,10 @@ export function createDesktopPerWindowProjectionBridge(
   let unwrittenSend: number | null = null;
   const inFlight = new Set<Promise<void>>();
 
-  const send = (patch: DesktopPerWindowStatePatch): Promise<void> => {
+  const send = (
+    patch: DesktopPerWindowStatePatch,
+    expected: LandingSiblingSave | null,
+  ): Promise<void> => {
     sendCount += 1;
     const sent = sendCount;
     for (const value of projectedValues(patch)) {
@@ -137,6 +172,8 @@ export function createDesktopPerWindowProjectionBridge(
         throw new Error("main refused the landing projection");
       }
       settle();
+      if (expected !== null && !confirmsSibling(acknowledgement, expected))
+        throw new Error("The sibling edit is not confirmed on disk");
       if (
         (patch.landingAdmissionId ?? null) === landingAdmission &&
         unresolvedRefusal !== null &&
@@ -159,7 +196,7 @@ export function createDesktopPerWindowProjectionBridge(
     pendingPatch = null;
     pendingSend = null;
     if (patch === null || waiter === null) return;
-    send(patch).then(waiter.resolve, waiter.reject);
+    send(patch, null).then(waiter.resolve, waiter.reject);
   };
 
   // A send settled during the flush's awaits can record a refusal.
@@ -190,10 +227,13 @@ export function createDesktopPerWindowProjectionBridge(
     if (owed.size > 0 || unwrittenSend !== null) {
       const values = [...owed.values()].map((entry) => entry.value);
       owed.clear();
-      const retry = send({
-        ...patchOf(values),
-        ...(admission === null ? {} : { landingAdmissionId: admission }),
-      });
+      const retry = send(
+        {
+          ...patchOf(values),
+          ...(admission === null ? {} : { landingAdmissionId: admission }),
+        },
+        null,
+      );
       requestWrite();
       await retry;
     }
@@ -216,6 +256,17 @@ export function createDesktopPerWindowProjectionBridge(
       unwrittenSend = null;
       owed.clear();
       unresolvedRefusal = null;
+    },
+    saveSibling: async (patch, expected) => {
+      if (disposed || landingAdmission === null)
+        throw new Error("Draft window is no longer bound");
+      sendPending();
+      const write = send(
+        { ...patch, landingAdmissionId: landingAdmission },
+        expected,
+      );
+      requestWrite();
+      await write;
     },
     update: (patch) => {
       if (disposed) return Promise.resolve();

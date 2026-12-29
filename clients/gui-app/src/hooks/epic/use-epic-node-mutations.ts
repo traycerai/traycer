@@ -1,3 +1,4 @@
+import { taskArtifactModeUsesIndex } from "@/stores/epics/open-epic/artifact-record";
 import type { CreateArtifactRequest } from "@traycer/protocol/host/epic/unary-schemas";
 import {
   isMarkdownArtifactKind,
@@ -14,7 +15,7 @@ import { epicIndexConfirmationOf } from "@/hooks/epic/use-epic-index-question";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { isEditableRole } from "@/lib/epic-permissions";
 import type { HostRpcRegistry } from "@/lib/host";
-import { listedArtifactsOf } from "@/lib/registries/artifact-record-port";
+import { readPressedArtifact } from "@/lib/registries/artifact-record-port";
 import { handleHostClients } from "@/lib/registries/epic-session-registry";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import {
@@ -56,7 +57,6 @@ import type {
   OpenEpicState,
   OpenEpicStoreHandle,
 } from "@/stores/epics/open-epic/store";
-import type { DeleteAdoptionWitness } from "@/stores/epics/open-epic/runtime/epic-write-adoption-baseline";
 import { toast } from "sonner";
 import { useStore } from "zustand";
 import { useCallback } from "react";
@@ -178,7 +178,7 @@ type CreateArtifactVariables = CreateArtifactRequest & {
  * stands: the same index confirmation and client, a role that may edit, and
  * for a child no answer that its parent is gone or replaced.
  */
-interface PagedCreatePress {
+interface IndexCreatePress {
   /** The key of the variables pressed with, which a press again with them keeps. */
   readonly writeKey: string;
   /** Read as the request leaves each queue, dial and retry it waits on. */
@@ -197,7 +197,7 @@ interface PressedParent {
  * By the copy of the variables each press submits, never by the caller's own
  * object: a second press with that object must not touch the first one's check.
  */
-const pagedCreatePresses = new WeakMap<object, PagedCreatePress>();
+const indexCreatePresses = new WeakMap<object, IndexCreatePress>();
 
 function confirmedIdentity(
   session: ArtifactIndexSession,
@@ -218,20 +218,8 @@ function pressedIdentity(
   session: ArtifactIndexSession,
   artifactId: string,
 ): LaneArtifactIdentity | null {
-  const confirmed = confirmedIdentity(session, artifactId);
-  if (confirmed !== null) return confirmed;
-  const state = session.store.getState();
-  const current = listedArtifactsOf(state, artifactId).at(0);
-  if (current !== undefined) return identityOf(current);
-  for (const level of Object.values(state.levels)) {
-    for (const { rows } of level.ranges) {
-      for (const row of rows) {
-        if (row.row === "artifact" && row.artifact.id === artifactId)
-          return identityOf(row.artifact);
-      }
-    }
-  }
-  return null;
+  const row = readPressedArtifact(session, artifactId);
+  return row === null ? null : identityOf(row);
 }
 
 /**
@@ -268,7 +256,7 @@ function mayCreateIn(
     !state.accessLost &&
     state.epicDeleted === null &&
     isEditableRole(state.permissionRole) &&
-    mode?.pair === "state2Index1" &&
+    taskArtifactModeUsesIndex(mode) &&
     mode.authorityEpoch === authorityEpoch
   );
 }
@@ -279,11 +267,11 @@ function pressPagedCreate(
   session: ArtifactIndexSession | null,
   client: HostClient<HostRpcRegistry> | null,
   variables: CreateArtifactVariables,
-): PagedCreatePress | null {
+): IndexCreatePress | null {
   if (handle === null) return null;
   const opened = handle.store.getState();
   const mode = opened.artifactRecordMode ?? opened.artifactRecordDisplayMode;
-  if (mode?.pair !== "state2Index1") return null;
+  if (!taskArtifactModeUsesIndex(mode)) return null;
   const { parentId } = variables;
   const confirmation =
     session === null ? null : epicIndexConfirmationOf(session);
@@ -332,7 +320,7 @@ export function useEpicCreateArtifact() {
     // The host mints the artifact's id, so a create sent twice without a key
     // makes two artifacts.
     idempotencyKey: (variables) =>
-      pagedCreatePresses.get(variables)?.writeKey ??
+      indexCreatePresses.get(variables)?.writeKey ??
       writeKeyForVariables(variables),
     // 1.0 knows the markdown kinds only; a canvas sent to a host still on 1.0
     // would fail the projected schema, so refuse it here instead of on the wire.
@@ -341,12 +329,12 @@ export function useEpicCreateArtifact() {
         ? null
         : { method: "epic.createArtifact", version: { major: 1, minor: 1 } },
     mapVariables: (variables: CreateArtifactVariables) => variables,
-    dispatchSignalFor: (variables) => pagedCreatePresses.get(variables)?.signal,
+    dispatchSignalFor: (variables) => indexCreatePresses.get(variables)?.signal,
     // An abort is otherwise silent, as a person's own navigation. A create
     // stopped by its press's check reads as one with no client to send it.
     mapDispatchError: (cause, variables) =>
       cause instanceof HostRequestAbortedError &&
-      pagedCreatePresses.get(variables)?.hasStopped() === true &&
+      indexCreatePresses.get(variables)?.hasStopped() === true &&
       hostWriteFailureOutcome(cause, null) === "not-sent"
         ? hostClientUnavailableError(cause.method)
         : cause,
@@ -360,7 +348,7 @@ export function useEpicCreateArtifact() {
       onError: (error, variables, hostId) => {
         const stoppedInDoubt =
           error instanceof HostRequestAbortedError &&
-          pagedCreatePresses.get(variables)?.hasStopped() === true;
+          indexCreatePresses.get(variables)?.hasStopped() === true;
         if (
           (hostId === POOL_HOST_ID || stoppedInDoubt) &&
           hostWriteFailureOutcome(error, hostId ?? null) === "unknown"
@@ -372,7 +360,7 @@ export function useEpicCreateArtifact() {
         toastFromHostError(error, "Couldn't create artifact.");
       },
       onSettled: (_data, _error, variables) => {
-        pagedCreatePresses.get(variables)?.release();
+        indexCreatePresses.get(variables)?.release();
       },
     },
   });
@@ -383,7 +371,7 @@ export function useEpicCreateArtifact() {
     const press = pressPagedCreate(handle, session, client, variables);
     if (press === null) return variables;
     const submission = { ...variables };
-    pagedCreatePresses.set(submission, press);
+    indexCreatePresses.set(submission, press);
     return submission;
   };
   const mutate: typeof mutation.mutate = (variables, perCall) => {
@@ -396,8 +384,7 @@ export function useEpicCreateArtifact() {
 
 /**
  * Mutation hook for epic.deleteArtifact.
- * Caller opens a confirm dialog first; on Delete the button enters
- * pending state; success is silent.
+ * The caller starts the delete and the artifact’s row reflects its pending state.
  */
 export function useEpicDeleteArtifact(artifactId: string | null) {
   return useEpicDeleteArtifactCommand(artifactId, "individual");
@@ -434,7 +421,6 @@ function useEpicDeleteArtifactCommand(
   interface Variables {
     readonly epicId: string;
     readonly artifactId: string;
-    readonly confirmedWitness?: DeleteAdoptionWitness | null;
   }
   interface Response {
     readonly deleted: boolean;
@@ -446,16 +432,18 @@ function useEpicDeleteArtifactCommand(
         {
           kind: "delete-artifact",
           artifactId: variables.artifactId,
-          ...(variables.confirmedWitness === undefined
-            ? {}
-            : { confirmedWitness: variables.confirmedWitness }),
+          ...(failurePresentation === "aggregate"
+            ? { fromSelection: true }
+            : {}),
         },
         "epic.deleteArtifact",
       );
-      pruneRecoveryTiles(
-        (tile, epicId) =>
-          epicId === variables.epicId && tile.id === variables.artifactId,
-      );
+      if (failurePresentation === "individual") {
+        pruneRecoveryTiles(
+          (tile, epicId) =>
+            epicId === variables.epicId && tile.id === variables.artifactId,
+        );
+      }
       Analytics.getInstance().track(AnalyticsEvent.ArtifactDeleted, null);
       const hostId = client?.getActiveHostId() ?? null;
       if (hostId !== null) {

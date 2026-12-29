@@ -260,6 +260,34 @@ const RENDER_PROFILES: Record<
   ComposerContentRenderVariant,
   ComposerContentRenderProfile
 > = {
+  // The editor stylesheet owns block margins, indentation and code sizing.
+  draft: renderProfile({
+    density: "regular",
+    openMentions: false,
+    root: renderPreviewRoot,
+    topLevelNode: renderDefaultTopLevelNode,
+    hardBreak: renderLineBreak,
+    block: {
+      ...BLOCK_RENDERERS,
+      bulletList: ({ nodeKey, children }) => <ul key={nodeKey}>{children}</ul>,
+      orderedList: ({ nodeKey, children, start }) => (
+        <ol key={nodeKey} start={start}>
+          {children}
+        </ol>
+      ),
+      blockquote: ({ nodeKey, children }) => (
+        <blockquote key={nodeKey}>{children}</blockquote>
+      ),
+      codeBlock: ({ nodeKey, text }) => (
+        <pre key={nodeKey}>
+          <code>
+            {text}
+            {text === "" || text.endsWith("\n") ? <br /> : null}
+          </code>
+        </pre>
+      ),
+    },
+  }),
   message: renderProfile({
     density: "regular",
     openMentions: true,

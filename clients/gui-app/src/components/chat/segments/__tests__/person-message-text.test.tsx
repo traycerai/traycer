@@ -273,6 +273,19 @@ describe("what a screen reader is told of a message to the person", () => {
     },
   );
 
+  it.each([
+    [
+      "refused",
+      `traycer_send_message failed: ${REFUSAL_SENTENCE}`,
+      "Undelivered message",
+    ],
+    ["failed", "the host dropped the call", "Failed message"],
+  ])("is not that it was sent when the send %s", (_name, error, label) => {
+    renderSend({ error });
+
+    expect(srLabelOf().textContent).toBe(label);
+  });
+
   it("adds no visible words: the plain text reads as the message alone", () => {
     renderSend({ delivery: delivery("delivered") });
 
@@ -346,6 +359,16 @@ describe("what a message to the person says beyond its words", () => {
     renderSend({ expectReply: true });
 
     expect(within(root()).getByText("Reply expected")).toBeTruthy();
+  });
+
+  it.each([
+    ["refused", { error: `traycer_send_message failed: ${REFUSAL_SENTENCE}` }],
+    ["failed", { error: "the host dropped the call" }],
+    ["not delivered", { delivery: delivery("failed") }],
+  ])("expects no reply to a message that was %s", (_name, options) => {
+    renderSend({ expectReply: true, ...options });
+
+    expect(within(root()).queryByText("Reply expected")).toBeNull();
   });
 
   it.each([

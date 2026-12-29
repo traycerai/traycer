@@ -1031,6 +1031,44 @@ async function watchText(page: Page) {
   };
 }
 
+for (const history of ["loaded", "paged"]) {
+  test(`a message link reveals a worker reply omitted from Focused (${history})`, async ({
+    page,
+  }, testInfo) => {
+    await openOldChat(
+      page,
+      "new",
+      null,
+      history === "paged" ? "&long=1&worker&ahead=4" : "&long=1&worker",
+    );
+    const pane = page.getByTestId("chat-messages-scroll");
+    await expect(eye(page)).toHaveAccessibleName("Detailed view");
+    await expect(pane.getByText("Checked step 8:")).toBeInViewport();
+    const target = pane.getByText(
+      "Follow-up step 1: verify the tag and branch list.",
+    );
+    await expect(target).toHaveCount(0);
+    await page.evaluate(() => window.__eyeProbe?.jumpTo("message-new-extra-1"));
+    await expect(eye(page)).toHaveAccessibleName("Leave detailed view");
+    await expect(target).toBeInViewport();
+    await nextFrames(page, 20);
+    await expect(target).toBeInViewport();
+    const row = pane.locator(
+      '[data-message-id="message-new-extra-1"][data-navigation-highlighted]',
+    );
+    const insets = await row.evaluate((element) => {
+      const style = getComputedStyle(element);
+      const ring = getComputedStyle(element, "::after");
+      return {
+        highlight: [ring.left, ring.right],
+        content: [style.paddingLeft, style.paddingRight],
+      };
+    });
+    expect(insets.highlight).toEqual(insets.content);
+    await shot(page, testInfo, "worker-reply-in-detailed");
+  });
+}
+
 test("late fold: a link waiting in the hidden tile opens the old target on return", async ({
   page,
 }) => {
