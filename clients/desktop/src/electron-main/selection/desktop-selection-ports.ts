@@ -1,3 +1,4 @@
+import { listVolume } from "@traycer/protocol/common/list-volume";
 import {
   ListReadActivity,
   type ListRead,
@@ -881,6 +882,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
       verificationSink,
     );
     if (!adopted) this.activity.count(read, "discard", 1);
+    else listVolume.note("hosts", "accepted");
     return this.fleetOutcome(
       generation,
       REGISTRY_SCOPES,

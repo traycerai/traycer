@@ -1,7 +1,5 @@
-import {
-  LIST_READ_HEADER,
-  type ListRead,
-} from "@traycer/protocol/common/list-read";
+import { listVolume } from "@traycer/protocol/common/list-volume";
+import { LIST_READ_HEADER } from "@traycer/protocol/common/list-read";
 import { z } from "zod";
 import {
   hostOwnerPrincipalSchema,
@@ -91,7 +89,10 @@ async function readOwnership(
     const response = await untilAborted(
       fetch(url.toString(), {
         headers: {
-          [LIST_READ_HEADER]: "host-ownership:user-action" satisfies ListRead,
+          [LIST_READ_HEADER]: listVolume.header(
+            "host-ownership:user-action",
+            true,
+          ),
           Authorization: `Bearer ${bearer}`,
           Accept: "application/json",
         },
@@ -108,6 +109,7 @@ async function readOwnership(
     );
     const parsed = ownershipListSchema.safeParse(raw);
     if (!parsed.success) return { kind: "network-error" };
+    listVolume.note("hosts", "accepted");
     const host = parsed.data.hosts.find((row) => row.hostId === hostId);
     return host === undefined ? { kind: "not-found" } : { kind: "ok", host };
   } catch {

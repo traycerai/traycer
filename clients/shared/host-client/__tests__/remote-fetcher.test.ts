@@ -1,3 +1,4 @@
+import { listVolume } from "@traycer/protocol/common/list-volume";
 import { pqKeyWire } from "../../test-fixtures/pq-public-keys";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
@@ -118,6 +119,50 @@ describe("fetchRegisteredHostsViaHttp", () => {
     expect(new Headers(init?.headers).get(LIST_READ_HEADER)).toBe(
       "desktop-fleet:timer",
     );
+  });
+
+  it("carries idle and active minutes once on the next existing read, including observation age", async () => {
+    vi.useFakeTimers();
+    const log = vi.fn();
+    let active = false;
+    const close = listVolume.start("desktop", "2.0.1", () => active, log);
+    try {
+      const send = vi.fn<typeof fetch>(async () =>
+        jsonResponse(200, envelope()),
+      );
+      vi.stubGlobal("fetch", send);
+      await fetchRegisteredHostsViaHttp(AUTHN, "jwt-abc");
+      active = true;
+      vi.advanceTimersByTime(120000);
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(log).toHaveBeenLastCalledWith({
+        activeMs: 60000,
+        idleMs: 0,
+        observations: [
+          { list: "hosts", accepted: 0, fallbacks: 0, ageMs: 120000 },
+        ],
+      });
+      await fetchRegisteredHostsUnpinned(
+        AUTHN,
+        "jwt-abc",
+        "desktop-fleet:timer",
+      );
+      await fetchRegisteredHostsUnpinned(
+        AUTHN,
+        "jwt-abc",
+        "desktop-fleet:timer",
+      );
+      const headers = send.mock.calls.map(([, init]) =>
+        new Headers(init?.headers).get(LIST_READ_HEADER),
+      );
+      expect(headers.slice(1)).toEqual([
+        "desktop-fleet:timer;desktop;2.0.1;active;60000;60000;hosts/1/0/120000",
+        "desktop-fleet:timer;desktop;2.0.1;active;0;0",
+      ]);
+    } finally {
+      close();
+      vi.useRealTimers();
+    }
   });
 
   it("reads a row with no pqPublicKey as no key, and carries a returned one through", async () => {

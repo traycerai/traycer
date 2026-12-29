@@ -1,3 +1,4 @@
+import { listVolume } from "@traycer/protocol/common/list-volume";
 import {
   LIST_READ_HEADER,
   type ListRead,
@@ -112,6 +113,7 @@ export async function fetchRegisteredHostsViaHttpWithSignal(
   if (result.kind !== "ok") return result;
   const pinned = await applyHostKeyPinsDeferred(result.response.hosts);
   pinned.notify();
+  listVolume.note("hosts", "accepted");
   return { kind: "ok", response: { ...result.response, hosts: pinned.hosts } };
 }
 
@@ -161,7 +163,7 @@ async function fetchRegisteredHostsWithSignal(
     response = await fetch(hostsApiUrl(authnBaseUrl), {
       method: "GET",
       headers: {
-        [LIST_READ_HEADER]: read,
+        [LIST_READ_HEADER]: listVolume.header(read, true),
         Authorization: `Bearer ${bearerToken}`,
         Accept: "application/json",
       },
