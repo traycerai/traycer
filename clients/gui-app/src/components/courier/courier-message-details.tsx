@@ -135,7 +135,7 @@ export function CourierMessageDetailsButton(props: {
           collisionBoundary={boundary}
           layout="panel"
           appearance="tooltip"
-          className="w-72"
+          className="w-[min(90vw,18rem)]"
           collisionPadding={collisionPadding}
           aria-label={LABEL}
           data-testid="courier-message-details"

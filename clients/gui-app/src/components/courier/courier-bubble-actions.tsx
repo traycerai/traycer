@@ -424,7 +424,7 @@ function CourierActionDots(props: { readonly children: ReactNode }): ReactNode {
       </DropdownMenuTrigger>
       <DropdownMenuContent
         align="end"
-        className="w-48"
+        className="w-[min(90vw,12rem)]"
         collisionBoundary={tooltipBoundary}
         onCloseAutoFocus={(event) => {
           if (!gone.current) {
